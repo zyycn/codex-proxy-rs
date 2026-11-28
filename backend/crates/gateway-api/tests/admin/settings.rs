@@ -294,15 +294,61 @@ async fn error_protection_rules_round_trip_and_invalid_policy_does_not_replace_t
 fn prompt_rewrite_requires_names_and_prefixes_and_rejects_unknown_fields() {
     let mut body = update_body();
     for rule in [
-        json!({"name":"规则", "pattern":"prefix", "replacement":"", "unknownField":["xai"]}),
-        json!({"name":"规则", "pattern":"", "replacement":""}),
-        json!({"pattern":"prefix", "replacement":""}),
-        json!({"name":"", "pattern":"prefix", "replacement":""}),
-        json!({"name":"  ", "pattern":"prefix", "replacement":""}),
+        json!({"name":"规则", "matchMode":"prefix", "pattern":"prefix", "replacement":"", "unknownField":["xai"]}),
+        json!({"name":"规则", "matchMode":"prefix", "pattern":"", "replacement":""}),
+        json!({"matchMode":"prefix", "pattern":"prefix", "replacement":""}),
+        json!({"name":"规则", "pattern":"prefix", "replacement":""}),
+        json!({"name":"规则", "matchMode":"unknown", "pattern":"prefix", "replacement":""}),
+        json!({"name":"", "matchMode":"prefix", "pattern":"prefix", "replacement":""}),
+        json!({"name":"  ", "matchMode":"prefix", "pattern":"prefix", "replacement":""}),
     ] {
         body["promptRewriteRules"] = json!([rule]);
         assert!(serde_json::from_value::<UpdateRuntimeSettingsRequest>(body.clone()).is_err());
     }
+}
+
+#[tokio::test]
+async fn prompt_rewrite_preview_uses_runtime_matching_and_rejects_invalid_rules() {
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    let mut body = json!({
+        "rule": {"name":"DSH", "matchMode":"regex", "pattern":"(?i)you are (DSH)", "replacement":"Agent $1"},
+        "text":"You are DSH\nKeep this"
+    });
+    let response = app(fixture.state())
+        .oneshot(request(
+            Method::POST,
+            "/api/admin/settings/prompt-rewrite/preview",
+            Some(body.clone()),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response_json(response).await["data"],
+        json!({"matched":true,"output":"Agent DSH\nKeep this"})
+    );
+    body["rule"]["pattern"] = json!("[");
+    let response = app(fixture.state())
+        .oneshot(request(
+            Method::POST,
+            "/api/admin/settings/prompt-rewrite/preview",
+            Some(body.clone()),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let mut update = update_body();
+    update["promptRewriteRules"] = json!([body["rule"].clone()]);
+    let response = app(fixture.state())
+        .oneshot(request(
+            Method::POST,
+            "/api/admin/settings/update",
+            Some(update),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
 
 #[test]

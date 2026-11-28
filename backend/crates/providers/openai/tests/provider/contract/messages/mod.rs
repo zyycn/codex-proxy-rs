@@ -393,10 +393,11 @@ async fn chat_service_tiers_follow_the_selected_responses_upstream() {
 async fn custom_messages_count_locally_without_billable_usage() {
     let rules = gateway_core::settings::prompt_rewrite::CompiledPromptRewrite::new(
         serde_json::from_value(
-            json!([{"name":"客户端规则","pattern":"repeated prefix", "replacement":""}]),
+            json!([{"name":"客户端规则","matchMode":"regex", "pattern":r"repeated\s+prefix", "replacement":""}]),
         )
         .unwrap(),
     )
+    .unwrap()
     .for_provider(&ProviderKind::new("openai").unwrap());
     let mut baseline = None;
     for (source, configured, system) in [

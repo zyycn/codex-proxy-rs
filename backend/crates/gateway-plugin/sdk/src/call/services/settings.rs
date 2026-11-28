@@ -58,13 +58,31 @@ pub enum AccountErrorOperator {
     Contains,
 }
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PromptRewriteRule {
     pub name: String,
     #[serde(default)]
     pub providers: BTreeSet<String>,
+    pub match_mode: PromptMatchMode,
     pub pattern: String,
     pub replacement: String,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptMatchMode {
+    Prefix,
+    Regex,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PromptRewritePreviewRequest {
+    pub rule: PromptRewriteRule,
+    pub text: String,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct PromptRewritePreviewResult {
+    pub matched: bool,
+    pub output: String,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -359,6 +377,12 @@ impl Operation for Load {
     const NAME: &'static str = "settings.load";
     type Input = ();
     type Output = RuntimeSettings;
+}
+pub struct PreviewPromptRewrite;
+impl Operation for PreviewPromptRewrite {
+    const NAME: &'static str = "settings.preview_prompt_rewrite";
+    type Input = PromptRewritePreviewRequest;
+    type Output = PromptRewritePreviewResult;
 }
 pub struct PreviewPrivacyPolicy;
 impl Operation for PreviewPrivacyPolicy {

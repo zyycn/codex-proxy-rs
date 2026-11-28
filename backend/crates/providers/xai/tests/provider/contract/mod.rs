@@ -2868,10 +2868,11 @@ async fn configured_request_profile_reaches_inference_headers() {
         .with_prompt_rewrite_rules(
             gateway_core::settings::prompt_rewrite::CompiledPromptRewrite::new(
                 serde_json::from_value(
-                    json!([{"name":"客户端规则","pattern":"Old", "replacement":"Updated"}]),
+                    json!([{"name":"客户端规则","matchMode":"regex", "pattern":"(?i)Old", "replacement":"Updated"}]),
                 )
                 .unwrap(),
             )
+            .unwrap()
             .for_provider(&ProviderKind::new("xai").unwrap()),
         ),
         NonZeroU32::new(1).unwrap(),

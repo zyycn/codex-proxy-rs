@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import type { PromptRewriteRule } from '@/api'
-import { ZButton, ZDialog, ZForm, ZFormItem, ZInput, ZTextarea } from '@codex-proxy/ui'
-import { Layers, LayoutGrid } from '@lucide/vue'
-import { computed, ref, useId, useTemplateRef, watch } from 'vue'
+import type { PromptRewritePreviewResult, PromptRewriteRule } from '@/api'
+import { ZButton, ZDialog, ZForm, ZFormItem, ZIconButton, ZInput, ZPopover, ZSegmented, ZTextarea } from '@codex-proxy/ui'
+import { CircleAlert, Layers, LayoutGrid } from '@lucide/vue'
+import { computed, ref, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { previewPromptRewrite } from '@/api'
 import ProviderSelect from '@/components/ProviderSelect.vue'
+import { useRequestState } from '@/composables/useRequestState'
 import { formatProviderLabel, isBuiltinProvider } from '@/providers/catalog'
 
 const props = defineProps<{ rule?: PromptRewriteRule, disabled: boolean }>()
@@ -16,9 +18,28 @@ const formRef = useTemplateRef<InstanceType<typeof ZForm>>('formElement')
 const draft = ref<PromptRewriteRule>({
   name: '',
   providers: [],
+  matchMode: 'prefix',
   pattern: '',
   replacement: '',
 })
+const sample = ref('')
+const testOpen = ref(false)
+const preview = shallowRef<PromptRewritePreviewResult>()
+const requestState = useRequestState()
+const { loading } = requestState
+const modes = computed(() => [
+  {
+    value: 'prefix',
+    label: t('settings.promptRewrite.prefixMode'),
+  },
+  {
+    value: 'regex',
+    label: t('settings.promptRewrite.regexMode'),
+  },
+])
+const patternLabel = computed(() => draft.value.matchMode === 'regex'
+  ? t('settings.promptRewrite.regexPattern')
+  : t('settings.promptRewrite.matchPrefix'))
 const leadingOptions = computed(() => {
   const all = {
     value: '',
@@ -46,15 +67,48 @@ watch(open, (value) => {
       providers: [
         ...(props.rule?.providers ?? []),
       ],
+      matchMode: props.rule?.matchMode ?? 'prefix',
       pattern: props.rule?.pattern ?? '',
       replacement: props.rule?.replacement ?? '',
     }
+    sample.value = ''
+    testOpen.value = false
     formRef.value?.clearValidate()
   }
 }, { immediate: true })
 
+watch([
+  draft,
+  sample,
+  open,
+  () => props.disabled,
+], () => {
+  requestState.invalidate()
+  preview.value = undefined
+}, { deep: true, flush: 'sync' })
+
+async function checkRule(showResult: boolean) {
+  if (props.disabled || loading.value || !open.value)
+    return false
+  const id = requestState.start()
+  try {
+    if (!await formRef.value?.validate().catch(() => false) || !requestState.isCurrent(id))
+      return false
+    if (!showResult && (draft.value.matchMode === 'prefix' || preview.value))
+      return true
+    const result = await previewPromptRewrite(draft.value, showResult ? sample.value : '', { signal: requestState.signal })
+    if (!requestState.isCurrent(id))
+      return false
+    if (showResult)
+      preview.value = result
+    return true
+  }
+  catch { return false }
+  finally { requestState.finish(id) }
+}
+
 async function confirm() {
-  if (props.disabled || !await formRef.value?.validate().catch(() => false) || !open.value)
+  if (loading.value || !await checkRule(false))
     return
   emit('confirm', {
     ...draft.value,
@@ -77,20 +131,73 @@ async function confirm() {
           @update:model-value="draft.providers = $event ? [$event] : []"
         />
       </ZFormItem>
+      <ZFormItem :label="t('settings.promptRewrite.matchMode')">
+        <template #label-extra>
+          <ZPopover class="-my-1" trigger="hover-click" placement="top-start">
+            <template #reference="{ open: helpOpen }">
+              <ZIconButton variant="link" :aria-label="t('settings.promptRewrite.matchHelp')" :aria-expanded="helpOpen" class="size-6!">
+                <CircleAlert class="size-3.5" aria-hidden="true" />
+              </ZIconButton>
+            </template>
+            <div class="max-w-80 space-y-3 px-3 py-2 text-z-sm leading-relaxed text-z-text-secondary">
+              <div>
+                <p class="font-medium text-z-text-primary">
+                  {{ t('settings.promptRewrite.prefixMode') }}
+                </p>
+                <p>{{ t('settings.promptRewrite.prefixHelp') }}</p>
+              </div>
+              <div>
+                <p class="font-medium text-z-text-primary">
+                  {{ t('settings.promptRewrite.regexMode') }}
+                </p>
+                <p>{{ t('settings.promptRewrite.regexHelp') }}</p>
+                <p>{{ t('settings.promptRewrite.captureHelp') }}</p>
+                <p>{{ t('settings.promptRewrite.regexLimits') }}</p>
+              </div>
+              <div>
+                <p>{{ t('settings.promptRewrite.replacementHelp') }}</p>
+                <p>{{ t('settings.promptRewrite.testHelp') }}</p>
+              </div>
+            </div>
+          </ZPopover>
+        </template>
+        <ZSegmented v-model="draft.matchMode" :options="modes" :aria-label="t('settings.promptRewrite.matchMode')" :disabled="disabled" />
+      </ZFormItem>
       <div class="grid min-w-0 gap-4 sm:grid-cols-2">
-        <ZFormItem :label="t('settings.promptRewrite.matchPrefix')" prop="pattern" :show-message="false" :rules="{ required: true, message: t('settings.promptRewrite.required') }" required>
-          <ZTextarea v-model="draft.pattern" :aria-label="t('settings.promptRewrite.matchPrefix')" :disabled="disabled" :rows="8" resize="vertical" />
+        <ZFormItem :label="patternLabel" prop="pattern" :show-message="false" :rules="{ required: true, message: t('settings.promptRewrite.required') }" required>
+          <ZTextarea v-model="draft.pattern" :aria-label="patternLabel" :disabled="disabled" :rows="4" resize="vertical" />
         </ZFormItem>
         <ZFormItem :label="t('settings.promptRewrite.replacement')">
-          <ZTextarea v-model="draft.replacement" :aria-label="t('settings.promptRewrite.replacement')" :disabled="disabled" :rows="8" resize="vertical" />
+          <ZTextarea v-model="draft.replacement" :aria-label="t('settings.promptRewrite.replacement')" :disabled="disabled" :rows="4" resize="vertical" />
         </ZFormItem>
       </div>
+      <details :open="testOpen" class="text-z-sm text-z-text-secondary" @toggle="testOpen = ($event.target as HTMLDetailsElement).open">
+        <summary class="cursor-pointer font-medium">
+          {{ t('settings.promptRewrite.testRule') }}
+        </summary>
+        <div class="mt-4">
+          <ZFormItem :label="t('settings.promptRewrite.sample')">
+            <ZTextarea v-model="sample" :aria-label="t('settings.promptRewrite.sample')" :disabled="disabled" :rows="3" resize="vertical" />
+          </ZFormItem>
+          <ZFormItem v-if="preview" :label="t('settings.promptRewrite.result')">
+            <template #label-extra>
+              <span role="status" class="text-z-sm text-z-text-tertiary">
+                {{ preview.matched ? t('settings.promptRewrite.matched') : t('settings.promptRewrite.unmatched') }}
+              </span>
+            </template>
+            <ZTextarea :model-value="preview.output" :aria-label="t('settings.promptRewrite.result')" :rows="3" readonly resize="vertical" />
+          </ZFormItem>
+        </div>
+      </details>
     </ZForm>
     <template #footer>
+      <ZButton v-if="testOpen" class="mr-auto" :disabled="disabled || loading" @click="checkRule(true)">
+        {{ t('settings.promptRewrite.test') }}
+      </ZButton>
       <ZButton @click="open = false">
         {{ t('common.actions.cancel') }}
       </ZButton>
-      <ZButton native-type="submit" :form="formId" type="primary" :disabled="disabled">
+      <ZButton native-type="submit" :form="formId" type="primary" :disabled="disabled || loading">
         {{ t('common.actions.confirm') }}
       </ZButton>
     </template>

@@ -1838,7 +1838,7 @@ fn prompt_rules_are_selected_once_by_upstream_and_keep_global_order() {
     let xai = ProviderKind::new("xai").unwrap();
     let scoped = |targets, prefix| {
         serde_json::from_value(
-            serde_json::json!({"name": "客户端身份", "providers": targets, "pattern": prefix, "replacement": ""}),
+            serde_json::json!({"name": "客户端身份", "providers": targets, "matchMode":"prefix", "pattern": prefix, "replacement": ""}),
         )
         .unwrap()
     };
@@ -1871,6 +1871,20 @@ fn prompt_rules_are_selected_once_by_upstream_and_keep_global_order() {
     assert_eq!(
         global.replace_prefix("shared second").as_deref(),
         Some("ared second")
+    );
+}
+
+#[test]
+fn prompt_rewrite_invalid_regex_cannot_replace_a_working_snapshot() {
+    let snapshot = super::snapshot();
+    let rules = serde_json::from_value(serde_json::json!([{
+        "name":"DSH", "matchMode":"regex", "pattern":"[", "replacement":""
+    }]))
+    .unwrap();
+    assert!(
+        snapshot
+            .with_settings(&snapshot.settings().clone().with_prompt_rewrite_rules(rules))
+            .is_err()
     );
 }
 

@@ -22,6 +22,17 @@ use super::{map_store_error, publish_committed};
 /// API 消费的 Runtime settings 管理服务
 #[async_trait]
 pub trait SettingsService: Send + Sync {
+    async fn preview_prompt_rewrite(
+        &self,
+        request: gateway_core::settings::prompt_rewrite::PromptRewritePreviewRequest,
+    ) -> Result<gateway_core::settings::prompt_rewrite::PromptRewritePreviewResult, AdminError>
+    {
+        request
+            .rule
+            .preview(&request.text)
+            .map_err(|_| AdminError::invalid("正则表达式无效或超出编译大小限制"))
+    }
+
     async fn preview_privacy_policy(
         &self,
         _request: gateway_core::settings::privacy::PrivacyPreviewRequest,
@@ -117,6 +128,7 @@ fn validate_settings(command: &ReplaceRuntimeSettings) -> Result<(), AdminError>
     )
     .map_err(|_| AdminError::invalid("运行时设置不满足约束"))?;
     command.values.validate().map_err(|field| match field {
+        "prompt_rewrite_rules" => AdminError::invalid("正则表达式无效或超出编译大小限制"),
         "openai_websocket_pool.fast_path_budget_ms" => {
             AdminError::invalid("WS 建连等待时间须为 1–15000 毫秒")
         }

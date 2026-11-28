@@ -56,7 +56,8 @@ impl VisitMut for WireTypes {
             }
             let last = path.path.segments.last().unwrap().clone();
             *ty = match last.ident.to_string().as_str() {
-                "DateTime" | "Tz" | "TokenPrice" | "AdminApiKey" | "ProviderKind" => {
+                "DateTime" | "Tz" | "TokenPrice" | "AdminApiKey" | "ProviderKind"
+                | "PromptPattern" => {
                     parse_quote!(String)
                 }
                 "Value" => parse_quote!(serde_json::Value),
@@ -83,6 +84,8 @@ fn contract_type(mut item: Item, name: &str) -> Item {
                     | "AdminApiKeyMutation"
                     | "RegeneratedAdminApiKey"
                     | "PromptRewriteRule"
+                    | "PromptRewritePreviewRequest"
+                    | "PromptRewritePreviewResult"
                     | "CodexPrivacyPolicy"
                     | "PrivacyRule"
                     | "PrivacyStep"
@@ -239,7 +242,12 @@ fn sdk_settings_contract_matches_host_declarations() {
         ),
         (
             "../gateway-core/src/settings/prompt_rewrite.rs",
-            &["PromptRewriteRule"][..],
+            &[
+                "PromptRewriteRule",
+                "PromptMatchMode",
+                "PromptRewritePreviewRequest",
+                "PromptRewritePreviewResult",
+            ][..],
         ),
         (
             "../gateway-core/src/settings/websocket.rs",

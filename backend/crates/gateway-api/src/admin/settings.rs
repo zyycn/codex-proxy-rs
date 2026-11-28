@@ -285,6 +285,10 @@ where
         )
         .route("/api/admin/settings/update", post(update_settings::<S>))
         .route(
+            "/api/admin/settings/prompt-rewrite/preview",
+            post(preview_prompt_rewrite::<S>),
+        )
+        .route(
             "/api/admin/settings/client-downloads/codex-desktop/windows",
             get(codex_desktop_windows_downloads::<S>),
         )
@@ -804,6 +808,7 @@ impl From<gateway_admin::model::settings::RuntimeSettingsValues> for RuntimeSett
 
 fn settings_validation_error(field: &'static str) -> WireValidationError {
     WireValidationError::new(match field {
+        "prompt_rewrite_rules" => "promptRewriteRules",
         "account_error_protection" => "accountErrorProtection",
         "account_warmup_enabled" => "accountWarmupEnabled",
         "account_warmup_model" => "accountWarmupModel",
@@ -855,6 +860,28 @@ where
         .admin_services()
         .settings()
         .preview_privacy_policy(request)
+        .await
+        .map_err(map_service_error)?;
+    Ok(AdminResponse::new(
+        StatusCode::OK,
+        AdminEnvelope::ok(result),
+    ))
+}
+
+async fn preview_prompt_rewrite<S>(
+    State(state): State<S>,
+    _auth: AdminAuth,
+    AdminJson(request): AdminJson<
+        gateway_core::settings::prompt_rewrite::PromptRewritePreviewRequest,
+    >,
+) -> Result<impl IntoResponse, AdminError>
+where
+    S: SessionState + Send + Sync,
+{
+    let result = state
+        .admin_services()
+        .settings()
+        .preview_prompt_rewrite(request)
         .await
         .map_err(map_service_error)?;
     Ok(AdminResponse::new(

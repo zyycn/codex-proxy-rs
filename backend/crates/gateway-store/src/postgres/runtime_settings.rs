@@ -135,6 +135,7 @@ impl RuntimeSettingsRepository for PgRuntimeSettingsRepository {
         &self,
         update: RuntimeSettingsUpdate,
     ) -> StoreResult<Revision> {
+        update.validate()?;
         let mut transaction = self
             .pool
             .begin()
@@ -378,7 +379,6 @@ pub(crate) async fn update_runtime_settings_in_transaction(
     transaction: &mut Transaction<'_, Postgres>,
     update: &RuntimeSettingsUpdate,
 ) -> StoreResult<Revision> {
-    update.validate()?;
     let previous_reset_settings: (i32, Option<i32>, bool) = sqlx::query_as(
         "select reset_credit_lead_minutes, reset_credit_max_weekly_remaining_percent, reset_credit_on_low_weekly_quota from runtime_settings where id = 1 for update",
     )

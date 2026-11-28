@@ -733,10 +733,11 @@ async fn chat_direct_genai_keeps_json_sse_usage_and_releases_the_native_lease() 
         .with_prompt_rewrite_rules(if streaming {
             gateway_core::settings::prompt_rewrite::CompiledPromptRewrite::new(
                 serde_json::from_value(
-                    json!([{"name":"客户端规则","pattern":"Preserve","replacement":"Apply"}]),
+                    json!([{"name":"客户端规则","matchMode":"regex", "pattern":"(?i)Preserve","replacement":"Apply"}]),
                 )
                 .unwrap(),
             )
+            .unwrap()
             .for_provider(&ProviderKind::new("antigravity").unwrap())
         } else {
             None

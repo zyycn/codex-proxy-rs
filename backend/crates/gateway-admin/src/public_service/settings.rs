@@ -26,6 +26,13 @@ pub(super) fn register(
     }
     register!(Load, load, (), ());
     register!(
+        PreviewPromptRewrite,
+        preview_prompt_rewrite,
+        gateway_core::settings::prompt_rewrite::PromptRewritePreviewRequest,
+        request,
+        request
+    );
+    register!(
         PreviewPrivacyPolicy,
         preview_privacy_policy,
         gateway_core::settings::privacy::PrivacyPreviewRequest,

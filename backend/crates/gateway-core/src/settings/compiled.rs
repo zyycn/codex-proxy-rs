@@ -45,12 +45,14 @@ impl CompiledSettings {
             .filter(|prior| prior.values.prompt_rewrite_rules == settings.prompt_rewrite_rules)
             .map_or_else(
                 || {
-                    std::sync::Arc::new(super::prompt_rewrite::CompiledPromptRewrite::new(
-                        std::sync::Arc::clone(&settings.prompt_rewrite_rules),
+                    super::prompt_rewrite::CompiledPromptRewrite::new(std::sync::Arc::clone(
+                        &settings.prompt_rewrite_rules,
                     ))
+                    .map(std::sync::Arc::new)
+                    .map_err(|_| InvalidSettings)
                 },
-                |prior| prior.prompt_rewrite.clone(),
-            );
+                |prior| Ok(prior.prompt_rewrite.clone()),
+            )?;
         let account_error_protection = previous
             .filter(|previous| {
                 previous.values.account_error_protection == settings.account_error_protection

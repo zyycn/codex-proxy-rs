@@ -24,6 +24,7 @@ http = "1.5.0"
 http-body-util = "0.1.5"
 futures-timer = "3.0.3"
 gateway-protocol = { path = "../gateway-protocol" }
+regex-automata = "0.4.19"
 serde = { version = "1.0.228", features = ["derive", "rc"] }
 serde_json = { version = "1.0.150", features = ["arbitrary_precision", "preserve_order"] }
 sha2 = "0.11.0"

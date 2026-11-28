@@ -446,10 +446,11 @@ fn unmatched_prompt_prefixes_do_not_allocate_for_large_histories() {
     let body = body.as_object().unwrap();
     let rules = CompiledPromptRewrite::new(
         serde_json::from_value(json!([{
-            "name":"客户端身份", "pattern":"Unknown", "replacement":"Changed"
+            "name":"客户端身份", "matchMode":"prefix", "pattern":"Unknown", "replacement":"Changed"
         }]))
         .unwrap(),
     )
+    .unwrap()
     .for_provider(&ProviderKind::new("openai").unwrap())
     .unwrap();
     let stats = allocation_counter::measure(|| {
