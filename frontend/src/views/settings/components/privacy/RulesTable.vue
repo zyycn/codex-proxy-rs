@@ -129,7 +129,7 @@ const columns = computed(() => (defineTableColumns<PrivacyRule>([
     <p class="sr-only" role="status" aria-live="polite">
       {{ announcement }}
     </p>
-    <ZTable :columns="columns" :data="rules" size="small" class="[&_tbody>tr>td:last-child]:pr-2!" :empty-text="t('settings.privacy.rules.noRulesYetAddOneOrStart')">
+    <ZTable :columns="columns" :data="rules" size="small" :empty-text="t('settings.privacy.rules.noRulesYetAddOneOrStart')">
       <template #enabled="{ row }">
         <div class="flex items-center justify-center">
           <ZSwitch :disabled="disabled" :model-value="row.enabled" :aria-label="t('settings.privacy.rules.enableRule', { name: row.name })" @update:model-value="emit('toggle', row, $event)" />

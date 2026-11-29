@@ -304,6 +304,7 @@ const {
 
             <template #provider="{ row }">
               <ProviderIconGroup
+                class="[&_svg]:size-3.25"
                 :platform-icon="row.platformIcon" :provider="row.provider"
                 :authentication-kind="row.authenticationKind"
               />
