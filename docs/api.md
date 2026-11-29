@@ -732,14 +732,14 @@ WebSocket 在交付业务事件前合成的错误保留已确认的失败状态�
 
 ### 模型目录
 
-携带 `anthropic-version` 或 `x-api-key` 请求头时，`GET /v1/models` 返回 Messages 模型目录：
+携带 `anthropic-version` 请求头时，`GET /v1/models` 返回 Messages 模型目录：
 `{ data, first_id, last_id, has_more }`，单条模型使用 `type: "model"`、`id`、`display_name` 和 `created_at`
 列表与详情只展示当前 Key 的账号能通过 Messages 调用的模型及其别名。未知发布日期使用 Unix epoch，未知能力和 Token 上限为 null
 
 该格式支持 `after_id`、`before_id` 游标和 `limit`，默认每页 20 条，范围 1–1000；未知游标或无效限制返回 400
 `GET /v1/models/{model_id}` 使用同一显式协议头选择格式和错误合同，不根据 User-Agent 猜测协议
 
-使用 Bearer Key 并省略上述协议头时，`GET /v1/models` 返回 OpenAI 兼容列表 `{"object": "list", "data": [...]}`。混合分组得到当前 Key 可见的各平台模型并集，同名 ID 只出现一次。
+未携带 `anthropic-version` 时，`GET /v1/models` 返回 OpenAI 兼容列表 `{"object": "list", "data": [...]}`。`Authorization` 和 `x-api-key` 仅用于鉴权，不选择目录协议。混合分组得到当前 Key 可见的各平台模型并集，同名 ID 只出现一次。
 携带非空 `client_version` 查询参数时，返回 Codex 专用目录 `{"models": [...]}`
 
 OpenAI Provider 使用后台按账号发现的目录，客户端版本只选择输出格式。目录完整保留每个原生模型 JSON 对象，包括
