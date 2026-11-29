@@ -140,12 +140,10 @@ export const errorReasonLabels = computed<Record<AccountErrorReason, string>>(()
 }))
 
 export function visibleSummaryQuotaWindows(windows: AccountQuotaWindow[]) {
-  const known = [...windows]
-    .filter(window => window.group !== 'other')
-    .sort(compareQuotaWindows)
+  const known = windows.filter(window => window.group !== 'other')
   return known.length > 0
-    ? known
-    : [...windows].sort(compareQuotaWindows)
+    ? known.sort(compareQuotaWindows)
+    : orderedPanelQuotaWindows(windows)
 }
 
 export function orderedPanelQuotaWindows(windows: AccountQuotaWindow[]) {

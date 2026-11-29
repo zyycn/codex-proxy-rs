@@ -42,7 +42,7 @@ const routeClusters: readonly RouteCluster[] = [
 </script>
 
 <template>
-  <div class="pointer-events-none absolute inset-0 z-[-1] overflow-hidden">
+  <div aria-hidden="true" class="pointer-events-none absolute inset-0 z-[-1] overflow-hidden">
     <div class="login-bg-base" />
     <div class="login-bg-grid" />
     <div class="login-bg-striations" />

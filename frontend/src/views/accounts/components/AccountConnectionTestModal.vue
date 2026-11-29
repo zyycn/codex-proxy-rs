@@ -114,7 +114,7 @@ function connectionLogClass(tone: string) {
             <component
               :is="statusView.icon"
               class="size-5"
-              :class="[statusView.iconClass, status === 'running' ? 'animate-pulse' : '']"
+              :class="[statusView.iconClass, status === 'running' && 'motion-safe:animate-pulse']"
             />
           </span>
           <div class="min-w-0">

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ZButton, ZCard, ZInput, ZMotionIcon, ZSegmented } from '@codex-proxy/ui'
+import { ZButton, ZCard, ZFormItem, ZInput, ZMotionIcon, ZSegmented } from '@codex-proxy/ui'
 
 import { KeyRound, Mail, ShieldCheck } from '@lucide/vue'
 
@@ -86,7 +86,7 @@ const submitLabel = computed(() => {
       />
     </header>
 
-    <section class="grid min-h-18 min-w-0 content-start gap-4" aria-labelledby="login-title">
+    <section class="-mbe-1.5 grid min-h-18 min-w-0 content-start gap-4" aria-labelledby="login-title">
       <h1
         id="login-title"
         class="m-0 text-[34px] leading-[1.02] font-semibold text-(--z-login-title-color) max-[560px]:text-[30px]"
@@ -98,14 +98,12 @@ const submitLabel = computed(() => {
       </p>
     </section>
 
-    <div class="grid gap-3">
+    <div class="grid gap-3 [&_label]:leading-[1.1] [&_label]:font-bold [&_label]:text-(--z-login-label-color)">
       <template v-if="!isKeyRealm">
-        <div class="grid min-w-0 gap-2">
-          <span id="admin-username-label" class="text-z leading-[1.1] font-bold text-(--z-login-label-color)">{{ t('auth.username') }}</span>
+        <ZFormItem :label="t('auth.username')">
           <ZInput
             v-model="username"
             name="username"
-            :aria-label="t('auth.username')"
             :placeholder="t('auth.usernamePlaceholder')"
             autocomplete="username"
           >
@@ -113,10 +111,9 @@ const submitLabel = computed(() => {
               <Mail :size="17" />
             </template>
           </ZInput>
-        </div>
+        </ZFormItem>
 
-        <div class="grid min-w-0 gap-2">
-          <span class="text-z leading-[1.1] font-bold text-(--z-login-label-color)">{{ t('auth.password') }}</span>
+        <ZFormItem :label="t('auth.password')">
           <ZInput
             v-model="password"
             name="password"
@@ -129,16 +126,15 @@ const submitLabel = computed(() => {
               <KeyRound :size="17" />
             </template>
           </ZInput>
-        </div>
+        </ZFormItem>
       </template>
 
-      <div v-else class="grid min-w-0 gap-2">
-        <span id="client-api-key-label" class="text-z leading-[1.1] font-bold text-(--z-login-label-color)">{{ t('auth.apiKey') }}</span>
+      <ZFormItem v-else :label="t('auth.apiKey')">
         <ZInput
           id="client-api-key"
           v-model="apiKey"
           name="apiKey"
-          aria-labelledby="client-api-key-label"
+          :aria-label="t('auth.apiKey')"
           :placeholder="t('auth.apiKeyPlaceholder')"
           show-password
           autocomplete="off"
@@ -149,7 +145,7 @@ const submitLabel = computed(() => {
             <KeyRound :size="17" />
           </template>
         </ZInput>
-      </div>
+      </ZFormItem>
       <div class="min-w-0">
         <ZButton
           type="primary"
