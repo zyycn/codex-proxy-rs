@@ -60,6 +60,7 @@ export interface AccountConnectionUpdate {
 }
 
 interface AccountUpdateParam {
+  platformIcon?: string
   connection?: AccountConnectionUpdate
   outboundProxyId?: string
   accountId: string

@@ -19,7 +19,6 @@
       "toggleWebSocket": "Switch WebSocket configuration",
       "fullApiKeyNotAvailable": "Full API key not available",
       "title": "Use API key",
-      "os": "Operating system",
       "importTo": "Import",
       "selectImportTool": "Choose a tool to import into",
       "ccSwitchDescription": "Manage AI client configurations",

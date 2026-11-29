@@ -2,29 +2,22 @@
 import type { DashboardAccountUsage } from '@/api'
 
 import { computed } from 'vue'
-import { useI18n } from 'vue-i18n'
 
 import AccountPlanBadge from '@/components/account-plan-badge/index.vue'
-import { authenticationIcon, formatAuthenticationLabel, formatProviderLabel, providerIcon } from '@/providers/catalog'
+import { accountPlatform, authenticationIcon, formatAuthenticationLabel } from '@/providers/catalog'
 import { stablePresetVisualToneClass } from '@/utils/color'
 
 const props = defineProps<{
   account: DashboardAccountUsage
 }>()
 
-const { t } = useI18n({ useScope: 'global' })
-
 const email = computed(() => props.account.email?.trim() || String(props.account.id))
 const displayTitle = computed(() => email.value.split('@')[0] || email.value)
 const secondaryText = computed(() => props.account.authenticationKind === 'api_key'
   ? props.account.notes
   : email.value)
-const normalizedProvider = computed(() => props.account.provider?.trim().toLowerCase() || '')
-const providerIconComponent = computed(() => normalizedProvider.value
-  ? providerIcon(normalizedProvider.value)
-  : undefined)
+const platform = computed(() => accountPlatform(props.account))
 const authenticationIconComponent = computed(() => authenticationIcon(props.account.authenticationKind))
-const providerLabel = computed(() => formatProviderLabel(props.account.provider, t('common.providers.unknown')))
 
 const authenticationLabel = computed(() => formatAuthenticationLabel(props.account.authenticationKind))
 
@@ -39,11 +32,11 @@ const avatarToneClass = computed(() =>
       <span
         class="inline-flex size-9 items-center justify-center rounded-lg shadow-z-tertiary"
         :class="avatarToneClass"
-        :title="providerLabel"
+        :title="platform.label"
       >
-        <component :is="providerIconComponent" v-if="providerIconComponent" class="size-3.5" />
+        <component :is="platform.icon" v-if="platform.icon" class="size-3.5" />
         <span v-else class="text-z-xs font-heavy">?</span>
-        <span class="sr-only">{{ providerLabel }}</span>
+        <span class="sr-only">{{ platform.label }}</span>
       </span>
 
       <span

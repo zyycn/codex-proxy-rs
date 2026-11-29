@@ -542,7 +542,7 @@ impl ProxyStore for PgProxyRepository {
             })
         })?;
         let mut items = sqlx::query(
-            "select id, name, email, provider_kind, authentication_kind, plan_type, enabled from provider_accounts
+            "select id, name, email, provider_kind, authentication_kind, plan_type, enabled, a.platform_icon as platform_icon from provider_accounts a
              where outbound_proxy_id = $1 and (strpos(lower(name), lower($2)) > 0
                  or strpos(lower(coalesce(email, '')), lower($2)) > 0)
              order by name, id limit $3 offset $4",
@@ -557,6 +557,7 @@ impl ProxyStore for PgProxyRepository {
         .into_iter()
         .map(|row| {
             Ok(ProxyAccountRef {
+                platform_icon: row.try_get("platform_icon").map_err(|source| invalid().with_source(source))?,
                 upstream: None,
                 id: row.try_get("id").map_err(|source| invalid().with_source(source))?,
                 name: row.try_get("name").map_err(|source| invalid().with_source(source))?,

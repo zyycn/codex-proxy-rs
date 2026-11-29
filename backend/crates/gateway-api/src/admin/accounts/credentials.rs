@@ -2,6 +2,25 @@
 
 use super::*;
 
+pub(super) async fn validate_platform_icons(
+    state: &impl crate::SessionState,
+    names: &[&str],
+) -> Result<(), AdminError> {
+    if names.iter().any(|name| !name.is_empty()) {
+        let catalog = state
+            .platform_icon_names()
+            .await
+            .map_err(|_| AdminError::service_unavailable())?;
+        if names
+            .iter()
+            .any(|&name| !name.is_empty() && !catalog.contains(name))
+        {
+            return Err(map_wire_error(WireValidationError::new("platformIcon")));
+        }
+    }
+    Ok(())
+}
+
 fn validate_account_notes(notes: Option<&str>) -> Result<(), WireValidationError> {
     if notes.is_some_and(|notes| {
         notes.chars().count() > 500
@@ -22,6 +41,8 @@ fn parse_provider(value: &str) -> Result<ProviderKind, WireValidationError> {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccountImportSettingsRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub platform_icon: Option<String>,
     pub name: Option<String>,
     pub notes: Option<String>,
     pub enabled: bool,
@@ -52,6 +73,7 @@ impl AccountImportSettingsRequest {
                 .name
                 .map(|name| name.trim().to_owned())
                 .filter(|name| !name.is_empty()),
+            platform_icon: self.platform_icon,
             notes: self.notes,
             enabled: self.enabled,
             concurrency_limit: parse_concurrency_limit(self.concurrency_limit)?,
@@ -213,6 +235,7 @@ fn validate_authorization_flow(
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateAccountRequest {
+    pub platform_icon: Option<String>,
     pub connection: Option<AccountConnectionUpdateRequest>,
     pub outbound_proxy_id: Option<String>,
     pub account_id: String,
@@ -253,6 +276,7 @@ impl UpdateAccountRequest {
             outbound_proxy: super::wire::proxy_selection(self.outbound_proxy_id)?,
             account_id: self.account_id,
             name: self.name.map(|name| name.trim().to_owned()),
+            platform_icon: self.platform_icon,
             notes: self.notes,
             enabled: self.enabled,
             concurrency_limit: parse_concurrency_limit(self.concurrency_limit)?,

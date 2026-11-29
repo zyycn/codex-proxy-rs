@@ -1,12 +1,13 @@
 import type { Component } from 'vue'
-import { GoogleAntigravity, Key, LinkAlt, Openai, Xai } from '@boxicons/vue'
-import { Fingerprint, Plug } from '@lucide/vue'
+import { Fingerprint, Key, Link as LinkIcon, Plug } from '@lucide/vue'
 import { t } from '@/i18n'
 
+import { platformIcon } from './platformIcons'
+
 const providers = {
-  openai: { label: 'OpenAI', icon: Openai },
-  antigravity: { label: 'Antigravity', icon: GoogleAntigravity },
-  xai: { label: 'xAI', icon: Xai },
+  openai: { label: 'OpenAI', icon: 'OpenAI' },
+  antigravity: { label: 'Antigravity', icon: 'Antigravity' },
+  xai: { label: 'xAI', icon: 'XAI' },
 } as const
 
 export const PROVIDER_IDS = Object.keys(providers) as BuiltinProvider[]
@@ -25,11 +26,29 @@ export function formatProviderLabel(value?: string | null, fallback = '—') {
     : (normalized || fallback)
 }
 
-export function providerIcon(value: string): Component {
+export function providerIconName(value: string) {
   const id = value.trim().toLowerCase()
   return isBuiltinProvider(id)
     ? providers[id].icon
-    : Plug
+    : undefined
+}
+
+export function providerIcon(value: string): Component {
+  const name = providerIconName(value)
+  return (name && platformIcon(name)) || Plug
+}
+
+export function accountPlatform(identity: { provider?: string | null, platformIcon?: string | null }) {
+  const { provider, platformIcon: name } = identity
+  const icon = name && platformIcon(name)
+  if (icon)
+    return { icon, label: name }
+  return {
+    icon: provider?.trim()
+      ? providerIcon(provider)
+      : undefined,
+    label: formatProviderLabel(provider, t('common.providers.unknown')),
+  }
 }
 
 export function formatAuthenticationLabel(value?: string | null) {
@@ -45,7 +64,7 @@ export function formatAuthenticationLabel(value?: string | null) {
 
 export function authenticationIcon(value?: string | null): Component | undefined {
   switch (value?.trim().toLowerCase()) {
-    case 'oauth': return LinkAlt
+    case 'oauth': return LinkIcon
     case 'api_key': return Key
     case undefined:
     case '': return undefined

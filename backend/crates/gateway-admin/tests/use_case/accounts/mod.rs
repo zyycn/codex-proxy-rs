@@ -740,6 +740,7 @@ impl FakeAccountStore {
             last_error_message: account.last_error_message.clone(),
         };
         AccountPageItem {
+            platform_icon: None,
             protection_rules: Vec::new(),
             capacity: gateway_admin::model::accounts::AccountCapacity {
                 used_slots: None,
@@ -1895,6 +1896,7 @@ async fn accounts_update_should_commit_then_release_disabled_account_and_publish
         .update(
             &context("update-request"),
             UpdateAccount {
+                platform_icon: None,
                 name: None,
                 notes: None,
                 model_access: Default::default(),
@@ -1935,6 +1937,7 @@ async fn accounts_update_should_not_notify_provider_when_store_commit_fails() {
         .update(
             &context("update-failure"),
             UpdateAccount {
+                platform_icon: None,
                 name: None,
                 notes: None,
                 model_access: Default::default(),
@@ -4017,6 +4020,7 @@ fn unsupported() -> ProviderAdminError {
 
 pub(super) fn import_settings() -> gateway_admin::model::accounts::AccountImportSettings {
     gateway_admin::model::accounts::AccountImportSettings {
+        platform_icon: None,
         name: None,
         notes: Some("团队备用".to_owned()),
         model_access: Default::default(),

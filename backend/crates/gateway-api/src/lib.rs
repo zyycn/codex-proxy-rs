@@ -216,6 +216,7 @@ pub fn initialize(
         })
     };
     let state = ApiState {
+        platform_icon_catalog: Arc::new(config.asset_directory.join("platform-icons.json")),
         admin,
         data_plane: DataPlaneService::new(execution, lifecycle),
         health: HealthStatus::new(probes, worker_health, diagnostics.clone()),
@@ -337,6 +338,7 @@ pub enum ApiError {
 
 #[derive(Clone)]
 pub(crate) struct ApiState {
+    platform_icon_catalog: Arc<PathBuf>,
     admin: AdminServices,
     data_plane: DataPlaneService,
     health: HealthStatus,
@@ -355,6 +357,11 @@ impl ApiState {
 }
 
 impl SessionState for ApiState {
+    async fn platform_icon_names(&self) -> std::io::Result<std::collections::HashSet<String>> {
+        let bytes = tokio::fs::read(self.platform_icon_catalog.as_ref()).await?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
     fn admin_services(&self) -> &AdminServices {
         &self.admin
     }

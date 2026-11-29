@@ -981,6 +981,7 @@ async fn usage_route_projects_request_facts_and_billing() {
         .lock()
         .expect("usage records")
         .push(UsageListRecord {
+            platform_icon: None,
             provider_account_upstream_peer: None,
             has_upstream_error: false,
             error_code: None,
@@ -1962,6 +1963,7 @@ async fn dashboard_summary_identifies_trend_metrics_and_account_usage_values() {
         .map(|(index, (requests, tokens, last_used_at))| {
             let account_id = format!("acct_metric_{index}");
             DashboardAccountUsage {
+                platform_icon: None,
                 upstream: None,
                 account_id: account_id.clone(),
                 provider_kind: "openai".to_owned(),
@@ -2153,6 +2155,7 @@ async fn dashboard_relative_time_preserves_server_anchor_boundaries_and_deployme
                 provider_accounts: Default::default(),
                 trend: Vec::new(),
                 account_usage: vec![DashboardAccountUsage {
+                    platform_icon: None,
                     upstream: None,
                     account_id: "acct_relative_time".to_owned(),
                     provider_kind: "openai".to_owned(),

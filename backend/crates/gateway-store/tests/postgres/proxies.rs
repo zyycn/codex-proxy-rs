@@ -429,6 +429,7 @@ fn success() -> ProxyTestResult {
 
 fn update(account_id: &str, selection: AccountProxySelection) -> UpdateAccount {
     UpdateAccount {
+        platform_icon: None,
         name: None,
         notes: None,
         model_access: Default::default(),

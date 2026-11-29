@@ -145,6 +145,7 @@ export interface AccountQuotaBucketSettings {
 }
 
 export interface Account {
+  platformIcon?: string | null
   quotaSettings: Record<string, AccountQuotaBucketSettings>
   autoUseQuotaCredits: boolean
   upstream: AccountUpstream | null

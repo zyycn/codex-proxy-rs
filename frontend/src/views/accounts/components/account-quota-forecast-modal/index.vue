@@ -94,7 +94,7 @@ function handleExplanationKeydown(event: KeyboardEvent) {
     <div class="grid grid-cols-1 gap-4 rounded-z-card bg-z-fill-tertiary/70 p-4 [html[data-theme=light]_&]:bg-z-fill-quaternary/70">
       <div class="flex flex-wrap items-center gap-x-4 gap-y-2.5">
         <div class="flex min-w-0 flex-[1_1_12rem] items-center gap-2">
-          <ProviderIconGroup :provider="account.provider" class="shrink-0" />
+          <ProviderIconGroup :platform-icon="account.platformIcon" :provider="account.provider" class="shrink-0" />
           <strong class="min-w-0 truncate text-z font-emphasis text-z-text" :title="accountTitle">{{ accountLabel }}</strong>
           <AccountPlanBadge :upstream="account.upstream" :authentication-kind="account.authenticationKind" :plan-type="account.planType" :plan-type-display="account.planTypeDisplay" size="sm" class="max-w-1/2 shrink-0" />
         </div>

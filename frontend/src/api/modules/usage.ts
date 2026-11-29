@@ -93,6 +93,7 @@ export interface UsageErrorFacts {
 }
 
 export interface UsageListRecord extends UsageErrorFacts {
+  platformIcon?: string | null
   logicalOutcome: string
   clientStatusCode: number | null
   upstreamStatusCode: number | null

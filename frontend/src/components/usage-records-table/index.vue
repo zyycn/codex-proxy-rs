@@ -58,7 +58,7 @@ const { t } = useI18n({ useScope: 'global' })
 
     <template #provider="{ row }">
       <ProviderIconGroup
-        :provider="String(row.provider || '')"
+        :platform-icon="row.platformIcon" :provider="String(row.provider || '')"
         :authentication-kind="row.authenticationKind"
       />
     </template>

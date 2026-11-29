@@ -14,7 +14,9 @@ pub(crate) async fn provider_account_usage(
     }
 
     // 账号卡片先确定有限候选，避免为少量账号聚合整个历史范围
-    let mut statement = QueryBuilder::<Postgres>::new("select pa.* from provider_accounts pa");
+    let mut statement = QueryBuilder::<Postgres>::new(
+        "select pa.*, pa.platform_icon as platform_icon from provider_accounts pa",
+    );
     if let Some(account_ids) = &query.account_ids {
         statement
             .push(" where pa.id=any(")
@@ -85,6 +87,7 @@ pub(crate) async fn provider_account_usage(
             authentication_kind: get(&row, "authentication_kind")?,
             name: get(&row, "name")?,
             email: get(&row, "email")?,
+            platform_icon: get(&row, "platform_icon")?,
             notes: get(&row, "notes")?,
             plan_type: get(&row, "plan_type")?,
             request_count: state.count("completed_request_count"),

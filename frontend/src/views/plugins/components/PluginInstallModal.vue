@@ -13,16 +13,16 @@ import type {
   VerifiedPluginArtifact,
   VerifyRemotePluginRequest,
 } from '@/api'
-import { Github } from '@boxicons/vue'
-
 import { ZButton, ZCheckbox, ZDialog, ZForm, ZFormItem, ZInput, ZSegmented, ZTag } from '@codex-proxy/ui'
+
 import { CheckCircle2, Download, FileArchive, Link, PackageOpen } from '@lucide/vue'
 import { useEventListener, useSessionStorage } from '@vueuse/core'
-
 import { isEqual } from 'es-toolkit'
+
 import { computed, nextTick, reactive, shallowRef, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { notification as ZNotification } from '@/plugins/notification'
+import { platformIcon } from '@/providers/platformIcons'
 import { formatPluginFileSize, normalizePluginRepository, pluginInstallSelectionKey } from '../utils/model'
 import { selectPluginReleaseAsset } from '../utils/updates'
 import PluginAssetPicker from './PluginAssetPicker.vue'
@@ -96,7 +96,11 @@ const modeOptions = computed(() => ([
     icon: FileArchive,
   },
   { label: 'URL', value: 'url', icon: Link },
-  { label: 'GitHub', value: 'github', icon: Github },
+  {
+    label: 'GitHub',
+    value: 'github',
+    icon: platformIcon('Github'),
+  },
 ]))
 const busy = computed(() => submitting.value || props.saving || props.querying || props.verifying || props.savingCredential)
 const connectionForm = computed(() => props.mode === 'url'
@@ -543,7 +547,7 @@ watch(
         <ZFormItem prop="repository" :show-message="Boolean(githubForm.repository.trim())" :label="t('plugins.installation.githubRepository')" required>
           <ZInput v-model="githubForm.repository" :disabled="busy" :aria-label="t('plugins.installation.githubRepository')" :placeholder="t('plugins.installation.repositoryLinkOrOwnerRepo')">
             <template #prefix>
-              <Github class="size-4" />
+              <component :is="platformIcon('Github')" class="size-4" />
             </template>
           </ZInput>
         </ZFormItem>

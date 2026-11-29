@@ -39,6 +39,7 @@ const name = computed({
     <AccountSettingsFields
       v-model:name="name"
       v-model:notes="form.notes"
+      v-model:platform-icon="form.platformIcon"
       v-model:enabled="form.enabled"
       v-model:concurrency-limit="form.concurrencyLimit"
       v-model:weight="form.weight"
@@ -47,6 +48,7 @@ const name = computed({
       v-model:proxy-mode="form.proxyMode"
       v-model:proxy-id="form.proxyId"
       preserve-model-access
+      show-platform-icon
 
       :groups="groups"
       :provider="accountCreateProvider(form)"

@@ -783,6 +783,7 @@ pub struct AccountRequestBucket {
 /// Dashboard 中一个账号的完整用量事实
 #[derive(Debug, Clone, PartialEq)]
 pub struct DashboardAccountUsage {
+    pub platform_icon: Option<String>,
     pub upstream: Option<super::upstream_info::ProviderUpstreamInfo>,
     pub account_id: String,
     pub provider_kind: String,
@@ -890,6 +891,7 @@ impl UsageErrorOrigin {
 /// 使用记录表格的窄读模型
 #[derive(Debug, Clone, PartialEq)]
 pub struct UsageListRecord {
+    pub platform_icon: Option<String>,
     pub outcome: RequestOutcome,
     /// 已保存的上游错误对象含非空字符串 code、type 或 message
     pub has_upstream_error: bool,

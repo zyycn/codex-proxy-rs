@@ -311,6 +311,10 @@ impl ClientDistributionResolver for StaticClientDistribution {
 pub(super) struct AdminTestState(AdminServices);
 
 impl SessionState for AdminTestState {
+    async fn platform_icon_names(&self) -> std::io::Result<std::collections::HashSet<String>> {
+        Ok(["DeepSeek".to_owned()].into())
+    }
+
     fn admin_services(&self) -> &AdminServices {
         &self.0
     }

@@ -276,6 +276,7 @@ pub(crate) fn usage_list_record_view(
         account_id: record.provider_account_ref,
         account_email: record.provider_account_email,
         account_name: record.provider_account_name,
+        platform_icon: record.platform_icon,
         account_notes: record.provider_account_notes,
         account_plan_type: record.provider_account_plan_type,
         account_plan_type_display: record.provider_account_plan_type_display,
@@ -940,6 +941,7 @@ pub(crate) fn dashboard_view(
                 .email
                 .clone()
                 .unwrap_or_else(|| credential.name.clone()),
+            platform_icon: credential.platform_icon,
             notes: credential.notes,
             plan_type: credential.plan_type.clone(),
             plan_type_display: credential

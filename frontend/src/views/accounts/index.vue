@@ -193,6 +193,7 @@ const {
   editingAccount,
   name: editingName,
   notes: editingNotes,
+  platformIcon: editingPlatformIcon,
   schedulingEnabled,
   concurrencyLimit: editingConcurrencyLimit,
   weight: editingWeight,
@@ -303,7 +304,7 @@ const {
 
             <template #provider="{ row }">
               <ProviderIconGroup
-                :provider="row.provider"
+                :platform-icon="row.platformIcon" :provider="row.provider"
                 :authentication-kind="row.authenticationKind"
               />
             </template>
@@ -440,6 +441,7 @@ const {
       v-model="showEditModal"
       v-model:name="editingName"
       v-model:notes="editingNotes"
+      v-model:platform-icon="editingPlatformIcon"
       v-model:enabled="schedulingEnabled"
       v-model:concurrency-limit="editingConcurrencyLimit"
       v-model:weight="editingWeight"

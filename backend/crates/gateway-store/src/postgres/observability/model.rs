@@ -228,6 +228,7 @@ pub use gateway_admin::model::observability::AccountRequestBucket as ProviderAcc
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderAccountUsageObservation {
+    pub platform_icon: Option<String>,
     pub account_id: String,
     pub provider_kind: String,
     pub authentication_kind: String,

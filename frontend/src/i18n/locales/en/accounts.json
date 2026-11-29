@@ -1,5 +1,10 @@
 {
   "accounts": {
+    "platformIcon": {
+      "label": "Account icon",
+      "default": "Default icon",
+      "clear": "Reset to default"
+    },
     "quotaSettings": {
       "badge": "Quota paused",
       "title": "Quota bucket settings",

@@ -772,8 +772,8 @@ impl ClientKeyStore for PgAdminClientKeyStore {
         .ok_or_else(|| admin_store_error(ENTITY, StoreError::NotFound {
             source: None, entity: ENTITY, id: id.as_str().to_owned()
         }))?;
-        let rows: Vec<(String, String, Option<String>, String)> = sqlx::query_as(
-            "select a.id, a.name, a.email, a.provider_kind from provider_accounts a
+        let rows: Vec<(String, String, Option<String>, String, Option<String>)> = sqlx::query_as(
+            "select a.id, a.name, a.email, a.provider_kind, a.platform_icon from provider_accounts a
              where a.id > $1
                and ($2 = '' or strpos(lower(a.name), lower($2)) > 0
                          or strpos(lower(coalesce(a.email, '')), lower($2)) > 0)
@@ -793,12 +793,15 @@ impl ClientKeyStore for PgAdminClientKeyStore {
         let items: Vec<_> = rows
             .into_iter()
             .take(usize::from(PAGE_SIZE))
-            .map(|(id, name, email, provider)| BudgetReferenceAccount {
-                id,
-                name,
-                email,
-                provider,
-            })
+            .map(
+                |(id, name, email, provider, platform_icon)| BudgetReferenceAccount {
+                    platform_icon,
+                    id,
+                    name,
+                    email,
+                    provider,
+                },
+            )
             .collect();
         let next_cursor = items.last().filter(|_| has_more).map(|row| row.id.clone());
         Ok(BudgetReferenceAccountPage { items, next_cursor })

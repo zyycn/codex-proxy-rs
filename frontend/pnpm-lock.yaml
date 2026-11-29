@@ -191,18 +191,18 @@ importers:
 
   .:
     dependencies:
-      '@boxicons/vue':
-        specifier: 1.0.1
-        version: 1.0.1(vue@3.5.46(typescript@6.0.3))
       '@codex-proxy/ui':
-        specifier: github:zyycn/codex-proxy-ui#fac6df11f29f98477f1da6848a04aef211b79a58
-        version: https://codeload.github.com/zyycn/codex-proxy-ui/tar.gz/fac6df11f29f98477f1da6848a04aef211b79a58(axios@1.21.1(debug@4.4.3))(change-case@5.4.4)(jiti@2.7.0)(postcss@8.5.30)(vite@8.3.8(@types/node@26.6.6)(jiti@2.7.0)(yaml@2.9.0))(vue@3.5.46(typescript@6.0.3))(yaml@2.9.0)
+        specifier: github:zyycn/codex-proxy-ui#v0.14.0
+        version: https://codeload.github.com/zyycn/codex-proxy-ui/tar.gz/5754b9b13efd6d7e6d97b7c21e7d67c00c7c32a6(axios@1.21.1(debug@4.4.3))(change-case@5.4.4)(jiti@2.7.0)(postcss@8.5.30)(vite@8.3.8(@types/node@26.6.6)(jiti@2.7.0)(yaml@2.9.0))(vue@3.5.46(typescript@6.0.3))(yaml@2.9.0)
       '@fontsource-variable/inter':
         specifier: ^5.3.0
         version: 5.3.0
       '@fontsource-variable/jetbrains-mono':
         specifier: ^5.3.0
         version: 5.3.0
+      '@lobehub/icons-vue':
+        specifier: 1.2.0
+        version: 1.2.0(vue@3.5.46(typescript@6.0.3))
       '@lucide/vue':
         specifier: ^1.77.0
         version: 1.77.0(vue@3.5.46(typescript@6.0.3))
@@ -437,11 +437,6 @@ packages:
     resolution: {integrity: sha512-c+xgSWboV2pdwXP67BUWDVRHi2BO5Q3KwxyFVs7taVTY+fsK47/L51ZXQoV9rozHJDNHvJ4v4WEsI/IlxV2l2A==}
     engines: {node: ^22.18.0 || >=24.11.0}
 
-  '@boxicons/vue@1.0.1':
-    resolution: {integrity: sha512-eZKXfR0oQTq06MJAEgvGqx1Oi9aLNfqVFdEDY4YWEN3AVf167WY9OH5wMjRDVL1mn3GgplpdmPEIe+Sj7/A3PQ==}
-    peerDependencies:
-      vue: '>=3.0.0'
-
   '@cacheable/memory@2.2.0':
     resolution: {integrity: sha512-CTLKqLItRCEixEAewD3/j9DB3/o96gpTPD4eJ1v+DGOlxZRZncRQkGYqqnAGCscYd6RNeXfGeiuCphsPtqyIfQ==}
 
@@ -456,9 +451,9 @@ packages:
     resolution: {integrity: sha512-dlT1m5e/0yUL0kRNcQn7yGLVThkgbB0Ga/1AmfDDC/8ik6AIiSf2QLQO2zPYvefsHP0aFgxO93cVLCCfDp7kzQ==}
     engines: {node: '>= 20.12.0'}
 
-  '@codex-proxy/ui@https://codeload.github.com/zyycn/codex-proxy-ui/tar.gz/fac6df11f29f98477f1da6848a04aef211b79a58':
-    resolution: {gitHosted: true, integrity: sha512-kDv8MUTu+FsE2e5H3zYZVvJAYvoeXP6Kf1S61swdrlWjk32cPxh3JkDMkAIF3SCCDnypmq8joaF0QLMscN8Eww==, tarball: https://codeload.github.com/zyycn/codex-proxy-ui/tar.gz/fac6df11f29f98477f1da6848a04aef211b79a58}
-    version: 0.13.6
+  '@codex-proxy/ui@https://codeload.github.com/zyycn/codex-proxy-ui/tar.gz/5754b9b13efd6d7e6d97b7c21e7d67c00c7c32a6':
+    resolution: {gitHosted: true, integrity: sha512-eiuhv7/uduqj701lyZEmiSOuZISyRFPsjKAFmsK0cYVASbK3weCSQAuaVAK6fthvVeECtI57jCNG5KTTL+PNpg==, tarball: https://codeload.github.com/zyycn/codex-proxy-ui/tar.gz/5754b9b13efd6d7e6d97b7c21e7d67c00c7c32a6}
+    version: 0.14.0
     engines: {node: '>=24'}
     peerDependencies:
       vite: ^5.0.0 || ^6.0.0 || ^7.0.0 || ^8.0.0
@@ -879,6 +874,11 @@ packages:
 
   '@keyv/serialize@1.1.1':
     resolution: {integrity: sha512-dXn3FZhPv0US+7dtJsIi2R+c7qWYiReoEh5zUntWCf4oSpMNib8FDhSoed6m3QyZdx5hK7iLFkYk3rNxwt8vTA==}
+
+  '@lobehub/icons-vue@1.2.0':
+    resolution: {integrity: sha512-ke6VQK3awjrPlQlf6Ko5SHRjCWYBv70pycwrbV/iNAUg3kfK6NyvmooulDY0PkItbg6W7iqiRjGCwwb0vMfdXQ==}
+    peerDependencies:
+      vue: ^3.5.0
 
   '@lucide/vue@1.77.0':
     resolution: {integrity: sha512-B+okr/d8qC2imLzNPJ5tW8Nf7uKC19DgiOafxU0bOMfLnkd5Tkss4GW640+s5FierTJjgl99LpuO40u+yni0qQ==}
@@ -3562,10 +3562,6 @@ snapshots:
       '@babel/helper-string-parser': 8.0.6
       '@babel/helper-validator-identifier': 8.0.6
 
-  '@boxicons/vue@1.0.1(vue@3.5.46(typescript@6.0.3))':
-    dependencies:
-      vue: 3.5.46(typescript@6.0.3)
-
   '@cacheable/memory@2.2.0':
     dependencies:
       '@cacheable/utils': 2.5.0
@@ -3590,7 +3586,7 @@ snapshots:
       fast-wrap-ansi: 0.2.2
       sisteransi: 1.0.5
 
-  '@codex-proxy/ui@https://codeload.github.com/zyycn/codex-proxy-ui/tar.gz/fac6df11f29f98477f1da6848a04aef211b79a58(axios@1.21.1(debug@4.4.3))(change-case@5.4.4)(jiti@2.7.0)(postcss@8.5.30)(vite@8.3.8(@types/node@26.6.6)(jiti@2.7.0)(yaml@2.9.0))(vue@3.5.46(typescript@6.0.3))(yaml@2.9.0)':
+  '@codex-proxy/ui@https://codeload.github.com/zyycn/codex-proxy-ui/tar.gz/5754b9b13efd6d7e6d97b7c21e7d67c00c7c32a6(axios@1.21.1(debug@4.4.3))(change-case@5.4.4)(jiti@2.7.0)(postcss@8.5.30)(vite@8.3.8(@types/node@26.6.6)(jiti@2.7.0)(yaml@2.9.0))(vue@3.5.46(typescript@6.0.3))(yaml@2.9.0)':
     dependencies:
       '@ant-design/colors': 8.0.1
       '@ant-design/fast-color': 3.0.1
@@ -4013,6 +4009,11 @@ snapshots:
       keyv: 5.6.0
 
   '@keyv/serialize@1.1.1': {}
+
+  '@lobehub/icons-vue@1.2.0(vue@3.5.46(typescript@6.0.3))':
+    dependencies:
+      es-toolkit: 1.53.2
+      vue: 3.5.46(typescript@6.0.3)
 
   '@lucide/vue@1.77.0(vue@3.5.46(typescript@6.0.3))':
     dependencies:

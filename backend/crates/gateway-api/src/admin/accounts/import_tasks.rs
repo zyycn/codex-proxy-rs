@@ -149,6 +149,12 @@ where
     if request.items.is_empty() || request.items.len() > MAX_IMPORT_TASK_ITEMS {
         return Err(map_wire_error(WireValidationError::new("items")));
     }
+    let icons: Vec<_> = request
+        .items
+        .iter()
+        .filter_map(|item| item.settings.as_ref()?.platform_icon.as_deref())
+        .collect();
+    super::credentials::validate_platform_icons(&state, &icons).await?;
     let encoded = serde_json::to_vec(&request.items)
         .map_err(|_| map_wire_error(WireValidationError::new("items")))?;
     let fingerprint = Sha256::digest(&encoded).into();

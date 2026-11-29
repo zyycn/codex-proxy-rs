@@ -513,6 +513,7 @@ impl DefaultAccountsService {
             lookback,
         );
         Ok(AccountDirectoryItem {
+            platform_icon: stored.platform_icon,
             protection_rules: stored.protection_rules,
             capacity: super::peer_link::upstream::account_capacity(
                 &stored.account,
@@ -647,6 +648,7 @@ impl AccountsService for DefaultAccountsService {
                     lookback,
                 );
                 Ok(AccountDirectoryItem {
+                    platform_icon: item.platform_icon,
                     protection_rules: item.protection_rules,
                     capacity: crate::model::accounts::AccountCapacity {
                         used_slots: in_flight

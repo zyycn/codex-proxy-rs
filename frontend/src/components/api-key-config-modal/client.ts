@@ -11,7 +11,6 @@ interface SetupInput {
   provider: BuiltinProvider
   apiKey: string
   root: string
-  windows: boolean
   websocketEnabled: boolean
 }
 
@@ -50,20 +49,17 @@ image_generation = true
 goals = true`
 }
 
-export function buildClientConfig({ provider, root, apiKey, windows, websocketEnabled }: SetupInput) {
-  const path = (relative: string) => windows
-    ? `%USERPROFILE%\\${relative.replaceAll('/', '\\')}`
-    : `~/${relative}`
+export function buildClientConfig({ provider, root, apiKey, websocketEnabled }: SetupInput) {
   const baseUrl = `${root}/v1`
   if (provider === 'openai') {
     return {
-      title: path('.codex/config.toml'),
+      title: '~/.codex/config.toml',
       text: buildCodexConfig(apiKey, baseUrl, websocketEnabled),
     }
   }
   if (provider === 'xai') {
     return {
-      title: path('.grok/config.toml'),
+      title: '~/.grok/config.toml',
       text: `[models]
 default = "cpr"
 
@@ -76,7 +72,7 @@ api_backend = "responses"`,
   }
 
   return {
-    title: path('.gemini/config/config.json'),
+    title: '~/.gemini/config/config.json',
     text: JSON.stringify({
       gateway: {
         enabled: true,

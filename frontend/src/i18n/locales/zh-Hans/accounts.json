@@ -1,5 +1,10 @@
 {
   "accounts": {
+    "platformIcon": {
+      "label": "账号图标",
+      "default": "默认图标",
+      "clear": "恢复默认"
+    },
     "quotaSettings": {
       "badge": "额度暂停",
       "title": "额度桶设置",

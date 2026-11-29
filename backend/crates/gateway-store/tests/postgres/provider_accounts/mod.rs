@@ -472,6 +472,7 @@ async fn profile_changes_survive_inflight_background_and_manual_token_refresh() 
     admin_account_store(&database.pool)
         .update_account(
             UpdateAccount {
+                platform_icon: None,
                 account_id: id.to_string(),
                 name: Some("renamed team".to_owned()),
                 notes: None,
@@ -1284,6 +1285,7 @@ async fn terminal_admin_mutations_keep_revision_account_and_audit_atomic() {
     let result = store
         .update_account(
             UpdateAccount {
+                platform_icon: None,
                 name: None,
                 notes: None,
                 model_access: Default::default(),
@@ -1373,6 +1375,7 @@ async fn account_proxy_edits_preserve_credentials_and_clear_egress_without_audit
         request_id: "proxy-edit".to_owned(),
     };
     let command = UpdateAccount {
+        platform_icon: None,
         name: None,
         notes: None,
         model_access: Default::default(),
@@ -1450,6 +1453,7 @@ async fn account_rename_preserves_facts_and_is_searchable() {
         request_id: "rename-account".to_owned(),
     };
     let command = UpdateAccount {
+        platform_icon: None,
         account_id: "acct_rename".to_owned(),
         name: Some("  研发团队  ".to_owned()),
         notes: None,
@@ -1557,6 +1561,7 @@ async fn account_notes_round_trip_and_survive_import_and_scheduling_updates() {
         request_id: "notes-edit".to_owned(),
     };
     let command = UpdateAccount {
+        platform_icon: None,
         name: None,
         account_id: "acct_notes".to_owned(),
         notes: Some("  团队备用\n下月续费  ".to_owned()),
@@ -1640,6 +1645,7 @@ async fn account_notes_round_trip_and_survive_import_and_scheduling_updates() {
             },
             accounts: vec![account("acct_notes", "notes-user")],
             settings: Some(gateway_admin::model::accounts::AccountImportSettings {
+                platform_icon: None,
                 name: None,
                 notes: None,
                 enabled: true,
@@ -1711,6 +1717,7 @@ async fn invalid_account_notes_roll_back_scheduling_revision_and_audit() {
     let result = admin_account_store(&database.pool)
         .update_account(
             UpdateAccount {
+                platform_icon: None,
                 name: None,
                 account_id: "acct_notes".to_owned(),
                 notes: Some("备".repeat(501)),
@@ -2214,6 +2221,7 @@ async fn authorization_create_returns_existing_account_id_when_identity_is_upser
                 )
                 .unwrap(),
                 settings: Some(gateway_admin::model::accounts::AccountImportSettings {
+                    platform_icon: None,
                     name: None,
                     notes: Some("  OAuth 新建备注  ".to_owned()),
                     model_access: Default::default(),
@@ -2750,6 +2758,7 @@ async fn provider_account_admin_mutations_are_scoped_audited_and_atomic() {
 
     let revision = repository
         .batch_update_provider_accounts_admin(BatchUpdateProviderAccountsAdmin {
+            platform_icon: None,
             pauses: Default::default(),
             quota_settings: None,
             auto_use_quota_credits: None,
@@ -2822,6 +2831,7 @@ async fn credential_rotation_and_settings_share_one_transaction() {
     .await
     .expect("seed group");
     let settings = UpdateAccount {
+        platform_icon: None,
         name: Some("  团队新名称  ".to_owned()),
         account_id: ACCOUNT_ID.to_owned(),
         notes: Some("统一保存".to_owned()),
@@ -3608,6 +3618,7 @@ async fn proxy_edit_preserves_an_inflight_token_refresh() {
     admin_account_store(&database.pool)
         .update_account(
             UpdateAccount {
+                platform_icon: None,
                 name: None,
                 notes: None,
                 model_access: Default::default(),
@@ -3667,6 +3678,7 @@ async fn account_import_settings_apply_atomically_to_new_and_existing_identities
     .await
     .expect("seed group");
     let settings = AccountImportSettings {
+        platform_icon: Some("DeepSeek".to_owned()),
         name: None,
         notes: Some("  批量新建\n团队备用  ".to_owned()),
         model_access: Default::default(),
@@ -3693,14 +3705,14 @@ async fn account_import_settings_apply_atomically_to_new_and_existing_identities
         .expect("import with settings");
     assert_eq!(result.config_revision.get(), 2);
     for id in ["acct_new_settings", "acct_existing_settings"] {
-        let row: (bool, Option<i64>, i16) = sqlx::query_as(
-            "select enabled, concurrency_limit, weight from provider_accounts where id = $1",
+        let row: (bool, Option<i64>, i16, Option<String>) = sqlx::query_as(
+            "select enabled, concurrency_limit, weight, platform_icon from provider_accounts where id = $1",
         )
         .bind(id)
         .fetch_one(&database.pool)
         .await
         .expect("saved settings");
-        assert_eq!(row, (false, Some(3), 7));
+        assert_eq!(row, (false, Some(3), 7, Some("DeepSeek".to_owned())));
         assert_eq!(account_group_ids(&database.pool, id).await, [GROUP_ID]);
         assert_eq!(
             repository
@@ -3727,6 +3739,7 @@ async fn account_import_settings_apply_atomically_to_new_and_existing_identities
         },
         AccountImportSettings {
             notes: Some("备".repeat(501)),
+            platform_icon: Some("Gemini".to_owned()),
             ..settings
         },
     ] {
@@ -3764,6 +3777,16 @@ async fn account_import_settings_apply_atomically_to_new_and_existing_identities
         assert_eq!(
             account_group_ids(&database.pool, "acct_existing_settings").await,
             [GROUP_ID]
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, Option<String>>(
+                "select platform_icon from provider_accounts where id = 'acct_existing_settings'"
+            )
+            .fetch_one(&database.pool)
+            .await
+            .unwrap()
+            .as_deref(),
+            Some("DeepSeek")
         );
         assert_eq!(
             sqlx::query_scalar::<_, i64>(

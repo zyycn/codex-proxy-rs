@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import type { BuiltinProvider } from '@/providers/catalog'
-import { Github } from '@boxicons/vue'
 import { ZDialog, ZMenuItem } from '@codex-proxy/ui'
 import { AppWindow } from '@lucide/vue'
 import { shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ProviderSelect from '@/components/ProviderSelect.vue'
+import { platformIcon } from '@/providers/platformIcons'
 
 const props = defineProps<{ provider?: BuiltinProvider }>()
 const emit = defineEmits<{
@@ -53,7 +53,7 @@ function select() {
           :aria-label="t('keys.configuration.viewOnGitHub', { name: 'CC Switch' })"
           class="inline-grid size-9 shrink-0 place-items-center rounded-z-sm text-z-text-tertiary outline-none transition-colors hover:text-z-text focus-visible:ring-2 focus-visible:ring-z-control-outline focus-visible:ring-inset motion-reduce:transition-none"
         >
-          <Github class="size-6" aria-hidden="true" />
+          <component :is="platformIcon('Github')" class="size-6" aria-hidden="true" />
         </a>
       </div>
     </div>

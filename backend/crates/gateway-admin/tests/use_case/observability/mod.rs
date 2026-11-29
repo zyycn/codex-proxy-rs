@@ -451,6 +451,7 @@ fn total_record(
     now: DateTime<Utc>,
 ) -> UsageListRecord {
     UsageListRecord {
+        platform_icon: None,
         provider_account_upstream_peer: None,
         has_upstream_error: false,
         error_code: None,

@@ -350,7 +350,9 @@ impl ClientKeyBudgetWindowPeriod {
 
 /// 手动对齐只需要账号身份，列表不读取凭据、额度或用量
 #[derive(serde::Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct BudgetReferenceAccount {
+    pub platform_icon: Option<String>,
     pub id: String,
     pub name: String,
     pub email: Option<String>,

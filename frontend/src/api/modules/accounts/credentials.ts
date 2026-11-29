@@ -43,6 +43,7 @@ export interface AccountOAuthStartResponse {
 }
 
 export interface AccountImportSettings {
+  platformIcon?: string
   name?: string
   notes?: string
   enabled: boolean

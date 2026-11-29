@@ -411,6 +411,7 @@ fn account_page_item(
     use gateway_core::account::resolve_account_status;
 
     AccountPageItem {
+        platform_icon: None,
         protection_rules: Vec::new(),
         account: AccountRecord {
             quota_paused: false,
@@ -667,6 +668,67 @@ async fn connection_update_requires_admin_and_validates_before_calling_the_servi
             .unwrap();
         assert_eq!(response.status(), expected);
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    }
+}
+
+#[tokio::test]
+async fn account_icon_requires_a_known_preset_before_mutation() {
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    for (name, expected) in [
+        ("DeepSeek", StatusCode::SERVICE_UNAVAILABLE),
+        ("", StatusCode::SERVICE_UNAVAILABLE),
+        ("Unlisted", StatusCode::BAD_REQUEST),
+        ("https://example.invalid/logo.svg", StatusCode::BAD_REQUEST),
+    ] {
+        let settings = serde_json::json!({
+            "platformIcon": name, "enabled": true,
+            "concurrencyLimit": null, "weight": 1, "groupIds": []
+        });
+        for (route, payload) in [
+            (
+                "update",
+                serde_json::json!({
+                    "accountId": "acct_api", "platformIcon": name, "enabled": true,
+                    "concurrencyLimit": null, "weight": 1, "groupIds": []
+                }),
+            ),
+            (
+                "import",
+                serde_json::json!({"provider": "openai", "data": {}, "settings": settings}),
+            ),
+            (
+                "oauth/complete",
+                serde_json::json!({
+                    "provider": "xai", "flowId": "flow-test", "callbackUrl": "code", "settings": settings
+                }),
+            ),
+        ] {
+            let request = Request::post(format!("/api/admin/accounts/{route}"))
+                .header("x-request-id", "req_account_icon")
+                .header(header::COOKIE, "cpr_session=valid-session")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(payload.to_string()))
+                .unwrap();
+            let response = admin::router::<AdminTestState>()
+                .with_state(fixture.state())
+                .oneshot(request)
+                .await
+                .unwrap();
+            let status = response.status();
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            if expected == StatusCode::BAD_REQUEST {
+                assert_eq!(status, expected, "{route}: {name}");
+                assert_eq!(body["message"], "platformIcon 字段不合法");
+            } else if route == "update" {
+                assert_eq!(status, expected, "{route}: {name}");
+            } else {
+                // 夹具 Provider 未实现导入和授权，合法图标应通过校验并到达 Provider
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{route}: {name}: {body}");
+                assert_eq!(body["message"], "该服务商不支持此操作");
+            }
+        }
     }
 }
 

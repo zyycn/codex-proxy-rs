@@ -2,9 +2,8 @@
 import type { InstalledPlugin } from '../utils/catalog'
 
 import type { PluginArtifact, PluginInstance, PluginManagementView } from '@/api'
-import { ArrowInDownSquareHalf } from '@boxicons/vue'
 import { ZButton, ZDialog, ZEmpty, ZIconButton, ZSegmented, ZTag } from '@codex-proxy/ui'
-import { ArrowUpRight, History, Layers, Play, Power, RefreshCw, Settings2 } from '@lucide/vue'
+import { ArrowUpRight, Download, History, Layers, Play, Power, RefreshCw, Settings2 } from '@lucide/vue'
 import { computed, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
@@ -103,7 +102,7 @@ watch(() => props.initialSection, value => section.value = value)
             <RefreshCw class="size-4" />
           </ZIconButton>
           <ZIconButton :aria-label="t('plugins.details.manualInstallationVersion')" variant="solid" :disabled="busy" @click="$emit('installVersion', plugin)">
-            <ArrowInDownSquareHalf pack="filled" class="size-5" />
+            <Download class="size-5" />
           </ZIconButton>
         </div>
       </div>

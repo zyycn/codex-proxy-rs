@@ -141,6 +141,7 @@ export interface DashboardAccountRequestBucket {
 }
 
 export interface DashboardAccountUsage {
+  platformIcon?: string | null
   upstream: AccountUpstream | null
   id: string
   provider: string

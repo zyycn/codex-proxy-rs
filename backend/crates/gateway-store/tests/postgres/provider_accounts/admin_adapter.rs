@@ -31,6 +31,7 @@ async fn import_name_only_overrides_a_single_account_and_keeps_batch_names() {
             .import_provider_accounts(ImportProviderAccounts {
                 outbound_proxy: None,
                 settings: Some(AccountImportSettings {
+                    platform_icon: None,
                     name: name.map(str::to_owned),
                     notes: None,
                     model_access: Default::default(),
@@ -767,5 +768,168 @@ async fn reset_credit_automation_persists_pending_checks_cas_and_follows_account
             .unwrap()
             .is_none()
     );
+    database.close().await;
+}
+
+#[tokio::test]
+async fn platform_icon_is_owned_by_account_and_survives_credential_changes() {
+    use gateway_admin::model::accounts::AccountImportSettings;
+
+    let Some(database) = TestDatabase::create("account_icon").await else {
+        return;
+    };
+    let repository = PgProviderAccountRepository::new(database.pool.clone());
+    let api_account = |id: &str, identity: &str| {
+        let mut record = account(id, identity);
+        record.authentication_kind = "api_key".to_owned();
+        record.provider_credentials_json = JsonObject::try_from_value(
+            "provider_credentials_json",
+            serde_json::json!({
+                "base_url": "https://example.invalid/v1",
+                "api_key": "test-key"
+            }),
+            256 * 1024,
+        )
+        .unwrap();
+        record
+    };
+    for id in ["acct_first", "acct_second"] {
+        repository
+            .insert_provider_account(api_account(id, id))
+            .await
+            .unwrap();
+    }
+    let store = admin_account_store(&database.pool);
+    let context = MutationContext {
+        actor: MutationActor::System,
+        request_id: "account-icon".to_owned(),
+    };
+    let mut edit = UpdateAccount {
+        account_id: "acct_first".to_owned(),
+        platform_icon: Some("DeepSeek".to_owned()),
+        name: None,
+        notes: None,
+        enabled: true,
+        concurrency_limit: None,
+        weight: gateway_core::account::AccountWeight::DEFAULT,
+        model_access: None,
+        group_ids: vec![],
+        outbound_proxy: None,
+    };
+    let icon_for = async |id: &str| {
+        store
+            .load_account(id, AccountRuntimeSnapshot::default())
+            .await
+            .unwrap()
+            .unwrap()
+            .platform_icon
+    };
+    store.update_account(edit.clone(), &context).await.unwrap();
+    assert_eq!(icon_for("acct_first").await.as_deref(), Some("DeepSeek"));
+    assert!(icon_for("acct_second").await.is_none());
+    edit.account_id = "acct_second".to_owned();
+    edit.platform_icon = Some("Claude".to_owned());
+    store.update_account(edit.clone(), &context).await.unwrap();
+    assert_eq!(icon_for("acct_first").await.as_deref(), Some("DeepSeek"));
+
+    // 省略整份设置或仅省略图标，都保留已有账号的选择；新账号不继承同地址图标
+    for (index, settings) in [
+        None,
+        Some(AccountImportSettings {
+            platform_icon: None,
+            name: None,
+            notes: None,
+            enabled: true,
+            concurrency_limit: None,
+            weight: gateway_core::account::AccountWeight::DEFAULT,
+            model_access: None,
+            group_ids: vec![],
+        }),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        repository
+            .import_provider_accounts(ImportProviderAccounts {
+                outbound_proxy: None,
+                settings,
+                scope: ProviderAccountAdminScope {
+                    provider_kind: "openai".to_owned(),
+                },
+                accounts: vec![
+                    api_account("acct_candidate", "acct_first"),
+                    api_account("acct_new", "acct_new"),
+                ],
+                audit: audit(
+                    &format!("audit_icon_import_{index}"),
+                    "import",
+                    "provider_accounts",
+                ),
+            })
+            .await
+            .unwrap();
+        assert_eq!(icon_for("acct_first").await.as_deref(), Some("DeepSeek"));
+        assert!(icon_for("acct_new").await.is_none());
+    }
+    let mut credential = credential_update("acct_first", 3, "rotated");
+    credential.provider_credentials_json = JsonObject::try_from_value(
+        "provider_credentials_json",
+        serde_json::json!({
+            "base_url": "https://other.example.invalid/v2",
+            "api_key": "rotated-key"
+        }),
+        256 * 1024,
+    )
+    .unwrap();
+    repository
+        .rotate_provider_account(RotateProviderAccount {
+            settings: None,
+            scope: ProviderAccountAdminScope {
+                provider_kind: "openai".to_owned(),
+            },
+            profile: profile("acct_first", "first"),
+            replacement_identity: None,
+            credential,
+            audit: audit("audit_icon_rotate", "rotate", "acct_first"),
+        })
+        .await
+        .unwrap();
+    assert_eq!(icon_for("acct_first").await.as_deref(), Some("DeepSeek"));
+
+    edit.account_id = "acct_first".to_owned();
+    edit.platform_icon = Some("Gemini".to_owned());
+    let before = repository
+        .load_provider_account("acct_first")
+        .await
+        .unwrap();
+    // 审计失败发生在图标写入之后，凭据和图标必须一起回滚
+    assert!(
+        repository
+            .rotate_provider_account(RotateProviderAccount {
+                settings: Some(edit.clone()),
+                scope: ProviderAccountAdminScope {
+                    provider_kind: "openai".to_owned()
+                },
+                profile: profile("acct_first", "failed"),
+                replacement_identity: None,
+                credential: credential_update("acct_first", 4, "failed"),
+                audit: audit("audit_icon_rotate", "rotate", "acct_first"),
+            })
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        repository
+            .load_provider_account("acct_first")
+            .await
+            .unwrap(),
+        before
+    );
+    assert_eq!(icon_for("acct_first").await.as_deref(), Some("DeepSeek"));
+
+    edit.platform_icon = Some(String::new());
+    store.update_account(edit, &context).await.unwrap();
+    assert!(icon_for("acct_first").await.is_none());
+    assert_eq!(icon_for("acct_second").await.as_deref(), Some("Claude"));
     database.close().await;
 }

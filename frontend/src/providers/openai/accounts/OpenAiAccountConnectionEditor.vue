@@ -17,7 +17,7 @@ const transportOptions = [
 
 <template>
   <ApiKeyFields v-if="kind === 'api_key'" v-model="apiKey" editing :disabled="disabled || !configurationReady" />
-  <ZFormItem v-else-if="kind === 'oauth'" :label="t('accounts.editor.transportLabel')">
+  <ZFormItem v-else-if="kind === 'oauth'" class="col-span-full md:col-span-1" :label="t('accounts.editor.transportLabel')">
     <ZSegmented v-model="oauthTransport" class="w-40" :aria-label="t('accounts.editor.transportLabel')" :options="transportOptions" :disabled="disabled || !configurationReady" />
   </ZFormItem>
 </template>

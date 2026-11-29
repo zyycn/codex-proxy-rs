@@ -9,6 +9,7 @@ export interface AccountCreateForm {
   name: string
   source: AccountCreateSource | null
   notes: string
+  platformIcon?: string
   enabled: boolean
   concurrencyLimit: string
   weight: string
@@ -68,5 +69,6 @@ export function accountImportSettings(form: AccountCreateForm) {
       ...new Set(form.groupIds),
     ],
     notes: form.notes.trim() || undefined,
+    platformIcon: form.platformIcon,
   }
 }

@@ -1746,7 +1746,7 @@ Token 与模型用量共用该范围，上游额度快照缺失时仍可展示�
 
 RT-only 使用同一形状，只提交 `refreshToken`。不得把真实 token 写入日志、issue、fixture 或文档
 
-账号导入与首次 OAuth complete 可附带 `settings: { enabled, concurrencyLimit, weight, groupIds, name?, notes?, modelAccess? }`。
+账号导入与首次 OAuth complete 可附带 `settings: { enabled, concurrencyLimit, weight, groupIds, name?, notes?, modelAccess?, platformIcon? }`。
 提供 `settings` 时前四项均必填，`concurrencyLimit: null` 继承运行参数，否则为 1–4294967295 的整数；
 `weight` 为 1–100，`groupIds` 为完整分组集合。设置应用于本次导入的全部账号，包括匹配到的已有账号，
 与凭据在同一事务内提交；分组不存在时整次回滚。省略 `settings` 时新账号使用默认设置并保持未分组，
@@ -1756,6 +1756,10 @@ RT-only 使用同一形状，只提交 `refreshToken`。不得把真实 token �
 可选 `name` 与编辑名称使用相同的长度和控制字符约束，仅在单份导入数据解析出一个账号时覆盖名称。
 省略、`null`、留空或多账号导入均保留导入数据或服务商提供的名称；管理端批量导入不提交 `name`。
 API Key 账号未指定名称时默认使用「密钥账号」
+
+账号可在导入、首次 OAuth complete 的 `settings.platformIcon` 或编辑的 `platformIcon` 选择管理端内置的单色品牌图标（例如 `DeepSeek`）。
+选择仅作用于本次操作的账号，与上游地址无关。省略字段或 `null` 保留已有选择，新账号使用默认图标；空字符串恢复 Provider 默认图标。
+连接变更、凭据刷新和重新授权保留账号图标。账号列表和详情的 `platformIcon` 返回当前选择，默认时为 `null`
 
 账号列表的每个 item 返回轻量 `groups: [{ id, name, enabled }]`
 

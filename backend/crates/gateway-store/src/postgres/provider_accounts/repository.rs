@@ -570,6 +570,7 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
                 )
                 .await?;
             }
+            set_platform_icon(&mut transaction, &command.account_ids, command.platform_icon.as_deref()).await?;
             if let Some(notes) = command.notes.as_deref() {
                 update_provider_account_notes_in_transaction(
                     &mut transaction,
@@ -682,6 +683,21 @@ async fn update_provider_account_name_in_transaction(
         .execute(&mut **transaction)
         .await
         .map_err(|source| postgres_unavailable("update provider account name", source))?;
+    Ok(())
+}
+
+async fn set_platform_icon(
+    transaction: &mut Transaction<'_, Postgres>,
+    ids: &[String],
+    icon: Option<&str>,
+) -> StoreResult<()> {
+    let Some(icon) = icon else { return Ok(()) };
+    sqlx::query("update provider_accounts set platform_icon = nullif($2, '') where id = any($1)")
+        .bind(ids)
+        .bind(icon)
+        .execute(&mut **transaction)
+        .await
+        .map_err(|source| postgres_unavailable("set account platform icon", source))?;
     Ok(())
 }
 
@@ -1165,6 +1181,7 @@ pub(super) async fn import_provider_accounts_in_transaction(
             &settings.group_ids,
         )
         .await?;
+        set_platform_icon(transaction, &unique_ids, settings.platform_icon.as_deref()).await?;
         if let Some(notes) = settings.notes.as_deref() {
             update_provider_account_notes_in_transaction(transaction, &unique_ids, notes).await?;
         }
@@ -1236,6 +1253,7 @@ pub(super) async fn rotate_provider_account_admin_in_transaction(
         .await?;
         replace_account_group_assignments_in_transaction(transaction, ids, &settings.group_ids)
             .await?;
+        set_platform_icon(transaction, ids, settings.platform_icon.as_deref()).await?;
         if let Some(notes) = settings.notes.as_deref() {
             update_provider_account_notes_in_transaction(transaction, ids, notes).await?;
         }

@@ -31,6 +31,7 @@ const connectionComponent = computed(() => providerAccounts(props.account?.provi
 const connection = useTemplateRef<AccountConnectionForm>('connectionEditor')
 const notes = defineModel<string>('notes', { required: true })
 const name = defineModel<string>('name', { required: true })
+const platformIcon = defineModel<string | undefined>('platformIcon', { required: true })
 const enabled = defineModel<boolean>('enabled', { required: true })
 const concurrencyLimit = defineModel<string>('concurrencyLimit', { required: true })
 const modelAccess = defineModel<AccountModelAccess | undefined>('modelAccess', { required: true })
@@ -82,7 +83,7 @@ async function requestSave() {
         <div class="flex shrink-0 items-center gap-3">
           <AccountPlanBadge :upstream="account.upstream" :authentication-kind="account.authenticationKind" :plan-type="account.planType" :plan-type-display="account.planTypeDisplay" size="sm" />
           <ProviderIconGroup
-            :provider="account.provider"
+            :platform-icon="account.platformIcon" :provider="account.provider"
             :authentication-kind="account.authenticationKind"
           />
         </div>
@@ -91,6 +92,7 @@ async function requestSave() {
       <AccountSettingsFields
         v-model:name="name"
         v-model:notes="notes"
+        v-model:platform-icon="platformIcon"
         v-model:enabled="enabled"
         v-model:concurrency-limit="concurrencyLimit"
         v-model:weight="weight"
@@ -102,15 +104,15 @@ async function requestSave() {
         :groups-loading="groupsLoading"
         :disabled="saving"
         :show-scheduling="false"
+        show-platform-icon
         :current-proxy-id="account.outboundProxyId"
         :endpoint="account.outboundProxyEndpoint"
         :account-id="account.id"
         :provider="account.provider"
       >
-        <template #connection>
+        <template v-if="connectionComponent" #connection>
           <component
             :is="connectionComponent"
-            v-if="connectionComponent"
             :key="account.id"
             ref="connectionEditor"
             :account="account"

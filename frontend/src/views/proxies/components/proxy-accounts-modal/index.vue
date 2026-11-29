@@ -151,7 +151,7 @@ watch([
           </div>
         </template>
         <template #provider="{ row }">
-          <ProviderIconGroup :provider="row.provider" :authentication-kind="row.authenticationKind" />
+          <ProviderIconGroup :platform-icon="row.platformIcon" :provider="row.provider" :authentication-kind="row.authenticationKind" />
         </template>
         <template #plan="{ row }">
           <AccountPlanBadge :upstream="row.upstream" :authentication-kind="row.authenticationKind" :plan-type="row.planType" :plan-type-display="row.planTypeDisplay || '—'" />

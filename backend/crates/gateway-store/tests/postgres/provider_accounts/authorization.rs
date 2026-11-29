@@ -426,6 +426,7 @@ async fn reauthorization_replay_keeps_the_committed_revision_and_later_profile_e
         )),
     );
     let rename = UpdateAccount {
+        platform_icon: None,
         account_id: id.to_string(),
         name: Some("renamed team".to_owned()),
         notes: None,

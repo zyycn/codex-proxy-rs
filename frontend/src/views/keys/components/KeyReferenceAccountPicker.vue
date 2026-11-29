@@ -10,6 +10,7 @@ import { accountIdentityLabel } from '@/views/accounts/utils/accountIdentity'
 
 interface ReferenceAccountOption extends SelectOption {
   provider: string
+  platformIcon?: string | null
 }
 
 const props = defineProps<{ keyId: string, disabled: boolean }>()
@@ -44,6 +45,7 @@ async function load() {
         return {
           value: account.id,
           label,
+          platformIcon: account.platformIcon,
           provider: account.provider,
           description: email !== label
             ? email
@@ -113,7 +115,7 @@ function loadMore(direction: string) {
     @update:model-value="choose" @visible-change="visibility" @query-change="filter" @end-reached="loadMore"
   >
     <template #option="{ option }">
-      <ProviderIconGroup :provider="(option as ReferenceAccountOption).provider" size="sm" class="shrink-0" />
+      <ProviderIconGroup :platform-icon="(option as ReferenceAccountOption).platformIcon" :provider="(option as ReferenceAccountOption).provider" size="sm" class="shrink-0" />
       <span class="min-w-0 truncate" :class="{ 'max-w-1/2 shrink-0': option.description }" :title="option.label">{{ option.label }}</span>
       <span v-if="option.description" class="min-w-0 flex-1 truncate font-normal text-z-text-tertiary" :title="option.description">{{ option.description }}</span>
     </template>

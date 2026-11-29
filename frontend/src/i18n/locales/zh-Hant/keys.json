@@ -19,7 +19,6 @@
       "toggleWebSocket": "切換 WebSocket 配置",
       "fullApiKeyNotAvailable": "完整 API密鑰不可用",
       "title": "使用密鑰",
-      "os": "作業系統",
       "importTo": "導入到",
       "selectImportTool": "選擇要導入的工具",
       "ccSwitchDescription": "管理和切換 AI 客戶端配置",
