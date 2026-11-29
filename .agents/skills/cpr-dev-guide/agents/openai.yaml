@@ -1,6 +1,6 @@
 interface:
   display_name: "cpr-dev-guide"
-  short_description: "开发、排障与审查入口，按行为影响匹配领域边界并验证实现"
-  default_prompt: "使用 $cpr-dev-guide 按请求、行为影响和实际文件匹配领域必读规范，读完职责边界再确定方案，完成已授权的开发或审查、自审与验证。"
+  short_description: "开发、排障、审查与验收入口，按受影响行为匹配并执行领域规范"
+  default_prompt: "使用 $cpr-dev-guide 按受影响行为和实际文件匹配领域规范，开发时据此确定方案，验收时对照最终实现和验证证据。"
 policy:
   allow_implicit_invocation: true
