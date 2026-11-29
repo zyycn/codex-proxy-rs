@@ -7,8 +7,9 @@ import { ChartNoAxesCombined, CircleAlert, RefreshCw } from '@lucide/vue'
 import { useIntervalFn, useNow } from '@vueuse/core'
 import { computed, ref, toRef, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import AccountPlanBadge from '@/components/account-plan-badge/index.vue'
 import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
-import AccountIdentityCell from '../AccountIdentityCell.vue'
+import { accountIdentityLabel } from '../../utils/accountIdentity'
 import ForecastCapacity from './ForecastCapacity.vue'
 import ForecastSkeleton from './Skeleton.vue'
 import { useAccountQuotaForecast } from './useAccountQuotaForecast'
@@ -18,6 +19,13 @@ const props = defineProps<{ account: Account }>()
 const emit = defineEmits<{ accountUpdated: [account: Account] }>()
 
 const { t } = useI18n({ useScope: 'global' })
+const accountLabel = computed(() => accountIdentityLabel(props.account))
+const accountTitle = computed(() => {
+  const email = props.account.email?.trim()
+  return email && email !== accountLabel.value
+    ? `${accountLabel.value}\n${email}`
+    : accountLabel.value
+})
 
 const open = defineModel<boolean>({ default: false })
 const period = ref('weekly')
@@ -82,28 +90,21 @@ function handleExplanationKeydown(event: KeyboardEvent) {
     :title="t('accounts.quotaForecast.quotaForecast')"
     :description="t('accounts.quotaForecast.periodHelp')"
     width="36rem"
-    type="info"
   >
-    <template #icon>
-      <ChartNoAxesCombined class="size-5 text-z-primary-text" :stroke-width="1.75" />
-    </template>
-
-    <div class="grid grid-cols-1 gap-4">
-      <div class="flex flex-wrap items-center justify-between gap-4">
-        <AccountIdentityCell :account="account" show-plan meta-position="secondary" meta-size="xs" class="max-w-full">
-          <template #meta>
-            <ProviderIconGroup :provider="account.provider" size="xs" />
-          </template>
-        </AccountIdentityCell>
-        <ZSegmented v-model="period" :aria-label="t('accounts.quotaForecast.forecastPeriod')" :options="options" class="w-48" />
+    <div class="grid grid-cols-1 gap-4 rounded-z-card bg-z-fill-tertiary/70 p-4 [html[data-theme=light]_&]:bg-z-fill-quaternary/70">
+      <div class="flex flex-wrap items-center gap-x-4 gap-y-2.5">
+        <div class="flex min-w-0 flex-[1_1_12rem] items-center gap-2">
+          <ProviderIconGroup :provider="account.provider" class="shrink-0" />
+          <strong class="min-w-0 truncate text-z font-emphasis text-z-text" :title="accountTitle">{{ accountLabel }}</strong>
+          <AccountPlanBadge :upstream="account.upstream" :authentication-kind="account.authenticationKind" :plan-type="account.planType" :plan-type-display="account.planTypeDisplay" size="sm" class="max-w-1/2 shrink-0" />
+        </div>
+        <ZSegmented v-model="period" :aria-label="t('accounts.quotaForecast.forecastPeriod')" :options="options" size="small" class="basis-36 grow sm:grow-0" />
       </div>
 
       <div aria-live="polite" :aria-busy="loading || refreshing">
         <ForecastSkeleton v-if="loading || refreshing" />
         <template v-else-if="forecast">
-          <div v-if="unavailableReason" class="grid rounded-z-card bg-z-fill-tertiary/70 [html[data-theme=light]_&]:bg-z-fill-quaternary/70">
-            <ZEmpty :title="t('accounts.quotaForecast.unpredictableAtMoment')" :description="unavailableReason" :icon="ChartNoAxesCombined" surface="none" class="min-h-72 content-center" />
-          </div>
+          <ZEmpty v-if="unavailableReason" :title="t('accounts.quotaForecast.unpredictableAtMoment')" :description="unavailableReason" :icon="ChartNoAxesCombined" surface="none" class="min-h-72 content-center" />
           <ForecastCapacity v-else :forecast="forecast" />
         </template>
       </div>
