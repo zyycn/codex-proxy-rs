@@ -1,7 +1,7 @@
 version: 3.60.1
 published:
   '3':
-    stable: 3.60.0
-    rc: 3.60.0
-    beta: 3.60.0
-    alpha: 3.60.0
+    stable: 3.60.1
+    rc: 3.60.1
+    beta: 3.60.1
+    alpha: 3.60.1
