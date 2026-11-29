@@ -107,15 +107,15 @@ impl PgRequestAnalyticsRepository {
                 order by pending.oldest_pending_at, pending.request_id limit ($1::bigint - (select count(*) from live))
             ) select request_id, change_version from live union all select request_id, change_version from oldest")
                 .bind(i64::from(batch_size)).fetch_all(&mut *transaction).await.map_err(|error| postgres_unavailable("load analytics request queue", error))?;
-            let mut jobs = Vec::with_capacity(rows.len());
+            let mut ids = Vec::<String>::with_capacity(rows.len());
+            let mut versions = Vec::<i64>::with_capacity(rows.len());
             for row in rows {
-                jobs.push(ProjectionJob { id: get(&row,"request_id")?, version: get(&row,"change_version")? });
+                ids.push(get(&row,"request_id")?);
+                versions.push(get(&row,"change_version")?);
             }
-            self.project_batch(&mut transaction, &jobs).await?;
-            result.projected_requests = jobs.len() as u64;
+            self.project_batch(&mut transaction, &ids).await?;
+            result.projected_requests = ids.len() as u64;
             result.backfilled_requests = self.backfill(&mut transaction, batch_size).await?;
-            let ids = jobs.iter().map(|job|job.id.clone()).collect::<Vec<_>>();
-            let versions = jobs.iter().map(|job|job.version).collect::<Vec<_>>();
             if result.projected_requests + result.backfilled_requests > 0 {
                 publish_generation(&mut transaction, true).await?;
             }
@@ -153,38 +153,35 @@ impl PgRequestAnalyticsRepository {
     async fn project_batch(
         &self,
         tx: &mut sqlx::Transaction<'_, Postgres>,
-        jobs: &[ProjectionJob],
+        ids: &[String],
     ) -> StoreResult<()> {
-        if jobs.is_empty() {
+        if ids.is_empty() {
             return Ok(());
         }
-        let ids = jobs.iter().map(|job| job.id.clone()).collect::<Vec<_>>();
-        let versions = jobs.iter().map(|job| job.version).collect::<Vec<_>>();
         let previous = sqlx::query(sqlx::AssertSqlSafe(format!(
             "{} where mr.id=any($1::text[])",
             fact_select()
         )))
-        .bind(&ids)
+        .bind(ids)
         .fetch_all(&mut **tx)
         .await
         .map_err(|error| postgres_unavailable("read previous analytics contributions", error))?;
         sqlx::query("delete from request_analytics_facts where id=any($1::text[])")
-            .bind(&ids)
+            .bind(ids)
             .execute(&mut **tx)
             .await
             .map_err(|error| postgres_unavailable("replace analytics facts", error))?;
         sqlx::query(PROJECT_REQUEST)
-            .bind(&ids)
-            .bind(versions)
+            .bind(ids)
             .execute(&mut **tx)
             .await
             .map_err(|error| postgres_unavailable("project analytics facts", error))?;
-        self.project_billing_batch(tx, &ids).await?;
+        self.project_billing_batch(tx, ids).await?;
         let current = sqlx::query(sqlx::AssertSqlSafe(format!(
             "{} where mr.id=any($1::text[])",
             fact_select()
         )))
-        .bind(&ids)
+        .bind(ids)
         .fetch_all(&mut **tx)
         .await
         .map_err(|error| postgres_unavailable("read current analytics contributions", error))?;
@@ -204,7 +201,7 @@ impl PgRequestAnalyticsRepository {
             return Ok(0);
         }
         let mut query = QueryBuilder::<Postgres>::new(
-            "select id,started_at,nextval('request_analytics_change_version') as version,exists(select 1 from request_analytics_facts f where f.id=model_requests.id) as projected from model_requests",
+            "select id,started_at,exists(select 1 from request_analytics_facts f where f.id=model_requests.id) as projected from model_requests",
         );
         // 首批与后续批次使用两种明确的计划，避免可空游标的 OR 使通用计划退化为全索引过滤
         if let Some(start) = get::<Option<DateTime<Utc>>>(&state, "backfill_cursor_started_at")? {
@@ -225,17 +222,14 @@ impl PgRequestAnalyticsRepository {
             .fetch_all(&mut **tx)
             .await
             .map_err(|error| postgres_unavailable("read analytics backfill batch", error))?;
-        let mut jobs = Vec::with_capacity(rows.len());
+        let mut ids = Vec::<String>::with_capacity(rows.len());
         for row in &rows {
             if get::<bool>(row, "projected")? {
                 continue;
             }
-            jobs.push(ProjectionJob {
-                id: get(row, "id")?,
-                version: get(row, "version")?,
-            });
+            ids.push(get(row, "id")?);
         }
-        self.project_batch(tx, &jobs).await?;
+        self.project_batch(tx, &ids).await?;
         if let Some(last) = rows.last() {
             sqlx::query("update request_analytics_build_state set backfill_cursor_started_at = $1, backfill_cursor_id = $2, coverage_start = $1 + interval '1 microsecond' where singleton")
                 .bind(get::<DateTime<Utc>>(last,"started_at")?).bind(get::<String>(last,"id")?).execute(&mut **tx).await.map_err(|error| postgres_unavailable("save analytics backfill cursor", error))?;
@@ -377,11 +371,6 @@ pub(super) fn collections(
     Ok(result)
 }
 
-struct ProjectionJob {
-    id: String,
-    version: i64,
-}
-
 async fn publish_generation(
     tx: &mut sqlx::Transaction<'_, Postgres>,
     facts_changed: bool,
@@ -391,4 +380,4 @@ async fn publish_generation(
     Ok(())
 }
 
-const PROJECT_REQUEST: &str = "insert into request_analytics_facts (id, started_at, completed_at, client_api_key_ref, provider_account_ref, routing_group_refs, operation, provider_kind, requested_model_id, upstream_model_id, outcome, client_status_code, upstream_status_code, client_transport, upstream_transport, attempt_count, client_response_id, upstream_response_id, upstream_request_id, recovered_at, downstream_committed_at, request_kind, image_generation_requested, image_generation_succeeded, error_kind, input_tokens, output_tokens, cached_input_tokens, cache_write_input_tokens, reasoning_output_tokens, image_input_tokens, image_output_tokens, total_tokens, cost_source, cost_currency, cost_amount, first_token_ms, latency_ms, admission_decision_ms, account_selection_wait_ms, upstream_response_ms, capacity_used_slots, capacity_total_slots, source_version, ops_failure_count, ops_rate_limited_count, ops_auth_failure_count, ops_provider_5xx_count) select mr.id, mr.started_at, mr.completed_at, mr.client_api_key_ref, mr.provider_account_ref, array(select distinct group_ref from unnest(mr.routing_group_refs) group_ref order by group_ref), mr.operation, mr.provider_kind, mr.requested_model_id, mr.upstream_model_id, mr.outcome, mr.client_status_code, mr.upstream_status_code, mr.client_transport, mr.upstream_transport, mr.attempt_count, mr.client_response_id, mr.upstream_response_id, mr.upstream_request_id, mr.recovered_at, mr.downstream_committed_at, mr.request_kind, mr.image_generation_requested, mr.image_generation_succeeded, mr.error_kind, mr.input_tokens, mr.output_tokens, mr.cached_input_tokens, mr.cache_write_input_tokens, mr.reasoning_output_tokens, mr.image_input_tokens, mr.image_output_tokens, mr.total_tokens, mr.cost_source, mr.cost_currency, mr.cost_amount, mr.first_token_ms, mr.latency_ms, mr.admission_decision_ms, mr.account_selection_wait_ms, mr.upstream_response_ms, mr.capacity_used_slots, mr.capacity_total_slots, job.version, ops.failure_count, ops.rate_limited_count, ops.auth_failure_count, ops.provider_5xx_count from unnest($1::text[],$2::bigint[]) job(id,version) join model_request_observations mr on mr.id=job.id cross join lateral (select count(*)::bigint as failure_count, count(*) filter(where failure_kind in ('rate_limited','quota_exhausted') or status_code=429)::bigint as rate_limited_count, count(*) filter(where failure_kind in ('authentication','authorization','invalid_credential') or status_code in (401,403))::bigint as auth_failure_count, count(*) filter(where status_code between 500 and 599)::bigint as provider_5xx_count from ops_events where model_request_id=mr.id) ops returning id, started_at";
+const PROJECT_REQUEST: &str = "insert into request_analytics_facts (id, started_at, completed_at, client_api_key_ref, provider_account_ref, routing_group_refs, operation, provider_kind, requested_model_id, upstream_model_id, outcome, client_status_code, upstream_status_code, client_transport, upstream_transport, attempt_count, client_response_id, upstream_response_id, upstream_request_id, recovered_at, downstream_committed_at, request_kind, image_generation_requested, image_generation_succeeded, error_kind, input_tokens, output_tokens, cached_input_tokens, cache_write_input_tokens, reasoning_output_tokens, image_input_tokens, image_output_tokens, total_tokens, cost_source, cost_currency, cost_amount, first_token_ms, latency_ms, admission_decision_ms, account_selection_wait_ms, upstream_response_ms, capacity_used_slots, capacity_total_slots, ops_failure_count, ops_rate_limited_count, ops_auth_failure_count, ops_provider_5xx_count) select mr.id, mr.started_at, mr.completed_at, mr.client_api_key_ref, mr.provider_account_ref, array(select distinct group_ref from unnest(mr.routing_group_refs) group_ref order by group_ref), mr.operation, mr.provider_kind, mr.requested_model_id, mr.upstream_model_id, mr.outcome, mr.client_status_code, mr.upstream_status_code, mr.client_transport, mr.upstream_transport, mr.attempt_count, mr.client_response_id, mr.upstream_response_id, mr.upstream_request_id, mr.recovered_at, mr.downstream_committed_at, mr.request_kind, mr.image_generation_requested, mr.image_generation_succeeded, mr.error_kind, mr.input_tokens, mr.output_tokens, mr.cached_input_tokens, mr.cache_write_input_tokens, mr.reasoning_output_tokens, mr.image_input_tokens, mr.image_output_tokens, mr.total_tokens, mr.cost_source, mr.cost_currency, mr.cost_amount, mr.first_token_ms, mr.latency_ms, mr.admission_decision_ms, mr.account_selection_wait_ms, mr.upstream_response_ms, mr.capacity_used_slots, mr.capacity_total_slots, ops.failure_count, ops.rate_limited_count, ops.auth_failure_count, ops.provider_5xx_count from unnest($1::text[]) job(id) join model_request_observations mr on mr.id=job.id cross join lateral (select count(*)::bigint as failure_count, count(*) filter(where failure_kind in ('rate_limited','quota_exhausted') or status_code=429)::bigint as rate_limited_count, count(*) filter(where failure_kind in ('authentication','authorization','invalid_credential') or status_code in (401,403))::bigint as auth_failure_count, count(*) filter(where status_code between 500 and 599)::bigint as provider_5xx_count from ops_events where model_request_id=mr.id) ops returning id, started_at";

@@ -264,8 +264,8 @@ impl PluginStore for PgPluginStore {
             .map_err(|error| admin_store_error("plugin", error))?;
         let mut platforms = metadata.platforms.clone();
         platforms.sort();
-        let row = sqlx::query("insert into plugin_artifacts (sha256, plugin_id, version, metadata_json, source_json, outbound_proxy_id, archive) values ($1,$2,$3,$4,$5,$6,$7) returning metadata_json, source_json, installed_at, accepted_at")
-            .bind(&metadata.sha256).bind(&metadata.plugin_id).bind(&metadata.version)
+        let row = sqlx::query("insert into plugin_artifacts (sha256, plugin_id, metadata_json, source_json, outbound_proxy_id, archive) values ($1,$2,$3,$4,$5,$6) returning metadata_json, source_json, installed_at, accepted_at")
+            .bind(&metadata.sha256).bind(&metadata.plugin_id)
             .bind(sqlx::types::Json(&metadata)).bind(sqlx::types::Json(&source))
             .bind(outbound_proxy.map(|proxy| proxy.id)).bind(artifact.archive.as_ref())
             .fetch_one(&mut *transaction).await.map_err(|error| {

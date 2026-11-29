@@ -261,6 +261,55 @@ async fn bulk_catalog_restore_keeps_ten_thousand_owners_and_fences_late_writes()
         .map(|a| a.id().as_str())
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(ids, std::collections::BTreeSet::from(["acct_1", "acct_5"]));
+    // 相同正文的复查仍更新账号观测，正文变化后单独恢复，迟到写入不能撤回新目录
+    let refreshed = AccountCatalogObservation {
+        account_id: ProviderAccountId::new("acct_5").unwrap(),
+        observed_at: SystemTime::now(),
+        etag: Some("v2".into()),
+        ..observation.clone()
+    };
+    assert!(
+        repo.save_account_catalog(&refreshed, &document)
+            .await
+            .unwrap()
+    );
+    let restored = repo.load_account_catalogs(&provider).await.unwrap();
+    assert_eq!(restored.len(), 1);
+    let owner = restored[0]
+        .accounts
+        .iter()
+        .find(|owner| owner.account_id == refreshed.account_id)
+        .unwrap();
+    assert_eq!(owner.etag, refreshed.etag);
+    assert_eq!(
+        chrono::DateTime::<Utc>::from(owner.observed_at).timestamp_micros(),
+        chrono::DateTime::<Utc>::from(refreshed.observed_at).timestamp_micros()
+    );
+    assert_eq!(&restored[0].document[..], &document);
+    let changed = AccountCatalogObservation {
+        observed_at: SystemTime::now(),
+        etag: Some("v3".into()),
+        ..refreshed.clone()
+    };
+    assert!(
+        repo.save_account_catalog(&changed, b"changed")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !repo
+            .save_account_catalog(&refreshed, &document)
+            .await
+            .unwrap()
+    );
+    let restored = repo.load_account_catalogs(&provider).await.unwrap();
+    assert_eq!(restored.len(), 2);
+    let changed_group = restored
+        .iter()
+        .find(|group| &group.document[..] == b"changed")
+        .unwrap();
+    assert_eq!(changed_group.accounts.len(), 1);
+    assert_eq!(changed_group.accounts[0].account_id, changed.account_id);
     database.close().await;
 }
 

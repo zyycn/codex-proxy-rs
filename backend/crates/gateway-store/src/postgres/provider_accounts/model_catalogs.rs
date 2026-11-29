@@ -64,11 +64,14 @@ impl PgProviderAccountRepository {
         observation: &AccountCatalogObservation,
         document: &[u8],
     ) -> Result<bool, CoreStoreError> {
+        // 相同正文复用旧 TOAST 值，定期复查只更新账号观测，减少正文重写及 WAL
         let result = sqlx::query("insert into provider_account_model_catalogs (account_id, credential_revision, plan_type, observed_at, document, etag)
             select a.id, a.credential_revision, a.plan_type, $4, $5, $6 from provider_accounts a
             where a.id=$1 and a.credential_revision=$2 and a.plan_type is not distinct from $3 for share
             on conflict (account_id) do update set credential_revision=excluded.credential_revision, plan_type=excluded.plan_type,
-            etag=excluded.etag, observed_at=excluded.observed_at, document=excluded.document
+            etag=excluded.etag, observed_at=excluded.observed_at, document=case
+                when provider_account_model_catalogs.document_hash=excluded.document_hash
+                then provider_account_model_catalogs.document else excluded.document end
             where provider_account_model_catalogs.credential_revision < excluded.credential_revision or
             (provider_account_model_catalogs.credential_revision=excluded.credential_revision and provider_account_model_catalogs.observed_at <= excluded.observed_at)")
             .bind(observation.account_id.as_str()).bind(i64::try_from(observation.revision.get()).map_err(|_|CoreStoreError::new(CoreStoreErrorKind::InvalidData))?)
