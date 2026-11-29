@@ -113,7 +113,6 @@
       "model": "模型",
       "reasoningEffort": "推理强度",
       "endpoint": "端点",
-      "upstream": "上游",
       "cost": "费用",
       "latency": "延迟",
       "time": "时间",

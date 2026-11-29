@@ -113,7 +113,6 @@
       "model": "Model",
       "reasoningEffort": "Effort",
       "endpoint": "Endpoint",
-      "upstream": "Upstream",
       "cost": "Cost",
       "latency": "Latency",
       "time": "Time",
