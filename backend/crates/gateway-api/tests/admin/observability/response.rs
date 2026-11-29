@@ -748,7 +748,8 @@ async fn diagnostics_should_keep_stable_key_and_display_name_contract() {
             total_request_count: 4,
             items: vec![DiagnosticObservation {
                 key: "acct_diag".to_owned(),
-                account_provider_kind: Some("openai".to_owned()),
+                providers: vec!["openai".to_owned()],
+                platform_icon: Some("Adobe".to_owned()),
                 account_authentication_kind: authentication_kind.map(str::to_owned),
                 account_plan_type: plan_type.map(str::to_owned),
                 account_plan_type_display: None,
@@ -791,6 +792,8 @@ async fn diagnostics_should_keep_stable_key_and_display_name_contract() {
             value["data"]["items"][0]["accountUpstreamPeer"],
             json!(peer.map(|(d, o)| d && o))
         );
+        assert_eq!(value["data"]["items"][0]["providers"], json!(["openai"]));
+        assert_eq!(value["data"]["items"][0]["platformIcon"], "Adobe");
         assert_eq!(value["data"]["items"][0]["requestShare"], 0.5);
         assert_eq!(value["data"]["items"][0]["retryCount"], 3);
         assert_eq!(value["data"]["items"][0]["retryRate"], 0.5);

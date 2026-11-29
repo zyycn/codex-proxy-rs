@@ -403,6 +403,16 @@ async fn empty_native_history_still_shows_aggregates_and_bad_values_return_error
             .request_count,
         7
     );
+    let models = repo
+        .usage_diagnostics(
+            range,
+            NativeFilter::default(),
+            gateway_store::postgres::DiagnosticDimension::Model,
+            10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(models.items[0].providers, ["openai"]);
     store
         .write_aggregates(aggregates(vec![contribution("only", i64::MIN, 90, "1")]))
         .await

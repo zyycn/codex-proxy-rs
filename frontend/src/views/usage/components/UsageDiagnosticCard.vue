@@ -8,6 +8,7 @@ import { CornerDownRight } from '@lucide/vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AccountPlanBadge from '@/components/account-plan-badge/index.vue'
+import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
 import { formatLocalizedCompactNumber as formatCompactNumber, formatDuration, formatPercent, formatUsd } from '@/utils/format'
 
 const props = withDefaults(
@@ -41,7 +42,7 @@ const dimensionOptions = computed(() => ([
     value: 'apiKey',
   },
   {
-    label: t('usage.fields.upstream'),
+    label: t('usage.fields.platformType'),
     value: 'provider',
   },
   {
@@ -60,10 +61,10 @@ const resultDimensionLabel = computed(
 )
 
 const dimensionNameSizes: Record<string, TableColumnSize> = {
-  model: 'lg',
-  account: '2xl',
+  model: 'md',
+  account: 'sm',
   apiKey: 'md',
-  provider: 'lg',
+  provider: 'md',
   transport: 'sm',
   failureClass: 'xl',
 }
@@ -75,12 +76,26 @@ const diagnosticColumns = computed(() => defineTableColumns<DiagnosticDisplayIte
     kind: 'custom',
     size: dimensionNameSizes[resultDimension.value] ?? 'xl',
   },
+  ...(['model', 'account'].includes(resultDimension.value)
+    ? defineTableColumns<DiagnosticDisplayItem>([
+        {
+          key: 'providers',
+          label: t('usage.fields.platformType'),
+          kind: 'custom',
+          align: 'center',
+          width: resultDimension.value === 'model'
+            ? 56
+            : 40,
+        },
+      ])
+    : []),
   ...(resultDimension.value === 'account'
     ? defineTableColumns<DiagnosticDisplayItem>([
         {
           key: 'accountPlanType',
           label: t('usage.fields.subscription'),
           kind: 'status',
+          minWidth: 50,
         },
       ])
     : []),
@@ -88,26 +103,27 @@ const diagnosticColumns = computed(() => defineTableColumns<DiagnosticDisplayIte
     key: 'requestCount',
     label: t('usage.diagnostics.request'),
     kind: 'numeric',
-    size: 'md',
+    minWidth: 48,
   },
   {
     key: 'errorCount',
     label: t('usage.health.errors'),
     kind: 'numeric',
     align: 'center',
-    size: 'md',
+    minWidth: 36,
   },
   {
     key: 'firstTokenP95Ms',
     label: t('usage.diagnostics.performance'),
     kind: 'numeric',
-    size: 'md',
+    minWidth: 116,
+    fixedWidth: resultDimension.value === 'account',
   },
   {
     key: 'estimatedCost',
     label: t('usage.fields.cost'),
     kind: 'numeric',
-    size: 'md',
+    minWidth: 60,
   },
 ]))
 
@@ -163,7 +179,7 @@ function diagnosticNameDisplay(name: string) {
       <ZTable
         v-if="hasData"
         :key="resultDimension"
-        class="min-h-0 max-h-80 w-full xl:max-h-none xl:contain-[size]"
+        class="min-h-0 max-h-80 w-full xl:max-h-none xl:contain-[size] [&_td]:px-1.5 [&_th]:px-1.5"
         :columns="diagnosticColumns"
         :data="displayItems"
         size="small"
@@ -175,7 +191,13 @@ function diagnosticNameDisplay(name: string) {
         </template>
 
         <template #nameDisplay="{ row }">
-          <div class="inline-grid max-w-full min-w-0 gap-1" :title="row.nameDisplay.full">
+          <ProviderIconGroup
+            v-if="resultDimension === 'provider'"
+            :provider="row.key === 'unrouted' ? null : row.key"
+            show-platform-label
+            size="sm"
+          />
+          <div v-else class="inline-grid max-w-full min-w-0 gap-1" :title="row.nameDisplay.full">
             <code
               class="block max-w-full truncate font-mono text-z-sm leading-none font-heavy text-z-text"
             >
@@ -195,6 +217,19 @@ function diagnosticNameDisplay(name: string) {
               </code>
             </span>
           </div>
+        </template>
+
+        <template #providers="{ row }">
+          <ProviderIconGroup
+            v-if="resultDimension === 'account'"
+            :provider="row.providers[0]"
+            :platform-icon="row.platformIcon"
+            size="sm"
+          />
+          <div v-else-if="row.providers.length" class="flex flex-wrap items-center justify-center gap-1">
+            <ProviderIconGroup v-for="provider in row.providers" :key="provider" :provider="provider" size="sm" />
+          </div>
+          <span v-else class="text-z-text-quaternary">—</span>
         </template>
 
         <template #accountPlanType="{ row }">
@@ -236,7 +271,7 @@ function diagnosticNameDisplay(name: string) {
 
         <template #firstTokenP95Ms="{ row }">
           <div
-            class="grid justify-items-end gap-1 font-mono leading-none tabular-nums"
+            class="grid justify-items-end gap-1 font-mono leading-none whitespace-nowrap tabular-nums"
             :title="t('usage.diagnostics.retryRate', { rate: formatPercent(row.retryRate) })"
           >
             <span class="inline-flex items-baseline gap-1.5">

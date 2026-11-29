@@ -382,9 +382,11 @@ impl ObservabilityService for DefaultObservabilityService {
                     account_authentication_kind: item.account_authentication_kind,
                     account_plan_type_display: self.historical_plan_display(
                         item.account_plan_type_display,
-                        item.account_provider_kind.as_deref(),
+                        item.providers.first().map(String::as_str),
                         item.account_plan_type.as_deref(),
                     ),
+                    providers: item.providers,
+                    platform_icon: item.platform_icon,
                     account_plan_type: item.account_plan_type,
                     request_count: item.request_count,
                     success_count: item.success_count,

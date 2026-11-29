@@ -111,6 +111,7 @@ pub(crate) async fn declare_usage_statistics(
             DistributionRead::None,
             Some(&names),
             None,
+            false,
         );
         query.push(") facts");
     }

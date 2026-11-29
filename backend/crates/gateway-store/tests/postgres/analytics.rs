@@ -395,7 +395,7 @@ async fn health_counters_match_for_rollups_and_facts_without_counting_recovery_o
         ("health_recovered", "failed", 502),
     ] {
         seed(&database.pool, id, start + TimeDelta::minutes(5), &[]).await;
-        sqlx::query("update model_requests set outcome=$2,client_status_code=$3 where id=$1")
+        sqlx::query("update model_requests set outcome=$2,client_status_code=$3,provider_kind=case when $1='health_success' then 'xai' else 'openai' end where id=$1")
             .bind(id)
             .bind(outcome)
             .bind(status)
@@ -459,6 +459,7 @@ async fn health_counters_match_for_rollups_and_facts_without_counting_recovery_o
         assert_eq!(diagnostic.total_request_count, 5);
         assert_eq!(diagnostic.items.len(), 1);
         let counts = &diagnostic.items[0];
+        assert_eq!(counts.providers, ["openai", "xai"]);
         assert_eq!(
             (
                 counts.request_count,

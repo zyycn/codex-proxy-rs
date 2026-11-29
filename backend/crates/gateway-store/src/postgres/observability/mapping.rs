@@ -280,7 +280,8 @@ fn admin_diagnostic_observation(
     admin_observability::DiagnosticObservation {
         key: observation.key,
         name: observation.name,
-        account_provider_kind: observation.account_provider_kind,
+        providers: observation.providers,
+        platform_icon: observation.platform_icon,
         account_authentication_kind: observation.account_authentication_kind,
         account_plan_type: observation.account_plan_type,
         account_plan_type_display: observation.account_plan_type_display,

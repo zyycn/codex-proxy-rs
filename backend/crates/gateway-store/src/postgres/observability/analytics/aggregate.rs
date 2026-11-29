@@ -2,6 +2,8 @@
 
 use super::*;
 
+const PROVIDER_SET: &str = "coalesce(array_agg(distinct provider_kind) filter(where provider_kind <> ''), '{}'::text[]) as providers,";
+
 /// 输入 matching 提供分组键、指标输入列及 is_completed_usage
 /// 精确分位数在整个结果组内计算，不把局部分位数合并成新的分位数
 pub(super) fn push_fact_aggregation(
@@ -16,6 +18,7 @@ pub(super) fn push_fact_aggregation(
         DistributionRead::Full,
         None,
         None,
+        false,
     );
 }
 
@@ -26,6 +29,7 @@ pub(super) fn push_fact_aggregation_selected(
     distributions: DistributionRead,
     counter_names: Option<&[&str]>,
     distribution_names: Option<&[&str]>,
+    model_providers: bool,
 ) {
     if read_costs && matches!(distributions, DistributionRead::Statistics) {
         push_fact_statistics_by_currency(query, counter_names, distribution_names);
@@ -35,6 +39,9 @@ pub(super) fn push_fact_aggregation_selected(
     let statistics_only = matches!(distributions, DistributionRead::Statistics);
     let counters = selected_counter_expressions(counter_names);
     query.push(", counted as (select output_bucket,name,max(started_at) filter(where is_completed_usage) as last_used_at,");
+    if model_providers {
+        query.push(PROVIDER_SET);
+    }
     push_counter_object(query, &counters);
     query.push(" as counts");
     if read_distributions && (exact_percentiles || statistics_only) {
@@ -51,21 +58,16 @@ pub(super) fn push_fact_aggregation_selected(
         // 空币种仍参与场景费用，金额为空的实际费用继续在展开后排除
         query.push(", cost_groups as (select output_bucket,name,cost_currency,sum(cost_amount) as cost_amount,sum(standard_cost_amount) as standard_cost_amount,sum(no_cache_cost_amount) as no_cache_cost_amount from matching where is_completed_usage group by output_bucket,name,cost_currency), cost_values as (select output_bucket,name,currency,sum(amount)::text as amount from cost_groups cross join lateral (values (cost_currency,cost_amount),('standard_usd',standard_cost_amount),('no_cache_usd',no_cache_cost_amount)) cost(currency,amount) where currency is not null and amount is not null group by output_bucket,name,currency), merged_costs as (select output_bucket,name,jsonb_object_agg(currency,amount) as costs from cost_values group by output_bucket,name)");
     }
-    if !read_distributions {
-        query.push(" select c.output_bucket as bucket_start,c.name,c.counts,c.last_used_at,'{}'::jsonb as distributions,'{}'::jsonb as exact_percentiles,");
-        query.push(if read_costs {
-            "coalesce(k.costs,'{}'::jsonb)"
-        } else {
-            "'{}'::jsonb"
-        });
-        query.push(" as costs from counted c");
-        if read_costs {
-            query.push(" left join merged_costs k using(output_bucket,name)");
+    if !read_distributions || exact_percentiles || statistics_only {
+        query.push(" select c.output_bucket as bucket_start,c.name,c.counts,c.last_used_at,");
+        if model_providers {
+            query.push("c.providers,");
         }
-        return;
-    }
-    if exact_percentiles || statistics_only {
-        query.push(" select c.output_bucket as bucket_start,c.name,c.counts,c.last_used_at,c.distributions,c.exact_percentiles,");
+        query.push(if read_distributions {
+            "c.distributions,c.exact_percentiles,"
+        } else {
+            "'{}'::jsonb as distributions,'{}'::jsonb as exact_percentiles,"
+        });
         query.push(if read_costs {
             "coalesce(k.costs,'{}'::jsonb)"
         } else {
@@ -99,6 +101,9 @@ pub(super) fn push_fact_aggregation_selected(
     query.push(" from sample_stats s");
     query.push(" left join merged_bins b using(output_bucket,name,metric)");
     query.push(" group by s.output_bucket,s.name) select c.output_bucket as bucket_start,c.name,c.counts,c.last_used_at,");
+    if model_providers {
+        query.push("c.providers,");
+    }
     query.push(if read_costs {
         "coalesce(k.costs,'{}'::jsonb)"
     } else {
@@ -133,6 +138,7 @@ fn push_fact_statistics_by_currency(
         true,
         counter_names,
         distribution_names,
+        false,
     );
 }
 
@@ -322,6 +328,7 @@ pub(super) fn push_summary_aggregation(
     costs: bool,
     counter_names: Option<&[&str]>,
     distribution_names: Option<&[&str]>,
+    model_providers: bool,
 ) {
     push_summary_aggregation_from(
         query,
@@ -330,6 +337,7 @@ pub(super) fn push_summary_aggregation(
         costs,
         counter_names,
         distribution_names,
+        model_providers,
     );
 }
 
@@ -341,6 +349,7 @@ fn push_summary_aggregation_from(
     costs: bool,
     counter_names: Option<&[&str]>,
     distribution_names: Option<&[&str]>,
+    model_providers: bool,
 ) {
     let distributions = !matches!(distribution_read, DistributionRead::None);
     // 每个源汇总只展开一次固定指标，避免按指标键放大行数再排序
@@ -359,6 +368,9 @@ fn push_summary_aggregation_from(
         })
         .collect::<Vec<_>>();
     query.push(", grouped as (select output_bucket,name,max(last_used_at) as last_used_at,");
+    if model_providers {
+        query.push(PROVIDER_SET);
+    }
     push_counter_object(query, &counters);
     query
         .push(" as counts from ")
@@ -404,6 +416,9 @@ fn push_summary_aggregation_from(
         }
     }
     query.push(" select g.output_bucket as bucket_start,g.name,g.last_used_at,g.counts,");
+    if model_providers {
+        query.push("g.providers,");
+    }
     query.push(if costs {
         "coalesce(k.costs,'{}'::jsonb)"
     } else {
@@ -475,6 +490,14 @@ pub(super) fn fact_dimension_sql(dimension: Option<DiagnosticDimension>) -> &'st
     }
 }
 
+pub(super) fn summary_provider_column(collection: &str) -> &'static str {
+    if matches!(collection, "account_model" | "key_model") {
+        "dimensions[2]"
+    } else {
+        "dimensions[1]"
+    }
+}
+
 pub(super) fn summary_dimension_sql(
     collection: &str,
     dimension: Option<DiagnosticDimension>,
@@ -483,7 +506,10 @@ pub(super) fn summary_dimension_sql(
     match dimension {
         None => "''::text".to_owned(),
         Some(DiagnosticDimension::Provider) => {
-            format!("coalesce(nullif(dimensions[{}],''),'unrouted')", 1 + offset)
+            format!(
+                "coalesce(nullif({},''),'unrouted')",
+                summary_provider_column(collection)
+            )
         }
         Some(DiagnosticDimension::Model) => format!(
             "coalesce(nullif(dimensions[{}],''),dimensions[{}],'')",

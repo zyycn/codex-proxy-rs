@@ -1352,6 +1352,8 @@ pub(crate) fn diagnostics_view(
             .items
             .into_iter()
             .map(|item| DiagnosticItemView {
+                providers: item.providers,
+                platform_icon: item.platform_icon,
                 key: item.key,
                 authentication_kind: item.account_authentication_kind,
                 name: if item.name == "__none__" {

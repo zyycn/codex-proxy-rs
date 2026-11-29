@@ -7,6 +7,7 @@ const props = withDefaults(
   defineProps<{
     provider?: string | null
     platformIcon?: string | null
+    showPlatformLabel?: boolean
     authenticationKind?: string | null
     size?: 'xs' | 'sm' | 'md'
   }>(),
@@ -29,7 +30,7 @@ const authenticationLabel = computed(() => formatAuthenticationLabel(props.authe
 </script>
 
 <template>
-  <span class="inline-flex items-center whitespace-nowrap" :class="classes.gap">
+  <span class="inline-flex max-w-full items-center whitespace-nowrap" :class="classes.gap">
     <span
       class="inline-flex shrink-0 items-center justify-center bg-z-fill-secondary/80 text-z-text"
       :class="classes.container"
@@ -38,6 +39,8 @@ const authenticationLabel = computed(() => formatAuthenticationLabel(props.authe
       <component :is="platform.icon" v-if="platform.icon" :class="classes.icon" />
       <span v-else class="text-[10px] font-heavy text-z-text-quaternary">?</span>
     </span>
+
+    <span :class="showPlatformLabel ? 'truncate text-z-sm font-bold text-z-text' : 'sr-only'">{{ platform.label }}</span>
 
     <span
       v-if="showAuthenticationKind"
@@ -49,8 +52,6 @@ const authenticationLabel = computed(() => formatAuthenticationLabel(props.authe
       <span v-else class="text-[10px] font-heavy text-z-text-quaternary">?</span>
     </span>
 
-    <span class="sr-only">
-      {{ platform.label }}<template v-if="showAuthenticationKind">，{{ authenticationLabel }}</template>
-    </span>
+    <span v-if="showAuthenticationKind" class="sr-only">，{{ authenticationLabel }}</span>
   </span>
 </template>

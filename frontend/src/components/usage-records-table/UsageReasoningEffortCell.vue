@@ -3,21 +3,24 @@ import type { UsageReasoningRecord } from './presenter'
 
 import { Bot, SquareDashedBottomCode } from '@lucide/vue'
 
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { usageReasoningEffort } from './presenter'
 
-defineProps<{
+const props = defineProps<{
   record: UsageReasoningRecord
 }>()
 
+const effort = computed(() => usageReasoningEffort(props.record))
 const { t } = useI18n({ useScope: 'global' })
 </script>
 
 <template>
   <span
+    v-if="effort || record.subagentKind"
     class="inline-flex items-center gap-1 whitespace-nowrap text-z-sm font-bold text-z-text"
   >
-    <span>{{ usageReasoningEffort(record) }}</span>
+    <span v-if="effort">{{ effort }}</span>
     <span
       v-if="record.subagentKind"
       class="inline-flex shrink-0 text-z-purple-text"

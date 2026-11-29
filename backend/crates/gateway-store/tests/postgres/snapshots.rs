@@ -635,6 +635,10 @@ async fn diagnostics_should_fallback_to_name_then_ref_for_missing_snapshots() {
         .expect("insert legacy request without live account");
     finalize_request(&database.pool, "req_snap_legacy", started_at).await;
 
+    sqlx::query("update provider_accounts set platform_icon='Adobe' where id='acct_snap_c'")
+        .execute(&database.pool)
+        .await
+        .unwrap();
     let repository = observability_repository(&database.pool);
     super::drain_analytics(&database.pool).await;
     let diagnostics = repository
@@ -647,6 +651,13 @@ async fn diagnostics_should_fallback_to_name_then_ref_for_missing_snapshots() {
         .await
         .expect("account diagnostics")
         .items;
+    for row in &diagnostics {
+        assert_eq!(row.providers, ["openai"]);
+        assert_eq!(
+            row.platform_icon.as_deref(),
+            (row.key == "acct_snap_c").then_some("Adobe")
+        );
+    }
     let by_key = diagnostics
         .iter()
         .map(|item| (item.key.as_str(), item.name.as_str()))

@@ -77,10 +77,9 @@ export function usageUserAgent(record: { userAgent?: string | null }) {
 }
 
 export function usageReasoningEffort(record: UsageReasoningRecord) {
-  const reasoningEffort = record.reasoningEffort || '—'
   if (record.subagentKind)
-    return reasoningEffort
-  return record.reasoningPreset || reasoningEffort
+    return record.reasoningEffort
+  return record.reasoningPreset || record.reasoningEffort
 }
 
 export function usageModelDisplay(record: UsageModelRecord) {

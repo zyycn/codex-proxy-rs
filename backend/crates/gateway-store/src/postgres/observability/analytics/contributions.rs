@@ -81,7 +81,14 @@ impl AnalyticsSnapshot<'_> {
             granularity,
             boundaries.as_deref(),
         );
-        q.push(format!(" as output_bucket,{name} as name,counts,costs from request_analytics_1h where collection=")).push_bind(AGGREGATE_COLLECTION).push(" and bucket_start >= ").push_bind(range.start).push(" and bucket_start < ").push_bind(range.end);
+        let model_providers =
+            dimension == Some(DiagnosticDimension::Model) && account_models.is_none();
+        let provider = if model_providers {
+            "dimensions[1] as provider_kind,"
+        } else {
+            ""
+        };
+        q.push(format!(" as output_bucket,{name} as name,{provider}counts,costs from request_analytics_1h where collection=")).push_bind(AGGREGATE_COLLECTION).push(" and bucket_start >= ").push_bind(range.start).push(" and bucket_start < ").push_bind(range.end);
         for (index, value) in [
             (1, &filter.provider_kind),
             (2, &filter.model),
@@ -124,7 +131,14 @@ impl AnalyticsSnapshot<'_> {
         if selection.costs {
             q.push(" union all select output_bucket,name,'cost',c.key,c.value::numeric from matching cross join lateral jsonb_each_text(costs) c");
         }
-        q.push("), totals as (select output_bucket,name,kind,key,sum(value)::text as value from entries group by output_bucket,name,kind,key) select output_bucket,name,jsonb_object_agg(key,value) filter(where kind='count') as counts,jsonb_object_agg(key,value) filter(where kind='cost') as costs from totals group by output_bucket,name");
+        if model_providers {
+            q.push(" union all select distinct output_bucket,name,'provider',provider_kind,0::numeric from matching where provider_kind <> ''");
+        }
+        q.push("), totals as (select output_bucket,name,kind,key,sum(value)::text as value from entries group by output_bucket,name,kind,key) select output_bucket,name,jsonb_object_agg(key,value) filter(where kind='count') as counts,jsonb_object_agg(key,value) filter(where kind='cost') as costs");
+        if model_providers {
+            q.push(",array_agg(key) filter(where kind='provider') as providers");
+        }
+        q.push(" from totals group by output_bucket,name");
         let mut rows = q.build().fetch(&mut *self.tx);
         while let Some(row) = rows
             .try_next()
@@ -140,6 +154,11 @@ impl AnalyticsSnapshot<'_> {
             }
             let key = (get(&row, "output_bucket")?, name);
             let state = states.entry(key).or_default();
+            if model_providers {
+                state
+                    .providers
+                    .extend(get::<Option<Vec<String>>>(&row, "providers")?.unwrap_or_default());
+            }
             let counts =
                 get::<Option<sqlx::types::Json<BTreeMap<String, String>>>>(&row, "counts")?
                     .map(|v| v.0)

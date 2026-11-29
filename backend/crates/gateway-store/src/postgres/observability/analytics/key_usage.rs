@@ -104,6 +104,7 @@ impl AnalyticsSnapshot<'_> {
                     "unavailable_count",
                 ]),
                 None,
+                false,
             );
             sql.push(") fact_parts");
         }

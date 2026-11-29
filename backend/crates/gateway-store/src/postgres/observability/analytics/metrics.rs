@@ -22,6 +22,9 @@ pub(crate) struct MetricState {
     pub(super) distributions: BTreeMap<String, Histogram>,
     pub(super) costs: BTreeMap<String, String>,
     pub(super) last_used_at: Option<DateTime<Utc>>,
+    // 模型诊断查询时从分组维度提取，不写入持久化指标
+    #[serde(skip)]
+    pub(super) providers: BTreeSet<String>,
     #[serde(skip)]
     exact_percentiles: Option<BTreeMap<String, Vec<Option<f64>>>>,
 }
@@ -38,6 +41,7 @@ impl MetricState {
             )?
             .0,
             last_used_at: get(row, "last_used_at")?,
+            providers: BTreeSet::new(),
             exact_percentiles: None,
         })
     }
@@ -125,6 +129,7 @@ impl MetricState {
         if self.count("request_count") == 0 {
             self.exact_percentiles.clone_from(&other.exact_percentiles);
         }
+        self.providers.extend(other.providers.iter().cloned());
         self.last_used_at = self.last_used_at.max(other.last_used_at);
         for (name, count) in &other.counts {
             self.increment(name, *count)?;

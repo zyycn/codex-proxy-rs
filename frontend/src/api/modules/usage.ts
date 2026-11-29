@@ -383,6 +383,8 @@ export type UsageMetricResponse<M extends keyof UsageMetricData> = {
 }[M]
 
 export interface UsageDiagnosticItem {
+  providers: string[]
+  platformIcon: string | null
   key: string
   name: string
   authenticationKind: string | null
