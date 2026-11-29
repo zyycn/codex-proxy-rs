@@ -4,14 +4,19 @@ import { ZButton, ZSelect } from '@codex-proxy/ui'
 import { computed, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getBudgetReferenceAccounts } from '@/api'
+import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
 import { useRequestState } from '@/composables/useRequestState'
 import { accountIdentityLabel } from '@/views/accounts/utils/accountIdentity'
+
+interface ReferenceAccountOption extends SelectOption {
+  provider: string
+}
 
 const props = defineProps<{ keyId: string, disabled: boolean }>()
 const accountId = defineModel<string>()
 const { t } = useI18n({ useScope: 'global' })
-const items = shallowRef<SelectOption[]>([])
-const selected = shallowRef<SelectOption>()
+const items = shallowRef<ReferenceAccountOption[]>([])
+const selected = shallowRef<ReferenceAccountOption>()
 const open = shallowRef(false)
 const search = shallowRef('')
 const cursor = shallowRef<string>()
@@ -39,9 +44,10 @@ async function load() {
         return {
           value: account.id,
           label,
-          description: email && email !== label
+          provider: account.provider,
+          description: email !== label
             ? email
-            : account.provider,
+            : undefined,
         }
       }))
       cursor.value = page.nextCursor ?? undefined
@@ -106,6 +112,11 @@ function loadMore(direction: string) {
     :empty-text="t('keys.alignment.noAccounts')" :no-match-text="t('keys.alignment.noAccounts')"
     @update:model-value="choose" @visible-change="visibility" @query-change="filter" @end-reached="loadMore"
   >
+    <template #option="{ option }">
+      <ProviderIconGroup :provider="(option as ReferenceAccountOption).provider" size="sm" class="shrink-0" />
+      <span class="min-w-0 truncate" :class="{ 'max-w-1/2 shrink-0': option.description }" :title="option.label">{{ option.label }}</span>
+      <span v-if="option.description" class="min-w-0 flex-1 truncate font-normal text-z-text-tertiary" :title="option.description">{{ option.description }}</span>
+    </template>
     <template v-if="error" #empty>
       <div role="status" class="flex items-center justify-between gap-2 p-2 text-z-sm text-z-text-secondary">
         {{ error }}
