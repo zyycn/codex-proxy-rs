@@ -34,7 +34,9 @@ async fn anthropic_models_use_explicit_headers_and_cursor_pagination() {
             .clone()
             .oneshot(
                 Request::get(path)
+                    .header(AUTHORIZATION, "Bearer sk_models_test")
                     .header("x-api-key", "sk_models_test")
+                    .header("anthropic-version", "2023-06-01")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -90,6 +92,7 @@ async fn anthropic_model_detail_keeps_public_model_access() {
             .oneshot(
                 Request::get(path)
                     .header("x-api-key", "sk_models_test")
+                    .header("anthropic-version", "2023-06-01")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -296,6 +299,22 @@ impl ExecutionService for ModelsExecution {
     }
 }
 
+fn authenticated_model_requests(path: &str) -> [Request<Body>; 3] {
+    let api_key_request = Request::get(path)
+        .header("x-api-key", "sk_models_test")
+        .body(Body::empty())
+        .expect("API key request");
+    let mut dual_header_request = authorized_request(path);
+    dual_header_request
+        .headers_mut()
+        .insert("x-api-key", "sk_models_test".parse().expect("API key"));
+    [
+        authorized_request(path),
+        api_key_request,
+        dual_header_request,
+    ]
+}
+
 fn authorized_request(path: &str) -> Request<Body> {
     Request::get(path)
         .header(AUTHORIZATION, "Bearer sk_models_test")
@@ -490,18 +509,20 @@ async fn native_catalog_failure_does_not_publish_a_synthetic_or_empty_success() 
         requested_versions: Mutex::default(),
         middleware: None,
     });
-    let response = api_router(execution)
-        .await
-        .oneshot(authorized_request("/v1/models?client_version=0.154.0"))
-        .await
-        .expect("response");
-    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("body");
-    let value: serde_json::Value = serde_json::from_slice(&body).expect("JSON");
-    assert_eq!(value["error"]["code"], "model_catalog_unavailable");
-    assert!(value.get("models").is_none());
+    for request in authenticated_model_requests("/v1/models?client_version=0.154.0") {
+        let response = api_router(execution.clone())
+            .await
+            .oneshot(request)
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        let value: serde_json::Value = serde_json::from_slice(&body).expect("JSON");
+        assert_eq!(value["error"]["code"], "model_catalog_unavailable");
+        assert!(value.get("models").is_none());
+    }
 }
 
 #[tokio::test]
@@ -781,52 +802,64 @@ async fn models_should_preserve_unknown_context_windows() {
 
 #[tokio::test]
 async fn models_should_keep_the_codex_contract_when_profiles_are_empty() {
-    let response = api_router(ModelsExecution::new())
-        .await
-        .oneshot(authorized_request("/v1/models?client_version=0.145.0"))
-        .await
-        .expect("list empty Codex models response");
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("read empty Codex models body");
-    let value: serde_json::Value = serde_json::from_slice(&body).expect("Codex models JSON");
+    for request in authenticated_model_requests("/v1/models?client_version=0.145.0") {
+        let response = api_router(ModelsExecution::new())
+            .await
+            .oneshot(request)
+            .await
+            .expect("list empty Codex models response");
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("read empty Codex models body");
+        let value: serde_json::Value = serde_json::from_slice(&body).expect("Codex models JSON");
 
-    assert_eq!(value, serde_json::json!({ "models": [] }));
+        assert_eq!(value, serde_json::json!({ "models": [] }));
+    }
 }
 
 #[tokio::test]
 async fn models_with_provider_profiles_should_keep_the_openai_list_contract() {
-    let response = api_router(ModelsExecution::with_profiles())
-        .await
-        .oneshot(authorized_request("/v1/models"))
-        .await
-        .expect("list compatible models response");
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("read compatible models body");
-    let value: serde_json::Value = serde_json::from_slice(&body).expect("models JSON");
+    for request in authenticated_model_requests("/v1/models") {
+        let response = api_router(ModelsExecution::with_profiles())
+            .await
+            .oneshot(request)
+            .await
+            .expect("list compatible models response");
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("read compatible models body");
+        let value: serde_json::Value = serde_json::from_slice(&body).expect("models JSON");
 
-    assert_eq!(
-        value,
-        serde_json::json!({
-            "object": "list",
-            "data": [
-                {"id":"model-a","object":"model","created":1700000000_i64,"owned_by":"gateway"},
-                {"id":"model-b","object":"model","created":1700000000_i64,"owned_by":"gateway"}
-            ]
-        })
-    );
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "object": "list",
+                "data": [
+                    {"id":"model-a","object":"model","created":1700000000_i64,"owned_by":"gateway"},
+                    {"id":"model-b","object":"model","created":1700000000_i64,"owned_by":"gateway"}
+                ]
+            })
+        );
+    }
 }
 
 #[tokio::test]
 async fn model_detail_should_keep_the_official_path_id_contract() {
-    let response = api_router(ModelsExecution::new())
-        .await
-        .oneshot(authorized_request("/v1/models/model-a"))
-        .await
-        .expect("model detail response");
+    for request in authenticated_model_requests("/v1/models/responses-only") {
+        let response = api_router(ModelsExecution::new())
+            .await
+            .oneshot(request)
+            .await
+            .expect("model detail response");
 
-    assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("model body");
+        let value: serde_json::Value = serde_json::from_slice(&body).expect("model JSON");
+        assert_eq!(value["id"], "responses-only");
+        assert_eq!(value["object"], "model");
+    }
 }
 
 #[tokio::test]
