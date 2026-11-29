@@ -38,6 +38,7 @@ function selectProvider(value: string) {
 
 <template>
   <ZSegmented
+    :class="{ '[&_svg]:size-3.25': display === 'icon' }"
     :model-value="provider"
     :options="options"
     :display="display"

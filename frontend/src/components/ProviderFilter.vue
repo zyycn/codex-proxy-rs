@@ -15,7 +15,6 @@ const provider = defineModel<string>({ required: true })
     <div class="min-w-0 overflow-x-auto">
       <ProviderSelect
         v-model="provider"
-        class="[&_svg]:size-3.25"
         :aria-label="t('common.providers.filter')"
         :leading-option="{ label: t('common.providers.all'), value: '', icon: LayoutGrid }"
         :disabled="disabled"

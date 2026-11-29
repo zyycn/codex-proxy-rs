@@ -1,6 +1,4 @@
 <script setup lang="ts">
-import type { TableColumnSize } from '@codex-proxy/ui'
-
 import type { getUsageRecordInsightsDiagnostics } from '@/api'
 import { defineTableColumns, ZCard, ZEmpty, ZSegmented, ZTable } from '@codex-proxy/ui'
 import { CornerDownRight } from '@lucide/vue'
@@ -60,21 +58,12 @@ const resultDimensionLabel = computed(
   () => dimensionOptions.value.find(option => option.value === resultDimension.value)?.label ?? t('usage.diagnostics.dimensions'),
 )
 
-const dimensionNameSizes: Record<string, TableColumnSize> = {
-  model: 'md',
-  account: 'sm',
-  apiKey: 'md',
-  provider: 'md',
-  transport: 'sm',
-  failureClass: 'xl',
-}
-
 const diagnosticColumns = computed(() => defineTableColumns<DiagnosticDisplayItem>([
   {
     key: 'nameDisplay',
     label: t('usage.diagnostics.dimensions'),
     kind: 'custom',
-    size: dimensionNameSizes[resultDimension.value] ?? 'xl',
+    size: 'xl',
   },
   ...(['model', 'account'].includes(resultDimension.value)
     ? defineTableColumns<DiagnosticDisplayItem>([
@@ -83,7 +72,7 @@ const diagnosticColumns = computed(() => defineTableColumns<DiagnosticDisplayIte
           label: t('usage.fields.platformType'),
           kind: 'custom',
           align: 'center',
-          width: resultDimension.value === 'model'
+          minWidth: resultDimension.value === 'model'
             ? 72
             : 48,
         },
@@ -95,7 +84,7 @@ const diagnosticColumns = computed(() => defineTableColumns<DiagnosticDisplayIte
           key: 'accountPlanType',
           label: t('usage.fields.subscription'),
           kind: 'status',
-          minWidth: 50,
+          minWidth: 80,
         },
       ])
     : []),
@@ -103,28 +92,27 @@ const diagnosticColumns = computed(() => defineTableColumns<DiagnosticDisplayIte
     key: 'requestCount',
     label: t('usage.diagnostics.request'),
     kind: 'numeric',
-    width: 72,
-    fixedWidth: true,
+    minWidth: 72,
   },
   {
     key: 'errorCount',
     label: t('usage.health.errors'),
     kind: 'numeric',
     align: 'center',
-    minWidth: 48,
+    minWidth: 56,
   },
   {
     key: 'firstTokenP95Ms',
     label: t('usage.diagnostics.performance'),
     kind: 'numeric',
-    minWidth: 140,
-    fixedWidth: resultDimension.value === 'account',
+    minWidth: 132,
   },
   {
     key: 'estimatedCost',
     label: t('usage.fields.cost'),
     kind: 'numeric',
-    minWidth: 96,
+    minWidth: 80,
+    formatter: (_, row) => formatUsd(row.estimatedCost),
   },
 ]))
 
@@ -290,9 +278,9 @@ function diagnosticNameDisplay(name: string) {
           </div>
         </template>
 
-        <template #estimatedCost="{ row }">
-          <span class="font-mono font-bold tabular-nums text-z-green-text">
-            {{ formatUsd(row.estimatedCost) }}
+        <template #estimatedCost="{ displayValue }">
+          <span class="block truncate font-mono font-bold tabular-nums text-z-green-text" :title="String(displayValue)">
+            {{ displayValue }}
           </span>
         </template>
       </ZTable>
