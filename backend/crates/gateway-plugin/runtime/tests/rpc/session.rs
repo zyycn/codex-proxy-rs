@@ -896,8 +896,69 @@ async fn queued_cancellation_survives_backpressure_but_a_stalled_writer_is_bound
 }
 
 #[tokio::test]
+async fn cancellation_confirmation_survives_peer_backpressure() {
+    let (cache, session) = session(Arc::new(Callbacks::default())).await;
+    let entered = cache.path().join("cancel-entered");
+    let release = cache.path().join("cancel-release");
+    let mut hanging = Box::pin(session.call(
+        "hang",
+        session.context(Stage::Request, Duration::from_secs(10)),
+        json!({}),
+        vec![],
+    ));
+    assert!(futures::poll!(&mut hanging).is_pending());
+    session
+        .call(
+            "pause_next_frame",
+            session.context(Stage::Request, Duration::from_secs(10)),
+            json!({"entered": entered, "release": release}),
+            vec![],
+        )
+        .await
+        .unwrap();
+    drop(hanging);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !entered.exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    // 小控制帧已写入管道，但对端仍可能在处理此前排队的调用与确认
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    assert!(
+        session.is_ready(),
+        "pending confirmation closed the session"
+    );
+    std::fs::write(release, b"ready").unwrap();
+    let reply = session
+        .call(
+            "echo",
+            session.context(Stage::Request, Duration::from_secs(2)),
+            json!("after-cancel"),
+            vec![],
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply.result, json!("after-cancel"));
+    session.shutdown(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
 async fn ignored_cancellation_closes_the_incarnation_and_settles_other_calls() {
-    let (_cache, session) = session(Arc::new(Callbacks::default())).await;
+    let (_cache, prepared, handshake, processes) = prepared_session();
+    let session = RpcSession::start(
+        prepared,
+        handshake,
+        RpcLimits {
+            maximum_queue_timeout: Duration::from_millis(350),
+            ..Default::default()
+        },
+        &processes,
+        Arc::new(Callbacks::default()),
+    )
+    .await
+    .unwrap();
     let first = session.call(
         "hang_uncancellable",
         session.context(Stage::Request, Duration::from_millis(100)),
@@ -906,13 +967,18 @@ async fn ignored_cancellation_closes_the_incarnation_and_settles_other_calls() {
     );
     let second = session.call(
         "hang",
-        session.context(Stage::Request, Duration::from_secs(2)),
+        session.context(Stage::Request, Duration::from_secs(10)),
         json!({}),
         vec![],
     );
-    let (first, second) = tokio::join!(first, second);
+    let (first, second) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(first, second)
+    })
+    .await
+    .expect("unacknowledged cancellation must close the session before other calls expire");
     assert!(matches!(first, Err(RpcError::Timeout)));
     assert!(matches!(second, Err(RpcError::Timeout)));
+    assert!(!session.is_ready());
     session.shutdown(Duration::from_secs(1)).await;
 }
 

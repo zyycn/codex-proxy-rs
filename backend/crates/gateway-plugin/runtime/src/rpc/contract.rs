@@ -14,7 +14,7 @@ pub struct RpcLimits {
     pub maximum_calls: usize,
     pub maximum_executing_calls: usize,
     pub maximum_queued_calls: usize,
-    /// 初次准入、恢复及取消控制帧发送排队各自使用此期限
+    /// 初次准入、恢复、取消发送排队及确认等待各自使用此期限
     pub maximum_queue_timeout: Duration,
     pub maximum_callbacks: usize,
     pub handshake_timeout: Duration,

@@ -488,7 +488,8 @@ impl Shared {
             return;
         };
         cancellation.transmitted = true;
-        cancellation.deadline = tokio::time::Instant::now() + Duration::from_millis(250);
+        // 写入管道不代表对端已处理，确认还需经过插件输入与输出队列
+        cancellation.deadline = tokio::time::Instant::now() + self.maximum_queue_timeout;
         drop(state);
         self.cancellations_changed.notify_waiters();
     }
