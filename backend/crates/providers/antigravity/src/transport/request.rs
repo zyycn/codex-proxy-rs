@@ -1,18 +1,19 @@
-//! 合成系统提示并改写 Cloud Code 身份字段，其他字段保留原始 JSON 字节
+//! 合成系统提示、处理思考签名并改写身份字段，其他字段保留原始 JSON 字节
 
-use serde::{
-    Deserialize, Deserializer,
-    de::{MapAccess, Visitor},
-};
+use serde::Deserialize;
 use serde_json::value::RawValue;
 
-use super::unsent;
+use super::{
+    json::{Edit, Fields, edit_object},
+    unsent,
+};
 use gateway_core::error::{ProviderError, ProviderErrorKind};
 
 pub(super) fn request_body(
     body: &[u8],
     instruction: Option<&RawValue>,
     count: bool,
+    model: Option<&str>,
 ) -> Result<Box<RawValue>, ProviderError> {
     let rewrite = || {
         let raw: &RawValue = serde_json::from_slice(body)?;
@@ -22,6 +23,10 @@ pub(super) fn request_body(
         edit_object(
             raw,
             |name, value| {
+                // 合并到已有的字段处理，避免为签名再解析、复制和校验整个请求
+                if name == "contents" {
+                    return super::signatures::prepare_contents(value, model);
+                }
                 if (instruction.is_some()
                     && matches!(name, "systemInstruction" | "system_instruction"))
                     || (count
@@ -108,81 +113,4 @@ fn prepend_system_prompt(
         },
         Some(("parts", &parts)),
     )
-}
-
-enum Edit {
-    Keep,
-    Remove,
-    Replace(Box<RawValue>),
-}
-
-fn edit_object(
-    body: &RawValue,
-    mut edit: impl FnMut(&str, &RawValue) -> Result<Edit, serde_json::Error>,
-    append: Option<(&str, &RawValue)>,
-) -> Result<Box<RawValue>, serde_json::Error> {
-    let json = body.get();
-    let Fields(fields) = serde_json::from_str(json)?;
-    let mut output = String::with_capacity(json.len());
-    output.push('{');
-    let mut cursor = 1;
-    let mut retained = false;
-    for (name, value) in fields {
-        // RawValue 借自同一输入；位置由 serde JSON 解析器确定，不自行解析值或转码数字
-        let start = value.get().as_ptr() as usize - json.as_ptr() as usize;
-        let prefix = &json[cursor..start];
-        cursor = start + value.get().len();
-        let replacement = match edit(&name, value)? {
-            Edit::Keep => None,
-            Edit::Remove => continue,
-            Edit::Replace(value) => Some(value),
-        };
-        let comma = (!retained)
-            .then(|| prefix.bytes().position(|byte| !byte.is_ascii_whitespace()))
-            .flatten()
-            .filter(|&index| prefix.as_bytes()[index] == b',');
-        if let Some(index) = comma {
-            output.push_str(&prefix[..index]);
-            output.push_str(&prefix[index + 1..]);
-        } else {
-            output.push_str(prefix);
-        }
-        output.push_str(replacement.as_deref().unwrap_or(value).get());
-        retained = true;
-    }
-    if let Some((name, value)) = append {
-        if retained {
-            output.push(',');
-        }
-        output.push_str(&serde_json::to_string(name)?);
-        output.push(':');
-        output.push_str(value.get());
-    }
-    output.push_str(&json[cursor..]);
-    RawValue::from_string(output)
-}
-
-// 保留顺序和重复字段；身份字段的重复项也必须全部处理，不能被 Map 的最后值语义遗漏
-struct Fields<'a>(Vec<(String, &'a RawValue)>);
-
-impl<'de> Deserialize<'de> for Fields<'de> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct ObjectVisitor;
-        impl<'de> Visitor<'de> for ObjectVisitor {
-            type Value = Fields<'de>;
-
-            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("a JSON object")
-            }
-
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let mut fields = Vec::new();
-                while let Some(name) = map.next_key()? {
-                    fields.push((name, map.next_value()?));
-                }
-                Ok(Fields(fields))
-            }
-        }
-        deserializer.deserialize_map(ObjectVisitor)
-    }
 }

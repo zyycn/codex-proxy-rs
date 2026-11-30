@@ -605,7 +605,7 @@ Antigravity 目录声明原生 GenAI 和 Chat 转换能力，Responses、Message
 `provider/chat.rs` 装配 Chat ↔ GenAI 直接转换；`transport` 负责 Cloud Code 封装、原生 wire 与调用事实，
 原生生成与计数前置冻结画像的系统提示，普通 Chat 使用转换后的系统指令
 
-Claude 原生生成的缺失工具 ID 兼容由 Antigravity `transport` 在出站副本上完成，只使用当前请求中可唯一配对的历史，不增加会话缓存或改变 Core 调度。配对边界见 [Antigravity 客户端原生生成](api.md#antigravity-客户端原生生成)
+Claude 原生生成的缺失工具 ID 配对，以及 Claude／Gemini 原生签名封套识别和跨家族思考历史清理由 Antigravity `transport` 持有。签名处理并入请求字段编辑，兼容或未知来源的历史复用原始内容，响应不改写签名；不增加会话缓存或改变 Core 调度。处理边界见 [Antigravity 客户端原生生成](api.md#antigravity-客户端原生生成)
 
 Antigravity 的业务头使用 API 保留的不透明多值字节，transport 统一执行账号身份、HTTP 传输及切号追踪头过滤。选号阶段从原会话绑定和 Core 的账号归属冻结切号事实，认领冲突后重新读取，不从重试排除集合推测归属
 
