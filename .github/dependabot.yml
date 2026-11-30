@@ -27,6 +27,7 @@ updates:
     # 按官方 Codex 锁文件、协议指纹或已审计 fork 固定；完成对应核对与实测后再手动升级。
     ignore:
       - dependency-name: aws-lc-rs
+      - dependency-name: h2
       - dependency-name: hyper
       - dependency-name: hyper-rustls
       - dependency-name: hyper-tls
@@ -71,6 +72,8 @@ updates:
     directories:
       - /deploy
     labels: []
+    ignore:
+      - dependency-name: rust
     schedule:
       interval: weekly
       day: monday
