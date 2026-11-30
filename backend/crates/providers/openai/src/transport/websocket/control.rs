@@ -17,7 +17,7 @@ pub(super) const WEBSOCKET_SEND_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 pub(super) enum PumpCommand {
     Upload {
         text: tungstenite::Utf8Bytes,
-        deadline: tokio::time::Instant,
+        admission_deadline: tokio::time::Instant,
         accepted:
             oneshot::Sender<oneshot::Receiver<Result<UploadOutcome, CodexWebSocketExchangeError>>>,
     },

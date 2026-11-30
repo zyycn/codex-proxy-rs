@@ -340,13 +340,13 @@ impl PumpedWebSocket {
         &self,
         text: tungstenite::Utf8Bytes,
     ) -> Result<UploadOutcome, CodexWebSocketExchangeError> {
-        let deadline = Instant::now() + WEBSOCKET_SEND_TIMEOUT;
+        let admission_deadline = Instant::now() + WEBSOCKET_SEND_TIMEOUT;
         let (accepted, admission) = tokio::sync::oneshot::channel();
-        let result = tokio::time::timeout_at(deadline, async {
+        let result = tokio::time::timeout_at(admission_deadline, async {
             self.tx_command
                 .send(PumpCommand::Upload {
                     text,
-                    deadline,
+                    admission_deadline,
                     accepted,
                 })
                 .await
@@ -359,7 +359,7 @@ impl PumpedWebSocket {
         .map_err(|_| CodexWebSocketExchangeError::SendTimeout {
             timeout: WEBSOCKET_SEND_TIMEOUT,
         })??;
-        // 接单后由 pump 执行同一截止时间，调用方不能先超时并丢弃已经读到的上游回复
+        // 接单后由 pump 监测分片写入，调用方等待最终发送结果或已读到的上游回复
         result
             .await
             .unwrap_or_else(|_| Err(tungstenite::Error::ConnectionClosed.into()))
@@ -648,36 +648,45 @@ async fn handle_command(
         PumpCommand::Send { message, ack } => (message, ack),
         PumpCommand::Upload {
             text,
-            deadline,
+            admission_deadline,
             accepted,
         } => {
             let (ack, result) = tokio::sync::oneshot::channel();
             if closed.load(Ordering::Acquire)
-                || Instant::now() >= deadline
+                || Instant::now() >= admission_deadline
                 || accepted.send(result).is_err()
             {
                 return None;
             }
             let mut upload = super::upload::Upload::new(messages, pending.is_some());
-            let write = tokio::time::timeout_at(deadline, upload.send(inner, text)).await;
-            if let Some(activity) = upload.last_activity {
-                record_activity(lifecycle, activity);
-            }
-            let (error, metric_reason) = match write {
-                Ok(Ok(())) => {
+            let mut frames = super::upload::text_frames(text);
+            let (error, metric_reason) = loop {
+                let Some(frame) = frames.next() else {
                     let _ = ack.send(Ok(UploadOutcome::Flushed));
                     return None;
+                };
+                // 只有正文分片写出并刷新后才开始下一个窗口，入站心跳不会延长写入等待
+                let write =
+                    tokio::time::timeout(WEBSOCKET_SEND_TIMEOUT, upload.send_frame(inner, frame))
+                        .await;
+                if let Some(activity) = upload.last_activity.take() {
+                    record_activity(lifecycle, activity);
                 }
-                Ok(Err(error)) => {
-                    let reason = transport_metric_reason(&error);
-                    (CodexWebSocketExchangeError::Transport(error), reason)
+                match write {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => {
+                        let reason = transport_metric_reason(&error);
+                        break (CodexWebSocketExchangeError::Transport(error), reason);
+                    }
+                    Err(_) => {
+                        break (
+                            CodexWebSocketExchangeError::SendTimeout {
+                                timeout: WEBSOCKET_SEND_TIMEOUT,
+                            },
+                            "send_timeout",
+                        );
+                    }
                 }
-                Err(_) => (
-                    CodexWebSocketExchangeError::SendTimeout {
-                        timeout: WEBSOCKET_SEND_TIMEOUT,
-                    },
-                    "send_timeout",
-                ),
             };
             let reason = upload
                 .close

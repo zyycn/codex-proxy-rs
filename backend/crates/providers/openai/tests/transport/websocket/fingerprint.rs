@@ -365,6 +365,49 @@ fn large_upload_client(addr: std::net::SocketAddr) -> (CodexBackendClient, Codex
 }
 
 #[tokio::test]
+async fn fragmented_upload_can_outlast_five_minutes_with_write_progress() {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.set_recv_buffer_size(65536).unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let listener = socket.listen(1).unwrap();
+    let (client, request) = large_upload_client(listener.local_addr().unwrap());
+    let (completed, received) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        upgrade_raw_socket(&mut socket, false).await;
+        let mut frames = 0;
+        loop {
+            let frame = read_client_frame(&mut socket).await;
+            frames += 1;
+            if frames == 1 || frames == 8 {
+                // 两次推进之间排空多个正文分片，让总耗时超过发送时限
+                tokio::time::pause();
+                tokio::time::sleep(Duration::from_secs(170)).await;
+                tokio::time::resume();
+            }
+            if frame.first_byte == 0x80 {
+                break;
+            }
+            assert!(matches!(frame.first_byte, 0x00 | 0x01));
+        }
+        assert!(frames > 8);
+        write_server_text_frame(
+            &mut socket,
+            &completed_websocket_response("resp_slow_upload", 1, 1),
+        )
+        .await;
+        received.await.unwrap();
+    });
+    let response = client
+        .create_response(&request, request_context("slow-upload", None))
+        .await
+        .unwrap();
+    assert!(response.body.contains("resp_slow_upload"));
+    completed.send(()).unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn fragmented_upload_sends_pong_before_final_continuation() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (client, request) = large_upload_client(listener.local_addr().unwrap());
@@ -517,12 +560,12 @@ async fn upload_timeout_delivers_buffered_upstream_error() {
         .expect("peer error and following Ping should be read during upload");
         // Pong 证明此前的业务错误已经入队，保留连接直到写超时和错误交付均已完成
         tokio::time::pause();
-        tokio::time::advance(Duration::from_secs(301)).await;
-        tokio::time::resume();
-        timeout(Duration::from_secs(5), released)
+        // 已进入内核的分片仍可刷新时限，让时钟在停读后随实际等待自动推进
+        timeout(Duration::from_secs(610), released)
             .await
-            .unwrap()
+            .expect("stalled upload must deliver the buffered error")
             .unwrap();
+        tokio::time::resume();
     });
     let mut response = client
         .create_response_stream(&request, request_context("upload_timeout_reply", None))
