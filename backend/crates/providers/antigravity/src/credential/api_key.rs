@@ -197,6 +197,7 @@ impl CredentialService {
         material.validate()?;
         Ok(PreparedCredentialRotation::new(
             PreparedCredentialRotationFacts {
+                replacement_authentication_kind: None,
                 account_id: current.account.id().clone(),
                 provider_kind: self.kind.clone(),
                 expected_credential_revision: Revision::new(current.account.revision().get())

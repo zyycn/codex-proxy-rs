@@ -1,6 +1,6 @@
 import type { Account, AccountImportTask } from '@/api'
 import { computed, ref, shallowRef, watch } from 'vue'
-import { createAccountImportTask, importAccounts } from '@/api'
+import { createAccountImportTask, importAccounts, replaceAccountCredential } from '@/api'
 import { useAsyncAction } from '@/composables/useAsyncAction'
 import { t } from '@/i18n'
 import { notification as ZNotification } from '@/plugins/notification'
@@ -66,22 +66,37 @@ export function useAccountOnboarding(options: {
       if (mode === 'oauth')
         return
       const provider = accountCreateProvider(form)
+      const target = reauthorizingAccount.value
       if (mode === 'api_key') {
         const id = requireImportProvider(provider)
         if (!document || !providerAccounts(id)?.modes.includes(mode))
           throw new Error(t('accounts.onboarding.apiKeyUnsupported'))
-        await importAccounts({
-          provider: id,
-          settings,
-          outboundProxyId,
-          data: document,
-        })
-        await finishCreate(t('accounts.onboarding.apiKeyAccountAdded'))
+        if (target) {
+          await replaceAccountCredential({ accountId: target.id, data: document })
+          await finishCreate(t('accounts.onboarding.reauthorized'))
+        }
+        else {
+          await importAccounts({
+            provider: id,
+            settings,
+            outboundProxyId,
+            data: document,
+          })
+          await finishCreate(t('accounts.onboarding.apiKeyAccountAdded'))
+        }
         return
       }
       const documents = form.source?.kind === 'bundle'
         ? mixedImportDocuments(form.importTexts.json)
         : accountImportDocuments(requireImportProvider(provider), mode, form.importTexts[mode])
+      if (target) {
+        const [entry] = documents
+        if (documents.length !== 1 || !entry || entry.provider !== target.provider)
+          throw new Error(t('accounts.onboarding.singleReplacementRequired'))
+        await replaceAccountCredential({ accountId: target.id, data: entry.document })
+        await finishCreate(t('accounts.onboarding.reauthorized'))
+        return
+      }
       for (const document of documents)
         requireImportProvider(document.provider)
       const batches = accountImportBatches(documents.map(entry => ({
@@ -161,17 +176,20 @@ export function useAccountOnboarding(options: {
   }
 
   function openReauthorizeAccount(account: Account) {
-    if (!account.capabilities.reauthorize)
+    if (account.provider !== 'openai' && !account.capabilities.reauthorize)
       return
     authorization.reset()
     reauthorizingAccount.value = account
     createForm.value = {
       ...emptyAccountCreateForm(),
       source: { kind: 'provider', id: account.provider },
+      name: account.name,
       step: 'import',
     }
+    createForm.value.mode = account.authenticationKind === 'api_key'
+      ? 'api_key'
+      : 'oauth'
     showCreateModal.value = true
-    void handleAuthorizeOAuth()
   }
 
   async function finishCreate(message: string) {

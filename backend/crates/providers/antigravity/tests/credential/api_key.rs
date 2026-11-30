@@ -71,6 +71,7 @@ async fn connection_update_retains_secret_and_rejects_stale_revision() {
     account.authentication_kind = "api_key".into();
     let prepared = credentials
         .prepare_rotation(PrepareCredentialRotation {
+            replace: false,
             account: account.clone(),
             provider_material: document(
                 json!({"base_url":format!("{}/relay/v1beta/",server.uri())}),
@@ -91,6 +92,7 @@ async fn connection_update_retains_secret_and_rejects_stale_revision() {
     account.credential_revision = Revision::new(2).unwrap();
     let error = credentials
         .prepare_rotation(PrepareCredentialRotation {
+            replace: false,
             account,
             provider_material: document(json!({"base_url":server.uri(),"api_key":"new-key"})),
         })

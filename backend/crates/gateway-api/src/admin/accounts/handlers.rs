@@ -21,6 +21,10 @@ where
         .route("/api/admin/accounts/detail", get(account_detail::<S>))
         .route("/api/admin/accounts/export", get(export_accounts::<S>))
         .route("/api/admin/accounts/import", post(import_accounts::<S>))
+        .route(
+            "/api/admin/accounts/reauthorize",
+            post(replace_account_credential::<S>),
+        )
         .route("/api/admin/accounts/refresh", post(refresh_account::<S>))
         .route("/api/admin/accounts/recover", post(recover_account::<S>))
         .route("/api/admin/accounts/update", post(update_account::<S>))
@@ -208,6 +212,32 @@ where
     ))
 }
 
+async fn replace_account_credential<S>(
+    auth: AdminAuth,
+    State(state): State<S>,
+    AdminJson(request): AdminJson<super::credentials::ReplaceAccountCredentialRequest>,
+) -> Result<impl IntoResponse, AdminError>
+where
+    S: SessionState + Send + Sync,
+{
+    let command = request
+        .into_command(auth.context().mutation_context())
+        .map_err(map_wire_error)?;
+    let provider = ProviderKind::new("openai").map_err(|_| AdminError::internal())?;
+    let result = state
+        .admin_services()
+        .credentials()
+        .for_provider(&provider)
+        .map_err(map_service_error)?
+        .rotate(command)
+        .await
+        .map_err(map_service_error)?;
+    Ok(AdminResponse::new(
+        StatusCode::OK,
+        AdminEnvelope::ok(AccountMutationData::from(result)),
+    ))
+}
+
 async fn start_account_authorization<S>(
     auth: AdminAuth,
     State(state): State<S>,
@@ -290,6 +320,7 @@ where
             .await
             .map_err(map_service_error)?
             .rotate(RotateCredential {
+                replace: false,
                 mutation: CredentialMutation {
                     context,
                     account_id,

@@ -256,6 +256,7 @@ impl FakeProviderAdmin {
     fn prepared_rotation(&self, account: &AccountRecord) -> PreparedCredentialRotation {
         PreparedCredentialRotation::new(
             PreparedCredentialRotationFacts {
+                replacement_authentication_kind: None,
                 account_id: ProviderAccountId::new(account.id.clone()).expect("account ID"),
                 provider_kind: account.provider_kind.clone(),
                 expected_credential_revision: *self
@@ -3738,6 +3739,7 @@ fn rotation_result(command: CredentialRotationCommit) -> CredentialMutationResul
 
 fn plugin_rotation_facts(account: &AccountRecord) -> PreparedCredentialRotationFacts {
     PreparedCredentialRotationFacts {
+        replacement_authentication_kind: None,
         account_id: ProviderAccountId::new(account.id.clone()).expect("account ID"),
         provider_kind: account.provider_kind.clone(),
         expected_credential_revision: account.credential_revision,

@@ -3,10 +3,11 @@ import type { Account } from '@/api'
 
 import { ZIconButton, ZMenuItem } from '@codex-proxy/ui'
 
-import { Download, KeyRound, Pencil, Power, RefreshCw, RotateCcw, Trash2, Wifi } from '@lucide/vue'
+import { Download, FileJson, KeyRound, Pencil, Power, RefreshCw, RotateCcw, Trash2, Wifi } from '@lucide/vue'
 
 import { useI18n } from 'vue-i18n'
 import RowActionMenu from '@/components/RowActionMenu.vue'
+import { isBuiltinProvider } from '@/providers/catalog'
 
 defineProps<{
   account: Account
@@ -25,6 +26,7 @@ const emit = defineEmits<{
   test: [account: Account]
   refresh: [accountId: string]
   reauthorize: [account: Account]
+  viewConfiguration: [account: Account]
   downloadModelCatalog: [account: Account]
   toggleScheduling: [account: Account]
 }>()
@@ -86,11 +88,17 @@ const { t } = useI18n({ useScope: 'global' })
         </template>
         {{ t('accounts.actions.refreshToken') }}
       </ZMenuItem>
-      <ZMenuItem v-if="account.capabilities.reauthorize" @click.stop="emit('reauthorize', account)">
+      <ZMenuItem v-if="account.provider === 'openai' || account.capabilities.reauthorize" @click.stop="emit('reauthorize', account)">
         <template #icon>
           <KeyRound class="size-3.5 text-z-text-quaternary" />
         </template>
         {{ t('accounts.actions.reauthorize') }}
+      </ZMenuItem>
+      <ZMenuItem v-if="isBuiltinProvider(account.provider)" @click.stop="emit('viewConfiguration', account)">
+        <template #icon>
+          <FileJson class="size-3.5 text-z-text-quaternary" />
+        </template>
+        {{ t('accounts.actions.viewConfiguration') }}
       </ZMenuItem>
       <ZMenuItem
         v-if="account.capabilities.modelCatalogDownload"

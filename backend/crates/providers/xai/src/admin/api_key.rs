@@ -115,6 +115,7 @@ pub(super) fn prepare_rotation(
     let preserve_credential_state = key_omitted && old.base_url == material.base_url;
     Ok(PreparedCredentialRotation::new(
         PreparedCredentialRotationFacts {
+            replacement_authentication_kind: None,
             account_id: current.account.id().clone(),
             provider_kind: current.account.provider().clone(),
             expected_credential_revision: Revision::new(current.account.revision().get())

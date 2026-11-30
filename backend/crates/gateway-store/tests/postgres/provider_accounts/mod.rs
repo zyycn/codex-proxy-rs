@@ -3467,6 +3467,7 @@ pub(super) fn account(id: &str, upstream_user_id: &str) -> NewProviderAccount {
 
 fn credential_update(account_id: &str, revision: u64, marker: &str) -> ProviderCredentialUpdate {
     ProviderCredentialUpdate {
+        replacement_authentication_kind: None,
         preserve_profile: false,
         preserve_credential_state: false,
         preserve_access_token_expiry: false,

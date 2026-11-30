@@ -449,6 +449,7 @@ async fn rotation_keeps_subject_and_holds_leases_until_commit() {
     token(&server, token_response()).await;
     identity(&server, "another-subject").await;
     let request = || PrepareCredentialRotation {
+        replace: false,
         account: account(),
         provider_material: document(file()["accounts"][0].clone()),
     };

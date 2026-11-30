@@ -537,7 +537,10 @@ impl CodexOAuthAdminService {
             .map_err(|_| CodexOAuthAdminError::TokenRejected)?
             .with_access_token_fallback(&secret.access_token);
         secret.id_token = Some(id_token);
-        let credential = if let Some(current) = current {
+        let credential = if current.as_ref().is_some_and(|current| {
+            current.account.authentication_kind() == super::types::CODEX_AUTHENTICATION_KIND_OAUTH
+        }) {
+            let current = current.ok_or(CodexOAuthAdminError::Conflict)?;
             CompletedCodexOAuthCredential::Reauthorize(Box::new(
                 self.credentials
                     .prepare_oauth_rotation(
@@ -550,7 +553,10 @@ impl CodexOAuthAdminService {
                     .map_err(map_admin_error)?,
             ))
         } else {
-            let account_id = format!("acct_{}", Uuid::now_v7().simple());
+            let account_id = current.as_ref().map_or_else(
+                || format!("acct_{}", Uuid::now_v7().simple()),
+                |current| current.account.id().to_string(),
+            );
             let prepared = self
                 .credentials
                 .prepare_unresolved_oauth(UnresolvedCodexOAuthCredential {
@@ -564,15 +570,22 @@ impl CodexOAuthAdminService {
                     enabled: true,
                 })
                 .map_err(map_admin_error)?;
-            CompletedCodexOAuthCredential::Create(Box::new(
-                gateway_core::account::NewProviderAccount {
-                    model_access: Default::default(),
-                    account: prepared
-                        .account
-                        .with_outbound_proxy(mutation.outbound_proxy().cloned()),
-                    credential: prepared.credential,
-                },
-            ))
+            let incoming = NewProviderAccount {
+                model_access: None,
+                account: prepared
+                    .account
+                    .with_outbound_proxy(mutation.outbound_proxy().cloned()),
+                credential: prepared.credential,
+            };
+            if let Some(current) = current {
+                CompletedCodexOAuthCredential::Reauthorize(Box::new(
+                    self.credentials
+                        .prepare_replacement(current, incoming)
+                        .map_err(map_admin_error)?,
+                ))
+            } else {
+                CompletedCodexOAuthCredential::Create(Box::new(incoming))
+            }
         };
         Ok((mutation, credential))
     }
@@ -721,9 +734,6 @@ impl CodexOAuthAdminService {
 fn current_installation_id(current: &LoadedCredential) -> Result<String, CodexOAuthAdminError> {
     let runtime = CodexCredentialCodec::decode(&current.credential)
         .map_err(|_| CodexOAuthAdminError::Credential)?;
-    if runtime.authentication.oauth().is_none() {
-        return Err(CodexOAuthAdminError::Credential);
-    }
     Ok(runtime.installation_id)
 }
 

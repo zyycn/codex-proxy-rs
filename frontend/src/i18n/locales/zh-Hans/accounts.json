@@ -289,6 +289,7 @@
       "enableScheduling": "启用",
       "refreshToken": "刷新令牌",
       "reauthorize": "重新授权",
+      "viewConfiguration": "查看配置文件",
       "downloadModelCatalog": "下载模型目录",
       "restoreState": "重置状态",
       "staleSelection": "所选账号数据已失效，请重新选择",
@@ -338,6 +339,10 @@
       },
       "cost": "费用"
     },
+    "configuration": {
+      "sensitive": "此 JSON 包含可用凭据，请勿分享或截屏",
+      "reveal": "显示敏感 JSON"
+    },
     "onboarding": {
       "fileReadingFailedTryAgain": "文件读取失败，请重新选择",
       "uploadFiles": "上传文件",
@@ -366,7 +371,10 @@
       "accountSettings": "账号设置",
       "reauthorizeAccount": "重新授权账号",
       "settingsDescription": "设置将应用于本次导入的账号",
-      "reauthorizeDescription": "完成授权后更新账号凭据",
+      "reauthorizeDescription": "更新当前账号的凭据，保留名称、分组和调度设置",
+      "singleReplacementRequired": "仅可提供一个当前平台的账号凭据",
+      "pasteSingleAccessToken": "粘贴一个 Access Token",
+      "pasteSingleRefreshToken": "粘贴一个 Refresh Token",
       "callbackLabel": "回调地址或授权码",
       "callbackAddress": "回调地址",
       "callbackPlaceholder": "回调地址、?code=...&state=... 或授权码",

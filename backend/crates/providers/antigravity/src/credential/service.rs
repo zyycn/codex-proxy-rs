@@ -318,6 +318,7 @@ impl CredentialService {
             );
         }
         let facts = PreparedCredentialRotationFacts {
+            replacement_authentication_kind: None,
             account_id: account.id().clone(),
             provider_kind: self.kind.clone(),
             expected_credential_revision: Revision::new(account.revision().get())

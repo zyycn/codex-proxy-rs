@@ -559,6 +559,7 @@ async fn xai_admin_provider_rejects_unprepared_mutations_before_store_commit() {
     assert_eq!(import_error.kind(), ProviderAdminErrorKind::Invalid);
     let rotation_error = admin
         .prepare_rotation(PrepareCredentialRotation {
+            replace: false,
             account: record.clone(),
             provider_material: ProviderDocument::new(OpaqueProviderData::new(Map::new())),
         })

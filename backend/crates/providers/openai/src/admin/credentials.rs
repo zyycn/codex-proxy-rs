@@ -63,6 +63,7 @@ pub(super) fn prepared_rotation(
     prepared: crate::credential::PreparedCodexCredentialRotation,
     provider_kind: ProviderKind,
 ) -> Result<PreparedCredentialRotation, ProviderAdminError> {
+    let replacement_authentication_kind = prepared.replacement_authentication_kind.clone();
     let (profile, credential, replacement_identity, guard) = prepared.into_parts();
     let CredentialCasUpdateParts {
         account_id,
@@ -83,6 +84,7 @@ pub(super) fn prepared_rotation(
         .map_err(|_| provider_admin_error(ProviderAdminErrorKind::Internal))?;
     Ok(PreparedCredentialRotation::new(
         PreparedCredentialRotationFacts {
+            replacement_authentication_kind,
             account_id,
             provider_kind,
             expected_credential_revision,

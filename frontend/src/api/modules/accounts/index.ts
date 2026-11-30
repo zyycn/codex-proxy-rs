@@ -6,6 +6,7 @@ export {
   getAccountImportTasks,
   importAccounts,
   refreshAccount,
+  replaceAccountCredential,
   startAccountOAuth,
   stopAccountImportTask,
 } from './credentials'

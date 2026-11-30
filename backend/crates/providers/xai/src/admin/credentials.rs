@@ -127,6 +127,7 @@ pub(super) fn prepared_rotation(
     }
     Ok(PreparedCredentialRotation::new(
         PreparedCredentialRotationFacts {
+            replacement_authentication_kind: None,
             account_id,
             provider_kind,
             expected_credential_revision: Revision::new(expected_revision.get())

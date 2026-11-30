@@ -18,6 +18,7 @@ import AccountQuotaPanel from './components/account-quota-panel/index.vue'
 import AccountQuotaSummaryCell from './components/account-quota-summary-cell/index.vue'
 import AccountStatusBadge from './components/account-status-badge/index.vue'
 import AccountBatchEditModal from './components/AccountBatchEditModal.vue'
+import AccountConfigurationModal from './components/AccountConfigurationModal.vue'
 import AccountConnectionTestModal from './components/AccountConnectionTestModal.vue'
 import AccountEditModal from './components/AccountEditModal.vue'
 import AccountFilters from './components/AccountFilters.vue'
@@ -36,6 +37,13 @@ import { accountColumns } from './constants'
 import { accountIdentityLabel } from './utils/accountIdentity'
 
 const { t } = useI18n({ useScope: 'global' })
+
+const configurationAccount = shallowRef<Account | null>(null)
+const showConfiguration = shallowRef(false)
+function openConfiguration(account: Account) {
+  configurationAccount.value = account
+  showConfiguration.value = true
+}
 
 const concurrencyAccount = shallowRef<Account | null>(null)
 const showConcurrency = shallowRef(false)
@@ -359,6 +367,7 @@ const {
                 @recover="handleRecover"
                 @refresh="handleRefresh"
                 @reauthorize="openReauthorizeAccount"
+                @view-configuration="openConfiguration"
                 @test="openConnectionTest"
                 @toggle-scheduling="handleToggleScheduling"
               />
@@ -422,6 +431,7 @@ const {
       @view-accounts="showImportTasks = false; loadAccounts()"
     />
 
+    <AccountConfigurationModal v-model="showConfiguration" :account="configurationAccount" />
     <AccountCreateModal
       v-model="showCreateModal"
       v-model:form="createForm"

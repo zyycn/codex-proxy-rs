@@ -289,6 +289,7 @@ pub struct ProviderAccountAdminRotation {
 
 #[derive(Clone)]
 pub struct ProviderCredentialUpdate {
+    pub replacement_authentication_kind: Option<String>,
     pub account_id: String,
     pub expected_revision: Revision,
     pub provider_credentials_json: JsonObject,

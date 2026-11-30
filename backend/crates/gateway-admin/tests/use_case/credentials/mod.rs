@@ -47,6 +47,7 @@ async fn account_rotation_should_dispatch_by_saved_provider_for_each_authenticat
                 .await
                 .expect("select saved provider")
                 .rotate(RotateCredential {
+                    replace: false,
                     mutation: CredentialMutation {
                         context: context("rotate-account-connection"),
                         account_id: account_id.clone(),
