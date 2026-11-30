@@ -30,7 +30,7 @@ lru = "0.19.0"
 # hyper-util 固定到包含 SOCKS IPv6 修复的正式版
 # 升级前须重复采样 ClientHello，核对算法、扩展集合及排序约束、key_share 与 ALPN。
 aws-lc-rs = "=1.18.1"
-h2 = "=0.4.20"
+h2 = "=0.4.21"
 hyper = { version = "=1.11.1", default-features = false }
 hyper-rustls = "=0.27.7"
 hyper-util = { version = "=0.1.21", features = ["client-legacy", "http1", "tokio"] }
