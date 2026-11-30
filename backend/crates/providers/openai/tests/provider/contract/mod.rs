@@ -2030,7 +2030,7 @@ async fn provider_should_override_unclassified_time_contexts_over_websocket() {
         body.pointer("/input/1/content/0/text"),
         Some(&json!(desktop.replace("Asia/Shanghai", "Pacific/Auckland")))
     );
-    assert_eq!(body.get("request_country"), Some(&json!("NZ")));
+    assert_eq!(body.get("request_country"), Some(&Value::Null));
     assert_eq!(
         body.pointer("/input/0/content/0/text"),
         Some(&json!(

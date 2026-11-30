@@ -40,7 +40,7 @@ impl Default for OpenAiRequestSettings {
         Self {
             request_country: Default::default(),
             oauth_guardian_review_model: true,
-            residency: Some("us".to_owned()),
+            residency: None,
             account_routing_override: None,
         }
     }
@@ -58,7 +58,7 @@ pub enum OpenAiRequestCountry {
 
 impl Default for OpenAiRequestCountry {
     fn default() -> Self {
-        Self::FollowLocation {}
+        Self::Default {}
     }
 }
 

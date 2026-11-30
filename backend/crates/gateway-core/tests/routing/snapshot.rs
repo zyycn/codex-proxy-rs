@@ -2617,7 +2617,7 @@ fn global_request_location_should_be_frozen_when_snapshot_is_published() {
     assert_eq!(
         plan(&handle.acquire().unwrap()).openai_request_settings(),
         &gateway_core::settings::OpenAiRequestSettings {
-            residency: None,
+            request_country: OpenAiRequestCountry::FollowLocation {},
             ..Default::default()
         }
     );

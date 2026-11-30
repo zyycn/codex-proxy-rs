@@ -622,7 +622,7 @@ async fn openai_request_settings_round_trip_into_snapshot() {
             .openai_request_settings()
             .residency
             .as_deref(),
-        Some("us")
+        None
     );
     assert!(
         initial
@@ -632,7 +632,7 @@ async fn openai_request_settings_round_trip_into_snapshot() {
     );
     assert_eq!(
         initial.settings.openai_request_settings().request_country,
-        OpenAiRequestCountry::FollowLocation {}
+        OpenAiRequestCountry::Default {}
     );
 
     for (enabled, country) in [

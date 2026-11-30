@@ -1540,7 +1540,7 @@ async fn runtime_settings_reject_incomplete_and_stale_replacements() {
     );
     assert_eq!(
         initial["openaiRequestSettings"]["requestCountry"],
-        json!({"mode":"follow_location"})
+        json!({"mode":"default"})
     );
     let mut body = update_body();
     body["configRevision"] = initial["configRevision"].clone();

@@ -2432,9 +2432,9 @@ Antigravity 不应用这组国家、区域、城市和时区覆盖，原生请�
 
 ```json
 {
-  "requestCountry": { "mode": "follow_location" },
+  "requestCountry": { "mode": "default" },
   "oauthGuardianReviewModel": true,
-  "residency": "us",
+  "residency": null,
   "accountRoutingOverride": null
 }
 ```
@@ -2445,14 +2445,14 @@ Antigravity 不应用这组国家、区域、城市和时区覆盖，原生请�
 
 | 管理端选项 | 设置值 | 发往上游的字段 |
 | --- | --- | --- |
-| 跟随位置 | `{"mode":"follow_location"}` | 默认选项。先取代理位置，再取已开启的全局位置。两者都没有时发送 `null` |
-| 空值 | `{"mode":"default"}` | 始终发送 `"request_country": null`，包括客户端传入国家、代理或全局位置已配置的情况 |
+| 跟随位置 | `{"mode":"follow_location"}` | 先取代理位置，再取已开启的全局位置。两者都没有时发送 `null` |
+| 空值 | `{"mode":"default"}` | 默认选项。始终发送 `"request_country": null`，包括客户端传入国家、代理或全局位置已配置的情况 |
 | 透传 | `{"mode":"passthrough"}` | 保留客户端原值，包括显式 `null`；客户端省略时也省略 |
 | 自定义 | `{"mode":"custom","country":"CA"}` | 始终发送指定的两位大写 ASCII 国家码，独立于城市、时区和全局位置开关 |
 
 #### 数据驻留与路由
 
-`openaiRequestSettings` 中的 `residency` 和 `accountRoutingOverride` 独立于客户端身份与请求位置，均为可选字符串，默认值分别为 `"us"` 和 `null`，分别设置 `x-openai-internal-codex-residency` 和
+`openaiRequestSettings` 中的 `residency` 和 `accountRoutingOverride` 独立于客户端身份与请求位置，均为可选字符串，默认 `null`，分别设置 `x-openai-internal-codex-residency` 和
 `x-openai-account-routing-override`。值必须能作为 HTTP／WebSocket 请求头发送（ASCII 文本），原样保留，不限制为固定选项。
 参考值分别为 `us` 和 `us`、`us_cr`。字段省略或为 `null` 时删除对应请求头，空字符串发送空头值；管理端留空保存为 `null`
 

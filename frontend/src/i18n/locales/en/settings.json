@@ -816,7 +816,7 @@
       "residencyPlaceholder": "us",
       "accountRoutingOverride": "Account routing",
       "accountRoutingPlaceholder": "us / us_cr",
-      "residencyHelp": "Defaults to us, sends the residency header as entered, clearing the field removes the header",
+      "residencyHelp": "Blank by default, sends the residency header as entered, clearing the field removes the header",
       "accountRoutingOverrideHelp": "Defaults to blank, reference values are us and us_cr, sends the routing header as entered, clearing the field removes the header",
       "description": "Configure parameters sent to the upstream provider"
     },

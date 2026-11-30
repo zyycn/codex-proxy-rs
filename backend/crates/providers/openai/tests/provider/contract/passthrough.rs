@@ -92,13 +92,13 @@ async fn responses_options_follow_the_selected_upstream_on_both_transports() {
 
 #[tokio::test]
 async fn request_country_follows_the_selected_account_across_transports() {
-    use OpenAiRequestCountry::{Custom, Default, FollowLocation, Passthrough};
+    use OpenAiRequestCountry::{Custom, FollowLocation, Passthrough};
     let location = global_request_location();
     for (policy, location, input, oauth_country) in [
         (FollowLocation {}, None, None, Some(Value::Null)),
         (FollowLocation {}, Some(&location), None, Some(json!("NZ"))),
         (
-            Default {},
+            OpenAiRequestCountry::default(),
             Some(&location),
             Some(json!("CA")),
             Some(Value::Null),
