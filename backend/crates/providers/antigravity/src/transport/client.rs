@@ -236,6 +236,14 @@ impl CloudCodeClient {
             GenerateMode::Json | GenerateMode::Stream => Some(self.system_instruction.as_ref()),
         };
         let request = super::request::request_body(body, instruction, false)?;
+        let request = if matches!(mode, GenerateMode::Json | GenerateMode::Stream)
+            && model.starts_with("claude-")
+        {
+            super::tool_ids::repair(request)
+                .map_err(|error| unsent(Kind::InvalidRequest).with_source(error))?
+        } else {
+            request
+        };
         let (send, media) = if matches!(
             mode,
             GenerateMode::Stream | GenerateMode::Chat { stream: true }

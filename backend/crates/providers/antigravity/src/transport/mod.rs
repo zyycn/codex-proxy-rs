@@ -7,6 +7,7 @@ mod headers;
 mod pool;
 mod request;
 mod response;
+mod tool_ids;
 pub(crate) use client::{Catalog, CloudCodeClient, GenerateMode, Model, unwrap_frame};
 pub(crate) use count::count_events;
 pub(crate) use failure::{sent, unsent};
