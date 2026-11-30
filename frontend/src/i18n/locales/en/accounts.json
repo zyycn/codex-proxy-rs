@@ -28,8 +28,6 @@
         "geminiModels": "Gemini models",
         "claudeGptModels": "Claude and GPT models"
       },
-      "usageInThisWindow": "Usage in this window: {localUsageDisplay}",
-      "quotaUsed": "Quota used: {rate}",
       "resets": "Resets: {resetAtDisplay}",
       "unobserved": "Awaiting quota data",
       "dailyRequests": "Daily requests",
@@ -43,7 +41,6 @@
       "autoUsePointsHelp": "Use available credits when the subscription limit is reached",
       "quotaPoints": "Credits",
       "point": "credits",
-      "requestsInThisWindow": "Requests in this window: {requestDisplay}",
       "requestCount": "Requests: {requestDisplay}",
       "statisticalRange": "Statistical range",
       "rolling": "Rolling {duration}",
@@ -65,11 +62,7 @@
       "rollingWindow": "Rolling window",
       "windowConsumption": "Window consumption",
       "resetTime": "Reset time",
-      "localTokens": "Locally accumulated tokens",
-      "totalTokensFor": "Total tokens for {windowLabelDisplay}",
-      "usageRateHelp": "Current usage percentage for the most recently used quota",
       "usageRate": "Usage rate",
-      "moreGroups": "{count} more quota groups, expand the account to view them",
       "windows": {
         "fiveHour": "5h limit",
         "daily": "Daily limit",
@@ -149,14 +142,11 @@
     },
     "credentials": {
       "accountName": "Account name",
-      "baseUrlHelp": "Enter the API base URL, endpoint paths are appended automatically",
       "apiPrefix": "API prefix",
       "apiKeyPlaceholder": "Leave blank to keep the current key",
       "enterUpstreamKey": "Enter the upstream key",
       "protocolLabel": "Upstream protocol",
       "transportLabel": "Transport",
-      "webSocketHelp": "WS requires upstream support for Responses WebSocket",
-      "messagesTransportHelp": "Messages upstreams use HTTP/SSE",
       "validation": {
         "urlLength": "Upstream API URL must not exceed 2,048 characters",
         "urlFormat": "Enter an HTTP or HTTPS URL without credentials, query parameters, or a fragment",
@@ -333,7 +323,6 @@
       "reasoning": "Reasoning",
       "modelUsageRanking": "Model usage",
       "totalTokens": "Total tokens",
-      "totalCharge": "Total cost",
       "totalCharges": "Total cost",
       "noModelUsageYet": "No model usage yet",
       "windows": {
@@ -466,9 +455,7 @@
         "tokenActivityStatisticsMethod": "Token activity statistics method",
         "noTokenActivityYet": "No token activity yet",
         "noDailyActivity": "Daily token activity was not available for this request",
-        "tokenActivityHeatmap": "Token activity heatmap, {rangeLabel}",
-        "weekOfTokens": "Week of {dateDisplay}: {value} tokens",
-        "throughTokens": "Through {dateDisplay}: {value} tokens"
+        "tokenActivityHeatmap": "Token activity heatmap, {rangeLabel}"
       },
       "metrics": {
         "cumulativeNumberOfTokens": "Total tokens",

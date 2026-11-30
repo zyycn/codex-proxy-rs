@@ -119,7 +119,6 @@ const groupOptions = computed(() => [
             <ZMenuItem
               :loading="exportingAccounts"
               :disabled="Boolean(exportDisabledReason)"
-              :title="exportDisabledReason || undefined"
               :aria-description="exportDisabledReason || undefined"
               @click="(close(), emit('exportSelected'))"
             >

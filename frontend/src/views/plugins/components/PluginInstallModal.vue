@@ -620,7 +620,7 @@ watch(
               {{ t('plugins.installation.parsingCompleted') }}
             </span>
           </div>
-          <p class="mt-1 mb-0 break-all font-mono text-z-xs text-z-text-secondary" :title="`SHA-256 ${verified.metadata.sha256}`">
+          <p class="mt-1 mb-0 break-all font-mono text-z-xs text-z-text-secondary">
             {{ verified.metadata.pluginId }}
           </p>
         </div>

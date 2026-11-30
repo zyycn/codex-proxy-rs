@@ -235,7 +235,7 @@ watch([showFormModal, showBatchEdit], ([editor, batch]) => {
               <ApiKeyStatusBadge :api-key="row" />
             </template>
             <template #lastUsedAt="{ row }">
-              <LastUsedAtCell :value="row.lastUsedAt" :full-display="row.lastUsedAtFullDisplay" />
+              <LastUsedAtCell :value="row.lastUsedAt" />
             </template>
             <template #actions="{ row }">
               <ApiKeyActions

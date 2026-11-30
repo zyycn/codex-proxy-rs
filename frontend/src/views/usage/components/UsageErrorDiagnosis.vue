@@ -86,7 +86,7 @@ const clientSseStarted = computed(() => props.record.clientTransport === 'http_s
     <div class="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3.5 text-z-sm text-z-text-secondary">
       <span class="font-bold">{{ t('usage.error.clientResult') }}</span>
       <span>{{ usageTransportType(record.clientTransport) }}</span>
-      <span v-if="record.clientStatusCode != null" class="inline-flex items-center gap-2" :title="t('usage.error.clientStatusCode')">
+      <span v-if="record.clientStatusCode != null" class="inline-flex items-center gap-2">
         <span v-if="record.clientTransport === 'websocket'">{{ t('usage.error.wsStatus') }}</span>
         <span v-else-if="record.clientTransport === 'http_sse'">HTTP</span>
         <UsageStatusCodeBadge :status-code="record.clientStatusCode" />

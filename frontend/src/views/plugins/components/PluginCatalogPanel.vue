@@ -136,7 +136,7 @@ const columns = computed(() => (defineTableColumns<(typeof rows.value)[number]>(
               <div class="grid min-w-0 flex-1 gap-1">
                 <div class="flex min-w-0 items-center gap-2">
                   <strong class="truncate text-z-sm">{{ plugin.artifact.metadata.displayName }}</strong>
-                  <ZTag size="small" class="shrink-0" :title="plugin.versionTitle" :aria-label="plugin.versionTitle">
+                  <ZTag size="small" class="shrink-0" :aria-label="plugin.versionTitle">
                     <span class="block max-w-28 truncate">{{ plugin.versionLabel }}</span>
                   </ZTag>
                 </div>
@@ -168,7 +168,7 @@ const columns = computed(() => (defineTableColumns<(typeof rows.value)[number]>(
           <div class="grid min-w-0 gap-1">
             <div class="flex min-w-0 items-center gap-2">
               <strong class="truncate">{{ row.artifact.metadata.displayName }}</strong>
-              <ZTag size="small" class="shrink-0" :title="row.versionTitle" :aria-label="row.versionTitle">
+              <ZTag size="small" class="shrink-0" :aria-label="row.versionTitle">
                 <span class="block max-w-28 truncate">{{ row.versionLabel }}</span>
               </ZTag>
             </div>

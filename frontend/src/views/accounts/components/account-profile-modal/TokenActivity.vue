@@ -6,7 +6,7 @@ import { ZEmpty, ZSegmented } from '@codex-proxy/ui'
 import { computed, shallowRef } from 'vue'
 
 import { useI18n } from 'vue-i18n'
-import { buildProfileActivityGrid, profileActivityCellLabel } from './activity'
+import { buildProfileActivityGrid } from './activity'
 
 const props = defineProps<{
   calendar: ProfileActivityCalendar | null
@@ -91,7 +91,6 @@ const monthLabels = computed(() =>
               :key="cell.date"
               class="aspect-square rounded-[3px] transition-colors motion-reduce:transition-none"
               :class="cell.isFuture ? 'invisible' : levelClasses[cell.level]"
-              :title="profileActivityCellLabel(cell, mode)"
             />
           </div>
         </div>

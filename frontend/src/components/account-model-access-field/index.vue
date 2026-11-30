@@ -317,7 +317,6 @@ watch(search, () => {
           v-if="mode === 'allowlist' && imageModelPresets.length"
           variant="plain"
           :aria-label="t('accounts.modelAccess.addImageModels')"
-          :title="t('accounts.modelAccess.addImageModels')"
           :disabled="disabled || allImageModelsSelected"
           @click="addModels(imageModelPresets)"
         >

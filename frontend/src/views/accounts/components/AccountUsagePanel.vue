@@ -133,14 +133,14 @@ const modelUsageColumns = computed(() => (defineTableColumns<AccountModelUsage>(
         <div class="ml-auto flex items-baseline gap-4">
           <div v-if="hasUsageSummary" class="flex items-baseline gap-1.5 whitespace-nowrap">
             <Sigma class="size-3.5 self-center text-z-text-tertiary" :stroke-width="1.75" />
-            <span :title="t('accounts.usage.totalTokens')">
+            <span>
               <span class="sr-only">{{ t('accounts.usage.totalTokens') }}</span>
               <span class="font-mono text-z-sm font-emphasis tabular-nums text-z-text">
                 {{ account.usage.totalTokensDisplay }}
               </span>
             </span>
             <span class="mx-0.5 text-[10px] leading-none font-emphasis text-z-text-quaternary"> / </span>
-            <span :title="t('accounts.usage.totalCharge')">
+            <span>
               <span class="sr-only">{{ t('accounts.usage.totalCharges') }}</span>
               <span class="font-mono text-z-sm font-heavy tabular-nums text-z-green-text">
                 {{ totalBillingDisplay }}
@@ -165,7 +165,7 @@ const modelUsageColumns = computed(() => (defineTableColumns<AccountModelUsage>(
             </span>
           </template>
           <template #lastUsedAt="{ row }">
-            <LastUsedAtCell :value="row.lastUsedAt" :full-display="row.lastUsedAtFullDisplay" />
+            <LastUsedAtCell :value="row.lastUsedAt" />
           </template>
         </ZTable>
       </div>

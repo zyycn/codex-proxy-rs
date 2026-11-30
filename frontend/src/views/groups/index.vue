@@ -116,7 +116,6 @@ const { allSelected, indeterminate, selectedRowKeys, toggleSelection, toggleAll 
                     :class="row.fastMode !== 'disabled'
                       ? 'bg-z-warning-container text-z-warning-on-container'
                       : 'bg-z-fill-tertiary text-z-text-tertiary'"
-                    :title="fastModeLabel(row.fastMode)"
                     role="img"
                     :aria-label="fastModeLabel(row.fastMode)"
                   >
@@ -127,7 +126,6 @@ const { allSelected, indeterminate, selectedRowKeys, toggleSelection, toggleAll 
                   <span
                     v-if="!row.allowImageGeneration"
                     class="inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-z-fill-tertiary text-z-text-tertiary"
-                    :title="t('groups.page.imageGenerationDisabled')"
                     role="img"
                     :aria-label="t('groups.page.imageGenerationDisabled')"
                   >
@@ -144,7 +142,6 @@ const { allSelected, indeterminate, selectedRowKeys, toggleSelection, toggleAll 
               <span
                 class="mx-auto block size-4 rounded-sm"
                 :style="{ backgroundColor: row.color }"
-                :title="row.color"
                 :aria-label="t('groups.page.colorLabel', { color: row.color })"
               />
             </template>

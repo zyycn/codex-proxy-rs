@@ -203,31 +203,31 @@ function formatTooltip(params: unknown) {
       <div class="grid min-h-66" :class="chart.hasData ? 'gap-3' : 'flex-1'">
         <div v-if="chart.hasData && cost" class="grid grid-cols-2 gap-x-1 gap-y-3 rounded-xl bg-z-fill-quaternary/45 p-2 @min-[24rem]/cost:grid-cols-3 @min-[40rem]/cost:grid-cols-5">
           <div class="grid min-w-0 gap-1 px-1.5">
-            <span class="text-[10px] font-bold text-z-text-quaternary" :title="t('usage.billing.totalCost')">{{ t('usage.cost.actualCost') }}</span>
+            <span class="text-[10px] font-bold text-z-text-quaternary">{{ t('usage.cost.actualCost') }}</span>
             <strong class="wrap-anywhere font-mono text-z-sm font-heavy tabular-nums text-z-text">
               {{ formatUsd(cost.estimatedCost) }}
             </strong>
           </div>
           <div class="grid min-w-0 gap-1 px-1.5">
-            <span class="text-[10px] font-bold text-z-text-quaternary" :title="t('usage.cost.cacheSavings')">{{ t('usage.cost.savings') }}</span>
+            <span class="text-[10px] font-bold text-z-text-quaternary">{{ t('usage.cost.savings') }}</span>
             <strong class="wrap-anywhere font-mono text-z-sm font-heavy tabular-nums text-z-green-text">
               {{ formatUsd(cost.cacheSavings) }}
             </strong>
           </div>
           <div class="grid min-w-0 gap-1 px-1.5">
-            <span class="text-[10px] font-bold text-z-text-quaternary" :title="t('usage.cost.tierPremium')">{{ t('usage.cost.premium') }}</span>
+            <span class="text-[10px] font-bold text-z-text-quaternary">{{ t('usage.cost.premium') }}</span>
             <strong class="wrap-anywhere font-mono text-z-sm font-heavy tabular-nums text-z-orange-text">
               {{ formatUsd(cost.tierPremium) }}
             </strong>
           </div>
           <div class="grid min-w-0 gap-1 px-1.5">
-            <span class="text-[10px] font-bold text-z-text-quaternary" :title="t('usage.cost.perSuccessfulRequestHelp')">{{ t('usage.cost.perSuccessfulRequest') }}</span>
+            <span class="text-[10px] font-bold text-z-text-quaternary">{{ t('usage.cost.perSuccessfulRequest') }}</span>
             <strong class="wrap-anywhere font-mono text-z-sm font-heavy tabular-nums text-z-text">
               {{ formatUsd(cost.costPerSuccessfulRequest, true) }}
             </strong>
           </div>
           <div class="grid min-w-0 gap-1 px-1.5">
-            <span class="text-[10px] font-bold text-z-text-quaternary" :title="t('usage.cost.costCoverage')">{{ t('usage.cost.coverage') }}</span>
+            <span class="text-[10px] font-bold text-z-text-quaternary">{{ t('usage.cost.coverage') }}</span>
             <strong class="wrap-anywhere font-mono text-z-sm font-heavy tabular-nums text-z-text">
               {{ formatPercent(coverageRate) }}
             </strong>

@@ -186,7 +186,7 @@ function diagnosticNameDisplay(name: string) {
             show-platform-label
             size="sm"
           />
-          <div v-else class="inline-grid max-w-full min-w-0 gap-1" :title="row.nameDisplay.full">
+          <div v-else class="inline-grid max-w-full min-w-0 gap-1">
             <code
               class="block max-w-full truncate font-mono text-z-sm leading-none font-heavy text-z-text"
             >
@@ -236,7 +236,6 @@ function diagnosticNameDisplay(name: string) {
         <template #requestCount="{ row }">
           <span
             class="grid justify-items-end gap-1 font-mono leading-none tabular-nums"
-            :title="t('usage.diagnostics.successful', { count: formatCompactNumber(row.successCount) })"
           >
             <strong class="font-bold text-z-text">
               {{ formatCompactNumber(row.requestCount) }}
@@ -252,7 +251,6 @@ function diagnosticNameDisplay(name: string) {
             class="font-mono font-bold tabular-nums"
             :class="row.errorCount > 0 ? 'text-z-error-text' : 'text-z-text-quaternary'"
             :aria-label="t('usage.diagnostics.errors', { count: formatCompactNumber(row.errorCount) })"
-            :title="t('usage.diagnostics.errorRate', { rate: formatPercent(row.errorRate) })"
           >
             {{ formatCompactNumber(row.errorCount) }}
           </strong>
@@ -261,7 +259,6 @@ function diagnosticNameDisplay(name: string) {
         <template #firstTokenP95Ms="{ row }">
           <div
             class="grid justify-items-end gap-1 font-mono leading-none whitespace-nowrap tabular-nums"
-            :title="t('usage.diagnostics.retryRate', { rate: formatPercent(row.retryRate) })"
           >
             <span class="inline-flex items-baseline gap-1.5">
               <small class="text-[10px] font-emphasis text-z-text-quaternary">TTFT</small>
@@ -279,7 +276,7 @@ function diagnosticNameDisplay(name: string) {
         </template>
 
         <template #estimatedCost="{ displayValue }">
-          <span class="block truncate font-mono font-bold tabular-nums text-z-green-text" :title="String(displayValue)">
+          <span class="block truncate font-mono font-bold tabular-nums text-z-green-text">
             {{ displayValue }}
           </span>
         </template>

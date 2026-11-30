@@ -13,13 +13,11 @@ const props = withDefaults(
     variant?: AccountUsageWindowVariant
     showLocalValue?: boolean
     showPercentage?: boolean
-    showNativeTooltip?: boolean
   }>(),
   {
     variant: 'detail',
     showLocalValue: true,
     showPercentage: true,
-    showNativeTooltip: true,
   },
 )
 
@@ -39,7 +37,6 @@ const view = computed(() => resolveAccountUsageWindowPresentation({
         <span
           class="min-w-0"
           :class="view.classes.label"
-          :title="showNativeTooltip ? view.labelTooltip : undefined"
         >
           {{ view.label }}
         </span>
@@ -51,7 +48,6 @@ const view = computed(() => resolveAccountUsageWindowPresentation({
             v-if="view.quota.localUsageVisible"
             class="text-right text-z-text-quaternary"
             :class="view.classes.value"
-            :title="showNativeTooltip ? t('accounts.quota.usageInThisWindow', { localUsageDisplay: view.quota.localUsageDisplay }) : undefined"
           >
             {{ view.quota.localUsageDisplay }}
           </span>
@@ -59,7 +55,6 @@ const view = computed(() => resolveAccountUsageWindowPresentation({
             v-if="showPercentage && view.quota.valueVisible"
             class="text-right"
             :class="[view.classes.value, view.quota.percentTextClass]"
-            :title="showNativeTooltip ? t('accounts.quota.quotaUsed', { rate: window.usedPercentDisplay }) : undefined"
           >
             {{ window.usedPercentDisplay }}
           </span>
@@ -123,7 +118,6 @@ const view = computed(() => resolveAccountUsageWindowPresentation({
         class="col-span-full"
         :bars="view.local.requestBars"
         :label="view.local.timelineTitle"
-        :show-native-tooltip="showNativeTooltip"
         :class="[view.classes.trackShape, view.classes.trackOffset]"
       />
     </template>

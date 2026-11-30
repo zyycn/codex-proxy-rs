@@ -60,7 +60,7 @@ async function test() {
       </div>
       <ol v-if="result" class="m-0 grid list-none gap-1.5 p-0" :aria-label="t('settings.privacy.preview.ruleExecutionResults')">
         <li v-for="outcome in result.outcomes" :key="outcome.ruleId" class="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 rounded-z bg-z-fill-quaternary px-3 py-2.5 text-z-sm">
-          <span class="truncate font-medium" :title="policy.rules.find(rule => rule.id === outcome.ruleId)?.name">{{ policy.rules.find(rule => rule.id === outcome.ruleId)?.name }}</span>
+          <span class="truncate font-medium">{{ policy.rules.find(rule => rule.id === outcome.ruleId)?.name }}</span>
           <span v-if="outcome.status === 'disabled'" class="text-z-xs text-z-text-tertiary">{{ t('settings.privacy.preview.notEnabled') }}</span>
           <span v-else-if="outcome.status === 'skipped'" class="text-z-xs text-z-warning-text">{{ t('settings.privacy.preview.skipped') }}</span>
           <I18nT v-else keypath="settings.privacy.rules.matches" tag="span" scope="global" class="whitespace-nowrap text-z-xs text-z-text-secondary">

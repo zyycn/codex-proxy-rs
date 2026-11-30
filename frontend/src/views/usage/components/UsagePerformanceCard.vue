@@ -249,8 +249,8 @@ function formatThroughput(value: number | null) {
           :class="activeView === 'load' ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'"
         >
           <div v-for="metric in summaryMetrics" :key="metric.label" class="grid min-w-0 gap-1 px-2">
-            <span class="truncate text-[10px] font-bold text-z-text-quaternary" :title="metric.label">{{ metric.label }}</span>
-            <strong class="truncate font-mono text-z-base font-heavy tabular-nums text-z-text" :title="metric.value">
+            <span class="truncate text-[10px] font-bold text-z-text-quaternary">{{ metric.label }}</span>
+            <strong class="truncate font-mono text-z-base font-heavy tabular-nums text-z-text">
               {{ metric.value }}
             </strong>
           </div>

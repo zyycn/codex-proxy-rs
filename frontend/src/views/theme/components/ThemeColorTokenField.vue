@@ -40,7 +40,6 @@ const { t } = useI18n({ useScope: 'global' })
       <p
         v-if="description"
         class="mt-1.5 mb-0 truncate text-[10px] leading-[1.45] font-emphasis text-z-text-secondary"
-        :title="description"
       >
         {{ description }}
       </p>

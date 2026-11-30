@@ -141,10 +141,10 @@ watch([
               {{ row.initial }}
             </span>
             <div class="min-w-0 flex-1">
-              <div class="truncate text-z font-heavy text-z-text" :title="row.name">
+              <div class="truncate text-z font-heavy text-z-text">
                 {{ row.displayName }}
               </div>
-              <div v-if="row.email" class="mt-0.5 truncate font-mono text-z-xs font-emphasis text-z-text-quaternary" :title="row.email">
+              <div v-if="row.email" class="mt-0.5 truncate font-mono text-z-xs font-emphasis text-z-text-quaternary">
                 {{ row.email }}
               </div>
             </div>

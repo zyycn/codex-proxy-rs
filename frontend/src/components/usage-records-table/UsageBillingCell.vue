@@ -151,7 +151,6 @@ function itemValueClass(tone?: string, accent?: boolean) {
       <span
         v-if="speedMode"
         class="inline-flex h-4 items-center rounded-full bg-z-warning-container px-0.5 text-z-warning-on-container"
-        :title="speedModeLabel"
         role="img"
         :aria-label="speedModeLabel"
       >

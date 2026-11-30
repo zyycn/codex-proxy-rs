@@ -472,8 +472,6 @@
       },
       "storage": {
         "s3StorageConfiguration": "S3 storage configuration",
-        "connectionTestPassed": "Connection test passed",
-        "connectionTestHasNotPassed": "Connection test has not passed",
         "testing": "Testing",
         "endpointAddress": "Endpoint address",
         "endpointHelp": "HTTPS endpoint for the S3-compatible service",

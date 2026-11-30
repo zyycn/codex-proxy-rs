@@ -131,10 +131,6 @@
       "regionalConflict": "地區衝突",
       "parsingFailed": "解析失敗",
       "exitNotRecognized": "出口未識別",
-      "ipv4AndIpv6EgressTimeZonesAre": "IPv4 與 IPv6 出口時區不一致",
-      "exitLocation": "出口地區：{label} · {timezone}",
-      "detectHelp": "測試代理時解析出口地區",
-      "customLocation": "自定義位置：{customLabel} · {timezone}",
       "custom": "自定義：{customLabel}"
     },
     "fields": {
@@ -154,7 +150,6 @@
       "selectProxy": "選擇代理 {name}",
       "credentialsSaved": "代理憑據已保存",
       "underTest": "測試中",
-      "ms": "{message}（耗時 {latencyMs} ms）",
       "notTested": "未測試",
       "viewAccountsAssociatedWith": "查看 {name} 的 {count} 個關聯賬號",
       "disable": "確定禁用“{name}”嗎？",

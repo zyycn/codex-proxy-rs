@@ -124,7 +124,7 @@ watch(hasAttention, (value) => {
               <p class="col-span-2 col-start-2 row-start-2 min-w-0 text-xs leading-relaxed wrap-anywhere text-z-text-secondary sm:col-span-1 sm:col-start-3 sm:row-start-1">
                 {{ itemDescription(item) }}
               </p>
-              <span class="col-start-3 row-start-1 inline-flex items-center justify-self-end sm:col-start-4" :title="itemStates[item.status].label">
+              <span class="col-start-3 row-start-1 inline-flex items-center justify-self-end sm:col-start-4">
                 <template v-if="item.status === 'succeeded' || item.status === 'failed'">
                   <Check v-if="item.status === 'succeeded'" class="size-4 text-z-success-text" aria-hidden="true" />
                   <X v-else class="size-4 text-z-error-text" aria-hidden="true" />

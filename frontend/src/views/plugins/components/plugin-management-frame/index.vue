@@ -60,12 +60,13 @@ onMounted(pushLayout)
     <div v-if="!loadError && (loading || !frameReady)" class="absolute inset-0 z-10 flex bg-z-bg-layout">
       <PluginPageLoading />
     </div>
+    <!-- eslint-disable-next-line vue-a11y/iframe-has-title -- 嵌入页由 aria-label 命名，避免原生悬停提示 -->
     <iframe
       v-if="srcdoc && !loadError"
       ref="iframe"
       :key="frameKey"
       :srcdoc="srcdoc"
-      :title="`${view.name}：${page.title}`"
+      :aria-label="`${view.name}：${page.title}`"
       class="block w-full border-0 bg-transparent"
       :style="{ height: `${Math.max(viewportHeight, contentHeight)}px` }"
       :inert="!frameReady"

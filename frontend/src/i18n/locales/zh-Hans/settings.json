@@ -472,8 +472,6 @@
       },
       "storage": {
         "s3StorageConfiguration": "S3 存储配置",
-        "connectionTestPassed": "已通过连接测试",
-        "connectionTestHasNotPassed": "尚未通过连接测试",
         "testing": "测试中",
         "endpointAddress": "端点地址",
         "endpointHelp": "S3 兼容服务的 HTTPS 地址",

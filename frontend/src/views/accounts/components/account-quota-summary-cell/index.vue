@@ -41,15 +41,6 @@ const recentUsageEntry = computed(() => recentlyUsedQuotaEntry(
 ))
 const currentUsageWindow = computed(() => representativeQuotaWindow(recentUsageEntry.value))
 const currentUsageDisplay = computed(() => currentUsageWindow.value?.usedPercentDisplay ?? '—')
-const summaryValue = computed(() => {
-  return {
-    value: props.account.usage.totalTokensDisplay,
-    label: t('common.units.tokens'),
-    title: props.account.authenticationKind === 'api_key'
-      ? t('accounts.quota.localTokens')
-      : t('accounts.quota.totalTokensFor', { windowLabelDisplay: usageWindowLabels.value[props.account.usage.windowKind] }),
-  }
-})
 const currentUsageTextClass = computed(() => currentUsageWindow.value
   ? quotaWindowPresentation(currentUsageWindow.value, '2px').percentTextClass
   : 'text-z-text-quaternary')
@@ -65,19 +56,17 @@ const additionalEntryCount = computed(() => Math.max(summaryEntries.value.length
       <span
         v-if="localUsageOnly || hasTokenUsage"
         class="flex min-w-0 items-baseline gap-1 font-mono tabular-nums"
-        :title="summaryValue.title"
       >
         <strong class="truncate text-z-xs font-heavy text-z-text">
-          {{ summaryValue.value }}
+          {{ account.usage.totalTokensDisplay }}
         </strong>
         <span class="shrink-0 text-[9px] font-emphasis tracking-[0.02em] text-z-text-quaternary">
-          {{ summaryValue.label }}
+          {{ t('common.units.tokens') }}
         </span>
       </span>
       <span
         v-if="currentUsageWindow"
         class="ml-auto flex shrink-0 items-baseline gap-1 text-[9px] font-emphasis text-z-text-quaternary"
-        :title="t('accounts.quota.usageRateHelp')"
       >
         <span>{{ t('accounts.quota.usageRate') }}</span>
         <strong class="font-mono font-heavy tabular-nums" :class="currentUsageTextClass">
@@ -110,7 +99,6 @@ const additionalEntryCount = computed(() => Math.max(summaryEntries.value.length
       <span
         v-if="additionalEntryCount > 0"
         class="grid h-5 min-w-5 shrink-0 place-items-center rounded-z bg-current/10 px-1 font-mono text-[9px] font-heavy tabular-nums text-z-text-tertiary"
-        :title="t('accounts.quota.moreGroups', { count: additionalEntryCount })"
       >
         +{{ additionalEntryCount }}
       </span>

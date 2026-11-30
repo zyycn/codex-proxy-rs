@@ -168,9 +168,9 @@ function moveWithKeyboard(index: number, offset: -1 | 1) {
                 :aria-label="t('settings.privacy.steps.step', { value: index + 1, field: item.field, scope: item.scope, action: item.action, effect: item.effect })"
                 @click="selected = index"
               >
-                <span class="truncate pr-7 text-z-sm leading-5 font-emphasis" :title="item.field">{{ item.field }}</span>
-                <span class="truncate text-z-xs leading-4" :class="selected === index ? 'text-z-primary-on-container' : 'text-z-text-secondary'" :title="`${item.scope} · ${item.action}`">{{ item.scope }} · {{ item.action }}</span>
-                <span class="truncate font-mono text-z-xs leading-4" :class="selected === index ? 'text-z-primary-on-container' : 'text-z-text-tertiary'" :title="item.effect">{{ item.effect }}</span>
+                <span class="truncate pr-7 text-z-sm leading-5 font-emphasis">{{ item.field }}</span>
+                <span class="truncate text-z-xs leading-4" :class="selected === index ? 'text-z-primary-on-container' : 'text-z-text-secondary'">{{ item.scope }} · {{ item.action }}</span>
+                <span class="truncate font-mono text-z-xs leading-4" :class="selected === index ? 'text-z-primary-on-container' : 'text-z-text-tertiary'">{{ item.effect }}</span>
               </button>
               <ZIconButton size="small" class="absolute top-1.5 right-1.5 size-6! p-0" :disabled="steps.length === 1" :aria-label="t('settings.privacy.steps.deleteStep', { value: index + 1, field: item.field })" @click="emit('remove', index)">
                 <Trash2 class="size-3.5" />

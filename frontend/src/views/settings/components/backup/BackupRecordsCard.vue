@@ -191,7 +191,7 @@ function canDelete(record: BackupRecord): boolean {
         </template>
 
         <template #id="{ row }">
-          <span class="text-z-text-secondary" :title="row.id">{{ shortId(row.id) }}</span>
+          <span class="text-z-text-secondary">{{ shortId(row.id) }}</span>
         </template>
 
         <template #status="{ row }">
@@ -199,7 +199,7 @@ function canDelete(record: BackupRecord): boolean {
         </template>
 
         <template #fileName="{ row }">
-          <span class="text-z-text-secondary" :title="row.objectKey">{{ formatFileName(row) }}</span>
+          <span class="text-z-text-secondary">{{ formatFileName(row) }}</span>
         </template>
 
         <template #sizeBytes="{ row }">

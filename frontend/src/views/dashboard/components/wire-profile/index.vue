@@ -50,15 +50,6 @@ const versionParts = computed(() => {
   }
 })
 
-const releaseLabel = computed(() => {
-  const release = profile.value?.release
-  if (!release?.latestVersion)
-    return t('dashboard.clientIdentity.notChecked')
-  return release.latestBuild
-    ? `${release.latestVersion} · Build ${release.latestBuild}`
-    : release.latestVersion
-})
-
 const releaseStatus = computed(() => {
   const current = profile.value
   if (!current?.release) {
@@ -66,7 +57,6 @@ const releaseStatus = computed(() => {
       label: current?.attributes.some(item => item.key === 'version_policy' && item.value === 'fixed')
         ? t('dashboard.clientIdentity.customVersion')
         : t('dashboard.clientIdentity.active'),
-      title: t('dashboard.clientIdentity.activeDescription'),
       tone: 'bg-z-info-container text-z-info-on-container',
       icon: ShieldCheck,
     }
@@ -76,7 +66,6 @@ const releaseStatus = computed(() => {
   if (status === 'aligned') {
     return {
       label: identity.value?.alignedLabel,
-      title: t('dashboard.clientIdentity.upToDateDescription'),
       tone: 'bg-z-success-container text-z-success-on-container',
       icon: CheckCircle2,
     }
@@ -84,7 +73,6 @@ const releaseStatus = computed(() => {
   if (status === 'review_required') {
     return {
       label: t('dashboard.clientIdentity.updateAvailable'),
-      title: t('dashboard.clientIdentity.latestRelease', { releaseLabel: releaseLabel.value }),
       tone: 'bg-z-warning-container text-z-warning-on-container',
       icon: TriangleAlert,
     }
@@ -92,14 +80,12 @@ const releaseStatus = computed(() => {
   if (status === 'check_failed') {
     return {
       label: t('dashboard.clientIdentity.checkFailed'),
-      title: current.release.error || t('dashboard.clientIdentity.checkFailedDescription'),
       tone: 'bg-z-error-container text-z-error-on-container',
       icon: TriangleAlert,
     }
   }
   return {
     label: t('dashboard.clientIdentity.pending'),
-    title: t('dashboard.clientIdentity.pendingDescription'),
     tone: 'bg-z-cyan-container text-z-cyan-on-container',
     icon: RefreshCw,
   }
@@ -172,12 +158,11 @@ const runtimeEnvironment = computed(() => {
               <span class="inline-flex size-7 shrink-0 items-center justify-center rounded-lg bg-z-fill-tertiary">
                 <Box class="size-3.75 text-z-text-secondary" />
               </span>
-              <span class="truncate text-z-xs leading-none font-heavy" :title="profile.product">{{ profile.product }}</span>
+              <span class="truncate text-z-xs leading-none font-heavy">{{ profile.product }}</span>
             </div>
             <span
               class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-z-sm leading-none font-bold"
               :class="releaseStatus.tone"
-              :title="releaseStatus.title"
             >
               <component :is="releaseStatus.icon" class="size-3.5" />
               {{ releaseStatus.label }}
@@ -245,7 +230,7 @@ const runtimeEnvironment = computed(() => {
             v-if="verifiedLabel || checkedLabel"
             class="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[10px] leading-none font-emphasis text-z-text-quaternary"
           >
-            <span v-if="verifiedLabel" :title="profile.userAgent">{{ verifiedLabel }}</span>
+            <span v-if="verifiedLabel">{{ verifiedLabel }}</span>
             <span v-if="checkedLabel">{{ checkedLabel }}</span>
           </footer>
         </section>

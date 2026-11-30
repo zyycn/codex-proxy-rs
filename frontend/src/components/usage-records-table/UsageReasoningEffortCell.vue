@@ -24,7 +24,6 @@ const { t } = useI18n({ useScope: 'global' })
     <span
       v-if="record.subagentKind"
       class="inline-flex shrink-0 text-z-purple-text"
-      :title="t('usage.reasoning.subagentRequest')"
       :aria-label="t('usage.reasoning.subagentRequest')"
     >
       <Bot class="size-3.5" stroke-width="2.2" />
@@ -32,7 +31,6 @@ const { t } = useI18n({ useScope: 'global' })
     <span
       v-if="record.subagentKind === 'review'"
       class="inline-flex shrink-0 text-z-purple-text"
-      :title="t('usage.reasoning.reviewSubagentRequest')"
       :aria-label="t('usage.reasoning.reviewSubagentRequest')"
     >
       <SquareDashedBottomCode class="size-3.25" stroke-width="2.2" />

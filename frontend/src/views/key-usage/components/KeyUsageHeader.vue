@@ -42,7 +42,7 @@ async function logout() {
   <ZPageHeader :title="t('usage.header.title')">
     <template #description>
       <span class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
-        <span class="min-w-0 truncate text-z font-semibold text-z-text" :title="name">
+        <span class="min-w-0 truncate text-z font-semibold text-z-text">
           {{ name || t('usage.header.currentKey') }}
         </span>
         <span v-if="prefix" class="inline-flex shrink-0 items-center gap-1.5 rounded-z-sm bg-z-fill-tertiary px-2 py-0.5 text-z-text-secondary" :aria-label="t('usage.header.keyPrefix')">

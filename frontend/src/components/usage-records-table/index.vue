@@ -50,7 +50,6 @@ const { t } = useI18n({ useScope: 'global' })
     <template #clientApiKeyName="{ displayValue }">
       <span
         class="block max-w-full truncate font-mono text-z-sm leading-none font-bold text-z-text"
-        :title="String(displayValue)"
       >
         {{ displayValue }}
       </span>
@@ -66,14 +65,12 @@ const { t } = useI18n({ useScope: 'global' })
     <template #accountEmail="{ row }">
       <span
         class="block max-w-full truncate font-mono text-z-sm leading-none font-bold text-z-text"
-        :title="usageAccountText(row)"
       >
         {{ usageAccountText(row) }}
       </span>
       <span
         v-if="row.accountNotes?.trim()"
         class="mt-1 block max-w-full truncate text-z-xs font-emphasis text-z-text-quaternary"
-        :title="row.accountNotes"
       >
         {{ row.accountNotes }}
       </span>

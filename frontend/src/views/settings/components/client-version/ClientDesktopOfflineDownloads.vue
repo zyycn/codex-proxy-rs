@@ -129,7 +129,7 @@ function formatFileSize(value: number | null): string {
               {{ packageItem.architecture }}
             </span>
           </div>
-          <p class="mt-2 mb-0 truncate font-mono text-z-sm font-semibold text-z-text" :title="packageItem.fileName">
+          <p class="mt-2 mb-0 truncate font-mono text-z-sm font-semibold text-z-text">
             {{ packageItem.version ? `v${packageItem.version}` : t('settings.clientVersion.stableChannel') }}
             · {{ formatFileSize(packageItem.sizeBytes) }}
           </p>

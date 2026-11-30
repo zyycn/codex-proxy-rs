@@ -194,7 +194,6 @@ function seedOverridden(key: keyof ThemeSeedOverrides) {
           :class="activeProfile === preset.id ? 'bg-z-control-item-bg-active shadow-z-tertiary' : undefined"
           :aria-checked="activeProfile === preset.id"
           :aria-label="`${preset.label}: ${preset.description}`"
-          :title="preset.description"
           @click="emit('profile', preset.id)"
         >
           <svg

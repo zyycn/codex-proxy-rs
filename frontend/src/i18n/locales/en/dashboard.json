@@ -63,7 +63,6 @@
       "totalCacheHits": "Total cache hits",
       "totalCache": "Total cache"
     },
-    "comparedWithYesterday": "vs. yesterday",
     "trends": {
       "title": "Trends",
       "metric": "Trend indicator",
@@ -80,19 +79,13 @@
     "clientIdentity": {
       "clientMode": "Client mode",
       "versionPolicy": "Version policy",
-      "notChecked": "Not checked yet",
       "customVersion": "Custom version",
       "active": "Active",
-      "activeDescription": "New requests using the global settings use this identity",
       "upToDate": "Up to date",
       "versionUpToDate": "Version matches",
-      "upToDateDescription": "The active version matches the latest official release",
       "updateAvailable": "Update available",
-      "latestRelease": "Latest official version: {releaseLabel}",
       "checkFailed": "Check failed",
-      "checkFailedDescription": "Official version check failed",
       "pending": "Pending check",
-      "pendingDescription": "Official releases have not been checked yet",
       "verifiedAt": "Profile verified: {verifiedAt}",
       "checkedAt": "Release checked: {checkedAt}",
       "clientId": "Client ID",

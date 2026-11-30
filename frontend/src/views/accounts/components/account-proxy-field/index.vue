@@ -119,7 +119,7 @@ const testHint = computed(() => selectedProxy.value?.enabled === false
           <ZSelect v-model="selection" class="w-full" :class="{ '**:[[role=combobox]]:pr-28': selectedTest?.success }" :options="options" :disabled="disabled || loading" :aria-label="t('accounts.proxy.outboundTunnel')">
             <template #option="{ option, selected }">
               <span class="min-w-0 truncate" :class="option.description ? 'max-w-1/2 shrink-0' : 'flex-1'">{{ option.label }}</span>
-              <span v-if="option.description" class="min-w-0 flex-1 truncate font-normal" :class="option.disabled ? 'text-z-text-disabled' : 'text-z-text-tertiary'" :title="option.description">
+              <span v-if="option.description" class="min-w-0 flex-1 truncate font-normal" :class="option.disabled ? 'text-z-text-disabled' : 'text-z-text-tertiary'">
                 {{ option.description }}
               </span>
               <AccountProxyTestBadge class="ml-auto" :result="optionTests[option.value]" in-option />

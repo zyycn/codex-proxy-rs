@@ -52,10 +52,10 @@ function openView(view: PluginManagementView) {
             <Blocks class="size-4" />
           </span>
           <div class="min-w-0 flex-1">
-            <h2 class="m-0 truncate text-z-lg font-heavy text-z-text" :title="view.name">
+            <h2 class="m-0 truncate text-z-lg font-heavy text-z-text">
               {{ view.name }}
             </h2>
-            <p class="mt-1 mb-0 truncate font-mono text-z-xs text-z-text-quaternary" :title="view.target.instanceId">
+            <p class="mt-1 mb-0 truncate font-mono text-z-xs text-z-text-quaternary">
               {{ t('plugins.extensions.configuration', { value: shortPluginInstanceId(view.target.instanceId) }) }}
             </p>
           </div>

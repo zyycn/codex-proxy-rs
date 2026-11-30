@@ -56,11 +56,9 @@
       "model": "Model",
       "other": "Other models ({count})",
       "unknownModel": "Unspecified model",
-      "knownCost": "Known USD costs only",
       "costShare": "Cost share",
       "peakRequests": "Peak daily requests",
       "activeDays": "Active days",
-      "includesEstimate": "Includes estimated costs",
       "empty": "No usage in this period",
       "missing": "No known values for this metric"
     },

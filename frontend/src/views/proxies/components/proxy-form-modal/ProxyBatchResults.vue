@@ -74,13 +74,13 @@ const skipped = computed(() => additions.value.skipped + connections.value.skipp
     <ZScrollbar max-height="min(26rem, 50dvh)" always-visible role="region" :aria-label="t('proxies.batchTest.scrollListOfProxyResults')">
       <ol class="m-0 list-none space-y-1 p-0">
         <li v-for="row in rows" :key="row.item.key" class="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 rounded-z-sm px-3 py-2.5 odd:bg-z-fill-quaternary">
-          <span class="min-w-0 truncate font-mono text-z-xs text-z-text" :title="row.item.endpoint">{{ row.item.endpoint || t('proxies.batchTest.lineNumber', { key: row.item.key }) }}</span>
+          <span class="min-w-0 truncate font-mono text-z-xs text-z-text">{{ row.item.endpoint || t('proxies.batchTest.lineNumber', { key: row.item.key }) }}</span>
           <span class="flex flex-wrap justify-end gap-x-2 text-z-xs" :class="row.tone">
             <span v-if="row.test" class="text-z-text-secondary">{{ t('proxies.batchTest.addedStatus') }}</span>
             <span>{{ row.label }}</span>
           </span>
           <div class="col-span-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-z-xs text-z-text-secondary">
-            <span class="max-w-full truncate" :title="row.item.name">{{ row.item.name }}</span>
+            <span class="max-w-full truncate">{{ row.item.name }}</span>
             <ProxyRegion v-if="row.test?.record" :proxy="row.test.record" class="max-w-full" />
             <span v-if="row.test?.record?.lastTest" class="min-w-0 break-all font-mono">
               <span class="whitespace-nowrap">{{ row.test.record.lastTest.latencyMs }} ms</span><span v-if="row.test.record.lastTest.exitIpv4"> · IPv4 {{ row.test.record.lastTest.exitIpv4 }}</span><span v-if="row.test.record.lastTest.exitIpv6"> · IPv6 {{ row.test.record.lastTest.exitIpv6 }}</span>

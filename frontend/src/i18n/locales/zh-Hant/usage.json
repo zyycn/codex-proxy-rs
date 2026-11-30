@@ -60,7 +60,6 @@
       "total": "總耗時"
     },
     "performance": {
-      "ttftHelp": "TTFT：首個 Token 耗時",
       "upstreamRateHelp": "輸出 Token ÷ 上游響應耗時，輸出包含推理 Token",
       "localRateHelp": "≈ 為本地平均速率：輸出 Token ÷ 請求總耗時，包含等待、重試和網絡耗時",
       "concurrency": "並發",
@@ -129,7 +128,6 @@
     "stable": "穩定",
     "future": "未來",
     "status": {
-      "mappedModel": "網關映射後發送給上游的模型：{secondary}",
       "firstOutputWaiting": "首個輸出等待",
       "reasoningToText": "推理到正文",
       "firstOneIsOutputToText": "首個輸出到正文",
@@ -148,8 +146,7 @@
       "upstreamPerformance": "上游性能",
       "requestObservation": "請求觀測",
       "transport": "傳輸觀測",
-      "cancelled": "已取消",
-      "requestedModel": "請求模型：{model}"
+      "cancelled": "已取消"
     },
     "balanceUnavailable": "未提供餘額",
     "quota": "額度",
@@ -234,14 +231,11 @@
       "groupBy": "按{resultDimensionLabel}聚合",
       "diagnosticDimension": "診斷維度",
       "noDiagnosticDataYet": "暫無診斷數據",
-      "successful": "成功 {count}",
-      "retryRate": "重試率 {rate}",
       "retries": "重試 {count}",
       "loading": "正在加載診斷數據",
       "empty": "當前範圍暫無診斷數據",
       "download": "下載",
-      "errors": "錯誤 {count} 次",
-      "errorRate": "錯誤率 {rate}"
+      "errors": "錯誤 {count} 次"
     },
     "cost": {
       "savings": "節省",
@@ -254,14 +248,11 @@
       "costEfficiency": "成本效率",
       "description": "費用、緩存節省與服務層溢價",
       "costView": "成本視圖",
-      "tierPremium": "層級溢價",
       "perSuccessfulRequest": "每次成功請求",
-      "costCoverage": "費用覆蓋",
       "loading": "正在加載費用數據",
       "empty": "當前範圍暫無費用或緩存節省數據",
       "premium": "溢價",
-      "coverage": "覆蓋率",
-      "perSuccessfulRequestHelp": "每次成功請求的費用"
+      "coverage": "覆蓋率"
     },
     "error": {
       "noDetails": "未記錄具體錯誤消息",
@@ -276,7 +267,6 @@
       "upstreamModel": "上游模型",
       "clientTransfer": "客戶端傳輸",
       "upstreamTransport": "上游傳輸",
-      "clientStatusCode": "客戶端狀態碼",
       "upstreamStatusCode": "上游狀態碼",
       "requestId": "請求 ID",
       "upstreamRequestId": "上游請求 ID",

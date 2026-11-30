@@ -99,7 +99,7 @@ const metrics = computed<MetricItem[]>(() => {
 
   <dl v-else class="m-0 flex items-center gap-2.5 whitespace-nowrap text-xs leading-none">
     <div v-for="metric in metrics" :key="metric.label" class="inline-flex min-w-0 items-center gap-1">
-      <dt class="flex items-center" :class="toneClasses[metric.tone]" :title="metric.label">
+      <dt class="flex items-center" :class="toneClasses[metric.tone]">
         <component :is="metric.icon" v-if="metric.icon" class="size-3 shrink-0" />
         <span class="sr-only">{{ metric.label }}</span>
       </dt>

@@ -131,10 +131,6 @@
       "regionalConflict": "Regional conflict",
       "parsingFailed": "Parsing failed",
       "exitNotRecognized": "Exit not recognized",
-      "ipv4AndIpv6EgressTimeZonesAre": "IPv4 and IPv6 egress time zones are inconsistent",
-      "exitLocation": "Exit location: {label} · {timezone}",
-      "detectHelp": "Resolve the exit location when testing proxies",
-      "customLocation": "Custom location: {customLabel} · {timezone}",
       "custom": "Custom: {customLabel}"
     },
     "fields": {
@@ -154,7 +150,6 @@
       "selectProxy": "Select proxy {name}",
       "credentialsSaved": "Proxy credentials saved",
       "underTest": "Under test",
-      "ms": "{message} ({latencyMs} ms)",
       "notTested": "Not tested",
       "viewAccountsAssociatedWith": "View the {count} accounts associated with {name}",
       "disable": "Disable “{name}”?",

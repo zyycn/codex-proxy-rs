@@ -44,8 +44,8 @@ function toggle(id: string, checked: boolean) {
         @update:model-value="toggle(credential.id, $event)"
       />
       <span class="flex min-w-0 flex-1 items-center gap-3">
-        <strong class="max-w-[45%] shrink-0 truncate text-z-sm text-z-text" :title="credential.name">{{ credential.name }}</strong>
-        <span class="min-w-0 flex-1 truncate font-mono text-z-xs text-z-text-secondary" :title="`${credential.origin}${credential.pathPrefix}`">
+        <strong class="max-w-[45%] shrink-0 truncate text-z-sm text-z-text">{{ credential.name }}</strong>
+        <span class="min-w-0 flex-1 truncate font-mono text-z-xs text-z-text-secondary">
           {{ credential.origin }}{{ credential.pathPrefix }}
         </span>
       </span>

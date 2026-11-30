@@ -116,8 +116,8 @@ function loadMore(direction: string) {
   >
     <template #option="{ option }">
       <ProviderIconGroup :platform-icon="(option as ReferenceAccountOption).platformIcon" :provider="(option as ReferenceAccountOption).provider" size="sm" class="shrink-0" />
-      <span class="min-w-0 truncate" :class="{ 'max-w-1/2 shrink-0': option.description }" :title="option.label">{{ option.label }}</span>
-      <span v-if="option.description" class="min-w-0 flex-1 truncate font-normal text-z-text-tertiary" :title="option.description">{{ option.description }}</span>
+      <span class="min-w-0 truncate" :class="{ 'max-w-1/2 shrink-0': option.description }">{{ option.label }}</span>
+      <span v-if="option.description" class="min-w-0 flex-1 truncate font-normal text-z-text-tertiary">{{ option.description }}</span>
     </template>
     <template v-if="error" #empty>
       <div role="status" class="flex items-center justify-between gap-2 p-2 text-z-sm text-z-text-secondary">

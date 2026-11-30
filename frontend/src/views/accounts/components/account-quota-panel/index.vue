@@ -69,9 +69,6 @@ const lastRefreshed = computed(() => {
       })
     : undefined
 })
-const refreshTitle = computed(() => props.account.upstream?.observedAt
-  ? props.account.upstream.observedAtDisplay
-  : lastRefreshed.value)
 watch(hasPersonalInfo, (available) => {
   if (!available)
     profileOpen.value = false
@@ -89,7 +86,7 @@ watch(hasPersonalInfo, (available) => {
         class="col-span-2 row-start-2 m-0 flex min-w-0 items-center gap-1.5 text-z-xs font-emphasis text-z-text-secondary"
       >
         <AccountPlanBadge v-if="hasPlanBadge" :upstream="account.upstream" :authentication-kind="account.authenticationKind" :plan-type="account.planType" :plan-type-display="account.planTypeDisplay" size="sm" class="shrink-0" />
-        <span v-if="lastRefreshed" class="min-w-0 truncate" :title="refreshTitle">{{ lastRefreshed }}</span>
+        <span v-if="lastRefreshed" class="min-w-0 truncate">{{ lastRefreshed }}</span>
       </p>
       <div v-if="hasActions" class="col-start-2 row-start-1 flex items-center gap-0.5 [&_svg]:size-3.5 [&_svg]:stroke-2">
         <QuotaActionButton

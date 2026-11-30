@@ -115,12 +115,12 @@ watch(search, () => {
               <ZCheckbox :model-value="selectedIds.has(row.id)" :disabled="batchTesting" :aria-label="t('proxies.page.selectProxy', { name: row.name })" @update:model-value="toggleSelection(row.id)" />
             </template>
             <template #name="{ row }">
-              <strong class="block truncate text-z text-z-text" :title="row.name">{{ row.name }}</strong>
+              <strong class="block truncate text-z text-z-text">{{ row.name }}</strong>
             </template>
             <template #address="{ row }">
               <span class="flex min-w-0 items-center gap-1 text-z-xs font-emphasis text-z-text-quaternary">
                 <LockKeyhole v-if="row.hasAuthentication" class="size-3 shrink-0" :aria-label="t('proxies.page.credentialsSaved')" />
-                <span class="truncate font-mono" :title="row.endpoint">{{ row.endpoint }}</span>
+                <span class="truncate font-mono">{{ row.endpoint }}</span>
               </span>
             </template>
             <template #status="{ row }">
@@ -130,20 +130,20 @@ watch(search, () => {
             </template>
             <template #exitIp="{ row }">
               <div v-if="row.lastTest?.exitIpv4 && row.lastTest?.exitIpv6" class="flex flex-col gap-0.5 font-mono text-z-xs">
-                <span class="truncate" :title="`IPv4: ${row.lastTest.exitIpv4}`">
+                <span class="truncate">
                   {{ row.lastTest.exitIpv4 }}
                 </span>
-                <span class="truncate" :title="`IPv6: ${row.lastTest.exitIpv6}`">
+                <span class="truncate">
                   {{ row.lastTest.exitIpv6 }}
                 </span>
               </div>
-              <div v-else-if="row.lastTest?.exitIpv4" class="truncate font-mono text-z-xs" :title="`IPv4: ${row.lastTest.exitIpv4}`">
+              <div v-else-if="row.lastTest?.exitIpv4" class="truncate font-mono text-z-xs">
                 {{ row.lastTest.exitIpv4 }}
               </div>
-              <div v-else-if="row.lastTest?.exitIpv6" class="truncate font-mono text-z-xs" :title="`IPv6: ${row.lastTest.exitIpv6}`">
+              <div v-else-if="row.lastTest?.exitIpv6" class="truncate font-mono text-z-xs">
                 {{ row.lastTest.exitIpv6 }}
               </div>
-              <span v-else-if="row.lastTest?.exitIp" class="block truncate font-mono text-z-xs" :title="row.lastTest.exitIp">{{ row.lastTest.exitIp }}</span>
+              <span v-else-if="row.lastTest?.exitIp" class="block truncate font-mono text-z-xs">{{ row.lastTest.exitIp }}</span>
               <span v-else class="text-z-text-quaternary">-</span>
             </template>
             <template #region="{ row }">
@@ -154,7 +154,7 @@ watch(search, () => {
               <span v-else-if="row.lastTest?.success" class="whitespace-nowrap tabular-nums text-z-success">
                 {{ row.lastTest.latencyMs }} ms
               </span>
-              <span v-else-if="row.lastTest" class="text-z-error" :title="t('proxies.page.ms', { message: row.lastTest.message, latencyMs: row.lastTest.latencyMs })">{{ t('common.status.failed') }}</span>
+              <span v-else-if="row.lastTest" class="text-z-error">{{ t('common.status.failed') }}</span>
               <span v-else class="text-z-text-quaternary">{{ t('proxies.page.notTested') }}</span>
             </template>
             <template #accounts="{ row }">

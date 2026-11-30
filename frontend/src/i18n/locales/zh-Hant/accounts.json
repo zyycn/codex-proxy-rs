@@ -28,8 +28,6 @@
         "geminiModels": "Gemini 模型",
         "claudeGptModels": "Claude 和 GPT 模型"
       },
-      "usageInThisWindow": "窗口消耗：{localUsageDisplay}",
-      "quotaUsed": "額度已使用：{rate}",
       "resets": "重置時間: {resetAtDisplay}",
       "unobserved": "額度待觀測",
       "dailyRequests": "日請求",
@@ -43,7 +41,6 @@
       "autoUsePointsHelp": "訂閱額度耗盡後，使用可用點數繼續請求",
       "quotaPoints": "額度點數",
       "point": "點",
-      "requestsInThisWindow": "窗口請求：{requestDisplay} 次",
       "requestCount": "{requestDisplay} 次",
       "statisticalRange": "統計範圍",
       "rolling": "滾動 {duration}",
@@ -65,11 +62,7 @@
       "rollingWindow": "滾動窗口",
       "windowConsumption": "窗口消耗",
       "resetTime": "重置時間",
-      "localTokens": "本地累計總 Token",
-      "totalTokensFor": "{windowLabelDisplay}總 Token",
-      "usageRateHelp": "最近使用額度的當前已用比例",
       "usageRate": "使用率",
-      "moreGroups": "另有 {count} 個額度組，可展開賬號查看",
       "windows": {
         "fiveHour": "5小時額度",
         "daily": "日額度",
@@ -149,14 +142,11 @@
     },
     "credentials": {
       "accountName": "賬號名稱",
-      "baseUrlHelp": "填寫 API 前綴，接口路徑會自動追加",
       "apiPrefix": "API 前綴",
       "apiKeyPlaceholder": "留空保留當前密鑰",
       "enterUpstreamKey": "輸入上游密鑰",
       "protocolLabel": "上游協議",
       "transportLabel": "傳輸方式",
-      "webSocketHelp": "WS 需要上游支持 Responses WebSocket",
-      "messagesTransportHelp": "Messages 上游使用 HTTP/SSE",
       "validation": {
         "urlLength": "上游 API 地址不能超過 2048 個字符",
         "urlFormat": "請輸入不含認證、查詢參數或片段的 HTTP 或 HTTPS 地址",
@@ -333,7 +323,6 @@
       "reasoning": "推理",
       "modelUsageRanking": "模型用量",
       "totalTokens": "總 Token",
-      "totalCharge": "總計費",
       "totalCharges": "總計費：",
       "noModelUsageYet": "暫無模型用量",
       "windows": {
@@ -466,9 +455,7 @@
         "tokenActivityStatisticsMethod": "Token 活動統計方式",
         "noTokenActivityYet": "暫無 Token 活動",
         "noDailyActivity": "本次未獲取到每日 Token 活動",
-        "tokenActivityHeatmap": "Token 活動熱力圖，{rangeLabel}",
-        "weekOfTokens": "{dateDisplay}所在周：{value} Tokens",
-        "throughTokens": "截至{dateDisplay}：{value} Tokens"
+        "tokenActivityHeatmap": "Token 活動熱力圖，{rangeLabel}"
       },
       "metrics": {
         "cumulativeNumberOfTokens": "累計 Token 數",

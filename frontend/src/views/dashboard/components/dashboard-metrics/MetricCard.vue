@@ -6,7 +6,6 @@ import type { MetricCardView } from './cards'
 import { ZCard, ZMotionIcon } from '@codex-proxy/ui'
 
 import { computed } from 'vue'
-import { useI18n } from 'vue-i18n'
 
 import AnimatedMetricValue from '@/components/AnimatedMetricValue.vue'
 import BaseChart from '@/components/base-chart/index.vue'
@@ -16,8 +15,6 @@ import { metricToneIconClasses, metricToneValueClasses } from '../../constants'
 const props = defineProps<{
   metric: MetricCardView
 }>()
-
-const { t } = useI18n({ useScope: 'global' })
 
 const trendToneClasses: Record<MetricTone, string> = {
   normal: 'bg-z-text-tertiary',
@@ -102,7 +99,6 @@ const sparklineOption = computed<EChartsOption | null>(() => {
       </strong>
       <i
         v-if="metric.trend && metric.trend.direction !== 'flat'"
-        :title="t('dashboard.comparedWithYesterday')"
         class="mb-1.25 block size-3"
         :class="[
           trendToneClasses[metric.trend.tone],

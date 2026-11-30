@@ -648,7 +648,6 @@ const tokenDonutOption = computed<EChartsOption>(() => {
                 </dt>
                 <dd
                   class="font-mono tabular-nums" :class="[fieldValueBaseClass]"
-                  :title="displayValue(item.display)"
                 >
                   {{ displayValue(item.display) }}
                 </dd>
@@ -689,7 +688,6 @@ const tokenDonutOption = computed<EChartsOption>(() => {
           <template #accountLabel="{ row }">
             <span
               class="block max-w-full truncate font-mono text-z-sm font-bold text-z-text"
-              :title="row.accountId || ''"
             >
               {{ row.accountLabel }}
             </span>

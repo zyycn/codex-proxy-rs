@@ -30,26 +30,14 @@ const label = computed(() => {
     return t('proxies.region.parsingFailed')
   return t('proxies.region.exitNotRecognized')
 })
-const description = computed(() => {
-  if (props.proxy.lastTest?.success === false)
-    return props.proxy.lastTest.message
-  const detection = props.proxy.lastTest?.location
-  if (detection?.status === 'failed')
-    return detection.message
-  if (detection?.status === 'conflict')
-    return t('proxies.region.ipv4AndIpv6EgressTimeZonesAre')
-  return location.value
-    ? t('proxies.region.exitLocation', { label: label.value, timezone: location.value.timezone })
-    : t('proxies.region.detectHelp')
-})
 </script>
 
 <template>
-  <span class="grid min-w-0 grid-cols-[1.125rem_minmax(0,1fr)] items-center gap-x-2 gap-y-1" :class="location ? 'text-z-text' : 'text-z-text-tertiary'" :title="description">
+  <span class="grid min-w-0 grid-cols-[1.125rem_minmax(0,1fr)] items-center gap-x-2 gap-y-1" :class="location ? 'text-z-text' : 'text-z-text-tertiary'">
     <img v-if="flag" :src="flag" alt="" aria-hidden="true" class="size-4.5 shrink-0" loading="lazy" decoding="async">
     <Globe v-else class="size-4 shrink-0 text-z-text-tertiary" aria-hidden="true" />
     <span class="truncate">{{ label }}</span>
-    <span v-if="customLocation" class="col-start-2 truncate text-z-xs text-z-text-secondary" :title="t('proxies.region.customLocation', { customLabel, timezone: customLocation.timezone })">
+    <span v-if="customLocation" class="col-start-2 truncate text-z-xs text-z-text-secondary">
       {{ t('proxies.region.custom', { customLabel }) }}
     </span>
   </span>

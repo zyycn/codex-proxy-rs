@@ -26,17 +26,17 @@ const plans = computed(() => {
     <PoolChart v-if="nodes.length" :nodes="nodes" />
     <div v-if="pool || upstream?.maxConcurrency != null || upstream?.requestsPerMinute != null" class="flex min-h-5 min-w-0 flex-wrap items-end justify-between gap-x-3 gap-y-1.5">
       <div class="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-z-xs leading-none tabular-nums text-z-text-secondary">
-        <span v-if="pool" class="inline-flex items-center gap-1 whitespace-nowrap" :title="t('accounts.upstream.readyAccounts')">
+        <span v-if="pool" class="inline-flex items-center gap-1 whitespace-nowrap">
           <Users aria-hidden="true" :stroke-width="1.75" class="size-2.75 text-z-text-tertiary" />
           <span class="sr-only">{{ t('accounts.upstream.readyAccounts') }}</span>
           <strong class="font-heavy" :class="pool.states.ready > 0 ? 'text-z-success-text' : 'text-z-text'">{{ pool.states.ready }}</strong>
           <span class="text-z-text-quaternary">/ {{ pool.accountCount }}</span>
         </span>
-        <span v-if="upstream?.maxConcurrency != null" class="inline-flex items-center gap-1" :title="t('accounts.upstream.keyConcurrency')">
+        <span v-if="upstream?.maxConcurrency != null" class="inline-flex items-center gap-1">
           <Network aria-hidden="true" :stroke-width="1.75" class="size-2.25 text-z-text-tertiary" />
           <span class="sr-only">{{ t('accounts.upstream.keyConcurrency') }}</span>{{ upstream.maxConcurrency || '∞' }}
         </span>
-        <span v-if="upstream?.requestsPerMinute != null" class="inline-flex items-center gap-1" :title="t('accounts.upstream.keyRpm')">
+        <span v-if="upstream?.requestsPerMinute != null" class="inline-flex items-center gap-1">
           <Gauge aria-hidden="true" :stroke-width="1.75" class="size-2.75 text-z-text-tertiary" />
           <span class="sr-only">{{ t('accounts.upstream.keyRpm') }}</span>{{ upstream.requestsPerMinute || '∞' }}
         </span>

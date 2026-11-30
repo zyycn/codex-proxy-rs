@@ -102,7 +102,6 @@ function focusSelection() {
             :key="id"
             :model-value="selected.includes(id)"
             :label="id"
-            :title="id"
             class="min-w-0"
             @update:model-value="select(id, $event)"
           >

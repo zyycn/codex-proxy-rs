@@ -86,7 +86,6 @@ function selectKind(value: string) {
               </span>
               <strong
                 class="truncate font-mono text-z-xl leading-none font-heavy tabular-nums text-z-text"
-                :title="item.value"
               >
                 {{ item.value }}
               </strong>

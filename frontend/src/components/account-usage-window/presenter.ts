@@ -10,7 +10,6 @@ type AccountUsageWindowMode = 'quota' | 'local' | 'unknown'
 
 interface AccountRequestBucket {
   bucketStart: string
-  label: string
   requestCount: number
 }
 
@@ -18,7 +17,6 @@ export interface AccountRequestBar {
   key: string
   requestCount: number
   height: string
-  title: string
 }
 
 interface AccountLocalUsage {
@@ -38,7 +36,6 @@ interface AccountUsageWindowVariantDefinition {
   trackShapeClass: string
   minimumBarWidth: string
   compactValues: boolean
-  labelTooltip: boolean
   showResetTime: boolean
 }
 
@@ -63,7 +60,6 @@ const variantDefinitions: Record<
     trackShapeClass: 'h-1.5 w-full overflow-hidden rounded-full',
     minimumBarWidth: '6px',
     compactValues: false,
-    labelTooltip: true,
     showResetTime: false,
   },
   compact: {
@@ -75,7 +71,6 @@ const variantDefinitions: Record<
     trackShapeClass: 'h-1 w-full overflow-hidden rounded-full',
     minimumBarWidth: '3px',
     compactValues: true,
-    labelTooltip: true,
     showResetTime: false,
   },
   detail: {
@@ -87,7 +82,6 @@ const variantDefinitions: Record<
     trackShapeClass: 'h-2 overflow-hidden rounded-full',
     minimumBarWidth: '8px',
     compactValues: false,
-    labelTooltip: false,
     showResetTime: true,
   },
 }
@@ -141,7 +135,6 @@ export function resolveAccountUsageWindowPresentation(
       ? quotaWindowLabel(input.window, false)
       : fullLabel,
     ariaLabel: fullLabel,
-    labelTooltip: definition.labelTooltip ? fullLabel : undefined,
     classes: {
       root: definition.rootClass,
       header: definition.headerClass,
@@ -213,7 +206,6 @@ function requestBuckets(value: unknown) {
     return [
       {
         bucketStart: item.bucketStart,
-        label: item.label,
         requestCount: item.requestCount,
       },
     ]
@@ -437,6 +429,5 @@ function requestTimeline(buckets: NonNullable<AccountLocalUsage['requestBuckets'
     height: bucket.requestCount === 0
       ? '0'
       : `${Math.max(25, Math.round(bucket.requestCount / maximum * 100))}%`,
-    title: bucket.label,
   }))
 }

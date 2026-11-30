@@ -54,7 +54,6 @@ const hasQuotaWindow = computed(() => props.windows.some(window => typeof window
           variant="compact"
           :show-local-value="false"
           :show-percentage="false"
-          :show-native-tooltip="false"
         />
       </button>
     </template>

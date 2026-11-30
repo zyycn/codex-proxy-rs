@@ -60,7 +60,6 @@ function updateStorage<Key extends keyof StorageForm>(key: Key, value: StorageFo
         <ZButton
           :loading="testing"
           :disabled="disabled || storageDirty"
-          :title="verified ? t('settings.backup.storage.connectionTestPassed') : t('settings.backup.storage.connectionTestHasNotPassed')"
           @click="emit('test')"
         >
           <template #icon>

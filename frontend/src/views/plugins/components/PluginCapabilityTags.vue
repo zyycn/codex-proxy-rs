@@ -74,7 +74,7 @@ watch(() => hidden.value.length, (count) => {
       </div>
     </div>
     <ZTag v-for="entry in visible" :key="entry.capability" size="small" :type="primary ? 'primary' : 'default'" class="shrink-0">
-      <span :title="`${entry.label} · ${entry.id}`">{{ entry.label }}</span>
+      <span>{{ entry.label }}</span>
     </ZTag>
     <ZPopover v-if="hidden.length" v-model="open" trigger="hover-click" placement="top" class="shrink-0">
       <template #reference>
@@ -92,7 +92,7 @@ watch(() => hidden.value.length, (count) => {
       </template>
       <div :id="contentId" role="tooltip" class="flex max-w-72 flex-wrap gap-1.5 p-3">
         <ZTag v-for="entry in hidden" :key="entry.capability" size="small" :type="primary ? 'primary' : 'default'">
-          <span :title="entry.id">{{ entry.label }}</span>
+          <span>{{ entry.label }}</span>
         </ZTag>
       </div>
     </ZPopover>

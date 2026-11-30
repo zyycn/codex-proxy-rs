@@ -60,7 +60,6 @@
       "total": "Total"
     },
     "performance": {
-      "ttftHelp": "TTFT: time to first token",
       "upstreamRateHelp": "Output tokens ÷ upstream response time, including reasoning tokens",
       "localRateHelp": "≈ indicates the local average rate: output tokens ÷ total request time, including waits, retries, and network time",
       "concurrency": "Concurrency",
@@ -129,7 +128,6 @@
     "stable": "Stable",
     "future": "Future",
     "status": {
-      "mappedModel": "Model sent upstream after gateway mapping: {secondary}",
       "firstOutputWaiting": "First output",
       "reasoningToText": "Reasoning → Text",
       "firstOneIsOutputToText": "First output → Text",
@@ -148,8 +146,7 @@
       "upstreamPerformance": "Upstream performance",
       "requestObservation": "Request observation",
       "transport": "Transport",
-      "cancelled": "Cancelled",
-      "requestedModel": "Requested model: {model}"
+      "cancelled": "Cancelled"
     },
     "balanceUnavailable": "Balance unavailable",
     "quota": "Quota",
@@ -234,14 +231,11 @@
       "groupBy": "By {resultDimensionLabel}",
       "diagnosticDimension": "Diagnostic dimension",
       "noDiagnosticDataYet": "No diagnostic data yet",
-      "successful": "Successful: {count}",
-      "retryRate": "Retry rate: {rate}",
       "retries": "Retries: {count}",
       "loading": "Loading diagnostics",
       "empty": "No diagnostics in this range",
       "download": "Download",
-      "errors": "Errors: {count}",
-      "errorRate": "Error rate: {rate}"
+      "errors": "Errors: {count}"
     },
     "cost": {
       "savings": "Savings",
@@ -254,14 +248,11 @@
       "costEfficiency": "Costs",
       "description": "Costs, cache savings, tier premiums",
       "costView": "Cost view",
-      "tierPremium": "Tier premium",
       "perSuccessfulRequest": "Cost/success",
-      "costCoverage": "Cost coverage",
       "loading": "Loading costs",
       "empty": "No cost or cache savings data in this range",
       "premium": "Premium",
-      "coverage": "Coverage",
-      "perSuccessfulRequestHelp": "Cost per successful request"
+      "coverage": "Coverage"
     },
     "error": {
       "noDetails": "No detailed error message was recorded",
@@ -276,7 +267,6 @@
       "upstreamModel": "Upstream model",
       "clientTransfer": "Client transfer",
       "upstreamTransport": "Upstream transport",
-      "clientStatusCode": "Client status code",
       "upstreamStatusCode": "Upstream status code",
       "requestId": "Request ID",
       "upstreamRequestId": "Upstream request ID",

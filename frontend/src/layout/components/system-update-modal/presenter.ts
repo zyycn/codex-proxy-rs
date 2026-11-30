@@ -102,7 +102,6 @@ function resolveSummaryItems(input: SystemUpdatePresentationInput) {
       value: input.loading
         ? '...'
         : versionLabel(input.updateInfo?.currentVersion ?? input.version?.version),
-      title: input.updateInfo?.currentVersion ?? input.version?.version,
     },
     {
       key: 'latest',
@@ -110,20 +109,17 @@ function resolveSummaryItems(input: SystemUpdatePresentationInput) {
       value: input.updateInfo?.warning
         ? t('systemUpdate.status.unconfirmedVersion')
         : versionLabel(input.updateInfo?.latestVersion),
-      title: input.updateInfo?.warning ? undefined : input.updateInfo?.latestVersion,
       releaseUrl: input.updateInfo?.releaseUrl,
     },
     {
       key: 'build',
       label: t('systemUpdate.build'),
       value: buildTypeLabel(input.updateInfo?.buildType),
-      title: input.updateInfo?.buildType,
     },
     {
       key: 'deployment',
       label: t('systemUpdate.deployment'),
       value: deploymentModeLabel(input.version?.deploymentMode),
-      title: input.version?.deploymentMode,
     },
   ]
 }

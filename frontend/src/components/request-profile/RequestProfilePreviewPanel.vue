@@ -34,7 +34,7 @@ const { t } = useI18n({ useScope: 'global' })
     <template v-else-if="preview">
       <code class="break-all text-z-sm text-z-text">{{ preview.userAgent }}</code>
       <div class="flex flex-wrap items-end gap-x-3 gap-y-1">
-        <p v-if="preview.error && preview.versionSource !== 'custom'" :title="preview.error" class="m-0 text-z-sm text-z-warning">
+        <p v-if="preview.error && preview.versionSource !== 'custom'" class="m-0 text-z-sm text-z-warning">
           {{ t('settings.clientProfile.updateFailedUseLastVersion') }}
         </p>
         <p class="m-0 ms-auto text-end text-z-xs text-z-text-tertiary">

@@ -18,7 +18,7 @@ const description = computed(() => t('usage.transportDirection', {
 </script>
 
 <template>
-  <span class="inline-flex items-center overflow-hidden rounded-full" tabindex="0" :aria-label="description" :title="description">
+  <span class="inline-flex items-center overflow-hidden rounded-full" tabindex="0" :aria-label="description">
     <UsageTransportBadge :transport="upstream" joined />
     <UsageTransportBadge v-if="upstreamLabel !== clientLabel" :transport="client" joined />
   </span>

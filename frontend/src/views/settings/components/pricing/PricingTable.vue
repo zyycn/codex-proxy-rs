@@ -73,7 +73,7 @@ function summaryBand(row: PricingRow) {
     <template #model="{ row }">
       <div class="min-w-0 py-1.5">
         <div class="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
-          <span class="truncate font-mono font-semibold" :title="row.model">{{ row.model }}</span>
+          <span class="truncate font-mono font-semibold">{{ row.model }}</span>
           <span class="shrink-0 text-z-xs" :class="row.source === 'custom' ? 'text-z-primary-text' : 'text-z-text-tertiary'">
             {{ sourceLabels[row.source] }}<span v-if="row.effective.bands.image"> {{ t('settings.pricing.image') }}</span>
           </span>

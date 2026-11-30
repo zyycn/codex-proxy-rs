@@ -341,7 +341,7 @@ const {
             </template>
 
             <template #lastUsedAt="{ row }">
-              <LastUsedAtCell :value="row.usage.lastUsedAt" :full-display="row.usage.lastUsedAtFullDisplay" />
+              <LastUsedAtCell :value="row.usage.lastUsedAt" />
             </template>
 
             <template #actions="{ row }">

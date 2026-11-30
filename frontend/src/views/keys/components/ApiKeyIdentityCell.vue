@@ -8,10 +8,10 @@ defineProps<{
 
 <template>
   <div class="grid min-w-0 gap-1">
-    <strong class="truncate text-z text-z-text" :title="apiKey.name">
+    <strong class="truncate text-z text-z-text">
       {{ apiKey.name }}
     </strong>
-    <span v-if="apiKey.label" class="truncate text-z-xs font-emphasis text-z-text-quaternary" :title="apiKey.label">
+    <span v-if="apiKey.label" class="truncate text-z-xs font-emphasis text-z-text-quaternary">
       {{ apiKey.label }}
     </span>
   </div>

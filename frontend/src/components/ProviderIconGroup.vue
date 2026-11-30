@@ -34,7 +34,6 @@ const authenticationLabel = computed(() => formatAuthenticationLabel(props.authe
     <span
       class="inline-flex shrink-0 items-center justify-center bg-z-fill-secondary/80 text-z-text"
       :class="classes.container"
-      :title="platform.label"
     >
       <component :is="platform.icon" v-if="platform.icon" :class="classes.icon" />
       <span v-else class="text-[10px] font-heavy text-z-text-quaternary">?</span>
@@ -46,7 +45,6 @@ const authenticationLabel = computed(() => formatAuthenticationLabel(props.authe
       v-if="showAuthenticationKind"
       class="inline-flex shrink-0 items-center justify-center bg-z-fill-secondary/80 text-z-text"
       :class="classes.container"
-      :title="authenticationLabel"
     >
       <component :is="authenticationIconComponent" v-if="authenticationIconComponent" :class="classes.icon" />
       <span v-else class="text-[10px] font-heavy text-z-text-quaternary">?</span>

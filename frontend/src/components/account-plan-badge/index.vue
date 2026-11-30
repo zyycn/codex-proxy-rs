@@ -79,7 +79,6 @@ const paletteClass = computed(() => {
     v-else-if="wrap"
     class="line-clamp-3 max-w-full py-0.75 text-center leading-4 text-balance wrap-anywhere whitespace-normal"
     :class="sizes[size].text"
-    :title="displayText || undefined"
   >
     <span class="box-decoration-clone rounded-md px-1.25 py-0.75" :class="paletteClass">
       {{ displayText }}
@@ -90,7 +89,6 @@ const paletteClass = computed(() => {
     v-else
     class="inline-flex min-w-0 max-w-full items-center justify-center gap-1 rounded-full whitespace-nowrap leading-none shadow-z-tertiary"
     :class="[sizes[size].text, sizes[size].singleLine, paletteClass]"
-    :title="displayText || undefined"
   >
     <span class="truncate">{{ displayText }}</span>
     <span v-if="count !== undefined" class="shrink-0 tabular-nums">{{ count }}</span>

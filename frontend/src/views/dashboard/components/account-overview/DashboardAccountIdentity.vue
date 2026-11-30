@@ -32,7 +32,6 @@ const avatarToneClass = computed(() =>
       <span
         class="inline-flex size-9 items-center justify-center rounded-lg shadow-z-tertiary"
         :class="avatarToneClass"
-        :title="platform.label"
       >
         <component :is="platform.icon" v-if="platform.icon" class="size-3.5" />
         <span v-else class="text-z-xs font-heavy">?</span>
@@ -41,7 +40,6 @@ const avatarToneClass = computed(() =>
 
       <span
         class="absolute -right-1 -bottom-1 inline-flex size-4 items-center justify-center rounded-[5px] bg-z-bg-container text-z-text shadow-z-tertiary"
-        :title="authenticationLabel"
       >
         <component :is="authenticationIconComponent" v-if="authenticationIconComponent" class="size-2.5" />
         <span v-else class="text-[8px] font-heavy text-z-text-quaternary">?</span>
@@ -59,7 +57,6 @@ const avatarToneClass = computed(() =>
       <span
         v-if="secondaryText"
         class="mt-0.5 block min-w-0 truncate font-mono text-z-xs font-emphasis text-z-text-quaternary"
-        :title="secondaryText"
       >
         {{ secondaryText }}
       </span>

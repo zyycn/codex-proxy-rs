@@ -2,7 +2,7 @@
 import { useTimeAgoIntl } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 
-const props = defineProps<{ value: string | null, fullDisplay: string | null }>()
+const props = defineProps<{ value: string | null }>()
 const { locale } = useI18n({ useScope: 'global' })
 const shortTimeUnits: Record<string, string> = {
   sec: 's',
@@ -26,5 +26,5 @@ const display = useTimeAgoIntl(() => props.value ?? 0, {
 </script>
 
 <template>
-  <span v-if="value" class="whitespace-nowrap" :title="fullDisplay ?? undefined">{{ display }}</span>
+  <span v-if="value" class="whitespace-nowrap">{{ display }}</span>
 </template>

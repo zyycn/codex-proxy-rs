@@ -56,11 +56,9 @@
       "model": "模型",
       "other": "其他 {count} 个模型",
       "unknownModel": "未记录模型",
-      "knownCost": "仅含已知美元费用",
       "costShare": "费用占比",
       "peakRequests": "单日最高请求数",
       "activeDays": "活跃天数",
-      "includesEstimate": "含本地估算",
       "empty": "此期间没有用量记录",
       "missing": "此指标暂无已知数值"
     },

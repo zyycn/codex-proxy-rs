@@ -1,6 +1,4 @@
 import type { ProfileActivityCalendar } from '@/api'
-import { t } from '@/i18n'
-import { formatCompactNumber } from '@/utils/format'
 
 export type ProfileActivityMode = 'daily' | 'weekly' | 'cumulative'
 export type ProfileActivityLevel = 0 | 1 | 2 | 3 | 4
@@ -32,13 +30,4 @@ export function buildProfileActivityGrid(calendar: ProfileActivityCalendar | nul
       : Math.min(4, Math.max(1, Math.ceil(cell.value / maximum * 4))) as ProfileActivityLevel
   }
   return { weeks, rangeLabel: calendar?.rangeLabel ?? '' }
-}
-
-export function profileActivityCellLabel(cell: { dateDisplay: string, value: number }, mode: ProfileActivityMode) {
-  const value = formatCompactNumber(cell.value)
-  if (mode === 'weekly')
-    return t('accounts.profile.activity.weekOfTokens', { dateDisplay: cell.dateDisplay, value })
-  if (mode === 'cumulative')
-    return t('accounts.profile.activity.throughTokens', { dateDisplay: cell.dateDisplay, value })
-  return `${cell.dateDisplay}：${value} Tokens`
 }

@@ -60,13 +60,12 @@ const columns = computed(() => (defineTableColumns<AccountConcurrencyEntry>([
     <template #key="{ row }">
       <span
         class="block truncate font-emphasis text-z-text"
-        :title="[row.clientKeyName, row.clientKeyId].filter(Boolean).join('\n') || undefined"
       >
         {{ row.clientKeyName ?? row.clientKeyId ?? '—' }}
       </span>
     </template>
     <template #model="{ displayValue }">
-      <span class="text-z font-normal text-z-text-secondary" :title="String(displayValue)">{{ displayValue }}</span>
+      <span class="text-z font-normal text-z-text-secondary">{{ displayValue }}</span>
     </template>
     <template #startedAtDisplay="{ displayValue }">
       <span class="text-z">{{ displayValue }}</span>

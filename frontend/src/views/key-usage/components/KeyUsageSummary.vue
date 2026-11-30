@@ -36,11 +36,6 @@ const metrics = computed(() => [
     : item.percentage
       ? `${item.value.toFixed(1)}%`
       : formatCompactNumber(item.value),
-  exact: item.value === null
-    ? '—'
-    : item.percentage
-      ? `${item.value.toFixed(1)}%`
-      : formatInteger(item.value),
 })))
 </script>
 
@@ -85,7 +80,7 @@ const metrics = computed(() => [
             <component :is="item.icon" class="size-4.5 shrink-0" :class="item.tone" aria-hidden="true" />
             {{ item.label }}
           </dt>
-          <dd class="mx-0 mt-5 mb-0 truncate font-mono text-2xl leading-[1.05] font-heavy tabular-nums text-z-text" :title="item.exact">
+          <dd class="mx-0 mt-5 mb-0 truncate font-mono text-2xl leading-[1.05] font-heavy tabular-nums text-z-text">
             {{ item.display }}
           </dd>
         </div>

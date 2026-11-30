@@ -17,11 +17,10 @@ const routeLabel = computed(() => {
 
 <template>
   <div class="inline-flex max-w-full items-center gap-1.5 whitespace-nowrap">
-    <code class="min-w-0 truncate font-mono text-z-sm font-emphasis" :title="record.route ?? undefined">{{ routeLabel }}</code>
+    <code class="min-w-0 truncate font-mono text-z-sm font-emphasis">{{ routeLabel }}</code>
     <span
       v-if="record.compact"
       class="inline-flex shrink-0 text-z-orange-text"
-      :title="t('usage.route.compressionRequest')"
       :aria-label="t('usage.route.compressionRequest')"
     >
       <Minimize2 class="size-3.5" stroke-width="2.4" />
