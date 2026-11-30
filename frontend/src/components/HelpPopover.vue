@@ -11,7 +11,7 @@ const canHover = useMediaQuery('(hover: hover)')
 <template>
   <ZPopover class="h-4 items-center" :trigger="canHover ? 'hover-click' : 'click'" placement="top-start" :hover-delay="240">
     <template #reference="{ open }">
-      <ZIconButton variant="link" size="small" class="w-4!" :aria-label="label" :aria-expanded="open" aria-haspopup="dialog">
+      <ZIconButton variant="link" size="small" class="size-6!" :aria-label="label" :aria-expanded="open" aria-haspopup="dialog">
         <CircleAlert class="size-3" aria-hidden="true" />
       </ZIconButton>
     </template>
