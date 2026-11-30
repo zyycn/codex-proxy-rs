@@ -170,7 +170,7 @@ impl CodexCredentialQuotaService {
             credential,
         };
         let request_id = format!("reset_credit_consume_{}", Uuid::now_v7().simple());
-        consume_reset_credit_once(
+        let result = consume_reset_credit_once(
             &client,
             &prepared,
             &request_id,
@@ -178,7 +178,17 @@ impl CodexCredentialQuotaService {
             redeem_request_id,
         )
         .await
-        .map_err(|error| map_reset_credit_attempt_error(error, true))
+        .map_err(|error| map_reset_credit_attempt_error(error, true))?;
+        if matches!(result.code.as_str(), "reset" | "already_redeemed")
+            && let Err(error) = self.notify_bucket_warmup_after_reset(account_id).await
+        {
+            tracing::warn!(
+                account_id = %account_id,
+                error = %error,
+                "OpenAI quota bucket warmup after reset-credit consume failed"
+            );
+        }
+        Ok(result)
     }
 
     async fn reset_credit_account(

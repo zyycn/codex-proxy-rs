@@ -36,6 +36,7 @@ impl WarmupProgress {
             };
             let progress = self.buckets.entry(key.to_owned()).or_default();
             let observed_reset = window.reset_at().map(|at| at.timestamp());
+            let observed_at = DateTime::<Utc>::from(snapshot.observed_at()).timestamp();
             if let Some(reset) = progress.reset_at {
                 let last_use = snapshot
                     .last_used_at
@@ -44,13 +45,33 @@ impl WarmupProgress {
                     .into_iter()
                     .chain(progress.last_warmup_at)
                     .max();
-                let newly_used = last_use.is_some_and(|used| used >= reset)
+                // 与重置同一秒的旧用量不算新一轮使用；消费重置卡时 last_used_at 可能落在同一秒。
+                let newly_used = last_use.is_some_and(|used| used > reset)
                     || (observed_reset.is_some_and(|next| next > reset)
-                        && DateTime::<Utc>::from(snapshot.observed_at()).timestamp() >= reset
+                        && observed_at >= reset
                         && window.used_percent().is_some_and(|used| used > 0.0));
                 if newly_used {
                     progress.complete(reset);
                 }
+            }
+            // 提前重置会开启新窗口，已登记的未来边界必须回调到实际重置时间，
+            // 否则 due() 会一直等到原窗口到期。空闲滚动没有本轮请求证据，不能当作提前重置。
+            if let Some(registered) = progress.reset_at
+                && let Some(observed) = observed_reset
+                && observed > registered
+                && observed_at < registered
+                && snapshot
+                    .last_used_at
+                    .get(window.source())
+                    .is_some_and(|used| {
+                        *used < registered
+                            && progress
+                                .completed_reset_at
+                                .is_none_or(|completed| *used >= completed)
+                    })
+            {
+                progress.reset_at = Some(observed_at);
+                progress.retry_at = None;
             }
             // 空闲桶的 resetAt 可能随查询滚动；已登记的本轮边界不能被新查询推迟
             if progress.reset_at.is_none()
@@ -81,6 +102,44 @@ impl WarmupProgress {
                 .then(|| (key.to_owned(), warmup.model.clone(), reset))
             })
             .collect()
+    }
+
+    /// 消费重置卡后，把本轮边界推进到实际重置时间，供 5 分钟复查后触发预热。
+    /// 本轮已有真实用量或预热证据时跳过。
+    fn apply_early_reset(
+        &mut self,
+        account: &ProviderAccount,
+        snapshot: &CodexAccountQuotaSnapshot,
+        reset_at: i64,
+    ) {
+        for (key, settings) in account.quota_settings().iter() {
+            if settings.warmup.is_none() {
+                continue;
+            }
+            let Some(window) = snapshot
+                .windows()
+                .iter()
+                .find(|window| window.is_account_wide() && window.key() == key)
+            else {
+                continue;
+            };
+            let progress = self.buckets.entry(key.to_owned()).or_default();
+            let last_use = snapshot
+                .last_used_at
+                .get(window.source())
+                .copied()
+                .into_iter()
+                .chain(progress.last_warmup_at)
+                .max();
+            if last_use.is_some_and(|used| used > reset_at)
+                || window.used_percent().is_some_and(|used| used > 0.0)
+            {
+                progress.complete(reset_at);
+                continue;
+            }
+            progress.reset_at = Some(reset_at);
+            progress.retry_at = None;
+        }
     }
 }
 
@@ -254,6 +313,57 @@ impl CodexCredentialQuotaService {
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
         Ok(Some(succeeded))
+    }
+
+    /// 重置卡消费成功后刷新额度，并把已开启的重置预热推进到本轮边界。
+    /// 刷新失败时仍按当前时间推进边界，避免已经成功的消费无法启动预热。
+    pub(super) async fn notify_bucket_warmup_after_reset(
+        &self,
+        account_id: &ProviderAccountId,
+    ) -> Result<(), CodexCredentialQuotaError> {
+        let Some(account) = self.store.get_account(account_id).await? else {
+            return Ok(());
+        };
+        if !warmup::warmup_account_is_available(&account) || !account.quota_settings().has_warmup()
+        {
+            return Ok(());
+        }
+        let refreshed = match self.refresh_account(account_id).await {
+            Ok(snapshot) => Some(DateTime::<Utc>::from(snapshot.observed_at()).timestamp()),
+            Err(error) => {
+                tracing::warn!(
+                    account_id = %account_id,
+                    error = %error,
+                    "OpenAI quota refresh after reset-credit consume failed"
+                );
+                None
+            }
+        };
+        let Some(account) = self.store.get_account(account_id).await? else {
+            return Ok(());
+        };
+        if !warmup::warmup_account_is_available(&account) || !account.quota_settings().has_warmup()
+        {
+            return Ok(());
+        }
+        let reset_at = refreshed.unwrap_or_else(|| Utc::now().timestamp());
+        for _ in 0..QUOTA_MERGE_ATTEMPTS {
+            let Some(snapshot) = self.read_snapshot_for(&account).await? else {
+                return Ok(());
+            };
+            let Some((version, mut progress)) = self.read_warmup_progress(&account).await? else {
+                return Ok(());
+            };
+            progress.reconcile(&account, &snapshot);
+            progress.apply_early_reset(&account, &snapshot, reset_at);
+            if self
+                .write_warmup_progress(&account, &snapshot, version, &progress)
+                .await?
+            {
+                break;
+            }
+        }
+        Ok(())
     }
 
     pub(super) async fn record_scheduled_warmup_use(
