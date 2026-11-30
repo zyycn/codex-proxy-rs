@@ -70,6 +70,10 @@ async fn write_loop<W: AsyncWrite + Unpin>(
             )));
             return;
         }
+        if let Message::Cancel { id } = frame.message() {
+            // 确认预算从控制帧完整写出后开始，不包含其他帧造成的发送排队
+            shared.cancellation_transmitted(*id);
+        }
     }
 }
 
@@ -84,10 +88,32 @@ async fn read_loop<R: AsyncRead + Unpin>(
         if *stopped.borrow() {
             return;
         }
-        let frame = tokio::select! {
-            biased;
-            _ = stopped.changed() => return,
-            frame = read_frame(&mut reader) => frame,
+        let frame = read_frame(&mut reader);
+        tokio::pin!(frame);
+        let frame = loop {
+            let changed = shared.cancellations_changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            let deadline = shared.cancellation_deadline();
+            let expired = async {
+                match deadline {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                biased;
+                _ = stopped.changed() => return,
+                // 读取与取消超时只有一个裁决者，已就绪的确认优先于超时
+                frame = &mut frame => break frame,
+                // 保留同一个读帧 future，期限变更不能丢弃已读取的半帧
+                _ = &mut changed => {},
+                () = expired => {
+                    if shared.expire_cancellation() {
+                        return;
+                    }
+                }
+            }
         };
         let frame = match frame {
             Ok(frame) => frame,

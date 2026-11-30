@@ -36,26 +36,22 @@ async fn http_waiting_next_releases_execution_for_reject_plugin() {
 #[tokio::test]
 async fn http_in_flight_limit_never_delegates_and_recovers_after_cancellation() {
     for policy in [PluginFailurePolicy::Delegate, PluginFailurePolicy::Reject] {
-        assert_capacity(
-            policy,
-            RpcLimits {
-                maximum_calls: 64,
-                ..Default::default()
-            },
-            true,
-        )
-        .await;
+        assert_capacity(policy, RpcLimits::default(), true).await;
     }
 }
 
 async fn assert_capacity(policy: PluginFailurePolicy, limits: RpcLimits, saturated: bool) {
-    const CONCURRENT_CALLS: usize = 64;
+    let concurrent_calls = if saturated {
+        limits.maximum_calls
+    } else {
+        limits.maximum_executing_calls
+    };
     let (cache, runtime, generation, plan) =
         http_plugin_with_policy("passthrough", limits, policy).await;
     let release = Arc::new(tokio::sync::Semaphore::new(0));
     let (started, mut entered) = tokio::sync::mpsc::unbounded_channel();
     let mut slow_calls = tokio::task::JoinSet::new();
-    for index in 0..CONCURRENT_CALLS {
+    for index in 0..concurrent_calls {
         let plan = plan.clone();
         let release = release.clone();
         let started = started.clone();
@@ -120,7 +116,7 @@ async fn assert_capacity(policy: PluginFailurePolicy, limits: RpcLimits, saturat
             assert!(matches!(result, Err(error) if error.is_cancelled()));
         }
     }
-    release.add_permits(CONCURRENT_CALLS);
+    release.add_permits(concurrent_calls);
     while let Some(result) = slow_calls.join_next().await {
         let response = result.unwrap().unwrap();
         assert_eq!(response.headers()["x-http-plugin"], "active");

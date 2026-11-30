@@ -15,7 +15,7 @@ use gateway_plugin_sdk::{
     client::{read_frame, write_frame},
 };
 use serde_json::{Value, json};
-use tokio::io::AsyncWriteExt as _;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::{Mutex, Notify, mpsc, oneshot};
 
 use gateway_plugin_sdk::call::{
@@ -1577,7 +1577,20 @@ async fn main() {
     let mut tasks = BTreeMap::new();
     let mut uncancellable = std::collections::BTreeSet::new();
     let mut last_call = 0;
-    while let Ok(frame) = read_frame(&mut input).await {
+    let mut paused_read: Option<(String, String)> = None;
+    loop {
+        let frame = if let Some((entered, release)) = paused_read.take() {
+            // 先确认下一帧已经开始写入，再暂停消费，稳定制造共享写泵的背压
+            let prefix = input.read_u32().await.unwrap().to_be_bytes();
+            std::fs::write(entered, b"reading").unwrap();
+            while !std::path::Path::new(&release).exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            read_frame(&mut prefix.as_slice().chain(&mut input)).await
+        } else {
+            read_frame(&mut input).await
+        };
+        let Ok(frame) = frame else { break };
         match frame.message {
             Message::Call {
                 id,
@@ -1587,6 +1600,21 @@ async fn main() {
             } => {
                 assert!(id > last_call && !id.is_multiple_of(2) && context.call_id == id);
                 last_call = id;
+                if method == "pause_next_frame" {
+                    paused_read = Some((
+                        params["entered"].as_str().unwrap().to_owned(),
+                        params["release"].as_str().unwrap().to_owned(),
+                    ));
+                    peer.send(
+                        Message::Result {
+                            id,
+                            result: json!({}),
+                        },
+                        vec![],
+                    )
+                    .await;
+                    continue;
+                }
                 peer.append_observation_marker(
                     "call_context_marker",
                     &json!({"method":method, "context":context}),

@@ -3,7 +3,7 @@
 use std::{
     collections::BTreeMap,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -31,7 +31,8 @@ pub(crate) struct Shared {
     pub stopped: watch::Sender<bool>,
     callback_slots: Arc<Semaphore>,
     pub(super) execution: ExecutionCapacity,
-    cancellations_changed: Notify,
+    maximum_queue_timeout: Duration,
+    pub(super) cancellations_changed: Notify,
 }
 
 struct State {
@@ -46,12 +47,18 @@ struct PendingCall {
     handler: Arc<dyn CallbackHandler>,
     revoked: bool,
     transmitted: bool,
-    cancellation: Option<RpcError>,
+    cancellation: Option<PendingCancellation>,
     context: CallContext,
     result: Option<oneshot::Sender<Result<RpcReply, RpcError>>>,
     stream: Option<StreamIngress>,
     scheduling: Option<Scheduling>,
     callbacks: BTreeMap<u64, CallbackTask>,
+}
+
+struct PendingCancellation {
+    error: RpcError,
+    deadline: tokio::time::Instant,
+    transmitted: bool,
 }
 
 // 调度状态只属于父任务；回调完成与恢复授权分别推进
@@ -154,6 +161,7 @@ impl Shared {
                 limits.maximum_queue_timeout,
             ),
             cancellations_changed: Notify::new(),
+            maximum_queue_timeout: limits.maximum_queue_timeout,
         }
     }
 
@@ -252,9 +260,12 @@ impl Shared {
     }
 
     pub fn fail(&self, error: RpcError) {
+        self.fail_with_state(error, self.state());
+    }
+
+    fn fail_with_state(&self, error: RpcError, mut state: MutexGuard<'_, State>) {
         let uptime = self.started_at.elapsed();
         let (calls, failure_observer) = {
-            let mut state = self.state();
             if state.failure.is_some() {
                 return;
             }
@@ -268,6 +279,7 @@ impl Shared {
             }
             (std::mem::take(&mut state.calls), observer)
         };
+        drop(state);
         self.execution.close();
         for call in calls.into_values() {
             call.finish(Err(error.clone()));
@@ -406,8 +418,8 @@ impl Shared {
         true
     }
 
-    /// 先撤销调用权限，再等待对端确认；只有无响应对端才终止整个 incarnation
-    pub fn cancel(self: &Arc<Self>, id: u64, error: RpcError) {
+    /// 先撤销调用权限，再有界等待取消帧发送与对端确认
+    pub fn cancel(&self, id: u64, error: RpcError) {
         let mut state = self.state();
         let Some(call) = state.calls.get_mut(&id) else {
             return;
@@ -436,7 +448,11 @@ impl Shared {
             }
             return;
         }
-        call.cancellation = Some(error.clone());
+        call.cancellation = Some(PendingCancellation {
+            error: error.clone(),
+            deadline: tokio::time::Instant::now() + self.maximum_queue_timeout,
+            transmitted: false,
+        });
         // 同步撤销不能跨越取消确认：收到确认的并发任务可能立即复用实例
         // CallbackHandler::finish 合同要求非阻塞；真正的等待与结果交付放在锁外
         call.revoke();
@@ -455,16 +471,62 @@ impl Shared {
             stream.finish(Err(error.clone()));
         }
         if let Some(result) = result {
-            let _ = result.send(Err(error.clone()));
+            let _ = result.send(Err(error));
         }
         self.send_control(Frame::control(Message::Cancel { id }));
-        let shared = Arc::clone(self);
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(250)).await;
-            if shared.is_cancelling(id) {
-                shared.fail(error);
-            }
-        });
+        self.cancellations_changed.notify_waiters();
+    }
+
+    pub(super) fn cancellation_transmitted(&self, id: u64) {
+        let mut state = self.state();
+        let Some(cancellation) = state
+            .calls
+            .get_mut(&id)
+            .and_then(|call| call.cancellation.as_mut())
+        else {
+            // 对端确认可能先于写泵恢复执行，已退休调用不再建立期限
+            return;
+        };
+        cancellation.transmitted = true;
+        cancellation.deadline = tokio::time::Instant::now() + Duration::from_millis(250);
+        drop(state);
+        self.cancellations_changed.notify_waiters();
+    }
+
+    pub(super) fn cancellation_deadline(&self) -> Option<tokio::time::Instant> {
+        self.state()
+            .calls
+            .values()
+            .filter_map(|call| call.cancellation.as_ref().map(|pending| pending.deadline))
+            .min()
+    }
+
+    pub(super) fn expire_cancellation(&self) -> bool {
+        let state = self.state();
+        let now = tokio::time::Instant::now();
+        let Some((call, cancellation)) = state.calls.values().find_map(|call| {
+            call.cancellation
+                .as_ref()
+                .filter(|pending| pending.deadline <= now)
+                .map(|pending| (call, pending))
+        }) else {
+            return false;
+        };
+        tracing::warn!(
+            event = "plugin.rpc.cancellation_timeout",
+            instance_id = call.context.instance_id,
+            call_id = call.context.call_id,
+            phase = if cancellation.transmitted {
+                "confirmation"
+            } else {
+                "send_queue"
+            },
+            "插件取消未在期限内完成，终止会话"
+        );
+        let error = cancellation.error.clone();
+        // 期限复核与失败提交共用调用表锁，确认到达后不能被旧检查结果关闭
+        self.fail_with_state(error, state);
+        true
     }
 
     pub fn acknowledge_cancellation(&self, id: u64) -> Result<(), RpcError> {
