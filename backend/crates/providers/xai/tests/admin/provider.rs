@@ -213,8 +213,8 @@ async fn xai_admin_provider_validates_known_billing_breakdown() {
     let profile = admin.dashboard_wire_profile().expect("wire profile");
     assert_eq!(profile.provider, "xai");
     assert_eq!(profile.product, "Grok Build");
-    assert_eq!(profile.version, "1.0.13");
-    assert_eq!(profile.user_agent, "grok-shell/1.0.13 (linux; x86_64)");
+    assert_eq!(profile.version, "1.0.92");
+    assert_eq!(profile.user_agent, "grok-shell/1.0.92 (linux; x86_64)");
     let release = profile.release.expect("release status");
     assert_eq!(release.status, DesktopReleaseStatus::Unchecked);
     assert!(release.checked_at.is_none());

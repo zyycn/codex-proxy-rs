@@ -60,6 +60,34 @@ impl GrokInferenceRequest {
         self
     }
 
+    pub(crate) fn with_request_headers(
+        mut self,
+        incoming: Vec<MiddlewareHeader>,
+        middleware: Vec<MiddlewareHeader>,
+        account_switch: bool,
+    ) -> Self {
+        let incoming = incoming
+            .into_iter()
+            .filter(|header| !super::headers::managed_header(header.name()))
+            .collect::<Vec<_>>();
+        for headers in [incoming, middleware] {
+            let mut replaced = std::collections::HashSet::new();
+            for header in headers {
+                // 中间件沿用显式改写权限，原始业务头保留多值及非 UTF-8 字节
+                if replaced.insert(header.name().to_ascii_lowercase()) {
+                    self.headers
+                        .retain(|existing| !existing.name().eq_ignore_ascii_case(header.name()));
+                }
+                self.headers.push(header);
+            }
+        }
+        if account_switch {
+            self.headers
+                .retain(|header| !super::headers::tracing_header(header.name()));
+        }
+        self
+    }
+
     pub(crate) fn trace(&self) -> &gateway_core::diagnostics::TraceContext {
         &self.trace
     }

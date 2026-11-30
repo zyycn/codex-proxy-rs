@@ -670,8 +670,9 @@ OpenAI 模型目录用于发现与原生 Responses 账号资格筛选。
   输入计数通过 CountTokens operation 复用准入、账号选择、租约与终结链，由 Provider 决定调用官方原生计数或本地 tokenizer。
   本地估算不创建生成请求、不记录上游发送或伪造上游用量；精度与多模态边界见 [Messages 输入计数](api.md#messages-输入计数)
 - Responses、Messages、Images 与 standalone Search 的业务扩展头保留原始多值字节。API 负责剥离鉴权、账号身份和 HTTP 传输字段，
-  并提取会话语义；`gateway-protocol` 共享 HTTP 传输与网关链路字段分类。客户端兼容规则集中在
-  `providers/openai/src/compat/`，与上游缺陷补偿统一管理：`headers.rs` 管理下游环境头和已提取语义的头部别名，
+  并提取会话语义；`gateway-protocol/http` 分别提供传输头和下游环境头分类，后者由 OpenAI 与 xAI Provider 选择应用，
+  不参与 API 入站通用过滤，也不包含厂商身份、会话别名或正文策略。客户端兼容规则集中在
+  `providers/openai/src/compat/`，与上游缺陷补偿统一管理：`headers.rs` 组合下游环境分类与 Codex 已提取语义的头部别名，
   `request.rs` 管理参数过滤、缺省值及请求形状适配；兼容基准为 Codex Core/Desktop 请求协议。
   `search_history.rs` 处理搜索历史缺少工具声明的临时补偿。
   `compat` 只消费请求正文和协议头，不依赖 Provider 或 transport 的执行实现，不持有身份、会话或连接状态。
@@ -685,7 +686,7 @@ OpenAI 模型目录用于发现与原生 Responses 账号资格筛选。
 - Live 共用 OpenAI 的头部身份、下游环境和传输边界，业务扩展不使用固定白名单。
   引导、sideband 与 hangup 由 Provider 在选定或加载钉住账号后统一处理出站关联标识；
   API 保留原始入站事实，Core 只传递头值字节和通话归属，具体合同见 [Codex Live 语音通话](api.md#codex-live-语音通话)
-- xAI 原生使用 Responses 协议，保留原始响应与 SSE，并旁路提取调用事实。
+- xAI 原生通过 HTTP/SSE 使用 Responses 协议，保留原始响应与 SSE，并旁路提取调用事实。
   `provider/chat/` 仅为 Chat 装配直接转换；原生路径不模拟 Codex 工具、compaction 或推理历史。
   上游结构化错误的 message/code/type 可以透出，账号指纹先脱敏
 - response ID 是不透明 UTF-8 bytes，不假设 UUID、固定长度或跨 Provider 可复用
@@ -705,8 +706,13 @@ OpenAI 模型目录用于发现与原生 Responses 账号资格筛选。
   管理端连接测试从本次发布快照携带全局画像，经 Provider 解析后冻结为探测身份。
   xAI 以内置版本为基线，在进程内更新 Grok CLI 发布资料。各平台后台操作的身份来源见[凭据、额度与主动重置](#凭据额度与主动重置)
 
-xAI 的 Chat 路径将 custom 工具包装为 function 输入，并在直接返回 Chat 时还原；原生 Responses 不做该转换。
-原生续接的账号归属仍由既有会话 owner 管理，同账号重放保留完整上游输出；跨账号重放只清理无法携带的账号绑定状态。
+xAI 原生 Responses 保留原始 SSE 帧，只旁路提取生命周期、用量和费用；首字时间直接观察原始增量，不维护 canonical 内容块或工具参数状态。
+Chat 从同一原始 Responses 事件生成客户端响应，将 custom 工具包装为 function 输入，并在直接返回 Chat 时还原。
+客户端原始请求头先过滤共享分类识别的反代来源及浏览器、SDK 环境，业务扩展头保留多值字节；受信中间件的显式改写独立遵循插件合同。
+鉴权、账号身份和客户端画像由所选 OAuth 账号重建；会话和分组身份按 Client Key 隔离，明确换号时清理已识别追踪头。
+出站 TLS 按 Grok 1.0.92 固定 AWS-LC、混合密钥交换和签名协商范围，不依赖进程全局加密实现；HTTP/2 初始流窗口为 2 MiB、连接窗口为 5 MiB。
+原生续接仍固定创建它的账号，续接状态只记录账号和上游 session ID，不保存输入、输出或 instructions。
+历史由客户端持有；续接失效时返回 `ClientReplayRequired`，由客户端提交完整历史开启新链，不在网关拼装或自动重放。
 `store` 和原生工具声明遵从请求及上游默认，不为其他 Harness 补写或重建
 
 ### Codex 原生生图与认证
@@ -803,7 +809,7 @@ Continuation 受原请求的 Client Key、账号范围、Provider 和发送/交�
 - 原生续接的安全容量拒绝超过服务器建议等待上限时，Core 在换号预算内发起 `RotateForClientReplay`。
   OpenAI 仅通过既有选号器迁移会话绑定并释放租约，不发送当前增量输入；客户端收到完整历史重放指令后开启新链。
   无替代账号时保留原失败；API 移除容量错误的客户端等待提示，诊断仍保留原始错误与建议等待
-- xAI 使用客户端提交的完整历史作为重放输入
+- xAI 的续接状态只携带账号与 session ID；原生续接失效或进入重放阶段时返回 `ClientReplayRequired`，由客户端携带完整历史重发
 - scope 外账号与跨 Key 复用均拒绝；发送结果不明时，仅接受 Provider 明确给出的有界传输恢复意图
 
 账号亲和模式和保留时长由 Core 的 `AccountSelectionPolicy` 随请求冻结，设置页在通用区域编辑
@@ -815,7 +821,7 @@ OpenAI 与 Antigravity 的内置 `round_robin` 在最高可调度权重层按账
 亲和命中、保留主绑定的临时分流、固定账号和插件显式选号不消耗轮询位置；插件委托仍参与内置轮询
 
 Antigravity 从 GenAI 原生会话头及正文 `sessionId`／`session_id`（头优先）、Chat 显式会话头识别会话，绑定按 Client Key、模型和入站协议隔离。Chat 请求从绑定键派生 Cloud Code 的 `sessionId`
-xAI 继续从自身请求身份派生模型级亲和键，共用版本绑定及 TTL；上游 session ID 和推理重放身份仍由传输模块持有
+xAI 继续从自身请求身份派生模型级亲和键，共用版本绑定及 TTL；上游 session ID 与原生续接约束仍由 xAI Provider 管理
 两者的优先模式在容量分流时保留合格的主绑定，绑定不再满足当前资格时迁移；严格模式等待繁忙主账号，关闭排队或资格失效时允许重选
 原生固定账号请求不改写已有主绑定，诊断请求和没有亲和键的请求不访问绑定存储
 

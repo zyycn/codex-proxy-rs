@@ -32,3 +32,18 @@ fn routed_model_and_business_parameters_are_preserved() {
         }
     }
 }
+
+#[test]
+fn explicit_cache_key_precedes_grok_session_headers() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let body = json!({"model":"grok-4.7","input":"hello","prompt_cache_key":"body-session"});
+    let expected =
+        GrokResponsesRequest::encode(&raw_request(body.clone()), "grok-4.7", &client_key())
+            .unwrap();
+    let request = GenerateRequest::from_protocol_payload(
+        ProtocolPayload::json_object("openai",body.as_object().unwrap().clone()).unwrap()
+            .with_context(json!({"opaque_request_headers":[["x-grok-session-id",STANDARD.encode(b"header-session")]]}).as_object().unwrap().clone()),
+    );
+    let actual = GrokResponsesRequest::encode(&request, "grok-4.7", &client_key()).unwrap();
+    assert_eq!(actual.session_id(), expected.session_id());
+}

@@ -55,11 +55,38 @@ pub(super) fn explicit_session_seed(
     request: &GenerateRequest,
     body: &Map<String, Value>,
 ) -> Option<String> {
-    request
+    let body_seed = request
         .prompt_cache_key()
         .or_else(|| body.get("prompt_cache_key").and_then(Value::as_str))
         .map(str::trim)
         .filter(|value| !value.is_empty() && value.len() <= MAX_SESSION_SEED_BYTES)
+        .map(str::to_owned);
+    body_seed.or_else(|| {
+        ["x-grok-session-id", "x-grok-conv-id"]
+            .into_iter()
+            .find_map(|name| request_header(request, name))
+    })
+}
+
+pub(super) fn conversation_group_id(
+    request: &GenerateRequest,
+    client: &ClientApiKeyId,
+) -> Option<String> {
+    request_header(request, "x-grok-conv-group-id").map(|group| {
+        digest_uuid(&format!(
+            "xai:build-conversation-group:v1:{}:{group}",
+            client.as_str()
+        ))
+    })
+}
+
+fn request_header(request: &GenerateRequest, name: &str) -> Option<String> {
+    super::super::headers::request_headers(request)
+        .iter()
+        .filter(|header| header.name().eq_ignore_ascii_case(name))
+        .filter_map(|header| std::str::from_utf8(header.value()).ok())
+        .map(str::trim)
+        .find(|value| !value.is_empty() && value.len() <= MAX_SESSION_SEED_BYTES)
         .map(str::to_owned)
 }
 

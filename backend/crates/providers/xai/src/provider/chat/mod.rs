@@ -62,11 +62,13 @@ impl GrokBuildProvider {
                 credential_recovery: Arc::clone(&self.credential_recovery),
                 responses_url: self.responses_url.clone(),
                 request,
+                request_headers: crate::transport::headers::request_headers(&generate),
+                account_switch: account_switched(&context, &selected),
                 middleware_headers,
                 upstream_model,
                 context,
                 session: Arc::clone(&selected),
-                session_capture: None,
+                session_state: None,
             },
         );
         let stream = ProviderStream::new(metadata, events, selected)

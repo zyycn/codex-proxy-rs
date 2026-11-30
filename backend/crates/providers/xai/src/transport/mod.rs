@@ -1,6 +1,5 @@
 //! xAI 上游 HTTP、SSE、请求编码与会话传输的模块门面
 
-pub(crate) mod canonical;
 pub(crate) mod catalog;
 pub(crate) mod config;
 pub(crate) mod egress;
@@ -8,10 +7,10 @@ pub(crate) mod headers;
 mod inference;
 pub(crate) mod network;
 mod request;
+pub(crate) mod response;
 mod session;
 mod upstream_error;
 
-pub use canonical::GrokCanonicalDecoder;
 pub use catalog::{
     GROK_BILLING_URL, GROK_MODEL_CATALOG_URL, GROK_SUBSCRIPTION_URL, GrokBillingClient,
     GrokBillingError, GrokBillingRequest, GrokBillingSnapshot, GrokBillingTransport,
@@ -42,6 +41,7 @@ pub use network::{
     ReqwestGrokModelCatalogTransport, ReqwestOAuthTransport,
 };
 pub use request::{GrokRequestEncodeError, GrokResponsesRequest};
+pub use response::GrokResponseDecoder;
 pub use session::{
     GrokCredentialFailure, GrokCredentialFeedbackFuture, GrokSessionAffinityKey,
     GrokSessionBinding, GrokSessionDataError, GrokSessionLeaseGuard, GrokSessionSelection,

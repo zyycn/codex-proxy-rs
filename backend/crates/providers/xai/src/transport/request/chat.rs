@@ -65,8 +65,9 @@ impl GrokResponsesRequest {
                 }
             }
         }
-        let seed = request.prompt_cache_key();
-        let identity = resolve_session_identity(client.as_str(), upstream_model, seed, &body);
+        let seed = explicit_session_seed(request, &body);
+        let identity =
+            resolve_session_identity(client.as_str(), upstream_model, seed.as_deref(), &body);
         sanitize_account_identity(&mut body);
         let (session_id, affinity) =
             identity.map_or((None, None), |(id, affinity)| (Some(id), Some(affinity)));
@@ -79,6 +80,7 @@ impl GrokResponsesRequest {
             body,
             session_id,
             affinity,
+            conversation_group_id: conversation_group_id(request, client),
         })
     }
 }

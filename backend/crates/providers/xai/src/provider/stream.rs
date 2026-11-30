@@ -8,11 +8,13 @@ pub(super) struct GrokStreamAttempt {
     pub(super) credential_recovery: Arc<dyn GrokCredentialRecovery>,
     pub(super) responses_url: Url,
     pub(super) request: GrokResponsesRequest,
+    pub(super) request_headers: Vec<MiddlewareHeader>,
+    pub(super) account_switch: bool,
     pub(super) middleware_headers: Vec<MiddlewareHeader>,
     pub(super) upstream_model: UpstreamModelId,
     pub(super) context: AttemptContext,
     pub(super) session: Arc<SelectedGrokSession>,
-    pub(super) session_capture: Option<GrokSessionCapture>,
+    pub(super) session_state: Option<ProviderSessionState>,
 }
 
 // xAI 的首字要求真实语义输出，结构事件只记首事件时间
@@ -28,17 +30,45 @@ fn observe_output_timings(
     let mut timings = previous;
     let elapsed_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
     timings.first_event_ms.get_or_insert(elapsed_ms);
-    for event in events.iter().flat_map(ProviderEvent::canonical_facts) {
-        match event {
-            GatewayEvent::ReasoningDelta(delta) if !delta.text.is_empty() => {
+    for wire in events.iter().filter_map(ProviderEvent::wire_event) {
+        let value = wire.data();
+        let event_type = value
+            .get("type")
+            .and_then(Value::as_str)
+            .or(wire.event_type())
+            .unwrap_or_default();
+        let has_delta = value
+            .get("delta")
+            .and_then(Value::as_str)
+            .is_some_and(|delta| !delta.is_empty());
+        match event_type {
+            "response.reasoning_summary_text.delta" | "response.reasoning_text.delta"
+                if has_delta =>
+            {
                 timings.first_reasoning_ms.get_or_insert(elapsed_ms);
                 timings.first_token_ms.get_or_insert(elapsed_ms);
             }
-            GatewayEvent::TextDelta(delta) if !delta.text.is_empty() => {
+            "response.output_text.delta" | "response.refusal.delta" if has_delta => {
                 timings.first_text_ms.get_or_insert(elapsed_ms);
                 timings.first_token_ms.get_or_insert(elapsed_ms);
             }
-            GatewayEvent::ToolCallDelta(delta) if !delta.arguments_delta.is_empty() => {
+            "response.function_call_arguments.delta" | "response.custom_tool_call_input.delta"
+                if has_delta =>
+            {
+                timings.first_token_ms.get_or_insert(elapsed_ms);
+            }
+            "response.output_item.done"
+                if value.get("item").is_some_and(|item| {
+                    matches!(
+                        item.get("type").and_then(Value::as_str),
+                        Some("function_call" | "custom_tool_call")
+                    ) && item
+                        .get("arguments")
+                        .or_else(|| item.get("input"))
+                        .and_then(Value::as_str)
+                        .is_some_and(|args| !args.is_empty())
+                }) =>
+            {
                 timings.first_token_ms.get_or_insert(elapsed_ms);
             }
             _ => {}
@@ -49,26 +79,6 @@ fn observe_output_timings(
     }
     *observation = observation.clone().with_timings(timings);
     true
-}
-
-fn append_middleware_grok_headers(
-    target: &mut Vec<crate::transport::GrokHeader>,
-    headers: &[MiddlewareHeader],
-) -> Result<(), ProviderError> {
-    let mut replaced = std::collections::HashSet::new();
-    for header in headers {
-        if replaced.insert(header.name().to_ascii_lowercase()) {
-            target.retain(|existing| !existing.name().eq_ignore_ascii_case(header.name()));
-        }
-        let value = std::str::from_utf8(header.value())
-            .map_err(|_| provider_error(ProviderErrorKind::Protocol, UpstreamSendState::NotSent))?;
-        // 插件可写任意字段，值不进入 Debug；transport 仍读取完整原值
-        target.push(crate::transport::GrokHeader::sensitive(
-            header.name().to_owned(),
-            crate::SecretValue::new(value),
-        ));
-    }
-    Ok(())
 }
 
 pub(super) fn cold_http_sse_stream(
@@ -82,11 +92,13 @@ pub(super) fn cold_http_sse_stream(
         credential_recovery,
         responses_url,
         request,
+        request_headers,
+        account_switch,
         middleware_headers,
         upstream_model,
         context,
         session,
-        mut session_capture,
+        mut session_state,
     } = attempt;
     Box::pin(async_stream::try_stream! {
         if context.cancellation().is_cancelled() {
@@ -95,16 +107,15 @@ pub(super) fn cold_http_sse_stream(
                 UpstreamSendState::NotSent,
             ))?;
         }
-        let mut headers = build_grok_headers(
+        let headers = build_grok_headers(
             &wire_profile,
             &session,
             &client_identity,
             context.request_id(),
             request.session_id(),
-            None,
+            request.conversation_group_id(),
             &upstream_model,
         );
-        append_middleware_grok_headers(&mut headers, &middleware_headers)?;
         let cancellation = context.cancellation().clone();
         let response = {
             let body = request.to_json_bytes().map_err(map_request_error)?;
@@ -113,7 +124,8 @@ pub(super) fn cold_http_sse_stream(
                 headers,
                 body,
                 session.binding().clone(),
-            ).with_trace(context.trace());
+            ).with_request_headers(request_headers, middleware_headers, account_switch)
+                .with_trace(context.trace());
             let inference_request = super::outbound::prepare_request(
                 inference_request, &context, &session, &upstream_model,
             ).await?;
@@ -167,7 +179,7 @@ pub(super) fn cold_http_sse_stream(
         yield ProviderEvent::observation(observation.clone());
 
         let mut body = response.into_body();
-        let mut decoder = GrokCanonicalDecoder::for_request(upstream_model.as_str(), &request)
+        let mut decoder = GrokResponseDecoder::for_request(upstream_model.as_str(), &request)
             .with_pricing(context.pricing().get("xai").and_then(|p| p.get(upstream_model.as_str())).cloned());
         loop {
             if context.deadline().is_elapsed() {
@@ -229,7 +241,7 @@ pub(super) fn cold_http_sse_stream(
                 .iter()
                 .flat_map(ProviderEvent::canonical_facts)
                 .any(|event| matches!(event, GatewayEvent::Completed(_)));
-            attach_xai_session_update(&mut events, &mut session_capture)?;
+            attach_xai_session_update(&mut events, &mut session_state);
             if completed && session.allows_account_state_mutation() {
                 selector.record_success(&session).await;
             }
@@ -269,7 +281,7 @@ pub(super) fn cold_http_sse_stream(
             observation = observation.with_service_tier_if_valid(tier.to_owned());
             yield ProviderEvent::observation(observation.clone());
         }
-        attach_xai_session_update(&mut final_events, &mut session_capture)?;
+        attach_xai_session_update(&mut final_events, &mut session_state);
         if completed && session.allows_account_state_mutation() {
             selector.record_success(&session).await;
         }

@@ -16,6 +16,7 @@ pub struct GrokResponsesRequest {
     body: Map<String, Value>,
     session_id: Option<String>,
     affinity: Option<GrokSessionAffinityKey>,
+    conversation_group_id: Option<String>,
 }
 
 impl GrokResponsesRequest {
@@ -34,30 +35,12 @@ impl GrokResponsesRequest {
     pub const fn affinity(&self) -> Option<&GrokSessionAffinityKey> {
         self.affinity.as_ref()
     }
-    pub(crate) fn input_items(&self) -> Vec<Value> {
-        match self.body.get("input") {
-            Some(Value::Array(items)) => items.clone(),
-            Some(Value::String(input)) => {
-                vec![json!({"type":"message","role":"user","content":input})]
-            }
-            _ => Vec::new(),
-        }
+    pub(crate) fn conversation_group_id(&self) -> Option<&str> {
+        self.conversation_group_id.as_deref()
     }
-    pub(crate) fn set_replay_input(&mut self, input: Vec<Value>) {
-        self.body.insert("input".into(), input.into());
-    }
-    pub(crate) fn instructions(&self) -> Option<&Value> {
-        self.body.get("instructions").filter(|v| !v.is_null())
-    }
-    pub(crate) fn clear_instructions(&mut self) {
-        self.body.remove("instructions");
-    }
-    pub(crate) fn set_previous_response_id(&mut self, response_id: Option<String>) {
-        if let Some(id) = response_id {
-            self.body.insert("previous_response_id".into(), id.into());
-        } else {
-            self.body.remove("previous_response_id");
-        }
+    pub(crate) fn set_previous_response_id(&mut self, response_id: &str) {
+        self.body
+            .insert("previous_response_id".into(), response_id.into());
     }
     pub(crate) fn inherit_session(&mut self, session_id: Option<&str>) {
         self.session_id = session_id
@@ -101,6 +84,7 @@ impl GrokResponsesRequest {
             body,
             session_id,
             affinity,
+            conversation_group_id: conversation_group_id(request, client),
         })
     }
     pub(crate) fn to_json_bytes(&self) -> Result<Vec<u8>, GrokRequestEncodeError> {

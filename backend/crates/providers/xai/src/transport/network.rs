@@ -699,14 +699,16 @@ fn build_official_client(
     let proxy = gateway_egress::for_destination(proxy, &target)
         .map_err(|_| GrokReqwestTransportBuildError::ClientInitialization)?;
     let mut builder = Client::builder()
-        // 工作区可能同时启用 native-tls；与官方 Grok CLI 一样显式固定 rustls，避免握手画像漂移
-        .use_rustls_tls()
+        // 显式冻结 Grok 的加密实现，避免其他 Provider 的全局初始化顺序改变握手画像
+        .use_preconfigured_tls(official_tls_config()?)
         .redirect(Policy::none())
         .no_proxy()
         .connect_timeout(CONNECT_TIMEOUT)
         .pool_idle_timeout(POOL_IDLE_TIMEOUT)
         .pool_max_idle_per_host(POOL_MAX_IDLE_PER_HOST)
-        .http2_adaptive_window(true)
+        // 对齐 Grok 1.0.92 的初始流窗口与连接窗口，避免自适应模式降为 64 KiB
+        .http2_initial_stream_window_size(2 * 1024 * 1024)
+        .http2_initial_connection_window_size(5 * 1024 * 1024)
         .http2_keep_alive_interval(HTTP2_KEEP_ALIVE_INTERVAL)
         .http2_keep_alive_timeout(HTTP2_KEEP_ALIVE_TIMEOUT)
         .http2_keep_alive_while_idle(true)
@@ -728,6 +730,39 @@ fn build_official_client(
     builder
         .build()
         .map_err(|_| GrokReqwestTransportBuildError::ClientInitialization)
+}
+
+fn official_tls_config() -> Result<rustls::ClientConfig, GrokReqwestTransportBuildError> {
+    let mut roots = rustls::RootCertStore::empty();
+    let (valid, invalid) =
+        roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+    // 沿用 reqwest 对系统证书库的容错：跳过无效根，仅在全部解析失败时拒绝构造
+    if valid == 0 && invalid > 0 {
+        return Err(GrokReqwestTransportBuildError::ClientInitialization);
+    }
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    // Grok 1.0.92 尚未声明 ML-DSA；保留该版本的经典签名协商顺序与完整证书校验能力
+    let mapping = provider.signature_verification_algorithms.mapping;
+    let classical_end = mapping
+        .iter()
+        .position(|(scheme, _)| {
+            matches!(
+                scheme,
+                rustls::SignatureScheme::ML_DSA_44
+                    | rustls::SignatureScheme::ML_DSA_65
+                    | rustls::SignatureScheme::ML_DSA_87
+            )
+        })
+        .unwrap_or(mapping.len());
+    provider.signature_verification_algorithms.mapping = &mapping[..classical_end];
+    let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()
+        .map_err(|_| GrokReqwestTransportBuildError::ClientInitialization)?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    // 预构造配置不会继承 reqwest 默认的 ALPN 声明
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok(config)
 }
 
 fn valid_official_url(url: &Url, host: &str, path: Option<&str>) -> bool {

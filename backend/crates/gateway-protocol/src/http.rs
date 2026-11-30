@@ -1,4 +1,4 @@
-//! 跨协议 HTTP 头部传输边界与重试时间解析
+//! 跨协议 HTTP 传输、下游环境头分类与重试时间解析
 
 /// 解析 HTTP 和流内错误共用的 Retry-After，保留零延迟并向上取整剩余秒数
 pub fn parse_retry_after_seconds(value: &str) -> Option<u64> {
@@ -44,6 +44,26 @@ pub fn is_transport_managed_request_header(name: &str) -> bool {
                 // 网关中间件也会生成该链路诊断 ID，不作为业务上下文转发
                 | "x-request-id"
         )
+}
+
+/// 判断小写请求头是否描述下游反代、浏览器或 SDK 环境
+///
+/// 仅提供分类，由 Provider 决定是否过滤，不加入 API 的通用传输头过滤
+/// 不包含厂商身份、会话别名或业务字段，也不检查请求正文
+#[must_use]
+pub fn is_downstream_environment_request_header(name: &str) -> bool {
+    // 反代来源信息只描述客户端到网关这一段，cf-* 还可能携带 Access 认证
+    name.starts_with("cf-")
+        || name.starts_with("x-forwarded-")
+        || matches!(
+            name,
+            "forwarded" | "via" | "cdn-loop" | "x-real-ip" | "true-client-ip"
+        )
+        // SDK、浏览器与页面来源不代表网关连接上游时的环境
+        || name.starts_with("x-stainless-")
+        || name.starts_with("sec-ch-ua")
+        || name.starts_with("sec-fetch-")
+        || matches!(name, "origin" | "referer")
 }
 
 /// 判断响应头是否满足 HTTP 传输和通用鉴权材料的转发边界

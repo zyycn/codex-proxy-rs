@@ -817,10 +817,26 @@ Images 与 Search 保留通过现有过滤规则的普通业务请求头及多�
 
 #### xAI 适配
 
-xAI Provider 使用上游原生 Responses wire，只有 Chat 请求装配直接转换。上游结构化错误的 message/code/type 可透出，内嵌的账号指纹 UUID 脱敏。
+xAI Provider 通过 OAuth CLI 代理的 HTTP/SSE 接口使用原生 Responses wire，当前不接入原生 WebSocket，只有 Chat 请求装配直接转换。上游结构化错误的 message/code/type 可透出，内嵌的账号指纹 UUID 脱敏。
 模型名完整保留，不剥离前缀；别名使用显式模型映射。目录读取失败返回错误，不用硬编码型号补全能力
 
-原生 Responses 请求的 `reasoning.effort`、工具声明和搜索过滤条件随正文交给 xAI 校验
+原生 Responses 请求的 `reasoning.effort`、工具声明和搜索过滤条件随正文交给 xAI 校验，响应保留原始 SSE 帧
+
+网关的 xAI 续接状态只保存账号和上游 session ID，不缓存输入、输出或 `instructions`。
+`input`、`instructions` 和 `store` 按本次请求转发；原生续接固定原账号。
+续接失效时返回 `previous_response_not_found`，要求客户端携带完整历史重发；网关不拼装或自动重放历史
+
+下游使用 CPR API Key，上游由所选 OAuth 账号生成鉴权、账号身份与客户端画像。
+上下文压缩控制、轮次等业务扩展头保留原始多值字节，HTTP 传输头由 transport 管理。
+显式 `prompt_cache_key` 优先，其次读取 `x-grok-session-id`、`x-grok-conv-id`；会话与 `x-grok-conv-group-id` 均按 Client Key 隔离后发往上游。
+已知切号时清理 `traceparent`、`tracestate`、`sentry-trace`、`baggage`，其余业务扩展头继续透传
+
+原生 Responses 与 Chat 均不透传下游的反代来源头：`Forwarded`、`X-Forwarded-*`、`X-Real-IP`、
+`True-Client-IP`、`CF-*`、`Via`、`CDN-Loop`；浏览器和 SDK 环境头 `Origin`、`Referer`、
+`sec-ch-ua*`、`sec-fetch-*`、`x-stainless-*` 也不透传。`Accept-Language` 与其他业务扩展头保留原值
+
+上述过滤只针对客户端原始请求头，受信中间件的显式改写沿用插件合同。
+网关不主动补写地区、经纬度、时区或本机工作目录；客户端放入正文的信息仍随正文转发
 
 #### 容量拒绝与重试
 
@@ -2577,7 +2593,7 @@ Chat 通过显式会话头建立绑定，按 Client Key、模型及入站协议�
 无显式会话及计数请求不建立绑定。账号资格失效后按调度策略重选，凭据、额度、模型目录和权限仍由 Antigravity 检查
 
 xAI 沿用自身显式会话及对话开头的识别规则，按 Client Key 和模型隔离绑定
-选号使用共享的版本绑定、TTL 和模式；上游 session ID 与原生响应续接继续由 xAI 处理，同账号重放保留原生输出
+选号使用共享的版本绑定、TTL 和模式；上游 session ID 与原生响应续接由 xAI Provider 管理，完整历史由客户端提交
 
 OpenAI 在上述模式下还保留以下协议规则，包括带明确 Claude Code 会话身份的 [Messages 请求](#messages-请求)：
 

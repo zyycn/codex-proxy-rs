@@ -30,7 +30,7 @@ fn header_debug_should_redact_oauth_and_identity_values() {
         &GrokClientIdentity::new(),
         &ModelRequestId::new("req_grok_test").expect("request ID"),
         Some("session-fixture"),
-        Some("7"),
+        Some("group-fixture"),
         &UpstreamModelId::new("grok-code-test").expect("model"),
     );
 
@@ -42,6 +42,7 @@ fn header_debug_should_redact_oauth_and_identity_values() {
         "fixture@example.test",
         "req_grok_test",
         "session-fixture",
+        "group-fixture",
     ] {
         assert!(!debug.contains(secret), "debug output was {debug}");
     }
@@ -55,7 +56,7 @@ fn headers_should_bind_identity_to_the_selected_oauth_account() {
         &GrokClientIdentity::new(),
         &ModelRequestId::new("req_grok_identity").expect("request ID"),
         Some("session-fixture"),
-        Some("7"),
+        Some("group-fixture"),
         &UpstreamModelId::new("grok-code-test").expect("model"),
     );
     let value = |name: &str| {
@@ -74,7 +75,7 @@ fn headers_should_bind_identity_to_the_selected_oauth_account() {
     assert_eq!(value("x-grok-client-identifier"), Some("grok-shell"));
     assert_eq!(value("x-grok-client-mode"), Some("headless"));
     assert_eq!(value("accept-encoding"), None);
-    assert_eq!(value("x-grok-turn-idx"), Some("7"));
+    assert_eq!(value("x-grok-conv-group-id"), Some("group-fixture"));
     assert_eq!(
         value("user-agent"),
         Some("grok-shell/0.2.106 (linux; x86_64)")
@@ -150,7 +151,7 @@ fn headers_should_not_invent_session_identity_without_a_signal() {
         &GrokClientIdentity::new(),
         &ModelRequestId::new("req_grok_stateless").expect("request ID"),
         None,
-        Some("7"),
+        Some("group-fixture"),
         &UpstreamModelId::new("grok-code-test").expect("model"),
     );
 

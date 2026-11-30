@@ -80,7 +80,7 @@ async fn inference_transport_keeps_native_network_causes_without_request_urls() 
 }
 
 #[tokio::test]
-async fn official_inference_tls_should_advertise_grok_cli_alpn() {
+async fn official_inference_tls_should_match_grok_cli_client_hello() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy = gateway_core::account::OutboundProxy::parse(&format!(
         "http://{}",
@@ -114,7 +114,7 @@ async fn official_inference_tls_should_advertise_grok_cli_alpn() {
                 assert_eq!(handshake[0], 1);
                 let size = u32::from_be_bytes([0, handshake[1], handshake[2], handshake[3]]);
                 if handshake.len() >= 4 + size as usize {
-                    return client_hello_alpn(&handshake[4..]);
+                    return client_hello_fingerprint(&handshake[4..]);
                 }
             }
         }
@@ -129,16 +129,41 @@ async fn official_inference_tls_should_advertise_grok_cli_alpn() {
             .unwrap()
             .with_outbound_proxy(Some(proxy)),
     );
-    let (response, alpn) = tokio::time::timeout(Duration::from_secs(5), async {
+    let (response, fingerprint) = tokio::time::timeout(Duration::from_secs(5), async {
         tokio::join!(transport.execute(request), capture)
     })
     .await
     .unwrap();
     assert!(response.is_err(), "捕获端在 TLS 握手后主动关闭");
-    assert_eq!(alpn.unwrap(), vec![b"h2".to_vec(), b"http/1.1".to_vec()]);
+    // 对照本机 Grok 1.0.92 的 ClientHello，随机值和扩展排列顺序不属于稳定画像
+    assert_eq!(
+        fingerprint.unwrap(),
+        TlsClientHelloFingerprint {
+            cipher_suites: vec![
+                4866, 4865, 4867, 49196, 49195, 52393, 49200, 49199, 52392, 255
+            ],
+            extensions: vec![0, 5, 10, 11, 13, 16, 23, 35, 43, 45, 51],
+            groups: vec![4588, 29, 23, 24],
+            signature_algorithms: vec![1283, 1027, 1539, 2055, 2054, 2053, 2052, 1537, 1281, 1025],
+            versions: vec![772, 771],
+            key_share_groups: vec![4588, 29],
+            alpn: vec![b"h2".to_vec(), b"http/1.1".to_vec()],
+        }
+    );
 }
 
-fn client_hello_alpn(mut hello: &[u8]) -> Vec<Vec<u8>> {
+#[derive(Debug, Default, PartialEq, Eq)]
+struct TlsClientHelloFingerprint {
+    cipher_suites: Vec<u16>,
+    extensions: Vec<u16>,
+    groups: Vec<u16>,
+    signature_algorithms: Vec<u16>,
+    versions: Vec<u16>,
+    key_share_groups: Vec<u16>,
+    alpn: Vec<Vec<u8>>,
+}
+
+fn client_hello_fingerprint(mut hello: &[u8]) -> TlsClientHelloFingerprint {
     fn take<'a>(input: &mut &'a [u8], len: usize) -> &'a [u8] {
         let (value, rest) = input.split_at(len);
         *input = rest;
@@ -150,24 +175,50 @@ fn client_hello_alpn(mut hello: &[u8]) -> Vec<Vec<u8>> {
             .fold(0_usize, |len, byte| len * 256 + usize::from(*byte));
         take(input, len)
     }
-    take(&mut hello, 34); // 跳过版本号与随机值
-    vector(&mut hello, 1); // 跳过会话 ID
-    vector(&mut hello, 2); // 跳过密码套件列表
-    vector(&mut hello, 1); // 跳过压缩方法列表
+    fn words(input: &[u8]) -> Vec<u16> {
+        input
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|bytes| u16::from_be_bytes(*bytes))
+            .collect()
+    }
+    take(&mut hello, 34);
+    vector(&mut hello, 1);
+    let mut profile = TlsClientHelloFingerprint {
+        cipher_suites: words(vector(&mut hello, 2)),
+        ..Default::default()
+    };
+    vector(&mut hello, 1);
     let mut extensions = vector(&mut hello, 2);
     while !extensions.is_empty() {
         let kind = u16::from_be_bytes(take(&mut extensions, 2).try_into().unwrap());
+        profile.extensions.push(kind);
         let mut data = vector(&mut extensions, 2);
-        if kind == 16 {
-            let mut protocols = vector(&mut data, 2);
-            let mut alpn = Vec::new();
-            while !protocols.is_empty() {
-                alpn.push(vector(&mut protocols, 1).to_vec());
+        match kind {
+            10 => profile.groups = words(vector(&mut data, 2)),
+            13 => profile.signature_algorithms = words(vector(&mut data, 2)),
+            16 => {
+                let mut protocols = vector(&mut data, 2);
+                while !protocols.is_empty() {
+                    profile.alpn.push(vector(&mut protocols, 1).to_vec());
+                }
             }
-            return alpn;
+            43 => profile.versions = words(vector(&mut data, 1)),
+            51 => {
+                let mut shares = vector(&mut data, 2);
+                while !shares.is_empty() {
+                    profile
+                        .key_share_groups
+                        .push(u16::from_be_bytes(take(&mut shares, 2).try_into().unwrap()));
+                    vector(&mut shares, 2);
+                }
+            }
+            _ => {}
         }
     }
-    Vec::new()
+    profile.extensions.sort_unstable();
+    profile
 }
 
 #[tokio::test]
