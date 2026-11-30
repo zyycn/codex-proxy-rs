@@ -605,6 +605,8 @@ Antigravity 目录声明原生 GenAI 和 Chat 转换能力，Responses、Message
 `provider/chat.rs` 装配 Chat ↔ GenAI 直接转换；`transport` 负责 Cloud Code 封装、原生 wire 与调用事实，
 原生生成与计数前置冻结画像的系统提示，普通 Chat 使用转换后的系统指令
 
+Claude 原生生成的缺失工具 ID 兼容由 Antigravity `transport` 在出站副本上完成，只使用当前请求中可唯一配对的历史，不增加会话缓存或改变 Core 调度。配对边界见 [Antigravity 客户端原生生成](api.md#antigravity-客户端原生生成)
+
 Antigravity 的业务头使用 API 保留的不透明多值字节，transport 统一执行账号身份、HTTP 传输及切号追踪头过滤。选号阶段从原会话绑定和 Core 的账号归属冻结切号事实，认领冲突后重新读取，不从重试排除集合推测归属
 
 推理 HTTP 客户端按账号、凭据版本、代理和 UA 隔离，最多缓存 64 项并按最近使用淘汰；在途请求持有独立客户端引用，令牌、项目和系统指令不随连接池缓存
