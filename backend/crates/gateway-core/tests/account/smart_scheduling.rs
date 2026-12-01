@@ -36,6 +36,7 @@ fn reserved_pool_scoring_and_trace_use_its_capacity_instead_of_the_normal_limit(
     let selected = &snapshot["events"][0]["data"]["candidates"][0];
     assert_eq!(selected["concurrencyLimit"], 5);
     assert_eq!(selected["inFlight"], 1);
+    assert_eq!(selected["recentRequests"], 0);
     assert_eq!(selected["smartScore"], 0.8);
 }
 
@@ -428,4 +429,101 @@ fn missing_expired_and_duplicate_periods_do_not_inflate_reset_score() {
             0.1
         );
     }
+}
+
+#[test]
+fn smart_spreads_near_best_candidates_by_recent_load_when_load_weight_is_enabled() {
+    let candidates = (0..130)
+        .map(|index| {
+            let mut candidate = candidate_with_concurrency(&format!("acct_{index:03}"), 0, 8);
+            candidate.signals.recent_requests = index;
+            candidate
+        })
+        .collect::<Vec<_>>();
+    let mut context = context(RotationStrategy::Smart);
+    for cursor in 0..260 {
+        context.round_robin_cursor = cursor;
+        let selected = AccountSelector.select(&candidates, &context).unwrap();
+        assert_eq!(
+            selected.candidate().account.id(),
+            candidates[(cursor % 2) as usize].account.id()
+        );
+    }
+    // 系数归零时由其余维度和轮换决定，近期负载退出比较
+    context.policy = context
+        .policy
+        .with_smart_scheduling(SmartSchedulingConfig::new([0.0, 0.8, 1.0, 0.5, 0.0, 0.0]).unwrap());
+    for cursor in 0..130 {
+        context.round_robin_cursor = cursor;
+        let selected = AccountSelector.select(&candidates, &context).unwrap();
+        assert_eq!(
+            selected.candidate().account.id(),
+            candidates[cursor as usize].account.id()
+        );
+    }
+}
+
+#[test]
+fn recent_load_respects_affinity_weight_capacity_and_the_near_best_score_boundary() {
+    let mut candidates = [
+        candidate_with_concurrency("acct_busy", 0, 8),
+        candidate_with_concurrency("acct_idle", 0, 8),
+    ];
+    candidates[0].signals.recent_requests = 20;
+    let mut context = context(RotationStrategy::Smart);
+    context.preferred_account = Some(candidates[0].account.id().clone());
+    assert_eq!(
+        AccountSelector
+            .select(&candidates, &context)
+            .unwrap()
+            .candidate()
+            .account
+            .id()
+            .as_str(),
+        "acct_busy"
+    );
+    context.preferred_account = None;
+    candidates[1].signals.in_flight = 8;
+    assert_eq!(
+        AccountSelector
+            .select(&candidates, &context)
+            .unwrap()
+            .candidate()
+            .account
+            .id()
+            .as_str(),
+        "acct_busy"
+    );
+    candidates[1].signals.in_flight = 0;
+    candidates[1].signals.quota_remaining_rank = Some(0);
+    candidates[0].signals.quota_remaining_rank = Some(10_000);
+    assert_eq!(
+        AccountSelector
+            .select(&candidates, &context)
+            .unwrap()
+            .candidate()
+            .account
+            .id()
+            .as_str(),
+        "acct_busy"
+    );
+    candidates[1].signals.quota_remaining_rank = Some(10_000);
+    candidates[0].account = candidates[0]
+        .account
+        .clone()
+        .with_scheduling(None, gateway_core::account::AccountWeight::new(2).unwrap());
+    candidates[1].account = candidates[1]
+        .account
+        .clone()
+        .with_scheduling(None, gateway_core::account::AccountWeight::new(1).unwrap());
+    assert_eq!(
+        AccountSelector
+            .select(&candidates, &context)
+            .unwrap()
+            .candidate()
+            .account
+            .id()
+            .as_str(),
+        "acct_busy"
+    );
 }

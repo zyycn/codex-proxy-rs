@@ -138,13 +138,16 @@ impl AntigravityProvider {
             }
             let (failure_rate, first_output_latency) =
                 self.feedback.scheduling_signals(&self.kind, account.id());
-            let signals = scheduling
+            let mut signals = scheduling
                 .signals()
                 .get(account.id())
                 .cloned()
                 .ok_or_else(|| unsent(Kind::ProviderInfrastructureUnavailable))?
                 .with_runtime_health(failure_rate, first_output_latency)
                 .with_provider_quota(quota.and_then(|q| q.signals.take()));
+            signals.recent_requests =
+                self.feedback
+                    .recent_requests(&self.kind, account.id(), Some(model.as_str()));
             candidates.push(AccountCandidate {
                 account,
                 signals,

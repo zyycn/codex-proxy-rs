@@ -1186,6 +1186,7 @@ impl ProviderLeasePort for DiagnosticLeasePort {
                             account_id,
                             AccountRuntimeSignals {
                                 in_flight: 0,
+                                recent_requests: 0,
                                 last_started_at: None,
                                 quota_reset_at: None,
                                 quota_reset_windows: None,

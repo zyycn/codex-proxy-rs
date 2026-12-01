@@ -1740,6 +1740,7 @@ async fn preferred_final_thread_rewrite_within_the_session_preserves_the_primary
         a.id().clone(),
         gateway_core::account::AccountRuntimeSignals {
             in_flight: 100,
+            recent_requests: 0,
             last_started_at: None,
             quota_reset_at: None,
             quota_reset_windows: None,
@@ -1969,6 +1970,7 @@ async fn preferred_primary_migration_distinguishes_temporary_and_persistent_unav
                     primary.clone(),
                     AccountRuntimeSignals {
                         in_flight: 2,
+                        recent_requests: 0,
                         last_started_at: None,
                         quota_reset_at: None,
                         quota_reset_windows: None,
@@ -2095,6 +2097,7 @@ async fn preferred_spillover_stays_stable_and_concurrent_migration_claims_one_pr
         primary.clone(),
         AccountRuntimeSignals {
             in_flight: 100,
+            recent_requests: 0,
             last_started_at: None,
             quota_reset_at: None,
             quota_reset_windows: None,

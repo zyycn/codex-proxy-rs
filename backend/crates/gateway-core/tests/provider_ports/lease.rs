@@ -9,6 +9,7 @@ fn scheduling_state_preserves_provider_neutral_signals() {
         account.clone(),
         AccountRuntimeSignals {
             in_flight: 2,
+            recent_requests: 0,
             last_started_at: None,
             quota_reset_at: None,
             quota_reset_windows: None,

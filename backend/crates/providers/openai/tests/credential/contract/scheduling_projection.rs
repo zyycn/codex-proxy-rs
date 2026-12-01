@@ -51,6 +51,7 @@ async fn select(
 fn signal(in_flight: u32) -> AccountRuntimeSignals {
     AccountRuntimeSignals {
         in_flight,
+        recent_requests: 0,
         last_started_at: None,
         quota_reset_at: None,
         quota_reset_windows: None,

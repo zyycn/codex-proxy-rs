@@ -10,6 +10,7 @@ mod extensions;
 mod middleware;
 mod policy;
 mod provider;
+mod recent_request_persistence;
 mod response_control;
 
 use gateway_core::engine::AttemptTrigger;
