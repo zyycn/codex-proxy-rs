@@ -20,6 +20,31 @@ module ReleaseMetadata
     version(value).split('+', 2).first.include?('-')
   end
 
+  def self.release_version(raw)
+    value = version(raw)
+    raise "Release versions cannot contain build metadata: #{raw}" if value.include?('+')
+    value
+  end
+
+  def self.validate_branch(raw, ref)
+    value = release_version(raw)
+    if value.include?('-exp.')
+      raise "Experimental releases require an experimental/<purpose> branch" unless ref.match?(%r{\Arefs/heads/experimental/.+\z})
+    elsif ref != 'refs/heads/main'
+      raise "Release #{value} requires the main branch"
+    end
+    value
+  end
+
+  # 从触发工作流的提交核对 tag，允许分支前进后重试同一发行
+  def self.tag_commit(tag, ref)
+    value = validate_branch(tag, ref)
+    raise "Expected release tag v#{value}" unless tag == "v#{value}"
+    commit = git('rev-parse', '--verify', "refs/tags/#{tag}^{commit}")
+    raise "#{tag} is outside #{ref}" unless git('merge-base', commit, 'HEAD') == commit
+    commit
+  end
+
   def self.sort_key(value)
     Gem::Version.new(version(value).split('+', 2).first)
   end
@@ -67,7 +92,7 @@ module ReleaseMetadata
   end
 
   def self.outputs(tag)
-    value = version(YAML.load_file('release/version.yaml').fetch('version'))
+    value = release_version(YAML.load_file('release/version.yaml').fetch('version'))
     raise "Release tag #{tag} does not match v#{value}" unless tag == "v#{value}"
     validate_notes(value)
     entries = platforms
@@ -80,7 +105,6 @@ module ReleaseMetadata
     {
       'tag' => tag,
       'version' => value,
-      'docker_version' => value.tr('+', '-'),
       'build_time' => Time.now.utc.iso8601,
       'git_sha' => git('rev-parse', 'HEAD'),
       'platform_matrix' => JSON.generate('include' => entries),
@@ -113,13 +137,16 @@ end
 
 if $PROGRAM_NAME == __FILE__
   begin
-    command, value = ARGV
-    raise 'usage: release-metadata.rb validate VERSION | outputs TAG' unless ARGV.length == 2
+    command, value, ref = ARGV
+    arity = command == 'outputs' ? 2 : 3
+    raise 'usage: release-metadata.rb validate VERSION REF | tag-commit TAG REF | outputs TAG' unless ARGV.length == arity
     case command
     when 'validate'
-      value = ReleaseMetadata.version(value)
+      value = ReleaseMetadata.validate_branch(value, ref)
       ReleaseMetadata.validate_notes(value)
       puts value
+    when 'tag-commit'
+      puts ReleaseMetadata.tag_commit(value, ref)
     when 'outputs'
       metadata = ReleaseMetadata.outputs(value)
       ReleaseMetadata.seal_manifest(metadata)

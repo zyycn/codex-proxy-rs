@@ -11,6 +11,10 @@ on:
         description: 'Recover the index for an already public release without rebuilding'
         type: boolean
         default: false
+      recover_latest:
+        description: 'Recover latest and the channel index for an already public stable release'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -25,7 +29,7 @@ env:
 
 jobs:
   release-info:
-    if: ${{ !inputs.index_only }}
+    if: ${{ !inputs.index_only && !inputs.recover_latest }}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -34,7 +38,6 @@ jobs:
     outputs:
       tag: ${{ steps.version.outputs.tag }}
       version: ${{ steps.version.outputs.version }}
-      docker_version: ${{ steps.version.outputs.docker_version }}
       build_time: ${{ steps.version.outputs.build_time }}
       git_sha: ${{ steps.version.outputs.git_sha }}
       platform_matrix: ${{ steps.version.outputs.platform_matrix }}
@@ -53,8 +56,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.tag }}
           fetch-depth: 0
+
+      - name: Verify release branch and check out the tagged commit
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          commit="$(ruby .github/scripts/release-metadata.rb tag-commit "$RELEASE_TAG" "$GITHUB_REF")"
+          git checkout --detach "$commit"
 
       - name: Read release metadata and seal plugin manifest
         id: version
@@ -273,7 +282,7 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ needs.release-info.outputs.version }}
-          DOCKER_VERSION: ${{ needs.release-info.outputs.docker_version }}
+          DOCKER_VERSION: ${{ needs.release-info.outputs.version }}
           PLATFORM_MATRIX: ${{ needs.release-info.outputs.platform_matrix }}
         run: ruby .github/scripts/package-release.rb archives
 
@@ -443,6 +452,12 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Check that the release is unpublished
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.release-info.outputs.version }}
+        run: ruby .github/scripts/published-channels.rb check "$VERSION"
+
       - name: Assemble candidate image manifest
         id: manifest
         shell: bash
@@ -507,6 +522,7 @@ jobs:
       - name: Prepare release notes
         shell: bash
         env:
+          BUILD_TYPE: ${{ needs.release-info.outputs.build_type }}
           INSTALLATION_NOTES: |
             ## Linux 一键安装（Docker Compose）
 
@@ -521,16 +537,10 @@ jobs:
         run: |
           ruby <<'RUBY'
           notes = File.readlines('release/notes.md').drop(1).join.strip
-          installation = ENV.fetch('INSTALLATION_NOTES').strip
+          notes += "\n\n#{ENV.fetch('INSTALLATION_NOTES').strip}" unless ENV.fetch('BUILD_TYPE') == 'experimental'
           output = File.join(ENV.fetch('RUNNER_TEMP'), 'release-notes.md')
-          File.write(output, "#{notes}\n\n#{installation}\n")
+          File.write(output, "#{notes}\n")
           RUBY
-
-      - name: Check that the release is unpublished
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.release-info.outputs.version }}
-        run: ruby .github/scripts/published-channels.rb check "$VERSION"
 
       - name: Generate release asset provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -542,7 +552,7 @@ jobs:
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
           tag_name: ${{ needs.release-info.outputs.tag }}
-          generate_release_notes: true
+          generate_release_notes: ${{ needs.release-info.outputs.build_type != 'experimental' }}
           previous_tag: ${{ needs.release-info.outputs.previous_tag }}
           prerelease: ${{ needs.release-info.outputs.prerelease == 'true' }}
           # action 保留已公开 Release 的状态，新 Release 上传完成后仍保持草稿
@@ -567,8 +577,34 @@ jobs:
           VERSION: ${{ needs.release-info.outputs.version }}
         run: ruby .github/scripts/published-channels.rb publish "$VERSION"
 
+  recover-latest:
+    if: inputs.recover_latest
+    runs-on: ubuntu-26.04
+    concurrency:
+      group: release-publication
+      queue: max
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Restore latest from the verified version image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: ruby .github/scripts/publish-release.rb recover-latest
+
   recover-index:
-    if: inputs.index_only
+    needs: recover-latest
+    if: ${{ !cancelled() && (needs.recover-latest.result == 'success' || (inputs.index_only && !inputs.recover_latest)) }}
     runs-on: ubuntu-26.04
     concurrency:
       group: release-publication

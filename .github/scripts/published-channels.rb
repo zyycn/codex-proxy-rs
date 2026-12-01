@@ -67,11 +67,12 @@ module PublishedChannels
       end
       missing = expected - uploaded
       raise "Incomplete release #{tag}: #{missing.join(', ')}" unless missing.empty?
+      release
     end
 
     def check_unpublished(version)
       existing = find_release(version)
-      raise "Release v#{version} already public; use index-only recovery" if existing && !existing.fetch('draft')
+      raise "Release v#{version} already public; use recover_latest or index_only" if existing && !existing.fetch('draft')
     end
 
     def publish(version)

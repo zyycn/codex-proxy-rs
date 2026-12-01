@@ -46,7 +46,9 @@ release/publish "$release_version"
 
 - 尚未推送：补齐缺失的步骤，按入口原子推送分支和 tag
 - 已推送但未触发：使用入口提示的 dispatch 命令
-- 已有 run：跟踪对应提交的任务，失败时重跑失败任务。构建产物保留 7 天，过期后从原 tag 重跑完整工作流
+- Release 尚未公开时，跟踪原 run 并重跑失败任务。构建产物保留 7 天，过期后从原 tag 重跑工作流
+- 正式版已公开，GitHub Latest 或镜像 `latest` 提升中断时，在已有恢复授权下执行 `gh workflow run release.yml --ref main -f tag="v$release_version" -f recover_latest=true`。任务核对公开附件、版本镜像与 tag 提交对应的镜像摘要，补齐稳定入口后同步通道表。若任一稳定入口已经指向更新版本，则保留现有入口
+- 仅通道表写入失败时，确认工作流能写入 `main`，按已有授权执行 `gh workflow run release.yml --ref main -f tag="v$release_version" -f index_only=true`。各通道均可用此入口重新核对公开附件并合并通道表
 
 ### 修复源码后同版本重发
 
@@ -60,7 +62,7 @@ release/publish "$release_version"
 - 发布完成后核对 GitHub Release 的版本、正式版/预发行状态和中文变更正文；对照平台清单与工作流确认归档、校验和及镜像产物。
   工作流附加的安装说明和自动提交列表按其当前配置处理，不用它们替代手写的中文变更说明。
 - 回读 `main:release/version.yaml` 的 `published`。正式版参与同一大版本四个普通通道的比较；RC 参与 RC、Beta、Alpha，Beta 参与 Beta、Alpha，Alpha 只参与自身。实验版只推进 `exp["X.Y.Z"]`。有通道推进时应有 `chore(release): update release channels to <version>` 提交；重复执行或较旧版本未推进任何通道时无提交
-- 通道表写入失败时，确认该版本已公开、工作流能写入 `main`，再按已有授权执行 `gh workflow run release.yml --ref main -f tag="v$release_version" -f index_only=true`。恢复任务重新校验公开附件、读取并合并当前清单，不重新打包或改 tag
+- 正式版提升或恢复后，回读 GitHub Latest 的 tag 与镜像 `latest` 的摘要，核对两者均指向预期正式版
 - 保留 v3.42.0 在线升级使用的 `update-index` 页面和 v3.42.1 的 `version.yaml` 附件
 - 返回版本、tag 对应提交、Release/工作流链接及实际结果。失败、仍在构建或缺失产物时明确说明，不能称为发布成功；
   Release 和镜像已生成也不表示用户的运行实例已经升级。

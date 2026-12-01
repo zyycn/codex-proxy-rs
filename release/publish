@@ -92,7 +92,6 @@ version="$1"
 
 repo_root="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not inside a git repository"
 cd "$repo_root"
-version="$(ruby .github/scripts/release-metadata.rb validate "$version")"
 ruby .github/scripts/toolchains.rb >/dev/null
 ruby -r './.github/scripts/release-metadata' -e 'ReleaseMetadata.platforms'
 
@@ -104,6 +103,8 @@ merge_ref="$(git config --get "branch.$branch.merge" || true)"
 [[ -n "$remote" && -n "$merge_ref" ]] || die "current branch has no upstream"
 remote_branch="${merge_ref#refs/heads/}"
 [[ "$remote_branch" != "$merge_ref" && -n "$remote_branch" ]] || die "unsupported upstream ref: $merge_ref"
+[[ "$branch" == "$remote_branch" ]] || die "release branch $branch must track the same branch name upstream"
+version="$(ruby .github/scripts/release-metadata.rb validate "$version" "$merge_ref")"
 remote_url="$(git remote get-url "$remote")" || die "failed to resolve remote URL for $remote"
 repository="$(gh repo view "$remote_url" --json nameWithOwner --jq '.nameWithOwner' 2>/dev/null)" ||
   die "failed to resolve GitHub repository for $remote_url"
