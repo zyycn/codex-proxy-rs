@@ -4,7 +4,7 @@ mod flow;
 
 use std::sync::Arc;
 
-use gateway_core::{routing::ProviderKind, runtime::SnapshotControl};
+use gateway_core::{account::ProviderAccountId, routing::ProviderKind, runtime::SnapshotControl};
 
 use crate::{
     model::AdminError,
@@ -38,6 +38,20 @@ impl CredentialsService {
             snapshot,
             upstream_info,
         }
+    }
+
+    /// 已有账号的凭据操作按已保存的归属选择 Provider
+    pub async fn for_account(
+        &self,
+        account_id: &ProviderAccountId,
+    ) -> Result<ProviderCredentials, AdminError> {
+        let account = self
+            .accounts
+            .load_account_record(account_id)
+            .await
+            .map_err(|error| super::map_store_error(error, "provider credentials"))?
+            .ok_or_else(|| AdminError::not_found("账号不存在"))?;
+        self.for_provider(&account.provider_kind)
     }
 
     pub fn for_provider(&self, kind: &ProviderKind) -> Result<ProviderCredentials, AdminError> {

@@ -142,3 +142,14 @@ fn uuid_at(bytes: &[u8], index: usize) -> bool {
         }
     })
 }
+
+/// 上游错误可能回显密钥，在生成原文诊断和公开错误之前删除精确值
+pub(crate) fn redact_key(body: &[u8], key: &str) -> Vec<u8> {
+    let plain = String::from_utf8_lossy(body).replace(key, "[REDACTED]");
+    let escaped = serde_json::to_string(key).unwrap_or_default();
+    let escaped = escaped
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(key);
+    plain.replace(escaped, "[REDACTED]").into_bytes()
+}

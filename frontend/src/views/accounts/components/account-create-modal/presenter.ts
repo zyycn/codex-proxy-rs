@@ -25,7 +25,7 @@ export function resolveAccountCreatePresentation(input: {
   else if (form.mode === 'oauth')
     description = t('accounts.onboarding.oauthDescription', { label })
   else if (form.mode === 'api_key')
-    description = t('accounts.onboarding.apiKeyDescription')
+    description = t('accounts.onboarding.apiKeyDescription', { label })
   else if (form.mode === 'access_token')
     description = t('accounts.onboarding.pasteAccessTokenLineByLineIf')
   else if (form.mode === 'refresh_token')

@@ -3,7 +3,7 @@ import type { Account, AccountConnectionUpdate } from '@/api'
 export interface ApiKeyConfiguration {
   base_url: string
   protocol: NonNullable<AccountConnectionUpdate['protocol']>
-  transport: AccountConnectionUpdate['transport']
+  transport: NonNullable<AccountConnectionUpdate['transport']>
 }
 
 export function connectionKind(account: Account | null) {

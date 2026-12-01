@@ -19,7 +19,15 @@ async fn account_capabilities_advertise_only_xai_oauth_quota_operations() {
             ..Default::default()
         }
     );
-    for kind in ["api_key", "unknown"] {
-        assert_eq!(provider.account_capabilities(&id, kind), Default::default());
-    }
+    assert_eq!(
+        provider.account_capabilities(&id, "unknown"),
+        Default::default()
+    );
+    assert_eq!(
+        provider.account_capabilities(&id, "api_key"),
+        gateway_admin::model::accounts::ProviderAccountCapabilities {
+            credential_export: true,
+            ..Default::default()
+        }
+    );
 }

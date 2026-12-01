@@ -120,7 +120,7 @@ pub(super) fn cold_http_sse_stream(
         let response = {
             let body = request.to_json_bytes().map_err(map_request_error)?;
             let inference_request = GrokInferenceRequest::new(
-                responses_url,
+                session.binding().api_base_url().map_or(responses_url, |base| crate::transport::config::api_endpoint(base, "responses")),
                 headers,
                 body,
                 session.binding().clone(),
@@ -180,7 +180,8 @@ pub(super) fn cold_http_sse_stream(
 
         let mut body = response.into_body();
         let mut decoder = GrokResponseDecoder::for_request(upstream_model.as_str(), &request)
-            .with_pricing(context.pricing().get("xai").and_then(|p| p.get(upstream_model.as_str())).cloned());
+            .with_pricing(context.pricing().get("xai").and_then(|p| p.get(upstream_model.as_str())).cloned())
+            .with_api_key(session.is_api_key().then(|| session.access_token().clone()));
         loop {
             if context.deadline().is_elapsed() {
                 Err(provider_error(

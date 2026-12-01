@@ -269,7 +269,7 @@ impl ProviderAdmin for XaiAdminProvider {
         gateway_admin::model::accounts::ProviderAccountCapabilities {
             credential_refresh: oauth,
             reauthorize: oauth,
-            credential_export: oauth,
+            credential_export: crate::credential::is_direct_account_kind(authentication_kind),
             quota: oauth,
             quota_refresh: oauth,
             ..Default::default()
@@ -466,17 +466,65 @@ impl ProviderAdmin for XaiAdminProvider {
         &self,
         command: PrepareCredentialImport,
     ) -> Result<PreparedCredentialImport, ProviderAdminError> {
-        let document = serde_json::to_vec(&Value::Object(
-            command.document.into_provider_data().into_inner(),
-        ))
-        .map_err(|_| provider_error(ProviderAdminErrorKind::Invalid))?;
+        let mut document = command.document.into_provider_data().into_inner();
+        let mut credentials = Vec::new();
+        if document.get("authentication_kind").and_then(Value::as_str)
+            == Some(crate::credential::XAI_AUTHENTICATION_KIND_API_KEY)
+        {
+            credentials.push(super::api_key::prepare_import(
+                Value::Object(document),
+                command.default_outbound_proxy.as_ref(),
+            )?);
+            return Ok(PreparedCredentialImport {
+                provider_kind: self.provider_kind.clone(),
+                credentials,
+            });
+        }
+        if document
+            .get("accounts")
+            .and_then(Value::as_array)
+            .is_some_and(|entries| {
+                entries.iter().any(|entry| {
+                    entry.get("authentication_kind").and_then(Value::as_str)
+                        == Some(crate::credential::XAI_AUTHENTICATION_KIND_API_KEY)
+                })
+            })
+        {
+            super::api_key::validate_bundle(&document)?;
+        }
+        if let Some(Value::Array(entries)) = document.get_mut("accounts") {
+            if entries.len() > 200 {
+                return Err(provider_error(ProviderAdminErrorKind::Invalid));
+            }
+            let mut oauth_entries = Vec::new();
+            for entry in std::mem::take(entries) {
+                if entry.get("authentication_kind").and_then(Value::as_str)
+                    == Some(crate::credential::XAI_AUTHENTICATION_KIND_API_KEY)
+                {
+                    credentials.push(super::api_key::prepare_import(
+                        entry,
+                        command.default_outbound_proxy.as_ref(),
+                    )?);
+                } else {
+                    oauth_entries.push(entry);
+                }
+            }
+            *entries = oauth_entries;
+            if entries.is_empty() && !credentials.is_empty() {
+                return Ok(PreparedCredentialImport {
+                    provider_kind: self.provider_kind.clone(),
+                    credentials,
+                });
+            }
+        }
+        let document = serde_json::to_vec(&Value::Object(document))
+            .map_err(|_| provider_error(ProviderAdminErrorKind::Invalid))?;
         let document = GrokOAuthImportDocument::parse_json_with_proxy(
             &document,
             command.default_outbound_proxy.as_ref(),
         )
         .map_err(|_| provider_error(ProviderAdminErrorKind::Invalid))?;
         let mut subjects = BTreeSet::new();
-        let mut credentials = Vec::new();
         // 逐条目独立成败：verify 会真实轮换 RT，后续条目的任何失败都不得
         // 丢弃已轮换成功的凭据（旧 RT 已被上游作废，丢弃即不可逆报废）
         // 失败条目跳过；仅当没有任何条目成功时返回首个失败
@@ -587,6 +635,11 @@ impl ProviderAdmin for XaiAdminProvider {
             if current.account.provider() != &self.provider_kind {
                 return Err(provider_error(ProviderAdminErrorKind::NotFound));
             }
+            if current.account.authentication_kind()
+                != crate::credential::XAI_AUTHENTICATION_KIND_OAUTH
+            {
+                return Err(provider_error(ProviderAdminErrorKind::Unsupported));
+            }
         }
         let discovery = self
             .oauth
@@ -658,6 +711,14 @@ impl ProviderAdmin for XaiAdminProvider {
             return Err(provider_error(ProviderAdminErrorKind::Conflict)
                 .with_public_message("凭据已更新，请刷新账号列表"));
         }
+        if current.account.authentication_kind()
+            == crate::credential::XAI_AUTHENTICATION_KIND_API_KEY
+        {
+            if current.account.revision().get() != command.account.credential_revision.get() {
+                return Err(provider_error(ProviderAdminErrorKind::Conflict));
+            }
+            return super::api_key::prepare_rotation(current, command.provider_material);
+        }
         let rotation: RotationDocument = serde_json::from_value(Value::Object(
             command.provider_material.into_provider_data().into_inner(),
         ))
@@ -712,12 +773,35 @@ impl ProviderAdmin for XaiAdminProvider {
             return Err(provider_error(ProviderAdminErrorKind::Conflict)
                 .with_public_message("凭据已更新，请刷新账号列表"));
         }
+        if current.account.authentication_kind()
+            == crate::credential::XAI_AUTHENTICATION_KIND_API_KEY
+        {
+            return Err(provider_error(ProviderAdminErrorKind::Unsupported));
+        }
         let prepared = self
             .refresh
             .prepare_manual_refresh(current)
             .await
             .map_err(map_refresh_error)?;
         prepared_rotation(prepared, command.account.provider_kind)
+    }
+
+    async fn account_configuration(
+        &self,
+        account_id: &ProviderAccountId,
+    ) -> Result<Option<ProviderDocument>, ProviderAdminError> {
+        let account = self.account(account_id).await?;
+        if account.authentication_kind() != crate::credential::XAI_AUTHENTICATION_KIND_API_KEY {
+            return Ok(None);
+        }
+        let current = self
+            .accounts
+            .load_credential(account_id, account.revision())
+            .await
+            .map_err(map_store_error)?;
+        let material = crate::credential::ApiKeyCredential::decode(&current.credential)
+            .map_err(map_repository_error)?;
+        Ok(Some(ProviderDocument::new(material.configuration())))
     }
 
     async fn quota(
@@ -730,6 +814,23 @@ impl ProviderAdmin for XaiAdminProvider {
             rolling_usage,
         } = request;
         let mut account = self.account(&account_id).await?;
+        if account.authentication_kind() == crate::credential::XAI_AUTHENTICATION_KIND_API_KEY {
+            if refresh {
+                return Err(provider_error(ProviderAdminErrorKind::Unsupported));
+            }
+            return Ok(ProviderQuota {
+                paused_windows: Vec::new(),
+                upstream: None,
+                plan_type: None,
+                plan_type_display: None,
+                observed_at: None,
+                refresh_token_expires_at: None,
+                windows: Vec::new(),
+                credits: None,
+                limit_reached: false,
+                provider_data: None,
+            });
+        }
         let lifecycle = self
             .repository
             .read_lifecycle(&account_id)
@@ -849,6 +950,11 @@ impl XaiAdminProvider {
                     .map_err(map_store_error)?;
                 if current.account.provider() != &self.provider_kind {
                     return Err(provider_error(ProviderAdminErrorKind::NotFound));
+                }
+                if current.account.authentication_kind()
+                    != crate::credential::XAI_AUTHENTICATION_KIND_OAUTH
+                {
+                    return Err(provider_error(ProviderAdminErrorKind::Unsupported));
                 }
                 Some(current)
             }

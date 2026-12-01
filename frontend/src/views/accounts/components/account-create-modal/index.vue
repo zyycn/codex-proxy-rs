@@ -192,6 +192,7 @@ async function continueToImport() {
           v-if="!view.configuring && mode === 'api_key'"
           :id="importFormId"
           :disabled="busy"
+          v-bind="providerAccounts(view.provider)?.apiKeyFormProps"
           @create="emit('create', $event)"
         />
       </KeepAlive>

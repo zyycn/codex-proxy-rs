@@ -1,5 +1,9 @@
 //! 在凭据模块内验证 OAuth 叶子边界，并复用真实授权与刷新服务
 
+#[path = "../../src/credential/api_key.rs"]
+pub(crate) mod api_key;
+#[path = "api_key.rs"]
+mod api_key_tests;
 #[path = "../../src/credential/authorization.rs"]
 mod authorization;
 #[path = "../../src/credential/documents.rs"]
@@ -14,7 +18,7 @@ mod refresh;
 mod service;
 pub(crate) use authorization::AuthorizationService;
 pub(crate) use oauth::{GoogleOAuth, Material};
-pub(crate) use service::CredentialService;
+pub(crate) use service::{Authentication, CredentialService};
 
 #[path = "documents.rs"]
 mod documents_tests;

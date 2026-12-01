@@ -5,6 +5,7 @@ use super::*;
 pub(super) struct XaiSessionState {
     pub(super) account_id: String,
     pub(super) session_id: Option<String>,
+    pub(super) credential_revision: Option<u64>,
 }
 
 pub(super) fn decode_xai_session_state(
@@ -28,6 +29,7 @@ pub(super) fn decode_xai_session_state(
             Ok(XaiSessionState {
                 account_id,
                 session_id,
+                credential_revision: payload.get("credential_revision").and_then(Value::as_u64),
             })
         })
         .transpose()
@@ -36,14 +38,14 @@ pub(super) fn decode_xai_session_state(
 pub(super) fn encode_xai_session_state(
     state: XaiSessionState,
 ) -> Result<ProviderSessionState, ProviderError> {
-    ProviderSessionState::new(
-        XAI_PROVIDER_NAME,
-        Map::from_iter([
-            ("account_id".to_owned(), state.account_id.into()),
-            ("session_id".to_owned(), state.session_id.into()),
-        ]),
-    )
-    .map_err(|_| protocol_not_sent())
+    let mut payload = Map::from_iter([
+        ("account_id".to_owned(), state.account_id.into()),
+        ("session_id".to_owned(), state.session_id.into()),
+    ]);
+    if let Some(revision) = state.credential_revision {
+        payload.insert("credential_revision".to_owned(), revision.into());
+    }
+    ProviderSessionState::new(XAI_PROVIDER_NAME, payload).map_err(|_| protocol_not_sent())
 }
 
 pub(super) fn continuation_account(

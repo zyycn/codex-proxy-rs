@@ -29,7 +29,7 @@ use wiremock::{
     matchers::{body_string_contains, header, method, path, query_param},
 };
 
-async fn fixture() -> (MockServer, CredentialService, Arc<MemoryPorts>) {
+pub(super) async fn fixture() -> (MockServer, CredentialService, Arc<MemoryPorts>) {
     let server = MockServer::start().await;
     let origin = server.uri();
     let config: OAuthRegistration = serde_json::from_value(json!({
@@ -58,11 +58,11 @@ async fn fixture() -> (MockServer, CredentialService, Arc<MemoryPorts>) {
     (server, credentials, store)
 }
 
-fn document(value: Value) -> ProviderDocument {
+pub(super) fn document(value: Value) -> ProviderDocument {
     ProviderDocument::new(OpaqueProviderData::new(value.as_object().unwrap().clone()))
 }
 
-fn import(document: ProviderDocument) -> PrepareCredentialImport {
+pub(super) fn import(document: ProviderDocument) -> PrepareCredentialImport {
     PrepareCredentialImport {
         default_outbound_proxy: None,
         document,

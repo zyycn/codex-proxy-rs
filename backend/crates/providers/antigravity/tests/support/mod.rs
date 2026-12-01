@@ -76,6 +76,39 @@ pub(crate) struct MemoryAccount {
 }
 
 impl MemoryPorts {
+    pub(crate) fn use_api_key(&self, base_url: &str) {
+        let entry = self.primary();
+        let mut loaded = entry.loaded.lock().unwrap();
+        loaded.account = ProviderAccount::new(
+            loaded.account.id().clone(),
+            loaded.account.provider().clone(),
+            "Relay".into(),
+            None,
+            "api_key".into(),
+            loaded.account.revision(),
+            None,
+        )
+        .with_account_facts(
+            true,
+            CredentialState::Ready,
+            QuotaState::unknown(),
+            None,
+            None,
+        );
+        loaded.credential = PlaintextCredential::new(
+            json!({
+                "schema_version":1,"base_url":base_url,"api_key":"fixture-key"
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        let mut catalog = entry.catalog.lock().unwrap();
+        let (observation, body) = catalog.as_mut().unwrap();
+        observation.etag = Some("genai_api_key_v1".into());
+        *body = serde_json::to_vec(&json!({"models":{"fixture-model":{"name":"models/fixture-model","displayName":"Fixture Model","supportedGenerationMethods":["generateContent","countTokens"]}}})).unwrap().into();
+    }
+
     pub(crate) fn primary(&self) -> &MemoryAccount {
         &self.accounts[&ProviderAccountId::new(PRIMARY_ACCOUNT).unwrap()]
     }

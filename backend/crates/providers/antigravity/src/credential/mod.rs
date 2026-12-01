@@ -1,5 +1,6 @@
 //! OAuth 流程、账号凭据与文件导入导出
 
+pub(crate) mod api_key;
 mod authorization;
 pub(crate) mod catalog;
 mod documents;
@@ -10,4 +11,4 @@ mod refresh;
 mod service;
 pub(crate) use authorization::AuthorizationService;
 pub(crate) use oauth::{GoogleOAuth, Material};
-pub(crate) use service::CredentialService;
+pub(crate) use service::{Authentication, CredentialService};

@@ -77,13 +77,29 @@ impl UpstreamAccountConnection for SelectedConnection {
         self.session.credential_revision()
     }
     fn authentication_kind(&self) -> &str {
-        crate::credential::XAI_AUTHENTICATION_KIND_OAUTH
+        if self.session.is_api_key() {
+            crate::credential::XAI_AUTHENTICATION_KIND_API_KEY
+        } else {
+            crate::credential::XAI_AUTHENTICATION_KIND_OAUTH
+        }
     }
     fn outbound_proxy(&self) -> Option<&OutboundProxy> {
         self.session.binding().outbound_proxy()
     }
 
     fn authorization(&self) -> Result<Vec<MiddlewareHeader>, ProviderError> {
+        if self.session.is_api_key() {
+            return Ok(vec![MiddlewareHeader::new(
+                "authorization",
+                bytes::Bytes::from(format!("Bearer {}", self.session.access_token().expose())),
+            )]);
+        }
+        let user_id = self.session.user_id().ok_or_else(|| {
+            super::failure::provider_error(
+                gateway_core::error::ProviderErrorKind::Protocol,
+                gateway_core::upstream::UpstreamSendState::NotSent,
+            )
+        })?;
         Ok(vec![
             MiddlewareHeader::new(
                 "authorization",
@@ -91,7 +107,7 @@ impl UpstreamAccountConnection for SelectedConnection {
             ),
             MiddlewareHeader::new(
                 "x-grok-user-id",
-                bytes::Bytes::copy_from_slice(self.session.user_id().expose().as_bytes()),
+                bytes::Bytes::copy_from_slice(user_id.expose().as_bytes()),
             ),
             MiddlewareHeader::new(
                 "x-xai-token-auth",

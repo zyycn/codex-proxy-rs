@@ -18,7 +18,7 @@ use gateway_core::{
     },
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, AtomicUsize, Ordering},
@@ -139,7 +139,10 @@ impl CatalogService {
         for StoredAccountCatalog { accounts, document } in docs {
             let accounts: Vec<_> = accounts
                 .into_iter()
-                .filter(|a| a.etag.as_ref() == Some(registration))
+                .filter(|a| {
+                    a.etag.as_ref() == Some(registration)
+                        || a.etag.as_deref() == Some("genai_api_key_v1")
+                })
                 .collect();
             if !accounts.is_empty() {
                 let catalog = serde_json::from_slice(&document)
@@ -170,6 +173,7 @@ impl CatalogService {
             BTreeMap::<UpstreamModelId, BTreeMap<ProviderAccountId, AccountModelMetadata>>::new();
         let mut groups = BTreeMap::new();
         let mut search_models = BTreeMap::new();
+        let mut operations = BTreeMap::<UpstreamModelId, BTreeSet<OperationKind>>::new();
         for (accounts, catalog) in self.catalogs().await? {
             super::model_groups::collect(&mut groups, &catalog, &accounts);
             if let Some(search_model) = catalog
@@ -185,6 +189,13 @@ impl CatalogService {
             let discovery_order = catalog.discovery_order();
             for (key, model) in catalog.models {
                 let id = UpstreamModelId::new(key).map_err(|_| unsent(Kind::Protocol))?;
+                let methods = operations.entry(id.clone()).or_default();
+                if model.supports_method("generateContent") {
+                    methods.insert(OperationKind::Generate);
+                }
+                if model.supports_method("countTokens") {
+                    methods.insert(OperationKind::CountTokens);
+                }
                 let metadata = account_metadata(&id, model, discovery_order.as_ref());
                 members.entry(id).or_default().extend(
                     accounts
@@ -193,20 +204,25 @@ impl CatalogService {
                 );
             }
         }
-        let capabilities = ModelCapabilities::new(
-            [OperationKind::Generate, OperationKind::CountTokens].into(),
-            None,
-        )
-        .with_native_web_search_helper("gemini-3.1-flash-lite-preview", search_models)
-        .with_generation_protocol(gateway_protocol::genai::GENAI_PROTOCOL)
-        .with_translated_generation_protocols([gateway_protocol::chat_completions::CHAT_PROTOCOL])
-        .with_upstream_feature_validation();
+        let capabilities = |operations| {
+            ModelCapabilities::new(operations, None)
+                .with_native_web_search_helper(
+                    "gemini-3.1-flash-lite-preview",
+                    search_models.clone(),
+                )
+                .with_generation_protocol(gateway_protocol::genai::GENAI_PROTOCOL)
+                .with_translated_generation_protocols([
+                    gateway_protocol::chat_completions::CHAT_PROTOCOL,
+                ])
+                .with_upstream_feature_validation()
+        };
         let mut models = BTreeMap::new();
         for (id, metadata) in members {
             let accounts = metadata.keys().cloned().collect();
             let model = ProviderModelCapabilities::new(
                 id.clone(),
-                capabilities.clone().with_account_metadata(metadata),
+                capabilities(operations.remove(&id).unwrap_or_default())
+                    .with_account_metadata(metadata),
             );
             models.insert(id, model.with_catalog_accounts(accounts));
         }
@@ -219,7 +235,8 @@ impl CatalogService {
                     .collect();
                 ProviderModelCapabilities::new(
                     id,
-                    capabilities.clone().with_reasoning_variants(variants),
+                    capabilities([OperationKind::Generate, OperationKind::CountTokens].into())
+                        .with_reasoning_variants(variants),
                 )
                 .with_catalog_accounts(accounts)
             });
@@ -291,6 +308,23 @@ impl CatalogService {
                 }
             }
         }
+        if current.account.authentication_kind() == super::api_key::API_KEY {
+            let material = super::api_key::ApiKeyMaterial::load(&current)?;
+            let client = crate::transport::GenAiClient::new(
+                material.base_url,
+                current.account.outbound_proxy(),
+            )
+            .map_err(|e| error(AdminKind::Unavailable).with_source(e))?;
+            let observed_at = SystemTime::now();
+            let catalog = client.catalog(&material.api_key).await.map_err(|e| {
+                error(AdminKind::Unavailable)
+                    .with_public_message("GenAI 模型目录查询失败")
+                    .with_source(e)
+            })?;
+            return self
+                .publish(&current.account, None, catalog, observed_at)
+                .await;
+        }
         let material = self
             .credentials
             .material(&current)
@@ -332,7 +366,13 @@ impl CatalogService {
             account_id: account.id().clone(),
             revision: account.revision(),
             plan,
-            etag: Some(self.registration.clone()),
+            etag: Some(
+                if account.authentication_kind() == super::api_key::API_KEY {
+                    "genai_api_key_v1".into()
+                } else {
+                    self.registration.clone()
+                },
+            ),
             observed_at,
         };
         let body = serde_json::to_vec(&catalog).map_err(|_| error(AdminKind::Internal))?;
@@ -429,7 +469,7 @@ impl CatalogService {
             .await
             .map_err(|e| WorkerTaskError::safe("读取 Antigravity 账号失败").with_source(e))?;
         due.retain(|account| {
-            account.authentication_kind() == "oauth"
+            matches!(account.authentication_kind(), "oauth" | "api_key")
                 && observations.get(account.id()).is_none_or(|observation| {
                     observation.revision != account.revision()
                         || observation.observed_at.elapsed().unwrap_or_default()

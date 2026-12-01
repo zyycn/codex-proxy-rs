@@ -1,4 +1,4 @@
-//! 官方 Grok CLI proxy 模型目录 wire、transport port 与安全快照
+//! xAI 官方目录与 API Key 目录的请求、传输和安全快照
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -41,14 +41,15 @@ pub enum GrokModelCatalogSessionError {
     InvalidHeaderData,
 }
 
-/// 一次模型目录请求使用的 OAuth session，不支持 API Key
+/// 一次模型目录请求使用的账号认证和端点
 #[derive(Clone)]
 pub struct GrokModelCatalogSession {
     access_token: SecretValue,
-    user_id: SecretValue,
+    user_id: Option<SecretValue>,
     email: Option<SecretValue>,
     wire_profile: XaiWireProfileState,
     outbound_proxy: Option<gateway_core::account::OutboundProxy>,
+    api_base_url: Option<Url>,
 }
 
 impl GrokModelCatalogSession {
@@ -73,10 +74,29 @@ impl GrokModelCatalogSession {
         }
         Ok(Self {
             access_token,
-            user_id,
+            user_id: Some(user_id),
             email,
             wire_profile,
             outbound_proxy: None,
+            api_base_url: None,
+        })
+    }
+
+    pub(crate) fn api_key(
+        api_key: SecretValue,
+        base_url: Url,
+        wire_profile: XaiWireProfileState,
+    ) -> Result<Self, GrokModelCatalogSessionError> {
+        if !valid_secret_header(&api_key, 16 * 1024) {
+            return Err(GrokModelCatalogSessionError::InvalidHeaderData);
+        }
+        Ok(Self {
+            access_token: api_key,
+            user_id: None,
+            email: None,
+            wire_profile,
+            outbound_proxy: None,
+            api_base_url: Some(base_url),
         })
     }
 
@@ -105,6 +125,7 @@ impl fmt::Debug for GrokModelCatalogSession {
 /// 交给单次 GET transport 的完整模型目录请求
 #[derive(Debug)]
 pub struct GrokModelCatalogRequest {
+    pub(crate) api_base_url: Option<Url>,
     endpoint: Url,
     headers: Vec<GrokHeader>,
     pub(crate) outbound_proxy: Option<gateway_core::account::OutboundProxy>,
@@ -112,6 +133,20 @@ pub struct GrokModelCatalogRequest {
 
 impl GrokModelCatalogRequest {
     fn from_session(session: &GrokModelCatalogSession) -> Result<Self, GrokModelCatalogError> {
+        if let Some(base_url) = &session.api_base_url {
+            return Ok(Self {
+                endpoint: super::config::api_endpoint(base_url, "models"),
+                api_base_url: Some(base_url.clone()),
+                outbound_proxy: session.outbound_proxy.clone(),
+                headers: vec![
+                    GrokHeader::sensitive(
+                        "authorization",
+                        SecretValue::new(format!("Bearer {}", session.access_token.expose())),
+                    ),
+                    GrokHeader::public("accept", "application/json"),
+                ],
+            });
+        }
         let endpoint = Url::parse(GROK_MODEL_CATALOG_URL)
             .map_err(|_| GrokModelCatalogError::InvalidRequest)?;
         let mut headers = vec![
@@ -120,7 +155,13 @@ impl GrokModelCatalogRequest {
                 SecretValue::new(format!("Bearer {}", session.access_token.expose())),
             ),
             GrokHeader::public("X-XAI-Token-Auth", "xai-grok-cli"),
-            GrokHeader::sensitive("x-userid", session.user_id.clone()),
+            GrokHeader::sensitive(
+                "x-userid",
+                session
+                    .user_id
+                    .clone()
+                    .ok_or(GrokModelCatalogError::InvalidRequest)?,
+            ),
             GrokHeader::public(
                 "x-grok-client-version",
                 session.wire_profile.client_version(),
@@ -136,16 +177,17 @@ impl GrokModelCatalogRequest {
             endpoint,
             headers,
             outbound_proxy: session.outbound_proxy.clone(),
+            api_base_url: None,
         })
     }
 
-    /// 返回固定官方 `/v1/models` URL
+    /// 返回账号实际使用的模型目录 URL
     #[must_use]
     pub const fn endpoint(&self) -> &Url {
         &self.endpoint
     }
 
-    /// 返回完整官方 OAuth/session header；敏感值保留类型标记
+    /// 返回账号认证所需的 header；敏感值保留类型标记
     #[must_use]
     pub fn headers(&self) -> &[GrokHeader] {
         &self.headers
@@ -284,7 +326,13 @@ impl GrokBillingRequest {
                 SecretValue::new(format!("Bearer {}", session.access_token.expose())),
             ),
             GrokHeader::public("X-XAI-Token-Auth", "xai-grok-cli"),
-            GrokHeader::sensitive("x-userid", session.user_id.clone()),
+            GrokHeader::sensitive(
+                "x-userid",
+                session
+                    .user_id
+                    .clone()
+                    .ok_or(GrokBillingError::InvalidRequest)?,
+            ),
             GrokHeader::public(
                 "x-grok-client-version",
                 session.wire_profile.client_version(),
@@ -823,6 +871,60 @@ pub struct GrokCatalogModel {
 }
 
 impl GrokCatalogModel {
+    /// 独立中转的目录不能继承另一个账号才声明的能力，分歧回到上游验证
+    pub(crate) fn merge_independent_catalog(&mut self, other: &Self) {
+        fn agree<T: PartialEq>(left: &mut Option<T>, right: &Option<T>) {
+            if left != right {
+                *left = None;
+            }
+        }
+        fn evidence(
+            left: &mut GrokCatalogCapabilityEvidence,
+            right: GrokCatalogCapabilityEvidence,
+        ) {
+            if *left != right {
+                *left = GrokCatalogCapabilityEvidence::Unknown;
+            }
+        }
+        agree(&mut self.display_name, &other.display_name);
+        agree(
+            &mut self.metadata.catalog_entry_id,
+            &other.metadata.catalog_entry_id,
+        );
+        agree(&mut self.metadata.description, &other.metadata.description);
+        agree(&mut self.metadata.hidden, &other.metadata.hidden);
+        agree(
+            &mut self.limits.context_window_tokens,
+            &other.limits.context_window_tokens,
+        );
+        agree(
+            &mut self.limits.max_context_window_tokens,
+            &other.limits.max_context_window_tokens,
+        );
+        agree(
+            &mut self.limits.max_output_tokens,
+            &other.limits.max_output_tokens,
+        );
+        let capabilities = &mut self.capabilities;
+        let other = &other.capabilities;
+        evidence(&mut capabilities.responses_api, other.responses_api);
+        evidence(&mut capabilities.reasoning_effort, other.reasoning_effort);
+        evidence(&mut capabilities.backend_search, other.backend_search);
+        evidence(
+            &mut capabilities.streaming_tool_calls,
+            other.streaming_tool_calls,
+        );
+        agree(&mut capabilities.api_backend, &other.api_backend);
+        agree(
+            &mut capabilities.default_reasoning_effort,
+            &other.default_reasoning_effort,
+        );
+        if capabilities.reasoning_efforts != other.reasoning_efforts {
+            capabilities.reasoning_efforts.clear();
+            capabilities.default_reasoning_effort = None;
+        }
+    }
+
     /// 返回实际写入上游请求的模型 slug
     #[must_use]
     pub const fn request_model(&self) -> &UpstreamModelId {
@@ -936,7 +1038,11 @@ impl GrokModelCatalogClient {
     ) -> Result<GrokModelCatalogSnapshot, GrokModelCatalogError> {
         let request = GrokModelCatalogRequest::from_session(session)?;
         let response = self.transport.execute(request).await?;
-        parse_grok_model_catalog(response.body(), response.etag())
+        if session.api_base_url.is_some() {
+            parse_api_key_model_catalog(response.body(), response.etag())
+        } else {
+            parse_grok_model_catalog(response.body(), response.etag())
+        }
     }
 }
 
@@ -1016,7 +1122,7 @@ pub fn parse_grok_model_catalog(
     let mut seen = BTreeSet::new();
     let mut models = Vec::with_capacity(data.len());
     for model in data {
-        let model = normalize_model(model)?;
+        let model = normalize_model(model, valid_model_slug)?;
         if !seen.insert(model.request_model.as_str().to_owned()) {
             return Err(GrokModelCatalogError::DuplicateModelSlug);
         }
@@ -1025,17 +1131,76 @@ pub fn parse_grok_model_catalog(
     Ok(GrokModelCatalogSnapshot { models, etag })
 }
 
-fn normalize_model(wire: GrokModelWire) -> Result<GrokCatalogModel, GrokModelCatalogError> {
+fn parse_api_key_model_catalog(
+    body: &[u8],
+    etag: Option<&str>,
+) -> Result<GrokModelCatalogSnapshot, GrokModelCatalogError> {
+    #[derive(Deserialize)]
+    struct Model {
+        id: String,
+        name: Option<String>,
+        description: Option<String>,
+        context_window: Option<u64>,
+        max_completion_tokens: Option<u64>,
+    }
+    #[derive(Deserialize)]
+    struct Catalog {
+        data: Vec<Model>,
+    }
+    if body.len() > MAX_GROK_MODEL_CATALOG_BYTES {
+        return Err(GrokModelCatalogError::ResponseTooLarge);
+    }
+    let catalog: Catalog =
+        serde_json::from_slice(body).map_err(|_| GrokModelCatalogError::InvalidWire)?;
+    if catalog.data.is_empty() {
+        return Err(GrokModelCatalogError::EmptySnapshot);
+    }
+    if catalog.data.len() > MAX_CATALOG_MODELS {
+        return Err(GrokModelCatalogError::TooManyModels);
+    }
+    let etag = etag.map(validate_etag).transpose()?;
+    let mut seen = BTreeSet::new();
+    let mut models = Vec::new();
+    for model in catalog.data {
+        if !seen.insert(model.id.clone()) {
+            return Err(GrokModelCatalogError::DuplicateModelSlug);
+        }
+        models.push(normalize_model(
+            GrokModelWire {
+                id: Some(model.id.clone()),
+                model: model.id,
+                name: model.name,
+                description: model.description,
+                context_window: model.context_window,
+                context_windows: Vec::new(),
+                max_completion_tokens: model.max_completion_tokens,
+                api_backend: Some(GrokCatalogApiBackend::Responses),
+                supported_in_api: Some(true),
+                reasoning_efforts: Vec::new(),
+                supports_backend_search: None,
+                stream_tool_calls: None,
+                hidden: None,
+            },
+            valid_catalog_model_id,
+        )?);
+    }
+    Ok(GrokModelCatalogSnapshot { models, etag })
+}
+
+fn normalize_model(
+    wire: GrokModelWire,
+    valid_model_id: fn(&str) -> bool,
+) -> Result<GrokCatalogModel, GrokModelCatalogError> {
     let (context_window_tokens, max_context_window_tokens) = context_window_limits(&wire)?;
     let actual_model = wire.model;
-    if !valid_model_slug(&actual_model) {
+    if !valid_model_id(&actual_model) {
         return Err(GrokModelCatalogError::InvalidModelSlug);
     }
     let request_model =
         UpstreamModelId::new(actual_model).map_err(|_| GrokModelCatalogError::InvalidModelSlug)?;
 
     if let Some(id) = wire.id.as_deref()
-        && !valid_model_slug(id)
+        && !valid_model_id(id)
     {
         return Err(GrokModelCatalogError::InvalidMetadata);
     }
@@ -1129,6 +1294,14 @@ fn optional_positive(value: Option<u64>) -> Result<Option<NonZeroU64>, GrokModel
     value
         .map(|value| NonZeroU64::new(value).ok_or(GrokModelCatalogError::InvalidLimits))
         .transpose()
+}
+
+pub(crate) fn valid_catalog_model_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 256
+        && !value.starts_with("__")
+        && value.bytes().all(|byte| byte.is_ascii_graphic())
+        && UpstreamModelId::new(value).is_ok()
 }
 
 pub(crate) fn valid_model_slug(value: &str) -> bool {

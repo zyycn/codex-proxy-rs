@@ -288,13 +288,13 @@ impl UpdateAccountRequest {
     }
 }
 
-/// 编辑 OpenAI 账号的连接设置；OAuth 仅接受传输方式
+/// 连接字段由 Provider 按账号类型校验，未提供的选项不注入凭据文档
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccountConnectionUpdateRequest {
     pub protocol: Option<String>,
     pub base_url: Option<String>,
-    pub transport: String,
+    pub transport: Option<String>,
     pub api_key: Option<String>,
 }
 
@@ -310,7 +310,11 @@ impl AccountConnectionUpdateRequest {
         if let Some(base_url) = &self.base_url {
             require_text(base_url, 2048, "connection.baseUrl")?;
         }
-        if !matches!(self.transport.as_str(), "http" | "prefer_websocket") {
+        if self
+            .transport
+            .as_deref()
+            .is_some_and(|transport| !matches!(transport, "http" | "prefer_websocket"))
+        {
             return Err(WireValidationError::new("connection.transport"));
         }
         if self.api_key.as_ref().is_some_and(|key| {
@@ -324,8 +328,10 @@ impl AccountConnectionUpdateRequest {
     }
 
     fn into_document(self) -> ProviderDocument {
-        let mut material =
-            Map::from_iter([("transport".to_owned(), Value::String(self.transport))]);
+        let mut material = Map::new();
+        if let Some(transport) = self.transport {
+            material.insert("transport".to_owned(), Value::String(transport));
+        }
         if let Some(protocol) = self.protocol {
             material.insert("protocol".to_owned(), Value::String(protocol));
         }

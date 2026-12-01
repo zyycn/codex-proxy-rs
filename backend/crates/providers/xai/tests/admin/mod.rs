@@ -1,5 +1,6 @@
 //! 验证 xAI 管理能力、账号清理与后台目录任务的组装和错误处理
 
+mod api_key;
 mod provider;
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;

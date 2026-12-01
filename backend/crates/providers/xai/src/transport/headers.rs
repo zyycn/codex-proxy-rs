@@ -189,6 +189,16 @@ pub fn build_grok_headers(
     conversation_group_id: Option<&str>,
     model: &UpstreamModelId,
 ) -> Vec<GrokHeader> {
+    if session.is_api_key() {
+        return vec![
+            GrokHeader::sensitive(
+                "authorization",
+                SecretValue::new(format!("Bearer {}", session.access_token().expose())),
+            ),
+            GrokHeader::public("content-type", "application/json"),
+            GrokHeader::public("accept", "text/event-stream"),
+        ];
+    }
     let upstream_request_id = Uuid::new_v4().hyphenated().to_string();
     let trace_id = Uuid::new_v4().simple().to_string();
     let span_source = Uuid::new_v4().simple().to_string();
@@ -201,7 +211,6 @@ pub fn build_grok_headers(
         ),
         GrokHeader::public("X-XAI-Token-Auth", "xai-grok-cli"),
         GrokHeader::public("x-authenticateresponse", "authenticate-response"),
-        GrokHeader::sensitive("x-grok-user-id", session.user_id().clone()),
         GrokHeader::public("x-grok-client-version", profile.client_version()),
         GrokHeader::public("x-grok-client-mode", profile.client_mode()),
         GrokHeader::public("x-grok-client-identifier", profile.client_identifier()),
@@ -217,6 +226,9 @@ pub fn build_grok_headers(
         GrokHeader::public("x-grok-model-override", model.as_str()),
         GrokHeader::sensitive("x-grok-agent-id", client_identity.value().clone()),
     ];
+    if let Some(user_id) = session.user_id() {
+        headers.push(GrokHeader::sensitive("x-grok-user-id", user_id.clone()));
+    }
     if let Some(upstream_session_id) = upstream_session_id {
         headers.push(GrokHeader::sensitive(
             "x-grok-conv-id",

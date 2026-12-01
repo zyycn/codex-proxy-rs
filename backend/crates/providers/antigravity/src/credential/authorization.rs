@@ -106,8 +106,16 @@ impl AuthorizationService {
         if mutation.provider_kind() != &self.kind {
             return Err(error(Kind::Invalid));
         }
-        if let AuthorizationMutationTarget::Reauthorize { account_id } = mutation.target() {
-            self.credentials.current(account_id).await?;
+        if let AuthorizationMutationTarget::Reauthorize { account_id } = mutation.target()
+            && self
+                .credentials
+                .current(account_id)
+                .await?
+                .account
+                .authentication_kind()
+                != "oauth"
+        {
+            return Err(error(Kind::Unsupported));
         }
         let flow_id = random_value()?;
         let state = random_value()?;

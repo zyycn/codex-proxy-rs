@@ -622,8 +622,19 @@ impl ProviderAccountStore for MemoryPorts {
     ) -> Result<QuotaWriteOutcome, StoreError> {
         unreachable!("unused fixture port: ProviderAccountStore::apply_quota_access")
     }
-    async fn apply_state_change(&self, _change: AccountStateChange) -> Result<(), StoreError> {
-        unreachable!("unused fixture port: ProviderAccountStore::apply_state_change")
+    async fn apply_state_change(&self, change: AccountStateChange) -> Result<(), StoreError> {
+        let entry = &self.accounts[&change.account_id];
+        let mut loaded = entry.loaded.lock().unwrap();
+        if loaded.account.revision() == change.expected_revision {
+            loaded.account = loaded.account.clone().with_account_facts(
+                loaded.account.enabled(),
+                change.credential_state,
+                loaded.account.quota(),
+                change.error_reason,
+                change.message,
+            );
+        }
+        Ok(())
     }
     async fn update_account(&self, _update: ProviderAccountUpdate) -> Result<(), StoreError> {
         unreachable!("unused fixture port: ProviderAccountStore::update_account")

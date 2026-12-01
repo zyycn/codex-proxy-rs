@@ -2,6 +2,7 @@
 
 use super::{
     CredentialService, Material,
+    api_key::{API_KEY, ApiKeyDocument, ApiKeyMaterial},
     oauth::{error, valid_token},
 };
 use chrono::{DateTime, Utc};
@@ -23,7 +24,14 @@ use std::collections::HashSet;
 struct AccountFile {
     provider: String,
     version: u32,
-    accounts: Vec<AccountEntry>,
+    accounts: Vec<Entry>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+enum Entry {
+    ApiKey(ApiKeyDocument),
+    OAuth(AccountEntry),
 }
 
 #[derive(Deserialize, Serialize)]
@@ -56,16 +64,29 @@ impl CredentialService {
         &self,
         input: PrepareCredentialImport,
     ) -> Result<PreparedCredentialImport, ProviderAdminError> {
-        let file: AccountFile = serde_json::from_value(Value::Object(
-            input.document.into_provider_data().into_inner(),
-        ))
-        .map_err(|_| error(Kind::Invalid))?;
+        let document = Value::Object(input.document.into_provider_data().into_inner());
+        if document.get("authentication_kind").and_then(Value::as_str) == Some(API_KEY) {
+            let entry = serde_json::from_value(document).map_err(|_| error(Kind::Invalid))?;
+            return Ok(PreparedCredentialImport {
+                provider_kind: self.kind.clone(),
+                credentials: vec![self.prepare_api_key(entry, input.default_outbound_proxy)?],
+            });
+        }
+        let file: AccountFile =
+            serde_json::from_value(document).map_err(|_| error(Kind::Invalid))?;
         if file.provider != self.kind.as_str() || file.version != 1 || file.accounts.is_empty() {
             return Err(error(Kind::Invalid));
         }
         let mut tokens = HashSet::new();
         // 全部本地格式检查先于任何可能轮换 RT 的上游请求
         for entry in &file.accounts {
+            let entry = match entry {
+                Entry::ApiKey(entry) => {
+                    entry.validate()?;
+                    continue;
+                }
+                Entry::OAuth(entry) => entry,
+            };
             if entry.label.chars().any(char::is_control)
                 || !valid_token(&entry.refresh_token)
                 || !tokens.insert(entry.refresh_token.as_str())
@@ -75,14 +96,30 @@ impl CredentialService {
         }
         let mut credentials = Vec::with_capacity(file.accounts.len());
         let mut subjects = HashSet::new();
-        let profile = self.request_profile().await?;
+        let profile = if file
+            .accounts
+            .iter()
+            .any(|entry| matches!(entry, Entry::OAuth(_)))
+        {
+            Some(self.request_profile().await?)
+        } else {
+            None
+        };
         for entry in file.accounts {
+            let entry = match entry {
+                Entry::ApiKey(entry) => {
+                    credentials
+                        .push(self.prepare_api_key(entry, input.default_outbound_proxy.clone())?);
+                    continue;
+                }
+                Entry::OAuth(entry) => entry,
+            };
             let grant = self
                 .oauth
                 .verify_import(
                     &entry.refresh_token,
                     input.default_outbound_proxy.as_ref(),
-                    &profile,
+                    profile.as_ref().ok_or_else(|| error(Kind::Internal))?,
                 )
                 .await?;
             if !subjects.insert(grant.material.subject.clone()) {
@@ -106,15 +143,19 @@ impl CredentialService {
         &self,
         input: PrepareCredentialRotation,
     ) -> Result<PreparedCredentialRotation, ProviderAdminError> {
-        if input.account.provider_kind != self.kind || input.account.authentication_kind != "oauth"
-        {
+        if input.account.provider_kind != self.kind {
             return Err(error(Kind::Invalid));
         }
         let account_id =
             ProviderAccountId::new(input.account.id).map_err(|_| error(Kind::Invalid))?;
         let current = self.current(&account_id).await?;
-        if current.account.revision().get() != input.account.credential_revision.get() {
+        if current.account.revision().get() != input.account.credential_revision.get()
+            || current.account.authentication_kind() != input.account.authentication_kind
+        {
             return Err(error(Kind::Conflict));
+        }
+        if current.account.authentication_kind() == API_KEY {
+            return self.rotate_api_key(&current, input.provider_material);
         }
         let entry: AccountEntry = serde_json::from_value(Value::Object(
             input.provider_material.into_provider_data().into_inner(),
@@ -141,9 +182,19 @@ impl CredentialService {
         let mut account_ids = Vec::with_capacity(credentials.len());
         let mut accounts = Vec::with_capacity(credentials.len());
         for input in credentials {
-            if input.account.provider_kind != self.kind
-                || input.account.authentication_kind != "oauth"
-            {
+            if input.account.provider_kind != self.kind {
+                return Err(error(Kind::Invalid));
+            }
+            if input.account.authentication_kind == API_KEY {
+                let material = ApiKeyMaterial::from_document(input.provider_material)?;
+                account_ids.push(
+                    ProviderAccountId::new(input.account.id.clone())
+                        .map_err(|_| error(Kind::Invalid))?,
+                );
+                accounts.push(Entry::ApiKey(material.export(input.account)));
+                continue;
+            }
+            if input.account.authentication_kind != "oauth" {
                 return Err(error(Kind::Invalid));
             }
             let material: Material = serde_json::from_value(Value::Object(
@@ -158,7 +209,7 @@ impl CredentialService {
             }
             account_ids
                 .push(ProviderAccountId::new(input.account.id).map_err(|_| error(Kind::Invalid))?);
-            accounts.push(AccountEntry {
+            accounts.push(Entry::OAuth(AccountEntry {
                 label: input.account.name,
                 refresh_token: material.refresh_token,
                 access_token: Some(material.access_token),
@@ -169,7 +220,7 @@ impl CredentialService {
                 plan_type: input.account.plan_type,
                 created_at: Some(input.account.created_at),
                 updated_at: Some(input.account.updated_at),
-            });
+            }));
         }
         let Value::Object(document) = serde_json::to_value(AccountFile {
             provider: self.kind.as_str().to_owned(),
