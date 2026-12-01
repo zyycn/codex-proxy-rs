@@ -32,7 +32,7 @@ impl SystemOperations for RecordingSystemOperations {
             deployment_mode: "source".to_owned(),
             update_channel: "stable".to_owned(),
 
-            latest_version: "1.0.0".to_owned(),
+            latest_version: None,
             has_update: false,
             update_cached: false,
             update_warning: None,
@@ -50,7 +50,7 @@ impl SystemOperations for RecordingSystemOperations {
                 available_channels: vec![gateway_admin::model::system::SystemUpdateChannel::Stable],
             },
             current_version: "1.0.0".to_owned(),
-            latest_version: "1.0.0".to_owned(),
+            latest_version: None,
             has_update: false,
             deployment_mode: "source".to_owned(),
             build_type: "source".to_owned(),

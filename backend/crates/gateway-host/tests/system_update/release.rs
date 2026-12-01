@@ -59,7 +59,7 @@ async fn update_detail_should_withhold_updates_for_source_builds() {
         .update_detail(SystemUpdateCheck::Refresh, None)
         .await
         .expect("detail");
-    assert_eq!(detail.latest_version, "1.0.0");
+    assert!(detail.latest_version.is_none());
     assert!(!detail.update_supported);
     assert!(detail.unsupported_reason.is_some());
     assert!(!detail.has_update);
@@ -107,10 +107,7 @@ async fn update_checks_should_follow_stage_promotion_and_experimental_isolation(
                 .await
                 .expect("detail");
             assert_eq!(detail.has_update, allowed, "{current} -> {target}");
-            assert_eq!(
-                detail.latest_version,
-                if allowed { target } else { current }
-            );
+            assert_eq!(detail.latest_version.as_deref(), allowed.then_some(target));
             assert_eq!(detail.notes.is_some(), allowed);
             assert_eq!(detail.release_url.is_some(), allowed);
             assert_eq!(detail.warning.is_none(), allowed);
@@ -161,7 +158,7 @@ async fn update_detail_should_keep_current_release_notes_without_allowing_reinst
             .update_detail(SystemUpdateCheck::Refresh, None)
             .await
             .expect("current release");
-        assert_eq!(detail.latest_version, current);
+        assert_eq!(detail.latest_version.as_deref(), Some(current));
         assert!(!detail.has_update);
         assert!(detail.update_supported);
         assert_eq!(
@@ -193,15 +190,15 @@ async fn update_detail_should_keep_current_release_notes_without_allowing_reinst
 
 #[tokio::test]
 async fn update_checks_should_ignore_downgrades_unknown_stages_and_build_metadata() {
-    for (current, target) in [
-        ("3.12.0-beta.2", "3.12.0-beta.1"),
-        ("3.12.0", "3.12.0+new-build"),
-        ("3.12.0-beta.1+aaa", "3.12.0-beta.1+zzz"),
-        ("3.12.0", "3.11.0"),
-        ("3.12.0-alpha.1", "3.12.0-preview.2"),
-        ("3.12.0-alpha.1", "3.12.0-beta"),
-        ("3.12.0-alpha.1", "3.12.0-beta.0"),
-        ("3.12.0-alpha.1", "3.12.0-beta.2.extra"),
+    for (current, target, published) in [
+        ("3.12.0-beta.2", "3.12.0-beta.1", true),
+        ("3.12.0", "3.12.0+new-build", true),
+        ("3.12.0-beta.1+aaa", "3.12.0-beta.1+zzz", true),
+        ("3.12.0", "3.11.0", true),
+        ("3.12.0-alpha.1", "3.12.0-preview.2", false),
+        ("3.12.0-alpha.1", "3.12.0-beta", false),
+        ("3.12.0-alpha.1", "3.12.0-beta.0", false),
+        ("3.12.0-alpha.1", "3.12.0-beta.2.extra", false),
     ] {
         let server = MockServer::start().await;
         let fixture = Fixture::new();
@@ -214,9 +211,12 @@ async fn update_checks_should_ignore_downgrades_unknown_stages_and_build_metadat
             .await
             .expect("detail");
         assert!(!detail.has_update, "{current} -> {target}");
-        assert_eq!(detail.latest_version, current);
-        assert!(detail.notes.is_none());
-        assert!(detail.release_url.is_none());
+        assert_eq!(
+            detail.latest_version.as_deref(),
+            published.then_some(target)
+        );
+        assert_eq!(detail.notes.is_some(), published);
+        assert_eq!(detail.release_url.is_some(), published);
     }
 }
 

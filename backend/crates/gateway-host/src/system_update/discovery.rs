@@ -13,9 +13,7 @@ use yaml_rust2::Yaml;
 
 use super::diagnostics::Diagnostics;
 use super::metadata::{Metadata, published_version};
-use super::release::{
-    GitHubRelease, base_update_detail, detail_from_release, update_target_allowed,
-};
+use super::release::{GitHubRelease, base_update_detail, update_target_allowed};
 use super::{OperationError, SystemUpdateConfig, conflict, upstream};
 
 const NORMAL: Duration = Duration::from_secs(1200);
@@ -155,11 +153,14 @@ impl ReleaseCache {
             let (mut detail, target) = candidate(config, channel, &index)?;
             detail.cached = cached;
             if check != Check::Summary || detail.has_update {
-                let (release, reused) = self.exact(config, &target, age, diagnostics).await?;
+                let (release, reused) = self
+                    .exact(config, &target, detail.has_update, age, diagnostics)
+                    .await?;
                 if let Some(release) = release
                     && check != Check::Summary
                 {
-                    detail = detail_from_release(config, &release, channel);
+                    detail.release_url.clone_from(&release.html_url);
+                    detail.notes = release.body.clone().or_else(|| release.name.clone());
                 }
                 detail.cached = cached && reused;
             }
@@ -173,6 +174,7 @@ impl ReleaseCache {
         &self,
         config: &SystemUpdateConfig,
         target: &Version,
+        has_update: bool,
         age: Duration,
         diagnostics: &Diagnostics,
     ) -> Result<(Option<Arc<GitHubRelease>>, bool), OperationError> {
@@ -191,8 +193,12 @@ impl ReleaseCache {
             entries.push_back((target.clone(), Arc::clone(&slot)));
             slot
         };
-        slot.get(age, self.metadata.release(config, target), diagnostics)
-            .await
+        slot.get(
+            age,
+            self.metadata.release(config, target, has_update),
+            diagnostics,
+        )
+        .await
     }
 
     pub(super) async fn install(
@@ -209,10 +215,10 @@ impl ReleaseCache {
                 .get(Duration::ZERO, self.metadata.index(config), diagnostics)
                 .await?;
             let (detail, target) = candidate(config, channel, &index)?;
-            if !detail.has_update || detail.latest_version != confirmed {
+            if !detail.has_update || detail.latest_version.as_deref() != Some(confirmed) {
                 return Err(conflict("远端最新版本已变化，请重新检查并确认"));
             }
-            self.exact(config, &target, Duration::ZERO, diagnostics)
+            self.exact(config, &target, true, Duration::ZERO, diagnostics)
                 .await?
                 .0
                 .ok_or_else(|| upstream("发布索引指向的 Release 不存在"))
@@ -231,11 +237,7 @@ fn candidate(
         .map_err(|_| conflict("当前版本号无效"))?;
     let target = published_version(index, &current, channel)?;
     let mut detail = base_update_detail(config, channel, None, None);
-    if update_target_allowed(&current, &target, channel) {
-        detail.latest_version = target.to_string();
-        detail.has_update = true;
-        Ok((detail, target))
-    } else {
-        Ok((detail, current))
-    }
+    detail.latest_version = Some(target.to_string());
+    detail.has_update = update_target_allowed(&current, &target, channel);
+    Ok((detail, target))
 }

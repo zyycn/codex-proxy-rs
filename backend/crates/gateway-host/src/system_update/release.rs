@@ -72,36 +72,6 @@ impl GitHubRelease {
     }
 }
 
-pub(crate) fn detail_from_release(
-    config: &SystemUpdateConfig,
-    release: &GitHubRelease,
-    channel: UpdateChannel,
-) -> SystemUpdateDetail {
-    let unsupported_reason = config.update_support_error();
-    let latest_version = normalize_version(&release.tag_name);
-    let has_update = validate_update_target(&config.version, &latest_version, channel).is_ok();
-    if unsupported_reason.is_some()
-        || (!has_update && latest_version != normalize_version(&config.version))
-    {
-        return base_update_detail(config, channel, unsupported_reason, None);
-    }
-    SystemUpdateDetail {
-        policy: update_policy(config, channel),
-        current_version: config.version.clone(),
-        latest_version,
-        has_update,
-        deployment_mode: config.deployment_mode.clone(),
-        build_type: config.build_type.clone(),
-        release_url: release.html_url.clone(),
-        notes: release.body.clone().or_else(|| release.name.clone()),
-        cached: false,
-        update_supported: true,
-        unsupported_reason: None,
-        warning: None,
-        retry_at: None,
-    }
-}
-
 pub(crate) fn confirmed_target(target: Option<String>) -> Result<String, OperationError> {
     let target = target.ok_or_else(|| conflict("请先确认目标版本"))?;
     let target = normalize_version(&target);
@@ -364,14 +334,14 @@ pub(super) fn base_update_detail(
     SystemUpdateDetail {
         policy: update_policy(config, channel),
         current_version: config.version.clone(),
-        latest_version: config.version.clone(),
+        latest_version: None,
         has_update: false,
         deployment_mode: config.deployment_mode.clone(),
         build_type: config.build_type.clone(),
         release_url: None,
         notes: None,
         cached: false,
-        update_supported: unsupported_reason.is_none() && warning.is_none(),
+        update_supported: unsupported_reason.is_none(),
         unsupported_reason,
         warning: warning.map(|error| error.message().to_owned()),
         retry_at: warning.and_then(OperationError::retry_at),

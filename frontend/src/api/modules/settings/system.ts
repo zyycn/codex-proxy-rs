@@ -15,7 +15,7 @@ export interface SystemVersion {
   deploymentMode: string
   deploymentModeLabel: string
   updateChannel: string
-  latestVersion: string
+  latestVersion: string | null
   hasUpdate: boolean
   updateCached: boolean
   updateWarning: string | null
@@ -24,7 +24,7 @@ export interface SystemVersion {
 export interface SystemUpdateDetail {
   policy: SystemUpdatePolicy
   currentVersion: string
-  latestVersion: string
+  latestVersion: string | null
   hasUpdate: boolean
   deploymentMode: string
   deploymentModeLabel: string

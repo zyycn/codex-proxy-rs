@@ -30,7 +30,7 @@ async fn temporary_channel_should_filter_future_releases_without_changing_runnin
             .update_detail(SystemUpdateCheck::Detail, Some(channel))
             .await
             .expect("detail");
-        assert_eq!(detail.latest_version, target);
+        assert_eq!(detail.latest_version.as_deref(), Some(target));
         assert_eq!(detail.policy.channel, channel);
         assert_eq!(
             detail.policy.available_channels,
@@ -42,11 +42,11 @@ async fn temporary_channel_should_filter_future_releases_without_changing_runnin
             .await
             .expect("cached");
         assert!(cached.cached);
-        assert_eq!(cached.latest_version, target);
+        assert_eq!(cached.latest_version.as_deref(), Some(target));
     }
     let version = service.version().await.expect("default check");
     assert_eq!(version.update_channel, "stable");
-    assert_eq!(version.latest_version, "1.1.0");
+    assert_eq!(version.latest_version.as_deref(), Some("1.1.0"));
     assert!(!fixture.state().exists(), "检查通道不能写入实例偏好");
     let requests = server.received_requests().await.expect("requests");
     assert_eq!(requests.len(), 5);
@@ -56,17 +56,27 @@ async fn temporary_channel_should_filter_future_releases_without_changing_runnin
 async fn reopening_should_infer_running_channel_and_switching_to_stable_should_not_downgrade() {
     let server = MockServer::start().await;
     let fixture = Fixture::new();
-    fixture.mount_release_once(&server, "1.0.0").await;
+    mount_index(&server, fixture_index("1.0.0")).await;
+    Mock::given(path("/repos/owner/repository/releases/tags/v1.0.0"))
+        .respond_with(release_response("1.0.0", Vec::new()))
+        .mount(&server)
+        .await;
     let mut config = fixture.config(&format!("{}/repos", server.uri()));
     config.version = "1.1.0-beta.1".into();
     let service = ProcessSystemOperations::new(CancellationToken::new(), config.clone());
-    let temporary = service
-        .update_detail(SystemUpdateCheck::Refresh, Some(Stable))
-        .await
-        .expect("view stable");
-    assert_eq!(temporary.policy.channel, Stable);
-    assert!(!temporary.has_update);
-    assert_eq!(temporary.latest_version, "1.1.0-beta.1");
+    for check in [SystemUpdateCheck::Summary, SystemUpdateCheck::Refresh] {
+        let temporary = service
+            .update_detail(check, Some(Stable))
+            .await
+            .expect("view stable");
+        assert_eq!(temporary.policy.channel, Stable);
+        assert!(!temporary.has_update);
+        assert_eq!(temporary.latest_version.as_deref(), Some("1.0.0"));
+        assert_eq!(
+            temporary.notes.is_some(),
+            check != SystemUpdateCheck::Summary
+        );
+    }
     assert_eq!(
         service
             .update_detail(SystemUpdateCheck::Detail, None)
@@ -231,7 +241,7 @@ async fn inferred_prerelease_policy_should_follow_future_minor_and_patch_release
             .await
             .expect("check");
         assert!(detail.has_update);
-        assert_eq!(detail.latest_version, target);
+        assert_eq!(detail.latest_version.as_deref(), Some(target));
         assert_eq!(
             complete_update(&service, target).await.operation.status,
             SystemOperationStatus::Succeeded

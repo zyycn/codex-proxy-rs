@@ -159,7 +159,7 @@ async function handleCheckUpdates(force = true) {
 
 async function handleUpdateRequest() {
   const detail = updateInfo.value
-  if (!canUpdate.value || !detail)
+  if (!canUpdate.value || !detail?.latestVersion)
     return
   try {
     const result = await updateNow(detail.latestVersion, detail.policy.channel)

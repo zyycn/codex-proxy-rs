@@ -83,6 +83,7 @@ impl Metadata {
         &self,
         config: &SystemUpdateConfig,
         version: &Version,
+        has_update: bool,
     ) -> Result<Option<Arc<GitHubRelease>>, OperationError> {
         let mut url =
             Url::parse(&config.github_api_base).map_err(|_| invalid("发行查询地址无效"))?;
@@ -109,7 +110,7 @@ impl Metadata {
         if release.tag_name != tag || release.draft || release.prerelease != prerelease {
             return Err(upstream("GitHub 发行身份与发布索引不符"));
         }
-        if config.version.trim_start_matches('v') != version {
+        if has_update {
             release.install_assets(&version, &config.github_api_base)?;
         }
         Ok(Some(Arc::new(release)))

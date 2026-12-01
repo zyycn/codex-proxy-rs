@@ -96,7 +96,7 @@ impl SystemOperations for VersionSystem {
             deployment_mode: "binary".to_owned(),
             update_channel: "release".to_owned(),
 
-            latest_version: "3.8.0".to_owned(),
+            latest_version: Some("3.8.0".to_owned()),
             has_update: true,
             update_cached: true,
             update_warning: Some("internal-update-warning".to_owned()),

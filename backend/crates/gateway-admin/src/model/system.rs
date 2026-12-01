@@ -54,7 +54,7 @@ pub struct SystemVersion {
     pub build_time: String,
     pub deployment_mode: String,
     pub update_channel: String,
-    pub latest_version: String,
+    pub latest_version: Option<String>,
     pub has_update: bool,
     pub update_cached: bool,
     pub update_warning: Option<String>,
@@ -67,7 +67,7 @@ pub struct SystemVersion {
 pub struct SystemUpdateDetail {
     pub policy: SystemUpdatePolicy,
     pub current_version: String,
-    pub latest_version: String,
+    pub latest_version: Option<String>,
     pub has_update: bool,
     pub deployment_mode: String,
     pub build_type: String,

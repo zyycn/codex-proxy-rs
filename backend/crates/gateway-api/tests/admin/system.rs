@@ -216,7 +216,7 @@ impl SystemOperations for ProgressSystem {
                 available_channels: vec![SystemUpdateChannel::Stable, SystemUpdateChannel::Beta],
             },
             current_version: "0.1.0".into(),
-            latest_version: "0.2.0".into(),
+            latest_version: Some("0.2.0".into()),
             has_update: true,
             deployment_mode: "docker".into(),
             build_type: "release".into(),

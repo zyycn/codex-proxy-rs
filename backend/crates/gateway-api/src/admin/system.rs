@@ -86,7 +86,7 @@ struct SystemVersionView {
     deployment_mode: String,
     deployment_mode_label: String,
     update_channel: String,
-    latest_version: String,
+    latest_version: Option<String>,
     has_update: bool,
     update_cached: bool,
     update_warning: Option<String>,
@@ -114,7 +114,7 @@ impl From<SystemVersion> for SystemVersionView {
 struct SystemUpdateDetailView {
     policy: SystemUpdatePolicy,
     current_version: String,
-    latest_version: String,
+    latest_version: Option<String>,
     has_update: bool,
     deployment_mode: String,
     deployment_mode_label: String,
