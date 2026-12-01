@@ -577,7 +577,7 @@ impl WebSocketExecutionBody {
                 Err(error) if self.committed => {
                     self.push_gateway_error(
                         gateway_error_from_engine(&error),
-                        crate::data_plane::error::capacity_retry_headers(&error),
+                        crate::data_plane::error::upstream_retry_headers(&error),
                     );
                     continue;
                 }

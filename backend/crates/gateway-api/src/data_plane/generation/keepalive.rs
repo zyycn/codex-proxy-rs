@@ -113,15 +113,9 @@ async fn stream_failure(
     error_encoder: Option<fn(&Value) -> Bytes>,
     append_done: bool,
 ) -> Body {
-    let status = response.status();
-    let retry_after = response
-        .headers()
-        .get(header::RETRY_AFTER)
-        .and_then(|value| value.to_str().ok())
-        .map(ToOwned::to_owned);
-    let bytes = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap_or_default();
+    let (parts, body) = response.into_parts();
+    let status = parts.status;
+    let bytes = to_bytes(body, usize::MAX).await.unwrap_or_default();
     let json = serde_json::from_slice::<Value>(&bytes).ok();
     let raw_message = std::str::from_utf8(&bytes)
         .ok()
@@ -144,16 +138,20 @@ async fn stream_failure(
             )
         });
     // HTTP 头已提交，按官方 SSE 错误合同保留允许下发的重试建议
-    if let Some(retry_after) = retry_after
-        && let Some(error) = data["response"]["error"].as_object_mut()
-        && let Some(headers) = error
-            .entry("headers")
-            .or_insert_with(|| serde_json::json!({}))
-            .as_object_mut()
-    {
-        headers
-            .entry("retry-after")
-            .or_insert(Value::String(retry_after));
+    for name in gateway_protocol::http::RETRY_AFTER_HEADERS {
+        if let Some(value) = parts
+            .headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            && let Some(error) = data["response"]["error"].as_object_mut()
+            && let Some(headers) = error
+                .entry("headers")
+                .or_insert_with(|| serde_json::json!({}))
+                .as_object_mut()
+            && !headers.keys().any(|key| key.eq_ignore_ascii_case(name))
+        {
+            headers.insert(name.to_owned(), Value::String(value.to_owned()));
+        }
     }
     let mut event = match error_encoder {
         Some(encode) => encode(&data).to_vec(),

@@ -173,8 +173,13 @@ pub(super) fn initial_engine_error_event(
     };
     let upstream = provider.and_then(|error| error.client_visible_upstream_response());
     // 最终失败响应优先于会话快照，避免混入先前 attempt 或 opening 的关联头
-    let mut headers =
-        response_event_headers(upstream.map_or(response_headers, |response| response.headers()));
+    let mut headers = if let Some((provider, response)) = provider.zip(upstream) {
+        let mut headers = response.headers().to_vec();
+        provider.extend_client_retry_headers(&mut headers, &[]);
+        response_event_headers(&headers)
+    } else {
+        response_event_headers(response_headers)
+    };
     if upstream.is_none() {
         // 会话 opening 身份不证明当前失败属于该请求；仅保留其他允许的会话头
         headers.remove("x-request-id");

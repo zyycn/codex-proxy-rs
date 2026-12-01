@@ -725,18 +725,7 @@ pub(super) fn continuation_recovery_error(
 
     let mut headers: Vec<ProviderResponseHeader> = error
         .client_visible_upstream_response()
-        .map(|response| {
-            response
-                .headers()
-                .iter()
-                // 额度窗口的等待时间不适用于客户端重建历史
-                .filter(|header| {
-                    !header.name().eq_ignore_ascii_case("retry-after")
-                        && !header.name().eq_ignore_ascii_case("retry-after-ms")
-                })
-                .cloned()
-                .collect()
-        })
+        .map(|response| response.headers().to_vec())
         .unwrap_or_default();
     // 流内拒绝没有原始 HTTP 失败响应，仍需把该次失败的关联 ID 交给 HTTP 客户端
     if !headers.iter().any(|header| {
@@ -751,7 +740,8 @@ pub(super) fn continuation_recovery_error(
     }
     // 丢弃仍未交付的前导与额度错误帧，避免原错误覆盖客户端恢复投影
     // 已交付的 Lite 前导不在此批次内，语义输出后的失败不进入此分支
-    drop(error.take_atomic_client_events());
+    let events = error.take_atomic_client_events();
+    error.extend_client_retry_headers(&mut headers, &events);
     error
         .with_continuation_failure(ContinuationFailure::HistoryUnavailable)
         .with_continuation_recovery_disposition(

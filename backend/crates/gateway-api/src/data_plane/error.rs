@@ -109,27 +109,22 @@ pub fn model_not_found_response() -> (StatusCode, Json<Value>) {
     )
 }
 
-/// 已提交的 Responses 流通过终止事件交付容量错误的等待头
-pub(crate) fn capacity_retry_headers(error: &EngineError) -> serde_json::Map<String, Value> {
-    let mut headers = serde_json::Map::new();
-    if let EngineError::Provider(provider) = error
-        && provider.kind() == ProviderErrorKind::UpstreamCapacityUnavailable
-        && let Some(response) = provider.client_visible_upstream_response()
-    {
-        for header in response.headers() {
-            if (header.name().eq_ignore_ascii_case("retry-after")
-                || header.name().eq_ignore_ascii_case("retry-after-ms"))
-                && let Ok(value) = HeaderValue::from_bytes(header.value())
-                && let Ok(value) = value.to_str()
-            {
-                headers.insert(
-                    header.name().to_ascii_lowercase(),
-                    Value::String(value.to_owned()),
-                );
-            }
-        }
+/// 将上游实际给出的等待头交给客户端错误事件
+pub(crate) fn upstream_retry_headers(error: &EngineError) -> serde_json::Map<String, Value> {
+    let mut headers = Vec::new();
+    if let EngineError::Provider(provider) = error {
+        provider.extend_client_retry_headers(&mut headers, &[]);
     }
     headers
+        .into_iter()
+        .filter_map(|header| {
+            let value = HeaderValue::from_bytes(header.value()).ok()?;
+            Some((
+                header.name().to_ascii_lowercase(),
+                Value::String(value.to_str().ok()?.to_owned()),
+            ))
+        })
+        .collect()
 }
 
 /// 在下游尚未提交时交付 Provider 的 HTTP 失败响应，并应用客户端容量恢复合同

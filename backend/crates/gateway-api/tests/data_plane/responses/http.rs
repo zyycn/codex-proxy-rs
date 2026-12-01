@@ -1416,7 +1416,7 @@ async fn streaming_bad_request_preserves_extended_error_fields_before_and_after_
                     Some(b"application/json".to_vec()),
                     Bytes::from(json!({"error": error}).to_string()),
                 )
-                .with_headers(headers(&[("retry-after", "7")])),
+                .with_headers(headers(&[("retry-after", "7"), ("retry-after-ms", "7012")])),
             )
     };
     let immediate = FakeSession::streaming(
@@ -1447,7 +1447,7 @@ async fn streaming_bad_request_preserves_extended_error_fields_before_and_after_
         .find(|event| event.event.as_deref() == Some("response.failed"))
         .unwrap();
     let payload: Value = serde_json::from_str(&failed.data).unwrap();
-    error["headers"] = json!({"retry-after": "7"});
+    error["headers"] = json!({"retry-after": "7", "retry-after-ms":"7012"});
     assert_eq!(payload["response"]["error"], error);
     assert!(bytes.ends_with(b"data: [DONE]\n\n"));
 }
@@ -2340,29 +2340,38 @@ async fn streaming_upstream_error_event_should_be_translated_to_response_failed_
 }
 
 #[tokio::test]
-async fn streaming_capacity_error_after_commit_offers_client_retry() {
-    for (code, expected) in [
-        ("server_is_overloaded", "server_error"),
-        ("slow_down", "server_error"),
-        ("previous_response_not_found", "previous_response_not_found"),
+async fn streaming_errors_after_commit_preserve_upstream_retry_headers() {
+    for (kind, code, expected) in [
+        (
+            ProviderErrorKind::UpstreamCapacityUnavailable,
+            "server_is_overloaded",
+            "server_error",
+        ),
+        (
+            ProviderErrorKind::UpstreamCapacityUnavailable,
+            "slow_down",
+            "server_error",
+        ),
+        (
+            ProviderErrorKind::QuotaExhausted,
+            "previous_response_not_found",
+            "previous_response_not_found",
+        ),
     ] {
         let trace = Arc::new(Trace::default());
-        let error = ProviderError::new(
-            ProviderErrorKind::UpstreamCapacityUnavailable,
-            UpstreamSendState::Sent,
-        )
-        .with_client_visible_upstream_response(
-            ClientVisibleUpstreamResponse::new(400, None, Bytes::new()).with_headers(vec![
-                ProviderResponseHeader::new("Retry-After", Bytes::from_static(b"309")),
-                ProviderResponseHeader::new("retry-after-ms", Bytes::from_static(b"309001")),
-                ProviderResponseHeader::new("x-unrelated", Bytes::from_static(b"omit")),
-            ]),
-        )
-        .with_client_visible_upstream_error(ClientVisibleUpstreamError::new(
-            "busy",
-            Some(code.to_owned()),
-            Some("service_unavailable_error".to_owned()),
-        ));
+        let error = ProviderError::new(kind, UpstreamSendState::Sent)
+            .with_client_visible_upstream_response(
+                ClientVisibleUpstreamResponse::new(400, None, Bytes::new()).with_headers(vec![
+                    ProviderResponseHeader::new("Retry-After", Bytes::from_static(b"309")),
+                    ProviderResponseHeader::new("retry-after-ms", Bytes::from_static(b"309001")),
+                    ProviderResponseHeader::new("x-unrelated", Bytes::from_static(b"omit")),
+                ]),
+            )
+            .with_client_visible_upstream_error(ClientVisibleUpstreamError::new(
+                "busy",
+                Some(code.to_owned()),
+                Some("service_unavailable_error".to_owned()),
+            ));
         let session = FakeSession::streaming(
             Arc::clone(&trace),
             vec![

@@ -720,7 +720,9 @@ async fn initial_quota_recovery_delivers_client_projection_instead_of_upstream_s
             ClientVisibleUpstreamResponse::new(
                 400,
                 Some(b"application/json".to_vec()),
-                Bytes::from(json!({"error":detail}).to_string()),
+                Bytes::from(
+                    json!({"error":detail, "headers":{"Retry-After-Ms":"777"}}).to_string(),
+                ),
             )
             .with_headers(vec![header("x-request-id", b"req-quota-rejected")]),
         );
@@ -729,6 +731,7 @@ async fn initial_quota_recovery_delivers_client_projection_instead_of_upstream_s
     assert_eq!(error["error"], detail);
     assert_eq!(error["headers"]["x-request-id"], "req-quota-rejected");
     assert!(error["headers"].get("retry-after").is_none());
+    assert_eq!(error["headers"]["retry-after-ms"], "777");
 }
 
 #[tokio::test]
