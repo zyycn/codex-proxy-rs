@@ -4,7 +4,7 @@ import type { Account } from '@/api'
 import { computed } from 'vue'
 
 import { useI18n } from 'vue-i18n'
-import { quotaWindowPresentation } from '@/components/account-usage-window/presenter'
+import { quotaWindowPresentation, quotaWindowTokens } from '@/components/account-usage-window/presenter'
 import { groupedAccountQuotaWindows, usageWindowLabels, visibleSummaryQuotaWindows } from '../../constants'
 import AccountCapacityIndicator from '../AccountCapacityIndicator.vue'
 import AccountQuotaSummaryEntry from './Entry.vue'
@@ -34,12 +34,21 @@ const summaryEntries = computed(() => props.account.upstream?.discovered && visi
       },
     ]
   : groupedAccountQuotaWindows(visibleQuotaWindows.value))
-const hasTokenUsage = computed(() => (props.account.usage.totalTokens ?? 0) > 0)
 const recentUsageEntry = computed(() => recentlyUsedQuotaEntry(
   summaryEntries.value,
   props.account.usage.models,
 ))
 const currentUsageWindow = computed(() => representativeQuotaWindow(recentUsageEntry.value))
+const tokenDisplay = computed(() => {
+  const window = currentUsageWindow.value ?? recentUsageEntry.value?.windows[0]
+  if (window && !localUsageOnly.value)
+    return quotaWindowTokens(window)?.display ?? '—'
+
+  const usage = props.account.usage
+  return localUsageOnly.value || (usage.totalTokens ?? 0) > 0
+    ? usage.totalTokensDisplay
+    : null
+})
 const currentUsageDisplay = computed(() => currentUsageWindow.value?.usedPercentDisplay ?? '—')
 const currentUsageTextClass = computed(() => currentUsageWindow.value
   ? quotaWindowPresentation(currentUsageWindow.value, '2px').percentTextClass
@@ -50,15 +59,15 @@ const additionalEntryCount = computed(() => Math.max(summaryEntries.value.length
 <template>
   <div class="box-border grid min-h-16.5 w-full min-w-0 content-center gap-1.5 py-1.5">
     <div
-      v-if="localUsageOnly || hasTokenUsage || currentUsageWindow"
+      v-if="tokenDisplay || currentUsageWindow"
       class="flex min-w-0 items-baseline justify-between gap-2 leading-none"
     >
       <span
-        v-if="localUsageOnly || hasTokenUsage"
+        v-if="tokenDisplay"
         class="flex min-w-0 items-baseline gap-1 font-mono tabular-nums"
       >
         <strong class="truncate text-z-xs font-heavy text-z-text">
-          {{ account.usage.totalTokensDisplay }}
+          {{ tokenDisplay }}
         </strong>
         <span class="shrink-0 text-[9px] font-emphasis tracking-[0.02em] text-z-text-quaternary">
           {{ t('common.units.tokens') }}
