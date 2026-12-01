@@ -3,7 +3,7 @@
 use super::snapshot::BucketUseTime;
 use super::*;
 use chrono::{DateTime, Utc};
-use gateway_core::account::{QuotaWarmupRedemption, QuotaWarmupStateUpdate};
+use gateway_core::account::QuotaWarmupStateUpdate;
 use serde::{Deserialize, Serialize};
 
 const RESET_WARMUP_DELAY_SECONDS: i64 = 5 * 60;
@@ -24,8 +24,16 @@ struct CreditReset {
     previous_window_end: Option<i64>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct LastRedemption {
+    request_id: String,
+    credit_id: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct WarmupProgress {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_redemption: Option<LastRedemption>,
     #[serde(default)]
     buckets: BTreeMap<String, BucketProgress>,
 }
@@ -160,7 +168,6 @@ impl CodexCredentialQuotaService {
         snapshot: &CodexAccountQuotaSnapshot,
         version: u64,
         progress: &WarmupProgress,
-        redemption: Option<QuotaWarmupRedemption<'_>>,
     ) -> Result<bool, CodexCredentialQuotaError> {
         let data = serde_json::to_value(progress)
             .map_err(|_| CodexCredentialQuotaError::InvalidCredentialData)?;
@@ -168,7 +175,6 @@ impl CodexCredentialQuotaService {
             .store
             .compare_and_swap_quota_warmup_state(QuotaWarmupStateUpdate {
                 account,
-                redemption,
                 expected_version: version,
                 expected_quota_observed_at: Some(snapshot.observed_at()),
                 data: data
@@ -183,11 +189,13 @@ impl CodexCredentialQuotaService {
         &self,
         original: &ProviderAccount,
         started_at: DateTime<Utc>,
-        redemption: QuotaWarmupRedemption<'_>,
+        request_id: Uuid,
+        credit_id: Option<&str>,
     ) -> Result<(), CodexCredentialQuotaError> {
         if !original.quota_settings().has_warmup() {
             return Ok(());
         }
+        let request_id = request_id.to_string();
         let confirmed_at = Utc::now().timestamp();
         for _ in 0..QUOTA_MERGE_ATTEMPTS {
             let Some(account) = self.store.get_account(original.id()).await? else {
@@ -204,11 +212,21 @@ impl CodexCredentialQuotaService {
             let Some((version, mut progress)) = self.read_warmup_progress(&account).await? else {
                 return Ok(());
             };
+            if progress.last_redemption.as_ref().is_some_and(|last| {
+                last.request_id == request_id
+                    || (credit_id.is_some() && last.credit_id.as_deref() == credit_id)
+            }) {
+                return Ok(());
+            }
             if !progress.register_weekly_reset(&account, &snapshot, started_at, confirmed_at) {
                 return Ok(());
             }
+            progress.last_redemption = Some(LastRedemption {
+                request_id: request_id.clone(),
+                credit_id: credit_id.map(str::to_owned),
+            });
             if self
-                .write_warmup_progress(&account, &snapshot, version, &progress, Some(redemption))
+                .write_warmup_progress(&account, &snapshot, version, &progress)
                 .await?
             {
                 return Ok(());
@@ -266,7 +284,7 @@ impl CodexCredentialQuotaService {
         }
         if progress != previous
             && !self
-                .write_warmup_progress(account, &snapshot, version, &progress, None)
+                .write_warmup_progress(account, &snapshot, version, &progress)
                 .await?
         {
             return Ok(None);
@@ -318,7 +336,7 @@ impl CodexCredentialQuotaService {
                 && current.model_access().allows(model)
         });
         let Some((_, model, _)) = selected else {
-            self.write_warmup_progress(&current, &snapshot, version, &progress, None)
+            self.write_warmup_progress(&current, &snapshot, version, &progress)
                 .await?;
             return Ok(None);
         };
@@ -333,7 +351,7 @@ impl CodexCredentialQuotaService {
             }
         }
         if !self
-            .write_warmup_progress(&current, &snapshot, version, &progress, None)
+            .write_warmup_progress(&current, &snapshot, version, &progress)
             .await?
         {
             return Ok(None);
@@ -372,7 +390,7 @@ impl CodexCredentialQuotaService {
             }
             progress.reconcile(account, &snapshot);
             if self
-                .write_warmup_progress(account, &snapshot, version, &progress, None)
+                .write_warmup_progress(account, &snapshot, version, &progress)
                 .await?
             {
                 break;

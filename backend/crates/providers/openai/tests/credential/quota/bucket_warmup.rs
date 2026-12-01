@@ -283,12 +283,12 @@ async fn pre_reset_usage_and_arbitrary_general_window_still_warm_up() {
     );
 }
 
-async fn mount_consume(server: &MockServer, code: &str) {
+async fn mount_consume(server: &MockServer, code: &str, card: Option<&str>) {
     Mock::given(method("POST"))
         .and(path("/api/codex/rate-limit-reset-credits/consume"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "code": code,
-            "credit": {"id": "credit_1", "reset_type": "codex_rate_limits"}
+            "credit": card.map(|id| json!({"id": id, "reset_type": "codex_rate_limits"}))
         })))
         .expect(1)
         .mount(server)
@@ -345,13 +345,13 @@ async fn rounded_request_in_the_natural_reset_second_skips_warmup() {
 }
 
 #[tokio::test]
-async fn confirmed_credit_retries_the_quota_check_and_replay_keeps_the_claim() {
+async fn confirmed_credit_retries_the_quota_check_after_restart() {
     let (store, server, now, _) = setup_window(3 * 86400, 90).await;
     let quota = service(&store, &server);
     quota.execute_bucket_warmup_at(now).await.unwrap();
     let account = store.account("acct_bucket_warmup").unwrap();
     let key = uuid::Uuid::new_v4();
-    mount_consume(&server, "reset").await;
+    mount_consume(&server, "reset", None).await;
     quota
         .consume_reset_credit(account.id(), Some("credit_1"), key)
         .await
@@ -395,19 +395,42 @@ async fn confirmed_credit_retries_the_quota_check_and_replay_keeps_the_claim() {
             .warmed_up,
         1
     );
-    mount_consume(&server, "already_redeemed").await;
-    restarted
-        .consume_reset_credit(account.id(), Some("credit_1"), key)
-        .await
-        .unwrap();
-    assert_eq!(
-        restarted
-            .execute_bucket_warmup_at(confirmed + chrono::Duration::minutes(15))
+}
+
+#[tokio::test]
+async fn latest_credit_retries_keep_the_claim_and_new_credits_can_warm_up() {
+    let (store, server, now, _) = setup_window(3 * 86400, 90).await;
+    let account = store.account("acct_bucket_warmup").unwrap();
+    let first_key = uuid::Uuid::new_v4();
+    for (code, key, requested_card, returned_card, expected) in [
+        ("reset", first_key, None, Some("first"), 1),
+        ("already_redeemed", first_key, None, None, 0),
+        (
+            "already_redeemed",
+            uuid::Uuid::new_v4(),
+            Some("first"),
+            None,
+            0,
+        ),
+        ("reset", uuid::Uuid::new_v4(), None, None, 1),
+        ("reset", uuid::Uuid::new_v4(), None, None, 1),
+    ] {
+        let quota = service(&store, &server);
+        mount_consume(&server, code, returned_card).await;
+        mount_usage(&server, now.timestamp() + 604800, 0, expected).await;
+        mount_warmup(&server, expected).await;
+        quota
+            .consume_reset_credit(account.id(), requested_card, key)
             .await
-            .unwrap()
-            .warmed_up,
-        0
-    );
+            .unwrap();
+        let summary = quota
+            .execute_bucket_warmup_at(Utc::now() + chrono::Duration::minutes(5))
+            .await
+            .unwrap();
+        assert_eq!(summary.warmed_up, expected);
+        server.verify().await;
+        server.reset().await;
+    }
 }
 
 #[tokio::test]
@@ -415,7 +438,7 @@ async fn rounded_request_after_credit_consume_skips_warmup() {
     let (store, server, now, _) = setup_window(3 * 86400, 90).await;
     let quota = service(&store, &server);
     let account = store.account("acct_bucket_warmup").unwrap();
-    mount_consume(&server, "reset").await;
+    mount_consume(&server, "reset", None).await;
     quota
         .consume_reset_credit(account.id(), None, uuid::Uuid::new_v4())
         .await
@@ -440,7 +463,7 @@ async fn reset_credit_consume_skips_warmup_when_new_cycle_already_has_usage() {
         quota.execute_bucket_warmup_at(now).await.unwrap().warmed_up,
         0
     );
-    mount_consume(&server, "reset").await;
+    mount_consume(&server, "reset", None).await;
     mount_usage(&server, now.timestamp() + 7 * 24 * 60 * 60, 1, 1).await;
     mount_warmup(&server, 0).await;
     quota
@@ -471,7 +494,7 @@ async fn reset_credit_consume_starts_warmup_after_previous_cycle_was_completed()
         .await
         .unwrap();
     observe_request(&quota, &store, reset + 604800, false).await;
-    mount_consume(&server, "already_redeemed").await;
+    mount_consume(&server, "already_redeemed", None).await;
     mount_usage(&server, Utc::now().timestamp() + 7 * 24 * 60 * 60, 0, 1).await;
     mount_warmup(&server, 1).await;
     quota

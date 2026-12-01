@@ -55,7 +55,6 @@ pub(crate) struct MemoryAccountStore {
     pub(crate) peer_discovered: AtomicBool,
     accounts: Mutex<BTreeMap<ProviderAccountId, StoredAccount>>,
     warmup_states: Mutex<BTreeMap<ProviderAccountId, gateway_core::account::QuotaWarmupState>>,
-    warmup_redemptions: Mutex<BTreeSet<(ProviderAccountId, uuid::Uuid, Option<String>)>>,
     catalogs: Mutex<
         BTreeMap<
             ProviderAccountId,
@@ -367,23 +366,6 @@ impl ProviderAccountStore for MemoryAccountStore {
         let state = states.entry(update.account.id().clone()).or_default();
         if state.version != update.expected_version {
             return Ok(false);
-        }
-        if let Some(redemption) = update.redemption {
-            let mut receipts = self.warmup_redemptions.lock().unwrap();
-            if receipts.iter().any(|(id, key, credit)| {
-                id == update.account.id()
-                    && (*key == redemption.request_id
-                        || redemption
-                            .credit_id
-                            .is_some_and(|c| Some(c) == credit.as_deref()))
-            }) {
-                return Ok(true);
-            }
-            receipts.insert((
-                update.account.id().clone(),
-                redemption.request_id,
-                redemption.credit_id.map(str::to_owned),
-            ));
         }
         state.version += 1;
         state.data = update.data;

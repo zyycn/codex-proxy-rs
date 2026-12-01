@@ -185,14 +185,12 @@ impl CodexCredentialQuotaService {
                 .register_weekly_reset(
                     &prepared.account,
                     started_at,
-                    gateway_core::account::QuotaWarmupRedemption {
-                        request_id: redeem_request_id,
-                        credit_id: result
-                            .credit
-                            .as_ref()
-                            .map(|card| card.id.as_str())
-                            .or(credit_id),
-                    },
+                    redeem_request_id,
+                    result
+                        .credit
+                        .as_ref()
+                        .map(|card| card.id.as_str())
+                        .or(credit_id),
                 )
                 .await
         {

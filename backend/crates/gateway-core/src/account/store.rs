@@ -42,15 +42,7 @@ pub struct QuotaWarmupState {
     pub data: serde_json::Map<String, serde_json::Value>,
 }
 
-/// 账号内同一次消费的重试或同一张卡只登记一次预热
-#[derive(Clone, Copy)]
-pub struct QuotaWarmupRedemption<'a> {
-    pub request_id: uuid::Uuid,
-    pub credit_id: Option<&'a str>,
-}
-
 pub struct QuotaWarmupStateUpdate<'a> {
-    pub redemption: Option<QuotaWarmupRedemption<'a>>,
     pub account: &'a ProviderAccount,
     pub expected_version: u64,
     pub expected_quota_observed_at: Option<std::time::SystemTime>,
@@ -67,7 +59,7 @@ pub trait ProviderAccountStore: Send + Sync {
         Err(StoreError::new(crate::error::StoreErrorKind::InvalidData))
     }
 
-    /// 配置、凭据或进度变化均使领取失败；已登记的消费回执返回成功并保留当前进度
+    /// 配置、凭据或进度变化均使领取失败，取消或崩溃后不能重放已领取的请求
     async fn compare_and_swap_quota_warmup_state(
         &self,
         _update: QuotaWarmupStateUpdate<'_>,
