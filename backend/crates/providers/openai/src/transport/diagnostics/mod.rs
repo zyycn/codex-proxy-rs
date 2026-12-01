@@ -85,6 +85,7 @@ pub struct CodexUpstreamFailure {
     pub(crate) response_origin: Option<url::Url>,
     pub(crate) set_cookie_headers: Vec<String>,
     pub(crate) rate_limit_headers: Vec<(String, String)>,
+    pub(crate) headers_observed_at: Option<std::time::SystemTime>,
     pub(crate) send_phase: CodexUpstreamSendPhase,
     category: CodexFailureCategory,
 }
@@ -132,6 +133,7 @@ impl CodexUpstreamFailure {
             response_origin: diagnostics.response_origin.clone(),
             set_cookie_headers: set_cookie_headers.to_vec(),
             rate_limit_headers: rate_limit_headers.to_vec(),
+            headers_observed_at: diagnostics.headers_observed_at,
             send_phase,
             category,
         }
@@ -188,6 +190,7 @@ impl CodexUpstreamFailure {
             response_origin: diagnostics.response_origin.clone(),
             set_cookie_headers: set_cookie_headers.to_vec(),
             rate_limit_headers: rate_limit_headers.to_vec(),
+            headers_observed_at: diagnostics.headers_observed_at,
             send_phase,
             category,
         }
@@ -321,6 +324,8 @@ enum UpstreamFailureSource {
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct CodexUpstreamDiagnostics {
+    /// 响应头的采集时间，不随正文消费或连接复用推进
+    pub headers_observed_at: Option<std::time::SystemTime>,
     pub status_code: Option<u16>,
     pub request_id: Option<String>,
     pub identity_authorization_error: Option<String>,
@@ -381,6 +386,7 @@ impl CodexUpstreamDiagnostics {
 
     pub fn from_headers(status_code: Option<u16>, headers: &HeaderMap) -> Self {
         Self {
+            headers_observed_at: Some(std::time::SystemTime::now()),
             status_code,
             request_id: first_header(headers, UPSTREAM_REQUEST_ID_HEADERS),
             identity_authorization_error: header_value(

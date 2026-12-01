@@ -257,7 +257,10 @@ async fn passive_exhaustion_requires_fresh_credits_and_revokes_access_when_spent
         wire["type"] = json!("codex.rate_limits");
         let update = parse_rate_limits_event(&wire).expect("rate limit event");
         service
-            .synchronize_passive_rate_limits(&store.account(id).unwrap(), &[update])
+            .synchronize_passive_rate_limits(
+                &store.account(id).unwrap(),
+                &rate_limit_observations(&[update]),
+            )
             .await
             .unwrap();
         assert_eq!(

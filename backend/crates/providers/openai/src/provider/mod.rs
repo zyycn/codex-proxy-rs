@@ -46,9 +46,7 @@ use gateway_core::task::{
     WorkerRunnable, WorkerSchedule, WorkerTaskError,
 };
 use gateway_core::upstream::{UpstreamSendState, UpstreamTransport};
-use gateway_protocol::openai::events::{
-    ParsedRateLimits, parse_rate_limit_headers, rate_limits_to_header_pairs,
-};
+use gateway_protocol::openai::events::{parse_rate_limit_headers, rate_limits_to_header_pairs};
 use gateway_protocol::openai::{CodexGuardianRole, OPENAI_PROTOCOL, codex_guardian_role};
 use reqwest::{Client, header::HeaderValue};
 use secrecy::{ExposeSecret, SecretString};

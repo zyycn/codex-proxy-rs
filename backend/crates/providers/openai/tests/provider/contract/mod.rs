@@ -2972,7 +2972,10 @@ async fn image_quota_headers_keep_the_codex_weekly_window_and_access_state() {
     ]
     .map(|(name, value)| (name.to_owned(), value.to_owned()));
     quota
-        .synchronize_passive_headers(&account, &core_headers)
+        .synchronize_passive_rate_limits(
+            &account,
+            &crate::support::quota_header_observations(&core_headers, SystemTime::now()),
+        )
         .await
         .expect("initial weekly quota");
     let initial = quota.read_account(account.id()).await.unwrap().unwrap();
@@ -3037,7 +3040,10 @@ async fn image_quota_headers_keep_the_codex_weekly_window_and_access_state() {
     assert_eq!(store.account(account_id).unwrap().quota(), initial.quota());
 
     quota
-        .synchronize_passive_headers(&account, &core_headers)
+        .synchronize_passive_rate_limits(
+            &account,
+            &crate::support::quota_header_observations(&core_headers, SystemTime::now()),
+        )
         .await
         .expect("next Codex quota observation");
     let refreshed = quota.read_account(account.id()).await.unwrap().unwrap();

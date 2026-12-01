@@ -84,7 +84,7 @@ async fn observe_request(
     let observation = parse_rate_limits_event(&event).unwrap();
     assert!(
         service
-            .synchronize_passive_rate_limits(&account, &[observation])
+            .synchronize_passive_rate_limits(&account, &rate_limit_observations(&[observation]))
             .await
             .unwrap()
     );

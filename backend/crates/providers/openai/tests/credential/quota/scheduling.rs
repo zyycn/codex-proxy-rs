@@ -242,7 +242,10 @@ async fn fresh_reset_observation_should_clear_previous_scheduling_signals() {
     ];
     assert!(
         service
-            .synchronize_passive_headers(&account, &headers)
+            .synchronize_passive_rate_limits(
+                &account,
+                &crate::support::quota_header_observations(&headers, SystemTime::now())
+            )
             .await
             .expect("reset observation")
     );

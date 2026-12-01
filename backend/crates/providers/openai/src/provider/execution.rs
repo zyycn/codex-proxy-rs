@@ -730,6 +730,7 @@ pub(super) fn cold_json_response_stream(request: ColdJsonResponse) -> EventStrea
                 &request.quota,
                 &active_account,
                 &response.rate_limit_headers,
+                response.diagnostics.headers_observed_at,
                 image_endpoint,
                 true,
             )
@@ -1015,7 +1016,7 @@ pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
         }
         let failure_rate_limit_headers = response.rate_limit_headers.clone();
         let mut passive_quota_observation =
-            OpenAiPassiveQuotaObservation::new(response.rate_limit_headers);
+            OpenAiPassiveQuotaObservation::new(response.rate_limit_headers, response.diagnostics.headers_observed_at);
         let rate_limit_updates = response.rate_limit_updates;
         let response_metadata_updates = response.response_metadata_updates;
         // 同协议保留原始帧；canonical 解析只提取计费、续接和状态事实

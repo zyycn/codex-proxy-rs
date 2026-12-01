@@ -944,7 +944,10 @@ async fn append_http_sse_rate_limit_updates(
             let Some(rate_limits) = events::parse_rate_limits_event_raw(&event.data) else {
                 continue;
             };
-            observations.push(rate_limits);
+            observations.push(crate::transport::CodexRateLimitObservation {
+                rate_limits,
+                observed_at: std::time::SystemTime::now(),
+            });
         }
     }
     if !observations.is_empty() {

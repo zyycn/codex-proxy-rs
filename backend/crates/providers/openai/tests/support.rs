@@ -34,6 +34,17 @@ use provider_openai::credential::{
 use secrecy::SecretString;
 use tokio::sync::oneshot;
 
+pub(crate) fn quota_header_observations(
+    headers: &[(String, String)],
+    observed_at: SystemTime,
+) -> [provider_openai::transport::CodexRateLimitObservation; 1] {
+    [provider_openai::transport::CodexRateLimitObservation {
+        rate_limits: gateway_protocol::openai::events::parse_rate_limit_headers(headers)
+            .expect("quota headers"),
+        observed_at,
+    }]
+}
+
 #[derive(Clone)]
 struct StoredAccount {
     account: ProviderAccount,

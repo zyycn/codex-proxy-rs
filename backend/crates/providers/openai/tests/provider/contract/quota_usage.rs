@@ -3,6 +3,189 @@
 use super::*;
 
 #[tokio::test]
+async fn inflight_quota_observations_preserve_a_newer_refresh() {
+    for websocket in [false, true] {
+        for headers in [false, true] {
+            for ending in ["completed", "failed", "disconnect"] {
+                let store = Arc::new(MemoryAccountStore::default());
+                let id = "acct_provider_contract";
+                create_account(&store, id).await;
+                let reset_at = Utc::now().timestamp() + 604800;
+                let (base_url, release, server) =
+                    paused_quota_stream(websocket, headers, ending, reset_at - 3600).await;
+                let provider = provider_with_base_url(&store, base_url);
+                let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
+                    ProtocolPayload::json_object(
+                        "openai",
+                        json!({"model": "gpt-5.4", "input": "hello"})
+                            .as_object()
+                            .unwrap()
+                            .clone(),
+                    )
+                    .unwrap()
+                    .with_context(Map::from_iter([(
+                        "use_websocket".to_owned(),
+                        json!(websocket),
+                    )])),
+                ));
+                let mut stream = provider
+                    .execute(
+                        planned_request("openai", operation),
+                        context("req_quota_order", CancellationToken::new()),
+                    )
+                    .await
+                    .unwrap();
+                // 已消费首个业务事件，保证此前额度头或事件已被采集，流仍未结束
+                timeout(Duration::from_secs(5), async {
+                    while let Some(event) = stream.next().await {
+                        if event
+                            .unwrap()
+                            .wire_event()
+                            .is_some_and(|wire| wire.event_type() == Some("response.created"))
+                        {
+                            return;
+                        }
+                    }
+                    panic!("stream ended before refresh");
+                })
+                .await
+                .unwrap();
+
+                let usage_server = MockServer::start().await;
+                Mock::given(method("GET"))
+                    .and(path("/api/codex/usage"))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(json!({"rate_limit": {
+                        "allowed": true, "primary_window": {
+                            "used_percent": 0, "limit_window_seconds": 604800, "reset_at": reset_at
+                        }
+                    }})))
+                    .expect(1).mount(&usage_server).await;
+                let (_, quota) = provider_and_quota_with_affinity_and_base_url_and_leases(
+                    &store,
+                    Arc::new(MemorySessionAffinity::default()),
+                    usage_server.uri(),
+                    Arc::new(TestLeaseCoordinator::default()),
+                    0,
+                );
+                let account_id = ProviderAccountId::new(id).unwrap();
+                quota.refresh_account(&account_id).await.unwrap();
+                let refreshed = store.quota_json(id).unwrap();
+                let refreshed_at = quota
+                    .read_account(&account_id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .observed_at();
+                release.send(()).unwrap();
+                let mut failed = false;
+                timeout(Duration::from_secs(5), async {
+                    while let Some(event) = stream.next().await {
+                        failed |= event.is_err();
+                    }
+                })
+                .await
+                .unwrap();
+                server.await.unwrap();
+                assert_eq!(
+                    failed,
+                    ending != "completed",
+                    "{websocket}/{headers}/{ending}"
+                );
+                assert_eq!(
+                    store.quota_json(id).unwrap(),
+                    refreshed,
+                    "{websocket}/{headers}/{ending}"
+                );
+                assert_eq!(
+                    quota
+                        .read_account(&account_id)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .observed_at(),
+                    refreshed_at
+                );
+            }
+        }
+    }
+}
+
+async fn paused_quota_stream(
+    websocket: bool,
+    headers: bool,
+    ending: &'static str,
+    reset_at: i64,
+) -> (String, oneshot::Sender<()>, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let (release, released) = oneshot::channel();
+    let task = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let quota_headers = [
+            ("x-codex-primary-used-percent", "95".to_owned()),
+            ("x-codex-primary-window-minutes", "10080".to_owned()),
+            ("x-codex-primary-reset-at", reset_at.to_string()),
+        ];
+        let mut initial = Vec::new();
+        if !headers {
+            initial.push(json!({"type": "codex.rate_limits", "rate_limits": {
+                "primary": {"used_percent": 95, "window_minutes": 10080, "reset_at": reset_at}
+            }}));
+        }
+        initial.push(json!({"type": "response.created", "response": {"id": "resp_quota_usage", "model": "gpt-5.4"}}));
+        let terminal = if ending == "completed" {
+            json!({"type": "response.completed", "response": {"id": "resp_quota_usage", "model": "gpt-5.4", "status": "completed", "output": [], "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}}})
+        } else {
+            json!({"type": "response.failed", "response": {"error": {"code": "server_error", "message": "failed"}}})
+        };
+        if websocket {
+            let mut socket =
+                crate::transport::accept_codex_test_websocket_with(socket, |_, response| {
+                    if headers {
+                        for (name, value) in &quota_headers {
+                            response.headers_mut().insert(*name, value.parse().unwrap());
+                        }
+                    }
+                })
+                .await;
+            socket.next().await.unwrap().unwrap();
+            for event in initial {
+                socket
+                    .send(Message::Text(event.to_string().into()))
+                    .await
+                    .unwrap();
+            }
+            released.await.unwrap();
+            if ending != "disconnect" {
+                socket
+                    .send(Message::Text(terminal.to_string().into()))
+                    .await
+                    .unwrap();
+            }
+        } else {
+            read_http_request(&mut socket).await;
+            let mut response = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n".to_owned();
+            if headers {
+                for (name, value) in &quota_headers {
+                    response.push_str(&format!("{name}: {value}\r\n"));
+                }
+            }
+            response.push_str("\r\n");
+            socket.write_all(response.as_bytes()).await.unwrap();
+            for event in initial {
+                write_http_chunk(&mut socket, &sse_event(event)).await;
+            }
+            released.await.unwrap();
+            if ending != "disconnect" {
+                write_http_chunk(&mut socket, &sse_event(terminal)).await;
+                socket.write_all(b"0\r\n\r\n").await.unwrap();
+            }
+        }
+    });
+    (base_url, release, task)
+}
+
+#[tokio::test]
 async fn stream_quota_facts_skip_warmup_only_after_usage() {
     for ending in ["failed", "error", "eof", "malformed", "completed"] {
         for output_seen in [false, true] {

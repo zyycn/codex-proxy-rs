@@ -239,7 +239,10 @@ async fn successful_inference_at_the_subscription_limit_stops_further_scheduling
 
     assert!(
         service
-            .synchronize_passive_headers(&account, &headers)
+            .synchronize_passive_rate_limits(
+                &account,
+                &crate::support::quota_header_observations(&headers, SystemTime::now())
+            )
             .await
             .expect("passive quota")
     );
@@ -287,7 +290,10 @@ async fn passive_quota_updates_keep_core_and_model_specific_buckets_independent(
         ),
     ];
     service
-        .synchronize_passive_headers(&account, &initial_headers)
+        .synchronize_passive_rate_limits(
+            &account,
+            &crate::support::quota_header_observations(&initial_headers, SystemTime::now()),
+        )
         .await
         .expect("initial passive quota");
 
@@ -322,7 +328,10 @@ async fn passive_quota_updates_keep_core_and_model_specific_buckets_independent(
         ),
     ];
     service
-        .synchronize_passive_headers(&account, &spark_headers)
+        .synchronize_passive_rate_limits(
+            &account,
+            &crate::support::quota_header_observations(&spark_headers, SystemTime::now()),
+        )
         .await
         .expect("Spark passive quota");
 
@@ -354,7 +363,10 @@ async fn passive_quota_updates_keep_core_and_model_specific_buckets_independent(
         ),
     ];
     service
-        .synchronize_passive_headers(&account, &core_headers)
+        .synchronize_passive_rate_limits(
+            &account,
+            &crate::support::quota_header_observations(&core_headers, SystemTime::now()),
+        )
         .await
         .expect("core passive quota");
 
@@ -425,7 +437,10 @@ async fn websocket_additional_rate_limit_resolves_by_name_without_touching_core(
         ),
     ];
     service
-        .synchronize_passive_headers(&account, &initial_headers)
+        .synchronize_passive_rate_limits(
+            &account,
+            &crate::support::quota_header_observations(&initial_headers, SystemTime::now()),
+        )
         .await
         .expect("initial quota metadata");
 
@@ -458,7 +473,10 @@ async fn websocket_additional_rate_limit_resolves_by_name_without_touching_core(
     });
     let observation = parse_rate_limits_event(&event).expect("WebSocket rate-limit event");
     service
-        .synchronize_passive_rate_limits(&account, std::slice::from_ref(&observation))
+        .synchronize_passive_rate_limits(
+            &account,
+            &rate_limit_observations(std::slice::from_ref(&observation)),
+        )
         .await
         .expect("WebSocket passive quota");
 
@@ -582,7 +600,7 @@ async fn passive_quota_observation_preserves_account_egress() {
     .unwrap();
 
     quota_service(&store)
-        .synchronize_passive_rate_limits(&account, &[observation])
+        .synchronize_passive_rate_limits(&account, &rate_limit_observations(&[observation]))
         .await
         .unwrap();
 
@@ -599,12 +617,15 @@ async fn passive_plan_observations_update_account_without_replaying_stale_plan()
     let original = store.account("acct_passive_plan").unwrap();
     let service = quota_service(&store);
     service
-        .synchronize_passive_headers(
+        .synchronize_passive_rate_limits(
             &original,
-            &[
-                ("x-codex-plan-type".to_owned(), "plus".to_owned()),
-                ("x-codex-primary-used-percent".to_owned(), "5".to_owned()),
-            ],
+            &crate::support::quota_header_observations(
+                &[
+                    ("x-codex-plan-type".to_owned(), "plus".to_owned()),
+                    ("x-codex-primary-used-percent".to_owned(), "5".to_owned()),
+                ],
+                SystemTime::now(),
+            ),
         )
         .await
         .unwrap();
@@ -618,7 +639,7 @@ async fn passive_plan_observations_update_account_without_replaying_stale_plan()
         "rate_limits": {"primary": {"used_percent": 5, "window_minutes": 300, "reset_at": 1900000000}}
     })).unwrap();
     service
-        .synchronize_passive_rate_limits(&original, &[upgrade])
+        .synchronize_passive_rate_limits(&original, &rate_limit_observations(&[upgrade]))
         .await
         .unwrap();
     assert_eq!(
@@ -626,9 +647,12 @@ async fn passive_plan_observations_update_account_without_replaying_stale_plan()
         Some("pro")
     );
     service
-        .synchronize_passive_headers(
+        .synchronize_passive_rate_limits(
             &original,
-            &[("x-codex-primary-used-percent".to_owned(), "6".to_owned())],
+            &crate::support::quota_header_observations(
+                &[("x-codex-primary-used-percent".to_owned(), "6".to_owned())],
+                SystemTime::now(),
+            ),
         )
         .await
         .unwrap();
@@ -644,9 +668,12 @@ async fn passive_plan_observations_update_account_without_replaying_stale_plan()
     persist_quota_state(&store, &original, state).await;
     // 仅有套餐的新观察不能清除既有额度耗尽结论
     service
-        .synchronize_passive_headers(
+        .synchronize_passive_rate_limits(
             &original,
-            &[("x-codex-plan-type".to_owned(), "plus".to_owned())],
+            &crate::support::quota_header_observations(
+                &[("x-codex-plan-type".to_owned(), "plus".to_owned())],
+                SystemTime::now(),
+            ),
         )
         .await
         .unwrap();
@@ -693,6 +720,95 @@ async fn initial_quota_worker_synchronizes_account_plan() {
 }
 
 #[tokio::test]
+async fn passive_merge_conflict_discards_only_observations_older_than_refresh() {
+    use gateway_protocol::openai::events::parse_rate_limit_headers;
+    use provider_openai::transport::CodexRateLimitObservation;
+
+    let store = Arc::new(MemoryAccountStore::default());
+    let id = "acct_quota_order";
+    create_account(&store, id).await;
+    let account = store.account(id).unwrap();
+    let service = quota_service(&store);
+    let newest = SystemTime::now();
+    let refreshed_at = newest - Duration::from_secs(1);
+    let observations = [
+        CodexRateLimitObservation {
+            rate_limits: parse_rate_limits_event(&json!({
+                "type": "codex.rate_limits", "plan_type": "plus",
+                "credits": {"has_credits": true, "balance": "42"},
+                "rate_limits": {"primary": {"used_percent": 95, "window_minutes": 10080}}
+            }))
+            .unwrap(),
+            observed_at: newest - Duration::from_secs(2),
+        },
+        CodexRateLimitObservation {
+            rate_limits: parse_rate_limit_headers(&[
+                (
+                    "x-codex-bengalfox-primary-used-percent".to_owned(),
+                    "13".to_owned(),
+                ),
+                (
+                    "x-codex-bengalfox-primary-window-minutes".to_owned(),
+                    "300".to_owned(),
+                ),
+            ])
+            .unwrap(),
+            observed_at: newest,
+        },
+    ];
+    let (read, commit) = store.hold_next_quota_read();
+    let mut passive =
+        std::pin::pin!(service.synchronize_passive_rate_limits(&account, &observations));
+    tokio::select! {
+        result = &mut passive => panic!("write finished before refresh: {result:?}"),
+        ready = read => ready.unwrap(),
+    }
+    service
+        .synchronize_passive_rate_limits(
+            &account,
+            &crate::support::quota_header_observations(
+                &[
+                    ("x-codex-primary-used-percent".to_owned(), "0".to_owned()),
+                    (
+                        "x-codex-primary-window-minutes".to_owned(),
+                        "10080".to_owned(),
+                    ),
+                    ("x-codex-plan-type".to_owned(), "pro".to_owned()),
+                ],
+                refreshed_at,
+            ),
+        )
+        .await
+        .unwrap();
+    let refreshed_usage =
+        store.quota_json(id).unwrap()["_cpr_bucket_last_used_at"]["codex"].clone();
+    commit.send(()).unwrap();
+    assert!(passive.await.unwrap());
+    let snapshot = service.read_account(account.id()).await.unwrap().unwrap();
+    assert_eq!(snapshot.observed_at(), newest);
+    for (source, percent) in [("codex", 0.0), ("codex_bengalfox", 13.0)] {
+        assert!(
+            snapshot
+                .windows()
+                .iter()
+                .any(|window| window.source() == source && window.used_percent() == Some(percent))
+        );
+    }
+    assert_eq!(store.account(id).unwrap().plan_type(), Some("pro"));
+    assert!(snapshot.credits().is_none());
+    assert_eq!(
+        store.quota_json(id).unwrap()["_cpr_bucket_last_used_at"]["codex"],
+        refreshed_usage
+    );
+    assert!(
+        !service
+            .synchronize_passive_rate_limits(&account, &observations)
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
 async fn concurrent_named_usage_preserves_newly_paused_general_window() {
     let store = Arc::new(MemoryAccountStore::default());
     let id = "acct_concurrent_threshold";
@@ -735,7 +851,9 @@ async fn concurrent_named_usage_preserves_newly_paused_general_window() {
         ready = read => ready.unwrap(),
     }
     let (read, commit_passive) = store.hold_next_quota_read();
-    let mut passive = std::pin::pin!(service.synchronize_passive_headers(&account, &named));
+    let observations = crate::support::quota_header_observations(&named, SystemTime::now());
+    let mut passive =
+        std::pin::pin!(service.synchronize_passive_rate_limits(&account, &observations));
     tokio::select! {
         result = &mut passive => panic!("passive write finished before merge: {result:?}"),
         ready = read => ready.unwrap(),
@@ -1050,7 +1168,7 @@ async fn passive_credit_updates_replace_balance_without_changing_quota_access() 
     }))
     .unwrap();
     service
-        .synchronize_passive_rate_limits(&account, &[initial])
+        .synchronize_passive_rate_limits(&account, &rate_limit_observations(&[initial]))
         .await
         .unwrap();
     for (wire, expected) in [
@@ -1064,7 +1182,7 @@ async fn passive_credit_updates_replace_balance_without_changing_quota_access() 
             parse_rate_limits_event(&json!({"type": "codex.rate_limits", "credits": wire}))
                 .unwrap();
         service
-            .synchronize_passive_rate_limits(&account, &[update])
+            .synchronize_passive_rate_limits(&account, &rate_limit_observations(&[update]))
             .await
             .unwrap();
         let snapshot = service.read_account(account.id()).await.unwrap().unwrap();
@@ -1072,4 +1190,19 @@ async fn passive_credit_updates_replace_balance_without_changing_quota_access() 
         assert_eq!(snapshot.windows()[0].used_percent(), Some(28.0));
         assert_eq!(snapshot.quota().access(), QuotaAccessState::Allowed);
     }
+}
+
+fn rate_limit_observations(
+    limits: &[gateway_protocol::openai::events::ParsedRateLimits],
+) -> Vec<provider_openai::transport::CodexRateLimitObservation> {
+    limits
+        .iter()
+        .cloned()
+        .map(
+            |rate_limits| provider_openai::transport::CodexRateLimitObservation {
+                rate_limits,
+                observed_at: SystemTime::now(),
+            },
+        )
+        .collect()
 }

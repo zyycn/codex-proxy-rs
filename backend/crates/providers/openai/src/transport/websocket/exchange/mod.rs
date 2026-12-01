@@ -8,12 +8,12 @@ use std::{pin::Pin, sync::Arc};
 
 use bytes::Bytes;
 use futures::Stream;
-use gateway_protocol::openai::events::ParsedRateLimits;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::transport::{
-    diagnostics::CodexUpstreamDiagnostics, response_meta::CodexResponseMetadata,
+    diagnostics::CodexUpstreamDiagnostics,
+    response_meta::{CodexRateLimitObservation, CodexResponseMetadata},
 };
 
 use super::error::CodexWebSocketExchangeError;
@@ -54,7 +54,7 @@ pub struct CodexWebSocketStreamingExchange {
 pub type CodexWebSocketTextStream =
     Pin<Box<dyn Stream<Item = Result<Bytes, CodexWebSocketExchangeError>> + Send + 'static>>;
 /// live 流中的结构化限流动态更新
-pub type CodexWebSocketRateLimitUpdates = Arc<Mutex<Vec<ParsedRateLimits>>>;
+pub type CodexWebSocketRateLimitUpdates = Arc<Mutex<Vec<CodexRateLimitObservation>>>;
 /// 单次响应的动态 metadata，与连接池保存的握手快照隔离
 #[derive(Debug, Default)]
 pub struct CodexWebSocketResponseMetadataUpdate {
