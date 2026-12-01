@@ -118,6 +118,8 @@ function previewUsageRecord(options: PreviewUsageRecordOptions): UsageListRecord
     upstreamConnectionExitReason: null,
     recovered: false,
     errorMessage: null,
+    upstreamErrorMessage: null,
+    retryAfterMs: null,
     clientApiKeyName: t('appearance.preview.dashboard.demoKey'),
     provider: options.provider,
     authenticationKind: options.authenticationKind,

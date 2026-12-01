@@ -889,12 +889,14 @@ impl UsageErrorOrigin {
 }
 
 /// 使用记录表格的窄读模型
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct UsageListRecord {
     pub platform_icon: Option<String>,
     pub outcome: RequestOutcome,
     /// 已保存的上游错误对象含非空字符串 code、type 或 message
     pub has_upstream_error: bool,
+    pub upstream_error_message: Option<String>,
+    pub retry_after_ms: Option<u64>,
     pub error_code: Option<String>,
     pub error_message: Option<String>,
     pub error_kind: Option<String>,
@@ -959,6 +961,17 @@ pub struct UsageListRecord {
     pub subagent_kind: Option<String>,
     pub compact: bool,
     pub started_at: DateTime<Utc>,
+}
+
+// 上游错误原文只交付给管理端，避免整行调试输出带出正文
+impl std::fmt::Debug for UsageListRecord {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("UsageListRecord")
+            .field("id", &self.id)
+            .field("outcome", &self.outcome)
+            .finish_non_exhaustive()
+    }
 }
 
 /// 受控请求详情中的上游错误字段，不参与错误分类或普通日志输出

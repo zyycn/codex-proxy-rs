@@ -263,6 +263,8 @@ pub(crate) fn usage_list_record_view(
         upstream_status_code: record.upstream_status_code,
         error_code: record.error_code,
         error_message: record.error_message,
+        upstream_error_message: record.upstream_error_message,
+        retry_after_ms: record.retry_after_ms,
         error_kind: record.error_kind,
         websocket_close_code: record.websocket_close_code,
         continuation_unavailable_reason: record.continuation_unavailable_reason,

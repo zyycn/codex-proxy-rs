@@ -12,7 +12,7 @@ const props = defineProps<{ record: UsageRecordDetail }>()
 const { t } = useI18n({ useScope: 'global' })
 const origin = computed(() => usageErrorOrigin(props.record))
 const title = computed(() => usageErrorTitle(props.record))
-const errorMessage = computed(() => usageErrorMessage(props.record, props.record.message, props.record.upstreamError))
+const errorMessage = computed(() => usageErrorMessage(props.record, props.record.message, props.record.upstreamError?.message || props.record.upstreamError?.closeReason))
 const errorItems = computed(() => [
   { label: 'Code', value: props.record.upstreamError?.code ?? props.record.errorCode },
   { label: 'Type', value: props.record.upstreamError?.errorType },

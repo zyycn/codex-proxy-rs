@@ -92,6 +92,8 @@ pub struct UsageListRecordView {
     pub upstream_status_code: Option<u16>,
     pub error_code: Option<String>,
     pub error_message: Option<String>,
+    pub upstream_error_message: Option<String>,
+    pub retry_after_ms: Option<u64>,
     pub error_kind: Option<String>,
     pub websocket_close_code: Option<u16>,
     pub continuation_unavailable_reason: Option<String>,

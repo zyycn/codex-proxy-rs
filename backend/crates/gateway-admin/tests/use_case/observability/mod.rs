@@ -454,6 +454,8 @@ fn total_record(
         platform_icon: None,
         provider_account_upstream_peer: None,
         has_upstream_error: false,
+        upstream_error_message: None,
+        retry_after_ms: None,
         error_code: None,
         error_message: None,
         error_kind: None,

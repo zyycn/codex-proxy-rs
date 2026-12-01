@@ -69,11 +69,10 @@ function gatewayErrorMessage(kind: string | null, message: string | null) {
 export function usageErrorMessage(
   record: Pick<UsageRecord, 'errorKind' | 'logicalOutcome'>,
   message: string | null,
-  upstream?: UsageRecord['upstreamError'],
+  upstreamMessage: string | null | undefined,
 ) {
-  const original = upstream?.message || upstream?.closeReason
-  if (original)
-    return original
+  if (upstreamMessage)
+    return upstreamMessage
   const saved = message?.trim()
   return saved && saved !== record.logicalOutcome
     ? gatewayErrorMessage(record.errorKind, saved.replace(/^OpenAI upstream failure: /, ''))

@@ -3148,7 +3148,8 @@ Client Key 的频率、并发和费用预算限制分别为 `key_rate_limited`�
 或 WS 关闭帧的 `closeReason`、`lastEventType`；不重新分类错误，也不包含原始请求、任意响应头或本地原因链。
 缺失、非 JSON 或未识别的结构返回 `null`，完整受控诊断通过诊断包获取。
 详情的 `message` 是网关摘要，不等同于上游 `upstreamError.message`；
-`retryAfterMs` 是已记录的重试等待毫秒数，未记录时为 `null`
+列表的 `upstreamErrorMessage` 优先取上游消息，其次取 WS 关闭原因，两者缺失时为 `null`。
+列表与详情的 `retryAfterMs` 是已记录的重试等待毫秒数，未记录时为 `null`
 
 详情 `attempts[].downstreamCommitted` 为 `true` 时表示已开始客户端响应，为 `false` 时表示未开始。
 中间尝试的运维事件未保存交付边界，返回 `null`；不能据此推断客户端尚未收到响应

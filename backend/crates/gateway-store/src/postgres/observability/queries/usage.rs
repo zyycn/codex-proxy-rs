@@ -130,7 +130,7 @@ pub(crate) fn push_usage_filter(
 pub(crate) const USAGE_LIST_RECORD_SELECT: &str =
     "select mr.id, mr.outcome, mr.provider_error_code as error_code, mr.error_message, mr.client_status_code, mr.client_api_key_name_snapshot as client_api_key_name, mr.endpoint, mr.client_transport, mr.requested_model_id,
             mr.error_kind, mr.upstream_status_code,
-            facts.has_upstream_error, facts.websocket_close_code,
+            facts.has_upstream_error, facts.websocket_close_code, facts.upstream_error_message, mr.retry_after_ms,
             mr.continuation_unavailable_reason, mr.upstream_connection_exit_reason,
             (mr.recovery_request_id is not null and mr.recovered_at is not null) as recovered,
             mr.provider_kind, mr.provider_account_ref,
@@ -166,6 +166,13 @@ const SAVED_ERROR_FACTS: &str = "(select exists (
               ) as field(value)
               where jsonb_typeof(field.value) = 'string' and field.value <> '\"\"'::jsonb
             ) as has_upstream_error,
+            coalesce(
+              case when jsonb_typeof(saved_error.body -> 'message') = 'string'
+                then nullif(saved_error.body ->> 'message', '') end,
+              case when saved_upstream.body ->> 'type' = 'websocket.close'
+                and jsonb_typeof(saved_upstream.body -> 'reason') = 'string'
+                then nullif(saved_upstream.body ->> 'reason', '') end
+            ) as upstream_error_message,
             case when saved_upstream.body ->> 'type' = 'websocket.close'
               and jsonb_typeof(saved_upstream.body -> 'code') = 'number'
               and (saved_upstream.body ->> 'code') ~ '^[0-9]{1,5}$'
