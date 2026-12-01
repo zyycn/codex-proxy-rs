@@ -1169,6 +1169,7 @@ pub struct DiagnosticsObservation {
 pub struct DiagnosticObservation {
     pub key: String,
     pub name: String,
+    pub account_email: Option<String>,
     pub providers: Vec<String>,
     pub platform_icon: Option<String>,
     pub account_authentication_kind: Option<String>,
@@ -1647,6 +1648,7 @@ pub struct DiagnosticsItem {
     pub platform_icon: Option<String>,
     pub key: String,
     pub name: String,
+    pub account_email: Option<String>,
     pub account_authentication_kind: Option<String>,
     pub account_plan_type: Option<String>,
     /// 仅账号维度补充当前互联识别结果

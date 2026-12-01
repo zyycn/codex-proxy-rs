@@ -379,6 +379,7 @@ impl ObservabilityService for DefaultObservabilityService {
                     account_upstream_peer: peers.get(&item.key).copied(),
                     key: item.key,
                     name: item.name,
+                    account_email: item.account_email,
                     account_authentication_kind: item.account_authentication_kind,
                     account_plan_type_display: self.historical_plan_display(
                         item.account_plan_type_display,

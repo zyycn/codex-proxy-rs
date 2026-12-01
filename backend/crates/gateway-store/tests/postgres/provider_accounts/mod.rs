@@ -715,14 +715,18 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
     let now = Utc::now();
 
     let mut alpha = account("acct_alpha", "user-alpha");
+    alpha.name = "Zulu".to_owned();
     alpha.email = Some("alpha@example.invalid".to_owned());
     let mut beta = account("acct_beta", "user-beta");
     beta.provider_kind = "xai".to_owned();
+    beta.name = "Team".to_owned();
     beta.email = Some("beta@example.invalid".to_owned());
     beta.credential_state = CredentialState::Banned;
     let mut charlie = account("acct_charlie", "user-charlie");
+    charlie.name = "Team".to_owned();
     charlie.email = Some("charlie@example.invalid".to_owned());
     let mut invalid = account("acct_invalid", "user-invalid");
+    invalid.name = " ".to_owned();
     invalid.email = Some("invalid@example.invalid".to_owned());
     invalid.credential_state = CredentialState::Invalid;
     let mut disabled = account("acct_disabled", "user-disabled");
@@ -848,6 +852,33 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
             .map(|item| item.account.id.as_str())
             .collect::<Vec<_>>(),
         ["acct_charlie", "acct_beta"]
+    );
+
+    let name_page = store
+        .list_accounts(
+            AccountListQuery {
+                page: 1,
+                page_size: PageSize::new(4).expect("page size"),
+                provider_kind: None,
+                group_filter: None,
+                search: None,
+                status: None,
+                sort: Some(AccountSort {
+                    field: AccountSortField::Name,
+                    direction: SortDirection::Desc,
+                }),
+            },
+            Default::default(),
+        )
+        .await
+        .expect("sort accounts by display name");
+    assert_eq!(
+        name_page
+            .items
+            .iter()
+            .map(|item| item.account.id.as_str())
+            .collect::<Vec<_>>(),
+        ["acct_alpha", "acct_charlie", "acct_beta", "acct_invalid"]
     );
 
     let last_used_page = store

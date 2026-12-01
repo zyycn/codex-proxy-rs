@@ -35,7 +35,7 @@ export const accountColumns = computed(() => (defineTableColumns<Account>([
     label: t('accounts.account'),
     kind: 'identity',
     size: '2xl',
-    sortable: 'email',
+    sortable: 'name',
   },
   {
     key: 'provider',

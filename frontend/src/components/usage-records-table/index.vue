@@ -7,10 +7,8 @@ import { ZTable } from '@codex-proxy/ui'
 import { useI18n } from 'vue-i18n'
 import AccountPlanBadge from '@/components/account-plan-badge/index.vue'
 import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
-import {
-  usageAccountText,
-  usageUserAgent,
-} from './presenter'
+import { usageUserAgent } from './presenter'
+import UsageAccountCell from './UsageAccountCell.vue'
 import UsageBillingCell from './UsageBillingCell.vue'
 import UsageClientIpCell from './UsageClientIpCell.vue'
 import UsageErrorCell from './UsageErrorCell.vue'
@@ -63,11 +61,7 @@ const { t } = useI18n({ useScope: 'global' })
     </template>
 
     <template #accountEmail="{ row }">
-      <span
-        class="block max-w-full truncate font-mono text-z-sm leading-none font-bold text-z-text"
-      >
-        {{ usageAccountText(row) }}
-      </span>
+      <UsageAccountCell :record="row" />
       <span
         v-if="row.accountNotes?.trim()"
         class="mt-1 block max-w-full truncate text-z-xs font-emphasis text-z-text-quaternary"

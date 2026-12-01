@@ -387,6 +387,7 @@ export interface UsageDiagnosticItem {
   platformIcon: string | null
   key: string
   name: string
+  accountEmail: string | null
   authenticationKind: string | null
   accountPlanType: string | null
   accountPlanTypeDisplay: string | null
