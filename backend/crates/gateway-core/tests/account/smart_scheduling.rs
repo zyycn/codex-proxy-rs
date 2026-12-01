@@ -432,11 +432,11 @@ fn missing_expired_and_duplicate_periods_do_not_inflate_reset_score() {
 }
 
 #[test]
-fn smart_spreads_near_best_candidates_by_recent_load_when_load_weight_is_enabled() {
+fn smart_prefers_recently_idle_accounts_and_disables_recent_load_with_zero_weight() {
     let candidates = (0..130)
         .map(|index| {
             let mut candidate = candidate_with_concurrency(&format!("acct_{index:03}"), 0, 8);
-            candidate.signals.recent_requests = index;
+            candidate.signals.recent_requests = index / 2;
             candidate
         })
         .collect::<Vec<_>>();
@@ -464,7 +464,7 @@ fn smart_spreads_near_best_candidates_by_recent_load_when_load_weight_is_enabled
 }
 
 #[test]
-fn recent_load_respects_affinity_weight_capacity_and_the_near_best_score_boundary() {
+fn recent_load_respects_affinity_weight_capacity_and_configured_quota_weight() {
     let mut candidates = [
         candidate_with_concurrency("acct_busy", 0, 8),
         candidate_with_concurrency("acct_idle", 0, 8),
@@ -526,4 +526,93 @@ fn recent_load_respects_affinity_weight_capacity_and_the_near_best_score_boundar
             .as_str(),
         "acct_busy"
     );
+}
+
+#[test]
+fn recent_model_load_competes_with_quota_and_cross_model_concurrency_before_score_filtering() {
+    for weights in [
+        [1.0, 0.1, 1.0, 0.0, 0.0, 0.0],
+        [1.0, 0.8, 1.0, 0.5, 0.0, 0.0],
+    ] {
+        for limit in [6, 8] {
+            for (hot_requests, cool_requests, cool_in_flight, cool_quota) in [
+                (18, 0, 0, 9_000),
+                (18, 0, 0, 7_000),
+                (18, 0, 1, 10_000),
+                (16, 4, 1, 9_000),
+                (27, 3, 1, 7_000),
+            ] {
+                let mut candidates = [
+                    candidate_with_concurrency("acct_hot", 0, limit),
+                    candidate_with_concurrency("acct_cool", cool_in_flight, limit),
+                ];
+                candidates[0].signals.quota_remaining_rank = Some(10_000);
+                candidates[0].signals.recent_requests = hot_requests;
+                candidates[1].signals.quota_remaining_rank = Some(cool_quota);
+                candidates[1].signals.recent_requests = cool_requests;
+                let mut context = context(RotationStrategy::Smart);
+                context.policy = context
+                    .policy
+                    .with_smart_scheduling(SmartSchedulingConfig::new(weights).unwrap());
+                let selected = AccountSelector.select(&candidates, &context).unwrap();
+                assert_eq!(selected.candidate().account.id().as_str(), "acct_cool");
+
+                let trace = gateway_core::diagnostics::TraceContext::new("req_recent_score");
+                trace.account_selection(&candidates, &context, Some(&selected));
+                let snapshot = trace.snapshot().unwrap();
+                let scores = &snapshot["events"][0]["data"]["candidates"];
+                assert!(
+                    scores[0]["smartScore"].as_f64().unwrap()
+                        > scores[1]["smartScore"].as_f64().unwrap()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn recent_heat_does_not_dilute_concurrency_pressure_or_require_nonnegative_load_scores() {
+    let mut candidates = [
+        candidate_with_concurrency("acct_busy", 5, 6),
+        candidate_with_concurrency("acct_idle", 4, 6),
+    ];
+    candidates[0].signals.quota_remaining_rank = Some(10_000);
+    candidates[1].signals.quota_remaining_rank = Some(9_000);
+    for candidate in &mut candidates {
+        candidate.signals.recent_requests = 30;
+    }
+    let mut context = context(RotationStrategy::Smart);
+    for quota_weight in [0.0, 0.8] {
+        context.policy = context.policy.with_smart_scheduling(
+            SmartSchedulingConfig::new([1.0, quota_weight, 0.0, 0.0, 0.0, 0.0]).unwrap(),
+        );
+        let selected = AccountSelector.select(&candidates, &context).unwrap();
+        assert_eq!(selected.candidate().account.id().as_str(), "acct_idle");
+        if quota_weight == 0.0 {
+            let trace = gateway_core::diagnostics::TraceContext::new("req_negative_load");
+            trace.account_selection(&candidates, &context, Some(&selected));
+            assert!(
+                trace.snapshot().unwrap()["events"][0]["data"]["candidates"][0]["smartScore"]
+                    .as_f64()
+                    .unwrap()
+                    < 0.0
+            );
+        }
+    }
+}
+
+#[test]
+fn recent_load_remains_effective_without_a_concurrency_limit() {
+    let mut candidates = [
+        super::candidate("acct_hot", 0, None),
+        super::candidate("acct_cool", 1, None),
+    ];
+    candidates[0].signals.recent_requests = u64::MAX;
+    let mut context = context(RotationStrategy::Smart);
+    context.policy = gateway_core::account::AccountSelectionPolicy::new(
+        RotationStrategy::Smart,
+        gateway_core::account::AccountConcurrency::new(0),
+    );
+    let selected = AccountSelector.select(&candidates, &context).unwrap();
+    assert_eq!(selected.candidate().account.id().as_str(), "acct_cool");
 }

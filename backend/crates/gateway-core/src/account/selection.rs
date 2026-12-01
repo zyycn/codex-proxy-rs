@@ -1053,6 +1053,8 @@ impl AccountSelector {
 
 // 首输出 10 秒时延迟得分减半；固定尺度不随其他候选账号变化
 const SMART_LATENCY_HALF_SCORE_MS: f64 = 10_000.0;
+// 最近一分钟 10 次请求对应 0.5 的近期负载压力，固定尺度不代表上游 RPM 限额
+const SMART_RECENT_REQUEST_HALF_LOAD: f64 = 10.0;
 
 fn capacity_utilization(candidate: &AccountCandidate, context: &AccountSelectionContext) -> f64 {
     context
@@ -1078,16 +1080,6 @@ fn select_smart_candidate<'a>(
     ranked.retain(|(_, score)| {
         best_score - score <= context.policy.smart_scheduling().score_tolerance()
     });
-    // 只在近似最优集合内比较近期负载，保留其它评分维度的取舍
-    if context.policy.smart_scheduling().weights()[0] > 0.0 {
-        let least_recent = ranked
-            .iter()
-            .map(|(candidate, _)| candidate.signals.recent_requests)
-            .min()?;
-        ranked.retain(|(candidate, _)| {
-            candidate.signals.recent_requests <= least_recent.saturating_add(1)
-        });
-    }
     // 轮换顺序保持稳定，避免分数轻微交错与 cursor 同步后仍反复命中同一账号
     ranked.sort_unstable_by(|(left, _), (right, _)| left.account.id().cmp(right.account.id()));
     let index = (context.round_robin_cursor % ranked.len() as u64) as usize;
@@ -1097,7 +1089,10 @@ fn select_smart_candidate<'a>(
 pub(crate) fn smart_score(candidate: &AccountCandidate, context: &AccountSelectionContext) -> f64 {
     let config = context.policy.smart_scheduling();
     let now = context.now;
-    let load = 1.0 - capacity_utilization(candidate, context).clamp(0.0, 1.0);
+    // 两类压力独立扣分，近期热度不能稀释当前并发占用的代价
+    let recent_requests = candidate.signals.recent_requests as f64;
+    let recent_load = recent_requests / (SMART_RECENT_REQUEST_HALF_LOAD + recent_requests);
+    let load = 1.0 - capacity_utilization(candidate, context).clamp(0.0, 1.0) - recent_load;
     let quota = candidate
         .signals
         .quota_remaining_rank
