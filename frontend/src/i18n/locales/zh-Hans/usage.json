@@ -257,6 +257,8 @@
     "error": {
       "noDetails": "未记录具体错误消息",
       "noAvailableProvider": "此请求没有可用的上游服务",
+      "processInterrupted": "网关未记录到请求结束",
+      "requestTrackingLost": "网关已失去对这次请求的跟踪，最终结果未知",
       "requestLimited": "请求受限",
       "upstreamCapacityUnavailable": "上游模型容量不足",
       "upstreamConnectionClosed": "上游连接已关闭",
@@ -273,6 +275,7 @@
       "responseId": "响应 ID",
       "clientKeyId": "API密钥 ID",
       "errorCode": "错误码",
+      "errorMessage": "错误信息",
       "failureClassification": "失败分类",
       "duration": "耗时",
       "triggerMode": "触发方式",

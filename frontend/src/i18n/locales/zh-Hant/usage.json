@@ -257,6 +257,8 @@
     "error": {
       "noDetails": "未記錄具體錯誤消息",
       "noAvailableProvider": "此請求沒有可用的上游服務",
+      "processInterrupted": "閘道未記錄到請求結束",
+      "requestTrackingLost": "閘道已失去對這次請求的追蹤，最終結果未知",
       "requestLimited": "請求受限",
       "upstreamCapacityUnavailable": "上游模型容量不足",
       "upstreamConnectionClosed": "上游連線已關閉",
@@ -273,6 +275,7 @@
       "responseId": "響應 ID",
       "clientKeyId": "API密鑰 ID",
       "errorCode": "錯誤碼",
+      "errorMessage": "錯誤訊息",
       "failureClassification": "失敗分類",
       "duration": "耗時",
       "triggerMode": "觸發方式",

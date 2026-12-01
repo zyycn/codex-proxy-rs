@@ -1,10 +1,13 @@
 <script setup lang="ts">
-import type { UsageListRecord } from '@/api'
+import type { UsageListRecord, UsageRecord } from '@/api'
 import { ZPopover, ZScrollbar } from '@codex-proxy/ui'
 import { CheckCheck, CircleHelp, Network, Server, Unplug } from '@lucide/vue'
-import { computed } from 'vue'
+import { computed, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { usageErrorOrigin, usageErrorSummary, usageErrorTitle } from './errors'
+import { getUsageRecordDetail } from '@/api'
+import { useRequestState } from '@/composables/useRequestState'
+import { formatDuration } from '@/utils/format'
+import { usageErrorMessage, usageErrorOrigin, usageErrorSummary, usageErrorTitle } from './errors'
 
 const props = defineProps<{ record: UsageListRecord }>()
 
@@ -16,11 +19,42 @@ const originIcons = {
 }
 
 const { t } = useI18n({ useScope: 'global' })
-const code = computed(() => props.record.errorCode || props.record.errorKind)
 const errorType = computed(() => props.record.errorKind || props.record.errorCode)
 const origin = computed(() => usageErrorOrigin(props.record))
 const outcome = computed(() => usageErrorTitle(props.record))
 const summary = computed(() => usageErrorSummary(props.record))
+
+const popoverOpen = shallowRef(false)
+const detail = shallowRef<Pick<UsageRecord, 'message' | 'upstreamError' | 'retryAfterMs'> | null>(null)
+const request = useRequestState()
+const message = computed(() => usageErrorMessage(props.record, detail.value?.message ?? props.record.errorMessage, detail.value?.upstreamError))
+
+watch([
+  popoverOpen,
+  () => props.record,
+], async ([open, record], [, previous]) => {
+  if (record !== previous)
+    detail.value = null
+  if (!open) {
+    request.invalidate()
+    return
+  }
+  if (detail.value)
+    return
+
+  const sequence = request.start()
+  try {
+    const { message, upstreamError, retryAfterMs } = await getUsageRecordDetail({ id: record.id }, { signal: request.signal, silent: true })
+    if (request.isCurrent(sequence))
+      detail.value = { message, upstreamError, retryAfterMs }
+  }
+  catch (cause) {
+    request.fail(sequence, cause)
+  }
+  finally {
+    request.finish(sequence)
+  }
+})
 </script>
 
 <template>
@@ -47,7 +81,7 @@ const summary = computed(() => usageErrorSummary(props.record))
         <CheckCheck class="size-4" :stroke-width="2.25" aria-hidden="true" />
       </span>
     </div>
-    <ZPopover class="mt-1 flex!" trigger="hover-click" placement="top-start" role="tooltip">
+    <ZPopover v-model="popoverOpen" class="mt-1 flex!" trigger="hover-click" placement="top-start" role="tooltip">
       <template #reference="{ id, open }">
         <button
           type="button"
@@ -65,14 +99,21 @@ const summary = computed(() => usageErrorSummary(props.record))
       </template>
       <ZScrollbar class="w-max max-w-[min(26rem,calc(100vw-2rem))]" max-height="min(18rem, 60dvh)">
         <div class="grid gap-1 px-3 py-2 text-z-sm leading-relaxed whitespace-pre-wrap select-text wrap-anywhere" translate="no">
-          <code v-if="code" class="font-mono font-emphasis">{{ code }}</code>
-          <span v-if="record.errorKind && record.errorKind !== code">
-            {{ t('usage.error.failureClassification') }} · <code>{{ record.errorKind }}</code>
+          <span v-if="record.errorKind">
+            {{ t('usage.error.failureClassification') }} · <code class="font-emphasis">{{ record.errorKind }}</code>
+          </span>
+          <span v-if="record.errorCode && record.errorCode !== record.errorKind">
+            {{ t('usage.error.errorCode') }} · <code>{{ record.errorCode }}</code>
           </span>
           <span v-if="record.websocketCloseCode != null">
             {{ t('usage.error.websocketCloseCode') }} · <code>{{ record.websocketCloseCode }}</code>
           </span>
-          <span>{{ record.errorMessage || t('usage.error.noDetails') }}</span>
+          <span v-if="detail?.retryAfterMs != null">
+            {{ t('usage.error.retryAfter') }} · <code>{{ formatDuration(detail.retryAfterMs) }}</code>
+          </span>
+          <span v-if="request.loading.value" role="status" class="text-z-xs text-z-text-secondary">{{ t('usage.request.loadingDetails') }}</span>
+          <span v-else-if="request.error.value" role="status" class="text-z-xs text-z-text-secondary">{{ request.error.value }}</span>
+          <span>{{ t('usage.error.errorMessage') }} · {{ message }}</span>
         </div>
       </ZScrollbar>
     </ZPopover>

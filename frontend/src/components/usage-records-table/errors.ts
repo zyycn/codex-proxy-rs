@@ -1,4 +1,4 @@
-import type { UsageErrorFacts, UsageListRecord } from '@/api'
+import type { UsageErrorFacts, UsageListRecord, UsageRecord } from '@/api'
 import { t } from '@/i18n'
 
 export type UsageErrorRecord = UsageErrorFacts & {
@@ -56,6 +56,30 @@ export function usageSendStateText(state: string) {
   }
 }
 
+function gatewayErrorMessage(kind: string | null, message: string | null) {
+  if (kind === 'process_interrupted') {
+    if (message === 'request did not reach a terminal state')
+      return t('usage.error.processInterrupted')
+    if (message === 'request recovery lease is missing')
+      return t('usage.error.requestTrackingLost')
+  }
+  return message
+}
+
+export function usageErrorMessage(
+  record: Pick<UsageRecord, 'errorKind' | 'logicalOutcome'>,
+  message: string | null,
+  upstream?: UsageRecord['upstreamError'],
+) {
+  const original = upstream?.message || upstream?.closeReason
+  if (original)
+    return original
+  const saved = message?.trim()
+  return saved && saved !== record.logicalOutcome
+    ? gatewayErrorMessage(record.errorKind, saved.replace(/^OpenAI upstream failure: /, ''))
+    : t('usage.error.noDetails')
+}
+
 export function usageErrorSummary(record: UsageListRecord): string {
   const reason = usageErrorReason(record.errorKind) || usageErrorReason(record.errorCode)
   if (reason)
@@ -71,7 +95,7 @@ export function usageErrorSummary(record: UsageListRecord): string {
   if (record.errorKind === 'upstream_unavailable' && upstreamClosed)
     return t('usage.error.upstreamConnectionClosed')
 
-  return record.errorMessage || record.errorCode || record.errorKind
+  return gatewayErrorMessage(record.errorKind, record.errorMessage) || record.errorCode || record.errorKind
     || (record.websocketCloseCode != null
       ? `WS ${record.websocketCloseCode}`
       : t('usage.error.noDetails'))

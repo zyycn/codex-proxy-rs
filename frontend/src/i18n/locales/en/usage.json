@@ -257,6 +257,8 @@
     "error": {
       "noDetails": "No detailed error message was recorded",
       "noAvailableProvider": "No upstream provider is available for this request.",
+      "processInterrupted": "The gateway did not record how the request ended",
+      "requestTrackingLost": "The gateway lost track of the request before its outcome was recorded",
       "requestLimited": "Request limited",
       "upstreamCapacityUnavailable": "Upstream model is at capacity",
       "upstreamConnectionClosed": "Upstream connection closed",
@@ -273,6 +275,7 @@
       "responseId": "Response ID",
       "clientKeyId": "Client key ID",
       "errorCode": "Error code",
+      "errorMessage": "Error message",
       "failureClassification": "Failure classification",
       "duration": "Duration",
       "triggerMode": "Trigger mode",

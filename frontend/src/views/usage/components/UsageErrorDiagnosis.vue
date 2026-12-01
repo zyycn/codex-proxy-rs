@@ -2,7 +2,7 @@
 import type { UsageRecordDetail } from '@/api'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { usageErrorOrigin, usageErrorTitle } from '@/components/usage-records-table/errors'
+import { usageErrorMessage, usageErrorOrigin, usageErrorTitle } from '@/components/usage-records-table/errors'
 import { usageTransportType } from '@/components/usage-records-table/presenter'
 import { formatDuration } from '@/utils/format'
 import UsageDetailFieldGrid from './UsageDetailFieldGrid.vue'
@@ -12,15 +12,7 @@ const props = defineProps<{ record: UsageRecordDetail }>()
 const { t } = useI18n({ useScope: 'global' })
 const origin = computed(() => usageErrorOrigin(props.record))
 const title = computed(() => usageErrorTitle(props.record))
-const errorMessage = computed(() => {
-  const upstream = props.record.upstreamError
-  if (upstream?.message || upstream?.closeReason)
-    return upstream.message || upstream.closeReason
-  const message = props.record.message.trim()
-  return message && message !== props.record.logicalOutcome
-    ? message.replace(/^OpenAI upstream failure: /, '')
-    : t('usage.error.noDetails')
-})
+const errorMessage = computed(() => usageErrorMessage(props.record, props.record.message, props.record.upstreamError))
 const errorItems = computed(() => [
   { label: 'Code', value: props.record.upstreamError?.code ?? props.record.errorCode },
   { label: 'Type', value: props.record.upstreamError?.errorType },
