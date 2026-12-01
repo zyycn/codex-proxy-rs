@@ -2214,14 +2214,13 @@ async fn streaming_upstream_wire_failure_should_not_be_rewritten_as_a_gateway_er
 
 #[tokio::test]
 async fn streaming_upstream_error_event_should_be_translated_to_response_failed_for_sse() {
-    for (error_type, code, client_code, kind, client_status, keeps_retry_after) in [
+    for (error_type, code, client_code, kind, client_status) in [
         (
             "service_unavailable_error",
             "server_is_overloaded",
             "server_error",
             ProviderErrorKind::UpstreamCapacityUnavailable,
             503,
-            false,
         ),
         (
             "rate_limit_error",
@@ -2229,7 +2228,6 @@ async fn streaming_upstream_error_event_should_be_translated_to_response_failed_
             "turn_rate_limit_exceeded",
             ProviderErrorKind::RateLimited,
             429,
-            true,
         ),
     ] {
         let trace = Arc::new(Trace::default());
@@ -2306,16 +2304,17 @@ async fn streaming_upstream_error_event_should_be_translated_to_response_failed_
             .find(|event| event.event.as_deref() == Some("response.failed"))
             .expect("translated response.failed event");
         let failed: Value = serde_json::from_str(&failed.data).expect("response.failed JSON");
-        let mut expected = json!({
+        let expected = json!({
             "type": "response.failed",
             "status": client_status,
-            "headers": {"x-request-id": "req_test"},
+            "headers": {"Retry-After": "24", "retry-after-ms": "24000", "x-request-id": "req_test"},
             "response": {
                 "id": "resp_test",
                 "model": "public-model",
                 "status": "failed",
                 "error": {
                     "type": error_type,
+                    "headers": {"retry-after": "24", "retry-after-ms": "24000"},
                     "code": client_code,
                     "message": "Our servers are currently overloaded. Please try again later.",
                     "param": null,
@@ -2326,11 +2325,6 @@ async fn streaming_upstream_error_event_should_be_translated_to_response_failed_
             "sequence_number": 2,
             "future_event_field": {"keep": true}
         });
-        if keeps_retry_after {
-            expected["headers"]["Retry-After"] = json!("24");
-            expected["headers"]["retry-after-ms"] = json!("24000");
-            expected["response"]["error"]["headers"] = json!({"retry-after": "24"});
-        }
 
         assert_eq!(
             (
@@ -2347,11 +2341,22 @@ async fn streaming_upstream_error_event_should_be_translated_to_response_failed_
 
 #[tokio::test]
 async fn streaming_capacity_error_after_commit_offers_client_retry() {
-    for code in ["server_is_overloaded", "slow_down"] {
+    for (code, expected) in [
+        ("server_is_overloaded", "server_error"),
+        ("slow_down", "server_error"),
+        ("previous_response_not_found", "previous_response_not_found"),
+    ] {
         let trace = Arc::new(Trace::default());
         let error = ProviderError::new(
             ProviderErrorKind::UpstreamCapacityUnavailable,
             UpstreamSendState::Sent,
+        )
+        .with_client_visible_upstream_response(
+            ClientVisibleUpstreamResponse::new(400, None, Bytes::new()).with_headers(vec![
+                ProviderResponseHeader::new("Retry-After", Bytes::from_static(b"309")),
+                ProviderResponseHeader::new("retry-after-ms", Bytes::from_static(b"309001")),
+                ProviderResponseHeader::new("x-unrelated", Bytes::from_static(b"omit")),
+            ]),
         )
         .with_client_visible_upstream_error(ClientVisibleUpstreamError::new(
             "busy",
@@ -2377,7 +2382,11 @@ async fn streaming_capacity_error_after_commit_offers_client_retry() {
             .find(|event| event.event.as_deref() == Some("response.failed"))
             .expect("failed event");
         let failed: Value = serde_json::from_str(&failed.data).expect("JSON");
-        assert_eq!(failed["response"]["error"]["code"], "server_error");
+        assert_eq!(failed["response"]["error"]["code"], expected);
+        assert_eq!(
+            failed["response"]["error"]["headers"],
+            json!({"retry-after": "309", "retry-after-ms": "309001"})
+        );
         assert_eq!(failed["response"]["error"]["message"], "busy");
         assert_eq!(text.matches("event: response.failed").count(), 1);
         assert!(text.ends_with("data: [DONE]\n\n"));

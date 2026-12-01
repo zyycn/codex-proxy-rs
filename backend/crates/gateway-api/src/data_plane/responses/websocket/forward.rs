@@ -575,7 +575,10 @@ impl WebSocketExecutionBody {
                 Ok(Some(delivery)) => delivery,
                 Ok(None) => return Err(MiddlewareError::InvalidState),
                 Err(error) if self.committed => {
-                    self.push_gateway_error(gateway_error_from_engine(&error));
+                    self.push_gateway_error(
+                        gateway_error_from_engine(&error),
+                        crate::data_plane::error::capacity_retry_headers(&error),
+                    );
                     continue;
                 }
                 Err(error) => return Err(MiddlewareError::Engine(error)),
@@ -635,7 +638,11 @@ impl WebSocketExecutionBody {
         Ok(())
     }
 
-    fn push_gateway_error(&mut self, error: GatewayError) {
+    fn push_gateway_error(
+        &mut self,
+        error: GatewayError,
+        headers: serde_json::Map<String, serde_json::Value>,
+    ) {
         let (status, default_type, default_code) = gateway_error_contract(error.kind());
         self.pending.push_back(MiddlewareFrame::new(
             Bytes::from(
@@ -646,7 +653,7 @@ impl WebSocketExecutionBody {
                     error.client_message(),
                     None,
                     Some(&self.request_id),
-                    serde_json::Map::new(),
+                    headers,
                 )
                 .to_string(),
             ),

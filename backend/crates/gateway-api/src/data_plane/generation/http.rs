@@ -830,7 +830,10 @@ impl StreamingExecutionBody {
                 }
                 Ok(None) => return Err(invalid_execution_stream()),
                 Err(error) if self.committed => {
-                    self.push_stream_error(gateway_error_from_engine(&error));
+                    self.push_stream_error(
+                        gateway_error_from_engine(&error),
+                        crate::data_plane::error::capacity_retry_headers(&error),
+                    );
                     continue;
                 }
                 Err(error) => return Err(MiddlewareError::Engine(error)),
@@ -893,9 +896,13 @@ impl StreamingExecutionBody {
         }
     }
 
-    fn push_stream_error(&mut self, error: GatewayError) {
+    fn push_stream_error(
+        &mut self,
+        error: GatewayError,
+        headers: serde_json::Map<String, serde_json::Value>,
+    ) {
         self.pending.push_back(MiddlewareFrame::new(
-            self.encoder.error_frame(&error),
+            self.encoder.error_frame(&error, headers),
             MiddlewareFraming::SseEvent,
             false,
         ));
@@ -935,7 +942,7 @@ impl MiddlewareBody for StreamingExecutionBody {
                         "Gateway response stream could not be delivered.",
                     ),
                 };
-                self.push_stream_error(error);
+                self.push_stream_error(error, Default::default());
             }
             Ok(self.pending.pop_front())
         })
@@ -972,7 +979,7 @@ impl MiddlewareBody for StreamingExecutionBody {
                                 "The Chat response could not be finalized.",
                             ),
                         };
-                        self.push_stream_error(error);
+                        self.push_stream_error(error, Default::default());
                     }
                 }
             }

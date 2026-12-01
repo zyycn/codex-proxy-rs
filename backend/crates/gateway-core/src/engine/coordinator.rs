@@ -1480,7 +1480,7 @@ where
             && let Some(original) = self.last_retryable_failure.take()
         {
             // 迁移只改变客户端恢复指令；失败分类、发送事实与运维正文仍属于原请求
-            error = original.with_client_recovery_from(error);
+            error = original.with_client_recovery_from(error, &self.last_retryable_failure_events);
             self.last_retryable_failure_events.clear();
         }
         let kind = error.kind();

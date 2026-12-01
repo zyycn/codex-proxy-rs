@@ -811,7 +811,7 @@ Continuation 受原请求的 Client Key、账号范围、Provider 和发送/交�
   正常 native 续接仍由连接池核对原连接及 response ID 是否可用
 - 原生续接的安全容量拒绝超过服务器建议等待上限时，Core 在换号预算内发起 `RotateForClientReplay`。
   OpenAI 仅通过既有选号器迁移会话绑定并释放租约，不发送当前增量输入；客户端收到完整历史重放指令后开启新链。
-  无替代账号时保留原失败；API 移除容量错误的客户端等待提示，诊断仍保留原始错误与建议等待
+  无替代账号时返回容量错误。两种客户端响应均保留上游的重试等待头
 - xAI 的续接状态只携带账号与 session ID；原生续接失效或进入重放阶段时返回 `ClientReplayRequired`，由客户端携带完整历史重发
 - scope 外账号与跨 Key 复用均拒绝；发送结果不明时，仅接受 Provider 明确给出的有界传输恢复意图
 

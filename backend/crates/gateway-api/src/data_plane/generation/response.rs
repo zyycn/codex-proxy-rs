@@ -6,7 +6,8 @@ use gateway_protocol::anthropic::ANTHROPIC_PROTOCOL;
 use gateway_protocol::{
     anthropic::MessagesAccumulator,
     openai::sse::{
-        DONE_SSE_FRAME, encode_sse_event_with_metadata, response_failed_sse_event_with_id,
+        DONE_SSE_FRAME, encode_sse_event, encode_sse_event_with_metadata,
+        response_failed_sse_data_with_id,
     },
 };
 use serde_json::{Value, json};
@@ -159,7 +160,11 @@ impl GenerationEncoder {
         }
     }
 
-    pub(super) fn error_frame(&self, error: &GatewayError) -> Bytes {
+    pub(super) fn error_frame(
+        &self,
+        error: &GatewayError,
+        headers: serde_json::Map<String, Value>,
+    ) -> Bytes {
         let (status, error_type, code) = gateway_error_contract(error.kind());
         match self {
             Self::Chat(_) => {
@@ -169,12 +174,21 @@ impl GenerationEncoder {
                     "message": error.client_message(),
                 }}))
             }
-            Self::Responses(encoder) => Bytes::from(response_failed_sse_event_with_id(
-                encoder.response_id(),
-                error.client_error_type().unwrap_or(error_type),
-                crate::client_error::client_error_code(error.client_error_code().unwrap_or(code)),
-                error.client_message(),
-            )),
+            Self::Responses(encoder) => {
+                let mut data = response_failed_sse_data_with_id(
+                    encoder.response_id(),
+                    error.client_error_type().unwrap_or(error_type),
+                    crate::client_error::client_error_code(
+                        error.client_error_code().unwrap_or(code),
+                    ),
+                    error.client_message(),
+                );
+                if !headers.is_empty() {
+                    data["response"]["error"]["headers"] = json!(headers);
+                    data["error"]["headers"] = Value::Object(headers);
+                }
+                Bytes::from(encode_sse_event("response.failed", &data.to_string()))
+            }
             Self::GenAi { .. } => {
                 crate::data_plane::genai::error_frame(status, error.client_message())
             }

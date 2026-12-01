@@ -2525,11 +2525,33 @@ fn native_capacity_above_wait_limit_rotates_before_requesting_client_replay() {
             .with_continuation_recovery_disposition(
                 ContinuationRecoveryDisposition::ClientReplayRequired,
             );
+        let original = if committed_prelude {
+            let event = json!({"type":"response.failed", "response":{"error":{
+                "headers":{"Retry-After":seconds.to_string(), "Retry-After-Ms":"317001", "x-private":"omit"}
+            }}});
+            original.with_atomic_client_events(vec![ProviderEvent::wire(
+                ProtocolWireEvent::json("openai", Some("response.failed".to_owned()), event)
+                    .unwrap(),
+            )])
+        } else {
+            original.with_client_visible_upstream_response(
+                ClientVisibleUpstreamResponse::new(503, None, Bytes::from(original_body.clone()))
+                    .with_headers(vec![gateway_core::event::ProviderResponseHeader::new(
+                        "Retry-After-Ms",
+                        Bytes::from_static(b"309001"),
+                    )]),
+            )
+        };
         let recovery = if replacement {
             ProviderError::new(
                 ProviderErrorKind::ContinuationRecoveryRequired,
                 UpstreamSendState::NotSent,
             )
+            .with_client_visible_upstream_response(ClientVisibleUpstreamResponse::new(
+                400,
+                None,
+                Bytes::from_static(b"{}"),
+            ))
             .with_continuation_unavailable_reason("account_rotated")
             .with_continuation_recovery_disposition(
                 ContinuationRecoveryDisposition::ClientReplayRequired,
@@ -2602,6 +2624,29 @@ fn native_capacity_above_wait_limit_rotates_before_requesting_client_replay() {
             error.continuation_unavailable_reason(),
             (replacement && expected_attempts == 2).then_some("account_rotated")
         );
+        if replacement && expected_attempts == 2 {
+            let response = error.client_visible_upstream_response().unwrap();
+            assert_eq!(response.status(), 400);
+            let headers: Vec<_> = response
+                .headers()
+                .iter()
+                .map(|header| (header.name().to_ascii_lowercase(), header.value().as_ref()))
+                .collect();
+            assert_eq!(
+                headers,
+                vec![
+                    ("retry-after".to_owned(), seconds.to_string().as_bytes()),
+                    (
+                        "retry-after-ms".to_owned(),
+                        if committed_prelude {
+                            b"317001"
+                        } else {
+                            b"309001"
+                        }
+                    ),
+                ]
+            );
+        }
         let contexts = provider.contexts.lock().unwrap();
         assert_eq!(contexts.len(), expected_attempts);
         if contexts.len() == 2 {

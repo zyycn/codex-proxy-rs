@@ -340,8 +340,8 @@ async fn initial_capacity_failure_offers_client_retry_with_upstream_correlation(
             assert_eq!(error["error"]["code"], "server_error");
             assert_eq!(error["error"]["message"], "busy");
             assert_eq!(error["headers"]["x-request-id"], "req_capacity");
-            assert!(error["headers"].get("retry-after").is_none());
-            assert!(error["headers"].get("retry-after-ms").is_none());
+            assert_eq!(error["headers"]["retry-after"], "7");
+            assert_eq!(error["headers"]["retry-after-ms"], "7000");
         }
     }
 }

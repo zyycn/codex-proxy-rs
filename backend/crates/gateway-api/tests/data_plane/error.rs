@@ -101,8 +101,8 @@ async fn capacity_errors_offer_client_retry_without_changing_upstream_facts() {
                 assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
                 if raw_response {
                     assert_eq!(response.headers()["x-request-id"], "req_capacity");
-                    assert!(!response.headers().contains_key("retry-after"));
-                    assert!(!response.headers().contains_key("retry-after-ms"));
+                    assert_eq!(response.headers()["retry-after"], "7");
+                    assert_eq!(response.headers()["retry-after-ms"], "7000");
                 }
                 let body: Value = serde_json::from_slice(
                     &to_bytes(response.into_body(), 4096)
@@ -116,7 +116,6 @@ async fn capacity_errors_offer_client_retry_without_changing_upstream_facts() {
                 if raw_response {
                     let mut expected = original.clone();
                     expected["error"]["code"] = json!("server_error");
-                    expected["error"]["headers"] = json!({"x-request-id":"req_capacity"});
                     assert_eq!(body, expected);
                 }
                 let EngineError::Provider(provider) = error else {

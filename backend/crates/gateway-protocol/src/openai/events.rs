@@ -228,12 +228,32 @@ fn retry_after_seconds_field(value: &Value) -> Option<u64> {
 
 /// 同时保留原始头值与解析秒数，供事件转换和重试观测共用官方头部规则
 pub(super) fn retry_after_header(value: &Value) -> Option<(&Value, u64)> {
+    let (value, header) = event_header(value, "retry-after")?;
+    let seconds = crate::http::parse_retry_after_seconds(header.to_str().ok()?)?;
+    Some((value, seconds))
+}
+
+/// 从客户端可见的错误事件读取指定头，嵌套错误优先于事件头
+pub fn error_event_header(event: &Value, name: &str) -> Option<http::HeaderValue> {
+    let error = event
+        .pointer("/response/error")
+        .or_else(|| event.get("error"));
+    error
+        .and_then(|error| event_header(error, name))
+        .or_else(|| event_header(event, name))
+        .map(|(_, header)| header)
+}
+
+pub(super) fn event_header<'a>(
+    value: &'a Value,
+    wanted: &str,
+) -> Option<(&'a Value, http::HeaderValue)> {
     let headers = value.get("headers")?.as_object()?;
     // 官方先按 HTTP 头值校验，再覆盖大小写不同的同名头；最后才解释重试时间
     // 合法但无法解析为时间的末项也会覆盖前值，非法头值和数组不参与覆盖
-    let (value, header) = headers
+    headers
         .iter()
-        .filter(|(name, _)| name.eq_ignore_ascii_case("retry-after"))
+        .filter(|(name, _)| name.eq_ignore_ascii_case(wanted))
         .filter_map(|(_, value)| {
             let header = match value {
                 Value::String(value) => http::HeaderValue::from_str(value).ok(),
@@ -244,9 +264,7 @@ pub(super) fn retry_after_header(value: &Value) -> Option<(&Value, u64)> {
             }?;
             Some((value, header))
         })
-        .next_back()?;
-    let seconds = crate::http::parse_retry_after_seconds(header.to_str().ok()?)?;
-    Some((value, seconds))
+        .next_back()
 }
 
 /// 判断上游错误是否携带 `x-retry-metadata: NO_MORE_RETRY`

@@ -322,9 +322,18 @@ pub fn response_failed_sse_data_from_error_event(
     let mut error = event.remove("error").filter(Value::is_object)?;
     // 官方 WS 先读错误头、再读事件头，SSE 只读 response.error.headers
     // 仅补充有效的等待建议，保留原始日期或秒数，不复制其他事件级响应头
-    if super::events::retry_after_header(&error).is_none()
-        && let Some((retry_after, _)) = super::events::retry_after_header(error_event)
-    {
+    let seconds = super::events::retry_after_header(&error)
+        .is_none()
+        .then(|| super::events::retry_after_header(error_event))
+        .flatten()
+        .map(|(value, _)| value);
+    let millis = super::events::event_header(&error, "retry-after-ms")
+        .is_none()
+        .then(|| super::events::event_header(error_event, "retry-after-ms"))
+        .flatten()
+        .map(|(value, _)| value);
+    for (name, value) in [("retry-after", seconds), ("retry-after-ms", millis)] {
+        let Some(value) = value else { continue };
         let headers = error
             .as_object_mut()?
             .entry("headers")
@@ -333,8 +342,8 @@ pub fn response_failed_sse_data_from_error_event(
             *headers = json!({});
         }
         let headers = headers.as_object_mut()?;
-        headers.retain(|name, _| !name.eq_ignore_ascii_case("retry-after"));
-        headers.insert("retry-after".to_owned(), retry_after.clone());
+        headers.retain(|key, _| !key.eq_ignore_ascii_case(name));
+        headers.insert(name.to_owned(), value.clone());
     }
     let mut response = response
         .and_then(Value::as_object)

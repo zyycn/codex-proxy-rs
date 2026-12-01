@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 pub use gateway_core::engine::execution::gateway_error_from_engine;
 
-use crate::client_error::{ProtocolErrorBody, capacity_error_for_client, is_retry_after_header};
+use crate::client_error::{ProtocolErrorBody, capacity_error_for_client};
 
 pub use crate::client_error::{
     gateway_error_contract, gateway_error_response, openai_error_response,
@@ -109,6 +109,29 @@ pub fn model_not_found_response() -> (StatusCode, Json<Value>) {
     )
 }
 
+/// 已提交的 Responses 流通过终止事件交付容量错误的等待头
+pub(crate) fn capacity_retry_headers(error: &EngineError) -> serde_json::Map<String, Value> {
+    let mut headers = serde_json::Map::new();
+    if let EngineError::Provider(provider) = error
+        && provider.kind() == ProviderErrorKind::UpstreamCapacityUnavailable
+        && let Some(response) = provider.client_visible_upstream_response()
+    {
+        for header in response.headers() {
+            if (header.name().eq_ignore_ascii_case("retry-after")
+                || header.name().eq_ignore_ascii_case("retry-after-ms"))
+                && let Ok(value) = HeaderValue::from_bytes(header.value())
+                && let Ok(value) = value.to_str()
+            {
+                headers.insert(
+                    header.name().to_ascii_lowercase(),
+                    Value::String(value.to_owned()),
+                );
+            }
+        }
+    }
+    headers
+}
+
 /// 在下游尚未提交时交付 Provider 的 HTTP 失败响应，并应用客户端容量恢复合同
 pub fn engine_error_response(error: &EngineError) -> Response {
     let capacity_unavailable = matches!(error, EngineError::Provider(error)
@@ -122,7 +145,6 @@ pub fn engine_error_response(error: &EngineError) -> Response {
         let projected = serde_json::from_slice::<Value>(upstream.body())
             .ok()
             .and_then(|body| capacity_error_for_client(&body));
-        let suppress_retry_after = capacity_unavailable || projected.is_some();
         let mut response = match projected {
             Some(body) => {
                 let mut response = Response::new(Body::from(body.to_string()));
@@ -145,9 +167,6 @@ pub fn engine_error_response(error: &EngineError) -> Response {
             response.headers_mut().insert(CONTENT_TYPE, content_type);
         }
         for header in upstream.headers() {
-            if suppress_retry_after && is_retry_after_header(header.name()) {
-                continue;
-            }
             let Ok(name) = HeaderName::from_bytes(header.name().as_bytes()) else {
                 continue;
             };
