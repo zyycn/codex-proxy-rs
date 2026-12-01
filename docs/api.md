@@ -1648,8 +1648,9 @@ OAuth 等待回调期间允许修改代理。提交时若代理已删除、停�
   `unreachable` 表示无法连接代理端点，`tunnel_failed` 表示代理隧道协商失败。
   `check_proxy` 表示本次使用代理且建连失败，不能据此判定故障在代理；无提示时为 `null`
 - `sendState` 为 `not_sent`、`sent`、`ambiguous`，非 Provider 错误为 `null`
-- `error`、`providerErrorCode`、`providerErrorType`、`upstreamStatus`、`upstreamContentType` 和
-  `upstreamBody` 是实际捕获的原始诊断字段；缺失时为 `null`，不会由本地猜测或翻译
+- `upstreamStatus` 可单独返回；`upstreamContentType` 和 `upstreamBody` 仅在有可展示的原始响应时返回
+- Antigravity 的 `providerErrorCode` 取 Google ErrorInfo 的 `reason`，`providerErrorType` 取 Google 的 `status`。
+  `error` 优先展示可安全返回的上游消息，缺失时使用网关提示。验证链接不随连接测试返回
 
 ### 后台导入任务
 

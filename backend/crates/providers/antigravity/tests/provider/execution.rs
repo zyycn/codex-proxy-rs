@@ -456,6 +456,75 @@ async fn disabled_account_probe_discovers_its_own_project_on_first_poll() {
 }
 
 #[tokio::test]
+async fn connection_probe_reports_google_rejection_without_verification_links() {
+    let details = json!([{
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "reason": "VALIDATION_REQUIRED",
+        "metadata": {"validation_error_message": "Complete SMS verification.", "validation_url": "https://accounts.example.test/verify?nonce=private"}
+    }]);
+    for (status, body, reason, message) in [
+        (401, json!({}), None, None),
+        (
+            403,
+            json!({"error":{"status":"PERMISSION_DENIED","message":"Access denied."}}),
+            None,
+            Some("Access denied."),
+        ),
+        (
+            403,
+            json!({"error":{"status":"PERMISSION_DENIED","message":"Verify your account to continue.","details":details}}),
+            Some("VALIDATION_REQUIRED"),
+            Some("Complete SMS verification."),
+        ),
+        (
+            403,
+            json!({"error":{"message":"fixture-access","details":details}}),
+            None,
+            None,
+        ),
+    ] {
+        let upstream = MockServer::start().await;
+        Mock::given(path("/v1internal:loadCodeAssist"))
+            .respond_with(ResponseTemplate::new(status).set_body_json(body))
+            .expect(1)
+            .mount(&upstream)
+            .await;
+        let fixture = Fixture::new(&upstream.uri());
+        let account = fixture
+            .store
+            .primary()
+            .loaded
+            .lock()
+            .unwrap()
+            .account
+            .id()
+            .clone();
+        let error = fixture
+            .provider
+            .clone()
+            .execute(
+                request(false),
+                diagnostic_context(AccountProbeTarget::ConnectionTest(account)),
+            )
+            .await
+            .unwrap()
+            .try_collect::<Vec<_>>()
+            .await
+            .expect_err("Google rejected the project lookup");
+        assert_eq!(error.upstream_status(), Some(status));
+        let visible = error.client_visible_upstream_error();
+        assert_eq!(visible.and_then(|e| e.code()), reason);
+        assert_eq!(visible.map(|e| e.message()), message);
+        assert_eq!(
+            visible.and_then(|e| e.error_type()),
+            message.map(|_| "PERMISSION_DENIED")
+        );
+        assert!(error.client_visible_upstream_response().is_none());
+        released(&fixture).await;
+    }
+}
+
+#[tokio::test]
 async fn recovery_probe_does_not_mutate_credentials_cooldowns_or_scheduling_feedback() {
     for (status, kind) in [
         (401, ProviderErrorKind::Unauthorized),

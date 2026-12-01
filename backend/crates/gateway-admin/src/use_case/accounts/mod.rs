@@ -1342,7 +1342,8 @@ impl AccountsService for DefaultAccountsService {
                         .map(ToOwned::to_owned);
                     let upstream_body = error
                         .upstream_response()
-                        .map(|response| String::from_utf8_lossy(response.body()).into_owned());
+                        .and_then(gateway_core::engine::probe::AccountProbeUpstreamResponse::body)
+                        .map(|body| String::from_utf8_lossy(body).into_owned());
                     let message = error.client_message().to_owned();
                     vec![AccountConnectionTestEvent::Failed {
                         source: error.source(),

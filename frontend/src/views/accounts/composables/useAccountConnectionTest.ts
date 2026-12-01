@@ -123,7 +123,16 @@ function parseConnectionTestEvent(raw: string): ConnectionTestEvent | null {
   return value as ConnectionTestEvent
 }
 
-function connectionTestFailureText(event: ConnectionTestFailureEvent) {
+function connectionTestFailureText(event: ConnectionTestFailureEvent, provider?: string) {
+  if (provider === 'antigravity' && event.source === 'upstream') {
+    if (event.upstreamStatus === 401)
+      return t('accounts.connectionTest.errors.googleCredentials')
+    if (event.upstreamStatus === 403) {
+      return event.providerErrorCode === 'VALIDATION_REQUIRED'
+        ? t('accounts.connectionTest.errors.googleVerification')
+        : t('accounts.connectionTest.errors.googleAccessDenied')
+    }
+  }
   if (event.source === 'provider' && event.sendState === 'not_sent') {
     switch (event.proxyHint) {
       case 'invalid_configuration': return t('accounts.connectionTest.errors.proxyInvalid')
@@ -394,7 +403,7 @@ export function useAccountConnectionTest(options: { reload: () => Promise<unknow
       recordConnectionTestFailure(
         `failure-${event.source || 'unknown'}`,
         connectionTestFailureLabel(event),
-        connectionTestFailureText(event),
+        connectionTestFailureText(event, testingAccount.value?.provider),
         connectionTestFailureDiagnostics(event),
         event,
       )

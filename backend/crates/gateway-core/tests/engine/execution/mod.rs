@@ -3509,8 +3509,10 @@ fn account_probe_should_not_write_to_the_persistent_execution_store() {
 #[test]
 fn probe_failures_should_be_observable_without_a_model_request_row() {
     let store = Arc::new(TrackingExecutionStore::default());
-    let providers = ProviderRegistry::new([Arc::new(FailingProvider) as Arc<dyn Provider>])
-        .expect("provider registry");
+    let providers = ProviderRegistry::new([
+        Arc::new(FailingProvider { include_body: true }) as Arc<dyn Provider>
+    ])
+    .expect("provider registry");
     let service = DefaultExecutionService::new(
         RuntimeSnapshotHandle::new(probe_snapshot()),
         store.clone(),
@@ -3547,7 +3549,9 @@ fn probe_failures_should_be_observable_without_a_model_request_row() {
     );
     assert_eq!(
         upstream.body(),
-        &Bytes::from_static(br#"{"error":{"message":"source upstream failure"}}"#),
+        Some(&Bytes::from_static(
+            br#"{"error":{"message":"source upstream failure"}}"#
+        )),
     );
     assert!(!format!("{error:?}").contains("source upstream failure"));
     assert!(!store.touched.load(Ordering::SeqCst));
@@ -3687,8 +3691,10 @@ fn probe_observation_store_failure_preserves_the_provider_error() {
         fail_probe_observation: AtomicBool::new(true),
         ..TrackingExecutionStore::default()
     });
-    let providers = ProviderRegistry::new([Arc::new(FailingProvider) as Arc<dyn Provider>])
-        .expect("provider registry");
+    let providers = ProviderRegistry::new([Arc::new(FailingProvider {
+        include_body: false,
+    }) as Arc<dyn Provider>])
+    .expect("provider registry");
     let service = DefaultExecutionService::new(
         RuntimeSnapshotHandle::new(probe_snapshot()),
         store.clone(),
@@ -3715,9 +3721,15 @@ fn probe_observation_store_failure_preserves_the_provider_error() {
     assert_eq!(error.kind(), GatewayErrorKind::UpstreamUnavailable);
     assert!(!store.touched.load(Ordering::SeqCst));
     assert!(store.probe_failures().is_empty());
+    let upstream = error.upstream_response().unwrap();
+    assert_eq!(upstream.status(), 403);
+    assert!(upstream.body().is_none());
+    assert!(upstream.content_type().is_none());
 }
 
-struct FailingProvider;
+struct FailingProvider {
+    include_body: bool,
+}
 
 #[derive(Clone, Copy)]
 enum CatalogProvider {
@@ -4055,6 +4067,13 @@ impl Provider for FailingProvider {
         _request: ProviderRequest,
         _context: AttemptContext,
     ) -> Result<ProviderStream, ProviderError> {
+        if !self.include_body {
+            return Err(ProviderError::new(
+                ProviderErrorKind::PermissionDenied,
+                UpstreamSendState::Sent,
+            )
+            .with_status(403));
+        }
         Err(
             ProviderError::new(ProviderErrorKind::Transport, UpstreamSendState::NotSent)
                 .with_client_visible_upstream_response(ClientVisibleUpstreamResponse::new(

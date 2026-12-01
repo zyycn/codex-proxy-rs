@@ -1547,11 +1547,8 @@ impl DefaultExecutionService {
     ) -> AccountProbeError {
         let (source, send_state, upstream_response) = match error {
             EngineError::Provider(provider_error) => {
-                let upstream_response = provider_error
-                    .client_visible_upstream_response()
-                    .map(AccountProbeUpstreamResponse::from_client_response);
+                let upstream_response = AccountProbeUpstreamResponse::from_provider(provider_error);
                 let has_upstream_facts = provider_error.send_state() != UpstreamSendState::NotSent
-                    || provider_error.upstream_status().is_some()
                     || provider_error.upstream_code().is_some()
                     || provider_error.client_visible_upstream_error().is_some()
                     || upstream_response.is_some();

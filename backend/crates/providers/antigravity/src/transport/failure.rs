@@ -1,10 +1,14 @@
 //! 保留上游错误事实与本地来源，敏感凭据不得进入运维正文
 
 use gateway_core::{
-    error::{ProviderError, ProviderErrorKind as Kind, RawUpstreamError},
+    error::{
+        ClientVisibleUpstreamError, GatewayError, ProviderError, ProviderErrorKind as Kind,
+        RawUpstreamError,
+    },
     upstream::UpstreamSendState,
 };
 use reqwest::{Response, StatusCode};
+use serde_json::Value;
 use std::time::{Duration, SystemTime};
 
 const MAX_ERROR_BYTES: usize = 64 * 1024;
@@ -73,15 +77,66 @@ fn attach_body(error: ProviderError, body: &str, token: &str) -> ProviderError {
     error.with_raw_upstream_error(RawUpstreamError::new(text))
 }
 
-fn retry_info(body: &str) -> Option<Duration> {
-    let document: serde_json::Value = serde_json::from_str(body).ok()?;
-    let error = document
+/// 连接测试只取 Google 的错误字段，验证链接和其他 metadata 留在受控详情中
+pub(crate) fn connection_test_error(error: ProviderError, token: &str) -> ProviderError {
+    let Some(document) = error
+        .raw_upstream_error()
+        .and_then(|raw| serde_json::from_str::<Value>(raw.as_str()).ok())
+    else {
+        return error;
+    };
+    let Some(failure) = google_error(&document) else {
+        return error;
+    };
+    let info = google_error_detail(failure, "type.googleapis.com/google.rpc.ErrorInfo");
+    let safe_text = |value: &Value| {
+        value
+            .as_str()
+            .filter(|s| {
+                !s.trim().is_empty()
+                    && !s.contains("://")
+                    && (token.is_empty() || !s.contains(token))
+            })
+            .map(str::to_owned)
+    };
+    let code = info.and_then(|detail| safe_text(&detail["reason"]));
+    let error_type = safe_text(&failure["status"]);
+    let message = info
+        .and_then(|detail| safe_text(&detail["metadata"]["validation_error_message"]))
+        .or_else(|| safe_text(&failure["message"]));
+    if code.is_none() && error_type.is_none() && message.is_none() {
+        return error;
+    }
+    let message = message.unwrap_or_else(|| {
+        GatewayError::from_provider(&error)
+            .safe_message()
+            .to_owned()
+    });
+    error.with_client_visible_upstream_error(ClientVisibleUpstreamError::new(
+        message, code, error_type,
+    ))
+}
+
+fn google_error(document: &Value) -> Option<&Value> {
+    document
         .get("error")
-        .or_else(|| document.pointer("/response/error"))?;
-    let detail = error.get("details")?.as_array()?.iter().find(|detail| {
-        detail.get("@type").and_then(serde_json::Value::as_str)
-            == Some("type.googleapis.com/google.rpc.RetryInfo")
-    })?;
+        .or_else(|| document.pointer("/response/error"))
+}
+
+fn google_error_detail<'a>(error: &'a Value, kind: &str) -> Option<&'a Value> {
+    error
+        .get("details")?
+        .as_array()?
+        .iter()
+        .find(|detail| detail["@type"] == kind)
+}
+
+fn retry_info(body: &str) -> Option<Duration> {
+    let document: Value = serde_json::from_str(body).ok()?;
+    let detail = google_error_detail(
+        google_error(&document)?,
+        "type.googleapis.com/google.rpc.RetryInfo",
+    )?;
     let delay = detail.get("retryDelay")?.as_str()?.strip_suffix('s')?;
     let (seconds, fraction) = delay.split_once('.').unwrap_or((delay, ""));
     if seconds.is_empty()
