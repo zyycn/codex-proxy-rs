@@ -550,6 +550,7 @@ fn diagnostic(name: &str, request_count: u64) -> DiagnosticObservation {
         account_plan_type_display: None,
         key: name.to_owned(),
         name: name.to_owned(),
+        account_email: None,
         request_count,
         success_count: request_count,
         failure_count: 0,

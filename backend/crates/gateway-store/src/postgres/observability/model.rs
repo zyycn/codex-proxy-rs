@@ -384,6 +384,7 @@ pub struct DiagnosticsObservation {
 pub struct DiagnosticObservation {
     pub key: String,
     pub name: String,
+    pub account_email: Option<String>,
     pub providers: Vec<String>,
     pub platform_icon: Option<String>,
     pub account_authentication_kind: Option<String>,

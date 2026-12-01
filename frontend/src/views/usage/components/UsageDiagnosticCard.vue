@@ -7,6 +7,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AccountPlanBadge from '@/components/account-plan-badge/index.vue'
 import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
+import { usageAccountDisplay } from '@/components/usage-records-table/presenter'
 import { formatLocalizedCompactNumber as formatCompactNumber, formatDuration, formatPercent, formatUsd } from '@/utils/format'
 
 const props = withDefaults(
@@ -123,26 +124,28 @@ type DiagnosticDisplayItem = Diagnostics['items'][number] & {
 const displayItems = computed<DiagnosticDisplayItem[]>(() =>
   (props.diagnostics?.items ?? []).map(item => ({
     ...item,
-    nameDisplay: diagnosticNameDisplay(item.name),
+    nameDisplay: diagnosticNameDisplay(item),
   })),
 )
 const hasData = computed(() => !props.loading && displayItems.value.length > 0)
 
-function diagnosticNameDisplay(name: string) {
-  const raw = name.trim() || t('common.values.unknown')
+function diagnosticNameDisplay(item: Diagnostics['items'][number]) {
+  if (resultDimension.value === 'account')
+    return usageAccountDisplay({ accountName: item.name, accountEmail: item.accountEmail, accountId: item.key })
+
+  const raw = item.name.trim() || t('common.values.unknown')
   const full
     = resultDimension.value === 'transport'
       ? ({ websocket: 'WS', http_sse: 'SSE' }[raw] ?? raw)
       : raw
-  if (resultDimension.value !== 'model' && resultDimension.value !== 'account') {
-    return { primary: full, secondary: '', full }
+  if (resultDimension.value !== 'model') {
+    return { primary: full, secondary: '' }
   }
 
   const [primary, secondary = ''] = full.split(/\s+(?:→|->)\s+/, 2)
   return {
     primary: primary || full,
     secondary,
-    full,
   }
 }
 </script>
@@ -189,6 +192,7 @@ function diagnosticNameDisplay(name: string) {
           <div v-else class="inline-grid max-w-full min-w-0 gap-1">
             <code
               class="block max-w-full truncate font-mono text-z-sm leading-none font-heavy text-z-text"
+              :title="row.nameDisplay.primary"
             >
               {{ row.nameDisplay.primary }}
             </code>
@@ -201,7 +205,7 @@ function diagnosticNameDisplay(name: string) {
                 class="size-3.25 shrink-0 text-z-blue-text"
                 stroke-width="2.4"
               />
-              <code class="block truncate font-mono text-z-xs font-bold">
+              <code class="block truncate font-mono text-z-xs font-bold" :title="row.nameDisplay.secondary">
                 {{ row.nameDisplay.secondary }}
               </code>
             </span>

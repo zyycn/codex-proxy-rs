@@ -753,7 +753,8 @@ async fn diagnostics_should_keep_stable_key_and_display_name_contract() {
                 account_authentication_kind: authentication_kind.map(str::to_owned),
                 account_plan_type: plan_type.map(str::to_owned),
                 account_plan_type_display: None,
-                name: "diag@example.invalid".to_owned(),
+                account_email: Some("diag@example.invalid".to_owned()),
+                name: "__none__".to_owned(),
                 request_count: 2,
                 success_count: 2,
                 failure_count: 0,
@@ -813,11 +814,13 @@ async fn diagnostics_should_keep_stable_key_and_display_name_contract() {
             (
                 &value["data"]["items"][0]["key"],
                 &value["data"]["items"][0]["name"],
+                &value["data"]["items"][0]["accountEmail"],
                 &value["data"]["items"][0]["latencyP95Ms"],
                 &value["data"]["dimension"],
             ),
             (
                 &serde_json::json!("acct_diag"),
+                &serde_json::json!("__none__"),
                 &serde_json::json!("diag@example.invalid"),
                 &serde_json::json!(3800),
                 &serde_json::json!("account"),

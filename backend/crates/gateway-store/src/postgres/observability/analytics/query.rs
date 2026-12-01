@@ -634,6 +634,7 @@ impl<'a> AnalyticsSnapshot<'a> {
             observations.push(DiagnosticObservation {
                 key: key.clone(),
                 name: key,
+                account_email: None,
                 providers: state.providers.iter().cloned().collect(),
                 platform_icon: None,
                 account_authentication_kind: None,
@@ -672,9 +673,29 @@ impl<'a> AnalyticsSnapshot<'a> {
                 .map(|item| item.key.clone())
                 .collect::<Vec<_>>();
             let statement = if dimension == DiagnosticDimension::Account {
-                "select requested.id, coalesce(historical.provider_kind,a.provider_kind) as provider_kind, a.platform_icon, historical.provider_account_authentication_kind_snapshot as authentication_kind, historical.provider_account_plan_type_snapshot as plan_type, historical.provider_account_plan_type_display_snapshot as plan_type_display, coalesce(historical.provider_account_email_snapshot,historical.provider_account_name_snapshot,requested.id) as name from unnest($1::text[]) requested(id) left join provider_accounts a on a.id=requested.id left join lateral (select provider_kind,provider_account_authentication_kind_snapshot,provider_account_plan_type_snapshot,provider_account_plan_type_display_snapshot,provider_account_email_snapshot,provider_account_name_snapshot from model_request_observations mr where mr.provider_account_ref=requested.id order by mr.started_at desc,mr.id desc limit 1) historical on true"
+                "select requested.id, coalesce(h.provider_kind, a.provider_kind) as provider_kind,
+                        a.platform_icon, h.authentication_kind, h.plan_type, h.plan_type_display,
+                        coalesce(h.account_name, h.account_email, requested.id) as name, h.account_email
+                 from unnest($1::text[]) requested(id)
+                 left join provider_accounts a on a.id = requested.id
+                 left join lateral (
+                     select provider_kind, provider_account_authentication_kind_snapshot as authentication_kind,
+                            provider_account_plan_type_snapshot as plan_type,
+                            provider_account_plan_type_display_snapshot as plan_type_display,
+                            nullif(btrim(provider_account_name_snapshot), '') as account_name,
+                            nullif(btrim(provider_account_email_snapshot), '') as account_email
+                     from model_request_observations where provider_account_ref = requested.id
+                     order by started_at desc, id desc limit 1
+                 ) h on true"
             } else {
-                "select requested.id, null::text as provider_kind, null::text as platform_icon, null::text as authentication_kind, null::text as plan_type, null::text as plan_type_display, coalesce(historical.client_api_key_name_snapshot,requested.id) as name from unnest($1::text[]) requested(id) left join lateral (select client_api_key_name_snapshot from model_request_observations mr where mr.client_api_key_ref=requested.id order by mr.started_at desc,mr.id desc limit 1) historical on true"
+                "select requested.id, null::text as provider_kind, null::text as platform_icon,
+                        null::text as authentication_kind, null::text as plan_type, null::text as plan_type_display,
+                        coalesce(h.client_api_key_name_snapshot, requested.id) as name, null::text as account_email
+                 from unnest($1::text[]) requested(id)
+                 left join lateral (
+                     select client_api_key_name_snapshot from model_request_observations
+                     where client_api_key_ref = requested.id order by started_at desc, id desc limit 1
+                 ) h on true"
             };
             let labels = sqlx::query(statement)
                 .bind(ids)
@@ -685,6 +706,7 @@ impl<'a> AnalyticsSnapshot<'a> {
                 let id: String = get(&row, "id")?;
                 if let Some(item) = observations.iter_mut().find(|item| item.key == id) {
                     item.name = get(&row, "name")?;
+                    item.account_email = get(&row, "account_email")?;
                     item.providers = get::<Option<String>>(&row, "provider_kind")?
                         .into_iter()
                         .collect();

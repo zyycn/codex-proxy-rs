@@ -878,6 +878,7 @@ pub struct DiagnosticItemView {
     pub platform_icon: Option<String>,
     pub key: String,
     pub name: String,
+    pub account_email: Option<String>,
     pub authentication_kind: Option<String>,
     pub account_plan_type: Option<String>,
     pub account_plan_type_display: Option<String>,

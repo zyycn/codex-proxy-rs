@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { EChartsOption } from 'echarts'
 
-import type { UsageRecordDetail } from '@/api'
+import type { UsageAttempt, UsageRecordDetail } from '@/api'
 import { defineTableColumns, ZButton, ZDialog, ZTable } from '@codex-proxy/ui'
 
 import { computed } from 'vue'
@@ -19,6 +19,7 @@ import {
   usageTransportType,
   usageUserAgent,
 } from '@/components/usage-records-table/presenter'
+import UsageAccountCell from '@/components/usage-records-table/UsageAccountCell.vue'
 import { useChartPalette } from '@/composables/useChartPalette'
 
 import { formatDuration, formatInteger } from '@/utils/format'
@@ -74,6 +75,7 @@ const requestItems = computed(() => [
     label: t('accounts.account'),
     value: accountDisplay.value,
     mono: true,
+    wrap: true,
     fullWidth: true,
   },
   {
@@ -240,8 +242,7 @@ interface AttemptRow {
   model: string | null
   transport: string
   statusCode: number | null
-  accountLabel: string
-  accountId: string | null
+  account: UsageAttempt
   latencyMs: number | null
 }
 
@@ -282,7 +283,7 @@ const attemptColumns = computed(() => (defineTableColumns<AttemptRow>([
     size: 'sm',
   },
   {
-    key: 'accountLabel',
+    key: 'account',
     label: t('accounts.account'),
     kind: 'mono',
     size: '2xl',
@@ -304,8 +305,7 @@ const attemptRows = computed<AttemptRow[]>(() =>
     model: attempt.model,
     transport: attempt.transport,
     statusCode: attempt.statusCode,
-    accountLabel: attempt.accountEmail || attempt.accountName || attempt.accountId || '—',
-    accountId: attempt.accountId,
+    account: attempt,
     latencyMs: attempt.latencyMs,
   })),
 )
@@ -685,12 +685,8 @@ const tokenDonutOption = computed<EChartsOption>(() => {
               :status-code="typeof row.statusCode === 'number' ? row.statusCode : null"
             />
           </template>
-          <template #accountLabel="{ row }">
-            <span
-              class="block max-w-full truncate font-mono text-z-sm font-bold text-z-text"
-            >
-              {{ row.accountLabel }}
-            </span>
+          <template #account="{ row }">
+            <UsageAccountCell :record="row.account" />
           </template>
           <template #latencyMs="{ row }">
             <span class="font-mono font-bold tabular-nums text-z-text">

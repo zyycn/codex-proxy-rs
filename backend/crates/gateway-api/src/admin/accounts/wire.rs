@@ -203,7 +203,7 @@ fn parse_provider(value: &str) -> Result<Option<ProviderKind>, WireValidationErr
 
 fn parse_sort_field(value: &str) -> Option<AccountSortField> {
     match value.trim() {
-        "email" => Some(AccountSortField::Email),
+        "name" => Some(AccountSortField::Name),
         "status" => Some(AccountSortField::Status),
         "planType" => Some(AccountSortField::PlanType),
         "usage" => Some(AccountSortField::Usage),

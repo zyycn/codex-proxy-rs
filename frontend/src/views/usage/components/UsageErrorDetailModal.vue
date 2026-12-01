@@ -139,6 +139,7 @@ const attempts = computed(() => (props.record?.attempts ?? []).map(attempt => ({
       label: t('accounts.account'),
       value: usageAccountText(attempt),
       mono: true,
+      wrap: true,
     },
     {
       label: t('usage.error.platform'),

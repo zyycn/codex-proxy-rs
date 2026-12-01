@@ -1354,13 +1354,14 @@ pub(crate) fn diagnostics_view(
             .map(|item| DiagnosticItemView {
                 providers: item.providers,
                 platform_icon: item.platform_icon,
-                key: item.key,
+                account_email: item.account_email,
                 authentication_kind: item.account_authentication_kind,
-                name: if item.name == "__none__" {
+                name: if item.key == "__none__" {
                     "未知".to_owned()
                 } else {
                     item.name
                 },
+                key: item.key,
                 request_count: item.request_count,
                 account_plan_type: item.account_plan_type,
                 account_plan_type_display: item.account_plan_type_display,
