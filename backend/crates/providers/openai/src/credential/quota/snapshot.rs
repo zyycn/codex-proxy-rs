@@ -12,6 +12,7 @@ use gateway_core::account::{
     QuotaEvidence, QuotaObservation, QuotaResetPeriod, QuotaState,
 };
 use gateway_protocol::openai::events::{CreditsSnapshot, parse_credits_from_object};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::document::{
@@ -110,6 +111,27 @@ impl CodexQuotaWindow {
     }
 }
 
+/// 自然窗口按整秒划界，用卡操作还需区分同一秒内先后的使用
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub(super) struct BucketUseTime(pub(super) DateTime<Utc>);
+
+impl<'de> Deserialize<'de> for BucketUseTime {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Stored {
+            Precise(DateTime<Utc>),
+            Seconds(i64),
+        }
+        match Stored::deserialize(deserializer)? {
+            Stored::Precise(at) => Ok(Self(at)),
+            Stored::Seconds(at) => DateTime::from_timestamp(at, 0)
+                .map(Self)
+                .ok_or_else(|| serde::de::Error::custom("invalid bucket use timestamp")),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct CodexAccountQuotaSnapshot {
     account_id: ProviderAccountId,
@@ -122,7 +144,7 @@ pub struct CodexAccountQuotaSnapshot {
     quota: QuotaState,
     windows: Vec<CodexQuotaWindow>,
     unconfirmed_limits: BTreeMap<String, f64>,
-    pub(super) last_used_at: BTreeMap<String, i64>,
+    pub(super) last_used_at: BTreeMap<String, BucketUseTime>,
     pub(super) recovery: Option<QuotaRecovery>,
 }
 
@@ -449,7 +471,9 @@ pub(crate) fn parse_account_quota_snapshot(
             .map(|usage| {
                 usage
                     .iter()
-                    .filter_map(|(source, at)| Some((source.clone(), at.as_i64()?)))
+                    .filter_map(|(source, at)| {
+                        Some((source.clone(), BucketUseTime::deserialize(at).ok()?))
+                    })
                     .collect()
             })
             .unwrap_or_default(),

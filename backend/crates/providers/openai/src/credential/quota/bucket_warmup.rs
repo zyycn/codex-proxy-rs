@@ -1,5 +1,6 @@
 //! 额度桶重置后的延迟预热、使用证据复核和持久化领取
 
+use super::snapshot::BucketUseTime;
 use super::*;
 use chrono::{DateTime, Utc};
 use gateway_core::account::QuotaWarmupStateUpdate;
@@ -11,30 +12,49 @@ const RESET_WARMUP_DELAY_SECONDS: i64 = 5 * 60;
 struct BucketProgress {
     reset_at: Option<i64>,
     completed_reset_at: Option<i64>,
-    last_warmup_at: Option<i64>,
+    last_warmup_at: Option<BucketUseTime>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credit_reset: Option<CreditReset>,
     retry_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct CreditReset {
+    started_at: DateTime<Utc>,
+    previous_window_end: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct LastRedemption {
+    request_id: String,
+    credit_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct WarmupProgress {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_redemption: Option<LastRedemption>,
     #[serde(default)]
     buckets: BTreeMap<String, BucketProgress>,
 }
 
+fn enabled_windows<'a>(
+    account: &'a ProviderAccount,
+    snapshot: &'a CodexAccountQuotaSnapshot,
+) -> impl Iterator<Item = &'a CodexQuotaWindow> {
+    snapshot.windows().iter().filter(|window| {
+        window.is_account_wide()
+            && account
+                .quota_settings()
+                .iter()
+                .any(|(key, settings)| key == window.key() && settings.warmup.is_some())
+    })
+}
+
 impl WarmupProgress {
     fn reconcile(&mut self, account: &ProviderAccount, snapshot: &CodexAccountQuotaSnapshot) {
-        for (key, settings) in account.quota_settings().iter() {
-            if settings.warmup.is_none() {
-                continue;
-            }
-            let Some(window) = snapshot
-                .windows()
-                .iter()
-                .find(|window| window.is_account_wide() && window.key() == key)
-            else {
-                continue;
-            };
-            let progress = self.buckets.entry(key.to_owned()).or_default();
+        for window in enabled_windows(account, snapshot) {
+            let progress = self.buckets.entry(window.key().to_owned()).or_default();
             let observed_reset = window.reset_at().map(|at| at.timestamp());
             if let Some(reset) = progress.reset_at {
                 let last_use = snapshot
@@ -44,9 +64,19 @@ impl WarmupProgress {
                     .into_iter()
                     .chain(progress.last_warmup_at)
                     .max();
-                let newly_used = last_use.is_some_and(|used| used >= reset)
-                    || (observed_reset.is_some_and(|next| next > reset)
-                        && DateTime::<Utc>::from(snapshot.observed_at()).timestamp() >= reset
+                let observed_at = DateTime::<Utc>::from(snapshot.observed_at());
+                let used_after_reset = last_use.is_some_and(|used| match &progress.credit_reset {
+                    Some(credit) => used.0 >= credit.started_at,
+                    None => used.0.timestamp() >= reset,
+                });
+                let previous_end = progress
+                    .credit_reset
+                    .as_ref()
+                    .and_then(|credit| credit.previous_window_end)
+                    .unwrap_or(reset);
+                let newly_used = used_after_reset
+                    || (observed_reset.is_some_and(|next| next > previous_end)
+                        && observed_at.timestamp() >= reset
                         && window.used_percent().is_some_and(|used| used > 0.0));
                 if newly_used {
                     progress.complete(reset);
@@ -63,6 +93,29 @@ impl WarmupProgress {
                 progress.retry_at = None;
             }
         }
+    }
+
+    fn register_weekly_reset(
+        &mut self,
+        account: &ProviderAccount,
+        snapshot: &CodexAccountQuotaSnapshot,
+        started_at: DateTime<Utc>,
+        confirmed_at: i64,
+    ) -> bool {
+        let mut registered = false;
+        for window in
+            enabled_windows(account, snapshot).filter(|w| w.kind() == CodexQuotaWindowKind::Weekly)
+        {
+            let bucket = self.buckets.entry(window.key().to_owned()).or_default();
+            bucket.reset_at = Some(confirmed_at);
+            bucket.retry_at = None;
+            bucket.credit_reset = Some(CreditReset {
+                started_at,
+                previous_window_end: window.reset_at().map(|at| at.timestamp()),
+            });
+            registered = true;
+        }
+        registered
     }
 
     fn due(&self, account: &ProviderAccount, now: DateTime<Utc>) -> Vec<(String, String, i64)> {
@@ -88,6 +141,7 @@ impl BucketProgress {
     fn complete(&mut self, reset: i64) {
         self.completed_reset_at = Some(self.completed_reset_at.map_or(reset, |old| old.max(reset)));
         self.reset_at = None;
+        self.credit_reset = None;
         self.retry_at = None;
     }
 }
@@ -129,6 +183,56 @@ impl CodexCredentialQuotaService {
                     .ok_or(CodexCredentialQuotaError::InvalidCredentialData)?,
             })
             .await?)
+    }
+
+    pub(super) async fn register_weekly_reset(
+        &self,
+        original: &ProviderAccount,
+        started_at: DateTime<Utc>,
+        request_id: Uuid,
+        credit_id: Option<&str>,
+    ) -> Result<(), CodexCredentialQuotaError> {
+        if !original.quota_settings().has_warmup() {
+            return Ok(());
+        }
+        let request_id = request_id.to_string();
+        let confirmed_at = Utc::now().timestamp();
+        for _ in 0..QUOTA_MERGE_ATTEMPTS {
+            let Some(account) = self.store.get_account(original.id()).await? else {
+                return Ok(());
+            };
+            if account.revision() != original.revision()
+                || !warmup::warmup_account_is_available(&account)
+            {
+                return Ok(());
+            }
+            let Some(snapshot) = self.read_snapshot_for(&account).await? else {
+                return Ok(());
+            };
+            let Some((version, mut progress)) = self.read_warmup_progress(&account).await? else {
+                return Ok(());
+            };
+            if progress.last_redemption.as_ref().is_some_and(|last| {
+                last.request_id == request_id
+                    || (credit_id.is_some() && last.credit_id.as_deref() == credit_id)
+            }) {
+                return Ok(());
+            }
+            if !progress.register_weekly_reset(&account, &snapshot, started_at, confirmed_at) {
+                return Ok(());
+            }
+            progress.last_redemption = Some(LastRedemption {
+                request_id: request_id.clone(),
+                credit_id: credit_id.map(str::to_owned),
+            });
+            if self
+                .write_warmup_progress(&account, &snapshot, version, &progress)
+                .await?
+            {
+                return Ok(());
+            }
+        }
+        Err(CodexCredentialQuotaError::RevisionConflict)
     }
 
     /// 与 Cron 共用同一受租约保护的 worker，每次周期独立于全局 Cron 开关
@@ -192,7 +296,8 @@ impl CodexCredentialQuotaService {
         let Some(current) = self.store.get_account(account.id()).await? else {
             return Ok(None);
         };
-        if !warmup::warmup_account_is_available(&current)
+        if account.revision() != current.revision()
+            || !warmup::warmup_account_is_available(&current)
             || current.quota().is_exhausted()
             || current.quota_paused()
             || !access_token_is_current(&current, SystemTime::now())
@@ -217,12 +322,16 @@ impl CodexCredentialQuotaService {
                             .as_ref()
                             .is_some_and(|warmup| warmup.model == *model)
                 })
-                && progress
-                    .buckets
-                    .get(key)
-                    .is_some_and(|bucket| bucket.reset_at == Some(*reset))
-                && snapshot.windows().iter().any(|window| {
-                    window.is_account_wide() && window.key() == key && !window.limit_reached()
+                && progress.buckets.get(key).is_some_and(|bucket| {
+                    bucket.reset_at == Some(*reset)
+                        && snapshot.windows().iter().any(|window| {
+                            window.is_account_wide()
+                                && window.key() == key
+                                && !window.limit_reached()
+                                && (bucket.credit_reset.is_none()
+                                    || (window.reset_at().is_some()
+                                        && window.used_percent() == Some(0.0)))
+                        })
                 })
                 && current.model_access().allows(model)
         });
@@ -272,19 +381,12 @@ impl CodexCredentialQuotaService {
                 return Ok(());
             };
             progress.reconcile(account, &snapshot);
-            for (key, settings) in account.quota_settings().iter() {
-                if settings.warmup.is_some()
-                    && snapshot
-                        .windows()
-                        .iter()
-                        .any(|window| window.is_account_wide() && window.key() == key)
-                {
-                    progress
-                        .buckets
-                        .entry(key.to_owned())
-                        .or_default()
-                        .last_warmup_at = Some(now.timestamp());
-                }
+            for window in enabled_windows(account, &snapshot) {
+                progress
+                    .buckets
+                    .entry(window.key().to_owned())
+                    .or_default()
+                    .last_warmup_at = Some(BucketUseTime(now));
             }
             progress.reconcile(account, &snapshot);
             if self
