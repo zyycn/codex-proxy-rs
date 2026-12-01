@@ -28,10 +28,11 @@ import { useI18n } from 'vue-i18n'
 import { isNavigationFailure, NavigationFailureType, useRoute, useRouter } from 'vue-router'
 import AppBrandMark from '@/components/AppBrandMark.vue'
 import AppLanguageMenu from '@/components/AppLanguageMenu.vue'
+import { systemUpdateChannelLabels } from '@/layout/constants/system-update-channels'
 import { pluginPageLocation, shortPluginInstanceId } from '@/router/plugin'
 import { useAuthStore } from '@/stores/modules/auth'
 import { usePluginViewsStore } from '@/stores/modules/plugin-views'
-import { useSystemUpdateStore } from '@/stores/modules/system-update'
+import { normalizeSystemVersion, useSystemUpdateStore } from '@/stores/modules/system-update'
 import { useThemeStore } from '@/stores/modules/theme'
 
 const props = withDefaults(defineProps<{
@@ -185,9 +186,24 @@ async function handleLogout() {
 const themeToggleLabel = computed(() => effectiveTheme.value === 'dark'
   ? t('appearance.switchToLight')
   : t('appearance.switchToDark'))
-const versionText = computed(() => version.value?.version.trim() ?? '')
-const hasVersionLabel = computed(() => versionText.value.length > 0)
-const versionLabel = computed(() => `v${versionText.value}`)
+const runningVersion = computed(() => {
+  const current = version.value
+  const number = normalizeSystemVersion(current?.version)
+  if (!current || !number)
+    return null
+
+  const channel = current.updateChannel
+  const full = `v${number}`
+  return {
+    full,
+    short: channel === 'unknown'
+      ? full
+      : full.split(/[-+]/, 1)[0],
+    channelLabel: channel === 'stable' || channel === 'unknown'
+      ? ''
+      : systemUpdateChannelLabels[channel],
+  }
+})
 const updateButtonLabel = computed(() => hasUpdate.value
   ? t('navigation.update.available')
   : t('navigation.update.open'))
@@ -217,11 +233,19 @@ onMounted(() => {
       </ZMotionIcon>
     </template>
     <template #brand>
-      <strong class="text-base leading-[1.1] font-heavy text-z-text"> Codex Proxy </strong>
+      <div class="flex items-center gap-1.5">
+        <strong class="text-base leading-[1.1] font-heavy text-z-text">Codex Proxy</strong>
+        <span
+          v-if="runningVersion?.channelLabel"
+          class="shrink-0 rounded bg-z-warning-container-active px-1.25 text-[10px] leading-[15px] font-semibold text-z-warning-on-container"
+        >
+          {{ runningVersion.channelLabel }}
+        </span>
+      </div>
       <span class="mt-1.5 flex h-4.5 min-w-0 items-center gap-2">
         <span class="shrink-0 text-xs leading-none font-emphasis text-z-text-secondary"> Rust build </span>
         <button
-          v-if="hasVersionLabel"
+          v-if="runningVersion"
           type="button"
           class="inline-flex h-4.5 min-w-0 cursor-pointer items-center gap-1 rounded-z-sm border-0 px-1.5 font-mono text-[10px] leading-none font-bold transition-colors outline-none focus-visible:ring-2 focus-visible:ring-z-control-outline focus-visible:ring-offset-2 focus-visible:ring-offset-z-bg-container"
           :class="[
@@ -230,9 +254,10 @@ onMounted(() => {
               : 'bg-z-fill-quaternary text-z-text-quaternary hover:bg-z-fill-tertiary hover:text-z-text-secondary',
           ]"
           :aria-label="updateButtonLabel"
+          :aria-description="runningVersion.full"
           @click="openSystemUpdate"
         >
-          <span>{{ versionLabel }}</span>
+          <span class="truncate">{{ runningVersion.short }}</span>
           <ArrowUpCircle v-if="hasUpdate" class="size-3 shrink-0 text-z-success" />
         </button>
       </span>

@@ -14,7 +14,7 @@ export interface SystemVersion {
   buildTime: string
   deploymentMode: string
   deploymentModeLabel: string
-  updateChannel: string
+  updateChannel: SystemUpdateChannel | 'unknown'
   latestVersion: string | null
   hasUpdate: boolean
   updateCached: boolean
