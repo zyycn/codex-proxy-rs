@@ -257,6 +257,8 @@ impl AccountSelectionPolicy {
 pub struct AccountRuntimeSignals {
     /// 本次调度容量池的在途数，不合并其他独立池
     pub in_flight: u32,
+    /// 同模型最近一分钟已确认发送的请求数，按秒滚动
+    pub recent_requests: u64,
     pub last_started_at: Option<SystemTime>,
     pub quota_reset_at: Option<SystemTime>,
     pub quota_reset_windows: Option<Arc<[AccountQuotaResetWindow]>>,
@@ -368,9 +370,82 @@ impl AccountFeedback {
 #[derive(Debug, Default)]
 pub struct AccountFeedbackStats {
     accounts: RwLock<HashMap<AccountFeedbackKey, AccountFeedback>>,
+    requests: Mutex<super::recent_requests::RecentRequests>,
 }
 
 impl AccountFeedbackStats {
+    /// 后台导出当前窗口，序列化与存储在释放锁后执行
+    #[must_use]
+    pub fn snapshot_recent_requests_at(
+        &self,
+        now: Instant,
+        wall_now: SystemTime,
+    ) -> super::RecentRequestSnapshot {
+        self.requests
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .snapshot(now, wall_now)
+    }
+
+    /// 仅在数据面启动前恢复窗口，按实际停机时长淘汰过期请求
+    pub fn restore_recent_requests_at(
+        &self,
+        snapshot: super::RecentRequestSnapshot,
+        now: Instant,
+        wall_now: SystemTime,
+    ) -> Result<(), super::InvalidRecentRequestSnapshot> {
+        let restored = super::recent_requests::RecentRequests::restore(snapshot, now, wall_now)?;
+        *self
+            .requests
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = restored;
+        Ok(())
+    }
+
+    /// 记录已确认发送的请求；同一 attempt 由 stream 边界保证只记录一次
+    pub fn record_request_at(
+        &self,
+        provider: &ProviderKind,
+        account: &ProviderAccountId,
+        model: &str,
+        started_at: Instant,
+        now: Instant,
+    ) {
+        self.requests
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .record(provider, account, model, started_at, now);
+    }
+
+    /// 读取指定模型的近期负载，未知模型不参与比较
+    #[must_use]
+    pub fn recent_requests(
+        &self,
+        provider: &ProviderKind,
+        account: &ProviderAccountId,
+        model: Option<&str>,
+    ) -> u64 {
+        self.recent_requests_at(provider, account, model, Instant::now())
+    }
+
+    /// 在指定单调时刻读取秒级滚动窗口
+    #[doc(hidden)]
+    #[must_use]
+    pub fn recent_requests_at(
+        &self,
+        provider: &ProviderKind,
+        account: &ProviderAccountId,
+        model: Option<&str>,
+        now: Instant,
+    ) -> u64 {
+        model.map_or(0, |model| {
+            self.requests
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .count(provider, account, model, now)
+        })
+    }
+
     /// 读取账号当前的错误率与首个有效输出延迟 EWMA
     #[must_use]
     pub fn scheduling_signals(
@@ -1003,6 +1078,16 @@ fn select_smart_candidate<'a>(
     ranked.retain(|(_, score)| {
         best_score - score <= context.policy.smart_scheduling().score_tolerance()
     });
+    // 只在近似最优集合内比较近期负载，保留其它评分维度的取舍
+    if context.policy.smart_scheduling().weights()[0] > 0.0 {
+        let least_recent = ranked
+            .iter()
+            .map(|(candidate, _)| candidate.signals.recent_requests)
+            .min()?;
+        ranked.retain(|(candidate, _)| {
+            candidate.signals.recent_requests <= least_recent.saturating_add(1)
+        });
+    }
     // 轮换顺序保持稳定，避免分数轻微交错与 cursor 同步后仍反复命中同一账号
     ranked.sort_unstable_by(|(left, _), (right, _)| left.account.id().cmp(right.account.id()));
     let index = (context.round_robin_cursor % ranked.len() as u64) as usize;

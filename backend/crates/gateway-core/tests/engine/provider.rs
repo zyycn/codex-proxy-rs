@@ -242,6 +242,10 @@ fn provider_stream_should_report_common_account_success_and_first_output() {
     let (failure_rate, first_output_ms) = feedback.scheduling_signals(&provider, &account);
     assert_eq!(failure_rate, Some(0));
     assert!(first_output_ms.is_some_and(|value| value >= 2));
+    assert_eq!(
+        feedback.recent_requests(&provider, &account, Some("gpt-5")),
+        1
+    );
 }
 
 #[test]
@@ -367,16 +371,25 @@ fn provider_stream_should_report_confirmed_sent_failure_but_ignore_unconfirmed_f
         let metadata = ProviderCallMetadata::new(
             provider.clone(),
             UpstreamModelId::new("grok-4.5").expect("valid model"),
-            account,
+            account.clone(),
             UpstreamTransport::new("http_sse").expect("valid transport"),
         );
-        let events: EventStream = Box::pin(stream::iter([Err(ProviderError::new(
-            ProviderErrorKind::Transport,
-            send_state,
-        ))]));
+        let events: EventStream = Box::pin(stream::iter([
+            Ok(gateway_core::event::ProviderEvent::observation(
+                gateway_core::event::ProviderResponseObservation::new(
+                    UpstreamTransport::new("http_sse").unwrap(),
+                ),
+            )),
+            Err(ProviderError::new(ProviderErrorKind::Transport, send_state)),
+        ]));
         let mut provider_stream =
             ProviderStream::new(metadata, events, ()).with_account_feedback(Arc::clone(&feedback));
         futures::executor::block_on(async {
+            provider_stream.next().await.unwrap().unwrap();
+            assert_eq!(
+                feedback.recent_requests(&provider, &account, Some("grok-4.5")),
+                0
+            );
             assert!(
                 provider_stream
                     .next()
@@ -384,6 +397,17 @@ fn provider_stream_should_report_confirmed_sent_failure_but_ignore_unconfirmed_f
                     .is_some_and(|event| event.is_err())
             );
         });
+    }
+
+    for (account, count) in [
+        (&sent_account, 1),
+        (&ambiguous_account, 0),
+        (&not_sent_account, 0),
+    ] {
+        assert_eq!(
+            feedback.recent_requests(&provider, account, Some("grok-4.5")),
+            count
+        );
     }
 
     assert_eq!(
@@ -433,6 +457,10 @@ fn provider_stream_should_ignore_repeated_failures_rejected_by_the_filter() {
     assert_eq!(
         feedback.scheduling_signals(&provider, &account),
         (None, None)
+    );
+    assert_eq!(
+        feedback.recent_requests(&provider, &account, Some("gpt-5")),
+        100
     );
 }
 

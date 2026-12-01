@@ -18,12 +18,14 @@ pub mod policy;
 pub mod probe;
 mod prompt_rewrite;
 pub mod provider;
+mod recent_request_persistence;
 pub mod response_control;
 pub mod upstream_adapter;
 
 use crate::lifecycle::{Deadline, LeaseGuard};
 
 pub use coordinator::{AttemptCoordinator, ResponseExecutionSession};
+pub use recent_request_persistence::RecentRequestPersistence;
 
 use std::collections::BTreeSet;
 use std::fmt;

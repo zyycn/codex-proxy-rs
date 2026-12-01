@@ -2,6 +2,7 @@
 
 mod capacity;
 mod cooldown_reads;
+mod recent_load;
 mod scheduling_projection;
 
 use std::collections::{BTreeMap, BTreeSet};

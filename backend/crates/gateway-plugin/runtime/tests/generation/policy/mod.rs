@@ -628,6 +628,7 @@ fn candidate(id: &str, weight: u16) -> AccountCandidate {
         .with_scheduling(None, AccountWeight::new(weight).unwrap()),
         signals: AccountRuntimeSignals {
             in_flight: 0,
+            recent_requests: 0,
             last_started_at: None,
             quota_reset_at: None,
             quota_reset_windows: None,

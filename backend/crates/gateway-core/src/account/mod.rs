@@ -21,6 +21,8 @@ pub use quota_settings::{
 };
 mod proxy;
 pub use proxy::{InvalidOutboundProxy, OutboundProxy};
+mod recent_requests;
+pub use recent_requests::{InvalidRecentRequestSnapshot, RecentRequestSnapshot};
 mod scheduling;
 pub mod scope;
 mod selection;
@@ -36,6 +38,6 @@ pub(crate) use selection::smart_score;
 pub use selection::*;
 pub use store::{
     AccountCatalogObservation, AccountCatalogOmissions, ProviderAccountStore, QuotaWarmupState,
-    QuotaWarmupStateUpdate, StoredAccountCatalog,
+    QuotaWarmupStateUpdate, RecentRequestStore, StoredAccountCatalog,
 };
 pub use upstream::*;
