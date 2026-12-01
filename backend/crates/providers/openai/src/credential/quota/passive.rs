@@ -208,9 +208,7 @@ fn merge_passive_quota(
                 if let Some(usage) = usage.as_object_mut() {
                     usage.insert(
                         active_limit.clone(),
-                        serde_json::json!(
-                            chrono::DateTime::<chrono::Utc>::from(used_at).timestamp()
-                        ),
+                        serde_json::json!(chrono::DateTime::<chrono::Utc>::from(used_at)),
                     );
                 }
             }

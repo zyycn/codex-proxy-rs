@@ -170,6 +170,7 @@ impl CodexCredentialQuotaService {
             credential,
         };
         let request_id = format!("reset_credit_consume_{}", Uuid::now_v7().simple());
+        let started_at = chrono::Utc::now();
         let result = consume_reset_credit_once(
             &client,
             &prepared,
@@ -180,7 +181,20 @@ impl CodexCredentialQuotaService {
         .await
         .map_err(|error| map_reset_credit_attempt_error(error, true))?;
         if matches!(result.code.as_str(), "reset" | "already_redeemed")
-            && let Err(error) = self.notify_bucket_warmup_after_reset(account_id).await
+            && let Err(error) = self
+                .register_weekly_reset(
+                    &prepared.account,
+                    started_at,
+                    gateway_core::account::QuotaWarmupRedemption {
+                        request_id: redeem_request_id,
+                        credit_id: result
+                            .credit
+                            .as_ref()
+                            .map(|card| card.id.as_str())
+                            .or(credit_id),
+                    },
+                )
+                .await
         {
             tracing::warn!(
                 account_id = %account_id,

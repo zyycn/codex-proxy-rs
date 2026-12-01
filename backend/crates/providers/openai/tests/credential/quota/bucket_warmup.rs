@@ -9,6 +9,18 @@ async fn setup() -> (
     chrono::DateTime<Utc>,
     i64,
 ) {
+    setup_window(-300, 0).await
+}
+
+async fn setup_window(
+    seconds_until_reset: i64,
+    used: u64,
+) -> (
+    Arc<MemoryAccountStore>,
+    MockServer,
+    chrono::DateTime<Utc>,
+    i64,
+) {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_bucket_warmup").await;
     store.set_quota_settings(
@@ -19,9 +31,12 @@ async fn setup() -> (
         .unwrap(),
     );
     let now = Utc::now();
-    let reset = now.timestamp() - 300;
+    let reset = now.timestamp() + seconds_until_reset;
     let account = store.account("acct_bucket_warmup").unwrap();
-    let observed_at = SystemTime::from(Utc.timestamp_opt(reset - 60, 0).unwrap());
+    let observed_at = SystemTime::from(
+        Utc.timestamp_opt(reset.min(now.timestamp()) - 60, 0)
+            .unwrap(),
+    );
     store
         .compare_and_swap_quota(QuotaObservation {
             quota_pause: None,
@@ -29,7 +44,7 @@ async fn setup() -> (
             plan_type: None,
             account_id: account.id().clone(),
             expected_revision: account.revision(),
-            quota: OpaqueProviderData::new(usage(reset, 0).as_object().unwrap().clone()),
+            quota: OpaqueProviderData::new(usage(reset, used).as_object().unwrap().clone()),
             observed_at,
             state: QuotaState::allowed(observed_at),
         })
@@ -80,14 +95,6 @@ async fn mount_usage(server: &MockServer, reset: i64, used: u64, expected: u64) 
         .and(path("/api/codex/usage"))
         .respond_with(ResponseTemplate::new(200).set_body_json(usage(reset, used)))
         .expect(expected)
-        .mount(server)
-        .await;
-}
-
-async fn mount_usage_any(server: &MockServer, reset: i64, used: u64) {
-    Mock::given(method("GET"))
-        .and(path("/api/codex/usage"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(usage(reset, used)))
         .mount(server)
         .await;
 }
@@ -276,75 +283,6 @@ async fn pre_reset_usage_and_arbitrary_general_window_still_warm_up() {
     );
 }
 
-async fn setup_future_reset(
-    used: u64,
-    last_used: bool,
-) -> (
-    Arc<MemoryAccountStore>,
-    MockServer,
-    chrono::DateTime<Utc>,
-    i64,
-) {
-    let store = Arc::new(MemoryAccountStore::default());
-    create_account(&store, "acct_bucket_warmup").await;
-    store.set_quota_settings(
-        "acct_bucket_warmup",
-        serde_json::from_value(json!({
-            "codex:604800s": {"warmup": {"model": "test-model"}}
-        }))
-        .unwrap(),
-    );
-    let now = Utc::now();
-    let reset = now.timestamp() + 3 * 24 * 60 * 60;
-    let account = store.account("acct_bucket_warmup").unwrap();
-    let mut document = usage(reset, used);
-    if last_used {
-        document["_cpr_bucket_last_used_at"] = json!({"codex": now.timestamp() - 60});
-    }
-    let observed_at = SystemTime::from(now - chrono::Duration::seconds(30));
-    store
-        .compare_and_swap_quota(QuotaObservation {
-            quota_pause: None,
-            expected_connection: None,
-            plan_type: None,
-            account_id: account.id().clone(),
-            expected_revision: account.revision(),
-            quota: OpaqueProviderData::new(document.as_object().unwrap().clone()),
-            observed_at,
-            state: QuotaState::allowed(observed_at),
-        })
-        .await
-        .unwrap();
-    (store, MockServer::start().await, now, reset)
-}
-
-async fn observe_early_reset(
-    store: &MemoryAccountStore,
-    now: chrono::DateTime<Utc>,
-    keep_last_used: bool,
-) {
-    let account = store.account("acct_bucket_warmup").unwrap();
-    let new_reset = now.timestamp() + 7 * 24 * 60 * 60;
-    let mut document = usage(new_reset, 0);
-    if keep_last_used {
-        document["_cpr_bucket_last_used_at"] = json!({"codex": now.timestamp() - 60});
-    }
-    let observed_at = SystemTime::from(now);
-    store
-        .compare_and_swap_quota(QuotaObservation {
-            quota_pause: None,
-            expected_connection: None,
-            plan_type: None,
-            account_id: account.id().clone(),
-            expected_revision: account.revision(),
-            quota: OpaqueProviderData::new(document.as_object().unwrap().clone()),
-            observed_at,
-            state: QuotaState::allowed(observed_at),
-        })
-        .await
-        .unwrap();
-}
-
 async fn mount_consume(server: &MockServer, code: &str) {
     Mock::given(method("POST"))
         .and(path("/api/codex/rate-limit-reset-credits/consume"))
@@ -358,132 +296,145 @@ async fn mount_consume(server: &MockServer, code: &str) {
 }
 
 #[tokio::test]
-async fn early_reset_pulls_registered_boundary_back_and_becomes_due() {
-    let (store, server, now, _) = setup_future_reset(80, true).await;
+async fn rounded_request_in_idle_window_keeps_the_registered_boundary() {
+    let (store, server, now, _) = setup_window(3 * 86400, 0).await;
     let quota = service(&store, &server);
-    assert_eq!(
-        quota.execute_bucket_warmup_at(now).await.unwrap().warmed_up,
-        0
-    );
-    observe_early_reset(&store, now, true).await;
-    mount_usage(&server, now.timestamp() + 7 * 24 * 60 * 60, 0, 1).await;
-    mount_warmup(&server, 1).await;
-    assert_eq!(
-        quota
-            .execute_bucket_warmup_at(now + chrono::Duration::minutes(4))
-            .await
-            .unwrap()
-            .warmed_up,
-        0
-    );
-    assert_eq!(
-        quota
-            .execute_bucket_warmup_at(now + chrono::Duration::minutes(5))
-            .await
-            .unwrap()
-            .warmed_up,
-        1
-    );
-}
-
-#[tokio::test]
-async fn idle_rolling_reset_does_not_pull_registered_boundary_back() {
-    let (store, server, now, reset) = setup_future_reset(0, false).await;
-    let quota = service(&store, &server);
-    assert_eq!(
-        quota.execute_bucket_warmup_at(now).await.unwrap().warmed_up,
-        0
-    );
-    observe_early_reset(&store, now, false).await;
-    mount_usage(&server, now.timestamp() + 7 * 24 * 60 * 60, 0, 1).await;
-    mount_warmup(&server, 1).await;
-    assert_eq!(
-        quota
-            .execute_bucket_warmup_at(now + chrono::Duration::minutes(5))
-            .await
-            .unwrap()
-            .warmed_up,
-        0
-    );
-    assert_eq!(
-        quota
-            .execute_bucket_warmup_at(Utc.timestamp_opt(reset + 300, 0).unwrap())
-            .await
-            .unwrap()
-            .warmed_up,
-        1
-    );
-}
-
-#[tokio::test]
-async fn reset_credit_consume_starts_warmup_when_config_is_enabled() {
-    let (store, server, now, _) = setup_future_reset(80, true).await;
-    let quota = service(&store, &server);
-    assert_eq!(
-        quota.execute_bucket_warmup_at(now).await.unwrap().warmed_up,
-        0
-    );
-    mount_consume(&server, "reset").await;
-    mount_usage(&server, now.timestamp() + 7 * 24 * 60 * 60, 0, 2).await;
-    mount_warmup(&server, 1).await;
-    quota
-        .consume_reset_credit(
-            &store.account("acct_bucket_warmup").unwrap().id().clone(),
-            None,
-            uuid::Uuid::new_v4(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        quota
-            .execute_bucket_warmup_at(Utc::now())
-            .await
-            .unwrap()
-            .warmed_up,
-        0
-    );
+    quota.execute_bucket_warmup_at(now).await.unwrap();
+    observe_request(&quota, &store, now.timestamp() + 604800, false).await;
     assert_eq!(
         quota
             .execute_bucket_warmup_at(Utc::now() + chrono::Duration::minutes(5))
             .await
             .unwrap()
             .warmed_up,
-        1
+        0
     );
+    assert!(server.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]
-async fn already_redeemed_reset_credit_also_starts_enabled_warmup() {
-    let (store, server, now, _) = setup_future_reset(80, true).await;
+async fn rounded_request_in_the_natural_reset_second_skips_warmup() {
+    let (store, server, now, reset) = setup().await;
     let quota = service(&store, &server);
+    quota
+        .execute_bucket_warmup_at(Utc.timestamp_opt(reset - 1, 0).unwrap())
+        .await
+        .unwrap();
+    let account = store.account("acct_bucket_warmup").unwrap();
+    let mut document = usage(reset + 604800, 0);
+    document["_cpr_bucket_last_used_at"] = json!({"codex": reset});
+    let observed_at = SystemTime::from(Utc.timestamp_opt(reset, 500_000_000).unwrap());
+    store
+        .compare_and_swap_quota(QuotaObservation {
+            account_id: account.id().clone(),
+            expected_revision: account.revision(),
+            quota: OpaqueProviderData::new(document.as_object().unwrap().clone()),
+            observed_at,
+            state: QuotaState::allowed(observed_at),
+            quota_pause: None,
+            expected_connection: None,
+            plan_type: None,
+        })
+        .await
+        .unwrap();
     assert_eq!(
         quota.execute_bucket_warmup_at(now).await.unwrap().warmed_up,
         0
+    );
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn confirmed_credit_retries_the_quota_check_and_replay_keeps_the_claim() {
+    let (store, server, now, _) = setup_window(3 * 86400, 90).await;
+    let quota = service(&store, &server);
+    quota.execute_bucket_warmup_at(now).await.unwrap();
+    let account = store.account("acct_bucket_warmup").unwrap();
+    let key = uuid::Uuid::new_v4();
+    mount_consume(&server, "reset").await;
+    quota
+        .consume_reset_credit(account.id(), Some("credit_1"), key)
+        .await
+        .unwrap();
+    let confirmed = Utc::now();
+    quota
+        .execute_bucket_warmup_at(confirmed + chrono::Duration::minutes(4))
+        .await
+        .unwrap();
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+
+    server.reset().await;
+    let outage = Mock::given(method("GET"))
+        .and(path("/api/codex/usage"))
+        .respond_with(ResponseTemplate::new(400))
+        .expect(1)
+        .mount_as_scoped(&server)
+        .await;
+    let first = quota
+        .execute_bucket_warmup_at(confirmed + chrono::Duration::minutes(5))
+        .await
+        .unwrap();
+    assert_eq!(first.failed, 1);
+    drop(outage);
+    let restarted = service(&store, &server);
+    mount_usage(&server, now.timestamp() + 604800, 0, 1).await;
+    mount_warmup(&server, 1).await;
+    assert_eq!(
+        restarted
+            .execute_bucket_warmup_at(confirmed + chrono::Duration::minutes(9))
+            .await
+            .unwrap()
+            .warmed_up,
+        0
+    );
+    assert_eq!(
+        restarted
+            .execute_bucket_warmup_at(confirmed + chrono::Duration::minutes(10))
+            .await
+            .unwrap()
+            .warmed_up,
+        1
     );
     mount_consume(&server, "already_redeemed").await;
-    mount_usage(&server, now.timestamp() + 7 * 24 * 60 * 60, 0, 2).await;
-    mount_warmup(&server, 1).await;
-    quota
-        .consume_reset_credit(
-            &store.account("acct_bucket_warmup").unwrap().id().clone(),
-            None,
-            uuid::Uuid::new_v4(),
-        )
+    restarted
+        .consume_reset_credit(account.id(), Some("credit_1"), key)
         .await
         .unwrap();
+    assert_eq!(
+        restarted
+            .execute_bucket_warmup_at(confirmed + chrono::Duration::minutes(15))
+            .await
+            .unwrap()
+            .warmed_up,
+        0
+    );
+}
+
+#[tokio::test]
+async fn rounded_request_after_credit_consume_skips_warmup() {
+    let (store, server, now, _) = setup_window(3 * 86400, 90).await;
+    let quota = service(&store, &server);
+    let account = store.account("acct_bucket_warmup").unwrap();
+    mount_consume(&server, "reset").await;
+    quota
+        .consume_reset_credit(account.id(), None, uuid::Uuid::new_v4())
+        .await
+        .unwrap();
+    observe_request(&quota, &store, now.timestamp() + 604800, false).await;
     assert_eq!(
         quota
             .execute_bucket_warmup_at(Utc::now() + chrono::Duration::minutes(5))
             .await
             .unwrap()
             .warmed_up,
-        1
+        0
     );
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }
 
 #[tokio::test]
 async fn reset_credit_consume_skips_warmup_when_new_cycle_already_has_usage() {
-    let (store, server, now, _) = setup_future_reset(80, true).await;
+    let (store, server, now, _) = setup_window(3 * 86400, 80).await;
     let quota = service(&store, &server);
     assert_eq!(
         quota.execute_bucket_warmup_at(now).await.unwrap().warmed_up,
@@ -520,8 +471,8 @@ async fn reset_credit_consume_starts_warmup_after_previous_cycle_was_completed()
         .await
         .unwrap();
     observe_request(&quota, &store, reset + 604800, false).await;
-    mount_consume(&server, "reset").await;
-    mount_usage_any(&server, Utc::now().timestamp() + 7 * 24 * 60 * 60, 0).await;
+    mount_consume(&server, "already_redeemed").await;
+    mount_usage(&server, Utc::now().timestamp() + 7 * 24 * 60 * 60, 0, 1).await;
     mount_warmup(&server, 1).await;
     quota
         .consume_reset_credit(
