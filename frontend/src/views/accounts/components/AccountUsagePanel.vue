@@ -93,31 +93,31 @@ const modelUsageColumns = computed(() => (defineTableColumns<AccountModelUsage>(
       <div class="grid gap-2 xl:min-h-0 xl:flex-1 xl:grid-rows-5">
         <div class="flex items-center justify-between rounded-lg bg-z-green-container px-3 py-2">
           <span class="text-z-sm font-bold text-z-green-on-container">{{ t('accounts.usage.input') }}</span>
-          <strong class="font-mono text-z text-z-text">
+          <strong class="font-mono text-z text-z-text" :class="{ invisible: (account.usage.inputTokens ?? 0) <= 0 }">
             {{ account.usage.inputTokensDisplay }}
           </strong>
         </div>
         <div class="flex items-center justify-between rounded-lg bg-z-orange-container px-3 py-2">
           <span class="text-z-sm font-bold text-z-orange-on-container">{{ t('accounts.usage.output') }}</span>
-          <strong class="font-mono text-z text-z-text">
+          <strong class="font-mono text-z text-z-text" :class="{ invisible: (account.usage.outputTokens ?? 0) <= 0 }">
             {{ account.usage.outputTokensDisplay }}
           </strong>
         </div>
         <div class="flex items-center justify-between rounded-lg bg-z-cyan-container px-3 py-2">
           <span class="text-z-sm font-bold text-z-cyan-on-container">{{ t('accounts.usage.cacheRead') }}</span>
-          <strong class="font-mono text-z text-z-text">
+          <strong class="font-mono text-z text-z-text" :class="{ invisible: (account.usage.cachedInputTokens ?? 0) <= 0 }">
             {{ account.usage.cachedInputTokensDisplay }}
           </strong>
         </div>
         <div class="flex items-center justify-between rounded-lg bg-z-blue-container px-3 py-2">
           <span class="text-z-sm font-bold text-z-blue-on-container">{{ t('accounts.usage.reasoning') }}</span>
-          <strong class="font-mono text-z text-z-text">
+          <strong class="font-mono text-z text-z-text" :class="{ invisible: (account.usage.reasoningOutputTokens ?? 0) <= 0 }">
             {{ account.usage.reasoningOutputTokensDisplay }}
           </strong>
         </div>
         <div class="flex items-center justify-between rounded-lg bg-z-blue-container px-3 py-2">
           <span class="text-z-sm font-bold text-z-blue-on-container">{{ t('accounts.usage.total') }}</span>
-          <strong class="font-mono text-z text-z-text">
+          <strong class="font-mono text-z text-z-text" :class="{ invisible: (account.usage.totalTokens ?? 0) <= 0 }">
             {{ account.usage.totalTokensDisplay }}
           </strong>
         </div>
