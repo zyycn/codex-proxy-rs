@@ -1,5 +1,6 @@
 //! xAI 管理边界的模块门面
 
+mod api_key;
 mod credentials;
 mod error;
 mod pending;

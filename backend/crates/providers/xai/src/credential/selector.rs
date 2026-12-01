@@ -428,7 +428,7 @@ impl GrokAccountSessionSelector {
 
                 let loaded = self
                     .repository
-                    .load(&selected_id, selected_revision)
+                    .load_session(&selected_id, selected_revision)
                     .await
                     .map_err(|source| {
                         GrokSessionSelectorError::InvalidSession(Some(
@@ -449,22 +449,31 @@ impl GrokAccountSessionSelector {
                         ))
                     })?
                     .with_outbound_proxy(loaded.account.outbound_proxy().cloned());
-                let upstream_user_id = loaded
-                    .account
-                    .upstream_user_id()
-                    .ok_or(GrokSessionSelectorError::InvalidSession(None))?;
-                let session = SelectedGrokSession::new(
-                    selected_id,
-                    selected_revision,
-                    loaded.access_token,
-                    SecretValue::new(upstream_user_id),
-                    loaded
+                let session = if let Some(base_url) = loaded.api_base_url {
+                    SelectedGrokSession::api_key(
+                        selected_id,
+                        selected_revision,
+                        loaded.access_token,
+                        binding.with_api_base_url(base_url, selected_revision),
+                    )
+                } else {
+                    let upstream_user_id = loaded
                         .account
-                        .email()
-                        .map(|value| SecretValue::new(value.to_owned())),
-                    binding,
-                    (),
-                )
+                        .upstream_user_id()
+                        .ok_or(GrokSessionSelectorError::InvalidSession(None))?;
+                    SelectedGrokSession::new(
+                        selected_id,
+                        selected_revision,
+                        loaded.access_token,
+                        SecretValue::new(upstream_user_id),
+                        loaded
+                            .account
+                            .email()
+                            .map(|value| SecretValue::new(value.to_owned())),
+                        binding,
+                        (),
+                    )
+                }
                 .map_err(|source| {
                     GrokSessionSelectorError::InvalidSession(Some(
                         gateway_core::error::ErrorSource::new(source),
@@ -735,12 +744,31 @@ impl GrokSessionSelector for GrokAccountSessionSelector {
             let observed_at = Utc::now();
             match failure {
                 GrokCredentialFailure::Unauthorized => {
+                    if session.is_api_key() {
+                        let _ = self
+                            .repository
+                            .update_state(&UpdateGrokCredentialState {
+                                account_id: session.account_id().clone(),
+                                expected_revision: session.credential_revision(),
+                                credential_state: CredentialState::Invalid,
+                                error_reason: None,
+                                error_message: Some("上游拒绝 API Key".into()),
+                                observed_at,
+                            })
+                            .await;
+                        return;
+                    }
                     self.record_runtime_cooldown(session, UNAUTHORIZED_COOLDOWN)
                         .await;
                 }
                 GrokCredentialFailure::QuotaExhausted
                 | GrokCredentialFailure::FreeQuotaExhausted => {
-                    self.persist_quota_failure(session, observed_at).await;
+                    if session.is_api_key() {
+                        self.record_runtime_cooldown(session, PAYMENT_REQUIRED_COOLDOWN)
+                            .await;
+                    } else {
+                        self.persist_quota_failure(session, observed_at).await;
+                    }
                 }
                 // bare 402 没有结构化 quota code，不能证明账号额度耗尽：
                 // 只写短期账号级 runtime cooldown（TransientBackoff），
@@ -822,10 +850,10 @@ impl GrokSessionSelector for GrokAccountSessionSelector {
             if !session.allows_account_state_mutation() {
                 return;
             }
-            let Ok(current) = self.repository.load_current(session.account_id()).await else {
+            let Ok(Some(account)) = self.repository.account_by_id(session.account_id()).await
+            else {
                 return;
             };
-            let account = &current.account;
             if account.revision() != session.credential_revision() || !account.enabled() {
                 return;
             }

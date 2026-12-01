@@ -1,6 +1,8 @@
 import type { Component } from 'vue'
 import type { BuiltinProvider } from './catalog'
 import type { AccountConnectionUpdate } from '@/api'
+import ApiKeyConnectionEditor from '@/components/api-key-account/ApiKeyConnectionEditor.vue'
+import ApiKeyImportForm from '@/components/api-key-account/ApiKeyImportForm.vue'
 import { t } from '@/i18n'
 import { isBuiltinProvider } from './catalog'
 import { splitDocument, tokenDocuments } from './openai/accounts/import'
@@ -21,7 +23,12 @@ interface ProviderAccounts {
   imageModelPresets?: readonly string[]
   callback: () => { callbackLabel: string, callbackPlaceholder: string, description: string }
   apiKeyImportForm?: Component
-  connectionEditor?: Component & (new () => AccountConnectionForm)
+  apiKeyFormProps?: { baseUrlPlaceholder: string }
+  connectionEditor?: {
+    authenticationKinds: readonly string[]
+    component: Component & (new () => AccountConnectionForm)
+    sharesSchedulingRow?: boolean
+  }
   tokenDocuments?: (mode: 'access_token' | 'refresh_token', text: string) => Document[]
   splitDocument?: (document: Document) => Document[]
 }
@@ -41,14 +48,24 @@ const providers: Record<BuiltinProvider, ProviderAccounts> = {
       description: t('accounts.onboarding.callbackHelp'),
     }),
     apiKeyImportForm: OpenAiApiKeyImportForm,
-    connectionEditor: OpenAiAccountConnectionEditor,
+    connectionEditor: {
+      authenticationKinds: ['oauth', 'api_key'],
+      component: OpenAiAccountConnectionEditor,
+      sharesSchedulingRow: true,
+    },
     // Codex 原生生图使用 gpt-image-2，另保留 gpt-image-1.5 供客户端显式选择
     imageModelPresets: ['gpt-image-2', 'gpt-image-1.5'],
     tokenDocuments,
     splitDocument,
   },
   xai: {
-    modes: ['oauth', 'json'],
+    modes: ['oauth', 'api_key', 'json'],
+    apiKeyImportForm: ApiKeyImportForm,
+    apiKeyFormProps: { baseUrlPlaceholder: 'https://api.x.ai/v1' },
+    connectionEditor: {
+      authenticationKinds: ['api_key'],
+      component: ApiKeyConnectionEditor,
+    },
     callback: () => ({
       callbackLabel: t('accounts.onboarding.callbackLabel'),
       callbackPlaceholder: t('accounts.onboarding.callbackPlaceholder'),
@@ -56,7 +73,13 @@ const providers: Record<BuiltinProvider, ProviderAccounts> = {
     }),
   },
   antigravity: {
-    modes: ['oauth', 'json'],
+    modes: ['oauth', 'api_key', 'json'],
+    apiKeyImportForm: ApiKeyImportForm,
+    apiKeyFormProps: { baseUrlPlaceholder: 'https://relay.example/antigravity/v1beta' },
+    connectionEditor: {
+      authenticationKinds: ['api_key'],
+      component: ApiKeyConnectionEditor,
+    },
     callback: fullCallback,
   },
 }

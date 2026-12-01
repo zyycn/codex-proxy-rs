@@ -32,6 +32,26 @@ use serde_json::Value;
 use std::{sync::Arc, time::SystemTime};
 use uuid::Uuid;
 
+pub(crate) enum Authentication {
+    OAuth(Material),
+    ApiKey(super::api_key::ApiKeyMaterial),
+}
+
+impl Authentication {
+    pub(crate) fn token(&self) -> &str {
+        match self {
+            Self::OAuth(material) => &material.access_token,
+            Self::ApiKey(material) => &material.api_key,
+        }
+    }
+    pub(crate) fn into_token(self) -> String {
+        match self {
+            Self::OAuth(material) => material.access_token,
+            Self::ApiKey(material) => material.api_key,
+        }
+    }
+}
+
 pub(crate) struct CredentialService {
     pub(super) kind: ProviderKind,
     pub(super) accounts: Arc<dyn ProviderAccountStore>,
@@ -72,6 +92,9 @@ impl CredentialService {
         }
     }
     pub(crate) fn material(&self, current: &LoadedCredential) -> Result<Material, ProviderError> {
+        if current.account.authentication_kind() != "oauth" {
+            return Err(unsent(ProviderErrorKind::InvalidRequest));
+        }
         let material: Material = serde_json::from_value(serde_json::Value::Object(
             current.credential.expose_to_provider().clone(),
         ))
@@ -86,6 +109,18 @@ impl CredentialService {
             return Err(unsent(ProviderErrorKind::Unauthorized));
         }
         Ok(material)
+    }
+
+    pub(crate) fn authentication(
+        &self,
+        current: &LoadedCredential,
+    ) -> Result<super::Authentication, ProviderError> {
+        if current.account.authentication_kind() == super::api_key::API_KEY {
+            return super::api_key::ApiKeyMaterial::load(current)
+                .map(super::Authentication::ApiKey)
+                .map_err(|_| unsent(ProviderErrorKind::ProviderInfrastructureUnavailable));
+        }
+        self.material(current).map(super::Authentication::OAuth)
     }
 }
 pub(super) struct RefreshGuards {
@@ -123,7 +158,7 @@ impl CredentialService {
                 .with_source(e)
             })?;
         if loaded.account.provider() != &self.kind
-            || loaded.account.authentication_kind() != "oauth"
+            || !matches!(loaded.account.authentication_kind(), "oauth" | "api_key")
         {
             return Err(error(Kind::NotFound));
         }
@@ -231,6 +266,9 @@ impl CredentialService {
         &self,
         current: &LoadedCredential,
     ) -> Result<PreparedCredentialRotation, ProviderAdminError> {
+        if current.account.authentication_kind() != "oauth" {
+            return Err(error(Kind::Unsupported));
+        }
         let guards = self.lock_rotation(&current.account).await?;
         let previous: Material = serde_json::from_value(Value::Object(
             current.credential.expose_to_provider().clone(),

@@ -1,5 +1,6 @@
-//! Grok Build OAuth credential 与运行时 selector
+//! xAI OAuth、API Key 凭据与运行时选号
 
+mod api_key;
 mod authorization_code;
 mod catalog;
 mod client;
@@ -17,6 +18,8 @@ mod token;
 mod types;
 mod verification;
 
+pub use api_key::XAI_AUTHENTICATION_KIND_API_KEY;
+pub(crate) use api_key::{ApiKeyCredential, export as export_api_key};
 pub use authorization_code::{AuthorizationCallback, AuthorizationCodeGrant, PendingAuthorization};
 pub use client::GrokOAuthClient;
 pub use config::{
@@ -70,5 +73,8 @@ pub use verification::{
 
 /// 直连资格由 Provider 拥有，执行快照与只读导出使用同一判断
 pub(crate) fn is_direct_account_kind(authentication_kind: &str) -> bool {
-    authentication_kind == XAI_AUTHENTICATION_KIND_OAUTH
+    matches!(
+        authentication_kind,
+        XAI_AUTHENTICATION_KIND_OAUTH | XAI_AUTHENTICATION_KIND_API_KEY
+    )
 }

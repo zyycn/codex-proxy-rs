@@ -13,6 +13,7 @@ use serde_json::{Map, Value};
 pub(super) fn prepare(
     operation: Operation,
     context: &AttemptContext,
+    api_model: Option<&str>,
 ) -> Result<(Operation, Option<Translator>), ProviderError> {
     let Operation::CountTokens(request) = &operation else {
         return Err(unsent(ProviderErrorKind::Unsupported));
@@ -23,9 +24,15 @@ pub(super) fn prepare(
     }
     let body: Map<String, Value> = serde_json::from_slice(request.payload().body())
         .map_err(|error| unsent(ProviderErrorKind::InvalidRequest).with_source(error))?;
-    let mut body = into_count_tokens_request(body)
-        .map_err(|error| unsent(ProviderErrorKind::InvalidRequest).with_source(error))?;
-    context.rewrite_count_prompt(GENAI_PROTOCOL, &mut body);
+    let body = match api_model {
+        Some(model) => api_count_body(body, source, model, context)?,
+        None => {
+            let mut body = into_count_tokens_request(body)
+                .map_err(|error| unsent(ProviderErrorKind::InvalidRequest).with_source(error))?;
+            context.rewrite_count_prompt(GENAI_PROTOCOL, &mut body);
+            body
+        }
+    };
     let bytes = serde_json::to_vec(&body).map_err(|_| unsent(ProviderErrorKind::InvalidRequest))?;
     let translated = source == "token-count";
     let operation = if translated {
@@ -36,6 +43,39 @@ pub(super) fn prepare(
     }
     .map_err(|_| unsent(ProviderErrorKind::InvalidRequest))?;
     Ok((operation, translated.then_some(Translator)))
+}
+
+fn api_count_body(
+    mut body: Map<String, Value>,
+    source: &str,
+    model: &str,
+    context: &AttemptContext,
+) -> Result<Map<String, Value>, ProviderError> {
+    if source == "token-count" {
+        let mut request = into_count_tokens_request(body)
+            .map_err(|error| unsent(ProviderErrorKind::InvalidRequest).with_source(error))?;
+        request.insert("model".into(), Value::String(format!("models/{model}")));
+        context.rewrite_count_prompt(GENAI_PROTOCOL, &mut request);
+        return Ok(Map::from_iter([(
+            "generateContentRequest".into(),
+            Value::Object(request),
+        )]));
+    }
+    // 公开 GenAI 计数保留原生封套；内部模型必须与本轮实际选型一致
+    let nested = ["generateContentRequest", "generate_content_request"]
+        .into_iter()
+        .find(|field| body.contains_key(*field));
+    if let Some(field) = nested {
+        let request = body
+            .get_mut(field)
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| unsent(ProviderErrorKind::InvalidRequest))?;
+        request.insert("model".into(), Value::String(format!("models/{model}")));
+        context.rewrite_count_prompt(GENAI_PROTOCOL, request);
+    } else {
+        context.rewrite_count_prompt(GENAI_PROTOCOL, &mut body);
+    }
+    Ok(body)
 }
 
 pub(super) struct Translator;

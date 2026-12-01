@@ -639,14 +639,22 @@ async fn connection_update_requires_admin_and_validates_before_calling_the_servi
         "connection":{"baseUrl":"https://api.example.invalid/v1", "transport":"http"}
     });
     for (authenticated, transport, oauth, expected) in [
-        (false, "http", false, StatusCode::UNAUTHORIZED),
-        (true, "invalid", false, StatusCode::BAD_REQUEST),
+        (false, Some("http"), false, StatusCode::UNAUTHORIZED),
+        (true, Some("invalid"), false, StatusCode::BAD_REQUEST),
         // 夹具没有凭据 Store，合法输入必须进入服务，不能按普通设置静默保存
-        (true, "http", false, StatusCode::SERVICE_UNAVAILABLE),
-        (true, "http", true, StatusCode::SERVICE_UNAVAILABLE),
+        (true, Some("http"), false, StatusCode::SERVICE_UNAVAILABLE),
+        (true, Some("http"), true, StatusCode::SERVICE_UNAVAILABLE),
+        (true, None, false, StatusCode::SERVICE_UNAVAILABLE),
     ] {
         let mut input = input.clone();
-        input["connection"]["transport"] = serde_json::json!(transport);
+        if let Some(transport) = transport {
+            input["connection"]["transport"] = serde_json::json!(transport);
+        } else {
+            input["connection"]
+                .as_object_mut()
+                .unwrap()
+                .remove("transport");
+        }
         if oauth {
             input["connection"]
                 .as_object_mut()

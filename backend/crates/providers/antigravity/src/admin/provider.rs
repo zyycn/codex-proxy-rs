@@ -69,7 +69,7 @@ impl ProviderAdmin for AntigravityAdmin {
         gateway_admin::model::accounts::ProviderAccountCapabilities {
             credential_refresh: oauth,
             reauthorize: oauth,
-            credential_export: oauth,
+            credential_export: oauth || authentication_kind == crate::credential::api_key::API_KEY,
             quota: oauth,
             quota_refresh: oauth,
             quota_credits: oauth,
@@ -193,6 +193,21 @@ impl ProviderAdmin for AntigravityAdmin {
         refresh: bool,
     ) -> Result<ProviderModels, ProviderAdminError> {
         self.catalog.account_models(id, refresh).await
+    }
+    async fn account_configuration(
+        &self,
+        id: &ProviderAccountId,
+    ) -> Result<
+        Option<gateway_admin::model::provider_credentials::ProviderDocument>,
+        ProviderAdminError,
+    > {
+        let current = self.credentials.current(id).await?;
+        if current.account.authentication_kind() != crate::credential::api_key::API_KEY {
+            return Ok(None);
+        }
+        Ok(Some(
+            crate::credential::api_key::ApiKeyMaterial::load(&current)?.configuration(),
+        ))
     }
     async fn connection_test_operation(
         &self,

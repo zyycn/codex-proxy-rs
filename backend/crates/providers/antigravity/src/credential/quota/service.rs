@@ -143,6 +143,9 @@ impl QuotaService {
             .map_err(unavailable)?
             .filter(|a| a.provider() == &self.kind)
             .ok_or_else(|| error(Kind::NotFound))?;
+        if account.authentication_kind() == super::super::api_key::API_KEY {
+            return Ok(ProviderQuota::default());
+        }
         let observations = self
             .accounts
             .get_quotas(std::slice::from_ref(id))
@@ -160,6 +163,9 @@ impl QuotaService {
 
     pub(crate) async fn refresh(&self, id: &ProviderAccountId) -> Result<(), ProviderAdminError> {
         let current = self.credentials.current(id).await?;
+        if current.account.authentication_kind() != "oauth" {
+            return Err(error(Kind::Unsupported));
+        }
         let material = self
             .credentials
             .material(&current)
@@ -253,7 +259,11 @@ impl QuotaService {
         accounts: &[ProviderAccount],
         model: &str,
     ) -> Result<BTreeMap<ProviderAccountId, CandidateQuota>, ProviderAdminError> {
-        let owners: BTreeMap<_, _> = accounts.iter().map(|a| (a.id().clone(), a)).collect();
+        let owners: BTreeMap<_, _> = accounts
+            .iter()
+            .filter(|a| a.authentication_kind() == "oauth")
+            .map(|a| (a.id().clone(), a))
+            .collect();
         let ids: Vec<_> = owners.keys().cloned().collect();
         let observations = self.accounts.get_quotas(&ids).await.map_err(unavailable)?;
         let now = SystemTime::now();

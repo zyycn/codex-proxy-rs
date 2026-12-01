@@ -165,7 +165,7 @@ pub(super) async fn recover_or_record_failure(
     if !session.allows_account_state_mutation() {
         return error;
     }
-    if error.requires_credential_recovery() && !recovery_attempted {
+    if !session.is_api_key() && error.requires_credential_recovery() && !recovery_attempted {
         return match recovery
             .recover_unauthorized(session.account_id(), session.credential_revision())
             .await

@@ -31,6 +31,22 @@ impl AntigravityProvider {
         let feedback = async {
             match error.kind() {
                 Kind::Unauthorized => {
+                    if account.authentication_kind() == crate::credential::api_key::API_KEY {
+                        self.accounts
+                            .apply_state_change(gateway_core::account::AccountStateChange {
+                                account_id: account.id().clone(),
+                                expected_revision: account.revision(),
+                                credential_state: gateway_core::account::CredentialState::Invalid,
+                                observed_at: SystemTime::now(),
+                                error_reason: Some(
+                                    gateway_core::account::AccountErrorReason::CredentialInvalid,
+                                ),
+                                message: Some("上游拒绝 API Key".into()),
+                            })
+                            .await
+                            .map_err(|_| ())?;
+                        return Ok(());
+                    }
                     // 资源服务拒绝 AT 不能证明 RT 失效，续期仍由已有 OAuth worker 负责
                     self.accounts
                         .expire_access_token(account, SystemTime::now())

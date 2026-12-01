@@ -1,4 +1,4 @@
-//! xAI 对中立 [`ProviderAccountStore`] 的明文 OAuth adapter
+//! xAI 对中立账号存储的 OAuth 与 API Key 凭据适配
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -87,6 +87,13 @@ impl std::fmt::Debug for GrokAccountExport {
             .field("credentials", &"[REDACTED]")
             .finish()
     }
+}
+
+pub(crate) struct LoadedGrokRuntimeCredential {
+    pub(crate) account: ProviderAccount,
+    pub(crate) access_token: SecretValue,
+    pub(crate) refresh_token_expires_at: Option<DateTime<Utc>>,
+    pub(crate) api_base_url: Option<url::Url>,
 }
 
 /// 已从明文 Provider JSON 完整验证的 xAI account
@@ -235,6 +242,10 @@ impl GrokCredentialAdmin {
         let mut exported_accounts = Vec::with_capacity(accounts.len());
         for loaded in accounts {
             ensure_xai(&loaded.account)?;
+            if loaded.account.authentication_kind() == super::XAI_AUTHENTICATION_KIND_API_KEY {
+                exported_accounts.push(super::export_api_key(loaded)?);
+                continue;
+            }
             let mut secret = decode_secret(&loaded.credential)?;
             let mut credentials = serde_json::Map::new();
             credentials.insert(
@@ -295,13 +306,19 @@ impl GrokCredentialAdmin {
             }
             exported_accounts.push(exported);
         }
-        Ok(GrokAccountExport(serde_json::json!({
+        let mut document = serde_json::json!({
             "version": 1,
             "type": "oauth-account-bundle",
             "exportedAt": exported_at.to_rfc3339(),
             "accounts": exported_accounts,
             "proxies": [],
-        })))
+        });
+        if accounts.iter().any(|loaded| {
+            loaded.account.authentication_kind() == super::XAI_AUTHENTICATION_KIND_API_KEY
+        }) {
+            document["provider"] = Value::String(XAI_PROVIDER_KIND.to_owned());
+        }
+        Ok(GrokAccountExport(document))
     }
 
     /// 验证身份不可重绑并生成完整 profile + credential CAS 命令
@@ -504,10 +521,39 @@ impl GrokCredentialRepository {
         loaded_from_core(loaded)
     }
 
+    pub(crate) async fn load_session(
+        &self,
+        account_id: &ProviderAccountId,
+        revision: CredentialRevision,
+    ) -> Result<LoadedGrokRuntimeCredential, GrokCredentialRepositoryError> {
+        let current = self
+            .store
+            .load_credential(account_id, revision)
+            .await
+            .map_err(map_store_error)?;
+        ensure_xai(&current.account)?;
+        if current.account.authentication_kind() == super::XAI_AUTHENTICATION_KIND_API_KEY {
+            let material = super::ApiKeyCredential::decode(&current.credential)?;
+            return Ok(LoadedGrokRuntimeCredential {
+                account: current.account,
+                access_token: material.api_key,
+                refresh_token_expires_at: None,
+                api_base_url: Some(material.base_url),
+            });
+        }
+        let loaded = loaded_from_core(current)?;
+        Ok(LoadedGrokRuntimeCredential {
+            account: loaded.account,
+            access_token: loaded.access_token,
+            refresh_token_expires_at: loaded.refresh_token_expires_at,
+            api_base_url: None,
+        })
+    }
+
     /// 读取 xAI Provider 的全部账号；credential 逐行按 revision fence 加载
     pub(crate) async fn list_loaded_for_provider(
         &self,
-    ) -> Result<Vec<LoadedGrokCredential>, GrokCredentialRepositoryError> {
+    ) -> Result<Vec<LoadedGrokRuntimeCredential>, GrokCredentialRepositoryError> {
         let provider = ProviderKind::new(XAI_PROVIDER_KIND).map_err(|source| {
             GrokCredentialRepositoryError::InvalidCredentialData(Some(
                 gateway_core::error::ErrorSource::new(source),
@@ -521,7 +567,7 @@ impl GrokCredentialRepository {
         let mut loaded = Vec::with_capacity(accounts.len());
         for account in accounts {
             ensure_xai(&account)?;
-            let credential = self.load(account.id(), account.revision()).await?;
+            let credential = self.load_session(account.id(), account.revision()).await?;
             loaded.push(credential);
         }
         Ok(loaded)
@@ -659,6 +705,9 @@ pub(crate) fn loaded_from_core(
     loaded: LoadedCredential,
 ) -> Result<LoadedGrokCredential, GrokCredentialRepositoryError> {
     ensure_xai(&loaded.account)?;
+    if loaded.account.authentication_kind() != XAI_AUTHENTICATION_KIND_OAUTH {
+        return Err(GrokCredentialRepositoryError::WrongProviderKind);
+    }
     let mut wire = decode_secret(&loaded.credential)?;
     let access_token = SecretValue::new(std::mem::take(&mut wire.access_token));
     let refresh_token = SecretValue::new(std::mem::take(&mut wire.refresh_token));
@@ -880,9 +929,12 @@ fn validate_reason(reason: Option<&str>) -> Result<(), GrokCredentialRepositoryE
 
 fn ensure_xai(account: &ProviderAccount) -> Result<(), GrokCredentialRepositoryError> {
     if account.provider().as_str() == XAI_PROVIDER_KIND
-        && account.authentication_kind() == XAI_AUTHENTICATION_KIND_OAUTH
-        && account.upstream_user_id().is_some()
-        && account.access_token_expires_at().is_some()
+        && ((account.authentication_kind() == XAI_AUTHENTICATION_KIND_OAUTH
+            && account.upstream_user_id().is_some()
+            && account.access_token_expires_at().is_some())
+            || (account.authentication_kind() == super::XAI_AUTHENTICATION_KIND_API_KEY
+                && !account.has_refresh_token()
+                && account.access_token_expires_at().is_none()))
     {
         Ok(())
     } else {

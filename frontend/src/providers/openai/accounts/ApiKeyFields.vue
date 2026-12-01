@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import type { ApiKeyAccountForm } from './connection'
 
-import { ZFormItem, ZInput, ZSegmented } from '@codex-proxy/ui'
+import { ZFormItem, ZSegmented } from '@codex-proxy/ui'
 
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import ApiKeyCredentialFields from '@/components/api-key-account/ApiKeyFields.vue'
 
 import { useApiKeyFormRules } from './useApiKeyFormRules'
 
-const props = defineProps<{ disabled?: boolean, editing?: boolean }>()
-const rules = useApiKeyFormRules(!!props.editing)
+defineProps<{ disabled?: boolean, editing?: boolean }>()
+const rules = useApiKeyFormRules()
 
 const { t } = useI18n({ useScope: 'global' })
 
@@ -37,15 +38,7 @@ function updateProtocol(protocol: string) {
 </script>
 
 <template>
-  <ZFormItem class="col-span-full" prop="connection.base_url" :rules="rules.base_url" :show-message="Boolean(form.base_url.trim())" :label="t('common.fields.baseUrl')" required>
-    <template #extra>
-      <span class="text-z-xs text-z-text-quaternary">{{ t('accounts.credentials.apiPrefix') }}</span>
-    </template>
-    <ZInput v-model="form.base_url" type="url" placeholder="https://api.example.com/v1" :disabled="disabled" autocomplete="off" />
-  </ZFormItem>
-  <ZFormItem class="col-span-full" prop="connection.apiKey" :rules="rules.apiKey" :show-message="Boolean(form.apiKey)" :label="t('common.fields.apiKey')" :required="!editing">
-    <ZInput v-model="form.apiKey" type="password" :placeholder="editing ? t('accounts.credentials.apiKeyPlaceholder') : t('accounts.credentials.enterUpstreamKey')" :disabled="disabled" autocomplete="new-password" />
-  </ZFormItem>
+  <ApiKeyCredentialFields v-model:base-url="form.base_url" v-model:api-key="form.apiKey" :editing="editing" :disabled="disabled" />
   <div class="col-span-full grid grid-cols-2 gap-4.5 md:col-span-1">
     <ZFormItem prop="connection.protocol" :rules="rules.protocol" :show-message="false" :label="t('accounts.credentials.protocolLabel')">
       <ZSegmented class="w-full" :model-value="form.protocol" :aria-label="t('accounts.credentials.protocolLabel')" :options="protocolOptions" :disabled="disabled" @update:model-value="updateProtocol" />

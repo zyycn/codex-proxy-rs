@@ -17,6 +17,7 @@ use std::{collections::BTreeMap, time::SystemTime};
 pub(super) enum Project {
     Catalog(String),
     Discover,
+    GenAi,
 }
 
 pub(super) struct CandidatePool {
@@ -32,6 +33,7 @@ impl AntigravityProvider {
         model: &UpstreamModelId,
         ctx: &AttemptContext,
         search: bool,
+        method: &'static str,
     ) -> Result<CandidatePool, ProviderError> {
         let required = ctx.required_account();
         let diagnostic = ctx.is_diagnostic_required_account();
@@ -52,7 +54,7 @@ impl AntigravityProvider {
             let projects = BTreeMap::from([(id.clone(), (account.revision(), Project::Discover))]);
             (vec![account], projects)
         } else {
-            let projects = self.catalog_projects(model, ctx, search).await?;
+            let projects = self.catalog_projects(model, ctx, search, method).await?;
             let ids: Vec<_> = projects.keys().cloned().collect();
             if ids.is_empty() && search {
                 return Err(ProviderError::invalid_request(
@@ -179,6 +181,7 @@ impl AntigravityProvider {
         model: &UpstreamModelId,
         ctx: &AttemptContext,
         search: bool,
+        method: &'static str,
     ) -> Result<BTreeMap<ProviderAccountId, (CredentialRevision, Project)>, ProviderError> {
         let required = ctx.required_account();
         let mut projects = BTreeMap::new();
@@ -188,7 +191,10 @@ impl AntigravityProvider {
                     .web_search_model()
                     .is_some_and(|id| id == model.as_str())
             } else {
-                catalog.models.contains_key(model.as_str())
+                catalog
+                    .models
+                    .get(model.as_str())
+                    .is_some_and(|model| model.supports_method(method))
             };
             if !supports {
                 continue;
@@ -204,7 +210,10 @@ impl AntigravityProvider {
                         account_id,
                         (
                             observation.revision,
-                            Project::Catalog(catalog.project.clone()),
+                            catalog
+                                .project
+                                .clone()
+                                .map_or(Project::GenAi, Project::Catalog),
                         ),
                     );
                 }

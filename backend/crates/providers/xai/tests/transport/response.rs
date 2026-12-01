@@ -968,8 +968,7 @@ fn native_sse_preserves_unknown_malformed_ping_and_tool_frames_byte_for_byte() {
         "event: future\ndata: {broken json\n\n",
         "retry: not-a-number\ndata: no schema\n\n",
         "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":7,\"sequence_number\":100,\"item\":{\"id\":\"fc1\",\"type\":\"function_call\",\"name\":\"xai_proxy_apply_patch\",\"call_id\":\"c1\",\"arguments\":\"{ \\\"n\\\":1.0 }\"}}\n\n",
-        "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"status\":\"completed\",\"output\":[]}}\n\n",
-        "data: [DONE]\n\n"
+        "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"status\":\"completed\",\"output\":[]}}\n\n"
     );
     let mut decoder = GrokResponseDecoder::new("grok-4.7");
     let mut events = Vec::new();
@@ -991,4 +990,42 @@ fn native_sse_preserves_unknown_malformed_ping_and_tool_frames_byte_for_byte() {
         .unwrap();
     assert_eq!(native.data()["sequence_number"], 100);
     assert_eq!(native.data()["item"]["name"], "xai_proxy_apply_patch");
+}
+
+#[test]
+fn decoder_should_end_at_terminal_before_sse_trailers_across_chunk_boundaries() {
+    for terminal in ["completed", "incomplete"] {
+        let response = format!(
+            "data: {{\"type\":\"response.created\",\"response\":{{\"id\":\"resp_tail\"}}}}\n\n\
+             data: {{\"type\":\"response.{terminal}\",\"response\":{{\"id\":\"resp_tail\",\"status\":\"{terminal}\"}}}}\n\n"
+        );
+        for trailer in [
+            "data: [DONE]\n\n",
+            ": keep-alive\r\n\r\ndata: [DONE]\r\n\r\n: closed\n\n",
+            "data: [DONE]",
+        ] {
+            let body = format!("{response}{trailer}");
+            for chunk_size in [1, 13, body.len()] {
+                let mut decoder = GrokResponseDecoder::new("grok-4.7");
+                let mut events = Vec::new();
+                for chunk in body.as_bytes().chunks(chunk_size) {
+                    events.extend(decoder.push(chunk).unwrap());
+                }
+                events.extend(decoder.finish().unwrap());
+                let preserved: Vec<u8> = wire_events(&events)
+                    .into_iter()
+                    .flat_map(|wire| wire.raw_sse_frame().unwrap().to_vec())
+                    .collect();
+                assert_eq!(preserved, response.as_bytes());
+                assert!(
+                    events
+                        .last()
+                        .unwrap()
+                        .canonical_facts()
+                        .iter()
+                        .any(|fact| matches!(fact, GatewayEvent::Completed(_)))
+                );
+            }
+        }
+    }
 }

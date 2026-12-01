@@ -31,6 +31,7 @@ pub struct GrokResponseDecoder {
     has_tool_call: bool,
     response_service_tier: Option<String>,
     requires_provider_cost: bool,
+    api_key: Option<crate::SecretValue>,
 }
 
 impl GrokResponseDecoder {
@@ -45,6 +46,7 @@ impl GrokResponseDecoder {
             has_tool_call: false,
             response_service_tier: None,
             requires_provider_cost: false,
+            api_key: None,
         }
     }
 
@@ -79,6 +81,11 @@ impl GrokResponseDecoder {
         }
     }
 
+    pub(crate) fn with_api_key(mut self, key: Option<crate::SecretValue>) -> Self {
+        self.api_key = key;
+        self
+    }
+
     /// 上游报告的实际服务档位，供费用与持久观测共用
     #[must_use]
     pub fn response_service_tier(&self) -> Option<&str> {
@@ -101,6 +108,9 @@ impl GrokResponseDecoder {
 
     fn decode(&mut self, frames: Vec<SseFrame>) -> Result<Vec<ProviderEvent>, ProviderError> {
         let mut output = Vec::new();
+        if self.completed {
+            return Ok(output);
+        }
         for frame in frames {
             let (raw, events) = frame.into_parts();
             let raw = bytes::Bytes::from(raw);
@@ -177,6 +187,10 @@ impl GrokResponseDecoder {
                 } else {
                     ProviderEvent::canonical_with_wire(facts, wire)
                 });
+                // Provider 在终态后结束流，同一 chunk 的尾帧也不能再越过执行边界
+                if self.completed {
+                    return Ok(output);
+                }
             }
         }
         Ok(output)
@@ -197,7 +211,16 @@ impl GrokResponseDecoder {
             "response.completed" | "response.incomplete" => {
                 self.complete(event_type, value, output)
             }
-            "response.failed" | "error" => Err(upstream_event_error(value)),
+            "response.failed" | "error" => {
+                let sanitized = self.api_key.as_ref().and_then(|key| {
+                    serde_json::from_slice::<Value>(&super::upstream_error::redact_key(
+                        value.to_string().as_bytes(),
+                        key.expose(),
+                    ))
+                    .ok()
+                });
+                Err(upstream_event_error(sanitized.as_ref().unwrap_or(value)))
+            }
             _ => Ok(()),
         }
     }
@@ -426,7 +449,9 @@ fn upstream_event_error(value: &Value) -> ProviderError {
             Some("unsupported" | "unsupported_feature") => {
                 GrokInferenceTransportErrorKind::Unsupported
             }
-            Some("unauthorized" | "invalid_token") => GrokInferenceTransportErrorKind::Unauthorized,
+            Some("unauthorized" | "invalid_token" | "invalid_api_key") => {
+                GrokInferenceTransportErrorKind::Unauthorized
+            }
             Some("permission_denied") => GrokInferenceTransportErrorKind::PermissionDenied,
             Some("rate_limit_exceeded") => GrokInferenceTransportErrorKind::RateLimited,
             _ => GrokInferenceTransportErrorKind::Unavailable,

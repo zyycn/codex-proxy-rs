@@ -725,6 +725,20 @@ mod actions {
     }
 
     #[test]
+    fn native_api_key_connection_accepts_address_and_key_without_transport() {
+        let request: UpdateAccountRequest = serde_json::from_value(json!({
+            "accountId":"acct_api", "enabled":true, "concurrencyLimit":null,
+            "weight":1, "groupIds":[],
+            "connection":{"baseUrl":"https://relay.example/antigravity/v1beta","apiKey":"fixture-key"}
+        })).unwrap();
+        request.validate().unwrap();
+        let connection = request.connection.unwrap();
+        assert!(connection.protocol.is_none());
+        assert!(connection.transport.is_none());
+        assert_eq!(connection.api_key.as_deref(), Some("fixture-key"));
+    }
+
+    #[test]
     fn account_connection_update_rejects_invalid_fields_and_generic_credentials() {
         let request = json!({
             "accountId": "acct_api",

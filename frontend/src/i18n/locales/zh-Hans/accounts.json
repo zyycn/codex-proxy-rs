@@ -360,7 +360,7 @@
       "jsonDescription": "粘贴或上传账号 JSON，匹配已有账号时更新凭据",
       "packageDescription": "粘贴或上传 CPR 账号包，一次导入多个平台账号",
       "oauthDescription": "通过浏览器授权导入 {label} 账号",
-      "apiKeyDescription": "接入 Responses 或 Messages 协议上游",
+      "apiKeyDescription": "使用 API 密钥接入 {label} 上游",
       "pasteAccessTokenLineByLineIf": "逐行粘贴 Access Token，未包含 Refresh Token 时无法自动续期",
       "refreshTokenDescription": "逐行粘贴 Refresh Token，导入时将自动换取 Access Token",
       "accountSettings": "账号设置",

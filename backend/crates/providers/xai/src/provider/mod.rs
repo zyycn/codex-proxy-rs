@@ -402,6 +402,14 @@ impl GrokBuildProvider {
             account_selection_wait_ms,
             context,
         } = prepared;
+        if selected.is_api_key()
+            && context.continuation().is_some()
+            && previous_session.as_ref().is_some_and(|previous| {
+                previous.credential_revision != Some(selected.credential_revision().get())
+            })
+        {
+            return Err(invalid_continuation());
+        }
         let mut upstream_request = GrokResponsesRequest::encode(
             &generate,
             upstream_model.as_str(),
@@ -424,6 +432,9 @@ impl GrokBuildProvider {
         let session_state = Some(encode_xai_session_state(XaiSessionState {
             account_id: selected.account_id().as_str().to_owned(),
             session_id: upstream_request.session_id().map(str::to_owned),
+            credential_revision: selected
+                .is_api_key()
+                .then_some(selected.credential_revision().get()),
         })?);
         let account_switch = account_switched(&context, &selected)
             || previous_session

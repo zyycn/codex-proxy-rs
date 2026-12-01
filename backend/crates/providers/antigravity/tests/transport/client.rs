@@ -111,7 +111,7 @@ async fn oauth_refresh_and_native_generate_preserve_grant_profile_and_wire_paylo
     for stream in [false, true] {
         let res = client
             .generate(
-                &catalog.project,
+                catalog.project.as_deref().unwrap(),
                 "fixture-model",
                 &access_token,
                 body,

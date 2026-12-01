@@ -23,7 +23,7 @@ Codex Proxy RS 是单进程、单副本运行的多 Provider AI 网关，同时�
 - PostgreSQL 持久化、Redis 协调状态以及 S3/R2 数据库备份
 
 Responses、Messages、GenAI 和 Chat 共用生成执行链。原生入口只选择同协议能力；
-Chat 在 Provider 选定账号后直接转换到实际协议。API Key 的 Responses 与 Messages 账号仍由 OpenAI Provider 管理。
+Chat 在 Provider 选定账号后直接转换到实际协议。OpenAI 的 API Key 支持 Responses 与 Messages，xAI 的 API Key 使用 Responses，Antigravity 的 API Key 使用 GenAI。
 Client Key 限定账号分组，账号范围、模型能力与运行时健康决定候选 Provider。网关没有独立的 Provider Instance 层
 
 | 概念 | 所有者与含义 |
@@ -79,8 +79,8 @@ flowchart TB
 | `gateway-plugin/sdk`（包名 `gateway-plugin-sdk`） | 公开插件清单与线协议，独立于网关领域；异步收发通过可选 `io` feature 提供 |
 | `gateway-plugin/runtime`（包名 `gateway-plugin-runtime`） | 插件包校验、能力适配、双向 RPC 与发布集合；通过 Host 管理子进程和受管 HTTP |
 | `providers/openai` | OpenAI OAuth、API Key 凭据、账号选择、目录、额度和 Responses/Messages/Images/Search transport |
-| `providers/xai` | xAI OAuth session、账号选择、目录、额度和原生 Responses 传输 |
-| `providers/antigravity` | 个人账号 OAuth 与凭据文件、项目与模型目录、套餐和模型分组额度、原生生成与人工计费，以及 Desktop／CLI 发布资料和请求身份 |
+| `providers/xai` | xAI OAuth session、API Key、账号选择、目录、额度和原生 Responses 传输 |
+| `providers/antigravity` | 个人账号 OAuth、GenAI API Key 与凭据文件、项目与模型目录、套餐和模型分组额度、原生生成与人工计费，以及 Desktop／CLI 发布资料和请求身份 |
 | `frontend` | Vue 管理端与 Key 用量页，仅通过各自身份允许的控制面 API 访问状态 |
 | 独立仓库 `codex-proxy-ui` | 管理端与插件页面共用的 Vue 基础组件、纯主题算法和样式，不依赖宿主业务状态、路由或 API |
 | 独立仓库 `codex-proxy-plugins` | 官方维护综合示例，依赖公开 SDK，Rust 处理器和已构建页面合成一个可安装包，不随宿主构建发版 |
@@ -196,7 +196,7 @@ flowchart LR
   无绑定或未命中当前请求范围时保留原生请求构造，不进入出站准备链。
   它复用本次 attempt 的冻结计划、取消、期限和副作用水位；Provider 不再次应用业务默认值或重写正文，插件负责报文与内容编码的一致性。
   原生 HTTP 客户端的默认行为仍生效，包括 reqwest 对缺省 Accept 的补齐，具体边界见 [SDK 出站准备](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#上游出站准备)。
-  HTTP 方法、目标、重复头与原始正文由插件显式替换，仍须符合实际 transport 的格式与端点合同；xAI 的官方端点和 DNS 策略由其 transport 保留。
+  HTTP 方法、目标、重复头与原始正文由插件显式替换，仍须符合实际 transport 的格式与端点合同；xAI OAuth 的官方端点和 DNS 策略由其 transport 保留，API Key 使用所选账号的上游地址。
   WS 每轮准备候选 opening 与完整消息，新响应链按 opening 改写区分连接池项；精确续接使用实际拥有该链的连接，不重连或重放以兑现候选握手。
   Cookie 归属读取真实响应或 opening 地址，账号租约、凭据版本、已发送状态和续接事实仍由原 owner 持有。
   中间件读取和改写完整 headers、正文及响应帧，不进行字段裁剪或额外读取授权；响应正文按需读取，转换和改写保留 Core 的交付、取消与结算事实。
@@ -397,7 +397,7 @@ views/<页面>/
 
 共享 `components/` 沿用同一规则，不增加 `account/usage/charts` 等纯分类层或组件内部的 `shared/` 层。独立复用的单文件组件直接放在共享目录，组合组件按明确职责命名；供其他组件使用的单元格、展示投影和校验函数可作为组件模块的公开能力。通知实例接线归 `plugins/notification.ts`，插件页面地址归 `router/plugin.ts`
 
-账号页管理分组、模型限制、并发、代理与导入任务。行操作与批量导出读取服务端返回的账号能力。OpenAI 的 API Key、OAuth 传输与逐条 token 导入归 `providers/openai/accounts`，Provider 表单持有凭据草稿与校验规则。新增时向页面提交导入文档，编辑时仅提供变更的连接配置
+账号页管理分组、模型限制、并发、代理与导入任务。行操作与批量导出读取服务端返回的账号能力。各 Provider 注册自己的 API Key 表单，复用地址与密钥字段；OpenAI 的 OAuth 传输与逐条 token 导入仍归 `providers/openai/accounts`。Provider 表单持有凭据草稿与校验规则。新增时向页面提交导入文档，编辑时仅提供变更的连接配置
 
 账号图标字段 `components/PlatformIconField.vue` 组合品牌目录与 Provider 默认图标；搜索、网格选择、键盘交互和表单状态由 UI 库的 `ZIconPicker` 管理
 
@@ -585,7 +585,7 @@ Core 只理解 `Operation`、能力要求、Provider 候选、稳定错误和 ca
 | `provider/` | 推理执行和 worker 装配 |
 | `transport/` | 出站协议与上游响应采集 |
 
-Antigravity 的 `credential/catalog` 持有与凭据版本绑定的项目与模型观测，`credential/quota` 管理额度快照。凭据续期后的目录修复由 `provider/workers` 编排。管理端连接测试固定账号并用其凭据查询项目，停用账号仍可接受探测
+Antigravity 的 `credential/catalog` 持有与凭据版本绑定的项目与模型观测，`credential/quota` 管理额度快照。凭据续期后的目录修复由 `provider/workers` 编排。管理端连接测试固定账号；OAuth 使用该账号的授权项目，API Key 直接请求配置的 GenAI 地址，停用账号仍可接受探测
 
 数据面入口位于 `gateway-api/src/data_plane`，按协议、客户端扩展和平台专属端点划分职责：
 
@@ -595,17 +595,17 @@ Antigravity 的 `credential/catalog` 持有与凭据版本绑定的项目与模�
 - `openai` 聚合当前绑定 OpenAI Provider 的 Images、独立 Search 与 Live 入口，通过 Core 端口调用上游能力；账号认证和上游传输仍由 Provider 拥有
 - `headers` 拥有数据面入站业务头与响应头边界，各协议直接使用公共头处理；跨协议 HTTP 规则和重试时间解析归 `gateway-protocol/http`，OpenAI/Codex 私有响应头分类归 `gateway-protocol/openai/headers`，API 出口组合两者
 
-GenAI 从 URL 解码模型和生成方法，要求候选模型在原生目录中声明对应协议。Core 在 Key 的账号范围内匹配能力，Antigravity 将选中的 GenAI 请求封装为 Cloud Code 上游请求
+GenAI 从 URL 解码模型和生成方法，要求候选模型在原生目录中声明对应协议。Core 在 Key 的账号范围内匹配能力，Antigravity OAuth 将选中的 GenAI 请求封装为 Cloud Code 上游请求，API Key 直接请求公开 GenAI 路径
 
 Chat 的角色、公共字段结构与交付选项由 `gateway-protocol/chat_completions/request` 统一校验，目标转换器只补充可表达性与映射规则。选路事实只读取协议声明位置，不递归解释 schema、工具参数或扩展字段。
 
-GenAI 模型目录复用 `ExecutionService::client_model_catalog`，由 Antigravity 提供完整的上游模型对象，Core 处理账号权限、来源选择和别名。API 通过原生操作能力筛选可执行条目，适配 GenAI 外层协议；AGY 列表按上游聊天和生图声明筛选、排序，详情和直接调用仍使用完整的授权目录。Antigravity 声明生成与输入计数能力，原生 GenAI 计数复用选号、画像、中间件及资源释放流程，出站调用独立的 Cloud Code `countTokens`。计数响应不产生生成用量或费用事实，失败不切换为本地估算
+GenAI 模型目录复用 `ExecutionService::client_model_catalog`，由 Antigravity 提供完整的上游模型对象，Core 处理账号权限、来源选择和别名。API 通过原生操作能力筛选可执行条目，适配 GenAI 外层协议；AGY 列表按上游聊天和生图声明筛选、排序，详情和直接调用仍使用完整的授权目录。Antigravity 声明生成与输入计数能力，API Key 目录按 `supportedGenerationMethods` 区分生成与计数，选号再次核对所选账号的声明。计数复用选号、中间件及资源释放流程；OAuth 调用 Cloud Code `countTokens`，API Key 调用原生模型的 `countTokens`。计数响应不产生生成用量或费用事实，失败不切换为本地估算
 
 Antigravity 目录声明原生 GenAI 和 Chat 转换能力，Responses、Messages 不借用 Chat 能力进入该平台。
 `provider/chat.rs` 装配 Chat ↔ GenAI 直接转换；`transport` 负责 Cloud Code 封装、原生 wire 与调用事实，
-原生生成与计数前置冻结画像的系统提示，普通 Chat 使用转换后的系统指令
+OAuth 原生生成与计数前置冻结画像的系统提示，普通 Chat 使用转换后的系统指令。API Key 使用公开 GenAI 请求和响应，不附加项目、画像提示词、Cloud Code 会话字段或签名修补
 
-Claude 原生生成的缺失工具 ID 配对，以及 Claude／Gemini 原生签名封套识别和跨家族思考历史清理由 Antigravity `transport` 持有。签名处理并入请求字段编辑，兼容或未知来源的历史复用原始内容，响应不改写签名；不增加会话缓存或改变 Core 调度。处理边界见 [Antigravity 客户端原生生成](api.md#antigravity-客户端原生生成)
+OAuth Cloud Code 中 Claude 原生生成的缺失工具 ID 配对，以及 Claude／Gemini 原生签名封套识别和跨家族思考历史清理由 Antigravity `transport` 持有。签名处理并入请求字段编辑，兼容或未知来源的历史复用原始内容，响应不改写签名；不增加会话缓存或改变 Core 调度。处理边界见 [Antigravity 客户端原生生成](api.md#antigravity-客户端原生生成)
 
 Antigravity 的业务头使用 API 保留的不透明多值字节，transport 统一执行账号身份、HTTP 传输及切号追踪头过滤。选号阶段从原会话绑定和 Core 的账号归属冻结切号事实，认领冲突后重新读取，不从重试排除集合推测归属
 
@@ -649,7 +649,7 @@ credential state 调度，不以是否存在上游用户 ID 推断可用性；OA
 状态恢复和未补齐身份的凭据轮换保留 `unknown`。
 账号图标是通用展示设置，保存在 `provider_accounts.platform_icon`，由账号导入和编辑事务写入。
 未设置时显示 Provider 默认图标；连接地址、凭据刷新与重新授权不改变选择，Provider 和插件凭据合同不承载图标设置。
-API Key 默认使用 Responses 协议和 HTTP/SSE，Responses 可选 WS 优先，Messages 只支持 HTTP。
+OpenAI API Key 默认使用 Responses 协议和 HTTP/SSE，Responses 可选 WS 优先，Messages 只支持 HTTP。
 协议和传输资格在选号阶段验证，WS pool 与 continuation 按凭据版本隔离。
 Responses API Key 与 OAuth 共用原生请求与响应链路；Messages API Key 使用独立 HTTP transport，
 在同一 Provider 的账号租约内执行生成和输入计数，不进入 Images、Search、Live 或 Responses 原生续接路径。
@@ -767,7 +767,8 @@ OpenAI Provider 的账号资格模块统一解释请求类型、认证与套餐�
 
 原生 Responses 在评分、亲和和租约前检查冻结的账号模型政策。OpenAI 账号白名单精确命中目标 ID 时允许上游验证，
 其余原生 OpenAI 请求按来源账号、凭据版本和套餐匹配最近一次成功的目录，排除未列出的模型。大池可在读取账号时按目录摘要筛选，白名单和受管适配器由选号时单独判断。
-xAI 按套餐读取有效期内的目录缓存。两者在没有对应目录时保留上游验证，选号不请求上游目录
+xAI OAuth 按套餐读取有效期内的目录缓存，API Key 按账号与凭据版本隔离目录。两者在没有对应目录时保留上游验证，选号不请求上游目录
+xAI 的 OAuth 套餐目录保持严格一致；与独立 API 目录合并时，同名模型只保留共同确认的元数据，分歧回到上游验证，实际选号仍核对账号目录
 
 原生 OpenAI Responses 按结构化错误码 `model_not_found` 识别模型拒绝。状态码缺失或为 400、403、404 时，将账号、凭据版本与上游模型的组合冷却 30 分钟。错误消息文本不参与判断。
 该反馈不冻结整个账号，不改写管理员模型政策，也不占用 WS 传输恢复预算；重试仍遵守交付边界与原生续写固定账号约束。
@@ -1109,7 +1110,7 @@ OpenAI 从账号目录生成原生列表；先按冻结政策选择来源，再�
 credential 与 quota 是两组独立事实：credential refresh 不等于 quota refresh，额度接口的 401/403
 也不能单独证明 refresh token 永久失效
 
-OpenAI、xAI、Antigravity 的认证及账号后台操作由各 Provider 通过自身 profile 解析器读取当前全局身份，
+OpenAI、xAI、Antigravity 的 OAuth 认证及账号后台操作由各 Provider 通过自身 profile 解析器读取当前全局身份，
 冻结到对应上游请求，不读取 Key 覆盖；模型请求由请求上下文按 Key 覆盖优先、其次全局解析身份
 
 - OpenAI 支持 OAuth、AT/RT、PAT 和上游 API Key。OAuth 身份来自官方 JWT claims，PAT 经官方身份接口验证，
@@ -1118,12 +1119,12 @@ OpenAI、xAI、Antigravity 的认证及账号后台操作由各 Provider 通过�
 - OAuth 自动续期按运行时设置的提前量触发，默认 300 秒对齐官方客户端 exp 前 5 分钟的刷新窗口。
   每个账号的有效提前量在 [margin, 2×margin] 内由账号 ID 派生稳定错峰偏移，减少同一时刻
   到期账号的集中刷新；恢复窗口内的强制刷新不受偏移影响
-- xAI 使用 OAuth session；API Key 不是受支持的账号 credential。刷新额度时同步查询官方实时订阅，
+- xAI 支持 OAuth session 和 Responses API Key；API Key 不执行 OAuth 刷新、身份查询或官方额度操作。OAuth 刷新额度时同步查询官方实时订阅，
   只把套餐事实写入现有 quota JSON。明确无付费订阅的个人账号显示 Free；查询失败、缺失字段或
   团队身份不推断为 Free，订阅查询失败不影响额度观测
   普通 Token 续期与刷新退避保留提交时的账号资料及额度快照，显式凭据轮换仍按原子提交合同失效旧观测。
   xAI Provider 在缺少可展示上游额度时投影本地 24 小时滚动统计，Admin 按该窗口展示日用量，额度预测使用完整周/月窗口
-- Antigravity 使用 Google OAuth 离线授权，账号文件导出凭据、身份、有效期及已有观测，导入通过 refresh token 重新验证权限与主体，不采信文件中的历史观测。
+- Antigravity 支持 Google OAuth 离线授权和 GenAI API Key。版本 1 账号文件可同时保存两种凭据；OAuth 导入通过 refresh token 重新验证权限与主体，不采信文件中的历史观测。API Key 只校验地址与密钥格式，模型目录按账号和凭据版本隔离，不执行 Google 身份、项目发现或额度查询。
   OAuth 每轮操作从运行策略读取全局 AGY 选择，由 `profile` 统一解析并冻结出站身份，换码、刷新和身份查询使用同一画像，不读取 Key 覆盖。
   `loadCodeAssist` 的付费套餐优先于基础套餐；分组额度和模型额度保存到同一带凭据版本的快照，独立模型耗尽不升级为整个账号耗尽。
   Provider 在额度观测中保存与同次模型目录核对的分组成员 ID。Admin 按模型和窗口边界汇总本地 Token，账号用量另按部署时区今天及前 6 天统计，展示为“近一周”。选号及互联分别读取同一份模型额度事实，失效观测保持未知。
