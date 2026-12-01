@@ -49,6 +49,10 @@ async fn api_key_export_reimports_without_identity_or_refresh() {
             provider_material: prepared.provider_material,
         }])
         .unwrap();
+    assert_eq!(
+        exported.document.expose_to_provider().expose_to_provider()["accounts"][0]["name"],
+        "Relay"
+    );
     let reimported = credentials
         .prepare_import(import(exported.document))
         .await

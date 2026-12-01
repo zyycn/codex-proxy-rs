@@ -33,12 +33,7 @@ pub(crate) struct ApiKeyMaterial {
 #[serde(deny_unknown_fields)]
 pub(super) struct ApiKeyDocument {
     authentication_kind: String,
-    #[serde(
-        default,
-        rename = "label",
-        alias = "name",
-        skip_serializing_if = "String::is_empty"
-    )]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     name: String,
     base_url: String,
     api_key: String,

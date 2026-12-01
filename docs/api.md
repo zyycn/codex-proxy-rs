@@ -1738,7 +1738,8 @@ OpenAI API Key 目录用于模型发现，不作为能力白名单，未列出�
 API Key 每次导入创建独立账号；更新已有账号使用 `/api/admin/accounts/update` 的 `connection` 字段。
 导出保留协议和传输设置，并显式包含密钥，沿用敏感导出的确认合同
 
-xAI 和 Antigravity 使用相同的 `authentication_kind`、`base_url`、`api_key` 字段，省略 `protocol` 和 `transport`，协议由 Provider 确定：
+xAI 和 Antigravity 的 API Key 文档使用相同的 `authentication_kind`、`base_url`、`api_key` 字段，可选名称字段为 `name`。
+省略 `protocol` 和 `transport`，协议由 Provider 确定：
 
 | Provider | 上游协议 | API 前缀示例 | 追加的路径 |
 | --- | --- | --- | --- |
