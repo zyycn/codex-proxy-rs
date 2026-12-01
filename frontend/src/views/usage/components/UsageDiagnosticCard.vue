@@ -192,7 +192,6 @@ function diagnosticNameDisplay(item: Diagnostics['items'][number]) {
           <div v-else class="inline-grid max-w-full min-w-0 gap-1">
             <code
               class="block max-w-full truncate font-mono text-z-sm leading-none font-heavy text-z-text"
-              :title="row.nameDisplay.primary"
             >
               {{ row.nameDisplay.primary }}
             </code>
@@ -205,7 +204,7 @@ function diagnosticNameDisplay(item: Diagnostics['items'][number]) {
                 class="size-3.25 shrink-0 text-z-blue-text"
                 stroke-width="2.4"
               />
-              <code class="block truncate font-mono text-z-xs font-bold" :title="row.nameDisplay.secondary">
+              <code class="block truncate font-mono text-z-xs font-bold">
                 {{ row.nameDisplay.secondary }}
               </code>
             </span>

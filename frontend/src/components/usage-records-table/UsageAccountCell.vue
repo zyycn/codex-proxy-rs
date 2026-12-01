@@ -8,10 +8,10 @@ const display = computed(() => usageAccountDisplay(props.record))
 </script>
 
 <template>
-  <span class="block max-w-full truncate text-z-sm leading-none font-bold text-z-text" :title="display.primary">
+  <span class="block max-w-full truncate text-z-sm leading-none font-bold text-z-text">
     {{ display.primary }}
   </span>
-  <span v-if="display.secondary" class="mt-1 block max-w-full truncate font-mono text-z-xs text-z-text-secondary" :title="display.secondary">
+  <span v-if="display.secondary" class="mt-1 block max-w-full truncate font-mono text-z-xs text-z-text-secondary">
     {{ display.secondary }}
   </span>
 </template>
