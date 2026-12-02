@@ -349,23 +349,6 @@ impl CodexBackendClient {
                 .iter()
                 .map(|(name, value)| (name.as_str(), value.as_bytes())),
         );
-        // 审计未启用时跳过 artifact 构造：payload 快照会深拷贝整个请求 body，
-        // 且位于首字节前的关键路径上
-        if websocket_audit_dir().is_some() {
-            let artifact = websocket_audit_artifact_from_attempt(
-                &websocket_request,
-                opening.connection.opening_audit_snapshot(),
-                // 插件准备后只由受控 wire capture 记录实际正文，不把原生 JSON 冒充最终帧
-                self.outbound_middleware
-                    .is_none()
-                    .then(|| websocket_payload_audit_snapshot(&websocket_request)),
-            );
-            if let Err(error) =
-                write_websocket_audit_artifact_from_env(&artifact, self.timezone).await
-            {
-                tracing::warn!(error = %error, "Failed to write Codex WebSocket audit artifact");
-            }
-        }
         let mut connection_profile = websocket_connection_profile(
             &headers,
             &self.middleware_headers,
@@ -436,7 +419,7 @@ impl CodexBackendClient {
                 self.egress_key
             )
         });
-        let prepared = prepare_response_create_request_with_pool(
+        let mut prepared = prepare_response_create_request_with_pool(
             &opening,
             pool,
             &self.websocket_origin_breaker,
@@ -451,6 +434,33 @@ impl CodexBackendClient {
             ),
         )
         .await;
+        let can_reduce_history = self.protocol == OpenAiUpstreamProtocol::Codex
+            && plugin_payload.is_none()
+            && self.privacy.is_none()
+            && requirement == TransportRequirement::NewChain
+            && request.stream()
+            && !request.websocket_frame
+            && request.downstream_websocket_connection_id.is_none();
+        if let Ok(WebSocketFastPath::Ready(socket)) = &mut prepared {
+            socket.prepare_http_history(can_reduce_history.then_some(&mut websocket_request));
+        }
+        // 审计未启用时跳过 artifact 构造：payload 快照会深拷贝整个请求 body，
+        // 且位于首字节前的关键路径上
+        if websocket_audit_dir().is_some() {
+            let artifact = websocket_audit_artifact_from_attempt(
+                request,
+                opening.connection.opening_audit_snapshot(),
+                // 插件准备后只由受控 wire capture 记录实际正文，不把原生 JSON 冒充最终帧
+                self.outbound_middleware
+                    .is_none()
+                    .then(|| websocket_payload_audit_snapshot(&websocket_request)),
+            );
+            if let Err(error) =
+                write_websocket_audit_artifact_from_env(&artifact, self.timezone).await
+            {
+                tracing::warn!(error = %error, "Failed to write Codex WebSocket audit artifact");
+            }
+        }
         let prepared = match prepared {
             Ok(WebSocketFastPath::Ready(prepared)) => prepared,
             Ok(WebSocketFastPath::Missed) => {

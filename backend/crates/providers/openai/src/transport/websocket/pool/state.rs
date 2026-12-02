@@ -14,6 +14,7 @@ use uuid::Uuid;
 use super::super::super::{
     diagnostics::CodexUpstreamDiagnostics, response_meta::CodexResponseMetadata,
 };
+use super::super::continuation::WebSocketContinuationState;
 use super::super::pump::{PumpedWebSocket, WebSocketConnectionObservation};
 use super::lease::WebSocketPoolConnectOutcome;
 
@@ -255,27 +256,11 @@ impl From<super::CodexWebSocketPoolConfig> for WebSocketConnectionLifetime {
 pub(crate) struct PooledWebSocketConnection {
     pub(crate) websocket: PumpedWebSocket,
     pub(crate) metadata: CodexWebSocketConnectionMetadata,
-    pub(crate) continuation: WebSocketContinuationState,
+    pub(in crate::transport::websocket) continuation: WebSocketContinuationState,
     pub(crate) created_at: Instant,
     pub(crate) lifetime: WebSocketConnectionLifetime,
     // 首个已写入请求决定搜索能力，None 表示仅完成握手，后续工具变化不能覆盖此事实
     pub(crate) initial_search_declared: Option<bool>,
-}
-
-/// 只随具体 WebSocket 生命周期存在的续接状态
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct WebSocketContinuationState {
-    latest_response_id: Option<String>,
-}
-
-impl WebSocketContinuationState {
-    pub(crate) fn latest_response_id(&self) -> Option<&str> {
-        self.latest_response_id.as_deref()
-    }
-
-    pub(crate) fn record_completed(&mut self, response_id: String) {
-        self.latest_response_id = Some(response_id);
-    }
 }
 
 pub(super) enum WebSocketPoolSlot {

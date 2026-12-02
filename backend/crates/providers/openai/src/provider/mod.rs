@@ -980,6 +980,7 @@ impl CodexProvider {
         let processed = self.prepare_generate_request(&generate, upstream, &context);
         let native_scope = processed.checked_native_continuation_scope(&context, direct_model)?;
         let mut upstream_request = processed.upstream;
+        upstream_request.client_api_key_id = Some(context.client_api_key_ref().as_str().to_owned());
         let session_transport_key =
             derive_codex_transport_key(&upstream_request, context.client_api_key_ref());
         let previous_session = processed.previous_session;

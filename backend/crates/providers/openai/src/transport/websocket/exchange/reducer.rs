@@ -5,11 +5,12 @@ use serde_json::Value;
 
 use crate::transport::protocol::websocket::{
     websocket_event_type, websocket_metadata_headers, websocket_metadata_turn_state,
-    websocket_response_completed_id, websocket_response_is_interrupted,
+    websocket_response_is_interrupted,
 };
 use crate::transport::response_meta;
 
-use super::super::pool::{CodexWebSocketConnectionMetadata, WebSocketContinuationState};
+use super::super::continuation::WebSocketContinuationState;
+use super::super::pool::CodexWebSocketConnectionMetadata;
 use super::CodexWebSocketExchangeError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,9 +72,7 @@ pub(super) fn reduce_websocket_event(
     });
 
     let event = websocket_event_type(&value);
-    if let Some(response_id) = websocket_response_completed_id(&value) {
-        continuation.record_completed(response_id);
-    }
+    continuation.observe(event, &value);
 
     let terminal = match event {
         Some("response.completed") => Some(WebSocketTerminalKind::Completed),

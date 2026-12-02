@@ -36,7 +36,6 @@ pub(crate) use self::{
     },
     state::{
         CodexWebSocketConnectionMetadata, PooledWebSocketConnection, WebSocketConnectionLifetime,
-        WebSocketContinuationState,
     },
 };
 

@@ -2,6 +2,7 @@
 
 mod audit;
 mod breaker;
+mod continuation;
 mod control;
 mod coordinator;
 mod error;

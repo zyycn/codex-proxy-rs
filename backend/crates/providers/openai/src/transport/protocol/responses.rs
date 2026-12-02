@@ -95,7 +95,7 @@ pub struct CodexResponsesRequest {
     pub client_ip: Option<String>,
     /// 客户端 User-Agent，仅用于管理端使用记录展示
     pub client_user_agent: Option<String>,
-    /// 已鉴权客户端 API key 的稳定 ID，仅用于事实归因
+    /// 已鉴权 Client Key 的稳定 ID，用于约束连接内的历史续接
     pub client_api_key_id: Option<String>,
     /// 是否偏好 WebSocket 传输
     pub use_websocket: bool,
