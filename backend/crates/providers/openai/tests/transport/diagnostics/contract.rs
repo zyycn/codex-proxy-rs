@@ -255,13 +255,29 @@ fn diagnostics_should_not_treat_cf_ray_as_a_request_id() {
 }
 
 #[test]
-fn diagnostics_should_accept_the_oai_request_id_header() {
+fn diagnostics_should_prefer_official_request_ids_and_preserve_all_trace_aliases() {
+    let names = [
+        "x-request-id",
+        "x-oai-request-id",
+        "x-openai-request-id",
+        "x-ms-request-id",
+    ];
     let mut headers = HeaderMap::new();
-    headers.insert("x-oai-request-id", HeaderValue::from_static("oai_req_1"));
-
+    for name in names {
+        headers.insert(name, HeaderValue::from_static(name));
+    }
+    for (index, name) in names.iter().enumerate() {
+        let diagnostics = CodexUpstreamDiagnostics::from_headers(Some(500), &headers);
+        assert_eq!(diagnostics.request_id.as_deref(), Some(*name));
+        for remaining in &names[index..] {
+            assert_eq!(trace_header(&diagnostics, remaining), Some(*remaining));
+        }
+        headers.insert(*name, HeaderValue::from_static(" \t "));
+    }
+    headers.insert("x-request-id", HeaderValue::from_bytes(b"\xff").unwrap());
+    headers.insert("x-ms-request-id", HeaderValue::from_static("req_ms"));
     let diagnostics = CodexUpstreamDiagnostics::from_headers(Some(500), &headers);
-
-    assert_eq!(diagnostics.request_id.as_deref(), Some("oai_req_1"));
+    assert_eq!(diagnostics.request_id.as_deref(), Some("req_ms"));
 }
 
 #[test]

@@ -665,7 +665,7 @@ fn engine_error_response_with_headers(
     response_headers: &[ProviderResponseHeader],
 ) -> Response {
     let response = engine_error_response(error);
-    let failure_request_ids = ["x-request-id", "x-oai-request-id"]
+    let failure_request_ids = gateway_protocol::http::RESPONSE_REQUEST_ID_HEADERS
         .into_iter()
         .flat_map(|name| {
             response
@@ -678,8 +678,9 @@ fn engine_error_response_with_headers(
         .collect::<Vec<_>>();
     // 失败后仍须交付已采集的 turn state；只隔离 opening 身份，不丢弃会话状态
     let mut response = apply_provider_response_headers(response, response_headers);
-    response.headers_mut().remove("x-request-id");
-    response.headers_mut().remove("x-oai-request-id");
+    for name in gateway_protocol::http::RESPONSE_REQUEST_ID_HEADERS {
+        response.headers_mut().remove(name);
+    }
     for (name, value) in failure_request_ids {
         response.headers_mut().append(name, value);
     }

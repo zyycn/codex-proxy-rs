@@ -1,4 +1,21 @@
-//! 跨协议 HTTP 传输、下游环境头分类与重试时间解析
+//! 跨协议 HTTP 头分类、响应关联与重试时间解析
+
+/// 响应关联 ID 的头名与优先级沿用官方 Codex
+pub const RESPONSE_REQUEST_ID_HEADERS: [&str; 4] = [
+    "x-request-id",
+    "x-oai-request-id",
+    "x-openai-request-id",
+    "x-ms-request-id",
+];
+
+/// 从各传输容器提供的可读 HTTP 头值中选取关联 ID，空值不阻止别名回退
+pub fn preferred_response_request_id<'a>(
+    mut header: impl FnMut(&str) -> Option<&'a str>,
+) -> Option<&'a str> {
+    RESPONSE_REQUEST_ID_HEADERS
+        .iter()
+        .find_map(|name| header(name).filter(|value| !value.trim().is_empty()))
+}
 
 /// 上游可交给客户端的秒级与毫秒级重试等待头
 pub const RETRY_AFTER_HEADERS: [&str; 2] = ["retry-after", "retry-after-ms"];

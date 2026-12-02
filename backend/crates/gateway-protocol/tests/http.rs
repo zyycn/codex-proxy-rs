@@ -1,8 +1,60 @@
 //! 验证传输头部分类，以及响应中的连接级和身份字段过滤
 
 use gateway_protocol::http::{
-    is_transport_managed_request_header, parse_retry_after_seconds, response_header_is_forwardable,
+    is_transport_managed_request_header, parse_retry_after_seconds, preferred_response_request_id,
+    response_header_is_forwardable,
 };
+
+#[test]
+fn response_request_ids_follow_official_header_priority() {
+    let names = [
+        "x-request-id",
+        "x-oai-request-id",
+        "x-openai-request-id",
+        "x-ms-request-id",
+    ];
+    let mut headers = http::HeaderMap::new();
+    for name in names {
+        headers.insert(name, http::HeaderValue::from_static(name));
+    }
+    headers.insert("cf-ray", http::HeaderValue::from_static("trace-only"));
+    for name in names {
+        assert_eq!(
+            preferred_response_request_id(|name| headers.get(name)?.to_str().ok()),
+            Some(name),
+        );
+        headers.remove(name);
+    }
+    assert_eq!(
+        preferred_response_request_id(|name| headers.get(name)?.to_str().ok()),
+        None,
+    );
+}
+
+#[test]
+fn response_request_ids_skip_unusable_first_values_without_rewriting_headers() {
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        "x-request-id",
+        http::HeaderValue::from_bytes(b"\xff").unwrap(),
+    );
+    headers.append(
+        "x-request-id",
+        http::HeaderValue::from_static("second-value"),
+    );
+    headers.insert("x-oai-request-id", http::HeaderValue::from_static(" \t "));
+    headers.insert("x-openai-request-id", http::HeaderValue::from_static(""));
+    headers.insert(
+        "x-ms-request-id",
+        http::HeaderValue::from_static(" opaque-id "),
+    );
+    assert_eq!(
+        preferred_response_request_id(|name| headers.get(name)?.to_str().ok()),
+        Some(" opaque-id "),
+    );
+    assert_eq!(headers["x-request-id"].as_bytes(), b"\xff");
+    assert_eq!(headers.get_all("x-request-id").iter().count(), 2);
+}
 
 #[test]
 fn retry_after_should_accept_nonnegative_seconds_and_http_dates() {

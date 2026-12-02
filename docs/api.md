@@ -735,9 +735,13 @@ OpenAI 因大小走 HTTP/SSE 且需要完整重放的请求，在
 生成请求、Messages 输入计数、Images 和 Search 的 HTTP 响应在建立模型执行后返回两个关联 ID，OpenAI 与 xAI 规则相同：
 
 - `x-gateway-request-id` 为模型执行 ID
-- `x-request-id` 优先取有效的上游同名头，其次取上游 `x-oai-request-id`，最后取模型执行 ID
+- `x-request-id` 按 `x-request-id`、`x-oai-request-id`、`x-openai-request-id`、`x-ms-request-id`
+  顺序取有效上游值；全部缺失、为空或不可读时取模型执行 ID
 
 错误正文读取失败时仍返回已知上游 ID 与允许下发的会话头（如 turn state）。只有在建立执行前拒绝请求时才使用中间件的入口关联
+
+网关合成的 WebSocket `response.metadata` 采用相同的 ID 选择顺序。失败响应仅关联本次失败，
+不沿用先前握手或会话的 request ID
 
 WebSocket 在交付业务事件前合成的错误保留已确认的失败状态和结构化 `message/type/code`，容量恢复按[重试规则](#容量拒绝与重试)处理。缺少结构化错误时使用安全提示。错误的 `headers` 携带允许下发的响应头，优先返回失败的上游 request ID，缺失时使用网关关联 ID。`x-gateway-request-id` 单独标识网关请求
 

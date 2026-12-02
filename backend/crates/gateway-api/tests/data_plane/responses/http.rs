@@ -3301,6 +3301,12 @@ async fn response_ids_are_provider_and_client_independent() {
         (&[("x-request-id", "upstream-primary")], "upstream-primary"),
         (&[("x-oai-request-id", "upstream-alias")], "upstream-alias"),
         (
+            &[("x-openai-request-id", "upstream-openai")],
+            "upstream-openai",
+        ),
+        (&[("x-ms-request-id", "upstream-ms")], "upstream-ms"),
+        (&[("cf-ray", "trace-only")], MODEL_REQUEST_ID),
+        (
             &[
                 ("x-request-id", "upstream-primary"),
                 ("x-oai-request-id", "upstream-alias"),
@@ -3315,6 +3321,22 @@ async fn response_ids_are_provider_and_client_independent() {
             "upstream-alias",
         ),
         (&[("x-request-id", "")], MODEL_REQUEST_ID),
+        (
+            &[
+                ("x-request-id", "é"),
+                ("x-oai-request-id", " "),
+                ("x-openai-request-id", ""),
+                ("x-ms-request-id", "upstream-ms"),
+            ],
+            "upstream-ms",
+        ),
+        (
+            &[
+                ("x-openai-request-id", "upstream-openai"),
+                ("x-ms-request-id", "upstream-ms"),
+            ],
+            "upstream-openai",
+        ),
     ];
     for provider in ["openai", "xai"] {
         for streaming in [false, true] {
@@ -3343,6 +3365,11 @@ async fn response_ids_are_provider_and_client_independent() {
                 assert_eq!(response.status(), StatusCode::OK);
                 assert_eq!(response.headers()["x-request-id"], *expected);
                 assert_eq!(response.headers()["x-gateway-request-id"], MODEL_REQUEST_ID);
+                for (name, value) in *upstream_headers {
+                    if *name != "x-request-id" {
+                        assert_eq!(response.headers()[*name].as_bytes(), value.as_bytes());
+                    }
+                }
                 assert!(
                     !to_bytes(response.into_body(), 64 * 1024)
                         .await
@@ -3359,7 +3386,12 @@ async fn failure_ids_prefer_the_actual_error_over_session_headers() {
     let admin = crate::admin::AdminTestFixture::new().await.services;
     for provider in ["openai", "xai"] {
         for streaming in [false, true] {
-            for upstream_headers in [vec![], headers(&[("x-oai-request-id", "actual-error")])] {
+            for upstream_headers in [
+                vec![],
+                headers(&[("x-oai-request-id", "actual-error")]),
+                headers(&[("x-openai-request-id", "actual-error")]),
+                headers(&[("x-ms-request-id", "actual-error")]),
+            ] {
                 let expected = if upstream_headers.is_empty() {
                     MODEL_REQUEST_ID
                 } else {
@@ -3367,7 +3399,7 @@ async fn failure_ids_prefer_the_actual_error_over_session_headers() {
                 };
                 let raw =
                     Bytes::from_static(br#"{"error":{"message":"synthetic upstream detail"}}"#);
-                let error =
+                let mut error =
                     ProviderError::new(ProviderErrorKind::InvalidRequest, UpstreamSendState::Sent)
                         .with_client_visible_upstream_response(
                             ClientVisibleUpstreamResponse::new(
@@ -3377,12 +3409,25 @@ async fn failure_ids_prefer_the_actual_error_over_session_headers() {
                             )
                             .with_headers(upstream_headers),
                         );
+                if expected == "actual-error" {
+                    // 最终响应头优先于错误对象中残留的旧观测 ID
+                    error = error.with_upstream_request_id(OpaqueUpstreamValue::new("stale-fact"));
+                }
                 let session = failed_session(streaming, EngineError::Provider(error))
-                    .with_response_headers(headers(&[("x-request-id", "earlier-session")]));
+                    .with_response_headers(headers(&[
+                        ("x-request-id", "earlier-session"),
+                        ("x-openai-request-id", "earlier-openai"),
+                        ("x-ms-request-id", "earlier-ms"),
+                    ]));
                 let response = response(&admin, provider, session, streaming).await;
                 assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
                 assert_eq!(response.headers()["x-request-id"], expected);
                 assert_eq!(response.headers()["x-gateway-request-id"], MODEL_REQUEST_ID);
+                for name in ["x-openai-request-id", "x-ms-request-id"] {
+                    if let Some(value) = response.headers().get(name) {
+                        assert_eq!(value, "actual-error");
+                    }
+                }
                 assert_eq!(to_bytes(response.into_body(), 4096).await.unwrap(), raw);
             }
 
@@ -3394,12 +3439,16 @@ async fn failure_ids_prefer_the_actual_error_over_session_headers() {
                 .with_response_headers(headers(&[
                     ("x-request-id", "earlier-session"),
                     ("x-oai-request-id", "earlier-alias"),
+                    ("x-openai-request-id", "earlier-openai"),
+                    ("x-ms-request-id", "earlier-ms"),
                 ]));
             let response = response(&admin, provider, session, streaming).await;
             assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
             assert_eq!(response.headers()["x-request-id"], "body-read-error");
             assert_eq!(response.headers().get_all("x-request-id").iter().count(), 1);
             assert!(response.headers().get("x-oai-request-id").is_none());
+            assert!(response.headers().get("x-openai-request-id").is_none());
+            assert!(response.headers().get("x-ms-request-id").is_none());
             assert_eq!(response.headers()["x-gateway-request-id"], MODEL_REQUEST_ID);
         }
     }
@@ -3414,12 +3463,16 @@ async fn local_execution_failure_uses_the_existing_model_id() {
                 failed_session(streaming, EngineError::Deadline).with_response_headers(headers(&[
                     ("x-request-id", "opening-primary"),
                     ("x-oai-request-id", "opening-alias"),
+                    ("x-openai-request-id", "opening-openai"),
+                    ("x-ms-request-id", "opening-ms"),
                     ("x-codex-turn-state", "retained-turn-state"),
                 ]));
             let response = response(&admin, provider, session, streaming).await;
             assert_eq!(response.headers()["x-request-id"], MODEL_REQUEST_ID);
             assert_eq!(response.headers()["x-gateway-request-id"], MODEL_REQUEST_ID);
             assert!(response.headers().get("x-oai-request-id").is_none());
+            assert!(response.headers().get("x-openai-request-id").is_none());
+            assert!(response.headers().get("x-ms-request-id").is_none());
             assert_eq!(
                 response.headers()["x-codex-turn-state"],
                 "retained-turn-state"

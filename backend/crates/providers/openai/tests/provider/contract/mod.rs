@@ -11555,12 +11555,23 @@ async fn assert_error_body_read_failure(image: bool) {
 
 #[tokio::test]
 async fn websocket_failure_headers_override_opening_id_without_changing_raw_events() {
-    assert_websocket_failure_headers(
-        json!({"X-Request-Id": "req-current-error", "authorization": "synthetic-private-token"}),
-        Some("req-current-error"),
-        false,
-    )
-    .await;
+    for (headers, expected) in [
+        (
+            json!({"X-Request-Id": "req-current-error", "authorization": "synthetic-private-token"}),
+            "req-current-error",
+        ),
+        (
+            json!({"x-request-id": "", "x-oai-request-id": "é", "X-OpenAI-Request-ID": "req-openai", "x-ms-request-id": "req-ms"}),
+            "req-openai",
+        ),
+        (
+            json!({"x-openai-request-id": " ", "X-Ms-Request-Id": "req-ms"}),
+            "req-ms",
+        ),
+        (json!({"x-ms-request-id": 123}), "123"),
+    ] {
+        assert_websocket_failure_headers(headers, Some(expected), false).await;
+    }
 }
 
 #[tokio::test]
@@ -11570,6 +11581,7 @@ async fn websocket_failure_without_valid_headers_does_not_claim_opening_request_
         json!({}),
         json!({"x-request-id": " "}),
         json!({"x-request-id": ["invalid"], "x-oai-request-id": "\r\ninvalid"}),
+        json!({"x-openai-request-id": {"invalid": true}, "x-ms-request-id": "é"}),
     ] {
         assert_websocket_failure_headers(headers, None, false).await;
     }
@@ -11577,12 +11589,14 @@ async fn websocket_failure_without_valid_headers_does_not_claim_opening_request_
 
 #[tokio::test]
 async fn reused_websocket_response_failed_uses_current_request_id() {
-    assert_websocket_failure_headers(
-        json!({"x-request-id": "", "X-Oai-Request-Id": "req-reused-error"}),
-        Some("req-reused-error"),
-        true,
-    )
-    .await;
+    for name in ["X-Oai-Request-Id", "X-OpenAI-Request-ID", "X-Ms-Request-Id"] {
+        assert_websocket_failure_headers(
+            json!({"x-request-id": "", (name): "req-reused-error"}),
+            Some("req-reused-error"),
+            true,
+        )
+        .await;
+    }
 }
 
 async fn assert_websocket_failure_headers(headers: Value, request_id: Option<&str>, reuse: bool) {
@@ -12541,14 +12555,14 @@ fn quota_continuation_operation(use_websocket: bool) -> Operation {
 #[tokio::test]
 async fn quota_continuation_opening_rejection_projects_replay_without_losing_upstream_facts() {
     for use_websocket in [false, true] {
-        for (status, code, projects_replay) in [
-            (429, "usage_limit_reached", true),
-            (429, "project_spend_limit_exceeded", false),
-            (402, "insufficient_quota", true),
-            (429, "quota_exceeded", false),
-            (429, "rate_limit_exceeded", false),
-            (429, "slow_down", false),
-            (429, "unknown_error", false),
+        for (status, code, projects_replay, id_header) in [
+            (429, "usage_limit_reached", true, "x-ms-request-id"),
+            (429, "project_spend_limit_exceeded", false, "x-request-id"),
+            (402, "insufficient_quota", true, "x-openai-request-id"),
+            (429, "quota_exceeded", false, "x-request-id"),
+            (429, "rate_limit_exceeded", false, "x-request-id"),
+            (429, "slow_down", false, "x-request-id"),
+            (429, "unknown_error", false, "x-request-id"),
         ] {
             let store = Arc::new(MemoryAccountStore::default());
             create_account(&store, "acct_provider_contract").await;
@@ -12561,7 +12575,7 @@ async fn quota_continuation_opening_rejection_projects_replay_without_losing_ups
                     ResponseTemplate::new(status)
                         .insert_header("retry-after", "129600")
                         .insert_header("retry-after-ms", "129600123")
-                        .insert_header("x-request-id", "req-upstream-quota")
+                        .insert_header(id_header, "req-upstream-quota")
                         .set_body_json(&original),
                 )
                 .expect(1)
@@ -12614,8 +12628,18 @@ async fn quota_continuation_opening_rejection_projects_replay_without_losing_ups
                     response
                         .headers()
                         .iter()
-                        .any(|header| header.name() == "x-request-id"
+                        .any(|header| header.name() == id_header
                             && header.value().as_ref() == b"req-upstream-quota")
+                );
+                assert_eq!(
+                    error.upstream_request_id().unwrap().as_str(),
+                    "req-upstream-quota"
+                );
+                assert!(
+                    !response
+                        .headers()
+                        .iter()
+                        .any(|header| header.name() == "x-request-id")
                 );
                 assert_eq!(
                     store

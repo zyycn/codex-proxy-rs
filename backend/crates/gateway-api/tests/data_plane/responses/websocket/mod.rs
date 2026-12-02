@@ -313,6 +313,7 @@ fn response_create_should_reject_non_boolean_stream_without_disclosing_body_valu
 
 #[derive(Default)]
 struct AtomicFailureTrace {
+    prepared_request_id: Mutex<Option<String>>,
     starts: AtomicUsize,
     next_calls: AtomicUsize,
     committed: AtomicBool,
@@ -414,8 +415,9 @@ struct AtomicFailureExecution {
 impl ExecutionService for AtomicFailureExecution {
     fn middleware_plan(
         &self,
-        _: &gateway_core::engine::execution::PreparedRootExecution,
+        prepared: &gateway_core::engine::execution::PreparedRootExecution,
     ) -> Option<gateway_core::engine::middleware::FrozenMiddlewarePlan> {
+        *self.trace.prepared_request_id.lock().unwrap() = Some(prepared.request_id().to_string());
         self.trace.middleware.clone()
     }
 

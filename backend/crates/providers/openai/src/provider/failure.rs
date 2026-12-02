@@ -3,6 +3,7 @@
 use super::*;
 use crate::transport::protocol::responses::is_replaceable_response_prelude;
 use gateway_core::error::{ProxyConnectionHint, TransientRetryPolicy};
+use gateway_protocol::http::preferred_response_request_id;
 
 /// OpenAI 失败对 Smart 账号分数的结构化 reason 闭集
 ///
@@ -731,10 +732,16 @@ pub(super) fn continuation_recovery_error(
         .map(|response| response.headers().to_vec())
         .unwrap_or_default();
     // 流内拒绝没有原始 HTTP 失败响应，仍需把该次失败的关联 ID 交给 HTTP 客户端
-    if !headers.iter().any(|header| {
-        header.name().eq_ignore_ascii_case("x-request-id")
-            || header.name().eq_ignore_ascii_case("x-oai-request-id")
-    }) && let Some(request_id) = error.upstream_request_id()
+    if preferred_response_request_id(|name| {
+        let header = headers
+            .iter()
+            .find(|header| header.name().eq_ignore_ascii_case(name))?;
+        let value = reqwest::header::HeaderValue::from_bytes(header.value()).ok()?;
+        value.to_str().ok()?;
+        std::str::from_utf8(header.value()).ok()
+    })
+    .is_none()
+        && let Some(request_id) = error.upstream_request_id()
     {
         headers.push(ProviderResponseHeader::new(
             "x-request-id",
