@@ -4,7 +4,10 @@ use crate::anthropic::MessagesModelCapabilities;
 use crate::chat_completions::{
     ChatError, custom_tool_schema,
     error::{invalid, unsupported},
-    request::string,
+    request::{
+        block_text, empty_history_content, empty_history_part, function_parameters,
+        reasoning_effort, response_format, stop_sequences, string,
+    },
     validate_request,
 };
 use serde_json::{Map, Value, json};
@@ -37,6 +40,9 @@ pub fn convert_request(
             result.insert(field.into(), value.clone());
         }
     }
+    if let Some(stops) = stop_sequences(chat)? {
+        result.insert("stop_sequences".into(), stops);
+    }
     if let Some(tier) = chat.get("service_tier").and_then(Value::as_str) {
         match tier {
             "priority" => {
@@ -53,7 +59,7 @@ pub fn convert_request(
     }
     let mut system = Vec::new();
     if let Some(instructions) = chat.get("instructions").filter(|v| !v.is_null()) {
-        system.extend(content(instructions, "instructions", true)?);
+        system.extend(content(instructions, "instructions", "system")?);
     }
     let mut messages = Vec::new();
     let mut calls = BTreeMap::new();
@@ -70,7 +76,7 @@ pub fn convert_request(
             system.extend(content(
                 &message["content"],
                 &format!("{path}.content"),
-                true,
+                role,
             )?);
             continue;
         }
@@ -84,15 +90,15 @@ pub fn convert_request(
                 return Err(invalid(&format!("{path}.tool_call_id")));
             }
             vec![
-                json!({"type":"tool_result","tool_use_id":id,"content":content(&message["content"], &format!("{path}.content"), false)?}),
+                json!({"type":"tool_result","tool_use_id":id,"content":content(&message["content"], &format!("{path}.content"), role)?}),
             ]
         } else {
-            let mut blocks = if message["content"].is_null() {
-                Vec::new()
-            } else {
-                content(&message["content"], &format!("{path}.content"), false)?
-            };
-            if let Some(refusal) = message.get("refusal").and_then(Value::as_str) {
+            let mut blocks = content(&message["content"], &format!("{path}.content"), role)?;
+            if let Some(refusal) = message
+                .get("refusal")
+                .and_then(Value::as_str)
+                .filter(|v| !v.is_empty())
+            {
                 blocks.push(json!({"type":"text","text":refusal}));
             }
             for (call_index, call) in message
@@ -130,6 +136,9 @@ pub fn convert_request(
             }
             blocks
         };
+        if role == "assistant" && blocks.is_empty() {
+            continue;
+        }
         append_message(
             &mut messages,
             if role == "assistant" {
@@ -148,10 +157,7 @@ pub fn convert_request(
     }
     result.insert("messages".into(), messages.into());
     tools(chat, &mut result, capabilities)?;
-    let format = chat
-        .get("response_format")
-        .or_else(|| chat.get("text").and_then(|v| v.get("format")));
-    if let Some(format) = format.filter(|v| !v.is_null()) {
+    if let Some(format) = response_format(chat) {
         match format["type"].as_str() {
             Some("json_schema") => {
                 let schema = format
@@ -190,7 +196,11 @@ fn append_message(messages: &mut Vec<Value>, role: &str, blocks: Vec<Value>) {
     }
 }
 
-fn content(value: &Value, path: &str, system: bool) -> Result<Vec<Value>, ChatError> {
+fn content(value: &Value, path: &str, role: &str) -> Result<Vec<Value>, ChatError> {
+    if empty_history_content(role, value) {
+        return Ok(Vec::new());
+    }
+    let system = matches!(role, "system" | "developer");
     if let Some(text) = value.as_str() {
         return Ok(vec![json!({"type":"text","text":text})]);
     }
@@ -200,12 +210,13 @@ fn content(value: &Value, path: &str, system: bool) -> Result<Vec<Value>, ChatEr
         .ok_or_else(|| invalid(path))?
         .iter()
         .enumerate()
+        .filter(|(_, part)| !empty_history_part(role, part))
     {
         let path = format!("{path}[{index}]");
         let kind = string(part.get("type"), &format!("{path}.type"), false)?;
         let block = match kind {
             "text" | "input_text" | "output_text" => {
-                json!({"type":"text","text":string(part.get("text"), &format!("{path}.text"), true)?})
+                json!({"type":"text","text":block_text(part.get("text"), &path)?})
             }
             "refusal" if !system => {
                 json!({"type":"text","text":string(part.get("refusal"), &format!("{path}.refusal"), true)?})
@@ -295,17 +306,11 @@ fn tools(
             let schema = if kind == "custom" {
                 custom_tool_schema(declaration.get("format"), &format!("{path}.custom.format"))?
             } else {
-                declaration
-                    .get("parameters")
-                    .cloned()
-                    .unwrap_or_else(|| json!({"type":"object","properties":{}}))
+                function_parameters(declaration, &path)?
             };
-            if !schema.is_object() {
-                return Err(invalid(&format!("{path}.function.parameters")));
-            }
             let mut target = json!({"name":name,"input_schema":schema});
             for field in ["description", "strict", "cache_control"] {
-                if let Some(value) = declaration.get(field) {
+                if let Some(value) = declaration.get(field).filter(|v| !v.is_null()) {
                     target[field] = value.clone();
                 }
             }
@@ -393,11 +398,7 @@ fn reasoning(
     capabilities: &MessagesModelCapabilities,
     max_tokens: u64,
 ) -> Result<(), ChatError> {
-    let Some(effort) = chat
-        .get("reasoning_effort")
-        .or_else(|| chat.get("reasoning").and_then(|v| v.get("effort")))
-        .filter(|v| !v.is_null())
-    else {
+    let Some(effort) = reasoning_effort(chat) else {
         return Ok(());
     };
     let effort = effort.as_str().ok_or_else(|| invalid("reasoning_effort"))?;

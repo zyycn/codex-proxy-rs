@@ -30,11 +30,7 @@ pub fn validate_request(body: &Map<String, Value>) -> Result<(), ChatError> {
             field: "messages".into(),
             expected: "an array",
         })?;
-    if messages.is_empty() {
-        return Err(ChatError::EmptyField {
-            field: "messages".into(),
-        });
-    }
+    let mut has_message = false;
     for (index, message) in messages.iter().enumerate() {
         let path = format!("messages[{index}]");
         let message = message.as_object().ok_or_else(|| invalid(&path))?;
@@ -42,23 +38,24 @@ pub fn validate_request(body: &Map<String, Value>) -> Result<(), ChatError> {
         if !matches!(role, "system" | "developer" | "user" | "assistant" | "tool") {
             return Err(unsupported(&format!("{path}.role")));
         }
-        for (field, allowed) in [
-            ("tool_calls", "assistant"),
-            ("refusal", "assistant"),
-            ("tool_call_id", "tool"),
-        ] {
-            if role != allowed && message.get(field).is_some_and(|v| !v.is_null()) {
-                return Err(invalid(&format!("{path}.{field}")));
+        let calls = match message.get("tool_calls") {
+            None | Some(Value::Null) => &[][..],
+            Some(Value::Array(calls)) => calls.as_slice(),
+            _ => return Err(invalid(&format!("{path}.tool_calls"))),
+        };
+        if role != "assistant" && !calls.is_empty() {
+            return Err(invalid(&format!("{path}.tool_calls")));
+        }
+        let refusal = message.get("refusal").filter(|v| !v.is_null() && *v != "");
+        if let Some(value) = refusal {
+            if role != "assistant" {
+                return Err(invalid(&format!("{path}.refusal")));
             }
+            string(Some(value), &format!("{path}.refusal"), true)?;
         }
         for field in ["function_call", "audio"] {
             if message.get(field).is_some_and(|v| !v.is_null()) {
                 return Err(unsupported(&format!("{path}.{field}")));
-            }
-        }
-        for field in ["name", "refusal"] {
-            if let Some(value) = message.get(field).filter(|v| !v.is_null()) {
-                string(Some(value), &format!("{path}.{field}"), true)?;
             }
         }
         if role == "tool" {
@@ -67,18 +64,25 @@ pub fn validate_request(body: &Map<String, Value>) -> Result<(), ChatError> {
                 &format!("{path}.tool_call_id"),
                 false,
             )?;
+        } else if message
+            .get("tool_call_id")
+            .is_some_and(|v| !v.is_null() && v != "")
+        {
+            return Err(invalid(&format!("{path}.tool_call_id")));
         }
-        if let Some(content) = message.get("content").filter(|v| !v.is_null()) {
+        let content = message.get("content").unwrap_or(&Value::Null);
+        if !empty_history_content(role, content) {
             if !content.is_string() && !content.is_array() {
                 return Err(invalid(&format!("{path}.content")));
             }
+            has_message = true;
             if let Some(parts) = content.as_array() {
                 for (part_index, part) in parts.iter().enumerate() {
                     let part_path = format!("{path}.content[{part_index}]");
                     let kind = string(part.get("type"), &format!("{part_path}.type"), false)?;
                     match kind {
                         "text" | "input_text" | "output_text" => {
-                            string(part.get("text"), &format!("{part_path}.text"), true)?;
+                            block_text(part.get("text"), &part_path)?;
                         }
                         "image_url" | "file" | "input_audio" | "input_image" | "input_file"
                             if matches!(role, "user" | "tool") => {}
@@ -89,44 +93,36 @@ pub fn validate_request(body: &Map<String, Value>) -> Result<(), ChatError> {
                     }
                 }
             }
-        } else if role != "assistant"
-            || (!message
-                .get("tool_calls")
-                .is_some_and(|v| v.as_array().is_some_and(|v| !v.is_empty()))
-                && !message.get("refusal").is_some_and(Value::is_string))
-        {
-            return Err(invalid(&format!("{path}.content")));
         }
-        if let Some(calls) = message.get("tool_calls").filter(|v| !v.is_null()) {
-            for (call_index, call) in calls
-                .as_array()
-                .ok_or_else(|| invalid(&format!("{path}.tool_calls")))?
-                .iter()
-                .enumerate()
-            {
-                let call_path = format!("{path}.tool_calls[{call_index}]");
-                string(call.get("id"), &format!("{call_path}.id"), false)?;
-                let kind = string(call.get("type"), &format!("{call_path}.type"), false)?;
-                if !matches!(kind, "function" | "custom") {
-                    return Err(unsupported(&format!("{call_path}.type")));
-                }
-                string(
-                    call.get(kind).and_then(|v| v.get("name")),
-                    &format!("{call_path}.{kind}.name"),
-                    false,
-                )?;
-                let data_field = if kind == "function" {
-                    "arguments"
-                } else {
-                    "input"
-                };
-                string(
-                    call.get(kind).and_then(|v| v.get(data_field)),
-                    &format!("{call_path}.{kind}.{data_field}"),
-                    true,
-                )?;
+        has_message |= refusal.is_some() || !calls.is_empty();
+        for (call_index, call) in calls.iter().enumerate() {
+            let call_path = format!("{path}.tool_calls[{call_index}]");
+            string(call.get("id"), &format!("{call_path}.id"), false)?;
+            let kind = string(call.get("type"), &format!("{call_path}.type"), false)?;
+            if !matches!(kind, "function" | "custom") {
+                return Err(unsupported(&format!("{call_path}.type")));
             }
+            string(
+                call.get(kind).and_then(|v| v.get("name")),
+                &format!("{call_path}.{kind}.name"),
+                false,
+            )?;
+            let data_field = if kind == "function" {
+                "arguments"
+            } else {
+                "input"
+            };
+            string(
+                call.get(kind).and_then(|v| v.get(data_field)),
+                &format!("{call_path}.{kind}.{data_field}"),
+                true,
+            )?;
         }
+    }
+    if !has_message {
+        return Err(ChatError::EmptyField {
+            field: "messages".into(),
+        });
     }
     for (field, value) in body.iter().filter(|(_, v)| !v.is_null()) {
         let valid = match field.as_str() {
@@ -150,7 +146,7 @@ pub fn validate_request(body: &Map<String, Value>) -> Result<(), ChatError> {
         }
     }
     if let Some(options) = body.get("stream_options").filter(|v| !v.is_null()) {
-        if body.get("stream") != Some(&Value::Bool(true)) || !options.is_object() {
+        if !options.is_object() {
             return Err(invalid("stream_options"));
         }
         for field in ["include_usage", "include_obfuscation"] {
@@ -161,11 +157,97 @@ pub fn validate_request(body: &Map<String, Value>) -> Result<(), ChatError> {
                 return Err(invalid(&format!("stream_options.{field}")));
             }
         }
-        if options.get("include_obfuscation") == Some(&Value::Bool(true)) {
+        if body.get("stream") == Some(&Value::Bool(true))
+            && options.get("include_obfuscation") == Some(&Value::Bool(true))
+        {
             return Err(unsupported("stream_options.include_obfuscation"));
         }
     }
     Ok(())
+}
+
+// 用户输入和工具结果保留原值，空指令或 assistant 正文不生成上游内容块
+pub(super) fn empty_history_content(role: &str, content: &Value) -> bool {
+    can_omit_empty_text(role)
+        && (content.is_null()
+            || content == ""
+            || content
+                .as_array()
+                .is_some_and(|parts| parts.iter().all(plain_empty_text)))
+}
+
+fn can_omit_empty_text(role: &str) -> bool {
+    matches!(role, "system" | "developer" | "assistant")
+}
+
+fn plain_empty_text(part: &Value) -> bool {
+    // 只移除纯文本占位，带缓存断点等附加字段的块交给目标转换器
+    part.get("text")
+        .is_some_and(|text| text.is_null() || text == "")
+        && matches!(
+            part.get("type").and_then(Value::as_str),
+            Some("text" | "input_text" | "output_text")
+        )
+        && part.as_object().is_some_and(|fields| {
+            fields
+                .iter()
+                .all(|(key, value)| matches!(key.as_str(), "type" | "text") || value.is_null())
+        })
+}
+
+pub(super) fn empty_history_part(role: &str, part: &Value) -> bool {
+    can_omit_empty_text(role) && plain_empty_text(part)
+}
+
+// 部分 Chat 客户端用显式 null 表示空文本，缺少 text 或其他类型仍按原字段报错
+pub(super) fn block_text<'a>(
+    value: Option<&'a Value>,
+    part_path: &str,
+) -> Result<&'a str, ChatError> {
+    match value {
+        Some(Value::Null) => Ok(""),
+        value => string(value, &format!("{part_path}.text"), true),
+    }
+}
+
+pub(super) fn response_format(body: &Map<String, Value>) -> Option<&Value> {
+    body.get("response_format")
+        .filter(|v| !v.is_null())
+        .or_else(|| body.get("text")?.get("format").filter(|v| !v.is_null()))
+}
+
+pub(super) fn reasoning_effort(body: &Map<String, Value>) -> Option<&Value> {
+    body.get("reasoning_effort")
+        .filter(|v| !v.is_null())
+        .or_else(|| {
+            body.get("reasoning")?
+                .get("effort")
+                .filter(|v| !v.is_null())
+        })
+}
+
+pub(super) fn stop_sequences(body: &Map<String, Value>) -> Result<Option<Value>, ChatError> {
+    match body.get("stop") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(json!([text]))),
+        Some(Value::Array(values)) => {
+            for (index, value) in values.iter().enumerate() {
+                if !value.is_string() {
+                    return Err(invalid(&format!("stop[{index}]")));
+                }
+            }
+            Ok((!values.is_empty()).then(|| Value::Array(values.clone())))
+        }
+        _ => Err(invalid("stop")),
+    }
+}
+
+pub(super) fn function_parameters(function: &Value, path: &str) -> Result<Value, ChatError> {
+    match function.get("parameters") {
+        None | Some(Value::Null) => Ok(json!({"type":"object","properties":{}})),
+        Some(schema) if schema.is_object() => Ok(schema.clone()),
+        _ => Err(invalid(&format!("{path}.function.parameters"))),
+    }
 }
 
 pub(super) fn string<'a>(
@@ -222,28 +304,16 @@ pub(crate) fn request_facts(body: &Map<String, Value>) -> RequestFacts {
             .any(|tool| tool.get("type").and_then(Value::as_str) == Some("image_generation")),
         reasoning: body.get("reasoning_effort").is_some_and(|v| !v.is_null())
             || body.get("reasoning").is_some_and(Value::is_object),
-        json_schema: body
-            .get("response_format")
+        json_schema: response_format(body)
             .and_then(|v| v.get("type"))
             .and_then(Value::as_str)
-            == Some("json_schema")
-            || body
-                .get("text")
-                .and_then(|v| v.pointer("/format/type"))
-                .and_then(Value::as_str)
-                == Some("json_schema"),
+            == Some("json_schema"),
         ..RequestFacts::default()
     }
 }
 
 pub(crate) fn request_effort(body: &Map<String, Value>) -> Option<&str> {
-    body.get("reasoning_effort")
-        .and_then(Value::as_str)
-        .or_else(|| {
-            body.get("reasoning")
-                .and_then(|value| value.get("effort"))
-                .and_then(Value::as_str)
-        })
+    reasoning_effort(body).and_then(Value::as_str)
 }
 
 /// 将无格式约束的 custom 工具表达为字符串参数，受约束格式必须由目标原生支持
