@@ -48,11 +48,17 @@ pub(super) fn map_routing_error(error: crate::validation::RoutingError) -> Gatew
                 "Mapped model unavailable for this API key. Check the model mapping."
             },
         ),
-        crate::validation::RoutingError::NoCapableProvider { .. }
-        | crate::validation::RoutingError::NoCapableProviderEndpoint { .. }
-        | crate::validation::RoutingError::EmptyAccountScope => GatewayError::new(
+        crate::validation::RoutingError::NoCapableProvider { .. } => GatewayError::new(
             GatewayErrorKind::NoAvailableProvider,
-            "The gateway has no eligible provider for this request.",
+            "The gateway cannot select a provider for this model and the requested capabilities.",
+        ),
+        crate::validation::RoutingError::NoCapableProviderEndpoint { .. } => GatewayError::new(
+            GatewayErrorKind::NoAvailableProvider,
+            "No eligible provider is available for the requested API endpoint.",
+        ),
+        crate::validation::RoutingError::EmptyAccountScope => GatewayError::new(
+            GatewayErrorKind::NoAvailableProvider,
+            "This API key has no accounts in its scope. Add accounts or check its enabled account groups.",
         ),
         crate::validation::RoutingError::UnsupportedProviderEndpoint { .. } => GatewayError::new(
             GatewayErrorKind::Unsupported,

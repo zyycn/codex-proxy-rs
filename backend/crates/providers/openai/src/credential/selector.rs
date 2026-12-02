@@ -564,6 +564,7 @@ impl CodexCredentialSelector {
                             err,
                             CredentialSelectionError::CapacityUnavailable { .. }
                                 | CredentialSelectionError::NoEligibleCredential
+                                | CredentialSelectionError::WebSocketUnavailable { .. }
                                 | CredentialSelectionError::QuotaExhausted
                         )
                     },
@@ -939,6 +940,7 @@ impl CodexCredentialSelector {
                 _ => None,
             };
             let mut catalog_rejected = 0_usize;
+            let mut websocket_rejected = false;
             let mut native_accounts = BTreeSet::new();
             for account in accounts {
                 let adapter = if let Some(model) = adapter_model.as_ref() {
@@ -1043,12 +1045,20 @@ impl CodexCredentialSelector {
                                 (account.revision(), runtime.authentication.api_protocol()),
                             );
                     }
-                    if (request.requires_websocket
-                        && runtime.transport == super::ResponsesTransport::Http)
-                        || required_protocol.is_some_and(|protocol| {
-                            runtime.authentication.api_protocol() != protocol
-                        })
+                    if required_protocol
+                        .is_some_and(|protocol| runtime.authentication.api_protocol() != protocol)
                     {
+                        continue;
+                    }
+                    if request.requires_websocket
+                        && runtime.transport == super::ResponsesTransport::Http
+                    {
+                        // 仅记录基础状态正常的 HTTP 账号，失效或已耗尽账号不能掩盖真实额度失败
+                        websocket_rejected |= (diagnostic
+                            || account.status_projection(SystemTime::now(), None).status
+                                == AccountStatus::Normal)
+                            && !request.attempt.excluded_accounts().contains(account.id())
+                            && !request.attempt.excludes_proxy(account.outbound_proxy());
                         continue;
                     }
                 }
@@ -1475,7 +1485,7 @@ impl CodexCredentialSelector {
                         Err(CredentialSelectionError::CapacityUnavailable {
                             retry_after: shortest_retry,
                         })
-                    } else if quota_exhausted {
+                    } else if quota_exhausted && !websocket_rejected {
                         Err(CredentialSelectionError::QuotaExhausted)
                     } else if cyber_policy_scope
                         .as_ref()
@@ -1496,6 +1506,8 @@ impl CodexCredentialSelector {
                     {
                         // 仅明确的会话策略排除使用此分类，空池、传输和容量失败保持原分类
                         Err(CredentialSelectionError::SessionPolicyRestricted)
+                    } else if websocket_rejected {
+                        Err(CredentialSelectionError::WebSocketUnavailable { quota_exhausted })
                     } else {
                         Err(CredentialSelectionError::NoEligibleCredential)
                     };
@@ -2465,6 +2477,10 @@ pub enum CredentialSelectionError {
     IneligibleSessionAccountTimeout(&'static str),
     #[error("no eligible Codex account")]
     NoEligibleCredential,
+    #[error(
+        "no available WebSocket account; compatible account quota exhausted: {quota_exhausted}"
+    )]
+    WebSocketUnavailable { quota_exhausted: bool },
     #[error("upstream safety policy temporarily excludes accounts for this session")]
     SessionPolicyRestricted,
     #[error("all eligible Codex accounts have exhausted their quota")]

@@ -1436,14 +1436,14 @@ impl GatewayError {
     pub(crate) const fn concurrency_queue_full() -> Self {
         Self::new(
             GatewayErrorKind::ConcurrencyQueueFull,
-            "The gateway request queue is full.",
+            "The gateway concurrency queue is full.",
         )
     }
 
     pub(crate) const fn concurrency_queue_timeout() -> Self {
         Self::new(
             GatewayErrorKind::ConcurrencyQueueTimeout,
-            "The request timed out in the gateway queue.",
+            "Timed out waiting for available concurrency in the gateway.",
         )
     }
 
@@ -1516,20 +1516,25 @@ impl GatewayError {
                 GatewayErrorKind::Unsupported,
                 "Requested capability is unsupported.",
             ),
-            ProviderErrorKind::Unauthorized | ProviderErrorKind::PermissionDenied => Self::new(
+            ProviderErrorKind::Unauthorized => Self::new(
                 GatewayErrorKind::UpstreamUnavailable,
-                "The upstream account cannot access the service.",
+                "Upstream account authentication failed.",
+            ),
+            ProviderErrorKind::PermissionDenied => Self::new(
+                GatewayErrorKind::UpstreamUnavailable,
+                "The upstream account does not have permission for this request.",
             ),
             ProviderErrorKind::RequestPolicyDenied => error.denied_group_feature.map_or_else(
                 || Self::new(GatewayErrorKind::PolicyDenied, "Request blocked by policy."),
                 Self::from,
             ),
-            ProviderErrorKind::RateLimited => {
-                Self::new(GatewayErrorKind::RateLimited, "Request rate limit reached.")
-            }
+            ProviderErrorKind::RateLimited => Self::new(
+                GatewayErrorKind::RateLimited,
+                "Upstream request rate limit reached.",
+            ),
             ProviderErrorKind::QuotaExhausted => Self::new(
                 GatewayErrorKind::QuotaExhausted,
-                "Account quota is exhausted.",
+                "Upstream account quota is exhausted.",
             ),
             ProviderErrorKind::AccountPoolQuotaExhausted => Self::new(
                 GatewayErrorKind::AccountPoolQuotaExhausted,
@@ -1539,7 +1544,7 @@ impl GatewayError {
             ProviderErrorKind::ConcurrencyQueueTimeout => Self::concurrency_queue_timeout(),
             ProviderErrorKind::AccountCapacityUnavailable => Self::new(
                 GatewayErrorKind::AccountCapacityUnavailable,
-                "The gateway account pool is busy.",
+                "No eligible account currently has capacity for this request.",
             ),
             ProviderErrorKind::NoEligibleAccount => Self::new(
                 GatewayErrorKind::NoAvailableProvider,
@@ -1559,11 +1564,23 @@ impl GatewayError {
             ProviderErrorKind::Cancelled => {
                 Self::new(GatewayErrorKind::Cancelled, "Request was cancelled.")
             }
-            ProviderErrorKind::Transport
-            | ProviderErrorKind::Protocol
-            | ProviderErrorKind::Unavailable
-            | ProviderErrorKind::UpstreamCapacityUnavailable
-            | ProviderErrorKind::ProcessTerminated => Self::new(
+            ProviderErrorKind::Transport => Self::new(
+                GatewayErrorKind::UpstreamUnavailable,
+                "Communication with the upstream service failed.",
+            ),
+            ProviderErrorKind::Protocol => Self::new(
+                GatewayErrorKind::UpstreamUnavailable,
+                "Upstream protocol handling failed.",
+            ),
+            ProviderErrorKind::ProcessTerminated => Self::new(
+                GatewayErrorKind::UpstreamUnavailable,
+                "The gateway stopped before the request completed.",
+            ),
+            ProviderErrorKind::UpstreamCapacityUnavailable => Self::new(
+                GatewayErrorKind::UpstreamUnavailable,
+                "The upstream service has no capacity for this request.",
+            ),
+            ProviderErrorKind::Unavailable => Self::new(
                 GatewayErrorKind::UpstreamUnavailable,
                 "Upstream service is unavailable.",
             ),

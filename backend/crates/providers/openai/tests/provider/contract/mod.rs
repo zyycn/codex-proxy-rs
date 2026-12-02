@@ -154,7 +154,7 @@ async fn account_client_preparation_keeps_ca_read_cause_without_exposing_path() 
     assert!(diagnostic.as_str().contains("OS cause:"));
     assert!(!diagnostic.as_str().contains("PRIVATE_"));
     let gateway = gateway_core::error::GatewayError::from_provider(&snapshot);
-    assert_eq!(gateway.safe_message(), "Upstream service is unavailable.");
+    assert_eq!(gateway.safe_message(), "Upstream protocol handling failed.");
     assert_eq!(gateway.diagnostic(), Some(diagnostic));
 }
 
@@ -13475,43 +13475,78 @@ async fn oauth_http_transport_rejects_websocket_only_warmup_without_sending() {
 }
 
 #[tokio::test]
-async fn oauth_http_transport_rejects_downstream_websocket_chain_without_sending() {
-    let store = Arc::new(MemoryAccountStore::default());
-    create_account(&store, "acct_provider_contract").await;
-    store.set_oauth_transport(
-        "acct_provider_contract",
-        provider_openai::credential::ResponsesTransport::Http,
-    );
-    let upstream = MockServer::start().await;
-    let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
-        ProtocolPayload::json_object(
-            "openai",
-            json!({"model":"gpt-5.4", "input":"hello", "store":false, "stream":true})
-                .as_object()
-                .unwrap()
-                .clone(),
-        )
-        .unwrap()
-        .with_context(Map::from_iter([
-            ("use_websocket".to_owned(), json!(true)),
-            (
-                "downstream_websocket_connection_id".to_owned(),
-                json!("client-connection"),
-            ),
-        ])),
-    ));
-    let result = provider_with_base_url(&store, upstream.uri())
-        .execute(
-            planned_request("openai", operation),
-            context("req_oauth_http_ws_chain", CancellationToken::new()),
-        )
-        .await;
-    let Err(error) = result else {
-        panic!("connection-local chain needs an upstream WebSocket")
-    };
-    assert_eq!(error.kind(), ProviderErrorKind::NoEligibleAccount);
-    assert_eq!(error.send_state(), UpstreamSendState::NotSent);
-    assert!(upstream.received_requests().await.unwrap().is_empty());
+async fn websocket_selection_distinguishes_http_only_accounts_from_exhausted_quota() {
+    for (http_enabled, http_exhausted, with_exhausted_ws) in [
+        (true, false, false),
+        (true, false, true),
+        (true, true, true),
+        (false, false, true),
+    ] {
+        let store = Arc::new(MemoryAccountStore::default());
+        create_account_with_enabled(&store, "acct_provider_contract", http_enabled).await;
+        store.set_oauth_transport(
+            "acct_provider_contract",
+            provider_openai::credential::ResponsesTransport::Http,
+        );
+        if http_exhausted {
+            exhaust_account_quota(&store, "acct_provider_contract").await;
+        }
+        if with_exhausted_ws {
+            create_account(&store, "acct_scope_new").await;
+            exhaust_account_quota(&store, "acct_scope_new").await;
+        }
+        let upstream = MockServer::start().await;
+        let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
+            ProtocolPayload::json_object(
+                "openai",
+                json!({"model":"gpt-5.4", "input":"hello", "store":false, "stream":true})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            )
+            .unwrap()
+            .with_context(Map::from_iter([
+                ("use_websocket".to_owned(), json!(true)),
+                (
+                    "downstream_websocket_connection_id".to_owned(),
+                    json!("client-connection"),
+                ),
+            ])),
+        ));
+        let result = provider_with_base_url(&store, upstream.uri())
+            .execute(
+                planned_request("openai", operation),
+                context("req_oauth_http_ws_chain", CancellationToken::new()),
+            )
+            .await;
+        let Err(error) = result else {
+            panic!("connection-local chain needs an upstream WebSocket")
+        };
+        if http_enabled && !http_exhausted {
+            assert_eq!(error.kind(), ProviderErrorKind::NoEligibleAccount);
+            let gateway = gateway_core::error::GatewayError::from_provider(&error);
+            assert_eq!(
+                gateway.client_error_code(),
+                Some("websocket_account_unavailable")
+            );
+            assert!(gateway.client_message().contains("HTTP/SSE"));
+            assert_eq!(
+                gateway.client_message().contains("exhausted their quota"),
+                with_exhausted_ws
+            );
+            assert_eq!(
+                gateway
+                    .diagnostic()
+                    .and_then(gateway_core::error::ProviderDiagnostic::code),
+                Some("websocket_account_unavailable")
+            );
+        } else {
+            assert_eq!(error.kind(), ProviderErrorKind::AccountPoolQuotaExhausted);
+            assert!(error.client_visible_upstream_error().is_none());
+        }
+        assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+        assert!(upstream.received_requests().await.unwrap().is_empty());
+    }
 }
 
 #[tokio::test]

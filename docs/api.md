@@ -700,6 +700,9 @@ OAuth 账号默认 `prefer_websocket`，客户端使用 HTTP/SSE 时仍可能选
 可将账号上游传输方式设为 `http`，固定使用 HTTP/SSE。Responses API Key 账号默认使用 HTTP/SSE，
 也可配置 `prefer_websocket`；Messages API Key 账号只支持 `http`。
 OpenAI 的协议预热、依赖 WS 的非持久化新链和连接内续接要求账号支持上游 WS。
+`503 websocket_account_unavailable` 表示无法选出可用的 WS 账号，而授权范围内仍有基础状态正常的
+HTTP/SSE 账号被传输要求排除；可将账号上游传输改为 WS，或将客户端改为 HTTP/SSE。
+若兼容 WS 的账号均已耗尽额度，提示同时保留该原因，不将混合原因简化为整个账号池额度耗尽。
 HTTP 入站的 Codex 压缩请求未显式指定 `use_websocket: true` 且不依赖 WS 时，保留上游 HTTP/SSE；
 压缩根据 turn metadata 中的 `request_kind: compaction` 或输入中的 `compaction_trigger` 识别。
 WS 入站的压缩沿用常规传输策略。
@@ -947,7 +950,8 @@ Client Key 日周预算超限返回 `429`，`error.type` 为官方额度耗尽�
 
 OpenAI 选号阶段确认本次可选账号全部额度耗尽时，HTTP 返回 `429`，WebSocket 错误帧返回
 `status: 429`，两者的 `error.type` 与 `error.code` 均为 `usage_limit_reached`，提示客户端停止
-本轮自动重试，等待额度恢复或补充可用账号。空账号池、认证失效和临时容量不足不按额度耗尽处理；
+本轮自动重试，等待额度恢复或补充可用账号。空账号池、认证失效、临时容量不足，以及仍有正常账号因
+HTTP/SSE 配置无法承接 WS 请求的混合原因，不按整个账号池额度耗尽处理；
 仍有其他可用 Provider 或可安全恢复的续写时，网关先按现有路由规则尝试恢复
 
 带 `previous_response_id` 的 OpenAI 原生续写仍绑定原账号。若该账号明确拒绝请求且额度已耗尽，

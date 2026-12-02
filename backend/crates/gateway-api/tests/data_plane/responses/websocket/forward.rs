@@ -417,7 +417,7 @@ async fn provider_failure_facts_survive_without_a_complete_http_response() {
     assert!(error["headers"].get("x-ms-request-id").is_none());
     assert_eq!(
         error["error"]["message"],
-        "Upstream service is unavailable."
+        "Communication with the upstream service failed."
     );
 }
 
@@ -796,13 +796,38 @@ async fn initial_continuation_recovery_delivers_the_official_client_replay_signa
 }
 
 #[tokio::test]
-async fn locally_exhausted_account_pool_sends_one_official_usage_limit_error() {
-    let provider = ProviderError::new(
+async fn account_selection_errors_distinguish_quota_from_websocket_requirements() {
+    let exhausted = ProviderError::new(
         ProviderErrorKind::AccountPoolQuotaExhausted,
         UpstreamSendState::NotSent,
     );
-    let error = initial_error(EngineError::Provider(provider), Vec::new()).await;
-    assert_eq!(error["status"], 429);
-    assert_eq!(error["error"]["type"], "usage_limit_reached");
-    assert_eq!(error["error"]["code"], "usage_limit_reached");
+    let incompatible = ProviderError::new(
+        ProviderErrorKind::NoEligibleAccount,
+        UpstreamSendState::NotSent,
+    )
+    .with_client_visible_upstream_error(ClientVisibleUpstreamError::new(
+        "This request requires an upstream WebSocket.",
+        Some("websocket_account_unavailable".to_owned()),
+        None,
+    ));
+    for (provider, status, kind, code) in [
+        (exhausted, 429, "usage_limit_reached", "usage_limit_reached"),
+        (
+            incompatible,
+            503,
+            "server_error",
+            "websocket_account_unavailable",
+        ),
+    ] {
+        let error = initial_error(EngineError::Provider(provider), Vec::new()).await;
+        assert_eq!(error["status"], status);
+        assert_eq!(error["error"]["type"], kind);
+        assert_eq!(error["error"]["code"], code);
+        if status == 503 {
+            assert_eq!(
+                error["error"]["message"],
+                "This request requires an upstream WebSocket."
+            );
+        }
+    }
 }

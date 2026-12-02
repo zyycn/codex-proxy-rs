@@ -855,7 +855,7 @@ async fn child_queue_timeout_does_not_rebind_or_allow_provider_fallback() {
     assert_eq!(error.kind(), ProviderErrorKind::ConcurrencyQueueTimeout);
     assert_eq!(
         gateway_core::error::GatewayError::from_provider(&error).client_message(),
-        "The request timed out in the gateway queue."
+        "Timed out waiting for available concurrency in the gateway."
     );
     assert!(error.retry_is_prohibited());
     assert_eq!(affinity.binding_count(), 1);

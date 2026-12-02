@@ -396,16 +396,16 @@ fn local_provider_capacity_exhaustion_should_map_to_service_unavailable() {
     );
     assert_eq!(
         projected.safe_message(),
-        "The gateway account pool is busy."
+        "No eligible account currently has capacity for this request."
     );
 }
 
-#[test]
-fn no_eligible_provider_account_should_preserve_safe_provider_detail() {
+#[tokio::test]
+async fn no_eligible_provider_account_should_preserve_safe_provider_detail() {
     let detail = ClientVisibleUpstreamError::new(
-        "no account is eligible for the requested model",
-        Some("no_eligible_account".to_owned()),
-        Some("account_unavailable_error".to_owned()),
+        "This request requires an upstream WebSocket.",
+        Some("websocket_account_unavailable".to_owned()),
+        None,
     );
     let error = EngineError::Provider(
         ProviderError::new(
@@ -419,17 +419,24 @@ fn no_eligible_provider_account_should_preserve_safe_provider_detail() {
     assert_eq!(gateway.kind(), GatewayErrorKind::NoAvailableProvider);
     assert_eq!(
         gateway.client_message(),
-        "no account is eligible for the requested model"
+        "This request requires an upstream WebSocket."
     );
-    assert_eq!(gateway.client_error_code(), Some("no_eligible_account"));
     assert_eq!(
-        gateway.client_error_type(),
-        Some("account_unavailable_error")
+        gateway.client_error_code(),
+        Some("websocket_account_unavailable")
     );
+    assert_eq!(gateway.client_error_type(), None);
     assert_eq!(
         gateway.safe_message(),
         "The gateway found no eligible account for this request."
     );
+    let response = engine_error_response(&error);
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(body["error"]["type"], "server_error");
+    assert_eq!(body["error"]["code"], "websocket_account_unavailable");
+    assert_eq!(body["error"]["message"], gateway.client_message());
 }
 
 #[test]
@@ -508,6 +515,7 @@ fn engine_provider_unsupported_capability_should_remain_unsupported() {
 
 #[test]
 fn engine_provider_credential_failures_should_not_impersonate_client_auth_failures() {
+    let mut messages = std::collections::HashSet::new();
     for kind in [
         ProviderErrorKind::Unauthorized,
         ProviderErrorKind::PermissionDenied,
@@ -516,11 +524,19 @@ fn engine_provider_credential_failures_should_not_impersonate_client_auth_failur
         let mapped = gateway_error_from_engine(&error);
 
         assert_eq!(mapped.kind(), GatewayErrorKind::UpstreamUnavailable);
-        assert_eq!(
-            mapped.safe_message(),
-            "The upstream account cannot access the service."
+        assert!(
+            mapped
+                .safe_message()
+                .to_lowercase()
+                .contains("upstream account")
         );
+        messages.insert(mapped.safe_message().to_owned());
     }
+    assert_eq!(
+        messages.len(),
+        2,
+        "authentication and permission failures must be distinguishable"
+    );
 }
 
 #[test]
@@ -577,19 +593,29 @@ fn engine_provider_timeout_and_cancellation_should_remain_distinct() {
 }
 
 #[test]
-fn engine_provider_runtime_failures_should_collapse_to_safe_unavailability() {
+fn engine_provider_runtime_failures_preserve_the_cause_without_exposing_internal_details() {
+    let mut messages = std::collections::HashSet::new();
     for kind in [
         ProviderErrorKind::Transport,
         ProviderErrorKind::Protocol,
         ProviderErrorKind::Unavailable,
         ProviderErrorKind::ProcessTerminated,
     ] {
-        let error = EngineError::Provider(ProviderError::new(kind, UpstreamSendState::Ambiguous));
+        let error = EngineError::Provider(
+            ProviderError::new(kind, UpstreamSendState::Ambiguous)
+                .with_source(std::io::Error::other("PRIVATE_ENDPOINT_AND_CREDENTIAL")),
+        );
 
         let projected = gateway_error_from_engine(&error);
         assert_eq!(projected.kind(), GatewayErrorKind::UpstreamUnavailable);
-        assert_eq!(projected.safe_message(), "Upstream service is unavailable.");
+        assert!(!projected.client_message().contains("PRIVATE_"));
+        messages.insert(projected.client_message().to_owned());
     }
+    assert_eq!(
+        messages.len(),
+        4,
+        "different failure causes must remain distinguishable"
+    );
 }
 
 #[test]

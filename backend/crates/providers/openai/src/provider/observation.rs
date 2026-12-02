@@ -886,6 +886,27 @@ fn selection_failure(error: &CredentialSelectionError) -> ProviderError {
             ProviderErrorKind::NoEligibleAccount,
             UpstreamSendState::NotSent,
         ),
+        CredentialSelectionError::WebSocketUnavailable { quota_exhausted } => provider_error(
+            ProviderErrorKind::NoEligibleAccount,
+            UpstreamSendState::NotSent,
+        )
+        .with_diagnostic(
+            ProviderDiagnostic::new(if *quota_exhausted {
+                "WebSocket 账号额度耗尽，HTTP/SSE 账号不符合本次传输要求"
+            } else {
+                "请求需要上游 WebSocket，HTTP/SSE 账号不符合本次传输要求"
+            })
+            .with_classification("account_selection", "websocket_account_unavailable"),
+        )
+        .with_client_visible_upstream_error(ClientVisibleUpstreamError::new(
+            if *quota_exhausted {
+                "WebSocket-compatible accounts have exhausted their quota; HTTP/SSE-only accounts cannot serve this request. Enable WebSocket on an available account or use HTTP/SSE in the client."
+            } else {
+                "This request requires an upstream WebSocket, but no compatible account is available. Enable WebSocket on an available account or use HTTP/SSE in the client."
+            },
+            Some("websocket_account_unavailable".to_owned()),
+            None,
+        )),
         CredentialSelectionError::QuotaExhausted => provider_error(
             ProviderErrorKind::AccountPoolQuotaExhausted,
             UpstreamSendState::NotSent,
