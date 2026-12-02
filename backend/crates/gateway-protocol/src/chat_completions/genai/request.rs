@@ -27,11 +27,13 @@ pub fn convert_request(chat: &Map<String, Value>) -> Result<Map<String, Value>, 
         let path = format!("messages[{index}]");
         let role = message["role"].as_str().ok_or_else(|| invalid(&path))?;
         if matches!(role, "system" | "developer") {
-            system.extend(parts(
-                &message["content"],
-                &format!("{path}.content"),
-                true,
-            )?);
+            if !message["content"].is_null() {
+                system.extend(parts(
+                    &message["content"],
+                    &format!("{path}.content"),
+                    true,
+                )?);
+            }
             continue;
         }
         let content = if role == "tool" {

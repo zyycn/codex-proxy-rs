@@ -66,6 +66,25 @@ fn invalid_tool_history_reports_source_path() {
 }
 
 #[test]
+fn null_system_content_is_accepted_by_every_target() {
+    let value = json!({"model":"m","messages":[
+        {"role":"developer","content":"base"},
+        {"role":"system","content":null},
+        {"role":"user","content":"hello"}
+    ]});
+    let body = value.as_object().unwrap().clone();
+    let genai_result = genai::convert_request(&body).unwrap();
+    assert_eq!(
+        genai_result["systemInstruction"]["parts"][0]["text"],
+        "base"
+    );
+    let messages_result = messages::convert_request(&body, &Default::default()).unwrap();
+    assert_eq!(messages_result["system"][0]["text"], "base");
+    let responses_result = responses::convert_request(&body).unwrap();
+    assert_eq!(responses_result["input"].as_array().unwrap().len(), 2);
+}
+
+#[test]
 fn unsupported_content_is_rejected_before_any_target_is_selected() {
     for (role, part) in [
         ("user", json!({"type":"SENSITIVE_CONTENT"})),

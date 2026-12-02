@@ -89,10 +89,12 @@ pub fn validate_request(body: &Map<String, Value>) -> Result<(), ChatError> {
                     }
                 }
             }
-        } else if role != "assistant"
-            || (!message
-                .get("tool_calls")
-                .is_some_and(|v| v.as_array().is_some_and(|v| !v.is_empty()))
+        // system/developer 消息允许空内容，Codex 客户端偶尔会发送 `content: null` 的 system 消息
+        } else if !matches!(role, "assistant" | "system" | "developer")
+            || (role == "assistant"
+                && !message
+                    .get("tool_calls")
+                    .is_some_and(|v| v.as_array().is_some_and(|v| !v.is_empty()))
                 && !message.get("refusal").is_some_and(Value::is_string))
         {
             return Err(invalid(&format!("{path}.content")));

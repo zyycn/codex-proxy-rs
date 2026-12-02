@@ -67,11 +67,13 @@ pub fn convert_request(
         let path = format!("messages[{index}]");
         let role = message["role"].as_str().ok_or_else(|| invalid(&path))?;
         if matches!(role, "system" | "developer") {
-            system.extend(content(
-                &message["content"],
-                &format!("{path}.content"),
-                true,
-            )?);
+            if !message["content"].is_null() {
+                system.extend(content(
+                    &message["content"],
+                    &format!("{path}.content"),
+                    true,
+                )?);
+            }
             continue;
         }
         let blocks = if role == "tool" {
