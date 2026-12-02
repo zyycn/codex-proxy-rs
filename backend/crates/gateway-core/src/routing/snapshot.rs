@@ -591,6 +591,7 @@ async fn compile_runtime_snapshot(
         let mut fast_mode = FastMode::Default;
         let mut allow_image_generation = true;
         let mut allow_subagents = true;
+        let mut group_fast_modes = BTreeMap::new();
         let account_scope = if policy.group_ids.is_empty() {
             FrozenAccountScope::new(
                 Arc::clone(&account_directory),
@@ -607,8 +608,11 @@ async fn compile_runtime_snapshot(
                 let group = groups
                     .get(&group_id)
                     .ok_or(RuntimeSnapshotCompileError::InvalidData)?;
-                // 停用只影响选号，仍绑定的分组继续贡献请求策略
-                fast_mode = fast_mode.merge(group.fast_mode);
+                // Fast 策略只由已启用分组冻结，按请求实际命中的账号所属分组生效
+                if group.enabled {
+                    fast_mode = fast_mode.merge(group.fast_mode);
+                    group_fast_modes.insert(group_id.clone(), group.fast_mode);
+                }
                 allow_image_generation &= group.allow_image_generation;
                 allow_subagents &= group.allow_subagents;
                 bound_groups.push(RoutingGroupSnapshot::new(
@@ -636,6 +640,7 @@ async fn compile_runtime_snapshot(
                         .with_image_generation(allow_image_generation)
                         .with_subagents(allow_subagents)
                         .with_fast_mode(fast_mode)
+                        .with_group_fast_modes(group_fast_modes)
                         .with_request_profiles(policy.request_profiles),
                 ),
                 true,

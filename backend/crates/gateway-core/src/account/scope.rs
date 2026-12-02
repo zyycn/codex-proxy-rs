@@ -289,6 +289,7 @@ pub struct FrozenAccountScope {
     allow_image_generation: bool,
     allow_subagents: bool,
     fast_mode: FastMode,
+    group_fast_modes: Arc<BTreeMap<AccountGroupId, FastMode>>,
     request_profiles: BTreeMap<ProviderKind, super::OpaqueProviderData>,
     directory: Arc<RuntimeAccountDirectory>,
     client_scope: ClientRoutingScope,
@@ -362,9 +363,35 @@ impl FrozenAccountScope {
         self
     }
 
+    /// Key 绑定的已启用分组各自的 Fast 策略，按实际命中账号解析
+    #[must_use]
+    pub fn with_group_fast_modes(mut self, modes: BTreeMap<AccountGroupId, FastMode>) -> Self {
+        self.group_fast_modes = Arc::new(modes);
+        self
+    }
+
     #[must_use]
     pub const fn fast_mode(&self) -> FastMode {
         self.fast_mode
+    }
+
+    /// 按账号实际所属的已启用绑定分组解析 Fast 策略；分组间仍以禁止优先合并。
+    /// 账号不在任何绑定分组（如全池范围）或目录缺失时回退 Key 级合并值
+    #[must_use]
+    pub fn fast_mode_for_account(&self, account_id: &ProviderAccountId) -> FastMode {
+        let Some(account) = self.directory.account(account_id) else {
+            return self.fast_mode;
+        };
+        let mut mode: Option<FastMode> = None;
+        for group_id in account.group_ids() {
+            if let Some(group_mode) = self.group_fast_modes.get(group_id) {
+                mode = Some(match mode {
+                    Some(previous) => previous.merge(*group_mode),
+                    None => *group_mode,
+                });
+            }
+        }
+        mode.unwrap_or(self.fast_mode)
     }
 
     #[must_use]
@@ -377,6 +404,7 @@ impl FrozenAccountScope {
             allow_image_generation: true,
             allow_subagents: true,
             fast_mode: FastMode::Default,
+            group_fast_modes: Arc::default(),
             request_profiles: BTreeMap::new(),
             directory,
             client_scope,

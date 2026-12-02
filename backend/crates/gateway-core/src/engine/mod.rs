@@ -331,6 +331,7 @@ pub struct RequestAttemptContext {
     pricing: Arc<crate::metering::PricingOverrides>,
     request_profile: Option<crate::account::OpaqueProviderData>,
     fast_mode: FastMode,
+    account_scope: Option<Arc<crate::account::scope::FrozenAccountScope>>,
     openai_websocket_pool: crate::settings::OpenAiWebSocketPoolSettings,
     openai_request_settings: crate::settings::OpenAiRequestSettings,
     request_location: Option<crate::account::RequestLocation>,
@@ -430,6 +431,24 @@ impl RequestAttemptContext {
         self
     }
 
+    /// 冻结的账号范围，用于按实际命中账号解析分组 Fast 策略
+    #[must_use]
+    pub fn with_account_scope(
+        mut self,
+        scope: Arc<crate::account::scope::FrozenAccountScope>,
+    ) -> Self {
+        self.account_scope = Some(scope);
+        self
+    }
+
+    /// 按账号实际命中的已启用绑定分组解析 Fast 策略；无冻结范围时回退 Key 级合并值
+    #[must_use]
+    pub fn fast_mode_for_account(&self, account_id: &ProviderAccountId) -> FastMode {
+        self.account_scope
+            .as_ref()
+            .map_or(self.fast_mode, |scope| scope.fast_mode_for_account(account_id))
+    }
+
     #[must_use]
     pub fn with_privacy(
         mut self,
@@ -479,6 +498,7 @@ impl RequestAttemptContext {
             prompt_rewrite_rules: None,
             pricing: Arc::default(),
             fast_mode: FastMode::Default,
+            account_scope: None,
             openai_websocket_pool: Default::default(),
             openai_request_settings: Default::default(),
             request_location: None,
@@ -745,6 +765,12 @@ impl AttemptContext {
     #[must_use]
     pub const fn fast_mode(&self) -> FastMode {
         self.request.fast_mode
+    }
+
+    /// 按本次实际命中账号解析 Fast 策略；多分组绑定互不干扰
+    #[must_use]
+    pub fn fast_mode_for_account(&self, account_id: &ProviderAccountId) -> FastMode {
+        self.request.fast_mode_for_account(account_id)
     }
 
     #[must_use]

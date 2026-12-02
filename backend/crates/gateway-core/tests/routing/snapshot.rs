@@ -2727,7 +2727,7 @@ fn decompression_setting_should_validate_and_remain_frozen_across_publication() 
 }
 
 #[test]
-fn fast_mode_merges_only_bound_groups_without_changing_account_scope() {
+fn fast_mode_resolves_per_hit_account_group() {
     use gateway_core::account::ProviderAccountId;
     use gateway_core::routing::AccountGroupId;
     for (mode, other_mode, expected) in [
@@ -2810,17 +2810,24 @@ fn fast_mode_merges_only_bound_groups_without_changing_account_scope() {
                     .account_scope()
                     .clone();
                 assert!(scope.allows(&account_id));
-                let plan = snapshot
-                    .plan(
-                        &PublicModelId::new("public-model").unwrap(),
-                        &super::operation(),
-                        scope,
-                        &Default::default(),
-                    )
-                    .unwrap();
+                // 账号命中多个绑定分组时，仅在已启用分组间按既有优先级合并；
+                // 停用分组不再参与策略合并
+                let expected_mode = if bound && group_enabled {
+                    expected
+                } else if bound && !group_enabled {
+                    other_mode
+                } else {
+                    FastMode::Default
+                };
                 assert_eq!(
-                    plan.fast_mode(),
-                    if bound { expected } else { FastMode::Default },
+                    scope.fast_mode_for_account(&account_id),
+                    expected_mode,
+                    "mode={mode:?}, other={other_mode:?}, enabled={group_enabled}, bound={bound}"
+                );
+                // Key 级合并值同样只聚合已启用绑定分组，仅供未命中任何分组的请求回退
+                assert_eq!(
+                    scope.fast_mode(),
+                    expected_mode,
                     "mode={mode:?}, other={other_mode:?}, enabled={group_enabled}, bound={bound}"
                 );
             }
