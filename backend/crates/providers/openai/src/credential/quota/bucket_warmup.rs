@@ -16,6 +16,9 @@ struct BucketProgress {
     #[serde(skip_serializing_if = "Option::is_none")]
     credit_reset: Option<CreditReset>,
     retry_at: Option<i64>,
+    // 本登记周期内已观察到用量或触顶；用于被动识别上游提前重置后的归零快照
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    observed_used: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +60,22 @@ impl WarmupProgress {
             let progress = self.buckets.entry(window.key().to_owned()).or_default();
             let observed_reset = window.reset_at().map(|at| at.timestamp());
             if let Some(reset) = progress.reset_at {
+                // 上游系统级统一重置或在代理外提前重置不会经过 consume_reset_credit：
+                // 本周期已观察到用量，而新快照在周期到期前显示归零且未触顶，
+                // 说明周期已提前重开，把边界被动改锚到观测时刻，沿用既有延迟预热
+                if progress.credit_reset.is_none()
+                    && progress.observed_used
+                    && window.used_percent() == Some(0.0)
+                    && !window.limit_reached()
+                {
+                    let observed_at = DateTime::<Utc>::from(snapshot.observed_at());
+                    if observed_at.timestamp() < reset {
+                        progress.reset_at = Some(observed_at.timestamp());
+                        progress.retry_at = None;
+                        progress.observed_used = false;
+                        continue;
+                    }
+                }
                 let last_use = snapshot
                     .last_used_at
                     .get(window.source())
@@ -80,6 +99,10 @@ impl WarmupProgress {
                         && window.used_percent().is_some_and(|used| used > 0.0));
                 if newly_used {
                     progress.complete(reset);
+                } else {
+                    progress.observed_used = progress.observed_used
+                        || window.limit_reached()
+                        || window.used_percent().is_some_and(|used| used > 0.0);
                 }
             }
             // 空闲桶的 resetAt 可能随查询滚动；已登记的本轮边界不能被新查询推迟
@@ -91,6 +114,7 @@ impl WarmupProgress {
             {
                 progress.reset_at = Some(reset);
                 progress.retry_at = None;
+                progress.observed_used = false;
             }
         }
     }
@@ -109,6 +133,7 @@ impl WarmupProgress {
             let bucket = self.buckets.entry(window.key().to_owned()).or_default();
             bucket.reset_at = Some(confirmed_at);
             bucket.retry_at = None;
+            bucket.observed_used = false;
             bucket.credit_reset = Some(CreditReset {
                 started_at,
                 previous_window_end: window.reset_at().map(|at| at.timestamp()),
@@ -143,6 +168,7 @@ impl BucketProgress {
         self.reset_at = None;
         self.credit_reset = None;
         self.retry_at = None;
+        self.observed_used = false;
     }
 }
 
