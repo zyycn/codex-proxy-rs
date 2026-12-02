@@ -41,10 +41,17 @@ const recentUsageEntry = computed(() => recentlyUsedQuotaEntry(
 const currentUsageWindow = computed(() => representativeQuotaWindow(recentUsageEntry.value))
 const tokenDisplay = computed(() => {
   const window = currentUsageWindow.value ?? recentUsageEntry.value?.windows[0]
-  if (window && !localUsageOnly.value)
-    return quotaWindowTokens(window)?.display ?? '—'
+  if (window && !localUsageOnly.value) {
+    const tokens = quotaWindowTokens(window)
+    return tokens?.total === 0
+      ? null
+      : tokens?.display ?? '—'
+  }
 
   const usage = props.account.usage
+  if (usage.totalTokens === 0)
+    return null
+
   return localUsageOnly.value || (usage.totalTokens ?? 0) > 0
     ? usage.totalTokensDisplay
     : null
