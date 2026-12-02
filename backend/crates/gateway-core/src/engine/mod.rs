@@ -444,9 +444,9 @@ impl RequestAttemptContext {
     /// 按账号实际命中的已启用绑定分组解析 Fast 策略；无冻结范围时回退 Key 级合并值
     #[must_use]
     pub fn fast_mode_for_account(&self, account_id: &ProviderAccountId) -> FastMode {
-        self.account_scope
-            .as_ref()
-            .map_or(self.fast_mode, |scope| scope.fast_mode_for_account(account_id))
+        self.account_scope.as_ref().map_or(self.fast_mode, |scope| {
+            scope.fast_mode_for_account(account_id)
+        })
     }
 
     #[must_use]
