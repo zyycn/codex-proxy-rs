@@ -36,7 +36,7 @@
       "restart": "重啓失敗，請重新檢查",
       "unconfirmed": "尚未確認更新任務，請檢查狀態後重試",
       "updateFailed": "更新失敗",
-      "startTimeout": "服務未在預期時間內啓動 v{version}",
+      "startTimeout": "等待 v{version} 重新啟動確認逾時，請重新整理頁面查看執行版本",
       "activationTargetMissing": "無法確定重啓目標版本"
     },
     "title": "系統更新",

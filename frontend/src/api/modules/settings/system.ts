@@ -10,9 +10,8 @@ export interface SystemUpdatePolicy {
 
 export interface SystemVersion {
   version: string
-  // 在线更新会先替换前端资源，旧后端在重启前仍可能返回不含这些字段的响应
-  instanceId?: string
-  restartSupported?: boolean
+  instanceId: string
+  restartSupported: boolean
   gitSha: string
   buildTime: string
   deploymentMode: string

@@ -107,7 +107,7 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
   })
 
   const needRestart = computed(() => Boolean(updateStatus.value?.needRestart))
-  const canRestart = computed(() => Boolean(version.value?.restartSupported ?? needRestart.value)
+  const canRestart = computed(() => version.value?.restartSupported === true
     && statusAvailable.value && !UPDATE_BUSY_PHASES.has(phaseKind.value))
   const selectedChannel = computed(() => policy.value?.channel ?? 'stable')
   const availableChannels = computed(() => policy.value?.availableChannels ?? [])
@@ -462,7 +462,7 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
     }
   }
 
-  async function waitForServiceAndReload(expectedVersion: string, previousInstanceId: string | undefined) {
+  async function waitForServiceAndReload(expectedVersion: string, previousInstanceId: string) {
     const deadline = Date.now() + restartReadyTimeoutMs
 
     while (Date.now() < deadline) {

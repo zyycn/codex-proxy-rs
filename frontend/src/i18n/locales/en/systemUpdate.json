@@ -36,7 +36,7 @@
       "restart": "Restart failed, please check again",
       "unconfirmed": "Update task has not been confirmed, check its status and try again",
       "updateFailed": "Update failed",
-      "startTimeout": "Service v{version} did not start within the expected time",
+      "startTimeout": "Timed out waiting for v{version} to restart. Refresh the page to check the running version.",
       "activationTargetMissing": "Cannot determine the restart target version"
     },
     "title": "System update",
