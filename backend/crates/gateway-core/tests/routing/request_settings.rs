@@ -153,7 +153,7 @@ fn scope_changes_recompute_defaults_and_inherit_only_explicit_overrides() {
     values.runtime = values
         .runtime
         .with_model_mappings(BTreeMap::from([("alias".into(), "model".into())]));
-    values.fast_mode = FastMode::Default;
+    values.fast_mode = Some(FastMode::Default);
     values.client_limits = RateLimits::unlimited();
     values.timeout_ms = Some(90_000);
     let changed = original.replace_execution(&values, "plugin").unwrap();
@@ -168,14 +168,14 @@ fn scope_changes_recompute_defaults_and_inherit_only_explicit_overrides() {
         parent_values.runtime.request_profiles(),
         &profiles(&[("openai", "parent"), ("xai", "second")])
     );
-    assert_eq!(parent_values.fast_mode, FastMode::Default);
+    assert_eq!(parent_values.fast_mode, Some(FastMode::Default));
     let child_settings = rebased.with_execution(&child, Some(60_000));
     let child_values = child_settings.execution_values().unwrap();
     assert_eq!(
         child_values.runtime.request_profiles(),
         &profiles(&[("openai", "child"), ("xai", "second")])
     );
-    assert_eq!(child_values.fast_mode, FastMode::Disabled);
+    assert_eq!(child_values.fast_mode, Some(FastMode::Disabled));
     assert_eq!(child_values.client_limits, child.limits());
     assert_eq!(child_values.timeout_ms, Some(60_000));
     assert_eq!(child_settings.snapshot().mapped_model("alias"), "model");
@@ -221,6 +221,7 @@ fn group_fast_policy_survives_settings_resolution_until_explicitly_overridden() 
     };
     let parent = key("parent");
     let settings = RequestSettings::new(snapshot(1, "host")).with_execution(&parent, None);
+    assert_eq!(settings.execution_values().unwrap().fast_mode, None);
     let resolved = |settings: &RequestSettings, key| {
         settings
             .apply_policy(key)
@@ -234,12 +235,24 @@ fn group_fast_policy_survives_settings_resolution_until_explicitly_overridden() 
     assert_eq!(resolved(&unchanged, parent.clone()), FastMode::Disabled);
 
     let mut values = settings.execution_values().unwrap();
-    values.fast_mode = FastMode::Enabled;
+    values.fast_mode = Some(FastMode::Default);
+    let direct_default = settings
+        .replace_execution(&values, "follow-client")
+        .unwrap();
+    assert_eq!(resolved(&direct_default, parent.clone()), FastMode::Default);
+    values.fast_mode = Some(FastMode::Enabled);
     let enabled = settings.replace_execution(&values, "force-fast").unwrap();
     assert_eq!(resolved(&enabled, parent.clone()), FastMode::Enabled);
-    values.fast_mode = FastMode::Default;
+    values.fast_mode = Some(FastMode::Default);
     let default = enabled.replace_execution(&values, "follow-client").unwrap();
     assert_eq!(resolved(&default, parent.clone()), FastMode::Default);
+    values.fast_mode = None;
+    let cleared = default.replace_execution(&values, "group-policy").unwrap();
+    assert_eq!(resolved(&cleared, parent.clone()), FastMode::Disabled);
+    assert_eq!(
+        cleared.inspect()["execution"]["fast_mode"]["value"],
+        serde_json::Value::Null
+    );
     let child = key("child");
     assert_eq!(
         resolved(&default.with_execution(&child, None), child),

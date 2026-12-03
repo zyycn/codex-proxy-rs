@@ -5532,7 +5532,7 @@ fn entry_settings_freeze_authentication_and_rebase_only_explicit_overrides() {
                 .execution_values()
                 .unwrap()
                 .fast_mode,
-            FastMode::Disabled
+            Some(FastMode::Disabled)
         );
         assert_eq!(
             prepared
@@ -5694,7 +5694,7 @@ fn child_settings_recompute_key_scope_without_inheriting_parent_defaults() {
         let configuration = RequestSettings::new(snapshots.acquire().unwrap())
             .with_execution(parent.client().policy(), previous.timeout_ms);
         let mut values = previous.clone();
-        values.fast_mode = FastMode::Default;
+        values.fast_mode = Some(FastMode::Default);
         values.client_limits = RateLimits::unlimited();
         values.timeout_ms = Some(90_000);
         let mut runtime = serde_json::to_value(&values.runtime).unwrap();
@@ -5728,7 +5728,7 @@ fn child_settings_recompute_key_scope_without_inheriting_parent_defaults() {
                 Some(actual.clone())
             );
             assert_eq!(actual.client_limits.max_concurrency, expected_limit);
-            assert_eq!(actual.fast_mode, expected_fast);
+            assert_eq!(actual.fast_mode, Some(expected_fast));
             assert_eq!(actual.timeout_ms, expected_timeout);
             let facts = serde_json::to_value(actual.runtime).unwrap();
             assert_eq!(facts["request_profiles"]["openai"]["identity"], profile);

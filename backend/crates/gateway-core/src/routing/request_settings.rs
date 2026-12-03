@@ -19,7 +19,8 @@ use crate::settings::{InvalidSettings, SettingsValues};
 #[serde(deny_unknown_fields)]
 pub struct ExecutionSettings {
     pub runtime: SettingsValues,
-    pub fast_mode: FastMode,
+    /// None 按选中账号的有效分组解析；Some(Default) 显式跟随客户端
+    pub fast_mode: Option<FastMode>,
     pub client_limits: RateLimits,
     /// null 表示不限制总时长；显式时限从请求开始计时，改写不重置计时原点
     pub timeout_ms: Option<u64>,
@@ -38,7 +39,7 @@ struct ExecutionOverrides {
     defaults: Arc<ClientSettings>,
     client_key_id: String,
     input: Arc<ExecutionSettings>,
-    fast_mode: Option<SettingOverride<FastMode>>,
+    fast_mode: Option<SettingOverride<Option<FastMode>>>,
     client_limits: Option<SettingOverride<RateLimits>>,
     timeout_ms: Option<SettingOverride<Option<u64>>>,
 }
@@ -248,7 +249,7 @@ impl RequestSettings {
         }
         ExecutionSettings {
             runtime,
-            fast_mode: self.fast_mode_override(key, defaults).unwrap_or_default(),
+            fast_mode: self.fast_mode_override(key, defaults),
             client_limits: overrides
                 .and_then(|scope| scope.client_limits.as_ref())
                 .map_or(defaults.limits, |change| change.value),
@@ -264,7 +265,7 @@ impl RequestSettings {
             .filter(|scope| scope.client_key_id == key)
             .and_then(|scope| scope.fast_mode.as_ref())
             .map(|change| change.value)
-            .or(defaults.fast_mode_override)
+            .unwrap_or(defaults.fast_mode_override)
     }
 
     pub(crate) fn execution_deadline(

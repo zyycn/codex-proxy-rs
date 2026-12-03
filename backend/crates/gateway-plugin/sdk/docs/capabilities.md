@@ -498,8 +498,8 @@ CPR 中间件添加的 HTTP 扩展头在发往 Antigravity 时经过该 Provider
 实际账号租约、凭据版本与计费归属仍记录真实选中事实，不随插件修改 header 名称而伪造
 
 request 阶段 `request.head.settings` 是本次调用的有效设置对象，包含 `runtime`、`fast_mode`、`client_limits` 和 `timeout_ms`。
-`fast_mode` 使用 `default`、`enabled`、`ultrafast`、`disabled` 四个值，具体档位语义见[账号分组](../../../../../docs/api.md#6-账号分组)。
-选号前尚未计算分组策略，此视图未覆盖时为 `default`。保留该字段不建立覆盖，选号后仍按有效分组计算；插件改变该字段时形成当前 Key 的显式覆盖，优先于分组策略。attempt 中间件仍可直接改写正文档位
+`fast_mode` 为 `null` 时按选中账号的有效分组解析；显式 `default` 表示跟随客户端，`enabled`、`ultrafast`、`disabled` 覆盖分组策略，具体档位语义见[账号分组](../../../../../docs/api.md#6-账号分组)。
+保留该字段不建立新覆盖，改写为 `null` 恢复按分组解析；其他改写形成当前 Key 的显式覆盖，优先于分组策略。attempt 中间件仍可直接改写正文档位
 `runtime` 使用宿主快照的设置字段，画像已合并 Client Key 设置；可以修改映射、画像、调度、位置及计价等执行参数。
 SDK 仅在对象改变时提交完整替换，`false`、`0`、空映射和合同允许的 `null` 不表示跳过；不做隐式深合并。
 线协议省略 `next.settings` 才表示保留；显式 `null` 仍按完整替换校验，因不符合设置对象合同而拒绝。

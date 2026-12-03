@@ -334,7 +334,7 @@ async fn request_settings_reach_query_terminal_without_mutating_authenticated_ba
                 runtime["account_queue_timeout_seconds"] = serde_json::json!(30);
                 runtime["switch_account_on_queue_failure"] = serde_json::json!(false);
                 settings.runtime = serde_json::from_value(runtime).unwrap();
-                settings.fast_mode = FastMode::Disabled;
+                settings.fast_mode = Some(FastMode::Disabled);
             }),
             ..Default::default()
         }));

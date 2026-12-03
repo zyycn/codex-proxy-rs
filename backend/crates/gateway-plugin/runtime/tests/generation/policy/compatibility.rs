@@ -7,13 +7,16 @@ use serde_json::{Value, json};
 #[tokio::test]
 async fn middleware_preserves_fast_modes_and_sources() {
     for (mode, expected) in [
-        (FastMode::Default, FastMode::Default),
-        (FastMode::Enabled, FastMode::Enabled),
-        (FastMode::Disabled, FastMode::Disabled),
-        (FastMode::Enabled, FastMode::Disabled),
-        (FastMode::Ultrafast, FastMode::Ultrafast),
-        (FastMode::Enabled, FastMode::Ultrafast),
-        (FastMode::Disabled, FastMode::Default),
+        (None, None),
+        (None, Some(FastMode::Default)),
+        (Some(FastMode::Default), Some(FastMode::Default)),
+        (Some(FastMode::Enabled), Some(FastMode::Enabled)),
+        (Some(FastMode::Disabled), Some(FastMode::Disabled)),
+        (Some(FastMode::Enabled), Some(FastMode::Disabled)),
+        (Some(FastMode::Ultrafast), Some(FastMode::Ultrafast)),
+        (Some(FastMode::Enabled), Some(FastMode::Ultrafast)),
+        (Some(FastMode::Disabled), Some(FastMode::Default)),
+        (Some(FastMode::Enabled), None),
     ] {
         let snapshot = gateway_core::routing::RuntimeSnapshot::new(
             ConfigRevision::new(1).unwrap(),
@@ -43,8 +46,7 @@ async fn middleware_preserves_fast_modes_and_sources() {
         let settings = settings.replace_execution(&seed, "seed").unwrap();
         let wire = serde_json::to_value(&seed).unwrap();
         let mut updated = wire.clone();
-        updated["fast_mode"] = json!(expected.as_str());
-        updated["timeout_ms"] = json!(90_000);
+        updated["fast_mode"] = json!(expected);
         let contribution = crate::support::contribution(
             Capability::Middleware,
             vec![Stage::Request],
@@ -61,8 +63,8 @@ async fn middleware_preserves_fast_modes_and_sources() {
                 id: "fast-settings",
                 configuration: json!({
                     "mode":"settings", "expected_settings":wire, "settings":updated,
-                    "expected_fast_source": if mode == FastMode::Default { Value::Null } else {
-                        json!({"instance_id":"seed", "order":1, "value":mode.as_str()})
+                    "expected_fast_source": if mode.is_none() { Value::Null } else {
+                        json!({"instance_id":"seed", "order":1, "value":mode})
                     },
                 }),
                 bindings: vec![binding(
@@ -102,11 +104,11 @@ async fn middleware_preserves_fast_modes_and_sources() {
                         assert_eq!(settings.execution_values().unwrap().fast_mode, expected);
                         assert_eq!(
                             settings.execution_values().unwrap().timeout_ms,
-                            Some(90_000)
+                            Some(60_000)
                         );
                         let sources = settings.inspect();
                         let fast_source = &sources["execution"]["fast_mode"];
-                        if mode == FastMode::Default && expected == FastMode::Default {
+                        if mode.is_none() && expected.is_none() {
                             assert!(fast_source.is_null());
                         } else {
                             assert_eq!(
@@ -117,12 +119,9 @@ async fn middleware_preserves_fast_modes_and_sources() {
                                     "fast-settings"
                                 }
                             );
-                            assert_eq!(fast_source["value"], expected.as_str());
+                            assert_eq!(fast_source["value"], json!(expected));
                         }
-                        assert_eq!(
-                            sources["execution"]["timeout_ms"]["instance_id"],
-                            "fast-settings"
-                        );
+                        assert!(sources["execution"]["timeout_ms"].is_null());
                         next.run(request).await
                     })
                 }),
