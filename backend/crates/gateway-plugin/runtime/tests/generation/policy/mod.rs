@@ -1314,7 +1314,7 @@ async fn real_request_plugins_rewrite_settings_in_onion_order() {
                             gateway_core::routing::ClientRoutingScope::all_accounts(),
                         )
                         .with_request_profiles(profiles("key-default"))
-                        .with_fast_mode(baseline.fast_mode),
+                        .with_fast_mode_override(Some(baseline.fast_mode)),
                     ),
                     true,
                     baseline.client_limits,

@@ -355,8 +355,12 @@ async fn request_settings_reach_query_terminal_without_mutating_authenticated_ba
             "model-a"
         );
         assert_ne!(
-            execution.client.policy().account_scope().fast_mode(),
-            FastMode::Disabled
+            execution
+                .client
+                .policy()
+                .account_scope()
+                .fast_mode_override(),
+            Some(FastMode::Disabled)
         );
     }
 }

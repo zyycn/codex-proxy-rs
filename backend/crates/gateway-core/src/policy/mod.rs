@@ -158,7 +158,7 @@ impl RateLimits {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientSettings {
     pub request_profiles: BTreeMap<ProviderKind, OpaqueProviderData>,
-    pub fast_mode: FastMode,
+    pub fast_mode_override: Option<FastMode>,
     pub limits: RateLimits,
 }
 
@@ -185,18 +185,18 @@ impl ClientPolicy {
     pub(crate) fn with_settings(
         mut self,
         profiles: &BTreeMap<ProviderKind, OpaqueProviderData>,
-        fast_mode: FastMode,
+        fast_mode_override: Option<FastMode>,
         limits: RateLimits,
     ) -> Self {
         if self.account_scope.request_profiles() != profiles
-            || self.account_scope.fast_mode() != fast_mode
+            || self.account_scope.fast_mode_override() != fast_mode_override
         {
             self.account_scope = Arc::new(
                 self.account_scope
                     .as_ref()
                     .clone()
                     .with_request_profiles(profiles.clone())
-                    .with_fast_mode(fast_mode),
+                    .with_fast_mode_override(fast_mode_override),
             );
         }
         self.limits = limits;
@@ -217,7 +217,7 @@ impl ClientPolicy {
             name_snapshot: None,
             defaults: Arc::new(ClientSettings {
                 request_profiles: account_scope.request_profiles().clone(),
-                fast_mode: account_scope.fast_mode(),
+                fast_mode_override: account_scope.fast_mode_override(),
                 limits,
             }),
             key_id,

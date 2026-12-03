@@ -1139,25 +1139,11 @@ fn plan_with_location(
     account_selection_policy: AccountSelectionPolicy,
     request_location: gateway_core::account::RequestLocation,
 ) -> RoutingPlan {
-    plan_with_location_and_fast_policy(
-        operation,
-        account_selection_policy,
-        request_location,
-        FastMode::Default,
-    )
-}
-
-fn plan_with_location_and_fast_policy(
-    operation: &Operation,
-    account_selection_policy: AccountSelectionPolicy,
-    request_location: gateway_core::account::RequestLocation,
-    fast_mode: FastMode,
-) -> RoutingPlan {
     plan_with_profiles(
         operation,
         account_selection_policy,
         request_location,
-        fast_mode,
+        FastMode::Default,
         Default::default(),
     )
 }
@@ -1255,7 +1241,7 @@ fn plan_with_protection(
             operation,
             Arc::new(
                 FrozenAccountScope::new(directory, ClientRoutingScope::all_accounts())
-                    .with_fast_mode(fast_mode)
+                    .with_fast_mode_override(Some(fast_mode))
                     .with_request_profiles(profiles),
             ),
             &RoutingContext {
@@ -6414,6 +6400,8 @@ fn deadline_before_first_event_is_persisted_as_failed_attempt() {
 
 #[test]
 fn global_location_and_group_fast_policy_reach_every_account_retry() {
+    use gateway_core::routing::{AccountGroupId, RoutingGroupSnapshot};
+
     for mode in [
         FastMode::Default,
         FastMode::Enabled,
@@ -6425,12 +6413,67 @@ fn global_location_and_group_fast_policy_reach_every_account_retry() {
             timezone: "Asia/Tokyo".parse().unwrap(),
             ..Default::default()
         };
-        let route_plan = plan_with_location_and_fast_policy(
-            &operation,
-            plan(&operation).account_selection_policy(),
-            location.clone(),
-            mode,
+        let kind = ProviderKind::new("openai").unwrap();
+        let first_group = AccountGroupId::new(format!("grp_{:032x}", 1)).unwrap();
+        let second_group = AccountGroupId::new(format!("grp_{:032x}", 2)).unwrap();
+        let second_mode = if mode == FastMode::Disabled {
+            FastMode::Default
+        } else {
+            FastMode::Disabled
+        };
+        let directory = Arc::new(
+            RuntimeAccountDirectory::new(
+                [
+                    ("acct_first", first_group.clone()),
+                    ("acct_second", second_group.clone()),
+                ]
+                .into_iter()
+                .map(|(account, group)| {
+                    (
+                        ProviderAccountId::new(account).unwrap(),
+                        RuntimeAccount::new(kind.clone(), BTreeSet::from([group])),
+                    )
+                })
+                .collect(),
+            )
+            .with_group_fast_modes(BTreeMap::from([
+                (first_group.clone(), mode),
+                (second_group.clone(), second_mode),
+            ])),
         );
+        let scope = Arc::new(FrozenAccountScope::new(
+            Arc::clone(&directory),
+            ClientRoutingScope::restricted(
+                vec![
+                    RoutingGroupSnapshot::new(first_group.clone(), "A".into()),
+                    RoutingGroupSnapshot::new(second_group.clone(), "B".into()),
+                ],
+                BTreeSet::from([first_group, second_group]),
+                BTreeSet::from([kind.clone()]),
+            )
+            .unwrap(),
+        ));
+        let route_plan = RuntimeSnapshot::new(
+            ConfigRevision::new(1).unwrap(),
+            gateway_core::settings::SettingsValues::new(2, "smart", Default::default(), None, None)
+                .with_request_location(location.clone(), true),
+            vec![kind.clone()],
+            vec![ProviderModel::new(
+                kind,
+                UpstreamModelId::new("gpt-5").unwrap(),
+                ModelCapabilities::new(BTreeSet::from([operation.kind()]), Some(32_000)),
+            )],
+            Vec::new(),
+        )
+        .unwrap()
+        .with_account_directory(directory)
+        .plan(
+            &PublicModelId::new("gpt-5").unwrap(),
+            &operation,
+            Arc::clone(&scope),
+            &RoutingContext::default(),
+        )
+        .unwrap();
         let (coordinator, _, provider) = coordinator(vec![
             Script::Stream {
                 account_id: "acct_first",
@@ -6459,12 +6502,17 @@ fn global_location_and_group_fast_policy_reach_every_account_retry() {
         block_on(session.commit_downstream(Some(200))).unwrap();
         let contexts = provider.contexts.lock().unwrap();
         assert_eq!(contexts.len(), 2);
-        assert!(
-            contexts
-                .iter()
-                .all(|context| context.request_location() == Some(&location)
-                    && context.fast_mode() == mode)
-        );
+        for (context, account, expected) in [
+            (&contexts[0], "acct_first", mode),
+            (&contexts[1], "acct_second", second_mode),
+        ] {
+            assert_eq!(context.request_location(), Some(&location));
+            assert!(Arc::ptr_eq(context.account_scope().unwrap(), &scope));
+            assert_eq!(
+                context.fast_mode_for_account(&ProviderAccountId::new(account).unwrap(), "gpt-5"),
+                expected,
+            );
+        }
     }
 }
 

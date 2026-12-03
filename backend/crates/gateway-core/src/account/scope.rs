@@ -108,6 +108,7 @@ pub struct RuntimeAccountDirectory {
     providers_with_accounts: BTreeSet<ProviderKind>,
     providers_by_group: BTreeMap<AccountGroupId, BTreeSet<ProviderKind>>,
     group_model_access: BTreeMap<AccountGroupId, AccountModelAccess>,
+    group_fast_modes: BTreeMap<AccountGroupId, FastMode>,
 }
 
 impl RuntimeAccountDirectory {
@@ -129,6 +130,7 @@ impl RuntimeAccountDirectory {
             providers_with_accounts,
             providers_by_group,
             group_model_access: BTreeMap::new(),
+            group_fast_modes: BTreeMap::new(),
         }
     }
 
@@ -138,6 +140,12 @@ impl RuntimeAccountDirectory {
         policies: BTreeMap<AccountGroupId, AccountModelAccess>,
     ) -> Self {
         self.group_model_access = policies;
+        self
+    }
+
+    #[must_use]
+    pub fn with_group_fast_modes(mut self, policies: BTreeMap<AccountGroupId, FastMode>) -> Self {
+        self.group_fast_modes = policies;
         self
     }
 
@@ -288,8 +296,7 @@ impl ClientRoutingScope {
 pub struct FrozenAccountScope {
     allow_image_generation: bool,
     allow_subagents: bool,
-    fast_mode: FastMode,
-    group_fast_modes: Arc<BTreeMap<AccountGroupId, FastMode>>,
+    fast_mode_override: Option<FastMode>,
     request_profiles: BTreeMap<ProviderKind, super::OpaqueProviderData>,
     directory: Arc<RuntimeAccountDirectory>,
     client_scope: ClientRoutingScope,
@@ -356,42 +363,34 @@ impl FrozenAccountScope {
         self
     }
 
-    /// Key 绑定分组的冻结 Fast 策略，与账号成员资格无关
+    /// 显式请求覆盖独立于分组策略；None 表示按选中账号的有效分组计算
     #[must_use]
-    pub const fn with_fast_mode(mut self, fast_mode: FastMode) -> Self {
-        self.fast_mode = fast_mode;
-        self
-    }
-
-    /// Key 绑定的已启用分组各自的 Fast 策略，按实际命中账号解析
-    #[must_use]
-    pub fn with_group_fast_modes(mut self, modes: BTreeMap<AccountGroupId, FastMode>) -> Self {
-        self.group_fast_modes = Arc::new(modes);
+    pub const fn with_fast_mode_override(mut self, fast_mode: Option<FastMode>) -> Self {
+        self.fast_mode_override = fast_mode;
         self
     }
 
     #[must_use]
-    pub const fn fast_mode(&self) -> FastMode {
-        self.fast_mode
+    pub const fn fast_mode_override(&self) -> Option<FastMode> {
+        self.fast_mode_override
     }
 
-    /// 按账号实际所属的已启用绑定分组解析 Fast 策略；分组间仍以禁止优先合并。
-    /// 账号不在任何绑定分组（如全池范围）或目录缺失时回退 Key 级合并值
+    /// 只合并当前 Key 授权该账号与模型的启用分组，换号仍使用同一冻结目录
     #[must_use]
-    pub fn fast_mode_for_account(&self, account_id: &ProviderAccountId) -> FastMode {
-        let Some(account) = self.directory.account(account_id) else {
-            return self.fast_mode;
-        };
-        let mut mode: Option<FastMode> = None;
-        for group_id in account.group_ids() {
-            if let Some(group_mode) = self.group_fast_modes.get(group_id) {
-                mode = Some(match mode {
-                    Some(previous) => previous.merge(*group_mode),
-                    None => *group_mode,
-                });
-            }
+    pub fn fast_mode_for_account(
+        &self,
+        account_id: &ProviderAccountId,
+        upstream_model: &str,
+    ) -> FastMode {
+        if let Some(mode) = self.fast_mode_override {
+            return mode;
         }
-        mode.unwrap_or(self.fast_mode)
+        let Some(account) = self.directory.account(account_id) else {
+            return FastMode::Default;
+        };
+        self.matching_groups(account, |access| access.allows(upstream_model))
+            .filter_map(|id| self.directory.group_fast_modes.get(id))
+            .fold(FastMode::Default, |mode, other| mode.merge(*other))
     }
 
     #[must_use]
@@ -403,8 +402,7 @@ impl FrozenAccountScope {
         Self {
             allow_image_generation: true,
             allow_subagents: true,
-            fast_mode: FastMode::Default,
-            group_fast_modes: Arc::default(),
+            fast_mode_override: None,
             request_profiles: BTreeMap::new(),
             directory,
             client_scope,
@@ -488,18 +486,31 @@ impl FrozenAccountScope {
         }
         match &self.client_scope {
             ClientRoutingScope::AllAccounts => true,
+            ClientRoutingScope::Restricted { .. } => {
+                self.matching_groups(account, accepts).next().is_some()
+            }
+        }
+    }
+
+    fn matching_groups<'a>(
+        &'a self,
+        account: &'a RuntimeAccount,
+        accepts: impl Fn(&AccountModelAccess) -> bool + 'a,
+    ) -> impl Iterator<Item = &'a AccountGroupId> {
+        let enabled = match &self.client_scope {
+            ClientRoutingScope::AllAccounts => None,
             ClientRoutingScope::Restricted {
                 enabled_group_ids, ..
-            } => account
-                .group_ids()
-                .intersection(enabled_group_ids)
-                .any(|id| {
-                    self.directory
-                        .group_model_access
-                        .get(id)
-                        .is_none_or(&accepts)
-                }),
-        }
+            } => Some(enabled_group_ids),
+        };
+        account.group_ids().iter().filter(move |id| {
+            enabled.is_some_and(|groups| groups.contains(*id))
+                && self
+                    .directory
+                    .group_model_access
+                    .get(*id)
+                    .is_none_or(&accepts)
+        })
     }
 
     #[must_use]

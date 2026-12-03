@@ -43,7 +43,7 @@
       "forceUltrafast": "Force Ultrafast",
       "subagents": "Collaborative subagents",
       "memberModels": "Member account models",
-      "fastModeHelp": "Default follows the client. Disable downgrades both accelerated tiers to standard. A forced tier overrides the client selection when the model supports it.",
+      "fastModeHelp": "Default follows the client, Disable uses the standard tier, and Fast or Ultrafast overrides the client when supported. Only enabled groups bound to this key that contain the selected account and allow the model contribute. When several groups qualify, precedence is Disable > Fast > Ultrafast > Default",
       "subagentsHelp": "Enable lets the client decide when to start a collaborative subagent. Disable rejects requests identified as coming from a collaborative subagent.",
       "noProviderSettings": "No group-specific settings for this platform"
     },

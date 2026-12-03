@@ -186,9 +186,10 @@ impl RequestSettings {
     #[must_use]
     pub fn apply_policy(&self, policy: ClientPolicy) -> ClientPolicy {
         let values = self.resolve_execution(policy.key_id().as_str(), policy.defaults(), None);
+        let fast_mode = self.fast_mode_override(policy.key_id().as_str(), policy.defaults());
         policy.with_settings(
             values.runtime.request_profiles(),
-            values.fast_mode,
+            fast_mode,
             values.client_limits,
         )
     }
@@ -247,9 +248,7 @@ impl RequestSettings {
         }
         ExecutionSettings {
             runtime,
-            fast_mode: overrides
-                .and_then(|scope| scope.fast_mode.as_ref())
-                .map_or(defaults.fast_mode, |change| change.value),
+            fast_mode: self.fast_mode_override(key, defaults).unwrap_or_default(),
             client_limits: overrides
                 .and_then(|scope| scope.client_limits.as_ref())
                 .map_or(defaults.limits, |change| change.value),
@@ -257,6 +256,15 @@ impl RequestSettings {
                 .and_then(|scope| scope.timeout_ms.as_ref())
                 .map_or(timeout_ms, |change| change.value),
         }
+    }
+
+    fn fast_mode_override(&self, key: &str, defaults: &ClientSettings) -> Option<FastMode> {
+        self.execution
+            .as_ref()
+            .filter(|scope| scope.client_key_id == key)
+            .and_then(|scope| scope.fast_mode.as_ref())
+            .map(|change| change.value)
+            .or(defaults.fast_mode_override)
     }
 
     pub(crate) fn execution_deadline(

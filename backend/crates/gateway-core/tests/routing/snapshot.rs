@@ -2727,7 +2727,7 @@ fn decompression_setting_should_validate_and_remain_frozen_across_publication() 
 }
 
 #[test]
-fn fast_mode_resolves_per_hit_account_group() {
+fn fast_mode_merges_only_enabled_bound_groups_of_the_selected_account() {
     use gateway_core::account::ProviderAccountId;
     use gateway_core::routing::AccountGroupId;
     for (mode, other_mode, expected) in [
@@ -2758,6 +2758,8 @@ fn fast_mode_resolves_per_hit_account_group() {
                 let open_group_id =
                     AccountGroupId::new("grp_00000000000000000000000000000002").unwrap();
                 let account_id = ProviderAccountId::new("acct_fast_policy").unwrap();
+                let first_account = ProviderAccountId::new("acct_first_group").unwrap();
+                let second_account = ProviderAccountId::new("acct_second_group").unwrap();
                 let facts = SnapshotFacts::new(
                     revision(1),
                     revision(1),
@@ -2786,11 +2788,19 @@ fn fast_mode_resolves_per_hit_account_group() {
                         )
                         .with_fast_mode(other_mode),
                     ],
-                    vec![SnapshotProviderAccountFacts::new(
-                        account_id.clone(),
-                        "alpha",
-                    )],
+                    [&account_id, &first_account, &second_account]
+                        .into_iter()
+                        .map(|id| SnapshotProviderAccountFacts::new(id.clone(), "alpha"))
+                        .collect(),
                     vec![
+                        SnapshotAccountGroupMemberFacts::new(
+                            group_id.clone(),
+                            first_account.clone(),
+                        ),
+                        SnapshotAccountGroupMemberFacts::new(
+                            open_group_id.clone(),
+                            second_account.clone(),
+                        ),
                         SnapshotAccountGroupMemberFacts::new(group_id, account_id.clone()),
                         SnapshotAccountGroupMemberFacts::new(open_group_id, account_id.clone()),
                     ],
@@ -2810,28 +2820,104 @@ fn fast_mode_resolves_per_hit_account_group() {
                     .account_scope()
                     .clone();
                 assert!(scope.allows(&account_id));
-                // 账号命中多个绑定分组时，仅在已启用分组间按既有优先级合并；
-                // 停用分组不再参与策略合并
-                let expected_mode = if bound && group_enabled {
-                    expected
-                } else if bound && !group_enabled {
-                    other_mode
-                } else {
-                    FastMode::Default
-                };
+                let plan = snapshot
+                    .plan(
+                        &PublicModelId::new("public-model").unwrap(),
+                        &super::operation(),
+                        scope,
+                        &Default::default(),
+                    )
+                    .unwrap();
+                for (account, effective) in [
+                    (
+                        &account_id,
+                        if group_enabled { expected } else { other_mode },
+                    ),
+                    (
+                        &first_account,
+                        if group_enabled {
+                            mode
+                        } else {
+                            FastMode::Default
+                        },
+                    ),
+                    (&second_account, other_mode),
+                ] {
+                    assert_eq!(
+                        plan.account_scope()
+                            .fast_mode_for_account(account, "public-model"),
+                        if bound { effective } else { FastMode::Default },
+                        "account={account}, mode={mode:?}, other={other_mode:?}, enabled={group_enabled}, bound={bound}"
+                    );
+                }
                 assert_eq!(
-                    scope.fast_mode_for_account(&account_id),
-                    expected_mode,
-                    "mode={mode:?}, other={other_mode:?}, enabled={group_enabled}, bound={bound}"
-                );
-                // Key 级合并值同样只聚合已启用绑定分组，仅供未命中任何分组的请求回退
-                assert_eq!(
-                    scope.fast_mode(),
-                    expected_mode,
-                    "mode={mode:?}, other={other_mode:?}, enabled={group_enabled}, bound={bound}"
+                    plan.account_scope().allows(&first_account),
+                    !bound || group_enabled
                 );
             }
         }
+    }
+}
+
+#[test]
+fn fast_mode_ignores_unbound_groups_and_groups_that_deny_the_model() {
+    use gateway_core::account::{AccountModelAccess, AccountModelAccessMode, ProviderAccountId};
+    use gateway_core::routing::AccountGroupId;
+
+    let group = |id| AccountGroupId::new(format!("grp_{id:032x}")).unwrap();
+    let account = ProviderAccountId::new("acct_model_fast").unwrap();
+    let facts = SnapshotFacts::new(
+        revision(1),
+        revision(1),
+        SettingsValues::new(3, "smart", BTreeMap::new(), None, None),
+        vec![SnapshotClientPolicyFacts::new(
+            ClientApiKeyId::new("key_model_fast").unwrap(),
+            PlaintextClientApiKey::new("fixture-model-fast").unwrap(),
+            vec![group(1), group(2)],
+            RateLimits::unlimited(),
+        )],
+        vec![
+            SnapshotAccountGroupFacts::new(group(1), "Fast".into(), true)
+                .with_fast_mode(FastMode::Enabled)
+                .with_model_access(
+                    AccountModelAccess::new(
+                        AccountModelAccessMode::Allowlist,
+                        vec!["fast-model".into()],
+                    )
+                    .unwrap(),
+                ),
+            SnapshotAccountGroupFacts::new(group(2), "Standard".into(), true)
+                .with_fast_mode(FastMode::Disabled)
+                .with_model_access(
+                    AccountModelAccess::new(
+                        AccountModelAccessMode::Denylist,
+                        vec!["fast-model".into()],
+                    )
+                    .unwrap(),
+                ),
+            SnapshotAccountGroupFacts::new(group(3), "Unbound".into(), true)
+                .with_fast_mode(FastMode::Disabled),
+        ],
+        vec![SnapshotProviderAccountFacts::new(account.clone(), "alpha")],
+        (1..=3)
+            .map(|id| SnapshotAccountGroupMemberFacts::new(group(id), account.clone()))
+            .collect(),
+    );
+    let snapshot = block_on(
+        RuntimeSnapshotCompiler::new(
+            Arc::new(TestSnapshotStore::new(Ok(facts))),
+            Arc::new(TestCatalog::Unavailable),
+        )
+        .compile(),
+    )
+    .unwrap();
+    let scope = snapshot.client_policies().next().unwrap().account_scope();
+    for (model, expected) in [
+        ("fast-model", FastMode::Enabled),
+        ("standard-model", FastMode::Disabled),
+    ] {
+        assert!(scope.allows_model(&account, model));
+        assert_eq!(scope.fast_mode_for_account(&account, model), expected);
     }
 }
 
