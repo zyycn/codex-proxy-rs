@@ -268,6 +268,8 @@ AGY 在 API Key 模式下使用 `gemini-3.1-flash-lite-preview` 发起同样的�
 
 OAuth 普通生成从上游 JSON 的 `response` 中取出原生正文，流式生成逐个解开 Cloud Code SSE 数据帧。API Key 直接保留 GenAI JSON 和 SSE 数据正文。等待首帧和后续帧时，网关保持静默。首帧前的失败保留 HTTP 错误状态。原生正文保留工具参数、结果和未知字段；OAuth 的思考签名按下述来源规则处理，API Key 不改写签名。客户端归属读取 `User-Agent`、`X-Goog-Api-Client`。网关错误使用 Google RPC 风格的 `error.code`、`error.status` 和 `error.message`。[Google 原生生成协议](https://ai.google.dev/api/generate-content)
 
+上游结构化拒绝保留 HTTP 状态、`ErrorInfo.reason` 和重试时间；HTTP 200 中的 RPC 错误按同一规则处理。已开始交付的原生流通过 SSE 错误帧结束，不重放已输出内容。账号验证链接及其他错误 metadata 仅保留在受控诊断中，不发送给模型客户端
+
 CPR 在 AGY 的原生与转换入口透传未被过滤的 HTTP 扩展头，保留同名多值的原始字节。下游鉴权、Cookie、账号身份、客户端画像和 HTTP 传输头不透传；OAuth 的认证、项目和 UA 由所选账号与冻结画像生成；API Key 仅使用所选账号的 `x-goog-api-key`，不附带 Google 项目或 AGY 画像。`X-Goog-Api-Client` 与 Gateway 的 `X-Goog-Ext-525006001-Bin` 不进入 Cloud Code 请求。`X-Goog-User-Project` 属于调用方指定的计费项目，不能覆盖所选账号的项目，见 [Google 系统参数](https://docs.cloud.google.com/apis/docs/system-parameters)
 
 以下提示词、工具 ID 和签名处理只适用于 OAuth Cloud Code 上游，API Key 保留调用方原生正文。

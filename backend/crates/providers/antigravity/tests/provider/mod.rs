@@ -3,6 +3,7 @@
 mod affinity;
 mod api_key;
 mod execution;
+mod feedback;
 mod headers;
 mod middleware;
 mod round_robin;

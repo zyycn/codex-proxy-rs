@@ -175,15 +175,20 @@ impl QuotaService {
             .map_err(upstream)?;
         // 用查询开始时间隔离交错返回的旧结果，失败不覆盖已有快照
         let observed_at = SystemTime::now();
-        let info = client
-            .account_info(&material.access_token)
-            .await
-            .map_err(upstream)?;
-        let (catalog, summary) = tokio::try_join!(
-            client.catalog_for_project(&material.access_token, info.project.clone()),
-            client.quota_summary(&material.access_token, &info.project),
-        )
-        .map_err(upstream)?;
+        let result = async {
+            let info = client.account_info(&material.access_token).await?;
+            let (catalog, summary) = tokio::try_join!(
+                client.catalog_for_project(&material.access_token, info.project.clone()),
+                client.quota_summary(&material.access_token, &info.project),
+            )?;
+            Ok::<_, gateway_core::error::ProviderError>((info, catalog, summary))
+        }
+        .await;
+        if let Err(error) = &result {
+            super::super::record_account_failure(self.accounts.as_ref(), &current.account, error)
+                .await;
+        }
+        let (info, catalog, summary) = result.map_err(upstream)?;
         let (tier, plan_description) = match info.paid_tier {
             Some(paid) => (Some(paid.tier), paid.description),
             None => (info.current_tier, None),
@@ -324,10 +329,15 @@ impl QuotaService {
         let stale_before = now - interval;
         let mut due = Vec::new();
         let mut stale = Vec::new();
-        for account in accounts
-            .iter()
-            .filter(|a| a.enabled() && a.authentication_kind() == "oauth")
-        {
+        for account in accounts.iter().filter(|a| {
+            a.enabled()
+                && a.authentication_kind() == "oauth"
+                && !matches!(
+                    a.credential_state(),
+                    gateway_core::account::CredentialState::Invalid
+                        | gateway_core::account::CredentialState::Banned
+                )
+        }) {
             let snapshot = observations
                 .remove(account.id())
                 .filter(|s| s.credential_revision == account.revision());

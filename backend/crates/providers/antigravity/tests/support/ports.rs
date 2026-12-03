@@ -144,7 +144,7 @@ impl ProviderCredentialStatePort for MemoryPorts {
         &'a self,
         _account_id: &'a ProviderAccountId,
     ) -> BoxFuture<'a, Result<(), ProviderStoreError>> {
-        unreachable!("unused fixture port: ProviderCredentialStatePort::clear_refresh_backoff")
+        Box::pin(async { Ok(()) })
     }
 }
 
@@ -548,9 +548,43 @@ impl ProviderAccountStore for MemoryPorts {
     }
     async fn compare_and_swap_credential(
         &self,
-        _update: CredentialCasUpdate,
+        update: CredentialCasUpdate,
     ) -> Result<CredentialCasOutcome, StoreError> {
-        unreachable!("unused fixture port: ProviderAccountStore::compare_and_swap_credential")
+        let update = update.into_parts();
+        let entry = &self.accounts[&update.account_id];
+        let mut loaded = entry.loaded.lock().unwrap();
+        if loaded.account.revision() != update.expected_revision {
+            return Ok(CredentialCasOutcome::Conflict);
+        }
+        let revision = CredentialRevision::new(update.expected_revision.get() + 1).unwrap();
+        let previous = &loaded.account;
+        let (state, reason, message) = update.account_state.map_or_else(
+            || {
+                (
+                    previous.credential_state(),
+                    previous.last_error_reason(),
+                    previous.last_error_message().map(str::to_owned),
+                )
+            },
+            |state| (state.credential_state, state.error_reason, state.message),
+        );
+        loaded.account = ProviderAccount::new(
+            previous.id().clone(),
+            previous.provider().clone(),
+            previous.name().into(),
+            previous.upstream_user_id().map(str::to_owned),
+            previous.authentication_kind().into(),
+            revision,
+            if update.preserve_access_token_expiry {
+                previous.access_token_expires_at()
+            } else {
+                update.access_token_expires_at
+            },
+        )
+        .with_account_facts(previous.enabled(), state, previous.quota(), reason, message)
+        .with_refresh_schedule(update.has_refresh_token, update.next_refresh_at);
+        loaded.credential = update.credential;
+        Ok(CredentialCasOutcome::Updated(revision))
     }
     async fn get_quotas(
         &self,

@@ -4,8 +4,8 @@ use super::{oauth::error, service::CredentialService};
 use gateway_admin::ports::provider::{ProviderAdminError, ProviderAdminErrorKind as Kind};
 use gateway_core::{
     account::{
-        CredentialCasOutcome, CredentialCasUpdate, CredentialRevision, CredentialState,
-        LoadedCredential, PlaintextCredential, ProviderAccountUpdate, ProviderRefreshQuery,
+        CredentialCasOutcome, CredentialCasUpdate, CredentialRevision, LoadedCredential,
+        PlaintextCredential, ProviderAccountUpdate, ProviderRefreshQuery,
     },
     provider_ports::provider_refresh_backoff_at,
     task::WorkerTaskError,
@@ -79,8 +79,8 @@ impl CredentialService {
             material,
             facts.access_token_expires_at.map(Into::into),
             None,
-        )?
-        .with_account_state(CredentialState::Ready, SystemTime::now(), None, None);
+        )?;
+        // AT 续期不证明资源服务已解除验证或封禁，提交时保留当前账号访问状态
         match self
             .accounts
             .compare_and_swap_credential(record)
