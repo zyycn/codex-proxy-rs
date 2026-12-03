@@ -167,7 +167,18 @@ watch(search, () => {
               {{ row.lastTestAtDisplay ?? '-' }}
             </template>
             <template #actions="{ row }">
-              <ProxyActions :proxy="row" :testing="testingIds.has(row.id)" :batch-testing="batchTesting" :updating="updatingIds.has(row.id)" @test-target="openTargetTest(row)" @test="checkProxy" @edit="openForm" @toggle="toggleEnabled" @delete="requestDelete" />
+              <ProxyActions
+                :proxy="row"
+                :testing="testingIds.has(row.id)"
+                :batch-testing="batchTesting"
+                :updating="updatingIds.has(row.id)"
+                :dialog-active="(showForm && editing?.id === row.id) || (showDisable && pendingDisable?.id === row.id)"
+                @test-target="openTargetTest(row)"
+                @test="checkProxy"
+                @edit="openForm"
+                @toggle="toggleEnabled"
+                @delete="requestDelete"
+              />
             </template>
           </ZTable>
           <ZPagination v-bind="pagination" :disabled="loading" @current-change="setPage" @size-change="setPageSize" />

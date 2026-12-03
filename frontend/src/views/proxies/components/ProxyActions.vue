@@ -11,6 +11,7 @@ defineProps<{
   testing: boolean
   batchTesting: boolean
   updating: boolean
+  dialogActive: boolean
 }>()
 
 const emit = defineEmits<{
@@ -26,13 +27,13 @@ const { t } = useI18n({ useScope: 'global' })
 
 <template>
   <div class="flex items-center gap-0.5">
-    <ZIconButton size="small" :aria-label="t('proxies.actions.test')" :loading="testing && !batchTesting" :disabled="batchTesting || testing || updating" @click="emit('test', proxy)">
+    <ZIconButton size="small" :aria-label="t('proxies.actions.test')" :loading="testing && !batchTesting && !dialogActive" :disabled="batchTesting || testing || updating" @click="emit('test', proxy)">
       <Wifi class="size-3.5 text-z-link" />
     </ZIconButton>
     <ZIconButton size="small" :aria-label="t('proxies.actions.edit')" :disabled="testing || updating" @click="emit('edit', proxy)">
       <Pencil class="size-3.5 text-z-link" />
     </ZIconButton>
-    <RowActionMenu :label="t('proxies.actions.moreActionsFor', { name: proxy.name })" menu-class="w-36 p-1.5" :disabled="testing || updating" :loading="updating">
+    <RowActionMenu :label="t('proxies.actions.moreActionsFor', { name: proxy.name })" menu-class="w-36 p-1.5" :disabled="testing || updating" :loading="updating && !dialogActive">
       <ZMenuItem :disabled="batchTesting || testing || updating" @click="emit('testTarget')">
         <template #icon>
           <Globe class="size-3.5 text-z-text-quaternary" />
