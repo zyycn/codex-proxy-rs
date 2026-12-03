@@ -366,19 +366,11 @@ impl CodexCredentialCatalogService {
                 cache.deferred.remove(&scope);
             }
             for scope in failed {
-                let attempts = cache
-                    .deferred
-                    .get(&scope)
-                    .map_or(0, |wait| wait.attempts)
-                    + 1;
+                let attempts = cache.deferred.get(&scope).map_or(0, |wait| wait.attempts) + 1;
                 let retry_at = tokio::time::Instant::now() + catalog_failure_backoff(attempts);
-                cache.deferred.insert(
-                    scope,
-                    DeferredRefresh {
-                        retry_at,
-                        attempts,
-                    },
-                );
+                cache
+                    .deferred
+                    .insert(scope, DeferredRefresh { retry_at, attempts });
             }
         }
         if let Some(error) = &last_error {
@@ -386,14 +378,11 @@ impl CodexCredentialCatalogService {
         }
         // 仅当仍有未进入退避的待刷新账号时才自激唤醒并整体报错；
         // 全部失败账号已退避时按正常周期结束，避免两个后台任务陷入 60s 重启风暴
-        if pending
-            .keys()
-            .any(|k| {
-                self.cache.read().is_ok_and(|c| {
-                    c.pending.contains_key(k) && !c.deferred.contains_key(k)
-                })
-            })
-            && let Some(error) = last_error.clone()
+        if pending.keys().any(|k| {
+            self.cache
+                .read()
+                .is_ok_and(|c| c.pending.contains_key(k) && !c.deferred.contains_key(k))
+        }) && let Some(error) = last_error.clone()
         {
             self.refresh_notification.notify_one();
             return Err(error);
@@ -406,6 +395,10 @@ impl CodexCredentialCatalogService {
 /// 连续失败 n 次的退避：60s 起步按倍增放宽，上限为目录正常刷新周期
 fn catalog_failure_backoff(attempts: u32) -> Duration {
     let shift = attempts.saturating_sub(1).min(6);
-    Duration::from_secs(CATALOG_FAILURE_BACKOFF_BASE.as_secs().saturating_mul(1 << shift))
-        .min(CATALOG_FAILURE_BACKOFF_MAX)
+    Duration::from_secs(
+        CATALOG_FAILURE_BACKOFF_BASE
+            .as_secs()
+            .saturating_mul(1 << shift),
+    )
+    .min(CATALOG_FAILURE_BACKOFF_MAX)
 }
