@@ -248,14 +248,18 @@ impl CodexCredentialCatalogService {
             .filter(|a| eligible_catalog_account(a, now))
             .map(|a| (CodexCatalogScope::for_account(&a), a))
             .collect();
-        let pending = {
+        let (pending, deferred) = {
             let mut cache = self
                 .cache
                 .write()
                 .map_err(|_| CodexCredentialCatalogError::Cache)?;
             cache.pending.retain(|scope, _| current.contains_key(scope));
-            cache.pending.clone()
+            cache
+                .deferred
+                .retain(|scope, _| current.contains_key(scope));
+            (cache.pending.clone(), cache.deferred.clone())
         };
+        let now_instant = tokio::time::Instant::now();
         let previous = self.cached()?;
         let mut entries = previous
             .as_ref()
@@ -284,8 +288,12 @@ impl CodexCredentialCatalogService {
         let due = current
             .into_iter()
             .filter(|(scope, _)| {
-                pending.contains_key(scope)
-                    || !entries.get(scope).is_some_and(|entry| entry.is_fresh(now))
+                // 退避中的账号暂缓探测，其余账号不受单账号失败影响
+                deferred
+                    .get(scope)
+                    .is_none_or(|wait| wait.retry_at <= now_instant)
+                    && (pending.contains_key(scope)
+                        || !entries.get(scope).is_some_and(|entry| entry.is_fresh(now)))
             })
             .collect::<Vec<_>>();
         if due.is_empty() {
@@ -306,10 +314,14 @@ impl CodexCredentialCatalogService {
                 let client = &client;
                 let etag = pending.get(&scope).cloned();
                 async move {
-                    let (_, entry) = self
+                    // 携带 scope，失败时可按账号单独退避而不是整体失败
+                    match self
                         .fetch_observation(client, &account, &scope, etag.clone())
-                        .await?;
-                    Ok((scope, entry))
+                        .await
+                    {
+                        Ok((_, entry)) => Ok((scope, entry)),
+                        Err(error) => Err((scope, error)),
+                    }
                 }
             })
             .buffer_unordered(REFRESH_CONCURRENCY);
@@ -317,6 +329,8 @@ impl CodexCredentialCatalogService {
         let mut batch = Vec::with_capacity(PUBLICATION_BATCH);
         let mut completed = 0_usize;
         let mut failures = 0_usize;
+        let mut succeeded = Vec::new();
+        let mut failed = Vec::new();
         let mut last_error = None;
         while let Some(result) = fetches.next().await {
             match result {
@@ -325,14 +339,16 @@ impl CodexCredentialCatalogService {
                         .entry(entry.content.digest)
                         .or_insert_with(|| entry.content.clone())
                         .clone();
-                    batch.push((scope, entry));
+                    batch.push((scope.clone(), entry));
+                    succeeded.push(scope);
                     completed += 1;
                     if completed == 1 || completed.is_multiple_of(PUBLICATION_BATCH) {
                         self.merge_observations(revision, std::mem::take(&mut batch))?;
                     }
                 }
-                Err(error) => {
+                Err((scope, error)) => {
                     failures += 1;
+                    failed.push(scope);
                     last_error = Some(error);
                 }
             }
@@ -340,12 +356,43 @@ impl CodexCredentialCatalogService {
         if !batch.is_empty() {
             self.merge_observations(revision, batch)?;
         }
+        // 成功账号立即解除退避；失败账号按连续失败次数指数退避，隔离单账号故障
+        {
+            let mut cache = self
+                .cache
+                .write()
+                .map_err(|_| CodexCredentialCatalogError::Cache)?;
+            for scope in succeeded.drain(..) {
+                cache.deferred.remove(&scope);
+            }
+            for scope in failed {
+                let attempts = cache
+                    .deferred
+                    .get(&scope)
+                    .map_or(0, |wait| wait.attempts)
+                    + 1;
+                let retry_at = tokio::time::Instant::now() + catalog_failure_backoff(attempts);
+                cache.deferred.insert(
+                    scope,
+                    DeferredRefresh {
+                        retry_at,
+                        attempts,
+                    },
+                );
+            }
+        }
         if let Some(error) = &last_error {
             tracing::warn!(successes=completed,failures,%error,"OpenAI account catalog refresh incomplete");
         }
+        // 仅当仍有未进入退避的待刷新账号时才自激唤醒并整体报错；
+        // 全部失败账号已退避时按正常周期结束，避免两个后台任务陷入 60s 重启风暴
         if pending
             .keys()
-            .any(|k| self.cache.read().is_ok_and(|c| c.pending.contains_key(k)))
+            .any(|k| {
+                self.cache.read().is_ok_and(|c| {
+                    c.pending.contains_key(k) && !c.deferred.contains_key(k)
+                })
+            })
             && let Some(error) = last_error.clone()
         {
             self.refresh_notification.notify_one();
@@ -354,4 +401,11 @@ impl CodexCredentialCatalogService {
         self.cached()?
             .ok_or(last_error.unwrap_or(CodexCredentialCatalogError::NoEligibleCredential))
     }
+}
+
+/// 连续失败 n 次的退避：60s 起步按倍增放宽，上限为目录正常刷新周期
+fn catalog_failure_backoff(attempts: u32) -> Duration {
+    let shift = attempts.saturating_sub(1).min(6);
+    Duration::from_secs(CATALOG_FAILURE_BACKOFF_BASE.as_secs().saturating_mul(1 << shift))
+        .min(CATALOG_FAILURE_BACKOFF_MAX)
 }

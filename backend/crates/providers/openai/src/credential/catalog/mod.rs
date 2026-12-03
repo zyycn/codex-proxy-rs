@@ -39,6 +39,8 @@ const CATALOG_REFRESH_AFTER: Duration = Duration::from_hours(1);
 const MAX_ACCOUNT_CATALOG_MODELS: usize = 2_048;
 const MODEL_CATALOG_TIMEOUT: Duration = Duration::from_secs(15);
 
+const CATALOG_FAILURE_BACKOFF_BASE: Duration = Duration::from_secs(60);
+const CATALOG_FAILURE_BACKOFF_MAX: Duration = Duration::from_hours(1);
 const REFRESH_CONCURRENCY: usize = 32;
 // 同时到期或导入大量账号时也限制起始速率，不能把连接并发上限当作请求速率上限
 const REFRESH_SPACING: Duration = Duration::from_millis(10);
@@ -282,6 +284,13 @@ pub enum CodexCredentialCatalogError {
     Profile(#[source] gateway_core::error::ErrorSource),
 }
 
+/// 单账号目录刷新失败后的隔离退避，避免拖垮整池后台任务
+#[derive(Debug, Clone)]
+struct DeferredRefresh {
+    retry_at: tokio::time::Instant,
+    attempts: u32,
+}
+
 #[derive(Default)]
 struct CatalogCacheState {
     restored: bool,
@@ -289,6 +298,7 @@ struct CatalogCacheState {
     generation: u64,
     snapshot: Option<Arc<CodexCredentialCatalogSnapshot>>,
     pending: BTreeMap<CodexCatalogScope, String>,
+    deferred: BTreeMap<CodexCatalogScope, DeferredRefresh>,
 }
 
 #[derive(Clone)]
