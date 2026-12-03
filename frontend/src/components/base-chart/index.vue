@@ -66,7 +66,10 @@ function resize() {
 function applyOption(option: EChartsOption) {
   if (!chart.value)
     return
-  chart.value.setOption(option, true)
+  // 保留同 ID 系列的图形状态，同时清理切换指标后失效的系列和坐标轴
+  chart.value.setOption(option, {
+    replaceMerge: ['series', 'xAxis', 'yAxis'],
+  })
 }
 
 function dispose() {

@@ -97,7 +97,7 @@ export function useRequestTrendChart(options: {
         : 420,
       animationDurationUpdate: preferredMotion.value === 'reduce'
         ? 0
-        : 220,
+        : 420,
       animationEasing: 'cubicOut',
       animationEasingUpdate: 'cubicOut',
       tooltip: {

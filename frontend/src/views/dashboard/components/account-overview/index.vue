@@ -196,14 +196,13 @@ const normalRate = computed(() => {
 
 const statusBars = computed(() => {
   const counts = accountStatusCounts.value
-  if (!counts || counts.total === 0)
-    return []
+  const total = counts?.total || 1
   return [
-    { pct: (counts.normal / counts.total) * 100, cls: 'bg-z-success' },
-    { pct: (counts.quotaLimited / counts.total) * 100, cls: 'bg-z-warning' },
-    { pct: (counts.rateLimited / counts.total) * 100, cls: 'bg-z-warning' },
-    { pct: ((counts.disabled + counts.error) / counts.total) * 100, cls: 'bg-z-error' },
-  ].filter(b => b.pct > 0)
+    { key: 'normal', pct: ((counts?.normal ?? 0) / total) * 100, cls: 'bg-z-success' },
+    { key: 'quotaLimited', pct: ((counts?.quotaLimited ?? 0) / total) * 100, cls: 'bg-z-warning' },
+    { key: 'rateLimited', pct: ((counts?.rateLimited ?? 0) / total) * 100, cls: 'bg-z-warning' },
+    { key: 'pending', pct: (((counts?.disabled ?? 0) + (counts?.error ?? 0)) / total) * 100, cls: 'bg-z-error' },
+  ]
 })
 </script>
 
@@ -233,7 +232,7 @@ const statusBars = computed(() => {
               </div>
               <div v-if="!unlimitedCapacity" class="mt-4 h-2.5 w-full overflow-hidden rounded-full bg-z-progress-remaining">
                 <i
-                  class="block h-2.5 rounded-full bg-z-success"
+                  class="block h-2.5 rounded-full bg-z-success motion-safe:transition-[width] motion-safe:duration-400 motion-safe:ease-out"
                   :style="usedProgressStyle"
                 />
               </div>
@@ -279,7 +278,12 @@ const statusBars = computed(() => {
             surface="inset"
             class="min-h-40 place-content-center xl:h-full"
           />
-          <template v-else>
+          <TransitionGroup
+            v-else
+            name="account-usage"
+            tag="div"
+            class="relative flex w-full flex-col gap-2 xl:gap-2.5"
+          >
             <article
               v-for="account in accounts"
               :key="account.id"
@@ -321,7 +325,7 @@ const statusBars = computed(() => {
                 />
               </span>
             </article>
-          </template>
+          </TransitionGroup>
         </div>
       </section>
 
@@ -352,9 +356,9 @@ const statusBars = computed(() => {
           </div>
           <div class="mt-2.5 flex h-3 w-full overflow-hidden rounded-full bg-z-fill-tertiary">
             <i
-              v-for="(bar, bi) in statusBars"
-              :key="bi"
-              class="h-3"
+              v-for="bar in statusBars"
+              :key="bar.key"
+              class="h-3 shrink-0 motion-safe:transition-[flex-basis] motion-safe:duration-400 motion-safe:ease-out"
               :class="bar.cls"
               :style="{ flexBasis: `${bar.pct}%` }"
             />
@@ -391,3 +395,25 @@ const statusBars = computed(() => {
     </div>
   </ZCard>
 </template>
+
+<style scoped>
+@media (prefers-reduced-motion: no-preference) {
+  .account-usage-move,
+  .account-usage-enter-active,
+  .account-usage-leave-active {
+    transition:
+      transform 420ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 180ms ease;
+  }
+
+  .account-usage-enter-from,
+  .account-usage-leave-to {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+
+  .account-usage-leave-active {
+    position: absolute;
+  }
+}
+</style>

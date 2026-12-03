@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { TransitionPresets, usePreferredReducedMotion, useTransition } from '@vueuse/core'
-import { computed } from 'vue'
+import { transition, TransitionPresets, usePreferredReducedMotion } from '@vueuse/core'
+import { computed, shallowRef, watch } from 'vue'
 
 type MetricValueFormatter = (value: number) => string
 
@@ -28,10 +28,25 @@ const sourceValue = computed(() => (hasAnimatedValue.value
   ? (props.rawValue ?? 0)
   : 0))
 const disabled = computed(() => preferredMotion.value === 'reduce' || !hasAnimatedValue.value)
-const animatedValue = useTransition(sourceValue, {
-  duration: computed(() => props.duration),
-  easing: TransitionPresets.easeOutCubic,
-  disabled,
+const animatedValue = shallowRef(sourceValue.value)
+
+watch([sourceValue, disabled], ([value, isDisabled], _, onCleanup) => {
+  let cancelled = false
+  onCleanup(() => {
+    cancelled = true
+  })
+
+  // 禁用动画期间也同步显示起点，恢复动画时不能退回旧值
+  if (isDisabled || value === animatedValue.value) {
+    animatedValue.value = value
+    return
+  }
+
+  void transition(animatedValue, animatedValue.value, value, {
+    duration: props.duration,
+    easing: TransitionPresets.easeOutCubic,
+    abort: () => cancelled,
+  })
 })
 
 const displayValue = computed(() =>

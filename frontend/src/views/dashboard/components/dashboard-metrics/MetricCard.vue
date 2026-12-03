@@ -4,6 +4,7 @@ import type { EChartsOption } from 'echarts'
 import type { MetricTone } from '../../constants'
 import type { MetricCardView } from './cards'
 import { ZCard, ZMotionIcon } from '@codex-proxy/ui'
+import { usePreferredReducedMotion } from '@vueuse/core'
 
 import { computed } from 'vue'
 
@@ -25,6 +26,7 @@ const trendToneClasses: Record<MetricTone, string> = {
 }
 
 const themeColor = useThemeColor()
+const preferredMotion = usePreferredReducedMotion()
 const sparklineColorTokens: Record<MetricTone, { token: string, fallback: string }> = {
   normal: { token: 'color-blue-solid', fallback: '#5983F4' },
   info: { token: 'color-blue-solid', fallback: '#5983F4' },
@@ -41,7 +43,10 @@ const sparklineOption = computed<EChartsOption | null>(() => {
   const colorToken = sparklineColorTokens[props.metric.sparkline?.tone ?? 'normal']
   const color = themeColor(colorToken.token, colorToken.fallback)
   return {
-    animation: false,
+    animation: preferredMotion.value !== 'reduce',
+    animationDuration: 0,
+    animationDurationUpdate: 420,
+    animationEasingUpdate: 'cubicOut',
     grid: { left: 0, right: 0, top: 4, bottom: 4 },
     xAxis: {
       type: 'category',
@@ -56,6 +61,7 @@ const sparklineOption = computed<EChartsOption | null>(() => {
     },
     series: [
       {
+        id: 'metric-trend',
         type: 'line',
         data: values,
         smooth: true,
