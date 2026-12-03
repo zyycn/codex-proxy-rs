@@ -114,7 +114,8 @@ impl WarmupProgress {
             {
                 progress.reset_at = Some(reset);
                 progress.retry_at = None;
-                progress.observed_used = false;
+                progress.observed_used =
+                    window.limit_reached() || window.used_percent().is_some_and(|used| used > 0.0);
             }
         }
     }
