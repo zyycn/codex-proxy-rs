@@ -45,6 +45,9 @@ const REFRESH_SPACING: Duration = Duration::from_millis(10);
 // 小账号池直接在内存复核，避免为少数账号增加数据库联表
 const MIN_CATALOG_PUSHDOWN: usize = 128;
 const PUBLICATION_BATCH: usize = 128;
+// 单个账号拉取目录失败时按账号独立退避，失败账号不拖垮整轮刷新
+const CATALOG_FAILURE_BACKOFF_BASE: Duration = Duration::from_secs(60);
+const CATALOG_FAILURE_BACKOFF_MAX: Duration = Duration::from_hours(1);
 
 /// 同一套餐也可能按账号开放模型，换凭据或套餐后必须重新取证
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -282,6 +285,13 @@ pub enum CodexCredentialCatalogError {
     Profile(#[source] gateway_core::error::ErrorSource),
 }
 
+/// 单个账号目录刷新失败的退避记录；成功后移除
+#[derive(Debug, Clone)]
+struct ScopeCatalogRetry {
+    retry_at: tokio::time::Instant,
+    attempts: u32,
+}
+
 #[derive(Default)]
 struct CatalogCacheState {
     restored: bool,
@@ -289,6 +299,7 @@ struct CatalogCacheState {
     generation: u64,
     snapshot: Option<Arc<CodexCredentialCatalogSnapshot>>,
     pending: BTreeMap<CodexCatalogScope, String>,
+    backoff: BTreeMap<CodexCatalogScope, ScopeCatalogRetry>,
 }
 
 #[derive(Clone)]

@@ -226,6 +226,28 @@ impl CodexCredentialCatalogService {
         Ok(next)
     }
 
+    /// 记录单个账号目录刷新失败的指数退避（60s 起，最长 1 小时）
+    fn record_scope_backoff(&self, scope: &CodexCatalogScope) {
+        let Ok(mut cache) = self.cache.write() else {
+            return;
+        };
+        let attempts = cache
+            .backoff
+            .get(scope)
+            .map(|r| r.attempts.saturating_add(1))
+            .unwrap_or(1);
+        let delay = CATALOG_FAILURE_BACKOFF_BASE
+            .saturating_mul(1u32 << (attempts - 1).min(6))
+            .min(CATALOG_FAILURE_BACKOFF_MAX);
+        cache.backoff.insert(
+            scope.clone(),
+            ScopeCatalogRetry {
+                retry_at: tokio::time::Instant::now() + delay,
+                attempts,
+            },
+        );
+    }
+
     /// 一次对账只探测缺失、过期或有新 ETag 的账号；成功逐批发布，失败不更新观测时间
     pub async fn refresh_catalogs(
         &self,
@@ -254,6 +276,7 @@ impl CodexCredentialCatalogService {
                 .write()
                 .map_err(|_| CodexCredentialCatalogError::Cache)?;
             cache.pending.retain(|scope, _| current.contains_key(scope));
+            cache.backoff.retain(|scope, _| current.contains_key(scope));
             cache.pending.clone()
         };
         let previous = self.cached()?;
@@ -281,9 +304,18 @@ impl CodexCredentialCatalogService {
             .values()
             .map(|e| (e.content.digest, e.content.clone()))
             .collect();
+        let backoff_until = tokio::time::Instant::now();
         let due = current
             .into_iter()
             .filter(|(scope, _)| {
+                // 处于失败退避中的账号本轮跳过，退避到期后再单独重试
+                if self.cache.read().is_ok_and(|c| {
+                    c.backoff
+                        .get(scope)
+                        .is_some_and(|r| r.retry_at > backoff_until)
+                }) {
+                    return false;
+                }
                 pending.contains_key(scope)
                     || !entries.get(scope).is_some_and(|entry| entry.is_fresh(now))
             })
@@ -306,10 +338,10 @@ impl CodexCredentialCatalogService {
                 let client = &client;
                 let etag = pending.get(&scope).cloned();
                 async move {
-                    let (_, entry) = self
+                    let result = self
                         .fetch_observation(client, &account, &scope, etag.clone())
-                        .await?;
-                    Ok((scope, entry))
+                        .await;
+                    (scope, result.map(|(_, entry)| entry))
                 }
             })
             .buffer_unordered(REFRESH_CONCURRENCY);
@@ -318,9 +350,15 @@ impl CodexCredentialCatalogService {
         let mut completed = 0_usize;
         let mut failures = 0_usize;
         let mut last_error = None;
-        while let Some(result) = fetches.next().await {
+        let mut backed_off = false;
+        while let Some((scope, result)) = fetches.next().await {
             match result {
-                Ok((scope, mut entry)) => {
+                Ok(mut entry) => {
+                    self.cache
+                        .write()
+                        .map_err(|_| CodexCredentialCatalogError::Cache)?
+                        .backoff
+                        .remove(&scope);
                     entry.content = contents
                         .entry(entry.content.digest)
                         .or_insert_with(|| entry.content.clone())
@@ -334,6 +372,8 @@ impl CodexCredentialCatalogService {
                 Err(error) => {
                     failures += 1;
                     last_error = Some(error);
+                    self.record_scope_backoff(&scope);
+                    backed_off = true;
                 }
             }
         }
@@ -343,13 +383,21 @@ impl CodexCredentialCatalogService {
         if let Some(error) = &last_error {
             tracing::warn!(successes=completed,failures,%error,"OpenAI account catalog refresh incomplete");
         }
-        if pending
-            .keys()
-            .any(|k| self.cache.read().is_ok_and(|c| c.pending.contains_key(k)))
-            && let Some(error) = last_error.clone()
-        {
-            self.refresh_notification.notify_one();
-            return Err(error);
+        if backed_off {
+            // 失败账号按账号级退避延后重试，而不是立即唤醒并整轮报错重启
+            if let Some(retry_at) = self
+                .cache
+                .read()
+                .ok()
+                .and_then(|c| c.backoff.values().map(|r| r.retry_at).min())
+            {
+                let delay = retry_at.saturating_duration_since(tokio::time::Instant::now());
+                let notification = self.refresh_notification.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    notification.notify_one();
+                });
+            }
         }
         self.cached()?
             .ok_or(last_error.unwrap_or(CodexCredentialCatalogError::NoEligibleCredential))
