@@ -255,3 +255,71 @@ async fn original_rejected_request_is_dumped_only_when_explicitly_enabled() {
         }
     }
 }
+
+#[tokio::test]
+async fn responses_ingress_separates_body_receipt_from_decompression_and_decoding() {
+    use std::io::Write as _;
+    use tracing::instrument::WithSubscriber as _;
+
+    let recorder = Recorder {
+        dump_enabled: false,
+        events: Arc::default(),
+    };
+    let events = recorder.events.clone();
+    let decoded = json!({"model":42,"input":"SENSITIVE_CONTENT".repeat(1024)}).to_string();
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(decoded.as_bytes()).unwrap();
+    let encoded = encoder.finish().unwrap();
+    let encoded_len = encoded.len();
+    assert!(encoded_len < decoded.len());
+    async {
+        let (router, _) = fixture().await;
+        let body = Body::from_stream(futures::stream::once(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+            Ok::<_, std::io::Error>(encoded)
+        }));
+        let response = router
+            .oneshot(
+                Request::post("/v1/responses")
+                    .header("authorization", "Bearer unused-client-route-key")
+                    .header("content-encoding", "gzip")
+                    .body(body)
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+    .with_subscriber(recorder)
+    .await;
+    let events = events.lock().unwrap();
+    let phases = events
+        .iter()
+        .filter(|event| {
+            event.get("stage").is_some_and(|stage| {
+                stage.starts_with("http.body.") || stage == "http.auth.finished"
+            })
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        phases
+            .iter()
+            .map(|event| event["stage"].as_str())
+            .collect::<Vec<_>>(),
+        [
+            "http.body.received",
+            "http.auth.finished",
+            "http.body.decompressed",
+            "http.body.decoded",
+        ]
+    );
+    assert!(phases[0]["receive_ms"].parse::<u64>().unwrap() >= 30);
+    assert_eq!(phases[0]["encoded_bytes"], encoded_len.to_string());
+    assert_eq!(phases[0]["content_encoding"], "gzip");
+    assert_eq!(phases[2]["decoded_bytes"], decoded.len().to_string());
+    assert_eq!(phases[2]["accepted"], "true");
+    assert_eq!(phases[3]["accepted"], "false");
+    assert!(events.iter().flat_map(|event| event.values()).all(|value| {
+        !value.contains("SENSITIVE_CONTENT") && !value.contains("unused-client-route-key")
+    }));
+}

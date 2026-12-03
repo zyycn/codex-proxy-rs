@@ -1366,6 +1366,11 @@ API 输出模型执行与上游请求的关联信息，具体响应头规则见 
 失败终态及中间失败的上游请求 ID 优先取对应 `ProviderError`，缺失时再取该 attempt 的响应
 observation、调用 metadata；最终失败的关联头不与 opening 身份混合
 
+Responses HTTP 的 `request_trace` 按入口 ID 记录正文接收、认证、解压、解码和执行准备阶段。
+`http.body.received` 的 `receive_ms` 从入口 middleware 开始，覆盖正文读取及 extractor 开销；
+`encoded_bytes` 是解压前实际收到的正文字节数，`http.body.decompressed` 的 `decoded_bytes` 是解压后大小。
+这些计时不属于模型执行耗时，也不能单独解释为客户端纯网络上传时间
+
 正常路径的请求行仍在首次合法 ProviderStream 建立后随 attempt 合并创建。已进入 Core 执行会话、
 但在首次合法冷流建立前发生的无可用账号、准备失败、超时或取消，复用同一请求表补写失败终态与
 诊断快照；没有实际 attempt 时计数为零，账号与传输保持空值。Provider 的准备过程不得发送本次请求的

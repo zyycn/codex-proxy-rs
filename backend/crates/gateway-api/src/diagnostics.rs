@@ -19,7 +19,7 @@ use serde_json::json;
 use tower_http::request_id::RequestId;
 
 use crate::client_error::{AccessRejection, ProtocolErrorBody};
-use crate::data_plane::router::DataPlaneNamespace;
+use crate::data_plane::router::{DataPlaneNamespace, IngressStarted};
 
 pub(crate) async fn record_ingress(
     State(diagnostics): State<Arc<dyn OperationalDiagnostics>>,
@@ -29,6 +29,9 @@ pub(crate) async fn record_ingress(
     let Some(namespace) = DataPlaneNamespace::for_path(request.uri().path()) else {
         return next.run(request).await;
     };
+    request
+        .extensions_mut()
+        .insert(IngressStarted(std::time::Instant::now()));
     let correlation_id = request
         .extensions()
         .get::<RequestId>()

@@ -143,9 +143,20 @@ pub(crate) fn decode_request_with_body(
     headers: &HeaderMap,
     max_decompressed_bytes: usize,
 ) -> Result<(DecodedGenerationRequest, Bytes), RequestDecodeError> {
-    let body = decompress_request_body(body, headers, max_decompressed_bytes)?;
-    let decoded = decode_request_inner(&body, &OpenAiRequestHeaders::from_headers(headers))?;
-    Ok((decoded, Bytes::copy_from_slice(&body)))
+    let started = std::time::Instant::now();
+    let decompressed = decompress_request_body(body, headers, max_decompressed_bytes);
+    tracing::info!(target: "request_trace", stage = "http.body.decompressed",
+        decompress_ms = started.elapsed().as_millis(),
+        decoded_bytes = decompressed.as_ref().ok().map(|body| body.len()),
+        accepted = decompressed.is_ok(), "HTTP request body decompressed");
+    let body = decompressed?;
+    let started = std::time::Instant::now();
+    let decoded = decode_request_inner(&body, &OpenAiRequestHeaders::from_headers(headers))
+        .map(|decoded| (decoded, Bytes::copy_from_slice(&body)));
+    tracing::info!(target: "request_trace", stage = "http.body.decoded",
+        decode_ms = started.elapsed().as_millis(), accepted = decoded.is_ok(),
+        "HTTP request body decoded");
+    decoded
 }
 
 pub(super) fn decode_request_inner(

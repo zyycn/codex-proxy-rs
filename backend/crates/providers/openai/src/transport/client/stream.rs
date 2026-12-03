@@ -436,7 +436,6 @@ impl CodexBackendClient {
         .await;
         let can_reduce_history = self.protocol == OpenAiUpstreamProtocol::Codex
             && plugin_payload.is_none()
-            && self.privacy.is_none()
             && requirement == TransportRequirement::NewChain
             && request.stream()
             && !request.websocket_frame

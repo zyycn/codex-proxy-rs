@@ -46,6 +46,10 @@ pub(crate) fn router() -> Router<ApiState> {
         .merge(super::provider_endpoints::router())
 }
 
+/// 在读取正文前保存入口时刻，交给端点区分接收与执行耗时
+#[derive(Clone, Copy)]
+pub(crate) struct IngressStarted(pub(crate) std::time::Instant);
+
 #[derive(Clone, Copy)]
 pub(crate) enum DataPlaneNamespace {
     V1,
