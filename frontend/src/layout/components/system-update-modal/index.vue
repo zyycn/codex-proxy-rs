@@ -58,6 +58,7 @@ const {
 const { loadSystem, checkUpdates, changeChannel, updateNow, restartNow } = systemUpdateStore
 
 const updateLogScrollbar = useTemplateRef<InstanceType<typeof ZScrollbar>>('updateLogScrollbar')
+const restartButton = useTemplateRef<InstanceType<typeof ZButton>>('restartButton')
 const checkingRestart = shallowRef(false)
 const restartConfirmOpen = shallowRef(false)
 const restartPlan = shallowRef<SystemRestartPlan | null>(null)
@@ -124,7 +125,7 @@ const hasReleaseNotes = computed(() => Boolean(updateInfo.value?.notes?.trim()))
 const releaseNotesLoading = computed(() => loading.value || changingChannel.value)
 
 const showUpdateProgress = computed(
-  () => updating.value || restarting.value || updateLogRows.value.length > 0,
+  () => updating.value || updateLogRows.value.length > 0,
 )
 
 async function scrollUpdateLogsToBottom() {
@@ -172,12 +173,14 @@ async function handleRestart() {
     return
   checkingRestart.value = true
   try {
-    restartPlan.value = await checkSystemRestart()
-    if (restartPlan.value.incompatiblePlugins.length) {
-      restartConfirmOpen.value = true
+    restartPlan.value = await checkSystemRestart({ silent: true })
+    if (!open.value)
       return
-    }
-    await restartNow(restartPlan.value)
+    checkingRestart.value = false
+    await nextTick()
+    // 检查期间按钮暂时禁用，恢复焦点后再让确认框记录返回位置
+    restartButton.value?.focus()
+    restartConfirmOpen.value = true
   }
   catch (error: unknown) {
     ZNotification.error({
@@ -451,6 +454,25 @@ watch(
           </div>
         </ZPopover>
       </div>
+      <ZPopover :disabled="version?.restartSupported !== false" placement="top" trigger="hover-click">
+        <template #reference>
+          <span class="inline-flex" :tabindex="version?.restartSupported === false ? 0 : undefined">
+            <ZButton
+              ref="restartButton"
+              :disabled="!canRestart || checkingRestart"
+              @click="handleRestart"
+            >
+              <template #icon>
+                <Power class="size-4" />
+              </template>
+              {{ t('systemUpdate.actions.restart') }}
+            </ZButton>
+          </span>
+        </template>
+        <p class="m-0 max-w-64 px-3 py-2 text-z-sm text-z-text-secondary">
+          {{ t('systemUpdate.restart.unsupported') }}
+        </p>
+      </ZPopover>
       <ZButton
         :loading="checking"
         :disabled="loading || updating || restarting || changingChannel"
@@ -465,19 +487,7 @@ watch(
         {{ t('systemUpdate.actions.check') }}
       </ZButton>
       <ZButton
-        v-if="needRestart"
-        type="primary"
-        :loading="restarting || checkingRestart"
-        :disabled="!canRestart || restartConfirmOpen"
-        @click="handleRestart"
-      >
-        <template #icon>
-          <Power class="size-4" />
-        </template>
-        {{ presentation.restartButtonLabel }}
-      </ZButton>
-      <ZButton
-        v-else-if="hasUpdate || updating"
+        v-if="!needRestart && (hasUpdate || updating)"
         type="primary"
         :loading="updating"
         :disabled="!canUpdate"
@@ -493,18 +503,25 @@ watch(
 
   <ZConfirmDialog
     v-model="restartConfirmOpen"
-    :title="t('systemUpdate.plugins.title')"
-    :description="t('systemUpdate.plugins.description')"
-    :confirm-text="t('systemUpdate.actions.continueRestart')"
+    :title="t('systemUpdate.restart.title')"
+    :description="t('systemUpdate.restart.description')"
+    :confirm-text="restarting ? t('systemUpdate.status.restarting') : t('systemUpdate.actions.continueRestart')"
     :loading="restarting"
+    :confirm-disabled="!canRestart && !restarting"
     @confirm="handleConfirmRestart"
   >
     <div class="grid gap-4">
+      <p class="m-0 text-z-sm leading-relaxed font-normal text-z-text-secondary">
+        {{ t('systemUpdate.restart.requestImpact') }}
+      </p>
       <div v-if="restartPlan?.targetVersion" class="flex items-center justify-between gap-3 text-z-sm">
         <span class="text-z-text-secondary">{{ t('systemUpdate.versionAfterRestart') }}</span>
         <span class="font-mono font-emphasis text-z-text">v{{ restartPlan.targetVersion }}</span>
       </div>
-      <ul class="m-0 max-h-64 list-none overflow-y-auto p-0" :aria-label="t('systemUpdate.plugins.incompatible')">
+      <p v-if="restartPlan?.incompatiblePlugins.length" class="m-0 text-z-sm text-z-warning">
+        {{ t('systemUpdate.plugins.description') }}
+      </p>
+      <ul v-if="restartPlan?.incompatiblePlugins.length" class="m-0 max-h-64 list-none overflow-y-auto p-0" :aria-label="t('systemUpdate.plugins.incompatible')">
         <li v-for="plugin in restartPlan?.incompatiblePlugins" :key="plugin.instanceId" class="flex items-start gap-3 py-3 first:pt-0 last:pb-0">
           <TriangleAlert class="mt-0.5 size-4 shrink-0 text-z-warning" aria-hidden="true" />
           <div class="grid min-w-0 gap-1">
@@ -513,7 +530,7 @@ watch(
           </div>
         </li>
       </ul>
-      <p class="m-0 rounded-z bg-z-fill-quaternary px-3 py-2.5 text-z-sm leading-relaxed font-normal text-z-text-secondary">
+      <p v-if="restartPlan?.incompatiblePlugins.length" class="m-0 rounded-z bg-z-fill-quaternary px-3 py-2.5 text-z-sm leading-relaxed font-normal text-z-text-secondary">
         {{ t('systemUpdate.plugins.requestErrorHelp') }}
       </p>
     </div>

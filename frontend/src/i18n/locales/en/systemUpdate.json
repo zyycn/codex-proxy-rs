@@ -36,8 +36,8 @@
       "restart": "Restart failed, please check again",
       "unconfirmed": "Update task has not been confirmed, check its status and try again",
       "updateFailed": "Update failed",
-      "startTimeout": "Service v{version} did not start within the expected time",
-      "activationTargetMissing": "No target version is pending activation"
+      "startTimeout": "Timed out waiting for v{version} to restart. Refresh the page to check the running version.",
+      "activationTargetMissing": "Cannot determine the restart target version"
     },
     "title": "System update",
     "description": "Check versions, read release notes, and install updates",
@@ -65,11 +65,10 @@
     "actions": {
       "check": "Check for updates",
       "install": "Download update",
-      "continueRestart": "Continue restart",
-      "restart": "Restart now"
+      "continueRestart": "Confirm restart",
+      "restart": "Restart service"
     },
     "plugins": {
-      "title": "Plugin compatibility notice",
       "description": "Incompatible plugins will remain stopped",
       "incompatible": "Incompatible plugins",
       "requestErrorHelp": "Data and settings are kept, retry from the plugins page"
@@ -98,6 +97,12 @@
       "docker": "Docker",
       "binary": "Binary",
       "source": "From source"
+    },
+    "restart": {
+      "title": "Restart service?",
+      "description": "The service will be unavailable during restart",
+      "unsupported": "Online restart is disabled for this deployment",
+      "requestImpact": "Requests in progress will be interrupted. The page will refresh automatically when the service is ready."
     }
   }
 }

@@ -48,6 +48,7 @@ tracing = "0.1.44"
 tracing-appender = "0.2.5"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 yaml-rust2 = "0.13.0"
+uuid = { version = "1.23.3", features = ["v4"] }
 
 [dev-dependencies]
 hyper = { version = "=1.11.1", default-features = false, features = ["server"] }

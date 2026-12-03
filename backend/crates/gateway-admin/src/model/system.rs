@@ -50,6 +50,8 @@ pub struct SystemUpdatePolicy {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SystemVersion {
     pub version: String,
+    pub instance_id: String,
+    pub restart_supported: bool,
     pub git_sha: String,
     pub build_time: String,
     pub deployment_mode: String,

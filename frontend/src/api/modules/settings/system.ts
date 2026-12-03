@@ -10,6 +10,8 @@ export interface SystemUpdatePolicy {
 
 export interface SystemVersion {
   version: string
+  instanceId: string
+  restartSupported: boolean
   gitSha: string
   buildTime: string
   deploymentMode: string
@@ -114,10 +116,11 @@ export interface SystemRestartPlan {
   incompatiblePlugins: { instanceId: string, name: string, reason: string }[]
 }
 
-export function checkSystemRestart() {
+export function checkSystemRestart(options: RequestOptions = {}) {
   return request<SystemRestartPlan>({
     url: '/api/admin/system/restart/check',
     method: 'GET',
+    ...options,
   })
 }
 

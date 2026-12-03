@@ -36,8 +36,8 @@
       "restart": "重启失败，请重新检查",
       "unconfirmed": "尚未确认更新任务，请检查状态后重试",
       "updateFailed": "更新失败",
-      "startTimeout": "服务未在预期时间内启动 v{version}",
-      "activationTargetMissing": "缺少待生效的目标版本"
+      "startTimeout": "等待 v{version} 重启确认超时，请刷新页面查看运行版本",
+      "activationTargetMissing": "无法确定重启目标版本"
     },
     "title": "系统更新",
     "description": "检查版本、查看发布说明并执行在线更新",
@@ -65,11 +65,10 @@
     "actions": {
       "check": "检查更新",
       "install": "下载更新",
-      "continueRestart": "继续重启",
-      "restart": "立即重启"
+      "continueRestart": "确认重启",
+      "restart": "重启服务"
     },
     "plugins": {
-      "title": "插件兼容性提醒",
       "description": "重启后，不兼容插件将保持未启动",
       "incompatible": "不兼容插件",
       "requestErrorHelp": "配置和数据保留，可在插件页尝试启动"
@@ -98,6 +97,12 @@
       "docker": "Docker",
       "binary": "二进制",
       "source": "源码运行"
+    },
+    "restart": {
+      "title": "重启服务？",
+      "description": "重启期间服务不可用",
+      "unsupported": "当前部署未启用在线重启",
+      "requestImpact": "正在进行的请求会中断，服务恢复后页面将自动刷新"
     }
   }
 }
