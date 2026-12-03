@@ -1,7 +1,7 @@
 //! 验证通用额度桶延迟预热的时间边界、使用证据和重启去重
 
 use super::*;
-use gateway_core::account::{OpaqueProviderData, QuotaObservation};
+use gateway_core::account::{OpaqueProviderData, QuotaObservation, QuotaWarmupStateUpdate};
 
 async fn setup() -> (
     Arc<MemoryAccountStore>,
@@ -112,7 +112,7 @@ async fn mount_warmup(server: &MockServer, expected: u64) {
 }
 
 #[tokio::test]
-async fn waits_five_minutes_and_claim_survives_service_restart() {
+async fn legacy_progress_waits_five_minutes_and_claim_survives_service_restart() {
     let (store, server, now, reset) = setup().await;
     let quota = service(&store, &server);
     mount_usage(&server, reset + 604800, 0, 1).await;
@@ -127,6 +127,30 @@ async fn waits_five_minutes_and_claim_survives_service_restart() {
         0
     );
     assert!(server.received_requests().await.unwrap().is_empty());
+    let account = store.account("acct_bucket_warmup").unwrap();
+    let mut legacy = store
+        .load_quota_warmup_state(&account)
+        .await
+        .unwrap()
+        .unwrap();
+    // 升级前的进度以整秒持久化，新读取器仍须沿用该边界与并发领取约束。
+    legacy.data.get_mut("buckets").unwrap()["codex:604800s"]["reset_at"] = json!(reset);
+    let observed_at = store
+        .get_quotas(std::slice::from_ref(account.id()))
+        .await
+        .unwrap()[0]
+        .observed_at;
+    assert!(
+        store
+            .compare_and_swap_quota_warmup_state(QuotaWarmupStateUpdate {
+                account: &account,
+                expected_version: legacy.version,
+                expected_quota_observed_at: Some(observed_at),
+                data: legacy.data,
+            })
+            .await
+            .unwrap()
+    );
     let (one, two) = tokio::join!(
         quota.execute_bucket_warmup_at(now),
         quota.execute_bucket_warmup_at(now)
@@ -544,7 +568,7 @@ async fn early_reset_after_first_usage_snapshot_warms_once_after_restart() {
         })
         .await
         .unwrap();
-    let boundary = Utc.timestamp_opt(detected.timestamp(), 0).unwrap();
+    let boundary = detected;
     assert_eq!(
         quota
             .execute_bucket_warmup_at(boundary + chrono::Duration::seconds(299))
@@ -572,4 +596,69 @@ async fn early_reset_after_first_usage_snapshot_warms_once_after_restart() {
             .warmed_up,
         0
     );
+}
+
+#[tokio::test]
+async fn early_reset_distinguishes_usage_within_the_same_second() {
+    for used_after_reset in [false, true] {
+        let (store, server, now, reset) = setup_window(3 * 86400, 90).await;
+        let quota = service(&store, &server);
+        quota.execute_bucket_warmup_at(now).await.unwrap();
+        let second = now.timestamp() - 2;
+        let detected = Utc.timestamp_opt(second, 900_000_000).unwrap();
+        let before = Utc.timestamp_opt(second, 100_000_000).unwrap();
+        let account = store.account("acct_bucket_warmup").unwrap();
+        let mut document = usage(reset, 0);
+        document["_cpr_bucket_last_used_at"] = json!({"codex": before});
+        let observe = |document: serde_json::Value, observed: chrono::DateTime<Utc>| {
+            let account = account.clone();
+            let store = store.clone();
+            async move {
+                let observed_at = SystemTime::from(observed);
+                store
+                    .compare_and_swap_quota(QuotaObservation {
+                        account_id: account.id().clone(),
+                        expected_revision: account.revision(),
+                        quota: OpaqueProviderData::new(document.as_object().unwrap().clone()),
+                        observed_at,
+                        state: QuotaState::allowed(observed_at),
+                        quota_pause: None,
+                        expected_connection: None,
+                        plan_type: None,
+                    })
+                    .await
+                    .unwrap();
+            }
+        };
+        observe(document.clone(), detected).await;
+        quota.execute_bucket_warmup_at(detected).await.unwrap();
+        if used_after_reset {
+            let after = Utc.timestamp_opt(second, 950_000_000).unwrap();
+            document["_cpr_bucket_last_used_at"] = json!({"codex": after});
+            observe(document, after).await;
+        }
+        let restarted = service(&store, &server);
+        let due = detected + chrono::Duration::minutes(5);
+        assert_eq!(
+            restarted
+                .execute_bucket_warmup_at(due - chrono::Duration::milliseconds(1))
+                .await
+                .unwrap()
+                .warmed_up,
+            0
+        );
+        assert!(server.received_requests().await.unwrap().is_empty());
+        let expected = u64::from(!used_after_reset);
+        mount_usage(&server, reset + 604800, 0, expected).await;
+        mount_warmup(&server, expected).await;
+        assert_eq!(
+            restarted
+                .execute_bucket_warmup_at(due)
+                .await
+                .unwrap()
+                .warmed_up,
+            expected,
+            "used_after_reset={used_after_reset}"
+        );
+    }
 }

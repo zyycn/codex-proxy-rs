@@ -1,6 +1,6 @@
 //! 额度桶重置后的延迟预热、使用证据复核和持久化领取
 
-use super::snapshot::BucketUseTime;
+use super::snapshot::BucketTimestamp;
 use super::*;
 use chrono::{DateTime, Utc};
 use gateway_core::account::QuotaWarmupStateUpdate;
@@ -10,9 +10,9 @@ const RESET_WARMUP_DELAY_SECONDS: i64 = 5 * 60;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct BucketProgress {
-    reset_at: Option<i64>,
-    completed_reset_at: Option<i64>,
-    last_warmup_at: Option<BucketUseTime>,
+    reset_at: Option<BucketTimestamp>,
+    completed_reset_at: Option<BucketTimestamp>,
+    last_warmup_at: Option<BucketTimestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     credit_reset: Option<CreditReset>,
     retry_at: Option<i64>,
@@ -24,7 +24,7 @@ struct BucketProgress {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct CreditReset {
     started_at: DateTime<Utc>,
-    previous_window_end: Option<i64>,
+    previous_window_end: Option<BucketTimestamp>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,7 +58,7 @@ impl WarmupProgress {
     fn reconcile(&mut self, account: &ProviderAccount, snapshot: &CodexAccountQuotaSnapshot) {
         for window in enabled_windows(account, snapshot) {
             let progress = self.buckets.entry(window.key().to_owned()).or_default();
-            let observed_reset = window.reset_at().map(|at| at.timestamp());
+            let observed_reset = window.reset_at().map(BucketTimestamp);
             if let Some(reset) = progress.reset_at {
                 // 上游系统级统一重置或在代理外提前重置不会经过 consume_reset_credit：
                 // 本周期已观察到用量，而新快照在周期到期前显示归零且未触顶，
@@ -69,8 +69,8 @@ impl WarmupProgress {
                     && !window.limit_reached()
                 {
                     let observed_at = DateTime::<Utc>::from(snapshot.observed_at());
-                    if observed_at.timestamp() < reset {
-                        progress.reset_at = Some(observed_at.timestamp());
+                    if observed_at < reset.0 {
+                        progress.reset_at = Some(BucketTimestamp(observed_at));
                         progress.retry_at = None;
                         progress.observed_used = false;
                         continue;
@@ -86,7 +86,7 @@ impl WarmupProgress {
                 let observed_at = DateTime::<Utc>::from(snapshot.observed_at());
                 let used_after_reset = last_use.is_some_and(|used| match &progress.credit_reset {
                     Some(credit) => used.0 >= credit.started_at,
-                    None => used.0.timestamp() >= reset,
+                    None => used >= reset,
                 });
                 let previous_end = progress
                     .credit_reset
@@ -95,7 +95,7 @@ impl WarmupProgress {
                     .unwrap_or(reset);
                 let newly_used = used_after_reset
                     || (observed_reset.is_some_and(|next| next > previous_end)
-                        && observed_at.timestamp() >= reset
+                        && observed_at >= reset.0
                         && window.used_percent().is_some_and(|used| used > 0.0));
                 if newly_used {
                     progress.complete(reset);
@@ -125,26 +125,30 @@ impl WarmupProgress {
         account: &ProviderAccount,
         snapshot: &CodexAccountQuotaSnapshot,
         started_at: DateTime<Utc>,
-        confirmed_at: i64,
+        confirmed_at: DateTime<Utc>,
     ) -> bool {
         let mut registered = false;
         for window in
             enabled_windows(account, snapshot).filter(|w| w.kind() == CodexQuotaWindowKind::Weekly)
         {
             let bucket = self.buckets.entry(window.key().to_owned()).or_default();
-            bucket.reset_at = Some(confirmed_at);
+            bucket.reset_at = Some(BucketTimestamp(confirmed_at));
             bucket.retry_at = None;
             bucket.observed_used = false;
             bucket.credit_reset = Some(CreditReset {
                 started_at,
-                previous_window_end: window.reset_at().map(|at| at.timestamp()),
+                previous_window_end: window.reset_at().map(BucketTimestamp),
             });
             registered = true;
         }
         registered
     }
 
-    fn due(&self, account: &ProviderAccount, now: DateTime<Utc>) -> Vec<(String, String, i64)> {
+    fn due(
+        &self,
+        account: &ProviderAccount,
+        now: DateTime<Utc>,
+    ) -> Vec<(String, String, BucketTimestamp)> {
         account
             .quota_settings()
             .iter()
@@ -152,7 +156,8 @@ impl WarmupProgress {
                 let warmup = settings.warmup.as_ref()?;
                 let progress = self.buckets.get(key)?;
                 let reset = progress.reset_at?;
-                (now.timestamp() >= reset.saturating_add(RESET_WARMUP_DELAY_SECONDS)
+                (now.signed_duration_since(reset.0)
+                    >= chrono::Duration::seconds(RESET_WARMUP_DELAY_SECONDS)
                     && progress
                         .retry_at
                         .is_none_or(|retry| now.timestamp() >= retry)
@@ -164,7 +169,7 @@ impl WarmupProgress {
 }
 
 impl BucketProgress {
-    fn complete(&mut self, reset: i64) {
+    fn complete(&mut self, reset: BucketTimestamp) {
         self.completed_reset_at = Some(self.completed_reset_at.map_or(reset, |old| old.max(reset)));
         self.reset_at = None;
         self.credit_reset = None;
@@ -223,7 +228,7 @@ impl CodexCredentialQuotaService {
             return Ok(());
         }
         let request_id = request_id.to_string();
-        let confirmed_at = Utc::now().timestamp();
+        let confirmed_at = Utc::now();
         for _ in 0..QUOTA_MERGE_ATTEMPTS {
             let Some(account) = self.store.get_account(original.id()).await? else {
                 return Ok(());
@@ -413,7 +418,7 @@ impl CodexCredentialQuotaService {
                     .buckets
                     .entry(window.key().to_owned())
                     .or_default()
-                    .last_warmup_at = Some(BucketUseTime(now));
+                    .last_warmup_at = Some(BucketTimestamp(now));
             }
             progress.reconcile(account, &snapshot);
             if self
