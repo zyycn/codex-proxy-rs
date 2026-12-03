@@ -142,10 +142,8 @@ pub(crate) fn is_validation_required(error: &ProviderError) -> bool {
     let Some(failure) = google_error(&document) else {
         return false;
     };
-    let Some(detail) = google_error_detail(
-        failure,
-        "type.googleapis.com/google.rpc.ErrorInfo",
-    ) else {
+    let Some(detail) = google_error_detail(failure, "type.googleapis.com/google.rpc.ErrorInfo")
+    else {
         return false;
     };
     detail.get("reason").and_then(|reason| reason.as_str()) == Some("VALIDATION_REQUIRED")
