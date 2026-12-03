@@ -131,6 +131,26 @@ fn google_error_detail<'a>(error: &'a Value, kind: &str) -> Option<&'a Value> {
         .find(|detail| detail["@type"] == kind)
 }
 
+/// Google 明确要求账号级人工验证；这是账号事实，不是单模型限制
+pub(crate) fn is_validation_required(error: &ProviderError) -> bool {
+    let Some(raw) = error.raw_upstream_error() else {
+        return false;
+    };
+    let Ok(document) = serde_json::from_str::<Value>(raw.as_str()) else {
+        return false;
+    };
+    let Some(failure) = google_error(&document) else {
+        return false;
+    };
+    let Some(detail) = google_error_detail(
+        failure,
+        "type.googleapis.com/google.rpc.ErrorInfo",
+    ) else {
+        return false;
+    };
+    detail.get("reason").and_then(|reason| reason.as_str()) == Some("VALIDATION_REQUIRED")
+}
+
 fn retry_info(body: &str) -> Option<Duration> {
     let document: Value = serde_json::from_str(body).ok()?;
     let detail = google_error_detail(

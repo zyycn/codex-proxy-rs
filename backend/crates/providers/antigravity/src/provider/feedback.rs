@@ -19,7 +19,10 @@ impl AntigravityProvider {
         error: ProviderError,
     ) -> ProviderError {
         if error.send_state() != UpstreamSendState::Sent
-            || !matches!(error.kind(), Kind::Unauthorized | Kind::RateLimited)
+            || !matches!(
+                error.kind(),
+                Kind::Unauthorized | Kind::RateLimited | Kind::PermissionDenied
+            )
         {
             return error;
         }
@@ -30,6 +33,26 @@ impl AntigravityProvider {
         }
         let feedback = async {
             match error.kind() {
+                Kind::PermissionDenied => {
+                    // 只有 Google 明确要求账号级人工验证才改账号状态；
+                    // 其他 PermissionDenied 可能只是模型或项目级限制
+                    if !crate::transport::is_validation_required(&error) {
+                        return Ok(());
+                    }
+                    self.accounts
+                        .apply_state_change(gateway_core::account::AccountStateChange {
+                            account_id: account.id().clone(),
+                            expected_revision: account.revision(),
+                            credential_state: gateway_core::account::CredentialState::Invalid,
+                            observed_at: SystemTime::now(),
+                            error_reason: Some(
+                                gateway_core::account::AccountErrorReason::AccountUnverified,
+                            ),
+                            message: Some("上游要求完成账号验证（VALIDATION_REQUIRED）".into()),
+                        })
+                        .await
+                        .map_err(|_| ())?;
+                }
                 Kind::Unauthorized => {
                     if account.authentication_kind() == crate::credential::api_key::API_KEY {
                         self.accounts
