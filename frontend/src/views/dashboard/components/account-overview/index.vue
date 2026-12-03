@@ -207,7 +207,7 @@ const statusBars = computed(() => {
 </script>
 
 <template>
-  <ZCard as="article" class="w-full xl:h-112.5">
+  <ZCard as="article" class="w-full xl:min-h-112.5">
     <div
       class="grid xl:grid-cols-[minmax(0,0.9fr)_minmax(0,1.28fr)_minmax(280px,0.9fr)] xl:gap-7"
     >
@@ -261,7 +261,7 @@ const statusBars = computed(() => {
         </div>
       </section>
 
-      <section class="min-w-0 w-full">
+      <section class="@container min-w-0 w-full">
         <h2 class="m-0 text-xl leading-[1.15] font-heavy text-z-text">
           {{ t('dashboard.activeAccounts.title') }}
         </h2>
@@ -270,7 +270,7 @@ const statusBars = computed(() => {
         </p>
 
         <div
-          class="mt-5 flex w-full flex-col gap-2 overflow-hidden xl:mt-6.75 xl:h-82.5 xl:gap-2.5"
+          class="mt-5 flex w-full flex-col gap-2 overflow-hidden xl:mt-6.75 xl:gap-2.5 xl:@lg:h-82.5"
         >
           <ZEmpty
             v-if="accounts.length === 0"
@@ -287,15 +287,15 @@ const statusBars = computed(() => {
             <article
               v-for="account in accounts"
               :key="account.id"
-              class="grid w-full shrink-0 grid-cols-1 gap-3 rounded-xl bg-z-fill-alter/70 px-3.5 py-3.5 transition-colors xl:h-18.75 xl:grid-cols-[minmax(0,1.32fr)_minmax(64px,0.4fr)_minmax(66px,0.42fr)_minmax(96px,0.7fr)] xl:items-center xl:gap-3 xl:px-4 xl:py-0"
+              class="grid w-full shrink-0 grid-cols-1 gap-3 rounded-xl bg-z-fill-alter/70 px-3.5 py-3.5 transition-colors xl:@lg:h-18.75 xl:@lg:grid-cols-[minmax(0,1.32fr)_minmax(64px,0.4fr)_minmax(66px,0.42fr)_minmax(96px,0.7fr)] xl:@lg:items-center xl:@lg:px-4 xl:@lg:py-0"
             >
               <DashboardAccountIdentity
                 :account="account"
-                class="min-w-0 xl:pr-4"
+                class="min-w-0 xl:@lg:pr-4"
               />
 
               <span
-                class="grid min-w-0 grid-cols-[minmax(0,0.82fr)_minmax(0,0.64fr)_minmax(104px,1fr)] items-start gap-3 xl:contents"
+                class="grid min-w-0 grid-cols-[minmax(0,0.82fr)_minmax(0,0.64fr)_minmax(104px,1fr)] items-start gap-3 xl:@lg:contents"
               >
                 <span class="grid min-w-0 gap-1">
                   <span class="text-z-xs leading-none font-bold text-z-text-quaternary">
@@ -311,7 +311,7 @@ const statusBars = computed(() => {
                 <span class="grid min-w-0 gap-1">
                   <span class="text-z-xs leading-none font-bold text-z-text-quaternary">{{ t('dashboard.activeAccounts.recent') }}</span>
                   <span
-                    class="min-w-0 truncate text-xs leading-[1.15] font-bold text-z-text-secondary xl:whitespace-nowrap"
+                    class="min-w-0 truncate text-xs leading-[1.15] font-bold text-z-text-secondary"
                   >
                     {{ formatRelativeTime(account.lastUsedRelative) }}
                   </span>
