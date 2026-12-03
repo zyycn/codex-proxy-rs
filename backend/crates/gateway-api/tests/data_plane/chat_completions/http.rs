@@ -256,12 +256,20 @@ async fn request_middleware_sees_original_chat_and_preserves_the_endpoint() {
     let mut execution = Execution::new(Session::new(vec![created(), completed("ok")]));
     execution.middleware = Some(middleware.frozen());
     let fixture = Fixture::with_execution(execution).await;
-    let response = fixture.post(chat_request(false)).await;
+    let mut request = chat_request(false);
+    request["stream_options"] = json!({"include_usage":true});
+    request["messages"] = json!([
+        {"role":"developer","content":"brief"},
+        {"role":"system","content":null},
+        {"role":"assistant","tool_calls":[]},
+        {"role":"user","content":[{"type":"text","text":null},{"type":"text","text":"hello"}]}
+    ]);
+    let response = fixture.post(request.clone()).await;
     assert_eq!(response.status(), StatusCode::OK);
     let downstream = json_body(response).await;
     assert_eq!(downstream["object"], "chat.completion");
     let observed = middleware.requests.lock().unwrap();
-    assert_eq!(observed.as_slice(), [chat_request(false)]);
+    assert_eq!(observed.as_slice(), [request]);
     assert_eq!(
         middleware.inner.endpoints.lock().unwrap().as_slice(),
         [PATH]

@@ -4,7 +4,11 @@ use std::collections::HashSet;
 
 use serde_json::{Map, Value, json};
 
-use crate::chat_completions::{ChatError as RequestDecodeError, validate_request};
+use crate::chat_completions::{
+    ChatError as RequestDecodeError,
+    request::{block_text, empty_history_content, empty_history_part},
+    validate_request,
+};
 
 /// 将已验证的 Chat 正文直接转换为 Responses 请求
 pub fn convert_request(
@@ -161,7 +165,6 @@ fn messages(value: Value) -> Result<Vec<Value>, RequestDecodeError> {
         let path = format!("messages[{index}]");
         let mut message = object(value, &path)?;
         let role = required_string(&mut message, "role", &format!("{path}.role"), false)?;
-        let name = optional(&mut message, "name").filter(|name| name != "");
         if role == "tool" {
             let call_id = required_string(
                 &mut message,
@@ -182,7 +185,8 @@ fn messages(value: Value) -> Result<Vec<Value>, RequestDecodeError> {
                 "function_call_output"
             };
             let mut item = json!({"type": kind, "call_id": call_id, "output": output});
-            if let Some(name) = name {
+            if let Some(name) = optional(&mut message, "name").filter(|name| name != "") {
+                string(&name, &format!("{path}.name"), true)?;
                 item["name"] = name;
             }
             input.push(item);
@@ -193,8 +197,9 @@ fn messages(value: Value) -> Result<Vec<Value>, RequestDecodeError> {
             .map(|value| tool_calls(value, &format!("{path}.tool_calls")))
             .transpose()?
             .unwrap_or_default();
-        let refusal = optional(&mut message, "refusal");
-        let content = optional(&mut message, "content");
+        let refusal = optional(&mut message, "refusal").filter(|v| v != "");
+        let content =
+            optional(&mut message, "content").filter(|v| !empty_history_content(&role, v));
         let is_assistant = role == "assistant";
         let mut parts = content
             .map(|value| content_parts(value, &role, &format!("{path}.content"), is_assistant))
@@ -233,20 +238,23 @@ fn content_parts(
     is_assistant: bool,
 ) -> Result<Vec<Value>, RequestDecodeError> {
     let parts = match value {
-        Value::String(text) => return Ok(vec![text_part(text, is_assistant)]),
+        Value::String(text) => return Ok(vec![text_part(&text, is_assistant)]),
         Value::Array(parts) => parts,
         _ => return Err(invalid_type(path, "a string or an array")),
     };
     let mut result = Vec::with_capacity(parts.len());
-    for (index, value) in parts.into_iter().enumerate() {
+    for (index, value) in parts
+        .into_iter()
+        .enumerate()
+        .filter(|(_, part)| !empty_history_part(role, part))
+    {
         let path = format!("{path}[{index}]");
         let mut part = object(value, &path)?;
         let kind = required_string(&mut part, "type", &format!("{path}.type"), false)?;
         let mut converted = match kind.as_str() {
-            "text" | "input_text" | "output_text" => text_part(
-                required_string(&mut part, "text", &format!("{path}.text"), true)?,
-                is_assistant,
-            ),
+            "text" | "input_text" | "output_text" => {
+                text_part(block_text(part.get("text"), &path)?, is_assistant)
+            }
             "image_url" if matches!(role, "user" | "tool") => image_part(
                 required(&mut part, "image_url", &format!("{path}.image_url"))?,
                 &format!("{path}.image_url"),
@@ -278,7 +286,7 @@ fn content_parts(
     Ok(result)
 }
 
-fn text_part(text: String, is_assistant: bool) -> Value {
+fn text_part(text: &str, is_assistant: bool) -> Value {
     if is_assistant {
         json!({"type": "output_text", "text": text, "annotations": []})
     } else {
@@ -376,9 +384,17 @@ fn tools(value: Value) -> Result<Vec<Value>, RequestDecodeError> {
                 if let Some(nested) = optional(&mut tool, &kind) {
                     tool = object(nested, &format!("{path}.{kind}"))?;
                 }
-                if kind == "function" && tool.get("strict").is_none_or(Value::is_null) {
-                    // Chat 的缺省是宽松 schema，不能让 Responses 收紧参数合同
-                    tool.insert("strict".into(), false.into());
+                if tool.get("description") == Some(&Value::Null) {
+                    tool.remove("description");
+                }
+                if kind == "function" {
+                    if tool.get("parameters") == Some(&Value::Null) {
+                        tool.remove("parameters");
+                    }
+                    if tool.get("strict").is_none_or(Value::is_null) {
+                        // Chat 的缺省是宽松 schema，不能让 Responses 收紧参数合同
+                        tool.insert("strict".into(), false.into());
+                    }
                 }
             }
             // hosted 工具采用原生 Responses 结构，支持范围由选中的 Provider 决定
