@@ -76,7 +76,7 @@ async fn exchange_and_refresh_preserve_verified_identity_and_offline_grant() {
     };
 
     let server = MockServer::start().await;
-    let profile = crate::profile::Selection::default().resolve("2.34.0");
+    let profile = crate::profile::Selection::default().resolve("2.34.0", None);
     let oauth = GoogleOAuth::with_endpoints(
         serde_json::from_value(registration()).unwrap(),
         &format!("{}/token", server.uri()),

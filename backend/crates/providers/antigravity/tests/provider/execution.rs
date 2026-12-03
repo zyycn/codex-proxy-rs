@@ -31,7 +31,7 @@ use wiremock::{
 };
 
 fn frozen_profile() -> OpaqueProviderData {
-    Selection::parse(&object(json!({"client":"cli","platform":"linux","versionMode":"fixed","clientVersion":"1.5.14","arch":null}))).unwrap().resolve("9.9.9").frozen()
+    Selection::parse(&object(json!({"client":"cli","platform":"linux","versionMode":"fixed","clientVersion":"1.5.14","arch":null}))).unwrap().resolve("9.9.9", None).frozen()
 }
 
 async fn released(fixture: &Fixture) {

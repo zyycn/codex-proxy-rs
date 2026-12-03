@@ -217,7 +217,11 @@ pub(crate) fn account_rejection(error: &ProviderError) -> Option<AccountRejectio
 fn account_rejection_reason(reason: &str) -> Option<AccountRejection> {
     match reason {
         "VALIDATION_REQUIRED" => Some(AccountRejection::VerificationRequired),
-        "TOS_VIOLATION" | "ACCOUNT_SUSPENDED" | "ACCOUNT_DISABLED" | "USER_SUSPENDED"
+        "TOS_VIOLATION"
+        | "WORKSPACE_TOS_VIOLATION_CONTACT_SUPPORT"
+        | "ACCOUNT_SUSPENDED"
+        | "ACCOUNT_DISABLED"
+        | "USER_SUSPENDED"
         | "USER_DISABLED" => Some(AccountRejection::Banned),
         _ => None,
     }

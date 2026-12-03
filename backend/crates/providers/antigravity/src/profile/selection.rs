@@ -1,6 +1,5 @@
 //! 客户端选择与冻结身份，不读取网络或运行时设置
 
-use chrono::{DateTime, TimeZone, Utc};
 use gateway_admin::ports::provider::{ProviderAdminError, ProviderAdminErrorKind};
 use gateway_core::account::OpaqueProviderData;
 use serde::{Deserialize, Serialize};
@@ -12,10 +11,6 @@ pub(crate) enum ClientKind {
     Desktop,
     Cli,
 }
-pub(crate) struct ClientBuild {
-    pub(crate) version: &'static str,
-    changelist: u64,
-}
 impl ClientKind {
     pub(crate) const fn product(self) -> &'static str {
         match self {
@@ -23,17 +18,10 @@ impl ClientKind {
             Self::Cli => "Antigravity CLI",
         }
     }
-    pub(crate) const fn baseline(self) -> ClientBuild {
-        // 版本与 CL 成对取自官方二进制及已认证请求，下载目录的编号不是 CL
+    pub(crate) const fn baseline(self) -> &'static str {
         match self {
-            Self::Desktop => ClientBuild {
-                version: "2.34.0",
-                changelist: 1_026_637_980,
-            },
-            Self::Cli => ClientBuild {
-                version: "1.5.17",
-                changelist: 1_029_496_841,
-            },
+            Self::Desktop => "2.37.0",
+            Self::Cli => "1.5.23",
         }
     }
     const fn subclient(self) -> &'static str {
@@ -142,19 +130,15 @@ impl Selection {
             arch: self.arch.unwrap_or_else(|| self.platform.default_arch()),
         }
     }
-    pub(crate) fn resolve(&self, latest: &str) -> ClientProfile {
+    pub(crate) fn resolve(&self, latest: &str, changelist: Option<u64>) -> ClientProfile {
         let version = self.client_version.as_deref().unwrap_or(latest);
-        let baseline = self.client.baseline();
         ClientProfile {
             client: self.client,
             platform: self.platform,
             arch: self.target().arch,
             client_version: version.into(),
-            // 发布资料只有版本号；未知版本不沿用另一个版本的构建号
-            changelist: match (self.client, version) {
-                (ClientKind::Cli, "1.5.15") => Some(1_027_820_220),
-                _ => (version == baseline.version).then_some(baseline.changelist),
-            },
+            // 固定版本不能借用其他版本制品中的 CL
+            changelist: changelist.filter(|cl| version == latest && *cl > 0),
             system_prompt: self
                 .system_prompt
                 .as_deref()
@@ -195,22 +179,6 @@ impl ClientProfile {
     pub(crate) fn frozen(&self) -> OpaqueProviderData {
         object(json!(self))
     }
-    pub(crate) fn verified_at(&self) -> Option<DateTime<Utc>> {
-        let baseline = self.client.baseline();
-        if self.client_version != baseline.version || self.changelist != Some(baseline.changelist) {
-            return None;
-        }
-        // 对应平台的 OAuth HTTP 请求已实测；此时间不代表 TLS 指纹或发布资料轮询时间
-        match (self.client, self.platform, self.arch) {
-            (ClientKind::Desktop, Platform::Macos, Architecture::Arm64) => {
-                Utc.with_ymd_and_hms(2026, 11, 23, 11, 11, 15).single()
-            }
-            (ClientKind::Cli, Platform::Linux, Architecture::Amd64) => {
-                Utc.with_ymd_and_hms(2026, 11, 26, 16, 1, 16).single()
-            }
-            _ => None,
-        }
-    }
     pub(crate) fn client_identifier(&self) -> String {
         format!(
             "antigravity/{}/{}",
@@ -232,6 +200,7 @@ impl ClientProfile {
             // CLI 的个人 OAuth 身份携带此字段；Desktop 的已认证请求未携带
             user_agent.push_str("; auth_method=consumer");
         }
+        // datacollection_opt_in=false 属于官方管理员强制关闭遥测的策略，不能由普通遥测开关推导
         user_agent.push(')');
         user_agent
     }
@@ -251,7 +220,7 @@ fn invalid() -> ProviderAdminError {
         .with_public_message("Antigravity 客户端配置无效；固定版本须为三段数字")
 }
 
-// AGY CLI 1.5.15 内置身份模板的默认交互分支；工具和工作区模板由各客户端管理
+// AGY CLI 1.5.23 内置身份模板的默认交互分支；工具和工作区模板由各客户端管理
 pub(crate) const DEFAULT_SYSTEM_PROMPT: &str = "You are Antigravity, a powerful agentic AI coding assistant designed by the Google Deepmind team working on Advanced Agentic Coding.\nYou are pair programming with a USER to solve their coding task. The task may require creating a new codebase, modifying or debugging an existing codebase, or simply answering a question.";
 
 fn validate_system_prompt(prompt: &str) -> Result<(), ProviderAdminError> {

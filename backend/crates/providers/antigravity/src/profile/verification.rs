@@ -2,7 +2,7 @@
 
 use super::{
     artifact::{self, Release},
-    selection::ReleaseTarget,
+    selection::{ReleaseTarget, valid_version},
 };
 use chrono::{DateTime, Utc};
 use gateway_core::{
@@ -23,8 +23,9 @@ const RENEW_INTERVAL: Duration = Duration::from_secs(86400);
 #[derive(Clone)]
 pub(crate) struct VerifiedArtifact {
     pub(crate) release: Release,
+    pub(crate) changelist: u64,
     pub(crate) verified_at: DateTime<Utc>,
-    renewed_at: Instant,
+    renewed_at: Option<Instant>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -32,6 +33,7 @@ pub(crate) struct VerifiedArtifact {
 struct Payload {
     target: ReleaseTarget,
     release: Release,
+    changelist: u64,
 }
 
 pub(crate) struct VerificationCache {
@@ -46,6 +48,40 @@ impl VerificationCache {
         Self { provider, cache }
     }
 
+    pub(crate) async fn load(
+        &self,
+        target: ReleaseTarget,
+    ) -> Result<Option<VerifiedArtifact>, WorkerTaskError> {
+        let key = key(target);
+        let Some(cached) = self
+            .cache
+            .read(&self.provider, &key)
+            .await
+            .map_err(|e| error().with_source(e))?
+        else {
+            return Ok(None);
+        };
+        let payload: Payload = serde_json::from_value(serde_json::Value::Object(
+            cached.profile().expose_to_provider().clone(),
+        ))
+        .map_err(|e| error().with_source(e))?;
+        if cached.provider_kind() != &self.provider
+            || cached.artifact_key() != key
+            || payload.target != target
+            || payload.changelist == 0
+            || !valid_version(&payload.release.version)
+            || cached.artifact_sequence() != sequence(&payload.release.version)?
+        {
+            return Err(error());
+        }
+        Ok(Some(VerifiedArtifact {
+            release: payload.release,
+            changelist: payload.changelist,
+            verified_at: cached.verified_at().into(),
+            renewed_at: None,
+        }))
+    }
+
     pub(crate) async fn verify(
         &self,
         client: &reqwest::Client,
@@ -54,46 +90,28 @@ impl VerificationCache {
         previous: Option<&VerifiedArtifact>,
     ) -> Result<VerifiedArtifact, WorkerTaskError> {
         let sequence = sequence(&release.version)?;
-        if let Some(previous) = previous.filter(|previous| previous.release == *release)
-            && previous.renewed_at.elapsed() < RENEW_INTERVAL
-        {
-            return Ok(previous.clone());
+        if let Some(previous) = previous {
+            validate_successor(previous, release, sequence)?;
+            if previous.release == *release
+                && previous
+                    .renewed_at
+                    .is_some_and(|at| at.elapsed() < RENEW_INTERVAL)
+            {
+                return Ok(previous.clone());
+            }
         }
-        let key = key(target);
-        let cached = self
-            .cache
-            .read(&self.provider, &key)
-            .await
-            .map_err(|e| error().with_source(e))?;
-        let verified_at = if let Some(cached) = cached {
-            let payload: Payload = serde_json::from_value(serde_json::Value::Object(
-                cached.profile().expose_to_provider().clone(),
-            ))
-            .map_err(|e| error().with_source(e))?;
-            if cached.provider_kind() != &self.provider
-                || cached.artifact_key() != key
-                || payload.target != target
-                || cached.artifact_sequence() != self::sequence(&payload.release.version)?
-            {
-                return Err(error());
-            }
-            if cached.artifact_sequence() > sequence
-                || (cached.artifact_sequence() == sequence && payload.release != *release)
-            {
-                return Err(error());
-            }
-            (payload.release == *release).then(|| DateTime::<Utc>::from(cached.verified_at()))
-        } else {
-            None
-        };
-        let verified_at = match verified_at.or_else(|| {
-            previous
-                .filter(|v| v.release == *release)
-                .map(|v| v.verified_at)
-        }) {
-            Some(at) => at,
+        let cached = self.load(target).await?;
+        if let Some(cached) = &cached {
+            validate_successor(cached, release, sequence)?;
+        }
+        let matching = cached
+            .as_ref()
+            .filter(|v| v.release == *release)
+            .or_else(|| previous.filter(|v| v.release == *release));
+        let (verified_at, changelist) = match matching {
+            Some(artifact) => (artifact.verified_at, artifact.changelist),
             None => {
-                artifact::verify(
+                let changelist = artifact::verify(
                     client,
                     target,
                     &release.version,
@@ -101,12 +119,13 @@ impl VerificationCache {
                     release.sha512.as_deref(),
                 )
                 .await?;
-                Utc::now()
+                (Utc::now(), changelist)
             }
         };
         let payload = serde_json::to_value(Payload {
             target,
             release: release.clone(),
+            changelist,
         })
         .map_err(|e| error().with_source(e))?;
         let serde_json::Value::Object(payload) = payload else {
@@ -114,7 +133,7 @@ impl VerificationCache {
         };
         let profile = ProviderArtifactProfile::new(
             self.provider.clone(),
-            key,
+            key(target),
             sequence,
             verified_at.into(),
             OpaqueProviderData::new(payload),
@@ -129,10 +148,27 @@ impl VerificationCache {
         }
         Ok(VerifiedArtifact {
             release: release.clone(),
+            changelist,
             verified_at,
-            renewed_at: Instant::now(),
+            renewed_at: Some(Instant::now()),
         })
     }
+}
+
+fn validate_successor(
+    current: &VerifiedArtifact,
+    next: &Release,
+    next_sequence: u64,
+) -> Result<(), WorkerTaskError> {
+    let current_sequence = sequence(&current.release.version)?;
+    if next_sequence < current_sequence
+        || (next_sequence == current_sequence && current.release != *next)
+    {
+        return Err(WorkerTaskError::safe(
+            "Antigravity 官方发布版本回退或同版本制品不一致",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn key(target: ReleaseTarget) -> String {
@@ -141,7 +177,7 @@ pub(crate) fn key(target: ReleaseTarget) -> String {
         super::selection::ClientKind::Cli => "cli",
     };
     format!(
-        "{client}-{}-{}",
+        "build-v1-{client}-{}-{}",
         target.platform.os_type(),
         target.arch.label()
     )

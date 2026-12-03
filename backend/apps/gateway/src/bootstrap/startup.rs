@@ -79,7 +79,7 @@ impl Providers {
         )
         .await?;
         environment.host.report_startup_ready("OpenAI Provider");
-        let antigravity = provider_antigravity::initialize(ports.clone())?;
+        let antigravity = provider_antigravity::initialize(ports.clone()).await?;
         environment
             .host
             .report_startup_ready("Antigravity Provider");

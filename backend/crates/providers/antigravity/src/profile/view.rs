@@ -14,33 +14,39 @@ use serde_json::{Value, json};
 pub(crate) fn options() -> OpaqueProviderData {
     let presets=[Platform::Macos,Platform::Linux,Platform::Windows].into_iter().flat_map(|platform|[ClientKind::Desktop,ClientKind::Cli].map(move|client|json!({"configuration":Selection {client,platform,..Selection::default()},"automaticAvailable":true,"reason":null}))).collect::<Vec<_>>();
     object(
-        json!({"defaults":Selection::default(),"presets":presets,"defaultSystemPrompt":super::selection::DEFAULT_SYSTEM_PROMPT,"systemPromptSource":"Antigravity CLI 1.5.15"}),
+        json!({"defaults":Selection::default(),"presets":presets,"defaultSystemPrompt":super::selection::DEFAULT_SYSTEM_PROMPT,"systemPromptSource":"Antigravity CLI 1.5.23"}),
     )
 }
 pub(crate) fn dashboard(selection: &Selection, releases: &ReleaseService) -> DashboardWireProfile {
     let snapshot = releases.snapshot(selection.target());
-    let profile = selection.resolve(snapshot.version(selection.client));
+    let profile = snapshot.profile(selection);
     let fixed = selection.version_mode == VersionMode::Fixed;
     let release = (!fixed).then(|| DashboardDesktopRelease {
-        status: if snapshot.failed {
+        status: if snapshot.discovery_failed || snapshot.verification_failed {
             DesktopReleaseStatus::Failed
-        } else if snapshot.release.is_none() {
+        } else if snapshot.candidate.is_none() {
             DesktopReleaseStatus::Unchecked
+        } else if snapshot.pending_verification() {
+            DesktopReleaseStatus::UpdateAvailable
         } else {
             DesktopReleaseStatus::Current
         },
         checked_at: snapshot.checked,
-        latest_version: snapshot.release.as_ref().map(|r| r.version.clone()),
-        latest_build: snapshot.release.as_ref().and_then(|r| r.build.clone()),
-        download_url: snapshot.release.as_ref().map(|r| r.url.clone()),
+        latest_version: snapshot.candidate.as_ref().map(|r| r.version.clone()),
+        latest_build: snapshot.candidate.as_ref().and_then(|r| r.build.clone()),
+        download_url: snapshot.candidate.as_ref().map(|r| r.url.clone()),
         published_at: None,
         minimum_system_version: None,
         hardware_requirements: None,
         download_size: None,
         signature_present: None,
-        error: snapshot
-            .failed
-            .then(|| "无法读取 Google 官方客户端版本".into()),
+        error: if snapshot.discovery_failed {
+            Some("无法读取 Google 官方客户端版本".into())
+        } else if snapshot.verification_failed {
+            Some("无法核验 Google 官方客户端发布包".into())
+        } else {
+            None
+        },
     });
     DashboardWireProfile {
         provider: "antigravity".into(),
@@ -65,9 +71,7 @@ pub(crate) fn dashboard(selection: &Selection, releases: &ReleaseService) -> Das
         ],
         user_agent: profile.user_agent(),
         release,
-        verified_at: snapshot
-            .verified_at(&profile.client_version)
-            .or_else(|| profile.verified_at()),
+        verified_at: snapshot.verified_at(&profile.client_version),
     }
 }
 pub(crate) fn preview(

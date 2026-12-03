@@ -23,6 +23,10 @@ pub(super) fn request_body(
         edit_object(
             raw,
             |name, value| {
+                // Gateway 入口的本地状态不能声明成 OAuth 生成请求字段；正文和工具参数不递归改写
+                if matches!(name, "hasFingerprintSet" | "has_fingerprint_set") {
+                    return Ok(Edit::Remove);
+                }
                 // 合并到已有的字段处理，避免为签名再解析、复制和校验整个请求
                 if name == "contents" {
                     return super::signatures::prepare_contents(value, model);

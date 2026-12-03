@@ -32,7 +32,7 @@ async fn a_late_stream_denial_finishes_with_an_error_frame_and_disables_the_acco
             request(true),
             context(
                 crate::profile::Selection::default()
-                    .resolve("2.34.0")
+                    .resolve("2.34.0", None)
                     .frozen(),
                 CancellationToken::new(),
             ),
@@ -92,7 +92,7 @@ async fn count_tokens_recognizes_a_success_status_containing_an_rpc_denial() {
             input,
             context(
                 crate::profile::Selection::default()
-                    .resolve("2.34.0")
+                    .resolve("2.34.0", None)
                     .frozen(),
                 CancellationToken::new(),
             ),
@@ -137,6 +137,18 @@ async fn structured_denials_preserve_protocol_and_only_suspend_the_confirmed_acc
         ),
         (
             403,
+            "WORKSPACE_TOS_VIOLATION_CONTACT_SUPPORT",
+            CredentialState::Banned,
+            Some(AccountErrorReason::AccountBanned),
+        ),
+        (
+            200,
+            "WORKSPACE_TOS_VIOLATION_CONTACT_SUPPORT",
+            CredentialState::Banned,
+            Some(AccountErrorReason::AccountBanned),
+        ),
+        (
+            403,
             "ACCESS_TOKEN_SCOPE_INSUFFICIENT",
             CredentialState::Ready,
             None,
@@ -151,11 +163,17 @@ async fn structured_denials_preserve_protocol_and_only_suspend_the_confirmed_acc
         ),
     ] {
         let server = MockServer::start().await;
+        let metadata = json!({
+            "validation_url":"https://accounts.example.test/verify?nonce=private",
+            "appeal_url":"https://accounts.example.test/appeal?nonce=private",
+            "appeal_url_link_text":"Submit Appeal",
+            "uiMessage":"Account action required."
+        });
         let mut body = json!({"error":{"code": if status == 200 {7} else {403},"status":"PERMISSION_DENIED","message":"Verify your account to continue.","details":[
             {"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"ACCESS_TOKEN_SCOPE_INSUFFICIENT"},
-            {"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":reason,"metadata":{"validation_url":"https://accounts.example.test/verify?nonce=private"}}
+            {"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":reason,"metadata":metadata}
         ]}});
-        if reason == "TOS_VIOLATION" {
+        if state == CredentialState::Banned {
             body["error"]["details"].as_array_mut().unwrap().push(json!({"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"VALIDATION_REQUIRED"}));
         } else if reason == "AI_POLICY_REQUIRED" {
             body["error"]["details"].as_array_mut().unwrap().push(json!({"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"PROJECT_DISABLED"}));
@@ -173,7 +191,7 @@ async fn structured_denials_preserve_protocol_and_only_suspend_the_confirmed_acc
                 request(false),
                 context(
                     crate::profile::Selection::default()
-                        .resolve("2.34.0")
+                        .resolve("2.34.0", None)
                         .frozen(),
                     CancellationToken::new(),
                 ),
@@ -197,14 +215,15 @@ async fn structured_denials_preserve_protocol_and_only_suspend_the_confirmed_acc
         assert_eq!(response["error"]["code"], 403);
         assert_eq!(response["error"]["status"], "PERMISSION_DENIED");
         assert_eq!(response["error"]["details"][0]["reason"], reason);
-        assert!(!response.to_string().contains("nonce=private"));
-        assert!(
-            error
-                .raw_upstream_error()
-                .unwrap()
-                .as_str()
-                .contains("nonce=private")
+        assert_eq!(
+            response["error"]["message"],
+            "Verify your account to continue."
         );
+        assert!(response["error"]["details"][0].get("metadata").is_none());
+        assert!(!response.to_string().contains("nonce=private"));
+        let raw: serde_json::Value =
+            serde_json::from_str(error.raw_upstream_error().unwrap().as_str()).unwrap();
+        assert_eq!(raw["error"]["details"][1]["metadata"], metadata);
         let events = error.take_atomic_client_events();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].wire_event().unwrap().data(), &response);
@@ -229,7 +248,7 @@ async fn structured_denials_preserve_protocol_and_only_suspend_the_confirmed_acc
                         request(false),
                         context(
                             crate::profile::Selection::default()
-                                .resolve("2.34.0")
+                                .resolve("2.34.0", None)
                                 .frozen(),
                             CancellationToken::new()
                         )
@@ -241,6 +260,55 @@ async fn structured_denials_preserve_protocol_and_only_suspend_the_confirmed_acc
                 Kind::NoEligibleAccount
             );
         }
+    }
+}
+
+#[tokio::test]
+async fn not_found_preserves_the_upstream_error_without_penalizing_the_account() {
+    for stream in [false, true] {
+        let server = MockServer::start().await;
+        let body = json!({"error":{"code":404,"status":"NOT_FOUND","message":"Requested entity was not found."}});
+        Mock::given(path(if stream {
+            "/v1internal:streamGenerateContent"
+        } else {
+            "/v1internal:generateContent"
+        }))
+        .respond_with(ResponseTemplate::new(404).set_body_json(&body))
+        .expect(1)
+        .mount(&server)
+        .await;
+        let fixture = Fixture::new(&server.uri());
+        let error = fixture
+            .provider
+            .clone()
+            .execute(
+                request(stream),
+                context(
+                    crate::profile::Selection::default()
+                        .resolve("2.37.0", None)
+                        .frozen(),
+                    CancellationToken::new(),
+                ),
+            )
+            .await
+            .unwrap()
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap_err();
+        let response = error.client_visible_upstream_response().unwrap();
+        assert_eq!(response.status(), 404);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(response.body()).unwrap(),
+            body
+        );
+        assert_eq!(
+            error.upstream_failure_fields().unwrap().code.as_deref(),
+            Some("404")
+        );
+        let loaded = fixture.store.primary().loaded.lock().unwrap();
+        assert_eq!(loaded.account.credential_state(), CredentialState::Ready);
+        assert_eq!(loaded.account.last_error_reason(), None);
+        assert!(fixture.store.cooldowns.lock().unwrap().is_empty());
     }
 }
 
@@ -259,7 +327,7 @@ async fn untyped_and_sensitive_denials_cannot_change_account_state_or_escape_dia
                 request(false),
                 context(
                     crate::profile::Selection::default()
-                        .resolve("2.34.0")
+                        .resolve("2.34.0", None)
                         .frozen(),
                     CancellationToken::new(),
                 ),
@@ -410,7 +478,7 @@ async fn quota_capacity_and_symbolic_rpc_errors_keep_distinct_facts() {
                 request(false),
                 context(
                     crate::profile::Selection::default()
-                        .resolve("2.34.0")
+                        .resolve("2.34.0", None)
                         .frozen(),
                     CancellationToken::new(),
                 ),

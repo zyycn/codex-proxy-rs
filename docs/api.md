@@ -1884,7 +1884,7 @@ OAuth start 使用：
 
 Antigravity 的全局客户端设置保存在 `providerRequestProfiles.antigravity`，Key 可用 `providerRequestProfileOverrides.antigravity` 覆盖。配置使用 `client`（`desktop` 或 `cli`）、`platform`（`macos`、`linux` 或 `windows`）、`versionMode`、`clientVersion` 和 `arch`。`arch: null` 使用预设架构：macOS 为 `arm64`，Linux 与 Windows 为 `amd64`；也可显式选择 `arm64` 或 `amd64`
 
-AGY 请求画像的 `systemPrompt` 最长 16 KiB，省略、`null` 或空白值使用内置默认。选项接口通过 `defaultSystemPrompt` 和 `systemPromptSource` 返回 AGY CLI 1.5.15 身份模板及其来源。原生生成与计数在客户端系统指令之前加入画像提示词。普通 Chat 转发只应用[提示词改写规则](#提示词改写)
+AGY 请求画像的 `systemPrompt` 最长 16 KiB，省略、`null` 或空白值使用内置默认。选项接口通过 `defaultSystemPrompt` 和 `systemPromptSource` 返回 AGY CLI 1.5.23 身份模板及其来源。原生生成与计数在客户端系统指令之前加入画像提示词。普通 Chat 转发只应用[提示词改写规则](#提示词改写)
 
 自动版本示例：
 
@@ -1892,9 +1892,15 @@ AGY 请求画像的 `systemPrompt` 最长 16 KiB，省略、`null` 或空白值�
 {"client":"desktop","platform":"macos","versionMode":"latest","clientVersion":null,"arch":null}
 ```
 
-固定版本使用 `"versionMode":"fixed"`，并将 `clientVersion` 设为三段数字版本。Desktop 与 CLI 分别跟随各自的官方发布资料，各实例启动后检查，之后每 24 小时更新一次；检查失败保留上次成功结果，尚无结果时使用已核实的内置版本。请求开始时冻结客户端、平台、架构、版本及对应的 CL 构建号，重试沿用同一画像。发布资料不提供 CL，未知版本省略该字段，不套用旧版本的构建号。[Google 官方下载](https://antigravity.google/download)
+自动模式从对应平台的发布包取得版本和 CL，核验通过后一起生效。更新失败时继续使用当前画像。启动时恢复缓存，没有可用画像时先用内置版本并省略 CL。[Google 官方下载](https://antigravity.google/download)
 
-预览与实际出站请求共用 `User-Agent` 生成规则。本机 macOS arm64 的 Desktop 2.34.0 已认证请求为 `antigravity/hub/2.34.0 (aidev_client; os_type=darwin; arch=arm64; cl=1026637980)`；Linux amd64 的 CLI 1.5.17 经个人 OAuth 打印模式的控制面与生成请求核实使用 `cli` 子客户端标识、CL `1029496841` 及 `auth_method=consumer`。默认身份不添加关闭遥测才出现的 `datacollection_opt_in` 或 ACP 宿主传入的 `host_path`
+固定版本使用 `"versionMode":"fixed"`，并将 `clientVersion` 设为三段数字版本。有对应制品的核验结果时附带 CL。请求重试沿用首次冻结的画像
+
+预览与实际出站请求共用 `User-Agent` 生成规则。Desktop 使用 `hub` 子客户端标识，CLI 使用 `cli` 并携带 `auth_method=consumer`。入站 `User-Agent` 被过滤，由所选画像重建；ACP 宿主的 `host_path` 不继承
+
+官方客户端仅在管理员策略强制关闭遥测（`TelemetryLocked`）时追加 `datacollection_opt_in=false`，账号的普通遥测开关不直接决定该标记。CPR 使用个人 OAuth 画像，未接入该管理员策略，故省略此标记；省略不表示用户开启遥测，也不修改 Google 账号的遥测设置
+
+客户端使用网关 API Key 不决定上游认证方式；选中 Google OAuth 账号时，出站身份按个人 OAuth 画像重建。`HasFingerprintSet` 是官方本地 `UserStatus` 的状态字段，不能由 OAuth 本地状态中的 `false` 推断 Gateway 入口一定没有其他值。OAuth 生成和计数请求移除入站顶层的 `hasFingerprintSet`、`has_fingerprint_set`，不向 Cloud Code 伪造该字段；正文、工具参数和 schema 内的同名字段保持不变。选中 GenAI API Key 上游时仍使用公开模型路径，不套用 OAuth 请求改写
 
 Cloud Code 请求固定使用 HTTP/1.1 和 `Accept-Encoding: gzip`，响应按流解压，大小限制作用于解压后的内容。
 传输显式使用 rustls，TLS 握手与官方 Go 客户端不同；reqwest 的默认 `Accept: */*` 和请求头顺序也不完全一致。画像预览不代表 TLS 或完整网络指纹一致
@@ -3126,7 +3132,7 @@ Dashboard 的当前账号摘要包含 `upstream`，结构与账号列表一致�
 
 Antigravity 的 `client_identifier` 与实际 User-Agent 共用产品标识，格式为 `antigravity/{hub|cli}/{version}`；`target` 返回系统与架构，未携带的系统版本和终端为空
 
-Antigravity 的发布状态仅比较官方发布版本，页面显示“版本一致”；`verifiedAt` 只表示对应平台、架构与版本的实际画像核验时间，不随发布资料轮询刷新，尚未核验的组合为空
+Antigravity 的 `version` 是生效版本，`release.latestVersion` 是最近发现的官方版本。`verifiedAt` 记录生效画像所用制品的核验时间，没有对应记录时返回 `null`
 
 ### Dashboard 容量与账号用量
 

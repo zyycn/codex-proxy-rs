@@ -22,7 +22,7 @@ use wiremock::{
 };
 
 fn profile() -> OpaqueProviderData {
-    Selection::parse(&object(json!({"client":"cli","platform":"linux","versionMode":"fixed","clientVersion":"1.5.14","arch":null,"systemPrompt":"count identity"}))).unwrap().resolve("9.9.9").frozen()
+    Selection::parse(&object(json!({"client":"cli","platform":"linux","versionMode":"fixed","clientVersion":"1.5.14","arch":null,"systemPrompt":"count identity"}))).unwrap().resolve("9.9.9", None).frozen()
 }
 
 fn counted(protocol: &str, body: Value) -> gateway_core::engine::provider::ProviderRequest {

@@ -1,6 +1,6 @@
 //! 从官方发布包核对版本和目标平台，不执行下载的程序或发起模型请求
 
-use super::archive::{CancellableFile, RemoteArtifact, RemoteZip, bounded, download, invalid};
+use super::archive::{CancellableFile, RemoteZip, bounded, download, invalid};
 use super::selection::{Architecture, ClientKind, Platform, ReleaseTarget};
 use gateway_core::task::WorkerTaskError;
 use std::io::Read;
@@ -14,8 +14,8 @@ pub(crate) struct Release {
     pub(crate) sha512: Option<String>,
 }
 
-const MAX_ASAR_BYTES: usize = 16 * 1024 * 1024;
-const MAX_BINARY_BYTES: u64 = 512 * 1024 * 1024;
+pub(super) const MAX_ASAR_BYTES: usize = 16 * 1024 * 1024;
+pub(super) const MAX_BINARY_BYTES: u64 = 512 * 1024 * 1024;
 
 pub(crate) async fn verify(
     client: &reqwest::Client,
@@ -23,7 +23,7 @@ pub(crate) async fn verify(
     version: &str,
     url: &str,
     sha512: Option<&str>,
-) -> Result<(), WorkerTaskError> {
+) -> Result<u64, WorkerTaskError> {
     match (target.client, target.platform) {
         (ClientKind::Desktop, Platform::Macos) => {
             let url = url.strip_suffix(".dmg").ok_or_else(invalid)?;
@@ -40,14 +40,14 @@ pub(crate) async fn verify(
             let executable = archive
                 .read("Antigravity.app/Contents/MacOS/Antigravity", 1024 * 1024)
                 .await?;
-            architecture(&executable, target)
-        }
-        (ClientKind::Desktop, Platform::Windows) => {
-            let artifact = RemoteArtifact::open(client, url.to_owned()).await?;
-            let header = artifact.prefix(1024 * 1024).await?;
-            let (offset, size) = pe_resources(&header)?;
-            let resources = artifact.read(offset, size).await?;
-            windows_version(&resources, version)
+            architecture(&executable, target)?;
+            archive
+                .inspect(
+                    "Antigravity.app/Contents/Resources/bin/language_server",
+                    MAX_BINARY_BYTES,
+                    move |reader| verify_binary(reader, target, None),
+                )
+                .await
         }
         _ => {
             let file = download(client, url, sha512).await?;
@@ -55,8 +55,12 @@ pub(crate) async fn verify(
             let (file, _guard) = CancellableFile::new(file);
             let version = version.to_owned();
             tokio::task::spawn_blocking(move || {
-                if target.client == ClientKind::Cli && target.platform == Platform::Windows {
-                    verify_binary(file, target, &version)
+                if target.platform == Platform::Windows {
+                    if target.client == ClientKind::Cli {
+                        verify_binary(file, target, Some(&version))
+                    } else {
+                        super::installer::verify(file, target, &version)
+                    }
                 } else {
                     verify_tar(file, target, &version)
                 }
@@ -124,11 +128,12 @@ pub(crate) fn verify_tar(
     file: impl Read,
     target: ReleaseTarget,
     version: &str,
-) -> Result<(), WorkerTaskError> {
+) -> Result<u64, WorkerTaskError> {
     let decoder = flate2::read::GzDecoder::new(file);
     let mut archive = tar::Archive::new(decoder.take(2 * 1024 * 1024 * 1024));
     let mut found_version = false;
     let mut found_executable = false;
+    let mut changelist = None;
     for (index, entry) in archive
         .entries()
         .map_err(|e| invalid().with_source(e))?
@@ -153,7 +158,7 @@ pub(crate) fn verify_tar(
             if found_executable || entry.size() > MAX_BINARY_BYTES {
                 return Err(invalid());
             }
-            verify_binary(&mut entry, target, version)?;
+            changelist = Some(verify_binary(&mut entry, target, Some(version))?);
             found_version = true;
             found_executable = true;
         } else if target.client == ClientKind::Desktop {
@@ -163,6 +168,11 @@ pub(crate) fn verify_tar(
                     return Err(invalid());
                 }
                 found_version = true;
+            } else if path.ends_with("resources/bin/language_server") {
+                if changelist.is_some() || entry.size() > MAX_BINARY_BYTES {
+                    return Err(invalid());
+                }
+                changelist = Some(verify_binary(&mut entry, target, None)?);
             } else if name == "antigravity" {
                 if found_executable {
                     return Err(invalid());
@@ -177,7 +187,7 @@ pub(crate) fn verify_tar(
         }
     }
     if found_version && found_executable {
-        Ok(())
+        changelist.ok_or_else(invalid)
     } else {
         Err(invalid())
     }
@@ -186,24 +196,54 @@ pub(crate) fn verify_tar(
 pub(crate) fn verify_binary(
     mut reader: impl Read,
     target: ReleaseTarget,
-    version: &str,
-) -> Result<(), WorkerTaskError> {
+    version: Option<&str>,
+) -> Result<u64, WorkerTaskError> {
     let mut header = [0; 1024];
     reader
         .read_exact(&mut header)
         .map_err(|e| invalid().with_source(e))?;
     architecture(&header, target)?;
     // 官方 CLI 把版本文件嵌入 Go 制品，保留其换行与终止字节避免匹配依赖版本
-    let marker = format!("\0{version}\n\0").into_bytes();
+    let marker = version.map(|version| format!("\0{version}\n\0").into_bytes());
+    // Go 制品的源码根目录携带实际 CL；发布目录编号、依赖版本不能代替这个值
+    const PREFIX: &[u8] = b"googlefile:/google_src/files/";
+    const SUFFIX: &[u8] = b"/depot/";
+    let overlap = marker
+        .as_ref()
+        .map_or(0, Vec::len)
+        .max(PREFIX.len() + 20 + SUFFIX.len());
     let mut tail = header.to_vec();
     let mut chunk = [0; 64 * 1024];
     let mut count = 1024u64;
-    let mut found = false;
+    let mut found = marker.is_none();
+    let mut changelist = None;
     loop {
-        if tail.windows(marker.len()).any(|v| v == marker) {
+        if marker
+            .as_ref()
+            .is_some_and(|marker| tail.windows(marker.len()).any(|v| v == marker))
+        {
             found = true;
         }
-        let keep = tail.len().saturating_sub(marker.len());
+        for (offset, candidate) in tail.windows(PREFIX.len()).enumerate() {
+            if candidate != PREFIX {
+                continue;
+            }
+            let rest = &tail[offset + PREFIX.len()..];
+            let digits = rest.iter().take_while(|c| c.is_ascii_digit()).count();
+            if !rest[digits..].starts_with(SUFFIX) {
+                continue;
+            }
+            let value = std::str::from_utf8(&rest[..digits])
+                .ok()
+                .and_then(|s| s.parse::<u64>().ok())
+                .filter(|value| *value > 0)
+                .ok_or_else(invalid)?;
+            if changelist.is_some_and(|previous| previous != value) {
+                return Err(invalid());
+            }
+            changelist = Some(value);
+        }
+        let keep = tail.len().saturating_sub(overlap);
         tail.drain(..keep);
         let size = reader
             .read(&mut chunk)
@@ -217,7 +257,11 @@ pub(crate) fn verify_binary(
         }
         tail.extend_from_slice(&chunk[..size]);
     }
-    if found { Ok(()) } else { Err(invalid()) }
+    if found {
+        changelist.ok_or_else(invalid)
+    } else {
+        Err(invalid())
+    }
 }
 
 fn pe_offset(body: &[u8]) -> Result<usize, WorkerTaskError> {
@@ -229,52 +273,6 @@ fn pe_offset(body: &[u8]) -> Result<usize, WorkerTaskError> {
         return Err(invalid());
     }
     Ok(offset)
-}
-
-pub(crate) fn pe_resources(body: &[u8]) -> Result<(u64, u64), WorkerTaskError> {
-    let pe = pe_offset(body)?;
-    let count = u16_at(body, pe + 6)? as usize;
-    let start = pe + 24 + u16_at(body, pe + 20)? as usize;
-    for i in 0..count.min(96) {
-        let section = start + i * 40;
-        if body.get(section..section + 8) == Some(b".rsrc\0\0\0") {
-            return Ok((
-                u64::from(u32_at(body, section + 20)?),
-                u64::from(u32_at(body, section + 16)?),
-            ));
-        }
-    }
-    Err(invalid())
-}
-
-pub(crate) fn windows_version(body: &[u8], version: &str) -> Result<(), WorkerTaskError> {
-    let parts: Vec<u16> = version
-        .split('.')
-        .map(str::parse)
-        .collect::<Result<_, _>>()
-        .map_err(|_| invalid())?;
-    if parts.len() != 3 {
-        return Err(invalid());
-    }
-    let high = u32::from(parts[0]) << 16 | u32::from(parts[1]);
-    let low = u32::from(parts[2]) << 16;
-    let mut found = false;
-    for (offset, bytes) in body.windows(8).enumerate() {
-        // 官方 Windows 安装器的 dwStrucVersion 为零，也接受标准的 0x00010000
-        if bytes.starts_with(b"\xbd\x04\xef\xfe")
-            && matches!(u32_at(body, offset + 4)?, 0 | 0x0001_0000)
-        {
-            if u32_at(body, offset + 8)? != high
-                || u32_at(body, offset + 12)? != low
-                || u32_at(body, offset + 16)? != high
-                || u32_at(body, offset + 20)? != low
-            {
-                return Err(invalid());
-            }
-            found = true;
-        }
-    }
-    if found { Ok(()) } else { Err(invalid()) }
 }
 
 fn u16_at(body: &[u8], offset: usize) -> Result<u16, WorkerTaskError> {

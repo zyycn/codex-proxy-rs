@@ -165,7 +165,7 @@ async fn repeated_account_reuses_tcp_without_caching_token_project_or_prompt() {
     let peer = KeepAlivePeer::start().await;
     let pool = ClientPool::default();
     let account = account("acct_one", 1);
-    let mut profile = Selection::default().resolve("2.34.0");
+    let mut profile = Selection::default().resolve("2.34.0", None);
     for index in 0..5 {
         profile.system_prompt = format!("fixture prompt {index}");
         generate(
@@ -202,8 +202,8 @@ async fn repeated_account_reuses_tcp_without_caching_token_project_or_prompt() {
 async fn account_revision_and_user_agent_isolate_connection_pools() {
     let peer = KeepAlivePeer::start().await;
     let pool = ClientPool::default();
-    let profile = Selection::default().resolve("2.34.0");
-    let changed_profile = Selection::default().resolve("2.35.0");
+    let profile = Selection::default().resolve("2.34.0", None);
+    let changed_profile = Selection::default().resolve("2.35.0", None);
     for (id, revision, profile) in [
         ("acct_one", 1, &profile),
         ("acct_two", 1, &profile),
@@ -233,7 +233,7 @@ async fn proxy_routes_keep_independent_pools_and_preserve_the_direct_pool() {
     let first_proxy = KeepAlivePeer::start().await;
     let second_proxy = KeepAlivePeer::start().await;
     let pool = ClientPool::default();
-    let profile = Selection::default().resolve("2.34.0");
+    let profile = Selection::default().resolve("2.34.0", None);
     for proxy in [
         None,
         Some(&first_proxy.origin),
@@ -264,7 +264,7 @@ async fn proxy_routes_keep_independent_pools_and_preserve_the_direct_pool() {
 async fn cache_evicts_the_least_recently_used_client_after_sixty_four_identities() {
     let peer = KeepAlivePeer::start().await;
     let pool = ClientPool::default();
-    let profile = Selection::default().resolve("2.34.0");
+    let profile = Selection::default().resolve("2.34.0", None);
     for index in (0..64).chain([0, 64, 0, 1]) {
         generate(
             &pool,
