@@ -33,7 +33,6 @@
     },
     "errors": {
       "preRestartCheck": "重启前检查失败",
-      "restart": "重启失败，请重新检查",
       "unconfirmed": "尚未确认更新任务，请检查状态后重试",
       "updateFailed": "更新失败",
       "startTimeout": "等待 v{version} 重启确认超时，请刷新页面查看运行版本",
@@ -52,6 +51,7 @@
       "restarting": "重启中",
       "checking": "检查中",
       "restartRequired": "待重启",
+      "pendingVersion": "待重启 · v{version}",
       "available": "有可用更新",
       "upToDate": "无可用更新",
       "notChecked": "未检查",

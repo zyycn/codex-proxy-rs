@@ -276,7 +276,7 @@ const statusBars = computed(() => {
             v-if="accounts.length === 0"
             :title="t('dashboard.activeAccounts.empty')"
             surface="inset"
-            class="min-h-40 place-content-center xl:h-full"
+            class="min-h-40 place-content-center xl:min-h-82.5"
           />
           <TransitionGroup
             v-else

@@ -33,7 +33,6 @@
     },
     "errors": {
       "preRestartCheck": "Pre-restart check failed",
-      "restart": "Restart failed, please check again",
       "unconfirmed": "Update task has not been confirmed, check its status and try again",
       "updateFailed": "Update failed",
       "startTimeout": "Timed out waiting for v{version} to restart. Refresh the page to check the running version.",
@@ -52,6 +51,7 @@
       "restarting": "Restarting",
       "checking": "Checking",
       "restartRequired": "Restart required",
+      "pendingVersion": "Restart for v{version}",
       "available": "Update available",
       "upToDate": "No updates available",
       "notChecked": "Not checked",

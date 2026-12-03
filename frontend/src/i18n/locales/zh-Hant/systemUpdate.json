@@ -33,7 +33,6 @@
     },
     "errors": {
       "preRestartCheck": "重啓前檢查失敗",
-      "restart": "重啓失敗，請重新檢查",
       "unconfirmed": "尚未確認更新任務，請檢查狀態後重試",
       "updateFailed": "更新失敗",
       "startTimeout": "等待 v{version} 重新啟動確認逾時，請重新整理頁面查看執行版本",
@@ -52,6 +51,7 @@
       "restarting": "重啓中",
       "checking": "檢查中",
       "restartRequired": "待重啓",
+      "pendingVersion": "待重啓 · v{version}",
       "available": "有可用更新",
       "upToDate": "無可用更新",
       "notChecked": "未檢查",

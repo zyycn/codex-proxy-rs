@@ -107,6 +107,9 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
   })
 
   const needRestart = computed(() => Boolean(updateStatus.value?.needRestart))
+  const pendingVersion = computed(() => needRestart.value
+    ? normalizeSystemVersion(updateStatus.value?.currentVersion)
+    : '')
   const canRestart = computed(() => version.value?.restartSupported === true
     && statusAvailable.value && !UPDATE_BUSY_PHASES.has(phaseKind.value))
   const selectedChannel = computed(() => policy.value?.channel ?? 'stable')
@@ -446,6 +449,8 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
         updateStreamError.value = t('systemUpdate.status.confirmingStart')
         return null
       }
+      if (error instanceof ApiError && error.status === 409)
+        updateInfo.value = null
       updateError.value = errorMessage(error)
       setPhase({ kind: 'failed' })
       disconnectUpdateEvents()
@@ -539,6 +544,7 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
     updateError,
     lastFailedOperation,
     needRestart,
+    pendingVersion,
     updateLogs,
     updateStreaming,
     updateStreamError,
