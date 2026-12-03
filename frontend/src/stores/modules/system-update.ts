@@ -107,7 +107,7 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
   })
 
   const needRestart = computed(() => Boolean(updateStatus.value?.needRestart))
-  const canRestart = computed(() => Boolean(version.value?.restartSupported)
+  const canRestart = computed(() => Boolean(version.value?.restartSupported ?? needRestart.value)
     && statusAvailable.value && !UPDATE_BUSY_PHASES.has(phaseKind.value))
   const selectedChannel = computed(() => policy.value?.channel ?? 'stable')
   const availableChannels = computed(() => policy.value?.availableChannels ?? [])
@@ -462,14 +462,14 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
     }
   }
 
-  async function waitForServiceAndReload(expectedVersion: string, previousInstanceId: string) {
+  async function waitForServiceAndReload(expectedVersion: string, previousInstanceId: string | undefined) {
     const deadline = Date.now() + restartReadyTimeoutMs
 
     while (Date.now() < deadline) {
       try {
         const readyVersion = await getSystemVersion({ timeout: restartProbeTimeoutMs, silent: true })
         // 同版本重启时，旧实例仍可能响应探测，必须等到新实例接管
-        if (readyVersion.instanceId !== previousInstanceId
+        if (readyVersion.instanceId && readyVersion.instanceId !== previousInstanceId
           && normalizeSystemVersion(readyVersion.version) === expectedVersion) {
           window.location.reload()
           return
