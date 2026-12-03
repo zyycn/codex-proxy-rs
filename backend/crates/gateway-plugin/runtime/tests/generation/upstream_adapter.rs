@@ -179,7 +179,6 @@ fn context_with_body_limit(
             ClientApiKeyId::new(key).unwrap(),
         )
         .with_upstream_adapters(runtime.execution_registry().upstream_adapters(generation))
-        .with_fast_mode(mode)
         .with_request_body_limit(bytes),
         NonZeroU32::new(1).unwrap(),
         SystemTime::now() + Duration::from_secs(5),
@@ -187,7 +186,13 @@ fn context_with_body_limit(
             gateway_core::account::RotationStrategy::RoundRobin,
             std::num::NonZeroU32::new(1).unwrap(),
         ),
-        AccountAttemptContext::new(Default::default(), None, None),
+        AccountAttemptContext::new(Default::default(), None, None).with_account_scope(Arc::new(
+            gateway_core::routing::FrozenAccountScope::new(
+                Arc::default(),
+                gateway_core::routing::ClientRoutingScope::all_accounts(),
+            )
+            .with_fast_mode_override(Some(mode)),
+        )),
         None,
         CancellationToken::new(),
     )

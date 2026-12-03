@@ -1277,7 +1277,7 @@ async fn real_request_plugins_rewrite_settings_in_onion_order() {
     let baseline = ExecutionSettings {
         runtime: SettingsValues::new(3, "smart", BTreeMap::new(), None, None)
             .with_request_profiles(profiles("key-default")),
-        fast_mode: FastMode::Disabled,
+        fast_mode: Some(FastMode::Disabled),
         client_limits: RateLimits {
             max_concurrency: 2,
             requests_per_minute: 10,
@@ -1314,7 +1314,7 @@ async fn real_request_plugins_rewrite_settings_in_onion_order() {
                             gateway_core::routing::ClientRoutingScope::all_accounts(),
                         )
                         .with_request_profiles(profiles("key-default"))
-                        .with_fast_mode(baseline.fast_mode),
+                        .with_fast_mode_override(baseline.fast_mode),
                     ),
                     true,
                     baseline.client_limits,

@@ -23,7 +23,7 @@ use std::fmt;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 
-use crate::account::{AccountSelectionPolicy, FastMode};
+use crate::account::AccountSelectionPolicy;
 use crate::operation::{CapabilityRequirements, Feature, OperationKind};
 use crate::validation::{IdentifierError, RoutingError, validate_text};
 
@@ -765,11 +765,6 @@ impl RoutingPlan {
     #[must_use]
     pub fn pricing(&self) -> Arc<crate::metering::PricingOverrides> {
         Arc::clone(&self.pricing)
-    }
-
-    #[must_use]
-    pub fn fast_mode(&self) -> FastMode {
-        self.account_scope.fast_mode()
     }
 
     /// 本次请求冻结的已编译规则，重试不读取新的全局策略

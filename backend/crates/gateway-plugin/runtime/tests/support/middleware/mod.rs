@@ -588,7 +588,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 );
                 if let Some(expected) = configuration.get("expected_fast_source") {
                     let sources = &call.request.head.settings_sources["execution"];
-                    assert_eq!(sources["input"]["fast_mode"], "default");
+                    assert!(sources["input"]["fast_mode"].is_null());
                     assert_eq!(&sources["fast_mode"], expected);
                 }
                 if let Some(settings) = configuration.get("settings") {

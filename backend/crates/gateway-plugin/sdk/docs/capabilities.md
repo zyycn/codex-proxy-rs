@@ -489,7 +489,7 @@ let plugin = PluginBuilder::from_json(manifest_json)?
 
 #### 模型请求与 attempt
 
-`RequestCall.request.head` 包含完整 Client Key 与分组归属。request 中间件改写正文后，OpenAI 在进入 attempt 前应用宿主 Fast 策略；
+`RequestCall.request.head` 包含完整 Client Key 与分组归属。request 中间件改写正文后，OpenAI 按选中账号和上游模型解析宿主 Fast 策略，在进入 attempt 前应用；
 attempt 中间件在此基线上继续改写，终端不再应用 Fast 策略。
 request 与 attempt 阶段通过 `append_header` 添加的请求头会进入上游请求，不适合存放插件内部标记或仅供下游读取的信息。
 OpenAI 与 xAI 的上游 headers 先由账号和画像生成，插件同名字段覆盖基线，同名多值按插件顺序保留；不存在按认证、Cookie 或会话名称划分的保护列表。
@@ -498,7 +498,8 @@ CPR 中间件添加的 HTTP 扩展头在发往 Antigravity 时经过该 Provider
 实际账号租约、凭据版本与计费归属仍记录真实选中事实，不随插件修改 header 名称而伪造
 
 request 阶段 `request.head.settings` 是本次调用的有效设置对象，包含 `runtime`、`fast_mode`、`client_limits` 和 `timeout_ms`。
-`fast_mode` 使用 `default`、`enabled`、`ultrafast`、`disabled` 四个值，具体档位语义见[账号分组](../../../../../docs/api.md#6-账号分组)。
+`fast_mode` 为 `null` 时按选中账号的有效分组解析；显式 `default` 表示跟随客户端，`enabled`、`ultrafast`、`disabled` 覆盖分组策略，具体档位语义见[账号分组](../../../../../docs/api.md#6-账号分组)。
+保留该字段不建立新覆盖，改写为 `null` 恢复按分组解析；其他改写形成当前 Key 的显式覆盖，优先于分组策略。attempt 中间件仍可直接改写正文档位
 `runtime` 使用宿主快照的设置字段，画像已合并 Client Key 设置；可以修改映射、画像、调度、位置及计价等执行参数。
 SDK 仅在对象改变时提交完整替换，`false`、`0`、空映射和合同允许的 `null` 不表示跳过；不做隐式深合并。
 线协议省略 `next.settings` 才表示保留；显式 `null` 仍按完整替换校验，因不符合设置对象合同而拒绝。

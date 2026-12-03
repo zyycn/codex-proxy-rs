@@ -3068,8 +3068,14 @@ impl Provider for ChargedProvider {
         request: ProviderRequest,
         context: AttemptContext,
     ) -> Result<ProviderStream, ProviderError> {
-        self.policies.lock().unwrap().push(context.fast_mode());
         let candidate = request.candidate();
+        self.policies
+            .lock()
+            .unwrap()
+            .push(context.fast_mode_for_account(
+                &ProviderAccountId::new("acct_start").unwrap(),
+                candidate.upstream_model().unwrap().as_str(),
+            ));
         let metadata = ProviderCallMetadata::new(
             candidate.provider().clone(),
             candidate.upstream_model().unwrap().clone(),
@@ -4792,7 +4798,7 @@ fn start_snapshot_with_image_policy(
                 account_scope(&provider, "acct_start")
                     .as_ref()
                     .clone()
-                    .with_fast_mode(fast_mode)
+                    .with_fast_mode_override(Some(fast_mode))
                     .with_image_generation(allow_image_generation),
             ),
             enabled,
@@ -5526,7 +5532,7 @@ fn entry_settings_freeze_authentication_and_rebase_only_explicit_overrides() {
                 .execution_values()
                 .unwrap()
                 .fast_mode,
-            FastMode::Disabled
+            Some(FastMode::Disabled)
         );
         assert_eq!(
             prepared
@@ -5649,7 +5655,7 @@ fn child_settings_recompute_key_scope_without_inheriting_parent_defaults() {
                     account_scope(&provider, "acct_start")
                         .as_ref()
                         .clone()
-                        .with_fast_mode(FastMode::Disabled)
+                        .with_fast_mode_override(Some(FastMode::Disabled))
                         .with_request_profiles(profiles(name)),
                 ),
                 true,
@@ -5688,7 +5694,7 @@ fn child_settings_recompute_key_scope_without_inheriting_parent_defaults() {
         let configuration = RequestSettings::new(snapshots.acquire().unwrap())
             .with_execution(parent.client().policy(), previous.timeout_ms);
         let mut values = previous.clone();
-        values.fast_mode = FastMode::Default;
+        values.fast_mode = Some(FastMode::Default);
         values.client_limits = RateLimits::unlimited();
         values.timeout_ms = Some(90_000);
         let mut runtime = serde_json::to_value(&values.runtime).unwrap();
@@ -5722,7 +5728,7 @@ fn child_settings_recompute_key_scope_without_inheriting_parent_defaults() {
                 Some(actual.clone())
             );
             assert_eq!(actual.client_limits.max_concurrency, expected_limit);
-            assert_eq!(actual.fast_mode, expected_fast);
+            assert_eq!(actual.fast_mode, Some(expected_fast));
             assert_eq!(actual.timeout_ms, expected_timeout);
             let facts = serde_json::to_value(actual.runtime).unwrap();
             assert_eq!(facts["request_profiles"]["openai"]["identity"], profile);

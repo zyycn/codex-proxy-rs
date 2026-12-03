@@ -583,12 +583,19 @@ async fn compile_runtime_snapshot(
         .map(|group| (group.id.clone(), std::mem::take(&mut group.model_access)))
         .collect();
     let account_directory = Arc::new(
-        RuntimeAccountDirectory::new(accounts).with_group_model_access(group_model_access),
+        RuntimeAccountDirectory::new(accounts)
+            .with_group_model_access(group_model_access)
+            .with_group_fast_modes(
+                groups
+                    .values()
+                    .filter(|group| group.enabled && group.fast_mode != FastMode::Default)
+                    .map(|group| (group.id.clone(), group.fast_mode))
+                    .collect(),
+            ),
     );
 
     let mut client_policies = Vec::with_capacity(facts.client_policies.len());
     for policy in facts.client_policies {
-        let mut fast_mode = FastMode::Default;
         let mut allow_image_generation = true;
         let mut allow_subagents = true;
         let account_scope = if policy.group_ids.is_empty() {
@@ -607,8 +614,7 @@ async fn compile_runtime_snapshot(
                 let group = groups
                     .get(&group_id)
                     .ok_or(RuntimeSnapshotCompileError::InvalidData)?;
-                // 停用只影响选号，仍绑定的分组继续贡献请求策略
-                fast_mode = fast_mode.merge(group.fast_mode);
+                // 功能权限仍按 Key 合并，停用分组不解除生图和子代理限制
                 allow_image_generation &= group.allow_image_generation;
                 allow_subagents &= group.allow_subagents;
                 bound_groups.push(RoutingGroupSnapshot::new(
@@ -635,7 +641,6 @@ async fn compile_runtime_snapshot(
                     account_scope
                         .with_image_generation(allow_image_generation)
                         .with_subagents(allow_subagents)
-                        .with_fast_mode(fast_mode)
                         .with_request_profiles(policy.request_profiles),
                 ),
                 true,

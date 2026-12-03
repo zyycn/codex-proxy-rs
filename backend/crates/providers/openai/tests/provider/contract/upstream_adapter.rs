@@ -235,7 +235,13 @@ impl gateway_core::engine::upstream_adapter::UpstreamAdapter for AdapterProbe {
                 Some("chatgpt-acct_provider_contract".as_bytes().to_vec())
             );
             assert!(header("cookie").is_none());
-            assert_eq!(invocation.context.fast_mode(), FastMode::Disabled);
+            assert_eq!(
+                invocation.context.fast_mode_for_account(
+                    invocation.account.account_id(),
+                    invocation.metadata.upstream_model().unwrap().as_str(),
+                ),
+                FastMode::Disabled,
+            );
             let Operation::Generate(generate) = &invocation.operation else {
                 panic!("adapter must receive the original operation kind");
             };
@@ -304,7 +310,6 @@ async fn upstream_adapter_reuses_selected_native_account_inside_attempt_onion_an
             ModelRequestId::new("req_adapter_native").unwrap(),
             ClientApiKeyId::new("key_openai_contract").unwrap(),
         )
-        .with_fast_mode(FastMode::Disabled)
         .with_upstream_adapters(Some(
             gateway_core::engine::upstream_adapter::FrozenUpstreamAdapterPlan::new(
                 Arc::new(AdapterProbe {
@@ -322,8 +327,12 @@ async fn upstream_adapter_reuses_selected_native_account_inside_attempt_onion_an
         NonZeroU32::MIN,
         SystemTime::now() + Duration::from_secs(5),
         account_policy(),
-        AccountAttemptContext::new(BTreeSet::new(), None, None)
-            .with_account_scope(contract_account_scope()),
+        AccountAttemptContext::new(BTreeSet::new(), None, None).with_account_scope(Arc::new(
+            contract_account_scope()
+                .as_ref()
+                .clone()
+                .with_fast_mode_override(Some(FastMode::Disabled)),
+        )),
         None,
         CancellationToken::new(),
     );

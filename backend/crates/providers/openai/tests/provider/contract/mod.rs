@@ -1660,7 +1660,6 @@ pub(super) fn context_with_middleware(
             ModelRequestId::new(request_id).expect("request id"),
             ClientApiKeyId::new("key_openai_contract").expect("client key id"),
         )
-        .with_fast_mode(fast_mode)
         .with_middleware(
             Some(plan),
             Arc::from([]),
@@ -1671,8 +1670,12 @@ pub(super) fn context_with_middleware(
         NonZeroU32::MIN,
         SystemTime::now() + Duration::from_secs(30),
         account_policy(),
-        AccountAttemptContext::new(BTreeSet::new(), None, None)
-            .with_account_scope(contract_account_scope()),
+        AccountAttemptContext::new(BTreeSet::new(), None, None).with_account_scope(Arc::new(
+            contract_account_scope()
+                .as_ref()
+                .clone()
+                .with_fast_mode_override(Some(fast_mode)),
+        )),
         None,
         CancellationToken::new(),
     )
@@ -1696,14 +1699,23 @@ fn context_with_pricing(
     fast_mode: FastMode,
     pricing: gateway_core::metering::PricingOverrides,
 ) -> AttemptContext {
-    context_for_request(
+    AttemptContext::new(
         RequestAttemptContext::new(
             ModelRequestId::new(request_id).expect("request id"),
             ClientApiKeyId::new("key_openai_contract").expect("client key id"),
         )
-        .with_fast_mode(fast_mode)
         .with_pricing(Arc::new(pricing))
         .with_request_location(Some(global_request_location())),
+        NonZeroU32::MIN,
+        SystemTime::now() + Duration::from_secs(30),
+        account_policy(),
+        AccountAttemptContext::new(BTreeSet::new(), None, None).with_account_scope(Arc::new(
+            contract_account_scope()
+                .as_ref()
+                .clone()
+                .with_fast_mode_override(Some(fast_mode)),
+        )),
+        None,
         cancellation,
     )
 }
@@ -8714,6 +8726,77 @@ async fn responses_should_observe_and_bill_the_outbound_service_tier_on_both_tra
             let original = operation.clone();
             let provider = provider_with_catalog_and_base_url(&store, base_url).await;
             let catalog = provider.query_model_capabilities().await.unwrap();
+            let groups: Vec<_> = (1..=2)
+                .map(|id| {
+                    gateway_core::routing::AccountGroupId::new(format!("grp_{id:032x}")).unwrap()
+                })
+                .collect();
+            let provider_kind = ProviderKind::new("openai").unwrap();
+            // 同一个 Key 绑定两个互不相交的账号组，另一个组不能改写本次账号的档位
+            let scope = Arc::new(FrozenAccountScope::new(
+                Arc::new(
+                    RuntimeAccountDirectory::new(
+                        ["acct_provider_contract", other]
+                            .into_iter()
+                            .zip(&groups)
+                            .map(|(id, group)| {
+                                (
+                                    ProviderAccountId::new(id).unwrap(),
+                                    RuntimeAccount::new(
+                                        provider_kind.clone(),
+                                        [group.clone()].into(),
+                                    ),
+                                )
+                            })
+                            .collect(),
+                    )
+                    .with_group_fast_modes(
+                        [
+                            (groups[0].clone(), fast_mode),
+                            (
+                                groups[1].clone(),
+                                if fast_mode == FastMode::Disabled {
+                                    FastMode::Enabled
+                                } else {
+                                    FastMode::Disabled
+                                },
+                            ),
+                        ]
+                        .into(),
+                    ),
+                ),
+                ClientRoutingScope::restricted(
+                    groups
+                        .iter()
+                        .map(|id| {
+                            gateway_core::routing::RoutingGroupSnapshot::new(
+                                id.clone(),
+                                id.to_string(),
+                            )
+                        })
+                        .collect(),
+                    groups.into_iter().collect(),
+                    [provider_kind].into(),
+                )
+                .unwrap(),
+            ));
+            let context = AttemptContext::new(
+                RequestAttemptContext::new(
+                    ModelRequestId::new("req_service_tier").unwrap(),
+                    ClientApiKeyId::new("key_openai_contract").unwrap(),
+                ),
+                NonZeroU32::MIN,
+                SystemTime::now() + Duration::from_secs(30),
+                account_policy(),
+                AccountAttemptContext::new(
+                    BTreeSet::new(),
+                    Some(ProviderAccountId::new("acct_provider_contract").unwrap()),
+                    None,
+                )
+                .with_account_scope(scope),
+                None,
+                CancellationToken::new(),
+            );
             let mut stream = provider
                 .execute(
                     planned_request_with_presentation(
@@ -8722,11 +8805,7 @@ async fn responses_should_observe_and_bill_the_outbound_service_tier_on_both_tra
                         "gpt-5.4",
                         catalog[0].presentation().cloned(),
                     ),
-                    context_with_fast_policy(
-                        "req_service_tier",
-                        CancellationToken::new(),
-                        fast_mode,
-                    ),
+                    context,
                 )
                 .await
                 .expect("provider stream");
@@ -13327,8 +13406,7 @@ async fn fast_policy_changes_preserve_the_websocket_continuation_and_meter_each_
             RequestAttemptContext::new(
                 ModelRequestId::new(format!("req_fast_turn_{index}")).unwrap(),
                 key,
-            )
-            .with_fast_mode(fast_mode),
+            ),
             NonZeroU32::new(1).unwrap(),
             SystemTime::now() + Duration::from_secs(30),
             account_policy(),
@@ -13337,7 +13415,12 @@ async fn fast_policy_changes_preserve_the_websocket_continuation_and_meter_each_
                 None,
                 Some(ProviderAccountStateOwner::new(provider_kind, account)),
             )
-            .with_account_scope(contract_account_scope()),
+            .with_account_scope(Arc::new(
+                contract_account_scope()
+                    .as_ref()
+                    .clone()
+                    .with_fast_mode_override(Some(fast_mode)),
+            )),
             binding,
             CancellationToken::new(),
         )

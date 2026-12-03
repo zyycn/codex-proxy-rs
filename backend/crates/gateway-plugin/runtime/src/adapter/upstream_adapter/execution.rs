@@ -248,21 +248,21 @@ impl Execution {
                 request_body_limit,
             )
             .map_err(|error| fault_error(error, UpstreamSendState::NotSent))?;
+        let upstream_model = invocation.metadata.upstream_model().ok_or_else(invalid)?;
         let request = UpstreamAdapterRequest {
             adapter_id: declaration.id.clone(),
             provider: declaration.provider,
-            upstream_model: invocation
-                .metadata
-                .upstream_model()
-                .ok_or_else(invalid)?
-                .as_str()
-                .to_owned(),
+            upstream_model: upstream_model.as_str().to_owned(),
             client_key_id: invocation.context.client_api_key_ref().as_str().to_owned(),
             account_id: invocation.account.account_id().as_str().to_owned(),
             credential_revision: invocation.account.credential_revision().get(),
             protocol: invocation.operation.protocol().to_owned(),
             client_transport: invocation.context.client_transport().as_str().to_owned(),
-            fast_mode: invocation.context.fast_mode().as_str().to_owned(),
+            fast_mode: invocation
+                .context
+                .fast_mode_for_account(invocation.account.account_id(), upstream_model.as_str())
+                .as_str()
+                .to_owned(),
             request_elapsed_ms: u64::try_from(
                 invocation.context.timing_started_at().elapsed().as_millis(),
             )
