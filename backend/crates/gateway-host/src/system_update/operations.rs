@@ -37,6 +37,7 @@ const MAX_OFFICIAL_PLUGIN_MANIFEST_SIZE: u64 = 256 * 1024;
 /// gateway-admin 消费的真实进程/文件系统操作实现
 #[derive(Clone)]
 pub struct ProcessSystemOperations {
+    instance_id: String,
     cancellation: CancellationToken,
     events: Arc<UpdateEvents>,
     config: Arc<SystemUpdateConfig>,
@@ -62,6 +63,7 @@ impl ProcessSystemOperations {
             ReleaseFiles::installed(&config)
         }));
         Self {
+            instance_id: uuid::Uuid::new_v4().to_string(),
             cancellation,
             events: Arc::new(UpdateEvents::default()),
             config: Arc::new(config),
@@ -350,6 +352,8 @@ impl SystemOperations for ProcessSystemOperations {
             .await;
         Ok(SystemVersion {
             version: self.config.version.clone(),
+            instance_id: self.instance_id.clone(),
+            restart_supported: self.config.self_restart_enabled,
             git_sha: self.config.git_sha.clone(),
             build_time: self.config.build_time.clone(),
             deployment_mode: self.config.deployment_mode.clone(),

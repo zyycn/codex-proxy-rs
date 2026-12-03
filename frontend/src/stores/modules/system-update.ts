@@ -107,10 +107,8 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
   })
 
   const needRestart = computed(() => Boolean(updateStatus.value?.needRestart))
-  const canRestart = computed(() => statusAvailable.value && needRestart.value && !updating.value && !restarting.value)
-  const restartTargetVersion = computed(() => needRestart.value
-    ? normalizeSystemVersion(updateStatus.value?.currentVersion)
-    : '')
+  const canRestart = computed(() => Boolean(version.value?.restartSupported)
+    && statusAvailable.value && !UPDATE_BUSY_PHASES.has(phaseKind.value))
   const selectedChannel = computed(() => policy.value?.channel ?? 'stable')
   const availableChannels = computed(() => policy.value?.availableChannels ?? [])
   const canChangeChannel = computed(() => availableChannels.value.length > 1
@@ -338,6 +336,7 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
     setPhase({ kind: 'loading' })
     loadSystemPromise = (async () => {
       await Promise.all([
+        loadVersion(),
         refreshUpdateStatus(),
         loadDetail(refresh, generation),
       ])
@@ -463,14 +462,15 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
     }
   }
 
-  async function waitForServiceAndReload() {
-    const expectedVersion = restartTargetVersion.value
+  async function waitForServiceAndReload(expectedVersion: string, previousInstanceId: string) {
     const deadline = Date.now() + restartReadyTimeoutMs
 
     while (Date.now() < deadline) {
       try {
         const readyVersion = await getSystemVersion({ timeout: restartProbeTimeoutMs, silent: true })
-        if (normalizeSystemVersion(readyVersion.version) === expectedVersion) {
+        // 同版本重启时，旧实例仍可能响应探测，必须等到新实例接管
+        if (readyVersion.instanceId !== previousInstanceId
+          && normalizeSystemVersion(readyVersion.version) === expectedVersion) {
           window.location.reload()
           return
         }
@@ -490,15 +490,8 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
   }
 
   async function restartNow(confirmation: SystemRestartPlan) {
-    if (restarting.value)
+    if (!canRestart.value)
       return
-
-    if (!restartTargetVersion.value) {
-      const error = new Error(t('systemUpdate.errors.activationTargetMissing'))
-      updateError.value = error.message
-      setPhase({ kind: 'failed' })
-      throw error
-    }
 
     statusGeneration += 1
     statusPoll.pause()
@@ -507,18 +500,28 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
     disconnectUpdateEvents()
 
     try {
-      // 进程可能在返回响应前退出，由下面的目标版本探测判定是否完成。
-      await restartSystem({ confirmation }, { silent: true })
+      // 提交前重新读取实例，避免页面缓存把此前发生的外部重启误判为本次完成
+      const runningVersion = await getSystemVersion({ timeout: restartProbeTimeoutMs, silent: true })
+      const expectedVersion = normalizeSystemVersion(confirmation.targetVersion ?? runningVersion.version)
+      if (!expectedVersion)
+        throw new Error(t('systemUpdate.errors.activationTargetMissing'))
+
+      try {
+        await restartSystem({ confirmation }, { silent: true })
+      }
+      catch (error: unknown) {
+        // 仅在响应因进程退出而丢失时继续探测，不重试重启请求
+        if (!(error instanceof ApiError) || error.status > 0)
+          throw error
+      }
+
+      await waitForServiceAndReload(expectedVersion, runningVersion.instanceId)
     }
     catch (error: unknown) {
-      if (error instanceof ApiError && error.status > 0) {
-        setPhase({ kind: 'failed' })
-        updateError.value = errorMessage(error)
-        throw error
-      }
+      setPhase({ kind: 'failed' })
+      updateError.value = errorMessage(error)
+      throw error
     }
-
-    await waitForServiceAndReload()
   }
 
   return {
@@ -531,7 +534,6 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
     selectedChannel,
     availableChannels,
     canChangeChannel,
-    restartTargetVersion,
     updating,
     restarting,
     updateError,

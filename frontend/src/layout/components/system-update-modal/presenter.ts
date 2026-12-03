@@ -26,9 +26,6 @@ export function resolveSystemUpdatePresentation(input: SystemUpdatePresentationI
       : input.updateStreamError
         ? t('systemUpdate.logs.disconnectedState')
         : t('systemUpdate.logs.waiting'),
-    restartButtonLabel: input.restarting
-      ? t('systemUpdate.status.restarting')
-      : t('systemUpdate.actions.restart'),
   }
 }
 

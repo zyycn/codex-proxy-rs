@@ -142,6 +142,8 @@ async fn restart_should_request_process_restart_inside_docker() {
     config.deployment_mode = "docker".to_owned();
     let shutdown = CancellationToken::new();
     let service = ProcessSystemOperations::new(shutdown.clone(), config);
+    assert!(!service.update_status().await.expect("status").need_restart);
+    assert!(service.version().await.expect("version").restart_supported);
     service
         .restart(Arc::new(AllowingUpdatePreflight))
         .await
@@ -150,6 +152,48 @@ async fn restart_should_request_process_restart_inside_docker() {
     tokio::time::timeout(Duration::from_secs(2), shutdown.cancelled())
         .await
         .expect("shutdown requested");
+}
+
+#[tokio::test]
+async fn version_should_distinguish_same_version_service_instances() {
+    let fixture = Fixture::new();
+    let config = fixture.config("http://127.0.0.1:1/repos");
+    let service = ProcessSystemOperations::new(CancellationToken::new(), config.clone());
+    let version = service.version().await.expect("version");
+    assert!(!version.instance_id.is_empty());
+    assert_eq!(
+        service
+            .clone()
+            .version()
+            .await
+            .expect("same instance")
+            .instance_id,
+        version.instance_id
+    );
+
+    let replacement = ProcessSystemOperations::new(CancellationToken::new(), config);
+    let restarted = replacement.version().await.expect("new instance");
+    assert_eq!(restarted.version, version.version);
+    assert_ne!(restarted.instance_id, version.instance_id);
+}
+
+#[tokio::test]
+async fn version_should_report_restart_disabled_when_host_rejects_it() {
+    let fixture = Fixture::new();
+    let mut config = fixture.config("http://127.0.0.1:1/repos");
+    config.self_restart_enabled = false;
+    let shutdown = CancellationToken::new();
+    let service = ProcessSystemOperations::new(shutdown.clone(), config);
+    assert!(!service.version().await.expect("version").restart_supported);
+    assert_eq!(
+        service
+            .restart(Arc::new(AllowingUpdatePreflight))
+            .await
+            .expect_err("restart disabled")
+            .kind(),
+        SystemOperationErrorKind::Conflict
+    );
+    assert!(!shutdown.is_cancelled());
 }
 
 #[tokio::test(start_paused = true)]

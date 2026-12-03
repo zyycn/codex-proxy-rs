@@ -91,6 +91,8 @@ impl SystemOperations for VersionSystem {
     async fn version(&self) -> Result<SystemVersion, SystemOperationError> {
         Ok(SystemVersion {
             version: "3.7.0".to_owned(),
+            instance_id: "test-instance".to_owned(),
+            restart_supported: true,
             git_sha: "internal-revision".to_owned(),
             build_time: "internal-build-time".to_owned(),
             deployment_mode: "binary".to_owned(),

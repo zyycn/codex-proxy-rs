@@ -37,7 +37,7 @@
       "unconfirmed": "尚未確認更新任務，請檢查狀態後重試",
       "updateFailed": "更新失敗",
       "startTimeout": "服務未在預期時間內啓動 v{version}",
-      "activationTargetMissing": "缺少待生效的目標版本"
+      "activationTargetMissing": "無法確定重啓目標版本"
     },
     "title": "系統更新",
     "description": "檢查版本、查看發佈說明並執行在線更新",
@@ -65,11 +65,10 @@
     "actions": {
       "check": "檢查更新",
       "install": "下載更新",
-      "continueRestart": "繼續重啓",
-      "restart": "立即重啓"
+      "continueRestart": "確認重啓",
+      "restart": "重啓服務"
     },
     "plugins": {
-      "title": "插件兼容性提醒",
       "description": "重新啟動後，不相容插件將維持未啟動",
       "incompatible": "不兼容插件",
       "requestErrorHelp": "設定與資料保留，可在插件頁嘗試啟動"
@@ -98,6 +97,12 @@
       "docker": "Docker",
       "binary": "二進制",
       "source": "源碼運行"
+    },
+    "restart": {
+      "title": "重啓服務？",
+      "description": "重啓期間服務不可用",
+      "unsupported": "當前部署未啓用在線重啓",
+      "requestImpact": "正在進行的請求會中斷，服務恢復後頁面將自動重新整理"
     }
   }
 }

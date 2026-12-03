@@ -27,6 +27,8 @@ impl SystemOperations for RecordingSystemOperations {
         }
         Ok(SystemVersion {
             version: "1.0.0".to_owned(),
+            instance_id: "test-instance".to_owned(),
+            restart_supported: false,
             git_sha: "unknown".to_owned(),
             build_time: "unknown".to_owned(),
             deployment_mode: "source".to_owned(),
