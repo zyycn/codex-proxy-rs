@@ -1,16 +1,20 @@
 //! 缓存恢复保留事实时间，制品、目标或缓存变化不能借用旧核验结果
 
 use crate::{
-    profile::{ReleaseService, Selection, artifact::Release, verification::VerificationCache},
+    profile::{
+        ClientProfile, ReleaseService, Selection, artifact::Release, dashboard, default_profile,
+        verification::VerificationCache,
+    },
     support::profile::cache,
 };
+use gateway_admin::model::observability::DesktopReleaseStatus;
 use gateway_core::{provider_ports::ProviderArtifactProfile, routing::ProviderKind};
 use std::sync::atomic::Ordering;
 
 fn provider() -> ProviderKind {
     ProviderKind::new("antigravity").unwrap()
 }
-fn release(server: &wiremock::MockServer, version: &str) -> Release {
+fn fixture_release(server: &wiremock::MockServer, version: &str) -> Release {
     Release {
         version: version.into(),
         build: Some("123".into()),
@@ -26,7 +30,7 @@ async fn cache_restore_and_renewal_preserve_verification_without_downloading_aga
     let service = VerificationCache::new(provider(), cache.clone());
     let client = reqwest::Client::new();
     let target = Selection::default().target();
-    let release = release(&server, "2.35.1");
+    let release = fixture_release(&server, "2.35.1");
     let first = service
         .verify(&client, target, &release, None)
         .await
@@ -39,31 +43,87 @@ async fn cache_restore_and_renewal_preserve_verification_without_downloading_aga
     assert_eq!(same.verified_at, first.verified_at);
     assert_eq!(cache.writes.load(Ordering::SeqCst), 1);
     let restarted = VerificationCache::new(provider(), cache.clone());
-    let restored = restarted
-        .verify(&client, target, &release, None)
-        .await
-        .unwrap();
+    let restored = restarted.load(target).await.unwrap().unwrap();
     assert_eq!(restored.verified_at, first.verified_at);
-    assert_eq!(cache.writes.load(Ordering::SeqCst), 2);
+    assert_eq!(first.changelist, 1_234_567_890);
+    assert_eq!(restored.changelist, first.changelist);
+    assert_eq!(cache.writes.load(Ordering::SeqCst), 1);
     assert_eq!(server.received_requests().await.unwrap().len(), requests);
 
-    let releases = ReleaseService::new(cache).unwrap();
-    releases.publish(target, Some(release.clone()));
-    releases.update().await.unwrap();
+    let releases = ReleaseService::new(cache.clone()).unwrap();
+    releases.restore().await;
+    let restored = dashboard(&Selection::default(), &releases);
+    assert_eq!(restored.version, release.version);
+    assert!(restored.user_agent.contains("cl=1234567890"));
+    assert_eq!(restored.verified_at, Some(first.verified_at));
     assert_eq!(
-        crate::profile::dashboard(&Selection::default(), &releases).verified_at,
+        restored.release.unwrap().status,
+        DesktopReleaseStatus::Unchecked
+    );
+    releases.observe(target, Some(release));
+    releases.update().await.unwrap();
+    assert_eq!(cache.writes.load(Ordering::SeqCst), 2);
+    assert_eq!(server.received_requests().await.unwrap().len(), requests);
+    assert_eq!(
+        dashboard(&Selection::default(), &releases).verified_at,
         Some(first.verified_at)
     );
-    let new_release = Release {
-        version: "2.36.0".into(),
-        ..release
-    };
-    releases.publish(target, Some(new_release));
+}
+
+#[tokio::test]
+async fn latest_profile_switches_version_and_changelist_only_after_verified_publication() {
+    let old_server = super::archive::serve(super::artifact::desktop_zip("2.35.1"), "").await;
+    let new_server = super::archive::serve(
+        super::artifact::desktop_zip_with_changelist("2.36.0", 2_345_678_901),
+        "",
+    )
+    .await;
+    let cache = cache();
+    let service = VerificationCache::new(provider(), cache.clone());
+    let target = Selection::default().target();
+    let client = reqwest::Client::new();
+    let old = service
+        .verify(
+            &client,
+            target,
+            &fixture_release(&old_server, "2.35.1"),
+            None,
+        )
+        .await
+        .unwrap();
+    let new_release = fixture_release(&new_server, "2.36.0");
+    let releases = ReleaseService::new(cache.clone()).unwrap();
+    releases.restore().await;
+    let before = dashboard(&Selection::default(), &releases);
+    let frozen = default_profile(&releases).frozen();
+    releases.observe(target, Some(new_release.clone()));
+    let pending = dashboard(&Selection::default(), &releases);
+    assert_eq!(pending.user_agent, before.user_agent);
+    let observation = pending.release.unwrap();
+    assert_eq!(observation.status, DesktopReleaseStatus::UpdateAvailable);
+    assert_eq!(observation.latest_version.as_deref(), Some("2.36.0"));
+
+    cache.fail.store(true, Ordering::SeqCst);
     assert!(releases.update().await.is_err());
-    assert!(
-        crate::profile::dashboard(&Selection::default(), &releases)
-            .verified_at
-            .is_none()
+    let failed = dashboard(&Selection::default(), &releases);
+    assert_eq!(failed.user_agent, before.user_agent);
+    assert_eq!(failed.verified_at, Some(old.verified_at));
+    assert_eq!(failed.release.unwrap().status, DesktopReleaseStatus::Failed);
+
+    cache.fail.store(false, Ordering::SeqCst);
+    let new = service
+        .verify(&client, target, &new_release, Some(&old))
+        .await
+        .unwrap();
+    releases.update().await.unwrap();
+    let after = dashboard(&Selection::default(), &releases);
+    assert_eq!(after.version, new_release.version);
+    assert!(after.user_agent.contains("cl=2345678901"));
+    assert_eq!(after.verified_at, Some(new.verified_at));
+    assert_eq!(after.release.unwrap().status, DesktopReleaseStatus::Current);
+    assert_eq!(
+        ClientProfile::from_frozen(&frozen).unwrap().user_agent(),
+        before.user_agent
     );
 }
 
@@ -74,7 +134,7 @@ async fn changed_artifact_or_target_and_failed_cache_do_not_publish_verification
     let service = VerificationCache::new(provider(), cache.clone());
     let client = reqwest::Client::new();
     let target = Selection::default().target();
-    let release = release(&server, "2.35.1");
+    let release = fixture_release(&server, "2.35.1");
     service
         .verify(&client, target, &release, None)
         .await
@@ -132,7 +192,7 @@ async fn version_disagreement_leaves_the_previous_cache_intact() {
     let service = VerificationCache::new(provider(), cache.clone());
     let client = reqwest::Client::new();
     let target = Selection::default().target();
-    let release = release(&server, "2.35.1");
+    let release = fixture_release(&server, "2.35.1");
     let first = service
         .verify(&client, target, &release, None)
         .await

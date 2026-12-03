@@ -23,9 +23,7 @@ async fn oauth_refresh_and_native_generate_preserve_grant_profile_and_wire_paylo
     let (origin, access_token) = refreshed_credential(&server).await;
     let profile =
         profile::default_profile(&ReleaseService::new(crate::support::profile::cache()).unwrap());
-    // 官方 macOS arm64 Desktop 2.34.0 在默认参数下实际发送的已认证请求头
-    let user_agent =
-        "antigravity/hub/2.34.0 (aidev_client; os_type=darwin; arch=arm64; cl=1026637980)";
+    let user_agent = "antigravity/hub/2.37.0 (aidev_client; os_type=darwin; arch=arm64)";
     let client = CloudCodeClient::new(&origin, None, &profile).unwrap();
     let post = |p| {
         Mock::given(method("POST"))

@@ -22,6 +22,10 @@ pub(super) fn asar(version: &str) -> Vec<u8> {
 }
 
 pub(super) fn executable(target: ReleaseTarget, version: &str) -> Vec<u8> {
+    executable_with_changelist(target, version, 1_234_567_890)
+}
+
+fn executable_with_changelist(target: ReleaseTarget, version: &str, changelist: u64) -> Vec<u8> {
     let mut bytes = vec![0; 65_536];
     let arm = target.arch == Architecture::Arm64;
     match target.platform {
@@ -45,10 +49,17 @@ pub(super) fn executable(target: ReleaseTarget, version: &str) -> Vec<u8> {
     }
     // 把版本放在扫描块边界上，覆盖跨块字符串识别
     bytes.extend_from_slice(format!("{version}\n\0").as_bytes());
+    bytes.extend_from_slice(
+        format!("googlefile:/google_src/files/{changelist}/depot/google3\0").as_bytes(),
+    );
     bytes
 }
 
 pub(super) fn desktop_zip(version: &str) -> Vec<u8> {
+    desktop_zip_with_changelist(version, 1_234_567_890)
+}
+
+pub(super) fn desktop_zip_with_changelist(version: &str, changelist: u64) -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
@@ -60,6 +71,17 @@ pub(super) fn desktop_zip(version: &str) -> Vec<u8> {
     zip.write_all(&executable(
         crate::profile::Selection::default().target(),
         version,
+    ))
+    .unwrap();
+    zip.start_file(
+        "Antigravity.app/Contents/Resources/bin/language_server",
+        options,
+    )
+    .unwrap();
+    zip.write_all(&executable_with_changelist(
+        crate::profile::Selection::default().target(),
+        version,
+        changelist,
     ))
     .unwrap();
     zip.finish().unwrap().into_inner()
@@ -91,8 +113,8 @@ fn cli_binary_requires_target_architecture_and_exact_embedded_version() {
                 arch,
             };
             let binary = executable(target, "1.5.16");
-            assert!(artifact::verify_binary(binary.as_slice(), target, "1.5.16").is_ok());
-            assert!(artifact::verify_binary(binary.as_slice(), target, "1.5.15").is_err());
+            assert!(artifact::verify_binary(binary.as_slice(), target, Some("1.5.16")).is_ok());
+            assert!(artifact::verify_binary(binary.as_slice(), target, Some("1.5.15")).is_err());
             let other = ReleaseTarget {
                 arch: if arch == Architecture::Arm64 {
                     Architecture::Amd64
@@ -101,23 +123,38 @@ fn cli_binary_requires_target_architecture_and_exact_embedded_version() {
                 },
                 ..target
             };
-            assert!(artifact::verify_binary(binary.as_slice(), other, "1.5.16").is_err());
+            assert!(artifact::verify_binary(binary.as_slice(), other, Some("1.5.16")).is_err());
         }
     }
 }
 
 #[test]
-fn windows_resource_requires_consistent_file_and_product_versions() {
-    let mut resource = b"\xbd\x04\xef\xfe\0\0\x01\0".to_vec();
-    for word in [2u32 << 16 | 35, 1 << 16, 2 << 16 | 35, 1 << 16] {
-        resource.extend(word.to_le_bytes());
+fn binary_changelist_requires_one_valid_source_root_and_survives_chunk_boundaries() {
+    let target = crate::profile::Selection::default().target();
+    let mut binary = executable(target, "9.8.7");
+    let marker = b"googlefile:/google_src/files/1234567890/depot/google3\0";
+    binary.truncate(binary.len() - marker.len());
+    assert!(artifact::verify_binary(binary.as_slice(), target, Some("9.8.7")).is_err());
+    for split in 1..marker.len() {
+        let mut bytes = binary.clone();
+        bytes.resize(1024 + 2 * 65536 - split, 0);
+        bytes.extend_from_slice(marker);
+        bytes.extend_from_slice(marker);
+        assert_eq!(
+            artifact::verify_binary(bytes.as_slice(), target, Some("9.8.7")).unwrap(),
+            1_234_567_890
+        );
     }
-    assert!(artifact::windows_version(&resource, "2.35.1").is_ok());
-    resource[4..8].fill(0);
-    assert!(artifact::windows_version(&resource, "2.35.1").is_ok());
-    assert!(artifact::windows_version(&resource, "2.35.2").is_err());
-    resource[16] ^= 1;
-    assert!(artifact::windows_version(&resource, "2.35.1").is_err());
+    for value in ["0", "18446744073709551616", "", "not-a-number"] {
+        let mut bytes = binary.clone();
+        bytes.extend_from_slice(
+            format!("googlefile:/google_src/files/{value}/depot/google3\0").as_bytes(),
+        );
+        assert!(artifact::verify_binary(bytes.as_slice(), target, Some("9.8.7")).is_err());
+    }
+    binary.extend_from_slice(marker);
+    binary.extend_from_slice(b"googlefile:/google_src/files/9876543210/depot/google3\0");
+    assert!(artifact::verify_binary(binary.as_slice(), target, Some("9.8.7")).is_err());
 }
 
 #[test]
@@ -132,7 +169,13 @@ fn tar_requires_both_package_and_executable_and_rejects_wrong_version() {
             Vec::new(),
             flate2::Compression::fast(),
         ));
-        let mut files = vec![("Antigravity/resources/app.asar", asar("2.35.1"))];
+        let mut files = vec![
+            ("Antigravity/resources/app.asar", asar("2.35.1")),
+            (
+                "Antigravity/resources/bin/language_server",
+                executable(target, "2.35.1"),
+            ),
+        ];
         if include_executable {
             files.push(("Antigravity/antigravity", executable(target, "2.35.1")));
         }

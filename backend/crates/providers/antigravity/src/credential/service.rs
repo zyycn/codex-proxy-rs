@@ -304,6 +304,7 @@ impl CredentialService {
             Ok(grant) => grant,
         };
         self.rotation(&current.account, grant, guards)
+            .map(PreparedCredentialRotation::preserving_credential_state)
     }
 
     pub(super) fn rotation(

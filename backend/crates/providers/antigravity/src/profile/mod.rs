@@ -2,6 +2,7 @@
 
 pub(crate) mod archive;
 pub(crate) mod artifact;
+pub(crate) mod installer;
 pub(crate) mod release;
 pub(crate) mod selection;
 pub(crate) mod verification;
@@ -17,17 +18,9 @@ pub(crate) fn resolve(
     releases: &ReleaseService,
 ) -> Result<ClientProfile, ProviderAdminError> {
     let selection = Selection::parse(configuration)?;
-    Ok(selection.resolve(
-        releases
-            .snapshot(selection.target())
-            .version(selection.client),
-    ))
+    Ok(releases.snapshot(selection.target()).profile(&selection))
 }
 pub(crate) fn default_profile(releases: &ReleaseService) -> ClientProfile {
     let selection = Selection::default();
-    selection.resolve(
-        releases
-            .snapshot(selection.target())
-            .version(selection.client),
-    )
+    releases.snapshot(selection.target()).profile(&selection)
 }

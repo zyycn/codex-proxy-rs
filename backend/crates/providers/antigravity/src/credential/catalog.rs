@@ -308,6 +308,18 @@ impl CatalogService {
                 }
             }
         }
+        if !refresh
+            && matches!(
+                current.account.credential_state(),
+                gateway_core::account::CredentialState::Invalid
+                    | gateway_core::account::CredentialState::Banned
+            )
+        {
+            return Ok(ProviderModels {
+                models: Vec::new(),
+                observed_at: None,
+            });
+        }
         if current.account.authentication_kind() == super::api_key::API_KEY {
             let material = super::api_key::ApiKeyMaterial::load(&current)?;
             let client = crate::transport::GenAiClient::new(
@@ -316,7 +328,12 @@ impl CatalogService {
             )
             .map_err(|e| error(AdminKind::Unavailable).with_source(e))?;
             let observed_at = SystemTime::now();
-            let catalog = client.catalog(&material.api_key).await.map_err(|e| {
+            let result = client.catalog(&material.api_key).await;
+            if let Err(failure) = &result {
+                super::record_account_failure(self.accounts.as_ref(), &current.account, failure)
+                    .await;
+            }
+            let catalog = result.map_err(|e| {
                 error(AdminKind::Unavailable)
                     .with_public_message("GenAI 模型目录查询失败")
                     .with_source(e)
@@ -333,15 +350,16 @@ impl CatalogService {
         let client = CloudCodeClient::new(&self.origin, current.account.outbound_proxy(), &profile)
             .map_err(|e| error(AdminKind::Unavailable).with_source(e))?;
         let observed_at = SystemTime::now();
-        let catalog = client
-            .catalog(&material.access_token)
-            .await
-            .map_err(|e| match e.kind() {
-                Kind::Unauthorized => error(AdminKind::CredentialRefreshRequired).with_source(e),
-                _ => error(AdminKind::Unavailable)
-                    .with_public_message("Antigravity 项目或模型目录查询失败")
-                    .with_source(e),
-            })?;
+        let result = client.catalog(&material.access_token).await;
+        if let Err(error) = &result {
+            super::record_account_failure(self.accounts.as_ref(), &current.account, error).await;
+        }
+        let catalog = result.map_err(|e| match e.kind() {
+            Kind::Unauthorized => error(AdminKind::CredentialRefreshRequired).with_source(e),
+            _ => error(AdminKind::Unavailable)
+                .with_public_message("Antigravity 项目或模型目录查询失败")
+                .with_source(e),
+        })?;
         self.publish(
             &current.account,
             current.account.plan_type().map(str::to_owned),
@@ -476,7 +494,11 @@ impl CatalogService {
             .await
             .map_err(|e| WorkerTaskError::safe("读取 Antigravity 账号失败").with_source(e))?;
         due.retain(|account| {
-            matches!(account.authentication_kind(), "oauth" | "api_key")
+            !matches!(
+                account.credential_state(),
+                gateway_core::account::CredentialState::Invalid
+                    | gateway_core::account::CredentialState::Banned
+            ) && matches!(account.authentication_kind(), "oauth" | "api_key")
                 && observations.get(account.id()).is_none_or(|observation| {
                     observation.revision != account.revision()
                         || observation.observed_at.elapsed().unwrap_or_default()

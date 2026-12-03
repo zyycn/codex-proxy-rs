@@ -169,7 +169,7 @@ async fn quota_and_catalog_refresh_use_current_global_identity() {
     upstream(&server, json!(0.5), Duration::ZERO).await;
     let f = Fixture::new(&server.uri());
     let account = f.store.primary().loaded.lock().unwrap().account.clone();
-    for (version, changelist) in [("1.5.14", ""), ("1.5.15", "; cl=1027820220")] {
+    for (version, changelist) in [("9.8.7", ""), ("1.5.23", "")] {
         *f.store.request_profile.lock().unwrap() = Some(crate::profile::object(
             json!({"client":"cli","platform":"linux","versionMode":"fixed","clientVersion":version,"arch":null}),
         ));
@@ -238,7 +238,7 @@ async fn account_and_request_plans_use_the_desktop_description_for_every_tier() 
                 request(false),
                 context(
                     crate::profile::Selection::default()
-                        .resolve("2.34.0")
+                        .resolve("2.34.0", None)
                         .frozen(),
                     CancellationToken::new(),
                 ),
@@ -453,7 +453,7 @@ async fn peer_model_facts_keep_membership_quota_and_revision_separate() {
             crate::support::request(false),
             crate::support::context(
                 crate::profile::Selection::default()
-                    .resolve("2.34.0")
+                    .resolve("2.34.0", None)
                     .frozen(),
                 CancellationToken::new(),
             ),
@@ -539,7 +539,7 @@ async fn google_one_credits_require_opt_in_and_sufficient_balance() {
                     request(false),
                     context(
                         crate::profile::Selection::default()
-                            .resolve("2.34.0")
+                            .resolve("2.34.0", None)
                             .frozen(),
                         CancellationToken::new(),
                     ),

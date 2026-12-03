@@ -4,6 +4,8 @@ pub(crate) mod api_key;
 mod authorization;
 pub(crate) mod catalog;
 mod documents;
+mod failure;
+pub(crate) use failure::record_account_failure;
 mod model_groups;
 pub(crate) mod oauth;
 pub(crate) mod quota;

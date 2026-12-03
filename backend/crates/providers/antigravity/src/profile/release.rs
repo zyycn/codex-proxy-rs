@@ -1,10 +1,12 @@
-//! 按客户端、平台与架构刷新官方发布资料，失败时保留上次成功结果
+//! 跟踪官方发布资料并整组切换已核验画像，更新失败时保留当前画像
 
 pub(crate) use super::artifact::Release;
-use super::selection::{Architecture, ClientKind, Platform, ReleaseTarget, valid_version};
+use super::selection::{
+    Architecture, ClientKind, ClientProfile, Platform, ReleaseTarget, Selection, valid_version,
+};
 use super::verification::{VerificationCache, VerifiedArtifact};
 use crate::ConfigError;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use futures::{StreamExt, future::BoxFuture, stream};
 use gateway_core::task::{ScheduledTask, WorkerCycleContext, WorkerTaskError};
 use gateway_core::{provider_ports::ProviderArtifactProfileCachePort, routing::ProviderKind};
@@ -20,32 +22,49 @@ const DESKTOP_PREFIX: &str = "https://storage.googleapis.com/antigravity-public/
 const CLI_MANIFESTS: &str =
     "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests";
 const MAX_RELEASE_BYTES: usize = 2 * 1024 * 1024;
+const RELEASE_CHECK_INTERVAL: TimeDelta = TimeDelta::hours(1);
 
 #[derive(Clone, Default)]
 pub(crate) struct ReleaseSnapshot {
-    pub(crate) release: Option<Release>,
+    pub(crate) candidate: Option<Release>,
     pub(crate) checked: Option<DateTime<Utc>>,
-    pub(crate) failed: bool,
+    pub(crate) discovery_failed: bool,
+    pub(crate) verification_failed: bool,
     verified: Option<VerifiedArtifact>,
 }
 impl ReleaseSnapshot {
+    pub(crate) fn profile(&self, selection: &Selection) -> ClientProfile {
+        match &self.verified {
+            Some(verified) => {
+                selection.resolve(&verified.release.version, Some(verified.changelist))
+            }
+            None => selection.resolve(selection.client.baseline(), None),
+        }
+    }
     pub(crate) fn verified_at(&self, version: &str) -> Option<DateTime<Utc>> {
         self.verified
             .as_ref()
-            .filter(|verified| {
-                verified.release.version == version
-                    && self.release.as_ref() == Some(&verified.release)
-            })
+            .filter(|verified| verified.release.version == version)
             .map(|v| v.verified_at)
     }
-    pub(crate) fn version(&self, client: ClientKind) -> &str {
-        self.release
-            .as_ref()
-            .map_or(client.baseline().version, |release| {
-                release.version.as_str()
-            })
+    pub(crate) fn pending_verification(&self) -> bool {
+        self.candidate.is_some()
+            && self.candidate.as_ref() != self.verified.as_ref().map(|artifact| &artifact.release)
     }
 }
+
+fn targets(client: ClientKind) -> impl Iterator<Item = ReleaseTarget> {
+    [Platform::Macos, Platform::Linux, Platform::Windows]
+        .into_iter()
+        .flat_map(move |platform| {
+            [Architecture::Arm64, Architecture::Amd64].map(move |arch| ReleaseTarget {
+                client,
+                platform,
+                arch,
+            })
+        })
+}
+
 pub(crate) struct ReleaseService {
     client: reqwest::Client,
     state: RwLock<BTreeMap<ReleaseTarget, ReleaseSnapshot>>,
@@ -85,16 +104,40 @@ impl ReleaseService {
             .cloned()
             .unwrap_or_default()
     }
-    pub(crate) fn publish(&self, target: ReleaseTarget, result: Option<Release>) {
+    pub(crate) async fn restore(&self) {
+        let mut loads = stream::iter(targets(ClientKind::Desktop).chain(targets(ClientKind::Cli)))
+            .map(|target| async move { (target, self.verification.load(target).await) })
+            .buffer_unordered(3);
+        while let Some((target, result)) = loads.next().await {
+            match result {
+                Ok(Some(verified)) => {
+                    self.state
+                        .write()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .entry(target)
+                        .or_default()
+                        .verified = Some(verified);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(?target, %error, "Antigravity release cache could not be restored")
+                }
+            }
+        }
+    }
+    pub(crate) fn observe(&self, target: ReleaseTarget, result: Option<Release>) {
         let mut state = self
             .state
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let entry = state.entry(target).or_default();
         entry.checked = Some(Utc::now());
-        entry.failed = result.is_none();
+        entry.discovery_failed = result.is_none();
         if let Some(release) = result {
-            entry.release = Some(release);
+            if entry.candidate.as_ref() != Some(&release) {
+                entry.verification_failed = false;
+            }
+            entry.candidate = Some(release);
         }
     }
     async fn fetch(&self, url: &str) -> Result<Vec<u8>, WorkerTaskError> {
@@ -124,15 +167,16 @@ impl ReleaseService {
     }
     pub(crate) async fn update(&self) -> Result<(), WorkerTaskError> {
         let due = {
+            let now = Utc::now();
             let state = self
                 .state
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.is_empty()
                 || state.values().any(|s| {
-                    s.failed
+                    s.discovery_failed
                         || s.checked
-                            .is_none_or(|at| (Utc::now() - at).num_seconds() >= 86400)
+                            .is_none_or(|at| now - at >= RELEASE_CHECK_INTERVAL)
                 })
         };
         let mut first_error = if due {
@@ -150,23 +194,31 @@ impl ReleaseService {
         let mut verification = stream::iter(targets)
             .map(|target| async move {
                 let snapshot = self.snapshot(target);
-                let Some(release) = snapshot.release.as_ref() else {
+                let Some(release) = snapshot.candidate.as_ref() else {
                     return Ok(());
                 };
                 let verified = self
                     .verification
                     .verify(&self.client, target, release, snapshot.verified.as_ref())
-                    .await?;
+                    .await;
                 let mut state = self
                     .state
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Some(current) = state.get_mut(&target)
-                    && current.release.as_ref() == Some(&verified.release)
-                {
-                    current.verified = Some(verified);
+                let Some(current) = state
+                    .get_mut(&target)
+                    .filter(|current| current.candidate.as_ref() == Some(release))
+                else {
+                    return Ok(());
+                };
+                current.verification_failed = verified.is_err();
+                match verified {
+                    Ok(verified) => {
+                        current.verified = Some(verified);
+                        Ok(())
+                    }
+                    Err(error) => Err(error),
                 }
-                Ok::<_, WorkerTaskError>(())
             })
             .buffer_unordered(2);
         while let Some(result) = verification.next().await {
@@ -179,39 +231,23 @@ impl ReleaseService {
     async fn refresh(&self) -> Result<(), WorkerTaskError> {
         let page = self.fetch(DOWNLOAD_PAGE).await;
         let mut first_error = None;
-        for platform in [Platform::Macos, Platform::Linux, Platform::Windows] {
-            for arch in [Architecture::Arm64, Architecture::Amd64] {
-                let target = ReleaseTarget {
-                    client: ClientKind::Desktop,
-                    platform,
-                    arch,
-                };
-                let release = page
-                    .as_ref()
-                    .ok()
-                    .and_then(|page| std::str::from_utf8(page).ok())
-                    .and_then(|page| parse_desktop(page, target));
-                if release.is_none() {
-                    first_error = Some(WorkerTaskError::safe(
-                        "无法解析 Antigravity Desktop 发布资料",
-                    ));
-                }
-                self.publish(target, release);
+        for target in targets(ClientKind::Desktop) {
+            let release = page
+                .as_ref()
+                .ok()
+                .and_then(|page| std::str::from_utf8(page).ok())
+                .and_then(|page| parse_desktop(page, target));
+            if release.is_none() {
+                first_error = Some(WorkerTaskError::safe(
+                    "无法解析 Antigravity Desktop 发布资料",
+                ));
             }
+            self.observe(target, release);
         }
         if let Err(error) = page {
             first_error = Some(error);
         }
-        let targets = [Platform::Macos, Platform::Linux, Platform::Windows]
-            .into_iter()
-            .flat_map(|platform| {
-                [Architecture::Arm64, Architecture::Amd64].map(move |arch| ReleaseTarget {
-                    client: ClientKind::Cli,
-                    platform,
-                    arch,
-                })
-            });
-        let mut updates = stream::iter(targets)
+        let mut updates = stream::iter(targets(ClientKind::Cli))
             .map(|target| async move {
                 let url = format!(
                     "{CLI_MANIFESTS}/{}_{}.json",
@@ -222,7 +258,7 @@ impl ReleaseService {
                     .fetch(&url)
                     .await
                     .and_then(|body| parse_cli(&body, target));
-                self.publish(target, result.as_ref().ok().cloned());
+                self.observe(target, result.as_ref().ok().cloned());
                 result
             })
             .buffer_unordered(3);

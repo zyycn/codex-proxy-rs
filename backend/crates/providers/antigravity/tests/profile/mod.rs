@@ -2,6 +2,7 @@
 
 mod archive;
 mod artifact;
+mod installer;
 mod release;
 mod selection;
 mod verification;

@@ -279,7 +279,7 @@ async fn imported_grants_cannot_inherit_missing_or_reduced_scopes() {
 async fn import_resolves_scopes_and_freezes_global_profile_until_the_next_refresh() {
     let (server, credentials, store) = fixture().await;
     *store.request_profile.lock().unwrap() = Some(crate::profile::object(json!({
-        "client":"cli", "platform":"windows", "versionMode":"fixed", "clientVersion":"1.5.15",
+        "client":"cli", "platform":"windows", "versionMode":"fixed", "clientVersion":"1.5.23",
     })));
     let mut response = token_response();
     response.as_object_mut().unwrap().remove("scope");
@@ -325,7 +325,7 @@ async fn import_resolves_scopes_and_freezes_global_profile_until_the_next_refres
     for request in requests {
         assert_eq!(
             request.headers["user-agent"],
-            "antigravity/cli/1.5.15 (aidev_client; os_type=windows; arch=amd64; cl=1027820220; auth_method=consumer)"
+            "antigravity/cli/1.5.23 (aidev_client; os_type=windows; arch=amd64; auth_method=consumer)"
         );
     }
     server.verify().await;

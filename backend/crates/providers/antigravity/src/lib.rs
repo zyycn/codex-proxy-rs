@@ -15,11 +15,12 @@ use std::sync::Arc;
 #[error("Antigravity Provider 初始化失败")]
 pub struct ConfigError;
 
-pub fn initialize(ports: ProviderStorePorts) -> Result<ProviderBundle, ConfigError> {
+pub async fn initialize(ports: ProviderStorePorts) -> Result<ProviderBundle, ConfigError> {
     let kind = ProviderKind::new("antigravity").map_err(|_| ConfigError)?;
     let oauth = Arc::new(credential::GoogleOAuth::for_provider()?);
     let origin = oauth.resource_origin().clone();
     let release = Arc::new(profile::ReleaseService::new(ports.artifact_profiles())?);
+    release.restore().await;
     let credentials = Arc::new(credential::CredentialService::new(
         kind.clone(),
         &ports,

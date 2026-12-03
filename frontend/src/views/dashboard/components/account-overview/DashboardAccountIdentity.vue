@@ -52,7 +52,7 @@ const avatarToneClass = computed(() =>
         <strong class="min-w-0 truncate text-z leading-[1.15] font-heavy text-z-text">
           {{ displayTitle }}
         </strong>
-        <AccountPlanBadge :upstream="account.upstream" :authentication-kind="account.authenticationKind" :plan-type="account.planType" :plan-type-display="account.planTypeDisplay" size="xs" />
+        <AccountPlanBadge wrap size="xs" class="max-w-2/3! shrink-0" :upstream="account.upstream" :authentication-kind="account.authenticationKind" :plan-type="account.planType" :plan-type-display="account.planTypeDisplay" />
       </span>
       <span
         v-if="secondaryText"

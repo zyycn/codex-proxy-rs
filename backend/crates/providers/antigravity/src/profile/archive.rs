@@ -20,12 +20,12 @@ impl Drop for ParseGuard {
     }
 }
 
-pub(crate) struct CancellableFile {
-    file: std::fs::File,
+pub(crate) struct CancellableFile<R = std::fs::File> {
+    file: R,
     cancellation: CancellationToken,
 }
-impl CancellableFile {
-    pub(crate) fn new(file: std::fs::File) -> (Self, ParseGuard) {
+impl<R> CancellableFile<R> {
+    pub(crate) fn new(file: R) -> (Self, ParseGuard) {
         let cancellation = CancellationToken::new();
         (
             Self {
@@ -36,12 +36,20 @@ impl CancellableFile {
         )
     }
 }
-impl Read for CancellableFile {
+impl<R: Read> Read for CancellableFile<R> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         if self.cancellation.is_cancelled() {
             return Err(io::Error::other("制品解析已取消"));
         }
         self.file.read(buffer)
+    }
+}
+impl<R: Seek> Seek for CancellableFile<R> {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        if self.cancellation.is_cancelled() {
+            return Err(io::Error::other("制品解析已取消"));
+        }
+        self.file.seek(from)
     }
 }
 
@@ -131,10 +139,6 @@ impl<'a> RemoteArtifact<'a> {
         }
         Ok(body.into())
     }
-
-    pub(crate) async fn prefix(&self, maximum: u64) -> Result<Bytes, WorkerTaskError> {
-        self.read(0, self.size.min(maximum)).await
-    }
 }
 
 /// 只缓存目录和所需条目，未下载的区间不能被当作零填充数据读取
@@ -189,7 +193,7 @@ impl<'a> RemoteZip<'a> {
 
     fn archive(
         &self,
-        member: Option<(u64, Bytes)>,
+        member: Vec<(u64, Bytes)>,
     ) -> Result<zip::ZipArchive<Segments>, WorkerTaskError> {
         let mut chunks = vec![(
             self.artifact.size - self.tail.len() as u64,
@@ -209,12 +213,22 @@ impl<'a> RemoteZip<'a> {
         name: &str,
         maximum: usize,
     ) -> Result<Vec<u8>, WorkerTaskError> {
-        let archive = self.archive(None)?;
+        self.inspect(name, maximum as u64, move |reader| bounded(reader, maximum))
+            .await
+    }
+
+    pub(crate) async fn inspect<T: Send + 'static>(
+        &self,
+        name: &str,
+        maximum: u64,
+        inspect: impl FnOnce(&mut dyn Read) -> Result<T, WorkerTaskError> + Send + 'static,
+    ) -> Result<T, WorkerTaskError> {
+        let archive = self.archive(Vec::new())?;
         let index = archive.index_for_name(name).ok_or_else(invalid)?;
         let entry = archive
             .by_index_data(index)
             .map_err(|e| invalid().with_source(e))?;
-        if entry.size() > maximum as u64 || entry.is_dir() || entry.is_symlink() {
+        if entry.size() > maximum || entry.is_dir() || entry.is_symlink() {
             return Err(invalid());
         }
         let start = entry.header_start();
@@ -224,12 +238,25 @@ impl<'a> RemoteZip<'a> {
             .checked_add(30 + 2 * u64::from(u16::MAX))
             .ok_or_else(invalid)?
             .min(self.artifact.size.checked_sub(start).ok_or_else(invalid)?);
-        let member = self.artifact.read(start, length).await?;
-        let mut archive = self.archive(Some((start, member)))?;
-        let file = archive
-            .by_name(name)
-            .map_err(|e| invalid().with_source(e))?;
-        bounded(file, maximum)
+        let mut members = Vec::new();
+        let mut offset = start;
+        while offset < start + length {
+            let length = (start + length - offset).min(MAX_RANGE_BYTES);
+            members.push((offset, self.artifact.read(offset, length).await?));
+            offset += length;
+        }
+        let archive = self.archive(members)?;
+        let (reader, _guard) = CancellableFile::new(archive.into_inner());
+        let name = name.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let mut archive = zip::ZipArchive::new(reader).map_err(|e| invalid().with_source(e))?;
+            let mut file = archive
+                .by_name(&name)
+                .map_err(|e| invalid().with_source(e))?;
+            inspect(&mut file)
+        })
+        .await
+        .map_err(|e| invalid().with_source(e))?
     }
 }
 

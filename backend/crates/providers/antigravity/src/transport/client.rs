@@ -368,7 +368,16 @@ pub(super) async fn control<T: DeserializeOwned>(
         }
         data.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&data).map_err(|e| sent(Kind::Protocol).with_source(e))
+    let document: serde_json::Value =
+        serde_json::from_slice(&data).map_err(|e| sent(Kind::Protocol).with_source(e))?;
+    if super::failure::google_error(&document).is_some_and(serde_json::Value::is_object) {
+        return Err(super::failure::body_error(
+            None,
+            &String::from_utf8_lossy(&data),
+            token,
+        ));
+    }
+    serde_json::from_value(document).map_err(|e| sent(Kind::Protocol).with_source(e))
 }
 
 #[derive(Deserialize)]

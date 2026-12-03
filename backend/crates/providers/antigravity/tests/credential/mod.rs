@@ -8,12 +8,17 @@ mod api_key_tests;
 mod authorization;
 #[path = "../../src/credential/documents.rs"]
 mod documents;
+#[path = "../../src/credential/failure.rs"]
+mod failure;
+pub(crate) use failure::record_account_failure;
 #[path = "../../src/credential/model_groups.rs"]
 mod model_groups;
 #[path = "../../src/credential/oauth.rs"]
 pub(crate) mod oauth;
 #[path = "../../src/credential/refresh.rs"]
 mod refresh;
+#[path = "refresh.rs"]
+mod refresh_tests;
 #[path = "../../src/credential/service.rs"]
 mod service;
 pub(crate) use authorization::AuthorizationService;

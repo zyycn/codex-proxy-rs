@@ -14,7 +14,9 @@ mod tool_ids;
 pub(crate) use api_key::GenAiClient;
 pub(crate) use client::{Catalog, CloudCodeClient, GenerateMode, Model, unwrap_frame};
 pub(crate) use count::count_events;
-pub(crate) use failure::{connection_test_error, is_validation_required, sent, unsent};
+pub(crate) use failure::{
+    AccountRejection, account_rejection, client_error, connection_test_error, sent, unsent,
+};
 pub(crate) use headers::request_headers;
 pub(crate) use pool::ClientPool;
 pub(crate) use response::{ResponseContext, events, genai_events};
