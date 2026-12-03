@@ -122,11 +122,12 @@ impl WorkerSupervisor {
             health: &self.health,
         };
         let deadline = tokio::time::Instant::now() + timeout;
-        for (_, handle) in &mut shutdown.handles {
+        for (worker, handle) in &mut shutdown.handles {
             if tokio::time::timeout_at(deadline, &mut *handle)
                 .await
                 .is_err()
             {
+                tracing::warn!(target: "gateway_shutdown", %worker, "后台任务收尾超时，强制终止");
                 handle.abort();
                 let _ = handle.await;
             }
@@ -459,6 +460,7 @@ async fn acquire_and_run(
     let acquisition = AssertUnwindSafe(leader_lease.try_acquire(request)).catch_unwind();
     tokio::pin!(acquisition);
     let acquisition = tokio::select! {
+        biased;
         () = cancellation.cancelled() => return ScheduledOutcome::ShuttingDown,
         acquisition = &mut acquisition => acquisition,
     };
@@ -490,12 +492,13 @@ async fn run_local_cycle(
     .catch_unwind();
     tokio::pin!(cycle);
     tokio::select! {
-        outcome = &mut cycle => task_result(outcome),
+        biased;
         () = cancellation.cancelled() => {
             cycle_cancel.cancel();
             let _ = cycle.await;
             ScheduledOutcome::ShuttingDown
         }
+        outcome = &mut cycle => task_result(outcome),
     }
 }
 
@@ -527,17 +530,21 @@ async fn run_leased_cycle(
 
     let outcome = loop {
         tokio::select! {
-            result = &mut cycle => break task_result(result),
+            biased;
             () = cancellation.cancelled() => {
                 cycle_cancel.cancel();
                 let _ = cycle.await;
                 break ScheduledOutcome::ShuttingDown;
             }
+            result = &mut cycle => break task_result(result),
             () = &mut renewal => {
-                let renewed = renew_guard(
+                let Some(renewed) = cancellation.run_until_cancelled(renew_guard(
                     guard.as_mut(),
                     schedule.leader_lease_renewal_interval(),
-                ).await;
+                )).await else {
+                    // 返回循环首个取消分支，统一等待正在执行的周期收尾
+                    continue;
+                };
                 if let Err(error) = renewed {
                     cycle_cancel.cancel();
                     let _ = cycle.await;

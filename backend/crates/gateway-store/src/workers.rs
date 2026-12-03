@@ -240,18 +240,21 @@ pub(crate) struct StaleModelRequestRecoveryTask {
 impl ScheduledTask for StaleModelRequestRecoveryTask {
     fn run_cycle(
         &self,
-        _context: WorkerCycleContext,
+        context: WorkerCycleContext,
     ) -> futures::future::BoxFuture<'_, Result<(), WorkerTaskError>> {
         Box::pin(async move {
-            gateway_core::engine::ExecutionStore::recover_expired(
-                self.execution.as_ref(),
-                SystemTime::now(),
-            )
-            .await
-            .map(|_| ())
-            .map_err(|source| {
-                WorkerTaskError::safe("stale request recovery failed").with_source(source)
-            })
+            context
+                .cancellation()
+                .run_until_cancelled(gateway_core::engine::ExecutionStore::recover_expired(
+                    self.execution.as_ref(),
+                    SystemTime::now(),
+                ))
+                .await
+                .transpose()
+                .map(|_| ())
+                .map_err(|source| {
+                    WorkerTaskError::safe("stale request recovery failed").with_source(source)
+                })
         })
     }
 }

@@ -103,12 +103,9 @@ impl ScheduledTask for XaiCliReleaseTask {
 impl ScheduledTask for XaiOAuthRefreshTask {
     fn run_cycle(&self, context: WorkerCycleContext) -> BoxFuture<'_, Result<(), WorkerTaskError>> {
         Box::pin(async move {
-            if context.cancellation().is_cancelled() {
-                return Ok(());
-            }
             let outcomes = self
                 .service
-                .refresh_due()
+                .refresh_due_until(context.cancellation())
                 .await
                 .map_err(|error| WorkerTaskError::safe("令牌刷新失败").with_source(error))?;
             let failures = outcomes
@@ -148,27 +145,41 @@ pub(super) struct XaiQuotaCatalogTask {
 impl ScheduledTask for XaiQuotaCatalogTask {
     fn run_cycle(&self, context: WorkerCycleContext) -> BoxFuture<'_, Result<(), WorkerTaskError>> {
         Box::pin(async move {
-            let accounts = self
-                .accounts
-                .list_for_provider(&self.provider_kind, true)
+            let cancellation = context.cancellation();
+            let Some(accounts) = cancellation
+                .run_until_cancelled(self.accounts.list_for_provider(&self.provider_kind, true))
                 .await
+            else {
+                return Ok(());
+            };
+            let accounts = accounts
                 .map_err(|source| WorkerTaskError::safe("账号列表读取失败").with_source(source))?;
             let mut failures = QuotaCatalogFailure::default();
             let now = SystemTime::now();
             let accounts = self.reserve_periodic_refreshes(accounts, now);
-            for account in accounts {
-                if context.cancellation().is_cancelled() {
-                    return Ok(());
-                }
-                match self.quota.refresh_account(account.id()).await {
-                    Ok(_) | Err(GrokQuotaError::AccountUnavailable) => {}
+            for account in accounts
+                .into_iter()
+                .take_while(|_| !cancellation.is_cancelled())
+            {
+                match self
+                    .quota
+                    .synchronize_account(account.id(), cancellation)
+                    .await
+                {
+                    Ok(()) | Err(GrokQuotaError::AccountUnavailable) => {}
                     Err(error) => {
                         failures.quota_failures = failures.quota_failures.saturating_add(1);
                         failures.first_quota_error.get_or_insert(error);
                     }
                 }
             }
-            match self.catalog.query_models().await {
+            let Some(catalog) = cancellation
+                .run_until_cancelled(self.catalog.query_models())
+                .await
+            else {
+                return Ok(());
+            };
+            match catalog {
                 Ok(_) | Err(GrokCredentialCatalogError::NoEligibleCredential) => {}
                 Err(error) => failures.catalog_error = Some(error),
             }

@@ -298,6 +298,13 @@ impl QuotaService {
         &self,
         cancel: &CancellationToken,
     ) -> Result<(), WorkerTaskError> {
+        cancel
+            .run_until_cancelled(self.refresh_due_accounts())
+            .await
+            .unwrap_or(Ok(()))
+    }
+
+    async fn refresh_due_accounts(&self) -> Result<(), WorkerTaskError> {
         let accounts = self
             .accounts
             .list_for_provider(&self.kind, false)
@@ -355,13 +362,7 @@ impl QuotaService {
         due.rotate_left(offset);
         due.truncate(32);
         let mut results = stream::iter(due)
-            .map(|id| async move {
-                tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => Ok(()),
-                    result = self.refresh(&id) => result,
-                }
-            })
+            .map(|id| async move { self.refresh(&id).await })
             .buffer_unordered(4);
         while let Some(result) = results.next().await {
             if let Err(e) = result

@@ -103,30 +103,43 @@ struct RefreshTask {
 impl ScheduledTask for RefreshTask {
     fn run_cycle(&self, context: WorkerCycleContext) -> BoxFuture<'_, Result<(), WorkerTaskError>> {
         Box::pin(async move {
-            let (candidates, concurrency) = self.credentials.refresh_candidates().await?;
-            if candidates.is_empty() || context.cancellation().is_cancelled() {
+            let cancellation = context.cancellation();
+            let Some(batch) = cancellation
+                .run_until_cancelled(self.credentials.refresh_candidates())
+                .await
+            else {
+                return Ok(());
+            };
+            let (candidates, concurrency) = batch?;
+            if candidates.is_empty() {
                 return Ok(());
             }
-            let mut catalogs = self
-                .catalog
-                .capture_refresh_catalogs(&candidates)
+            let Some(catalogs) = cancellation
+                .run_until_cancelled(self.catalog.capture_refresh_catalogs(&candidates))
                 .await
-                .unwrap_or_else(|_| {
-                    tracing::warn!("Antigravity 目录读取失败，凭据续期后重新查询目录");
-                    Default::default()
-                });
+            else {
+                return Ok(());
+            };
+            let mut catalogs = catalogs.unwrap_or_else(|_| {
+                tracing::warn!("Antigravity 目录读取失败，凭据续期后重新查询目录");
+                Default::default()
+            });
             let mut updates = stream::iter(candidates)
                 .map(|loaded| {
-                    let cancellation = context.cancellation();
                     let catalog = catalogs.remove(loaded.account.id());
                     async move {
                         if cancellation.is_cancelled() {
                             return Ok(());
                         }
                         let revision = self.credentials.refresh_due(&loaded).await?;
-                        self.catalog
-                            .after_credential_refresh(loaded.account.id(), revision, catalog)
+                        cancellation
+                            .run_until_cancelled(self.catalog.after_credential_refresh(
+                                loaded.account.id(),
+                                revision,
+                                catalog,
+                            ))
                             .await
+                            .unwrap_or(Ok(()))
                     }
                 })
                 .buffer_unordered(concurrency);

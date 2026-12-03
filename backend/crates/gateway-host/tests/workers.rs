@@ -219,6 +219,7 @@ enum LeaseStep {
 enum RenewStep {
     Success,
     Error,
+    Pending,
 }
 
 #[derive(Default)]
@@ -268,11 +269,12 @@ impl WorkerLeaderLeaseGuard for FakeLeaseGuard {
     fn renew(&mut self) -> BoxFuture<'_, Result<(), WorkerLeaseError>> {
         Box::pin(async move {
             lock_unpoisoned(&self.renewals).push(self.worker.clone());
-            match lock_unpoisoned(&self.renew_scripts)
+            let step = lock_unpoisoned(&self.renew_scripts)
                 .get_mut(&self.worker)
                 .and_then(VecDeque::pop_front)
-                .unwrap_or(RenewStep::Success)
-            {
+                .unwrap_or(RenewStep::Success);
+            match step {
+                RenewStep::Pending => pending().await,
                 RenewStep::Success => Ok(()),
                 RenewStep::Error => Err(WorkerLeaseError::safe("expected renewal failure")),
             }
@@ -508,6 +510,31 @@ async fn long_cycle_renews_leader_lease_before_ttl() {
     assert!(lock_unpoisoned(&leases.active_guards).contains(&target_worker()));
     task.release.notify_one();
     supervisor.shutdown(Duration::from_secs(1)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_signals_the_cycle_while_lease_renewal_is_pending() {
+    let leases = Arc::new(FakeLeasePort::default());
+    leases.renew_script(target_worker(), [RenewStep::Pending]);
+    let task = CancellationTask {
+        entered: Arc::new(AtomicUsize::new(0)),
+        observed: Arc::new(AtomicUsize::new(0)),
+    };
+    let supervisor = supervisor();
+    supervisor
+        .start(
+            target_plan(task.clone(), renewal_schedule()),
+            leases.clone(),
+            Arc::new(RecordingDiagnostics::default()),
+        )
+        .unwrap();
+    yield_until(|| task.entered.load(Ordering::SeqCst) != 0).await;
+    tokio::time::advance(Duration::from_millis(10)).await;
+    yield_until(|| leases.renewal_count(&target_worker()) == 1).await;
+    // 关闭预算短于续租超时，协作取消仍应完成
+    supervisor.shutdown(Duration::from_millis(1)).await;
+    assert_eq!(task.observed.load(Ordering::SeqCst), 1);
+    assert!(lock_unpoisoned(&leases.active_guards).is_empty());
 }
 
 #[tokio::test(start_paused = true)]

@@ -1,6 +1,7 @@
 //! 额度权威读取、刷新、错误反馈与服务组装
 
 use super::*;
+use gateway_core::lifecycle::CancellationToken;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum QuotaRefreshAuthority {
@@ -145,16 +146,36 @@ impl CodexCredentialQuotaService {
         &self,
         now: SystemTime,
     ) -> Result<CodexQuotaSyncSummary, CodexCredentialQuotaError> {
-        let mut accounts = self.repository.list_for_provider(true).await?;
+        self.synchronize_until(now, &CancellationToken::new()).await
+    }
+
+    pub async fn synchronize_until(
+        &self,
+        now: SystemTime,
+        cancellation: &CancellationToken,
+    ) -> Result<CodexQuotaSyncSummary, CodexCredentialQuotaError> {
+        let mut summary = CodexQuotaSyncSummary::default();
+        let Some(accounts) = cancellation
+            .run_until_cancelled(self.repository.list_for_provider(true))
+            .await
+        else {
+            return Ok(summary);
+        };
+        let mut accounts = accounts?;
         accounts.retain(|account| {
             account.authentication_kind() == crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH
         });
-        let mut summary = CodexQuotaSyncSummary::default();
         let account_ids = accounts
             .iter()
             .map(|account| account.id().clone())
             .collect::<Vec<_>>();
-        let observed = self.store.get_quotas(&account_ids).await?;
+        let Some(observed) = cancellation
+            .run_until_cancelled(self.store.get_quotas(&account_ids))
+            .await
+        else {
+            return Ok(summary);
+        };
+        let observed = observed?;
         let observed_snapshots = observed
             .iter()
             .filter_map(|obs| {
@@ -190,20 +211,30 @@ impl CodexCredentialQuotaService {
         if accounts.is_empty() {
             return Ok(summary);
         }
-        let client = match self.global_profile_client().await {
-            Ok(client) => client,
-            Err(error) => {
+        let client = match cancellation
+            .run_until_cancelled(self.global_profile_client())
+            .await
+        {
+            Some(Ok(client)) => client,
+            other => {
                 // 身份配置失败尚未发出请求，也需要释放已预留的首查任务
                 self.scheduling.defer_failed_initial_refreshes(
                     &pending_initial,
                     self.initial_sync_delays.as_ref(),
                 );
-                return Err(error);
+                return other.transpose().map(|_| summary);
             }
         };
         for account in accounts {
             let observed_at = SystemTime::now();
-            match self.fetch_usage(&client, &account).await {
+            // 查询及其重试可以取消，已取得的额度事实继续完成本账号写入
+            let Some(usage) = cancellation
+                .run_until_cancelled(self.fetch_usage(&client, &account))
+                .await
+            else {
+                break;
+            };
+            match usage {
                 Ok(FetchedCodexQuota { account, value }) => {
                     // 单账号解析或落库失败只影响该账号；其余账号继续同步
                     match self

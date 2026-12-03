@@ -414,6 +414,30 @@ impl GrokCredentialQuotaService {
         &self,
         account_id: &ProviderAccountId,
     ) -> Result<GrokQuotaSnapshot, GrokQuotaError> {
+        let (account, document) = self.fetch_billing(account_id).await?;
+        self.store_billing(&account, document).await
+    }
+
+    /// 定时同步只取消远端查询，已读取的额度按同一凭据版本写回
+    pub(crate) async fn synchronize_account(
+        &self,
+        account_id: &ProviderAccountId,
+        cancellation: &gateway_core::lifecycle::CancellationToken,
+    ) -> Result<(), GrokQuotaError> {
+        let Some(billing) = cancellation
+            .run_until_cancelled(self.fetch_billing(account_id))
+            .await
+        else {
+            return Ok(());
+        };
+        let (account, document) = billing?;
+        self.store_billing(&account, document).await.map(|_| ())
+    }
+
+    async fn fetch_billing(
+        &self,
+        account_id: &ProviderAccountId,
+    ) -> Result<(ProviderAccount, serde_json::Map<String, serde_json::Value>), GrokQuotaError> {
         let loaded = self
             .repository
             .load_current(account_id)
@@ -450,16 +474,23 @@ impl GrokCredentialQuotaService {
             Ok(None) => {}
             Err(error) => tracing::warn!(%error, "xAI subscription query failed"),
         }
+        Ok((loaded.account, document))
+    }
+
+    async fn store_billing(
+        &self,
+        account: &ProviderAccount,
+        document: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<GrokQuotaSnapshot, GrokQuotaError> {
         let observed_at = Utc::now();
         let presentation = billing_presentation(&document)?;
-        let quota = loaded
-            .account
+        let quota = account
             .quota()
             .merge_observation(quota_access_observation(&presentation, observed_at.into()));
         self.repository
             .replace_quota(
-                loaded.account.id().clone(),
-                loaded.account.revision(),
+                account.id().clone(),
+                account.revision(),
                 document,
                 observed_at.into(),
                 quota,
@@ -467,8 +498,8 @@ impl GrokCredentialQuotaService {
             .await
             .map_err(map_quota_repository_error)?;
         let snapshot = GrokQuotaSnapshot {
-            account_id: loaded.account.id().clone(),
-            credential_revision: loaded.account.revision(),
+            account_id: account.id().clone(),
+            credential_revision: account.revision(),
             observed_at,
             billing: presentation,
         };

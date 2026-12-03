@@ -399,14 +399,13 @@ struct RuntimeSnapshotReconciliationTask {
 }
 
 impl ScheduledTask for RuntimeSnapshotReconciliationTask {
-    fn run_cycle(
-        &self,
-        _context: WorkerCycleContext,
-    ) -> BoxFuture<'_, Result<(), WorkerTaskError>> {
+    fn run_cycle(&self, context: WorkerCycleContext) -> BoxFuture<'_, Result<(), WorkerTaskError>> {
         Box::pin(async move {
-            self.publisher
-                .refresh_with_mode(RefreshMode::Reconcile)
+            context
+                .cancellation()
+                .run_until_cancelled(self.publisher.refresh_with_mode(RefreshMode::Reconcile))
                 .await
+                .transpose()
                 .map(|_| ())
                 .map_err(|source| {
                     WorkerTaskError::safe("runtime snapshot reconciliation failed")
@@ -430,10 +429,12 @@ impl DaemonTask for RuntimeSnapshotSubscriptionTask {
             let cancellation = context.cancellation();
             let mut retry_delay = INITIAL_BACKOFF;
             loop {
-                if cancellation.is_cancelled() {
+                let Some(subscription) = cancellation
+                    .run_until_cancelled(self.subscriptions.subscribe_snapshot_revisions())
+                    .await
+                else {
                     return Ok(());
-                }
-                let subscription = self.subscriptions.subscribe_snapshot_revisions().await;
+                };
                 let mut subscription = match subscription {
                     Ok(subscription) => {
                         retry_delay = INITIAL_BACKOFF;
@@ -456,7 +457,13 @@ impl DaemonTask for RuntimeSnapshotSubscriptionTask {
                     };
                     match notified {
                         Some(Ok(_)) => {
-                            let _ = self.publisher.refresh().await;
+                            if cancellation
+                                .run_until_cancelled(self.publisher.refresh())
+                                .await
+                                .is_none()
+                            {
+                                return Ok(());
+                            }
                         }
                         Some(Err(_)) | None => break,
                     }

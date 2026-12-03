@@ -248,6 +248,58 @@ async fn seed_refreshable_account(
 }
 
 #[tokio::test]
+async fn shutdown_preserves_inflight_token_rotation_and_skips_queued_accounts() {
+    struct RotatingRefresher(gateway_core::lifecycle::CancellationToken);
+    #[async_trait]
+    impl TokenRefresher for RotatingRefresher {
+        async fn refresh(&self, _: &str) -> Result<TokenPair, RefreshFailure> {
+            self.0.cancel();
+            tokio::task::yield_now().await;
+            Ok(TokenPair {
+                access_token: Some("new-access".to_owned()),
+                refresh_token: Some("new-refresh".to_owned()),
+                id_token: None,
+            })
+        }
+    }
+
+    let store = Arc::new(MemoryAccountStore::default());
+    let cancellation = gateway_core::lifecycle::CancellationToken::new();
+    let service = CodexCredentialRefreshService::new(
+        store.repository(),
+        Arc::new(RotatingRefresher(cancellation.clone())),
+        Arc::new(RefreshLeases),
+        Arc::new(RefreshCredentialState),
+        MutableRuntimePolicy::new(Duration::from_secs(300)),
+        Arc::new(crate::RecordingDiagnostics::default()),
+    );
+    for id in ["acct_rotation_a", "acct_rotation_b"] {
+        seed_refreshable_account(&store, id, SystemTime::now(), None).await;
+    }
+    let outcomes = service.refresh_due_until(&cancellation).await.unwrap();
+    let [CodexCredentialRefreshOutcome::Refreshed { account_id, .. }] = outcomes.as_slice() else {
+        panic!("only the started exchange should finish");
+    };
+    let account = store.account(account_id).expect("refreshed account");
+    let stored = store
+        .load_credential(account.id(), account.revision())
+        .await
+        .expect("stored rotation");
+    let runtime = CodexCredentialCodec::decode(&stored.credential).expect("runtime credential");
+    assert_eq!(
+        runtime
+            .authentication
+            .oauth()
+            .expect("OAuth credential")
+            .refresh_token
+            .as_ref()
+            .expect("rotated refresh token")
+            .expose_secret(),
+        "new-refresh"
+    );
+}
+
+#[tokio::test]
 async fn scheduled_refresh_rotates_tokens_without_enabling_scheduling() {
     let store = Arc::new(MemoryAccountStore::default());
     let policy = MutableRuntimePolicy::new(Duration::from_secs(5 * 60));

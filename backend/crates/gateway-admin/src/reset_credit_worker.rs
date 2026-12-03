@@ -55,37 +55,44 @@ impl ScheduledTask for ResetCreditAutomationTask {
         context: WorkerCycleContext,
     ) -> futures::future::BoxFuture<'_, Result<(), WorkerTaskError>> {
         Box::pin(async move {
-            let settings = self
-                .settings
-                .load_runtime_settings()
+            context
+                .cancellation()
+                .run_until_cancelled(self.run_due())
                 .await
-                .map_err(|_| WorkerTaskError::safe("重置卡设置读取失败"))?;
-            // 单轮有界，积压沿到期顺序继续；并发复用已有账号刷新配置
-            let due = self
-                .store
-                .due_reset_credit_automations(Utc::now(), 100)
-                .await
-                .map_err(|_| WorkerTaskError::safe("重置卡计划读取失败"))?;
-            let work = futures::stream::iter(due)
-                .map(|account_id| async move {
-                    let id = ProviderAccountId::new(account_id.clone())
-                        .map_err(|_| WorkerTaskError::safe("重置卡账号 ID 不合法"))?;
-                    if let Err(error) = self.accounts.reconcile_reset_credit_automation(id).await {
-                        tracing::warn!(
-                            account_id,
-                            error_kind = error.kind().as_str(),
-                            "自动重置卡任务失败"
-                        );
-                    }
-                    Ok::<_, WorkerTaskError>(())
-                })
-                .buffer_unordered(settings.values.refresh_concurrency.max(1) as usize)
-                .collect::<Vec<_>>();
-            tokio::select! {
-                () = context.cancellation().cancelled() => {},
-                _ = tokio::time::timeout(Duration::from_secs(30), work) => {},
-            }
-            Ok(())
+                .unwrap_or(Ok(()))
         })
+    }
+}
+
+impl ResetCreditAutomationTask {
+    async fn run_due(&self) -> Result<(), WorkerTaskError> {
+        let settings = self
+            .settings
+            .load_runtime_settings()
+            .await
+            .map_err(|_| WorkerTaskError::safe("重置卡设置读取失败"))?;
+        // 单轮有界，积压沿到期顺序继续；并发复用已有账号刷新配置
+        let due = self
+            .store
+            .due_reset_credit_automations(Utc::now(), 100)
+            .await
+            .map_err(|_| WorkerTaskError::safe("重置卡计划读取失败"))?;
+        let work = futures::stream::iter(due)
+            .map(|account_id| async move {
+                let id = ProviderAccountId::new(account_id.clone())
+                    .map_err(|_| WorkerTaskError::safe("重置卡账号 ID 不合法"))?;
+                if let Err(error) = self.accounts.reconcile_reset_credit_automation(id).await {
+                    tracing::warn!(
+                        account_id,
+                        error_kind = error.kind().as_str(),
+                        "自动重置卡任务失败"
+                    );
+                }
+                Ok::<_, WorkerTaskError>(())
+            })
+            .buffer_unordered(settings.values.refresh_concurrency.max(1) as usize)
+            .collect::<Vec<_>>();
+        let _ = tokio::time::timeout(Duration::from_secs(30), work).await;
+        Ok(())
     }
 }

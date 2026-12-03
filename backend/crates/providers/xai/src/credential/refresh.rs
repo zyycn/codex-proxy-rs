@@ -13,6 +13,7 @@ use gateway_core::account::{
     AccountErrorReason, CredentialRevision, CredentialState, LoadedCredential, ProviderAccountId,
     ProviderRefreshQuery,
 };
+use gateway_core::lifecycle::CancellationToken;
 use gateway_core::provider_ports::{
     ProviderCredentialStatePort, ProviderLeaseAcquisition, ProviderLeasePort, ProviderLeaseRequest,
     ProviderRefreshCapacityRequest, ProviderRefreshLeaseRequest, ProviderRefreshPolicy,
@@ -374,7 +375,14 @@ impl GrokCredentialRefreshService {
     pub async fn refresh_due(
         &self,
     ) -> Result<Vec<GrokCredentialRefreshOutcome>, GrokCredentialRefreshError> {
-        self.refresh_due_excluding(&[]).await
+        self.refresh_due_until(&CancellationToken::new()).await
+    }
+
+    pub async fn refresh_due_until(
+        &self,
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<GrokCredentialRefreshOutcome>, GrokCredentialRefreshError> {
+        self.refresh_batch(&[], cancellation).await
     }
 
     async fn refresh_rejected(
@@ -520,11 +528,27 @@ impl GrokCredentialRefreshService {
         &self,
         excluded_account_ids: &[ProviderAccountId],
     ) -> Result<Vec<GrokCredentialRefreshOutcome>, GrokCredentialRefreshError> {
-        let policy = self.runtime_policy.load_refresh_policy().await?;
-        let batch = self
-            .repository
-            .list_due_refresh_batch_excluding(excluded_account_ids, policy)
-            .await?;
+        self.refresh_batch(excluded_account_ids, &CancellationToken::new())
+            .await
+    }
+
+    async fn refresh_batch(
+        &self,
+        excluded_account_ids: &[ProviderAccountId],
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<GrokCredentialRefreshOutcome>, GrokCredentialRefreshError> {
+        let load_candidates = async {
+            let policy = self.runtime_policy.load_refresh_policy().await?;
+            let batch = self
+                .repository
+                .list_due_refresh_batch_excluding(excluded_account_ids, policy)
+                .await?;
+            Ok::<_, GrokCredentialRefreshError>((policy, batch))
+        };
+        let Some(batch) = cancellation.run_until_cancelled(load_candidates).await else {
+            return Ok(Vec::new());
+        };
+        let (policy, batch) = batch?;
         let mut outcomes = batch
             .failed_account_ids
             .into_iter()
@@ -537,27 +561,38 @@ impl GrokCredentialRefreshService {
         if credentials
             .iter()
             .any(|credential| credential.outbound_proxy.is_none())
-            && self.refresher.prepare_cycle().await.is_err()
         {
-            if credentials
-                .iter()
-                .all(|credential| credential.outbound_proxy.is_none())
-            {
-                return Err(GrokCredentialRefreshError::Preparation);
-            }
-            // 默认出口发现失败不能阻止其他出口上的账号刷新
-            credentials.retain(|credential| {
-                if credential.outbound_proxy.is_some() {
-                    return true;
+            let Some(prepared) = cancellation
+                .run_until_cancelled(self.refresher.prepare_cycle())
+                .await
+            else {
+                return Ok(outcomes);
+            };
+            if prepared.is_err() {
+                if credentials
+                    .iter()
+                    .all(|credential| credential.outbound_proxy.is_none())
+                {
+                    return Err(GrokCredentialRefreshError::Preparation);
                 }
-                outcomes.push(GrokCredentialRefreshOutcome::Failed {
-                    account_id: credential.account_id.clone(),
+                // 默认出口发现失败不能阻止其他出口上的账号刷新
+                credentials.retain(|credential| {
+                    if credential.outbound_proxy.is_some() {
+                        return true;
+                    }
+                    outcomes.push(GrokCredentialRefreshOutcome::Failed {
+                        account_id: credential.account_id.clone(),
+                    });
+                    false
                 });
-                false
-            });
+            }
         }
         outcomes.reserve(credentials.len());
-        let refreshed = stream::iter(credentials.into_iter().map(|credential| async move {
+        // 停止领取新账号，已发出的令牌交换继续写回
+        let candidates = credentials
+            .into_iter()
+            .take_while(|_| !cancellation.is_cancelled());
+        let refreshed = stream::iter(candidates.map(|credential| async move {
             let account_id = credential.account_id.clone();
             (
                 account_id,

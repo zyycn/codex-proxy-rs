@@ -263,10 +263,11 @@ impl ScheduledTask for FreezeRecoveryTask {
         context: WorkerCycleContext,
     ) -> futures::future::BoxFuture<'_, Result<(), WorkerTaskError>> {
         Box::pin(async move {
-            if context.cancellation().is_cancelled() {
-                return Ok(());
-            }
-            self.run_cycle_inner().await;
+            // 中止在途探测，避免把停机当成探测失败而延长冻结
+            context
+                .cancellation()
+                .run_until_cancelled(self.run_cycle_inner())
+                .await;
             Ok(())
         })
     }

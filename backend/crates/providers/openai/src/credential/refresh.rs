@@ -12,6 +12,7 @@ use gateway_core::error::ErrorSource;
 use gateway_core::account::{
     AccountErrorReason, CredentialState, ProviderAccount, ProviderAccountId, ProviderRefreshQuery,
 };
+use gateway_core::lifecycle::CancellationToken;
 use gateway_core::provider_ports::{
     ProviderCredentialStatePort, ProviderLeaseAcquisition, ProviderLeasePort, ProviderLeaseRequest,
     ProviderRefreshCapacityRequest, ProviderRefreshLeaseRequest, ProviderRefreshPolicy,
@@ -220,17 +221,42 @@ impl CodexCredentialRefreshService {
     pub async fn refresh_due(
         &self,
     ) -> Result<Vec<CodexCredentialRefreshOutcome>, CodexCredentialRefreshError> {
-        self.refresh_due_excluding(&BTreeSet::new()).await
+        self.refresh_due_until(&CancellationToken::new()).await
+    }
+
+    pub async fn refresh_due_until(
+        &self,
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<CodexCredentialRefreshOutcome>, CodexCredentialRefreshError> {
+        self.refresh_batch(&BTreeSet::new(), cancellation).await
     }
 
     pub async fn refresh_due_excluding(
         &self,
         excluded: &BTreeSet<ProviderAccountId>,
     ) -> Result<Vec<CodexCredentialRefreshOutcome>, CodexCredentialRefreshError> {
-        let policy = self.runtime_policy.load_refresh_policy().await?;
-        let (due, mut outcomes) = self.list_due_refresh(excluded, policy).await?;
+        self.refresh_batch(excluded, &CancellationToken::new())
+            .await
+    }
+
+    async fn refresh_batch(
+        &self,
+        excluded: &BTreeSet<ProviderAccountId>,
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<CodexCredentialRefreshOutcome>, CodexCredentialRefreshError> {
+        let load_candidates = async {
+            let policy = self.runtime_policy.load_refresh_policy().await?;
+            let (due, outcomes) = self.list_due_refresh(excluded, policy).await?;
+            Ok::<_, CodexCredentialRefreshError>((policy, due, outcomes))
+        };
+        let Some(batch) = cancellation.run_until_cancelled(load_candidates).await else {
+            return Ok(Vec::new());
+        };
+        let (policy, due, mut outcomes) = batch?;
         outcomes.reserve(due.len());
-        let refreshed = stream::iter(due.into_iter().map(|credential| async move {
+        // 停止领取新账号，已发出的令牌交换继续写回
+        let candidates = due.into_iter().take_while(|_| !cancellation.is_cancelled());
+        let refreshed = stream::iter(candidates.map(|credential| async move {
             let account_id = credential.account.id().to_string();
             let snapshot =
                 gateway_core::account::AccountHistorySnapshot::from_account(&credential.account);

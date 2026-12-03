@@ -452,6 +452,13 @@ impl CatalogService {
         &self,
         cancellation: &gateway_core::lifecycle::CancellationToken,
     ) -> Result<(), gateway_core::task::WorkerTaskError> {
+        cancellation
+            .run_until_cancelled(self.refresh_due_accounts())
+            .await
+            .unwrap_or(Ok(()))
+    }
+
+    async fn refresh_due_accounts(&self) -> Result<(), gateway_core::task::WorkerTaskError> {
         use futures::{StreamExt, stream};
         use gateway_core::task::WorkerTaskError;
         let catalogs = self
@@ -484,9 +491,9 @@ impl CatalogService {
         let offset = self.refresh_cursor.fetch_add(32, Ordering::Relaxed) % due.len();
         due.rotate_left(offset);
         due.truncate(32);
-        let mut updates=stream::iter(due).map(|account|async move {
-            tokio::select! {biased;_=cancellation.cancelled()=>Ok(()),result=self.account_models(account.id(),true)=>result.map(|_|())}
-        }).buffer_unordered(4);
+        let mut updates = stream::iter(due)
+            .map(|account| async move { self.account_models(account.id(), true).await })
+            .buffer_unordered(4);
         let mut first_error = None;
         while let Some(result) = updates.next().await {
             if let Err(error) = result
