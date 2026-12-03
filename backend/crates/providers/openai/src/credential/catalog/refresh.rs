@@ -288,10 +288,14 @@ impl CodexCredentialCatalogService {
         let due = current
             .into_iter()
             .filter(|(scope, _)| {
-                // 退避中的账号暂缓探测，其余账号不受单账号失败影响
-                deferred
+                // 退避中的账号暂缓探测，其余账号不受单账号失败影响；
+                // 但从未成功刷新过的账号（无缓存条目）不退避搁置，否则该账号会被无限隐藏
+                // 退避中的账号暂缓探测，其余账号不受单账号失败影响；
+                // 但缓存目录已过期（或尚无条目）的账号不退避搁置，否则退避会掩盖该账号直到重启
+                (!deferred
                     .get(scope)
-                    .is_none_or(|wait| wait.retry_at <= now_instant)
+                    .is_some_and(|wait| wait.retry_at > now_instant)
+                    || !entries.get(scope).is_some_and(|entry| entry.is_fresh(now)))
                     && (pending.contains_key(scope)
                         || !entries.get(scope).is_some_and(|entry| entry.is_fresh(now)))
             })
