@@ -78,7 +78,7 @@ watch(
     <main class="relative isolate h-dvh min-w-0 flex-1 overflow-hidden">
       <!-- 让主滚动区自身绘制不透明底色，浏览器可在合成线程滚动 -->
       <ZScrollbar ref="pageScrollbarRef" class="[&>.z-scrollbar-hidden]:bg-z-bg-layout">
-        <div class="page-slot flex min-h-full min-w-0 flex-col p-4 min-[961px]:p-6">
+        <div class="page-content flex min-h-full min-w-0 flex-col p-(--page-padding)">
           <RouterView v-slot="{ Component }">
             <component :is="Component" class="min-h-0 flex-1" />
           </RouterView>
@@ -118,6 +118,18 @@ watch(
 </template>
 
 <style scoped>
+.page-content {
+  --page-padding: calc(var(--spacing) * 4);
+  /* 页面只消费正文高度，标题栏与外侧留白在布局层统一扣除 */
+  --page-height: calc(var(--app-height, 100dvh) - var(--page-padding) * 2);
+}
+
+@media (width >= 961px) {
+  .page-content {
+    --page-padding: calc(var(--spacing) * 6);
+  }
+}
+
 .mobile-sidebar-enter-active,
 .mobile-sidebar-leave-active {
   transition: opacity 180ms ease;

@@ -78,12 +78,12 @@ watch(search, () => {
 </script>
 
 <template>
-  <div class="flex h-full min-h-0 w-full flex-col overflow-hidden">
+  <div class="flex h-page min-h-min! w-full flex-none! flex-col">
     <ZPageHeader
       :title="t('navigation.proxies')"
       :description="t('proxies.page.description')"
     />
-    <ZCard class="mt-5 flex h-[calc(100dvh-136px)] min-h-125 flex-col">
+    <ZCard class="mt-5 flex min-h-125 flex-1 basis-0 flex-col">
       <template #header>
         <div class="flex w-full flex-col gap-3 sm:flex-row sm:items-center">
           <ZInput v-model="search" :disabled="batchTesting" class="sm:w-80" :aria-label="t('proxies.page.searchLabel')" :placeholder="t('proxies.page.searchPlaceholder')">

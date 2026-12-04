@@ -2,6 +2,10 @@
 @import '@codex-proxy/ui/tailwind.css';
 @import 'tailwindcss/utilities.css' layer(utilities);
 
+@utility h-page {
+  height: var(--page-height);
+}
+
 /* 浏览器移交标签页时不会重新挂载应用，标题栏留白直接跟随当前窗口模式 */
 @media (display-mode: standalone), (display-mode: window-controls-overlay) {
   .supports-titlebar-overlay {
@@ -18,22 +22,12 @@
     padding-top: var(--app-titlebar-inset);
   }
 
-  .supports-titlebar-overlay .h-dvh,
-  .supports-titlebar-overlay .page-slot {
+  .supports-titlebar-overlay .h-dvh {
     height: var(--app-height);
   }
 
   .supports-titlebar-overlay .min-h-dvh {
     min-height: var(--app-height);
-  }
-
-  /* 满屏面板不能高于正文；矮窗仍由外层滚动到列表底部 */
-  .supports-titlebar-overlay .page-slot > * {
-    max-height: 100%;
-  }
-
-  .supports-titlebar-overlay .page-slot > .h-full {
-    overflow: visible;
   }
 
   /* 通知挂在 body，固定定位不会避开标题栏 */

@@ -37,7 +37,7 @@ const tabOptions = computed(() => ([
 </script>
 
 <template>
-  <div class="flex h-[calc(100dvh-2rem)] min-h-0 w-full flex-none! flex-col gap-3 overflow-hidden min-[961px]:h-[calc(100dvh-3rem)]">
+  <div class="flex h-page min-h-0 w-full flex-none! flex-col gap-3 overflow-hidden">
     <ZPageHeader :title="t('navigation.plugins')" :description="t('plugins.management.description')" />
 
     <div class="flex shrink-0 items-start gap-3">
