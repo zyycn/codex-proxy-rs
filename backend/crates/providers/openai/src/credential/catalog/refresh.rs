@@ -325,11 +325,17 @@ impl CodexCredentialCatalogService {
                 .into_iter()
                 .filter_map(|(scope, account)| {
                     let work = cache.refreshes.get(&scope);
-                    let due = match work {
-                        Some(work) => work.retry.as_ref().is_none_or(|retry| retry.at <= instant),
-                        None => !entries.get(&scope).is_some_and(|entry| entry.is_fresh(now)),
+                    let mode = match work {
+                        Some(AccountCatalogRefresh {
+                            retry: Some(retry), ..
+                        }) => (retry.at <= instant).then_some(CatalogFetchMode::Recovery)?,
+                        None if entries.get(&scope).is_some_and(|entry| entry.is_fresh(now)) => {
+                            return None;
+                        }
+                        _ => CatalogFetchMode::Discovery,
                     };
-                    due.then(|| (scope, account, work.and_then(|work| work.etag.clone())))
+                    let etag = work.and_then(|work| work.etag.clone());
+                    Some((scope, account, etag, mode))
                 })
                 .collect::<Vec<_>>()
         };
@@ -345,10 +351,12 @@ impl CodexCredentialCatalogService {
         });
         let fetches = stream::iter(due)
             .zip(starts)
-            .map(|((scope, account, etag), ())| {
+            .map(|((scope, account, etag, mode), ())| {
                 let client = &client;
                 async move {
-                    let result = self.fetch_observation(client, &account, &scope, etag).await;
+                    let result = self
+                        .fetch_observation(client, &account, &scope, etag, mode)
+                        .await;
                     (scope, result)
                 }
             })

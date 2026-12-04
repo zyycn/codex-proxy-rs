@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { AccountGroupRef, AccountModelAccess } from '@/api'
+import type { Account, AccountGroupRef, AccountModelAccess } from '@/api'
 
 import { ZButton, ZDialog, ZForm, ZFormItem, ZSegmented } from '@codex-proxy/ui'
 
@@ -10,7 +10,7 @@ import AccountSettingsFields from './AccountSettingsFields.vue'
 
 const props = defineProps<{
   selectedCount: number
-  catalogAccountId?: string
+  catalogAccount?: Pick<Account, 'id' | 'provider'>
   provider?: string
   groups: AccountGroupRef[]
   groupsLoading: boolean
@@ -96,7 +96,7 @@ const schedulingMode = computed({
         v-model:proxy-id="proxyId"
         preserve-model-access
 
-        :model-account-id="catalogAccountId"
+        :model-account="catalogAccount"
         :provider="provider"
         :groups="groups"
         :groups-loading="groupsLoading"
