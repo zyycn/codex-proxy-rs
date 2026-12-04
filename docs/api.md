@@ -2655,6 +2655,7 @@ OpenAI 在上述模式下还保留以下协议规则，包括带明确 Claude Co
 
 插件显式选号及原生续写的状态归属约束在三种模式下仍然生效
 
+Chat Completions 使用原生 OpenAI Provider 时，选号会读取 `x-codex-turn-metadata` 中的会话与线程身份，也支持显式会话头 `session-id` 或 `session_id`。严格模式下，根请求可在绑定账号受模型限制时迁移，后代线程跟随根请求的账号。
 Chat Completions 和 Responses 通过原生 OpenAI Provider 选号时，缺少显式会话 ID 的请求会在同一 Client Key 下匹配账号亲和。
 网关先匹配客户端传入的 `prompt_cache_key`，否则按上游模型、开头的指令和首条用户消息的文本匹配。
 后续消息及工具列表不参与匹配。优先模式允许临时分流；严格模式沿用根请求的等待与迁移规则，启用账号排队时等待繁忙的绑定账号，关闭排队或账号失效时允许重新选号并迁移绑定。

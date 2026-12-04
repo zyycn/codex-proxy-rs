@@ -197,6 +197,86 @@ async fn cyber_policy_session_exclusion_has_actionable_non_retryable_error() {
     );
 }
 
+#[tokio::test]
+async fn chat_session_follows_the_bound_account_and_only_the_root_migrates_on_model_denial() {
+    use gateway_core::account::{AccountModelAccess, AccountModelAccessMode};
+    use gateway_core::concurrency::ConcurrencyQueuePolicy;
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/codex/responses"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(CAPTURE_COMPLETED_SSE, "text/event-stream"),
+        )
+        .expect(3)
+        .mount(&server)
+        .await;
+    let store = Arc::new(MemoryAccountStore::default());
+    let mut accounts = BTreeMap::new();
+    for (id, denied) in [
+        ("acct_subagent_a", "model-b"),
+        ("acct_subagent_b", "model-a"),
+    ] {
+        create_account(&store, id).await;
+        let access =
+            AccountModelAccess::new(AccountModelAccessMode::Denylist, vec![denied.to_owned()])
+                .unwrap();
+        accounts.insert(
+            ProviderAccountId::new(id).unwrap(),
+            RuntimeAccount::new(ProviderKind::new("openai").unwrap(), BTreeSet::new())
+                .with_model_access(access),
+        );
+    }
+    let scope = Arc::new(FrozenAccountScope::new(
+        Arc::new(RuntimeAccountDirectory::new(accounts)),
+        ClientRoutingScope::all_accounts(),
+    ));
+    let provider = provider_with_affinity_and_base_url(&store, Arc::default(), server.uri());
+    let policy = account_policy().with_queue(ConcurrencyQueuePolicy {
+        max_waiting: 1,
+        timeout: Duration::from_millis(50),
+    });
+    for (thread, model, expected) in [
+        ("root", "model-a", Some("acct_subagent_a")),
+        ("child", "model-b", None),
+        ("root", "model-b", Some("acct_subagent_b")),
+        ("child", "shared-model", Some("acct_subagent_b")),
+    ] {
+        let metadata = json!({"session_id":"root","thread_id":thread}).to_string();
+        let payload = ProtocolPayload::json_object(
+            gateway_protocol::chat_completions::CHAT_PROTOCOL,
+            json!({"model":model,"messages":[{"role":"user","content":"hello"}],"stream":true})
+                .as_object()
+                .unwrap()
+                .clone(),
+        )
+        .unwrap()
+        .with_context(Map::from_iter([("turn_metadata".into(), json!(metadata))]));
+        let request = planned_request_for_model(
+            "openai",
+            Operation::Generate(GenerateRequest::from_protocol_payload(payload)),
+            model,
+        );
+        let attempt = context_with_affinity_policy("req_chat_session", scope.clone(), policy)
+            .with_transport(AttemptTransport::Fallback);
+        let result = provider.clone().execute(request, attempt).await;
+        if let Some(expected) = expected {
+            let mut stream = result.unwrap();
+            assert_eq!(stream.metadata().provider_account_id().as_str(), expected);
+            while let Some(event) = stream.next().await {
+                event.unwrap();
+            }
+        } else {
+            let error = result
+                .err()
+                .expect("child must wait for the root to migrate");
+            assert_eq!(error.kind(), ProviderErrorKind::ConcurrencyQueueTimeout);
+            assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+        }
+    }
+    server.verify().await;
+}
+
 #[derive(Debug)]
 struct ChangeTurnMetadata(&'static [u8]);
 

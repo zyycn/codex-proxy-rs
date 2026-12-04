@@ -40,7 +40,7 @@ use super::affinity::CodexSessionAffinity;
 use super::catalog::CodexCredentialCatalogService;
 use super::codec::CodexRuntimeAuthentication;
 use super::cookie::CodexCookiePolicy;
-use super::eligibility::CodexSelectionModel;
+use super::eligibility::{CodexSelectionModel, NativeProtocol};
 use super::quota::CodexCredentialQuotaService;
 use super::refresh::refresh_recovery_deadline;
 use super::repository::{CodexCredentialRepository, CredentialRepositoryError};
@@ -816,6 +816,7 @@ impl CodexCredentialSelector {
                         client_key: request.attempt.client_api_key_ref().clone(),
                         scope: Arc::clone(scope),
                         model: model.to_owned(),
+                        native_protocol: request.native_protocol,
                         policy: request.attempt.account_selection_policy(),
                         requires_websocket: request.requires_websocket,
                         concurrency_pool,
@@ -2538,26 +2539,5 @@ fn minimum_duration(current: Option<Duration>, candidate: Option<Duration>) -> O
         (Some(current), Some(candidate)) => Some(current.min(candidate)),
         (Some(current), None) => Some(current),
         (None, candidate) => candidate,
-    }
-}
-
-// 原生资格在账号边界检查，显式插件适配拥有自己的输入协议
-#[derive(Clone, Copy)]
-enum NativeProtocol {
-    Fixed(ApiKeyProtocol),
-    Chat,
-    Unsupported,
-}
-
-impl NativeProtocol {
-    fn for_source(protocol: &str) -> Self {
-        match protocol {
-            gateway_protocol::openai::OPENAI_PROTOCOL => Self::Fixed(ApiKeyProtocol::Responses),
-            gateway_protocol::anthropic::ANTHROPIC_PROTOCOL | "token-count" => {
-                Self::Fixed(ApiKeyProtocol::Messages)
-            }
-            gateway_protocol::chat_completions::CHAT_PROTOCOL => Self::Chat,
-            _ => Self::Unsupported,
-        }
     }
 }
