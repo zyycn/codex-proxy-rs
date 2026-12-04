@@ -1,4 +1,4 @@
-//! 为 Claude 原生生成补齐能唯一配对的工具 ID，保留其余原始 JSON 字节
+//! 按 GenAI 工具关联规则为 Claude 原生生成补齐 ID，保留其余原始 JSON 字节
 
 use std::{borrow::Cow, collections::BTreeMap};
 
@@ -83,15 +83,14 @@ fn tools<'a>(content: &Content<'a>) -> Option<Vec<Tool<'a>>> {
 }
 
 #[derive(Default)]
-struct Pair {
-    call: Option<usize>,
-    response: Option<usize>,
-    ambiguous: bool,
+struct ToolGroup<'a> {
+    calls: Vec<&'a Tool<'a>>,
+    responses: Vec<&'a Tool<'a>>,
 }
 
 pub(super) fn repair(body: Box<RawValue>) -> Result<Box<RawValue>, serde_json::Error> {
-    // AGY CLI 1.5.20 的 convertToVertexV1 清空两侧 ID，见 #807
-    // https://github.com/zyycn/codex-proxy-rs/issues/807
+    // AGY CLI / ACP 1.5.24 的 Gateway/GenAI 路径仍清空两侧 ID，见 #807、#848
+    // https://github.com/zyycn/codex-proxy-rs/issues/848
     // 客户端恢复保留 ID 后移除此补偿；不为格式错误或有歧义的历史猜测关联
     let Ok(request) = serde_json::from_str::<Request<'_>>(body.get()) else {
         return Ok(body);
@@ -118,48 +117,62 @@ pub(super) fn repair(body: Box<RawValue>) -> Result<Box<RawValue>, serde_json::E
         }
         let calls = &turns[turn];
         let responses = &turns[turn + 1];
-        let mut pairs = BTreeMap::<&str, Pair>::new();
-        for (index, call) in calls.iter().enumerate() {
-            let pair = pairs.entry(&call.name).or_default();
-            pair.ambiguous |= pair.call.replace(index).is_some();
+        let mut groups = BTreeMap::<&str, ToolGroup<'_>>::new();
+        for call in calls {
+            groups.entry(&call.name).or_default().calls.push(call);
         }
-        for (index, response) in responses.iter().enumerate() {
-            let pair = pairs.entry(&response.name).or_default();
-            pair.ambiguous |= pair.response.replace(index).is_some();
+        for response in responses {
+            groups
+                .entry(&response.name)
+                .or_default()
+                .responses
+                .push(response);
         }
-        for pair in pairs.values().filter(|pair| !pair.ambiguous) {
-            let (Some(call), Some(response)) = (pair.call, pair.response) else {
+        for group in groups.values() {
+            if group.calls.len() != group.responses.len() {
                 continue;
-            };
-            let (call, response) = (&calls[call], &responses[response]);
-            let id = match (call.id.as_deref(), response.id.as_deref()) {
-                (Some(_), Some(_)) => continue,
-                (Some(id), None) | (None, Some(id)) => {
-                    if ids.get(id) != Some(&1) {
-                        continue;
-                    }
-                    id.to_owned()
-                }
-                (None, None) => {
-                    // 轮次与 part 位置使追加历史和重试保持稳定；同时避开客户端已有 ID
-                    let mut id = format!("toolu_cpr_{turn}_{}", call.part);
-                    while ids.contains_key(id.as_str()) {
-                        id.push('_');
-                    }
-                    id
-                }
-            };
-            ids.insert(Cow::Owned(id.clone()), 2);
-            let insertion = format!(",\"id\":{}", serde_json::to_string(&id)?);
-            for tool in [call, response]
-                .into_iter()
-                .filter(|tool| tool.id.is_none())
+            }
+            // GenAI 无 ID 时按同名出现顺序配对；混有 ID 时可能按 ID 重排，不能套用顺序
+            // https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/tools/function-calling#parallel_function_calling
+            if group.calls.len() > 1
+                && group
+                    .calls
+                    .iter()
+                    .chain(&group.responses)
+                    .any(|tool| tool.id.is_some())
             {
-                // RawValue 来自同一正文，插入点由解析器确定，不重编码参数、结果或签名
-                let end = tool.raw.get().as_ptr() as usize - body.get().as_ptr() as usize
-                    + tool.raw.get().len()
-                    - 1;
-                insertions.insert(end, insertion.clone());
+                continue;
+            }
+            for (call, response) in group.calls.iter().zip(&group.responses) {
+                let id = match (call.id.as_deref(), response.id.as_deref()) {
+                    (Some(_), Some(_)) => continue,
+                    (Some(id), None) | (None, Some(id)) => {
+                        if ids.get(id) != Some(&1) {
+                            continue;
+                        }
+                        id.to_owned()
+                    }
+                    (None, None) => {
+                        // 轮次与 part 位置使追加历史和重试保持稳定；同时避开客户端已有 ID
+                        let mut id = format!("toolu_cpr_{turn}_{}", call.part);
+                        while ids.contains_key(id.as_str()) {
+                            id.push('_');
+                        }
+                        id
+                    }
+                };
+                ids.insert(Cow::Owned(id.clone()), 2);
+                let insertion = format!(",\"id\":{}", serde_json::to_string(&id)?);
+                for tool in [call, response]
+                    .into_iter()
+                    .filter(|tool| tool.id.is_none())
+                {
+                    // RawValue 来自同一正文，插入点由解析器确定，不重编码参数、结果或签名
+                    let end = tool.raw.get().as_ptr() as usize - body.get().as_ptr() as usize
+                        + tool.raw.get().len()
+                        - 1;
+                    insertions.insert(end, insertion.clone());
+                }
             }
         }
     }
