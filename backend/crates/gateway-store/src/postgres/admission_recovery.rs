@@ -69,7 +69,9 @@ impl ClientAdmissionRecoveryRepository for PgClientAdmissionRecoveryRepository {
                     lease.lease_expires_at, request.outcome
              from model_requests request
              left join model_request_leases lease on lease.request_id = request.id
-             where request.started_at >= $1 or request.outcome = 'running'
+             where (request.started_at >= $1 or request.outcome = 'running')
+               and (request.client_transport, request.request_kind)
+                   is distinct from ('internal_plugin', 'plugin_child_model')
              order by request.client_api_key_ref, request.started_at, request.id",
             )
             .bind(window_started_at)
