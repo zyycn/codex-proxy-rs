@@ -745,11 +745,6 @@ impl Provider for CodexProvider {
                     requires_websocket,
                 )
             });
-        let messages_affinity = crate::credential::derive_messages_session_affinity(
-            generate.protocol_payload(),
-            &[],
-            context.client_api_key_ref(),
-        );
         if let ContinuationAttempt::RotateForClientReplay(trigger) = context.continuation_attempt()
             && (selection_session_affinity.is_none()
                 || (trigger == ClientReplayTrigger::UpstreamCapacity
@@ -762,11 +757,28 @@ impl Provider for CodexProvider {
                 UpstreamSendState::NotSent,
             ));
         }
-        // Messages 身份与内容亲和仅交给选号器，不建立 OpenAI 轮次或原生续接关联
+        let payload = generate.protocol_payload();
+        // Chat 转换保留入站会话头，正文中的 Responses 专用字段不会进入转换结果
+        let protocol_affinity = if !adapted
+            && payload.protocol() == gateway_protocol::chat_completions::CHAT_PROTOCOL
+        {
+            crate::credential::session_affinity_with_headers(
+                &Map::new(),
+                payload.context(),
+                &[],
+                context.client_api_key_ref(),
+            )
+        } else {
+            crate::credential::derive_messages_session_affinity(
+                payload,
+                &[],
+                context.client_api_key_ref(),
+            )
+        };
         let account_affinity = selection_session_affinity
             .as_ref()
             .or(cache_preference.as_ref())
-            .or(messages_affinity.as_ref());
+            .or(protocol_affinity.as_ref());
         let selection_started_at = Instant::now();
         let selection = async {
             self.selector
@@ -852,7 +864,6 @@ impl Provider for CodexProvider {
             .map_err(|_| provider_error(ProviderErrorKind::Protocol, UpstreamSendState::NotSent))?;
         let account_id = lease.account_id().clone();
         // 账号确定后再判断强制档位，避免借用其他账号的同名模型；attempt 可以继续改写正文
-        let payload = generate.protocol_payload();
         let mut operation = Operation::Generate(generate.clone());
         if payload.protocol() == OPENAI_PROTOCOL
             && !(adapter.is_none()

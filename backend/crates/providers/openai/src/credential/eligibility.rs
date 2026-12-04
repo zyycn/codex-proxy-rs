@@ -3,7 +3,29 @@
 use gateway_core::account::scope::FrozenAccountScope;
 use gateway_core::account::{ProviderAccount, ProviderAccountId};
 
+use super::api_key::ApiKeyProtocol;
 use super::types::CODEX_AUTHENTICATION_KIND_OAUTH;
+
+// 原生资格在账号边界检查，显式插件适配拥有自己的输入协议
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum NativeProtocol {
+    Fixed(ApiKeyProtocol),
+    Chat,
+    Unsupported,
+}
+
+impl NativeProtocol {
+    pub(super) fn for_source(protocol: &str) -> Self {
+        match protocol {
+            gateway_protocol::openai::OPENAI_PROTOCOL => Self::Fixed(ApiKeyProtocol::Responses),
+            gateway_protocol::anthropic::ANTHROPIC_PROTOCOL | "token-count" => {
+                Self::Fixed(ApiKeyProtocol::Messages)
+            }
+            gateway_protocol::chat_completions::CHAT_PROTOCOL => Self::Chat,
+            _ => Self::Unsupported,
+        }
+    }
+}
 
 /// 选号使用的模型与端点类别，原生 Images 和 Search 允许模型未知
 #[derive(Clone, Copy)]

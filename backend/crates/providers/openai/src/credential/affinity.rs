@@ -256,20 +256,7 @@ pub(crate) fn derive_endpoint_affinity_with_headers(
     if let Some(session) = body.get(body_session_field).cloned() {
         body.entry("session_id").or_insert(session);
     }
-    let session_id = account_session_with_headers(&body, payload.context(), headers)?;
-    session_affinity(
-        "root-session",
-        &session_id,
-        Some(&session_id),
-        client_api_key_id,
-    )
-    .map(|affinity| {
-        affinity.with_follow_only(follows_session_with_headers(
-            &body,
-            payload.context(),
-            headers,
-        ))
-    })
+    session_affinity_with_headers(&body, payload.context(), headers, client_api_key_id)
 }
 
 pub(crate) fn derive_live_session_affinity(
@@ -292,19 +279,18 @@ pub(crate) fn derive_live_session_affinity(
             }),
     );
     // x-session-id 是实时通话身份，不代表根对话；只消费官方发送的 session-id
-    let session_id = account_session_with_headers(&Map::new(), &Map::new(), &effective)?;
-    session_affinity(
-        "root-session",
-        &session_id,
-        Some(&session_id),
-        client_api_key_id,
-    )
-    .map(|affinity| {
-        affinity.with_follow_only(follows_session_with_headers(
-            &Map::new(),
-            &Map::new(),
-            &effective,
-        ))
+    session_affinity_with_headers(&Map::new(), &Map::new(), &effective, client_api_key_id)
+}
+
+pub(crate) fn session_affinity_with_headers(
+    body: &Map<String, Value>,
+    context: &Map<String, Value>,
+    headers: &[gateway_core::engine::middleware::MiddlewareHeader],
+    client_api_key_id: &ClientApiKeyId,
+) -> Option<CodexSessionAffinity> {
+    let session = account_session_with_headers(body, context, headers)?;
+    root_session_affinity(Some(&session), client_api_key_id).map(|affinity| {
+        affinity.with_follow_only(follows_session_with_headers(body, context, headers))
     })
 }
 

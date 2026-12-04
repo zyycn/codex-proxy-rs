@@ -10,6 +10,8 @@ use gateway_core::policy::ClientApiKeyId;
 use gateway_core::provider_ports::ProviderConcurrencyPool;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
+use super::eligibility::NativeProtocol;
+
 const PROJECTION_TTL: Duration = Duration::from_millis(200);
 const MAX_PROJECTIONS: usize = 32;
 const MAX_CACHED_CANDIDATES: usize = 8192;
@@ -19,6 +21,7 @@ pub(super) struct SchedulingProjectionKey {
     pub client_key: ClientApiKeyId,
     pub scope: Arc<FrozenAccountScope>,
     pub model: String,
+    pub native_protocol: NativeProtocol,
     pub policy: AccountSelectionPolicy,
     pub requires_websocket: bool,
     pub concurrency_pool: ProviderConcurrencyPool,
