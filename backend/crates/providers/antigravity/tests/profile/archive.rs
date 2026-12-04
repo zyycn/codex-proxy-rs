@@ -103,14 +103,30 @@ async fn complete_download_requires_the_manifest_digest() {
     let server = serve(body.to_vec(), "").await;
     let client = reqwest::Client::new();
     let digest = hex::encode(Sha512::digest(body));
-    let file = download(&client, &server.uri(), Some(&digest))
+    let root = tempfile::tempdir().unwrap();
+    let artifact_dir = root.path().join("antigravity");
+    let file = download(&client, &server.uri(), Some(&digest), &artifact_dir)
         .await
         .unwrap();
     assert_eq!(file.metadata().unwrap().len(), body.len() as u64);
+    drop(file);
+    assert_eq!(std::fs::read_dir(&artifact_dir).unwrap().count(), 0);
+    let blocked = root.path().join("file");
+    std::fs::write(&blocked, b"").unwrap();
     assert!(
-        download(&client, &server.uri(), Some(&"0".repeat(128)))
+        download(&client, &server.uri(), Some(&digest), &blocked)
             .await
             .is_err()
+    );
+    assert!(
+        download(
+            &client,
+            &server.uri(),
+            Some(&"0".repeat(128)),
+            &artifact_dir
+        )
+        .await
+        .is_err()
     );
 }
 

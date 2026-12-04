@@ -117,6 +117,11 @@ pub async fn initialize_command_line(mut config: HostConfig) -> Result<HostBundl
 }
 
 impl HostBundle {
+    /// 宿主配置解析后的运行数据目录，供需要磁盘空间的内置服务使用。
+    pub fn runtime_data_dir(&self) -> &std::path::Path {
+        self.config.runtime_data_dir()
+    }
+
     /// 向启动控制台报告一个组装阶段已就绪
     pub fn report_startup_ready(&self, service: &'static str) {
         tracing::info!(target: "gateway_startup", service, "服务启动正常");

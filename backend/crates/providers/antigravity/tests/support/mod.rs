@@ -247,7 +247,9 @@ impl Fixture {
             store.clone(),
             store.clone(),
         );
-        let release = Arc::new(ReleaseService::new(crate::support::profile::cache()).unwrap());
+        let release = Arc::new(
+            ReleaseService::new(crate::support::profile::cache(), std::env::temp_dir()).unwrap(),
+        );
         let credentials = Arc::new(CredentialService::new(
             kind.clone(),
             &ports,

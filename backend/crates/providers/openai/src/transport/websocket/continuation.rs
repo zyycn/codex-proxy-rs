@@ -31,11 +31,22 @@ impl WebSocketContinuationState {
         if request.store() || !request.generate() || body.contains_key("previous_response_id") {
             return Self::default();
         }
-        // 每轮元数据随当前帧照常发送，模型、工具及未知正文属性均参与前缀校验
-        let properties: BTreeMap<_, _> = body
-            .iter()
-            .filter(|(key, _)| !matches!(key.as_str(), "input" | "client_metadata"))
-            .collect();
+        // 对齐 Codex 的 responses_request_properties_mismatch，仅比较它用来判定续接的属性
+        let properties = [
+            "model",
+            "tools",
+            "tool_choice",
+            "parallel_tool_calls",
+            "reasoning",
+            "store",
+            "stream",
+            "include",
+            "service_tier",
+            "prompt_cache_key",
+            "prompt_cache_options",
+            "text",
+        ]
+        .map(|field| body.get(field).unwrap_or(&Value::Null));
         let mut input = Prefix {
             count: 0,
             digest: fingerprint((owner, properties)),
@@ -48,7 +59,7 @@ impl WebSocketContinuationState {
             .as_ref()
             .map_or(0, |last| last.total.count.min(items.len()));
         input.extend(&items[..cut]);
-        let reuse = self.history.is_some_and(|last| last.total == input) && cut < items.len();
+        let reuse = self.history.is_some_and(|last| last.total == input);
         input.extend(&items[cut..]);
         if reuse && let Some(id) = self.latest_response_id.filter(|id| !id.is_empty()) {
             items.drain(..cut);
@@ -91,9 +102,7 @@ impl WebSocketContinuationState {
                             history.total = history.input;
                             history.total.extend(output);
                         }
-                    } else if history.total.count == history.input.count
-                        || history.total.count - history.input.count < history.added
-                    {
+                    } else if history.total.count - history.input.count < history.added {
                         self.history = None;
                     }
                 }
@@ -113,6 +122,45 @@ struct HttpHistory {
     added: usize,
 }
 
+// 对齐 Codex 的历史项比较，保留工具结果及其调用绑定，只借用正文计算摘要
+fn history_digest(previous: [u8; 32], item: &Value) -> [u8; 32] {
+    let Some(fields) = item.as_object() else {
+        return fingerprint((previous, 0_u8, item));
+    };
+    let kind = item["type"].as_str();
+    let sampled = matches!(
+        kind,
+        Some("reasoning" | "function_call" | "custom_tool_call")
+    ) || (kind == Some("message") && item["role"] == "assistant");
+    let content: BTreeMap<_, _> = fields
+        .iter()
+        .filter(|(key, value)| match key.as_str() {
+            "internal_chat_message_metadata_passthrough" => false,
+            "metadata" if sampled => false,
+            // Codex 回传空推理内容时可省略 content
+            "content" if kind == Some("reasoning") => {
+                !(value.is_null() || value.as_array().is_some_and(Vec::is_empty))
+            }
+            _ => true,
+        })
+        .collect();
+    let results: Vec<_> = item["internal_chat_message_metadata_passthrough"]["executed_tool_calls"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter_map(|(index, call)| {
+            Some((
+                index,
+                call.get("name"),
+                call.get("arguments"),
+                call.get("tool_result_metadata")?,
+            ))
+        })
+        .collect();
+    fingerprint((previous, 1_u8, content, results))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Prefix {
     count: usize,
@@ -127,7 +175,7 @@ impl Prefix {
     }
 
     fn push(&mut self, item: &Value) {
-        self.digest = fingerprint((self.digest, item));
+        self.digest = history_digest(self.digest, item);
         self.count += 1;
     }
 }

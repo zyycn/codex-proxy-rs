@@ -13,6 +13,7 @@ use gateway_core::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -39,13 +40,19 @@ struct Payload {
 pub(crate) struct VerificationCache {
     provider: ProviderKind,
     cache: Arc<dyn ProviderArtifactProfileCachePort>,
+    artifact_dir: PathBuf,
 }
 impl VerificationCache {
     pub(crate) fn new(
         provider: ProviderKind,
         cache: Arc<dyn ProviderArtifactProfileCachePort>,
+        artifact_dir: PathBuf,
     ) -> Self {
-        Self { provider, cache }
+        Self {
+            provider,
+            cache,
+            artifact_dir,
+        }
     }
 
     pub(crate) async fn load(
@@ -117,6 +124,7 @@ impl VerificationCache {
                     &release.version,
                     &release.url,
                     release.sha512.as_deref(),
+                    &self.artifact_dir,
                 )
                 .await?;
                 (Utc::now(), changelist)

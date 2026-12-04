@@ -21,8 +21,9 @@ use wiremock::{
 async fn oauth_refresh_and_native_generate_preserve_grant_profile_and_wire_payload() {
     let server = MockServer::start().await;
     let (origin, access_token) = refreshed_credential(&server).await;
-    let profile =
-        profile::default_profile(&ReleaseService::new(crate::support::profile::cache()).unwrap());
+    let profile = profile::default_profile(
+        &ReleaseService::new(crate::support::profile::cache(), std::env::temp_dir()).unwrap(),
+    );
     let user_agent = "antigravity/hub/2.37.0 (aidev_client; os_type=darwin; arch=arm64)";
     let client = CloudCodeClient::new(&origin, None, &profile).unwrap();
     let post = |p| {
@@ -171,8 +172,9 @@ async fn oauth_refresh_and_native_generate_preserve_grant_profile_and_wire_paylo
 #[tokio::test]
 async fn streamed_text_is_projected_once_across_native_frames() {
     let server = MockServer::start().await;
-    let profile =
-        profile::default_profile(&ReleaseService::new(crate::support::profile::cache()).unwrap());
+    let profile = profile::default_profile(
+        &ReleaseService::new(crate::support::profile::cache(), std::env::temp_dir()).unwrap(),
+    );
     let client = CloudCodeClient::new(&server.uri().parse().unwrap(), None, &profile).unwrap();
     let frames = [
         json!({"candidates":[{"content":{"parts":[{"text":""}]}}]}),
@@ -249,8 +251,9 @@ async fn streamed_text_is_projected_once_across_native_frames() {
 #[tokio::test]
 async fn incomplete_native_stream_and_redirect_are_rejected() {
     let server = MockServer::start().await;
-    let profile =
-        profile::default_profile(&ReleaseService::new(crate::support::profile::cache()).unwrap());
+    let profile = profile::default_profile(
+        &ReleaseService::new(crate::support::profile::cache(), std::env::temp_dir()).unwrap(),
+    );
     let client = CloudCodeClient::new(&server.uri().parse().unwrap(), None, &profile).unwrap();
     Mock::given(path("/v1internal:streamGenerateContent")).respond_with(ResponseTemplate::new(200).set_body_raw("data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"partial\"}]}}]}}\n\n","text/event-stream")).mount(&server).await;
     let res = client
@@ -350,8 +353,9 @@ async fn compressed_response(status: u16, body: &[u8], media: &str) -> ResponseT
 async fn compressed_control_responses_keep_errors_and_decoded_size_limits() {
     use gateway_core::error::ProviderErrorKind;
     let server = MockServer::start().await;
-    let profile =
-        profile::default_profile(&ReleaseService::new(crate::support::profile::cache()).unwrap());
+    let profile = profile::default_profile(
+        &ReleaseService::new(crate::support::profile::cache(), std::env::temp_dir()).unwrap(),
+    );
     let client = CloudCodeClient::new(&server.uri().parse().unwrap(), None, &profile).unwrap();
     Mock::given(path("/v1internal:loadCodeAssist"))
         .respond_with(

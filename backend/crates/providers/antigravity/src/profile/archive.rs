@@ -308,6 +308,7 @@ pub(crate) async fn download(
     client: &Client,
     url: &str,
     sha512: Option<&str>,
+    artifact_dir: &std::path::Path,
 ) -> Result<std::fs::File, WorkerTaskError> {
     let mut response = client
         .get(url)
@@ -323,7 +324,11 @@ pub(crate) async fn download(
     {
         return Err(invalid());
     }
-    let file = tempfile::tempfile().map_err(|e| invalid().with_source(e))?;
+    // 官方包可能大于容器的 /tmp；匿名文件随句柄释放，失败和取消也不会留下半包。
+    tokio::fs::create_dir_all(artifact_dir)
+        .await
+        .map_err(|e| invalid().with_source(e))?;
+    let file = tempfile::tempfile_in(artifact_dir).map_err(|e| invalid().with_source(e))?;
     let mut file = tokio::fs::File::from_std(file);
     let mut count = 0u64;
     let mut digest = Sha512::new();

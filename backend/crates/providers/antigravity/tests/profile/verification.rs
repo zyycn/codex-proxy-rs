@@ -27,7 +27,7 @@ fn fixture_release(server: &wiremock::MockServer, version: &str) -> Release {
 async fn cache_restore_and_renewal_preserve_verification_without_downloading_again() {
     let server = super::archive::serve(super::artifact::desktop_zip("2.35.1"), "").await;
     let cache = cache();
-    let service = VerificationCache::new(provider(), cache.clone());
+    let service = VerificationCache::new(provider(), cache.clone(), std::env::temp_dir());
     let client = reqwest::Client::new();
     let target = Selection::default().target();
     let release = fixture_release(&server, "2.35.1");
@@ -42,7 +42,7 @@ async fn cache_restore_and_renewal_preserve_verification_without_downloading_aga
         .unwrap();
     assert_eq!(same.verified_at, first.verified_at);
     assert_eq!(cache.writes.load(Ordering::SeqCst), 1);
-    let restarted = VerificationCache::new(provider(), cache.clone());
+    let restarted = VerificationCache::new(provider(), cache.clone(), std::env::temp_dir());
     let restored = restarted.load(target).await.unwrap().unwrap();
     assert_eq!(restored.verified_at, first.verified_at);
     assert_eq!(first.changelist, 1_234_567_890);
@@ -50,7 +50,7 @@ async fn cache_restore_and_renewal_preserve_verification_without_downloading_aga
     assert_eq!(cache.writes.load(Ordering::SeqCst), 1);
     assert_eq!(server.received_requests().await.unwrap().len(), requests);
 
-    let releases = ReleaseService::new(cache.clone()).unwrap();
+    let releases = ReleaseService::new(cache.clone(), std::env::temp_dir()).unwrap();
     releases.restore().await;
     let restored = dashboard(&Selection::default(), &releases);
     assert_eq!(restored.version, release.version);
@@ -79,7 +79,7 @@ async fn latest_profile_switches_version_and_changelist_only_after_verified_publ
     )
     .await;
     let cache = cache();
-    let service = VerificationCache::new(provider(), cache.clone());
+    let service = VerificationCache::new(provider(), cache.clone(), std::env::temp_dir());
     let target = Selection::default().target();
     let client = reqwest::Client::new();
     let old = service
@@ -92,7 +92,7 @@ async fn latest_profile_switches_version_and_changelist_only_after_verified_publ
         .await
         .unwrap();
     let new_release = fixture_release(&new_server, "2.36.0");
-    let releases = ReleaseService::new(cache.clone()).unwrap();
+    let releases = ReleaseService::new(cache.clone(), std::env::temp_dir()).unwrap();
     releases.restore().await;
     let before = dashboard(&Selection::default(), &releases);
     let frozen = default_profile(&releases).frozen();
@@ -131,7 +131,7 @@ async fn latest_profile_switches_version_and_changelist_only_after_verified_publ
 async fn changed_artifact_or_target_and_failed_cache_do_not_publish_verification() {
     let server = super::archive::serve(super::artifact::desktop_zip("2.35.1"), "").await;
     let cache = cache();
-    let service = VerificationCache::new(provider(), cache.clone());
+    let service = VerificationCache::new(provider(), cache.clone(), std::env::temp_dir());
     let client = reqwest::Client::new();
     let target = Selection::default().target();
     let release = fixture_release(&server, "2.35.1");
@@ -189,7 +189,7 @@ async fn changed_artifact_or_target_and_failed_cache_do_not_publish_verification
 async fn version_disagreement_leaves_the_previous_cache_intact() {
     let server = super::archive::serve(super::artifact::desktop_zip("2.35.1"), "").await;
     let cache = cache();
-    let service = VerificationCache::new(provider(), cache.clone());
+    let service = VerificationCache::new(provider(), cache.clone(), std::env::temp_dir());
     let client = reqwest::Client::new();
     let target = Selection::default().target();
     let release = fixture_release(&server, "2.35.1");

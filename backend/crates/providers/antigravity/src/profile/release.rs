@@ -13,6 +13,7 @@ use gateway_core::{provider_ports::ProviderArtifactProfileCachePort, routing::Pr
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
     sync::{Arc, Mutex, RwLock},
     time::Duration,
 };
@@ -74,6 +75,7 @@ pub(crate) struct ReleaseService {
 impl ReleaseService {
     pub(crate) fn new(
         cache: Arc<dyn ProviderArtifactProfileCachePort>,
+        artifact_dir: PathBuf,
     ) -> Result<Self, ConfigError> {
         let client = gateway_egress::http_client(None)
             .map_err(|_| ConfigError)?
@@ -89,6 +91,7 @@ impl ReleaseService {
             verification: VerificationCache::new(
                 ProviderKind::new("antigravity").map_err(|_| ConfigError)?,
                 cache,
+                artifact_dir,
             ),
         })
     }

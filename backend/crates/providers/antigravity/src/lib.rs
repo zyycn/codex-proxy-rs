@@ -9,17 +9,23 @@ mod transport;
 
 use gateway_admin::ports::provider::ProviderBundle;
 use gateway_core::{provider_ports::ProviderStorePorts, routing::ProviderKind};
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
 #[derive(Debug, thiserror::Error)]
 #[error("Antigravity Provider 初始化失败")]
 pub struct ConfigError;
 
-pub async fn initialize(ports: ProviderStorePorts) -> Result<ProviderBundle, ConfigError> {
+pub async fn initialize(
+    ports: ProviderStorePorts,
+    artifact_dir: PathBuf,
+) -> Result<ProviderBundle, ConfigError> {
     let kind = ProviderKind::new("antigravity").map_err(|_| ConfigError)?;
     let oauth = Arc::new(credential::GoogleOAuth::for_provider()?);
     let origin = oauth.resource_origin().clone();
-    let release = Arc::new(profile::ReleaseService::new(ports.artifact_profiles())?);
+    let release = Arc::new(profile::ReleaseService::new(
+        ports.artifact_profiles(),
+        artifact_dir,
+    )?);
     release.restore().await;
     let credentials = Arc::new(credential::CredentialService::new(
         kind.clone(),

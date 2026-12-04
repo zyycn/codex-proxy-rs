@@ -46,7 +46,11 @@ pub(super) async fn fixture() -> (MockServer, CredentialService, Arc<MemoryPorts
         runtime_policy: store.clone(),
         credential_state: store.clone(),
         release: Arc::new(
-            crate::profile::ReleaseService::new(crate::support::profile::cache()).unwrap(),
+            crate::profile::ReleaseService::new(
+                crate::support::profile::cache(),
+                std::env::temp_dir(),
+            )
+            .unwrap(),
         ),
         oauth: Arc::new(GoogleOAuth::with_endpoints(
             config,

@@ -67,7 +67,7 @@ async fn middleware_business_headers_survive_without_overriding_frozen_authentic
     let fixture = Fixture::new(&upstream.uri());
     let profile = profile::resolve(
         &Selection::default().configuration(),
-        &ReleaseService::new(crate::support::profile::cache()).unwrap(),
+        &ReleaseService::new(crate::support::profile::cache(), std::env::temp_dir()).unwrap(),
     )
     .unwrap();
     Mock::given(path("/v1internal:generateContent"))

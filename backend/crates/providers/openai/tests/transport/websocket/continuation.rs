@@ -6,15 +6,22 @@ use super::*;
 async fn http_history_follows_completed_output_on_its_own_connection() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let tool = json!({"type":"function_call","name":"lookup","call_id":"c","arguments":"{}"});
-    let message = json!({"type":"message","role":"assistant","content":"ok"});
+    let tool = json!({"type":"function_call","id":"fc","status":"completed","name":"lookup","call_id":"c","arguments":"{}"});
+    let message = json!({"type":"message","id":"msg","role":"assistant","content":[{"type":"output_text","text":"ok","annotations":[],"logprobs":[]}]});
+    let reasoning =
+        json!({"type":"reasoning","id":"rs","encrypted_content":"ciphertext","summary":[]});
     let (frames, mut seen) = tokio::sync::mpsc::unbounded_channel();
     let server = tokio::spawn({
-        let tool = tool.clone();
-        let message = message.clone();
+        let mut tool = tool.clone();
+        tool["metadata"] = json!({"turn_id":"turn"});
+        tool["internal_chat_message_metadata_passthrough"] = json!({"turn_id":"turn"});
+        let mut message = message.clone();
+        message["metadata"] = json!({"turn_id":"turn"});
+        let mut reasoning = reasoning.clone();
+        reasoning["content"] = json!([]);
         async move {
             // 更换会话池键后在另一条连接上从全量重新开始
-            for turns in [0..6, 6..9] {
+            for turns in [0..6, 6..16] {
                 let (socket, _) = listener.accept().await.unwrap();
                 let mut ws = accept_codex_test_websocket(socket).await;
                 for turn in turns {
@@ -23,12 +30,17 @@ async fn http_history_follows_completed_output_on_its_own_connection() {
                         .send(serde_json::from_str::<Value>(&frame).unwrap())
                         .unwrap();
                     let output = if turn == 0 {
-                        for event in ["response.output_item.added", "response.output_item.done"] {
-                            let event = json!({"type":event,"item":tool,"output_index":0});
-                            ws.send(Message::Text(event.to_string().into()))
-                                .await
-                                .unwrap();
+                        for (index, item) in [&reasoning, &tool].into_iter().enumerate() {
+                            for event in ["response.output_item.added", "response.output_item.done"]
+                            {
+                                let event = json!({"type":event,"item":item,"output_index":index});
+                                ws.send(Message::Text(event.to_string().into()))
+                                    .await
+                                    .unwrap();
+                            }
                         }
+                        json!([])
+                    } else if turn == 14 {
                         json!([])
                     } else {
                         json!([message])
@@ -60,24 +72,53 @@ async fn http_history_follows_completed_output_on_its_own_connection() {
     .with_websocket_pool(Arc::new(CodexWebSocketPool::default()));
 
     let mut history = vec![json!({"role":"user","content":"start"})];
-    for turn in 0..9 {
+    for turn in 0..16 {
         let next = json!({"role":"user","content":format!("turn {turn}")});
         match turn {
             0 => {}
             1 => {
+                history.push(reasoning.clone());
                 history.push(tool.clone());
-                history.push(json!({"type":"function_call_output","call_id":"c","output":"found"}));
+                history.push(json!({"type":"function_call_output","call_id":"c","output":"found",
+                    "internal_chat_message_metadata_passthrough":{"turn_id":"one","executed_tool_calls":[
+                        {"name":"lookup","arguments":{},"tool_result_metadata":{"revision":1}}
+                    ]}
+                }));
             }
             _ => {
-                history.push(message.clone());
-                history.push(next);
+                let mut replay = message.clone();
+                match turn {
+                    // 采样输出可带回服务端元数据，正文变化则属于历史分支
+                    9 => replay["metadata"] = json!({"turn_id":"turn"}),
+                    10 => replay["metadata"] = json!({"turn_id":"edited"}),
+                    11 => replay["content"][0]["text"] = json!("edited"),
+                    _ => {}
+                }
+                if turn != 15 {
+                    history.push(replay);
+                }
+                if turn != 12 {
+                    history.push(next);
+                }
             }
+        }
+        if turn == 2 {
+            history[3]["internal_chat_message_metadata_passthrough"]["turn_id"] = json!("two");
+        }
+        if turn == 13 {
+            history[3]["internal_chat_message_metadata_passthrough"]["executed_tool_calls"][0]["tool_result_metadata"]
+                ["revision"] = json!(2);
         }
         if turn == 3 {
             history[0]["content"] = json!("edited");
         }
         let instructions = if turn < 4 { "original" } else { "changed" };
-        let mut request = codex_request("model", instructions, history.clone());
+        let mut body = codex_request_body("model", instructions, history.clone());
+        body.insert("client_extension".into(), json!(turn));
+        if turn >= 14 {
+            body.insert("tools".into(), json!([{"type":"function","name":"other"}]));
+        }
+        let mut request = CodexResponsesRequest::from_body(body);
         request.client_api_key_id = Some(if turn < 5 { "key-a" } else { "key-b" }.into());
         request.local_conversation_id = Some(if turn < 6 { "session" } else { "other" }.into());
         backend
@@ -85,9 +126,14 @@ async fn http_history_follows_completed_output_on_its_own_connection() {
             .await
             .unwrap();
         let sent = seen.recv().await.unwrap();
-        if matches!(turn, 1 | 2 | 8) {
+        if matches!(turn, 1 | 2 | 4 | 8 | 9 | 10 | 12 | 15) {
             assert_eq!(sent["previous_response_id"], format!("resp_{}", turn - 1));
-            assert_eq!(sent["input"], json!([history.last().unwrap()]));
+            let delta = if turn == 12 {
+                json!([])
+            } else {
+                json!([history.last().unwrap()])
+            };
+            assert_eq!(sent["input"], delta, "turn {turn}");
         } else {
             assert!(sent.get("previous_response_id").is_none(), "turn {turn}");
             assert_eq!(sent["input"], json!(history));

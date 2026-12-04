@@ -222,7 +222,8 @@ async fn privacy_workspace_alias_matches_websocket_opening_and_reused_frames() {
             let body: Value = serde_json::from_str(&frame).unwrap();
             aliases.push(assert_workspace_alias(&metadata, &body));
             let completed = json!({"type":"response.completed","response":{
-                "id":format!("resp_workspace_{n}"),"model":"gpt-5.4","status":"completed","output":[]
+                "id":format!("resp_workspace_{n}"),"model":"gpt-5.4","status":"completed",
+                "output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]
             }});
             socket
                 .send(Message::Text(completed.to_string().into()))
@@ -667,7 +668,14 @@ async fn privacy_header_change_isolates_websocket_then_reuses_stable_headers() {
                 let body: Value = serde_json::from_str(&frame).unwrap();
                 assert_eq!(body["input"][0]["content"][0]["text"], "hellohello");
                 cache_keys.push(body["prompt_cache_key"].as_str().unwrap().to_owned());
-                socket.send(Message::Text(json!({"type":"response.completed","response":{"id":format!("resp_privacy_pool_{}",cache_keys.len()),"model":"gpt-5.4","status":"completed","output":[]}}).to_string().into())).await.unwrap();
+                let completed = json!({"type":"response.completed","response":{
+                    "id":format!("resp_privacy_pool_{}", cache_keys.len()),"model":"gpt-5.4","status":"completed",
+                    "output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]
+                }});
+                socket
+                    .send(Message::Text(completed.to_string().into()))
+                    .await
+                    .unwrap();
             }
             // 保留第一条连接，确保下一次握手是池隔离的结果而非断线重连
             sockets.push(socket);

@@ -23,6 +23,7 @@ pub(crate) async fn verify(
     version: &str,
     url: &str,
     sha512: Option<&str>,
+    artifact_dir: &std::path::Path,
 ) -> Result<u64, WorkerTaskError> {
     match (target.client, target.platform) {
         (ClientKind::Desktop, Platform::Macos) => {
@@ -50,7 +51,7 @@ pub(crate) async fn verify(
                 .await
         }
         _ => {
-            let file = download(client, url, sha512).await?;
+            let file = download(client, url, sha512, artifact_dir).await?;
             // 取消 worker 时同步中止阻塞解包，临时文件由解析任务退出时关闭
             let (file, _guard) = CancellableFile::new(file);
             let version = version.to_owned();
