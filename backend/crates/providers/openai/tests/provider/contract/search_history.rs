@@ -112,8 +112,13 @@ async fn search_history_preserves_existing_tools_and_explicit_choices() {
 }
 
 #[tokio::test]
-async fn search_history_keeps_existing_search_declarations_in_all_supported_locations() {
-    for kind in ["web_search", "web_search_preview"] {
+async fn search_history_preserves_options_and_adapts_known_search_aliases() {
+    for (kind, codex_kind) in [
+        ("web_search", "web_search"),
+        ("web_search_preview", "web_search"),
+        ("web_search_preview_2025_03_11", "web_search"),
+        ("web_search_preview_future", "web_search_preview_future"),
+    ] {
         for location in ["top", "additional_tools", "tool_search_output"] {
             let mut original = search_request();
             let tool = json!({"type":kind,"external_web_access":true,"search_context_size":"high"});
@@ -127,8 +132,25 @@ async fn search_history_keeps_existing_search_declarations_in_all_supported_loca
                     }),
                 );
             }
-            let actual = capture_downstream_request(original.clone(), false, false, true).await;
-            assert_request_fields(&actual, &original);
+            original["tool_choice"] =
+                json!({"type":"allowed_tools","mode":"auto","tools":[{"type":kind}]});
+            for api_key in [false, true] {
+                for websocket in [false, true] {
+                    let mut expected = original.clone();
+                    if !api_key {
+                        if location == "top" {
+                            expected["tools"][0]["type"] = codex_kind.into();
+                        } else {
+                            expected["input"][0]["tools"][0]["type"] = codex_kind.into();
+                        }
+                        expected["tool_choice"]["tools"][0]["type"] = codex_kind.into();
+                    }
+                    let actual =
+                        capture_downstream_request(original.clone(), api_key, websocket, true)
+                            .await;
+                    assert_request_fields(&actual, &expected);
+                }
+            }
         }
     }
 }

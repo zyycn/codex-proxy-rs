@@ -262,7 +262,8 @@ async fn request_middleware_sees_original_chat_and_preserves_the_endpoint() {
         {"role":"developer","content":"brief"},
         {"role":"system","content":null},
         {"role":"assistant","tool_calls":[]},
-        {"role":"user","content":[{"type":"text","text":null},{"type":"text","text":"hello"}]}
+        {"role":"user","content":[{"type":"text","text":null},{"type":"text","text":"hello"}]},
+        {"role":"tool","name":"notifications","namespace":"agent","content":"notice"}
     ]);
     let response = fixture.post(request.clone()).await;
     assert_eq!(response.status(), StatusCode::OK);

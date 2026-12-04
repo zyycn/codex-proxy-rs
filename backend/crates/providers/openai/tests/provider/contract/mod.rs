@@ -5,6 +5,7 @@ mod account_isolation;
 mod cache_preference;
 mod capacity;
 mod catalog_startup;
+mod chat_tools;
 mod cookies;
 mod correlation;
 mod error_details;

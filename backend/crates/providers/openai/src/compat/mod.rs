@@ -10,7 +10,10 @@ mod search_tools;
 use gateway_core::engine::middleware::MiddlewareHeader;
 use serde_json::{Map, Value};
 
-pub(crate) use chat::{add_translated_fast_beta, normalize_translated_codex_service_tier};
+pub(crate) use chat::{
+    add_translated_fast_beta, normalize_translated_codex_service_tier,
+    normalize_translated_codex_tools,
+};
 pub(crate) use headers::is_non_codex_request_header;
 pub(crate) use request::normalize_codex_request_body;
 pub(crate) use search_tools::declares_hosted_search;

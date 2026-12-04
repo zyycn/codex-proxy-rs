@@ -63,14 +63,48 @@ fn invalid_envelopes_and_chat_controls_keep_safe_field_errors() {
 
 #[test]
 fn invalid_tool_history_reports_source_path() {
-    let request = json!({"model":"m","messages":[{"role":"tool","content":"ok"}]});
-    assert_eq!(
-        parse_request(&serde_json::to_vec(&request).unwrap())
-            .err()
+    for (identity, parameter) in [
+        (json!({}), "messages[0].name"),
+        (json!({"name":null}), "messages[0].name"),
+        (json!({"name":" "}), "messages[0].name"),
+        (json!({"name":17}), "messages[0].name"),
+        (
+            json!({"name":"notifications","tool_call_id":""}),
+            "messages[0].tool_call_id",
+        ),
+        (
+            json!({"name":"notifications","tool_call_id":17}),
+            "messages[0].tool_call_id",
+        ),
+    ] {
+        let mut message = json!({"role":"tool","content":"ok"});
+        message
+            .as_object_mut()
             .unwrap()
-            .parameter(),
-        Some("messages[0].tool_call_id")
-    );
+            .extend(identity.as_object().unwrap().clone());
+        let request = json!({"model":"m","messages":[message]});
+        let error = parse_request(&serde_json::to_vec(&request).unwrap()).unwrap_err();
+        assert_eq!(error.parameter(), Some(parameter));
+    }
+}
+
+#[test]
+fn named_tool_outputs_preserve_the_original_request_and_target_requirements() {
+    let request = json!({"model":"m","messages":[
+        {"role":"tool","name":"notifications","namespace":"agent","content":"notice"}
+    ]});
+    let parsed = parse_request(&serde_json::to_vec(&request).unwrap()).unwrap();
+    assert_eq!(&parsed, request.as_object().unwrap());
+    assert!(responses::convert_request(&parsed).is_ok());
+    for result in [
+        messages::convert_request(&parsed, &Default::default()),
+        genai::convert_request(&parsed),
+    ] {
+        assert_eq!(
+            result.unwrap_err().parameter(),
+            Some("messages[0].tool_call_id")
+        );
+    }
 }
 
 #[test]
@@ -472,11 +506,14 @@ fn all_targets_apply_the_same_common_request_validation() {
 
 #[test]
 fn custom_format_constraints_are_preserved_or_rejected_by_the_target() {
-    for format in [
-        json!(null),
-        json!({"type":"text"}),
-        json!({"type":"grammar","grammar":{"syntax":"lark","definition":"PRIVATE_GRAMMAR"}}),
-        json!(17),
+    for (format, expected) in [
+        (json!(null), json!(null)),
+        (json!({"type":"text"}), json!({"type":"text"})),
+        (
+            json!({"type":"grammar","grammar":{"syntax":"lark","definition":"PRIVATE_GRAMMAR"}}),
+            json!({"type":"grammar","syntax":"lark","definition":"PRIVATE_GRAMMAR"}),
+        ),
+        (json!(17), json!(17)),
     ] {
         let mut body = super::request();
         body.insert(
@@ -484,7 +521,7 @@ fn custom_format_constraints_are_preserved_or_rejected_by_the_target() {
             json!([{"type":"custom","custom":{"name":"run","format":format}}]),
         );
         let responses = responses::convert_request(&body).unwrap();
-        assert_eq!(responses["tools"][0]["format"], format);
+        assert_eq!(responses["tools"][0]["format"], expected);
         for result in [
             messages::convert_request(&body, &Default::default()),
             genai::convert_request(&body),
