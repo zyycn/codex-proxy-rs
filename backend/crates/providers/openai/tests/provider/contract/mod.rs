@@ -3218,6 +3218,8 @@ async fn image_prices_should_use_modality_rates_and_precede_delivery() {
             (ImageRequestKind::Edit, "gpt-image-2.5-sunburst-2026-09-08"),
             (ImageRequestKind::Generation, "gpt-image-2.5-flare"),
             (ImageRequestKind::Edit, "gpt-image-2.5-flare-2026-09-08"),
+            (ImageRequestKind::Generation, "gpt-image-2.6-sunburst"),
+            (ImageRequestKind::Edit, "gpt-image-2.6-flare"),
         ] {
             let events = image_metering_events(kind, &response, model).await;
             let costs = events
@@ -3272,6 +3274,8 @@ async fn image_prices_should_remain_unknown_when_modality_or_model_is_uncertain(
         ("gpt-image-2.5", valid.clone()),
         ("gpt-image-2.5-sunburst-future", valid.clone()),
         ("gpt-image-2.5-flare-future", valid.clone()),
+        ("gpt-image-2.6", valid.clone()),
+        ("gpt-image-2.6-flare-future", valid.clone()),
         ("gpt-image-2", json!(null)),
         (
             "gpt-image-2",
