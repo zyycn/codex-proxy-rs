@@ -62,8 +62,6 @@ const SESSION_AFFINITY_TIMEOUT: Duration = Duration::from_millis(500);
 const CYBER_POLICY_TIMEOUT: Duration = Duration::from_millis(100);
 const CYBER_POLICY_SESSION_TTL: Duration = Duration::from_secs(60 * 60);
 const MAX_ACCOUNT_SNAPSHOT_RETRIES: u32 = 3;
-// 套餐权限可能变化，明确拒绝只作有界的账号模型排除，不冻结整个账号
-const MODEL_UNSUPPORTED_COOLDOWN: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CodexAccountFailure {
@@ -665,7 +663,10 @@ impl CodexCredentialSelector {
         account_ids: &[ProviderAccountId],
         native_accounts: &BTreeSet<ProviderAccountId>,
         model: CodexSelectionModel<'_>,
-    ) -> HashMap<ProviderAccountId, AccountCooldown> {
+    ) -> (
+        HashMap<ProviderAccountId, AccountCooldown>,
+        BTreeSet<ProviderAccountId>,
+    ) {
         let native = accounts
             .iter()
             .filter(|account| native_accounts.contains(account.id()));
@@ -693,11 +694,15 @@ impl CodexCredentialSelector {
                     .then(|| (id.clone(), state))
             })
             .collect();
+        let mut unsupported = BTreeSet::new();
         for (account, cooldown) in native.zip(model_cooldowns) {
             if let Some(cooldown) = cooldown.ok().flatten().filter(|cooldown| {
                 cooldown.credential_revision() == account.revision()
                     && cooldown.until() > SystemTime::now()
             }) {
+                if cooldown.rate_limited_until() != Some(cooldown.until()) {
+                    unsupported.insert(account.id().clone());
+                }
                 // 两种冷却取较晚期限，保留账号级冷却的恢复探测语义
                 active
                     .entry(account.id().clone())
@@ -708,7 +713,7 @@ impl CodexCredentialSelector {
                     });
             }
         }
-        active
+        (active, unsupported)
     }
 
     async fn select_inner_loop(
@@ -1093,8 +1098,8 @@ impl CodexCredentialSelector {
                 continue 'capacity;
             }
             let follow_only = follow_only && image_primary_to_keep.is_none();
-            let rate_limits = if diagnostic {
-                HashMap::new()
+            let (rate_limits, unsupported_models) = if diagnostic {
+                Default::default()
             } else {
                 self.load_candidate_cooldowns(&accounts, &account_ids, &native_accounts, model)
                     .await
@@ -1468,6 +1473,31 @@ impl CodexCredentialSelector {
                     }
                     // 只判断本次账号范围；空池、认证失效和租约失败不能伪装成额度耗尽
                     // 策略排除与临时容量阻塞分开，保留繁忙账号的可恢复语义
+                    // 冷却在选号前就会排除账号；等待期限也须服从本轮插件裁决后的范围
+                    let cooldown_retry = candidates
+                        .iter()
+                        .filter(|candidate| !unsupported_models.contains(candidate.account.id()))
+                        .filter(|candidate| {
+                            !context.excluded_accounts.contains(candidate.account.id())
+                        })
+                        .filter(|candidate| {
+                            context
+                                .account_scope
+                                .as_ref()
+                                .is_none_or(|scope| scope.allows(candidate.account.id()))
+                        })
+                        .filter(|candidate| {
+                            candidate
+                                .account
+                                .status_projection(context.now, candidate.signals.cooldown)
+                                .status
+                                == AccountStatus::RateLimited
+                        })
+                        .filter_map(|candidate| candidate.signals.cooldown)
+                        .filter(|cooldown| cooldown.kind == AccountCooldownKind::RateLimit)
+                        .filter_map(|cooldown| cooldown.until.duration_since(context.now).ok())
+                        .min();
+                    shortest_retry = minimum_duration(shortest_retry, cooldown_retry);
                     let mut statuses = candidates
                         .iter()
                         .filter(|candidate| {
@@ -1690,20 +1720,11 @@ impl CodexCredentialSelector {
         }
     }
 
-    pub(crate) async fn record_model_unsupported(
+    pub(crate) async fn record_model_cooldown(
         &self,
-        account: &ProviderAccount,
-        model: &gateway_core::routing::UpstreamModelId,
+        cooldown: ProviderScopedCooldown,
     ) -> Result<(), ProviderStoreError> {
-        let now = SystemTime::now();
-        self.cooldowns
-            .put_scoped_if_later(ProviderScopedCooldown::new(
-                account.id().clone(),
-                account.revision(),
-                ProviderCooldownScope::upstream_model(model.clone()),
-                now.checked_add(MODEL_UNSUPPORTED_COOLDOWN).unwrap_or(now),
-            ))
-            .await?;
+        self.cooldowns.put_scoped_if_later(cooldown).await?;
         Ok(())
     }
 

@@ -3,6 +3,76 @@
 use super::*;
 
 #[tokio::test]
+async fn model_cooldown_status_filter_and_details_share_revision_and_expiry_rules() {
+    use gateway_core::provider_ports::{ProviderCooldownScope, ProviderScopedCooldown};
+    let Some(database) = TestDatabase::create("account_model_cooldown").await else {
+        return;
+    };
+    let repository = PgProviderAccountRepository::new(database.pool.clone());
+    let ids = ["acct_active", "acct_stale", "acct_expired", "acct_disabled"];
+    for id in ids {
+        let mut record = account(id, id);
+        record.enabled = id != "acct_disabled";
+        repository.insert_provider_account(record).await.unwrap();
+    }
+    let mut runtime = AccountRuntimeSnapshot::default();
+    for id in ids {
+        let stored = repository.load_provider_account(id).await.unwrap().unwrap();
+        let revision = stored.summary.credential_revision.get();
+        let revision = if id == "acct_stale" {
+            revision + 1
+        } else {
+            revision
+        };
+        let until = Utc::now() + TimeDelta::seconds(if id == "acct_expired" { -1 } else { 60 });
+        runtime.model_cooldowns.insert(
+            id.into(),
+            vec![ProviderScopedCooldown::new(
+                ProviderAccountId::new(id).unwrap(),
+                gateway_core::account::CredentialRevision::new(revision).unwrap(),
+                ProviderCooldownScope::upstream_model(
+                    gateway_core::routing::UpstreamModelId::new("gpt-5.4").unwrap(),
+                ),
+                until.into(),
+            )],
+        );
+    }
+    let store = admin_account_store(&database.pool);
+    let page = store
+        .list_accounts(
+            AccountListQuery {
+                page: 1,
+                page_size: PageSize::new(20).unwrap(),
+                provider_kind: None,
+                group_filter: None,
+                search: None,
+                status: Some(AccountStatus::RateLimited),
+                sort: None,
+            },
+            runtime.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.total, 1);
+    assert_eq!(page.summary.rate_limited, 1);
+    assert_eq!(page.summary.normal, 2);
+    assert_eq!(page.summary.disabled, 1);
+    let item = &page.items[0];
+    assert_eq!(item.account.id, "acct_active");
+    assert_eq!(item.projection.status, AccountStatus::RateLimited);
+    assert!(item.projection.cooldown.is_none());
+    assert_eq!(item.model_cooldowns.len(), 1);
+    let detail = store
+        .load_account("acct_active", runtime)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(detail.projection, item.projection);
+    assert_eq!(detail.model_cooldowns, item.model_cooldowns);
+    database.close().await;
+}
+
+#[tokio::test]
 async fn import_name_only_overrides_a_single_account_and_keeps_batch_names() {
     use gateway_admin::model::accounts::AccountImportSettings;
 

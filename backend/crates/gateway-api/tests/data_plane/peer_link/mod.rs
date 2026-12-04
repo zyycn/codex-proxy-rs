@@ -91,6 +91,7 @@ async fn fixture(sharing: ClientPeerSharing, plaintext: &str) -> (AdminTestFixtu
         last_error_message: None,
     };
     *fixture.account.lock().unwrap() = Some(AccountPageItem {
+        model_cooldowns: Vec::new(),
         platform_icon: None,
         protection_rules: Vec::new(),
         capacity: AccountCapacity {

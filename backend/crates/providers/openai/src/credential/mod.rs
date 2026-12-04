@@ -60,13 +60,13 @@ pub use oauth::{
 pub use profile_statistics::{
     CodexCredentialProfileService, CodexProfileAvatarError, CodexProfileStatisticsError,
 };
-pub(crate) use quota::observed_quota_window;
 pub use quota::{
     CodexAccountQuotaSnapshot, CodexCredentialQuotaError, CodexCredentialQuotaService,
     CodexInitialSyncDelays, CodexQuotaFact, CodexQuotaRefreshPolicy, CodexQuotaSyncSummary,
     CodexQuotaWindow, CodexQuotaWindowKind, CodexQuotaWindowRole, CodexResetCreditsError,
     parse_codex_quota_usage,
 };
+pub(crate) use quota::{DEFAULT_RATE_LIMIT_COOLDOWN, observed_quota_window};
 pub use refresh::{
     CodexCredentialRefreshError, CodexCredentialRefreshOutcome, CodexCredentialRefreshService,
     DueCodexCredential,

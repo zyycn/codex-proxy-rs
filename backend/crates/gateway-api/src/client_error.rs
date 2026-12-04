@@ -119,20 +119,22 @@ pub fn gateway_error_response(error: &GatewayError) -> Response {
     }
     let mut response = (status, Json(body)).into_response();
     response.extensions_mut().insert(error.clone());
-    if let Some(delay) = error.retry_after()
-        && let Ok(value) = HeaderValue::from_str(
-            &delay
-                .as_secs()
-                .saturating_add(u64::from(delay.subsec_nanos() > 0))
-                .max(1)
-                .to_string(),
-        )
-    {
+    if let Some(seconds) = retry_after_seconds(error) {
         response
             .headers_mut()
-            .insert(axum::http::header::RETRY_AFTER, value);
+            .insert(axum::http::header::RETRY_AFTER, HeaderValue::from(seconds));
     }
     response
+}
+
+/// HTTP 和 WS 的等待秒数均向上取整，避免客户端在冷却到期前重新发起请求
+pub(crate) fn retry_after_seconds(error: &GatewayError) -> Option<u64> {
+    error.retry_after().map(|delay| {
+        delay
+            .as_secs()
+            .saturating_add(u64::from(delay.subsec_nanos() > 0))
+            .max(1)
+    })
 }
 
 /// Gateway 错误稳定映射，供 HTTP、SSE 和 WebSocket 共用

@@ -940,6 +940,7 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
                 sort: None,
             },
             AccountRuntimeSnapshot {
+                model_cooldowns: BTreeMap::new(),
                 protection_rules: std::collections::BTreeMap::new(),
                 cooldown: BTreeMap::from([(
                     "acct_alpha".to_owned(),

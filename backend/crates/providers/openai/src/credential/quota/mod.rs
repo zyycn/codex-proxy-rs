@@ -75,7 +75,7 @@ use snapshot::{
 // 同一份上游观测只重做本地合并，高并发时不无限争抢写入
 const QUOTA_MERGE_ATTEMPTS: usize = 3;
 const LIMIT_EVIDENCE_FIELD: &str = "_cpr_quota_limit_evidence";
-const DEFAULT_RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(60);
+pub(crate) const DEFAULT_RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(60);
 pub(crate) const QUOTA_SCHEDULING_TTL: Duration = Duration::from_secs(10 * 60);
 const QUOTA_HYDRATION_FAILURE_TTL: Duration = Duration::from_secs(5);
 const PERIODIC_QUOTA_REFRESH_RETRY_INTERVAL: Duration = Duration::from_secs(30 * 60);

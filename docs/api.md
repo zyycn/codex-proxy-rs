@@ -878,8 +878,10 @@ HTTP 瞬时建连失败（含 TLS 握手 EOF），或 WebSocket 新请求在发�
 再次失败刷新有效期，成功结束后解除限制。其他重试策略不受影响，缺少有效身份、状态过期或状态存储不可用时沿用原策略。
 这是一项轮次重试预算控制，不是客户端重试意图的精确检测；状态与交付顺序见[数据面请求生命周期](architecture.md#4-数据面请求生命周期)
 
-`turn_rate_limit_exceeded` 保留原始错误和 `Retry-After`，由客户端按自身重试预算等待。
-代理不因此写入账号冷却、换号或透明重试，其他会话仍可使用该账号
+OpenAI 原生链路的 `turn_rate_limit_exceeded` 按账号与上游模型记录临时冷却，期限采用 `Retry-After`，缺失时使用 60 秒。
+新请求选号避开受限组合，其他模型和已在输出的请求不受影响；并发请求的成功反馈不会提前清除此冷却。
+已有会话沿用亲和、固定归属与排队策略：允许重选时可换号，后代线程跟随主会话等待，固定账号的普通冷却请求返回剩余等待时间。
+本次错误保留原始错误和 `Retry-After`，不因记录冷却而透明重放，由客户端按自身重试预算等待
 
 `/v1/responses` 流式请求尚未发出数据或心跳时，若上游 WS `error` 明确返回 400，
 且网关判定为普通请求参数错误，客户端收到 HTTP 400 和原始 `error` 对象。
@@ -1376,6 +1378,10 @@ config 返回 `{ name, plaintextKey }`，仅读取服务端会话绑定的当前
 此时 `rateLimitedUntil` 是最早探测时间，到期后仍保持 `rate_limited`，直到探测成功或手动恢复。
 未要求探测时，该字段表示冷却结束时间。`protectionRules` 返回触发时的规则快照 `[{ id, name }]`，
 没有保护原因时为空数组，修改或删除当前规则不改写此快照。错误保护与上游限流独立恢复，解除保护不保证其他限制已经解除
+
+`quota.modelRateLimits` 只列出有效的模型限流，每项包含上游 `model`、RFC 3339 格式的 `until` 和按部署时区格式化的 `untilDisplay`。
+存在模型限流时，账号列表、状态筛选和统计归入 `rate_limited`，停用、凭据错误和额度耗尽仍优先显示；仅模型受限时整账号的 `rateLimitedUntil` 与 `rateLimitReason` 保持 `null`。
+管理端状态详情展示受限模型、剩余秒数与恢复时间，到期回读列表。模型不受支持时不显示限流；该汇总状态不阻断其他模型
 
 OpenAI OAuth 账号的 `capabilities.quotaSettingsSupported` 为真。通过 `POST /api/admin/accounts/batch-update`
 提交 `{"accountIds":["acct_1"],"quotaSettings":{"codex:18000s":{"limitPercent":99,"warmup":null},"codex:604800s":{"limitPercent":95,"warmup":{"model":"gpt-5.5"}}}}`。

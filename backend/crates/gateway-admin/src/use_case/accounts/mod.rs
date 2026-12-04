@@ -513,6 +513,7 @@ impl DefaultAccountsService {
             lookback,
         );
         Ok(AccountDirectoryItem {
+            model_cooldowns: stored.model_cooldowns,
             platform_icon: stored.platform_icon,
             protection_rules: stored.protection_rules,
             capacity: super::peer_link::upstream::account_capacity(
@@ -648,6 +649,7 @@ impl AccountsService for DefaultAccountsService {
                     lookback,
                 );
                 Ok(AccountDirectoryItem {
+                    model_cooldowns: item.model_cooldowns,
                     platform_icon: item.platform_icon,
                     protection_rules: item.protection_rules,
                     capacity: crate::model::accounts::AccountCapacity {

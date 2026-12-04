@@ -39,6 +39,7 @@ interface AccountStatusPresentation {
   errorText: string | null
   times: { key: string, label: string, value: string }[]
   protectionRules: AccountProtectionRule[]
+  modelRateLimits: { model: string, remaining: string, untilDisplay: string }[]
   triggerLabel: string
 }
 
@@ -162,6 +163,16 @@ export function resolveAccountStatusPresentation(
     ? 'refresh_backoff'
     : input.status
   const quota = input.quota
+  const modelRateLimits = (quota?.modelRateLimits ?? []).map((limit) => {
+    const seconds = Math.max(0, Math.ceil((Date.parse(limit.until) - input.now) / 1000))
+    return {
+      model: limit.model,
+      remaining: seconds > 0
+        ? t('accounts.status.modelCooldownRemaining', { seconds })
+        : t('accounts.status.modelCooldownEnded'),
+      untilDisplay: limit.untilDisplay,
+    }
+  })
   const pausedWindows = mode === 'quota_paused' && quota
     ? quota.pausedWindows.map((key) => {
         const window = quota.windows.find(w => w.key === key)
@@ -185,7 +196,12 @@ export function resolveAccountStatusPresentation(
           ? t('accounts.status.recoveryProbeHelp')
           : t('accounts.status.recoveryHelp'),
       }
-    : displayDefinitions.value[mode]
+    : mode === 'rate_limited' && modelRateLimits.length && !quota?.rateLimitedUntil
+      ? {
+          ...displayDefinitions.value.rate_limited,
+          description: '',
+        }
+      : displayDefinitions.value[mode]
   const nextRefreshDisplay = isBackoff ? input.nextRefreshAtDisplay : null
   const reasonLabel = input.errorReason ? errorReasonLabels.value[input.errorReason] : null
   const title = definition.title ?? reasonLabel ?? definition.label
@@ -227,11 +243,15 @@ export function resolveAccountStatusPresentation(
     && input.errorReason
     ? errorRecoveryHints.value[input.errorReason]
     : definition.recoveryHint
-  const hasDetail = input.status === 'error' || mode === 'rate_limited' || isBackoff || mode === 'quota_paused'
+  const hasDetail = input.status === 'error' || mode === 'rate_limited' || isBackoff || mode === 'quota_paused' || modelRateLimits.length > 0
   const retry = nextRefreshDisplay
     ? t('accounts.status.nextAttempt', { nextRefreshDisplay })
     : ''
-  const triggerLabel = t('accounts.status.clickOrFocusToViewDetails', { title, description, retry })
+  const triggerLabel = t('accounts.status.clickOrFocusToViewDetails', {
+    title,
+    description: description || modelRateLimits.map(limit => limit.model).join(' / '),
+    retry,
+  })
 
   return {
     mode,
@@ -244,6 +264,7 @@ export function resolveAccountStatusPresentation(
     hasDetail,
     errorText: input.errorMessage || null,
     times,
+    modelRateLimits,
     protectionRules: isProtected
       ? input.protectionRules
       : [],

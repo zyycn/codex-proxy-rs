@@ -1484,6 +1484,7 @@ impl AccountRuntimeStore for UnusedStore {
 
     async fn active_rate_limits(&self) -> AdminStoreResult<AccountRuntimeSnapshot> {
         Ok(AccountRuntimeSnapshot {
+            model_cooldowns: BTreeMap::new(),
             cooldown: BTreeMap::new(),
             protection_rules: BTreeMap::new(),
             in_flight: Some(BTreeMap::new()),
@@ -1492,6 +1493,7 @@ impl AccountRuntimeStore for UnusedStore {
 
     async fn account_runtime(&self, _: &[String]) -> AdminStoreResult<AccountRuntimeSnapshot> {
         Ok(AccountRuntimeSnapshot {
+            model_cooldowns: BTreeMap::new(),
             cooldown: BTreeMap::new(),
             protection_rules: BTreeMap::new(),
             in_flight: Some(BTreeMap::new()),

@@ -255,6 +255,18 @@ async fn account_cooldown_returns_an_instant_and_server_formatted_recovery() {
                 last_error_message: None,
             };
             let mut item = account_page_item(facts, now, "oauth");
+            let model_until = now + Duration::seconds(8);
+            item.model_cooldowns = vec![gateway_core::provider_ports::ProviderScopedCooldown::new(
+                gateway_core::account::ProviderAccountId::new(item.account.id.clone()).unwrap(),
+                gateway_core::account::CredentialRevision::new(
+                    item.account.credential_revision.get(),
+                )
+                .unwrap(),
+                gateway_core::provider_ports::ProviderCooldownScope::upstream_model(
+                    gateway_core::routing::UpstreamModelId::new("gpt-5.4").unwrap(),
+                ),
+                model_until.into(),
+            )];
             if kind.is_error_protection() {
                 item.protection_rules = vec![gateway_core::account::AccountProtectionMatch {
                     id: "removed-rule".to_owned(),
@@ -278,6 +290,14 @@ async fn account_cooldown_returns_an_instant_and_server_formatted_recovery() {
             let body = to_bytes(response.into_body(), 32768).await.unwrap();
             let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
             let quota = &value["data"]["items"][0]["quota"];
+            assert_eq!(
+                quota["modelRateLimits"],
+                serde_json::json!([{
+                    "model": "gpt-5.4",
+                "until": zone.local(model_until).to_rfc3339(),
+                    "untilDisplay": zone.local(model_until).format("%Y-%m-%d %H:%M:%S").to_string(),
+                }])
+            );
             if kind.is_error_protection() {
                 assert_eq!(quota["rateLimitReason"], "error_protection");
                 assert_eq!(
@@ -411,6 +431,7 @@ fn account_page_item(
     use gateway_core::account::resolve_account_status;
 
     AccountPageItem {
+        model_cooldowns: Vec::new(),
         platform_icon: None,
         protection_rules: Vec::new(),
         account: AccountRecord {

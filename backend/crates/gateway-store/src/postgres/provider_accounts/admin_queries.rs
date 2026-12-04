@@ -16,7 +16,10 @@ pub(crate) async fn load_admin_account_page(
     query: &AdminAccountListQuery,
     now: DateTime<Utc>,
     active_rate_limited_ids: Vec<String>,
+    active_model_revisions: Vec<(String, i64)>,
 ) -> AdminStoreResult<AdminAccountPageRows> {
+    let (model_account_ids, model_revisions): (Vec<_>, Vec<_>) =
+        active_model_revisions.into_iter().unzip();
     validate_group_filter(pool, query.group_filter.as_ref()).await?;
 
     let provider_kind = query
@@ -56,7 +59,10 @@ pub(crate) async fn load_admin_account_page(
                     when a.credential_state <> 'ready'
                       or a.access_token_expires_at <= $2 then 'error'
                     when a.quota_access_state = 'exhausted' then 'quota_exhausted'
-                    when a.id = any($1::text[]) then 'rate_limited'
+                    when a.id = any($1::text[]) or exists (
+                      select 1 from unnest($13::text[], $14::bigint[]) as limits(account_id, revision)
+                       where limits.account_id = a.id and limits.revision = a.credential_revision
+                    ) then 'rate_limited'
                     when a.quota_paused then 'quota_paused'
                     else 'normal'
                   end as admin_status
@@ -165,6 +171,8 @@ pub(crate) async fn load_admin_account_page(
                     .bind(usage_ids)
                     .bind(usage_tokens)
                     .bind(usage_latest)
+                    .bind(model_account_ids)
+                    .bind(model_revisions)
                     .fetch_all(&mut *snapshot.tx)
                     .await
                     .map_err(|source| postgres_unavailable("load admin account page", source))?;

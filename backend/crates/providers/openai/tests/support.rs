@@ -1688,11 +1688,21 @@ impl ProviderCooldownPort for MemoryCooldownPort {
 
     fn clear_scoped<'a>(
         &'a self,
-        _account_id: &'a ProviderAccountId,
-        _scope: &'a ProviderCooldownScope,
-        _through_revision: CredentialRevision,
+        account_id: &'a ProviderAccountId,
+        scope: &'a ProviderCooldownScope,
+        through_revision: CredentialRevision,
     ) -> BoxFuture<'a, Result<bool, ProviderStoreError>> {
-        Box::pin(async { Ok(false) })
+        Box::pin(async move {
+            let mut scoped = self.scoped.lock().unwrap();
+            let key = (account_id.clone(), scope.clone());
+            if scoped
+                .get(&key)
+                .is_some_and(|cooldown| cooldown.credential_revision() > through_revision)
+            {
+                return Ok(false);
+            }
+            Ok(scoped.remove(&key).is_some())
+        })
     }
 
     fn clear_all<'a>(

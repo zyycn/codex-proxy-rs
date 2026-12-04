@@ -3,6 +3,7 @@
 use super::*;
 use crate::transport::protocol::responses::is_replaceable_response_prelude;
 use gateway_core::error::{ProxyConnectionHint, TransientRetryPolicy};
+use gateway_core::provider_ports::{ProviderCooldownScope, ProviderScopedCooldown};
 use gateway_protocol::http::preferred_response_request_id;
 
 /// OpenAI 失败对 Smart 账号分数的结构化 reason 闭集
@@ -41,6 +42,34 @@ pub fn openai_failure_affects_account_score(error: &ProviderError) -> bool {
     openai_account_score_failure_reason(error).is_some_and(is_openai_account_score_failure_reason)
 }
 
+pub(super) enum ModelCooldown {
+    Unsupported,
+    RateLimited(std::time::SystemTime),
+}
+
+impl ModelCooldown {
+    fn for_account(
+        &self,
+        account: &ProviderAccount,
+        model: &UpstreamModelId,
+    ) -> ProviderScopedCooldown {
+        let (until, rate_limit) = match self {
+            Self::Unsupported => (
+                std::time::SystemTime::now() + Duration::from_secs(30 * 60),
+                None,
+            ),
+            Self::RateLimited(until) => (*until, Some(*until)),
+        };
+        ProviderScopedCooldown::new(
+            account.id().clone(),
+            account.revision(),
+            ProviderCooldownScope::upstream_model(model.clone()),
+            until,
+        )
+        .with_rate_limited_until(rate_limit)
+    }
+}
+
 pub(super) struct MappedProviderFailure {
     pub(super) error: ProviderError,
     pub(super) websocket_transport_retryable: bool,
@@ -48,7 +77,7 @@ pub(super) struct MappedProviderFailure {
     /// 原始上游错误描述，仅在凭据错误状态下持久化
     pub(super) error_message: Option<String>,
     pub(super) cyber_policy_failure: bool,
-    pub(super) model_unsupported: bool,
+    pub(super) model_cooldown: Option<ModelCooldown>,
     pub(super) set_cookie_headers: Vec<String>,
     pub(super) response_origin: Option<Url>,
     pub(super) rate_limit_headers: Vec<(String, String)>,
@@ -65,7 +94,7 @@ impl MappedProviderFailure {
             account_failure: None,
             error_message: None,
             cyber_policy_failure: false,
-            model_unsupported: false,
+            model_cooldown: None,
             set_cookie_headers: Vec::new(),
             response_origin: None,
             rate_limit_headers: Vec::new(),
@@ -350,11 +379,11 @@ pub(super) async fn apply_failure(
         false,
     )
     .await;
-    if failure.model_unsupported
+    if let Some(model_cooldown) = &failure.model_cooldown
         && let Some(model) = context.upstream_model
         && let Err(error) = context
             .selector
-            .record_model_unsupported(account, model)
+            .record_model_cooldown(model_cooldown.for_account(account, model))
             .await
     {
         tracing::warn!(account_id = %account.id(), error = %error,
@@ -554,7 +583,7 @@ pub(super) fn apply_websocket_recovery_policy(
         return;
     }
     // 明确账号拒绝走已有换号路径，业务瞬态失败走请求内退避，不消耗 WS 传输预算
-    if failure.model_unsupported
+    if matches!(failure.model_cooldown, Some(ModelCooldown::Unsupported))
         || (failure.error.replay_is_safe()
             && (failure.account_failure.is_some()
                 || matches!(
@@ -1629,7 +1658,21 @@ pub(super) fn map_upstream_failure(
         account_failure: account_failure(&failure),
         error_message: failure.client_message,
         cyber_policy_failure,
-        model_unsupported: category == CodexFailureCategory::ModelUnsupported,
+        model_cooldown: match category {
+            CodexFailureCategory::ModelUnsupported => Some(ModelCooldown::Unsupported),
+            CodexFailureCategory::TurnRateLimited => {
+                // 流内错误的 Retry-After 从错误发生时计时，不能使用早先的连接响应头时间
+                let now = std::time::SystemTime::now();
+                let duration = failure
+                    .retry_after_seconds
+                    .map(Duration::from_secs)
+                    .unwrap_or(crate::credential::DEFAULT_RATE_LIMIT_COOLDOWN);
+                Some(ModelCooldown::RateLimited(
+                    now.checked_add(duration).unwrap_or(now),
+                ))
+            }
+            _ => None,
+        },
         // 普通 5xx 与未知流内错误不足以证明容量拒绝，不能用于冻结账号
         set_cookie_headers: failure.set_cookie_headers,
         response_origin: failure.response_origin,
@@ -1689,7 +1732,7 @@ fn upstream_failure_summary(
         }
         CodexFailureCategory::RateLimited => (ProviderErrorKind::RateLimited, "上游请求频率受限"),
         CodexFailureCategory::TurnRateLimited => {
-            (ProviderErrorKind::RateLimited, "当前对话轮次受到限流")
+            (ProviderErrorKind::RateLimited, "当前账号的模型请求频率受限")
         }
         CodexFailureCategory::CloudflareChallenge => {
             (ProviderErrorKind::Unavailable, "Cloudflare 要求验证请求")

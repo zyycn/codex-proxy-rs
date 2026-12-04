@@ -64,7 +64,8 @@ const presentation = computed(() =>
         :aria-label="presentation.hasDetail ? presentation.triggerLabel : undefined"
         :aria-expanded="presentation.hasDetail ? open : undefined"
         :aria-haspopup="presentation.hasDetail ? 'dialog' : undefined"
-        class="group inline-flex min-w-0 cursor-default border-0 bg-transparent p-0 text-left outline-none"
+        class="group inline-flex min-w-0 border-0 bg-transparent p-0 text-left outline-none"
+        :class="presentation.hasDetail ? 'cursor-pointer' : 'cursor-default'"
       >
         <span
           v-if="variant === 'pill'"
@@ -111,7 +112,7 @@ const presentation = computed(() =>
       </header>
 
       <div class="grid gap-3 px-4 py-3 text-z-sm leading-5">
-        <p class="m-0 text-pretty font-emphasis text-z-text-secondary">
+        <p v-if="presentation.description" class="m-0 text-pretty font-emphasis text-z-text-secondary">
           {{ presentation.description }}
         </p>
 
@@ -131,6 +132,23 @@ const presentation = computed(() =>
         >
           <span class="font-heavy text-z-text-tertiary">{{ time.label }}</span>
           <span class="font-mono font-emphasis tabular-nums text-z-text">{{ time.value }}</span>
+        </div>
+
+        <div v-if="presentation.modelRateLimits.length" class="grid gap-1.5">
+          <span class="text-z-xs font-emphasis text-z-text-tertiary">{{ t('accounts.status.limitedModels') }}</span>
+          <ZScrollbar max-height="192px">
+            <dl class="m-0 grid gap-2">
+              <div v-for="limit in presentation.modelRateLimits" :key="limit.model" class="rounded-z bg-z-fill-quaternary px-3 py-2">
+                <dt class="font-mono font-emphasis wrap-anywhere text-z-text">
+                  {{ limit.model }}
+                </dt>
+                <dd class="m-0 mt-1 flex flex-wrap justify-between gap-x-3 gap-y-1 text-z-xs tabular-nums text-z-text-secondary">
+                  <span>{{ limit.remaining }}</span>
+                  <span>{{ limit.untilDisplay }}</span>
+                </dd>
+              </div>
+            </dl>
+          </ZScrollbar>
         </div>
 
         <div class="rounded-z bg-z-fill-quaternary px-3 py-2.5">

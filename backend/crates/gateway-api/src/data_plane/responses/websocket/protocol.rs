@@ -185,6 +185,9 @@ pub(super) fn initial_engine_error_event(
         response_event_headers(response_headers)
     };
     if upstream.is_none() {
+        if let Some(seconds) = crate::client_error::retry_after_seconds(&gateway) {
+            headers.insert("retry-after".to_owned(), Value::String(seconds.to_string()));
+        }
         // 会话 opening 身份不证明当前失败属于该请求；仅保留其他允许的会话头
         for name in RESPONSE_REQUEST_ID_HEADERS {
             headers.remove(name);

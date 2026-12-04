@@ -47,6 +47,17 @@ export function useAccountsQuery() {
     total: query.total.value,
   }))
 
+  watch(() => Math.min(...query.items.value.flatMap(account =>
+    (account.quota.modelRateLimits ?? []).map(limit => Date.parse(limit.until)),
+  )), (until, _previous, onCleanup) => {
+    const delay = until - Date.now() + 100
+    if (!Number.isFinite(delay) || delay > 2_147_483_647)
+      return
+    // 到期回读同时校准状态、筛选和统计；不在前端推测账号是否已恢复
+    const timer = setTimeout(() => void query.execute({ background: true, silent: true }), Math.max(0, delay))
+    onCleanup(() => clearTimeout(timer))
+  })
+
   function handlePageChange(page: number) {
     void query.execute({ page })
   }

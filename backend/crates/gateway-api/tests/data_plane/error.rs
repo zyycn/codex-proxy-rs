@@ -384,10 +384,14 @@ fn engine_provider_error_should_preserve_retry_classification() {
 
 #[test]
 fn local_provider_capacity_exhaustion_should_map_to_service_unavailable() {
-    let error = EngineError::Provider(ProviderError::new(
-        ProviderErrorKind::AccountCapacityUnavailable,
-        UpstreamSendState::NotSent,
-    ));
+    let error = EngineError::Provider(
+        ProviderError::new(
+            ProviderErrorKind::AccountCapacityUnavailable,
+            UpstreamSendState::NotSent,
+        )
+        .with_retry_after(std::time::Duration::from_millis(7100)),
+    );
+    assert_eq!(engine_error_response(&error).headers()["retry-after"], "8");
 
     let projected = gateway_error_from_engine(&error);
     assert_eq!(

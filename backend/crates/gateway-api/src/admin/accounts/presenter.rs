@@ -67,6 +67,7 @@ pub(super) fn account_view(
     time: crate::time::TimePresenter,
 ) -> AccountView {
     let AccountDirectoryItem {
+        model_cooldowns,
         platform_icon,
         account,
         capacity,
@@ -111,6 +112,17 @@ pub(super) fn account_view(
         .map(|value| super::upstream_info::view(value, now, time));
     let (mut quota, refresh_token_expires_at) = account_quota_view(quota, cooldown, now, time);
     quota.protection_rules = protection_rules;
+    quota.model_rate_limits = model_cooldowns
+        .into_iter()
+        .map(|cooldown| {
+            let until: DateTime<Utc> = cooldown.until().into();
+            AccountModelRateLimitView {
+                model: cooldown.scope().value().to_owned(),
+                until: time.rfc3339(&until),
+                until_display: time.datetime(&until),
+            }
+        })
+        .collect();
     AccountView {
         platform_icon,
         quota_settings: account.quota_settings,
@@ -271,6 +283,7 @@ pub(super) fn account_quota_view(
     let recovery_probe_required = cooldown.is_some_and(|value| value.kind.requires_probe());
     (
         AccountQuotaView {
+            model_rate_limits: Vec::new(),
             paused_windows: quota.paused_windows,
             refreshed_at: quota.observed_at.map(|value| time.rfc3339(&value)),
             refreshed_at_relative: quota

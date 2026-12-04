@@ -9372,7 +9372,7 @@ async fn capacity_http_and_websocket_opening_rejections_use_bounded_business_ret
 }
 
 #[tokio::test]
-async fn request_rejections_should_not_retry_or_cool_down_accounts() {
+async fn request_rejections_should_not_retry_or_cool_down_entire_accounts() {
     use gateway_core::provider_ports::ProviderCooldownPort as _;
     use provider_openai::credential::ResponsesTransport;
     for (use_websocket, (code, error_type, expected_kind)) in
@@ -9486,6 +9486,16 @@ async fn request_rejections_should_not_retry_or_cool_down_accounts() {
             }
         );
         assert!(cooldowns.read(account.id()).await.unwrap().is_none());
+        let scope = gateway_core::provider_ports::ProviderCooldownScope::upstream_model(
+            gateway_core::routing::UpstreamModelId::new("gpt-5.4").unwrap(),
+        );
+        let model_cooldown = cooldowns.read_scoped(account.id(), &scope).await.unwrap();
+        assert_eq!(model_cooldown.is_some(), code == "turn_rate_limit_exceeded");
+        if let Some(cooldown) = model_cooldown {
+            assert_eq!(cooldown.rate_limited_until(), Some(cooldown.until()));
+            let remaining = cooldown.until().duration_since(SystemTime::now()).unwrap();
+            assert!(remaining > Duration::from_secs(295) && remaining <= Duration::from_secs(300));
+        }
     }
 }
 
@@ -9907,6 +9917,15 @@ async fn stream_failures_preserve_error_fields_independent_of_retry_classificati
             if code == "turn_rate_limit_exceeded" || expected_kind == ProviderErrorKind::QuotaExhausted {
                 assert!(error.retry_is_prohibited());
                 assert_eq!(error.retry_after(), Some(Duration::from_secs(7)));
+            }
+            if code == "turn_rate_limit_exceeded" {
+                use gateway_core::provider_ports::{ProviderCooldownPort as _, ProviderCooldownScope};
+                let account = store.account("acct_provider_contract").unwrap();
+                let scope = ProviderCooldownScope::upstream_model(gateway_core::routing::UpstreamModelId::new("gpt-5.4").unwrap());
+                let cooldown = cooldowns.read_scoped(account.id(), &scope).await.unwrap().expect("model cooldown");
+                let remaining = cooldown.until().duration_since(SystemTime::now()).unwrap();
+                assert!(remaining > Duration::from_secs(5) && remaining <= Duration::from_secs(7));
+                assert!(cooldowns.read(account.id()).await.unwrap().is_none());
             }
             if expected_kind == ProviderErrorKind::QuotaExhausted {
                 assert_eq!(store.account("acct_provider_contract").unwrap().quota().access(), QuotaAccessState::Exhausted);

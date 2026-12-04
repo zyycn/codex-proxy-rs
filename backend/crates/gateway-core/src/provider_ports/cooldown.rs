@@ -113,6 +113,7 @@ pub struct ProviderScopedCooldown {
     credential_revision: CredentialRevision,
     scope: ProviderCooldownScope,
     until: SystemTime,
+    rate_limited_until: Option<SystemTime>,
 }
 
 impl ProviderScopedCooldown {
@@ -128,6 +129,7 @@ impl ProviderScopedCooldown {
             credential_revision,
             scope,
             until,
+            rate_limited_until: None,
         }
     }
 
@@ -139,6 +141,18 @@ impl ProviderScopedCooldown {
     #[must_use]
     pub const fn credential_revision(&self) -> CredentialRevision {
         self.credential_revision
+    }
+
+    /// 选号冷却可能还包含模型拒绝；目录只展示实际限流期限
+    #[must_use]
+    pub fn with_rate_limited_until(mut self, until: Option<SystemTime>) -> Self {
+        self.rate_limited_until = until.map(|until| until.min(self.until));
+        self
+    }
+
+    #[must_use]
+    pub const fn rate_limited_until(&self) -> Option<SystemTime> {
+        self.rate_limited_until
     }
 
     #[must_use]

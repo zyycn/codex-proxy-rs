@@ -708,6 +708,7 @@ async fn upstream_model_rejection_cools_only_that_model_across_requests_and_tran
             .err()
             .expect("model cooldown must survive the first request");
         assert_eq!(blocked.kind(), ProviderErrorKind::NoEligibleAccount);
+        assert!(blocked.retry_after().is_none());
         assert!(cooldowns.cooldowns.lock().unwrap().is_empty());
         server.reset().await;
         Mock::given(method("POST"))

@@ -564,6 +564,7 @@ mod provider {
             last_error_message: None,
         };
         AccountPageItem {
+            model_cooldowns: Vec::new(),
             platform_icon: None,
             protection_rules: Vec::new(),
             capacity: gateway_admin::model::accounts::AccountCapacity {

@@ -325,19 +325,36 @@ impl AccountStore for PgAdminAccountStore {
             ));
         }
         let now = Utc::now();
-        let cooldown = runtime.cooldown;
         let now_system_time = std::time::SystemTime::from(now);
-        let active_rate_limited_ids = cooldown
+        let active_rate_limited_ids = runtime
+            .cooldown
             .iter()
             .filter(|(_, cooldown)| cooldown.is_active(now_system_time))
             .map(|(account_id, _)| account_id.clone())
             .collect::<Vec<_>>();
+        let active_model_revisions = runtime
+            .model_cooldowns
+            .iter()
+            .flat_map(|(account, models)| {
+                models
+                    .iter()
+                    .filter(|model| model.until() > now_system_time)
+                    .filter_map(|model| {
+                        i64::try_from(model.credential_revision().get())
+                            .ok()
+                            .map(|revision| (account.clone(), revision))
+                    })
+            })
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
         let page = load_admin_account_page(
             &self.pool,
             &self.query_budget,
             &query,
             now,
             active_rate_limited_ids,
+            active_model_revisions,
         )
         .await?;
         let item_ids = page
@@ -351,14 +368,12 @@ impl AccountStore for PgAdminAccountStore {
             .into_iter()
             .map(|(summary, platform_icon)| {
                 let account_id = summary.id.clone();
-                let projection = account_status_projection(
-                    &summary,
-                    now.into(),
-                    cooldown.get(&account_id).copied(),
-                );
+                let (projection, model_cooldowns) =
+                    super::runtime::account_directory_projection(&summary, now.into(), &runtime);
                 let mut account = admin_account_record(summary)?;
                 account.groups = groups_by_account.remove(&account_id).unwrap_or_default();
                 Ok(AccountPageItem {
+                    model_cooldowns,
                     platform_icon,
                     protection_rules: runtime
                         .protection_rules
@@ -397,8 +412,8 @@ impl AccountStore for PgAdminAccountStore {
             return Ok(None);
         };
         let now = Utc::now();
-        let cooldown = runtime.cooldown.get(account_id).copied();
-        let projection = account_status_projection(&record.summary, now.into(), cooldown);
+        let (projection, model_cooldowns) =
+            super::runtime::account_directory_projection(&record.summary, now.into(), &runtime);
         let account_id = record.summary.id.clone();
         let mut groups = self
             .account_groups_by_account(std::slice::from_ref(&account_id))
@@ -424,6 +439,7 @@ impl AccountStore for PgAdminAccountStore {
             )
         })?;
         Ok(Some(AccountPageItem {
+            model_cooldowns,
             platform_icon,
             protection_rules: runtime
                 .protection_rules
