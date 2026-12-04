@@ -172,7 +172,7 @@ const {
   weight: batchWeight,
   modelAccess: batchModelAccess,
   editedFields: batchEditedFields,
-  catalogAccountId: batchCatalogAccountId,
+  catalogAccount: batchCatalogAccount,
   provider: batchProvider,
   editingCount: batchEditingCount,
   proxyMode: batchProxyMode,
@@ -465,7 +465,7 @@ const {
       v-model:proxy-mode="batchProxyMode"
       v-model:proxy-id="batchProxyId"
       v-model:selected-group-ids="batchGroupIds"
-      :catalog-account-id="batchCatalogAccountId"
+      :catalog-account="batchCatalogAccount"
       :provider="batchProvider"
       :edited-fields="batchEditedFields"
       :selected-count="batchEditingCount"

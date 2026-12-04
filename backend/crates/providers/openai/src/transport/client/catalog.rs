@@ -1,7 +1,12 @@
 //! 上游模型目录读取；Codex 版本协商与 Messages 分页各自遵循原生合同
 
-use crate::profile::CodexWireProfile;
+use std::time::Duration;
+
+use bytes::BytesMut;
 use gateway_protocol::openai::events::retry_after_seconds_from_body;
+use tokio::time::{Instant, timeout, timeout_at};
+
+use crate::profile::CodexWireProfile;
 
 use super::backend::{
     CodexBackendClient, CodexBackendTransport, CodexClientError, CodexClientResult,
@@ -14,6 +19,8 @@ use super::super::{
     endpoints::endpoint_url,
     response_meta,
 };
+
+const CATALOG_READ_IDLE: Duration = Duration::from_secs(30);
 
 impl CodexBackendClient {
     /// 目录优先使用显式协商版本，否则沿用调用方冻结的画像版本
@@ -112,7 +119,12 @@ impl CodexBackendClient {
                 .headers_mut()
                 .insert(gateway_protocol::peer::ROUTE_HEADER, route.clone());
         }
-        let response = self.client.execute(request).await?;
+        let idle_timeout = |_| CodexClientError::StreamIdleTimeout {
+            timeout: CATALOG_READ_IDLE,
+        };
+        let mut response = timeout(CATALOG_READ_IDLE, self.client.execute(request))
+            .await
+            .map_err(idle_timeout)??;
         let status = response.status();
         let diagnostics = response_meta::diagnostics(Some(status.as_u16()), response.headers())
             .with_response_origin(Some(response.url().clone()));
@@ -123,7 +135,17 @@ impl CodexBackendClient {
             .then(|| catalog_etag(response.headers()))
             .transpose()?
             .flatten();
-        let body = response.bytes().await?;
+        let mut body = BytesMut::new();
+        let mut deadline = Instant::now() + CATALOG_READ_IDLE;
+        while let Some(chunk) = timeout_at(deadline, response.chunk())
+            .await
+            .map_err(idle_timeout)??
+        {
+            if !chunk.is_empty() {
+                body.extend_from_slice(&chunk);
+                deadline = Instant::now() + CATALOG_READ_IDLE;
+            }
+        }
         if !status.is_success() {
             let body = String::from_utf8_lossy(&body).into_owned();
             return Err(CodexClientError::Upstream {
@@ -140,7 +162,7 @@ impl CodexBackendClient {
                 send_phase: CodexUpstreamSendPhase::AfterPayload,
             });
         }
-        Ok((body, etag))
+        Ok((body.freeze(), etag))
     }
 }
 

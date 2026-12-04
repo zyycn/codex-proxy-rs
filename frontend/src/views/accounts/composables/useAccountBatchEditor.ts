@@ -22,7 +22,7 @@ export function useAccountBatchEditor(options: {
   const weight = shallowRef('1')
   const modelAccess = ref<AccountModelAccess | undefined>()
   const editedFields = ref(new Set<'concurrencyLimit' | 'weight' | 'groupIds'>())
-  const catalogAccountId = shallowRef<string>()
+  const catalogAccount = shallowRef<Pick<Account, 'id' | 'provider'>>()
   const provider = shallowRef<string>()
   const proxyMode = shallowRef('preserve')
   const proxyId = shallowRef('')
@@ -49,7 +49,7 @@ export function useAccountBatchEditor(options: {
     editingCount.value = accounts.length
     modelAccess.value = undefined
     editedFields.value.clear()
-    catalogAccountId.value = accounts[0]?.id
+    catalogAccount.value = accounts[0]
     provider.value = accounts.every(account => account.provider === accounts[0]?.provider)
       ? accounts[0]?.provider
       : undefined
@@ -145,7 +145,7 @@ export function useAccountBatchEditor(options: {
     weight,
     modelAccess,
     editedFields,
-    catalogAccountId,
+    catalogAccount,
     provider,
     proxyMode,
     proxyId,

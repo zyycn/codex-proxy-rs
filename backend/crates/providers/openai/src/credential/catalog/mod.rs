@@ -308,6 +308,12 @@ struct CatalogRetry {
     delay: Duration,
 }
 
+#[derive(Clone, Copy)]
+enum CatalogFetchMode {
+    Discovery,
+    Recovery,
+}
+
 #[derive(Default)]
 struct CatalogCacheState {
     restored: bool,
@@ -576,13 +582,23 @@ impl CodexCredentialCatalogService {
         if let Some(catalog) = self.read_account_catalog(account).await? {
             return Ok(catalog);
         }
-        self.refresh_account_catalog(account.id()).await
+        self.query_account_catalog(account.id(), CatalogFetchMode::Discovery)
+            .await
     }
 
     /// 实时刷新指定账号的模型集合，包括管理员显式查询的停用账号
     pub async fn refresh_account_catalog(
         &self,
         account_id: &ProviderAccountId,
+    ) -> Result<CodexAccountCatalog, CodexCredentialCatalogError> {
+        self.query_account_catalog(account_id, CatalogFetchMode::Recovery)
+            .await
+    }
+
+    async fn query_account_catalog(
+        &self,
+        account_id: &ProviderAccountId,
+        mode: CatalogFetchMode,
     ) -> Result<CodexAccountCatalog, CodexCredentialCatalogError> {
         let account = self
             .repository
@@ -596,7 +612,7 @@ impl CodexCredentialCatalogService {
         let client = self.discovery_client().await?;
         let revision = self.state_revision()?;
         let (catalog, entry) = self
-            .fetch_observation(&client, &account, &scope, None)
+            .fetch_observation(&client, &account, &scope, None, mode)
             .await?;
         if eligible_catalog_account(&account, SystemTime::now())
             && let Err(error) = self.merge_observations(revision, vec![(scope, entry)])
@@ -615,9 +631,10 @@ impl CodexCredentialCatalogService {
         account: &ProviderAccount,
         scope: &CodexCatalogScope,
         etag: Option<String>,
+        mode: CatalogFetchMode,
     ) -> Result<(CodexAccountCatalog, AccountEntry), CodexCredentialCatalogError> {
         let observed_at = SystemTime::now();
-        let mut fetched = self.fetch_account_models(client, account).await?;
+        let mut fetched = self.fetch_account_models(client, account, mode).await?;
         let observed = AccountCatalogObservation {
             account_id: account.id().clone(),
             revision: account.revision(),
@@ -664,7 +681,9 @@ impl CodexCredentialCatalogService {
         account: &ProviderAccount,
     ) -> Result<(Vec<CodexCatalogModel>, SystemTime), CodexCredentialCatalogError> {
         let client = self.discovery_client().await?;
-        let fetched = self.fetch_account_models(&client, account).await?;
+        let fetched = self
+            .fetch_account_models(&client, account, CatalogFetchMode::Discovery)
+            .await?;
         if fetched.models.is_empty() {
             return Err(CodexCredentialCatalogError::NoEligibleCredential);
         }
@@ -728,6 +747,7 @@ impl CodexCredentialCatalogService {
         &self,
         client: &CodexBackendClient,
         account: &ProviderAccount,
+        mode: CatalogFetchMode,
     ) -> Result<CodexModelCatalogSnapshot, CodexCredentialCatalogError> {
         let deadline = tokio::time::Instant::now() + MODEL_CATALOG_TIMEOUT;
         let credential =
@@ -755,22 +775,25 @@ impl CodexCredentialCatalogService {
         {
             client = client.with_messages_api_base_url(&auth.configuration.base_url);
         }
-        tokio::time::timeout_at(
-            deadline,
-            client.fetch_models_with_context(
-                CodexRequestContext::auxiliary(
-                    authorization.expose_secret(),
-                    account.upstream_account_id(),
-                    &request_id,
-                    None,
-                ),
+        let fetch = client.fetch_models_with_context(
+            CodexRequestContext::auxiliary(
+                authorization.expose_secret(),
+                account.upstream_account_id(),
+                &request_id,
                 None,
             ),
-        )
-        .await
-        .map_err(|_| CodexCredentialCatalogError::Upstream {
-            detail: "model catalog timed out".to_owned(),
-        })?
+            None,
+        );
+        match mode {
+            CatalogFetchMode::Discovery => {
+                tokio::time::timeout_at(deadline, fetch)
+                    .await
+                    .map_err(|_| CodexCredentialCatalogError::Upstream {
+                        detail: "model catalog timed out".to_owned(),
+                    })?
+            }
+            CatalogFetchMode::Recovery => fetch.await,
+        }
         .map_err(|error| CodexCredentialCatalogError::Upstream {
             detail: error.to_string(),
         })

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { AccountGroupRef, AccountModelAccess } from '@/api'
+import type { Account, AccountGroupRef, AccountModelAccess } from '@/api'
 
 import { ZFormItem, ZInput, ZSegmented, ZTextarea } from '@codex-proxy/ui'
 import { computed } from 'vue'
@@ -18,7 +18,7 @@ withDefaults(defineProps<{
   endpoint?: string | null
   accountId?: string
   provider?: string
-  modelAccountId?: string
+  modelAccount?: Pick<Account, 'id' | 'provider'>
   preserveProxy?: boolean
   preserveModelAccess?: boolean
   showScheduling?: boolean
@@ -102,7 +102,7 @@ const schedulingMode = computed({
       </ZFormItem>
     </div>
 
-    <AccountModelAccessField v-model="modelAccess" class="sm:col-span-2" form-prop="modelAccess" :account-id="modelAccountId ?? accountId" :image-model-presets="providerAccounts(provider)?.imageModelPresets" :disabled="disabled" :allow-preserve="preserveModelAccess" />
+    <AccountModelAccessField v-model="modelAccess" class="sm:col-span-2" form-prop="modelAccess" :account-id="modelAccount?.id ?? accountId" :provider="modelAccount?.provider ?? provider" :image-model-presets="providerAccounts(provider)?.imageModelPresets" :disabled="disabled" :allow-preserve="preserveModelAccess" />
 
     <ZFormItem class="sm:col-span-2" :label="t('accounts.scheduling.groupLabel')">
       <AccountGroupCheckboxGrid
