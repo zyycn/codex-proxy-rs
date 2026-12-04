@@ -276,7 +276,9 @@ CPR 在 AGY 的原生与转换入口透传未被过滤的 HTTP 扩展头，保�
 
 Cloud Code 生成封套使用 `userAgent: "antigravity"` 与 `requestType: "agent"`，独立搜索使用 `web_search`。原生正文在 `systemInstruction.parts` 前添加画像提示词。普通 Chat 转换只发送调用方系统指令及其配置的改写结果。网关移除 `labels` 中 Gateway 添加的 `client`、`goog-originating-logical-product-id`、`goog-originating-service-id`。系统指令也接受 `system_instruction`，两者同时提供时以 `systemInstruction` 为准，出站统一使用驼峰名称。其余字段保留原始 JSON 表达与顺序，不经 Chat 或 canonical 请求重建
 
-Claude 原生生成兼容缺失工具 ID 的历史：仅在相邻 `model`／`user` 轮次中，调用和结果的工具名各自唯一时补齐缺失的 `id`。一侧已有 ID 时沿用该 ID；两侧均缺失时生成确定性配对 ID，并避开正文已有 ID。已有字段、参数、结果和思考签名保持原样；同名并行调用、孤立结果、ID 冲突或格式错误不猜测配对，继续由上游校验。该兼容不作用于 Gemini、Chat 转换、独立搜索或输入计数
+Claude 原生生成在相邻 `model`／`user` 轮次中补齐缺失的工具 `id`，按工具名配对。同名调用和结果各只有一个时，一侧已有 ID 就沿用，两侧均缺失时生成确定性配对 ID。同名并行调用要求调用与结果数量一致、两侧全部缺失 ID，按各自的出现顺序配对，遵循 [GenAI 并行函数调用规则](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/tools/function-calling#parallel_function_calling)
+
+生成的 ID 避开正文已有 ID，工具参数、结果、思考签名及已有字段保留原始表达。同名并行历史混有 ID、数量不匹配、孤立结果、ID 冲突或格式错误时保留原样，由上游校验。该兼容只适用于 Claude 原生生成
 
 原生响应的思考签名保持上游原值，不添加网关标记。Claude／Gemini 生成根据已知原生封套识别来源，只移除可识别的异家族签名及对应思考内容，保留普通文本、工具调用和结果。导入 Gemini 的工具历史中，各轮首个工具调用缺少签名时使用官方 `skip_thought_signature_validator` 占位
 

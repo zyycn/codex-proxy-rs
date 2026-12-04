@@ -71,9 +71,9 @@ fn history(calls: Vec<Value>, responses: Vec<Value>) -> Value {
 }
 
 #[tokio::test]
-async fn missing_ids_pair_by_unique_name_without_reencoding_business_fields() {
+async fn missing_ids_pair_by_name_and_parallel_order_without_reencoding_business_fields() {
     let (server, client) = client().await;
-    let contents = r#"[{"role":"model","parts":[{"thought":true,"text":"reason","thoughtSignature":"opaque=="},{"functionCall":{"name":"look\u0075p","args":{"large":98765432109876543210987654,"n":1e+09,"n":2}}},{"function_call":{"name":"read","args":{}}}]},{"role":"user","parts":[{"function_response":{"name":"read","response":{"output":"second"}}},{"functionResponse":{"name":"lookup","response":{"output":"first","functionCall":{"name":"nested"}}}}]}]"#;
+    let contents = r#"[{"role":"model","parts":[{"thought":true,"text":"reason","thoughtSignature":"opaque=="},{"functionCall":{"name":"look\u0075p","args":{"large":98765432109876543210987654,"n":1e+09,"n":2}}},{"function_call":{"name":"read","args":{}}},{"text":"next"},{"functionCall":{"name":"lookup","args":{"key":"third"}}}]},{"role":"user","parts":[{"function_response":{"name":"read","response":{"output":"second"}}},{"functionResponse":{"name":"lookup","response":{"output":"first","functionCall":{"name":"nested"}}}},{"text":"next"},{"function_response":{"name":"lookup","response":{"output":"third"}}}]}]"#;
     let body = format!(r#"{{"contents":{contents},"unknown":1e+09,"unknown":2}}"#);
     for mode in [GenerateMode::Json, GenerateMode::Stream] {
         let outgoing = generate(&server, &client, &body, "claude-opus-5-5-medium", mode).await;
@@ -84,8 +84,17 @@ async fn missing_ids_pair_by_unique_name_without_reencoding_business_fields() {
         let second = value["contents"][0]["parts"][2]["function_call"]["id"]
             .as_str()
             .unwrap();
+        let third = value["contents"][0]["parts"][4]["functionCall"]["id"]
+            .as_str()
+            .unwrap();
         assert!(!first.is_empty());
         assert_ne!(first, second);
+        assert_ne!(first, third);
+        assert_ne!(second, third);
+        assert_eq!(
+            value["contents"][1]["parts"][3]["function_response"]["id"],
+            third
+        );
         assert_eq!(
             value["contents"][1]["parts"][1]["functionResponse"]["id"],
             first
@@ -97,7 +106,8 @@ async fn missing_ids_pair_by_unique_name_without_reencoding_business_fields() {
         let restored = outgoing
             .get()
             .replace(&format!(",\"id\":\"{first}\""), "")
-            .replace(&format!(",\"id\":\"{second}\""), "");
+            .replace(&format!(",\"id\":\"{second}\""), "")
+            .replace(&format!(",\"id\":\"{third}\""), "");
         assert!(restored.contains(contents));
         assert!(restored.contains(r#""unknown":1e+09,"unknown":2"#));
         assert!(
@@ -116,10 +126,12 @@ async fn existing_ids_are_reused_and_generated_ids_survive_retries_and_appended_
             call("run", None),
             call("read", Some("existing-call")),
             call("lookup", None),
+            call("run", None),
         ],
         vec![
             response("lookup", Some("existing-result")),
             response("read", None),
+            response("run", None),
             response("run", None),
         ],
     );
@@ -146,6 +158,13 @@ async fn existing_ids_are_reused_and_generated_ids_survive_retries_and_appended_
     assert_eq!(
         first_value["contents"][0]["parts"][2]["functionCall"]["id"],
         "existing-result"
+    );
+    let parallel_id = &first_value["contents"][0]["parts"][3]["functionCall"]["id"];
+    assert!(parallel_id.as_str().is_some_and(|id| !id.is_empty()));
+    assert_ne!(parallel_id, id);
+    assert_eq!(
+        first_value["contents"][1]["parts"][3]["functionResponse"]["id"],
+        *parallel_id
     );
     let retry = generate(
         &server,
@@ -185,8 +204,12 @@ async fn existing_ids_are_reused_and_generated_ids_survive_retries_and_appended_
 
     // 客户端已有的 ID 即使占用补偿命名空间，也不能和新配对共用
     let collision = history(
-        vec![call("run", None), call("read", Some(id))],
-        vec![response("run", None), response("read", Some(id))],
+        vec![call("run", None), call("read", Some(id)), call("run", None)],
+        vec![
+            response("run", None),
+            response("read", Some(id)),
+            response("run", None),
+        ],
     );
     let collision = generate(
         &server,
@@ -213,11 +236,27 @@ async fn ambiguous_or_invalid_history_and_existing_ids_remain_unchanged() {
     let mut cases = vec![
         history(
             vec![call("run", None), call("run", None)],
-            vec![response("run", None), response("run", None)],
+            vec![response("run", None)],
         ),
         history(
             vec![call("run", None)],
             vec![response("run", None), response("run", None)],
+        ),
+        history(
+            vec![call("run", Some("a")), call("run", None)],
+            vec![response("run", None), response("run", None)],
+        ),
+        history(
+            vec![call("run", None), call("run", None)],
+            vec![response("run", None), response("run", Some("b"))],
+        ),
+        history(
+            vec![call("run", Some("a")), call("run", None)],
+            vec![response("run", None), response("run", Some("a"))],
+        ),
+        history(
+            vec![call("run", Some("a")), call("run", Some("b"))],
+            vec![response("run", Some("b")), response("run", Some("a"))],
         ),
         history(vec![call("run", None)], vec![response("other", None)]),
         history(
@@ -257,7 +296,10 @@ async fn ambiguous_or_invalid_history_and_existing_ids_remain_unchanged() {
 #[tokio::test]
 async fn compatibility_is_limited_to_native_claude_generation() {
     let (server, client) = client().await;
-    let body = history(vec![call("run", None)], vec![response("run", None)]);
+    let body = history(
+        vec![call("run", None), call("run", None)],
+        vec![response("run", None), response("run", None)],
+    );
     for (model, mode) in [
         ("gemini-4-hydrogen", GenerateMode::Json),
         (
