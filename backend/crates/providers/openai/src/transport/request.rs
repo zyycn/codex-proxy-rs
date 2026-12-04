@@ -107,7 +107,7 @@ pub fn encode_generate_request(
     upstream_model: &str,
     location: Option<&CodexRequestLocation>,
 ) -> Result<CodexResponsesRequest, CodexRequestEncodeError> {
-    let mut encoded = encode_generate_payload(request, upstream_model)?;
+    let mut encoded = encode_generate_payload(request, upstream_model, || false)?;
     apply_codex_request_country(
         encoded.body_mut(),
         location,
@@ -121,6 +121,7 @@ pub fn encode_generate_request(
 pub(crate) fn encode_generate_payload(
     request: &GenerateRequest,
     upstream_model: &str,
+    should_replace_none_with_low: impl FnOnce() -> bool,
 ) -> Result<CodexResponsesRequest, CodexRequestEncodeError> {
     let payload = request.protocol_payload();
     if payload.protocol() != OPENAI_PROTOCOL {
@@ -128,7 +129,7 @@ pub(crate) fn encode_generate_payload(
     }
     let mut body = payload.body().clone();
     body.insert("model".to_owned(), Value::String(upstream_model.to_owned()));
-    normalize_codex_request_body(&mut body);
+    normalize_codex_request_body(&mut body, should_replace_none_with_low);
     let mut encoded = CodexResponsesRequest::from_body(body);
     encoded.explicit_prompt_cache_key = encoded.prompt_cache_key().is_some();
     extract_request_context(&mut encoded);

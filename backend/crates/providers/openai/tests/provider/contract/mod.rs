@@ -937,17 +937,26 @@ async fn capture_downstream_request(
     websocket: bool,
     lite: bool,
 ) -> Value {
-    capture_downstream_with_country(original, api_key, websocket, lite, None, Default::default())
-        .await
+    capture_downstream_with_settings(
+        original,
+        api_key,
+        websocket,
+        lite,
+        None,
+        Default::default(),
+        None,
+    )
+    .await
 }
 
-async fn capture_downstream_with_country(
+async fn capture_downstream_with_settings(
     original: Value,
     api_key: bool,
     websocket: bool,
     lite: bool,
     location: Option<gateway_core::account::RequestLocation>,
     country: OpenAiRequestCountry,
+    catalog: Option<Value>,
 ) -> Value {
     let http = MockServer::start().await;
     let (base_url, websocket_server) = if websocket {
@@ -1010,7 +1019,12 @@ async fn capture_downstream_with_country(
                 ),
             ])),
     ));
-    let provider = provider_with_base_url(&store, base_url);
+    let provider = if let Some(catalog) = catalog {
+        seed_account_catalog(&store, "acct_provider_contract", u8::from(api_key), catalog).await;
+        provider_with_catalog_and_base_url(&store, base_url).await
+    } else {
+        provider_with_base_url(&store, base_url)
+    };
     let mut stream = provider
         .execute(
             planned_request("openai", operation),
@@ -8356,20 +8370,26 @@ async fn completed_response_persists_session_affinity_before_stream_consumer_sto
 }
 
 async fn seed_service_tiers(store: &MemoryAccountStore, id: &str, model: &str, tiers: &[&str]) {
-    use gateway_core::account::AccountCatalogObservation;
-    let account = store.account(id).unwrap();
     let tiers: Vec<_> = tiers
         .iter()
         .map(|id| json!({"id":id,"name":id,"description":""}))
         .collect();
-    let mut document = vec![0];
-    serde_json::to_writer(
-        &mut document,
-        &json!({"models":[{
+    seed_account_catalog(
+        store,
+        id,
+        0,
+        json!({"models":[{
             "slug":model, "display_name":model, "service_tiers":tiers,
         }]}),
     )
-    .unwrap();
+    .await;
+}
+
+async fn seed_account_catalog(store: &MemoryAccountStore, id: &str, protocol: u8, catalog: Value) {
+    use gateway_core::account::AccountCatalogObservation;
+    let account = store.account(id).unwrap();
+    let mut document = vec![protocol];
+    serde_json::to_writer(&mut document, &catalog).unwrap();
     assert!(
         store
             .save_account_catalog(

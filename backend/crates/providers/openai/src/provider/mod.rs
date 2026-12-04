@@ -553,7 +553,7 @@ impl Provider for CodexProvider {
                 ..Default::default()
             };
         };
-        let Ok(encoded) = encode_generate_payload(request, "observability") else {
+        let Ok(encoded) = encode_generate_payload(request, "observability", || false) else {
             return ProviderRequestObservation::default();
         };
         let previous_reasoning_effort_override = request
@@ -694,7 +694,7 @@ impl Provider for CodexProvider {
         }
         // 跨协议转换必须在选号后执行；选号前只按各自协议读取明确会话身份
         let upstream = (generate.protocol_payload().protocol() == OPENAI_PROTOCOL)
-            .then(|| encode_generate_payload(generate, upstream_model.as_str()))
+            .then(|| encode_generate_payload(generate, upstream_model.as_str(), || false))
             .transpose()
             .map_err(map_request_error)?;
         // 固定调度约束：Guardian 分类先于选号，不能随原生/适配器发送路径改变
@@ -976,8 +976,11 @@ impl CodexProvider {
             "provider_input",
             None,
         );
-        let mut upstream = encode_generate_payload(&generate, upstream_model.as_str())
-            .map_err(map_request_error)?;
+        let mut upstream = encode_generate_payload(&generate, upstream_model.as_str(), || {
+            self.catalog
+                .should_replace_none_with_low(lease.account(), &upstream_model)
+        })
+        .map_err(map_request_error)?;
         upstream.client_account_follow_only = crate::request_identity::follows_session_with_headers(
             generate.protocol_payload().body(),
             generate.protocol_payload().context(),

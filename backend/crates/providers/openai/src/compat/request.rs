@@ -133,7 +133,23 @@ fn normalize_codex_oauth_options(body: &mut Map<String, Value>) {
 ///
 /// 兼容基准是 Codex Core/Desktop 的模型请求，不是公开 OpenAI Responses API
 /// 未知字段继续透传，不能因官方请求结构中没有某个字段就将其列入过滤规则
-pub(crate) fn normalize_codex_request_body(body: &mut Map<String, Value>) {
+pub(crate) fn normalize_codex_request_body(
+    body: &mut Map<String, Value>,
+    should_replace_none_with_low: impl FnOnce() -> bool,
+) {
+    // 整个请求共用所选账号的目录判断，首次遇到显式 none 才读取快照
+    let replace_none = std::cell::LazyCell::new(should_replace_none_with_low);
+    let normalize_effort = |fields: &mut Map<String, Value>| {
+        if let Some(effort) = fields
+            .get_mut("reasoning")
+            .and_then(|reasoning| reasoning.get_mut("effort"))
+            && effort.as_str() == Some("none")
+            && *replace_none
+        {
+            *effort = Value::from("low");
+        }
+    };
+    normalize_effort(body);
     // 官方 Core/Desktop 显式发送 store=false；仅为缺字段的下游请求补齐，保留显式值
     body.entry("store").or_insert(Value::Bool(false));
 
@@ -159,10 +175,12 @@ pub(crate) fn normalize_codex_request_body(body: &mut Map<String, Value>) {
             let Some(item) = item.as_object_mut() else {
                 continue;
             };
-            if item.get("type").and_then(Value::as_str) == Some("message")
-                && item.get("role").and_then(Value::as_str) == Some("system")
-            {
-                item.insert("role".to_owned(), Value::String("developer".to_owned()));
+            match item.get("type").and_then(Value::as_str) {
+                Some("configuration_update") => normalize_effort(item),
+                Some("message") if item.get("role").and_then(Value::as_str) == Some("system") => {
+                    item.insert("role".to_owned(), Value::String("developer".to_owned()));
+                }
+                _ => {}
             }
         }
     }
