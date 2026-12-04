@@ -298,31 +298,22 @@ impl ScheduledTask for OpenAiQuotaTask {
 impl ScheduledTask for OpenAiCatalogTask {
     fn run_cycle(&self, context: WorkerCycleContext) -> BoxFuture<'_, Result<(), WorkerTaskError>> {
         Box::pin(async move {
-            let Some(catalogs) = context
+            let Some(result) = context
                 .cancellation()
                 .run_until_cancelled(self.catalog.refresh_catalogs())
                 .await
             else {
                 return Ok(());
             };
-            let result = match catalogs {
-                Ok(_) | Err(CodexCredentialCatalogError::NoEligibleCredential) => Ok(()),
-                Err(error) => Err(WorkerTaskError::safe("模型目录同步失败").with_source(error)),
-            };
-            // 成功周期尾部追加 [0, 20%) 单侧随机抖动，打破固定周期轮询特征；
-            // 放在周期尾部避免延迟冷启动首轮刷新，失败路径交给宿主退避不叠加。
-            // 抖动期间 leader lease 由宿主监督循环并发续租，不会超时。
-            if result.is_ok() {
-                let jitter = crate::jitter::catalog_refresh_jitter(
-                    crate::jitter::random_u64(),
-                    self.interval,
-                );
-                tokio::select! {
-                    () = context.cancellation().cancelled() => {},
-                    () = tokio::time::sleep(jitter) => {},
-                }
-            }
-            result
+            result.map_err(|error| WorkerTaskError::safe("模型目录同步失败").with_source(error))?;
+            // 成功周期尾部追加抖动，首轮刷新和失败重试不额外等待
+            let jitter =
+                crate::jitter::catalog_refresh_jitter(crate::jitter::random_u64(), self.interval);
+            context
+                .cancellation()
+                .run_until_cancelled(tokio::time::sleep(jitter))
+                .await;
+            Ok(())
         })
     }
 }
@@ -340,12 +331,9 @@ impl DaemonTask for OpenAiCatalogEtagTask {
                     ()=cancellation.cancelled()=>return Ok(()),
                     result=self.catalog.refresh_catalogs()=>result,
                 };
-                match result {
-                    Ok(_) | Err(CodexCredentialCatalogError::NoEligibleCredential) => {}
-                    Err(error) => {
-                        self.catalog.schedule_refresh();
-                        return Err(WorkerTaskError::safe("模型目录刷新失败").with_source(error));
-                    }
+                if let Err(error) = result {
+                    self.catalog.schedule_refresh();
+                    return Err(WorkerTaskError::safe("模型目录刷新失败").with_source(error));
                 }
                 context.succeeded();
             }

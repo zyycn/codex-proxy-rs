@@ -81,6 +81,7 @@ pub(crate) struct MemoryAccountStore {
     next_quota_read: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
     largest_quota_read: AtomicUsize,
     fail_provider_listing: AtomicBool,
+    pub(crate) fail_catalog_write: AtomicBool,
     pending_account_reads: bool,
     credential_load_hook: Mutex<Option<Arc<CredentialLoadHook>>>,
     credential_loads: AtomicUsize,
@@ -425,6 +426,9 @@ impl ProviderAccountStore for MemoryAccountStore {
         observation: &gateway_core::account::AccountCatalogObservation,
         document: &[u8],
     ) -> Result<bool, StoreError> {
+        if self.fail_catalog_write.load(Ordering::SeqCst) {
+            return Err(store_error(StoreErrorKind::Unavailable));
+        }
         let rows = self.accounts.lock().unwrap();
         if !rows.get(&observation.account_id).is_some_and(|a| {
             a.account.revision() == observation.revision

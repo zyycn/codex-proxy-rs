@@ -507,6 +507,9 @@ async fn selection_uses_the_last_catalog_for_the_same_account_identity() {
                 .expect(1)
                 .mount(&api)
                 .await;
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_mins(1)).await;
+            tokio::time::resume();
             catalog.refresh_catalogs().await.unwrap();
         }
         let mut stream = execute().await.unwrap();

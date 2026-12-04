@@ -12,8 +12,7 @@ impl CodexCredentialCatalogService {
             .repository
             .store()
             .load_account_catalogs(&provider)
-            .await
-            .map_err(|_| CodexCredentialCatalogError::Cache)?;
+            .await?;
         let mut entries = Entries::new();
         for group in groups {
             let decoded =
@@ -91,7 +90,7 @@ impl CodexCredentialCatalogService {
                 .map_err(|_| CodexCredentialCatalogError::Cache)?;
             cache.revision = cache.revision.wrapping_add(1);
             cache
-                .pending
+                .refreshes
                 .retain(|scope, _| !ids.contains(&scope.account_id) || current.contains(scope));
             cache.revision
         };
@@ -120,8 +119,11 @@ impl CodexCredentialCatalogService {
             .cache
             .write()
             .map_err(|_| CodexCredentialCatalogError::Cache)?;
-        let pending = state.pending.get(&scope);
-        if pending.is_some_and(|tag| tag == etag) {
+        let pending = state
+            .refreshes
+            .get(&scope)
+            .and_then(|work| work.etag.as_deref());
+        if pending == Some(etag) {
             return Ok(false);
         }
         if let Some(entry) = state.snapshot.as_ref().and_then(|s| s.entries.get(&scope))
@@ -129,17 +131,22 @@ impl CodexCredentialCatalogService {
         {
             // 已收到变更时，迟到的旧标记不能覆盖待刷新版本
             if pending.is_none() && entry.etag.as_deref() == Some(etag) {
-                let mut confirmed_at = entry
+                *entry
                     .etag_confirmed_at
                     .lock()
-                    .map_err(|_| CodexCredentialCatalogError::Cache)?;
-                *confirmed_at = Some(tokio::time::Instant::now());
+                    .map_err(|_| CodexCredentialCatalogError::Cache)? =
+                    Some(tokio::time::Instant::now());
+                if state.refreshes.remove(&scope).is_some() {
+                    self.retry_changed.notify_one();
+                }
             }
             return Ok(false);
         }
-        state.pending.insert(scope, etag.to_owned());
-        drop(state);
-        self.refresh_notification.notify_one();
+        let work = state.refreshes.entry(scope).or_default();
+        work.etag = Some(etag.to_owned());
+        if work.retry.is_none() {
+            self.schedule_refresh();
+        }
         Ok(true)
     }
 
@@ -148,7 +155,30 @@ impl CodexCredentialCatalogService {
     }
 
     pub async fn wait_for_refresh(&self) {
-        self.refresh_notification.notified().await;
+        loop {
+            // 周期任务可能正在批量登记失败，等本轮结束再读取最早期限
+            let deadline = {
+                let _scan = self.refresh_lock.lock().await;
+                self.cache
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .refreshes
+                    .values()
+                    .filter_map(|work| work.retry.as_ref().map(|retry| retry.at))
+                    .min()
+            };
+            let timer = async {
+                match deadline {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                () = self.refresh_notification.notified() => return,
+                () = timer => return,
+                () = self.retry_changed.notified() => {},
+            }
+        }
     }
 
     /// 只合并成功的账号；手动刷新和后台任务同时完成时，保留较新的观测
@@ -176,15 +206,10 @@ impl CodexCredentialCatalogService {
                 entries.insert(scope, Arc::new(entry));
             }
         }
-        self.publish(revision, entries)?;
-        Ok(())
+        self.publish(revision, entries)
     }
 
-    fn publish(
-        &self,
-        revision: u64,
-        entries: Entries,
-    ) -> Result<Option<Arc<CodexCredentialCatalogSnapshot>>, CodexCredentialCatalogError> {
+    fn publish(&self, revision: u64, entries: Entries) -> Result<(), CodexCredentialCatalogError> {
         let next =
             (!entries.is_empty()).then(|| Arc::new(CodexCredentialCatalogSnapshot::new(entries)));
         let old = self.cached()?;
@@ -207,29 +232,40 @@ impl CodexCredentialCatalogService {
             return Err(CodexCredentialCatalogError::ConcurrentUpdate);
         }
         if let Some(snapshot) = &next {
-            cache.pending.retain(|scope, tag| {
+            cache.refreshes.retain(|scope, work| {
                 let Some(entry) = snapshot.entries.get(scope) else {
                     return true;
                 };
-                // 发布其他账号时保留通知，只有该账号更新的观测才能确认 ETag
-                !entry.recognizes_etag(tag)
-                    || old
-                        .as_ref()
-                        .and_then(|s| s.entries.get(scope))
-                        .is_some_and(|previous| previous.observed_at >= entry.observed_at)
+                if old
+                    .as_ref()
+                    .and_then(|s| s.entries.get(scope))
+                    .is_some_and(|previous| previous.observed_at >= entry.observed_at)
+                {
+                    return true;
+                }
+                // 只有该账号更新的观测能解除退避，期间到达的新 ETag 仍需对账
+                let pending = work
+                    .etag
+                    .as_deref()
+                    .is_some_and(|tag| !entry.recognizes_etag(tag));
+                if work.retry.take().is_some() {
+                    self.retry_changed.notify_one();
+                }
+                if pending {
+                    self.schedule_refresh();
+                }
+                pending
             });
         }
-        cache.snapshot = next.clone();
+        cache.snapshot = next;
         if changed {
             cache.generation = cache.generation.wrapping_add(1);
         }
-        Ok(next)
+        Ok(())
     }
 
-    /// 一次对账只探测缺失、过期或有新 ETag 的账号；成功逐批发布，失败不更新观测时间
-    pub async fn refresh_catalogs(
-        &self,
-    ) -> Result<Arc<CodexCredentialCatalogSnapshot>, CodexCredentialCatalogError> {
+    /// 对到期账号限速探测，逐批发布成功结果并按账号安排重试
+    pub async fn refresh_catalogs(&self) -> Result<(), CodexCredentialCatalogError> {
         let _writer = self.refresh_lock.lock().await;
         // 启动时数据库暂不可用，应先重试恢复，不能把整池误判为没有历史
         if !self
@@ -248,14 +284,6 @@ impl CodexCredentialCatalogService {
             .filter(|a| eligible_catalog_account(a, now))
             .map(|a| (CodexCatalogScope::for_account(&a), a))
             .collect();
-        let pending = {
-            let mut cache = self
-                .cache
-                .write()
-                .map_err(|_| CodexCredentialCatalogError::Cache)?;
-            cache.pending.retain(|scope, _| current.contains_key(scope));
-            cache.pending.clone()
-        };
         let previous = self.cached()?;
         let mut entries = previous
             .as_ref()
@@ -281,17 +309,32 @@ impl CodexCredentialCatalogService {
             .values()
             .map(|e| (e.content.digest, e.content.clone()))
             .collect();
-        let due = current
-            .into_iter()
-            .filter(|(scope, _)| {
-                pending.contains_key(scope)
-                    || !entries.get(scope).is_some_and(|entry| entry.is_fresh(now))
-            })
-            .collect::<Vec<_>>();
+        let due = {
+            let mut cache = self
+                .cache
+                .write()
+                .map_err(|_| CodexCredentialCatalogError::Cache)?;
+            if cache.revision != revision {
+                return Err(CodexCredentialCatalogError::ConcurrentUpdate);
+            }
+            cache
+                .refreshes
+                .retain(|scope, _| current.contains_key(scope));
+            let instant = tokio::time::Instant::now();
+            current
+                .into_iter()
+                .filter_map(|(scope, account)| {
+                    let work = cache.refreshes.get(&scope);
+                    let due = match work {
+                        Some(work) => work.retry.as_ref().is_none_or(|retry| retry.at <= instant),
+                        None => !entries.get(&scope).is_some_and(|entry| entry.is_fresh(now)),
+                    };
+                    due.then(|| (scope, account, work.and_then(|work| work.etag.clone())))
+                })
+                .collect::<Vec<_>>()
+        };
         if due.is_empty() {
-            return self
-                .cached()?
-                .ok_or(CodexCredentialCatalogError::NoEligibleCredential);
+            return Ok(());
         }
         let client = self.discovery_client().await?;
         let mut pace = tokio::time::interval(REFRESH_SPACING);
@@ -302,25 +345,21 @@ impl CodexCredentialCatalogService {
         });
         let fetches = stream::iter(due)
             .zip(starts)
-            .map(|((scope, account), ())| {
+            .map(|((scope, account, etag), ())| {
                 let client = &client;
-                let etag = pending.get(&scope).cloned();
                 async move {
-                    let (_, entry) = self
-                        .fetch_observation(client, &account, &scope, etag.clone())
-                        .await?;
-                    Ok((scope, entry))
+                    let result = self.fetch_observation(client, &account, &scope, etag).await;
+                    (scope, result)
                 }
             })
             .buffer_unordered(REFRESH_CONCURRENCY);
         tokio::pin!(fetches);
         let mut batch = Vec::with_capacity(PUBLICATION_BATCH);
         let mut completed = 0_usize;
-        let mut failures = 0_usize;
-        let mut last_error = None;
-        while let Some(result) = fetches.next().await {
+        let mut cycle_error = None;
+        while let Some((scope, result)) = fetches.next().await {
             match result {
-                Ok((scope, mut entry)) => {
+                Ok((_, mut entry)) => {
                     entry.content = contents
                         .entry(entry.content.digest)
                         .or_insert_with(|| entry.content.clone())
@@ -331,27 +370,59 @@ impl CodexCredentialCatalogService {
                         self.merge_observations(revision, std::mem::take(&mut batch))?;
                     }
                 }
+                Err(error) if error.is_account_failure() => {
+                    self.defer_account(revision, &scope, &entries, &error)?;
+                }
                 Err(error) => {
-                    failures += 1;
-                    last_error = Some(error);
+                    cycle_error = Some(error);
                 }
             }
         }
         if !batch.is_empty() {
             self.merge_observations(revision, batch)?;
         }
-        if let Some(error) = &last_error {
-            tracing::warn!(successes=completed,failures,%error,"OpenAI account catalog refresh incomplete");
+        cycle_error.map_or(Ok(()), Err)
+    }
+
+    fn defer_account(
+        &self,
+        revision: u64,
+        scope: &CodexCatalogScope,
+        previous: &Entries,
+        error: &CodexCredentialCatalogError,
+    ) -> Result<(), CodexCredentialCatalogError> {
+        let mut cache = self
+            .cache
+            .write()
+            .map_err(|_| CodexCredentialCatalogError::Cache)?;
+        if cache.revision != revision {
+            return Err(CodexCredentialCatalogError::ConcurrentUpdate);
         }
-        if pending
-            .keys()
-            .any(|k| self.cache.read().is_ok_and(|c| c.pending.contains_key(k)))
-            && let Some(error) = last_error.clone()
+        // 手动刷新可能在后台请求期间发布了新目录，迟到的失败不能恢复旧退避
+        let latest = cache.snapshot.as_ref().and_then(|s| s.entries.get(scope));
+        if latest.map(|e| e.observed_at) != previous.get(scope).map(|e| e.observed_at) {
+            return Ok(());
+        }
+        // 普通响应也能在探测期间确认旧目录仍有效
+        if !cache.refreshes.contains_key(scope)
+            && latest.is_some_and(|entry| entry.is_fresh(SystemTime::now()))
         {
-            self.refresh_notification.notify_one();
-            return Err(error);
+            return Ok(());
         }
-        self.cached()?
-            .ok_or(last_error.unwrap_or(CodexCredentialCatalogError::NoEligibleCredential))
+        let work = cache.refreshes.entry(scope.clone()).or_default();
+        let delay = work
+            .retry
+            .as_ref()
+            .map_or(CATALOG_FAILURE_BACKOFF_BASE, |retry| {
+                (retry.delay * 2).min(CATALOG_FAILURE_BACKOFF_MAX)
+            });
+        work.retry = Some(CatalogRetry {
+            at: tokio::time::Instant::now() + delay,
+            delay,
+        });
+        drop(cache);
+        self.retry_changed.notify_one();
+        tracing::warn!(account_id = %scope.account_id, retry_after_secs = delay.as_secs(), %error, "OpenAI account catalog refresh deferred");
+        Ok(())
     }
 }

@@ -152,14 +152,12 @@ async fn simultaneous_periodic_refreshes_share_the_completed_scan() {
         .mount(&server)
         .await;
     let service = service_with_catalog_cache(&store, server.uri(), catalog_cache());
-    let (first, second, third) = tokio::join!(
+    tokio::try_join!(
         service.refresh_catalogs(),
         service.refresh_catalogs(),
         service.refresh_catalogs(),
-    );
-    let first = first.expect("first refresh");
-    assert_eq!(first.models(), second.expect("shared refresh").models());
-    assert_eq!(first.models(), third.expect("shared refresh").models());
+    )
+    .unwrap();
     server.verify().await;
 }
 
@@ -199,10 +197,11 @@ async fn api_key_background_catalog_preserves_negotiated_reasoning_levels_and_en
         .mount(&upstream)
         .await;
     let service = service_with_catalog_cache(&store, upstream.uri(), catalog_cache());
-    let snapshot = service
+    service
         .refresh_catalogs()
         .await
         .expect("native background directory");
+    let snapshot = service.cached().unwrap().unwrap();
     assert_eq!(
         snapshot.models()[0].capabilities().reasoning(),
         CodexCatalogCapabilityEvidence::Unknown
@@ -233,4 +232,134 @@ async fn api_key_background_catalog_preserves_negotiated_reasoning_levels_and_en
         );
     }
     upstream.verify().await;
+}
+
+#[tokio::test]
+async fn failed_catalog_write_keeps_the_snapshot_and_retries_without_account_backoff() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let account = seed_account(&store, "acct_write").await;
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/codex/models"))
+        .respond_with(SequencedCatalogResponder {
+            calls: Arc::new(AtomicUsize::new(0)),
+            bodies: [
+                br#"{"models":[{"slug":"before","display_name":"Before"}]}"#,
+                br#"{"models":[{"slug":"after","display_name":"After"}]}"#,
+            ],
+        })
+        .expect(3)
+        .mount(&server)
+        .await;
+    let service = service_with_catalog_cache(&store, server.uri(), catalog_cache());
+    service.refresh_catalogs().await.unwrap();
+    service.observe_response_etag(&account, "updated").unwrap();
+    store.fail_catalog_write.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        service.refresh_catalogs().await,
+        Err(CodexCredentialCatalogError::Store(_))
+    ));
+    assert_eq!(
+        service.cached_account_models(&account).unwrap().unwrap(),
+        ["before"]
+    );
+    store.fail_catalog_write.store(false, Ordering::SeqCst);
+    service.refresh_catalogs().await.unwrap();
+    assert_eq!(
+        service.cached_account_models(&account).unwrap().unwrap(),
+        ["after"]
+    );
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn manual_catalog_recovery_releases_backoff_and_keeps_a_newer_etag() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let account = seed_account(&store, "acct_manual").await;
+    let healthy = seed_account(&store, "acct_healthy").await;
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/codex/models"))
+        .and(header("chatgpt-account-id", "chatgpt-acct_manual"))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/codex/models"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("etag", r#""v1""#)
+                .set_body_raw(OFFICIAL_FIXTURE, "application/json"),
+        )
+        .expect(4)
+        .mount(&server)
+        .await;
+    let service = service_with_catalog_cache(&store, server.uri(), catalog_cache());
+    service.refresh_catalogs().await.unwrap();
+    assert!(service.observe_response_etag(&account, "v2").unwrap());
+    assert!(
+        service
+            .observe_response_etag(&healthy, "healthy-change")
+            .unwrap()
+    );
+    service.wait_for_refresh().await;
+    service.refresh_catalogs().await.unwrap();
+    assert_eq!(server.received_requests().await.unwrap().len(), 3);
+    assert!(service.cached_account_models(&account).unwrap().is_none());
+    service.refresh_account_catalog(account.id()).await.unwrap();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        service.wait_for_refresh(),
+    )
+    .await
+    .unwrap();
+    service.refresh_catalogs().await.unwrap();
+    assert!(!service.observe_response_etag(&account, "v2").unwrap());
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn periodic_failure_arms_an_idle_catalog_worker_without_an_etag() {
+    use std::time::Duration;
+    let store = Arc::new(MemoryAccountStore::default());
+    let account = seed_account(&store, "acct_periodic").await;
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/codex/models"))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/codex/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(OFFICIAL_FIXTURE, "application/json"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let service = service_with_catalog_cache(&store, server.uri(), catalog_cache());
+    let wake = service.wait_for_refresh();
+    tokio::pin!(wake);
+    tokio::select! {
+        biased;
+        () = &mut wake => panic!("idle worker woke without a due account"),
+        result = service.refresh_catalogs() => result.unwrap(),
+    }
+    tokio::time::pause();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(59), &mut wake)
+            .await
+            .is_err()
+    );
+    tokio::time::timeout(Duration::from_secs(2), wake)
+        .await
+        .expect("periodic failure must arm the retry");
+    tokio::time::resume();
+    service.refresh_catalogs().await.unwrap();
+    assert!(service.cached_account_models(&account).unwrap().is_some());
+    server.verify().await;
 }
