@@ -25,7 +25,7 @@ module ReleaseQuality
     rows = capture('gh', 'api', '--paginate', "repos/#{repository}/actions/runs/#{run.fetch('id')}/jobs?per_page=100", '--jq', '.jobs[] | @json')
     job = rows.lines.map { |line| JSON.parse(line) }.find { |entry| entry.fetch('name') == 'quality / backend' }
     return nil unless job && job.fetch('conclusion') == 'success'
-    job.fetch('html_url')
+    { 'sha' => parent, 'url' => job.fetch('html_url') }
   end
 end
 
@@ -37,8 +37,10 @@ if $PROGRAM_NAME == __FILE__
     evidence = nil
   end
   puts "run_backend=#{evidence.nil?}"
+  puts "backend_source_sha=#{evidence ? evidence.fetch('sha') : ReleaseQuality.capture('git', 'rev-parse', 'HEAD').strip}"
+  puts "backend_evidence_url=#{evidence ? evidence.fetch('url') : ''}"
   if ENV['GITHUB_STEP_SUMMARY']
-    message = evidence ? "后端质量检查复用版本提交父提交的 [CI 结果](#{evidence})；仅版本与发布说明不同" : '未找到可复用的后端 CI 结果，完整检查发行提交'
+    message = evidence ? "后端质量检查复用 `#{evidence.fetch('sha')}` 的[成功 CI](#{evidence.fetch('url')})；仅版本与发布说明不同" : '未找到可复用的后端 CI 结果，完整检查发行提交'
     File.open(ENV.fetch('GITHUB_STEP_SUMMARY'), 'a') { |file| file.puts(message) }
   end
 end

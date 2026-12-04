@@ -97,11 +97,6 @@ module ReleaseMetadata
     validate_notes(value)
     entries = platforms
     docker, native = entries.partition { |entry| entry['docker'] == true }
-    previous = git('tag', '--list', 'v*', '--merged', 'HEAD').lines.map(&:strip).filter_map do |candidate|
-      next unless candidate.delete_prefix('v').match?(SEMVER)
-      key = sort_key(candidate)
-      [key, candidate] if key < sort_key(value)
-    end.max_by(&:first)&.last
     {
       'tag' => tag,
       'version' => value,
@@ -112,7 +107,6 @@ module ReleaseMetadata
       'non_docker_matrix' => JSON.generate('include' => native),
       'windows_matrix' => JSON.generate('include' => entries.select { |entry| entry['os'] == 'windows' }),
       'docker_platforms' => docker.map { |entry| entry['dockerPlatform'] }.join(','),
-      'previous_tag' => previous,
       'prerelease' => prerelease?(value),
       'build_type' => value.split('+', 2).first.include?('-exp.') ? 'experimental' : 'release'
     }
