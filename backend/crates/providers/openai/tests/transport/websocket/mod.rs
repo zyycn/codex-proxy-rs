@@ -11,6 +11,7 @@ mod cleanup;
 mod continuation;
 mod diagnostics;
 mod fingerprint;
+mod history;
 mod metadata;
 mod pool;
 

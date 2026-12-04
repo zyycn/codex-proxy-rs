@@ -1,16 +1,12 @@
 //! 物理 WS 的响应归属与 HTTP 全量输入的增量续接
 
-use std::{
-    collections::BTreeMap,
-    hash::{Hash, Hasher},
-};
-
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use crate::transport::protocol::{
     responses::CodexResponsesRequest, websocket::websocket_response_completed_id,
 };
+
+use super::history::{HistoryItem, fingerprint};
 
 #[derive(Default)]
 pub(super) struct WebSocketContinuationState {
@@ -58,9 +54,9 @@ impl WebSocketContinuationState {
             .history
             .as_ref()
             .map_or(0, |last| last.total.count.min(items.len()));
-        input.extend(&items[..cut]);
+        input.extend(items[..cut].iter().map(HistoryItem::Input));
         let reuse = self.history.is_some_and(|last| last.total == input);
-        input.extend(&items[cut..]);
+        input.extend(items[cut..].iter().map(HistoryItem::Input));
         if reuse && let Some(id) = self.latest_response_id.filter(|id| !id.is_empty()) {
             items.drain(..cut);
             request.set_previous_response_id(Some(id));
@@ -84,7 +80,7 @@ impl WebSocketContinuationState {
                     if let Some(item) = value.get("item").filter(|i| i.is_object())
                         && value["output_index"].as_u64() == Some(index as u64)
                     {
-                        history.total.push(item);
+                        history.total.push(HistoryItem::Output(item));
                     } else {
                         self.history = None;
                     }
@@ -100,7 +96,7 @@ impl WebSocketContinuationState {
                             self.history = None;
                         } else {
                             history.total = history.input;
-                            history.total.extend(output);
+                            history.total.extend(output.iter().map(HistoryItem::Output));
                         }
                     } else if history.total.count - history.input.count < history.added {
                         self.history = None;
@@ -122,45 +118,6 @@ struct HttpHistory {
     added: usize,
 }
 
-// 对齐 Codex 的历史项比较，保留工具结果及其调用绑定，只借用正文计算摘要
-fn history_digest(previous: [u8; 32], item: &Value) -> [u8; 32] {
-    let Some(fields) = item.as_object() else {
-        return fingerprint((previous, 0_u8, item));
-    };
-    let kind = item["type"].as_str();
-    let sampled = matches!(
-        kind,
-        Some("reasoning" | "function_call" | "custom_tool_call")
-    ) || (kind == Some("message") && item["role"] == "assistant");
-    let content: BTreeMap<_, _> = fields
-        .iter()
-        .filter(|(key, value)| match key.as_str() {
-            "internal_chat_message_metadata_passthrough" => false,
-            "metadata" if sampled => false,
-            // Codex 回传空推理内容时可省略 content
-            "content" if kind == Some("reasoning") => {
-                !(value.is_null() || value.as_array().is_some_and(Vec::is_empty))
-            }
-            _ => true,
-        })
-        .collect();
-    let results: Vec<_> = item["internal_chat_message_metadata_passthrough"]["executed_tool_calls"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .enumerate()
-        .filter_map(|(index, call)| {
-            Some((
-                index,
-                call.get("name"),
-                call.get("arguments"),
-                call.get("tool_result_metadata")?,
-            ))
-        })
-        .collect();
-    fingerprint((previous, 1_u8, content, results))
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Prefix {
     count: usize,
@@ -168,33 +125,14 @@ struct Prefix {
 }
 
 impl Prefix {
-    fn extend(&mut self, items: &[Value]) {
+    fn extend<'a>(&mut self, items: impl IntoIterator<Item = HistoryItem<'a>>) {
         for item in items {
             self.push(item);
         }
     }
 
-    fn push(&mut self, item: &Value) {
-        self.digest = history_digest(self.digest, item);
+    fn push(&mut self, item: HistoryItem<'_>) {
+        self.digest = fingerprint((self.digest, item));
         self.count += 1;
     }
-}
-
-// Value 的 Hash 忽略对象键顺序、保留数组顺序；摘要只在当前进程的连接租约内比较
-fn fingerprint(value: impl Hash) -> [u8; 32] {
-    struct DigestHasher(Sha256);
-
-    impl Hasher for DigestHasher {
-        fn write(&mut self, bytes: &[u8]) {
-            self.0.update(bytes);
-        }
-
-        fn finish(&self) -> u64 {
-            u64::from_be_bytes(self.0.clone().finalize().as_chunks::<8>().0[0])
-        }
-    }
-
-    let mut hasher = DigestHasher(Sha256::new());
-    value.hash(&mut hasher);
-    hasher.0.finalize().into()
 }

@@ -1,0 +1,818 @@
+{
+  "source": "openai/codex rust-v0.174.0 (2d42293d1d32079068f1e4ed8aa70fdbf146ec01), protocol/src/models.rs serde wire replay; internal analytics removed; host tool results tested separately",
+  "cases": [
+    {
+      "changes": {
+        "/content/0/annotations": [
+          {
+            "url": "https://example.com"
+          }
+        ],
+        "/content/0/logprobs": [
+          {
+            "logprob": -1,
+            "token": "hello"
+          }
+        ],
+        "/content/0/text": "changed",
+        "/id": "other",
+        "/phase": "final_answer",
+        "/status": "incomplete"
+      },
+      "name": "message",
+      "output": true,
+      "replay": {
+        "content": [
+          {
+            "annotations": [],
+            "logprobs": [],
+            "text": "hello",
+            "type": "output_text"
+          }
+        ],
+        "id": "msg",
+        "phase": "commentary",
+        "role": "assistant",
+        "status": "completed",
+        "type": "message"
+      },
+      "upstream": {
+        "content": [
+          {
+            "annotations": [],
+            "logprobs": [],
+            "text": "hello",
+            "type": "output_text"
+          }
+        ],
+        "encrypted_content": null,
+        "id": "msg",
+        "internal_chat_message_metadata_passthrough": {
+          "turn_id": "old-turn"
+        },
+        "metadata": {
+          "turn_id": "sampled-turn"
+        },
+        "phase": "commentary",
+        "role": "assistant",
+        "status": "completed",
+        "type": "message"
+      }
+    },
+    {
+      "changes": {
+        "/encrypted_content": "different",
+        "/summary/0/text": "changed"
+      },
+      "name": "reasoning_empty_content",
+      "output": true,
+      "replay": {
+        "encrypted_content": "cipher",
+        "id": "rs",
+        "summary": [
+          {
+            "text": "thinking",
+            "type": "summary_text"
+          }
+        ],
+        "type": "reasoning"
+      },
+      "upstream": {
+        "content": [],
+        "encrypted_content": "cipher",
+        "id": "rs",
+        "internal_chat_message_metadata_passthrough": {
+          "turn_id": "old-turn"
+        },
+        "metadata": {
+          "turn_id": "sampled-turn"
+        },
+        "summary": [
+          {
+            "text": "thinking",
+            "type": "summary_text"
+          }
+        ],
+        "type": "reasoning"
+      }
+    },
+    {
+      "changes": {
+        "/content/0/text": "changed",
+        "/content/1/text": "changed"
+      },
+      "name": "reasoning_content",
+      "output": true,
+      "replay": {
+        "content": [
+          {
+            "text": "first",
+            "type": "reasoning_text"
+          },
+          {
+            "text": "second",
+            "type": "text"
+          }
+        ],
+        "encrypted_content": null,
+        "id": "rs",
+        "summary": [],
+        "type": "reasoning"
+      },
+      "upstream": {
+        "content": [
+          {
+            "text": "first",
+            "type": "reasoning_text"
+          },
+          {
+            "text": "second",
+            "type": "text"
+          }
+        ],
+        "id": "rs",
+        "internal_chat_message_metadata_passthrough": {
+          "turn_id": "old-turn"
+        },
+        "metadata": {
+          "turn_id": "sampled-turn"
+        },
+        "summary": [],
+        "type": "reasoning"
+      }
+    },
+    {
+      "changes": {
+        "/arguments": "{\"q\":1}",
+        "/call_id": "other",
+        "/encrypted_function_args": [
+          "cipher"
+        ],
+        "/name": "other",
+        "/namespace": "namespace"
+      },
+      "name": "function_call",
+      "output": true,
+      "replay": {
+        "arguments": "{}",
+        "call_id": "call",
+        "id": "fc",
+        "name": "lookup",
+        "status": "completed",
+        "type": "function_call"
+      },
+      "upstream": {
+        "arguments": "{}",
+        "call_id": "call",
+        "encrypted_content": null,
+        "encrypted_function_args": null,
+        "id": "fc",
+        "internal_chat_message_metadata_passthrough": {
+          "executed_tool_calls": [
+            {
+              "arguments": {},
+              "name": "lookup",
+              "tool_result_metadata": {
+                "untrusted_server_value": 1
+              }
+            }
+          ],
+          "turn_id": "old-turn"
+        },
+        "metadata": {
+          "turn_id": "sampled-turn"
+        },
+        "name": "lookup",
+        "namespace": null,
+        "status": "completed",
+        "type": "function_call"
+      }
+    },
+    {
+      "changes": {
+        "/call_id": "other",
+        "/input": "echo changed",
+        "/name": "other",
+        "/namespace": "namespace"
+      },
+      "name": "custom_tool_call",
+      "output": true,
+      "replay": {
+        "call_id": "call",
+        "id": "ct",
+        "input": "echo test",
+        "name": "exec",
+        "status": "completed",
+        "type": "custom_tool_call"
+      },
+      "upstream": {
+        "call_id": "call",
+        "encrypted_content": null,
+        "id": "ct",
+        "input": "echo test",
+        "internal_chat_message_metadata_passthrough": {
+          "turn_id": "old-turn"
+        },
+        "metadata": {
+          "turn_id": "sampled-turn"
+        },
+        "name": "exec",
+        "namespace": null,
+        "status": "completed",
+        "type": "custom_tool_call"
+      }
+    },
+    {
+      "changes": {
+        "/action/queries": [
+          "other"
+        ],
+        "/action/query": "changed",
+        "/id": "changed"
+      },
+      "name": "web_search_search",
+      "output": true,
+      "replay": {
+        "action": {
+          "query": "test",
+          "type": "search"
+        },
+        "id": "ws",
+        "status": "completed",
+        "type": "web_search_call"
+      },
+      "upstream": {
+        "action": {
+          "queries": null,
+          "query": "test",
+          "type": "search"
+        },
+        "encrypted_content": null,
+        "id": "ws",
+        "internal_chat_message_metadata_passthrough": {
+          "turn_id": "old-turn"
+        },
+        "metadata": {
+          "turn_id": "sampled-turn"
+        },
+        "status": "completed",
+        "type": "web_search_call"
+      }
+    },
+    {
+      "changes": {
+        "/action/url": "https://example.org"
+      },
+      "name": "web_search_open_page",
+      "output": true,
+      "replay": {
+        "action": {
+          "type": "open_page",
+          "url": "https://example.com"
+        },
+        "id": "ws",
+        "status": "completed",
+        "type": "web_search_call"
+      },
+      "upstream": {
+        "action": {
+          "type": "open_page",
+          "url": "https://example.com"
+        },
+        "id": "ws",
+        "internal_chat_message_metadata_passthrough": {
+          "turn_id": "old-turn"
+        },
+        "metadata": {
+          "turn_id": "sampled-turn"
+        },
+        "status": "completed",
+        "type": "web_search_call"
+      }
+    },
+    {
+      "changes": {
+        "/action/pattern": "other",
+        "/action/url": "https://example.org"
+      },
+      "name": "web_search_find",
+      "output": true,
+      "replay": {
+        "action": {
+          "pattern": "test",
+          "type": "find_in_page",
+          "url": "https://example.com"
+        },
+        "id": "ws",
+        "status": "completed",
+        "type": "web_search_call"
+      },
+      "upstream": {
+        "action": {
+          "pattern": "test",
+          "type": "find_in_page",
+          "url": "https://example.com"
+        },
+        "id": "ws",
+        "internal_chat_message_metadata_passthrough": {
+          "turn_id": "old-turn"
+        },
+        "metadata": {
+          "turn_id": "sampled-turn"
+        },
+        "status": "completed",
+        "type": "web_search_call"
+      }
+    },
+    {
+      "changes": {
+        "/action/command": [
+          "echo",
+          "changed"
+        ],
+        "/action/env": {
+          "X": "one"
+        },
+        "/action/timeout_ms": 5,
+        "/action/user": "example",
+        "/action/working_directory": "/example"
+      },
+      "name": "local_shell_call",
+      "output": true,
+      "replay": {
+        "action": {
+          "command": [
+            "echo",
+            "test"
+          ],
+          "env": null,
+          "timeout_ms": null,
+          "type": "exec",
+          "user": null,
+          "working_directory": null
+        },
+        "call_id": null,
+        "id": "shell",
+        "status": "completed",
+        "type": "local_shell_call"
+      },
+      "upstream": {
+        "action": {
+          "command": [
+            "echo",
+            "test"
+          ],
+          "type": "exec"
+        },
+        "id": "shell",
+        "internal_chat_message_metadata_passthrough": {
+          "turn_id": "old-turn"
+        },
+        "metadata": {
+          "turn_id": "sampled-turn"
+        },
+        "status": "completed",
+        "type": "local_shell_call"
+      }
+    },
+    {
+      "changes": {
+        "/arguments/query": "changed",
+        "/call_id": "other",
+        "/execution": "client"
+      },
+      "name": "tool_search_call",
+      "output": true,
+      "replay": {
+        "arguments": {
+          "query": "test"
+        },
+        "call_id": null,
+        "execution": "server",
+        "id": "ts",
+        "status": "completed",
+        "type": "tool_search_call"
+      },
+      "upstream": {
+        "arguments": {
+          "query": "test"
+        },
+        "execution": "server",
+        "id": "ts",
+        "internal_chat_message_metadata_passthrough": {
+          "turn_id": "old-turn"
+        },
+        "metadata": {
+          "turn_id": "sampled-turn"
+        },
+        "status": "completed",
+        "type": "tool_search_call"
+      }
+    },
+    {
+      "changes": {
+        "/result": "different",
+        "/revised_prompt": "changed"
+      },
+      "name": "image_generation_call",
+      "output": true,
+      "replay": {
+        "id": "ig",
+        "result": "image-data",
+        "status": "completed",
+        "type": "image_generation_call"
+      },
+      "upstream": {
+        "encrypted_content": null,
+        "id": "ig",
+        "internal_chat_message_metadata_passthrough": {
+          "turn_id": "old-turn"
+        },
+        "metadata": {
+          "turn_id": "sampled-turn"
+        },
+        "result": "image-data",
+        "revised_prompt": null,
+        "status": "completed",
+        "type": "image_generation_call"
+      }
+    },
+    {
+      "changes": {
+        "/encrypted_content": "cipher"
+      },
+      "name": "context_compaction",
+      "output": true,
+      "replay": {
+        "id": "ctx",
+        "type": "context_compaction"
+      },
+      "upstream": {
+        "encrypted_content": null,
+        "id": "ctx",
+        "internal_chat_message_metadata_passthrough": {
+          "turn_id": "old-turn"
+        },
+        "metadata": {
+          "turn_id": "sampled-turn"
+        },
+        "type": "context_compaction"
+      }
+    },
+    {
+      "changes": {
+        "/tools/0/name": "other",
+        "/tools/0/parameters": {
+          "type": "string"
+        }
+      },
+      "name": "additional_tools",
+      "output": false,
+      "replay": {
+        "role": "developer",
+        "tools": [
+          {
+            "name": "test",
+            "parameters": {
+              "type": "object"
+            },
+            "type": "function"
+          }
+        ],
+        "type": "additional_tools"
+      },
+      "upstream": {
+        "internal_chat_message_metadata_passthrough": {
+          "turn_id": "old-turn"
+        },
+        "role": "developer",
+        "tools": [
+          {
+            "name": "test",
+            "parameters": {
+              "type": "object"
+            },
+            "type": "function"
+          }
+        ],
+        "type": "additional_tools"
+      }
+    },
+    {
+      "changes": {
+        "/author": "other",
+        "/content/0/text": "changed",
+        "/content/1/encrypted_content": "changed",
+        "/recipient": "other"
+      },
+      "name": "agent_message",
+      "output": false,
+      "replay": {
+        "author": "worker",
+        "content": [
+          {
+            "text": "hello",
+            "type": "input_text"
+          },
+          {
+            "encrypted_content": "cipher",
+            "type": "encrypted_content"
+          }
+        ],
+        "recipient": "parent",
+        "type": "agent_message"
+      },
+      "upstream": {
+        "author": "worker",
+        "content": [
+          {
+            "text": "hello",
+            "type": "input_text"
+          },
+          {
+            "encrypted_content": "cipher",
+            "type": "encrypted_content"
+          }
+        ],
+        "internal_chat_message_metadata_passthrough": {
+          "turn_id": "old-turn"
+        },
+        "recipient": "parent",
+        "type": "agent_message"
+      }
+    },
+    {
+      "changes": {
+        "/call_id": "other",
+        "/name": "other",
+        "/namespace": "other",
+        "/output": "changed"
+      },
+      "name": "function_call_output_text",
+      "output": false,
+      "replay": {
+        "call_id": "call",
+        "output": "result",
+        "type": "function_call_output"
+      },
+      "upstream": {
+        "call_id": "call",
+        "internal_chat_message_metadata_passthrough": {
+          "turn_id": "old-turn"
+        },
+        "name": null,
+        "namespace": null,
+        "output": "result",
+        "type": "function_call_output"
+      }
+    },
+    {
+      "changes": {
+        "/output/0/text": "changed",
+        "/output/1/detail": "high",
+        "/output/1/image_url": "different",
+        "/output/2/file_id": "other",
+        "/output/3/audio_url": "other",
+        "/output/4/file_id": "other",
+        "/output/5/encrypted_content": "other"
+      },
+      "name": "function_call_output_content",
+      "output": false,
+      "replay": {
+        "call_id": "call",
+        "output": [
+          {
+            "text": "result",
+            "type": "input_text"
+          },
+          {
+            "image_url": "data:image/png;base64,dGVzdA==",
+            "type": "input_image"
+          },
+          {
+            "detail": "original",
+            "file_id": "image-file",
+            "type": "input_image"
+          },
+          {
+            "audio_url": "data:audio/wav;base64,dGVzdA==",
+            "type": "input_audio"
+          },
+          {
+            "file_id": "audio-file",
+            "type": "input_audio"
+          },
+          {
+            "encrypted_content": "cipher",
+            "type": "encrypted_content"
+          }
+        ],
+        "type": "function_call_output"
+      },
+      "upstream": {
+        "call_id": "call",
+        "internal_chat_message_metadata_passthrough": {
+          "turn_id": "old-turn"
+        },
+        "output": [
+          {
+            "text": "result",
+            "type": "input_text"
+          },
+          {
+            "detail": null,
+            "image_url": "data:image/png;base64,dGVzdA==",
+            "type": "input_image"
+          },
+          {
+            "detail": "original",
+            "file_id": "image-file",
+            "type": "input_image"
+          },
+          {
+            "audio_url": "data:audio/wav;base64,dGVzdA==",
+            "type": "input_audio"
+          },
+          {
+            "file_id": "audio-file",
+            "type": "input_audio"
+          },
+          {
+            "encrypted_content": "cipher",
+            "type": "encrypted_content"
+          }
+        ],
+        "type": "function_call_output"
+      }
+    },
+    {
+      "changes": {
+        "/call_id": "other",
+        "/name": "other",
+        "/output": "changed"
+      },
+      "name": "custom_tool_call_output",
+      "output": false,
+      "replay": {
+        "call_id": "call",
+        "output": "result",
+        "type": "custom_tool_call_output"
+      },
+      "upstream": {
+        "call_id": "call",
+        "internal_chat_message_metadata_passthrough": {
+          "turn_id": "old-turn"
+        },
+        "name": null,
+        "output": "result",
+        "type": "custom_tool_call_output"
+      }
+    },
+    {
+      "changes": {
+        "/call_id": "other",
+        "/execution": "client",
+        "/status": "in_progress",
+        "/tools/0/name": "other"
+      },
+      "name": "tool_search_output",
+      "output": false,
+      "replay": {
+        "call_id": "call",
+        "execution": "server",
+        "status": "completed",
+        "tools": [
+          {
+            "name": "test",
+            "type": "function"
+          }
+        ],
+        "type": "tool_search_output"
+      },
+      "upstream": {
+        "call_id": "call",
+        "execution": "server",
+        "internal_chat_message_metadata_passthrough": {
+          "turn_id": "old-turn"
+        },
+        "status": "completed",
+        "tools": [
+          {
+            "name": "test",
+            "type": "function"
+          }
+        ],
+        "type": "tool_search_output"
+      }
+    },
+    {
+      "changes": {
+        "/encrypted_content": "changed"
+      },
+      "name": "compaction_alias",
+      "output": false,
+      "replay": {
+        "encrypted_content": "cipher",
+        "id": "compact",
+        "type": "compaction"
+      },
+      "upstream": {
+        "encrypted_content": "cipher",
+        "id": "compact",
+        "internal_chat_message_metadata_passthrough": {
+          "turn_id": "old-turn"
+        },
+        "type": "compaction_summary"
+      }
+    },
+    {
+      "changes": {
+        "/reasoning/effort": "low"
+      },
+      "name": "configuration_update",
+      "output": false,
+      "replay": {
+        "reasoning": {
+          "effort": "high"
+        },
+        "type": "configuration_update"
+      },
+      "upstream": {
+        "internal_chat_message_metadata_passthrough": {
+          "turn_id": "old-turn"
+        },
+        "reasoning": {
+          "effort": "high"
+        },
+        "type": "configuration_update"
+      }
+    },
+    {
+      "changes": {
+        "/type": "context_compaction"
+      },
+      "name": "compaction_trigger",
+      "output": false,
+      "replay": {
+        "type": "compaction_trigger"
+      },
+      "upstream": {
+        "internal_chat_message_metadata_passthrough": {
+          "turn_id": "old-turn"
+        },
+        "type": "compaction_trigger"
+      }
+    },
+    {
+      "changes": {
+        "/content/0/text": "other",
+        "/content/1/detail": "low",
+        "/content/1/file_id": "other",
+        "/content/2/audio_url": "other"
+      },
+      "name": "message_multimodal",
+      "output": false,
+      "replay": {
+        "content": [
+          {
+            "text": "test",
+            "type": "input_text"
+          },
+          {
+            "detail": "high",
+            "file_id": "image-file",
+            "type": "input_image"
+          },
+          {
+            "audio_url": "audio-data",
+            "type": "input_audio"
+          }
+        ],
+        "role": "user",
+        "type": "message"
+      },
+      "upstream": {
+        "content": [
+          {
+            "text": "test",
+            "type": "input_text"
+          },
+          {
+            "detail": "high",
+            "file_id": "image-file",
+            "type": "input_image"
+          },
+          {
+            "audio_url": "audio-data",
+            "type": "input_audio"
+          }
+        ],
+        "internal_chat_message_metadata_passthrough": {
+          "turn_id": "old-turn"
+        },
+        "role": "user",
+        "type": "message"
+      }
+    }
+  ]
+}
