@@ -1,4 +1,4 @@
-//! Responses 到 Chat 的完整响应、SSE增量及历史字段回归
+//! Responses 到 Chat 的完整响应、流式增量、用量与错误投影
 
 use gateway_protocol::chat_completions::{
     ChatAccumulator, ChatError, ChatIdentity,
@@ -7,86 +7,67 @@ use gateway_protocol::chat_completions::{
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-struct Session(Vec<Value>);
-impl Session {
-    fn new(events: Vec<Value>) -> Self {
-        Self(events)
-    }
-    fn with_batch(mut self, events: Vec<Value>) -> Self {
-        self.0.extend(events);
-        self
-    }
-}
-struct Fixture(Session);
 struct Projection {
     json: Option<Value>,
     chunks: Vec<Value>,
     error: Option<ChatError>,
 }
-impl Fixture {
-    fn new(events: Session) -> Self {
-        Self(events)
-    }
-    fn post(&self, request: Value) -> Projection {
-        let identity = chat_identity();
-        let mut result = Projection {
-            json: None,
-            chunks: Vec::new(),
-            error: None,
-        };
-        if request["stream"] == true {
-            let mut encoder = ChatStreamEncoder::new(
-                identity,
-                request["stream_options"]["include_usage"] == true,
-            );
-            for event in &self.0.0 {
-                match encoder.push_event(event["type"].as_str(), event) {
-                    Ok(chunks) => result.chunks.extend(chunks),
-                    Err(error) => {
-                        result.error = Some(error);
-                        return result;
-                    }
+fn project_events(events: &[Value], streaming: bool, include_usage: bool) -> Projection {
+    let identity = chat_identity();
+    let mut result = Projection {
+        json: None,
+        chunks: Vec::new(),
+        error: None,
+    };
+    if streaming {
+        let mut encoder = ChatStreamEncoder::new(identity, include_usage);
+        for event in events {
+            match encoder.push_event(event["type"].as_str(), event) {
+                Ok(chunks) => result.chunks.extend(chunks),
+                Err(error) => {
+                    result.error = Some(error);
+                    return result;
                 }
             }
-            match encoder.finish() {
-                Ok(chunks) => result.chunks.extend(chunks),
-                Err(error) => result.error = Some(error),
-            }
+        }
+        match encoder.finish() {
+            Ok(chunks) => result.chunks.extend(chunks),
+            Err(error) => result.error = Some(error),
+        }
+    } else {
+        let projected = if events.len() == 1 {
+            events[0]
+                .get("response")
+                .ok_or(ChatError::IncompleteStream)
+                .and_then(|value| project_response(value, &identity))
         } else {
-            let projected = if self.0.0.len() == 1 {
-                self.0.0[0]
-                    .get("response")
-                    .ok_or(ChatError::IncompleteStream)
-                    .and_then(|value| project_response(value, &identity))
-            } else {
-                let mut encoder = ChatStreamEncoder::new(identity, true);
-                let mut accumulator = ChatAccumulator::default();
-                let mut collect = || {
-                    for event in &self.0.0 {
-                        for chunk in encoder.push_event(event["type"].as_str(), event)? {
-                            accumulator.push(&chunk)?;
-                        }
-                    }
-                    for chunk in encoder.finish()? {
+            let mut encoder = ChatStreamEncoder::new(identity, true);
+            let mut accumulator = ChatAccumulator::default();
+            let mut collect = || {
+                for event in events {
+                    for chunk in encoder.push_event(event["type"].as_str(), event)? {
                         accumulator.push(&chunk)?;
                     }
-                    Ok::<_, ChatError>(())
-                };
-                collect().and_then(|()| accumulator.finish())
+                }
+                for chunk in encoder.finish()? {
+                    accumulator.push(&chunk)?;
+                }
+                Ok::<_, ChatError>(())
             };
-            match projected {
-                Ok(value) => result.json = Some(value),
-                Err(error) => result.error = Some(error),
-            }
+            collect().and_then(|()| accumulator.finish())
+        };
+        match projected {
+            Ok(value) => result.json = Some(value),
+            Err(error) => result.error = Some(error),
         }
-        result
     }
+    result
 }
 fn json_body(response: Projection) -> Value {
     assert!(response.error.is_none(), "{:?}", response.error);
     response.json.unwrap()
 }
-fn sse_body(response: Projection) -> (String, Vec<Value>) {
+fn stream_chunks(response: Projection) -> (String, Vec<Value>) {
     assert!(response.error.is_none(), "{:?}", response.error);
     (
         serde_json::to_string(&response.chunks).unwrap(),
@@ -99,9 +80,6 @@ fn chat_identity() -> ChatIdentity {
         created: 100,
         model: "model-a".to_owned(),
     }
-}
-fn chat_request(stream: bool) -> Value {
-    json!({"model":"model-a","messages":[{"role":"user","content":"hello"}],"stream":stream})
 }
 fn wire(kind: &str, mut value: Value) -> Value {
     value["type"] = json!(kind);
@@ -135,8 +113,8 @@ fn tool(id: &str, call_id: &str, name: &str, arguments: &str) -> Value {
 
 #[test]
 fn json_projects_public_identity_text_and_actual_usage() {
-    let fixture = Fixture::new(Session::new(vec![completed(json!([message("你好 🌍")]))]));
-    let response = fixture.post(chat_request(false));
+    let events = vec![completed(json!([message("你好 🌍")]))];
+    let response = project_events(&events, false, false);
     let body = json_body(response);
     assert_eq!(body["object"], "chat.completion");
     assert!(body["id"].as_str().unwrap().starts_with("chatcmpl-"));
@@ -164,7 +142,7 @@ fn web_search_projects_citations_in_json_and_streams_the_original_links() {
     let mut answer = message(&text);
     answer["content"][0]["annotations"] = json!([citation]);
     for stream in [false, true] {
-        let fixture = Fixture::new(Session::new(vec![
+        let events = vec![
             created(),
             wire(
                 "response.output_item.done",
@@ -189,13 +167,11 @@ fn web_search_projects_citations_in_json_and_streams_the_original_links() {
                 json!({"output_index":2,"item":answer}),
             ),
             completed(json!([])),
-        ]));
-        let mut request = chat_request(stream);
-        request["web_search_options"] = json!({});
-        let response = fixture.post(request);
+        ];
+        let response = project_events(&events, stream, false);
         let expected = format!("🌍 {text}");
         if stream {
-            let (_, chunks) = sse_body(response);
+            let (_, chunks) = stream_chunks(response);
             assert_eq!(combined(&chunks, "content"), expected);
             assert_eq!(
                 chunks.last().unwrap()["choices"][0]["finish_reason"],
@@ -223,8 +199,8 @@ fn json_tool_arguments_and_refusal_do_not_become_assistant_text() {
             {"type":"message","id":"refusal1","role":"assistant","status":"completed",
              "content":[{"type":"refusal","refusal":"cannot help"}]}]),
     ] {
-        let fixture = Fixture::new(Session::new(vec![completed(output.clone())]));
-        let response = fixture.post(chat_request(false));
+        let events = vec![completed(output.clone())];
+        let response = project_events(&events, false, false);
         let body = json_body(response);
         let choice = &body["choices"][0];
         assert_eq!(choice["message"]["content"], Value::Null);
@@ -245,7 +221,7 @@ fn json_tool_arguments_and_refusal_do_not_become_assistant_text() {
 }
 
 #[test]
-fn sse_deduplicates_text_snapshots_and_emits_usage_only_when_requested() {
+fn stream_deduplicates_text_snapshots_and_emits_usage_only_when_requested() {
     for include_usage in [false, true] {
         let terminal = completed(json!([message("你好 🌍")]));
         let events = [
@@ -316,7 +292,7 @@ fn sse_deduplicates_text_snapshots_and_emits_usage_only_when_requested() {
 }
 
 #[test]
-fn sse_preserves_interleaved_tools_and_reordered_terminal_snapshots() {
+fn stream_preserves_interleaved_tools_and_reordered_terminal_snapshots() {
     let first = tool(
         "fc_first",
         "call_first",
@@ -324,7 +300,7 @@ fn sse_preserves_interleaved_tools_and_reordered_terminal_snapshots() {
         "{ \"city\": \"北京\" }",
     );
     let second = tool("fc_second", "call_second", "search", "{\"query\":\"Rust\"}");
-    let fixture = Fixture::new(Session::new(vec![
+    let events = vec![
         created(),
         wire(
             "response.output_item.added",
@@ -355,8 +331,8 @@ fn sse_preserves_interleaved_tools_and_reordered_terminal_snapshots() {
             json!({"output_index":2,"item":first}),
         ),
         completed(json!([second, first])),
-    ]));
-    let (_, chunks) = sse_body(fixture.post(chat_request(true)));
+    ];
+    let (_, chunks) = stream_chunks(project_events(&events, true, false));
     let mut tools = BTreeMap::<u64, (String, String, String)>::new();
     for chunk in &chunks {
         if let Some(calls) = chunk["choices"][0]["delta"]["tool_calls"].as_array() {
@@ -406,7 +382,7 @@ fn extra_attributes_and_auxiliary_events_preserve_existing_chat_results() {
     let mut text = message("preserved");
     text["future_optional"] = json!({"opaque":true});
     text["content"][0]["future_attribute"] = json!([1, 2, 3]);
-    let fixture = Fixture::new(Session::new(vec![
+    let events = vec![
         wire("response.future_auxiliary", json!({"future":true})),
         wire(
             "response.future_reasoning.delta",
@@ -414,8 +390,8 @@ fn extra_attributes_and_auxiliary_events_preserve_existing_chat_results() {
         ),
         created(),
         completed(json!([text])),
-    ]));
-    let (_, chunks) = sse_body(fixture.post(chat_request(true)));
+    ];
+    let (_, chunks) = stream_chunks(project_events(&events, true, false));
     assert_eq!(combined(&chunks, "content"), "preserved");
     assert!(
         !chunks
@@ -430,7 +406,7 @@ fn compaction_state_preserves_chat_answer_without_exposing_ciphertext() {
         for streaming in [false, true] {
             let state =
                 json!({"type":kind,"id":"ctx_1","encrypted_content":"opaque-private-state"});
-            let fixture = Fixture::new(Session::new(vec![
+            let events = vec![
                 created(),
                 wire(
                     "response.output_item.added",
@@ -441,10 +417,10 @@ fn compaction_state_preserves_chat_answer_without_exposing_ciphertext() {
                     json!({"output_index":0,"item":state}),
                 ),
                 completed(json!([state, message("preserved")])),
-            ]));
-            let response = fixture.post(chat_request(streaming));
+            ];
+            let response = project_events(&events, streaming, false);
             if streaming {
-                let (text, chunks) = sse_body(response);
+                let (text, chunks) = stream_chunks(response);
                 assert_eq!(combined(&chunks, "content"), "preserved");
                 assert!(!text.contains("opaque-private-state"));
                 assert_eq!(
@@ -474,10 +450,10 @@ fn incomplete_projects_only_supported_finish_reasons() {
                 "id":"resp_chat_test","status":"incomplete","output":[message("partial")],
                 "incomplete_details":{"reason":reason}}}),
             );
-            let fixture = Fixture::new(Session::new(vec![created(), event]));
-            let response = fixture.post(chat_request(streaming));
+            let events = vec![created(), event];
+            let response = project_events(&events, streaming, false);
             if streaming {
-                let (_, chunks) = sse_body(response);
+                let (_, chunks) = stream_chunks(response);
                 assert_eq!(
                     chunks.last().unwrap()["choices"][0]["finish_reason"],
                     expected
@@ -497,7 +473,7 @@ fn encrypted_reasoning_stays_private_while_public_text_and_usage_are_projected()
         "encrypted_content":"OPAQUE_ENCRYPTED_REASONING_MARKER"
     });
     for streaming in [false, true] {
-        let fixture = Fixture::new(Session::new(vec![
+        let events = vec![
             created(),
             wire(
                 "response.output_item.added",
@@ -525,14 +501,10 @@ fn encrypted_reasoning_stays_private_while_public_text_and_usage_are_projected()
                         "output_tokens_details":{"reasoning_tokens":2,"accepted_prediction_tokens":1}}
                 }}),
             ),
-        ]));
-        let mut request = chat_request(streaming);
-        if streaming {
-            request["stream_options"] = json!({"include_usage":true});
-        }
-        let response = fixture.post(request);
+        ];
+        let response = project_events(&events, streaming, true);
         let (body, content, usage) = if streaming {
-            let (body, chunks) = sse_body(response);
+            let (body, chunks) = stream_chunks(response);
             let usage = chunks
                 .iter()
                 .find(|chunk| chunk["choices"] == json!([]))
@@ -572,12 +544,8 @@ fn unrepresentable_business_output_fails_without_successful_chat_completion() {
         json!({"id":"action_native","type":"computer_call","status":"completed","call_id":"call_action","action":{"type":"click","x":1,"y":2}}),
     ] {
         for streaming in [false, true] {
-            let fixture = Fixture::new(Session::new(vec![created(), completed(json!([output]))]));
-            let mut request = chat_request(streaming);
-            if streaming {
-                request["stream_options"] = json!({"include_usage":true});
-            }
-            let response = fixture.post(request);
+            let events = vec![created(), completed(json!([output]))];
+            let response = project_events(&events, streaming, true);
             assert_eq!(response.error, Some(ChatError::InvalidResponse));
             assert!(
                 !response
@@ -592,16 +560,15 @@ fn unrepresentable_business_output_fails_without_successful_chat_completion() {
 
 #[test]
 fn stream_without_terminal_does_not_emit_a_successful_finish_or_usage() {
-    let fixture = Fixture::new(Session::new(vec![
+    let events = vec![
         created(),
         wire(
             "response.output_text.delta",
             json!({"item_id":"msg_chat_test","output_index":0,"content_index":0,"delta":"partial"}),
         ),
-    ]));
-    let mut body = chat_request(true);
-    body["stream_options"] = json!({"include_usage":true});
-    let response = fixture.post(body);
+    ];
+
+    let response = project_events(&events, true, true);
     assert_eq!(response.error, Some(ChatError::IncompleteStream));
     assert!(
         !response
@@ -618,16 +585,15 @@ fn stream_without_terminal_does_not_emit_a_successful_finish_or_usage() {
 }
 
 #[test]
-fn first_batch_terminal_can_finish_without_creating_usage_facts() {
-    let fixture = Fixture::new(Session::new(vec![wire(
+fn completed_event_without_usage_does_not_invent_usage() {
+    let events = vec![wire(
         "response.completed",
         json!({"response":{
             "id":"resp_chat_test","status":"completed","output":[message("done only")]
         }}),
-    )]));
-    let mut body = chat_request(true);
-    body["stream_options"] = json!({"include_usage":true});
-    let (_, chunks) = sse_body(fixture.post(body));
+    )];
+
+    let (_, chunks) = stream_chunks(project_events(&events, true, true));
     assert_eq!(combined(&chunks, "content"), "done only");
     assert_eq!(
         chunks
@@ -643,7 +609,7 @@ fn first_batch_terminal_can_finish_without_creating_usage_facts() {
 fn refusal_deltas_and_done_snapshots_produce_only_standard_refusal() {
     let output = json!({"id":"msg_refusal","type":"message","role":"assistant","status":"completed",
         "content":[{"type":"refusal","refusal":"cannot help"}]});
-    let fixture = Fixture::new(Session::new(vec![
+    let events = vec![
         created(),
         wire(
             "response.refusal.delta",
@@ -654,8 +620,8 @@ fn refusal_deltas_and_done_snapshots_produce_only_standard_refusal() {
             json!({"item_id":"msg_refusal","output_index":0,"content_index":0,"refusal":"cannot help"}),
         ),
         completed(json!([output])),
-    ]));
-    let (_, chunks) = sse_body(fixture.post(chat_request(true)));
+    ];
+    let (_, chunks) = stream_chunks(project_events(&events, true, false));
     assert_eq!(combined(&chunks, "refusal"), "cannot help");
     assert_eq!(combined(&chunks, "content"), "");
     assert_eq!(
@@ -667,23 +633,20 @@ fn refusal_deltas_and_done_snapshots_produce_only_standard_refusal() {
 #[test]
 fn auxiliary_events_after_completed_preserve_exactly_one_finish_and_usage() {
     for with_created in [false, true] {
-        // 终态与辅助事件同属一批 Core 交付 不构造已终结会话继续产出事件的另一种异常
-        let session = Session::new(if with_created {
+        let mut events = if with_created {
             vec![created()]
         } else {
             Vec::new()
-        })
-        .with_batch(vec![
+        };
+        events.extend([
             completed(json!([message("completed text")])),
             wire(
                 "response.future_metadata",
                 json!({"response_id":"resp_chat_test","future":{"kept":true}}),
             ),
         ]);
-        let fixture = Fixture::new(session);
-        let mut body = chat_request(true);
-        body["stream_options"] = json!({"include_usage":true});
-        let (_, chunks) = sse_body(fixture.post(body));
+
+        let (_, chunks) = stream_chunks(project_events(&events, true, true));
         assert_eq!(combined(&chunks, "content"), "completed text");
         assert_eq!(
             chunks
@@ -727,10 +690,9 @@ fn wire_failures_preserve_existing_recovery_fields_without_success_chunks() {
                 failure
             }
         };
-        let fixture = Fixture::new(Session::new(vec![created(), failure]));
-        let mut body = chat_request(true);
-        body["stream_options"] = json!({"include_usage":true});
-        let (_, chunks) = sse_body(fixture.post(body));
+        let events = vec![created(), failure];
+
+        let (_, chunks) = stream_chunks(project_events(&events, true, true));
         let errors = chunks
             .iter()
             .filter_map(|chunk| chunk.get("error"))
@@ -749,15 +711,15 @@ fn wire_failures_preserve_existing_recovery_fields_without_success_chunks() {
 
 #[test]
 fn conflicting_text_snapshot_fails_instead_of_appending_replacement_content() {
-    let fixture = Fixture::new(Session::new(vec![
+    let events = vec![
         created(),
         wire(
             "response.output_text.delta",
             json!({"item_id":"msg_chat_test","output_index":0,"content_index":0,"delta":"already sent"}),
         ),
         completed(json!([message("different result")])),
-    ]));
-    let response = fixture.post(chat_request(true));
+    ];
+    let response = project_events(&events, true, false);
     assert_eq!(response.error, Some(ChatError::InvalidResponse));
     assert_eq!(combined(&response.chunks, "content"), "already sent");
     assert!(
@@ -795,7 +757,7 @@ fn custom_and_function_calls_keep_distinct_shapes_in_json_and_interleaved_stream
         initial_custom["input"] = json!("");
         let mut initial_function = function.clone();
         initial_function["arguments"] = json!("");
-        let fixture = Fixture::new(Session::new(vec![
+        let events = vec![
             created(),
             wire(
                 "response.output_item.added",
@@ -818,10 +780,10 @@ fn custom_and_function_calls_keep_distinct_shapes_in_json_and_interleaved_stream
                 json!({"output_index":0,"item_id":"ct_1","input":"first\nsecond"}),
             ),
             completed(output.clone()),
-        ]));
-        let response = fixture.post(chat_request(streaming));
+        ];
+        let response = project_events(&events, streaming, false);
         if streaming {
-            let (body, chunks) = sse_body(response);
+            let (body, chunks) = stream_chunks(response);
             assert_eq!(combined(&chunks, "refusal"), "no");
             assert_eq!(combined(&chunks, "reasoning_content"), "thought");
             assert!(!body.contains("PRIVATE_REASONING"));
@@ -870,7 +832,7 @@ fn custom_and_function_calls_keep_distinct_shapes_in_json_and_interleaved_stream
 fn image_previews_and_final_images_are_projected_once_per_distinct_snapshot() {
     let image = json!({"id":"ig_one","type":"image_generation_call","status":"completed","result":"ZmluYWw=","output_format":"webp"});
     for streaming in [false, true] {
-        let fixture = Fixture::new(Session::new(vec![
+        let events = vec![
             created(),
             wire(
                 "response.image_generation_call.partial_image",
@@ -881,10 +843,10 @@ fn image_previews_and_final_images_are_projected_once_per_distinct_snapshot() {
                 json!({"output_index":0,"item":image}),
             ),
             completed(json!([image, message("created")])),
-        ]));
-        let response = fixture.post(chat_request(streaming));
+        ];
+        let response = project_events(&events, streaming, false);
         if streaming {
-            let (_, chunks) = sse_body(response);
+            let (_, chunks) = stream_chunks(response);
             let images = chunks
                 .iter()
                 .filter_map(|chunk| chunk["choices"][0]["delta"]["images"].as_array())
@@ -913,7 +875,7 @@ fn output_logprobs_survive_json_projection_and_stream_snapshot_deduplication() {
     let mut output = message("hello");
     output["content"][0]["logprobs"] = probabilities.clone();
     for streaming in [false, true] {
-        let fixture = Fixture::new(Session::new(vec![
+        let events = vec![
             created(),
             wire(
                 "response.output_text.delta",
@@ -924,10 +886,10 @@ fn output_logprobs_survive_json_projection_and_stream_snapshot_deduplication() {
                 json!({"output_index":0,"content_index":0,"item_id":"msg_chat_test","text":"hello","logprobs":probabilities}),
             ),
             completed(json!([output])),
-        ]));
-        let response = fixture.post(chat_request(streaming));
+        ];
+        let response = project_events(&events, streaming, false);
         if streaming {
-            let (_, chunks) = sse_body(response);
+            let (_, chunks) = stream_chunks(response);
             let values = chunks
                 .iter()
                 .filter_map(|chunk| chunk["choices"][0]["logprobs"]["content"].as_array())
@@ -951,7 +913,7 @@ fn streaming_citation_offsets_follow_delivered_text_when_messages_interleave() {
     first["content"][0]["annotations"] = json!([citation]);
     let mut second = message("xy");
     second["id"] = json!("msg_second");
-    let fixture = Fixture::new(Session::new(vec![
+    let events = vec![
         created(),
         wire(
             "response.output_text.delta",
@@ -970,8 +932,8 @@ fn streaming_citation_offsets_follow_delivered_text_when_messages_interleave() {
             json!({"output_index":0,"content_index":0,"item_id":"msg_chat_test","annotation_index":0,"annotation":citation}),
         ),
         completed(json!([first, second])),
-    ]));
-    let (_, chunks) = sse_body(fixture.post(chat_request(true)));
+    ];
+    let (_, chunks) = stream_chunks(project_events(&events, true, false));
     assert_eq!(combined(&chunks, "content"), "abxycd");
     let annotations = chunks
         .iter()

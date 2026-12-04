@@ -1,5 +1,6 @@
 //! 验证 Client Key 管理接口的预算、密钥输入与查询合同
 
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, TimeZone as _, Utc};
 use gateway_api::admin::client_keys::{
     self, ClientKeyCursorData, ClientKeyCursorValue, ClientKeyListData, ClientKeyMutationRequest,
@@ -475,11 +476,40 @@ fn client_key_cursor_should_round_trip_and_reject_noncanonical_input() {
     };
     let encoded = encode_client_key_cursor(&cursor).expect("encode cursor");
     let decoded = decode_client_key_cursor(&encoded).expect("decode cursor");
+    let wire = json!({
+        "sort": { "field": "createdAt", "direction": "desc" },
+        "value": { "kind": "createdAt", "value": "2026-07-18T08:00:00Z" },
+        "id": "key_cursor"
+    });
 
     assert_eq!(decoded, cursor);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&URL_SAFE_NO_PAD.decode(&encoded).unwrap())
+            .unwrap(),
+        wire
+    );
     assert!(!encoded.contains("key_cursor"));
     for invalid in ["", "not-base64!", "e30"] {
         assert!(decode_client_key_cursor(invalid).is_err());
+    }
+    for (field, value) in [
+        ("unknownField", json!(true)),
+        ("id", json!(" ")),
+        ("value", json!({ "kind": "enabled", "value": true })),
+        (
+            "sort",
+            json!({ "field": "createdAt", "direction": "desc", "unknownField": true }),
+        ),
+    ] {
+        let mut invalid = wire.clone();
+        invalid[field] = value;
+        let encoded = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&invalid).unwrap());
+        assert_eq!(
+            decode_client_key_cursor(&encoded)
+                .expect_err("reject invalid cursor fields")
+                .field(),
+            "cursor"
+        );
     }
 }
 

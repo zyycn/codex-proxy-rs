@@ -159,6 +159,60 @@ async fn managed_http_caps_chunks_and_recovers_capacity_after_body_drop() {
 }
 
 #[tokio::test]
+async fn managed_http_body_limit_rejects_all_reads_after_exceeding_capacity() {
+    let limit = 32 * 1024 * 1024;
+    let server = MockServer::start().await;
+    let client = HttpClient::new().unwrap();
+    for size in [limit, limit + 1] {
+        server.reset().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![42; size]))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let mut response = client
+            .open(
+                request(server.uri()),
+                None,
+                &local_network(),
+                Duration::from_secs(10),
+            )
+            .await
+            .unwrap();
+        let mut received = 0;
+        let result = loop {
+            match response.body.read(64 * 1024).await {
+                Ok(Some(chunk)) => received += chunk.len(),
+                result => break result,
+            }
+        };
+        if size == limit {
+            assert!(result.unwrap().is_none());
+            assert_eq!(received, limit);
+        } else {
+            assert!(received <= limit);
+            let error = result.unwrap_err();
+            assert_eq!(error.kind(), HttpErrorKind::Response);
+            assert_eq!(error.send_state, UpstreamSendState::Sent);
+            assert_eq!(error.reason(), "response size");
+            assert_eq!(
+                response.body.read(1).await.unwrap_err().reason(),
+                "response size"
+            );
+            assert_eq!(
+                response
+                    .body
+                    .read_with_timeout(1, Duration::from_secs(1))
+                    .await
+                    .unwrap_err()
+                    .reason(),
+                "response size"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn managed_http_deadline_and_invalid_headers_preserve_send_facts() {
     let server = MockServer::start().await;
     Mock::given(any())

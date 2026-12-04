@@ -32,20 +32,27 @@ sha256sum --check --strict .frozen-sha256
 
 ## 本地测试库
 
-`gateway-store` 的 PostgreSQL/Redis 集成测试使用以下环境变量；所需测试服务未配置时，本地相关测试跳过，CI 直接失败：
+为集成测试准备专用 PostgreSQL 与 Redis 实例，服务启动方式见[开发指南](../../docs/development.md#启动宿主)。测试会创建随机 schema、Redis key 和临时认证用户，不能连接生产实例
+
+- PostgreSQL 测试用户需要创建、删除 schema 和角色的权限
+- Redis 测试用户需要读写测试键、执行脚本及创建、删除 ACL 用户的权限
+- 备份恢复测试需要在测试进程的 `PATH` 中提供与 PostgreSQL 服务端版本匹配的 `pg_dump` 和 `psql`
+
+在运行测试的终端设置连接信息，两条 URL 都须包含符合 [Store 密码要求](../../deploy/README.md#手动安装)的密码。测试凭据可使用 `openssl rand -hex 24` 生成的十六进制值，避免 URL 转义
 
 ```bash
 export CPR_TEST_DATABASE_URL='postgres://<user>:<password>@127.0.0.1:5432/<db>'
 export CPR_TEST_REDIS_URL='redis://:<password>@127.0.0.1:6379'
+unset CPR_DATABASE_URL CPR_REDIS_URL CPR_DATABASE_PASSWORD CPR_REDIS_PASSWORD
 ```
 
-插件 Runtime 的真实子进程与持久化测试可使用专用的 `CPR_PLUGIN_TEST_DATABASE_URL`，此时须同时设置 `CPR_PLUGIN_TEST_REDIS_URL`。省略插件数据库 URL 时使用上面的测试服务
+将占位值替换为测试服务的实际用户、密码和数据库名。测试 URL 携带密码；部署配置仍将 URL 与密码分开，清除上述部署环境变量可避免它们覆盖测试配置
 
-使用专用开发或测试实例，测试通过随机 schema 和 Redis key 前缀隔离数据。凭据取自部署配置或 CI Secret，不要分享未脱敏的 `docker inspect` 输出
+插件 Runtime 的真实子进程与持久化测试默认复用这组服务。需要单独实例时，同时设置 `CPR_PLUGIN_TEST_DATABASE_URL` 与 `CPR_PLUGIN_TEST_REDIS_URL`，密码要求相同
 
-PostgreSQL 的临时 schema 测试连接使用异步提交，保留事务可见性、回滚和完整迁移检查
-需要验证数据库崩溃后的持久性时，使用独立数据库与生产连接配置，不复用这类 fixture
+按[后端验证命令](../../docs/architecture.md#验证命令)运行测试。Store 用例在所需 URL 缺失时本地提前返回；插件 Runtime 用例在两组数据库 URL 均未设置时本地提前返回，选定数据库后缺少对应 Redis URL 会失败。CI 要求配置测试服务
 
-运行包含 `StoreBundle` 初始化的完整集成测试时，两条测试 URL 都须包含密码，原始密码须满足
-[Store 密码要求](../../deploy/README.md#手动安装)，在测试 URL 中按 URL 规则编码。
-在测试进程中清除 `CPR_DATABASE_URL`、`CPR_REDIS_URL`、`CPR_DATABASE_PASSWORD` 和 `CPR_REDIS_PASSWORD`，避免部署环境覆盖测试配置
+提前返回的用例可能仍显示通过，不能据此认定 PostgreSQL / Redis 行为已验证。URL 已设置但连接失败时，用例会失败，不按未配置处理
+
+Store 的 PostgreSQL 临时 schema 夹具执行完整迁移集，并为这些测试连接设置异步提交，验证现行读写、事务可见性与回滚。
+验证数据库崩溃后的持久性须使用独立数据库与生产连接配置，不复用这类夹具

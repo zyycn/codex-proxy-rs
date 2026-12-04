@@ -261,7 +261,7 @@ async fn xai_admin_provider_validates_known_billing_breakdown() {
 }
 
 #[tokio::test]
-async fn xai_legacy_billing_should_not_infer_long_context_flag() {
+async fn xai_billing_reconstruction_does_not_infer_long_context_flag() {
     let bundle = provider_xai::initialize(provider_ports())
         .await
         .expect("xAI bundle");
@@ -279,7 +279,7 @@ async fn xai_legacy_billing_should_not_infer_long_context_flag() {
                 amount: "0.8".parse().expect("stored total"),
             },
         })
-        .expect("legacy billing")
+        .expect("reconstructed billing")
         .expect("matching billing breakdown");
 
     assert_eq!(billing.total_amount.amount.as_str(), "0.8");

@@ -416,6 +416,11 @@ impl HttpBody {
             return Err(HttpError::sent("read size"));
         }
         loop {
+            if self.received > 32 * 1024 * 1024 {
+                // 累计量封存超限结果，后续读取不能交付已拒绝的缓冲
+                self.pending = Bytes::new();
+                return Err(HttpError::sent("response size"));
+            }
             // 已缓冲的数据和就绪帧也受本次期限约束，不能绕过 owner 的读取预算
             if Instant::now() >= deadline {
                 return Err(HttpError::sent("response deadline").with_kind(HttpErrorKind::Timeout));
@@ -445,9 +450,6 @@ impl HttpBody {
                 }
             };
             self.received = self.received.saturating_add(self.pending.len());
-            if self.received > 32 * 1024 * 1024 {
-                return Err(HttpError::sent("response size"));
-            }
         }
     }
 }

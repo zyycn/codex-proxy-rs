@@ -1,4 +1,4 @@
-//! Chat 到 Responses 的字段、媒体和工具映射回归
+//! Chat 到 Responses 的字段、媒体和工具映射
 
 use gateway_protocol::chat_completions::responses::convert_request;
 use serde_json::{Value, json};

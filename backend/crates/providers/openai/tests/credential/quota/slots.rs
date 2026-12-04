@@ -486,13 +486,13 @@ async fn a_new_exhaustion_cannot_reuse_partial_recovery_from_the_previous_failur
 }
 
 #[tokio::test]
-async fn stored_weekly_exhaustion_ignores_the_old_primary_only_account_reset() {
+async fn stored_weekly_exhaustion_uses_window_evidence_over_account_reset() {
     let store = Arc::new(MemoryAccountStore::default());
-    create_account(&store, "acct_old_weekly").await;
-    let account = store.account("acct_old_weekly").expect("account");
+    create_account(&store, "acct_weekly_reset").await;
+    let account = store.account("acct_weekly_reset").expect("account");
     let observed_at = SystemTime::now();
-    let mut old = usage((88, SHORT_RESET), (100, WEEK_RESET));
-    old["rate_limit"]["allowed"] = json!(false);
+    let mut stored = usage((88, SHORT_RESET), (100, WEEK_RESET));
+    stored["rate_limit"]["allowed"] = json!(false);
     store
         .compare_and_swap_quota(gateway_core::account::QuotaObservation {
             quota_pause: None,
@@ -501,7 +501,7 @@ async fn stored_weekly_exhaustion_ignores_the_old_primary_only_account_reset() {
             account_id: account.id().clone(),
             expected_revision: account.revision(),
             quota: gateway_core::account::OpaqueProviderData::new(
-                old.as_object().expect("document").clone(),
+                stored.as_object().expect("document").clone(),
             ),
             observed_at,
             state: QuotaState::exhausted(
@@ -511,7 +511,7 @@ async fn stored_weekly_exhaustion_ignores_the_old_primary_only_account_reset() {
             ),
         })
         .await
-        .expect("seed old persisted quota");
+        .expect("seed stored quota");
     let server = MockServer::start().await;
     let service = quota_service_with_base_url(&store, reqwest::Client::new(), server.uri());
     mount_usage(&server, usage((88, SHORT_RESET), (0, WEEK_RESET + 604_800))).await;
@@ -565,7 +565,7 @@ async fn an_unknown_slot_establishes_a_baseline_before_it_can_recover() {
 }
 
 #[tokio::test]
-async fn legacy_exhaustion_recovers_after_two_nonfull_observations_despite_reset_drift() {
+async fn exhaustion_without_reset_recovers_after_two_nonfull_observations_despite_reset_drift() {
     for (first, second) in [(0, 1), (1, 1), (2, 2), (2, 60), (3600, 7200)] {
         let store = Arc::new(MemoryAccountStore::default());
         let id = "acct_drifting_reset";
@@ -579,7 +579,7 @@ async fn legacy_exhaustion_recovers_after_two_nonfull_observations_despite_reset
         old["rate_limit"]["allowed"] = json!(true);
         mount_usage(&server, old).await;
         service.refresh_account(account.id()).await.unwrap();
-        // 旧版流内拒绝保留最近的用量，但未记录错误 reset，两个窗口都需复核
+        // 拒绝状态缺少重置时间时，两个窗口都需复核
         persist_quota_state(&store, &account, exhausted_quota(None)).await;
         for (offset, exhausted) in [(first, true), (second, false)] {
             let mut fresh = usage((0, now + 18_000), (16, week + offset));

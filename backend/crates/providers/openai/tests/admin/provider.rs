@@ -603,7 +603,7 @@ async fn openai_admin_provider_exposes_live_wire_profile_and_validated_billing()
 }
 
 #[tokio::test]
-async fn openai_legacy_billing_should_not_infer_long_context_flag() {
+async fn openai_billing_reconstruction_does_not_infer_long_context_flag() {
     let config = valid_config();
     let bundle = provider_openai::initialize(
         config.config.clone(),
@@ -626,7 +626,7 @@ async fn openai_legacy_billing_should_not_infer_long_context_flag() {
                 amount: "1.5".parse().expect("stored total"),
             },
         })
-        .expect("legacy billing")
+        .expect("reconstructed billing")
         .expect("matching billing breakdown");
 
     assert_eq!(billing.total_amount.amount.as_str(), "1.5");

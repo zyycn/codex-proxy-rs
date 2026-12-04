@@ -112,7 +112,7 @@ async fn mount_warmup(server: &MockServer, expected: u64) {
 }
 
 #[tokio::test]
-async fn legacy_progress_waits_five_minutes_and_claim_survives_service_restart() {
+async fn second_precision_progress_waits_five_minutes_and_claim_survives_restart() {
     let (store, server, now, reset) = setup().await;
     let quota = service(&store, &server);
     mount_usage(&server, reset + 604800, 0, 1).await;
@@ -128,13 +128,13 @@ async fn legacy_progress_waits_five_minutes_and_claim_survives_service_restart()
     );
     assert!(server.received_requests().await.unwrap().is_empty());
     let account = store.account("acct_bucket_warmup").unwrap();
-    let mut legacy = store
+    let mut stored = store
         .load_quota_warmup_state(&account)
         .await
         .unwrap()
         .unwrap();
-    // 升级前的进度以整秒持久化，新读取器仍须沿用该边界与并发领取约束。
-    legacy.data.get_mut("buckets").unwrap()["codex:604800s"]["reset_at"] = json!(reset);
+    // 整秒时间戳沿用同一预热边界与并发领取约束
+    stored.data.get_mut("buckets").unwrap()["codex:604800s"]["reset_at"] = json!(reset);
     let observed_at = store
         .get_quotas(std::slice::from_ref(account.id()))
         .await
@@ -144,9 +144,9 @@ async fn legacy_progress_waits_five_minutes_and_claim_survives_service_restart()
         store
             .compare_and_swap_quota_warmup_state(QuotaWarmupStateUpdate {
                 account: &account,
-                expected_version: legacy.version,
+                expected_version: stored.version,
                 expected_quota_observed_at: Some(observed_at),
-                data: legacy.data,
+                data: stored.data,
             })
             .await
             .unwrap()

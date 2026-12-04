@@ -347,7 +347,7 @@ Provider 可为模型提供来源账号集合；Core 在公开目录查询时结
 客户端原生模型目录同样由 Provider 拥有，通过 `ExecutionService` 和现有 Registry 的只读调用传递。
 `routing::catalog` 的原生条目只包含模型 ID 与不透明协议正文，Core 负责冻结账号范围和整对象模型映射，
 不解析上游字段；API 负责协议输出，不直接依赖具体 Provider。原生目录失败不会退回通用画像，只有不提供
-该协议原生目录的 Provider才走画像转换。目录读取不创建计量请求或推理 attempt。
+该协议原生目录的 Provider 才走画像转换。目录读取不创建计量请求或推理 attempt
 
 请求位置、隐私、Fast 和生图的跨层策略见[请求策略与事实](#请求策略与事实)，Provider 目录的刷新与凭据隔离见[账号模型目录](#账号模型目录)
 
@@ -508,23 +508,7 @@ Client Key 鉴权完成后，API adapter 从有界请求头识别客户端，Cor
 生成请求按模型目录编译候选；全局模型映射是精确映射，未命中时模型名原样交给候选 Provider。
 Responses、Messages、GenAI 和 Chat 保留各自的正文与协议事实进入共用 Generate 执行链。
 HTTP、request 与 attempt 中间件处理当前入站协议，endpoint 保留客户端路由。
-原生请求只匹配声明同协议能力的候选；Chat 由 Provider 选定账号后直接转换到目标协议，`outbound` 处理实际发送的请求
-
-Core 独占路由、重试、交付事实与结算；Provider 独占上游身份、账号相关适配、隐私策略及账号隔离。
-`gateway-protocol` 的 `openai/`、`anthropic/`、`genai/` 保留原生解析；
-`chat_completions/{responses,messages,genai}/` 分别直接映射请求、完整响应和流事件，不借另一平台协议中转。
-转换器只保留本次响应身份、增量状态及工具名称映射，不持有输入历史、账号、连接或调度状态。
-API 的 `chat_completions/` 负责入口和 Chat 交付校验，复用 `generation/` 的提交、取消与终结生命周期。
-Chat 的 finish 与 usage 等待执行终态确认，终结失败不得先交付成功结果
-
-运行设置快照编译并共享提示词改写匹配器，支持字面前缀和正则，按配置顺序索引全局规则和各上游规则。路由计划冻结快照，每次尝试只取所选平台的适用规则。attempt 中间件提交后，协议层定位系统文本，Core 匹配开头；管理端预览复用同一匹配器。生成请求命中后同步更新已解析正文和原始 wire 中的目标字符串。计数由 Provider 解开封套，在已解析的计数正文上应用同一套规则
-
-原始入口协议独立于转换后的正文协议，转换时保留来源与原始能力事实，不能从客户端头、User-Agent 或目标正文推断转换资格。
-内置转换只能从 Chat 来源调用；显式插件仍按现有能力声明与中间件合同运行。
-字段合同见 [Chat Completions](api.md#chat-completions-请求)和 [Messages](api.md#messages-请求)，插件视图见 [SDK 请求中间件](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#模型请求与-attempt)
-
-Responses 搜索的强制执行判定、声明选择与联网模式解析由 `gateway-protocol::openai::web_search` 统一提供。
-Core 按原始协议提取搜索能力要求，Chat 的 `web_search_options` 同样参与候选筛选；Provider 校验实际目标是否支持声明的搜索选项
+Provider 选定账号后完成适配，`outbound` 处理实际发送的请求；原生协议和 Chat 转换的职责见[生成协议与转换](#生成协议与转换)
 
 Images 与 standalone Search 是 OpenAI Provider 自有端点：两者都不参与文本模型映射，只在 Client Key
 的账号范围确实包含 Codex 账号时生成单一 OpenAI 候选。Images 的图片模型由 Provider 从正文旁路
@@ -542,6 +526,14 @@ API 暂存的下一轮请求和连接泵接收队列共用容量名额，控制�
 `gateway-protocol` 从当前协议正文提取 `RequestFacts`，包括工具、模态、推理、结构化输出、原生续接和生图声明。
 `GenerateRequest` 在构造或替换正文时重算事实，仅改上下文不重复扫描正文；跨协议转换保留来源请求的能力约束和生图事实。
 Core 将这些事实转为路由能力要求与生图权限判断，协议解析不决定是否允许请求
+
+Responses 搜索的强制执行判定、声明选择与联网模式解析由 `gateway-protocol::openai::web_search` 统一提供。
+Core 按原始协议提取搜索能力要求，Chat 的 `web_search_options` 同样参与候选筛选；Provider 校验实际目标是否支持声明的搜索选项
+
+运行设置快照编译并共享提示词改写匹配器，按配置顺序索引全局规则和各上游规则，路由计划冻结快照，每次尝试只取所选平台的适用规则。
+attempt 中间件提交后，协议层定位系统文本，Core 匹配开头；管理端预览复用同一匹配器。
+生成请求命中后同步更新已解析正文和原始 wire 中的目标字符串；计数由 Provider 解开封套，在已解析的计数正文上应用同一套规则。
+规则格式与匹配行为见[提示词改写](api.md#提示词改写)
 
 全局请求位置及开关由运行设置持久化，快照仅在开关开启时生成全局覆盖，并随
 `RuntimeSnapshot → RoutingPlan → AttemptContext` 冻结传递。Provider 在选定账号后优先应用代理位置，
@@ -573,10 +565,11 @@ WS 路由提示属于握手，连接复用时不重发；档位变化不重建�
 
 ## 5. Provider 与协议边界
 
-Core 只理解 `Operation`、能力要求、Provider 候选、稳定错误和 canonical event，不读取 Provider SDK
-类型。Provider 独占 credential schema、OAuth、账号选择、模型目录、额度投影和上游 transport
+Core 独占路由、重试、交付事实与结算，只理解 `Operation`、能力要求、Provider 候选、稳定错误和 canonical event，
+不读取 Provider SDK 类型。Provider 独占 credential schema、OAuth、账号选择、模型目录、额度投影、上游身份与 transport，
+负责选中账号的协议适配、隐私规则解释与执行，以及账号隔离
 
-三个内置 Provider 在各自的 `lib.rs` 返回同一个 `ProviderBundle`。组合根从这一组 Bundle 注册执行器、管理端口和后台任务。共同职责使用一致目录：
+三个内置 Provider 分别在各自的 `lib.rs` 构造 `ProviderBundle`。组合根从这一组 Bundle 注册执行器、管理端口和后台任务。共同职责使用一致目录：
 
 | 目录 | 职责 |
 | --- | --- |
@@ -587,8 +580,6 @@ Core 只理解 `Operation`、能力要求、Provider 候选、稳定错误和 ca
 | `provider/` | 推理执行和 worker 装配 |
 | `transport/` | 出站协议与上游响应采集 |
 
-Antigravity 的 `credential/catalog` 持有与凭据版本绑定的项目与模型观测，`credential/quota` 管理额度快照。凭据续期后的目录修复由 `provider/workers` 编排。管理端连接测试固定账号；OAuth 使用该账号的授权项目，API Key 直接请求配置的 GenAI 地址，停用账号仍可接受探测
-
 数据面入口位于 `gateway-api/src/data_plane`，按协议、客户端扩展和平台专属端点划分职责：
 
 - `responses`、`chat_completions`、`messages`、`genai` 拥有各自协议入口，生成与计数共用 `generation` 的执行交付、取消传播和连接生命周期
@@ -597,11 +588,38 @@ Antigravity 的 `credential/catalog` 持有与凭据版本绑定的项目与模�
 - `openai` 聚合当前绑定 OpenAI Provider 的 Images、独立 Search 与 Live 入口，通过 Core 端口调用上游能力；账号认证和上游传输仍由 Provider 拥有
 - `headers` 拥有数据面入站业务头与响应头边界，各协议直接使用公共头处理；跨协议 HTTP 规则和重试时间解析归 `gateway-protocol/http`，OpenAI/Codex 私有响应头分类归 `gateway-protocol/openai/headers`，API 出口组合两者
 
+### 生成协议与转换
+
+`gateway-protocol` 的 `openai/`、`anthropic/`、`genai/` 保留原生解析；
+`chat_completions/{responses,messages,genai}/` 分别直接映射请求、完整响应和流事件，不借另一平台协议中转。
+原生请求只匹配声明同协议能力的候选，Chat 由 Provider 选定账号后直接转换到目标协议
+
+原始入口协议独立于转换后的正文协议，转换时保留来源与原始能力事实，不能从客户端头、User-Agent 或目标正文推断转换资格。
+内置转换只能从 Chat 来源调用；显式插件仍按其能力声明与中间件合同运行
+
+Chat 的角色、公共字段结构与交付选项由 `gateway-protocol/chat_completions/request` 统一校验，目标转换器只补充可表达性与映射规则。
+选路事实只读取协议声明位置，不递归解释 schema、工具参数或扩展字段
+
+Chat 响应在 Core 的响应中间件阶段之间直接转换。转换器只保留本次响应身份、增量状态及工具名称映射，
+不持有输入历史、账号、连接或调度状态，也不增加账号级签名缓存或对话副本。
+正常 EOF 时刷新最后内容块并发出终态，尾部用量先于完成事件交付；错误和取消不合成成功终态，转换状态随单次流释放
+
+API 的 `chat_completions/` 负责入口和 Chat 交付校验，复用 `generation/` 的提交、取消与终结生命周期。
+Chat 的 finish 与 usage 等待执行终态确认，终结失败不得先交付成功结果。
+字段合同见 [Chat Completions](api.md#chat-completions-请求)和 [Messages](api.md#messages-请求)，插件视图见 [SDK 请求中间件](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#模型请求与-attempt)
+
+### GenAI 目录与原生传输
+
+Antigravity 的 `credential/catalog` 持有与凭据版本绑定的项目与模型观测，`credential/quota` 管理额度快照。凭据续期后的目录修复由 `provider/workers` 编排。管理端连接测试固定账号；OAuth 使用该账号的授权项目，API Key 直接请求配置的 GenAI 地址，停用账号仍可接受探测
+
 GenAI 从 URL 解码模型和生成方法，要求候选模型在原生目录中声明对应协议。Core 在 Key 的账号范围内匹配能力，Antigravity OAuth 将选中的 GenAI 请求封装为 Cloud Code 上游请求，API Key 直接请求公开 GenAI 路径
 
-Chat 的角色、公共字段结构与交付选项由 `gateway-protocol/chat_completions/request` 统一校验，目标转换器只补充可表达性与映射规则。选路事实只读取协议声明位置，不递归解释 schema、工具参数或扩展字段。
+GenAI 模型目录复用 `ExecutionService::client_model_catalog`，由 Antigravity 提供完整的上游模型对象，Core 处理账号权限、来源选择和别名。
+API 通过原生操作能力筛选可执行条目，适配 GenAI 外层协议；AGY 列表按上游聊天和生图声明筛选、排序，详情和直接调用仍使用完整的授权目录
 
-GenAI 模型目录复用 `ExecutionService::client_model_catalog`，由 Antigravity 提供完整的上游模型对象，Core 处理账号权限、来源选择和别名。API 通过原生操作能力筛选可执行条目，适配 GenAI 外层协议；AGY 列表按上游聊天和生图声明筛选、排序，详情和直接调用仍使用完整的授权目录。Antigravity 声明生成与输入计数能力，API Key 目录按 `supportedGenerationMethods` 区分生成与计数，选号再次核对所选账号的声明。计数复用选号、中间件及资源释放流程；OAuth 调用 Cloud Code `countTokens`，API Key 调用原生模型的 `countTokens`。计数响应不产生生成用量或费用事实，失败不切换为本地估算
+Antigravity 声明生成与输入计数能力，API Key 目录按 `supportedGenerationMethods` 区分生成与计数，选号再次核对所选账号的声明。
+计数复用选号、中间件及资源释放流程；OAuth 调用 Cloud Code `countTokens`，API Key 调用原生模型的 `countTokens`。
+计数响应不产生生成用量或费用事实，失败不切换为本地估算
 
 Antigravity 目录声明原生 GenAI 和 Chat 转换能力，Responses、Messages 不借用 Chat 能力进入该平台。
 `provider/chat.rs` 装配 Chat ↔ GenAI 直接转换；`transport` 负责 Cloud Code 封装、原生 wire 与调用事实，
@@ -616,8 +634,6 @@ Antigravity 的业务头使用 API 保留的不透明多值字节，transport �
 Antigravity 的 Cloud Code 传输按下游生成模式选择普通 JSON 或 SSE。HTTP 非流式调用使用 `generateContent`，SSE 和 WebSocket 使用 `streamGenerateContent`，Chat 搜索使用普通 JSON
 
 Cloud Code 连接使用 rustls 与 HTTP/1.1，gzip 协商和流式解压由本 Provider 持有，不启用会影响其他 Provider 的 reqwest 全局压缩特性。解压后的流继续遵循控制面和推理消费方的大小限制、取消及截止时间
-
-Chat 响应在 Core 的响应中间件阶段之间直接转换。转换器在正常 EOF 时刷新最后内容块并发出终态，尾部用量先于完成事件交付；错误和取消不合成成功终态。转换状态随单次流释放，不增加账号级签名缓存或对话副本
 
 ### 连接与上游身份
 
