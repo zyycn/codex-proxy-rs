@@ -8,6 +8,7 @@ use serde_json::{Map, Value, json};
 /// 只处理已验证被拒绝的字段，不根据客户端品牌推断整份历史是否合法
 pub(super) fn normalize_non_codex_request_body(body: &mut Map<String, Value>) {
     normalize_codex_oauth_options(body);
+    super::search_tools::normalize_search_tool_aliases(body);
     let Some(input) = body.get_mut("input").and_then(Value::as_array_mut) else {
         return;
     };

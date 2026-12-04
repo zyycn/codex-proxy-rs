@@ -38,7 +38,7 @@ impl CodexProvider {
         };
         let mut source_context = generate.protocol_payload().context().clone();
         let target = selected.lease.authentication().api_protocol();
-        let translator = response::ChatResponseTranslator::new(target, identity, original);
+        let mut translator = response::ChatResponseTranslator::new(target, identity, original);
         match target {
             ApiKeyProtocol::Messages => {
                 let capabilities = self
@@ -82,6 +82,8 @@ impl CodexProvider {
                     CodexRuntimeAuthentication::OAuth(_)
                 ) {
                     crate::compat::normalize_translated_codex_service_tier(&mut body);
+                    translator.tool_names =
+                        crate::compat::normalize_translated_codex_tools(&mut body);
                 }
                 let body = serde_json::to_vec(&body).map_err(|_| request_error())?;
                 let operation = operation

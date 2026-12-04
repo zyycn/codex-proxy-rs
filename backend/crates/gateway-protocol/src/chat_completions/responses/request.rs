@@ -166,12 +166,7 @@ fn messages(value: Value) -> Result<Vec<Value>, RequestDecodeError> {
         let mut message = object(value, &path)?;
         let role = required_string(&mut message, "role", &format!("{path}.role"), false)?;
         if role == "tool" {
-            let call_id = required_string(
-                &mut message,
-                "tool_call_id",
-                &format!("{path}.tool_call_id"),
-                false,
-            )?;
+            let call_id = optional(&mut message, "tool_call_id");
             let content_path = format!("{path}.content");
             let content = required(&mut message, "content", &content_path)?;
             let output = if content.is_string() {
@@ -179,15 +174,24 @@ fn messages(value: Value) -> Result<Vec<Value>, RequestDecodeError> {
             } else {
                 content_parts(content, &role, &content_path, false)?.into()
             };
-            let kind = if custom_calls.contains(&call_id) {
+            let kind = if call_id
+                .as_ref()
+                .and_then(Value::as_str)
+                .is_some_and(|id| custom_calls.contains(id))
+            {
                 "custom_tool_call_output"
             } else {
                 "function_call_output"
             };
-            let mut item = json!({"type": kind, "call_id": call_id, "output": output});
-            if let Some(name) = optional(&mut message, "name").filter(|name| name != "") {
-                string(&name, &format!("{path}.name"), true)?;
-                item["name"] = name;
+            let mut item = json!({"type": kind, "output": output});
+            if let Some(call_id) = call_id {
+                item["call_id"] = call_id;
+            }
+            for field in ["name", "namespace"] {
+                if let Some(value) = optional(&mut message, field).filter(|value| value != "") {
+                    string(&value, &format!("{path}.{field}"), true)?;
+                    item[field] = value;
+                }
             }
             input.push(item);
             continue;
@@ -377,12 +381,13 @@ fn tools(value: Value) -> Result<Vec<Value>, RequestDecodeError> {
         .into_iter()
         .enumerate()
         .map(|(index, value)| {
-            let path = format!("tools[{index}]");
+            let mut path = format!("tools[{index}]");
             let mut tool = object(value, &path)?;
             let kind = required_string(&mut tool, "type", &format!("{path}.type"), false)?;
             if matches!(kind.as_str(), "function" | "custom") {
                 if let Some(nested) = optional(&mut tool, &kind) {
-                    tool = object(nested, &format!("{path}.{kind}"))?;
+                    path = format!("{path}.{kind}");
+                    tool = object(nested, &path)?;
                 }
                 if tool.get("description") == Some(&Value::Null) {
                     tool.remove("description");
@@ -395,6 +400,14 @@ fn tools(value: Value) -> Result<Vec<Value>, RequestDecodeError> {
                         // Chat 的缺省是宽松 schema，不能让 Responses 收紧参数合同
                         tool.insert("strict".into(), false.into());
                     }
+                } else if let Some(format) = tool.get_mut("format").and_then(Value::as_object_mut)
+                    && format.get("type").and_then(Value::as_str) == Some("grammar")
+                    && let Some(grammar) = optional(format, "grammar")
+                {
+                    // Chat 将语法嵌套在 grammar，Responses 使用同层的 syntax 和 definition
+                    let grammar = object(grammar, &format!("{path}.format.grammar"))?;
+                    format.extend(grammar);
+                    format.insert("type".into(), "grammar".into());
                 }
             }
             // hosted 工具采用原生 Responses 结构，支持范围由选中的 Provider 决定

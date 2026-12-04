@@ -1,5 +1,7 @@
 //! 单次响应直接映射为 Chat wire，原生观测与资源释放归现有执行链
 
+use std::collections::HashMap;
+
 use super::*;
 use gateway_core::engine::provider::NativeResponseTranslator;
 use gateway_protocol::{
@@ -20,6 +22,7 @@ pub(super) struct ChatResponseTranslator {
     complete_json: bool,
     streaming: bool,
     include_usage: bool,
+    pub(super) tool_names: HashMap<String, String>,
 }
 
 impl ChatResponseTranslator {
@@ -54,6 +57,7 @@ impl ChatResponseTranslator {
             complete_json: false,
             streaming: request.get("stream").and_then(Value::as_bool) == Some(true),
             include_usage,
+            tool_names: Default::default(),
         }
     }
 }
@@ -79,7 +83,7 @@ impl NativeResponseTranslator for ChatResponseTranslator {
         }
         if let Some(raw) = event.raw_json_body() {
             let body = serde_json::from_slice(raw).map_err(|_| response_error())?;
-            let response = match self.encoder {
+            let mut response = match self.encoder {
                 Encoder::Responses(_) => responses::project_response(&body, &self.identity),
                 Encoder::Messages(_) => {
                     messages::project_response_with_request(&body, &self.identity, &self.request)
@@ -94,8 +98,10 @@ impl NativeResponseTranslator for ChatResponseTranslator {
                         self.include_usage,
                     )
                     .map_err(map_error)?,
+                    &self.tool_names,
                 );
             }
+            restore_tool_names(&mut response, &self.tool_names);
             return ProtocolWireEvent::raw_json(
                 CHAT_PROTOCOL,
                 serde_json::to_vec(&response)
@@ -113,7 +119,7 @@ impl NativeResponseTranslator for ChatResponseTranslator {
             Encoder::Messages(encoder) => encoder.push_event(event.event_type(), event.data()),
         }
         .map_err(map_error)?;
-        wire_events(chunks)
+        wire_events(chunks, &self.tool_names)
     }
 
     fn finish(&mut self) -> Result<Vec<ProtocolWireEvent>, ProviderError> {
@@ -125,17 +131,50 @@ impl NativeResponseTranslator for ChatResponseTranslator {
             Encoder::Messages(encoder) => encoder.finish(),
         }
         .map_err(map_error)?;
-        wire_events(chunks)
+        wire_events(chunks, &self.tool_names)
     }
 }
 
-fn wire_events(chunks: Vec<Value>) -> Result<Vec<ProtocolWireEvent>, ProviderError> {
+fn wire_events(
+    chunks: Vec<Value>,
+    names: &HashMap<String, String>,
+) -> Result<Vec<ProtocolWireEvent>, ProviderError> {
     chunks
         .into_iter()
-        .map(|chunk| {
+        .map(|mut chunk| {
+            restore_tool_names(&mut chunk, names);
             ProtocolWireEvent::json(CHAT_PROTOCOL, None, chunk).map_err(|_| response_error())
         })
         .collect()
+}
+
+fn restore_tool_names(response: &mut Value, names: &HashMap<String, String>) {
+    if names.is_empty() {
+        return;
+    }
+    let Some(choices) = response.get_mut("choices").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for choice in choices {
+        for field in ["message", "delta"] {
+            let Some(calls) = choice
+                .get_mut(field)
+                .and_then(|message| message.get_mut("tool_calls"))
+                .and_then(Value::as_array_mut)
+            else {
+                continue;
+            };
+            for call in calls {
+                for kind in ["function", "custom"] {
+                    if let Some(name) = call.get_mut(kind).and_then(|tool| tool.get_mut("name"))
+                        && let Some(original) = name.as_str().and_then(|name| names.get(name))
+                    {
+                        *name = original.clone().into();
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn map_error(error: ChatError) -> ProviderError {
