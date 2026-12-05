@@ -33,8 +33,8 @@ use gateway_core::routing::{
 use provider_openai::OFFICIAL_CODEX_BASE_URL;
 use provider_openai::credential::{
     CodexAccountFailure, CodexCookiePolicy, CodexCredentialCodec, CodexCredentialQuotaService,
-    CodexCredentialSelector, CredentialSelectionError, ImportCodexOAuthCredential,
-    SelectCodexCredential,
+    CodexCredentialSelector, CodexRuntimeAuthentication, CredentialSelectionError,
+    ImportCodexOAuthCredential, SelectCodexCredential,
 };
 use provider_openai::profile::{CodexWireProfile, CodexWireProfileState};
 use secrecy::ExposeSecret;
@@ -45,6 +45,10 @@ use crate::support::{
     MemoryAccountStore, MemoryCooldownPort, MemorySessionAffinity, MemorySessionExclusions,
     TestLeaseCoordinator, account_policy, profile, secret,
 };
+
+fn oauth_auth(token: &str) -> CodexRuntimeAuthentication {
+    CodexRuntimeAuthentication::OAuth(secret(token))
+}
 
 fn create_account(store: &Arc<MemoryAccountStore>, id: &str, token: &str) {
     block_on(store.seed_oauth_credential(ImportCodexOAuthCredential {
@@ -975,7 +979,9 @@ async fn record_success_should_not_overwrite_a_newer_session_winner() {
         .await
         .expect("seed newer affinity");
 
-    selector.record_success(&first).await;
+    selector
+        .record_success(&first, first.revision(), &oauth_auth("at-first"))
+        .await;
 
     assert_eq!(
         affinity
@@ -1011,7 +1017,13 @@ async fn selector_should_reuse_and_renew_the_account_bound_to_the_same_session()
         })
         .await
         .expect("select first account");
-    selector.record_success(first.account()).await;
+    selector
+        .record_success(
+            first.account(),
+            first.account().revision(),
+            first.authentication(),
+        )
+        .await;
     let first_account = first.account_id().clone();
 
     let second_attempt = attempt(BTreeSet::new());
@@ -1083,7 +1095,13 @@ async fn selector_should_replace_a_busy_affinity_binding_after_the_fallback_succ
         })
         .await
         .expect("select fallback account");
-    selector.record_success(selected.account()).await;
+    selector
+        .record_success(
+            selected.account(),
+            selected.account().revision(),
+            selected.authentication(),
+        )
+        .await;
 
     assert_eq!(
         (
@@ -1400,8 +1418,18 @@ fn credential_expired_failure_refreshes_an_unexpired_oauth_token_once() {
 
     // 同一令牌的并发拒绝不消耗续期机会，续期后的令牌再被拒才写入过期
     assert_eq!(reject(&before).credential_state(), CredentialState::Ready);
+    // 旧请求自己的 Cookie 写回推进了反馈版本，但它使用的仍是被拒的 AT
+    block_on(selector.capture_response_cookies(
+        &before,
+        &Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap(),
+        &["__cf_bm=test; Path=/; Secure; HttpOnly; Max-Age=3600".to_owned()],
+    ))
+    .unwrap();
+    let with_cookie = store.account("acct_primary").unwrap();
+    assert!(with_cookie.revision() > before.revision());
+    block_on(selector.record_success(&with_cookie, before.revision(), &oauth_auth("at-primary")));
     block_on(store.repository().rotate_refreshed_oauth_secret(
-        &deferred,
+        &with_cookie,
         secret("at-refreshed"),
         Some(SystemTime::now() + Duration::from_secs(3600)),
         None,
@@ -1409,13 +1437,63 @@ fn credential_expired_failure_refreshes_an_unexpired_oauth_token_once() {
     .expect("rotate access token");
     let refreshed = store.account("acct_primary").expect("refreshed account");
     // 旧令牌迟到的成功、401 均不能清掉新令牌的恢复限制
-    block_on(selector.record_success(&before));
+    block_on(selector.record_success(&before, before.revision(), &oauth_auth("at-primary")));
     reject(&before);
     for _ in 0..2 {
         assert_eq!(
             reject(&refreshed).credential_state(),
             CredentialState::Expired
         );
+    }
+}
+
+#[test]
+fn successful_request_across_cookie_revision_only_rearms_the_same_access_token() {
+    for token_changed in [false, true] {
+        let store = Arc::new(MemoryAccountStore::default());
+        create_account(&store, "acct_primary", "initial");
+        let selector = selector(&store, Arc::new(TestLeaseCoordinator::default()));
+        let current = || store.account("acct_primary").unwrap();
+        let reject = |account: &ProviderAccount| {
+            block_on(selector.record_failure(
+                account,
+                CodexAccountFailure::CredentialExpired,
+                None,
+            ))
+            .unwrap();
+        };
+        let rotate = |access_token| {
+            block_on(store.repository().rotate_refreshed_oauth_secret(
+                &current(),
+                secret(access_token),
+                Some(SystemTime::now() + Duration::from_secs(3600)),
+                None,
+            ))
+            .unwrap();
+        };
+        reject(&current());
+        rotate("renewed");
+        let in_flight = current();
+        // 一条并发响应更新 Cookie，另一条流随后用原请求快照报告成功
+        let cookie = block_on(selector.capture_response_cookies(
+            &in_flight,
+            &Url::parse("https://chatgpt.com/backend-api/codex/responses").unwrap(),
+            &["__cf_bm=test; Path=/; Secure; HttpOnly; Max-Age=3600".to_owned()],
+        ))
+        .unwrap();
+        assert!(cookie.credential_revision.is_some());
+        if token_changed {
+            rotate("replacement");
+        }
+        block_on(selector.record_success(&in_flight, in_flight.revision(), &oauth_auth("renewed")));
+        reject(&current());
+        let after = current();
+        if token_changed {
+            assert_eq!(after.credential_state(), CredentialState::Expired);
+        } else {
+            assert_eq!(after.credential_state(), CredentialState::Ready);
+            assert!(after.access_token_expires_at().unwrap() <= SystemTime::now());
+        }
     }
 }
 
@@ -1638,7 +1716,7 @@ fn successful_upstream_response_recovers_non_quota_terminal_states() {
         let current = store.account("acct_primary").expect("stale account");
         let selector = selector(&store, Arc::new(TestLeaseCoordinator::default()));
 
-        block_on(selector.record_success(&current));
+        block_on(selector.record_success(&current, current.revision(), &oauth_auth("at-primary")));
 
         assert_eq!(
             store
@@ -1923,7 +2001,11 @@ fn cloudflare_challenge_does_not_change_persisted_account_facts() {
             .credential_state(),
         CredentialState::Ready
     );
-    block_on(selector.record_success(lease.account()));
+    block_on(selector.record_success(
+        lease.account(),
+        lease.account().revision(),
+        lease.authentication(),
+    ));
 }
 
 #[test]

@@ -726,7 +726,7 @@ pub(super) fn cold_json_response_stream(request: ColdJsonResponse) -> EventStrea
             yield ProviderEvent::observation(observation);
         }
         if allows_account_state_mutation {
-            request.selector.record_success(&active_account).await;
+            request.selector.record_success(&active_account, request.lease.account().revision(), request.lease.authentication()).await;
             synchronize_passive_quota_headers(
                 &request.quota,
                 &active_account,
@@ -1244,7 +1244,7 @@ pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
                 // 完成事实交给下游前更新账号健康，绑定已经在发送前完成
                 let started = Instant::now();
                 selector
-                    .record_success(&active_account)
+                    .record_success(&active_account, lease.account().revision(), lease.authentication())
                     .await;
                 trace.record("provider.account_success", json!({
                     "durationMs": started.elapsed().as_millis(),
@@ -1378,7 +1378,7 @@ pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
         if allows_account_state_mutation && completed && terminal_failure.is_none() {
             // 尾部 finish() 也可能产出 completed，账号健康更新先于下游 yield
             selector
-                .record_success(&active_account)
+                .record_success(&active_account, lease.account().revision(), lease.authentication())
                 .await;
             selector
                 .observe_cyber_policy_success(cyber_policy_scope.as_ref())

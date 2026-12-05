@@ -94,7 +94,7 @@ impl CodexProvider {
                 if mutation && event.canonical_facts().iter()
                     .any(|fact| matches!(fact, GatewayEvent::Completed(_)))
                 {
-                    selector.record_success(success_lease.account()).await;
+                    selector.record_success(success_lease.account(), success_lease.account().revision(), success_lease.authentication()).await;
                 }
                 yield event;
             }

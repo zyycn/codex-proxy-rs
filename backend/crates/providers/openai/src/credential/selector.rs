@@ -2189,60 +2189,112 @@ impl CodexCredentialSelector {
         Ok(())
     }
 
-    pub async fn record_success(&self, account: &ProviderAccount) {
-        if !self.restore_recoverable_account_state(account).await {
+    pub async fn record_success(
+        &self,
+        account: &ProviderAccount,
+        sent_revision: CredentialRevision,
+        authentication: &CodexRuntimeAuthentication,
+    ) {
+        let Ok(current) = self.current_account(account.id()).await else {
+            return;
+        };
+        if current.provider() != &self.provider_kind || !current.enabled() {
             return;
         }
+        if current.revision() != account.revision() {
+            self.clear_rejection_for_current_token(account.id(), sent_revision, authentication)
+                .await;
+            return;
+        }
+        self.restore_recoverable_account_state(&current).await;
         let mut recovery = self
             .risk_recovery
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // 旧令牌的在途成功不能替新令牌证明续期已恢复
+        // 使用出站版本，避免本次响应自己的 Cookie 写回把旧请求算作续期后的成功
         if recovery.get(account.id().as_str()).is_none_or(|state| {
             state
                 .rejected_revision
-                .is_none_or(|rejected| rejected < account.revision())
+                .is_none_or(|rejected| rejected < sent_revision)
         }) {
             recovery.remove(account.id().as_str());
         }
-        // 绑定只在发送前认领，迟到的响应不能迁移或复活已经过期的会话绑定
     }
 
-    async fn restore_recoverable_account_state(&self, account: &ProviderAccount) -> bool {
-        let Ok(current) = self.current_account(account.id()).await else {
-            return false;
+    async fn clear_rejection_for_current_token(
+        &self,
+        account_id: &ProviderAccountId,
+        sent_revision: CredentialRevision,
+        authentication: &CodexRuntimeAuthentication,
+    ) {
+        // 并发 Cookie 写回会推进版本，迟到的成功只能证明同一 AT 已用于请求
+        let Some(sent) = authentication.oauth() else {
+            return;
         };
-        if current.provider() != &self.provider_kind
-            || current.revision() != account.revision()
-            || !current.enabled()
+        let rejected = self
+            .risk_recovery
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(account_id.as_str())
+            .and_then(|state| state.rejected_revision);
+        let Some(rejected) = rejected.filter(|revision| *revision < sent_revision) else {
+            return;
+        };
+        let Ok(loaded) = self
+            .repository
+            .store()
+            .load_current_credential(account_id)
+            .await
+        else {
+            return;
+        };
+        let Ok(runtime) = self.repository.decode_runtime_credential(&loaded) else {
+            return;
+        };
+        if !loaded.account.enabled()
+            || !runtime.authentication.oauth().is_some_and(|oauth| {
+                oauth.access_token.expose_secret() == sent.access_token.expose_secret()
+            })
         {
-            return false;
+            return;
         }
+        // 读取凭据期间可能又收到 401，只清除本次核对过的拒绝记录
+        let mut recovery = self
+            .risk_recovery
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(state) = recovery.get_mut(account_id.as_str())
+            && state.rejected_revision == Some(rejected)
+        {
+            state.rejected_revision = None;
+        }
+    }
+
+    async fn restore_recoverable_account_state(&self, current: &ProviderAccount) {
         let observed_at = SystemTime::now();
         if current.credential_state() != CredentialState::Ready
             && let Err(error) = self
                 .repository
-                .apply_state(&current, CredentialState::Ready, observed_at)
+                .apply_state(current, CredentialState::Ready, observed_at)
                 .await
         {
             tracing::warn!(
-                account_id = %account.id(),
+                account_id = %current.id(),
                 error = %error,
                 "OpenAI credential recovery after successful upstream response failed"
             );
         }
         if let Err(error) = self
             .quota
-            .record_successful_inference(&current, observed_at)
+            .record_successful_inference(current, observed_at)
             .await
         {
             tracing::warn!(
-                account_id = %account.id(),
+                account_id = %current.id(),
                 error = %error,
                 "OpenAI quota recovery after successful upstream response failed"
             );
         }
-        true
     }
 
     pub async fn current_account(
