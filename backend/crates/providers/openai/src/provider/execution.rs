@@ -726,6 +726,7 @@ pub(super) fn cold_json_response_stream(request: ColdJsonResponse) -> EventStrea
             yield ProviderEvent::observation(observation);
         }
         if allows_account_state_mutation {
+            request.selector.record_success(&active_account).await;
             synchronize_passive_quota_headers(
                 &request.quota,
                 &active_account,

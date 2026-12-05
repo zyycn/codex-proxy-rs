@@ -192,7 +192,7 @@ async fn smart_reselection_respects_native_and_required_account_boundaries() {
     }
 }
 
-fn selector(
+pub(super) fn selector(
     store: &Arc<MemoryAccountStore>,
     leases: Arc<TestLeaseCoordinator>,
 ) -> CodexCredentialSelector {
@@ -1408,10 +1408,15 @@ fn credential_expired_failure_refreshes_an_unexpired_oauth_token_once() {
     ))
     .expect("rotate access token");
     let refreshed = store.account("acct_primary").expect("refreshed account");
-    assert_eq!(
-        reject(&refreshed).credential_state(),
-        CredentialState::Expired
-    );
+    // 旧令牌迟到的成功、401 均不能清掉新令牌的恢复限制
+    block_on(selector.record_success(&before));
+    reject(&before);
+    for _ in 0..2 {
+        assert_eq!(
+            reject(&refreshed).credential_state(),
+            CredentialState::Expired
+        );
+    }
 }
 
 #[test]

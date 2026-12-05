@@ -526,6 +526,9 @@ fn cold_live_call_stream(request: ColdLiveCall) -> EventStream {
             );
         }
 
+        if allows_account_state_mutation {
+            request.selector.record_success(&active_account).await;
+        }
         let response_meta = ResponseMeta::for_provider_endpoint(&request_id);
         yield ProviderEvent::canonical(GatewayEvent::Started(response_meta.clone()));
         let wire = ProtocolWireEvent::raw_http_body(OPENAI_PROTOCOL, response.body).map_err(|_| {

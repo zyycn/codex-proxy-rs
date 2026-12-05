@@ -354,3 +354,76 @@ async fn api_key_images_bypass_chatgpt_plan_but_live_requires_oauth() {
         }
     }
 }
+
+#[tokio::test]
+async fn successful_images_and_live_rearm_oauth_recovery() {
+    for request in plan_restricted_requests(json!({"model":"gpt-image-2","prompt":"test"})) {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path_regex("/codex/images/.*"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data":[]})))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/codex/realtime/calls"))
+            .respond_with(
+                ResponseTemplate::new(201)
+                    .insert_header("location", "/v1/live/call_recovery")
+                    .insert_header("content-type", "application/sdp")
+                    .set_body_string("v=0\r\n"),
+            )
+            .mount(&server)
+            .await;
+        let store = Arc::new(MemoryAccountStore::default());
+        oauth_account(&store, PLUS, Some("plus")).await;
+        let provider = provider_with_base_url(&store, server.uri());
+        let before = super::upstream_adapter::selected_adapter_connection(
+            provider.clone(),
+            "req_before_refresh",
+            Default::default(),
+        )
+        .await;
+        before
+            .record_failure(gateway_core::error::ProviderError::new(
+                ProviderErrorKind::Unauthorized,
+                UpstreamSendState::Sent,
+            ))
+            .await;
+        store
+            .repository()
+            .rotate_refreshed_oauth_secret(
+                &store.account(PLUS).unwrap(),
+                secret("refreshed-endpoint"),
+                Some(SystemTime::now() + Duration::from_secs(3600)),
+                None,
+            )
+            .await
+            .unwrap();
+        let mut stream = provider
+            .clone()
+            .execute(
+                request,
+                context("req_endpoint_success", CancellationToken::new()),
+            )
+            .await
+            .unwrap();
+        while let Some(event) = stream.next().await {
+            event.unwrap();
+        }
+        let renewed = super::upstream_adapter::selected_adapter_connection(
+            provider,
+            "req_after_success",
+            Default::default(),
+        )
+        .await;
+        renewed
+            .record_failure(gateway_core::error::ProviderError::new(
+                ProviderErrorKind::Unauthorized,
+                UpstreamSendState::Sent,
+            ))
+            .await;
+        let account = store.account(PLUS).unwrap();
+        assert_eq!(account.credential_state(), CredentialState::Ready);
+        assert!(account.access_token_expires_at().unwrap() <= SystemTime::now());
+    }
+}

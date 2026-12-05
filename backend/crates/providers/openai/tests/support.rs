@@ -1027,6 +1027,27 @@ pub(crate) struct TestLeaseCoordinator {
     pub(crate) signals: Mutex<BTreeMap<ProviderAccountId, AccountRuntimeSignals>>,
     pub(crate) reserved_signals: Mutex<BTreeMap<ProviderAccountId, AccountRuntimeSignals>>,
     round_robin_cursor: Mutex<u64>,
+    refresh_accounts: Arc<Mutex<BTreeSet<ProviderAccountId>>>,
+}
+
+struct TestRefreshGuard {
+    accounts: Arc<Mutex<BTreeSet<ProviderAccountId>>>,
+    account: ProviderAccountId,
+}
+
+impl Drop for TestRefreshGuard {
+    fn drop(&mut self) {
+        self.accounts.lock().unwrap().remove(&self.account);
+    }
+}
+
+impl gateway_core::provider_ports::ProviderLeaseGuard for TestRefreshGuard {
+    fn release(self: Box<Self>) -> BoxFuture<'static, Result<(), ProviderStoreError>> {
+        Box::pin(async move {
+            drop(self);
+            Ok(())
+        })
+    }
 }
 
 impl ProviderLeasePort for TestLeaseCoordinator {
@@ -1083,6 +1104,27 @@ impl ProviderLeasePort for TestLeaseCoordinator {
         request: ProviderLeaseRequest,
     ) -> BoxFuture<'_, Result<ProviderLeaseAcquisition, ProviderStoreError>> {
         Box::pin(async move {
+            if let ProviderLeaseRequest::Refresh(request) = &request {
+                let account = request.account_id().clone();
+                return Ok(
+                    if self
+                        .refresh_accounts
+                        .lock()
+                        .unwrap()
+                        .insert(account.clone())
+                    {
+                        ProviderLeaseAcquisition::Acquired(Box::new(TestRefreshGuard {
+                            accounts: Arc::clone(&self.refresh_accounts),
+                            account,
+                        }))
+                    } else {
+                        ProviderLeaseAcquisition::Busy { retry_after: None }
+                    },
+                );
+            }
+            if matches!(request, ProviderLeaseRequest::RefreshCapacity(_)) {
+                return Ok(ProviderLeaseAcquisition::Acquired(Box::new(())));
+            }
             let ProviderLeaseRequest::Scheduling(request) = request else {
                 panic!("expected scheduling lease request");
             };

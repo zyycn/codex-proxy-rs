@@ -27,9 +27,10 @@ use gateway_core::engine::{
 use gateway_core::provider_ports::{
     ProviderAccountAdmission, ProviderConcurrencyPool, ProviderCooldownPort, ProviderCooldownScope,
     ProviderLeaseAcquisition, ProviderLeaseGuard, ProviderLeasePort, ProviderLeaseRequest,
-    ProviderSchedulingLeaseRequest, ProviderScopedCooldown, ProviderSessionAffinityKey,
-    ProviderSessionAffinityPort, ProviderSessionBinding, ProviderSessionClaim,
-    ProviderSessionExclusionPort, ProviderSessionExclusions, ProviderStoreError,
+    ProviderRefreshLeaseRequest, ProviderSchedulingLeaseRequest, ProviderScopedCooldown,
+    ProviderSessionAffinityKey, ProviderSessionAffinityPort, ProviderSessionBinding,
+    ProviderSessionClaim, ProviderSessionExclusionPort, ProviderSessionExclusions,
+    ProviderStoreError,
 };
 use gateway_core::routing::{ProviderKind, UpstreamModelId};
 use secrecy::ExposeSecret;
@@ -2007,6 +2008,21 @@ impl CodexCredentialSelector {
         let message = message.filter(|value| !value.trim().is_empty());
         match failure {
             CodexAccountFailure::CredentialExpired => {
+                // 让到期事实与拒绝标记先于下一轮续期一起完成；正在刷新时由该轮处理
+                let _guard = if account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
+                    && account.has_refresh_token()
+                {
+                    let Some(guard) = self.credential_mutation_guard(account).await? else {
+                        return Ok(());
+                    };
+                    Some(guard)
+                } else {
+                    None
+                };
+                // 迟到的 401 不能消费当前令牌的恢复机会
+                if self.current_account(account.id()).await?.revision() != account.revision() {
+                    return Ok(());
+                }
                 if account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
                     && account.has_refresh_token()
                     && account
@@ -2174,23 +2190,33 @@ impl CodexCredentialSelector {
     }
 
     pub async fn record_success(&self, account: &ProviderAccount) {
-        self.restore_recoverable_account_state(account).await;
-        self.risk_recovery
+        if !self.restore_recoverable_account_state(account).await {
+            return;
+        }
+        let mut recovery = self
+            .risk_recovery
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(account.id().as_str());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // 旧令牌的在途成功不能替新令牌证明续期已恢复
+        if recovery.get(account.id().as_str()).is_none_or(|state| {
+            state
+                .rejected_revision
+                .is_none_or(|rejected| rejected < account.revision())
+        }) {
+            recovery.remove(account.id().as_str());
+        }
         // 绑定只在发送前认领，迟到的响应不能迁移或复活已经过期的会话绑定
     }
 
-    async fn restore_recoverable_account_state(&self, account: &ProviderAccount) {
+    async fn restore_recoverable_account_state(&self, account: &ProviderAccount) -> bool {
         let Ok(current) = self.current_account(account.id()).await else {
-            return;
+            return false;
         };
         if current.provider() != &self.provider_kind
             || current.revision() != account.revision()
             || !current.enabled()
         {
-            return;
+            return false;
         }
         let observed_at = SystemTime::now();
         if current.credential_state() != CredentialState::Ready
@@ -2216,6 +2242,7 @@ impl CodexCredentialSelector {
                 "OpenAI quota recovery after successful upstream response failed"
             );
         }
+        true
     }
 
     pub async fn current_account(
@@ -2255,6 +2282,13 @@ impl CodexCredentialSelector {
                 rejected: parsed.rejected,
             });
         }
+        let Some(_guard) = self.credential_mutation_guard(account).await? else {
+            // 刷新正在交换或提交 token，跳过可由后续响应再次捕获的 Cookie
+            return Ok(CodexCookieCaptureOutcome {
+                credential_revision: None,
+                rejected: parsed.rejected,
+            });
+        };
         let mut data = self.repository.load_complete_data(account).await?;
         let Some(cookies) = data.cookies_mut() else {
             return Ok(CodexCookieCaptureOutcome {
@@ -2325,20 +2359,16 @@ impl CodexCredentialSelector {
         state.path_block_count
     }
 
-    /// 续期换来的访问令牌在成功请求前再次被拒时清除标记并返回 true，由调用方写入凭据过期
+    /// 续期换来的访问令牌在成功请求前再次被拒，由调用方写入凭据过期
     fn refreshed_access_token_rejected(&self, account: &ProviderAccount, now: SystemTime) -> bool {
         let mut recovery = self
             .risk_recovery
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let state = active_risk_recovery(&mut recovery, account.id().as_str(), now);
-        let repeated = state
+        state
             .rejected_revision
-            .is_some_and(|rejected| rejected < account.revision());
-        if repeated {
-            state.rejected_revision = None;
-        }
-        repeated
+            .is_some_and(|rejected| rejected < account.revision())
     }
 
     fn record_rejected_access_token(&self, account: &ProviderAccount, now: SystemTime) {
@@ -2351,11 +2381,32 @@ impl CodexCredentialSelector {
         state.observed_at = now;
     }
 
+    /// 响应侧凭据写回与 RT exchange 串行，避免丢失已换回的 token 或恢复标记
+    async fn credential_mutation_guard(
+        &self,
+        account: &ProviderAccount,
+    ) -> Result<Option<Box<dyn ProviderLeaseGuard>>, CredentialSelectionError> {
+        match self
+            .leases
+            .try_acquire(ProviderLeaseRequest::Refresh(
+                ProviderRefreshLeaseRequest::new(account.id().clone(), account.revision()),
+            ))
+            .await
+            .map_err(|source| CredentialSelectionError::Store(ErrorSource::new(source)))?
+        {
+            ProviderLeaseAcquisition::Acquired(guard) => Ok(Some(guard)),
+            ProviderLeaseAcquisition::Busy { .. } => Ok(None),
+        }
+    }
+
     async fn apply_cookie_recovery(
         &self,
         account: &ProviderAccount,
         recovery: CookieRecovery,
     ) -> Result<(), CredentialSelectionError> {
+        let Some(_guard) = self.credential_mutation_guard(account).await? else {
+            return Ok(());
+        };
         let mut data = self.repository.load_complete_data(account).await?;
         if data.cookies().is_empty() {
             return Ok(());
