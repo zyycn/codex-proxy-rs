@@ -1,33 +1,31 @@
-# v3.62.0
-
-## 新增功能
-
-- 启用在线重启的部署可在管理端「系统更新」中手动重启服务，确认前可查看请求中断影响和插件风险
-- OpenAI 原生账号触发轮次限流后，仅暂停该账号对应模型的调度，等待时间取自 `Retry-After`，缺省为 60 秒；账号列表可查看受限模型和恢复时间
-
-## 优化改进
-
-- Codex OAuth 的 SSE 请求复用同一上游 WebSocket 时，在隐私处理后的历史和续接配置匹配时只发送新增输入，支持仅本轮元数据变化或没有新增输入的续接
-- Antigravity 自动核验对应平台的官方发布包，版本和构建号一同生效，核验失败时沿用当前画像；下载使用运行数据目录，减少容器临时目录空间不足导致的失败
-- 系统更新弹窗按进度显示操作和待生效版本，目标版本一致且插件兼容时点击重启即可生效
-- 仪表盘指标与账号排序平滑更新，订阅标识与账号页统一，窄卡片下账号信息分行显示
-- 管理端操作按钮独立显示加载状态，账号列表隐藏为零的 Token 用量，矮窗口中保留表格滚动与分页空间，独立应用模式保留页面底部间距
-- 管理端内容清理依赖 DOMPurify 升级至 3.5.1
+# v3.62.1-rc.1
 
 ## 问题修复
 
-- Codex OAuth 历史匹配按官方客户端的回传格式处理已知输出与嵌套内容，修复搜索等历史无法复用的问题，同时保留工具结果变化和未知类型的差异
-- Fast 模式按本次选中的账号和模型应用有效分组策略，重试切换账号时重新匹配
-- OpenAI Chat Completions 选号时识别会话与线程，修复严格模式下已有可用账号却返回 503 的问题，根请求因模型限制迁移后子线程跟随新账号（#841）
-- OpenAI 模型目录刷新失败后从 1 分钟起逐次延长重试间隔，最长 1 小时；后台重试和手动刷新只在连续 30 秒无数据进展时超时（#838、#845）
-- OpenAI 额度桶提前重置后，从观察到归零时起等待五分钟，再复查是否需要预热
-- OpenAI 请求显式指定 `reasoning.effort: none` 时，若所选账号的模型目录支持 `low` 但不支持 `none`，自动改用 `low`，并同步处理历史中的推理配置更新
-- 补齐 `gpt-image-2.6-sunburst` 和 `gpt-image-2.6-flare` 的图像模型计费识别（#850）
-- Chat Completions 正确处理空占位消息和可空字段，转发到 Messages 和 GenAI 时保留停止序列
-- Chat 转 Responses 支持有名称但没有调用 ID 的工具结果，并正确转换自定义工具的语法定义；经 Codex OAuth 调用时兼容过长的历史调用 ID、特殊字符工具名和旧版搜索工具名，响应还原客户端工具名（#844）
-- Antigravity 保留 Google 结构化拒绝的状态、错误原因和重试时间，明确要求验证时将账号标记为待验证并停止调度，原生流已输出内容时以 SSE 错误帧结束（#836）
-- Antigravity 调用 Claude 时，同名并行工具的调用与结果数量一致且均缺失 ID，可按出现顺序补齐配对，修复下一轮请求因缺少工具 ID 失败的问题（#848）
-- HTTP 和 WebSocket 错误保留可识别的上游请求 ID，账号选择失败时区分额度耗尽和传输方式不匹配
-- 客户端 Key 恢复并发和每分钟请求计数时排除插件内部子请求，并支持配置较大的限额
-- 出站 HTTP 响应超出 32 MiB 限制后持续拒绝读取，避免后续读取交付已拒绝的缓冲内容
-- 停止或重启服务时优先收尾后台任务，超出收尾预算时在日志中标明任务名称
+- OpenAI OAuth 账号的访问令牌在到期前收到模型请求 401 时，有刷新令牌的账号会先自动续期。新令牌在首次成功请求前再次被拒时，才将凭据标记为过期（#853）
+- 手动和后台续期遇到并发 Cookie 写入时，可正确保存新令牌，并避免重复使用已轮换的刷新令牌
+- 并发模型请求返回时，较早请求的成功响应会保留核对期间新收到的 401 和风控失败记录
+
+<!-- cpr-release:generated -->
+## Linux 一键安装（Docker Compose）
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/zyycn/codex-proxy-rs/v3.62.1-rc.1/deploy/install.sh && CPR_RELEASE_TAG=v3.62.1-rc.1 bash install.sh
+```
+
+## 📚 文档
+
+- [GitHub 仓库](https://github.com/zyycn/codex-proxy-rs)
+- [部署指南](https://github.com/zyycn/codex-proxy-rs/blob/v3.62.1-rc.1/deploy/README.md)
+
+## What's Changed
+* fix(openai): preserve OAuth recovery and token rotation by @think-back in https://github.com/zyycn/codex-proxy-rs/pull/853
+
+
+**Full Changelog**: https://github.com/zyycn/codex-proxy-rs/compare/v3.62.0...v3.62.1-rc.1
+
+## 其他提交
+* fix(release): freeze complete notes and expose backend validation ([b20b0e201](https://github.com/zyycn/codex-proxy-rs/commit/b20b0e2013f1238cc1290e826ff8332e9bfbf2c7))
+* fix(openai): clear only recovery feedback observed before success ([72e82c565](https://github.com/zyycn/codex-proxy-rs/commit/72e82c565e15d35e0ca7b1a39f74e4295bb292e3))
+* docs(release): base stable version bumps on changes since the last stable release ([b987cca4a](https://github.com/zyycn/codex-proxy-rs/commit/b987cca4aa0fe663132fc9d082e4712a0d00d4f2))
+<!-- /cpr-release:generated -->
