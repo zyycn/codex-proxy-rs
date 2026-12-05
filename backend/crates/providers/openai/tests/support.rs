@@ -85,6 +85,7 @@ pub(crate) struct MemoryAccountStore {
     pending_account_reads: bool,
     credential_load_hook: Mutex<Option<Arc<CredentialLoadHook>>>,
     credential_loads: AtomicUsize,
+    next_current_credential_read: Mutex<Option<oneshot::Receiver<()>>>,
 }
 
 impl gateway_core::account::UpstreamInfoSource for MemoryAccountStore {
@@ -325,6 +326,12 @@ impl MemoryAccountStore {
             .credential_load_hook
             .lock()
             .expect("credential hook lock") = Some(hook);
+    }
+
+    pub(crate) fn hold_next_current_credential_read(&self) -> oneshot::Sender<()> {
+        let (release, held) = oneshot::channel();
+        *self.next_current_credential_read.lock().unwrap() = Some(held);
+        release
     }
 
     pub(crate) fn credential_loads(&self) -> usize {
@@ -595,6 +602,10 @@ impl ProviderAccountStore for MemoryAccountStore {
         &self,
         account: &ProviderAccountId,
     ) -> Result<LoadedCredential, StoreError> {
+        let held = self.next_current_credential_read.lock().unwrap().take();
+        if let Some(held) = held {
+            held.await.expect("release current credential read");
+        }
         let accounts = self.accounts.lock().expect("account store lock");
         let stored = accounts
             .get(account)

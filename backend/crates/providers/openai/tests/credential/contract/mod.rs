@@ -1501,6 +1501,16 @@ fn successful_request_across_cookie_revision_only_rearms_the_same_access_token()
         };
         reject(&current(), "initial");
         rotate("renewed");
+        let block_path = |token: &str| {
+            block_on(selector.record_failure(
+                &current(),
+                &oauth_auth(token),
+                CodexAccountFailure::CloudflarePathBlocked,
+                None,
+            ))
+            .unwrap();
+        };
+        block_path("renewed");
         let in_flight = current();
         // 一条并发响应更新 Cookie，另一条流随后用原请求快照报告成功
         let cookie = block_on(selector.capture_response_cookies(
@@ -1513,15 +1523,20 @@ fn successful_request_across_cookie_revision_only_rearms_the_same_access_token()
         if token_changed {
             rotate("replacement");
         }
-        block_on(selector.record_success(&in_flight, in_flight.revision(), &oauth_auth("renewed")));
-        reject(
-            &current(),
-            if token_changed {
-                "replacement"
-            } else {
-                "renewed"
-            },
-        );
+        let current_token = if token_changed {
+            "replacement"
+        } else {
+            "renewed"
+        };
+        let sent_auth = oauth_auth("renewed");
+        let release = store.hold_next_current_credential_read();
+        let mut success =
+            std::pin::pin!(selector.record_success(&in_flight, in_flight.revision(), &sent_auth));
+        assert!(futures::FutureExt::now_or_never(success.as_mut()).is_none());
+        block_path(current_token);
+        release.send(()).unwrap();
+        block_on(success);
+        reject(&current(), current_token);
         let after = current();
         if token_changed {
             assert_eq!(after.credential_state(), CredentialState::Expired);
@@ -1529,7 +1544,59 @@ fn successful_request_across_cookie_revision_only_rearms_the_same_access_token()
             assert_eq!(after.credential_state(), CredentialState::Ready);
             assert!(after.access_token_expires_at().unwrap() <= SystemTime::now());
         }
+        // 同一 AT 的成功只中断核对开始前的失败，真正旧 AT 的成功不打断任何失败
+        block_path(current_token);
+        if !token_changed {
+            assert_eq!(current().credential_state(), CredentialState::Ready);
+            block_path(current_token);
+        }
+        assert_eq!(current().credential_state(), CredentialState::Invalid);
     }
+}
+
+#[test]
+fn success_does_not_clear_a_rejection_recorded_while_verifying_the_token() {
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_primary", "original");
+    let selector = selector(&store, Arc::new(TestLeaseCoordinator::default()));
+    let current = || store.account("acct_primary").unwrap();
+    let reject = |token: &str| {
+        block_on(selector.record_failure(
+            &current(),
+            &oauth_auth(token),
+            CodexAccountFailure::CredentialExpired,
+            None,
+        ))
+        .unwrap();
+    };
+    reject("original");
+    block_on(store.repository().rotate_refreshed_oauth_secret(
+        &current(),
+        secret("renewed"),
+        Some(SystemTime::now() + Duration::from_secs(3600)),
+        None,
+    ))
+    .unwrap();
+    let sent = current();
+    let auth = oauth_auth("renewed");
+    block_on(selector.capture_response_cookies(
+        &sent,
+        &Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap(),
+        &["__cf_bm=test; Path=/; Secure".to_owned()],
+    ))
+    .unwrap();
+
+    let release = store.hold_next_current_credential_read();
+    let mut success = std::pin::pin!(selector.record_success(&sent, sent.revision(), &auth));
+    assert!(futures::FutureExt::now_or_never(success.as_mut()).is_none());
+    reject("renewed");
+    assert_eq!(current().credential_state(), CredentialState::Expired);
+    release.send(()).unwrap();
+    block_on(success);
+
+    // 早先的成功不能重新放开续期：同一 AT 再次被拒时，到期时间仍应在未来
+    reject("renewed");
+    assert!(current().access_token_expires_at().unwrap() > SystemTime::now());
 }
 
 #[test]
