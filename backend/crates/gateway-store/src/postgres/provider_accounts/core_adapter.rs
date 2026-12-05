@@ -232,6 +232,7 @@ impl ProviderAccountStore for PgProviderAccountRepository {
             expected_revision,
             profile,
             preserve_profile,
+            preserve_catalog_etag,
             preserve_access_token_expiry,
             credential,
             has_refresh_token,
@@ -261,7 +262,8 @@ impl ProviderAccountStore for PgProviderAccountRepository {
         let message = account_state
             .as_ref()
             .and_then(|state| state.message.as_deref());
-        let next = sqlx::query_scalar::<_, i64>(
+        let previous = to_i64(expected_revision.get()).map_err(core_store_error)?;
+        let update = sqlx::query_scalar::<_, i64>(
             "update provider_accounts
              set name = case when $14 then name else $3 end,
                  email = case when $14 then email else $4 end,
@@ -290,7 +292,7 @@ impl ProviderAccountStore for PgProviderAccountRepository {
              returning credential_revision",
         )
         .bind(&account_id)
-        .bind(to_i64(expected_revision.get()).map_err(core_store_error)?)
+        .bind(previous)
         .bind(profile.name)
         .bind(profile.email)
         .bind(profile.plan_type)
@@ -303,10 +305,24 @@ impl ProviderAccountStore for PgProviderAccountRepository {
         .bind(error_reason)
         .bind(message)
         .bind(preserve_profile)
-        .bind(preserve_access_token_expiry)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|source| CoreStoreError::caused_by(CoreStoreErrorKind::Unavailable, source))?;
+        .bind(preserve_access_token_expiry);
+        let unavailable = |e| CoreStoreError::caused_by(CoreStoreErrorKind::Unavailable, e);
+        let next = if let Some(etag) = preserve_catalog_etag {
+            let mut tx = self.pool.begin().await.map_err(unavailable)?;
+            let next = update.fetch_optional(&mut *tx).await.map_err(unavailable)?;
+            if let Some(next) = next {
+                Self::carry_model_catalog(&mut tx, &account_id, previous, next, &etag)
+                    .await
+                    .map_err(unavailable)?;
+            }
+            tx.commit().await.map_err(unavailable)?;
+            next
+        } else {
+            update
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(unavailable)?
+        };
         match next {
             Some(next) => {
                 let revision = Revision::new(to_u64(next).map_err(core_store_error)?)

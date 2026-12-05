@@ -2,7 +2,7 @@
 
 use crate::transport::{
     Catalog,
-    account::{Credit, ModelQuota, QuotaGroup, QuotaSummary, Tier},
+    account::{AccountInfo, Credit, ModelQuota, QuotaGroup, QuotaSummary, Tier},
 };
 use chrono::{DateTime, Utc};
 use gateway_admin::model::provider_credentials::{
@@ -97,6 +97,36 @@ impl ModelQuota {
 }
 
 impl Document {
+    pub(super) fn from_upstream(
+        info: AccountInfo,
+        catalog: &Catalog,
+        summary: QuotaSummary,
+    ) -> Result<Self, serde_json::Error> {
+        let (tier, plan_description) = match info.paid_tier {
+            Some(paid) => (Some(paid.tier), paid.description),
+            None => (info.current_tier, None),
+        };
+        Ok(Self {
+            tier,
+            plan_description,
+            bucket_models: bucket_models(&summary, catalog),
+            summary,
+            models: catalog
+                .models
+                .iter()
+                .map(|(id, model)| {
+                    Ok((
+                        id.clone(),
+                        model.quota()?.unwrap_or(ModelQuota {
+                            remaining_fraction: None,
+                            reset_time: None,
+                        }),
+                    ))
+                })
+                .collect::<Result<_, serde_json::Error>>()?,
+        })
+    }
+
     fn credit(&self) -> Option<&Credit> {
         self.tier
             .as_ref()?

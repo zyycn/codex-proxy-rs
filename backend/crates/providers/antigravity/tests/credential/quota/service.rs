@@ -1,5 +1,6 @@
 //! 真实分组额度投影、模型独立调度与迟到观测隔离
 
+use crate::credential::catalog::CatalogQuery;
 use crate::support::Fixture;
 use gateway_core::{
     account::{CredentialRevision, CredentialState, ProviderAccount, QuotaState},
@@ -81,6 +82,92 @@ async fn window_usage_requires_every_named_member_to_resolve_in_the_observed_cat
             assert_eq!(observed.local_usage_attribution, attribution);
         }
     }
+}
+
+#[tokio::test]
+async fn passive_queries_allow_initial_and_explicit_observations() {
+    let server = MockServer::start().await;
+    upstream(&server, json!(0.5), Duration::ZERO).await;
+    let f = Fixture::new(&server.uri());
+    f.store
+        .background_refresh
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let account = f.store.primary();
+    *account.catalog.lock().unwrap() = None;
+    let current = account.loaded.lock().unwrap().account.clone();
+    let id = current.id();
+    let cancel = CancellationToken::new();
+    f.catalog.reconcile(&cancel).await.unwrap();
+    f.quota.reconcile(&cancel).await.unwrap();
+    assert!(
+        f.catalog
+            .account_models(id, CatalogQuery::Read)
+            .await
+            .unwrap()
+            .models
+            .is_empty()
+    );
+    assert!(server.received_requests().await.unwrap().is_empty());
+
+    f.catalog.account_changed(id, true).await.unwrap();
+    f.quota.refresh(id).await.unwrap();
+    assert!(
+        !f.catalog
+            .account_models(id, CatalogQuery::Read)
+            .await
+            .unwrap()
+            .models
+            .is_empty()
+    );
+    let requests = server.received_requests().await.unwrap();
+    let first = requests.len();
+    for path in [
+        "/v1internal:loadCodeAssist",
+        "/v1internal:fetchAvailableModels",
+        "/v1internal:retrieveUserQuotaSummary",
+    ] {
+        assert_eq!(
+            requests.iter().filter(|r| r.url.path() == path).count(),
+            1,
+            "{path}"
+        );
+    }
+    let stale = SystemTime::now() - Duration::from_secs(7200);
+    account.quota.lock().unwrap().as_mut().unwrap().observed_at = stale;
+    account
+        .catalog
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .0
+        .observed_at = stale;
+    *account.last_generation.lock().unwrap() = Some(SystemTime::now());
+    f.catalog.reconcile(&cancel).await.unwrap();
+    f.quota.reconcile(&cancel).await.unwrap();
+    assert_eq!(server.received_requests().await.unwrap().len(), first);
+    assert!(
+        !f.catalog
+            .account_models(id, CatalogQuery::Refresh)
+            .await
+            .unwrap()
+            .models
+            .is_empty()
+    );
+    f.quota.refresh(id).await.unwrap();
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|r| r.url.path() == "/v1internal:retrieveUserQuotaSummary")
+            .count(),
+        2
+    );
+    assert!(
+        requests[first..]
+            .iter()
+            .any(|r| r.url.path() == "/v1internal:fetchAvailableModels")
+    );
 }
 
 #[tokio::test]
@@ -175,7 +262,10 @@ async fn quota_and_catalog_refresh_use_current_global_identity() {
         ));
         let before = server.received_requests().await.unwrap().len();
         f.quota.refresh(account.id()).await.unwrap();
-        f.catalog.account_models(account.id(), true).await.unwrap();
+        f.catalog
+            .account_models(account.id(), CatalogQuery::Refresh)
+            .await
+            .unwrap();
         let requests = server.received_requests().await.unwrap();
         assert_eq!(requests.len() - before, 5);
         for request in &requests[before..] {
@@ -190,7 +280,12 @@ async fn quota_and_catalog_refresh_use_current_global_identity() {
     *f.store.request_profile.lock().unwrap() =
         Some(crate::profile::object(json!({"client":"unsupported"})));
     assert!(f.quota.refresh(account.id()).await.is_err());
-    assert!(f.catalog.account_models(account.id(), true).await.is_err());
+    assert!(
+        f.catalog
+            .account_models(account.id(), CatalogQuery::Refresh)
+            .await
+            .is_err()
+    );
     assert_eq!(server.received_requests().await.unwrap().len(), 10);
 }
 
@@ -331,6 +426,39 @@ async fn unknown_quota_preserves_only_observed_windows_without_inventing_percent
             .unwrap()[account.id()]
         .exhausted
     );
+}
+
+#[tokio::test]
+async fn failed_quota_observation_preserves_the_first_model_catalog() {
+    for remaining in [json!(0.5), json!("invalid")] {
+        let server = MockServer::start().await;
+        upstream(&server, remaining.clone(), Duration::ZERO).await;
+        if remaining.is_number() {
+            Mock::given(path("/v1internal:retrieveUserQuotaSummary"))
+                .respond_with(ResponseTemplate::new(500))
+                .with_priority(1)
+                .mount(&server)
+                .await;
+        }
+        let f = Fixture::new(&server.uri());
+        f.store
+            .background_refresh
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let account = f.store.primary();
+        *account.catalog.lock().unwrap() = None;
+        let id = account.loaded.lock().unwrap().account.id().clone();
+        f.catalog.account_changed(&id, true).await.unwrap();
+        assert!(f.quota.refresh(&id).await.is_err());
+        assert!(account.quota.lock().unwrap().is_none());
+        assert!(
+            !f.catalog
+                .account_models(&id, CatalogQuery::Read)
+                .await
+                .unwrap()
+                .models
+                .is_empty()
+        );
+    }
 }
 
 #[tokio::test]

@@ -1,6 +1,9 @@
 //! 原生 Provider 管理能力与启动时注册表
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use async_trait::async_trait;
 use gateway_core::{
@@ -143,6 +146,24 @@ impl ProviderAdminError {
 struct ProviderAdminDiagnostic {
     message: Option<String>,
     source: Option<gateway_core::error::ErrorSource>,
+}
+
+/// 区分新账号首查与既有账号变更后的后台观察
+#[derive(Clone, Copy)]
+pub struct AccountFactsChange<'a> {
+    pub ids: &'a [ProviderAccountId],
+    pub created_ids: &'a BTreeSet<ProviderAccountId>,
+}
+
+impl<'a> AccountFactsChange<'a> {
+    #[must_use]
+    pub const fn updated(ids: &'a [ProviderAccountId]) -> Self {
+        static EMPTY: BTreeSet<ProviderAccountId> = BTreeSet::new();
+        Self {
+            ids,
+            created_ids: &EMPTY,
+        }
+    }
 }
 
 /// 一个具体 Provider 对管理控制面提供的解析、验证、上游交互与运行时资源回收能力
@@ -297,7 +318,12 @@ pub trait ProviderAdmin: Send + Sync {
     /// 该通知发生在 Store 事务成功之后、下一份 RuntimeSnapshot 编译之前；通知
     /// 不参与已提交事务成败
     /// 没有账号派生状态的 Provider 可使用默认空实现
-    async fn account_facts_changed(&self, _account_ids: &[ProviderAccountId]) {}
+    async fn account_facts_changed(&self, _change: AccountFactsChange<'_>) {}
+
+    /// 既有账号变更后是否主动查额，手动刷新与新账号首查独立执行
+    async fn background_quota_refresh_enabled(&self) -> Result<bool, ProviderAdminError> {
+        Ok(true)
+    }
 
     /// 生成一次连接测试所需的 Provider-owned operation；Core 负责实际执行与落账
     async fn connection_test_operation(

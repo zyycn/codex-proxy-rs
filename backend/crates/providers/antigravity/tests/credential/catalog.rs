@@ -71,6 +71,23 @@ async fn missing_catalog_is_retried_and_published_after_transient_failure() {
 }
 
 #[tokio::test]
+async fn passive_worker_observes_catalog_changes_from_another_instance() {
+    let upstream = MockServer::start().await;
+    let fixture = Fixture::new(&upstream.uri());
+    fixture
+        .store
+        .background_refresh
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let cancel = CancellationToken::new();
+    fixture.catalog.reconcile(&cancel).await.unwrap();
+    let generation = fixture.provider.catalog_generation();
+    *fixture.store.primary().catalog.lock().unwrap() = None;
+    fixture.catalog.reconcile(&cancel).await.unwrap();
+    assert!(fixture.provider.catalog_generation() > generation);
+    assert!(upstream.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn credential_revision_change_replaces_the_cached_catalog() {
     use gateway_core::account::{CredentialRevision, CredentialState, ProviderAccount, QuotaState};
     let upstream = MockServer::start().await;
@@ -138,43 +155,6 @@ async fn credential_revision_change_replaces_the_cached_catalog() {
         .reconcile(&CancellationToken::new())
         .await
         .unwrap();
-}
-
-#[tokio::test]
-async fn renewed_identity_rebinds_catalog_without_waiting_for_another_upstream_query() {
-    let upstream = MockServer::start().await;
-    let fixture = Fixture::new(&upstream.uri());
-    let old = fixture.store.primary().loaded.lock().unwrap().clone();
-    let mut captured = fixture
-        .catalog
-        .capture_refresh_catalogs(std::slice::from_ref(&old))
-        .await
-        .unwrap();
-    let revision = gateway_core::account::CredentialRevision::new(2).unwrap();
-    fixture.store.primary().loaded.lock().unwrap().account =
-        gateway_core::account::ProviderAccount::new(
-            old.account.id().clone(),
-            old.account.provider().clone(),
-            old.account.name().into(),
-            old.account.upstream_user_id().map(str::to_owned),
-            "oauth".into(),
-            revision,
-            old.account.access_token_expires_at(),
-        );
-    assert!(fixture.catalog.catalogs().await.unwrap().is_empty());
-    fixture
-        .catalog
-        .after_credential_refresh(
-            old.account.id(),
-            revision,
-            captured.remove(old.account.id()),
-        )
-        .await
-        .unwrap();
-    let catalogs = fixture.catalog.catalogs().await.unwrap();
-    assert_eq!(catalogs[0].0[0].revision, revision);
-    assert!(catalogs[0].1.models.contains_key("fixture-model"));
-    assert!(upstream.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]

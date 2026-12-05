@@ -2474,6 +2474,7 @@ HTTP 返回 `429`，`error.code` 为 `key_daily_budget_exceeded` 或 `key_weekly
 | [提示词改写](#提示词改写) | `promptRewriteRules` |
 | [客户端身份](#provider-客户端身份) | `providerRequestProfiles` |
 | [请求位置](#请求位置) | `requestLocationEnabled`、`requestLocation` |
+| Antigravity 账号查询 | `antigravityBackgroundRefresh` |
 | [OpenAI 请求设置](#openai-请求设置) | `openaiRequestSettings` |
 | [隐私策略](#隐私策略) | `codexPrivacyPolicy` |
 | 模型映射 | `modelMappings` |
@@ -2488,6 +2489,8 @@ HTTP 返回 `429`，`error.code` 为 `key_daily_budget_exceeded` 或 `key_weekly
 | [账号错误保护](#账号错误保护) | `accountErrorProtection` |
 | [账号预热](#账号预热) | `accountWarmupEnabled`、`accountWarmupCron`、`accountWarmupModel` |
 | [主动额度重置卡](#主动额度重置卡) | `resetCreditOnLowWeeklyQuota`、`resetCreditLeadMinutes`、`resetCreditMaxWeeklyRemainingPercent` |
+
+`antigravityBackgroundRefresh` 默认为 `true`，按现有调度周期刷新 Antigravity OAuth 账号的额度和模型目录。设为 `false` 后，新账号在首次授权或导入时查询一次，后续由管理员手动刷新
 
 ### 历史保留
 

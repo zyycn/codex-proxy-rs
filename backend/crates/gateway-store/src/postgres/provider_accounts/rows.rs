@@ -175,6 +175,7 @@ pub struct ImportProviderAccounts {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderAccountAdminImport {
+    pub created_ids: std::collections::BTreeSet<String>,
     pub config_revision: Revision,
     pub account_ids: Vec<String>,
     /// 与导入同一事务返回的最终凭据版本，避免提交后再查到另一轮写入
@@ -296,6 +297,8 @@ pub struct ProviderCredentialUpdate {
     pub access_token_expires_at: Option<DateTime<Utc>>,
     pub next_refresh_at: Option<DateTime<Utc>>,
     pub preserve_profile: bool,
+    /// 已核实同一身份续期时，允许把匹配此标识的目录续接至新凭据版本
+    pub preserve_catalog_etag: Option<String>,
     pub preserve_credential_state: bool,
     pub preserve_access_token_expiry: bool,
 }

@@ -84,6 +84,7 @@ fn update_body() -> Value {
             "gpt-5.4": "gpt-5.5",
             "grok-latest": "grok-4.5"
         },
+        "antigravityBackgroundRefresh": false,
         "refreshMarginSeconds": 1800,
         "refreshConcurrency": 4,
         "maxConcurrentPerAccount": 5,
@@ -637,6 +638,7 @@ fn settings_service_contract_flattens_values_and_rejects_unknown_fields() {
         command
     );
     for field in [
+        "antigravity_background_refresh",
         "openai_request_settings",
         "reset_credit_on_low_weekly_quota",
     ] {
@@ -993,22 +995,30 @@ fn decompression_setting_should_reject_invalid_values() {
 }
 
 #[tokio::test]
-async fn settings_update_rejects_unknown_fields_without_writing() {
+async fn settings_update_rejects_incomplete_and_unknown_fields_without_writing() {
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
     let app = app(fixture.state());
     let initial = fixture.settings.settings.lock().unwrap().clone();
-    let mut body = update_body();
-    body["unknownSetting"] = json!(true);
-    let response = app
-        .oneshot(request(
-            Method::POST,
-            "/api/admin/settings/update",
-            Some(body),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let mut unknown = update_body();
+    unknown["unknownSetting"] = json!(true);
+    let mut incomplete = update_body();
+    incomplete
+        .as_object_mut()
+        .unwrap()
+        .remove("antigravityBackgroundRefresh");
+    for body in [unknown, incomplete] {
+        let response = app
+            .clone()
+            .oneshot(request(
+                Method::POST,
+                "/api/admin/settings/update",
+                Some(body),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
     assert_eq!(*fixture.settings.settings.lock().unwrap(), initial);
 }
 

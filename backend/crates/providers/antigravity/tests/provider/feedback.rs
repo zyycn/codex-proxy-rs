@@ -1,5 +1,6 @@
 //! Google 拒绝的协议交付、账号范围与查询反馈合同
 
+use crate::credential::catalog::CatalogQuery;
 use crate::support::{Fixture, context, request};
 use futures::TryStreamExt;
 use gateway_core::{
@@ -384,7 +385,7 @@ async fn resource_queries_share_denial_state_and_background_queries_stop() {
             assert!(
                 fixture
                     .catalog
-                    .account_models(account.id(), true)
+                    .account_models(account.id(), CatalogQuery::Refresh)
                     .await
                     .is_err()
             );
@@ -415,7 +416,7 @@ async fn resource_queries_share_denial_state_and_background_queries_stop() {
             .unwrap();
         fixture
             .catalog
-            .account_models(account.id(), false)
+            .account_models(account.id(), CatalogQuery::Read)
             .await
             .unwrap();
         assert_eq!(server.received_requests().await.unwrap().len(), 1);

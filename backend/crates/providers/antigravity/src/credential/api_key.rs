@@ -206,6 +206,7 @@ impl CredentialService {
                 email: None,
                 plan_type: None,
                 preserve_profile: false,
+                preserve_catalog_etag: None,
                 preserve_credential_state: false,
                 preserve_access_token_expiry: false,
                 provider_material: material.document()?,

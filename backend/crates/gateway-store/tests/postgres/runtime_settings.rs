@@ -22,6 +22,7 @@ pub(super) fn settings_with_margin(refresh_margin_seconds: u64) -> RuntimeSettin
             ("grok-latest".to_owned(), "grok-4.5".to_owned()),
         ]),
         values: gateway_admin::model::settings::RuntimeSettingsValues {
+            antigravity_background_refresh: true,
             openai_websocket_pool: Default::default(),
             openai_request_settings: Default::default(),
             codex_privacy_policy: Default::default(),
@@ -216,6 +217,37 @@ fn runtime_settings_require_model_when_warmup_is_enabled() {
         }
     };
     assert!(settings.validate().is_err());
+}
+
+#[tokio::test]
+async fn antigravity_refresh_defaults_to_scheduled_and_round_trips() {
+    let Some(database) = TestDatabase::create("antigravity_refresh").await else {
+        return;
+    };
+    let repository = PgRuntimeSettingsRepository::new(database.pool.clone());
+    assert!(
+        repository
+            .load_runtime_settings()
+            .await
+            .unwrap()
+            .values
+            .antigravity_background_refresh
+    );
+    for value in [false, true] {
+        let mut update = settings_with_margin(3600);
+        update.values.antigravity_background_refresh = value;
+        repository.update_runtime_settings(update).await.unwrap();
+        assert_eq!(
+            repository
+                .load_runtime_settings()
+                .await
+                .unwrap()
+                .values
+                .antigravity_background_refresh,
+            value
+        );
+    }
+    database.close().await;
 }
 
 #[tokio::test]

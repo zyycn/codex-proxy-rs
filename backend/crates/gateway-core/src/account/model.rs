@@ -1316,6 +1316,7 @@ pub struct CredentialCasUpdateParts {
     pub expected_revision: CredentialRevision,
     pub profile: ProviderAccountUpdate,
     pub preserve_profile: bool,
+    pub preserve_catalog_etag: Option<String>,
     pub preserve_access_token_expiry: bool,
     pub credential: PlaintextCredential,
     pub has_refresh_token: bool,
@@ -1331,6 +1332,7 @@ pub struct CredentialCasUpdate {
     expected_revision: CredentialRevision,
     profile: ProviderAccountUpdate,
     preserve_profile: bool,
+    preserve_catalog_etag: Option<String>,
     preserve_access_token_expiry: bool,
     credential: PlaintextCredential,
     has_refresh_token: bool,
@@ -1386,6 +1388,7 @@ impl CredentialCasUpdate {
             expected_revision,
             profile,
             preserve_profile: false,
+            preserve_catalog_etag: None,
             preserve_access_token_expiry: false,
             credential,
             has_refresh_token,
@@ -1399,6 +1402,13 @@ impl CredentialCasUpdate {
     #[must_use]
     pub const fn preserving_profile(mut self) -> Self {
         self.preserve_profile = true;
+        self
+    }
+
+    /// 同一身份续期只续接旧版本、当前套餐和指定标识均匹配的目录
+    #[must_use]
+    pub fn with_preserved_catalog_etag(mut self, etag: Option<String>) -> Self {
+        self.preserve_catalog_etag = etag;
         self
     }
 
@@ -1475,6 +1485,7 @@ impl CredentialCasUpdate {
             expected_revision: self.expected_revision,
             profile: self.profile,
             preserve_profile: self.preserve_profile,
+            preserve_catalog_etag: self.preserve_catalog_etag,
             preserve_access_token_expiry: self.preserve_access_token_expiry,
             credential: self.credential,
             has_refresh_token: self.has_refresh_token,

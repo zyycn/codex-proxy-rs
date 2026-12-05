@@ -881,6 +881,7 @@ pub(crate) async fn rotate_provider_account_in_transaction(
     let upstream_account_id =
         replacement_identity.and_then(ProviderAccountIdentity::upstream_account_id);
     // 事务时间可能早于应用写入的额度观测，保留既有时间下界，避免轮换破坏时间约束
+    let previous = to_i64(update.expected_revision.get())?;
     let next = sqlx::query_scalar::<_, i64>(
         "update provider_accounts
          set name = case when $14 or $16 then name else $4 end,
@@ -921,7 +922,7 @@ pub(crate) async fn rotate_provider_account_in_transaction(
     )
     .bind(&update.account_id)
     .bind(&scope.provider_kind)
-    .bind(to_i64(update.expected_revision.get())?)
+    .bind(previous)
     .bind(&profile.name)
     .bind(&profile.email)
     .bind(&profile.plan_type)
@@ -960,6 +961,20 @@ pub(crate) async fn rotate_provider_account_in_transaction(
         id: update.account_id.clone(),
         kind: ConflictKind::StaleRevision,
     })?;
+    if let Some(etag) = update.preserve_catalog_etag.as_deref()
+        && !replace_identity
+        && !reauthorization
+    {
+        PgProviderAccountRepository::carry_model_catalog(
+            transaction,
+            &update.account_id,
+            previous,
+            next,
+            etag,
+        )
+        .await
+        .map_err(|error| postgres_unavailable("carry account model catalog", error))?;
+    }
     Revision::new(to_u64(next)?)
 }
 
@@ -1153,8 +1168,12 @@ pub(super) async fn import_provider_accounts_in_transaction(
     }
     let mut account_ids = Vec::with_capacity(command.accounts.len());
     let mut credential_revisions = std::collections::BTreeMap::new();
+    let mut created_ids = BTreeSet::new();
     for account in &command.accounts {
         let (id, revision) = upsert_provider_account_in_transaction(transaction, account).await?;
+        if revision.get() == 1 {
+            created_ids.insert(id.clone());
+        }
         credential_revisions.insert(id.clone(), revision);
         account_ids.push(id);
     }
@@ -1197,6 +1216,7 @@ pub(super) async fn import_provider_accounts_in_transaction(
     }
     append_admin_audit_event_in_transaction(transaction, command.audit, revision).await?;
     Ok(ProviderAccountAdminImport {
+        created_ids,
         config_revision: revision,
         account_ids,
         credential_revisions,

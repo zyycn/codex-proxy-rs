@@ -7,6 +7,29 @@ use super::{
 use gateway_core::account::{AccountCatalogObservation, StoredAccountCatalog};
 
 impl PgProviderAccountRepository {
+    pub(super) async fn carry_model_catalog(
+        transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        account_id: &str,
+        previous_revision: i64,
+        revision: i64,
+        etag: &str,
+    ) -> Result<(), sqlx::Error> {
+        // 取得账号 CAS 行锁后用新语句读目录，覆盖刚刚在锁前提交的首次观测
+        sqlx::query(
+            "update provider_account_model_catalogs c set credential_revision = a.credential_revision
+             from provider_accounts a where a.id = $1 and c.account_id = a.id
+               and c.credential_revision = $2 and a.credential_revision = $3
+               and c.etag = $4 and c.plan_type is not distinct from a.plan_type",
+        )
+        .bind(account_id)
+        .bind(previous_revision)
+        .bind(revision)
+        .bind(etag)
+        .execute(&mut **transaction)
+        .await?;
+        Ok(())
+    }
+
     pub(super) async fn load_model_catalogs(
         &self,
         provider: &ProviderKind,

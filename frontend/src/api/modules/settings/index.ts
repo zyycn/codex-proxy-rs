@@ -75,6 +75,7 @@ export function previewPromptRewrite(rule: PromptRewriteRule, text: string, opti
 }
 
 export interface RuntimeSettings {
+  antigravityBackgroundRefresh: boolean
   openaiWebsocketPool: OpenAiWebSocketPoolSettings
   configRevision: number
   smartScheduling: SmartSchedulingConfig

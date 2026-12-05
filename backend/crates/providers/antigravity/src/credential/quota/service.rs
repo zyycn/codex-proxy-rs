@@ -175,45 +175,42 @@ impl QuotaService {
             .map_err(upstream)?;
         // 用查询开始时间隔离交错返回的旧结果，失败不覆盖已有快照
         let observed_at = SystemTime::now();
-        let result = async {
-            let info = client.account_info(&material.access_token).await?;
-            let (catalog, summary) = tokio::try_join!(
-                client.catalog_for_project(&material.access_token, info.project.clone()),
-                client.quota_summary(&material.access_token, &info.project),
-            )?;
-            Ok::<_, gateway_core::error::ProviderError>((info, catalog, summary))
-        }
-        .await;
-        if let Err(error) = &result {
-            super::super::record_account_failure(self.accounts.as_ref(), &current.account, error)
-                .await;
-        }
-        let (info, catalog, summary) = result.map_err(upstream)?;
-        let (tier, plan_description) = match info.paid_tier {
-            Some(paid) => (Some(paid.tier), paid.description),
-            None => (info.current_tier, None),
-        };
-        let doc = Document {
-            tier,
-            plan_description,
-            bucket_models: super::document::bucket_models(&summary, &catalog),
-            summary,
-            models: catalog
-                .models
-                .iter()
-                .map(|(id, model)| {
-                    Ok((
-                        id.clone(),
-                        model
-                            .quota()?
-                            .unwrap_or(crate::transport::account::ModelQuota {
-                                remaining_fraction: None,
-                                reset_time: None,
-                            }),
-                    ))
-                })
-                .collect::<Result<_, serde_json::Error>>()
-                .map_err(|e| error(Kind::Unavailable).with_source(e))?,
+        let info = self
+            .upstream_result(
+                &current.account,
+                client.account_info(&material.access_token).await,
+            )
+            .await?;
+        let (catalog, summary) = tokio::join!(
+            client.catalog_for_project(&material.access_token, info.project.clone()),
+            client.quota_summary(&material.access_token, &info.project),
+        );
+        let catalog = self.upstream_result(&current.account, catalog).await?;
+        let doc = self
+            .upstream_result(&current.account, summary)
+            .await
+            .and_then(|summary| {
+                Document::from_upstream(info, &catalog, summary)
+                    .map_err(|e| error(Kind::Unavailable).with_source(e))
+            });
+        let doc = match doc {
+            Ok(doc) => doc,
+            Err(failure) => {
+                // 额度缺失或格式异常时，已确认的模型目录仍可用于路由
+                if let Err(error) = self
+                    .catalog
+                    .publish(
+                        &current.account,
+                        current.account.plan_type().map(str::to_owned),
+                        catalog,
+                        observed_at,
+                    )
+                    .await
+                {
+                    tracing::warn!(account_id = %id, catalog_error = ?error.kind(), "保存 Antigravity 模型目录失败");
+                }
+                return Err(failure);
+            }
         };
         let plan = doc.plan_type();
         let quota = serde_json::to_value(&doc).map_err(|e| error(Kind::Internal).with_source(e))?;
@@ -257,6 +254,17 @@ impl QuotaService {
             )
             .await?;
         Ok(())
+    }
+
+    async fn upstream_result<T>(
+        &self,
+        account: &gateway_core::account::ProviderAccount,
+        result: Result<T, gateway_core::error::ProviderError>,
+    ) -> Result<T, ProviderAdminError> {
+        if let Err(failure) = &result {
+            super::super::record_account_failure(self.accounts.as_ref(), account, failure).await;
+        }
+        result.map_err(upstream)
     }
 
     pub(crate) async fn scheduling(
@@ -310,6 +318,14 @@ impl QuotaService {
     }
 
     async fn refresh_due_accounts(&self) -> Result<(), WorkerTaskError> {
+        if !self
+            .credentials
+            .background_refresh_enabled()
+            .await
+            .map_err(|e| WorkerTaskError::safe("读取 Antigravity 查询模式失败").with_source(e))?
+        {
+            return Ok(());
+        }
         let accounts = self
             .accounts
             .list_for_provider(&self.kind, false)

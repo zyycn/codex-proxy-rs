@@ -2,6 +2,7 @@
 
 mod reset_credit_automation;
 
+use crate::ports::provider::AccountFactsChange;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -776,7 +777,7 @@ impl AccountsService for DefaultAccountsService {
         super::notify_account_facts_changed(
             self.upstream_info.as_deref(),
             provider.as_ref(),
-            std::slice::from_ref(&result.account_id),
+            AccountFactsChange::updated(std::slice::from_ref(&result.account_id)),
         )
         .await;
         publish_committed(self.snapshot.as_ref(), result.config_revision).await?;
@@ -824,7 +825,7 @@ impl AccountsService for DefaultAccountsService {
         super::notify_account_facts_changed(
             self.upstream_info.as_deref(),
             provider.as_ref(),
-            std::slice::from_ref(&account_id),
+            AccountFactsChange::updated(std::slice::from_ref(&account_id)),
         )
         .await;
         publish_committed(self.snapshot.as_ref(), config_revision).await?;
@@ -860,7 +861,7 @@ impl AccountsService for DefaultAccountsService {
         super::notify_account_facts_changed(
             self.upstream_info.as_deref(),
             provider.as_ref(),
-            std::slice::from_ref(&account_id),
+            AccountFactsChange::updated(std::slice::from_ref(&account_id)),
         )
         .await;
         publish_committed(self.snapshot.as_ref(), result.config_revision).await?;
@@ -978,7 +979,7 @@ impl AccountsService for DefaultAccountsService {
             super::notify_account_facts_changed(
                 self.upstream_info.as_deref(),
                 provider.as_ref(),
-                provider_ids,
+                AccountFactsChange::updated(provider_ids),
             )
             .await;
         }
@@ -991,7 +992,7 @@ impl AccountsService for DefaultAccountsService {
                 self.upstream_info.as_ref(),
                 &provider,
                 &self.accounts,
-                &exhausted,
+                AccountFactsChange::updated(&exhausted),
                 context.request_id.as_str(),
             );
         }

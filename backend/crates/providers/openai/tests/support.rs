@@ -625,6 +625,7 @@ impl ProviderAccountStore for MemoryAccountStore {
             expected_revision,
             profile,
             preserve_profile,
+            preserve_catalog_etag: _,
             preserve_access_token_expiry,
             credential,
             has_refresh_token,

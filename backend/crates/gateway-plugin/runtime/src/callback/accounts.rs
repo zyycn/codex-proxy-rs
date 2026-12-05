@@ -266,6 +266,7 @@ fn prepare_replace(
         email: facts.email,
         plan_type: facts.plan_type,
         preserve_profile: false,
+        preserve_catalog_etag: None,
         preserve_credential_state: false,
         preserve_access_token_expiry: false,
         provider_material: ProviderDocument::new(OpaqueProviderData::new(facts.material)),
