@@ -13,6 +13,7 @@ import { isBuiltinProvider, PROVIDER_IDS } from '@/providers/catalog'
 
 import AccountAffinityCard from './components/AccountAffinityCard.vue'
 import AccountWarmupCard from './components/AccountWarmupCard.vue'
+import AntigravityQueryCard from './components/AntigravityQueryCard.vue'
 import SettingsBackupSection from './components/backup/index.vue'
 import ClientVersionSettings from './components/client-version/index.vue'
 import ConcurrencyPolicyCard from './components/ConcurrencyPolicyCard.vue'
@@ -277,7 +278,8 @@ watch(() => !loading.value && route.hash === '#reset-credits', async (ready) => 
             <div
               v-show="provider === providerId"
               :data-settings-provider="providerId"
-              class="grid min-w-0 gap-5 @6xl/settings:grid-cols-2"
+              class="grid min-w-0 gap-5"
+              :class="providerId === 'antigravity' ? '@3xl/settings:grid-cols-2' : '@6xl/settings:grid-cols-2'"
             >
               <RequestProfileCard
                 v-model="form.providerRequestProfiles"
@@ -285,6 +287,11 @@ watch(() => !loading.value && route.hash === '#reset-credits', async (ready) => 
                 :active="section === 'upstream' && provider === providerId"
                 :disabled="disabled"
                 class="col-span-full"
+              />
+              <AntigravityQueryCard
+                v-if="providerId === 'antigravity'"
+                v-model="form.antigravityBackgroundRefresh"
+                :disabled="disabled"
               />
               <template v-if="providerId === 'openai'">
                 <RequestLocationCard

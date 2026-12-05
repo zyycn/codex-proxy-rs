@@ -459,6 +459,7 @@ async fn xai_admin_provider_projects_cached_quota_models_and_canonical_export() 
     );
     store
         .compare_and_swap_quota(gateway_core::account::QuotaObservation {
+            merge_base: None,
             quota_pause: None,
             expected_connection: None,
             plan_type: None,

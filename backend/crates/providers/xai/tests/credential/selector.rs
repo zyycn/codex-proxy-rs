@@ -273,6 +273,7 @@ impl SelectorFixture {
         let outcome = self
             .store
             .compare_and_swap_quota(QuotaObservation {
+                merge_base: None,
                 quota_pause: None,
                 expected_connection: None,
                 plan_type: None,

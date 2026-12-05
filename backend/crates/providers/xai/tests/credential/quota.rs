@@ -409,6 +409,7 @@ async fn persisted_daily_usage_outlives_ranking_only_within_its_period() {
         });
         store
             .compare_and_swap_quota(QuotaObservation {
+                merge_base: None,
                 quota_pause: None,
                 expected_connection: None,
                 plan_type: None,
@@ -784,6 +785,7 @@ async fn quota_read_rejects_corrupt_provider_document() {
     document.insert("config".to_owned(), serde_json::json!([]));
     store
         .compare_and_swap_quota(QuotaObservation {
+            merge_base: None,
             quota_pause: None,
             expected_connection: None,
             plan_type: None,

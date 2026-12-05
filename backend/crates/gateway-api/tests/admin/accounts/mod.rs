@@ -914,6 +914,7 @@ mod actions {
     #[test]
     fn account_import_response_should_emit_account_ids() {
         let response = AccountImportData::from_result(CredentialImportResult {
+            created_ids: Default::default(),
             config_revision: Revision::new(8).expect("revision"),
             credential_ids: vec![ProviderAccountId::new("acct_imported").expect("account ID")],
         });

@@ -61,6 +61,7 @@ async fn explicit_service_dispatch_composes_once_and_preserves_native_transactio
         .unwrap();
     let typed: gateway_plugin_sdk::call::services::settings::RuntimeSettings =
         serde_json::from_value(through_registry).unwrap();
+    assert!(typed.antigravity_background_refresh);
     assert_eq!(typed.refresh_margin_seconds, 4321);
     // 返回层改写不是持久化写入；原 owner 保留真实配置事实
     assert_eq!(
@@ -77,6 +78,7 @@ async fn explicit_service_dispatch_composes_once_and_preserves_native_transactio
     );
 
     let mut command = ReplaceRuntimeSettings::from(original);
+    command.values.antigravity_background_refresh = false;
     command.values.refresh_margin_seconds = 999;
     command
         .values
@@ -107,10 +109,11 @@ async fn explicit_service_dispatch_composes_once_and_preserves_native_transactio
         )
         .await
         .unwrap();
-    let saved: gateway_admin::model::settings::RuntimeSettings =
+    let saved: gateway_plugin_sdk::call::services::settings::RuntimeSettings =
         serde_json::from_value(saved).unwrap();
-    assert_eq!(saved.values.refresh_margin_seconds, 1234);
-    assert!(saved.config_revision > command.expected_revision);
+    assert!(!saved.antigravity_background_refresh);
+    assert_eq!(saved.refresh_margin_seconds, 1234);
+    assert!(saved.config_revision.get() > command.expected_revision.get());
     let current = environment
         .store
         .admin_ports()
@@ -118,6 +121,7 @@ async fn explicit_service_dispatch_composes_once_and_preserves_native_transactio
         .load_runtime_settings()
         .await
         .unwrap();
+    assert!(!current.values.antigravity_background_refresh);
     assert_eq!(current.values.refresh_margin_seconds, 1234);
     assert!(
         !current

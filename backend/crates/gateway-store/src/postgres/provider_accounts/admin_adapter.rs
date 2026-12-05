@@ -996,21 +996,28 @@ pub(super) fn prepare_import(
 pub(super) fn import_result(
     imported: ProviderAccountAdminImport,
 ) -> AdminStoreResult<CredentialImportResult> {
+    let credential_ids = imported
+        .account_ids
+        .into_iter()
+        .map(|id| {
+            CoreProviderAccountId::new(id).map_err(|_| {
+                AdminStoreError::new(
+                    AdminStoreErrorKind::Unavailable,
+                    ENTITY,
+                    "provider account import returned an invalid account ID",
+                )
+            })
+        })
+        .collect::<AdminStoreResult<Vec<_>>>()?;
+    let created_ids = credential_ids
+        .iter()
+        .filter(|id| imported.created_ids.contains(id.as_str()))
+        .cloned()
+        .collect();
     Ok(CredentialImportResult {
         config_revision: admin_revision(imported.config_revision)?,
-        credential_ids: imported
-            .account_ids
-            .into_iter()
-            .map(|id| {
-                CoreProviderAccountId::new(id).map_err(|_| {
-                    AdminStoreError::new(
-                        AdminStoreErrorKind::Unavailable,
-                        ENTITY,
-                        "provider account import returned an invalid account ID",
-                    )
-                })
-            })
-            .collect::<AdminStoreResult<_>>()?,
+        credential_ids,
+        created_ids,
     })
 }
 
@@ -1093,6 +1100,7 @@ pub(super) fn prepare_rotation(
             access_token_expires_at: prepared.access_token_expires_at,
             next_refresh_at: prepared.next_refresh_at,
             preserve_profile: prepared.preserve_profile,
+            preserve_catalog_etag: prepared.preserve_catalog_etag,
             preserve_credential_state: prepared.preserve_credential_state,
             preserve_access_token_expiry: prepared.preserve_access_token_expiry,
         },

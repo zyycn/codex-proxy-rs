@@ -94,8 +94,6 @@ pub struct QuotaMergeBase {
 /// 此次判断依据的策略，以及是否有通用窗口触发暂停
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuotaPauseDecision {
-    /// 独立观测无需合并，依赖旧快照的判断必须随写入校验版本
-    pub merge_base: Option<QuotaMergeBase>,
     pub limits: AccountQuotaSettings,
     pub paused: bool,
 }

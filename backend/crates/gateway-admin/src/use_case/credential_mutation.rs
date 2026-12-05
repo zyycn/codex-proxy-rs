@@ -12,7 +12,10 @@ use crate::{
             ProviderQuotaRequest, StartAuthorization,
         },
     },
-    ports::{provider::ProviderAdmin, store::AccountStore},
+    ports::{
+        provider::{AccountFactsChange, ProviderAdmin},
+        store::AccountStore,
+    },
 };
 use gateway_core::{account::ProviderAccountId, routing::ProviderKind, runtime::SnapshotControl};
 
@@ -24,13 +27,13 @@ pub(super) async fn publish_credentials_and_observe_quota(
     accounts: &std::sync::Arc<dyn AccountStore>,
     snapshot: &dyn SnapshotControl,
     revision: crate::model::Revision,
-    account_ids: &[ProviderAccountId],
+    change: AccountFactsChange<'_>,
     request_id: &str,
 ) -> Result<(), AdminError> {
-    notify_account_facts_changed(peer.map(AsRef::as_ref), provider.as_ref(), account_ids).await;
+    notify_account_facts_changed(peer.map(AsRef::as_ref), provider.as_ref(), change).await;
     publish_committed(snapshot, revision).await?;
 
-    observe_account_quotas(peer, provider, accounts, account_ids, request_id);
+    observe_account_quotas(peer, provider, accounts, change, request_id);
     Ok(())
 }
 
@@ -38,16 +41,32 @@ pub(super) fn observe_account_quotas(
     peer: Option<&std::sync::Arc<dyn crate::ports::peer::PeerUpstreamService>>,
     provider: &std::sync::Arc<dyn ProviderAdmin>,
     accounts: &std::sync::Arc<dyn AccountStore>,
-    account_ids: &[ProviderAccountId],
+    change: AccountFactsChange<'_>,
     request_id: &str,
 ) {
     // 配置已提交，额度查询失败不回滚配置
     let provider = provider.clone();
     let peer = peer.cloned();
     let accounts = accounts.clone();
-    let account_ids = account_ids.to_vec();
+    let mut seen = std::collections::BTreeSet::new();
+    let (initial, updated): (Vec<_>, Vec<_>) = change
+        .ids
+        .iter()
+        .filter(|id| seen.insert(*id))
+        .cloned()
+        .partition(|id| change.created_ids.contains(id));
     let request_id = request_id.to_owned();
     tokio::spawn(async move {
+        let mut account_ids = initial;
+        if !updated.is_empty() {
+            match provider.background_quota_refresh_enabled().await {
+                Ok(true) => account_ids.extend(updated),
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(request_id, error = %error, "读取后台额度查询设置失败")
+                }
+            }
+        }
         for account_id in account_ids {
             let request = ProviderQuotaRequest {
                 account_id: account_id.clone(),
@@ -292,7 +311,7 @@ pub(super) async fn commit_authorization(
     match accounts.commit_authorization(command, context).await {
         Ok(result) => {
             if let Some(guard) = credential_guard
-                && result.newly_committed
+                && result.change.is_some()
             {
                 guard.finish();
             }
@@ -405,7 +424,7 @@ pub(super) async fn delete_credentials(
     for account_id in &account_ids {
         notify_account_unavailable(peer, provider, account_id).await;
     }
-    notify_account_facts_changed(peer, provider, &account_ids).await;
+    notify_account_facts_changed(peer, provider, AccountFactsChange::updated(&account_ids)).await;
     Ok(CredentialDeletionResult {
         config_revision: revision,
         account_ids,
@@ -415,11 +434,11 @@ pub(super) async fn delete_credentials(
 pub(super) async fn notify_account_facts_changed(
     peer: Option<&dyn crate::ports::peer::PeerUpstreamService>,
     provider: &dyn ProviderAdmin,
-    ids: &[ProviderAccountId],
+    change: AccountFactsChange<'_>,
 ) {
-    provider.account_facts_changed(ids).await;
+    provider.account_facts_changed(change).await;
     if let Some(peer) = peer {
-        for id in ids {
+        for id in change.ids {
             if let Err(error) = peer.account_changed(id).await {
                 tracing::warn!(account_id = %id, error = %error, "upstream information cache invalidation failed");
             }

@@ -14,7 +14,7 @@ use gateway_admin::{
 use gateway_core::{
     account::{
         AccountQuotaSignals, OpaqueProviderData, ProviderAccount, ProviderAccountId,
-        ProviderAccountStore, QuotaObservation, QuotaWriteOutcome,
+        ProviderAccountStore, QuotaMergeBase, QuotaObservation, QuotaWriteOutcome,
     },
     lifecycle::CancellationToken,
     routing::ProviderKind,
@@ -28,6 +28,11 @@ use std::{
     },
     time::{Duration, SystemTime},
 };
+
+enum Observation<'a> {
+    Full(&'a Document),
+    Rejected { model: &'a str, until: SystemTime },
+}
 
 pub(crate) struct CandidateQuota {
     pub(crate) exhausted: bool,
@@ -175,78 +180,46 @@ impl QuotaService {
             .map_err(upstream)?;
         // 用查询开始时间隔离交错返回的旧结果，失败不覆盖已有快照
         let observed_at = SystemTime::now();
-        let result = async {
-            let info = client.account_info(&material.access_token).await?;
-            let (catalog, summary) = tokio::try_join!(
-                client.catalog_for_project(&material.access_token, info.project.clone()),
-                client.quota_summary(&material.access_token, &info.project),
-            )?;
-            Ok::<_, gateway_core::error::ProviderError>((info, catalog, summary))
-        }
-        .await;
-        if let Err(error) = &result {
-            super::super::record_account_failure(self.accounts.as_ref(), &current.account, error)
-                .await;
-        }
-        let (info, catalog, summary) = result.map_err(upstream)?;
-        let (tier, plan_description) = match info.paid_tier {
-            Some(paid) => (Some(paid.tier), paid.description),
-            None => (info.current_tier, None),
-        };
-        let doc = Document {
-            tier,
-            plan_description,
-            bucket_models: super::document::bucket_models(&summary, &catalog),
-            summary,
-            models: catalog
-                .models
-                .iter()
-                .map(|(id, model)| {
-                    Ok((
-                        id.clone(),
-                        model
-                            .quota()?
-                            .unwrap_or(crate::transport::account::ModelQuota {
-                                remaining_fraction: None,
-                                reset_time: None,
-                            }),
-                    ))
-                })
-                .collect::<Result<_, serde_json::Error>>()
-                .map_err(|e| error(Kind::Unavailable).with_source(e))?,
+        let info = self
+            .upstream_result(
+                &current.account,
+                client.account_info(&material.access_token).await,
+            )
+            .await?;
+        let (catalog, summary) = tokio::join!(
+            client.catalog_for_project(&material.access_token, info.project.clone()),
+            client.quota_summary(&material.access_token, &info.project),
+        );
+        let catalog = self.upstream_result(&current.account, catalog).await?;
+        let doc = self
+            .upstream_result(&current.account, summary)
+            .await
+            .and_then(|summary| {
+                Document::from_upstream(info, &catalog, summary)
+                    .map_err(|e| error(Kind::Unavailable).with_source(e))
+            });
+        let doc = match doc {
+            Ok(doc) => doc,
+            Err(failure) => {
+                // 额度缺失或格式异常时，已确认的模型目录仍可用于路由
+                if let Err(error) = self
+                    .catalog
+                    .publish(
+                        &current.account,
+                        current.account.plan_type().map(str::to_owned),
+                        catalog,
+                        observed_at,
+                    )
+                    .await
+                {
+                    tracing::warn!(account_id = %id, catalog_error = ?error.kind(), "保存 Antigravity 模型目录失败");
+                }
+                return Err(failure);
+            }
         };
         let plan = doc.plan_type();
-        let quota = serde_json::to_value(&doc).map_err(|e| error(Kind::Internal).with_source(e))?;
-        let observation = QuotaObservation {
-            quota_pause: None,
-            expected_connection: Some(gateway_core::account::UpstreamConnection::for_account(
-                &current.account,
-            )),
-            account_id: id.clone(),
-            expected_revision: current.account.revision(),
-            quota: OpaqueProviderData::new(
-                quota
-                    .as_object()
-                    .cloned()
-                    .ok_or_else(|| error(Kind::Internal))?,
-            ),
-            plan_type: plan.clone(),
-            observed_at,
-            state: doc.access_with_credits(
-                doc.access(observed_at),
-                current.account.auto_use_quota_credits(),
-                observed_at,
-            ),
-        };
-        if self
-            .accounts
-            .compare_and_swap_quota(observation)
-            .await
-            .map_err(unavailable)?
-            == QuotaWriteOutcome::Conflict
-        {
-            return Err(error(Kind::Conflict));
-        }
+        self.merge_observation(&current.account, observed_at, Observation::Full(&doc))
+            .await?;
         // 套餐与目录来自同次查询，保存当前套餐的目录避免新套餐短暂失去路由资格
         self.catalog
             .publish(
@@ -257,6 +230,116 @@ impl QuotaService {
             )
             .await?;
         Ok(())
+    }
+
+    pub(crate) async fn record_group_rejection(
+        &self,
+        account: &ProviderAccount,
+        model: &str,
+        at: SystemTime,
+        until: SystemTime,
+    ) -> Result<bool, ProviderAdminError> {
+        self.merge_observation(account, at, Observation::Rejected { model, until })
+            .await
+    }
+
+    async fn merge_observation(
+        &self,
+        account: &ProviderAccount,
+        at: SystemTime,
+        update: Observation<'_>,
+    ) -> Result<bool, ProviderAdminError> {
+        // 跨节点并发拒绝以及在途全量刷新都基于同一版本重算，到达顺序不决定哪个组丢失
+        for _ in 0..4 {
+            let existing = self
+                .accounts
+                .get_quotas(std::slice::from_ref(account.id()))
+                .await
+                .map_err(unavailable)?
+                .into_iter()
+                .find(|o| &o.account_id == account.id());
+            let base = existing.as_ref().map(|o| o.observed_at);
+            let previous = existing
+                .as_ref()
+                .filter(|o| o.expected_revision == account.revision())
+                .and_then(|o| parse(o).ok());
+            let sampled = previous
+                .as_ref()
+                .zip(base)
+                .map(|(doc, v)| doc.sampled_at(v));
+            let mut doc = match update {
+                Observation::Full(fresh) => {
+                    if sampled.is_some_and(|s| s > at) {
+                        return Err(error(Kind::Conflict));
+                    }
+                    let mut doc = fresh.clone();
+                    if let Some(previous) = previous {
+                        doc.retain_newer_denials(&previous, at);
+                    }
+                    doc
+                }
+                Observation::Rejected { model, until } => {
+                    let Some(mut doc) = previous else {
+                        return Ok(false);
+                    };
+                    if sampled.is_some_and(|s| s > at) {
+                        return Ok(true);
+                    }
+                    if !doc.record_rejection(model, at, until) {
+                        return Ok(false);
+                    }
+                    doc.sampled_at = sampled;
+                    doc
+                }
+            };
+            // PostgreSQL 的时间列以微秒存储，每次合并都需要不同的版本
+            let version = base.map_or(at, |last| at.max(last + Duration::from_micros(1)));
+            if matches!(update, Observation::Full(_)) && version != at {
+                doc.sampled_at = Some(at);
+            }
+            let state = doc.account_state(version, version, account.auto_use_quota_credits());
+            let quota =
+                serde_json::to_value(&doc).map_err(|e| error(Kind::Internal).with_source(e))?;
+            let observation = QuotaObservation {
+                merge_base: Some(QuotaMergeBase { observed_at: base }),
+                quota_pause: None,
+                expected_connection: Some(gateway_core::account::UpstreamConnection::for_account(
+                    account,
+                )),
+                account_id: account.id().clone(),
+                expected_revision: account.revision(),
+                quota: OpaqueProviderData::new(
+                    quota
+                        .as_object()
+                        .cloned()
+                        .ok_or_else(|| error(Kind::Internal))?,
+                ),
+                plan_type: doc.plan_type(),
+                observed_at: version,
+                state,
+            };
+            if self
+                .accounts
+                .compare_and_swap_quota(observation)
+                .await
+                .map_err(unavailable)?
+                == QuotaWriteOutcome::Updated
+            {
+                return Ok(true);
+            }
+        }
+        Err(error(Kind::Conflict))
+    }
+
+    async fn upstream_result<T>(
+        &self,
+        account: &gateway_core::account::ProviderAccount,
+        result: Result<T, gateway_core::error::ProviderError>,
+    ) -> Result<T, ProviderAdminError> {
+        if let Err(failure) = &result {
+            super::super::record_account_failure(self.accounts.as_ref(), account, failure).await;
+        }
+        result.map_err(upstream)
     }
 
     pub(crate) async fn scheduling(
@@ -310,6 +393,14 @@ impl QuotaService {
     }
 
     async fn refresh_due_accounts(&self) -> Result<(), WorkerTaskError> {
+        if !self
+            .credentials
+            .background_refresh_enabled()
+            .await
+            .map_err(|e| WorkerTaskError::safe("读取 Antigravity 查询模式失败").with_source(e))?
+        {
+            return Ok(());
+        }
         let accounts = self
             .accounts
             .list_for_provider(&self.kind, false)

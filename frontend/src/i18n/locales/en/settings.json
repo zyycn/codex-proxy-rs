@@ -33,6 +33,19 @@
       "testHelp": "The preview tests this rule only",
       "testRule": "Test rule"
     },
+    "antigravityQueries": {
+      "description": "How account quotas and model catalogs are refreshed",
+      "title": "Account queries",
+      "mode": "Query mode",
+      "modeDescription": "Account information refresh policy",
+      "scheduled": "Scheduled refresh",
+      "manual": "No proactive queries",
+      "help": {
+        "initial": "Both modes fetch quotas and the model catalog when you add an OAuth account.",
+        "scheduled": "Quotas and the model catalog update in the background as needed. You can also refresh them manually.",
+        "manual": "After the initial check, quotas and the model catalog update only when you refresh them manually."
+      }
+    },
     "clientProfile": {
       "userAgent": "User agent",
       "clientIdentitySource": "Client identity source",

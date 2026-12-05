@@ -2,7 +2,7 @@
 
 use gateway_admin::model::provider_credentials::{
     AuthorizationCommitResult, AuthorizationMutationTarget, AuthorizationReceiptKey,
-    CredentialMutationResult,
+    CredentialChange, CredentialMutationResult,
 };
 use serde::{Deserialize, Serialize};
 
@@ -87,10 +87,10 @@ async fn commit_authorization_in_transaction(
     if let Some(result) = load_receipt(&mut **transaction, key).await? {
         return Ok(AuthorizationCommitResult {
             result,
-            newly_committed: false,
+            change: None,
         });
     }
-    let result = match (command.pending.target(), command.credential) {
+    let (result, change) = match (command.pending.target(), command.credential) {
         (
             AuthorizationMutationTarget::Create { .. },
             AuthorizationCredentialCommit::Create(credential),
@@ -120,7 +120,12 @@ async fn commit_authorization_in_transaction(
             let result = repository::import_provider_accounts_in_transaction(transaction, prepared)
                 .await
                 .map_err(|error| admin_store_error(ENTITY, error))?;
-            admin_adapter::authorization_import_result(result)?
+            let change = if result.created_ids.is_empty() {
+                CredentialChange::Updated
+            } else {
+                CredentialChange::Created
+            };
+            (admin_adapter::authorization_import_result(result)?, change)
         }
         (
             AuthorizationMutationTarget::Reauthorize { account_id },
@@ -145,7 +150,10 @@ async fn commit_authorization_in_transaction(
             )
             .await
             .map_err(|error| admin_store_error(ENTITY, error))?;
-            admin_adapter::rotation_result(result, account_id.clone())?
+            (
+                admin_adapter::rotation_result(result, account_id.clone())?,
+                CredentialChange::Updated,
+            )
         }
         _ => return Err(invalid_receipt()),
     };
@@ -163,7 +171,7 @@ async fn commit_authorization_in_transaction(
             .execute(&mut **transaction).await.map_err(|source| unavailable_receipt().with_source(source))?;
     Ok(AuthorizationCommitResult {
         result,
-        newly_committed: true,
+        change: Some(change),
     })
 }
 

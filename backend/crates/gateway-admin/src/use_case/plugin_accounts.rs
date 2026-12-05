@@ -19,6 +19,8 @@ use crate::{
     },
 };
 
+use crate::ports::provider::AccountFactsChange;
+
 use super::{
     map_provider_error, map_store_error, publish_credentials_and_observe_quota,
     required_credential, required_plugin_credential, validate_prepared_import,
@@ -218,7 +220,10 @@ impl PluginAccountAccess for DefaultPluginAccountAccess {
                     &self.accounts,
                     self.snapshot.as_ref(),
                     result.config_revision,
-                    std::slice::from_ref(&account_id),
+                    AccountFactsChange {
+                        ids: &result.credential_ids,
+                        created_ids: &result.created_ids,
+                    },
                     &context.request_id,
                 )
                 .await?;
@@ -263,7 +268,7 @@ impl PluginAccountAccess for DefaultPluginAccountAccess {
                     &self.accounts,
                     self.snapshot.as_ref(),
                     result.config_revision,
-                    std::slice::from_ref(&result.account_id),
+                    AccountFactsChange::updated(std::slice::from_ref(&result.account_id)),
                     &context.request_id,
                 )
                 .await?;

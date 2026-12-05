@@ -2,7 +2,7 @@
 
 use crate::transport::{
     Catalog,
-    account::{Credit, ModelQuota, QuotaGroup, QuotaSummary, Tier},
+    account::{AccountInfo, Credit, ModelQuota, QuotaGroup, QuotaSummary, Tier},
 };
 use chrono::{DateTime, Utc};
 use gateway_admin::model::provider_credentials::{
@@ -15,8 +15,12 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Document {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) sampled_at: Option<SystemTime>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) group_denials: BTreeMap<String, super::groups::GroupDenial>,
     pub(super) tier: Option<Tier>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) plan_description: Option<String>,
@@ -90,19 +94,71 @@ impl ModelQuota {
             .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
     }
 
-    fn current(&self, now: SystemTime) -> bool {
+    pub(super) fn current(&self, now: SystemTime) -> bool {
         self.reset_time
             .is_none_or(|reset| SystemTime::from(reset) > now)
+    }
+
+    fn exhaustion_deadline(&self, observed: SystemTime) -> Option<SystemTime> {
+        self.reset_time
+            .map(SystemTime::from)
+            .or_else(|| observed.checked_add(super::QUOTA_RETRY_FALLBACK))
+    }
+
+    fn valid_until(&self, observed: SystemTime) -> Option<SystemTime> {
+        let fresh_until = observed.checked_add(Duration::from_secs(600))?;
+        let until = if self.remaining() == Some(0.0) {
+            self.exhaustion_deadline(observed)
+        } else {
+            self.reset_time.map(SystemTime::from)
+        };
+        Some(until.map_or(fresh_until, |until| until.min(fresh_until)))
     }
 }
 
 impl Document {
+    pub(super) fn from_upstream(
+        info: AccountInfo,
+        catalog: &Catalog,
+        summary: QuotaSummary,
+    ) -> Result<Self, serde_json::Error> {
+        let (tier, plan_description) = match info.paid_tier {
+            Some(paid) => (Some(paid.tier), paid.description),
+            None => (info.current_tier, None),
+        };
+        Ok(Self {
+            sampled_at: None,
+            group_denials: BTreeMap::new(),
+            tier,
+            plan_description,
+            bucket_models: bucket_models(&summary, catalog),
+            summary,
+            models: catalog
+                .models
+                .iter()
+                .map(|(id, model)| {
+                    Ok((
+                        id.clone(),
+                        model.quota()?.unwrap_or(ModelQuota {
+                            remaining_fraction: None,
+                            reset_time: None,
+                        }),
+                    ))
+                })
+                .collect::<Result<_, serde_json::Error>>()?,
+        })
+    }
+
     fn credit(&self) -> Option<&Credit> {
         self.tier
             .as_ref()?
             .available_credits
             .iter()
             .find(|c| c.is_google_one())
+    }
+
+    pub(super) fn can_use_credits(&self, enabled: bool) -> bool {
+        enabled && self.credit().is_some_and(Credit::usable)
     }
 
     pub(super) fn access_with_credits(
@@ -113,6 +169,7 @@ impl Document {
     ) -> QuotaState {
         if enabled && state.is_exhausted() && self.credit().is_some_and(Credit::usable) {
             QuotaState::credits_only(observed, state.reset_at())
+                .with_exhaustion_deadline(state.exhaustion_deadline())
         } else {
             state
         }
@@ -124,12 +181,25 @@ impl Document {
         observed_at: SystemTime,
         now: SystemTime,
     ) -> Option<gateway_admin::ports::provider::ProviderPeerModelQuota> {
+        let sampled = self.sampled_at(observed_at);
+        if let Some(raw) = self.model_group_block(model, sampled, now, false) {
+            let credits = self.can_use_credits(use_credits);
+            let denial = credits
+                .then(|| self.model_group_block(model, sampled, now, true))
+                .flatten();
+            let block = denial.unwrap_or(raw);
+            return Some(gateway_admin::ports::provider::ProviderPeerModelQuota {
+                state: self.access_with_credits(
+                    block.state(observed_at),
+                    credits && denial.is_none(),
+                    observed_at,
+                ),
+                valid_until: block.until,
+            });
+        }
+        let observed_at = sampled;
         let quota = self.models.get(model)?;
-        let valid_until = observed_at.checked_add(Duration::from_secs(600))?;
-        let valid_until = quota
-            .reset_time
-            .map(SystemTime::from)
-            .map_or(valid_until, |reset| reset.min(valid_until));
+        let valid_until = quota.valid_until(observed_at)?;
         if observed_at > now || valid_until <= now {
             return None;
         }
@@ -139,6 +209,7 @@ impl Document {
                 observed_at,
                 quota.reset_time.map(SystemTime::from),
             )
+            .with_exhaustion_deadline(quota.exhaustion_deadline(observed_at))
         } else {
             QuotaState::allowed(observed_at)
         };
@@ -161,8 +232,8 @@ impl Document {
             .map(str::to_owned)
     }
 
-    pub(super) fn access(&self, now: SystemTime) -> QuotaState {
-        // 独立模型桶不能直接升级为整个账号耗尽，只有全部已知模型都明确耗尽才阻断账号
+    pub(super) fn ungrouped_account_state(&self, now: SystemTime) -> QuotaState {
+        // 上游没有分组时，只能根据目录中所有模型的额度决定整号状态
         if self
             .models
             .values()
@@ -183,6 +254,12 @@ impl Document {
                     .filter_map(|q| q.reset_time.map(SystemTime::from))
                     .min(),
             )
+            .with_exhaustion_deadline(
+                self.models
+                    .values()
+                    .filter_map(|q| q.exhaustion_deadline(now))
+                    .min(),
+            )
         } else {
             QuotaState::observed_unknown(now)
         }
@@ -195,11 +272,17 @@ impl Document {
         observed: SystemTime,
         now: SystemTime,
     ) -> (bool, Option<AccountQuotaSignals>) {
-        // 过时或已过重置点的百分比交回上游判定，避免旧快照永久挡住可用模型
-        if now.duration_since(observed).unwrap_or_default() > Duration::from_secs(600) {
-            return (false, None);
+        let observed = self.sampled_at(observed);
+        if self
+            .model_group_block(model, observed, now, self.can_use_credits(use_credits))
+            .is_some()
+        {
+            return (true, None);
         }
-        let Some(quota) = self.models.get(model).filter(|q| q.current(now)) else {
+        // 过时或已过重置点的百分比交回上游判定，避免旧快照永久挡住可用模型
+        let Some(quota) = self.models.get(model).filter(|q| {
+            observed <= now && q.valid_until(observed).is_some_and(|until| now < until)
+        }) else {
             return (false, None);
         };
         let remaining = quota.remaining();
@@ -214,6 +297,7 @@ impl Document {
     }
 
     pub(super) fn project(&self, observed: SystemTime) -> ProviderQuota {
+        let now = SystemTime::now();
         let mut windows = Vec::new();
         for group in &self.summary.groups {
             let group_id = group.buckets.first().map(|b| {
@@ -258,10 +342,12 @@ impl Document {
                 unlimited: false,
                 balance: credit.balance().map(|v| v.to_string()),
             }),
-            limit_reached: self.access(observed).is_exhausted(),
+            limit_reached: self
+                .account_state(observed, now, false)
+                .is_exhausted_at(now),
             plan_type: self.plan_type(),
             plan_type_display: self.plan_display().map(str::to_owned),
-            observed_at: Some(DateTime::<Utc>::from(observed)),
+            observed_at: Some(DateTime::<Utc>::from(self.sampled_at(observed))),
             windows,
             ..Default::default()
         }

@@ -58,7 +58,8 @@ pub(crate) async fn load_admin_account_page(
                     when not a.enabled then 'disabled'
                     when a.credential_state <> 'ready'
                       or a.access_token_expires_at <= $2 then 'error'
-                    when a.quota_access_state = 'exhausted' then 'quota_exhausted'
+                    when a.quota_access_state = 'exhausted'
+                      and (a.quota_exhaustion_deadline is null or a.quota_exhaustion_deadline > $2) then 'quota_exhausted'
                     when a.id = any($1::text[]) or exists (
                       select 1 from unnest($13::text[], $14::bigint[]) as limits(account_id, revision)
                        where limits.account_id = a.id and limits.revision = a.credential_revision
@@ -116,7 +117,7 @@ pub(crate) async fn load_admin_account_page(
                 a.credential_revision, a.has_refresh_token, a.access_token_expires_at,
                 a.next_refresh_at, a.enabled, a.quota_settings, a.quota_paused, a.auto_use_quota_credits, a.concurrency_limit, a.weight, a.model_access_json,
                 a.credential_state, a.quota_access_state, a.quota_evidence,
-                a.quota_observed_at, a.quota_access_observed_at, a.quota_reset_at, a.quota_limit_window_minutes, a.last_error_reason,
+                a.quota_observed_at, a.quota_access_observed_at, a.quota_reset_at, a.quota_exhaustion_deadline, a.quota_limit_window_minutes, a.last_error_reason,
                 a.last_error_message, a.credential_observed_at, a.created_at, a.updated_at,
                 filtered_total.filtered_total,
                 global_summary.summary_total, global_summary.summary_normal,

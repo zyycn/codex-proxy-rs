@@ -1,5 +1,6 @@
 //! 真实 Provider 的 API Key 目录、原生转发、状态隔离和取消合同
 
+use crate::credential::catalog::CatalogQuery;
 use crate::support::{Fixture, context, request};
 use futures::{StreamExt, TryStreamExt};
 use gateway_core::{
@@ -182,7 +183,21 @@ async fn model_pages_preserve_native_metadata_and_filter_operation_support() {
         .account
         .id()
         .clone();
-    let models = fixture.catalog.account_models(&id, true).await.unwrap();
+    fixture
+        .store
+        .background_refresh
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    *fixture.store.primary().catalog.lock().unwrap() = None;
+    fixture
+        .catalog
+        .reconcile(&gateway_core::lifecycle::CancellationToken::new())
+        .await
+        .unwrap();
+    let models = fixture
+        .catalog
+        .account_models(&id, CatalogQuery::Read)
+        .await
+        .unwrap();
     assert_eq!(models.models.len(), 2);
     let catalog = fixture
         .catalog

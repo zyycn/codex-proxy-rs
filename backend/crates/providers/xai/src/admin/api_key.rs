@@ -124,6 +124,7 @@ pub(super) fn prepare_rotation(
             email: None,
             plan_type: None,
             preserve_profile: true,
+            preserve_catalog_etag: None,
             preserve_credential_state,
             preserve_access_token_expiry: false,
             provider_material: ProviderDocument::new(

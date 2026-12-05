@@ -78,6 +78,8 @@ impl fmt::Debug for ImportCredentials {
 /// 批量导入提交结果
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CredentialImportResult {
+    /// 本次事务首次创建的账号，同身份重新导入沿用已有账号
+    pub created_ids: std::collections::BTreeSet<ProviderAccountId>,
     pub config_revision: Revision,
     pub credential_ids: Vec<ProviderAccountId>,
 }
@@ -540,10 +542,18 @@ impl fmt::Debug for AuthorizationReceiptKey {
     }
 }
 
+/// 凭据事务对账号的实际影响，同身份授权可以更新既有账号
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredentialChange {
+    Created,
+    Updated,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthorizationCommitResult {
     pub result: CredentialMutationResult,
-    pub newly_committed: bool,
+    /// 重放已提交回执时没有新的账号变更
+    pub change: Option<CredentialChange>,
 }
 
 /// OAuth 准备结果拆解后的 Store 命令与两个结算 guard
@@ -698,6 +708,8 @@ pub struct PreparedCredentialRotationFacts {
     pub plan_type: Option<String>,
     /// Token 刷新保留提交时的资料，不以准备阶段的副本覆盖新套餐
     pub preserve_profile: bool,
+    /// 已核实同一身份续期时，允许把匹配此标识的目录续接至新凭据版本
+    pub preserve_catalog_etag: Option<String>,
     /// 凭据或连接配置更新保留提交时的健康状态与错误事实
     pub preserve_credential_state: bool,
     pub preserve_access_token_expiry: bool,
@@ -726,6 +738,12 @@ impl PreparedCredentialRotation {
     #[must_use]
     pub fn preserving_credential_state(mut self) -> Self {
         self.facts.preserve_credential_state = true;
+        self
+    }
+
+    #[must_use]
+    pub fn preserving_catalog(mut self, etag: String) -> Self {
+        self.facts.preserve_catalog_etag = Some(etag);
         self
     }
 

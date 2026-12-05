@@ -1,11 +1,13 @@
 //! 管理端账号操作与客户端画像的适配入口
 
+use crate::credential::catalog::CatalogQuery;
 use crate::credential::catalog::CatalogService;
 use crate::{
     credential::{AuthorizationService, CredentialService, oauth::error},
     profile::ReleaseService,
 };
 use async_trait::async_trait;
+use gateway_admin::ports::provider::AccountFactsChange;
 use gateway_admin::{
     model::{
         observability::{CalculatedBillingBreakdown, DashboardWireProfile, ProviderBillingInput},
@@ -108,10 +110,16 @@ impl ProviderAdmin for AntigravityAdmin {
     async fn account_unavailable(&self, _: &ProviderAccountId) {
         self.catalog.invalidate();
     }
-    async fn account_facts_changed(&self, ids: &[ProviderAccountId]) {
+    async fn background_quota_refresh_enabled(&self) -> Result<bool, ProviderAdminError> {
+        self.credentials.background_refresh_enabled().await
+    }
+    async fn account_facts_changed(&self, change: AccountFactsChange<'_>) {
         self.catalog.invalidate();
-        for id in ids {
-            let _ = self.catalog.account_models(id, false).await;
+        for id in change.ids {
+            let _ = self
+                .catalog
+                .account_changed(id, change.created_ids.contains(id))
+                .await;
         }
     }
     fn dashboard_wire_profile(&self) -> Option<DashboardWireProfile> {
@@ -192,7 +200,12 @@ impl ProviderAdmin for AntigravityAdmin {
         id: &ProviderAccountId,
         refresh: bool,
     ) -> Result<ProviderModels, ProviderAdminError> {
-        self.catalog.account_models(id, refresh).await
+        let query = if refresh {
+            CatalogQuery::Refresh
+        } else {
+            CatalogQuery::Read
+        };
+        self.catalog.account_models(id, query).await
     }
     async fn account_configuration(
         &self,

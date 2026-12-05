@@ -189,6 +189,7 @@ pub struct PrivacyPreviewResult {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeSettings {
+    pub antigravity_background_refresh: bool,
     pub openai_websocket_pool: OpenAiWebSocketPoolSettings,
     pub openai_request_settings: OpenAiRequestSettings,
     pub codex_privacy_policy: CodexPrivacyPolicy,
@@ -232,6 +233,7 @@ pub struct RuntimeSettings {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReplaceRuntimeSettings {
+    pub antigravity_background_refresh: bool,
     pub openai_websocket_pool: OpenAiWebSocketPoolSettings,
     pub openai_request_settings: OpenAiRequestSettings,
     pub codex_privacy_policy: CodexPrivacyPolicy,
@@ -453,6 +455,7 @@ impl Operation for PreviewClientProfile {
 impl From<RuntimeSettings> for ReplaceRuntimeSettings {
     fn from(settings: RuntimeSettings) -> Self {
         Self {
+            antigravity_background_refresh: settings.antigravity_background_refresh,
             openai_websocket_pool: settings.openai_websocket_pool,
             openai_request_settings: settings.openai_request_settings,
             codex_privacy_policy: settings.codex_privacy_policy,

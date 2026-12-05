@@ -38,33 +38,48 @@ impl AntigravityProvider {
             return error;
         }
         crate::credential::record_account_failure(self.accounts.as_ref(), account, &error).await;
-        let feedback = async {
-            match error.kind() {
-                Kind::RateLimited | Kind::QuotaExhausted | Kind::UpstreamCapacityUnavailable => {
-                    if let Some(until) = error
-                        .retry_after()
-                        .and_then(|delay| SystemTime::now().checked_add(delay))
-                    {
-                        self.cooldowns
-                            .put_scoped_if_later(ProviderScopedCooldown::new(
-                                account.id().clone(),
-                                account.revision(),
-                                ProviderCooldownScope::upstream_model(model.clone()),
-                                until,
-                            ))
-                            .await
-                            .map_err(|_| ())?;
-                    }
-                }
-                _ => {}
-            }
-            Ok::<(), ()>(())
-        };
         if !matches!(
-            tokio::time::timeout(Duration::from_millis(100), feedback).await,
-            Ok(Ok(()))
+            error.kind(),
+            Kind::RateLimited | Kind::QuotaExhausted | Kind::UpstreamCapacityUnavailable
         ) {
-            tracing::warn!("Antigravity 失败反馈未能写入共享状态");
+            return error;
+        }
+        let grouped =
+            error.kind() == Kind::QuotaExhausted && account.authentication_kind() == "oauth";
+        let now = SystemTime::now();
+        let Some(until) = error
+            .retry_after()
+            .or_else(|| grouped.then_some(crate::credential::quota::QUOTA_RETRY_FALLBACK))
+            .and_then(|delay| now.checked_add(delay))
+        else {
+            return error;
+        };
+        if grouped {
+            match tokio::time::timeout(
+                Duration::from_secs(1),
+                self.quota
+                    .record_group_rejection(account, model.as_str(), now, until),
+            )
+            .await
+            {
+                Ok(Ok(true)) => return error,
+                Ok(Ok(false)) => {}
+                _ => tracing::warn!("Antigravity 额度组反馈未能保存，按目标模型冷却"),
+            }
+        }
+        let write = self
+            .cooldowns
+            .put_scoped_if_later(ProviderScopedCooldown::new(
+                account.id().clone(),
+                account.revision(),
+                ProviderCooldownScope::upstream_model(model.clone()),
+                until,
+            ));
+        if !matches!(
+            tokio::time::timeout(Duration::from_millis(100), write).await,
+            Ok(Ok(_))
+        ) {
+            tracing::warn!("Antigravity 模型冷却未能写入共享状态");
         }
         error
     }

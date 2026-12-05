@@ -16,6 +16,7 @@ async fn connection_changes_reject_in_flight_quota_writes() {
         let id = ProviderAccountId::new("acct_peer").unwrap();
         let current = repository.get_account(&id).await.unwrap().unwrap();
         let observation = QuotaObservation {
+            merge_base: None,
             quota_pause: None,
             expected_connection: Some(UpstreamConnection::for_account(&current)),
             account_id: id.clone(),
@@ -66,6 +67,7 @@ async fn large_quota_uses_shared_snapshot_and_cannot_reappear_after_revocation()
     let current = repository.get_account(&id).await.unwrap().unwrap();
     let now = SystemTime::now();
     let observation = QuotaObservation {
+        merge_base: None,
         quota_pause: None,
         expected_connection: Some(UpstreamConnection::for_account(&current)),
         account_id: id.clone(),
@@ -158,10 +160,10 @@ async fn quota_merge_can_only_replace_the_snapshot_it_read() {
     let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
     let later = start + Duration::from_secs(1);
     let observed = |base, observed_at, paused| QuotaObservation {
+        merge_base: Some(QuotaMergeBase { observed_at: base }),
         quota_pause: Some(QuotaPauseDecision {
             limits: limits.clone(),
             paused,
-            merge_base: Some(QuotaMergeBase { observed_at: base }),
         }),
         expected_connection: None,
         account_id: id.clone(),
@@ -223,6 +225,7 @@ async fn snapshot_commit_preserves_newer_quota_failure() {
     let id = ProviderAccountId::new("acct_peer").unwrap();
     let current = repository.get_account(&id).await.unwrap().unwrap();
     let now = SystemTime::now();
+    let deadline = SystemTime::UNIX_EPOCH + Duration::from_secs(4_000_000_000);
     repository
         .apply_quota_access(QuotaAccessChange {
             account_id: id.clone(),
@@ -232,11 +235,13 @@ async fn snapshot_commit_preserves_newer_quota_failure() {
                 now + Duration::from_secs(1),
                 None,
             )
-            .with_limit_window_minutes(Some(10080)),
+            .with_limit_window_minutes(Some(10080))
+            .with_exhaustion_deadline(Some(deadline)),
         })
         .await
         .unwrap();
     let observation = QuotaObservation {
+        merge_base: None,
         quota_pause: None,
         expected_connection: Some(UpstreamConnection::for_account(&current)),
         account_id: id.clone(),
@@ -255,6 +260,7 @@ async fn snapshot_commit_preserves_newer_quota_failure() {
     );
     let account = repository.get_account(&id).await.unwrap().unwrap();
     assert!(account.quota().is_exhausted());
+    assert_eq!(account.quota().exhaustion_deadline(), Some(deadline));
     assert_eq!(account.quota().limit_window_minutes(), Some(10080));
     let persisted = repository
         .get_quotas(std::slice::from_ref(&id))
@@ -307,6 +313,7 @@ async fn managed_proxy_changes_clear_snapshots_and_reject_old_connections() {
     for change in ["url", "disabled"] {
         let current = repository.get_account(&id).await.unwrap().unwrap();
         let observation = QuotaObservation {
+            merge_base: None,
             quota_pause: None,
             expected_connection: Some(UpstreamConnection::for_account(&current)),
             account_id: id.clone(),
@@ -375,6 +382,7 @@ async fn managed_proxy_changes_clear_snapshots_and_reject_old_connections() {
     // 模拟代理更新持有账号锁，额度查询已经开始但必须等待提交的交错
     let current = repository.get_account(&id).await.unwrap().unwrap();
     let observation = QuotaObservation {
+        merge_base: None,
         quota_pause: None,
         expected_connection: Some(UpstreamConnection::for_account(&current)),
         account_id: id.clone(),
@@ -418,4 +426,69 @@ async fn managed_proxy_changes_clear_snapshots_and_reject_old_connections() {
     assert_eq!(writer.await.unwrap(), QuotaWriteOutcome::Conflict);
     assert!(repository.get_quotas(&[id]).await.unwrap().is_empty());
     database.close().await;
+}
+
+#[tokio::test]
+async fn concurrent_quota_merges_require_the_current_document_even_without_pause_settings() {
+    use gateway_core::account::QuotaMergeBase;
+    let Some(db) = TestDatabase::create("quota_merge_concurrency").await else {
+        return;
+    };
+    let repo = PgProviderAccountRepository::new(db.pool.clone());
+    repo.insert_provider_account(account("acct_peer", "fixture"))
+        .await
+        .unwrap();
+    let id = ProviderAccountId::new("acct_peer").unwrap();
+    let current = repo.get_account(&id).await.unwrap().unwrap();
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(2_000_000_000);
+    let observation = |base, at, value| QuotaObservation {
+        merge_base: Some(QuotaMergeBase { observed_at: base }),
+        quota_pause: None,
+        expected_connection: Some(UpstreamConnection::for_account(&current)),
+        account_id: id.clone(),
+        expected_revision: current.revision(),
+        observed_at: at,
+        quota: OpaqueProviderData::new(json!({"groups":value}).as_object().unwrap().clone()),
+        plan_type: None,
+        state: QuotaState::allowed(at),
+    };
+    assert_eq!(
+        repo.compare_and_swap_quota(observation(None, now, 0))
+            .await
+            .unwrap(),
+        QuotaWriteOutcome::Updated
+    );
+    assert_eq!(
+        repo.compare_and_swap_quota(observation(Some(now), now, 3))
+            .await
+            .unwrap(),
+        QuotaWriteOutcome::Conflict
+    );
+    let later = now + Duration::from_micros(1);
+    let (a, b) = tokio::join!(
+        repo.compare_and_swap_quota(observation(Some(now), later, 1)),
+        repo.compare_and_swap_quota(observation(Some(now), later, 2))
+    );
+    assert!(matches!(
+        (a.unwrap(), b.unwrap()),
+        (QuotaWriteOutcome::Updated, QuotaWriteOutcome::Conflict)
+            | (QuotaWriteOutcome::Conflict, QuotaWriteOutcome::Updated)
+    ));
+    assert_eq!(
+        repo.compare_and_swap_quota(observation(
+            Some(later),
+            later + Duration::from_micros(1),
+            3
+        ))
+        .await
+        .unwrap(),
+        QuotaWriteOutcome::Updated
+    );
+    assert_eq!(
+        repo.get_quotas(&[id]).await.unwrap()[0]
+            .quota
+            .expose_to_provider()["groups"],
+        3
+    );
+    db.close().await;
 }

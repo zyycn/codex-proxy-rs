@@ -1,5 +1,6 @@
 //! 真实分组额度投影、模型独立调度与迟到观测隔离
 
+use crate::credential::catalog::CatalogQuery;
 use crate::support::Fixture;
 use gateway_core::{
     account::{CredentialRevision, CredentialState, ProviderAccount, QuotaState},
@@ -81,6 +82,359 @@ async fn window_usage_requires_every_named_member_to_resolve_in_the_observed_cat
             assert_eq!(observed.local_usage_attribution, attribution);
         }
     }
+}
+
+async fn two_groups(server: &MockServer, delay: Duration) {
+    Mock::given(path("/v1internal:loadCodeAssist"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"cloudaicompanionProject":"p"})),
+        )
+        .mount(server)
+        .await;
+    Mock::given(path("/v1internal:fetchAvailableModels"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"models":{
+            "fixture-model":{"displayName":"Gemini Neon"},
+            "neon-low":{"displayName":"Gemini Neon (Low)"},
+            "claude":{"displayName":"Claude"}
+        }})))
+        .mount(server)
+        .await;
+    let groups = [("g", "Gemini Neon"), ("c", "Claude")].map(|(id, model)| {
+        json!({
+            "displayName":id, "description":format!("Models within this group: {model}"),
+            "buckets":(["5h","weekly"].map(|period| json!({"bucketId":format!("{id}-{period}"),
+                "displayName":period,"window":period,"remainingFraction":0.8})))
+        })
+    });
+    Mock::given(path("/v1internal:retrieveUserQuotaSummary"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(delay)
+                .set_body_json(json!({"groups":groups})),
+        )
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn real_quota_rejection_blocks_siblings_and_all_groups_exhaust_the_account() {
+    use gateway_core::{
+        account::QuotaAccessState, engine::provider::Provider, error::ProviderErrorKind,
+    };
+    let server = MockServer::start().await;
+    two_groups(&server, Duration::ZERO).await;
+    let f = Fixture::new(&server.uri());
+    f.store
+        .background_refresh
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let account = f.store.primary().loaded.lock().unwrap().account.clone();
+    f.quota.refresh(account.id()).await.unwrap();
+    let first = f.quota.read(account.id()).await.unwrap().observed_at;
+    Mock::given(path("/v1internal:generateContent"))
+        .respond_with(ResponseTemplate::new(429).set_body_json(json!({"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"QUOTA_EXHAUSTED"}]}})))
+        .expect(1).mount(&server).await;
+    use futures::TryStreamExt;
+    let result = f
+        .provider
+        .clone()
+        .execute(
+            crate::support::request(false),
+            crate::support::context(
+                crate::profile::Selection::default()
+                    .resolve("2.34.0", None)
+                    .frozen(),
+                CancellationToken::new(),
+            ),
+        )
+        .await;
+    let error = result.unwrap().try_collect::<Vec<_>>().await.unwrap_err();
+    assert_eq!(error.kind(), ProviderErrorKind::QuotaExhausted);
+    for (model, exhausted) in [
+        ("fixture-model", true),
+        ("neon-low", true),
+        ("claude", false),
+    ] {
+        assert_eq!(
+            f.quota
+                .scheduling(std::slice::from_ref(&account), model)
+                .await
+                .unwrap()[account.id()]
+            .exhausted,
+            exhausted,
+            "{model}"
+        );
+    }
+    let facts = f
+        .quota
+        .peer_model_facts(&[crate::support::account_record()])
+        .await
+        .unwrap();
+    assert_eq!(
+        facts[account.id().as_str()].models["neon-low"]
+            .unwrap()
+            .state
+            .access(),
+        QuotaAccessState::Exhausted
+    );
+    assert_eq!(
+        f.store
+            .primary()
+            .quota
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .state
+            .access(),
+        QuotaAccessState::Allowed
+    );
+    let now = SystemTime::now();
+    let until = now + Duration::from_secs(90);
+    assert!(
+        !f.quota
+            .record_group_rejection(&account, "unknown", now, until)
+            .await
+            .unwrap()
+    );
+    assert!(
+        f.quota
+            .record_group_rejection(&account, "claude", now, until)
+            .await
+            .unwrap()
+    );
+    let state = f
+        .store
+        .primary()
+        .quota
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .state;
+    assert!(state.is_exhausted_at(now));
+    assert!(!state.is_exhausted_at(until));
+    assert_eq!(state.exhaustion_deadline(), Some(until));
+    let view = f.quota.read(account.id()).await.unwrap();
+    assert!(view.limit_reached);
+    assert_eq!(view.observed_at, first);
+    assert!(
+        view.windows
+            .iter()
+            .all(|w| w.used_percent.is_some_and(|v| (v - 20.0).abs() < 0.01))
+    );
+    assert_eq!(server.received_requests().await.unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn an_exhausted_window_blocks_its_group_until_every_empty_window_resets() {
+    let server = MockServer::start().await;
+    two_groups(&server, Duration::ZERO).await;
+    let f = Fixture::new(&server.uri());
+    let account = f.store.primary().loaded.lock().unwrap().account.clone();
+    let now = SystemTime::now();
+    let at = |seconds| chrono::DateTime::<chrono::Utc>::from(now + Duration::from_secs(seconds));
+    let bucket = |id: &str, window: &str, fraction, seconds| json!({"bucketId":format!("{id}-{window}"),"displayName":window,"window":window,"remainingFraction":fraction,"resetTime":at(seconds)});
+    let groups = json!({"groups":[
+        {"displayName":"Gemini","description":"Models within this group: Gemini Neon","buckets":[bucket("g","5h",0.0,80),bucket("g","weekly",0.0,240)]},
+        {"displayName":"Claude","description":"Models within this group: Claude","buckets":[bucket("c","5h",0.9,50),bucket("c","weekly",0.0,120)]}
+    ]});
+    Mock::given(path("/v1internal:retrieveUserQuotaSummary"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(groups))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    f.quota.refresh(account.id()).await.unwrap();
+    let facts = f
+        .quota
+        .peer_model_facts(&[crate::support::account_record()])
+        .await
+        .unwrap();
+    let models = &facts[account.id().as_str()].models;
+    for (model, seconds) in [("fixture-model", 240), ("neon-low", 240), ("claude", 120)] {
+        let block = models[model].unwrap();
+        assert!(block.state.is_exhausted_at(now));
+        assert_eq!(block.valid_until, SystemTime::from(at(seconds)));
+    }
+    let state = f
+        .store
+        .primary()
+        .quota
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .state;
+    assert_eq!(state.exhaustion_deadline(), Some(SystemTime::from(at(120))));
+    assert_eq!(state.reset_at(), state.exhaustion_deadline());
+}
+
+#[tokio::test]
+async fn a_model_listed_in_two_groups_cannot_exhaust_either_group() {
+    let server = MockServer::start().await;
+    upstream(&server, json!(0.0), Duration::ZERO).await;
+    let groups=["Gemini","Gemini, Claude"].map(|names| json!({"displayName":names,
+        "description":format!("Models within this group: {names}"),
+        "buckets":[{"bucketId":names,"displayName":"Weekly","window":"weekly","remainingFraction":0.8}]
+    }));
+    Mock::given(path("/v1internal:retrieveUserQuotaSummary"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"groups":groups})))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let f = Fixture::new(&server.uri());
+    let account = f.store.primary().loaded.lock().unwrap().account.clone();
+    f.quota.refresh(account.id()).await.unwrap();
+    let at = SystemTime::now();
+    assert!(
+        !f.quota
+            .record_group_rejection(&account, "fixture-model", at, at + Duration::from_secs(60))
+            .await
+            .unwrap()
+    );
+    assert!(!f.quota.read(account.id()).await.unwrap().limit_reached);
+    for (model, blocked) in [("fixture-model", true), ("other-model", false)] {
+        assert_eq!(
+            f.quota
+                .scheduling(std::slice::from_ref(&account), model)
+                .await
+                .unwrap()[account.id()]
+            .exhausted,
+            blocked
+        );
+    }
+}
+
+#[tokio::test]
+async fn in_flight_quota_query_keeps_newer_rejections_until_a_later_query() {
+    let server = MockServer::start().await;
+    two_groups(&server, Duration::ZERO).await;
+    let f = Fixture::new(&server.uri());
+    let account = f.store.primary().loaded.lock().unwrap().account.clone();
+    f.quota.refresh(account.id()).await.unwrap();
+    server.reset().await;
+    two_groups(&server, Duration::from_millis(150)).await;
+    let id = account.id().clone();
+    let service = f.quota.clone();
+    let pending = tokio::spawn(async move { service.refresh(&id).await });
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.url.path() == "/v1internal:retrieveUserQuotaSummary")
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let at = SystemTime::now();
+    let until = at + Duration::from_secs(300);
+    let (a, b) = tokio::join!(
+        f.quota
+            .record_group_rejection(&account, "neon-low", at, until),
+        f.quota
+            .record_group_rejection(&account, "claude", at, until)
+    );
+    assert!(a.unwrap() && b.unwrap());
+    pending.await.unwrap().unwrap();
+    assert!(f.quota.read(account.id()).await.unwrap().limit_reached);
+    f.quota.refresh(account.id()).await.unwrap();
+    assert!(!f.quota.read(account.id()).await.unwrap().limit_reached);
+    assert!(
+        !f.quota
+            .scheduling(std::slice::from_ref(&account), "neon-low")
+            .await
+            .unwrap()[account.id()]
+        .exhausted
+    );
+}
+
+#[tokio::test]
+async fn passive_queries_allow_initial_and_explicit_observations() {
+    let server = MockServer::start().await;
+    upstream(&server, json!(0.5), Duration::ZERO).await;
+    let f = Fixture::new(&server.uri());
+    f.store
+        .background_refresh
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let account = f.store.primary();
+    *account.catalog.lock().unwrap() = None;
+    let current = account.loaded.lock().unwrap().account.clone();
+    let id = current.id();
+    let cancel = CancellationToken::new();
+    f.catalog.reconcile(&cancel).await.unwrap();
+    f.quota.reconcile(&cancel).await.unwrap();
+    assert!(
+        f.catalog
+            .account_models(id, CatalogQuery::Read)
+            .await
+            .unwrap()
+            .models
+            .is_empty()
+    );
+    assert!(server.received_requests().await.unwrap().is_empty());
+
+    f.catalog.account_changed(id, true).await.unwrap();
+    f.quota.refresh(id).await.unwrap();
+    assert!(
+        !f.catalog
+            .account_models(id, CatalogQuery::Read)
+            .await
+            .unwrap()
+            .models
+            .is_empty()
+    );
+    let requests = server.received_requests().await.unwrap();
+    let first = requests.len();
+    for path in [
+        "/v1internal:loadCodeAssist",
+        "/v1internal:fetchAvailableModels",
+        "/v1internal:retrieveUserQuotaSummary",
+    ] {
+        assert_eq!(
+            requests.iter().filter(|r| r.url.path() == path).count(),
+            1,
+            "{path}"
+        );
+    }
+    let stale = SystemTime::now() - Duration::from_secs(7200);
+    account.quota.lock().unwrap().as_mut().unwrap().observed_at = stale;
+    account
+        .catalog
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .0
+        .observed_at = stale;
+    *account.last_generation.lock().unwrap() = Some(SystemTime::now());
+    f.catalog.reconcile(&cancel).await.unwrap();
+    f.quota.reconcile(&cancel).await.unwrap();
+    assert_eq!(server.received_requests().await.unwrap().len(), first);
+    assert!(
+        !f.catalog
+            .account_models(id, CatalogQuery::Refresh)
+            .await
+            .unwrap()
+            .models
+            .is_empty()
+    );
+    f.quota.refresh(id).await.unwrap();
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|r| r.url.path() == "/v1internal:retrieveUserQuotaSummary")
+            .count(),
+        2
+    );
+    assert!(
+        requests[first..]
+            .iter()
+            .any(|r| r.url.path() == "/v1internal:fetchAvailableModels")
+    );
 }
 
 #[tokio::test]
@@ -175,7 +529,10 @@ async fn quota_and_catalog_refresh_use_current_global_identity() {
         ));
         let before = server.received_requests().await.unwrap().len();
         f.quota.refresh(account.id()).await.unwrap();
-        f.catalog.account_models(account.id(), true).await.unwrap();
+        f.catalog
+            .account_models(account.id(), CatalogQuery::Refresh)
+            .await
+            .unwrap();
         let requests = server.received_requests().await.unwrap();
         assert_eq!(requests.len() - before, 5);
         for request in &requests[before..] {
@@ -190,7 +547,12 @@ async fn quota_and_catalog_refresh_use_current_global_identity() {
     *f.store.request_profile.lock().unwrap() =
         Some(crate::profile::object(json!({"client":"unsupported"})));
     assert!(f.quota.refresh(account.id()).await.is_err());
-    assert!(f.catalog.account_models(account.id(), true).await.is_err());
+    assert!(
+        f.catalog
+            .account_models(account.id(), CatalogQuery::Refresh)
+            .await
+            .is_err()
+    );
     assert_eq!(server.received_requests().await.unwrap().len(), 10);
 }
 
@@ -331,6 +693,39 @@ async fn unknown_quota_preserves_only_observed_windows_without_inventing_percent
             .unwrap()[account.id()]
         .exhausted
     );
+}
+
+#[tokio::test]
+async fn failed_quota_observation_preserves_the_first_model_catalog() {
+    for remaining in [json!(0.5), json!("invalid")] {
+        let server = MockServer::start().await;
+        upstream(&server, remaining.clone(), Duration::ZERO).await;
+        if remaining.is_number() {
+            Mock::given(path("/v1internal:retrieveUserQuotaSummary"))
+                .respond_with(ResponseTemplate::new(500))
+                .with_priority(1)
+                .mount(&server)
+                .await;
+        }
+        let f = Fixture::new(&server.uri());
+        f.store
+            .background_refresh
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let account = f.store.primary();
+        *account.catalog.lock().unwrap() = None;
+        let id = account.loaded.lock().unwrap().account.id().clone();
+        f.catalog.account_changed(&id, true).await.unwrap();
+        assert!(f.quota.refresh(&id).await.is_err());
+        assert!(account.quota.lock().unwrap().is_none());
+        assert!(
+            !f.catalog
+                .account_models(&id, CatalogQuery::Read)
+                .await
+                .unwrap()
+                .models
+                .is_empty()
+        );
+    }
 }
 
 #[tokio::test]
@@ -486,6 +881,87 @@ async fn peer_model_facts_keep_membership_quota_and_revision_separate() {
 }
 
 #[tokio::test]
+async fn exhausted_model_without_reset_releases_scheduling_and_peer_facts_at_five_minutes() {
+    for other_reset in [None, Some(90), Some(1200)] {
+        let server = MockServer::start().await;
+        let f = Fixture::new(&server.uri());
+        let account = f.store.primary().loaded.lock().unwrap().account.clone();
+        let peer = crate::support::account_record();
+        Mock::given(path("/v1internal:loadCodeAssist"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"cloudaicompanionProject":"fixture-project"})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(path("/v1internal:retrieveUserQuotaSummary"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"groups":[]})))
+            .mount(&server)
+            .await;
+        let known = other_reset.map(|secs| SystemTime::now() + Duration::from_secs(secs));
+        let models = json!({"models":{
+            "fixture-model":{"displayName":"Gemini","quotaInfo":{"remainingFraction":0}},
+            "other-model":{"displayName":"Claude","quotaInfo":{"remainingFraction":0,"resetTime":known.map(chrono::DateTime::<chrono::Utc>::from)}}
+        }});
+        Mock::given(path("/v1internal:fetchAvailableModels"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(models))
+            .mount(&server)
+            .await;
+        f.quota.refresh(account.id()).await.unwrap();
+        let (state, observed) = {
+            let q = f.store.primary().quota.lock().unwrap();
+            let q = q.as_ref().unwrap();
+            (q.state, q.observed_at)
+        };
+        let fallback = observed + Duration::from_secs(300);
+        let deadline = known.map_or(fallback, |t| t.min(fallback));
+        assert_eq!(state.reset_at(), known);
+        assert_eq!(state.exhaustion_deadline(), Some(deadline));
+        assert!(state.is_exhausted_at(deadline - Duration::from_nanos(1)));
+        assert!(!state.is_exhausted_at(deadline));
+        let facts = f
+            .quota
+            .peer_model_facts(std::slice::from_ref(&peer))
+            .await
+            .unwrap();
+        let first = facts[&peer.id].models["fixture-model"].unwrap();
+        assert_eq!(first.valid_until, fallback);
+        assert_eq!(first.state.reset_at(), None);
+        assert_eq!(first.state.exhaustion_deadline(), Some(fallback));
+        let second = facts[&peer.id].models["other-model"].unwrap();
+        assert_eq!(
+            second.valid_until,
+            known
+                .unwrap_or(fallback)
+                .min(observed + Duration::from_secs(600))
+        );
+        for (age, blocked) in [(299, true), (300, false)] {
+            f.store
+                .primary()
+                .quota
+                .lock()
+                .unwrap()
+                .as_mut()
+                .unwrap()
+                .observed_at = SystemTime::now() - Duration::from_secs(age);
+            let schedule = f
+                .quota
+                .scheduling(std::slice::from_ref(&account), "fixture-model")
+                .await
+                .unwrap();
+            assert_eq!(schedule[account.id()].exhausted, blocked);
+            assert_eq!(schedule[account.id()].signals.is_some(), blocked);
+            let peers = f
+                .quota
+                .peer_model_facts(std::slice::from_ref(&peer))
+                .await
+                .unwrap();
+            assert_eq!(peers[&peer.id].models["fixture-model"].is_some(), blocked);
+        }
+    }
+}
+
+#[tokio::test]
 async fn google_one_credits_require_opt_in_and_sufficient_balance() {
     use crate::support::{context, request};
     use futures::TryStreamExt;
@@ -497,7 +973,7 @@ async fn google_one_credits_require_opt_in_and_sufficient_balance() {
                 {"creditType":"GOOGLE_ONE_AI","creditAmount":balance,"minimumCreditAmountForUsage":"10"}]}
         }))).mount(&server).await;
         Mock::given(path("/v1internal:fetchAvailableModels")).respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "models":{"fixture-model":{"displayName":"Gemini","quotaInfo":{"remainingFraction":0,"resetTime":"2099-01-01T00:00:00Z"}}}
+            "models":{"fixture-model":{"displayName":"Gemini","quotaInfo":{"remainingFraction":0}}}
         }))).mount(&server).await;
         Mock::given(path("/v1internal:retrieveUserQuotaSummary"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"groups":[]})))
@@ -515,6 +991,15 @@ async fn google_one_credits_require_opt_in_and_sufficient_balance() {
                 loaded.account.clone()
             };
             fixture.quota.refresh(account.id()).await.unwrap();
+            {
+                let q = primary.quota.lock().unwrap();
+                let stored = q.as_ref().unwrap();
+                assert_eq!(
+                    stored.state.exhaustion_deadline(),
+                    Some(stored.observed_at + Duration::from_secs(300))
+                );
+                assert_eq!(stored.state.reset_at(), None);
+            }
             let credits = fixture
                 .quota
                 .read(account.id())

@@ -495,6 +495,7 @@ async fn stored_weekly_exhaustion_uses_window_evidence_over_account_reset() {
     stored["rate_limit"]["allowed"] = json!(false);
     store
         .compare_and_swap_quota(gateway_core::account::QuotaObservation {
+            merge_base: None,
             quota_pause: None,
             expected_connection: None,
             plan_type: None,

@@ -1,5 +1,6 @@
 //! Google 拒绝的协议交付、账号范围与查询反馈合同
 
+use crate::credential::catalog::CatalogQuery;
 use crate::support::{Fixture, context, request};
 use futures::TryStreamExt;
 use gateway_core::{
@@ -384,7 +385,7 @@ async fn resource_queries_share_denial_state_and_background_queries_stop() {
             assert!(
                 fixture
                     .catalog
-                    .account_models(account.id(), true)
+                    .account_models(account.id(), CatalogQuery::Refresh)
                     .await
                     .is_err()
             );
@@ -415,7 +416,7 @@ async fn resource_queries_share_denial_state_and_background_queries_stop() {
             .unwrap();
         fixture
             .catalog
-            .account_models(account.id(), false)
+            .account_models(account.id(), CatalogQuery::Read)
             .await
             .unwrap();
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
@@ -518,5 +519,170 @@ async fn quota_capacity_and_symbolic_rpc_errors_keep_distinct_facts() {
             fixture.store.cooldowns.lock().unwrap().len(),
             usize::from(mapped != 403)
         );
+    }
+}
+
+#[tokio::test]
+async fn confirmed_model_quota_uses_reset_metadata_or_bounded_oauth_fallback() {
+    use gateway_core::{provider_ports::ProviderCooldownScope, routing::UpstreamModelId};
+    use std::time::{Duration, SystemTime};
+    enum Cooldown {
+        Fallback,
+        Delay(Duration),
+        Timestamp,
+        Absent,
+    }
+    let reset = SystemTime::now() + Duration::from_secs(3600);
+    let timestamp = chrono::DateTime::<chrono::Utc>::from(reset);
+    for (oauth, reason, metadata, delay, header, expected) in [
+        (
+            true,
+            "QUOTA_EXHAUSTED",
+            json!({}),
+            None,
+            None,
+            Cooldown::Fallback,
+        ),
+        (
+            true,
+            "QUOTA_EXHAUSTED",
+            json!({"quotaResetDelay":"1h2m3.456s"}),
+            Some("60s"),
+            Some("900"),
+            Cooldown::Delay(Duration::from_millis(3_723_456)),
+        ),
+        (
+            true,
+            "QUOTA_EXHAUSTED",
+            json!({"quotaResetDelay":"167.621173ms"}),
+            None,
+            None,
+            Cooldown::Delay(Duration::from_nanos(167_621_173)),
+        ),
+        (
+            true,
+            "QUOTA_EXHAUSTED",
+            json!({"quotaResetTimeStamp":timestamp}),
+            Some("2s"),
+            None,
+            Cooldown::Timestamp,
+        ),
+        (
+            true,
+            "QUOTA_EXHAUSTED",
+            json!({"quotaResetDelay":"7s"}),
+            Some("15s"),
+            Some("90"),
+            Cooldown::Delay(Duration::from_secs(90)),
+        ),
+        (
+            true,
+            "QUOTA_EXHAUSTED",
+            json!({"quotaResetDelay":"bad","quotaResetTimeStamp":"bad"}),
+            None,
+            None,
+            Cooldown::Fallback,
+        ),
+        (
+            true,
+            "RATE_LIMIT_EXCEEDED",
+            json!({}),
+            None,
+            None,
+            Cooldown::Absent,
+        ),
+        (
+            false,
+            "QUOTA_EXHAUSTED",
+            json!({}),
+            None,
+            None,
+            Cooldown::Absent,
+        ),
+    ] {
+        let server = MockServer::start().await;
+        let fixture = Fixture::new(&server.uri());
+        let endpoint = if oauth {
+            "/v1internal:generateContent"
+        } else {
+            fixture
+                .store
+                .use_api_key(&format!("{}/v1beta", server.uri()));
+            "/v1beta/models/fixture-model:generateContent"
+        };
+        let mut details = vec![
+            json!({"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":reason,"metadata":metadata}),
+        ];
+        if let Some(delay) = delay {
+            details.push(
+                json!({"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":delay}),
+            );
+        }
+        let mut reply = ResponseTemplate::new(429).set_body_json(
+            json!({"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"fixture-access rejected","details":details}}),
+        );
+        if let Some(header) = header {
+            reply = reply.insert_header("retry-after", header);
+        }
+        Mock::given(path(endpoint))
+            .respond_with(reply)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let before = SystemTime::now();
+        let error = fixture
+            .provider
+            .clone()
+            .execute(
+                request(false),
+                context(
+                    crate::profile::Selection::default()
+                        .resolve("2.34.0", None)
+                        .frozen(),
+                    CancellationToken::new(),
+                ),
+            )
+            .await
+            .unwrap()
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap_err();
+        let after = SystemTime::now();
+        if oauth {
+            // 模拟上游回显凭据，校验等待期限在正文脱敏之前已经提取
+            assert!(error.raw_upstream_error().is_none());
+        }
+        let scope =
+            ProviderCooldownScope::upstream_model(UpstreamModelId::new("fixture-model").unwrap());
+        let cooldowns = fixture.store.cooldowns.lock().unwrap();
+        assert!(
+            !fixture
+                .store
+                .primary()
+                .loaded
+                .lock()
+                .unwrap()
+                .account
+                .quota()
+                .is_exhausted()
+        );
+        let range = match expected {
+            Cooldown::Absent => {
+                assert!(cooldowns.is_empty());
+                continue;
+            }
+            Cooldown::Fallback => {
+                assert_eq!(error.retry_after(), None);
+                before + Duration::from_secs(300)..=after + Duration::from_secs(300)
+            }
+            Cooldown::Delay(delay) => {
+                assert_eq!(error.retry_after(), Some(delay));
+                before + delay..=after + delay
+            }
+            Cooldown::Timestamp => reset..=reset + after.duration_since(before).unwrap(),
+        };
+        assert_eq!(cooldowns.len(), 1);
+        assert_eq!(cooldowns[0].scope(), &scope);
+        assert!(range.contains(&cooldowns[0].until()));
     }
 }

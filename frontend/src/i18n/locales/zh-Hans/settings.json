@@ -33,6 +33,19 @@
       "testHelp": "预览只测试当前规则",
       "testRule": "测试规则"
     },
+    "antigravityQueries": {
+      "description": "额度与模型目录的刷新方式",
+      "title": "账号查询",
+      "mode": "查询模式",
+      "modeDescription": "账号信息更新策略",
+      "scheduled": "定时刷新",
+      "manual": "零主动探测",
+      "help": {
+        "initial": "新增 OAuth 账号时，两种模式都会查询一次额度和模型目录",
+        "scheduled": "后台按需更新额度和模型目录，也可手动刷新",
+        "manual": "首查后仅在手动刷新时更新额度和模型目录"
+      }
+    },
     "clientProfile": {
       "userAgent": "用户代理",
       "clientIdentitySource": "客户端身份来源",

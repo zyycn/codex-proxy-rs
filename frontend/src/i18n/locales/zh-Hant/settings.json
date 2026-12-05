@@ -33,6 +33,19 @@
       "testHelp": "預覽只測試目前規則",
       "testRule": "測試規則"
     },
+    "antigravityQueries": {
+      "description": "額度與模型目錄的更新方式",
+      "title": "帳號查詢",
+      "mode": "查詢模式",
+      "modeDescription": "帳號資訊更新策略",
+      "scheduled": "定時重新整理",
+      "manual": "零主動探測",
+      "help": {
+        "initial": "新增 OAuth 帳號時，兩種模式都會查詢一次額度與模型目錄",
+        "scheduled": "背景會視需要更新額度與模型目錄，也可手動重新整理",
+        "manual": "首次查詢後，僅在手動重新整理時更新額度與模型目錄"
+      }
+    },
     "clientProfile": {
       "userAgent": "用戶代理",
       "clientIdentitySource": "客戶端身份來源",

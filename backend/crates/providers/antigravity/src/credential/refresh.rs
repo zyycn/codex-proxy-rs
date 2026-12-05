@@ -79,7 +79,8 @@ impl CredentialService {
             material,
             facts.access_token_expires_at.map(Into::into),
             None,
-        )?;
+        )?
+        .with_preserved_catalog_etag(facts.preserve_catalog_etag);
         // AT 续期不证明资源服务已解除验证或封禁，提交时保留当前账号访问状态
         match self
             .accounts
@@ -95,7 +96,7 @@ impl CredentialService {
                     .await
                     .is_err()
                 {
-                    // 凭据已经提交，清理可丢失退避失败不能丢掉新 revision 的目录续接
+                    // 凭据已经提交，退避清理失败也不能将已成功交换的 Token 报为续期失败
                     tracing::warn!("Antigravity 续期后清理退避状态失败");
                 }
                 Ok(revision)
@@ -107,6 +108,7 @@ impl CredentialService {
     pub(super) async fn defer_refresh(
         &self,
         loaded: &LoadedCredential,
+        registration: String,
     ) -> Result<(), ProviderAdminError> {
         let id = loaded.account.id();
         let attempt = self
@@ -123,7 +125,8 @@ impl CredentialService {
             loaded.account.access_token_expires_at(),
             Some(retry),
         )?
-        .preserving_access_token_expiry();
+        .preserving_access_token_expiry()
+        .with_preserved_catalog_etag(Some(registration));
         match self
             .accounts
             .compare_and_swap_credential(record)

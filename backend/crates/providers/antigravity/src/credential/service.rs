@@ -78,6 +78,13 @@ impl CredentialService {
             release,
         }
     }
+    pub(crate) async fn background_refresh_enabled(&self) -> Result<bool, ProviderAdminError> {
+        self.runtime_policy
+            .antigravity_background_refresh()
+            .await
+            .map_err(|e| error(Kind::Unavailable).with_source(e))
+    }
+
     pub(super) async fn request_profile(
         &self,
     ) -> Result<crate::profile::ClientProfile, ProviderAdminError> {
@@ -298,13 +305,17 @@ impl CredentialService {
                 return Err(failure);
             }
             Err(failure) => {
-                self.defer_refresh(current).await?;
+                self.defer_refresh(current, previous.registration).await?;
                 return Err(failure);
             }
             Ok(grant) => grant,
         };
         self.rotation(&current.account, grant, guards)
-            .map(PreparedCredentialRotation::preserving_credential_state)
+            .map(|rotation| {
+                rotation
+                    .preserving_credential_state()
+                    .preserving_catalog(previous.registration)
+            })
     }
 
     pub(super) fn rotation(
@@ -328,6 +339,7 @@ impl CredentialService {
             email: grant.email,
             plan_type: None,
             preserve_profile: true,
+            preserve_catalog_etag: None,
             preserve_credential_state: false,
             preserve_access_token_expiry: false,
             provider_material: document(grant.material)?,

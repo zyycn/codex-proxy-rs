@@ -346,7 +346,11 @@ impl ProviderAdmin for XaiAdminProvider {
         let _ = self.cooldowns.clear_all(account_id).await;
     }
 
-    async fn account_facts_changed(&self, account_ids: &[ProviderAccountId]) {
+    async fn account_facts_changed(
+        &self,
+        change: gateway_admin::ports::provider::AccountFactsChange<'_>,
+    ) {
+        let account_ids = change.ids;
         self.quota.invalidate_scheduling(account_ids);
     }
 

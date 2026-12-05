@@ -9,13 +9,16 @@ use crate::{
         AdminError,
         provider_credentials::{
             AuthorizationCommitResult, AuthorizationReceiptKey, AuthorizationStarted,
-            CompleteAuthorization, CredentialDeletion, CredentialDeletionResult,
+            CompleteAuthorization, CredentialChange, CredentialDeletion, CredentialDeletionResult,
             CredentialImportCommit, CredentialImportResult, CredentialMutationResult,
             ImportCredentials, PrepareCredentialImport, PrepareCredentialRotation,
             RotateCredential, StartAuthorization,
         },
     },
-    ports::{provider::ProviderAdmin, store::AccountStore},
+    ports::{
+        provider::{AccountFactsChange, ProviderAdmin},
+        store::AccountStore,
+    },
 };
 
 use super::super::{
@@ -97,7 +100,10 @@ impl ProviderCredentials {
             &self.accounts,
             self.snapshot.as_ref(),
             result.config_revision,
-            &result.credential_ids,
+            AccountFactsChange {
+                ids: &result.credential_ids,
+                created_ids: &result.created_ids,
+            },
             &context.request_id,
         )
         .await?;
@@ -175,7 +181,7 @@ impl ProviderCredentials {
         super::super::notify_account_facts_changed(
             self.upstream_info.as_deref(),
             self.provider.as_ref(),
-            std::slice::from_ref(&result.account_id),
+            AccountFactsChange::updated(std::slice::from_ref(&result.account_id)),
         )
         .await;
         publish_committed(self.snapshot.as_ref(), result.config_revision).await?;
@@ -248,14 +254,23 @@ impl super::CredentialsService {
         request_id: &str,
     ) -> Result<CredentialMutationResult, AdminError> {
         let result = outcome.result;
-        if outcome.newly_committed {
+        if let Some(change) = outcome.change {
+            let ids = std::slice::from_ref(&result.account_id);
+            let created_ids = (change == CredentialChange::Created)
+                .then(|| result.account_id.clone())
+                .into_iter()
+                .collect();
+            let change = AccountFactsChange {
+                ids,
+                created_ids: &created_ids,
+            };
             publish_credentials_and_observe_quota(
                 self.upstream_info.as_ref(),
                 provider,
                 &self.accounts,
                 self.snapshot.as_ref(),
                 result.config_revision,
-                std::slice::from_ref(&result.account_id),
+                change,
                 request_id,
             )
             .await?;

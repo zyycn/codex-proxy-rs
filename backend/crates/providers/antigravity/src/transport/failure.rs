@@ -46,6 +46,7 @@ fn status_kind(status: StatusCode) -> Kind {
 pub(super) fn body_error(status: Option<u16>, body: &str, token: &str) -> ProviderError {
     let document = serde_json::from_str::<Value>(body).ok();
     let failure = document.as_ref().and_then(google_error);
+    let info = failure.and_then(error_info);
     let status = status
         .filter(|code| (400..=599).contains(code))
         .or_else(|| failure.and_then(rpc_status));
@@ -59,10 +60,7 @@ pub(super) fn body_error(status: Option<u16>, body: &str, token: &str) -> Provid
         .and_then(|code| StatusCode::from_u16(code).ok())
         .map_or(Kind::Unavailable, status_kind);
     if matches!(status, Some(429 | 503)) {
-        match failure
-            .and_then(error_info)
-            .and_then(|info| info["reason"].as_str())
-        {
+        match info.and_then(|info| info["reason"].as_str()) {
             Some("MODEL_CAPACITY_EXHAUSTED") if status == Some(503) => {
                 kind = Kind::UpstreamCapacityUnavailable
             }
@@ -79,28 +77,28 @@ pub(super) fn body_error(status: Option<u16>, body: &str, token: &str) -> Provid
     if let Some(status) = status {
         error = error.with_status(status);
     }
-    attach_body(error, body, token)
+    let quota_delay = info
+        .filter(|_| kind == Kind::QuotaExhausted)
+        .and_then(quota_reset_after);
+    if let Some(delay) = failure.and_then(retry_info).max(quota_delay) {
+        error = error.with_retry_after(delay);
+    }
+    attach_body(error, body, token, failure, info)
 }
-fn attach_body(error: ProviderError, body: &str, token: &str) -> ProviderError {
-    let error = if let Some(delay) = retry_info(body) {
-        let delay = error
-            .retry_after()
-            .map_or(delay, |header| header.max(delay));
-        error.with_retry_after(delay)
-    } else {
-        error
-    };
+fn attach_body(
+    mut error: ProviderError,
+    body: &str,
+    token: &str,
+    failure: Option<&Value>,
+    info: Option<&Value>,
+) -> ProviderError {
     if !token.is_empty() && body.contains(token) {
         return error.redact_sensitive_context(body);
     }
     if body.is_empty() {
         return error;
     }
-    let mut error = error;
-    if let Ok(document) = serde_json::from_str::<Value>(body)
-        && let Some(failure) = google_error(&document)
-    {
-        let info = error_info(failure);
+    if let Some(failure) = failure {
         let code = info
             .and_then(|info| info["reason"].as_str())
             .map(str::to_owned)
@@ -357,12 +355,8 @@ fn google_error_detail<'a>(error: &'a Value, kind: &str) -> Option<&'a Value> {
         .find(|detail| detail["@type"] == kind)
 }
 
-fn retry_info(body: &str) -> Option<Duration> {
-    let document: Value = serde_json::from_str(body).ok()?;
-    let detail = google_error_detail(
-        google_error(&document)?,
-        "type.googleapis.com/google.rpc.RetryInfo",
-    )?;
+fn retry_info(failure: &Value) -> Option<Duration> {
+    let detail = google_error_detail(failure, "type.googleapis.com/google.rpc.RetryInfo")?;
     let delay = detail.get("retryDelay")?.as_str()?.strip_suffix('s')?;
     let (seconds, fraction) = delay.split_once('.').unwrap_or((delay, ""));
     if seconds.is_empty()
@@ -381,6 +375,48 @@ fn retry_info(body: &str) -> Option<Duration> {
             .checked_mul(10_u32.pow(9 - u32::try_from(fraction.len()).ok()?))?
     };
     Some(Duration::new(seconds.parse().ok()?, nanos))
+}
+
+/// Cloud Code 在 ErrorInfo 中给出 RFC3339 重置时刻或带时分秒单位的延迟
+fn quota_reset_after(info: &Value) -> Option<Duration> {
+    let metadata = &info["metadata"];
+    let reset = metadata["quotaResetTimeStamp"]
+        .as_str()
+        .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+        .map(|reset| {
+            SystemTime::from(reset)
+                .duration_since(SystemTime::now())
+                .unwrap_or_default()
+        });
+    reset.max(
+        metadata["quotaResetDelay"]
+            .as_str()
+            .and_then(quota_reset_delay),
+    )
+}
+
+fn quota_reset_delay(mut value: &str) -> Option<Duration> {
+    if value.is_empty() {
+        return None;
+    }
+    let mut delay = Duration::ZERO;
+    while !value.is_empty() {
+        let end = value.find(|c: char| !(c.is_ascii_digit() || c == '.'))?;
+        let amount = value[..end].parse::<f64>().ok()?;
+        let (unit, scale) = [
+            ("ms", 1e-3),
+            ("µs", 1e-6),
+            ("ns", 1e-9),
+            ("h", 3600.0),
+            ("m", 60.0),
+            ("s", 1.0),
+        ]
+        .into_iter()
+        .find(|(unit, _)| value[end..].starts_with(unit))?;
+        delay = delay.checked_add(Duration::try_from_secs_f64(amount * scale).ok()?)?;
+        value = &value[end + unit.len()..];
+    }
+    Some(delay)
 }
 
 fn retry_after(value: &str) -> Option<Duration> {
