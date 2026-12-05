@@ -1333,9 +1333,13 @@ async fn upstream_adapter_reloads_rotated_credentials_and_proxy_without_acceptin
             UpstreamSendState::Sent,
         ))
         .await;
+    // 当前凭据被拒时先让访问令牌到期，账号退出调度并交给 OAuth 续期
+    let rejected = store.account(account_id).unwrap();
+    assert_eq!(rejected.revision(), revision);
+    assert_eq!(rejected.credential_state(), CredentialState::Ready);
     assert_eq!(
-        store.account(account_id).unwrap().credential_state(),
-        CredentialState::Expired
+        rejected.status_projection(SystemTime::now(), None).status,
+        gateway_core::account::AccountStatus::Error
     );
     assert!(upstream.received_requests().await.unwrap().is_empty());
 }

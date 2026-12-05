@@ -100,6 +100,8 @@ pub enum CodexAccountFailure {
 struct RiskRecoveryState {
     challenge_count: u32,
     path_block_count: u32,
+    /// 已因访问令牌被拒而交给 OAuth 续期的凭据版本
+    rejected_revision: Option<CredentialRevision>,
     observed_at: SystemTime,
 }
 
@@ -2031,6 +2033,32 @@ impl CodexCredentialSelector {
                         )
                         .await;
                 }
+                if account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
+                    && account.has_refresh_token()
+                    && account
+                        .access_token_expires_at()
+                        .is_some_and(|expires_at| expires_at > now)
+                    && !self.refreshed_access_token_rejected(account, now)
+                {
+                    // 资源服务拒绝未到期的访问令牌不能证明 refresh token 失效
+                    // 让访问令牌到期并交给 OAuth 续期，条件写入不影响已轮换的凭据
+                    let expired = self
+                        .repository
+                        .store()
+                        .expire_access_token(account, now)
+                        .await
+                        .map_err(|source| {
+                            CredentialSelectionError::Store(ErrorSource::new(source))
+                        })?;
+                    if expired {
+                        self.record_rejected_access_token(account, now);
+                        tracing::info!(
+                            account_id = %account.id(),
+                            "OpenAI access token rejected before expiry; deferring to OAuth refresh"
+                        );
+                    }
+                    return Ok(());
+                }
                 self.apply_credential_state(
                     account,
                     CredentialState::Expired,
@@ -2297,6 +2325,32 @@ impl CodexCredentialSelector {
         state.path_block_count
     }
 
+    /// 续期换来的访问令牌在成功请求前再次被拒时清除标记并返回 true，由调用方写入凭据过期
+    fn refreshed_access_token_rejected(&self, account: &ProviderAccount, now: SystemTime) -> bool {
+        let mut recovery = self
+            .risk_recovery
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = active_risk_recovery(&mut recovery, account.id().as_str(), now);
+        let repeated = state
+            .rejected_revision
+            .is_some_and(|rejected| rejected < account.revision());
+        if repeated {
+            state.rejected_revision = None;
+        }
+        repeated
+    }
+
+    fn record_rejected_access_token(&self, account: &ProviderAccount, now: SystemTime) {
+        let mut recovery = self
+            .risk_recovery
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = active_risk_recovery(&mut recovery, account.id().as_str(), now);
+        state.rejected_revision = Some(account.revision());
+        state.observed_at = now;
+    }
+
     async fn apply_cookie_recovery(
         &self,
         account: &ProviderAccount,
@@ -2349,6 +2403,7 @@ fn active_risk_recovery<'a>(
         .or_insert(RiskRecoveryState {
             challenge_count: 0,
             path_block_count: 0,
+            rejected_revision: None,
             observed_at: now,
         })
 }

@@ -1330,7 +1330,16 @@ fn selector_returns_capacity_error_when_every_redis_lease_is_busy() {
 #[test]
 fn credential_expired_failure_marks_unified_account_expired() {
     let store = Arc::new(MemoryAccountStore::default());
-    create_account(&store, "acct_primary", "at-primary");
+    let mut token_only = secret("at-primary");
+    token_only.refresh_token = None;
+    block_on(store.seed_oauth_credential(ImportCodexOAuthCredential {
+        account_id: "acct_primary".to_owned(),
+        name: "acct_primary".to_owned(),
+        secret: token_only,
+        verified_account: profile("chatgpt-acct_primary"),
+        next_refresh_at: None,
+        enabled: true,
+    }));
     let selector = selector(&store, Arc::new(TestLeaseCoordinator::default()));
     let attempt = attempt(BTreeSet::new());
     let lease =
@@ -1364,6 +1373,45 @@ fn credential_expired_failure_marks_unified_account_expired() {
         Some(AccountErrorReason::AccessTokenExpired)
     );
     assert_eq!(account.last_error_message(), None);
+}
+
+#[test]
+fn credential_expired_failure_refreshes_an_unexpired_oauth_token_once() {
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_primary", "at-primary");
+    let selector = selector(&store, Arc::new(TestLeaseCoordinator::default()));
+    let reject = |account: &ProviderAccount| {
+        block_on(selector.record_failure(account, CodexAccountFailure::CredentialExpired, None))
+            .expect("record rejected access token");
+        store.account("acct_primary").expect("account")
+    };
+
+    // 未到期的访问令牌被拒后只提前到期，凭据版本与状态留给 OAuth 续期处理
+    let before = store.account("acct_primary").expect("account");
+    let deferred = reject(&before);
+    assert_eq!(deferred.credential_state(), CredentialState::Ready);
+    assert_eq!(deferred.revision(), before.revision());
+    let status = deferred.status_projection(SystemTime::now(), None);
+    assert_eq!(status.status, gateway_core::account::AccountStatus::Error);
+    assert_eq!(
+        status.error_reason,
+        Some(AccountErrorReason::AccessTokenExpired)
+    );
+
+    // 同一令牌的并发拒绝不消耗续期机会，续期后的令牌再被拒才写入过期
+    assert_eq!(reject(&before).credential_state(), CredentialState::Ready);
+    block_on(store.repository().rotate_refreshed_oauth_secret(
+        &deferred,
+        secret("at-refreshed"),
+        Some(SystemTime::now() + Duration::from_secs(3600)),
+        None,
+    ))
+    .expect("rotate access token");
+    let refreshed = store.account("acct_primary").expect("refreshed account");
+    assert_eq!(
+        reject(&refreshed).credential_state(),
+        CredentialState::Expired
+    );
 }
 
 #[test]
