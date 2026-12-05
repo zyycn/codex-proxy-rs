@@ -35,6 +35,7 @@ pub(super) struct ColdMessages {
 pub(super) fn cold_messages_stream(mut request: ColdMessages) -> EventStream {
     Box::pin(async_stream::try_stream! {
         let failure_context = OpenAiFailureContext {
+            authentication: request.lease.authentication(),
             client: &request.client, selector: &request.selector, quota: &request.quota,
             response_origin: &request.response_origin, cyber_policy_scope: None,
             allows_account_state_mutation: request.lease.allows_account_state_mutation(),
@@ -478,7 +479,12 @@ async fn record_message_failure(request: &ColdMessages, error: &ProviderError) {
         // 账号写回复用 selector 的凭据 revision 校验，流内错误不能污染已轮换的凭据
         if let Err(error) = request
             .selector
-            .record_failure(request.lease.account(), failure, None)
+            .record_failure(
+                request.lease.account(),
+                request.lease.authentication(),
+                failure,
+                None,
+            )
             .await
         {
             tracing::warn!(account_id = %request.lease.account_id(), error = %error, "Failed to record Messages account failure");

@@ -1197,6 +1197,9 @@ async fn cookie_feedback_during_token_exchange_cannot_discard_rotated_tokens() {
     selector
         .record_failure(
             &before,
+            &provider_openai::credential::CodexRuntimeAuthentication::OAuth(secret(&format!(
+                "access-{id}"
+            ))),
             provider_openai::credential::CodexAccountFailure::CloudflareChallenge {
                 retry_after: None,
             },
