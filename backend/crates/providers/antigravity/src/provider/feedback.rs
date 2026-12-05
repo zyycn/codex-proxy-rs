@@ -41,10 +41,20 @@ impl AntigravityProvider {
         let feedback = async {
             match error.kind() {
                 Kind::RateLimited | Kind::QuotaExhausted | Kind::UpstreamCapacityUnavailable => {
-                    if let Some(until) = error
+                    let now = SystemTime::now();
+                    let until = error
                         .retry_after()
-                        .and_then(|delay| SystemTime::now().checked_add(delay))
-                    {
+                        .and_then(|delay| now.checked_add(delay))
+                        .or_else(|| {
+                            if error.kind() == Kind::QuotaExhausted
+                                && account.authentication_kind() == "oauth"
+                            {
+                                now.checked_add(crate::credential::quota::QUOTA_RETRY_FALLBACK)
+                            } else {
+                                None
+                            }
+                        });
+                    if let Some(until) = until {
                         self.cooldowns
                             .put_scoped_if_later(ProviderScopedCooldown::new(
                                 account.id().clone(),

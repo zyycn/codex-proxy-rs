@@ -320,6 +320,13 @@ fn model_observation(
             reset.min(observed_at + TimeDelta::minutes(30))
         })
         .min(now + TimeDelta::minutes(5));
+    let expires_at = if let Some(deadline) = account.quota.exhaustion_deadline()
+        && account.quota.is_exhausted()
+    {
+        expires_at.min(deadline.into())
+    } else {
+        expires_at
+    };
     if observed_at > now || expires_at <= now {
         return None;
     }

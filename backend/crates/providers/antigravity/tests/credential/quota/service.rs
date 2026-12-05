@@ -614,6 +614,87 @@ async fn peer_model_facts_keep_membership_quota_and_revision_separate() {
 }
 
 #[tokio::test]
+async fn exhausted_model_without_reset_releases_scheduling_and_peer_facts_at_five_minutes() {
+    for other_reset in [None, Some(90), Some(1200)] {
+        let server = MockServer::start().await;
+        let f = Fixture::new(&server.uri());
+        let account = f.store.primary().loaded.lock().unwrap().account.clone();
+        let peer = crate::support::account_record();
+        Mock::given(path("/v1internal:loadCodeAssist"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"cloudaicompanionProject":"fixture-project"})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(path("/v1internal:retrieveUserQuotaSummary"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"groups":[]})))
+            .mount(&server)
+            .await;
+        let known = other_reset.map(|secs| SystemTime::now() + Duration::from_secs(secs));
+        let models = json!({"models":{
+            "fixture-model":{"displayName":"Gemini","quotaInfo":{"remainingFraction":0}},
+            "other-model":{"displayName":"Claude","quotaInfo":{"remainingFraction":0,"resetTime":known.map(chrono::DateTime::<chrono::Utc>::from)}}
+        }});
+        Mock::given(path("/v1internal:fetchAvailableModels"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(models))
+            .mount(&server)
+            .await;
+        f.quota.refresh(account.id()).await.unwrap();
+        let (state, observed) = {
+            let q = f.store.primary().quota.lock().unwrap();
+            let q = q.as_ref().unwrap();
+            (q.state, q.observed_at)
+        };
+        let fallback = observed + Duration::from_secs(300);
+        let deadline = known.map_or(fallback, |t| t.min(fallback));
+        assert_eq!(state.reset_at(), known);
+        assert_eq!(state.exhaustion_deadline(), Some(deadline));
+        assert!(state.is_exhausted_at(deadline - Duration::from_nanos(1)));
+        assert!(!state.is_exhausted_at(deadline));
+        let facts = f
+            .quota
+            .peer_model_facts(std::slice::from_ref(&peer))
+            .await
+            .unwrap();
+        let first = facts[&peer.id].models["fixture-model"].unwrap();
+        assert_eq!(first.valid_until, fallback);
+        assert_eq!(first.state.reset_at(), None);
+        assert_eq!(first.state.exhaustion_deadline(), Some(fallback));
+        let second = facts[&peer.id].models["other-model"].unwrap();
+        assert_eq!(
+            second.valid_until,
+            known
+                .unwrap_or(fallback)
+                .min(observed + Duration::from_secs(600))
+        );
+        for (age, blocked) in [(299, true), (300, false)] {
+            f.store
+                .primary()
+                .quota
+                .lock()
+                .unwrap()
+                .as_mut()
+                .unwrap()
+                .observed_at = SystemTime::now() - Duration::from_secs(age);
+            let schedule = f
+                .quota
+                .scheduling(std::slice::from_ref(&account), "fixture-model")
+                .await
+                .unwrap();
+            assert_eq!(schedule[account.id()].exhausted, blocked);
+            assert_eq!(schedule[account.id()].signals.is_some(), blocked);
+            let peers = f
+                .quota
+                .peer_model_facts(std::slice::from_ref(&peer))
+                .await
+                .unwrap();
+            assert_eq!(peers[&peer.id].models["fixture-model"].is_some(), blocked);
+        }
+    }
+}
+
+#[tokio::test]
 async fn google_one_credits_require_opt_in_and_sufficient_balance() {
     use crate::support::{context, request};
     use futures::TryStreamExt;
@@ -625,7 +706,7 @@ async fn google_one_credits_require_opt_in_and_sufficient_balance() {
                 {"creditType":"GOOGLE_ONE_AI","creditAmount":balance,"minimumCreditAmountForUsage":"10"}]}
         }))).mount(&server).await;
         Mock::given(path("/v1internal:fetchAvailableModels")).respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "models":{"fixture-model":{"displayName":"Gemini","quotaInfo":{"remainingFraction":0,"resetTime":"2099-01-01T00:00:00Z"}}}
+            "models":{"fixture-model":{"displayName":"Gemini","quotaInfo":{"remainingFraction":0}}}
         }))).mount(&server).await;
         Mock::given(path("/v1internal:retrieveUserQuotaSummary"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"groups":[]})))
@@ -643,6 +724,15 @@ async fn google_one_credits_require_opt_in_and_sufficient_balance() {
                 loaded.account.clone()
             };
             fixture.quota.refresh(account.id()).await.unwrap();
+            {
+                let q = primary.quota.lock().unwrap();
+                let stored = q.as_ref().unwrap();
+                assert_eq!(
+                    stored.state.exhaustion_deadline(),
+                    Some(stored.observed_at + Duration::from_secs(300))
+                );
+                assert_eq!(stored.state.reset_at(), None);
+            }
             let credits = fixture
                 .quota
                 .read(account.id())

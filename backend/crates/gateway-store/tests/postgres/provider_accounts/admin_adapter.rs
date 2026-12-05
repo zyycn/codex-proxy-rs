@@ -3,6 +3,70 @@
 use super::*;
 
 #[tokio::test]
+async fn quota_deadline_agrees_across_account_filters_summary_and_detail() {
+    let Some(database) = TestDatabase::create("quota_deadline").await else {
+        return;
+    };
+    let repository = PgProviderAccountRepository::new(database.pool.clone());
+    let store = admin_account_store(&database.pool);
+    let now = SystemTime::now();
+    let observed = now - Duration::from_secs(300);
+    let id = "acct_quota_window";
+    repository
+        .insert_provider_account(account(id, id))
+        .await
+        .unwrap();
+    for (deadline, status) in [
+        (now + Duration::from_secs(60), AccountStatus::QuotaExhausted),
+        (now, AccountStatus::Normal),
+    ] {
+        repository
+            .apply_quota_access(QuotaAccessChange {
+                account_id: ProviderAccountId::new(id).unwrap(),
+                expected_revision: CredentialRevision::new(1).unwrap(),
+                state: QuotaState::exhausted(QuotaEvidence::UsageLimitReached, observed, None)
+                    .with_exhaustion_deadline(Some(deadline)),
+            })
+            .await
+            .unwrap();
+        let page = store
+            .list_accounts(
+                AccountListQuery {
+                    page: 1,
+                    page_size: PageSize::new(20).unwrap(),
+                    provider_kind: None,
+                    group_filter: None,
+                    search: None,
+                    status: Some(status),
+                    sort: None,
+                },
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(page.total, 1);
+        assert_eq!(
+            page.summary.normal,
+            u64::from(status == AccountStatus::Normal)
+        );
+        assert_eq!(
+            page.summary.quota_exhausted,
+            u64::from(status == AccountStatus::QuotaExhausted)
+        );
+        assert_eq!(page.items[0].projection.status, status);
+        let detail = store
+            .load_account(id, Default::default())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(detail.projection.status, status);
+        assert!(detail.account.quota.is_exhausted());
+        assert!(detail.account.quota.reset_at().is_none());
+    }
+    database.close().await;
+}
+
+#[tokio::test]
 async fn model_cooldown_status_filter_and_details_share_revision_and_expiry_rules() {
     use gateway_core::provider_ports::{ProviderCooldownScope, ProviderScopedCooldown};
     let Some(database) = TestDatabase::create("account_model_cooldown").await else {

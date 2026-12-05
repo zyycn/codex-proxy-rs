@@ -94,6 +94,22 @@ impl ModelQuota {
         self.reset_time
             .is_none_or(|reset| SystemTime::from(reset) > now)
     }
+
+    fn exhaustion_deadline(&self, observed: SystemTime) -> Option<SystemTime> {
+        self.reset_time
+            .map(SystemTime::from)
+            .or_else(|| observed.checked_add(super::QUOTA_RETRY_FALLBACK))
+    }
+
+    fn valid_until(&self, observed: SystemTime) -> Option<SystemTime> {
+        let fresh_until = observed.checked_add(Duration::from_secs(600))?;
+        let until = if self.remaining() == Some(0.0) {
+            self.exhaustion_deadline(observed)
+        } else {
+            self.reset_time.map(SystemTime::from)
+        };
+        Some(until.map_or(fresh_until, |until| until.min(fresh_until)))
+    }
 }
 
 impl Document {
@@ -143,6 +159,7 @@ impl Document {
     ) -> QuotaState {
         if enabled && state.is_exhausted() && self.credit().is_some_and(Credit::usable) {
             QuotaState::credits_only(observed, state.reset_at())
+                .with_exhaustion_deadline(state.exhaustion_deadline())
         } else {
             state
         }
@@ -155,11 +172,7 @@ impl Document {
         now: SystemTime,
     ) -> Option<gateway_admin::ports::provider::ProviderPeerModelQuota> {
         let quota = self.models.get(model)?;
-        let valid_until = observed_at.checked_add(Duration::from_secs(600))?;
-        let valid_until = quota
-            .reset_time
-            .map(SystemTime::from)
-            .map_or(valid_until, |reset| reset.min(valid_until));
+        let valid_until = quota.valid_until(observed_at)?;
         if observed_at > now || valid_until <= now {
             return None;
         }
@@ -169,6 +182,7 @@ impl Document {
                 observed_at,
                 quota.reset_time.map(SystemTime::from),
             )
+            .with_exhaustion_deadline(quota.exhaustion_deadline(observed_at))
         } else {
             QuotaState::allowed(observed_at)
         };
@@ -213,6 +227,12 @@ impl Document {
                     .filter_map(|q| q.reset_time.map(SystemTime::from))
                     .min(),
             )
+            .with_exhaustion_deadline(
+                self.models
+                    .values()
+                    .filter_map(|q| q.exhaustion_deadline(now))
+                    .min(),
+            )
         } else {
             QuotaState::observed_unknown(now)
         }
@@ -226,10 +246,9 @@ impl Document {
         now: SystemTime,
     ) -> (bool, Option<AccountQuotaSignals>) {
         // 过时或已过重置点的百分比交回上游判定，避免旧快照永久挡住可用模型
-        if now.duration_since(observed).unwrap_or_default() > Duration::from_secs(600) {
-            return (false, None);
-        }
-        let Some(quota) = self.models.get(model).filter(|q| q.current(now)) else {
+        let Some(quota) = self.models.get(model).filter(|q| {
+            observed <= now && q.valid_until(observed).is_some_and(|until| now < until)
+        }) else {
             return (false, None);
         };
         let remaining = quota.remaining();

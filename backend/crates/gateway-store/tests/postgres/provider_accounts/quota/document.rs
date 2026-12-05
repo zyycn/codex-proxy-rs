@@ -223,6 +223,7 @@ async fn snapshot_commit_preserves_newer_quota_failure() {
     let id = ProviderAccountId::new("acct_peer").unwrap();
     let current = repository.get_account(&id).await.unwrap().unwrap();
     let now = SystemTime::now();
+    let deadline = SystemTime::UNIX_EPOCH + Duration::from_secs(4_000_000_000);
     repository
         .apply_quota_access(QuotaAccessChange {
             account_id: id.clone(),
@@ -232,7 +233,8 @@ async fn snapshot_commit_preserves_newer_quota_failure() {
                 now + Duration::from_secs(1),
                 None,
             )
-            .with_limit_window_minutes(Some(10080)),
+            .with_limit_window_minutes(Some(10080))
+            .with_exhaustion_deadline(Some(deadline)),
         })
         .await
         .unwrap();
@@ -255,6 +257,7 @@ async fn snapshot_commit_preserves_newer_quota_failure() {
     );
     let account = repository.get_account(&id).await.unwrap().unwrap();
     assert!(account.quota().is_exhausted());
+    assert_eq!(account.quota().exhaustion_deadline(), Some(deadline));
     assert_eq!(account.quota().limit_window_minutes(), Some(10080));
     let persisted = repository
         .get_quotas(std::slice::from_ref(&id))

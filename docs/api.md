@@ -2490,7 +2490,7 @@ HTTP 返回 `429`，`error.code` 为 `key_daily_budget_exceeded` 或 `key_weekly
 | [账号预热](#账号预热) | `accountWarmupEnabled`、`accountWarmupCron`、`accountWarmupModel` |
 | [主动额度重置卡](#主动额度重置卡) | `resetCreditOnLowWeeklyQuota`、`resetCreditLeadMinutes`、`resetCreditMaxWeeklyRemainingPercent` |
 
-`antigravityBackgroundRefresh` 默认为 `true`，按现有调度周期刷新 Antigravity OAuth 账号的额度和模型目录。设为 `false` 后，新账号在首次授权或导入时查询一次，后续由管理员手动刷新
+`antigravityBackgroundRefresh` 默认为 `true`，按现有调度周期刷新 Antigravity OAuth 账号的额度和模型目录。设为 `false` 后，新账号在首次授权或导入时查询一次，后续由管理员手动刷新。整号耗尽会暂时停止调度，两种模式都在首个模型可重试时解除这项限制。模型缺少重置时间时，从观测起等待 5 分钟
 
 ### 历史保留
 
