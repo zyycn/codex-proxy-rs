@@ -255,6 +255,7 @@ fn prepare_replace(
 ) -> Result<PreparedCredentialRotationFacts, PluginFault> {
     validate_facts(&facts)?;
     Ok(PreparedCredentialRotationFacts {
+        replacement_authentication_kind: None,
         account_id,
         provider_kind,
         expected_credential_revision: Revision::new(credential_revision).map_err(|_| invalid())?,

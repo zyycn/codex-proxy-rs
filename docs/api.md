@@ -1340,6 +1340,7 @@ config 返回 `{ name, plaintextKey }`，仅读取服务端会话绑定的当前
 | `GET` | `/api/admin/accounts/models/catalog` | `accountId` | 读取指定账号的完整 Codex 原生模型目录，返回 `{ modelCount, observedAt, catalog }` |
 | `POST` | `/api/admin/accounts/models/refresh` | `{ accountId }` | 强制拉取最新模型并覆盖缓存，响应结构与模型目录查询相同 |
 | `GET` | `/api/admin/accounts/connection-test` | `accountId`、`modelId` | 通过 SSE 返回实时连接测试事件，不作为业务 Responses 用量记录 |
+| `POST` | `/api/admin/accounts/reauthorize` | `{ accountId, data }` | 使用一份 OpenAI 账号凭据替换指定账号的认证，不新建账号 |
 | `POST` | `/api/admin/accounts/oauth/start` | `{ provider, name, accountId?, outboundProxyId? }` | 为支持登录的 Provider 创建 flow；`accountId` 表示重新授权 |
 | `POST` | `/api/admin/accounts/oauth/complete` | `{ provider, flowId, callbackUrl, settings? }` | 消费 OAuth callback；首次授权可附带账号设置，重新授权保留原设置 |
 
@@ -1786,7 +1787,8 @@ sub2api 的 `platform=openai`、`type=apikey` 使用 `credentials.base_url` / `c
 OpenAI Responses API Key 账号与 OAuth 共用 Responses、Images 和 standalone Search 请求与响应链路，
 包括 Responses Lite 和原生压缩协议的透传，实际支持情况由上游决定；不提供独立 compact 路由。
 Messages API Key 账号支持原生生成与输入计数，通过直接转换承接 Chat 入站；不提供 Images、standalone Search、Live 或 Responses 原生续接能力。
-模型目录、连接测试和本地用量统计可用；OAuth 刷新/重新授权、ChatGPT 额度、个人资料、订阅和重置卡不适用。
+模型目录、连接测试和本地用量统计可用；OAuth 令牌刷新、ChatGPT 额度、个人资料、订阅和重置卡不适用。
+
 客户端的 `image_generation` 和 `X-OpenAI-Actor-Authorization` 声明不改变账号的实际能力。
 未识别为 CPR 互联的 API Key 账号，其列表和详情 `usage` 汇总账号创建后仍保留的本地请求记录，
 `usage.windowKind` 为 `general`，管理端显示累计用量。日志清理会影响累计范围，不代表上游余额
@@ -1982,6 +1984,8 @@ OpenAI 授权码交换与令牌刷新请求的连接超时为 30 秒，单次上
   上游用户与工作区 ID、邮箱和套餐。同一用户和工作区保留最近的额度快照，后台查询成功后按上游窗口更新。
   用户或工作区变更时清除原身份的额度快照和耗尽状态。
   无法识别新用户或新身份已绑定其他记录时，原账号保持不变
+- 非浏览器重新授权以单条 OpenAI 授权文档作为 `data`，支持 API Key、AT、RT 或单账号文件。
+  RT 会按导入流程交换令牌；保留原账号 ID、名称、出站代理和调度设置，丢弃原账号的额度快照。
 - OAuth 账号文件导入和 OAuth complete（包括重新授权）在 credential 提交后后台尝试一次额度观测，不等待
   观测完成才返回成功。观测失败只记录告警，不回滚已提交的账号；手工或后台 RT 刷新只更新 token，
   不隐式等同于手工额度刷新，也不更新既有账号资料或 OAuth principal。xAI 导入与 OAuth complete

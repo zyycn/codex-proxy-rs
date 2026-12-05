@@ -536,10 +536,6 @@ impl ProviderAdmin for OpenAiAdminProvider {
         if pending.provider_kind() != &self.provider_kind {
             return Err(provider_admin_error(ProviderAdminErrorKind::Invalid));
         }
-        if let gateway_admin::model::provider_credentials::AuthorizationMutationTarget::Reauthorize { account_id } = pending.target()
-            && self.account(account_id).await?.authentication_kind() != crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH {
-            return Err(provider_admin_error(ProviderAdminErrorKind::Unsupported));
-        }
         let started = self
             .oauth
             .start_authorization(StartCodexOAuthAuthorization { mutation: pending })
@@ -625,6 +621,16 @@ impl ProviderAdmin for OpenAiAdminProvider {
         if !account_matches_record(&current.account, &command.account) {
             return Err(provider_admin_error(ProviderAdminErrorKind::Conflict)
                 .with_public_message("凭据已更新，请刷新账号列表"));
+        }
+        if command.replace {
+            let document =
+                Value::Object(command.provider_material.into_provider_data().into_inner());
+            let prepared = self
+                .credentials
+                .prepare_reauthorization_document(current, document)
+                .await
+                .map_err(map_credential_admin_error)?;
+            return prepared_rotation(prepared, command.account.provider_kind);
         }
         if current.account.authentication_kind()
             == crate::credential::CODEX_AUTHENTICATION_KIND_API_KEY

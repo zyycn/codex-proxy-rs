@@ -1055,6 +1055,9 @@ pub(super) fn prepare_rotation(
         provider_kind: prepared.provider_kind.as_str().to_owned(),
     };
     let mut changed_fields = vec!["credentials".to_owned()];
+    if prepared.replacement_authentication_kind.is_some() {
+        changed_fields.push("authentication_kind".to_owned());
+    }
     if let Some(settings) = &settings {
         changed_fields
             .extend(["enabled", "concurrency_limit", "weight", "groups"].map(str::to_owned));
@@ -1085,6 +1088,7 @@ pub(super) fn prepare_rotation(
         },
         replacement_identity: prepared.replacement_identity,
         credential: ProviderCredentialUpdate {
+            replacement_authentication_kind: prepared.replacement_authentication_kind,
             account_id: account_id.as_str().to_owned(),
             expected_revision: store_revision(prepared.expected_credential_revision)?,
             provider_credentials_json: provider_document_json(prepared.provider_material)

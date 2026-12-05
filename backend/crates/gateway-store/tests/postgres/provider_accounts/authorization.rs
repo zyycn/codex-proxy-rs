@@ -301,6 +301,7 @@ fn reauthorization(
         settings: None,
         credential: AuthorizationCredentialCommit::Reauthorize(Box::new(
             PreparedCredentialRotationFacts {
+                replacement_authentication_kind: None,
                 account_id: id.clone(),
                 provider_kind: ProviderKind::new("openai").unwrap(),
                 expected_credential_revision: gateway_admin::model::Revision::new(1).unwrap(),

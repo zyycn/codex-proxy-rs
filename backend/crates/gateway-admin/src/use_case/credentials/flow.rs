@@ -150,12 +150,15 @@ impl ProviderCredentials {
         let prepared = self
             .provider
             .prepare_rotation(PrepareCredentialRotation {
+                replace: command.replace,
                 account: account.clone(),
                 provider_material: command.provider_material,
             })
             .await
             .map_err(|error| map_provider_error(error, "provider credential rotation"))?;
         validate_prepared_rotation(&account, &prepared, "provider credential rotation")?;
+        let observe_quota =
+            prepared.facts().replacement_authentication_kind.as_deref() == Some("oauth");
         let result = commit_credential_rotation(
             self.accounts.as_ref(),
             prepared,
@@ -171,6 +174,19 @@ impl ProviderCredentials {
                 &account_id,
             )
             .await;
+        }
+        if observe_quota {
+            publish_credentials_and_observe_quota(
+                self.upstream_info.as_ref(),
+                &self.provider,
+                &self.accounts,
+                self.snapshot.as_ref(),
+                result.config_revision,
+                std::slice::from_ref(&result.account_id),
+                &context.request_id,
+            )
+            .await?;
+            return Ok(result);
         }
         super::super::notify_account_facts_changed(
             self.upstream_info.as_deref(),

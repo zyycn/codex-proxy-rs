@@ -1892,6 +1892,7 @@ async fn openai_admin_provider_rejects_unprepared_mutations_before_store_commit(
     stale_record.credential_state = CredentialState::Banned;
     let rotation_error = admin
         .prepare_rotation(PrepareCredentialRotation {
+            replace: false,
             account: stale_record,
             provider_material: ProviderDocument::new(OpaqueProviderData::new(Map::new())),
         })
@@ -1984,6 +1985,7 @@ async fn openai_rotation_preserves_the_new_access_token_jwt_expiration() {
     let prepared = bundle
         .admin
         .prepare_rotation(PrepareCredentialRotation {
+            replace: false,
             account: record,
             provider_material: ProviderDocument::new(OpaqueProviderData::new(material)),
         })
@@ -2034,6 +2036,7 @@ async fn api_key_admin_exposes_only_configuration_and_preserves_key_when_rotatin
     ] {
         let prepared = admin
             .prepare_rotation(PrepareCredentialRotation {
+                replace: false,
                 account: account_record(&account),
                 provider_material: ProviderDocument::new(OpaqueProviderData::new(
                     json!({"base_url":base_url, "transport":"prefer_websocket"})
@@ -2110,6 +2113,7 @@ async fn oauth_transport_settings_preserve_tokens_refresh_schedule_and_health() 
     for transport in ["http", "prefer_websocket"] {
         let prepared = admin
             .prepare_rotation(PrepareCredentialRotation {
+                replace: false,
                 account: account_record(&account),
                 provider_material: ProviderDocument::new(OpaqueProviderData::new(
                     json!({"transport":transport}).as_object().unwrap().clone(),
@@ -2148,6 +2152,7 @@ async fn oauth_transport_settings_preserve_tokens_refresh_schedule_and_health() 
     ] {
         let error = admin
             .prepare_rotation(PrepareCredentialRotation {
+                replace: false,
                 account: account_record(&account),
                 provider_material: ProviderDocument::new(OpaqueProviderData::new(
                     invalid.as_object().unwrap().clone(),

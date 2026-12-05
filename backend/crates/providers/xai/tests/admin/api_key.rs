@@ -152,6 +152,7 @@ async fn api_key_import_configuration_rotation_export_and_capabilities() {
         let rotation = bundle
             .admin
             .prepare_rotation(PrepareCredentialRotation {
+                replace: false,
                 account: record.clone(),
                 provider_material: document(update),
             })
@@ -170,6 +171,7 @@ async fn api_key_import_configuration_rotation_export_and_capabilities() {
     let unchanged = bundle
         .admin
         .prepare_rotation(PrepareCredentialRotation {
+            replace: false,
             account: record.clone(),
             provider_material: document(json!({"base_url":"https://api.x.ai/v1/"})),
         })

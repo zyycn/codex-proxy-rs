@@ -17,7 +17,7 @@ export function resolveAccountCreatePresentation(input: {
   const label = formatProviderLabel(id)
   const isBatch = form.source?.kind === 'bundle'
   const configuring = !input.reauthorizing && form.step === 'settings'
-  const modes = importModeOptions(id)
+  const modes = importModeOptions(id).filter(mode => !input.reauthorizing || id === 'openai' || mode.value === 'oauth')
   const available = isBatch || (form.mode === 'oauth' && Boolean(authorization.flow)) || modes.some(mode => mode.value === form.mode)
   let description = t('accounts.onboarding.jsonDescription')
   if (isBatch)
@@ -62,13 +62,13 @@ export function resolveAccountCreatePresentation(input: {
     importInput: form.mode === 'access_token'
       ? {
           label: 'Access Token',
-          placeholder: t('accounts.onboarding.pasteOneAccessTokenPerLine'),
+          placeholder: t(input.reauthorizing ? 'accounts.onboarding.pasteSingleAccessToken' : 'accounts.onboarding.pasteOneAccessTokenPerLine'),
           uploadable: false,
         }
       : form.mode === 'refresh_token'
         ? {
             label: 'Refresh Token',
-            placeholder: t('accounts.onboarding.pasteOneRefreshTokenPerLine'),
+            placeholder: t(input.reauthorizing ? 'accounts.onboarding.pasteSingleRefreshToken' : 'accounts.onboarding.pasteOneRefreshTokenPerLine'),
             uploadable: false,
           }
         : {
@@ -81,12 +81,12 @@ export function resolveAccountCreatePresentation(input: {
             uploadable: true,
           },
     canSubmit,
-    submitLabel: form.mode === 'oauth'
-      ? input.reauthorizing
-        ? t('accounts.onboarding.completeReauthorization')
-        : t('accounts.onboarding.completeImport')
-      : isBatch
-        ? t('accounts.onboarding.batchImport')
-        : t('accounts.filters.importAccount'),
+    submitLabel: input.reauthorizing
+      ? t('accounts.onboarding.completeReauthorization')
+      : form.mode === 'oauth'
+        ? t('accounts.onboarding.completeImport')
+        : isBatch
+          ? t('accounts.onboarding.batchImport')
+          : t('accounts.filters.importAccount'),
   }
 }

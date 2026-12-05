@@ -275,6 +275,7 @@ struct CodexCprOAuthExportAccount {
 
 /// Provider 验证后的 rotation；App 只做 Core -> Store command 的机械映射
 pub struct PreparedCodexCredentialRotation {
+    pub(crate) replacement_authentication_kind: Option<String>,
     pub profile: ProviderAccountUpdate,
     pub credential: CredentialCasUpdate,
     pub replacement_identity: Option<ProviderAccountIdentity>,
@@ -475,6 +476,7 @@ impl CodexCredentialAdmin {
         .map_err(|_| CodexCredentialAdminError::InvalidCredential)?
         .with_account_state(CredentialState::Ready, SystemTime::now(), None, None);
         Ok(PreparedCodexCredentialRotation {
+            replacement_authentication_kind: None,
             profile,
             credential,
             replacement_identity: None,
@@ -520,6 +522,7 @@ impl CodexCredentialAdmin {
         .preserving_profile()
         .preserving_access_token_expiry();
         Ok(PreparedCodexCredentialRotation {
+            replacement_authentication_kind: None,
             profile,
             credential,
             replacement_identity: None,
@@ -712,6 +715,53 @@ impl CodexCredentialAdmin {
         })
     }
 
+    pub(crate) fn prepare_replacement(
+        &self,
+        current: LoadedCredential,
+        incoming: NewProviderAccount,
+    ) -> Result<PreparedCodexCredentialRotation, CodexCredentialAdminError> {
+        let account = &incoming.account;
+        let kind = account.authentication_kind();
+        let profile = ProviderAccountUpdate {
+            account_id: current.account.id().clone(),
+            name: current.account.name().to_owned(),
+            email: account.email().map(str::to_owned),
+            plan_type: account.plan_type().map(str::to_owned),
+        };
+        let replacement_identity = account.upstream_user_id().map(|user| {
+            ProviderAccountIdentity::new(
+                user.to_owned(),
+                account.upstream_account_id().map(str::to_owned),
+            )
+        });
+        let credential = if current.account.authentication_kind() == kind {
+            CodexCredentialCodec::preserve_installation_id(
+                &incoming.credential,
+                &current.credential,
+            )
+            .unwrap_or(incoming.credential)
+        } else {
+            incoming.credential
+        };
+        let credential = CredentialCasUpdate::new(
+            profile.account_id.clone(),
+            current.account.revision(),
+            profile.clone(),
+            credential,
+            account.has_refresh_token(),
+            account.access_token_expires_at(),
+            account.next_refresh_at(),
+        )
+        .map_err(|_| CodexCredentialAdminError::InvalidCredential)?;
+        Ok(PreparedCodexCredentialRotation {
+            replacement_authentication_kind: Some(kind.to_owned()),
+            profile,
+            credential,
+            replacement_identity,
+            refresh_guards: None,
+        })
+    }
+
     /// 重新授权提供本次登录的身份；普通令牌续期只轮换凭据
     pub(crate) fn prepare_oauth_rotation(
         &self,
@@ -785,6 +835,7 @@ impl CodexCredentialAdmin {
             credential
         };
         Ok(PreparedCodexCredentialRotation {
+            replacement_authentication_kind: None,
             profile,
             credential: if reauthorization {
                 credential
@@ -978,6 +1029,32 @@ impl CodexCredentialAdminService {
         payload: Value,
         default_proxy: Option<&gateway_core::account::OutboundProxy>,
     ) -> Result<PreparedCodexAccountImport, CodexCredentialAdminError> {
+        self.prepare_import_accounts(payload, default_proxy, None)
+            .await
+    }
+
+    pub(crate) async fn prepare_reauthorization_document(
+        &self,
+        current: LoadedCredential,
+        payload: Value,
+    ) -> Result<PreparedCodexCredentialRotation, CodexCredentialAdminError> {
+        let proxy = current.account.outbound_proxy().cloned();
+        let mut prepared = self
+            .prepare_import_accounts(payload, proxy.as_ref(), Some(current.account.id()))
+            .await?;
+        let incoming = prepared
+            .accounts
+            .pop()
+            .ok_or(CodexCredentialAdminError::InvalidInput)?;
+        CodexCredentialAdmin.prepare_replacement(current, incoming)
+    }
+
+    async fn prepare_import_accounts(
+        &self,
+        payload: Value,
+        default_proxy: Option<&gateway_core::account::OutboundProxy>,
+        target: Option<&ProviderAccountId>,
+    ) -> Result<PreparedCodexAccountImport, CodexCredentialAdminError> {
         if serde_json::to_vec(&payload)
             .map_err(|_| CodexCredentialAdminError::InvalidInput)?
             .len()
@@ -986,12 +1063,21 @@ impl CodexCredentialAdminService {
             return Err(CodexCredentialAdminError::InvalidInput);
         }
         let candidates = parse_import_document(&payload, default_proxy)?;
-        if candidates.is_empty() || candidates.len() > MAX_BATCH {
+        if candidates.is_empty()
+            || candidates.len() > MAX_BATCH
+            || (target.is_some() && candidates.len() != 1)
+        {
             return Err(CodexCredentialAdminError::InvalidInput);
         }
         let mut accounts = Vec::with_capacity(candidates.len());
-        for candidate in candidates {
-            let account_id = format!("acct_{}", uuid::Uuid::now_v7().simple());
+        for mut candidate in candidates {
+            let account_id = if let Some(target) = target {
+                // 重新授权保留原代理，文件中的代理不参与令牌交换
+                candidate.outbound_proxy = default_proxy.cloned();
+                target.to_string()
+            } else {
+                format!("acct_{}", uuid::Uuid::now_v7().simple())
+            };
             let authentication = match candidate.authentication {
                 ParsedCodexAuthentication::ApiKey(data) => {
                     let mut prepared = CodexCredentialAdmin.prepare_api_key(

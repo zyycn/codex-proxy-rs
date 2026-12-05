@@ -72,7 +72,7 @@ const view = computed(() => resolveAccountCreatePresentation({
 const mode = computed({
   get: () => form.value.mode,
   set: (value: string) => {
-    if (!props.reauthorizing && view.value.modeOptions.some(option => option.value === value))
+    if (view.value.modeOptions.some(option => option.value === value))
       form.value.mode = value as AccountImportMode
   },
 })
@@ -155,7 +155,7 @@ async function continueToImport() {
       </ZForm>
       <template v-if="!view.configuring">
         <ZSegmented
-          v-if="!reauthorizing && !view.isBatch"
+          v-if="!view.isBatch && view.modeOptions.length > 1"
           v-model="mode"
           :aria-label="t('accounts.onboarding.howToAddAccount')"
           :options="view.modeOptions"

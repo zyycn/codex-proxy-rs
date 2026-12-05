@@ -98,11 +98,20 @@ interface AccountImportTaskListResponse {
   items: AccountImportTask[]
 }
 
-export function exportAccounts(data: AccountExportParam) {
+export function exportAccounts(data: AccountExportParam, options: RequestOptions = {}) {
   return request<AccountExportResponse>({
     url: '/api/admin/accounts/export',
     method: 'GET',
     params: data,
+    ...options,
+  })
+}
+
+export function replaceAccountCredential(data: AccountIdParam & { data: unknown }) {
+  return request<AccountOAuthCompleteResponse>({
+    url: '/api/admin/accounts/reauthorize',
+    method: 'POST',
+    ...providerInputBody(data),
   })
 }
 

@@ -289,6 +289,7 @@
       "enableScheduling": "Enable",
       "refreshToken": "Refresh token",
       "reauthorize": "Reauthorize",
+      "viewConfiguration": "View configuration",
       "downloadModelCatalog": "Download model catalog",
       "restoreState": "Reset status",
       "staleSelection": "Selected account data is out of date, select the accounts again",
@@ -338,6 +339,10 @@
       },
       "cost": "Cost"
     },
+    "configuration": {
+      "sensitive": "This JSON contains active credentials. Do not share or capture it.",
+      "reveal": "Show sensitive JSON"
+    },
     "onboarding": {
       "fileReadingFailedTryAgain": "File reading failed, please try again",
       "uploadFiles": "Upload files",
@@ -366,7 +371,10 @@
       "accountSettings": "Account settings",
       "reauthorizeAccount": "Reauthorize account",
       "settingsDescription": "These settings apply to accounts in this import",
-      "reauthorizeDescription": "Update account credentials after authorization",
+      "reauthorizeDescription": "Update the existing account without changing its name, groups, or scheduling settings",
+      "singleReplacementRequired": "Provide credentials for one account on this provider",
+      "pasteSingleAccessToken": "Paste one access token",
+      "pasteSingleRefreshToken": "Paste one refresh token",
       "callbackLabel": "Callback URL or authorization code",
       "callbackAddress": "Callback address",
       "callbackPlaceholder": "Callback URL, ?code=...&state=..., or authorization code",

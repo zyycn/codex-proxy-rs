@@ -874,8 +874,8 @@ pub(crate) async fn rotate_provider_account_in_transaction(
     update: &ProviderCredentialUpdate,
     reauthorization: bool,
 ) -> StoreResult<Revision> {
-    let replace_identity = replacement_identity.is_some();
-    // 同身份重新授权会更新账号资料，额度及本周期的预热进度仍属于该身份
+    let replace_identity =
+        replacement_identity.is_some() || update.replacement_authentication_kind.is_some();
     let preserve_quota = !replace_identity && (reauthorization || update.preserve_profile);
     let upstream_user_id = replacement_identity.map(ProviderAccountIdentity::upstream_user_id);
     let upstream_account_id =
@@ -896,6 +896,7 @@ pub(crate) async fn rotate_provider_account_in_transaction(
              quota_access_observed_at = case when $11 then null else quota_access_observed_at end,
              quota_reset_at = case when $11 then null else quota_reset_at end,
              quota_limit_window_minutes = case when $11 then null else quota_limit_window_minutes end,
+             authentication_kind = coalesce($19, authentication_kind),
              provider_credentials_json = $7,
              credential_revision = credential_revision + 1,
              has_refresh_token = $8,
@@ -937,6 +938,7 @@ pub(crate) async fn rotate_provider_account_in_transaction(
     .bind(reauthorization)
     .bind(update.preserve_access_token_expiry)
     .bind(preserve_quota)
+    .bind(&update.replacement_authentication_kind)
     .fetch_optional(&mut **transaction)
     .await
     .map_err(|error| {
