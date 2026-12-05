@@ -1,5 +1,6 @@
 //! 账号领域测试入口，以及候选账号与调度输入构造辅助
 
+mod duty;
 mod location;
 mod model_access;
 mod proxy;
@@ -60,6 +61,7 @@ fn candidate(id: &str, in_flight: u32, remaining: Option<u64>) -> AccountCandida
             recent_requests: 0,
             last_started_at: None,
             quota_reset_at: None,
+            daily_used_percent: None,
             quota_reset_windows: None,
             quota_remaining_rank: remaining,
             cooldown: None,
@@ -113,6 +115,7 @@ fn context(strategy: RotationStrategy) -> AccountSelectionContext {
         excluded_accounts: BTreeSet::new(),
         busy_accounts: Default::default(),
         preferred_account: None,
+        bound_session_account: None,
         preferred_account_overrides_weight: false,
         round_robin_cursor: 0,
         eligibility: AccountEligibilityPolicy::Enforce,
@@ -234,6 +237,7 @@ fn diagnostic_selection_bypasses_all_local_account_eligibility() {
             recent_requests: 0,
             last_started_at: None,
             quota_reset_at: None,
+            daily_used_percent: None,
             quota_reset_windows: None,
             quota_remaining_rank: None,
             cooldown: None,
@@ -255,6 +259,7 @@ fn diagnostic_selection_bypasses_all_local_account_eligibility() {
             recent_requests: 0,
             last_started_at: None,
             quota_reset_at: None,
+            daily_used_percent: None,
             quota_reset_windows: None,
             quota_remaining_rank: None,
             cooldown: None,
@@ -651,6 +656,7 @@ fn provider_quota_overlay_should_preserve_store_concurrency_facts() {
         recent_requests: 0,
         last_started_at: Some(last_started_at),
         quota_reset_at: None,
+        daily_used_percent: None,
         quota_reset_windows: None,
         quota_remaining_rank: None,
         cooldown: None,

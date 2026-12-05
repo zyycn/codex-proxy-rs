@@ -197,6 +197,7 @@ pub(crate) struct DefaultAccountsService {
     settings: Arc<dyn crate::ports::store::SettingsStore>,
     timezone: gateway_core::time::DeploymentTimeZone,
     providers: ProviderAdminRegistry,
+    published: gateway_core::runtime::RuntimeSnapshotHandle,
     snapshot: Arc<dyn SnapshotControl>,
     probe: Arc<dyn AccountProbe>,
     upstream_info: Option<Arc<dyn crate::ports::peer::PeerUpstreamService>>,
@@ -216,6 +217,7 @@ impl DefaultAccountsService {
         settings: Arc<dyn crate::ports::store::SettingsStore>,
         timezone: gateway_core::time::DeploymentTimeZone,
         providers: ProviderAdminRegistry,
+        published: gateway_core::runtime::RuntimeSnapshotHandle,
         snapshot: Arc<dyn SnapshotControl>,
         probe: Arc<dyn AccountProbe>,
         upstream_info: Option<Arc<dyn crate::ports::peer::PeerUpstreamService>>,
@@ -226,6 +228,7 @@ impl DefaultAccountsService {
             settings,
             timezone,
             providers,
+            published,
             snapshot,
             probe,
             upstream_info,
@@ -513,6 +516,16 @@ impl DefaultAccountsService {
             lookback,
         );
         Ok(AccountDirectoryItem {
+            schedule_duty: self
+                .published
+                .snapshot_for_diagnostics()
+                .and_then(|snapshot| {
+                    snapshot.account_schedule_duty(
+                        account_id,
+                        std::time::SystemTime::now(),
+                        quota.daily_used_percent,
+                    )
+                }),
             model_cooldowns: stored.model_cooldowns,
             platform_icon: stored.platform_icon,
             protection_rules: stored.protection_rules,
@@ -625,6 +638,7 @@ impl AccountsService for DefaultAccountsService {
         self.attach_quota_local_usage(&page.items, &mut quotas)
             .await?;
         let mut api_key_usage = self.load_api_key_usage(&page.items, &quotas).await?;
+        let published = self.published.snapshot_for_diagnostics();
         let items = page
             .items
             .into_iter()
@@ -649,6 +663,9 @@ impl AccountsService for DefaultAccountsService {
                     lookback,
                 );
                 Ok(AccountDirectoryItem {
+                    schedule_duty: published.as_ref().and_then(|snapshot| {
+                        snapshot.account_schedule_duty(&id, now.into(), quota.daily_used_percent)
+                    }),
                     model_cooldowns: item.model_cooldowns,
                     platform_icon: item.platform_icon,
                     protection_rules: item.protection_rules,

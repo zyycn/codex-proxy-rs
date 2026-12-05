@@ -306,19 +306,22 @@ async fn billing_projects_only_recognized_periods_with_quota_evidence() {
     use gateway_core::account::{AccountQuotaResetWindow, AccountQuotaSignals, QuotaResetPeriod};
     let end = "2099-08-01T00:00:00Z";
     let reset_at = SystemTime::from(chrono::DateTime::parse_from_rfc3339(end).unwrap());
-    for (kind, used, expected) in [
+    for (kind, used, expected, daily_used) in [
         (
             "USAGE_PERIOD_TYPE_WEEKLY",
             Some(25),
             Some(QuotaResetPeriod::Weekly),
+            None,
         ),
         (
             "USAGE_PERIOD_TYPE_MONTHLY",
             Some(25),
             Some(QuotaResetPeriod::Monthly),
+            None,
         ),
-        ("USAGE_PERIOD_TYPE_MONTHLY", None, None),
-        ("USAGE_PERIOD_TYPE_DAILY", Some(25), None),
+        ("USAGE_PERIOD_TYPE_MONTHLY", None, None, None),
+        ("USAGE_PERIOD_TYPE_DAILY", Some(25), None, Some(25)),
+        ("USAGE_PERIOD_TYPE_DAILY", None, None, None),
     ] {
         let (store, repository) = repository_with_accounts(&[("period", "period")]).await;
         let mut config = serde_json::json!({"currentPeriod":{"type":kind,"end":end}});
@@ -330,7 +333,8 @@ async fn billing_projects_only_recognized_periods_with_quota_evidence() {
             crate::support::grok_quota_service(repository, QueueBillingTransport::success(&body));
         let id = account_id("period");
         service.refresh_account(&id).await.unwrap();
-        let mut signals = AccountQuotaSignals::new(Some(reset_at), used.map(|_| 7500));
+        let mut signals = AccountQuotaSignals::new(Some(reset_at), used.map(|_| 7500))
+            .with_daily_used_percent(daily_used);
         if let Some(period) = expected {
             signals =
                 signals.with_reset_windows(vec![AccountQuotaResetWindow { period, reset_at }]);
@@ -338,6 +342,100 @@ async fn billing_projects_only_recognized_periods_with_quota_evidence() {
         assert_eq!(
             service.scheduling_signals(&store.account(&id).unwrap()),
             Some(signals)
+        );
+    }
+}
+
+#[tokio::test]
+async fn cached_daily_usage_expires_at_the_billing_reset() {
+    let (store, repository) = repository_with_accounts(&[("daily-reset", "daily-reset")]).await;
+    let id = account_id("daily-reset");
+    let account = store.account(&id).unwrap();
+    let reset = SystemTime::now() + std::time::Duration::from_secs(1);
+    let body = serde_json::to_vec(&serde_json::json!({
+        "config": {
+            "creditUsagePercent": 90,
+            "currentPeriod": { "type": "USAGE_PERIOD_TYPE_DAILY", "end": chrono::DateTime::<chrono::Utc>::from(reset) }
+        }
+    }))
+    .unwrap();
+    let service =
+        crate::support::grok_quota_service(repository, QueueBillingTransport::success(&body));
+    service.refresh_account(&id).await.unwrap();
+    assert_eq!(
+        service
+            .scheduling_signals(&account)
+            .unwrap()
+            .daily_used_percent(),
+        Some(90)
+    );
+
+    tokio::time::sleep(reset.duration_since(SystemTime::now()).unwrap_or_default()).await;
+    assert_eq!(service.scheduling_signals(&account), None);
+    service
+        .prepare_scheduling(std::slice::from_ref(&account))
+        .await;
+    assert_eq!(service.scheduling_signals(&account), None);
+}
+
+#[tokio::test]
+async fn persisted_daily_usage_outlives_ranking_only_within_its_period() {
+    let (store, repository) = repository_with_accounts(&[("daily-old", "daily-old")]).await;
+    let id = account_id("daily-old");
+    let account = store.account(&id).unwrap();
+    let now = chrono::Utc::now();
+    let observation = now - chrono::Duration::hours(1);
+    for (kind, end, expected) in [
+        (
+            "USAGE_PERIOD_TYPE_DAILY",
+            Some(now + chrono::Duration::hours(1)),
+            Some(90),
+        ),
+        (
+            "USAGE_PERIOD_TYPE_DAILY",
+            Some(now - chrono::Duration::minutes(1)),
+            None,
+        ),
+        ("USAGE_PERIOD_TYPE_DAILY", None, None),
+        (
+            "USAGE_PERIOD_TYPE_WEEKLY",
+            Some(now + chrono::Duration::days(1)),
+            None,
+        ),
+    ] {
+        let config = serde_json::json!({
+            "creditUsagePercent": 90,
+            "currentPeriod": { "type": kind, "end": end }
+        });
+        store
+            .compare_and_swap_quota(QuotaObservation {
+                quota_pause: None,
+                expected_connection: None,
+                plan_type: None,
+                account_id: id.clone(),
+                expected_revision: account.revision(),
+                quota: OpaqueProviderData::new(serde_json::Map::from_iter([(
+                    "config".into(),
+                    config,
+                )])),
+                observed_at: observation.into(),
+                state: QuotaState::unknown(),
+            })
+            .await
+            .unwrap();
+        let service = crate::support::grok_quota_service(
+            repository.clone(),
+            QueueBillingTransport::failure(),
+        );
+        service
+            .prepare_scheduling(std::slice::from_ref(&account))
+            .await;
+        assert_eq!(
+            service.scheduling_signals(&account),
+            expected.map(
+                |used| gateway_core::account::AccountQuotaSignals::new(None, None)
+                    .with_daily_used_percent(Some(used))
+            )
         );
     }
 }

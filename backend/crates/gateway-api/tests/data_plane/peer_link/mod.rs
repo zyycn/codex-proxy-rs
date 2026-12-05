@@ -134,6 +134,7 @@ async fn fixture(sharing: ClientPeerSharing, plaintext: &str) -> (AdminTestFixtu
         },
     });
     *fixture.provider_quota.lock().unwrap() = Some(ProviderQuota {
+        daily_used_percent: None,
         paused_windows: Vec::new(),
         upstream: None,
         plan_type: Some("pro".into()),

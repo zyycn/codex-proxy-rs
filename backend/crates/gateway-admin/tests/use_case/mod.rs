@@ -283,6 +283,7 @@ impl AdminHarness {
                     self.accounts,
                     self.account_runtime,
                     self.account_groups,
+                    Arc::new(UnavailableStore),
                     self.proxies,
                 ),
                 self.auth,
@@ -1379,5 +1380,22 @@ impl gateway_admin::ports::reset_credit_automation::ResetCreditAutomationStore
         _: Option<&gateway_admin::model::MutationContext>,
     ) -> AdminStoreResult<u64> {
         Err(unavailable("reset-credit automation"))
+    }
+}
+
+#[async_trait::async_trait]
+impl gateway_admin::ports::account_schedules::AccountScheduleStore for UnavailableStore {
+    async fn query(
+        &self,
+        _: &gateway_admin::model::account_schedules::ScheduleQuery,
+    ) -> AdminStoreResult<gateway_admin::model::account_schedules::ScheduleList> {
+        unreachable!()
+    }
+    async fn save(
+        &self,
+        _: gateway_admin::model::account_schedules::ScheduleChange,
+        _: &gateway_admin::model::MutationContext,
+    ) -> AdminStoreResult<gateway_admin::model::Revision> {
+        unreachable!()
     }
 }

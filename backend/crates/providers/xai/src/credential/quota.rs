@@ -125,6 +125,10 @@ pub struct GrokQuotaSnapshot {
 }
 
 impl GrokQuotaSnapshot {
+    pub(crate) fn daily_used_percent(&self) -> Option<u8> {
+        quota_projection(self)?.1?.daily_used_percent()
+    }
+
     #[must_use]
     pub const fn account_id(&self) -> &ProviderAccountId {
         &self.account_id
@@ -232,14 +236,14 @@ impl GrokQuotaSchedulingProjection {
     }
 
     fn observe(&self, snapshot: &GrokQuotaSnapshot) -> bool {
-        let Some(remaining_ttl) = quota_projection_ttl(snapshot.observed_at()) else {
+        let Some((expires_at, signals)) = quota_projection(snapshot) else {
             return false;
         };
         self.replace(
             snapshot.account_id().clone(),
             snapshot.credential_revision(),
-            remaining_ttl,
-            quota_scheduling_signals(snapshot.billing()),
+            expires_at,
+            signals,
         );
         true
     }
@@ -249,7 +253,7 @@ impl GrokQuotaSchedulingProjection {
         target: &GrokQuotaHydrationTarget,
         snapshot: &GrokQuotaSnapshot,
     ) -> bool {
-        let Some(remaining_ttl) = quota_projection_ttl(snapshot.observed_at()) else {
+        let Some((expires_at, signals)) = quota_projection(snapshot) else {
             return false;
         };
         let mut state = self
@@ -268,8 +272,8 @@ impl GrokQuotaSchedulingProjection {
             &mut state,
             snapshot.account_id().clone(),
             snapshot.credential_revision(),
-            remaining_ttl,
-            quota_scheduling_signals(snapshot.billing()),
+            expires_at,
+            signals,
         );
         true
     }
@@ -291,7 +295,7 @@ impl GrokQuotaSchedulingProjection {
             &mut state,
             target.account.id().clone(),
             target.account.revision(),
-            ttl,
+            Instant::now() + ttl,
             None,
         );
     }
@@ -300,14 +304,14 @@ impl GrokQuotaSchedulingProjection {
         &self,
         account_id: ProviderAccountId,
         revision: CredentialRevision,
-        ttl: Duration,
+        expires_at: Instant,
         signals: Option<AccountQuotaSignals>,
     ) {
         let mut state = self
             .state
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        insert_grok_projection_entry(&mut state, account_id, revision, ttl, signals);
+        insert_grok_projection_entry(&mut state, account_id, revision, expires_at, signals);
     }
 
     fn signals(&self, account: &ProviderAccount) -> Option<AccountQuotaSignals> {
@@ -329,7 +333,7 @@ fn insert_grok_projection_entry(
     state: &mut GrokQuotaProjectionState,
     account_id: ProviderAccountId,
     revision: CredentialRevision,
-    ttl: Duration,
+    expires_at: Instant,
     signals: Option<AccountQuotaSignals>,
 ) {
     state.next_version = state.next_version.saturating_add(1);
@@ -338,7 +342,7 @@ fn insert_grok_projection_entry(
         GrokQuotaSchedulingEntry {
             version: state.next_version,
             revision,
-            expires_at: Instant::now() + ttl,
+            expires_at,
             signals,
         },
     );
@@ -602,17 +606,39 @@ fn quota_snapshot_from_observation(observation: &QuotaObservation) -> Option<Gro
     })
 }
 
-fn quota_projection_ttl(observed_at: DateTime<Utc>) -> Option<Duration> {
-    let age = SystemTime::now()
-        .duration_since(SystemTime::from(observed_at))
+fn quota_projection(
+    snapshot: &GrokQuotaSnapshot,
+) -> Option<(Instant, Option<AccountQuotaSignals>)> {
+    let inserted_at = Instant::now();
+    let now = SystemTime::now();
+    let age = now
+        .duration_since(snapshot.observed_at().into())
         .unwrap_or(Duration::ZERO);
-    QUOTA_SCHEDULING_TTL
-        .checked_sub(age)
-        .filter(|remaining| !remaining.is_zero())
+    let signals = quota_scheduling_signals(snapshot.billing(), now);
+    let until_reset = signals
+        .as_ref()
+        .and_then(AccountQuotaSignals::reset_at)
+        .and_then(|at| at.duration_since(now).ok());
+    if age < QUOTA_SCHEDULING_TTL {
+        let ttl = QUOTA_SCHEDULING_TTL - age;
+        return Some((
+            inserted_at + until_reset.map_or(ttl, |reset| reset.min(ttl)),
+            signals,
+        ));
+    }
+    // 普通排序信号已过期；有明确日周期边界时，排班仍可使用本周期的已用比例
+    let ttl = until_reset?.min(QUOTA_SCHEDULING_TTL);
+    let percent = signals?.daily_used_percent()?;
+    Some((
+        inserted_at + ttl,
+        Some(AccountQuotaSignals::new(None, None).with_daily_used_percent(Some(percent))),
+    ))
 }
 
-fn quota_scheduling_signals(billing: &GrokBillingPresentation) -> Option<AccountQuotaSignals> {
-    let now = SystemTime::now();
+fn quota_scheduling_signals(
+    billing: &GrokBillingPresentation,
+    now: SystemTime,
+) -> Option<AccountQuotaSignals> {
     let period_end = billing
         .period_end()
         .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
@@ -628,7 +654,15 @@ fn quota_scheduling_signals(billing: &GrokBillingPresentation) -> Option<Account
         .flatten();
     let reset_at = period_end.filter(|reset_at| *reset_at > now);
     (remaining_rank.is_some() || reset_at.is_some()).then(|| {
-        let signals = AccountQuotaSignals::new(reset_at, remaining_rank);
+        // 仅使用账本明确给出的日周期和用量；不可用的滚动配额不推算百分比
+        let daily_used = billing
+            .period_type()
+            .filter(|kind| *kind == "USAGE_PERIOD_TYPE_DAILY" && !observation_expired)
+            .and_then(|_| billing.used_percent())
+            .filter(|used| (0.0..=100.0).contains(used))
+            .map(|used| used.floor() as u8);
+        let signals =
+            AccountQuotaSignals::new(reset_at, remaining_rank).with_daily_used_percent(daily_used);
         let period = match billing.period_kind() {
             GrokQuotaPeriodKind::Weekly => Some(QuotaResetPeriod::Weekly),
             GrokQuotaPeriodKind::Monthly => Some(QuotaResetPeriod::Monthly),

@@ -206,6 +206,7 @@ async fn connect(
                 )
                 .with_timezone(config.timezone),
             ),
+            Arc::new(postgres::account_schedules::PgScheduleStore(pool.clone())),
             Arc::new(postgres::PgProxyRepository::new(pool.clone())),
         ),
         Arc::new(AuthStoreAdapter {
@@ -267,7 +268,10 @@ async fn connect(
         ),
         continuation,
         (
-            Arc::new(postgres::PgRuntimeSnapshotRepository::new(pool.clone())),
+            Arc::new(
+                postgres::PgRuntimeSnapshotRepository::new(pool.clone())
+                    .with_timezone(config.timezone),
+            ),
             Arc::new(redis::RedisRuntimeChangeRepository::new(
                 redis_client,
                 REDIS_NAMESPACE,

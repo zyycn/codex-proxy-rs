@@ -135,6 +135,7 @@ async fn execute(
         store.admin_ports().settings(),
         timezone,
         providers.admin.clone(),
+        core.snapshots(),
         core.snapshot_control(),
         core.account_probe(),
         Some(providers.peer.service()),

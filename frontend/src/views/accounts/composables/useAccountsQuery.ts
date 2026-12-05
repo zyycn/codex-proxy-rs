@@ -1,6 +1,7 @@
 import type { TableSort } from '@codex-proxy/ui'
 import type { Account } from '@/api'
 
+import { useDocumentVisibility, useIntervalFn } from '@vueuse/core'
 import { computed, onMounted, shallowRef, watch } from 'vue'
 import { getAccounts } from '@/api'
 import { usePagedQuery } from '@/composables/usePagedQuery'
@@ -57,6 +58,15 @@ export function useAccountsQuery() {
     const timer = setTimeout(() => void query.execute({ background: true, silent: true }), Math.max(0, delay))
     onCleanup(() => clearTimeout(timer))
   })
+
+  const visibility = useDocumentVisibility()
+  const hasScheduledAccounts = computed(() => query.items.value.some(account => account.scheduleDuty))
+  function refreshDuty() {
+    if (visibility.value === 'visible' && hasScheduledAccounts.value && !query.loading.value)
+      void query.execute({ background: true, silent: true })
+  }
+  useIntervalFn(refreshDuty, 60_000)
+  watch(visibility, refreshDuty)
 
   function handlePageChange(page: number) {
     void query.execute({ page })

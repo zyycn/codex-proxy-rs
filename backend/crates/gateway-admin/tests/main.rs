@@ -106,6 +106,7 @@ fn provider_document_debug_should_not_expose_opaque_material() {
 #[test]
 fn representative_quota_should_prefer_short_window_and_highest_usage() {
     let quota = ProviderQuota {
+        daily_used_percent: None,
         paused_windows: Vec::new(),
         upstream: None,
         credits: None,
@@ -131,6 +132,7 @@ fn representative_quota_should_prefer_account_wide_window_over_model_specific_wi
     let mut model_specific = quota_window("shortTerm", Some(18_000), Some(64.0));
     model_specific.local_usage_attribution = QuotaLocalUsageAttribution::Unavailable;
     let quota = ProviderQuota {
+        daily_used_percent: None,
         paused_windows: Vec::new(),
         upstream: None,
         credits: None,
@@ -152,6 +154,7 @@ fn representative_quota_should_prefer_account_wide_window_over_model_specific_wi
 #[test]
 fn account_exhaustion_preserves_measured_and_unknown_window_usage() {
     let mut quota = ProviderQuota {
+        daily_used_percent: None,
         paused_windows: Vec::new(),
         upstream: None,
         credits: None,
@@ -183,6 +186,7 @@ fn exhausted_quota_should_preserve_the_provider_identified_reached_window() {
     let mut reached = quota_window("monthly", Some(2_592_000), Some(98.0));
     reached.limit_reached = true;
     let mut quota = ProviderQuota {
+        daily_used_percent: None,
         paused_windows: Vec::new(),
         upstream: None,
         credits: None,

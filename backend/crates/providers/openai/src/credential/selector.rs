@@ -1151,6 +1151,7 @@ impl CodexCredentialSelector {
                             recent_requests: 0,
                             last_started_at: None,
                             quota_reset_at: None,
+                            daily_used_percent: None,
                             quota_reset_windows: None,
                             quota_remaining_rank: None,
                             cooldown: None,
@@ -1286,12 +1287,30 @@ impl CodexCredentialSelector {
                     excluded_accounts: excluded.clone(),
                     busy_accounts: busy_accounts.clone(),
                     preferred_account: preferred.clone(),
+                    bound_session_account: continuation_account.clone().or_else(|| {
+                        binding
+                            .as_ref()
+                            .filter(|_| !cache_preference)
+                            .map(|b| b.account_id().clone())
+                    }),
                     preferred_account_overrides_weight: true,
                     round_robin_cursor,
                     eligibility,
                     account_scope: request.attempt.account_scope().cloned(),
                     reserved_concurrency,
                 };
+                context.prefer_retained_shift_owner(&candidates);
+                let off_shift = |id: &ProviderAccountId| {
+                    !diagnostic
+                        && candidates
+                            .iter()
+                            .find(|c| c.account.id() == id)
+                            .is_some_and(|c| !context.allows_shift(c))
+                };
+                if continuation_account.as_ref().is_some_and(off_shift) {
+                    return Err(CredentialSelectionError::ContinuationOwnerChanged);
+                }
+                let binding_off_shift = binding.as_ref().is_some_and(|b| off_shift(b.account_id()));
                 for candidate in &candidates {
                     if !waiting.can_try(candidate.account.id()) {
                         context.busy_accounts.insert(candidate.account.id().clone());
@@ -1600,6 +1619,7 @@ impl CodexCredentialSelector {
                 };
                 let mut binding_account = image_primary_to_keep.unwrap_or(account.id());
                 if affinity_mode == AccountAffinity::Preferred
+                    && !binding_off_shift
                     && let Some(primary) = binding.as_ref()
                     && (primary.account_id() == account.id()
                         || pinned_account.is_some()

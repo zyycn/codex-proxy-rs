@@ -49,6 +49,36 @@ fn timestamp(time: SystemTime) -> u64 {
 }
 
 #[tokio::test]
+async fn only_current_account_wide_daily_quota_supplies_shift_threshold() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let now = SystemTime::now();
+    for (id, seconds, reset, expected) in [
+        (
+            "acct_daily",
+            86400,
+            now + Duration::from_secs(3600),
+            Some(79),
+        ),
+        ("acct_weekly", 604800, now + Duration::from_secs(3600), None),
+        ("acct_expired", 86400, now - Duration::from_secs(60), None),
+    ] {
+        let account = persist_snapshot(&store, id, now, json!({
+            "allowed": true, "primary_window": {
+                "used_percent": 79.9, "limit_window_seconds": seconds, "reset_at": timestamp(reset)
+            }
+        })).await;
+        let service = quota_service(&store);
+        service
+            .prepare_scheduling(std::slice::from_ref(&account))
+            .await;
+        let percent = service
+            .scheduling_signals(&account)
+            .and_then(|signals| signals.daily_used_percent());
+        assert_eq!(percent, expected, "{id}");
+    }
+}
+
+#[tokio::test]
 async fn old_weekly_quota_should_outweigh_one_in_flight_title_request() {
     let store = Arc::new(MemoryAccountStore::default());
     let now = SystemTime::now();
@@ -87,6 +117,7 @@ async fn old_weekly_quota_should_outweigh_one_in_flight_title_request() {
                 recent_requests: 0,
                 last_started_at: None,
                 quota_reset_at: None,
+                daily_used_percent: None,
                 quota_reset_windows: None,
                 quota_remaining_rank: None,
                 cooldown: None,
@@ -107,6 +138,7 @@ async fn old_weekly_quota_should_outweigh_one_in_flight_title_request() {
             excluded_accounts: BTreeSet::new(),
             busy_accounts: Default::default(),
             preferred_account: None,
+            bound_session_account: None,
             preferred_account_overrides_weight: true,
             round_robin_cursor: cursor,
             eligibility: AccountEligibilityPolicy::Enforce,
@@ -309,6 +341,7 @@ async fn weekly_window_prefers_the_first_weekly_reset_independently_of_short_res
                 recent_requests: 0,
                 last_started_at: None,
                 quota_reset_at: None,
+                daily_used_percent: None,
                 quota_reset_windows: None,
                 quota_remaining_rank: None,
                 cooldown: None,
@@ -330,6 +363,7 @@ async fn weekly_window_prefers_the_first_weekly_reset_independently_of_short_res
         excluded_accounts: Default::default(),
         busy_accounts: Default::default(),
         preferred_account: None,
+        bound_session_account: None,
         preferred_account_overrides_weight: false,
         round_robin_cursor: 0,
         eligibility: AccountEligibilityPolicy::Enforce,

@@ -165,6 +165,7 @@ impl AntigravityProvider {
             excluded_accounts: excluded,
             busy_accounts: Default::default(),
             preferred_account: required.cloned(),
+            bound_session_account: None,
             preferred_account_overrides_weight: false,
             round_robin_cursor: scheduling.round_robin_cursor(),
             eligibility: ctx.account_eligibility(),

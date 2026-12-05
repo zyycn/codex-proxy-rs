@@ -68,6 +68,7 @@ mod credentials;
 mod handlers;
 mod import_tasks;
 mod presenter;
+mod schedules;
 mod upstream_info;
 mod wire;
 

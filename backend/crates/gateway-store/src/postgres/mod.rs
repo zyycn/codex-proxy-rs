@@ -1,6 +1,7 @@
 //! PostgreSQL 业务表、连接与控制面事务的适配入口
 
 mod account_groups;
+pub(crate) mod account_schedules;
 mod admin_security_audit;
 mod admission_recovery;
 mod backup;

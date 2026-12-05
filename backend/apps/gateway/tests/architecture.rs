@@ -76,7 +76,9 @@ fn core_value_owners_do_not_depend_on_execution_or_routing() {
     let reexports = read_root_reexport_owners(&root);
     for relative in super::rust_files(&root) {
         let allowed: Option<&[&str]> = match relative.to_str().expect("source path") {
-            "validation.rs" => Some(&[]),
+            "validation.rs" | "time.rs" => Some(&[]),
+            // 每日排班使用部署日历换算；时间值模块自身不得依赖路由、执行或其他业务
+            "account/duty.rs" => Some(&["account", "time"]),
             "identity.rs" => Some(&["validation"]),
             "upstream.rs" => Some(&["validation"]),
             "event.rs" => Some(&["metering", "operation", "upstream", "validation"]),

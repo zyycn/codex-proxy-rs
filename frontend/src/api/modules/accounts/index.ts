@@ -97,6 +97,9 @@ export type {
   AccountResetCreditsResponse,
 } from './reset-credits'
 
+export { queryAccountSchedules, updateAccountSchedules } from './schedules'
+
+export type { AccountDailyShift, AccountSchedulePolicy, AccountScheduleTargetChange, ScheduleAccount, ScheduleGroup, ScheduleItem, SchedulePageQuery, ScheduleScope, ScheduleSummary } from './schedules'
 export type {
   Account,
   AccountCapabilities,

@@ -320,6 +320,7 @@ impl GrokAccountSessionSelector {
                 excluded_accounts: request.excluded_accounts().clone(),
                 busy_accounts: Default::default(),
                 preferred_account: request.required_account().cloned(),
+                bound_session_account: request.continuation_owner.clone(),
                 preferred_account_overrides_weight: false,
                 round_robin_cursor: scheduling.round_robin_cursor(),
                 eligibility: request.eligibility(),
@@ -333,6 +334,16 @@ impl GrokAccountSessionSelector {
                 if !waiting.can_try(candidate.account.id()) {
                     context.busy_accounts.insert(candidate.account.id().clone());
                 }
+            }
+            context.prefer_retained_shift_owner(&candidates);
+            if !diagnostic
+                && request.continuation_owner.as_ref().is_some_and(|owner| {
+                    candidates
+                        .iter()
+                        .any(|c| c.account.id() == owner && !context.allows_shift(c))
+                })
+            {
+                return Err(GrokSessionSelectorError::OffDutyContinuation);
             }
             let binding_eligible = affinity
                 .as_ref()

@@ -158,6 +158,7 @@ impl PluginAccountAccess for Facts {
         self.reads.fetch_add(1, Ordering::SeqCst);
         assert_eq!(account.as_str(), "acct_facts");
         Ok(ProviderQuota {
+            daily_used_percent: None,
             paused_windows: Vec::new(),
             upstream: None,
             credits: Some(ProviderQuotaCredits {

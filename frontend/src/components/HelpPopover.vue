@@ -5,11 +5,12 @@ import { useMediaQuery } from '@vueuse/core'
 
 defineProps<{ label: string, content?: string }>()
 
+const visible = defineModel<boolean>({ default: false })
 const canHover = useMediaQuery('(hover: hover)')
 </script>
 
 <template>
-  <ZPopover class="h-4 items-center" :trigger="canHover ? 'hover-click' : 'click'" placement="top-start" :hover-delay="240">
+  <ZPopover v-model="visible" class="h-4 items-center" :trigger="canHover ? 'hover-click' : 'click'" placement="top-start" :hover-delay="240">
     <template #reference="{ open }">
       <ZIconButton variant="link" size="small" class="size-6!" :aria-label="label" :aria-expanded="open" aria-haspopup="dialog">
         <CircleAlert class="size-3" aria-hidden="true" />

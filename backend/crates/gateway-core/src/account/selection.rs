@@ -261,6 +261,7 @@ pub struct AccountRuntimeSignals {
     pub recent_requests: u64,
     pub last_started_at: Option<SystemTime>,
     pub quota_reset_at: Option<SystemTime>,
+    pub daily_used_percent: Option<u8>,
     pub quota_reset_windows: Option<Arc<[AccountQuotaResetWindow]>>,
     /// Provider 归一化的剩余额度基点：0 耗尽，10_000 全部可用
     pub quota_remaining_rank: Option<u64>,
@@ -549,6 +550,7 @@ impl AccountRuntimeSignals {
     pub fn with_provider_quota(mut self, quota: Option<AccountQuotaSignals>) -> Self {
         if let Some(quota) = quota {
             self.quota_reset_at = quota.reset_at;
+            self.daily_used_percent = quota.daily_used_percent();
             self.quota_reset_windows = quota.reset_windows;
             self.quota_remaining_rank = quota.remaining_rank;
         }
@@ -583,6 +585,7 @@ pub struct AccountQuotaResetWindow {
 /// Provider 从私有 quota JSON 投影出的中立调度事实
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountQuotaSignals {
+    daily_used_percent: Option<u8>,
     reset_windows: Option<Arc<[AccountQuotaResetWindow]>>,
     reset_at: Option<SystemTime>,
     remaining_rank: Option<u64>,
@@ -595,8 +598,20 @@ impl AccountQuotaSignals {
         Self {
             reset_at,
             remaining_rank,
+            daily_used_percent: None,
             reset_windows: None,
         }
+    }
+
+    #[must_use]
+    pub const fn daily_used_percent(&self) -> Option<u8> {
+        self.daily_used_percent
+    }
+
+    #[must_use]
+    pub const fn with_daily_used_percent(mut self, percent: Option<u8>) -> Self {
+        self.daily_used_percent = percent;
+        self
     }
 
     #[must_use]
@@ -664,6 +679,8 @@ pub struct AccountSelectionContext {
     /// 租约争用或队列让位只阻止立即选号，不排除等待资格
     pub busy_accounts: BTreeSet<ProviderAccountId>,
     pub preferred_account: Option<ProviderAccountId>,
+    /// 经会话绑定或原生续接验证的账号，缓存偏好不能作为旧会话凭据
+    pub bound_session_account: Option<ProviderAccountId>,
     /// 优先账号可调度时，是否优先于其它账号的持久权重
     pub preferred_account_overrides_weight: bool,
     pub round_robin_cursor: u64,
@@ -674,6 +691,50 @@ pub struct AccountSelectionContext {
 }
 
 impl AccountSelectionContext {
+    fn off_shift_policy(
+        &self,
+        candidate: &AccountCandidate,
+    ) -> Option<super::duty::OffShiftSession> {
+        let directory = self.account_scope.as_ref()?.directory();
+        let id = candidate.account.id();
+        let schedules = &directory.schedules;
+        schedules
+            .duty(
+                id,
+                directory.account(id)?,
+                self.now,
+                candidate.signals.daily_used_percent,
+            )
+            .filter(|duty| *duty != super::duty::ScheduleDuty::OnDuty)
+            .map(|_| schedules.policy.off_shift_session)
+    }
+
+    pub fn allows_shift(&self, candidate: &AccountCandidate) -> bool {
+        match self.off_shift_policy(candidate) {
+            None => true,
+            Some(super::duty::OffShiftSession::Keep) => {
+                self.bound_session_account.as_ref() == Some(candidate.account.id())
+            }
+            Some(super::duty::OffShiftSession::Rebind) => false,
+        }
+    }
+
+    /// 下班后选择沿用原账号时，已有绑定优先于一般亲和与权重，健康和并发仍由共用资格判断约束
+    pub fn prefer_retained_shift_owner(&mut self, candidates: &[AccountCandidate]) {
+        if self.eligibility.bypasses_local_eligibility() {
+            return;
+        }
+        let Some(id) = &self.bound_session_account else {
+            return;
+        };
+        if let Some(candidate) = candidates.iter().find(|c| c.account.id() == id)
+            && self.off_shift_policy(candidate) == Some(super::duty::OffShiftSession::Keep)
+        {
+            self.preferred_account = Some(id.clone());
+            self.preferred_account_overrides_weight = true;
+        }
+    }
+
     /// 本请求在该账号上可使用的并发上限；资格判断、租约与策略投影必须共用这一口径
     #[must_use]
     pub fn concurrency_limit(&self, candidate: &AccountCandidate) -> AccountConcurrency {
@@ -1030,7 +1091,7 @@ impl AccountSelector {
                 .account
                 .status_projection(context.now, candidate.signals.cooldown)
                 .status;
-            if status != AccountStatus::Normal {
+            if status != AccountStatus::Normal || !context.allows_shift(candidate) {
                 return Some(AccountSchedulingBlocker::LocalAvailability);
             }
         }
