@@ -91,6 +91,30 @@ module ReleaseMetadata
     "#{APP_NAME}_#{version}_#{platform.fetch('os')}_#{platform.fetch('arch')}.#{platform.fetch('archive')}"
   end
 
+  # 正式版始终对比上一正式版，常规预发行优先对比同一目标版本的上一预发行
+  def self.previous_tag(value)
+    return if value.include?('-exp.')
+
+    endpoint = "repos/#{ENV.fetch('GITHUB_REPOSITORY')}/releases?per_page=100"
+    output, status = Open3.capture2('gh', 'api', '--paginate', endpoint, '--jq',
+                                    '.[] | select(.draft == false) | [.tag_name, .prerelease] | @tsv')
+    raise 'Failed to read published releases' unless status.success?
+
+    reachable = git('tag', '--list', 'v*', '--merged', 'HEAD').lines.map(&:strip)
+    candidates = output.each_line.each_with_object([]) do |line, tags|
+      tag, prerelease = line.chomp.split("\t")
+      next unless reachable.include?(tag) && tag.delete_prefix('v').match?(SEMVER) && !tag.include?('+')
+      next unless prerelease?(tag) == (prerelease == 'true') && sort_key(tag) < sort_key(value)
+      tags << tag
+    end
+    if prerelease?(value)
+      prefix = "v#{value.split('-', 2).first}-"
+      previous = candidates.select { |tag| tag.start_with?(prefix) && !tag.include?('-exp.') }.max_by { |tag| sort_key(tag) }
+      return previous if previous
+    end
+    candidates.reject { |tag| prerelease?(tag) }.max_by { |tag| sort_key(tag) }
+  end
+
   def self.outputs(tag)
     value = release_version(YAML.load_file('release/version.yaml').fetch('version'))
     raise "Release tag #{tag} does not match v#{value}" unless tag == "v#{value}"
@@ -107,6 +131,7 @@ module ReleaseMetadata
       'non_docker_matrix' => JSON.generate('include' => native),
       'windows_matrix' => JSON.generate('include' => entries.select { |entry| entry['os'] == 'windows' }),
       'docker_platforms' => docker.map { |entry| entry['dockerPlatform'] }.join(','),
+      'previous_tag' => previous_tag(value),
       'prerelease' => prerelease?(value),
       'build_type' => value.split('+', 2).first.include?('-exp.') ? 'experimental' : 'release'
     }

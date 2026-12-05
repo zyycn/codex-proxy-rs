@@ -20,7 +20,7 @@
 
 调用入口前重新核对当前脚本的副作用、目标版本和待推送提交，保留无关工作区内容，不自动清理或暂存用户文件。
 先编辑 `release/notes.md`，保留为未提交改动（已暂存或未暂存均可）；其他已跟踪文件的改动应先单独提交。
-脚本更新 `release/version.yaml` 的顶层 `version`，按[接口弃用规则](../../../../backend/crates/gateway-plugin/sdk/docs/manifest.md#接口弃用)校验并维护 `plugin-api-deprecations.json`，生成发布说明的自动区块，将这些差异与手写正文一起提交为 `chore: bump version to <version>`。
+脚本更新 `release/version.yaml` 的顶层 `version`，按[接口弃用规则](../../../../backend/crates/gateway-plugin/sdk/docs/manifest.md#接口弃用)校验并维护 `plugin-api-deprecations.json`，与手写发布说明一起提交为 `chore: bump version to <version>`。
 不要提前单独提交说明或把版本文件改成目标版本；脚本要求说明相对 HEAD 有改动，并自行更新版本号。
 本任务需要的提交按[项目约定](../../../../CONTRIBUTING.md#项目约定)保留英文 Conventional Commits 与相应署名。
 
@@ -31,7 +31,7 @@ release/publish "$release_version"
 ```
 
 该命令会创建上述版本提交与 annotated tag，原子推送分支和 tag，再从长期分支手动触发 `release.yml`。
-只读预检使用 `release/publish --check "$release_version"`。发布工作流读取 tag 中已经生成的完整说明，不再查询 PR 或附加另一份自动日志；修改 tag 之后的本地文件不会改变该次构建。
+只读预检使用 `release/publish --check "$release_version"`。发布工作流读取 tag 中的手写说明，为常规版本追加安装入口、文档和 GitHub 变更列表。
 
 只调整已发布页面的标题或正文时，编辑对应 GitHub Release 的 `name` 或 `body` 并回读核对；
 保持已有 tag、源码提交、附件和预发行状态，不重新执行发布入口。
@@ -60,7 +60,7 @@ release/publish "$release_version"
 ### 验收
 
 - 发布完成后核对 GitHub Release 的版本、正式版/预发行状态和中文变更正文；对照平台清单与工作流确认归档、校验和及镜像产物。
-  正文应与 tag 内的说明一致，正式版的 `Full Changelog` 从上一正式版开始，PR 和直接提交覆盖本次范围；自动列表不替代手写的中文变更说明
+  手写正文应与 tag 内的说明一致，核对安装入口和 `Full Changelog` 指向目标版本，正式版的比较范围从上一正式版开始
 - 核对 `backend-validation` 的结果。复用时检查摘要中的源码提交和成功 CI 链接，确认发行提交仅修改版本与说明；未满足复用条件时检查本次完整后端任务，不能把 `quality / backend` 的跳过单独记为测试通过
 - 回读 `main:release/version.yaml` 的 `published`。正式版参与同一大版本四个普通通道的比较；RC 参与 RC、Beta、Alpha，Beta 参与 Beta、Alpha，Alpha 只参与自身。实验版只推进 `exp["X.Y.Z"]`。有通道推进时应有 `chore(release): update release channels to <version>` 提交；重复执行或较旧版本未推进任何通道时无提交
 - 正式版提升或恢复后，回读 GitHub Latest 的 tag 与镜像 `latest` 的摘要，核对两者均指向预期正式版

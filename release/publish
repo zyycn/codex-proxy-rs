@@ -21,8 +21,7 @@ Example:
 Before publishing, replace release/notes.md with the new version's notes,
 starting with "# v<version>". Leave the notes uncommitted; this command commits
 them together with release/version.yaml. Commit other tracked changes first.
-Use --check to preview the complete release notes and validate without changing
-files, Git refs, or remote state. Publishing commits the generated notes too.
+Use --check to validate without changing files, Git refs, or remote state.
 USAGE
 }
 
@@ -132,7 +131,7 @@ if git rev-parse --quiet --verify "refs/tags/$tag" >/dev/null; then
 fi
 
 if [[ "$check_only" == false ]]; then
-  git fetch --tags "$remote"
+  git fetch "$remote"
 fi
 
 upstream="$remote/$remote_branch"
@@ -153,9 +152,6 @@ if [[ "$local_head" != "$upstream_head" && "$merge_base" != "$upstream_head" ]];
   die "branch has diverged from $upstream"
 fi
 
-prepared_notes="$(ruby .github/scripts/release-notes.rb prepare "$version" "$repository" "$upstream_head")"
-printf '%s\n' "$prepared_notes"
-
 if [[ "$check_only" == true ]]; then
   # 预检调用与正式更新相同的纯函数，不写回兼容窗口
   ruby -r './backend/crates/gateway-plugin/runtime/plugin-api-lifecycle' -e '
@@ -169,7 +165,6 @@ fi
 
 ruby backend/crates/gateway-plugin/runtime/plugin-api-lifecycle.rb "$PLUGIN_DEPRECATIONS_FILE" "$PLUGIN_COMPATIBILITY_FILE" "$version"
 update_version_file "$version"
-printf '%s\n' "$prepared_notes" > "$NOTES_FILE"
 
 git add -- "$VERSION_FILE" "$NOTES_FILE" "$PLUGIN_DEPRECATIONS_FILE"
 git commit \
