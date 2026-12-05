@@ -8,4 +8,4 @@ create table account_schedules (
 );
 
 alter table runtime_settings add column account_schedule_policy jsonb not null
-  default '{"enabled":true,"offShiftSession":"rebind","earlyFinish":false,"limitPercent":80}'::jsonb;
+  default '{"enabled":true,"offShiftSession":"keep","earlyFinish":false,"limitPercent":80}'::jsonb;

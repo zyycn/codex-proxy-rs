@@ -1359,7 +1359,7 @@ config 返回 `{ name, plaintextKey }`，仅读取服务端会话绑定的当前
 
 - 每个目标包含 `kind`（`account` 或 `group`）、`id` 和 `action`。`{"set":[]}` 加入空班表，`{"set":[...]}` 替换该目标的班次，`"remove"` 移出班表
 - 班次包含 UUID `id` 和部署时区的分钟数 `start`、`end`（0–1439）。每天重复，含开始、不含结束，结束早于开始表示跨夜，两者相等表示全天。同一目标的时段不得重叠
-- 提交全局 `policy` 时须包含全部四项。初始值为 `{"enabled":true,"offShiftSession":"rebind","earlyFinish":false,"limitPercent":80}`。`offShiftSession` 可选 `rebind` 或 `keep`，`limitPercent` 取值 1–100。排班资格与旧会话处理见[智能调度](architecture.md#智能调度)
+- 提交全局 `policy` 时须包含全部四项。初始值为 `{"enabled":true,"offShiftSession":"keep","earlyFinish":false,"limitPercent":80}`。`offShiftSession` 可选 `rebind` 或 `keep`，`limitPercent` 取值 1–100。排班资格与旧会话处理见[智能调度](architecture.md#智能调度)
 
 ### 查询与账号字段
 

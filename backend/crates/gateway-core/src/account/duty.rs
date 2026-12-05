@@ -26,8 +26,8 @@ impl DailyShift {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum OffShiftSession {
-    #[default]
     Rebind,
+    #[default]
     Keep,
 }
 
@@ -44,7 +44,7 @@ impl Default for SchedulePolicy {
     fn default() -> Self {
         Self {
             enabled: true,
-            off_shift_session: OffShiftSession::Rebind,
+            off_shift_session: OffShiftSession::default(),
             early_finish: false,
             limit_percent: 80,
         }
