@@ -1427,6 +1427,24 @@ fn credential_expired_failure_refreshes_an_unexpired_oauth_token_once() {
         reject(&before, "at-primary").credential_state(),
         CredentialState::Ready
     );
+    // 同版本成功须中断连续风控失败，但不能证明被拒的 AT 已经续期
+    let path_block = || {
+        block_on(selector.record_failure(
+            &before,
+            &oauth_auth("at-primary"),
+            CodexAccountFailure::CloudflarePathBlocked,
+            None,
+        ))
+        .unwrap();
+    };
+    path_block();
+    path_block();
+    block_on(selector.record_success(&before, before.revision(), &oauth_auth("at-primary")));
+    path_block();
+    assert_eq!(
+        store.account("acct_primary").unwrap().credential_state(),
+        CredentialState::Ready
+    );
     // 旧请求自己的 Cookie 写回推进了反馈版本，但它使用的仍是被拒的 AT
     block_on(selector.capture_response_cookies(
         &before,
