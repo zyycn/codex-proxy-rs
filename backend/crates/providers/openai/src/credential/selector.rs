@@ -27,9 +27,10 @@ use gateway_core::engine::{
 use gateway_core::provider_ports::{
     ProviderAccountAdmission, ProviderConcurrencyPool, ProviderCooldownPort, ProviderCooldownScope,
     ProviderLeaseAcquisition, ProviderLeaseGuard, ProviderLeasePort, ProviderLeaseRequest,
-    ProviderSchedulingLeaseRequest, ProviderScopedCooldown, ProviderSessionAffinityKey,
-    ProviderSessionAffinityPort, ProviderSessionBinding, ProviderSessionClaim,
-    ProviderSessionExclusionPort, ProviderSessionExclusions, ProviderStoreError,
+    ProviderRefreshLeaseRequest, ProviderSchedulingLeaseRequest, ProviderScopedCooldown,
+    ProviderSessionAffinityKey, ProviderSessionAffinityPort, ProviderSessionBinding,
+    ProviderSessionClaim, ProviderSessionExclusionPort, ProviderSessionExclusions,
+    ProviderStoreError,
 };
 use gateway_core::routing::{ProviderKind, UpstreamModelId};
 use secrecy::ExposeSecret;
@@ -96,10 +97,12 @@ pub enum CodexAccountFailure {
     CloudflarePathBlocked,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct RiskRecoveryState {
     challenge_count: u32,
     path_block_count: u32,
+    /// 已因访问令牌被拒而交给 OAuth 续期的凭据版本
+    rejected_revision: Option<CredentialRevision>,
     observed_at: SystemTime,
 }
 
@@ -1998,6 +2001,7 @@ impl CodexCredentialSelector {
     pub async fn record_failure(
         &self,
         account: &ProviderAccount,
+        authentication: &CodexRuntimeAuthentication,
         failure: CodexAccountFailure,
         message: Option<String>,
     ) -> Result<(), CredentialSelectionError> {
@@ -2005,40 +2009,8 @@ impl CodexCredentialSelector {
         let message = message.filter(|value| !value.trim().is_empty());
         match failure {
             CodexAccountFailure::CredentialExpired => {
-                if account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
-                    && account.has_refresh_token()
-                    && account
-                        .access_token_expires_at()
-                        .is_some_and(|expires_at| expires_at <= now)
-                    && refresh_recovery_deadline(account.access_token_expires_at())
-                        .is_some_and(|deadline| deadline > now)
-                {
-                    tracing::info!(
-                        account_id = %account.id(),
-                        access_token_expires_at = ?account.access_token_expires_at()
-                            .map(chrono::DateTime::<chrono::Utc>::from),
-                        recovery_deadline = ?refresh_recovery_deadline(account.access_token_expires_at())
-                            .map(chrono::DateTime::<chrono::Utc>::from),
-                        "OpenAI access token expired; retaining account for bounded OAuth refresh recovery"
-                    );
-                    return self
-                        .apply_credential_state(
-                            account,
-                            CredentialState::Ready,
-                            AccountErrorReason::AccessTokenExpired,
-                            now,
-                            message,
-                        )
-                        .await;
-                }
-                self.apply_credential_state(
-                    account,
-                    CredentialState::Expired,
-                    AccountErrorReason::AccessTokenExpired,
-                    now,
-                    message,
-                )
-                .await
+                self.record_credential_expiry(account, authentication, now, message)
+                    .await
             }
             CodexAccountFailure::IdentityVerificationRequired => {
                 self.apply_credential_state(
@@ -2125,6 +2097,113 @@ impl CodexCredentialSelector {
         }
     }
 
+    async fn record_credential_expiry(
+        &self,
+        sent: &ProviderAccount,
+        authentication: &CodexRuntimeAuthentication,
+        now: SystemTime,
+        message: Option<String>,
+    ) -> Result<(), CredentialSelectionError> {
+        // 空闲时保持到期写入与恢复标记先于 RT exchange；租约忙也不能丢弃 401
+        let _guard = if sent.has_refresh_token() && authentication.oauth().is_some() {
+            self.credential_mutation_guard(sent).await?
+        } else {
+            None
+        };
+        let mut account = std::borrow::Cow::Borrowed(sent);
+        for _ in 0..=MAX_ACCOUNT_SNAPSHOT_RETRIES {
+            match self
+                .apply_credential_expiry(&account, now, message.clone())
+                .await
+            {
+                Ok(true) => return Ok(()),
+                Ok(false) | Err(CredentialSelectionError::RevisionConflict(_)) => (),
+                Err(error) => return Err(error),
+            }
+            // Cookie CAS 保留到期时间；若它先推进版本，只对仍是出站 AT 的新快照重试
+            let Some(latest) = self
+                .current_account_for_token(sent.id(), authentication)
+                .await?
+            else {
+                return Ok(());
+            };
+            if latest.revision() == account.revision() {
+                return Ok(());
+            }
+            account = std::borrow::Cow::Owned(latest);
+        }
+        Err(CredentialRepositoryError::RevisionConflict(None).into())
+    }
+
+    async fn apply_credential_expiry(
+        &self,
+        account: &ProviderAccount,
+        now: SystemTime,
+        message: Option<String>,
+    ) -> Result<bool, CredentialSelectionError> {
+        if account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
+            && account.has_refresh_token()
+            && account
+                .access_token_expires_at()
+                .is_some_and(|expires_at| expires_at <= now)
+            && refresh_recovery_deadline(account.access_token_expires_at())
+                .is_some_and(|deadline| deadline > now)
+        {
+            tracing::info!(
+                account_id = %account.id(),
+                access_token_expires_at = ?account.access_token_expires_at()
+                    .map(chrono::DateTime::<chrono::Utc>::from),
+                recovery_deadline = ?refresh_recovery_deadline(account.access_token_expires_at())
+                    .map(chrono::DateTime::<chrono::Utc>::from),
+                "OpenAI access token expired; retaining account for bounded OAuth refresh recovery"
+            );
+            return self
+                .apply_credential_state(
+                    account,
+                    CredentialState::Ready,
+                    AccountErrorReason::AccessTokenExpired,
+                    now,
+                    message,
+                )
+                .await
+                .map(|()| true);
+        }
+        if account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
+            && account.has_refresh_token()
+            && account
+                .access_token_expires_at()
+                .is_some_and(|expires_at| expires_at > now)
+            && !self.refreshed_access_token_rejected(account, now)
+        {
+            // 资源服务拒绝未到期的访问令牌不能证明 refresh token 失效
+            // 让访问令牌到期并交给 OAuth 续期，条件写入不影响已轮换的凭据
+            let expired = self
+                .repository
+                .store()
+                .expire_access_token(account, now)
+                .await
+                .map_err(|source| CredentialSelectionError::Store(ErrorSource::new(source)))?;
+            if !expired {
+                return Ok(false);
+            }
+            self.record_rejected_access_token(account, now);
+            tracing::info!(
+                account_id = %account.id(),
+                "OpenAI access token rejected before expiry; deferring to OAuth refresh"
+            );
+            return Ok(true);
+        }
+        self.apply_credential_state(
+            account,
+            CredentialState::Expired,
+            AccountErrorReason::AccessTokenExpired,
+            now,
+            message,
+        )
+        .await
+        .map(|()| true)
+    }
+
     async fn apply_credential_state(
         &self,
         account: &ProviderAccount,
@@ -2145,45 +2224,102 @@ impl CodexCredentialSelector {
         Ok(())
     }
 
-    pub async fn record_success(&self, account: &ProviderAccount) {
-        self.restore_recoverable_account_state(account).await;
-        self.risk_recovery
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(account.id().as_str());
-        // 绑定只在发送前认领，迟到的响应不能迁移或复活已经过期的会话绑定
-    }
-
-    async fn restore_recoverable_account_state(&self, account: &ProviderAccount) {
+    pub async fn record_success(
+        &self,
+        account: &ProviderAccount,
+        sent_revision: CredentialRevision,
+        authentication: &CodexRuntimeAuthentication,
+    ) {
         let Ok(current) = self.current_account(account.id()).await else {
             return;
         };
-        if current.provider() != &self.provider_kind
-            || current.revision() != account.revision()
-            || !current.enabled()
-        {
+        if current.provider() != &self.provider_kind || !current.enabled() {
             return;
         }
+        // 凭据版本保护账号和配额写回；仅 Cookie 变化时，同一 AT 的成功仍会中断连续风控失败
+        let snapshot = if current.revision() == account.revision() {
+            self.restore_recoverable_account_state(&current).await;
+            None
+        } else {
+            let snapshot = self
+                .risk_recovery
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(account.id().as_str())
+                .copied();
+            if snapshot.is_none()
+                || !matches!(
+                    self.current_account_for_token(account.id(), authentication)
+                        .await,
+                    Ok(Some(_))
+                )
+            {
+                return;
+            }
+            snapshot
+        };
+        let mut recovery = self
+            .risk_recovery
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(state) = recovery.get_mut(account.id().as_str())
+            && snapshot.is_none_or(|previous| previous == *state)
+        {
+            state.challenge_count = 0;
+            state.path_block_count = 0;
+            // 本次响应自己的 Cookie 写回不改变出站版本，旧请求也不能清除较新的拒绝
+            if state
+                .rejected_revision
+                .is_none_or(|rejected| rejected < sent_revision)
+            {
+                recovery.remove(account.id().as_str());
+            }
+        }
+    }
+
+    async fn current_account_for_token(
+        &self,
+        account_id: &ProviderAccountId,
+        authentication: &CodexRuntimeAuthentication,
+    ) -> Result<Option<ProviderAccount>, CredentialSelectionError> {
+        let Some(sent) = authentication.oauth() else {
+            return Ok(None);
+        };
+        let loaded = self
+            .repository
+            .store()
+            .load_current_credential(account_id)
+            .await
+            .map_err(|error| CredentialSelectionError::Store(ErrorSource::new(error)))?;
+        let runtime = self.repository.decode_runtime_credential(&loaded)?;
+        Ok((loaded.account.enabled()
+            && runtime.authentication.oauth().is_some_and(|oauth| {
+                oauth.access_token.expose_secret() == sent.access_token.expose_secret()
+            }))
+        .then_some(loaded.account))
+    }
+
+    async fn restore_recoverable_account_state(&self, current: &ProviderAccount) {
         let observed_at = SystemTime::now();
         if current.credential_state() != CredentialState::Ready
             && let Err(error) = self
                 .repository
-                .apply_state(&current, CredentialState::Ready, observed_at)
+                .apply_state(current, CredentialState::Ready, observed_at)
                 .await
         {
             tracing::warn!(
-                account_id = %account.id(),
+                account_id = %current.id(),
                 error = %error,
                 "OpenAI credential recovery after successful upstream response failed"
             );
         }
         if let Err(error) = self
             .quota
-            .record_successful_inference(&current, observed_at)
+            .record_successful_inference(current, observed_at)
             .await
         {
             tracing::warn!(
-                account_id = %account.id(),
+                account_id = %current.id(),
                 error = %error,
                 "OpenAI quota recovery after successful upstream response failed"
             );
@@ -2227,6 +2363,13 @@ impl CodexCredentialSelector {
                 rejected: parsed.rejected,
             });
         }
+        let Some(_guard) = self.credential_mutation_guard(account).await? else {
+            // 刷新正在交换或提交 token，跳过可由后续响应再次捕获的 Cookie
+            return Ok(CodexCookieCaptureOutcome {
+                credential_revision: None,
+                rejected: parsed.rejected,
+            });
+        };
         let mut data = self.repository.load_complete_data(account).await?;
         let Some(cookies) = data.cookies_mut() else {
             return Ok(CodexCookieCaptureOutcome {
@@ -2297,11 +2440,54 @@ impl CodexCredentialSelector {
         state.path_block_count
     }
 
+    /// 续期换来的访问令牌在成功请求前再次被拒，由调用方写入凭据过期
+    fn refreshed_access_token_rejected(&self, account: &ProviderAccount, now: SystemTime) -> bool {
+        let mut recovery = self
+            .risk_recovery
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = active_risk_recovery(&mut recovery, account.id().as_str(), now);
+        state
+            .rejected_revision
+            .is_some_and(|rejected| rejected < account.revision())
+    }
+
+    fn record_rejected_access_token(&self, account: &ProviderAccount, now: SystemTime) {
+        let mut recovery = self
+            .risk_recovery
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = active_risk_recovery(&mut recovery, account.id().as_str(), now);
+        state.rejected_revision = state.rejected_revision.max(Some(account.revision()));
+        state.observed_at = now;
+    }
+
+    /// Cookie 写回不能推进正在交换 RT 的凭据版本
+    async fn credential_mutation_guard(
+        &self,
+        account: &ProviderAccount,
+    ) -> Result<Option<Box<dyn ProviderLeaseGuard>>, CredentialSelectionError> {
+        match self
+            .leases
+            .try_acquire(ProviderLeaseRequest::Refresh(
+                ProviderRefreshLeaseRequest::new(account.id().clone(), account.revision()),
+            ))
+            .await
+            .map_err(|source| CredentialSelectionError::Store(ErrorSource::new(source)))?
+        {
+            ProviderLeaseAcquisition::Acquired(guard) => Ok(Some(guard)),
+            ProviderLeaseAcquisition::Busy { .. } => Ok(None),
+        }
+    }
+
     async fn apply_cookie_recovery(
         &self,
         account: &ProviderAccount,
         recovery: CookieRecovery,
     ) -> Result<(), CredentialSelectionError> {
+        let Some(_guard) = self.credential_mutation_guard(account).await? else {
+            return Ok(());
+        };
         let mut data = self.repository.load_complete_data(account).await?;
         if data.cookies().is_empty() {
             return Ok(());
@@ -2349,6 +2535,7 @@ fn active_risk_recovery<'a>(
         .or_insert(RiskRecoveryState {
             challenge_count: 0,
             path_block_count: 0,
+            rejected_revision: None,
             observed_at: now,
         })
 }

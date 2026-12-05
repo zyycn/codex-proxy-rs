@@ -355,7 +355,9 @@ async fn model_cooldown_survives_success_and_only_blocks_the_matching_account_an
         Arc::new(AccountFeedbackStats::default()),
         cooldowns.clone(),
     );
-    selector.record_success(&account).await;
+    selector
+        .record_success(&account, account.revision(), &oauth_auth("test-first"))
+        .await;
     let request_url = Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap();
     let new_session = attempt(BTreeSet::new());
     let request = SelectCodexCredential {
@@ -439,7 +441,9 @@ async fn pinned_model_cooldown_returns_retry_after_without_rotating_or_entering_
         attempt: &attempt,
         session_affinity_key: None,
     };
-    selector.record_success(&account).await;
+    selector
+        .record_success(&account, account.revision(), &oauth_auth("test-original"))
+        .await;
     let error = selector.select(&request).await.unwrap_err();
     assert!(
         matches!(error, CredentialSelectionError::CapacityUnavailable { retry_after: Some(duration) } if duration > Duration::from_secs(55) && duration <= Duration::from_secs(60)),

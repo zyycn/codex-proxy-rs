@@ -214,6 +214,7 @@ impl ReplayBoundary {
 }
 
 pub(super) struct OpenAiFailureContext<'a> {
+    pub(super) authentication: &'a crate::credential::CodexRuntimeAuthentication,
     pub(super) client: &'a CodexBackendClient,
     pub(super) selector: &'a CodexCredentialSelector,
     pub(super) quota: &'a Arc<CodexCredentialQuotaService>,
@@ -410,7 +411,12 @@ pub(super) async fn apply_failure(
             .await;
         if let Err(error) = context
             .selector
-            .record_failure(account, account_failure, failure.error_message.clone())
+            .record_failure(
+                account,
+                context.authentication,
+                account_failure,
+                failure.error_message.clone(),
+            )
             .await
         {
             tracing::warn!(

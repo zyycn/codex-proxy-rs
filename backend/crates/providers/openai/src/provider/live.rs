@@ -419,6 +419,7 @@ fn cold_live_call_stream(request: ColdLiveCall) -> EventStream {
         let client = request.client.with_request_profile(profile.clone());
         let allows_account_state_mutation = request.lease.allows_account_state_mutation();
         let failure_context = OpenAiFailureContext {
+            authentication: request.lease.authentication(),
             client: &client,
             image_endpoint: false,
             selector: &request.selector,
@@ -526,6 +527,9 @@ fn cold_live_call_stream(request: ColdLiveCall) -> EventStream {
             );
         }
 
+        if allows_account_state_mutation {
+            request.selector.record_success(&active_account, request.lease.account().revision(), request.lease.authentication()).await;
+        }
         let response_meta = ResponseMeta::for_provider_endpoint(&request_id);
         yield ProviderEvent::canonical(GatewayEvent::Started(response_meta.clone()));
         let wire = ProtocolWireEvent::raw_http_body(OPENAI_PROTOCOL, response.body).map_err(|_| {

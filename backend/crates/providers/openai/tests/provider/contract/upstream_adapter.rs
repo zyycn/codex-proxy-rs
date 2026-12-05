@@ -985,6 +985,7 @@ async fn account_scoped_adapter_preselection_keeps_extension_continuations_out_o
 }
 
 struct ConnectionProbe {
+    completed: bool,
     selected: Arc<Mutex<Option<oneshot::Sender<SelectedConnection>>>>,
 }
 
@@ -1004,6 +1005,7 @@ impl UpstreamAdapterPlan for ConnectionProbe {
         _: Option<&ProviderAccountId>,
     ) -> Result<UpstreamAdapterSelection, gateway_core::error::ProviderError> {
         Ok(UpstreamAdapterSelection::Adapter(Arc::new(Self {
+            completed: self.completed,
             selected: Arc::clone(&self.selected),
         })))
     }
@@ -1032,6 +1034,17 @@ impl UpstreamAdapter for ConnectionProbe {
                     .send(invocation.account)
                     .is_ok()
             );
+            if self.completed {
+                let meta = gateway_core::event::ResponseMeta::new("adapter-success", "gpt-5.4");
+                return Ok(
+                    gateway_core::event::ProviderEvent::canonical(GatewayEvent::Started(
+                        meta.clone(),
+                    ))
+                    .with_fact(GatewayEvent::Completed(
+                        meta.with_finish_reason(gateway_core::event::FinishReason::Stop),
+                    )),
+                );
+            }
             Err(gateway_core::error::ProviderError::new(
                 ProviderErrorKind::Cancelled,
                 UpstreamSendState::NotSent,
@@ -1040,14 +1053,24 @@ impl UpstreamAdapter for ConnectionProbe {
     }
 }
 
-async fn selected_adapter_connection(
+pub(super) async fn selected_adapter_connection(
     provider: Arc<CodexProvider>,
     request_id: &str,
     pricing: gateway_core::metering::PricingOverrides,
 ) -> SelectedConnection {
+    adapter_connection(provider, request_id, pricing, false).await
+}
+
+async fn adapter_connection(
+    provider: Arc<CodexProvider>,
+    request_id: &str,
+    pricing: gateway_core::metering::PricingOverrides,
+    completed: bool,
+) -> SelectedConnection {
     let (selected, receiver) = oneshot::channel();
     let plan = gateway_core::engine::upstream_adapter::FrozenUpstreamAdapterPlan::new(
         Arc::new(ConnectionProbe {
+            completed,
             selected: Arc::new(Mutex::new(Some(selected))),
         }),
         ExtensionSetReference::new(
@@ -1074,10 +1097,18 @@ async fn selected_adapter_connection(
         .execute(planned_request("openai", generate_operation()), context)
         .await
         .unwrap();
-    assert_eq!(
-        stream.next().await.unwrap().unwrap_err().kind(),
-        ProviderErrorKind::Cancelled
-    );
+    let result = stream.next().await.unwrap();
+    if completed {
+        assert!(
+            result
+                .unwrap()
+                .canonical_facts()
+                .iter()
+                .any(|fact| matches!(fact, GatewayEvent::Completed(_)))
+        );
+    } else {
+        assert_eq!(result.unwrap_err().kind(), ProviderErrorKind::Cancelled);
+    }
     receiver.await.unwrap()
 }
 
@@ -1177,6 +1208,7 @@ async fn guardian_reservation_survives_upstream_adapters_and_metadata_precedence
         let (selected, receiver) = oneshot::channel();
         let plan = gateway_core::engine::upstream_adapter::FrozenUpstreamAdapterPlan::new(
             Arc::new(ConnectionProbe {
+                completed: false,
                 selected: Arc::new(Mutex::new(Some(selected))),
             }),
             ExtensionSetReference::new(
@@ -1333,9 +1365,50 @@ async fn upstream_adapter_reloads_rotated_credentials_and_proxy_without_acceptin
             UpstreamSendState::Sent,
         ))
         .await;
+    // 当前凭据被拒时先让访问令牌到期，账号退出调度并交给 OAuth 续期
+    let rejected = store.account(account_id).unwrap();
+    assert_eq!(rejected.revision(), revision);
+    assert_eq!(rejected.credential_state(), CredentialState::Ready);
     assert_eq!(
-        store.account(account_id).unwrap().credential_state(),
-        CredentialState::Expired
+        rejected.status_projection(SystemTime::now(), None).status,
+        gateway_core::account::AccountStatus::Error
     );
     assert!(upstream.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn successful_adapter_completion_rearms_oauth_recovery() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let id = "acct_provider_contract";
+    create_account(&store, id).await;
+    let server = MockServer::start().await;
+    let provider = provider_with_base_url(&store, server.uri());
+    let before =
+        selected_adapter_connection(provider.clone(), "req_reject", Default::default()).await;
+    before
+        .record_failure(gateway_core::error::ProviderError::new(
+            ProviderErrorKind::Unauthorized,
+            UpstreamSendState::Sent,
+        ))
+        .await;
+    store
+        .repository()
+        .rotate_refreshed_oauth_secret(
+            &store.account(id).unwrap(),
+            secret("refreshed-adapter"),
+            Some(SystemTime::now() + Duration::from_secs(3600)),
+            None,
+        )
+        .await
+        .unwrap();
+    let renewed = adapter_connection(provider, "req_complete", Default::default(), true).await;
+    renewed
+        .record_failure(gateway_core::error::ProviderError::new(
+            ProviderErrorKind::Unauthorized,
+            UpstreamSendState::Sent,
+        ))
+        .await;
+    let account = store.account(id).unwrap();
+    assert_eq!(account.credential_state(), CredentialState::Ready);
+    assert!(account.access_token_expires_at().unwrap() <= SystemTime::now());
 }

@@ -77,7 +77,7 @@ impl CodexProvider {
             model,
             requested_service_tier,
         });
-        let events = adapter.execute(UpstreamAdapterInvocation {
+        let mut events = adapter.execute(UpstreamAdapterInvocation {
             operation,
             headers,
             context,
@@ -85,6 +85,20 @@ impl CodexProvider {
             account,
         });
         let mutation = lease.allows_account_state_mutation();
+        let selector = Arc::clone(&self.selector);
+        let success_lease = Arc::clone(&lease);
+        let events: EventStream = Box::pin(async_stream::try_stream! {
+            while let Some(event) = events.next().await {
+                let event = event?;
+                // 适配器的完成事实由宿主在 RPC 成功结束后发布
+                if mutation && event.canonical_facts().iter()
+                    .any(|fact| matches!(fact, GatewayEvent::Completed(_)))
+                {
+                    selector.record_success(success_lease.account(), success_lease.account().revision(), success_lease.authentication()).await;
+                }
+                yield event;
+            }
+        });
         let stream = ProviderStream::new(metadata, events, lease);
         Ok(if mutation {
             stream.with_filtered_account_feedback(
@@ -192,7 +206,12 @@ impl UpstreamAccountConnection for SelectedConnection {
                 let _ = self
                     .provider
                     .selector
-                    .record_failure(self.lease.account(), failure, None)
+                    .record_failure(
+                        self.lease.account(),
+                        self.lease.authentication(),
+                        failure,
+                        None,
+                    )
                     .await;
                 if error.kind() == ProviderErrorKind::QuotaExhausted {
                     schedule_authoritative_quota_refresh_after_failure(

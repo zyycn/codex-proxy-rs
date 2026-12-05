@@ -689,9 +689,19 @@ impl ProviderAdmin for OpenAiAdminProvider {
             return Err(provider_admin_error(ProviderAdminErrorKind::Conflict)
                 .with_public_message("凭据已更新，请刷新账号列表"));
         }
+        let guards = self
+            .credentials
+            .acquire_refresh_guards(&current.account)
+            .await
+            .map_err(map_credential_admin_error)?;
+        let current = self
+            .accounts
+            .load_credential(&account_id, current.account.revision())
+            .await
+            .map_err(map_store_error)?;
         let prepared = self
             .credentials
-            .manual_refresh(current)
+            .manual_refresh(current, guards)
             .await
             .map_err(map_credential_admin_error)?;
         prepared_rotation(prepared, command.account.provider_kind)

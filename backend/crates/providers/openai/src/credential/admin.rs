@@ -281,7 +281,7 @@ pub struct PreparedCodexCredentialRotation {
     refresh_guards: Option<ProviderRefreshGuards>,
 }
 
-struct ProviderRefreshGuards {
+pub(crate) struct ProviderRefreshGuards {
     _capacity: Box<dyn ProviderLeaseGuard>,
     _account: Box<dyn ProviderLeaseGuard>,
 }
@@ -844,26 +844,13 @@ impl CodexCredentialAdminService {
         self
     }
 
-    /// 官方 RT exchange；结果由 App 在同一 revision/audit 事务中提交
-    pub async fn manual_refresh(
+    /// 调用方必须在取得租约后重新读取凭据，并让租约覆盖交换与提交
+    pub(crate) async fn acquire_refresh_guards(
         &self,
-        current: LoadedCredential,
-    ) -> Result<PreparedCodexCredentialRotation, CodexCredentialAdminError> {
-        let account_id = current.account.id().clone();
-        let expected_revision = current.account.revision();
-        if current.account.provider().as_str() != PROVIDER_NAME {
-            return Err(CodexCredentialAdminError::NotFound);
-        }
-        let runtime = CodexCredentialCodec::decode(&current.credential)
-            .map_err(|_| CodexCredentialAdminError::InvalidCredential)?;
-        let oauth = runtime
-            .authentication
-            .oauth()
-            .ok_or(CodexCredentialAdminError::MissingRefreshToken)?;
-        let refresh_token = oauth
-            .refresh_token
-            .as_ref()
-            .ok_or(CodexCredentialAdminError::MissingRefreshToken)?;
+        account: &ProviderAccount,
+    ) -> Result<ProviderRefreshGuards, CodexCredentialAdminError> {
+        let account_id = account.id();
+        let expected_revision = account.revision();
         let policy = self
             .runtime_policy
             .load_refresh_policy()
@@ -895,6 +882,32 @@ impl CodexCredentialAdminService {
                 return Err(CodexCredentialAdminError::RefreshLeaseUnavailable);
             }
         };
+        Ok(ProviderRefreshGuards {
+            _capacity: capacity_guard,
+            _account: account_guard,
+        })
+    }
+
+    /// 官方 RT exchange；结果由 App 在同一 revision/audit 事务中提交
+    pub(crate) async fn manual_refresh(
+        &self,
+        current: LoadedCredential,
+        guards: ProviderRefreshGuards,
+    ) -> Result<PreparedCodexCredentialRotation, CodexCredentialAdminError> {
+        let account_id = current.account.id().clone();
+        if current.account.provider().as_str() != PROVIDER_NAME {
+            return Err(CodexCredentialAdminError::NotFound);
+        }
+        let runtime = CodexCredentialCodec::decode(&current.credential)
+            .map_err(|_| CodexCredentialAdminError::InvalidCredential)?;
+        let oauth = runtime
+            .authentication
+            .oauth()
+            .ok_or(CodexCredentialAdminError::MissingRefreshToken)?;
+        let refresh_token = oauth
+            .refresh_token
+            .as_ref()
+            .ok_or(CodexCredentialAdminError::MissingRefreshToken)?;
         let tokens = self
             .refresher
             .refresh_with_proxy(
@@ -951,10 +964,7 @@ impl CodexCredentialAdminService {
             access_token_expires_at,
             next_refresh_at,
         )?;
-        prepared.refresh_guards = Some(ProviderRefreshGuards {
-            _capacity: capacity_guard,
-            _account: account_guard,
-        });
+        prepared.refresh_guards = Some(guards);
         Ok(prepared)
     }
 
