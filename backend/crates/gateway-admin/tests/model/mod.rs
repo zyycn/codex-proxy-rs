@@ -1,6 +1,7 @@
 //! 模型模块测试：镜像 src/model/ 中带逻辑的模块
 
 mod account_groups;
+mod account_schedules;
 mod audit;
 mod backup;
 mod client_keys;

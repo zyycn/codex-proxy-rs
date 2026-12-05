@@ -542,7 +542,10 @@ async fn select_grok_session(
     affinity: Option<GrokSessionAffinityKey>,
     adapter_required: bool,
 ) -> Result<SelectedGrokSession, ProviderError> {
-    let required_account = context.required_account().cloned().or(operation_account);
+    let required_account = context
+        .required_account()
+        .cloned()
+        .or_else(|| operation_account.clone());
     let mut selection = GrokSessionSelection::new(
         wire_upstream_model.clone(),
         context.excluded_accounts().clone(),
@@ -561,6 +564,7 @@ async fn select_grok_session(
     )
     .with_eligibility_policy(context.account_eligibility())
     .with_affinity(affinity);
+    selection.continuation_owner = operation_account;
     selection.upstream_context = Some(context.clone());
     selection.adapter_required = adapter_required;
     if context.deadline().is_elapsed() {

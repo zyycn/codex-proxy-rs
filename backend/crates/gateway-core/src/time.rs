@@ -2,7 +2,9 @@
 
 use std::str::FromStr;
 
-use chrono::{DateTime, Days, NaiveDate, NaiveDateTime, Offset as _, TimeZone as _, Utc};
+use chrono::{
+    DateTime, Days, NaiveDate, NaiveDateTime, Offset as _, TimeZone as _, Timelike as _, Utc,
+};
 use chrono_tz::{GapInfo, Tz};
 use serde::{Deserialize, Serialize};
 
@@ -39,6 +41,11 @@ impl DeploymentTimeZone {
     #[must_use]
     pub fn local(self, value: DateTime<Utc>) -> DateTime<Tz> {
         value.with_timezone(&self.0)
+    }
+
+    #[must_use]
+    pub fn minute_of_day(self, value: DateTime<Utc>) -> u16 {
+        (self.local(value).num_seconds_from_midnight() / 60) as u16
     }
 
     /// 重复本地时刻只取较早时间点，缺失时刻由调用方决定是否跳过

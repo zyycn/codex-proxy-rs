@@ -36,6 +36,9 @@ impl<'a> ProviderSessionAffinityState<'a> {
 
     /// 原生续接的固定账号由调用方优先设置，不以软亲和覆盖
     pub fn apply_preference(&self, context: &mut AccountSelectionContext) {
+        if context.bound_session_account.is_none() {
+            context.bound_session_account = self.bound_account().cloned();
+        }
         if self.policy.account_affinity() != AccountAffinity::Relaxed
             && context.preferred_account.is_none()
         {

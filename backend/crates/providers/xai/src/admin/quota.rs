@@ -80,6 +80,9 @@ pub(super) fn project_quota(
         }
     };
     ProviderQuota {
+        daily_used_percent: snapshot
+            .as_ref()
+            .and_then(GrokQuotaSnapshot::daily_used_percent),
         paused_windows: Vec::new(),
         upstream: None,
         credits: None,

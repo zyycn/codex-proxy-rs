@@ -67,6 +67,7 @@ pub(super) fn account_view(
     time: crate::time::TimePresenter,
 ) -> AccountView {
     let AccountDirectoryItem {
+        schedule_duty,
         model_cooldowns,
         platform_icon,
         account,
@@ -124,6 +125,7 @@ pub(super) fn account_view(
         })
         .collect();
     AccountView {
+        schedule_duty,
         platform_icon,
         quota_settings: account.quota_settings,
         auto_use_quota_credits: account.auto_use_quota_credits,

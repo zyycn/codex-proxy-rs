@@ -890,6 +890,8 @@ pub struct ProviderQuotaReadRequest<'a> {
 /// Provider 已解析的 quota 结果及其不透明差异字段
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct ProviderQuota {
+    /// 与 Provider 选号使用同一日额度观测，仅在其有效期内提供
+    pub daily_used_percent: Option<u8>,
     pub paused_windows: Vec<String>,
     pub upstream: Option<super::upstream_info::ProviderUpstreamInfo>,
     /// 上游额度响应明确提供的套餐，可用于补全账号展示
@@ -1319,6 +1321,7 @@ impl fmt::Debug for ProviderExport {
 /// 统一账号目录的一行完整结果
 #[derive(Debug, Clone, PartialEq)]
 pub struct AccountDirectoryItem {
+    pub schedule_duty: Option<gateway_core::account::duty::ScheduleDuty>,
     pub model_cooldowns: Vec<gateway_core::provider_ports::ProviderScopedCooldown>,
     pub platform_icon: Option<String>,
     pub protection_rules: Vec<gateway_core::account::AccountProtectionMatch>,

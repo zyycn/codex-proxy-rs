@@ -247,6 +247,8 @@ pub struct AccountSummaryView {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schedule_duty: Option<gateway_core::account::duty::ScheduleDuty>,
     pub platform_icon: Option<String>,
     pub quota_settings: gateway_core::account::AccountQuotaSettings,
     pub auto_use_quota_credits: bool,

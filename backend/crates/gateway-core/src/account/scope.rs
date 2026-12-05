@@ -104,6 +104,7 @@ impl RuntimeAccount {
 /// 全快照共享的账号、Provider 与分组反向索引
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RuntimeAccountDirectory {
+    pub schedules: super::duty::AccountSchedules,
     accounts: BTreeMap<ProviderAccountId, RuntimeAccount>,
     providers_with_accounts: BTreeSet<ProviderKind>,
     providers_by_group: BTreeMap<AccountGroupId, BTreeSet<ProviderKind>>,
@@ -126,6 +127,7 @@ impl RuntimeAccountDirectory {
             }
         }
         Self {
+            schedules: Default::default(),
             accounts,
             providers_with_accounts,
             providers_by_group,
@@ -140,6 +142,12 @@ impl RuntimeAccountDirectory {
         policies: BTreeMap<AccountGroupId, AccountModelAccess>,
     ) -> Self {
         self.group_model_access = policies;
+        self
+    }
+
+    #[must_use]
+    pub fn with_schedules(mut self, schedules: super::duty::AccountSchedules) -> Self {
+        self.schedules = schedules;
         self
     }
 

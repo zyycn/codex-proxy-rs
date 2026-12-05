@@ -655,6 +655,7 @@ pub struct AdminAccountStorePorts {
     accounts: Arc<dyn AccountStore>,
     runtime: Arc<dyn AccountRuntimeStore>,
     groups: Arc<dyn AccountGroupStore>,
+    schedules: Arc<dyn super::account_schedules::AccountScheduleStore>,
     proxies: Arc<dyn super::proxy::ProxyStore>,
 }
 
@@ -664,12 +665,14 @@ impl AdminAccountStorePorts {
         accounts: Arc<dyn AccountStore>,
         runtime: Arc<dyn AccountRuntimeStore>,
         groups: Arc<dyn AccountGroupStore>,
+        schedules: Arc<dyn super::account_schedules::AccountScheduleStore>,
         proxies: Arc<dyn super::proxy::ProxyStore>,
     ) -> Self {
         Self {
             accounts,
             runtime,
             groups,
+            schedules,
             proxies,
         }
     }
@@ -753,6 +756,11 @@ impl AdminStorePorts {
     #[must_use]
     pub fn account_runtime(&self) -> Arc<dyn AccountRuntimeStore> {
         self.accounts.runtime.clone()
+    }
+
+    #[must_use]
+    pub fn account_schedules(&self) -> Arc<dyn super::account_schedules::AccountScheduleStore> {
+        self.accounts.schedules.clone()
     }
 
     #[must_use]

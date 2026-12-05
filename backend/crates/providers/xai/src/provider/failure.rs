@@ -411,6 +411,9 @@ pub(super) fn map_selection_error(error: GrokSessionSelectorError) -> ProviderEr
 
 fn selection_failure(error: &GrokSessionSelectorError) -> ProviderError {
     let (kind, retry_after, message, code) = match error {
+        GrokSessionSelectorError::OffDutyContinuation => {
+            return super::continuation::invalid_continuation();
+        }
         GrokSessionSelectorError::QueueRejected(error) => {
             return provider_error(error.provider_kind(), UpstreamSendState::NotSent);
         }

@@ -146,6 +146,7 @@ export interface AccountQuotaBucketSettings {
 }
 
 export interface Account {
+  scheduleDuty?: 'onDuty' | 'offDuty' | 'quotaReached'
   platformIcon?: string | null
   quotaSettings: Record<string, AccountQuotaBucketSettings>
   autoUseQuotaCredits: boolean

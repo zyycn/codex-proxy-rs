@@ -184,6 +184,7 @@ impl AdminTestFixture {
                 unused.clone(),
                 unused.clone(),
                 account_groups.clone(),
+                unused.clone(),
                 Arc::new(proxies::MemoryProxies::default()),
             ),
             auth.clone(),
@@ -2110,5 +2111,22 @@ impl gateway_admin::ports::reset_credit_automation::ResetCreditAutomationStore f
         _: Option<&gateway_admin::model::MutationContext>,
     ) -> AdminStoreResult<u64> {
         Err(unavailable("reset-credit automation"))
+    }
+}
+
+#[async_trait::async_trait]
+impl gateway_admin::ports::account_schedules::AccountScheduleStore for UnusedStore {
+    async fn query(
+        &self,
+        _: &gateway_admin::model::account_schedules::ScheduleQuery,
+    ) -> AdminStoreResult<gateway_admin::model::account_schedules::ScheduleList> {
+        unreachable!()
+    }
+    async fn save(
+        &self,
+        _: gateway_admin::model::account_schedules::ScheduleChange,
+        _: &gateway_admin::model::MutationContext,
+    ) -> AdminStoreResult<gateway_admin::model::Revision> {
+        unreachable!()
     }
 }

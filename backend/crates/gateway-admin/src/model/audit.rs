@@ -13,6 +13,7 @@ pub enum MutationAuditOperation {
     AdminApiKeyChanged { exists: bool },
     AccountGroupCreate,
     AccountGroupUpdate,
+    AccountScheduleUpdate,
     AccountGroupEnabled { enabled: bool },
     AccountGroupDelete,
     ClientApiKeyResetBudget,
@@ -73,6 +74,7 @@ impl MutationAuditOperation {
                 "runtime_settings",
             ),
             Self::AccountGroupCreate => ("create", "account_group"),
+            Self::AccountScheduleUpdate => ("update", "account_schedule"),
             Self::AccountGroupUpdate => ("update", "account_group"),
             Self::AccountGroupEnabled { enabled } => {
                 (if enabled { "enable" } else { "disable" }, "account_group")

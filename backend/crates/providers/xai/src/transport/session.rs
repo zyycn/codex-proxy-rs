@@ -300,6 +300,7 @@ impl fmt::Debug for SelectedGrokSession {
 /// 单次 selector 调用的入参，持有冻结且不含密钥的尝试视图
 #[derive(Debug, Clone)]
 pub struct GrokSessionSelection {
+    pub(crate) continuation_owner: Option<ProviderAccountId>,
     pub(crate) upstream_context: Option<gateway_core::engine::AttemptContext>,
     pub(crate) adapter_required: bool,
     pub(crate) lease_metadata: Option<Arc<gateway_core::provider_ports::ProviderLeaseMetadata>>,
@@ -352,6 +353,7 @@ impl GrokSessionSelection {
     ) -> Self {
         Self {
             lease_metadata: None,
+            continuation_owner: None,
             upstream_context: None,
             adapter_required: false,
             upstream_model,
@@ -558,6 +560,8 @@ pub enum GrokSessionSelectorError {
     /// 没有会话同时满足模型、状态与排除约束
     #[error("no eligible Grok Build session is available")]
     NoEligibleSession,
+    #[error("native continuation owner is off duty")]
+    OffDutyContinuation,
     /// 所有可用会话当前均被租出或处于限速间隔
     #[error("Grok Build session capacity is unavailable")]
     CapacityUnavailable {

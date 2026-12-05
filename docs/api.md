@@ -1343,6 +1343,24 @@ config 返回 `{ name, plaintextKey }`，仅读取服务端会话绑定的当前
 | `POST` | `/api/admin/accounts/oauth/start` | `{ provider, name, accountId?, outboundProxyId? }` | 为支持登录的 Provider 创建 flow；`accountId` 表示重新授权 |
 | `POST` | `/api/admin/accounts/oauth/complete` | `{ provider, flowId, callbackUrl, settings? }` | 消费 OAuth callback；首次授权可附带账号设置，重新授权保留原设置 |
 
+### 每日排班
+
+账号列表的 `items[].scheduleDuty` 取自当前生效的排班。个人或所在分组有班次覆盖当前时间时为 `onDuty`，休班为 `offDuty`，触发日额度提前下班为 `quotaReached`。未加入排班、排班停用或运行快照不可用时省略该字段
+
+`POST /api/admin/accounts/schedules/query` 分页读取排班表（`scope: "roster"`）或可选账号、分组（`"account"`、`"group"`）。`page` 从 1 开始，`pageSize` 为 1–100，可传 `search`、`groupId` 筛选。返回当前页 `items`、匹配总数 `total`、配置版本和策略，首次查询还返回筛选用的分组目录
+
+后续查询携带首次返回的 `revision`，可同时传入未保存的 `targets` 和 `clear`。匹配总数、分页成员和汇总按应用草稿后的班表计算，`items[].shifts` 返回该目标已保存的班次，供编辑器与本地草稿合并。草稿中要设置的账号或分组已删除时返回 HTTP 409
+
+传入 `includeSummary: true` 时，接口按部署时区的当前分钟统计，并返回 `clock`（采样时刻的 Unix 毫秒数、当地分钟数及采样有效时长，单位为毫秒），遇到时区偏移变更时重新采样。也可用 `summaryMinute` 指定当地分钟。全天各时段的在班数按匹配目标覆盖的账号统计，个人与所属分组的时段取并集，同一账号只计一次
+
+`summary.available` 统计全池中未加入排班或当前在班的账号，仅反映班表覆盖，独立于排班启停、日额度、账号健康和并发限制。`editing` 提供当前页以外的固定覆盖，并按受当前页相同目标影响且固定时段相同的账号聚合人数，供编辑器在本地预览时段调整
+
+`POST /api/admin/accounts/schedules/update` 接受读取时的 `revision`、`targets` 和可选的 `policy`，在一个事务中保存并返回新版本。传入 `clear: true` 会先清空全部目标，再应用本次目标更改。版本过期返回 HTTP 409，重新读取后再提交
+
+- 每个目标包含 `kind`（`account` 或 `group`）、`id` 和 `action`。`{"set":[]}` 加入空班表，`{"set":[...]}` 替换该目标的班次，`"remove"` 移出班表
+- 班次包含 UUID `id` 和部署时区的分钟数 `start`、`end`（0–1439）。每天重复，含开始、不含结束，结束早于开始表示跨夜，两者相等表示全天。同一目标的时段不得重叠
+- 提交全局 `policy` 时须包含全部四项。初始值为 `{"enabled":true,"offShiftSession":"keep","earlyFinish":false,"limitPercent":80}`。`offShiftSession` 可选 `rebind` 或 `keep`，`limitPercent` 取值 1–100。排班资格与旧会话处理见[智能调度](architecture.md#智能调度)
+
 ### 查询与账号字段
 
 账号列表支持以下稳定值：

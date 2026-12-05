@@ -194,6 +194,7 @@ impl SnapshotAccountGroupMemberFacts {
 /// 一次一致性读取产生的全部 RuntimeSnapshot 持久事实
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotFacts {
+    schedules: crate::account::duty::AccountSchedules,
     config_revision: ConfigRevision,
     observed_current_revision: ConfigRevision,
     settings: SettingsValues,
@@ -217,6 +218,7 @@ impl SnapshotFacts {
         Self {
             config_revision,
             observed_current_revision,
+            schedules: Default::default(),
             settings,
             client_policies,
             account_groups,
@@ -228,6 +230,12 @@ impl SnapshotFacts {
     #[must_use]
     pub const fn config_revision(&self) -> ConfigRevision {
         self.config_revision
+    }
+
+    #[must_use]
+    pub fn with_schedules(mut self, schedules: crate::account::duty::AccountSchedules) -> Self {
+        self.schedules = schedules;
+        self
     }
 
     #[must_use]
@@ -584,6 +592,7 @@ async fn compile_runtime_snapshot(
         .collect();
     let account_directory = Arc::new(
         RuntimeAccountDirectory::new(accounts)
+            .with_schedules(facts.schedules)
             .with_group_model_access(group_model_access)
             .with_group_fast_modes(
                 groups
@@ -895,6 +904,21 @@ impl RuntimeSnapshot {
     fn with_model_catalog_accounts(mut self, accounts: ModelCatalogAccounts) -> Self {
         self.model_catalog_accounts = Arc::new(accounts);
         self
+    }
+
+    #[must_use]
+    pub fn account_schedule_duty(
+        &self,
+        id: &ProviderAccountId,
+        now: std::time::SystemTime,
+        daily_used_percent: Option<u8>,
+    ) -> Option<crate::account::duty::ScheduleDuty> {
+        self.account_directory.schedules.duty(
+            id,
+            self.account_directory.account(id)?,
+            now,
+            daily_used_percent,
+        )
     }
 
     #[must_use]
