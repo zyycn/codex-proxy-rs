@@ -172,6 +172,7 @@ impl PeerInfoService {
                 .and_then(|peer| quota::observe(&peer, started_at, now))
                 .unwrap_or(QuotaState::unknown());
             let observation = QuotaObservation {
+                merge_base: None,
                 quota_pause: None,
                 expected_connection: Some(connection.clone()),
                 account_id: id.clone(),

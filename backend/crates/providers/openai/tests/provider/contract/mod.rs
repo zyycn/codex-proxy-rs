@@ -7775,6 +7775,7 @@ async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_st
     let observed_at = SystemTime::now();
     store
         .compare_and_swap_quota(QuotaObservation {
+            merge_base: None,
             quota_pause: None,
             expected_connection: None,
             plan_type: None,
@@ -9034,6 +9035,7 @@ async fn official_usage_limit_failure_persists_fact_without_fabricating_usage() 
     let observed_at = SystemTime::now();
     store
         .compare_and_swap_quota(QuotaObservation {
+            merge_base: None,
             quota_pause: None,
             expected_connection: None,
             plan_type: None,
@@ -10776,6 +10778,7 @@ async fn quota_limited_account_diagnostic_uses_upstream() {
     let observed_at = SystemTime::now();
     store
         .compare_and_swap_quota(QuotaObservation {
+            merge_base: None,
             quota_pause: None,
             expected_connection: None,
             plan_type: None,

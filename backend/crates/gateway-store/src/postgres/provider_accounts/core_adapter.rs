@@ -386,6 +386,7 @@ impl ProviderAccountStore for PgProviderAccountRepository {
                     })?;
                 let state = rows::quota_state_from_row(&row).map_err(core_store_error)?;
                 Ok(QuotaObservation {
+                    merge_base: None,
                     quota_pause: None,
                     expected_connection: None,
                     plan_type: row.try_get("plan_type").map_err(|source| {

@@ -620,6 +620,10 @@ impl ProviderAccountStore for MemoryPorts {
         let mut current = account.loaded.lock().unwrap();
         let mut quota = account.quota.lock().unwrap();
         if current.account.revision() != observation.expected_revision
+            || observation.merge_base.is_some_and(|base| {
+                base.observed_at != quota.as_ref().map(|q| q.observed_at)
+                    || base.observed_at == Some(observation.observed_at)
+            })
             || quota
                 .as_ref()
                 .is_some_and(|q| q.observed_at > observation.observed_at)

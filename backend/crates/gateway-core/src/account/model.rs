@@ -1541,6 +1541,8 @@ pub struct QuotaObservationVersion {
 /// Provider quota 的一次完整观察结果
 #[derive(Clone, PartialEq)]
 pub struct QuotaObservation {
+    /// 合并旧快照时校验读取的版本，独立观测不需要基准版本
+    pub merge_base: Option<super::QuotaMergeBase>,
     /// 本地阈值决策与观测一起写入，策略已变时拒绝旧结论
     pub quota_pause: Option<super::QuotaPauseDecision>,
     /// 网络查询可额外校验请求出口与启用状态，避免连接变化后的迟到写入

@@ -369,6 +369,7 @@ async fn reauthorization_keeps_disabled_account_quota_only_for_the_same_identity
             observed_at,
             state: QuotaState::allowed(observed_at),
             expected_connection: None,
+            merge_base: None,
             quota_pause: None,
             plan_type: None,
         };

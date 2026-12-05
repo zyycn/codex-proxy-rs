@@ -206,6 +206,7 @@ async fn core_quota_batch_reads_only_observed_accounts_in_one_contract_call() {
         let observed_at = SystemTime::now();
         let outcome = repository
             .compare_and_swap_quota(QuotaObservation {
+                merge_base: None,
                 quota_pause: None,
                 expected_connection: None,
                 plan_type: None,
@@ -284,6 +285,7 @@ async fn quota_observation_touch_preserves_quota_state_and_advances_account_upda
     assert_eq!(
         repository
             .compare_and_swap_quota(QuotaObservation {
+                merge_base: None,
                 quota_pause: None,
                 expected_connection: None,
                 plan_type: None,
@@ -385,6 +387,7 @@ async fn delayed_provider_observations_cannot_overwrite_newer_state_or_quota() {
         .expect("older observation time");
 
     let quota = |marker: &str, observed_at| QuotaObservation {
+        merge_base: None,
         quota_pause: None,
         expected_connection: None,
         plan_type: Some(if marker == "newer" { "pro" } else { "plus" }.to_owned()),
@@ -494,6 +497,7 @@ async fn profile_changes_survive_inflight_background_and_manual_token_refresh() 
     let config_revision = current_revision(&database.pool).await;
     let observed_at = SystemTime::now();
     let observation = QuotaObservation {
+        merge_base: None,
         quota_pause: None,
         expected_connection: None,
         account_id: id.clone(),
@@ -595,6 +599,7 @@ async fn profile_changes_survive_inflight_background_and_manual_token_refresh() 
         saved_quota
     );
     let stale = QuotaObservation {
+        merge_base: None,
         quota_pause: None,
         expected_connection: None,
         plan_type: Some("free".to_owned()),
@@ -651,6 +656,7 @@ async fn profile_changes_survive_inflight_background_and_manual_token_refresh() 
     let observed_at = SystemTime::now();
     repository
         .compare_and_swap_quota(QuotaObservation {
+            merge_base: None,
             quota_pause: None,
             expected_connection: None,
             account_id: id.clone(),
@@ -1926,6 +1932,7 @@ async fn account_enable_preserves_facts_and_explicit_recovery_clears_them() {
     let observed_at = SystemTime::now();
     repository
         .compare_and_swap_quota(QuotaObservation {
+            merge_base: None,
             quota_pause: None,
             expected_connection: None,
             plan_type: None,
@@ -4136,6 +4143,7 @@ async fn disabling_quota_credits_revokes_credit_only_access_even_with_a_late_obs
     };
     let observe = async |state: QuotaState| {
         let observation = QuotaObservation {
+            merge_base: None,
             quota_pause: None,
             expected_connection: None,
             plan_type: None,

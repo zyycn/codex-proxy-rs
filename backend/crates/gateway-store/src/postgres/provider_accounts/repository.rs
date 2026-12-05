@@ -1382,7 +1382,7 @@ where
     let state = observation.state;
     let observed_at = DateTime::<Utc>::from(observation.observed_at);
     let access_observed_at = state.observed_at().map(DateTime::<Utc>::from);
-    let merge_base = observation.quota_pause.as_ref().and_then(|d| d.merge_base);
+    let merge_base = observation.merge_base;
     let result = sqlx::query(
         "update provider_accounts
              set provider_quota_json = $3, quota_observed_at = $4,
@@ -1416,7 +1416,7 @@ where
              where id = $1 and credential_revision = $2
                and (quota_observed_at is null or quota_observed_at <= $4)
                and ($11::jsonb is null or (quota_settings = $11 and quota_observed_at is distinct from $4))
-               and (not $12 or quota_observed_at is not distinct from $13)",
+               and (not $12 or (quota_observed_at is not distinct from $13 and quota_observed_at is distinct from $4))",
     )
     .bind(account_id)
     .bind(to_i64(expected_revision.get())?)

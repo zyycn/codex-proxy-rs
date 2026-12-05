@@ -14,7 +14,7 @@ use gateway_admin::{
 use gateway_core::{
     account::{
         AccountQuotaSignals, OpaqueProviderData, ProviderAccount, ProviderAccountId,
-        ProviderAccountStore, QuotaObservation, QuotaWriteOutcome,
+        ProviderAccountStore, QuotaMergeBase, QuotaObservation, QuotaWriteOutcome,
     },
     lifecycle::CancellationToken,
     routing::ProviderKind,
@@ -28,6 +28,11 @@ use std::{
     },
     time::{Duration, SystemTime},
 };
+
+enum Observation<'a> {
+    Full(&'a Document),
+    Rejected { model: &'a str, until: SystemTime },
+}
 
 pub(crate) struct CandidateQuota {
     pub(crate) exhausted: bool,
@@ -213,37 +218,8 @@ impl QuotaService {
             }
         };
         let plan = doc.plan_type();
-        let quota = serde_json::to_value(&doc).map_err(|e| error(Kind::Internal).with_source(e))?;
-        let observation = QuotaObservation {
-            quota_pause: None,
-            expected_connection: Some(gateway_core::account::UpstreamConnection::for_account(
-                &current.account,
-            )),
-            account_id: id.clone(),
-            expected_revision: current.account.revision(),
-            quota: OpaqueProviderData::new(
-                quota
-                    .as_object()
-                    .cloned()
-                    .ok_or_else(|| error(Kind::Internal))?,
-            ),
-            plan_type: plan.clone(),
-            observed_at,
-            state: doc.access_with_credits(
-                doc.access(observed_at),
-                current.account.auto_use_quota_credits(),
-                observed_at,
-            ),
-        };
-        if self
-            .accounts
-            .compare_and_swap_quota(observation)
-            .await
-            .map_err(unavailable)?
-            == QuotaWriteOutcome::Conflict
-        {
-            return Err(error(Kind::Conflict));
-        }
+        self.merge_observation(&current.account, observed_at, Observation::Full(&doc))
+            .await?;
         // 套餐与目录来自同次查询，保存当前套餐的目录避免新套餐短暂失去路由资格
         self.catalog
             .publish(
@@ -254,6 +230,105 @@ impl QuotaService {
             )
             .await?;
         Ok(())
+    }
+
+    pub(crate) async fn record_group_rejection(
+        &self,
+        account: &ProviderAccount,
+        model: &str,
+        at: SystemTime,
+        until: SystemTime,
+    ) -> Result<bool, ProviderAdminError> {
+        self.merge_observation(account, at, Observation::Rejected { model, until })
+            .await
+    }
+
+    async fn merge_observation(
+        &self,
+        account: &ProviderAccount,
+        at: SystemTime,
+        update: Observation<'_>,
+    ) -> Result<bool, ProviderAdminError> {
+        // 跨节点并发拒绝以及在途全量刷新都基于同一版本重算，到达顺序不决定哪个组丢失
+        for _ in 0..4 {
+            let existing = self
+                .accounts
+                .get_quotas(std::slice::from_ref(account.id()))
+                .await
+                .map_err(unavailable)?
+                .into_iter()
+                .find(|o| &o.account_id == account.id());
+            let base = existing.as_ref().map(|o| o.observed_at);
+            let previous = existing
+                .as_ref()
+                .filter(|o| o.expected_revision == account.revision())
+                .and_then(|o| parse(o).ok());
+            let sampled = previous
+                .as_ref()
+                .zip(base)
+                .map(|(doc, v)| doc.sampled_at(v));
+            let mut doc = match update {
+                Observation::Full(fresh) => {
+                    if sampled.is_some_and(|s| s > at) {
+                        return Err(error(Kind::Conflict));
+                    }
+                    let mut doc = fresh.clone();
+                    if let Some(previous) = previous {
+                        doc.retain_newer_denials(&previous, at);
+                    }
+                    doc
+                }
+                Observation::Rejected { model, until } => {
+                    let Some(mut doc) = previous else {
+                        return Ok(false);
+                    };
+                    if sampled.is_some_and(|s| s > at) {
+                        return Ok(true);
+                    }
+                    if !doc.record_rejection(model, at, until) {
+                        return Ok(false);
+                    }
+                    doc.sampled_at = sampled;
+                    doc
+                }
+            };
+            // PostgreSQL 的时间列以微秒存储，每次合并都需要不同的版本
+            let version = base.map_or(at, |last| at.max(last + Duration::from_micros(1)));
+            if matches!(update, Observation::Full(_)) && version != at {
+                doc.sampled_at = Some(at);
+            }
+            let state = doc.account_state(version, version, account.auto_use_quota_credits());
+            let quota =
+                serde_json::to_value(&doc).map_err(|e| error(Kind::Internal).with_source(e))?;
+            let observation = QuotaObservation {
+                merge_base: Some(QuotaMergeBase { observed_at: base }),
+                quota_pause: None,
+                expected_connection: Some(gateway_core::account::UpstreamConnection::for_account(
+                    account,
+                )),
+                account_id: account.id().clone(),
+                expected_revision: account.revision(),
+                quota: OpaqueProviderData::new(
+                    quota
+                        .as_object()
+                        .cloned()
+                        .ok_or_else(|| error(Kind::Internal))?,
+                ),
+                plan_type: doc.plan_type(),
+                observed_at: version,
+                state,
+            };
+            if self
+                .accounts
+                .compare_and_swap_quota(observation)
+                .await
+                .map_err(unavailable)?
+                == QuotaWriteOutcome::Updated
+            {
+                return Ok(true);
+            }
+        }
+        Err(error(Kind::Conflict))
     }
 
     async fn upstream_result<T>(

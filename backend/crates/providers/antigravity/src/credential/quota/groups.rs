@@ -1,0 +1,194 @@
+//! 按上游额度组归集窗口、模型快照和实际请求的额度拒绝
+
+use super::document::Document;
+use crate::transport::account::{ModelQuota, QuotaGroup};
+use gateway_core::account::{QuotaEvidence, QuotaState};
+use serde::{Deserialize, Serialize};
+use std::time::SystemTime;
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub(super) struct GroupDenial {
+    at: SystemTime,
+    until: SystemTime,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct GroupBlock {
+    pub(super) until: SystemTime,
+    reset: Option<SystemTime>,
+}
+
+impl GroupBlock {
+    fn from_window(quota: &ModelQuota, sampled: SystemTime, now: SystemTime) -> Option<Self> {
+        let reset = quota.reset_time.map(SystemTime::from);
+        let until = reset.or_else(|| sampled.checked_add(super::QUOTA_RETRY_FALLBACK))?;
+        (sampled <= now && quota.remaining() == Some(0.0) && until > now)
+            .then_some(Self { until, reset })
+    }
+
+    pub(super) fn state(self, at: SystemTime) -> QuotaState {
+        QuotaState::exhausted(QuotaEvidence::UsageLimitReached, at, self.reset)
+            .with_exhaustion_deadline(Some(self.until))
+    }
+}
+
+impl Document {
+    pub(super) fn sampled_at(&self, version: SystemTime) -> SystemTime {
+        self.sampled_at.unwrap_or(version)
+    }
+
+    // 同组的窗口使用同一份成员名单，用固定窗口 ID 标识组，不依赖显示名和返回顺序
+    fn key(group: &QuotaGroup) -> Option<&str> {
+        group.buckets.iter().map(|b| b.bucket_id.as_str()).min()
+    }
+
+    fn group_for(&self, model: &str) -> Option<&QuotaGroup> {
+        let mut matches = self.summary.groups.iter().filter(|g| {
+            Self::key(g)
+                .and_then(|k| self.bucket_models.get(k))
+                .is_some_and(|ids| ids.contains(model))
+        });
+        let group = matches.next()?;
+        matches.next().is_none().then_some(group)
+    }
+
+    pub(super) fn record_rejection(
+        &mut self,
+        model: &str,
+        at: SystemTime,
+        until: SystemTime,
+    ) -> bool {
+        let Some(key) = self.group_for(model).and_then(Self::key) else {
+            return false;
+        };
+        let key = key.to_owned();
+        let entry = self
+            .group_denials
+            .entry(key)
+            .or_insert(GroupDenial { at, until });
+        entry.at = entry.at.max(at);
+        entry.until = entry.until.max(until);
+        true
+    }
+
+    pub(super) fn retain_newer_denials(&mut self, old: &Self, sampled: SystemTime) {
+        for group in &self.summary.groups {
+            let Some(key) = Self::key(group) else {
+                continue;
+            };
+            if let Some(denial) = old
+                .group_denials
+                .get(key)
+                .filter(|r| r.at > sampled && r.until > sampled)
+                && self
+                    .bucket_models
+                    .get(key)
+                    .is_some_and(|ids| Some(ids) == old.bucket_models.get(key))
+            {
+                self.group_denials.insert(key.to_owned(), *denial);
+            }
+        }
+    }
+
+    fn group_block(
+        &self,
+        group: &QuotaGroup,
+        sampled: SystemTime,
+        now: SystemTime,
+        allow_credits: bool,
+    ) -> Option<GroupBlock> {
+        let key = Self::key(group)?;
+        let denial = self
+            .group_denials
+            .get(key)
+            .filter(|r| r.at <= now && r.until > now)
+            .map(|r| GroupBlock {
+                until: r.until,
+                reset: None,
+            });
+        if allow_credits {
+            return denial;
+        }
+        let windows = group
+            .buckets
+            .iter()
+            .filter_map(|b| GroupBlock::from_window(&b.quota, sampled, now));
+        let members = self
+            .bucket_models
+            .get(key)
+            .into_iter()
+            .flatten()
+            .filter_map(|id| {
+                let block = GroupBlock::from_window(self.models.get(id)?, sampled, now)?;
+                std::ptr::eq(self.group_for(id)?, group).then_some(block)
+            });
+        windows
+            .chain(members)
+            .chain(denial)
+            .max_by_key(|b| (b.until, b.reset.is_some()))
+    }
+
+    pub(super) fn model_group_block(
+        &self,
+        model: &str,
+        sampled: SystemTime,
+        now: SystemTime,
+        allow_credits: bool,
+    ) -> Option<GroupBlock> {
+        self.group_block(self.group_for(model)?, sampled, now, allow_credits)
+    }
+
+    fn first_group_to_recover(
+        &self,
+        sampled: SystemTime,
+        now: SystemTime,
+        allow_credits: bool,
+    ) -> Option<GroupBlock> {
+        let mut first: Option<GroupBlock> = None;
+        for group in &self.summary.groups {
+            let block = self.group_block(group, sampled, now, allow_credits)?;
+            if first.is_none_or(|earliest| block.until < earliest.until) {
+                first = Some(block);
+            }
+        }
+        first
+    }
+
+    pub(super) fn account_state(
+        &self,
+        version: SystemTime,
+        now: SystemTime,
+        use_credits: bool,
+    ) -> QuotaState {
+        let sampled = self.sampled_at(version);
+        if self.summary.groups.is_empty() {
+            return self.access_with_credits(
+                self.ungrouped_account_state(sampled),
+                use_credits,
+                now,
+            );
+        }
+        // 整号在首个组恢复时放行，每个组须等所有已耗尽窗口恢复
+        if let Some(block) = self.first_group_to_recover(sampled, now, false) {
+            if self.can_use_credits(use_credits) {
+                if let Some(denied) = self.first_group_to_recover(sampled, now, true) {
+                    return denied.state(now);
+                }
+                return QuotaState::credits_only(now, block.reset)
+                    .with_exhaustion_deadline(Some(block.until));
+            }
+            return block.state(now);
+        }
+        if self.summary.groups.iter().any(|g| {
+            !g.buckets.is_empty()
+                && g.buckets
+                    .iter()
+                    .all(|b| b.quota.remaining().is_some_and(|v| v > 0.0) && b.quota.current(now))
+                && self.group_block(g, sampled, now, false).is_none()
+        }) {
+            QuotaState::allowed(now)
+        } else {
+            QuotaState::observed_unknown(now)
+        }
+    }
+}
