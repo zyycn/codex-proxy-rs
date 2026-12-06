@@ -9,13 +9,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::http::{HeaderName, HeaderValue, Method, Request};
+use axum::http::{HeaderName, HeaderValue, Method, Request, Response, StatusCode, header};
 use axum::routing::get;
 use gateway_admin::AdminServices;
 use gateway_core::engine::execution::ExecutionService;
 use gateway_core::health::{HealthProbe, WorkerHealthSource};
 use gateway_core::lifecycle::ConnectionLifecycle;
+use http_body::Body;
 use serde::Deserialize;
+use tower::ServiceBuilder;
+use tower_http::compression::{CompressionLayer, CompressionLevel, predicate::Predicate};
 use tower_http::cors::CorsLayer;
 use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
 use tower_http::services::{ServeDir, ServeFile};
@@ -221,7 +224,7 @@ pub fn initialize(
         data_plane: DataPlaneService::new(execution, lifecycle),
         health: HealthStatus::new(probes, worker_health, diagnostics.clone()),
     };
-    let index = config.asset_directory.join("index.html");
+
     let mut router = Router::new()
         .route("/readyz", get(health::readyz))
         .route("/healthz", get(health::healthz))
@@ -230,14 +233,7 @@ pub fn initialize(
         .merge(admin::model_router())
         .merge(auth::router::<ApiState>())
         .merge(key_usage::router::<ApiState>())
-        .fallback_service(
-            Router::new()
-                .fallback_service(
-                    ServeDir::new(config.asset_directory).fallback(ServeFile::new(index)),
-                )
-                .layer(axum::middleware::map_response(static_cache_control))
-                .layer(axum::middleware::from_fn(data_plane::router::fallback)),
-        );
+        .fallback_service(static_router(config.asset_directory));
     if !config.cors_allowed_origins.is_empty() {
         let origins = config
             .cors_allowed_origins
@@ -321,12 +317,79 @@ pub fn initialize(
     })
 }
 
-async fn static_cache_control(mut response: axum::response::Response) -> axum::response::Response {
-    response.headers_mut().insert(
-        axum::http::header::CACHE_CONTROL,
-        HeaderValue::from_static("no-cache"),
-    );
+fn static_router(directory: PathBuf) -> Router {
+    let assets = ServeDir::new(directory.join("assets"));
+    let index = ServeFile::new(directory.join("index.html"));
+    Router::new()
+        .nest_service(
+            "/assets",
+            ServiceBuilder::new()
+                .map_response(|response: Response<_>| {
+                    let status = response.status();
+                    let policy = if status.is_success() || status == StatusCode::NOT_MODIFIED {
+                        "public, max-age=31536000, immutable"
+                    } else {
+                        "no-cache"
+                    };
+                    with_cache_control(response, policy)
+                })
+                .service(assets),
+        )
+        .fallback_service(
+            ServiceBuilder::new()
+                .map_response(|response| with_cache_control(response, "no-cache"))
+                .service(ServeDir::new(directory).fallback(index)),
+        )
+        .layer(
+            CompressionLayer::new()
+                .quality(CompressionLevel::Fastest)
+                .compress_when(StaticAssetCompression),
+        )
+        .layer(axum::middleware::from_fn(data_plane::router::fallback))
+}
+
+fn with_cache_control<B>(mut response: Response<B>, policy: &'static str) -> Response<B> {
     response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static(policy));
+    response
+}
+
+#[derive(Clone, Copy)]
+struct StaticAssetCompression;
+
+impl Predicate for StaticAssetCompression {
+    fn should_compress<B: Body>(&self, response: &Response<B>) -> bool {
+        // ServeDir 流式读取文件，文件长度在响应头中
+        let size = response.body().size_hint().exact().or_else(|| {
+            response
+                .headers()
+                .get(header::CONTENT_LENGTH)?
+                .to_str()
+                .ok()?
+                .parse::<u64>()
+                .ok()
+        });
+        size.is_some_and(|size| size >= 1024)
+            && response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.split(';').next())
+                .is_some_and(|value| {
+                    let mime = value.trim();
+                    mime.split_once('/')
+                        .is_some_and(|(kind, _)| kind.eq_ignore_ascii_case("text"))
+                        || [
+                            "application/javascript",
+                            "application/json",
+                            "application/manifest+json",
+                            "image/svg+xml",
+                        ]
+                        .iter()
+                        .any(|kind| mime.eq_ignore_ascii_case(kind))
+                })
+    }
 }
 
 /// API 初始化失败的脱敏分类

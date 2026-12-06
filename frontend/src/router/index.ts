@@ -3,12 +3,15 @@ import { createRouter, createWebHistory, START_LOCATION } from 'vue-router'
 import { t } from '@/i18n'
 
 import { useAuthStore } from '@/stores/modules/auth'
+import { setupNavigation } from './navigation'
 import { routes } from './routes'
 
 export const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes,
 })
+
+export const { isNavigating, pendingRoute, prefetchRoute, scheduleRoutePrefetch } = setupNavigation(router)
 
 function resolveRoleEntry(role: AuthSession['role']) {
   const entry = router.getRoutes().find(route => route.meta.role === role && route.meta.defaultEntry)
