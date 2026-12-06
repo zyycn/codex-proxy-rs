@@ -2998,7 +2998,7 @@ User-Agent 使用 `grok-shell/<版本> (<系统>; <架构>)`，其中 `arm64` �
 ```
 
 - `client` 为 `desktop` 或 `cli`，`platform` 为 `macos`、`linux` 或 `windows`。可显式选择 `arm64`、`amd64`；`arch: null` 时 macOS 使用 `arm64`，Linux 和 Windows 使用 `amd64`
-- `versionMode: "latest"` 使用已核验发布包的版本与 CL，更新失败保留当前画像。启动时恢复缓存，无可用画像时先使用内置版本并省略 CL。`"fixed"` 要求 `clientVersion` 为三段数字版本，有对应制品的核验结果时附带 CL。[Google 官方下载](https://antigravity.google/download)
+- `versionMode: "latest"` 使用已核验发布包的版本与 CL。同版本发布新构建时重新核验安装包，成功后切换，失败沿用上次已核验的画像。启动时恢复缓存，无可用画像时先使用内置版本并省略 CL。`"fixed"` 要求 `clientVersion` 为三段数字版本，有对应制品的核验结果时附带 CL。[Google 官方下载](https://antigravity.google/download)
 - `systemPrompt` 最长 16 KiB。省略、`null` 或空白时使用默认提示词，选项响应通过 `defaultSystemPrompt` 和 `systemPromptSource` 返回默认模板及其来源（AGY CLI 1.5.23）。原生 OAuth 生成和计数在客户端系统指令前加入该提示词，普通 Chat 使用[提示词改写规则](#提示词改写)
 
 OAuth 模型请求按选中的画像重建 User-Agent，同一请求的重试沿用首次画像。Desktop 使用 `hub`，CLI 使用 `cli` 并携带 `auth_method=consumer`；不会继承入站 UA 或 ACP 的 `host_path`。个人 OAuth 画像省略 `datacollection_opt_in`，不修改 Google 账号的遥测设置。授权码交换、导入和续期各自固定当轮的全局画像

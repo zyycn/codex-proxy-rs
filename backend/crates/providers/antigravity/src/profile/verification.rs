@@ -26,6 +26,7 @@ pub(crate) struct VerifiedArtifact {
     pub(crate) release: Release,
     pub(crate) changelist: u64,
     pub(crate) verified_at: DateTime<Utc>,
+    cache_sequence: u64,
     renewed_at: Option<Instant>,
 }
 
@@ -77,7 +78,7 @@ impl VerificationCache {
             || payload.target != target
             || payload.changelist == 0
             || !valid_version(&payload.release.version)
-            || cached.artifact_sequence() != sequence(&payload.release.version)?
+            || cached.artifact_sequence() < sequence(&payload.release.version)?
         {
             return Err(error());
         }
@@ -85,6 +86,7 @@ impl VerificationCache {
             release: payload.release,
             changelist: payload.changelist,
             verified_at: cached.verified_at().into(),
+            cache_sequence: cached.artifact_sequence(),
             renewed_at: None,
         }))
     }
@@ -96,28 +98,45 @@ impl VerificationCache {
         release: &Release,
         previous: Option<&VerifiedArtifact>,
     ) -> Result<VerifiedArtifact, WorkerTaskError> {
-        let sequence = sequence(&release.version)?;
-        if let Some(previous) = previous {
-            validate_successor(previous, release, sequence)?;
-            if previous.release == *release
-                && previous
-                    .renewed_at
-                    .is_some_and(|at| at.elapsed() < RENEW_INTERVAL)
-            {
-                return Ok(previous.clone());
-            }
+        if let Some(previous) = previous
+            && previous.release == *release
+            && previous
+                .renewed_at
+                .is_some_and(|at| at.elapsed() < RENEW_INTERVAL)
+        {
+            return Ok(previous.clone());
         }
         let cached = self.load(target).await?;
-        if let Some(cached) = &cached {
-            validate_successor(cached, release, sequence)?;
-        }
-        let matching = cached
-            .as_ref()
-            .filter(|v| v.release == *release)
-            .or_else(|| previous.filter(|v| v.release == *release));
-        let (verified_at, changelist) = match matching {
-            Some(artifact) => (artifact.verified_at, artifact.changelist),
-            None => {
+        let current = previous
+            .into_iter()
+            .chain(cached.as_ref())
+            .max_by_key(|artifact| artifact.cache_sequence);
+        let version_sequence = sequence(&release.version)?;
+        let (cache_sequence, verified_at, changelist) = match current {
+            Some(current) if current.release == *release => (
+                current.cache_sequence,
+                current.verified_at,
+                current.changelist,
+            ),
+            _ => {
+                let mut cache_sequence = version_sequence;
+                if let Some(current) = current {
+                    let current_version = sequence(&current.release.version)?;
+                    if version_sequence < current_version
+                        || (version_sequence == current_version
+                            && release.build == current.release.build)
+                        || previous.is_some_and(|p| {
+                            p.release == *release && p.cache_sequence < current.cache_sequence
+                        })
+                    {
+                        return Err(WorkerTaskError::safe(
+                            "Antigravity 发布资料回退或与已核验构建冲突",
+                        ));
+                    }
+                    // 旧缓存以版本编码为序号；同版本重发和紧随其后的补丁版本也需单调递增
+                    cache_sequence = version_sequence
+                        .max(current.cache_sequence.checked_add(1).ok_or_else(error)?);
+                }
                 let changelist = artifact::verify(
                     client,
                     target,
@@ -127,7 +146,7 @@ impl VerificationCache {
                     &self.artifact_dir,
                 )
                 .await?;
-                (Utc::now(), changelist)
+                (cache_sequence, Utc::now(), changelist)
             }
         };
         let payload = serde_json::to_value(Payload {
@@ -142,7 +161,7 @@ impl VerificationCache {
         let profile = ProviderArtifactProfile::new(
             self.provider.clone(),
             key(target),
-            sequence,
+            cache_sequence,
             verified_at.into(),
             OpaqueProviderData::new(payload),
         );
@@ -158,25 +177,10 @@ impl VerificationCache {
             release: release.clone(),
             changelist,
             verified_at,
+            cache_sequence,
             renewed_at: Some(Instant::now()),
         })
     }
-}
-
-fn validate_successor(
-    current: &VerifiedArtifact,
-    next: &Release,
-    next_sequence: u64,
-) -> Result<(), WorkerTaskError> {
-    let current_sequence = sequence(&current.release.version)?;
-    if next_sequence < current_sequence
-        || (next_sequence == current_sequence && current.release != *next)
-    {
-        return Err(WorkerTaskError::safe(
-            "Antigravity 官方发布版本回退或同版本制品不一致",
-        ));
-    }
-    Ok(())
 }
 
 pub(crate) fn key(target: ReleaseTarget) -> String {

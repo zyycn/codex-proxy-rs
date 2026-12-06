@@ -128,7 +128,7 @@ async fn latest_profile_switches_version_and_changelist_only_after_verified_publ
 }
 
 #[tokio::test]
-async fn changed_artifact_or_target_and_failed_cache_do_not_publish_verification() {
+async fn conflicting_artifact_for_same_build_or_failed_cache_do_not_publish_verification() {
     let server = super::archive::serve(super::artifact::desktop_zip("2.35.1"), "").await;
     let cache = cache();
     let service = VerificationCache::new(provider(), cache.clone(), std::env::temp_dir());
@@ -148,7 +148,7 @@ async fn changed_artifact_or_target_and_failed_cache_do_not_publish_verification
         .unwrap()
         .clone();
     let changed = Release {
-        build: Some("124".into()),
+        url: format!("{}/unexpected.dmg", server.uri()),
         ..release.clone()
     };
     assert!(
@@ -183,6 +183,131 @@ async fn changed_artifact_or_target_and_failed_cache_do_not_publish_verification
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn same_version_rebuild_is_verified_before_publication_and_restored_after_restart() {
+    let version = "2.35.1";
+    let first_server = super::archive::serve(super::artifact::desktop_zip(version), "").await;
+    let good = super::archive::serve(
+        super::artifact::desktop_zip_with_changelist(version, 2_345_678_901),
+        "",
+    )
+    .await;
+    let bad = super::archive::serve(super::artifact::desktop_zip("2.35.0"), "").await;
+    let cache = cache();
+    let client = reqwest::Client::new();
+    let service = VerificationCache::new(provider(), cache.clone(), std::env::temp_dir());
+    let target = Selection::default().target();
+    let first_release = fixture_release(&first_server, version);
+    let first = service
+        .verify(&client, target, &first_release, None)
+        .await
+        .unwrap();
+    let releases = ReleaseService::new(cache.clone(), std::env::temp_dir()).unwrap();
+    releases.restore().await;
+    let frozen = default_profile(&releases).frozen();
+
+    let candidate = |server: &wiremock::MockServer| Release {
+        build: Some("124".into()),
+        ..fixture_release(server, version)
+    };
+    assert!(
+        service
+            .verify(&client, target, &candidate(&bad), Some(&first))
+            .await
+            .is_err()
+    );
+    assert!(!bad.received_requests().await.unwrap().is_empty());
+    assert_eq!(
+        service.load(target).await.unwrap().unwrap().release,
+        first_release
+    );
+    assert_eq!(cache.writes.load(Ordering::SeqCst), 1);
+
+    let release = candidate(&good);
+    releases.observe(target, Some(release.clone()));
+    let pending = dashboard(&Selection::default(), &releases);
+    assert_eq!(
+        pending.release.unwrap().status,
+        DesktopReleaseStatus::UpdateAvailable
+    );
+    assert!(pending.user_agent.contains("cl=1234567890"));
+    let new = service
+        .verify(&client, target, &release, Some(&first))
+        .await
+        .unwrap();
+    assert!(!good.received_requests().await.unwrap().is_empty());
+    assert_eq!(new.changelist, 2_345_678_901);
+    releases.update().await.unwrap();
+    let updated = dashboard(&Selection::default(), &releases);
+    assert_eq!(
+        updated.release.unwrap().status,
+        DesktopReleaseStatus::Current
+    );
+    assert_eq!(updated.version, version);
+    assert!(updated.user_agent.contains("cl=2345678901"));
+    assert_eq!(
+        ClientProfile::from_frozen(&frozen).unwrap().user_agent(),
+        pending.user_agent
+    );
+    let restarted = ReleaseService::new(cache, std::env::temp_dir()).unwrap();
+    restarted.restore().await;
+    assert_eq!(default_profile(&restarted).user_agent(), updated.user_agent);
+}
+
+#[tokio::test]
+async fn concurrent_rebuilds_cannot_overwrite_each_other_or_block_the_next_patch() {
+    let version = "2.35.1";
+    let server = super::archive::serve(super::artifact::desktop_zip(version), "").await;
+    let cache = cache();
+    let service = VerificationCache::new(provider(), cache.clone(), std::env::temp_dir());
+    let client = reqwest::Client::new();
+    let target = Selection::default().target();
+    let first = fixture_release(&server, version);
+    service.verify(&client, target, &first, None).await.unwrap();
+    let previous = service.load(target).await.unwrap().unwrap();
+    let candidate = |id: &str| Release {
+        build: Some(id.into()),
+        ..first.clone()
+    };
+    let a = candidate("124");
+    let b = candidate("125");
+    let (a, b) = tokio::join!(
+        service.verify(&client, target, &a, Some(&previous)),
+        service.verify(&client, target, &b, Some(&previous)),
+    );
+    assert_ne!(a.is_ok(), b.is_ok());
+    let winner = a.or(b).unwrap();
+    let published = service.load(target).await.unwrap().unwrap();
+    assert_eq!(published.release, winner.release);
+    assert_eq!(published.changelist, previous.changelist);
+    assert!(
+        service
+            .verify(&client, target, &first, Some(&previous))
+            .await
+            .is_err()
+    );
+
+    let patch = "2.35.2";
+    let patch_server = super::archive::serve(super::artifact::desktop_zip(patch), "").await;
+    let patched = service
+        .verify(
+            &client,
+            target,
+            &fixture_release(&patch_server, patch),
+            Some(&published),
+        )
+        .await
+        .unwrap();
+    assert_eq!(patched.release.version, patch);
+    assert!(
+        service
+            .verify(&client, target, &first, Some(&patched))
+            .await
+            .is_err()
+    );
+    assert_eq!(cache.writes.load(Ordering::SeqCst), 3);
 }
 
 #[tokio::test]
