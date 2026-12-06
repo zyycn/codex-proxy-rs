@@ -255,28 +255,34 @@ INSTALL_DIR="$HOME/services/codex-proxy-rs" bash install.sh
 
 ## 手动安装
 
-Linux amd64/arm64 需要 Docker Engine、Docker Compose Plugin、curl 和 OpenSSL。当前用户须可访问 Docker，并能通过 `sudo` 或 root 设置目录权限
+Linux amd64/arm64 需要 Docker Engine、Docker Compose Plugin、curl、sha256sum 和 OpenSSL。当前用户须可访问 Docker，并能通过 `sudo` 或 root 设置目录权限
 
-下载同一正式 Release 的部署文件并设置目录权限：
+首次安装时，下载同一 Release 的部署文件并核验 SHA-256。默认使用最新正式版，也可预先设置目标标签 `CPR_RELEASE_TAG`
 
 ```bash
 mkdir -p codex-proxy-rs/deploy && cd codex-proxy-rs
 
-# 只解析一次最新正式版本，确保两个文件来自同一 Release。
-CPR_RELEASE_URL="$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/zyycn/codex-proxy-rs/releases/latest)"
-CPR_RELEASE_TAG="${CPR_RELEASE_URL##*/}"
-curl -fsSL "https://github.com/zyycn/codex-proxy-rs/releases/download/${CPR_RELEASE_TAG}/compose.yaml" \
-  -o deploy/compose.yaml
-curl -fsSL "https://github.com/zyycn/codex-proxy-rs/releases/download/${CPR_RELEASE_TAG}/config.example.yaml" \
-  -o deploy/config.example.yaml
+(
+  set -e
+  cd deploy
+  if [ -z "${CPR_RELEASE_TAG:-}" ]; then
+    release_url=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/zyycn/codex-proxy-rs/releases/latest)
+    CPR_RELEASE_TAG=${release_url##*/}
+  fi
+  for file in compose.yaml config.example.yaml checksums.txt; do
+    curl -fsSL "https://github.com/zyycn/codex-proxy-rs/releases/download/$CPR_RELEASE_TAG/$file" -o "$file"
+  done
+  sha256sum --check --strict --ignore-missing checksums.txt
+)
+```
 
+确认 `compose.yaml` 和 `config.example.yaml` 均显示校验成功后，创建数据目录和配置。Release 的 Compose 文件默认拉取该版本镜像
+
+```bash
 install -d -m 0750 .runtime/postgres .runtime/redis
 sudo install -d -m 0770 -o "$(id -u)" -g 10001 .runtime/data .runtime/logs
 sudo install -m 0640 -o "$(id -u)" -g 10001 deploy/config.example.yaml deploy/config.yaml
 ```
-
-也可将 `CPR_RELEASE_TAG` 设置为指定的发布标签。Release 附带的 `compose.yaml` 默认使用该版本镜像，
-配置模板和部署文件均包含在 `checksums.txt` 中；不要混用 `main` 分支模板与已发布镜像
 
 为 PostgreSQL 与 Redis 分别生成一个密码：
 
@@ -378,9 +384,7 @@ docker compose -f deploy/compose.yaml up -d --no-build --wait
 docker compose -f deploy/compose.yaml ps
 ```
 
-Consul 或负载均衡器用 `GET /readyz` 决定是否接入流量。升级后先在实例上确认返回 `204`，
-再把服务注册中的检查路径切到 `/readyz`。如果路由还依赖 Docker 容器健康状态，
-也要将应用容器的 `healthcheck.test` 指向 `/readyz`
+Consul 或负载均衡器使用 `GET /readyz` 检查实例，收到 `204` 后接入流量。如果路由还依赖 Docker 容器健康状态，将应用容器的 `healthcheck.test` 也指向 `/readyz`
 
 ```bash
 curl -i http://127.0.0.1:8080/readyz
@@ -425,9 +429,6 @@ PostgreSQL/Redis 启动密码。日常校验使用 `config --quiet`
 位置覆盖只影响 OpenAI 请求中受支持的位置与时区信息，不改变上下文日期、真实出口 IP、epoch 时间戳或系统时区。
 数据驻留与账号路由在“系统设置 → 平台设置 → OpenAI → 请求设置”中填写，支持自定义值，留空删除对应请求头。
 保存后对新请求生效，无需重启。字段与适用范围见 [运行设置 API](../docs/api.md#数据驻留与路由)
-已有部署若在 `config.yaml` 中设置了 `openai.residency` 或 `openai.account_routing_override`，升级后须在平台设置中重新保存，并删除配置文件中的旧字段
-
-升级迁移会一次性清空数据驻留 `us`，并将请求国家“跟随位置”改为“空值”，其他已配置值保持不变。需要这两项原值的部署，升级后在平台设置中重新保存
 
 OAuth 续期和额度刷新等后台操作使用对应平台的全局客户端身份。发布资料刷新不改写用户选择或 `config.yaml`，见 [Provider 客户端身份](../docs/api.md#provider-客户端身份)
 
@@ -547,19 +548,7 @@ OpenAI Responses 上游 WebSocket 每 25 秒发送 Ping 保活，并回应上游
 修改上限对后续请求生效，已存在的连接继续计数；调低上限不会强制中断在途或绑定下游 WS 的连接。
 预算仅覆盖宿主原生 OpenAI Responses 连接，插件自建连接及其他 HTTP/WS 流量仍需预留容量
 
-OpenAI 上游连接池始终启用，参数在“平台设置 → 上游 → OpenAI → 连接池”中维护，生效边界见 [连接池设置](../docs/api.md#openai-websocket-连接池)。已有部署若配置了 `openai.ws_pool`，须在平台设置中重新保存所需值，并删除 YAML 中的旧配置
-
-允许回退 HTTP 的 Responses 新链和持久化续接，由平台设置中的“建连等待时间”控制前台等待上游 WS 建连的时长，默认 800 毫秒，可设为 1–15000 毫秒，新请求生效。
-超出预算时，本次请求走 HTTP/SSE，已启动的池化建连在后台继续。高延迟出口可调大该值，代价是仍需回退的请求会等得更久
-
-未绑定活跃客户端 WS 的池化连接，归池后按创建时的“空闲回收时间”计时，默认 `300000`（5 分钟，必须大于零）。
-Ping/Pong 不延长空闲期限；默认每 5 秒扫描，通常在空闲 300～305 秒开始回收，复用前也检查是否到期。
-关闭先停止复用，最多等待 1 秒发送 Close，随后终止并等待 socket 释放，容量在物理连接释放后才归还。
-仍绑定活跃客户端 WS 的连接不受空闲期限约束；客户端退出会释放仍归它所有的上游连接，重新绑定或切到 HTTP 时释放失去用途的旧连接。
-连接总寿命由创建时的“连接最大寿命”控制，默认 55 分钟；到期退出复用，不为清池打断正在生成的响应。
-满额时优先关闭同代理下最久未使用的普通空闲 WS；在途、建连中和绑定下游 WS 的连接不参与容量淘汰。
-没有可回收连接时等待容量，受原请求期限、客户端取消和连接池关闭约束；无显式请求期限时不会额外设置排队超时。
-被回收连接上的精确续接沿用既有客户端完整回放合同，可能多一次恢复往返
+OpenAI 上游连接池始终启用。在“平台设置 → 上游 → OpenAI → 连接池”调整参数。高延迟出口可调大“建连等待时间”（默认 800 毫秒），延长允许回退的请求切换到 HTTP/SSE 前的等待时间。代理满额时先回收同代理的普通空闲连接，仍无空位时等待释放。正在生成响应和绑定活跃客户端 WS 的连接继续占用容量。空闲回收、最大寿命和生效范围见[连接池设置](../docs/api.md#openai-websocket-连接池)
 
 若 Codex 在压缩或长时间生成时出现 `error decoding response body`，这表示
 客户端读取 HTTP 响应体失败。请结合网关请求诊断中的 `upstream.read.failed`、
@@ -828,9 +817,9 @@ Compose 使用以下绑定目录：
 
 PostgreSQL 是账号、Client Key、运行设置、请求记录与审计的权威存储；账号 credential 按
 Provider schema 以明文 JSON 保存于 PostgreSQL。Redis 只保存可重建、可过期的协调状态，例如
-会话亲和、lease、cooldown、OAuth pending flow 与模型目录缓存
+会话亲和、并发租约、冷却记录、进行中的 OAuth 授权与模型目录缓存
 
-备份应覆盖哪些目录、如何生成一致性数据库归档，见 [备份与恢复](#备份与恢复)
+按需要保留的数据选择[业务备份或整库灾备](#备份与恢复)
 
 ### 日志与保留窗口
 
@@ -931,12 +920,13 @@ OAuth 恢复开关为 `host.logging.oauth_recovery`，默认关闭，与普通�
 
 ## 镜像升级与源码构建
 
-每个 Release 独立提供 `config.example.yaml`、默认镜像固定到该版本的 `compose.yaml` 和校验和；
-各平台归档也包含 `deploy/config.example.yaml`。配置模板来自构建该版本的同一提交。
-使用二进制归档手动部署时，将模板中的 `api.asset_directory` 改为 `../web/dist`，指向归档内的静态资源。
-在线更新默认使用同一目录；如显式设置 `host.system_update.web_dist_dir`，应确保它指向实际提供页面的目录。
-升级时先阅读目标版本说明，下载同一 Release 的部署附件，对比模板并合并必要配置，保留已有凭据
-和 Compose 自定义项。不要用模板覆盖 `config.yaml`，也不要从 `main` 下载模板搭配旧镜像
+### 升级前检查
+
+1. 阅读目标发行版的发布说明，核对[支持的升级通道](#版本命名与升级规则)。保存当前发行文件、部署配置及[数据库备份](#备份与恢复)。程序回滚只恢复二进制、Web 资源和官方插件目录，降级前须确认目标程序能读取数据库的[迁移记录](../backend/migrations/README.md#冻结规则)
+2. 从目标 Release 下载部署附件并校验摘要。对照同版 `config.example.yaml` 将所需配置合入现有 `config.yaml`，保留凭据和 Compose 自定义项
+3. Compose 使用同一 Release 的 `compose.yaml`，其中固定了镜像版本。使用二进制归档时，将 `api.asset_directory` 指向归档内的 `../web/dist`。如果设置了 `host.system_update.web_dist_dir`，应指向同一静态资源目录
+
+### 更新镜像
 
 更新部署文件后，从安装目录拉取目标版本镜像并重建应用容器：
 
@@ -945,6 +935,10 @@ docker compose -f deploy/compose.yaml pull codex-proxy-rs
 docker compose -f deploy/compose.yaml up -d --no-build --wait codex-proxy-rs
 ```
 
+待 `GET /readyz` 返回 `204` 后，通过 `GET /api/admin/system/version` 核对运行中的版本与提交号。
+
+### 从源码构建
+
 源码构建需要克隆源码仓库并准备配置与数据目录，构建过程自动准备前端依赖，无需初始化子模块或准备额外 build context。以下命令从仓库根目录执行：
 
 ```bash
@@ -952,9 +946,7 @@ docker compose -f deploy/compose.yaml build codex-proxy-rs
 docker compose -f deploy/compose.yaml up -d --no-build --wait
 ```
 
-升级后通过管理端版本接口或容器 image digest 确认运行实例的版本和 revision
-
-构建元数据通过一次性进程环境传入：
+要在版本接口查看源码版本、提交号和构建时间，可用以下命令替换上面的构建步骤，再启动容器：
 
 ```bash
 CPR_VERSION="$(ruby -ryaml -e 'puts YAML.load_file("release/version.yaml").fetch("version").delete_prefix("v")')" \
@@ -962,12 +954,6 @@ CPR_GIT_SHA="$(git rev-parse HEAD)" \
 CPR_BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
 docker compose -f deploy/compose.yaml build codex-proxy-rs
 ```
-
-### 升级前检查
-
-- OpenAI 或 xAI 的在途授权若因代理 WebSocket 连接上限与保存值不匹配而失败，须重新发起授权，使用新的回调和授权码
-- Key 配置含 `installationId` 时，迁移会将其转为 `installationSeed`。API 调用方使用[安装身份种子](../docs/api.md#key-客户端身份)。这些 Key 的安装身份、会话与缓存标识会变化，WebSocket 精确续写须重发完整上下文
-- 数据库或备份含 `accountAutoFreeze*` 设置时，迁移后错误保护默认关闭、规则为空。需要保护的部署须配置并启用 [`accountErrorProtection`](../docs/api.md#账号错误保护)。已有冻结到期解除，账号并发上限保留原值
 
 ### 版本命名与升级规则
 
@@ -981,23 +967,11 @@ docker compose -f deploy/compose.yaml build codex-proxy-rs
 | Alpha | `X.Y.Z-alpha.N` | Alpha、Beta、RC、正式版 |
 | Exp | `X.Y.Z-exp.N` | 同一轮实验中编号更高的 exp，仅实验实例可选 |
 
-普通通道只接收同一大版本内高于运行版本的候选，包括表中允许的小版本和补丁预发行。下载、安装或待重启期间不能切换通道
+普通通道只接受同一大版本内、按 SemVer 高于运行版本的候选，比较时忽略构建元数据 `+...`。预发行标签不覆盖 GitHub Latest 或镜像 `latest`。下载、安装或待重启期间不能切换通道
 
-更新器读取更新仓库 `main` 分支的 `release/version.yaml`。`version` 是源码构建版本，只有 `published` 中当前大版本和通道对应的版本才参与更新检查
+Exp 只接受相同 `X.Y.Z` 的更高实验编号。跨实验线或从 exp 转至普通发行线，先备份，再将需要的业务数据迁至独立目标库。跨大版本的部署要求见[迁移冻结规则](../backend/migrations/README.md#冻结规则)
 
-自定义更新仓库须提供这份清单和候选版本的公开 Release。发布工作流在安装包公开并通过校验后更新 `published`，需要具有写入 `main` 的权限
-
-提示有更新前会按精确 tag 核对候选 Release、当前平台包和校验文件，无需配置 GitHub 令牌。GitHub 限流时按提示稍后重试；
-也可从[发行页](https://github.com/zyycn/codex-proxy-rs/releases)下载平台归档，按[手动安装](#手动安装)升级
-
-同一 `X.Y.Z-exp.N` 系列只用于同一轮实验，不能混用不同实验分支；变更基线即进入另一实验线，需手动迁移。
-exp 不进入正式版、alpha、beta 或 rc，普通实例也不能选择 Exp。
-从 exp 切换正式版时需先备份，在目标版本的独立数据库中迁移业务数据，不能直接复用或整库还原实验数据库
-
-更新器按 [SemVer](https://semver.org/) 选取允许的最高版本，忽略构建元数据 `+...`。未知预发行标识不支持在线更新。无候选时，手动检查显示“当前没有可用更新”，检查失败单独提示
-
-alpha、beta、rc、exp 在 GitHub 标记为 Pre-release，不覆盖 GitHub Latest 或镜像 `latest`。
-升级前确认 PostgreSQL 满足目标版本的[部署要求](#部署结构)。可连续升级的发行线与约束见[迁移冻结规则](../backend/migrations/README.md#冻结规则)
+更新器读取更新仓库 `main` 分支 `release/version.yaml` 的 `published`，再按精确标签检查公开 Release 的平台包与校验文件。自定义仓库须提供这三项。检查不需要 GitHub 令牌；遇到限流可稍后重试或从[发行页](https://github.com/zyycn/codex-proxy-rs/releases)手动下载
 
 ### 管理端在线更新
 
@@ -1090,23 +1064,12 @@ OpenAI 主动额度重置卡及消费结果由上游持有，不属于本地备�
 
 ### 备份内容与限制
 
-业务归档为 `.sql.gz`，保留完整数据库结构和迁移记录，但不包含请求明细、诊断与审计日志、
-逐请求费用去重记录和可重建的统计明细。归档保留 Key 当前日、周的窗口边界与已用额度。恢复后可沿用原窗口，更改边界须从恢复后的新周期开始
+业务归档 `.sql.gz` 保留网关所用 PostgreSQL schema 的结构、迁移记录和业务数据。Key 当前日、周的限额边界与已用额度随库恢复。请求明细、运维与审计日志、逐请求费用去重记录和可重建的统计明细不在归档内
 
-原生用量按 UTC 小时保留全局请求数、成功/失败数、Token 和实际费用，每小时至多一行；
-插件维护的用量贡献按其原维度保留。原生汇总只覆盖备份快照中已发布且尚未被历史清理撤销的统计，
-不是永久累计账本，异步投影尚未处理的请求不计入。统计重建期间备份失败，统计就绪后可重试
+原生用量保留备份快照中已发布的 UTC 小时汇总，包含请求数、成功与失败数、Token 和实际费用。异步统计尚未处理的请求以及已清理并撤销的历史用量不计入。统计重建期间须等待就绪后重试。恢复后可查全局总量与小时趋势；需要按 Key 或账号筛选、查看请求详情或分析历史延迟时，使用整库灾备。插件贡献按原维度保留
 
-恢复后的原生历史可用于全局总量与小时趋势，不支持请求详情、按 Key/账号等维度筛选或历史延迟分布；
-小时内不完整时间范围无法还原到请求精度。若需这些能力，应使用整库灾备
+插件包体、下载凭据、制品接受记录、配置、绑定与私有状态均存于 PostgreSQL。备份须一并保留共用账号和出站代理。单个插件包体上限为 32 MiB，计入数据库与备份容量；冷启动时可从库中重新解包
 
-- 插件包体、固定来源、下载凭据、制品接受事实、实例配置、版本配置快照、敏感配置、功能范围绑定和私有状态都保存在
-  PostgreSQL，随数据库一起备份。插件通过宿主回调读写的内置平台账号保存在同库的通用账号表。
-  来源使用的出站代理及其认证也须随库恢复，不能只备份 `plugin_*` 表；来源代理与账号代理独立选择，
-  未指定时使用部署默认出口，故障时不会自动回退直连。
-  包体单个上限为 32 MiB，需要计入数据库及备份容量；解压运行目录和 Redis 协调状态是可重建数据，
-  不作为插件安装或制品接受事实。恢复时保留制品接受状态、实例配置、账号引用和状态代次的一致性；插件降级仍须
-  通过状态兼容校验，不通过手工替换缓存目录回滚
 - 官方运行镜像内置与 Compose 数据库服务版本一致的 `pg_dump`，无需额外安装。
   自行替换 PostgreSQL 版本时，应同步核对备份工具版本
 - 备份暂存目录为 `host.runtime_data_dir/backup-staging`；Compose 默认对应
@@ -1119,27 +1082,16 @@ OpenAI 主动额度重置卡及消费结果由上游持有，不属于本地备�
 
 ### 人工恢复数据库
 
-业务归档是 gzip 压缩的 SQL，使用与数据库版本匹配的 `psql` 恢复到空目标库：
+1. 备份当前数据库并停止网关。准备独立空目标库，以该库所有者或有权移除空 schema 并重建其中对象的账号恢复。保留原数据库、部署配置与归档，直至验收完成
+2. 从备份记录取得 SHA-256，与压缩文件的 `sha256sum backup.sql.gz` 输出比对。摘要一致且 `gzip -t backup.sql.gz` 成功后，用与 PostgreSQL 版本匹配的 `psql` 将归档作为单个事务恢复。替换示例中的数据库地址、名称、用户和文件名，按提示输入密码
 
-```bash
-set -o pipefail
-gzip -dc backup.sql.gz | psql -X --single-transaction --set=ON_ERROR_STOP=1 --password \
-  --dbname='postgresql://restore_user@127.0.0.1:5432/restore_db'
-```
+   ```bash
+   set -o pipefail
+   gzip -dc backup.sql.gz | psql -X --file=- --single-transaction --set=ON_ERROR_STOP=1 --password \
+     --dbname='postgresql://restore_user@127.0.0.1:5432/restore_db'
+   ```
 
-示例中的账号、空目标库和归档路径需按实际情况替换，密码由命令交互输入。
-先核对文件 SHA-256 与备份记录一致，并执行 `gzip -t backup.sql.gz` 校验归档完整性
+3. 应用保持停止，核对目标库的业务数据及[迁移记录](../backend/migrations/README.md#冻结规则)。禁用快照中的旧计划，检查备份任务状态（`queued`、`dumping`、`uploading`、`deleting`）、调度游标和到期清理条件。按目标库实际情况处理会继续执行或删除远端对象的记录。仅禁用计划仍会运行任务恢复与到期删除
+4. 确认旧任务和清理策略安全后，将网关指向目标库，以空 Redis 和空插件解包缓存冷启动。逐一核对启用实例的包摘要与平台、制品接受状态、配置与绑定、账号引用和私有状态版本，执行实际插件操作。核对 Key 限额窗口与用量汇总，验证 S3 连接后恢复计划，再接入业务流量
 
-恢复期间与恢复后的边界见 [架构文档](../docs/architecture.md#11-生命周期安全与恢复)。
-当前没有在线恢复 API，也没有供部署者直接启用的“维护模式”开关：
-
-1. 先备份现有数据库，并停止应用；在独立的空数据库中恢复归档，检查数据和迁移版本
-2. 应用保持停止，离线核对备份设置与记录。禁用快照中的旧计划，处理非终态记录
-   （`queued/dumping/uploading/deleting`）、旧调度游标和到期清理条件，再决定哪些记录保留
-3. 使用空 Redis 和空插件解包缓存做一次冷启动；逐一核对已启用实例的包摘要/平台、制品接受状态、配置与绑定、账号引用、
-   私有状态 schema/代次，并执行实际插件操作。缺少或损坏必需包体、引用不完整或状态不兼容时，恢复不能
-   记为成功，也不能用相同插件 ID 的其他包替代
-4. 确认不会误执行旧任务或删除恢复前的远端对象后，再接入业务流量；重新测试 S3 连接并设置计划
-
-只关闭计划备份不会停止 Worker 的任务恢复和到期删除。无法确认这些记录的影响时，
-不要把恢复后的数据库直接接入运行中的应用。具体处理应根据目标库数据制定，不提供清空生产记录的通用命令
+后台任务启动与数据库恢复的关系见[生命周期、安全与恢复](../docs/architecture.md#11-生命周期安全与恢复)

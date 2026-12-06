@@ -13,8 +13,7 @@
 
 ## 环境与依赖
 
-使用 PostgreSQL 16 或更高版本、Redis 和各前端 `packageManager` 指定的 pnpm。Node.js 版本与 [Dockerfile](../deploy/Dockerfile) 的 `frontend-builder` 一致，CI 从该镜像声明读取版本。
-在仓库根目录运行 Cargo 时，用 `+版本号` 选择 `backend/rust-toolchain.toml` 指定的[工具链](architecture.md#验证命令)
+后端使用 [Rust 工具链](../backend/rust-toolchain.toml)、PostgreSQL 16 或更高版本和 Redis。从仓库根目录运行 Cargo 时指定工具链和 `--manifest-path backend/Cargo.toml`。前端使用 [Dockerfile](../deploy/Dockerfile) 中的 Node.js 版本和各项目 `packageManager` 指定的 pnpm
 
 ```bash
 git clone https://github.com/zyycn/codex-proxy-rs.git
@@ -30,18 +29,14 @@ pnpm --dir frontend install --frozen-lockfile
 
 ## 启动宿主
 
-使用源码仓库自带的 Compose 与配置模板，按[手动安装](../deploy/README.md#手动安装)中的配置与权限要求准备 `deploy/config.yaml` 和 `.runtime/` 目录
-
-启动数据库与 Redis，等待健康检查通过后运行后端：
+从源码树的 `deploy/config.example.yaml` 创建 `deploy/config.yaml`，填写数据库、Redis 和管理员密码，并按[手动安装](../deploy/README.md#手动安装)准备 `.runtime/` 目录与权限。已有配置保留原值。使用仓内 Compose 时，本机网关通过 `127.0.0.1:5432` 和 `127.0.0.1:6379` 访问两个服务
 
 ```bash
 docker compose -f deploy/compose.yaml up -d --wait postgres redis
 cargo +1.99.1 run --manifest-path backend/Cargo.toml -p codex-proxy-rs --locked
 ```
 
-后端从当前目录向上查找 `deploy/config.yaml`，本机运行时数据库与 Redis 地址应指向可访问的本机端口
-
-`host.runtime_data_dir` 和日志的相对路径以该配置文件所在目录解析
+网关在数据库迁移和初始化完成后监听，默认可用 `curl -fsS http://127.0.0.1:8080/readyz` 确认就绪。相对数据、日志和静态资源路径均以 `deploy/config.yaml` 所在目录解析
 
 另开终端启动管理端：
 
@@ -51,7 +46,7 @@ pnpm --dir frontend dev
 
 访问管理端开发服务输出的地址。HTTP 请求由 `frontend/vite.config.ts` 代理至后端，验证 WebSocket 时直接连接后端
 
-前后端检查见 [贡献与审查](../CONTRIBUTING.md#验证)，数据库集成测试使用[专用测试库](../backend/migrations/README.md#本地测试库)
+验证后端时，先在测试终端配置[专用 PostgreSQL 与 Redis](../backend/migrations/README.md#本地测试库)，再运行[格式、Clippy 和测试命令](architecture.md#验证命令)。只验证一个 crate 时，可给测试命令加 `-p gateway-store` 等包名。前端检查见[贡献与审查](../CONTRIBUTING.md#验证)
 
 ## 源码入口
 
@@ -65,7 +60,7 @@ pnpm --dir frontend dev
 2. 分别检查原生入口与 Chat 入口的 JSON、SSE、工具往返、取消和错误，确认其他原生协议入口不会触发内置转换
 3. 支持计数的账号另测原生计数入口；本地计数估算不能替代上游计费核对
 
-OpenAI 的 `transport::tls::` 测试在本机回环地址采集 ClientHello，覆盖默认 HTTP、自定义 CA 的 HTTP 和 WebSocket。运行方式见[后端验证命令](architecture.md#验证命令)
+验证 OpenAI 出站 TLS 时，可在 nextest 命令后加 `-E 'package(=provider-openai) & test(transport::tls::)'`。这些测试在回环地址采集 ClientHello，覆盖默认 HTTP、自定义 CA 的 HTTP 和 WebSocket
 
 ## 源码联调
 
@@ -139,7 +134,6 @@ pnpm --dir modules/plugins/examples/workbench/frontend build:source
 ```
 
 独立插件的构建、打包和安装后功能验证见 [Workbench 示例](https://github.com/zyycn/codex-proxy-plugins/blob/main/examples/workbench/README.md)。
-宿主插件集成测试的数据库与 Redis 配置见[本地测试库](../backend/migrations/README.md#本地测试库)
 
 ## 编辑与提交
 

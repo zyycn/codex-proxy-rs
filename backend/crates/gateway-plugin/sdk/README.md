@@ -16,14 +16,12 @@ Rust 插件只需依赖 `gateway-plugin-sdk`。SDK `0.1.0` 处于实验阶段，
 | `call::services` | 公开服务的类型化操作、输入输出及错误合同，`usage` 提供[用量查询、维护与计价](docs/usage-data.md) |
 | `call::upstream_adapter` | 内置 OpenAI / xAI 的[受管上游适配器](docs/upstream-adapters.md)注册、执行、出站与续接合同 |
 | `call::policy` | 模型路由、账号调度与重试决策合同 |
-| `call::catalog` | 固定 Provider 的直接别名与适配模型注册合同，见[模型目录](docs/capabilities.md#模型目录) |
+| `call::catalog` | 直接指向上游模型的别名，以及由同实例适配器提供的模型，见[模型目录](docs/capabilities.md#模型目录) |
 | `call::data` | 账号事实、当前额度与历史额度观测 |
 | `call::observation` | 请求完成、用量、费用与实际上游 WebSocket 响应事件的统一观察合同 |
 | `call::host` | 账号、私有状态、受管 HTTP、模型、亲和、日志及调用内流的宿主回调合同 |
 | `call::management` | 管理 API、页面与资源声明、公开回调，以及 CLI 命令与待保存账号 |
 | `client` | 通过 `io` feature 开启的 `PluginBuilder`、会话、中间件与异步帧收发 |
-
-`message.rs` 定义消息与帧。改写现有请求、响应或推理参数使用 `call::middleware`，其中 `websocket` 处理下游消息，`outbound` 处理上游发送前的请求。响应观察只读。需要自行选择业务上游并解析响应时使用 `call::upstream_adapter`
 
 ```rust
 use gateway_plugin_sdk::{Frame, Message, PluginFault};
@@ -32,22 +30,14 @@ use gateway_plugin_sdk::call::{host::ModelEventBatch, model::ExecutionEvent};
 use gateway_plugin_sdk::client::{read_frame, write_frame};
 ```
 
-默认 feature 不引入异步运行时。`io` 提供帧编解码、`PluginBuilder`、`PluginSession::accept/run` 和 `PluginHandler`。
-[类型化构建器](docs/capabilities.md#类型化作者入口)按清单注册处理器。会话管理握手、并发、父调用关联、回调、流信用、取消、排空与关闭，容量与计时见[并发与期限](#并发与期限)
+默认 feature 不引入异步运行时。启用 `io` 后，用 `PluginBuilder` 按清单组合处理器，再交给 `PluginSession::run` 管理握手、父调用关联、回调、流控、取消和关闭。仅实现中间件时也可使用 `MiddlewarePlugin`。参见[类型化作者入口](docs/capabilities.md#类型化作者入口)和[洋葱中间件](docs/capabilities.md#洋葱中间件)。
 
-`HostClient::scan_usage_records` 与 `query_usage_statistics` 提供用量明细扫描和完整分组统计，按批读取与关闭见[用量查询](docs/usage-data.md#完整扫描与分组统计)
-
-`ResponseStream::channel` 提供有界流生产入口，`ResponseStream::pull` 按消费进度驱动生产者；`PluginCall` 的宿主客户端只代表当前父调用，
-不能把一个调用的资源误用到另一个调用。插件程序自行选择运行时和启动入口，不会启动网关。
+`ResponseStream::channel` 提供有界流生产入口，`ResponseStream::pull` 按消费进度驱动生产者。`PluginCall` 的宿主客户端和资源仅在当前父调用内有效。插件程序自行选择运行时和启动入口。
 `SessionConfig.maximum_stream_chunk_bytes` 默认 1 MiB，只约束单个业务流分块；
 流式响应还需满足宿主实际授予的信用窗口。普通调用与回调的正文不受此预算限制。
 模型请求中间件默认接收完整正文，内存占用随正文增长。`request` 和 `attempt` 可按阶段省略正文，WebSocket 可只订阅指定下行错误，见[清单](docs/manifest.md#扩展项简写)。HTTP 与下游 WebSocket 中间件使用惰性正文句柄，透传不复制正文
 
 ## 通信边界
-
-启用 `io` 时优先用 [`PluginBuilder`](docs/capabilities.md#类型化作者入口) 组合业务处理器，再交给
-`PluginSession::run`。仅实现中间件时也可直接使用
-[`MiddlewarePlugin`](docs/capabilities.md#洋葱中间件)
 
 ```mermaid
 sequenceDiagram

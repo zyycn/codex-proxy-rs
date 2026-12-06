@@ -11,7 +11,7 @@
 使用 `PluginBuilder::on` 注册
 `methods::UPSTREAM_ADAPTER_REGISTER` 与 `methods::UPSTREAM_ADAPTER_EXECUTE`
 
-注册返回 `UpstreamAdapterRegistration`，最多包含 16 个适配器：
+注册返回 `UpstreamAdapterRegistration`，每实例最多声明 16 个适配器，注册结果的 JSON 载荷最多 64 KiB。
 
 | 字段 | 含义 |
 | --- | --- |
@@ -21,20 +21,19 @@
 | `paths` | 请求路径与 `inference` 或 `auxiliary` 用途的对应关系 |
 | `authentication_kinds` | 可使用的现有认证类型，宿主复核已选账号 |
 | `transport` | `http_json`、`http_sse` 或 `websocket` |
-| `protocol` | 请求和客户端 wire 使用的协议 |
+| `protocol` | 入站生成请求与适配完成后的客户端 wire 必须使用此协议。插件自行编解码实际业务上游的协议 |
 | `models` | 公开请求模型的精确匹配，空集合沿用绑定范围 |
 | `account_ids` | 上游账号 ID 范围，必填；空数组匹配所有账号 |
 
 实例只允许一个 `upstream` 绑定，故障策略为 `reject`。Key、账号组、Provider 和模型限定请求范围，插件注册的 `account_ids` 只能进一步收窄账号范围
+
+发布适配器提供的新模型时，另用同实例的 `model_catalog` 关联 `adapter_id`。此用途要求非空的静态账号范围，目录条目从适配器继承 Provider 和生成协议。完整条件见[模型目录](capabilities.md#模型目录)。
 
 同一模型可按账号使用不同适配器。每个账号按发布顺序取首个匹配声明，后续声明的故障不影响已匹配的适配器。未匹配时使用原生上游，命中但不可用时拒绝执行
 
 取得租约前，宿主排除适配器不可用或认证不兼容的账号。xAI 原生编码不支持请求时，仅排除原生账号，匹配的适配器账号仍可使用。宿主按亲和与调度策略取得租约后，从同一发布代次解析适配器
 
 停用或卸载实例会移除绑定。维护前先停用依赖该适配器的账号并排空请求
-
-能力、清单、进程 RPC 和宿主兼容声明分别校验各自版本，见[清单](manifest.md)。
-Provider、业务协议和传输名称不能写入宿主兼容清单的 capability / RPC 版本位置
 
 ## 执行与受管出站
 
@@ -77,16 +76,18 @@ let (message, ()) = tokio::try_join!(
 )?;
 ```
 
-宿主先注入已选账号认证，插件显式提供的同名头覆盖默认值。路径支持相对基址或完整 HTTP(S) URL；
-声明路径用于标记发送用途，不是访问白名单。出站复用账号代理，未绑定可用代理时使用部署默认出口，代理失败不能回退直连，重定向不自动跟随。
-`auxiliary` 路径的出站计入请求副作用水位，防止附件上传等操作在失败后被透明重复执行
+宿主先注入已选账号认证，插件显式提供的同名头覆盖默认值。请求路径可相对 `base_url`，也可使用完整 HTTP(S) URL。宿主按调用传入的路径字符串精确匹配 `paths`，未声明的路径按 `inference` 处理。例如上传附件时应将调用使用的路径声明为 `auxiliary`，辅助出站计入请求副作用，影响失败后的重放资格。
+
+出站使用账号绑定的代理，无显式绑定时走部署默认出口。代理失败时请求失败，重定向不自动跟随。
+WebSocket 握手只接受 `inference` 用途的路径。
 
 ## 事件、结算和续接
 
-执行返回 `TypedReply<Empty>` 的有界 `ResponseStream`。每个 chunk 使用 `UpstreamAdapterEvent::encode()`，
-包含标准事实与可选原始 wire；事件需符合开始、内容、工具、用量和唯一结束的顺序。
-原始 JSON / SSE / WebSocket 字节与标准事实分开传递，错误使用 `UpstreamFailure`；宿主网络观测决定发送状态，插件不能将其降为未发送
-`status`、`code`、可选 `error_type` 和 `message` 保留实际上游错误字段，缺失类型保持空值；流内失败不能使用成功握手状态或从业务码推导状态
+执行返回 `TypedReply<Empty>` 的有界 `ResponseStream`。每个 chunk 由 `UpstreamAdapterEvent::encode()` 编码，按开始、内容、工具、用量和唯一结束的顺序提供标准事实。原始 JSON、SSE 或 WebSocket 字节作为可选的 wire 单独传递。
+
+`WirePayload::RawSse` 的 `frame` 和 `WirePayload::Json` 的 `raw_sse` 均只接受一个完整 UTF-8 SSE 帧，不能夹带下一帧字节。若随 JSON 一并提供原始 SSE，其事件名、ID、重试值和解码后的 JSON 数据必须与所报字段一致。
+
+错误使用 `UpstreamFailure`。`status`、`code`、可选 `error_type` 和 `message` 保留实际上游错误字段，缺失类型保持空值。流内失败不能使用成功握手状态或从业务码推导状态。发送状态以宿主网络观测为准，插件不能将其降为未发送。
 
 宿主只对一次受管 `inference` HTTP 调用明确返回的 429 提供有限重放证明：插件必须报告
 `rate_limited` 和 `status: 429`，且此前及失败事件中均无业务事实、wire 或续接材料。

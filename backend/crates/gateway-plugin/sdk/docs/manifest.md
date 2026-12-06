@@ -16,7 +16,17 @@
 | `package` | 作者清单须省略。CLI 填入协议版本、目标平台与文件摘要 |
 
 直接反序列化 `Manifest` 只应用可选字段默认值。需要推导 ID 和固定阶段时使用作者清单入口。
-打包后，`package.files` 须包含 `main` 与所有资源。包内文件名按不区分大小写的方式判重，根目录的 `plugin.json` 为清单保留。文件路径也不能作为另一个文件的目录
+
+## 包内路径
+
+`main` 的值和 `resources` 的键均为相对于包根目录的路径。打包后，`package.files` 须包含可执行文件及所有声明资源的摘要。
+
+- 路径至多 240 个 ASCII 字节，以 `/` 分段。每段只可含字母、数字、`-`、`_`、`.`。空段、`.`、`..`、末尾带点的段和 Windows 保留设备名（如 `CON.txt`、`LPT1`）均无效
+- 根目录的 `plugin.json` 为清单保留。所有包内文件按 ASCII 大小写无关判重，文件与父目录也不得冲突。例如，`Web/logo.png` 与 `web/LOGO.PNG` 不能同时使用，`plugin.json/icon.svg` 也不能作为资源
+
+本地构建目录与包内资源路径的映射见[打包命令](../../../../apps/plugin-cli/README.md#打包)。
+
+## 版本与兼容
 
 宿主实际开放的合同由 [plugin-host-compatibility.json](../../runtime/plugin-host-compatibility.json)
 声明，SDK 的 `Capability::contract_versions()` 只表示 SDK 能描述的行为版本，不能代替宿主支持检查
@@ -50,8 +60,7 @@ CLI 按 SDK 合同校验声明。安装包清单拒绝未知字段，并校验�
 | `middleware` | `6` |
 | `scheduler` | `4` |
 | `upstream_adapter` | `5` |
-| `frontend_authentication`、`model_router`、`retry_policy`、`observer`、`management` | `2` |
-| `model_catalog` | `2` |
+| `frontend_authentication`、`model_router`、`model_catalog`、`retry_policy`、`observer`、`management` | `2` |
 | `command_line`、`maintenance` | `1` |
 
 例如，仅声明管理页面、命令行和模型请求中间件：

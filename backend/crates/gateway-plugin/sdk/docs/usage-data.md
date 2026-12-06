@@ -20,7 +20,7 @@
 ## 完整扫描与分组统计
 
 启用 `io` feature 后，`HostClient::scan_usage_records(ScanUsageRecords)` 与
-`HostClient::query_usage_statistics(QueryUsageStatistics)` 返回 `UsageReader`，通过 `next_batch()` 逐批处理结果
+`HostClient::query_usage_statistics(QueryUsageStatistics)` 返回 `UsageReader`，通过 `next_batch()` 逐批处理结果。对应回调为 `host.usage.records.scan` 和 `host.usage.statistics.query`。SDK 使用 `host.usage.read.next` 和 `host.usage.read.close` 拉取、关闭读取资源。四个回调均使用空控制参数和二进制 JSON 载荷。
 
 ```rust,no_run
 use gateway_plugin_sdk::{PluginFault, client::HostClient};
@@ -105,9 +105,12 @@ async fn read_statistics(
 
 ## 费用试算与写回
 
-`EvaluatePricing` 按 OpenAI 或 xAI 的单请求公式，用当前价目或指定价格试算 Token 费用。须提供输入、输出、缓存读取、缓存写入和图像 Token，纯文本的图像 Token 填零。Provider 不支持、用量不全或价格未知时返回 `not_estimable`
+`EvaluatePricing` 将上游模型、Token 用量、服务档位及当前或指定价格交给对应 Provider 的单请求公式。每项独立返回 `estimated` 或 `not_estimable`，试算不会写入请求记录。
 
-试算不含图像、工具等附加费用，也不写入请求记录
+- OpenAI、xAI 的文本试算要求明确提供输入、输出、缓存读取和缓存写入 Token。图像输入、图像输出都必须是已知的 `"0"`，缺失或非零时无法按文本公式试算
+- Antigravity 按模型价带计算，要求已知输入和输出 Token。有图像价带时还需提供图像输出 Token。图文输入单价不同时，须提供图像输入 Token，缓存用量也须能按模态唯一拆分
+
+缺少对应 Provider、所需用量或可用价格时返回 `not_estimable`。结果仅覆盖能从所给 Token 计算的费用。
 
 调用方可查询明细、选择目标、逐条试算，再通过 `WriteRecords::Update` 写回费用。补全缺失时只处理 `unavailable`；全部覆盖时自行选择整个范围。日汇总若缺少逐请求分布，长上下文档位和逐请求舍入可能无法复现，计算方法由调用方决定
 

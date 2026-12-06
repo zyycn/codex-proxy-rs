@@ -47,7 +47,7 @@ session.run(plugin).await?;
 
 ## 能力与方法
 
-Provider 固定为宿主内置的 OpenAI 与 xAI。宿主开放以下 11 类扩展能力，版本与声明规则见[扩展项简写](manifest.md#扩展项简写)：
+插件使用宿主已有的 Provider。各能力支持的版本和声明方式见[扩展项简写](manifest.md#扩展项简写)。
 
 | 能力 | 类型化方法 |
 | --- | --- |
@@ -67,10 +67,7 @@ Provider 固定为宿主内置的 OpenAI 与 xAI。宿主开放以下 11 类扩�
 
 所有回调都通过当前 `TypedCall.host` 发起，关联父调用及其取消信号。普通调用使用父调用剩余期限；已经建立的资源流按[会话生命周期](../README.md#帧与会话)回收，网络操作单独计时
 
-用量扫描和完整分组统计使用 `HostClient::scan_usage_records`、`query_usage_statistics`，
-对应 `host.usage.records.scan`、`host.usage.statistics.query`。返回的读取资源通过
-`host.usage.read.next` 和 `host.usage.read.close` 拉取与关闭，SDK 提供 `UsageReader` 封装。
-这些回调使用空控制参数和二进制 JSON 载荷，查询语义、快照与预算见[用量查询](usage-data.md#完整扫描与分组统计)
+用量明细、统计、维护与费用试算的入口见[用量查询、维护与计价](usage-data.md)。
 
 ### 基础事实
 
@@ -200,7 +197,7 @@ Key 明文仍通过宿主管理面查看，插件模型调用使用返回的 Key
 | `get_key_budget_window` / `host.keys.get_budget_window` | `{client_key_id, period}`；`period` 为 `daily` 或 `weekly`；返回 `{revision, explicit, starts_at_us, ends_at_us, used_usd}` |
 | `set_key_budget_window` / `host.keys.set_budget_window` | `{client_key_id, period, expected_revision, window}`；返回 `{revision}` |
 
-`list_keys` / `host.keys.list` 仍可查询非秘密目录，仅返回 `{id,name,enabled}` 和游标，沿用目录的控制参数编码。
+`list_keys` / `host.keys.list` 使用目录的控制参数编码，仅返回 `{id,name,enabled}` 和游标。
 上述操作均接受 Key ID，不接受 Key 明文，也不要求先查询目录
 
 金额为非负十进制字符串，沿用原生金额精度；上限 `"0"` 表示不限。`KeyBudget` 的字段为
@@ -246,7 +243,7 @@ SDK 不自动重试。超时或断连不能证明写入未提交；重试上限�
 ### Key、模型与模型调用
 
 - `host.keys.list`：分页返回 `{id, name, enabled}`
-- `host.models.list`：以显式 `client_key_id` 查询该 Key 当前可见的模型目录
+- `host.models.list`：以显式 `client_key_id`、`protocol` 和 `client_version` 查询模型 ID。协议值 `codex` 查询 Responses 执行协议（`openai`）下该 Key 可见的目录
 - `host.model.execute[_stream]`：交给 Core 的路由、准入、租约、重试、账本和计费链路执行
 - `host.model.stream_read/close`：读取或关闭当前父调用创建的有界流
 
@@ -254,8 +251,7 @@ SDK 不自动重试。超时或断连不能证明写入未提交；重试上限�
 `responses_max_decompressed_body_bytes` 取得原始正文预算 `L`，通过
 `call::model::request_payload_limit(L)` 为内部请求预留 JSON 字符串转义和元数据空间
 （`2 × L + 64 KiB`，受请求编码的 32 位分段长度约束）。超限返回带 HTTP 413 的
-`invalid_input`，不启动模型执行。上游适配器的请求 `GPAQ` 也使用请求预算，响应事件仍受
-原有 8 MiB 编码上限、Runtime 缓冲预算及流控窗口限制
+`invalid_input`，不启动模型执行。上游适配器的请求 `GPAQ` 也使用请求预算。响应事件受 8 MiB 编码上限、Runtime 缓冲预算及流控窗口限制。
 
 HTTP 和 request 中间件使用有效请求设置。attempt、outbound、路由、调度、重试及上游适配器沿用冻结的模型请求预算。
 显式 Key 的预检与执行共用父调用内的身份快照，后续发布的配置在新的父调用解析身份时生效
@@ -326,8 +322,7 @@ attempt、outbound、路由、调度、重试和上游适配器使用执行冻�
 `next.run(input)` 消费自身，最多执行一次；结果按相反顺序经过外层。重试或独立子请求通过宿主执行服务发起
 
 调用上下文的 `timeout_ms` 限制插件自身处理时间，入站与返回处理合计使用同一预算。
-父处理任务真正挂起时释放执行名额，恢复取得授权后继续同一次调用。仅等待 `next` 时暂停处理预算；并行包含普通回调时继续计时，具体规则见[并发与期限](../README.md#并发与期限)。
-排队、在途容量与过载行为见 [SDK 并发与期限](../README.md#并发与期限)。
+父处理任务挂起时释放执行名额，取得恢复授权后继续同一次调用。仅等待 `next` 时暂停处理预算，并行等待普通回调时继续计时。排队、容量与过载规则见[并发与期限](../README.md#并发与期限)。
 请求总期限、下游操作超时和取消信号独立生效，客户端取消或插件退出会结束等待并回收资源
 
 HTTP 总入口统一包裹原生路由，`dispatch_http` 复用同一路由与组合能力；无需为每个 HTTP 接口登记新的挂载点。
@@ -341,17 +336,17 @@ HTTP 总入口统一包裹原生路由，`dispatch_http` 复用同一路由与�
 返回 `ServiceResponse::from_result::<O>(result)` 可以改写结果、短路或恢复业务错误；
 不感兴趣的操作调用 `forward()`。公开值完整传递，类型校验不承担字段权限控制
 
-`settings` 提供 `Load`、`PreviewPrivacyPolicy`、`Replace`、`ApiKeyExists`、`RegenerateApiKey`、`DeleteApiKey`、
+`settings` 提供 `Load`、`PreviewPromptRewrite`、`PreviewPrivacyPolicy`、`Replace`、`ApiKeyExists`、`RegenerateApiKey`、`DeleteApiKey`、
 `Pricing`、`PreviewPricingSync`、`Sync`、`Update`、`ClientProfileOptions`、`PreviewClientProfile`。
 插件回调和 CLI 经注册表主动调用时统一进入一次 `service` 组合；网关原生设置接口由 HTTP 总入口包裹。
 各入口共用同一业务实现，业务方法内部调用不重复进入 `service` 组合。
 其他管理接口复用既有 HTTP 路由，不要求按内部方法另建服务目录；既有账号、Key 等资源回调不自动进入 `service` 组合
 
-`Load` 返回完整运行设置与 `config_revision`。`ReplaceRuntimeSettings::from(settings)` 保留该版本并构造更新命令；
-`Replace` 接收 `(MutationContext, ReplaceRuntimeSettings)`，通过已有校验、事务、审计和快照发布保存设置。
-`provider_settings` 按 Provider ID 组织，字段由所属 Provider 校验，只替换本次提交的平台对象。
-每次写入都必须提供 `openai_request_settings`、`openai_websocket_pool`、`reset_credit_on_low_weekly_quota` 和 `prompt_rewrite_rules`。清空提示词改写规则时提交空数组，范围与顺序见[提示词改写](../../../../../docs/api.md#提示词改写)。
-版本过期返回 `ServiceError { kind: "conflict", message }`。读取结果的普通改写不会持久化，也不会回滚已经提交的事务
+`Load`（`settings.load`）读取持久化的运行设置和 `config_revision`。`request_profiles` 只含已保存的画像，读取不会初始化缺失项。查询某个 Provider 的有效全局画像，使用 `ClientProfileOptions` 返回的 `globalConfiguration`。当前请求经中间件、Client Key 改写后的值见[模型请求与 attempt](#模型请求与-attempt)。
+
+写入时，用 `ReplaceRuntimeSettings::from(settings)` 从读取结果构造完整命令，再调用 `Replace`，参数为 `(MutationContext, ReplaceRuntimeSettings)`。构造器将 `config_revision` 带入 `expected_revision`，写入时版本过期返回 `conflict`。`provider_settings` 只替换提交的 Provider 对象，由所属 Provider 校验。画像更新在 `request_profile_updates` 中按 Provider 指定，省略保留，显式 `null` 删除已保存值。
+
+命令中的必填设置须完整保留，包括 `openai_request_settings`、`openai_websocket_pool`、`reset_credit_on_low_weekly_quota` 和 `prompt_rewrite_rules`。要清空提示词改写规则，提交空数组。`Replace` 提交设置及审计后发布配置。中间件改写服务返回值只影响调用方看到的结果，不会持久化该改写或回滚已提交的事务。规则范围与顺序见[提示词改写](../../../../../docs/api.md#提示词改写)。
 
 `accounts::GetResetCreditAutomation` 接收账号 ID，返回 `ResetCreditAutomationStatus`：开关、全局提前分钟数、
 生效的周额度触发值（临期模式为 `None`）、下次发现与使用时间、最近结果；时间为 RFC 3339 字符串，无计划时为 `None`。
@@ -377,8 +372,7 @@ let status = host.service::<SetResetCreditAutomation>((account_id, true)).await?
 插件改写后的设置用于认证、版本检查、正文解压及执行。`timeout_ms` 默认取宿主 HTTP 超时，
 插件可改写或用 `None` 清除；终端按有效值执行，不恢复宿主默认值。宿主快照不可用时 `settings` 为 `null`
 
-`POST /v1/chat/completions` 在 HTTP 挂载中保留 Chat 请求与 Chat JSON/SSE 响应视图，
-转换为 Responses 发生在内层模型入口。自行按 URI 筛选、改写或分派模型请求的 HTTP 插件，
+`POST /v1/chat/completions` 在 HTTP 挂载中保留 Chat 请求与 Chat JSON/SSE 响应视图，目标协议转换由选中的 Provider 处理。自行按 URI 筛选、改写或分派模型请求的 HTTP 插件，
 需要将该路径包含在自身匹配范围内；只匹配 `/v1/responses` 不会覆盖 Chat
 
 `HttpCall.settings_sources` 返回 `config_revision`、宿主 `host` 基线、运行设置的 `overrides`、Key 作用域的 `execution` 与 `http_timeout`。
@@ -520,7 +514,7 @@ Provider 选定账号后直接转换到实际目标，`outbound` 看到目标协
 同一挂载边界仍遵守原始字节保留规则；字段范围见 [Chat 合同](../../../../../docs/api.md#chat-completions-请求)
 
 Messages 入站的 `protocol` 为 `anthropic`，端点为 `/v1/messages`；计数使用 `/v1/messages/count_tokens` 与 `count_tokens` 操作。
-原生请求只选择同协议账号，不调用内置 Chat 转换。插件自行承担转换与回译；宿主不保留旧 Chat 视图，不修复插件输出或补偿插件状态
+原生请求只选择同协议账号。插件若需转换协议，自行处理请求转换与响应回译。宿主不修复插件输出或补偿插件状态。
 
 中间件可读取和改写完整请求、响应 headers、正文与响应帧，也不按字段名称过滤认证、Cookie、会话或连接头。
 该能力遵循[完整信任](manifest.md#完整信任)边界；类型、HTTP 格式、大小及资源生命周期仍需符合合同
@@ -529,6 +523,8 @@ Messages 入站的 `protocol` 为 `anthropic`，端点为 `/v1/messages`；计�
 
 默认使用 `MiddlewareRequestBody::Preserve` 将宿主保存的当前正文交给下一层。`replace_body(Vec::new())` 明确清空，包括本层省略正文的情况。
 Header 修改采用增量 remove/append，保留合法多值。`MiddlewareBody::map_frames` 复用会话的流控和唯一终态
+
+改写后的 `SseEvent` 必须恰好包含一个完整 UTF-8 SSE 帧，直到结束空行。一个事件可以有多行 `data:`。单次返回多个事件、缺少帧边界或带有下一帧的部分字节，都会在交付前被拒绝。
 
 `response.metadata` 提供 Provider、实际模型、账号、上游请求 ID 和账号选择观测。
 `response.body.with_facts()?.inspect_frames(...)` 或 `.map_frames(...)` 通过 `frame.facts` 读取完整事件快照；纯事实帧可没有正文。
@@ -567,8 +563,6 @@ restore_and_validate_response(response).await
 仅实现中间件时也可使用轻量的 `MiddlewarePlugin`；需要与管理或其他方法组合时使用
 `PluginBuilder`，两者复用相同的类型化调用与结果合同
 
-用量查询、明细与聚合维护、费用试算使用 `call::services::usage`，输入输出和批量语义见 [用量查询、维护与计价](usage-data.md)
-
 ### 扩展的组合边界
 
 请求处理沿 `request middleware → 原生选路与选号 → attempt middleware → 原生上游或 upstream_adapter` 推进，
@@ -590,7 +584,7 @@ restore_and_validate_response(response).await
 `model_catalog` 仅支持 v2，在 registration 阶段通过 `model_catalog.register` 一次提交
 `ModelCatalogRegistrationV2 { aliases, models }`，不接受请求级 binding。
 返回值必须同时包含 `aliases` 和 `models`，没有对应条目时使用空数组。
-`aliases` 的每条 `ModelAlias { id, provider, model }` 定义公开 ID、Provider 及直接上游目标，条目正确性由插件负责。
+`aliases` 的每条 `ModelAlias { id, provider, model }` 定义公开 ID、Provider 标识及直接上游目标。此处接受合法的 Provider 标识，目标能否执行取决于宿主注册的 Provider、模型及账号资格。
 别名条目重复、目标不存在或 Provider 未注册不阻止宿主快照发布。
 请求按发布顺序取首个匹配条目，插件别名优先于静态映射，目标直接用于上游选路，不递归展开别名或目标上的静态映射
 
@@ -615,7 +609,7 @@ let plugin = PluginBuilder::from_json(include_bytes!("../plugin.json"))?
 
 - `adapter_id` 必须指向同实例已绑定的 `upstream_adapter`，Provider、生成协议与非空账号集合取自该适配器声明
 - 适配器及 binding 的模型范围必须覆盖 `id`；带 Key／账号组条件的适配器不能贡献静态目录，不能丢弃这些条件扩大可见范围
-- `features` 使用 `RequestFeature`，仅为生成操作声明工具、图片输入、推理或 JSON Schema 支持；没有声明的能力不能借用同名原生模型的支持事实
+- `features` 使用 `RequestFeature`，为生成操作声明工具、图片输入、推理或 JSON Schema 支持。与原生模型同名时，宿主按本次操作和账号分别判断能力。例如，适配器声明生成能力不会让该账号获得同名模型的 Token 计数能力
 - `presentation` 是独立通用画像，字段见 `call::catalog::ModelPresentation`；省略的布尔能力为 false，未声明推理档位不补猜
 - `presentation.reasoning_summary` 独立声明 `reasoning.summary` 参数支持，默认 false；推理档位不代表摘要能力，只有能够处理该参数的适配器才声明 true，客户端目录相应使用 `auto` 或 `none` 作为摘要默认值
 - 同名条目可关联不同账号，但 Provider、能力及画像须一致，账号集合不能重叠，也不能与插件直接别名同名，以免展示与实际选择产生歧义

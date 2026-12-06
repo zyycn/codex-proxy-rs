@@ -1,6 +1,6 @@
 # Codex Proxy Plugin CLI
 
-`cpr-plugin` 按 [SDK 合同](../../crates/gateway-plugin/sdk/README.md)校验清单，将插件可执行文件与声明的资源打包，并输出 SHA-256 校验文件
+`cpr-plugin package` 将已构建的插件二进制和声明资源打成安装包，同时生成 SHA-256 校验文件。作者清单须省略 `package`，CLI 会写入协议版本、目标平台和文件摘要。清单格式见 [SDK 清单](../../crates/gateway-plugin/sdk/docs/manifest.md)。
 
 ## 安装
 
@@ -14,7 +14,7 @@ cargo +1.99.1 install --locked --path backend/apps/plugin-cli --root /path/to/lo
 
 ## 打包
 
-先构建目标平台的二进制；有管理页面时，也构建静态资源。全部参数见 `cpr-plugin package --help`
+先构建目标平台的二进制。有管理页面时，还需构建其静态资源。支持的目标为 `x86_64-unknown-linux-gnu`、`aarch64-unknown-linux-gnu` 和 `aarch64-apple-darwin`。全部参数见 `cpr-plugin package --help`。
 
 ```bash
 cpr-plugin package \
@@ -25,20 +25,14 @@ cpr-plugin package \
   --output-dir /path/to/output
 ```
 
-资源文件须在 `resources` 中声明，默认从清单所在目录按相对路径读取。
-`--resource-map web=web/dist` 从项目内的 `web/dist/` 读取包内 `web/` 资源。可为不同前缀重复传参，未匹配任何资源的映射会报错
+`--binary` 指定的文件会写入清单的 `main` 路径。`resources` 中每项默认从清单所在目录按包内路径读取。清单、二进制和各资源均须是普通文件，不能以符号链接作输入文件。
+
+例如，清单声明 `web/index.html` 时，`--resource-map web=web/dist` 改从 `<清单目录>/web/dist/index.html` 读取，包内仍为 `web/index.html`。映射只匹配资源路径的第一段，可为不同前缀重复传参。源目录须为项目相对路径，资源解析后须在清单目录内。重复前缀、未匹配任何资源或映射前缀本身被用作资源文件时，打包失败。包内命名规则见[包内路径](../../crates/gateway-plugin/sdk/docs/manifest.md#包内路径)。
 
 输出为 `<插件 ID>-<版本>-<目标 triple>.tar.gz` 及对应的 `.tar.gz.sha256`。归档根目录包含 `plugin.json`、可执行文件和声明资源。
 输入清单及生成后的清单均不得超过 64 KiB，压缩包上限为 32 MiB，展开归档上限为 128 MiB
 
-作者清单须省略 `package`。CLI 将协议版本、目标平台和文件摘要写入 `plugin.json`。可省略的声明字段见 [SDK 扩展项声明](../../crates/gateway-plugin/sdk/docs/manifest.md#扩展项简写)
-
-支持 `x86_64-unknown-linux-gnu`、`aarch64-unknown-linux-gnu` 和 `aarch64-apple-darwin`。
-打包后在目标宿主验证启动和插件功能。完整示例见插件[子模块](../../../docs/development.md#源码联调)的 `examples/workbench`
-
-### 图标资源
-
-按 [SDK 插件图标](../../crates/gateway-plugin/sdk/docs/manifest.md#插件图标)填写 `icon` 和 `resources`。CLI 自动打包原文件并计算摘要，宿主在安装时校验
+图标与其他资源一样按原文件打包，图像内容由宿主在安装时校验。打包后在目标宿主验证启动和插件功能。参见[图标要求](../../crates/gateway-plugin/sdk/docs/manifest.md#插件图标)、[安装步骤](../../../docs/plugins.md#安装)及插件[子模块](../../../docs/development.md#源码联调)的 `examples/workbench`。
 
 ## 开发
 
