@@ -286,7 +286,9 @@ export function useSettingsForm() {
         configRevision: savedSettings.form.configRevision,
         providerSettings: form.antigravityBackgroundRefresh === savedSettings.form.antigravityBackgroundRefresh
           ? {}
-          : { antigravity: { backgroundRefresh: form.antigravityBackgroundRefresh } },
+          : {
+              antigravity: { backgroundRefresh: form.antigravityBackgroundRefresh },
+            },
         providerRequestProfiles: requestProfileChanges(
           savedSettings.form.providerRequestProfiles,
           form.providerRequestProfiles,
