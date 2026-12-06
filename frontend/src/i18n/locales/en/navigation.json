@@ -15,6 +15,7 @@
     },
     "switchLanguage": "Switch language ({value})",
     "languageLoadFailed": "Unable to load language, reload to try again",
+    "pageLoadFailed": "Unable to load page, reload to try again",
     "mainLabel": "Main navigation",
     "pluginManagement": "Manage",
     "online": "Online",

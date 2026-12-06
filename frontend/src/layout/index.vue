@@ -7,6 +7,7 @@ import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, 
 import { useI18n } from 'vue-i18n'
 
 import { RouterView, useRoute } from 'vue-router'
+import { isNavigating, scheduleRoutePrefetch } from '@/router'
 import { useSystemUpdateStore } from '@/stores/modules/system-update'
 import { useUiStore } from '@/stores/modules/ui'
 
@@ -30,6 +31,19 @@ const { rememberFocus, focusInitial, handleKeydown, restoreFocus } = useModalFoc
   onEscape: closeMobileSidebar,
 })
 const systemUpdateOpen = shallowRef(false)
+let cancelRoutePrefetch: (() => void) | undefined
+
+const idlePrefetchRoutes = [
+  '/',
+  '/accounts',
+  '/proxies',
+  '/groups',
+  '/keys',
+  '/usage',
+  '/plugins',
+  '/theme',
+  '/settings',
+] as const
 
 async function openMobileSidebar() {
   rememberFocus()
@@ -49,9 +63,11 @@ watch(desktop, (isDesktop) => {
 
 onMounted(() => {
   void systemUpdateStore.loadSidebarVersion().catch(() => undefined)
+  cancelRoutePrefetch = scheduleRoutePrefetch(idlePrefetchRoutes)
 })
 
 onBeforeUnmount(() => {
+  cancelRoutePrefetch?.()
   systemUpdateStore.disconnectUpdateEvents()
 })
 
@@ -75,7 +91,7 @@ watch(
       @open-system-update="systemUpdateOpen = true"
     />
     <FloatingSidebarToggle v-show="!mobileSidebarOpen" @open="openMobileSidebar" />
-    <main class="relative isolate h-dvh min-w-0 flex-1 overflow-hidden">
+    <main class="relative isolate h-dvh min-w-0 flex-1 overflow-hidden" :aria-busy="isNavigating || undefined">
       <!-- 让主滚动区自身绘制不透明底色，浏览器可在合成线程滚动 -->
       <ZScrollbar ref="pageScrollbarRef" class="[&>.z-scrollbar-hidden]:bg-z-bg-layout">
         <div class="page-content flex min-h-full min-w-0 flex-col p-(--page-padding)">

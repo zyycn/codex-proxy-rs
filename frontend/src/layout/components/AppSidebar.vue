@@ -29,6 +29,7 @@ import { isNavigationFailure, NavigationFailureType, useRoute, useRouter } from 
 import AppBrandMark from '@/components/AppBrandMark.vue'
 import AppLanguageMenu from '@/components/AppLanguageMenu.vue'
 import { systemUpdateChannelLabels } from '@/layout/constants/system-update-channels'
+import { pendingRoute, prefetchRoute } from '@/router'
 import { pluginPageLocation, shortPluginInstanceId } from '@/router/plugin'
 import { useAuthStore } from '@/stores/modules/auth'
 import { usePluginViewsStore } from '@/stores/modules/plugin-views'
@@ -129,19 +130,56 @@ const navItems = computed<SidebarItem[]>(() => [
   },
 ])
 const activeIndex = computed(() => {
-  if (route.path.startsWith('/plugins')) {
-    if (route.name === 'plugins')
+  const current = pendingRoute.value ?? route
+  if (current.path.startsWith('/plugins')) {
+    if (current.name === 'plugins')
       return '/plugins'
-    const view = pluginPageViews.value.find(isPluginViewActive)
+    const view = pluginPageViews.value.find(item => current.name === 'plugin-page' && current.params.instanceId === item.target.instanceId)
     return view
       ? `plugin:${view.target.instanceId}`
       : 'plugins'
   }
-  return navItems.value.find(item => item.index !== '/' && route.path.startsWith(item.index))?.index ?? '/'
+  return navItems.value.find(item => item.index !== '/' && current.path.startsWith(item.index))?.index ?? '/'
 })
 
-function isPluginViewActive(view: PluginManagementView) {
-  return route.name === 'plugin-page' && route.params.instanceId === view.target.instanceId
+function resolveNavTarget(index: string): RouteLocationRaw | null {
+  if (index === 'plugins')
+    return '/plugins'
+  if (index.startsWith('plugin:')) {
+    const view = pluginPageViews.value.find(item => `plugin:${item.target.instanceId}` === index)
+    const page = view?.pages[0]
+    if (!view || !page)
+      return null
+    return pluginPageLocation(view, page)
+  }
+  return index
+}
+
+const navTargetByLabel = computed(() => {
+  const targets = new Map<string, RouteLocationRaw>()
+  const collect = (items: SidebarItem[]) => {
+    for (const item of items) {
+      const target = resolveNavTarget(item.index)
+      if (target)
+        targets.set(item.label, target)
+      if (item.children?.length)
+        collect(item.children)
+    }
+  }
+  collect(navItems.value)
+  return targets
+})
+
+function handleSidebarPrefetch(event: Event) {
+  const button = (event.target as Element | null)?.closest('nav button')
+  if (!button)
+    return
+  const label = button.getAttribute('aria-label') || button.textContent?.trim()
+  if (!label)
+    return
+  const target = navTargetByLabel.value.get(label)
+  if (target)
+    prefetchRoute(target)
 }
 
 function pluginViewLabel(view: PluginManagementView) {
@@ -155,21 +193,28 @@ function pluginViewLabel(view: PluginManagementView) {
 }
 
 async function handleSelect(index: string) {
-  // 路由守卫可能取消跳转，菜单保持当前页，直到实际路由改变
-  sidebar.value?.updateActiveIndex(activeIndex.value)
-  let target: RouteLocationRaw = index === 'plugins'
-    ? '/plugins'
-    : index
-  if (index.startsWith('plugin:')) {
-    const view = pluginPageViews.value.find(item => `plugin:${item.target.instanceId}` === index)
-    const page = view?.pages[0]
-    if (!view || !page)
-      return
-    target = pluginPageLocation(view, page)
+  const target = resolveNavTarget(index)
+  if (!target) {
+    sidebar.value?.updateActiveIndex(activeIndex.value)
+    return
   }
-  const failure = await router.push(target)
-  if (!failure || isNavigationFailure(failure, NavigationFailureType.duplicated))
+  // 移动端点击后先收起抽屉，避免慢网跳转期间遮挡主区域
+  if (props.mobile)
     emit('navigate')
+  try {
+    const failure = await router.push(target)
+    if (!failure || isNavigationFailure(failure, NavigationFailureType.duplicated)) {
+      if (!props.mobile)
+        emit('navigate')
+      return
+    }
+    // 守卫拒绝时恢复高亮到当前页，被更新的跳转取代时保留新目标高亮
+    if (!isNavigationFailure(failure, NavigationFailureType.cancelled))
+      sidebar.value?.updateActiveIndex(activeIndex.value)
+  }
+  catch {
+    sidebar.value?.updateActiveIndex(activeIndex.value)
+  }
 }
 
 function openSystemUpdate() {
@@ -223,6 +268,8 @@ onMounted(() => {
     :collapse="isCollapsed"
     :navigation-label="t('navigation.mainLabel')"
     @select="handleSelect"
+    @pointerover="handleSidebarPrefetch"
+    @focusin="handleSidebarPrefetch"
   >
     <template #brand-icon>
       <ZMotionIcon
