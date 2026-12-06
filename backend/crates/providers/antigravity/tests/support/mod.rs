@@ -315,6 +315,10 @@ fn primary_scope() -> Arc<FrozenAccountScope> {
 }
 
 pub(crate) fn request(stream: bool) -> ProviderRequest {
+    model_request(stream, "fixture-model")
+}
+
+pub(crate) fn model_request(stream: bool, model_id: &str) -> ProviderRequest {
     let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
         ProtocolPayload::json_object(
             GENAI_PROTOCOL,
@@ -329,7 +333,7 @@ pub(crate) fn request(stream: bool) -> ProviderRequest {
     let kind = ProviderKind::new("antigravity").unwrap();
     let model = ProviderModel::new(
         kind.clone(),
-        UpstreamModelId::new("fixture-model").unwrap(),
+        UpstreamModelId::new(model_id).unwrap(),
         ModelCapabilities::new(BTreeSet::from([operation.kind()]), None)
             .with_upstream_feature_validation(),
     );
@@ -343,7 +347,7 @@ pub(crate) fn request(stream: bool) -> ProviderRequest {
     .unwrap();
     let plan = snapshot
         .plan(
-            &PublicModelId::new("fixture-model").unwrap(),
+            &PublicModelId::new(model_id).unwrap(),
             &operation,
             primary_scope(),
             &RoutingContext::default(),

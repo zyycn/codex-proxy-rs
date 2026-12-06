@@ -15,7 +15,7 @@ use gateway_core::{
     operation::Operation,
     upstream::{UpstreamSendState, UpstreamTransport},
 };
-use gateway_protocol::genai::GENAI_PROTOCOL;
+use gateway_protocol::{chat_completions::CHAT_PROTOCOL, genai::GENAI_PROTOCOL};
 use std::{sync::Arc, time::Instant};
 
 enum Resource {
@@ -33,7 +33,7 @@ impl AntigravityProvider {
             Operation::Generate(_)
                 if matches!(
                     request.operation().protocol(),
-                    GENAI_PROTOCOL | gateway_protocol::chat_completions::CHAT_PROTOCOL
+                    GENAI_PROTOCOL | CHAT_PROTOCOL
                 ) => {}
             Operation::CountTokens(count)
                 if matches!(count.payload().protocol(), GENAI_PROTOCOL | "token-count") => {}
@@ -119,7 +119,14 @@ impl AntigravityProvider {
                     let (operation, translator) = super::count::prepare(operation, &terminal_context, native_api.then_some(model.as_str()))?;
                     (operation, None, translator)
                 } else {
-                    let (operation, translator) = super::chat::prepare(operation, &terminal_context, affinity.as_ref().filter(|_| !native_api))?;
+                    let session = affinity.as_ref().filter(|_| !native_api);
+                    let replay = match (&selected.project, session) {
+                        (Project::Catalog(project), Some(session)) if operation.protocol() == CHAT_PROTOCOL && model.as_str().starts_with("gemini-") && !search => {
+                            Some(super::chat_replay::Replay::new(feedback.replay.clone(), session, &selected.account, project))
+                        }
+                        _ => None,
+                    };
+                    let (operation, translator) = super::chat::prepare(operation, &terminal_context, session, replay)?;
                     (operation, translator, None)
                 };
                 let headers = crate::transport::request_headers(&operation, headers, selected.account_switch);

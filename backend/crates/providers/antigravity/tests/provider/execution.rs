@@ -30,7 +30,7 @@ use wiremock::{
     matchers::{body_partial_json, header, method, path},
 };
 
-fn frozen_profile() -> OpaqueProviderData {
+pub(super) fn frozen_profile() -> OpaqueProviderData {
     Selection::parse(&object(json!({"client":"cli","platform":"linux","versionMode":"fixed","clientVersion":"1.5.14","arch":null}))).unwrap().resolve("9.9.9", None).frozen()
 }
 
