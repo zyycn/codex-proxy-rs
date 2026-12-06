@@ -1438,7 +1438,7 @@ OpenAI OAuth 账号的 `capabilities.quotaSettingsSupported` 为真。通过 `PO
 账号停用、凭据不可用、额度耗尽或达到调度上限时不执行；复查失败最多每 5 分钟重查
 
 任一已设限通用窗口的实际使用率达到或超过上限，该账号暂停接收新请求，在途请求继续。账号状态为 `quota_paused`，可按此状态筛选；停用、凭据错误、上游额度耗尽和限流优先显示。
-`quota.pausedWindows` 列出触发窗口的键，已知重置时间见对应窗口的 `resetAtDisplay`。
+`quota.pausedWindows` 列出触发窗口的键。`quota.windows` 中每个窗口返回 RFC3339 重置时间 `resetAt` 和按部署时区格式化的 `resetAtDisplay`，重置时间未知时分别为 `null` 和 `—`。
 重置时间到达或暂时缺少用量均不证明恢复；所有触发窗口的观测都低于上限或相应配置解除后恢复调度。
 专属额度桶不参与判断，此策略不改变账号启用状态和上游额度状态
 
