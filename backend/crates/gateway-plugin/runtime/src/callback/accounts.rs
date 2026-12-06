@@ -225,6 +225,7 @@ fn prepare_create(
 ) -> Result<PreparedCredentialCreate, PluginFault> {
     validate_facts(&facts)?;
     Ok(PreparedCredentialCreate {
+        preserve_catalog_etag: None,
         model_access: None,
         outbound_proxy: None,
         account_id: ProviderAccountId::new(format!("acct_{}", uuid::Uuid::now_v7().simple()))

@@ -149,6 +149,10 @@ async fn expired_access_exports_as_refreshable_file_and_reimports_with_local_nam
         .await
         .unwrap();
     let loaded = &result.credentials[0];
+    assert_eq!(
+        loaded.preserve_catalog_etag,
+        Some(credentials.oauth.registration())
+    );
     assert_eq!(loaded.name, "Local name");
     assert_eq!(loaded.email.as_deref(), Some("verified@example.org"));
     assert_eq!(loaded.upstream_user_id.as_deref(), Some("fixture-subject"));
@@ -473,6 +477,10 @@ async fn rotation_keeps_subject_and_holds_leases_until_commit() {
     let prepared = credentials.prepare_rotation(request()).await.unwrap();
     assert_eq!(store.active_leases(), 2);
     assert_eq!(prepared.facts().name, "Fixture");
+    assert_eq!(
+        prepared.facts().preserve_catalog_etag,
+        Some(credentials.oauth.registration())
+    );
     let (_, guard) = prepared.into_parts();
     guard.finish();
     assert_eq!(store.active_leases(), 0);

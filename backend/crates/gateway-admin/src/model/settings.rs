@@ -31,6 +31,9 @@ pub fn validate_model_mappings<'a>(
     Ok(())
 }
 
+/// 平台运行设置，字段由对应 Provider 定义
+pub type ProviderSettings = BTreeMap<ProviderKind, gateway_core::account::OpaqueProviderData>;
+
 /// Provider-owned 请求画像选择；Provider ID 是唯一命名空间
 pub type ProviderRequestProfiles =
     BTreeMap<ProviderKind, gateway_core::account::OpaqueProviderData>;
@@ -45,7 +48,9 @@ pub use gateway_core::account::RotationStrategy;
 /// 运行设置的共同值；版本、Provider 画像更新和数据库秘密由外层类型拥有
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RuntimeSettingsValues {
-    pub antigravity_background_refresh: bool,
+    /// 平台运行设置按 Provider 更新，省略的平台保留已提交值
+    #[serde(default)]
+    pub provider_settings: ProviderSettings,
     pub openai_websocket_pool: gateway_core::settings::OpenAiWebSocketPoolSettings,
     pub openai_request_settings: gateway_core::settings::OpenAiRequestSettings,
     pub codex_privacy_policy: gateway_core::settings::privacy::CodexPrivacyPolicy,

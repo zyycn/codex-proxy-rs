@@ -84,7 +84,7 @@ fn update_body() -> Value {
             "gpt-5.4": "gpt-5.5",
             "grok-latest": "grok-4.5"
         },
-        "antigravityBackgroundRefresh": false,
+        "providerSettings": {},
         "refreshMarginSeconds": 1800,
         "refreshConcurrency": 4,
         "maxConcurrentPerAccount": 5,
@@ -638,7 +638,6 @@ fn settings_service_contract_flattens_values_and_rejects_unknown_fields() {
         command
     );
     for field in [
-        "antigravity_background_refresh",
         "openai_request_settings",
         "reset_credit_on_low_weekly_quota",
     ] {
@@ -1006,7 +1005,7 @@ async fn settings_update_rejects_incomplete_and_unknown_fields_without_writing()
     incomplete
         .as_object_mut()
         .unwrap()
-        .remove("antigravityBackgroundRefresh");
+        .remove("refreshMarginSeconds");
     for body in [unknown, incomplete] {
         let response = app
             .clone()
@@ -1052,7 +1051,36 @@ async fn global_profiles_map_only_updates_submitted_providers() {
 }
 
 #[tokio::test]
-async fn settings_update_rejects_a_new_unknown_profile() {
+async fn saving_shared_settings_preserves_unchanged_platform_settings() {
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    let saved = json!({"plugin.fixture":{"enabled":false}});
+    fixture
+        .settings
+        .settings
+        .lock()
+        .unwrap()
+        .values
+        .provider_settings = serde_json::from_value(saved.clone()).unwrap();
+    let mut update = update_body();
+    update["providerSettings"] = saved.clone();
+    let response = app(fixture.state())
+        .oneshot(request(
+            Method::POST,
+            "/api/admin/settings/update",
+            Some(update),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response_json(response).await["data"]["providerSettings"],
+        saved
+    );
+}
+
+#[tokio::test]
+async fn settings_update_rejects_unregistered_providers_and_unsupported_settings() {
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
     let mut body = update_body();
@@ -1070,6 +1098,23 @@ async fn settings_update_rejects_a_new_unknown_profile() {
         .unwrap();
 
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    for settings in [
+        json!({"plugin.unknown":{}}),
+        json!({"openai":{"unexpected":true}}),
+    ] {
+        let mut update = update_body();
+        update["providerSettings"] = settings;
+        let response = app(fixture.state())
+            .oneshot(request(
+                Method::POST,
+                "/api/admin/settings/update",
+                Some(update),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
 
     body["providerRequestProfiles"] = json!({"plugin.unknown":null});
     let response = app(fixture.state())

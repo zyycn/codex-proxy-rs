@@ -797,7 +797,8 @@ pub(crate) async fn upsert_provider_account_in_transaction(
            model_access_json = coalesce($20, provider_accounts.model_access_json),
            name = excluded.name,
            email = excluded.email,
-           plan_type = excluded.plan_type,
+           plan_type = case when $21 and provider_accounts.authentication_kind = excluded.authentication_kind
+                           then coalesce(excluded.plan_type, provider_accounts.plan_type) else excluded.plan_type end,
            authentication_kind = excluded.authentication_kind,
            provider_credentials_json = excluded.provider_credentials_json,
            outbound_proxy_url = coalesce(excluded.outbound_proxy_url, provider_accounts.outbound_proxy_url),
@@ -808,15 +809,13 @@ pub(crate) async fn upsert_provider_account_in_transaction(
            next_refresh_at = excluded.next_refresh_at,
            enabled = excluded.enabled,
            credential_state = excluded.credential_state,
-           provider_quota_json = null, quota_paused = false, quota_warmup_state = '{}'::jsonb, quota_warmup_revision = provider_accounts.quota_warmup_revision + 1,
-           quota_access_state = 'unknown',
-           quota_evidence = null,
-           quota_access_observed_at = null,
-           quota_reset_at = null,
-           quota_exhaustion_deadline = null,
-           quota_limit_window_minutes = null,
+           (provider_quota_json, quota_observed_at) = (
+               select provider_accounts.provider_quota_json, provider_accounts.quota_observed_at
+               where provider_accounts.quota_paused or excluded.outbound_proxy_url is null
+                  or provider_accounts.outbound_proxy_url is not distinct from excluded.outbound_proxy_url
+           ),
+           quota_warmup_revision = provider_accounts.quota_warmup_revision + 1,
            credential_observed_at = excluded.credential_observed_at,
-           quota_observed_at = null,
            last_error_reason = null,
            last_error_message = null,
            updated_at = greatest(now(), provider_accounts.updated_at, excluded.credential_observed_at)
@@ -842,6 +841,7 @@ pub(crate) async fn upsert_provider_account_in_transaction(
     .bind(account.outbound_proxy.as_ref().map(|proxy| proxy.expose_url()))
     .bind(proxy_id)
     .bind(account.model_access.as_ref().map(sqlx::types::Json))
+    .bind(account.preserve_catalog_etag.is_some())
     .fetch_optional(&mut **transaction)
     .await
     .map_err(|error| {
@@ -865,7 +865,36 @@ pub(crate) async fn upsert_provider_account_in_transaction(
         id: account.id.clone(),
         kind: ConflictKind::InvalidTransition,
     })?;
-    Ok((imported.0, Revision::new(to_u64(imported.1)?)?))
+    let (id, revision) = imported;
+    if revision > 1 {
+        let carried = match &account.preserve_catalog_etag {
+            Some(etag) => PgProviderAccountRepository::carry_model_catalog(
+                transaction,
+                &id,
+                revision - 1,
+                revision,
+                etag,
+            )
+            .await
+            .map_err(|error| postgres_unavailable("carry imported account catalog", error))?,
+            None => false,
+        };
+        // 目录无法续接时，一并清除依赖旧模型和套餐的额度观测
+        if !carried {
+            sqlx::query("update provider_accounts set
+                plan_type = $2,
+                provider_quota_json = null, quota_paused = false, quota_warmup_state = '{}'::jsonb,
+                quota_access_state = 'unknown', quota_evidence = null, quota_access_observed_at = null,
+                quota_reset_at = null, quota_exhaustion_deadline = null, quota_limit_window_minutes = null,
+                quota_observed_at = null where id = $1")
+                .bind(&id)
+                .bind(&account.plan_type)
+                .execute(&mut **transaction)
+                .await
+                .map_err(|error| postgres_unavailable("reset imported account quota", error))?;
+        }
+    }
+    Ok((id, Revision::new(to_u64(revision)?)?))
 }
 
 pub(crate) async fn rotate_provider_account_in_transaction(
@@ -966,7 +995,6 @@ pub(crate) async fn rotate_provider_account_in_transaction(
     })?;
     if let Some(etag) = update.preserve_catalog_etag.as_deref()
         && !replace_identity
-        && !reauthorization
     {
         PgProviderAccountRepository::carry_model_catalog(
             transaction,

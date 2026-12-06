@@ -387,6 +387,7 @@ fn sdk_settings_contract_matches_host_declarations() {
         use super::Operation;
         use serde::{Deserialize, Serialize};
         use std::{collections::{BTreeMap, BTreeSet}, num::NonZeroU64};
+        pub type ProviderSettings = BTreeMap<String, serde_json::Map<String, serde_json::Value>>;
         pub type ProviderRequestProfiles = BTreeMap<String, serde_json::Map<String, serde_json::Value>>;
         pub type ProviderRequestProfileUpdates = BTreeMap<String, Option<serde_json::Map<String, serde_json::Value>>>;
         pub type ModelMappings = BTreeMap<String, String>;

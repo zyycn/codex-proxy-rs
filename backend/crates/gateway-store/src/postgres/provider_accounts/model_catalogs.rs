@@ -13,9 +13,9 @@ impl PgProviderAccountRepository {
         previous_revision: i64,
         revision: i64,
         etag: &str,
-    ) -> Result<(), sqlx::Error> {
+    ) -> Result<bool, sqlx::Error> {
         // 取得账号 CAS 行锁后用新语句读目录，覆盖刚刚在锁前提交的首次观测
-        sqlx::query(
+        let result = sqlx::query(
             "update provider_account_model_catalogs c set credential_revision = a.credential_revision
              from provider_accounts a where a.id = $1 and c.account_id = a.id
                and c.credential_revision = $2 and a.credential_revision = $3
@@ -27,7 +27,7 @@ impl PgProviderAccountRepository {
         .bind(etag)
         .execute(&mut **transaction)
         .await?;
-        Ok(())
+        Ok(result.rows_affected() == 1)
     }
 
     pub(super) async fn load_model_catalogs(

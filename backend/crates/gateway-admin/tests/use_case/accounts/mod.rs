@@ -1215,7 +1215,7 @@ impl SettingsStore for StaticSettingsStore {
             rotation_strategy: RotationStrategy::Smart,
             updated_at: Utc::now(),
             values: gateway_admin::model::settings::RuntimeSettingsValues {
-                antigravity_background_refresh: true,
+                provider_settings: Default::default(),
                 openai_websocket_pool: Default::default(),
                 openai_request_settings: gateway_core::settings::OpenAiRequestSettings {
                     oauth_guardian_review_model: false,
@@ -3727,6 +3727,7 @@ pub(super) fn prepared_create_with_id(
 ) -> PreparedCredentialCreate {
     let now = Utc::now();
     PreparedCredentialCreate {
+        preserve_catalog_etag: None,
         model_access: Default::default(),
         outbound_proxy: None,
         account_id: ProviderAccountId::new(account_id).expect("prepared account ID"),

@@ -648,13 +648,17 @@ impl SettingsStore for MemorySettingsStore {
                 request_profiles.remove(&provider);
             }
         }
+        let mut values = command.values;
+        let mut provider_settings = std::mem::take(&mut settings.values.provider_settings);
+        provider_settings.append(&mut values.provider_settings);
+        values.provider_settings = provider_settings;
         let updated = RuntimeSettings {
             request_profiles,
             config_revision: next_revision(settings.config_revision),
             model_mappings: command.model_mappings,
             rotation_strategy: command.rotation_strategy,
             updated_at: Utc::now(),
-            values: command.values,
+            values,
         };
         *settings = updated.clone();
         Ok(updated)
@@ -1997,7 +2001,7 @@ fn test_runtime_settings() -> RuntimeSettings {
         rotation_strategy: RotationStrategy::Smart,
         updated_at: Utc::now(),
         values: gateway_admin::model::settings::RuntimeSettingsValues {
-            antigravity_background_refresh: true,
+            provider_settings: Default::default(),
             openai_websocket_pool: Default::default(),
             openai_request_settings: Default::default(),
             codex_privacy_policy: Default::default(),

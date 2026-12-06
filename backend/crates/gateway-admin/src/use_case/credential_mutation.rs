@@ -48,26 +48,19 @@ pub(super) fn observe_account_quotas(
     let provider = provider.clone();
     let peer = peer.cloned();
     let accounts = accounts.clone();
-    let mut seen = std::collections::BTreeSet::new();
-    let (initial, updated): (Vec<_>, Vec<_>) = change
-        .ids
-        .iter()
-        .filter(|id| seen.insert(*id))
-        .cloned()
-        .partition(|id| change.created_ids.contains(id));
+    let ids = change.ids.to_vec();
+    let created_ids = change.created_ids.clone();
     let request_id = request_id.to_owned();
     tokio::spawn(async move {
-        let mut account_ids = initial;
-        if !updated.is_empty() {
-            match provider.background_quota_refresh_enabled().await {
-                Ok(true) => account_ids.extend(updated),
-                Ok(false) => {}
-                Err(error) => {
-                    tracing::warn!(request_id, error = %error, "读取后台额度查询设置失败")
-                }
+        let change = AccountFactsChange {
+            ids: &ids,
+            created_ids: &created_ids,
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        for account_id in provider.quota_observation_targets(change).await {
+            if !seen.insert(account_id.clone()) {
+                continue;
             }
-        }
-        for account_id in account_ids {
             let request = ProviderQuotaRequest {
                 account_id: account_id.clone(),
                 refresh: true,

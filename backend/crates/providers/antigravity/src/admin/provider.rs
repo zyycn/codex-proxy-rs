@@ -110,8 +110,28 @@ impl ProviderAdmin for AntigravityAdmin {
     async fn account_unavailable(&self, _: &ProviderAccountId) {
         self.catalog.invalidate();
     }
-    async fn background_quota_refresh_enabled(&self) -> Result<bool, ProviderAdminError> {
-        self.credentials.background_refresh_enabled().await
+    fn validate_settings(&self, settings: &OpaqueProviderData) -> Result<(), ProviderAdminError> {
+        CredentialService::parse_background_refresh(settings).map(|_| ())
+    }
+
+    async fn quota_observation_targets(
+        &self,
+        change: AccountFactsChange<'_>,
+    ) -> Vec<ProviderAccountId> {
+        if change.ids.iter().all(|id| change.created_ids.contains(id)) {
+            return change.ids.to_vec();
+        }
+        match self.credentials.background_refresh_enabled().await {
+            Ok(true) => return change.ids.to_vec(),
+            Ok(false) => {}
+            Err(error) => tracing::warn!(%error, "读取 Antigravity 账号查询设置失败"),
+        }
+        change
+            .ids
+            .iter()
+            .filter(|id| change.created_ids.contains(*id))
+            .cloned()
+            .collect()
     }
     async fn account_facts_changed(&self, change: AccountFactsChange<'_>) {
         self.catalog.invalidate();

@@ -415,6 +415,53 @@ async fn reauthorization_keeps_disabled_account_quota_only_for_the_same_identity
 }
 
 #[tokio::test]
+async fn reauthorization_carries_a_verified_catalog_to_the_new_revision() {
+    let Some(database) = TestDatabase::create("reauthorize_catalog").await else {
+        return;
+    };
+    let store = admin_account_store(&database.pool);
+    let repo = PgProviderAccountRepository::new(database.pool.clone());
+    let (seed, context) = command(credential("acct_reauthorize", "verified-user"));
+    let id = store
+        .commit_authorization(seed, &context)
+        .await
+        .unwrap()
+        .result
+        .account_id;
+    let original = repo.get_account(&id).await.unwrap().unwrap();
+    let catalog = gateway_core::account::AccountCatalogObservation {
+        account_id: id.clone(),
+        revision: original.revision(),
+        plan: original.plan_type().map(str::to_owned),
+        etag: Some("registration".into()),
+        observed_at: SystemTime::UNIX_EPOCH,
+    };
+    assert!(
+        repo.save_account_catalog(&catalog, b"models")
+            .await
+            .unwrap()
+    );
+    let mut authorization = reauthorization(&id, &context, "verified-flow", None);
+    let AuthorizationCredentialCommit::Reauthorize(facts) = &mut authorization.credential else {
+        unreachable!()
+    };
+    facts.preserve_catalog_etag = catalog.etag.clone();
+    facts.preserve_profile = true;
+    store
+        .commit_authorization(authorization, &context)
+        .await
+        .unwrap();
+    let catalogs = repo
+        .load_account_catalogs(original.provider())
+        .await
+        .unwrap();
+    assert_eq!(catalogs[0].accounts[0].revision.get(), 2);
+    assert_eq!(catalogs[0].accounts[0].observed_at, catalog.observed_at);
+    assert_eq!(catalogs[0].document.as_ref(), b"models");
+    database.close().await;
+}
+
+#[tokio::test]
 async fn reauthorization_replay_keeps_the_committed_revision_and_later_profile_edits() {
     let Some(database) = TestDatabase::create("reauthorization_receipt").await else {
         return;

@@ -98,23 +98,6 @@ impl ProviderCatalogCachePort for MemoryPorts {
     }
 }
 
-impl ProviderArtifactProfileCachePort for MemoryPorts {
-    fn replace_if_newer(
-        &self,
-        _profile: ProviderArtifactProfile,
-        _ttl: Duration,
-    ) -> BoxFuture<'_, Result<bool, ProviderStoreError>> {
-        unreachable!("unused fixture port: ProviderArtifactProfileCachePort::replace_if_newer")
-    }
-    fn read<'a>(
-        &'a self,
-        _provider_kind: &'a ProviderKind,
-        _artifact_key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<ProviderArtifactProfile>, ProviderStoreError>> {
-        unreachable!("unused fixture port: ProviderArtifactProfileCachePort::read")
-    }
-}
-
 impl ProviderCredentialStatePort for MemoryPorts {
     fn replace(
         &self,
@@ -150,8 +133,19 @@ impl ProviderCredentialStatePort for MemoryPorts {
 }
 
 impl ProviderRuntimePolicyPort for MemoryPorts {
-    fn antigravity_background_refresh(&self) -> BoxFuture<'_, Result<bool, ProviderStoreError>> {
-        Box::pin(async { Ok(self.background_refresh.load(Ordering::SeqCst)) })
+    fn load_provider_settings<'a>(
+        &'a self,
+        _: &'a gateway_core::routing::ProviderKind,
+    ) -> BoxFuture<'a, Result<Option<gateway_core::account::OpaqueProviderData>, ProviderStoreError>>
+    {
+        Box::pin(async {
+            Ok(Some(
+                serde_json::from_value(serde_json::json!({
+                    "backgroundRefresh": self.background_refresh.load(Ordering::SeqCst)
+                }))
+                .unwrap(),
+            ))
+        })
     }
 
     fn load_request_profile<'a>(

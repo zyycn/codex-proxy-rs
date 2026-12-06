@@ -412,12 +412,24 @@ impl SettingsService for DefaultSettingsService {
                     ))
                 })?;
         }
-        if !command.request_profile_updates.is_empty() {
+        if !command.request_profile_updates.is_empty()
+            || !command.values.provider_settings.is_empty()
+        {
             let current = self
                 .store
                 .load_runtime_settings()
                 .await
                 .map_err(|error| map_store_error(error, "runtime settings"))?;
+            command.values.provider_settings.retain(|kind, settings| {
+                current.values.provider_settings.get(kind) != Some(settings)
+            });
+            for (kind, settings) in &command.values.provider_settings {
+                self.providers
+                    .require(kind)
+                    .map_err(|error| super::map_provider_error(error, "provider settings"))?
+                    .validate_settings(settings)
+                    .map_err(|error| super::map_provider_error(error, "provider settings"))?;
+            }
             for (kind, update) in &command.request_profile_updates {
                 let provider = self
                     .providers

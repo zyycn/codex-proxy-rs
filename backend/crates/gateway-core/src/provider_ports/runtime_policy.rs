@@ -13,9 +13,12 @@ pub trait ProviderRuntimePolicyPort: Send + Sync {
         Box::pin(async { Ok(None) })
     }
 
-    /// 是否允许定时或缓存缺失时自动查询 Antigravity OAuth 账号
-    fn antigravity_background_refresh(&self) -> BoxFuture<'_, Result<bool, ProviderStoreError>> {
-        Box::pin(async { Ok(true) })
+    /// 读取指定平台的全局运行设置，字段及缺省行为由该 Provider 定义
+    fn load_provider_settings<'a>(
+        &'a self,
+        _provider: &'a ProviderKind,
+    ) -> BoxFuture<'a, Result<Option<OpaqueProviderData>, ProviderStoreError>> {
+        Box::pin(async { Ok(None) })
     }
 
     /// 后台 OpenAI 操作读取当前全局请求设置

@@ -148,7 +148,7 @@ struct ProviderAdminDiagnostic {
     source: Option<gateway_core::error::ErrorSource>,
 }
 
-/// 区分新账号首查与既有账号变更后的后台观察
+/// 账号事务影响的账号及其中首次创建的账号
 #[derive(Clone, Copy)]
 pub struct AccountFactsChange<'a> {
     pub ids: &'a [ProviderAccountId],
@@ -320,9 +320,24 @@ pub trait ProviderAdmin: Send + Sync {
     /// 没有账号派生状态的 Provider 可使用默认空实现
     async fn account_facts_changed(&self, _change: AccountFactsChange<'_>) {}
 
-    /// 既有账号变更后是否主动查额，手动刷新与新账号首查独立执行
-    async fn background_quota_refresh_enabled(&self) -> Result<bool, ProviderAdminError> {
-        Ok(true)
+    /// 选择本批变更后需要观察额度的账号，提交、发布及互联分派由 Admin 负责
+    async fn quota_observation_targets(
+        &self,
+        change: AccountFactsChange<'_>,
+    ) -> Vec<ProviderAccountId> {
+        change.ids.to_vec()
+    }
+
+    /// 平台设置由所属 Provider 校验，空对象表示使用平台默认值
+    fn validate_settings(
+        &self,
+        settings: &gateway_core::account::OpaqueProviderData,
+    ) -> Result<(), ProviderAdminError> {
+        if settings.expose_to_provider().is_empty() {
+            Ok(())
+        } else {
+            Err(ProviderAdminError::new(ProviderAdminErrorKind::Unsupported))
+        }
     }
 
     /// 生成一次连接测试所需的 Provider-owned operation；Core 负责实际执行与落账

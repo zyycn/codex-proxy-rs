@@ -352,6 +352,46 @@ async fn in_flight_quota_query_keeps_newer_rejections_until_a_later_query() {
 }
 
 #[tokio::test]
+async fn platform_query_settings_select_new_accounts_in_a_mixed_commit() {
+    use gateway_admin::ports::provider::AccountFactsChange;
+    use gateway_core::account::{OpaqueProviderData, ProviderAccountId};
+    let f = Fixture::new("http://127.0.0.1");
+    let bundle = provider_antigravity::initialize(f.store.ports(), std::env::temp_dir())
+        .await
+        .unwrap();
+    for (settings, valid) in [
+        (json!({}), true),
+        (json!({"backgroundRefresh":false}), true),
+        (json!({"backgroundRefresh":null}), false),
+        (json!({"unknown":false}), false),
+    ] {
+        assert_eq!(
+            bundle
+                .admin
+                .validate_settings(&OpaqueProviderData::new(
+                    settings.as_object().unwrap().clone()
+                ))
+                .is_ok(),
+            valid
+        );
+    }
+    let ids = ["acct_existing", "acct_created"].map(|id| ProviderAccountId::new(id).unwrap());
+    let created = [ids[1].clone()].into_iter().collect();
+    let change = AccountFactsChange {
+        ids: &ids,
+        created_ids: &created,
+    };
+    assert_eq!(bundle.admin.quota_observation_targets(change).await, ids);
+    f.store
+        .background_refresh
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        bundle.admin.quota_observation_targets(change).await,
+        ids[1..]
+    );
+}
+
+#[tokio::test]
 async fn passive_queries_allow_initial_and_explicit_observations() {
     let server = MockServer::start().await;
     upstream(&server, json!(0.5), Duration::ZERO).await;

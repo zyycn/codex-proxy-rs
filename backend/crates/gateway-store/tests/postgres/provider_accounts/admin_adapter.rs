@@ -615,6 +615,7 @@ async fn plugin_account_provider_filter_is_optional_and_applied_before_cursor_pa
 
 pub(super) fn credential(id: &str, user: &str) -> PreparedCredentialCreate {
     PreparedCredentialCreate {
+        preserve_catalog_etag: None,
         account_id: ProviderAccountId::new(id).unwrap(),
         provider_kind: ProviderKind::new("openai").unwrap(),
         name: "login account".into(),

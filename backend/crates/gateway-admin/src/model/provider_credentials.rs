@@ -102,6 +102,8 @@ impl fmt::Debug for PrepareCredentialImport {
 /// Provider 已验证、可由 Store 原子创建的一份 credential
 #[derive(Debug, Clone, PartialEq)]
 pub struct PreparedCredentialCreate {
+    /// 同身份重复导入时，允许沿用与此标识匹配的本地目录
+    pub preserve_catalog_etag: Option<String>,
     pub model_access: Option<gateway_core::account::AccountModelAccess>,
     pub outbound_proxy: Option<gateway_core::account::OutboundProxy>,
     pub account_id: ProviderAccountId,
@@ -738,12 +740,6 @@ impl PreparedCredentialRotation {
     #[must_use]
     pub fn preserving_credential_state(mut self) -> Self {
         self.facts.preserve_credential_state = true;
-        self
-    }
-
-    #[must_use]
-    pub fn preserving_catalog(mut self, etag: String) -> Self {
-        self.facts.preserve_catalog_etag = Some(etag);
         self
     }
 

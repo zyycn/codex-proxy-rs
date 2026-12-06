@@ -686,6 +686,82 @@ async fn profile_changes_survive_inflight_background_and_manual_token_refresh() 
 }
 
 #[tokio::test]
+async fn reimport_reuses_only_observations_matching_the_verified_catalog() {
+    let Some(database) = TestDatabase::create("reimport_catalog").await else {
+        return;
+    };
+    let repo = PgProviderAccountRepository::new(database.pool.clone());
+    let provider = ProviderKind::new("antigravity").unwrap();
+    let id = ProviderAccountId::new("acct_import_catalog").unwrap();
+    let seed = || {
+        let mut row = account(id.as_str(), "verified-subject");
+        row.provider_kind = provider.to_string();
+        row
+    };
+    repo.insert_provider_account(seed()).await.unwrap();
+    let observed_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1234);
+    let catalog = gateway_core::account::AccountCatalogObservation {
+        account_id: id.clone(),
+        revision: CredentialRevision::new(1).unwrap(),
+        plan: Some("pro".into()),
+        etag: Some("verified-registration".into()),
+        observed_at,
+    };
+    assert!(
+        repo.save_account_catalog(&catalog, b"models")
+            .await
+            .unwrap()
+    );
+    let quota = QuotaObservation {
+        account_id: id.clone(),
+        expected_revision: catalog.revision,
+        quota: OpaqueProviderData::new(json!({"remaining":0}).as_object().unwrap().clone()),
+        observed_at,
+        state: QuotaState::allowed(observed_at),
+        expected_connection: None,
+        merge_base: None,
+        quota_pause: None,
+        plan_type: None,
+    };
+    repo.compare_and_swap_quota(quota.clone()).await.unwrap();
+    for (etag, expected_revision) in [("verified-registration", 2), ("different-registration", 3)] {
+        let mut reimport = seed();
+        reimport.id = "acct_import_candidate".into();
+        reimport.plan_type = None;
+        reimport.preserve_catalog_etag = Some(etag.into());
+        let result = repo
+            .import_provider_accounts(ImportProviderAccounts {
+                settings: None,
+                outbound_proxy: None,
+                scope: ProviderAccountAdminScope {
+                    provider_kind: provider.to_string(),
+                },
+                accounts: vec![reimport],
+                audit: audit(etag, "import", id.as_str()),
+            })
+            .await
+            .unwrap();
+        assert!(result.created_ids.is_empty());
+        let current = repo.get_account(&id).await.unwrap().unwrap();
+        assert_eq!(current.revision().get(), expected_revision);
+        let catalogs = repo.load_account_catalogs(&provider).await.unwrap();
+        let snapshots = repo.get_quotas(std::slice::from_ref(&id)).await.unwrap();
+        if etag == "verified-registration" {
+            assert_eq!(current.plan_type(), Some("pro"));
+            assert_eq!(catalogs[0].document.as_ref(), b"models");
+            assert_eq!(catalogs[0].accounts[0].revision, current.revision());
+            assert_eq!(catalogs[0].accounts[0].observed_at, observed_at);
+            assert_eq!(snapshots[0].quota, quota.quota);
+            assert_eq!(snapshots[0].expected_revision, current.revision());
+        } else {
+            assert!(catalogs.is_empty() && snapshots.is_empty());
+            assert_eq!(current.plan_type(), None);
+        }
+    }
+    database.close().await;
+}
+
+#[tokio::test]
 async fn catalog_carry_rejects_a_different_revision_plan_registration_or_identity() {
     let Some(database) = TestDatabase::create("catalog_carry_fences").await else {
         return;
@@ -2395,6 +2471,7 @@ async fn authorization_create_returns_existing_account_id_when_identity_is_upser
                 ),
                 credential: AuthorizationCredentialCommit::Create(Box::new(
                     PreparedCredentialCreate {
+                        preserve_catalog_etag: None,
                         model_access: Default::default(),
                         outbound_proxy: None,
                         account_id: ProviderAccountId::new("acct_authorization_candidate")
@@ -2572,6 +2649,7 @@ async fn core_refresh_cas_updates_profile_and_credential_under_one_revision() {
     let repository = PgProviderAccountRepository::new(database.pool.clone());
     repository
         .insert_provider_account(NewProviderAccount {
+            preserve_catalog_etag: None,
             model_access: Default::default(),
             outbound_proxy: None,
             id: "acct_core_refresh".to_owned(),
@@ -3568,6 +3646,7 @@ async fn disabled_account_updates_credentials_without_enabling_scheduling() {
 
 pub(super) fn account(id: &str, upstream_user_id: &str) -> NewProviderAccount {
     NewProviderAccount {
+        preserve_catalog_etag: None,
         model_access: Default::default(),
         outbound_proxy: None,
         id: id.to_owned(),
