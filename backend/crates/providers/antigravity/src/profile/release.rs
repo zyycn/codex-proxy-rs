@@ -18,7 +18,7 @@ use std::{
     time::Duration,
 };
 
-const DOWNLOAD_PAGE: &str = "https://antigravity.google/download";
+const DOWNLOAD_PAGE: &str = "https://antigravity.google/download/";
 const DESKTOP_PREFIX: &str = "https://storage.googleapis.com/antigravity-public/antigravity-hub/";
 const CLI_MANIFESTS: &str =
     "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests";
