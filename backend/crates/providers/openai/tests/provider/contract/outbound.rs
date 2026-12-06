@@ -55,34 +55,19 @@ pub(in crate::provider) fn outbound_context(
 }
 
 #[tokio::test]
-async fn responses_installation_id_follows_core_version_destination_and_transport() {
+async fn responses_installation_id_matches_metadata_across_upstreams_and_core_profiles() {
     use provider_openai::credential::ResponsesTransport;
 
     const ID: &str = "x-codex-installation-id";
-    const FIRST: &str = "0.175.0-alpha.3";
-    for (version, base, role, send_header) in [
-        ("0.174.0", OFFICIAL_CODEX_BASE_URL, None, false),
-        ("0.175.0-alpha.2", OFFICIAL_CODEX_BASE_URL, None, false),
-        (FIRST, OFFICIAL_CODEX_BASE_URL, None, true),
-        (
-            "0.175.0-alpha.10",
-            "https://eu.api.openai.com/v1",
-            None,
-            true,
-        ),
-        (
-            FIRST,
-            "https://app.chatgpt.com.:443/backend-api",
-            None,
-            true,
-        ),
-        (FIRST, "https://chatgpt.com.example.test/v1", None, false),
-        (FIRST, "https://unknown.api.openai.com/v1", None, false),
-        (FIRST, "https://api.openai.com:8443/v1", None, false),
-        (FIRST, "http://api.openai.com/v1", None, false),
-        (FIRST, OFFICIAL_CODEX_BASE_URL, Some("classifier"), false),
-        (FIRST, OFFICIAL_CODEX_BASE_URL, Some("housekeeper"), false),
-        (FIRST, OFFICIAL_CODEX_BASE_URL, Some("reviewer"), true),
+    const CORE: &str = "0.174.0";
+    for (version, base, role) in [
+        (CORE, OFFICIAL_CODEX_BASE_URL, None),
+        ("0.176.0", OFFICIAL_CODEX_BASE_URL, None),
+        (CORE, "https://proxy.example.test:8443/v1", None),
+        (CORE, "http://proxy.example.test/v1", None),
+        (CORE, OFFICIAL_CODEX_BASE_URL, Some("classifier")),
+        (CORE, OFFICIAL_CODEX_BASE_URL, Some("housekeeper")),
+        (CORE, OFFICIAL_CODEX_BASE_URL, Some("reviewer")),
     ] {
         for websocket in [false, true] {
             let store = Arc::new(MemoryAccountStore::default());
@@ -172,7 +157,7 @@ async fn responses_installation_id_follows_core_version_destination_and_transpor
             }
             assert_eq!(
                 headers.get(ID).map(|value| value.to_str().unwrap()),
-                id.filter(|_| send_header),
+                id,
                 "{version} {base} {role:?} websocket={websocket}"
             );
         }

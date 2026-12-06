@@ -552,7 +552,7 @@ Responses API Key 与 OAuth 共用模拟客户端画像（`User-Agent`、`origin
 `X-OpenAI-Actor-Authorization` 托管认证声明。
 Responses 正文的 `client_metadata["x-codex-installation-id"]` 与 turn metadata 中已有的安装 ID 使用同一身份。
 Key 配置种子时，网关按种子、Key ID 和选中账号 ID 稳定派生安装 ID；其余请求使用账号持久化的安装 ID。
-出站 Core 画像从 `0.175.0-alpha.3` 起，向官方认可的 OpenAI API 或 ChatGPT 主机发起已认证的 HTTPS 请求或 WSS 握手时，还会发送同值的 `x-codex-installation-id`。
+所有 Core 画像向配置的上游发送已认证的普通 Responses 请求时，HTTP 请求头和 WebSocket 握手头都携带同值的 `x-codex-installation-id`。
 Guardian 的 classifier 和 housekeeper 走专用采样路径，只改写已有的正文安装字段。Images、Search、Live、模型目录和账号接口均不主动添加独立安装头。下游同名头由网关过滤。
 
 `x-openai-internal-codex-residency` 和 `x-openai-account-routing-override` 由运行设置

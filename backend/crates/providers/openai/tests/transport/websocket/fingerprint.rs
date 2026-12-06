@@ -76,7 +76,7 @@ async fn official_websocket_wire_fingerprint_should_remain_aligned() {
             "authorization",
             "user-agent",
             "originator",
-            "openai-beta",
+            "x-codex-installation-id",
             "version",
             "x-codex-beta-features",
             "x-client-request-id",
@@ -85,6 +85,7 @@ async fn official_websocket_wire_fingerprint_should_remain_aligned() {
             "x-codex-window-id",
             "x-codex-turn-metadata",
             "x-codex-routing-hint",
+            "openai-beta",
             "sec-websocket-extensions",
         ]
     );

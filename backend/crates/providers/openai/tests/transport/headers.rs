@@ -226,6 +226,7 @@ async fn backend_websocket_should_forward_context_headers_and_preserve_payload_f
     assert_eq!(metadata["x-codex-turn-state"], "turn-state");
     let headers = received_headers.lock().expect("headers lock");
     for (name, expected) in [
+        ("x-codex-installation-id", "install-123"),
         ("x-client-request-id", "cp_derived"),
         ("openai-beta", "responses_websockets=2026-02-06"),
         ("x-codex-turn-metadata", "{\"thread_source\":\"subagent\"}"),
@@ -251,7 +252,6 @@ async fn backend_websocket_should_forward_context_headers_and_preserve_payload_f
     }
     for forbidden in [
         "x-codex-turn-state",
-        "x-codex-installation-id",
         "x-openai-internal-codex-residency",
         "accept",
         "content-type",
@@ -359,7 +359,12 @@ async fn backend_http_should_send_codex_context_without_browser_headers() {
     let scoped_session = read_header_value(&raw_request, "session-id").unwrap();
     assert_ne!(scoped_session, "session-1");
     assert!(uuid::Uuid::parse_str(scoped_session).is_ok());
+    assert_eq!(
+        read_header_value(&raw_request, "x-codex-installation-id"),
+        Some("3b11bc82-c666-417d-b9ff-2a34fd040385")
+    );
     let mut expected_names = vec![
+        "x-codex-installation-id",
         "authorization",
         "chatgpt-account-id",
         "originator",
@@ -386,7 +391,6 @@ async fn backend_http_should_send_codex_context_without_browser_headers() {
     header_names.sort_unstable();
     assert_eq!(header_names, expected_names);
     for forbidden in [
-        "x-codex-installation-id",
         "x-openai-internal-codex-residency",
         "sec-ch-ua",
         "sec-ch-ua-mobile",

@@ -234,8 +234,6 @@ impl CodexBackendClient {
         if !guardian.is_some_and(CodexGuardianRole::uses_sampler_transport)
             && !context.authorization.is_empty()
             && let Some(id) = context.installation_id.filter(|id| !id.is_empty())
-            && profile.sends_responses_installation_header()
-            && super::endpoints::supports_installation_header(&self.base_url)
             && let Ok(mut value) = HeaderValue::from_str(id)
         {
             value.set_sensitive(true);
