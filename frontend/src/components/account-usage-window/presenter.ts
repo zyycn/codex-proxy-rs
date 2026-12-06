@@ -259,6 +259,40 @@ export function quotaWindowDetails(window: AccountQuotaWindow) {
   }
 }
 
+// 仅展示未到期的重置倒计时；过期或缺失时返回 null，回退到原始重置时间
+export function formatQuotaResetCountdown(resetAt: string | null | undefined, nowMs: number) {
+  if (!resetAt)
+    return null
+
+  const targetMs = Date.parse(resetAt)
+  if (!Number.isFinite(targetMs))
+    return null
+
+  const diffMs = targetMs - nowMs
+  if (diffMs <= 0)
+    return null
+
+  const totalMinutes = Math.floor(diffMs / 60_000)
+  if (totalMinutes < 1)
+    return t('accounts.quota.resetCountdown.soon')
+
+  const days = Math.floor(totalMinutes / 1_440)
+  const hours = Math.floor((totalMinutes % 1_440) / 60)
+  const minutes = totalMinutes % 60
+
+  if (days > 0) {
+    return hours > 0
+      ? t('accounts.quota.resetCountdown.daysHours', { days, hours })
+      : t('accounts.quota.resetCountdown.days', { days })
+  }
+  if (hours > 0) {
+    return minutes > 0
+      ? t('accounts.quota.resetCountdown.hoursMinutes', { hours, minutes })
+      : t('accounts.quota.resetCountdown.hours', { hours })
+  }
+  return t('accounts.quota.resetCountdown.minutes', { minutes })
+}
+
 const quotaLimitLabels = new Map([
   [
     'gemini models',

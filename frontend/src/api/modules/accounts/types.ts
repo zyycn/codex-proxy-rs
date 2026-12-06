@@ -29,6 +29,7 @@ export interface AccountQuotaWindow {
   usedPercentDisplay: string
   limitReached: boolean
   localUsage?: unknown
+  resetAt: string | null
   resetAtDisplay: string
 }
 
