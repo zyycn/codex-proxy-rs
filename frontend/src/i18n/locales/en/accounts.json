@@ -208,6 +208,14 @@
       "rollingWindow": "Rolling window",
       "windowConsumption": "Window consumption",
       "resetTime": "Reset time",
+      "resetCountdown": {
+        "soon": "Resets soon",
+        "daysHours": "In {days}d {hours}h",
+        "days": "In {days}d",
+        "hoursMinutes": "In {hours}h {minutes}m",
+        "hours": "In {hours}h",
+        "minutes": "In {minutes}m"
+      },
       "usageRate": "Usage rate",
       "windows": {
         "fiveHour": "5h limit",
