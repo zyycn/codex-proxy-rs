@@ -55,6 +55,131 @@ pub(in crate::provider) fn outbound_context(
 }
 
 #[tokio::test]
+async fn responses_installation_id_follows_core_version_destination_and_transport() {
+    use provider_openai::credential::ResponsesTransport;
+
+    const ID: &str = "x-codex-installation-id";
+    const FIRST: &str = "0.175.0-alpha.3";
+    for (version, base, role, send_header) in [
+        ("0.174.0", OFFICIAL_CODEX_BASE_URL, None, false),
+        ("0.175.0-alpha.2", OFFICIAL_CODEX_BASE_URL, None, false),
+        (FIRST, OFFICIAL_CODEX_BASE_URL, None, true),
+        (
+            "0.175.0-alpha.10",
+            "https://eu.api.openai.com/v1",
+            None,
+            true,
+        ),
+        (
+            FIRST,
+            "https://app.chatgpt.com.:443/backend-api",
+            None,
+            true,
+        ),
+        (FIRST, "https://chatgpt.com.example.test/v1", None, false),
+        (FIRST, "https://unknown.api.openai.com/v1", None, false),
+        (FIRST, "https://api.openai.com:8443/v1", None, false),
+        (FIRST, "http://api.openai.com/v1", None, false),
+        (FIRST, OFFICIAL_CODEX_BASE_URL, Some("classifier"), false),
+        (FIRST, OFFICIAL_CODEX_BASE_URL, Some("housekeeper"), false),
+        (FIRST, OFFICIAL_CODEX_BASE_URL, Some("reviewer"), true),
+    ] {
+        for websocket in [false, true] {
+            let store = Arc::new(MemoryAccountStore::default());
+            if base == OFFICIAL_CODEX_BASE_URL {
+                create_account(&store, "acct_provider_contract").await;
+            } else {
+                store
+                    .seed_api_key(
+                        "acct_provider_contract",
+                        base.to_owned(),
+                        if websocket {
+                            ResponsesTransport::PreferWebsocket
+                        } else {
+                            ResponsesTransport::Http
+                        },
+                    )
+                    .await;
+            }
+            let provider = provider_with_base_url(&store, base.to_owned());
+            let mut profile = wire_profile().snapshot();
+            profile.codex_version = version.into();
+            let profile = OpaqueProviderData::new(
+                serde_json::to_value(profile)
+                    .unwrap()
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            );
+            let mut body = json!({"model":"gpt-5.4","input":"hello"});
+            let mut incoming = vec![json!([ID, STANDARD.encode("foreign-installation")])];
+            match role {
+                Some("housekeeper") => {
+                    body["client_metadata"] = json!({"x-openai-subagent":"guardian",
+                    "x-codex-turn-metadata":r#"{"turn_trigger":"guardian_housekeeper"}"#})
+                }
+                Some(value) => incoming.push(json!(["x-codex-guardian", STANDARD.encode(value)])),
+                None => body["client_metadata"] = json!({(ID): "foreign-installation"}),
+            }
+            let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
+                ProtocolPayload::json_object("openai", body.as_object().unwrap().clone())
+                    .unwrap()
+                    .with_context(Map::from_iter([
+                        ("use_websocket".to_owned(), json!(websocket)),
+                        ("opaque_request_headers".to_owned(), json!(incoming)),
+                    ])),
+            ));
+            let (sender, mut captured) = tokio::sync::mpsc::unbounded_channel();
+            let middleware = OutboundMiddleware(Arc::new(move |request| {
+                let headers = request.header_map().unwrap();
+                let bytes = if headers.get("content-encoding").is_some_and(|v| v == "zstd") {
+                    zstd::decode_all(request.body.as_ref()).unwrap()
+                } else {
+                    request.body.to_vec()
+                };
+                let body: Value = serde_json::from_slice(&bytes).unwrap();
+                sender
+                    .send((
+                        matches!(request.target, Target::WebSocket { .. }),
+                        headers,
+                        body,
+                    ))
+                    .unwrap();
+                // 截取实际出站请求，确保用例不连接配置的公网主机
+                Err(MiddlewareError::Fault)
+            }));
+            let context = context_with_middleware_and_profile(
+                "req_installation",
+                Arc::new(middleware),
+                FastMode::Default,
+                Some(profile),
+            );
+            if let Ok(mut stream) = provider
+                .execute(planned_request("openai", operation), context)
+                .await
+            {
+                while stream.next().await.is_some() {}
+            }
+            let (is_websocket, headers, body) =
+                captured.try_recv().expect("captured native request");
+            assert_eq!(is_websocket, websocket);
+            assert_eq!(headers["version"], version);
+            let id = body["client_metadata"].get(ID).and_then(Value::as_str);
+            if matches!(role, Some("classifier" | "housekeeper")) {
+                assert!(id.is_none(), "{role:?}");
+            } else {
+                uuid::Uuid::parse_str(id.expect("scoped installation ID")).unwrap();
+            }
+            assert_eq!(
+                headers.get(ID).map(|value| value.to_str().unwrap()),
+                id.filter(|_| send_header),
+                "{version} {base} {role:?} websocket={websocket}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn outbound_http_sends_final_encoded_bytes_and_target_without_restoring_defaults() {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_provider_contract").await;

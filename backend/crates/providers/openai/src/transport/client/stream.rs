@@ -89,7 +89,7 @@ impl CodexBackendClient {
         // Guardian 专用 HTTP 客户端使用默认 ResponsesOptions，普通 OAuth 及主审流使用 zstd
         let compress = self.protocol == OpenAiUpstreamProtocol::Codex
             && !upstream_request
-                .oauth_guardian_role(&self.middleware_headers)
+                .effective_guardian_role(&self.middleware_headers)
                 .is_some_and(CodexGuardianRole::uses_sampler_transport);
         if compress {
             headers.insert(CONTENT_ENCODING, HeaderValue::from_static("zstd"));
@@ -796,6 +796,7 @@ fn websocket_connection_profile(
         "user-agent",
         "version",
         X_OPENAI_MEMGEN_REQUEST_HEADER,
+        "x-codex-installation-id",
         "x-codex-guardian",
         "x-openai-internal-codex-residency",
         "x-openai-fedramp",

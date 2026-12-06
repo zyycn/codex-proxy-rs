@@ -74,6 +74,10 @@ fn websocket_opening_audit_should_redact_sensitive_headers() {
             ),
             ("chatgpt-account-id".to_owned(), "acct-secret".to_owned()),
             ("user-agent".to_owned(), "Codex Desktop/test".to_owned()),
+            (
+                "x-codex-installation-id".to_owned(),
+                "install-secret".to_owned(),
+            ),
             ("x-client-request-id".to_owned(), "req-secret".to_owned()),
             (
                 "x-codex-turn-metadata".to_owned(),
@@ -90,6 +94,7 @@ fn websocket_opening_audit_should_redact_sensitive_headers() {
             "authorization",
             "chatgpt-account-id",
             "user-agent",
+            "x-codex-installation-id",
             "x-client-request-id",
             "x-codex-turn-metadata",
             "x-oai-attestation",

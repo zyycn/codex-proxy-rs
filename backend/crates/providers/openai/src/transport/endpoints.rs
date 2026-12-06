@@ -46,6 +46,44 @@ pub(crate) fn parse_upstream_base_url(value: &str) -> Option<url::Url> {
     .then_some(url)
 }
 
+/// Responses 的 HTTP 请求与 WS 握手使用同一上游基址；仅官方 TLS 目的地接收独立安装头
+pub(super) fn supports_installation_header(base_url: &str) -> bool {
+    let Some(url) = parse_upstream_base_url(base_url) else {
+        return false;
+    };
+    if url.scheme() != "https" || url.port_or_known_default() != Some(443) {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.strip_suffix('.').unwrap_or(host);
+    matches!(
+        host,
+        "api.openai.com"
+            | "gov.api.openai.com"
+            | "us.api.openai.com"
+            | "eu.api.openai.com"
+            | "au.api.openai.com"
+            | "ca.api.openai.com"
+            | "jp.api.openai.com"
+            | "in.api.openai.com"
+            | "sg.api.openai.com"
+            | "kr.api.openai.com"
+            | "gb.api.openai.com"
+            | "ae.api.openai.com"
+            | "mtls.api.openai.com"
+            | "mtls-us.api.openai.com"
+            | "mtls-eu.api.openai.com"
+            | "api.openai.org"
+            | "api.openai-staging.com"
+            | "chat.openai.com"
+            | "chatgpt.com"
+            | "chatgpt-staging.com"
+    ) || host.ends_with(".chatgpt.com")
+        || host.ends_with(".chatgpt-staging.com")
+}
+
 /// 返回与 base path 对应的唯一 usage endpoint
 pub fn usage_endpoint_url(base_url: &str) -> String {
     account_endpoint_url(base_url, "usage")

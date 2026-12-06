@@ -448,7 +448,7 @@ fn live_protocol_headers() -> Vec<gateway_core::operation::ProviderHttpHeader> {
     .collect()
 }
 
-fn assert_live_correlation(headers: &reqwest::header::HeaderMap) {
+fn assert_live_correlation(headers: &reqwest::header::HeaderMap) -> uuid::Uuid {
     assert_eq!(headers["voice-session-id"], "voice-product-session");
     assert_eq!(headers["x-session-id"], "realtime-api-session");
     let session = headers["session-id"].to_str().unwrap();
@@ -480,16 +480,13 @@ fn assert_live_correlation(headers: &reqwest::header::HeaderMap) {
         serde_json::from_slice(headers["x-codex-turn-metadata"].as_bytes()).unwrap();
     assert_eq!(metadata["session_id"], session);
     assert_eq!(metadata["future"], true);
-    assert_ne!(metadata["installation_id"], "foreign-installation");
     assert!(metadata.get("account_id").is_none());
     assert_eq!(metadata["traceparent"], "client-trace");
     assert_eq!(headers["traceparent"], "client-trace");
     assert_eq!(headers["tracestate"], "client-state");
     assert_eq!(headers["ws_request_header_traceparent"], "client-ws-trace");
-    assert_eq!(
-        headers["x-codex-installation-id"].to_str().unwrap(),
-        metadata["installation_id"]
-    );
+    assert!(!headers.contains_key("x-codex-installation-id"));
+    uuid::Uuid::parse_str(metadata["installation_id"].as_str().unwrap()).unwrap()
 }
 
 #[tokio::test]
@@ -780,11 +777,10 @@ async fn verify_live_call_identity() {
     let creation = upstream.received_requests().await.unwrap().pop().unwrap();
     assert_live_profile(&creation.headers, &profile, &format!("Bearer at-{ACCOUNT}"));
 
-    assert_live_correlation(&creation.headers);
+    let installation_id = assert_live_correlation(&creation.headers);
     let scoped_session = creation.headers["session-id"].clone();
-    let installation_id = creation.headers["x-codex-installation-id"].clone();
     assert_ne!(
-        installation_id.to_str().unwrap(),
+        installation_id.to_string(),
         profile.installation_seed.as_deref().unwrap()
     );
 
@@ -859,7 +855,6 @@ async fn verify_live_call_identity() {
         );
         let expected = profile.clone();
         let expected_session = scoped_session.clone();
-        let expected_installation_id = installation_id.clone();
         let server = tokio::spawn(async move {
             let mut tls = accept_live_proxy(listener).await;
             if iteration < 2 {
@@ -868,16 +863,12 @@ async fn verify_live_call_identity() {
                     |request: &tokio_tungstenite::tungstenite::handshake::server::Request,
                      _response| {
                         assert_eq!(request.uri().path(), format!("/v1/live/{CALL}"));
-                        assert_eq!(
-                            request.headers()["x-codex-installation-id"],
-                            expected_installation_id
-                        );
                         assert_live_profile(
                             request.headers(),
                             &expected,
                             &format!("Bearer rotated-live-{iteration}"),
                         );
-                        assert_live_correlation(request.headers());
+                        assert_eq!(assert_live_correlation(request.headers()), installation_id);
                         assert_eq!(request.headers()["session-id"], expected_session);
                     },
                 )
@@ -902,9 +893,8 @@ async fn verify_live_call_identity() {
                     &expected,
                     &format!("Bearer rotated-live-{iteration}"),
                 );
-                assert_live_correlation(&headers);
+                assert_eq!(assert_live_correlation(&headers), installation_id);
                 assert_eq!(headers["session-id"], expected_session);
-                assert_eq!(headers["x-codex-installation-id"], expected_installation_id);
                 tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nX-Test-Response: first\r\nX-Test-Response: \x80second\r\nSet-Cookie: private=1\r\nConnection: close\r\n\r\n")
                     .await
                     .unwrap();

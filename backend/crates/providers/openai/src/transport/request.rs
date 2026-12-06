@@ -6,7 +6,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gateway_core::{operation::GenerateRequest, settings::OpenAiRequestCountry};
 use gateway_protocol::http::is_transport_managed_request_header;
 use gateway_protocol::openai::{
-    OPENAI_PROTOCOL, WS_REQUEST_HEADER_RESPONSES_LITE_CLIENT_METADATA_KEY,
+    CodexGuardianRole, OPENAI_PROTOCOL, WS_REQUEST_HEADER_RESPONSES_LITE_CLIENT_METADATA_KEY,
 };
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use roxmltree::Document;
@@ -481,7 +481,7 @@ fn clear_request_turn_state(request: &mut CodexResponsesRequest) {
 /// 把客户端正文收敛到当前 lease 的账号身份边界
 ///
 /// 真实 account ID 由随后构造的 `CodexRequestContext` 注入请求头；installation ID
-/// 统一写入 Core 的 `client_metadata["x-codex-installation-id"]`，并替换原有兼容字段
+/// 按 Core 调用路径写入 `client_metadata["x-codex-installation-id"]`，并替换原有兼容字段
 /// 绝不接受客户端提供的认证 token、cookie 或账号身份
 /// `input` 是 Responses 的可回放会话正文，
 /// item ID、encrypted content 和 compaction 都必须原样保留
@@ -489,6 +489,7 @@ pub(crate) fn scope_request_to_account(
     request: &mut CodexResponsesRequest,
     installation_id: &str,
     account_scope: RequestAccountScope,
+    guardian: Option<CodexGuardianRole>,
 ) {
     // 全量请求缺少续接归属并不表示换号，客户端回传的轮次 token 不依赖本地缓存
     if account_scope == RequestAccountScope::Different {
@@ -569,12 +570,15 @@ pub(crate) fn scope_request_to_account(
                 // 扩展只是客户端关联信息，不能加入各层共用的清理名单
                 metadata.remove("parent_response_id");
             }
-            // 官方 Core 在 client_metadata 使用带 x-codex 前缀的键，
-            // turn metadata 内仍使用 installation_id；两处均取本次请求生效的安装身份
-            metadata.insert(
-                "x-codex-installation-id".to_owned(),
-                Value::String(installation_id.to_owned()),
-            );
+            // Guardian 专用采样客户端自行构建 metadata，不补充缺失的安装字段
+            if !guardian.is_some_and(CodexGuardianRole::uses_sampler_transport)
+                || metadata.contains_key("x-codex-installation-id")
+            {
+                metadata.insert(
+                    "x-codex-installation-id".to_owned(),
+                    Value::String(installation_id.to_owned()),
+                );
+            }
             replace_existing_metadata_field(
                 &mut metadata,
                 "installation_id",

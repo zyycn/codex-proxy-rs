@@ -1663,6 +1663,15 @@ pub(super) fn context_with_middleware(
     plan: Arc<dyn MiddlewarePlan>,
     fast_mode: FastMode,
 ) -> AttemptContext {
+    context_with_middleware_and_profile(request_id, plan, fast_mode, None)
+}
+
+fn context_with_middleware_and_profile(
+    request_id: &str,
+    plan: Arc<dyn MiddlewarePlan>,
+    fast_mode: FastMode,
+    profile: Option<OpaqueProviderData>,
+) -> AttemptContext {
     let plan = FrozenMiddlewarePlan::new(
         plan,
         ExtensionSetReference::new(
@@ -1675,6 +1684,7 @@ pub(super) fn context_with_middleware(
             ModelRequestId::new(request_id).expect("request id"),
             ClientApiKeyId::new("key_openai_contract").expect("client key id"),
         )
+        .with_request_profile(profile)
         .with_middleware(
             Some(plan),
             Arc::from([]),

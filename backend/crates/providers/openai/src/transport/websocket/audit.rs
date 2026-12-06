@@ -103,6 +103,7 @@ fn is_sensitive_opening_header(name: &str) -> bool {
             | "session-id"
             | "thread-id"
             | "x-client-request-id"
+            | "x-codex-installation-id"
             | "x-codex-window-id"
             | "x-codex-turn-metadata"
             | "x-codex-turn-state"

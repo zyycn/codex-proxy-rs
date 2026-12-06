@@ -68,6 +68,15 @@ impl Default for CodexWireProfile {
 }
 
 impl CodexWireProfile {
+    pub(crate) fn sends_responses_installation_header(&self) -> bool {
+        static FIRST_VERSION: std::sync::LazyLock<semver::Version> =
+            std::sync::LazyLock::new(|| {
+                semver::Version::parse("0.175.0-alpha.3").expect("valid Core version")
+            });
+        semver::Version::parse(&self.codex_version)
+            .is_ok_and(|version| version.cmp_precedence(&FIRST_VERSION).is_ge())
+    }
+
     /// 原样返回已解析的完整 UA；默认预设按 bundled Core app-server 格式生成
     pub fn user_agent(&self) -> String {
         if let Some(user_agent) = &self.exact_user_agent {

@@ -1109,9 +1109,8 @@ impl CodexProvider {
             .is_enabled()
             .then(|| crate::transport::diagnostics::evidence::request_state(&upstream_request));
         let codex_oauth = oauth_identity.is_some();
-        let guardian_role = codex_oauth
-            .then(|| upstream_request.oauth_guardian_role(&middleware_headers))
-            .flatten();
+        let effective_guardian = upstream_request.effective_guardian_role(&middleware_headers);
+        let guardian_role = effective_guardian.filter(|_| codex_oauth);
         let guardian_parent = (!state_owner_cross_account
             && matches!(
                 guardian_role,
@@ -1135,7 +1134,12 @@ impl CodexProvider {
             lease.account_id(),
             lease.installation_id(),
         );
-        scope_request_to_account(&mut upstream_request, &installation_id, account_scope);
+        scope_request_to_account(
+            &mut upstream_request,
+            &installation_id,
+            account_scope,
+            effective_guardian,
+        );
         // 父响应的可信关联只恢复此字段，不把首次 Guardian 请求的其他账号状态视为可信
         if guardian_role.is_some()
             && let Some(Value::Object(metadata)) =

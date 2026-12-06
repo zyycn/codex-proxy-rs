@@ -874,7 +874,7 @@ impl CodexResponsesRequest {
     }
 
     /// Codex 仅为实际选中的专用审核模型补 reviewer 标记，显式头及中间件仍有各自的覆盖权
-    pub(crate) fn oauth_guardian_role(
+    pub(crate) fn effective_guardian_role(
         &self,
         middleware_headers: &[MiddlewareHeader],
     ) -> Option<CodexGuardianRole> {
