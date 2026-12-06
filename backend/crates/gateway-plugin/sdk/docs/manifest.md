@@ -16,7 +16,7 @@
 | `package` | 作者清单须省略。CLI 填入协议版本、目标平台与文件摘要 |
 
 直接反序列化 `Manifest` 只应用可选字段默认值。需要推导 ID 和固定阶段时使用作者清单入口。
-打包后，`package.files` 须包含 `main` 与所有资源
+打包后，`package.files` 须包含 `main` 与所有资源。包内文件名按不区分大小写的方式判重，根目录的 `plugin.json` 为清单保留。文件路径也不能作为另一个文件的目录
 
 宿主实际开放的合同由 [plugin-host-compatibility.json](../../runtime/plugin-host-compatibility.json)
 声明，SDK 的 `Capability::contract_versions()` 只表示 SDK 能描述的行为版本，不能代替宿主支持检查

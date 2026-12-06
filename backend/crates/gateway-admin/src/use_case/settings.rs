@@ -170,7 +170,7 @@ impl SettingsService for DefaultSettingsService {
     ) -> Result<crate::model::pricing::PricingSyncPreview, AdminError> {
         let scope = self.providers.pricing_source_scope();
         let prices = self.pricing_source.fetch(&scope).await?;
-        Ok(scope.project(prices))
+        scope.project(prices)
     }
 
     async fn sync_pricing(

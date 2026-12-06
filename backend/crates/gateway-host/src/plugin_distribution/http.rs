@@ -319,7 +319,7 @@ fn rate_delay(status: u16, headers: &[(String, Vec<u8>)]) -> Option<Duration> {
     }
     let retry = header(headers, "retry-after")
         .and_then(|value| std::str::from_utf8(value).ok())
-        .and_then(|value| value.parse::<u64>().ok());
+        .and_then(gateway_protocol::http::parse_retry_after_seconds);
     let remaining =
         header(headers, "x-ratelimit-remaining").and_then(|value| std::str::from_utf8(value).ok());
     let reset = (remaining == Some("0"))

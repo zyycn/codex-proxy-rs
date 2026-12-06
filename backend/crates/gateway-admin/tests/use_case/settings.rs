@@ -16,6 +16,7 @@ use gateway_admin::{
             RuntimeSettings,
         },
     },
+    ports::pricing::{ExternalModelPrice, ExternalPrices, PricingSourcePolicy},
     ports::store::{AdminStoreError, AdminStoreErrorKind, AdminStoreResult, SettingsStore},
 };
 
@@ -403,42 +404,68 @@ fn unused() -> AdminStoreError {
     )
 }
 
-struct ReferencePrices(Mutex<PricingSyncPreview>);
+struct ReferencePrices(Mutex<ExternalPrices>);
 #[async_trait]
 impl gateway_admin::ports::pricing::PricingSource for ReferencePrices {
     async fn fetch(
         &self,
         _: &gateway_admin::ports::pricing::PricingSourceScope,
-    ) -> Result<PricingSyncPreview, gateway_admin::model::AdminError> {
+    ) -> Result<ExternalPrices, gateway_admin::model::AdminError> {
         Ok(self.0.lock().unwrap().clone())
     }
 }
 
 #[tokio::test]
 async fn external_reference_prices_project_to_exact_provider_ids_in_preview_and_sync() {
-    let price: gateway_core::metering::ModelPriceOverride = serde_json::from_value(serde_json::json!({"multiplierBps":10000,"bands":{"standard":{"input":"1","output":"2","cacheRead":"0.1","cacheWrite":"1"}}})).unwrap();
-    let source = Arc::new(ReferencePrices(Mutex::new(PricingSyncPreview {
-        prices: BTreeMap::from([(
-            "google".into(),
-            BTreeMap::from([
-                ("base-model".into(), price.clone()),
-                ("unmapped".into(), price),
-            ]),
-        )]),
-        skipped: vec!["google/missing".into(), "google/unrelated-image".into()],
-    })));
-    let mut provider = super::UnavailableProvider::new("antigravity");
+    let rates = serde_json::from_value(serde_json::json!({
+        "input":"1","output":"2","cacheRead":"0.1","cacheWrite":"1"
+    }))
+    .unwrap();
+    let base = ExternalModelPrice {
+        standard: rates,
+        long_context: None,
+        has_audio_input_price: false,
+    };
+    let tiered = ExternalModelPrice {
+        long_context: Some((200_000, base.standard.clone())),
+        ..base.clone()
+    };
+    let audio = ExternalModelPrice {
+        has_audio_input_price: true,
+        ..base.clone()
+    };
+    let source = Arc::new(ReferencePrices(Mutex::new(BTreeMap::from([(
+        "source".into(),
+        BTreeMap::from([
+            ("base-model".into(), Some(base.clone())),
+            ("unmapped".into(), Some(base.clone())),
+            ("audio".into(), Some(audio)),
+            ("tiered".into(), Some(tiered)),
+            ("missing".into(), None),
+        ]),
+    )]))));
+    let mut provider = super::UnavailableProvider::new("mapped");
+    provider.pricing_policy = PricingSourcePolicy {
+        long_context_tokens: Some(200_000),
+        text_only_input: true,
+    };
     provider.pricing_references = BTreeMap::from([
-        ("ag-high".into(), ("google".into(), "base-model".into())),
-        ("ag-low".into(), ("google".into(), "base-model".into())),
-        ("ag-image".into(), ("google".into(), "missing".into())),
+        ("ag-high".into(), ("source".into(), "base-model".into())),
+        ("ag-low".into(), ("source".into(), "base-model".into())),
+        ("ag-image".into(), ("source".into(), "missing".into())),
+        ("audio".into(), ("source".into(), "audio".into())),
+        ("tiered".into(), ("source".into(), "tiered".into())),
     ]);
+    let mut other = super::UnavailableProvider::new("other");
+    other.pricing_references = provider.pricing_references.clone();
+    other.pricing_policy.long_context_tokens = Some(272_000);
     let store = Arc::new(PricingSettingsStore::default());
     let service = gateway_admin::initialize_settings(
         store.clone(),
         Arc::new(super::NoopSnapshot),
         gateway_admin::ports::provider::ProviderAdminRegistry::new(vec![
-            Arc::new(provider) as Arc<dyn gateway_admin::ports::provider::ProviderAdmin>
+            Arc::new(provider) as Arc<dyn gateway_admin::ports::provider::ProviderAdmin>,
+            Arc::new(other),
         ])
         .unwrap(),
         source.clone(),
@@ -446,23 +473,36 @@ async fn external_reference_prices_project_to_exact_provider_ids_in_preview_and_
     let preview = service.preview_pricing_sync().await.unwrap();
     assert_eq!(
         preview.prices.keys().cloned().collect::<Vec<_>>(),
-        ["antigravity"]
+        ["mapped", "other"]
     );
     assert_eq!(
-        preview.prices["antigravity"]
-            .keys()
-            .cloned()
-            .collect::<Vec<_>>(),
+        preview.prices["mapped"].keys().cloned().collect::<Vec<_>>(),
+        ["ag-high", "ag-low", "audio", "tiered"]
+    );
+    assert_eq!(
+        preview.prices["other"].keys().collect::<Vec<_>>(),
         ["ag-high", "ag-low"]
     );
-    assert_eq!(preview.skipped, ["antigravity/ag-image"]);
+    assert!(
+        preview.prices["mapped"]["tiered"]
+            .bands
+            .contains_key("long_standard")
+    );
+    assert_eq!(
+        preview.skipped,
+        [
+            "mapped/ag-image",
+            "other/ag-image",
+            "other/audio",
+            "other/tiered"
+        ]
+    );
     // 未登记外部型号的变化不会污染同步确认，但实际保存仍重新读取并校验投影价目
     source
         .0
         .lock()
         .unwrap()
-        .prices
-        .get_mut("google")
+        .get_mut("source")
         .unwrap()
         .remove("unmapped");
     service
@@ -473,18 +513,39 @@ async fn external_reference_prices_project_to_exact_provider_ids_in_preview_and_
             },
             SyncPricing {
                 preview,
-                models: BTreeMap::from([(
-                    "antigravity".into(),
-                    BTreeSet::from(["ag-high".into()]),
-                )]),
+                models: BTreeMap::from([("mapped".into(), BTreeSet::from(["ag-high".into()]))]),
             },
         )
         .await
         .unwrap();
+    // 已登记型号全部下架时允许预览移除，整份外部价目都无法计费时保留已有同步价
+    let replace_source = |price| {
+        source.0.lock().unwrap().insert(
+            "source".into(),
+            BTreeMap::from([("unmapped".into(), Some(price))]),
+        );
+    };
+    replace_source(base.clone());
+    assert!(
+        service
+            .preview_pricing_sync()
+            .await
+            .unwrap()
+            .prices
+            .is_empty()
+    );
+    replace_source(ExternalModelPrice {
+        long_context: Some((42, base.standard.clone())),
+        ..base
+    });
+    assert_eq!(
+        service.preview_pricing_sync().await.unwrap_err().kind(),
+        AdminErrorKind::BadGateway
+    );
     let saved = store.synced.lock().unwrap();
     let saved = saved.as_ref().unwrap();
     assert_eq!(
-        saved["antigravity"].keys().cloned().collect::<Vec<_>>(),
+        saved["mapped"].keys().cloned().collect::<Vec<_>>(),
         ["ag-high"]
     );
 }

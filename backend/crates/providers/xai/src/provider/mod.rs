@@ -481,9 +481,11 @@ fn native_request_requirements(request: &GenerateRequest) -> CapabilityRequireme
 }
 
 fn account_switched(context: &AttemptContext, selected: &SelectedGrokSession) -> bool {
-    context.account_state_owner().is_some_and(|owner| {
-        owner.provider().as_str() != XAI_PROVIDER_NAME || owner.account() != selected.account_id()
-    })
+    selected.affinity_account_switched
+        || context.account_state_owner().is_some_and(|owner| {
+            owner.provider().as_str() != XAI_PROVIDER_NAME
+                || owner.account() != selected.account_id()
+        })
 }
 
 struct GrokSelectionFacts {

@@ -46,7 +46,7 @@ impl ProviderAdmin for AntigravityAdmin {
     }
 
     fn is_direct_account(&self, authentication_kind: &str) -> bool {
-        authentication_kind == "oauth"
+        crate::credential::Authentication::is_direct_account_kind(authentication_kind)
     }
     async fn peer_model_facts(
         &self,

@@ -140,7 +140,7 @@ impl gateway_core::engine::upstream_adapter::UpstreamAdapter for AccountAdapter 
 #[derive(Default)]
 struct Leases {
     busy: Mutex<bool>,
-    deny_second: bool,
+    denied: Mutex<Option<ProviderAccountId>>,
     acquired: Mutex<Vec<ProviderAccountId>>,
 }
 
@@ -178,7 +178,7 @@ impl ProviderLeasePort for Leases {
                 .lock()
                 .unwrap()
                 .push(request.account_id().clone());
-            if self.deny_second && request.account_id() == &account_id("filter-b") {
+            if self.denied.lock().unwrap().as_ref() == Some(request.account_id()) {
                 Ok(ProviderLeaseAcquisition::Busy {
                     retry_after: Some(Duration::from_millis(10)),
                 })
@@ -189,14 +189,24 @@ impl ProviderLeasePort for Leases {
     }
 }
 
-#[tokio::test]
-async fn filtered_scheduling_covers_lease_retry_waiting_and_pinned_terminal_rejection() {
-    for mode in ["retry", "wait", "all", "pin"] {
+struct SchedulingFixture {
+    provider: Arc<GrokBuildProvider>,
+    scope: Arc<FrozenAccountScope>,
+    store: Arc<MemoryProviderAccountStore>,
+    cache: Arc<MemoryGrokCatalogCache>,
+}
+
+impl SchedulingFixture {
+    async fn new(
+        ids: &[&str],
+        leases: Arc<Leases>,
+        transport: Arc<StubInferenceTransport>,
+    ) -> Self {
         let store = MemoryProviderAccountStore::shared();
         let repository = GrokCredentialRepository::new(store.clone());
         let mut accounts = BTreeMap::new();
         let kind = ProviderKind::new("xai").unwrap();
-        for suffix in ["filter-a", "filter-b", "filter-c"] {
+        for suffix in ids {
             let input = create_input(suffix, suffix);
             seed_input(&store, &input).await.unwrap();
             repository
@@ -215,11 +225,6 @@ async fn filtered_scheduling_covers_lease_retry_waiting_and_pinned_terminal_reje
                 RuntimeAccount::new(kind.clone(), BTreeSet::new()),
             );
         }
-        let leases = Arc::new(Leases {
-            busy: Mutex::new(matches!(mode, "wait" | "all")),
-            deny_second: mode == "retry",
-            ..Default::default()
-        });
         let cache = MemoryGrokCatalogCache::shared();
         let selector = GrokAccountSessionSelector::new(
             kind.clone(),
@@ -229,20 +234,19 @@ async fn filtered_scheduling_covers_lease_retry_waiting_and_pinned_terminal_reje
                 repository.clone(),
                 Arc::new(UnavailableBillingTransport),
             )),
-            leases.clone(),
+            leases,
             Arc::new(MemoryCooldownPort::default()),
             Arc::new(AccountFeedbackStats::default()),
             Arc::new(crate::support::TestSessionAffinity::default()),
         );
-        let transport = StubInferenceTransport::success();
         let provider = Arc::new(
             GrokBuildProvider::new(
                 Arc::new(selector),
-                transport.clone(),
+                transport,
                 Arc::new(crate::support::grok_catalog_service(
                     repository,
                     Arc::new(StaticCatalogTransport),
-                    cache,
+                    cache.clone(),
                 )),
                 StubRecovery::new(GrokCredentialRecoveryOutcome::Unavailable),
                 Arc::new(AccountFeedbackStats::default()),
@@ -250,6 +254,60 @@ async fn filtered_scheduling_covers_lease_retry_waiting_and_pinned_terminal_reje
             )
             .unwrap(),
         );
+        let scope = Arc::new(FrozenAccountScope::new(
+            Arc::new(RuntimeAccountDirectory::new(accounts)),
+            ClientRoutingScope::all_accounts(),
+        ));
+        Self {
+            provider,
+            scope,
+            store,
+            cache,
+        }
+    }
+
+    fn request(&self, operation: Operation) -> ProviderRequest {
+        let kind = ProviderKind::new("xai").unwrap();
+        let snapshot = RuntimeSnapshot::new(
+            ConfigRevision::new(1).unwrap(),
+            gateway_core::settings::SettingsValues::new(2, "smart", Default::default(), None, None),
+            vec![kind.clone()],
+            vec![ProviderModel::new(
+                kind,
+                UpstreamModelId::new(MODEL).unwrap(),
+                ModelCapabilities::new(BTreeSet::from([OperationKind::Generate]), Some(131_072))
+                    .with_feature(Feature::NativeContinuation, SupportLevel::Native),
+            )],
+            vec![],
+        )
+        .unwrap();
+        let plan = snapshot
+            .plan(
+                &PublicModelId::new(MODEL).unwrap(),
+                &operation,
+                self.scope.clone(),
+                &RoutingContext::default(),
+            )
+            .unwrap();
+        ProviderRequest::new(operation, plan.candidates()[0].clone())
+    }
+}
+
+#[tokio::test]
+async fn filtered_scheduling_covers_lease_retry_waiting_and_pinned_terminal_rejection() {
+    for mode in ["retry", "wait", "all", "pin"] {
+        let leases = Arc::new(Leases {
+            busy: Mutex::new(matches!(mode, "wait" | "all")),
+            denied: Mutex::new((mode == "retry").then(|| account_id("filter-b"))),
+            ..Default::default()
+        });
+        let transport = StubInferenceTransport::success();
+        let fixture = SchedulingFixture::new(
+            &["filter-a", "filter-b", "filter-c"],
+            leases.clone(),
+            transport.clone(),
+        )
+        .await;
         let id = ModelRequestId::new("req_xai_filter").unwrap();
         let key = ClientApiKeyId::new("key_xai_contract").unwrap();
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -271,38 +329,11 @@ async fn filtered_scheduling_covers_lease_retry_waiting_and_pinned_terminal_reje
                 PreviousResponseId::new("client_response"),
                 PreviousResponseId::new("upstream_response"),
                 key.clone(),
-                kind,
+                ProviderKind::new("xai").unwrap(),
                 account_id("filter-a"),
             ))
         });
-        let scope = Arc::new(FrozenAccountScope::new(
-            Arc::new(RuntimeAccountDirectory::new(accounts)),
-            ClientRoutingScope::all_accounts(),
-        ));
-        let operation = operation();
-        let kind = ProviderKind::new("xai").unwrap();
-        let snapshot = RuntimeSnapshot::new(
-            ConfigRevision::new(1).unwrap(),
-            gateway_core::settings::SettingsValues::new(2, "smart", Default::default(), None, None),
-            vec![kind.clone()],
-            vec![ProviderModel::new(
-                kind,
-                UpstreamModelId::new(MODEL).unwrap(),
-                ModelCapabilities::new(BTreeSet::from([OperationKind::Generate]), Some(131_072))
-                    .with_feature(Feature::NativeContinuation, SupportLevel::Native),
-            )],
-            vec![],
-        )
-        .unwrap();
-        let plan = snapshot
-            .plan(
-                &PublicModelId::new(MODEL).unwrap(),
-                &operation,
-                scope.clone(),
-                &RoutingContext::default(),
-            )
-            .unwrap();
-        let request = ProviderRequest::new(operation, plan.candidates()[0].clone());
+        let request = fixture.request(operation());
         let attempt = AttemptContext::new(
             gateway_core::engine::RequestAttemptContext::new(id, key)
                 .with_request_policy(Some(policy)),
@@ -312,11 +343,12 @@ async fn filtered_scheduling_covers_lease_retry_waiting_and_pinned_terminal_reje
                 max_waiting: 1,
                 timeout: Duration::from_secs(2),
             }),
-            AccountAttemptContext::new(BTreeSet::new(), None, None).with_account_scope(scope),
+            AccountAttemptContext::new(BTreeSet::new(), None, None)
+                .with_account_scope(fixture.scope.clone()),
             continuation,
             CancellationToken::new(),
         );
-        let mut pending = Box::pin(provider.execute(request, attempt));
+        let mut pending = Box::pin(fixture.provider.execute(request, attempt));
         if mode == "wait" {
             assert!(pending.as_mut().now_or_never().is_none());
             assert!(leases.acquired.lock().unwrap().is_empty());
@@ -376,7 +408,13 @@ async fn filtered_scheduling_covers_lease_retry_waiting_and_pinned_terminal_reje
                 );
             }
         }
-        assert!(store.account(&account_id("filter-a")).unwrap().enabled());
+        assert!(
+            fixture
+                .store
+                .account(&account_id("filter-a"))
+                .unwrap()
+                .enabled()
+        );
     }
 }
 
@@ -390,59 +428,31 @@ async fn account_scoped_adapter_filters_candidates_by_adapter_and_native_request
         (AdapterState::Unavailable, true),
         (AdapterState::AuthenticationMismatch, true),
     ] {
-        let store = MemoryProviderAccountStore::shared();
-        let repository = GrokCredentialRepository::new(store.clone());
-        let mut accounts = BTreeMap::new();
-        let kind = ProviderKind::new("xai").unwrap();
-        for suffix in ["adapter-filter-a", "adapter-filter-b"] {
-            let input = create_input(suffix, suffix);
-            seed_input(&store, &input).await.unwrap();
-            repository
-                .update_state(&UpdateGrokCredentialState {
-                    account_id: input.account_id.clone(),
-                    expected_revision: CredentialRevision::new(1).unwrap(),
-                    credential_state: CredentialState::Ready,
-                    error_reason: None,
-                    error_message: None,
-                    observed_at: chrono::Utc::now(),
-                })
+        let leases = Arc::new(Leases::default());
+        let fixture = SchedulingFixture::new(
+            &["adapter-filter-a", "adapter-filter-b"],
+            leases.clone(),
+            StubInferenceTransport::success(),
+        )
+        .await;
+        if prewarm {
+            let account = fixture
+                .store
+                .account(&account_id("adapter-filter-a"))
+                .unwrap();
+            let scope = provider_xai::GrokCatalogScope::for_account(&account).unwrap();
+            let seed =
+                provider_xai::GrokCredentialCatalogSeed::new(["grok-native-only"], None).unwrap();
+            fixture
+                .cache
+                .replace(provider_xai::GrokPlanCatalog::new(
+                    scope,
+                    chrono::Utc::now(),
+                    seed,
+                ))
                 .await
                 .unwrap();
-            accounts.insert(
-                input.account_id,
-                RuntimeAccount::new(kind.clone(), BTreeSet::new()),
-            );
         }
-        let leases = Arc::new(Leases::default());
-        let cache = MemoryGrokCatalogCache::shared();
-        let selector = GrokAccountSessionSelector::new(
-            kind.clone(),
-            repository.clone(),
-            cache.clone(),
-            Arc::new(crate::support::grok_quota_service(
-                repository.clone(),
-                Arc::new(UnavailableBillingTransport),
-            )),
-            leases.clone(),
-            Arc::new(MemoryCooldownPort::default()),
-            Arc::new(AccountFeedbackStats::default()),
-            Arc::new(crate::support::TestSessionAffinity::default()),
-        );
-        let provider = Arc::new(
-            GrokBuildProvider::new(
-                Arc::new(selector),
-                StubInferenceTransport::success(),
-                Arc::new(crate::support::grok_catalog_service(
-                    repository,
-                    Arc::new(StaticCatalogTransport),
-                    cache,
-                )),
-                StubRecovery::new(GrokCredentialRecoveryOutcome::Unavailable),
-                Arc::new(AccountFeedbackStats::default()),
-                crate::support::xai_wire_profile(),
-            )
-            .unwrap(),
-        );
         let id = ModelRequestId::new("req_xai_adapter_filter").unwrap();
         let key = ClientApiKeyId::new("key_xai_contract").unwrap();
         let policy = RequestPolicyContext::new(
@@ -472,10 +482,6 @@ async fn account_scoped_adapter_filters_candidates_by_adapter_and_native_request
                 Arc::new(TestExtensionLease),
             ),
         );
-        let scope = Arc::new(FrozenAccountScope::new(
-            Arc::new(RuntimeAccountDirectory::new(accounts)),
-            ClientRoutingScope::all_accounts(),
-        ));
         let operation = if prewarm {
             Operation::Generate(GenerateRequest::from_protocol_payload(
                 ProtocolPayload::json_object(
@@ -487,28 +493,7 @@ async fn account_scoped_adapter_filters_candidates_by_adapter_and_native_request
         } else {
             operation()
         };
-        let snapshot = RuntimeSnapshot::new(
-            ConfigRevision::new(1).unwrap(),
-            gateway_core::settings::SettingsValues::new(2, "smart", Default::default(), None, None),
-            vec![kind.clone()],
-            vec![ProviderModel::new(
-                kind,
-                UpstreamModelId::new(MODEL).unwrap(),
-                ModelCapabilities::new(BTreeSet::from([OperationKind::Generate]), Some(131_072))
-                    .with_feature(Feature::NativeContinuation, SupportLevel::Native),
-            )],
-            vec![],
-        )
-        .unwrap();
-        let plan = snapshot
-            .plan(
-                &PublicModelId::new(MODEL).unwrap(),
-                &operation,
-                scope.clone(),
-                &RoutingContext::default(),
-            )
-            .unwrap();
-        let request = ProviderRequest::new(operation, plan.candidates()[0].clone());
+        let request = fixture.request(operation);
         let attempt = AttemptContext::new(
             gateway_core::engine::RequestAttemptContext::new(id, key)
                 .with_request_policy(Some(policy))
@@ -516,12 +501,13 @@ async fn account_scoped_adapter_filters_candidates_by_adapter_and_native_request
             NonZeroU32::MIN,
             SystemTime::now() + Duration::from_secs(5),
             selection_policy(),
-            AccountAttemptContext::new(BTreeSet::new(), None, None).with_account_scope(scope),
+            AccountAttemptContext::new(BTreeSet::new(), None, None)
+                .with_account_scope(fixture.scope.clone()),
             None,
             CancellationToken::new(),
         );
 
-        let result = provider.execute(request, attempt).await;
+        let result = fixture.provider.execute(request, attempt).await;
         if prewarm && !matches!(state, AdapterState::Available) {
             assert_eq!(
                 result
@@ -562,5 +548,82 @@ async fn account_scoped_adapter_filters_candidates_by_adapter_and_native_request
             assert_eq!(polls.load(std::sync::atomic::Ordering::SeqCst), 1);
         }
         drop(stream);
+    }
+}
+
+#[tokio::test]
+async fn prompt_cache_key_spillover_clears_tracing_only_when_the_bound_account_changes() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let leases = Arc::new(Leases::default());
+    let transport = StubInferenceTransport::sequence([
+        InferenceMode::Success,
+        InferenceMode::Success,
+        InferenceMode::Success,
+    ]);
+    let fixture = SchedulingFixture::new(
+        &["affinity-a", "affinity-b"],
+        leases.clone(),
+        transport.clone(),
+    )
+    .await;
+    let mut primary = None;
+    for (index, deny_primary) in [false, true, false].into_iter().enumerate() {
+        *leases.denied.lock().unwrap() = if deny_primary { primary.clone() } else { None };
+        let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
+            ProtocolPayload::json_object(
+                "openai",
+                object(json!({
+                    "model": MODEL,
+                    "input": format!("turn {index}"),
+                    "prompt_cache_key": "shared-session"
+                })),
+            )
+            .unwrap()
+            .with_context(object(json!({"opaque_request_headers": [
+                ["traceparent", STANDARD.encode(b"trace")],
+                ["baggage", STANDARD.encode(b"account")],
+                ["x-compactions-remaining", STANDARD.encode(b"1")]
+            ]}))),
+        ));
+        let attempt = AttemptContext::new(
+            gateway_core::engine::RequestAttemptContext::new(
+                ModelRequestId::new(format!("req_affinity_{index}")).unwrap(),
+                ClientApiKeyId::new("key_xai_contract").unwrap(),
+            ),
+            NonZeroU32::MIN,
+            SystemTime::now() + Duration::from_secs(5),
+            selection_policy()
+                .with_account_affinity(gateway_core::account::AccountAffinity::Preferred),
+            AccountAttemptContext::new(BTreeSet::new(), None, None)
+                .with_account_scope(fixture.scope.clone()),
+            None,
+            CancellationToken::new(),
+        );
+        let stream = fixture
+            .provider
+            .clone()
+            .execute(fixture.request(operation), attempt)
+            .await
+            .unwrap();
+        let selected = stream.metadata().provider_account_id();
+        assert_eq!(
+            selected == primary.get_or_insert_with(|| selected.clone()),
+            !deny_primary
+        );
+        assert!(stream.collect::<Vec<_>>().await.iter().all(Result::is_ok));
+        let requests = transport.requests.lock().unwrap();
+        let headers = requests[index].headers();
+        for name in ["traceparent", "baggage"] {
+            assert_eq!(
+                headers.iter().any(|header| header.name() == name),
+                !deny_primary
+            );
+        }
+        assert!(
+            headers
+                .iter()
+                .any(|header| header.name() == "x-compactions-remaining"
+                    && header.value().as_ref() == b"1")
+        );
     }
 }

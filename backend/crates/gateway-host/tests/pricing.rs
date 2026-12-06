@@ -1,12 +1,12 @@
 //! 验证外部价格源的 Provider 选择、免费价格与无效文档拒绝
 
-use gateway_admin::ports::pricing::{PricingCatalogSource, PricingSourceModel, PricingSourceScope};
+use gateway_admin::ports::pricing::{
+    ExternalPrices, PricingCatalogSource, PricingSourceModel, PricingSourceScope,
+};
 use gateway_host::pricing;
 use serde_json::json;
 
-fn decode_catalog(
-    body: &[u8],
-) -> Result<gateway_admin::model::pricing::PricingSyncPreview, gateway_admin::model::AdminError> {
+fn decode_catalog(body: &[u8]) -> Result<ExternalPrices, gateway_admin::model::AdminError> {
     pricing::decode_catalog(
         body,
         &scope(
@@ -19,7 +19,12 @@ fn decode_catalog(
 fn scope(direct: &[&str], references: &[&str]) -> PricingSourceScope {
     let mut sources: std::collections::BTreeMap<_, _> = direct
         .iter()
-        .map(|vendor| (vendor.to_string(), PricingCatalogSource::Direct))
+        .map(|vendor| {
+            (
+                vendor.to_string(),
+                PricingCatalogSource::Direct(Default::default()),
+            )
+        })
         .collect();
     sources.insert(
         "mapped-provider".into(),
@@ -32,6 +37,7 @@ fn scope(direct: &[&str], references: &[&str]) -> PricingSourceScope {
                         PricingSourceModel {
                             provider: vendor.to_string(),
                             model: "example".into(),
+                            policy: Default::default(),
                         },
                     )
                 })
@@ -49,23 +55,37 @@ fn source_selects_supported_providers_and_preserves_free_prices() {
             "normal":{"modalities":{"output":["text"]},"cost":{"input":2.5,"output":10,"cache_read":0.25}},
             "image":{"modalities":{"output":["image"]},"cost":{"input":1,"output":2}},
             "invalid":{"modalities":{"output":["text"]},"cost":{"input":-1,"output":2}},
-            "wrong-tier":{"modalities":{"output":["text"]},"cost":{"input":1,"output":2,"tiers":[{"tier":{"size":200000},"input":2,"output":4}]}}
+            "default-tier":{"modalities":{"output":["text"]},"cost":{"input":1,"output":2,"tiers":[{"tier":{"size":272000},"input":2,"output":4}]}},
+            "wrong-tier":{"modalities":{"output":["text"]},"cost":{"input":1,"output":2,"tiers":[{"tier":{"type":"request","size":272000},"input":2,"output":4}]}}
         }},
         "xai":{"models":{}},
         "unrelated":{"models":{"secret":{}}}
     });
     let result = decode_catalog(&serde_json::to_vec(&catalog).unwrap()).unwrap();
-    let models = &result.prices["openai"];
-    assert_eq!(models.len(), 2);
-    assert_eq!(models["free"].bands["standard"].input.ticks_per_token(), 0);
+    let models = &result["openai"];
+    assert_eq!(models.values().flatten().count(), 3);
     assert_eq!(
-        models["normal"].bands["standard"]
+        models["free"]
+            .as_ref()
+            .unwrap()
+            .standard
+            .input
+            .ticks_per_token(),
+        0
+    );
+    assert_eq!(
+        models["normal"]
+            .as_ref()
+            .unwrap()
+            .standard
             .cache_read
             .ticks_per_token(),
         2500
     );
-    assert_eq!(result.skipped.len(), 3);
-    assert!(!result.prices.contains_key("unrelated"));
+    for skipped in ["image", "invalid", "wrong-tier"] {
+        assert!(models[skipped].is_none(), "{skipped}");
+    }
+    assert!(!result.contains_key("unrelated"));
 }
 
 #[test]
@@ -93,31 +113,20 @@ fn source_exposes_google_anthropic_and_vertex_reference_prices_with_supported_co
         "google-vertex":{"models":{"openai/gpt-oss-120b-maas":{"modalities":{"output":["text"]},"cost":{"input":0.09,"output":0.36}}}}
     });
     let result = decode_catalog(&serde_json::to_vec(&source).unwrap()).unwrap();
-    assert_eq!(
-        result.prices["google"]["flash"].bands["standard"]
-            .input
-            .ticks_per_token(),
-        3000
-    );
-    assert_eq!(
-        result.prices["google"]["pro"].bands["long_standard"]
-            .output
-            .ticks_per_token(),
-        150000
-    );
-    assert_eq!(
-        result.prices["anthropic"]["sonnet"].bands["standard"]
-            .cache_write
-            .ticks_per_token(),
-        25000
-    );
-    assert_eq!(
-        result.prices["google-vertex"]["openai/gpt-oss-120b-maas"].bands["standard"]
-            .output
-            .ticks_per_token(),
-        3600
-    );
-    assert_eq!(result.skipped, ["google/image"]);
+    let flash = result["google"]["flash"].as_ref().unwrap();
+    assert_eq!(flash.standard.input.ticks_per_token(), 3000);
+    assert!(flash.has_audio_input_price);
+    let pro = result["google"]["pro"].as_ref().unwrap();
+    let (threshold, rates) = pro.long_context.as_ref().unwrap();
+    assert_eq!(*threshold, 200_000);
+    assert_eq!(rates.output.ticks_per_token(), 150000);
+    let sonnet = result["anthropic"]["sonnet"].as_ref().unwrap();
+    assert_eq!(sonnet.standard.cache_write.ticks_per_token(), 25000);
+    let oss = result["google-vertex"]["openai/gpt-oss-120b-maas"]
+        .as_ref()
+        .unwrap();
+    assert_eq!(oss.standard.output.ticks_per_token(), 3600);
+    assert!(result["google"]["image"].is_none());
 }
 
 #[test]
@@ -129,5 +138,5 @@ fn source_reads_the_registered_scope_without_a_host_allowlist() {
     .unwrap();
     let scope = scope(&["custom-vendor"], &["missing-reference"]);
     let preview = pricing::decode_catalog(&source, &scope).unwrap();
-    assert_eq!(preview.prices.keys().collect::<Vec<_>>(), ["custom-vendor"]);
+    assert_eq!(preview.keys().collect::<Vec<_>>(), ["custom-vendor"]);
 }

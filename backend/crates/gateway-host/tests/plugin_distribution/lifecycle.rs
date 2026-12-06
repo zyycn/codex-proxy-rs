@@ -197,7 +197,9 @@ async fn cancelling_all_active_queries_releases_the_bounded_download_capacity() 
 async fn rate_limit_expiry_releases_the_identity_without_reusing_a_failure_cache_entry() {
     let server = MockServer::start().await;
     Mock::given(path("/repos/limited/plugin/releases/latest"))
-        .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "1"))
+        .respond_with(
+            ResponseTemplate::new(429).insert_header("retry-after", "Sun Nov  6 08:49:37 1994"),
+        )
         .expect(1)
         .mount(&server)
         .await;

@@ -341,8 +341,9 @@ Provider 执行按 continuation、stream、failure、observation 和 worker 等�
 Provider 模型能力、目录代次与 `ProviderCatalogPort` 由 `routing::catalog` 定义。快照编译和对账只消费
 该只读合同，不反向依赖执行注册表；`ProviderRegistry` 实现目录端口，维护唯一的 Provider
 注册集合。已知空目录与查询失败的未知目录保持不同语义，目录替身无需实现请求执行。
-Provider 可为模型提供来源账号集合；Core 在公开目录查询时结合冻结账号范围与政策过滤来源，
-配置发布复用已缓存的来源事实。来源集合只约束目录展示，不直接作为推理账号白名单；Provider 独占上游资格判断
+Provider 可声明哪些账号提供目录条目，以及哪些账号支持某项操作。Core 按冻结的账号范围筛选目录来源。
+对按账号声明的操作，目录和路由都要求当前 Key 有权使用至少一个支持该操作的账号。配置发布复用已缓存的来源事实，
+Provider 在实际选号时核对上游资格
 
 客户端原生模型目录同样由 Provider 拥有，通过 `ExecutionService` 和现有 Registry 的只读调用传递。
 `routing::catalog` 的原生条目只包含模型 ID 与不透明协议正文，Core 负责冻结账号范围和整对象模型映射，
@@ -617,7 +618,8 @@ GenAI 从 URL 解码模型和生成方法，要求候选模型在原生目录中
 GenAI 模型目录复用 `ExecutionService::client_model_catalog`，由 Antigravity 提供完整的上游模型对象，Core 处理账号权限、来源选择和别名。
 API 通过原生操作能力筛选可执行条目，适配 GenAI 外层协议；AGY 列表按上游聊天和生图声明筛选、排序，详情和直接调用仍使用完整的授权目录
 
-Antigravity 声明生成与输入计数能力，API Key 目录按 `supportedGenerationMethods` 区分生成与计数，选号再次核对所选账号的声明。
+Antigravity 按账号声明生成与输入计数能力。API Key 账号支持的方法来自上游目录的 `supportedGenerationMethods`。
+Core 按客户端可用的账号筛选每个方法，选号时再次核对所选账号的声明。
 计数复用选号、中间件及资源释放流程；OAuth 调用 Cloud Code `countTokens`，API Key 调用原生模型的 `countTokens`。
 计数响应不产生生成用量或费用事实，失败不切换为本地估算
 
@@ -762,7 +764,7 @@ Client Key 与账号分组形成授权范围：
 - 分组可以包含多个 Provider，账号也可以属于多个分组
 
 开启 CPR 互联共享的 Key 必须显式绑定分组，删除最后一个分组后保持空池。推理沿用组内正常的账号选择；
-只读导出另行核对冻结和当前的直连认证类型，内置 OpenAI 和 xAI 只导出 OAuth 账号的本地观测
+只读导出按 Provider 声明核对冻结和当前的直连认证类型。OpenAI 和 Antigravity 接受 OAuth 账号，xAI 接受 OAuth 和 API Key 账号
 
 Core 按映射后的模型冻结 Provider 归属：已知模型只在明确声明该模型且能力匹配的 Provider 中路由，
 再应用账号授权、模型政策和请求约束；账号不可用或所属 Provider 被排除不能扩大归属范围。
@@ -999,8 +1001,9 @@ Runtime 在父调用资源表中持有读取句柄并传播取消，SDK 保留�
 
 Provider 是内置价目、服务档位、模态和工具费规则的唯一 owner；Core metering 定义中立价格覆盖与
 精确金额运算。Admin 管理人工覆盖与手动同步，Host `pricing` 适配固定的 models.dev HTTPS 来源，
-由组合根注入 Admin 的 `PricingSource` 端口。跨产品参考模型由 Provider 明确登记，Admin 将外部价目
-投影为已注册 Provider 的上游模型 ID；Store 负责来源层、人工层与审计的事务持久化。
+由组合根注入 Admin 的 `PricingSource` 端口。Host 解析来源的单价、上下文梯度与音频计价信息。
+Admin 按消费方 Provider 声明的参考模型、长上下文阈值和音频计价条件生成同步预览。
+Store 负责来源层、人工层与审计的事务持久化。
 同步不能覆盖人工项，更新仅修改选中的模型。HTTP 合同与价格边界见 [模型定价 API](api.md#模型定价)
 
 各 Provider 的私有 `billing` 模块按 `catalog` 与 `calculate` 分离价目和计算，模态专属逻辑按需拆分。

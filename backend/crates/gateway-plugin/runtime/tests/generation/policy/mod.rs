@@ -1065,6 +1065,66 @@ async fn middleware_next_and_lazy_body_mapping_use_one_real_rpc_call() {
 }
 
 #[tokio::test]
+async fn middleware_accepts_one_complete_sse_frame_per_mapped_output() {
+    for (replacement, single_frame) in [
+        ("data: first\r\ndata: second\r\n\r\n", true),
+        ("data: first\n\ndata: second\r\n\r\n", false),
+    ] {
+        let (cache, runtime) = setup(vec![InstanceFixture {
+            id: "sse-map",
+            configuration: serde_json::json!({
+                "middleware_map_body": true,
+                "middleware_mapped_body": replacement,
+            }),
+            bindings: vec![binding(
+                MIDDLEWARE_CONTRIBUTION,
+                "request",
+                0,
+                PluginFailurePolicy::Reject,
+            )],
+        }])
+        .await;
+        let generation = prepare(&runtime).await;
+        let plan = runtime
+            .execution_registry()
+            .middleware(&generation)
+            .unwrap();
+        let request = MiddlewareRequest::new("openai", middleware_headers(), Bytes::new());
+        let next = TransparencyNext {
+            status: 200,
+            expected: request.clone(),
+            headers: vec![],
+            frames: VecDeque::from([MiddlewareFrame::new(
+                Bytes::from_static(b"data: original\n\n"),
+                MiddlewareFraming::SseEvent,
+                true,
+            )]),
+        };
+        let response = plan
+            .handle(
+                middleware_context(ClientTransport::HttpSse),
+                request,
+                next.into_next(),
+            )
+            .await
+            .unwrap();
+        let mut body = response.into_parts().3;
+        let frame = body.next_frame().await;
+        if single_frame {
+            let frame = frame.unwrap().unwrap();
+            assert!(frame.transformed() && frame.terminal());
+            assert_eq!(frame.bytes().as_ref(), replacement.as_bytes());
+        } else {
+            assert!(matches!(frame, Err(MiddlewareError::InvalidState)));
+        }
+        body.close().await;
+        drop(plan);
+        drop(generation);
+        super::wait_until_empty(cache.path()).await;
+    }
+}
+
+#[tokio::test]
 async fn middleware_classifies_real_rpc_output_after_a_terminal_frame() {
     for (id, extra_chunk, terminal_error) in [
         ("middleware-terminal-chunk", true, false),

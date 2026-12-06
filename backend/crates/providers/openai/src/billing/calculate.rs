@@ -12,7 +12,6 @@ use super::catalog::{
     normalize_model_name, pricing_model_name,
 };
 
-const LONG_CONTEXT_THRESHOLD: u64 = 272_000;
 const WEB_SEARCH_CALL_TICKS: u128 = 100_000_000;
 const WEB_SEARCH_PREVIEW_NON_REASONING_CALL_TICKS: u128 = 250_000_000;
 const FILE_SEARCH_CALL_TICKS: u128 = 25_000_000;
@@ -120,7 +119,7 @@ pub(crate) fn openai_billing_breakdown(
         model_pricing(model),
         usage,
         service_tier,
-        usage.input_tokens > LONG_CONTEXT_THRESHOLD,
+        usage.input_tokens > super::LONG_CONTEXT_THRESHOLD,
         None,
     )
 }
@@ -137,7 +136,7 @@ pub(crate) fn openai_billing_breakdown_with_override(
         model_pricing(model),
         usage,
         service_tier,
-        usage.input_tokens > LONG_CONTEXT_THRESHOLD,
+        usage.input_tokens > super::LONG_CONTEXT_THRESHOLD,
         pricing,
     )
 }

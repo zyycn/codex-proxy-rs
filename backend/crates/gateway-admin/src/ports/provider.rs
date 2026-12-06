@@ -216,7 +216,7 @@ pub trait ProviderAdmin: Send + Sync {
 
     /// 外部参考价到本 Provider 上游模型的对应关系，与内置价共用登记
     fn pricing_source(&self) -> crate::ports::pricing::PricingCatalogSource {
-        crate::ports::pricing::PricingCatalogSource::Direct
+        crate::ports::pricing::PricingCatalogSource::Direct(Default::default())
     }
 
     fn evaluate_usage_pricing(

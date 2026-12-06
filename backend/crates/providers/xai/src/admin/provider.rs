@@ -334,6 +334,14 @@ impl ProviderAdmin for XaiAdminProvider {
         crate::billing::SUPPORTED_PRICING_BANDS
     }
 
+    fn pricing_source(&self) -> gateway_admin::ports::pricing::PricingCatalogSource {
+        use gateway_admin::ports::pricing::{PricingCatalogSource, PricingSourcePolicy};
+        PricingCatalogSource::Direct(PricingSourcePolicy {
+            long_context_tokens: Some(crate::billing::LONG_CONTEXT_THRESHOLD),
+            text_only_input: false,
+        })
+    }
+
     fn pricing_catalog(&self) -> gateway_admin::model::pricing::ProviderPricingCatalog {
         crate::billing::pricing_catalog()
     }

@@ -865,16 +865,18 @@ mod actions {
     }
 
     #[test]
-    fn oauth_complete_rejects_unknown_fields() {
-        let flow_id = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([7_u8; 32]);
+    fn oauth_complete_accepts_provider_issued_flow_ids_and_rejects_unknown_fields() {
+        let flow_id = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([0xff; 32]);
         let mut payload = json!({
-            "provider": "openai",
             "flowId": flow_id,
             "callbackUrl": "http://localhost/callback?code=ok"
         });
-        let request: CompleteAccountAuthorizationRequest =
-            serde_json::from_value(payload.clone()).expect("decode OAuth completion");
-        assert!(request.validate().is_ok());
+        for provider in ["openai", "xai", "antigravity"] {
+            payload["provider"] = json!(provider);
+            let request: CompleteAccountAuthorizationRequest =
+                serde_json::from_value(payload.clone()).expect("decode OAuth completion");
+            request.validate().expect(provider);
+        }
         payload["unknownField"] = json!(true);
         assert!(serde_json::from_value::<CompleteAccountAuthorizationRequest>(payload).is_err());
     }

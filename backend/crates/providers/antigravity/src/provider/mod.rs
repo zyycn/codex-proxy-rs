@@ -76,7 +76,7 @@ impl AntigravityProvider {
 #[async_trait]
 impl Provider for AntigravityProvider {
     fn is_direct_account(&self, authentication_kind: &str) -> bool {
-        authentication_kind == "oauth"
+        crate::credential::Authentication::is_direct_account_kind(authentication_kind)
     }
 
     fn default_request_profile(

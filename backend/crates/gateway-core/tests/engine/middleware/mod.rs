@@ -266,7 +266,10 @@ fn capability_declaration_preserves_original_semantics_and_recomputes_upstream_n
 
     // 后续普通正文修改也不能删掉未承担的原始语义，或藏起实际新增的需求
     converted.as_object_mut().unwrap().remove("tools");
-    converted["input"] = json!([{"type":"input_image","image_url":"synthetic"}]);
+    converted["input"] = json!([{
+        "role": "user",
+        "content": [{"type": "input_image", "image_url": "https://example.com/image.png"}]
+    }]);
     let request = request
         .replace_parts(
             "openai".into(),

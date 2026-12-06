@@ -909,6 +909,9 @@ async fn peer_model_facts_keep_membership_quota_and_revision_separate() {
         .await
         .unwrap();
     assert!(stale[&account.id].models["fixture-model"].is_none());
+    let mut relay = account.clone();
+    relay.authentication_kind = "api_key".into();
+    assert!(f.quota.peer_model_facts(&[relay]).await.unwrap().is_empty());
     let mut changed = account;
     changed.credential_revision = gateway_admin::model::Revision::new(2).unwrap();
     assert!(

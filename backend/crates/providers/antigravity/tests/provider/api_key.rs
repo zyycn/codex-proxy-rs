@@ -161,6 +161,10 @@ async fn native_count_keeps_generate_content_envelope_without_oauth_prompt() {
 
 #[tokio::test]
 async fn model_pages_preserve_native_metadata_and_filter_operation_support() {
+    use gateway_core::{
+        routing::{ConfigRevision, ProviderModel, PublicModelId, RuntimeSnapshot},
+        settings::SettingsValues,
+    };
     let upstream = MockServer::start().await;
     Mock::given(method("GET")).and(path("/antigravity/v1beta/models"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"models":[
@@ -170,7 +174,7 @@ async fn model_pages_preserve_native_metadata_and_filter_operation_support() {
     Mock::given(method("GET")).and(path("/antigravity/v1beta/models")).and(query_param("pageToken","page-two"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"models":[{"name":"models/count-only","supportedGenerationMethods":["countTokens"]}]})))
         .expect(1).with_priority(1).mount(&upstream).await;
-    let fixture = Fixture::new(&upstream.uri());
+    let fixture = Fixture::with_two_accounts(&upstream.uri());
     fixture
         .store
         .use_api_key(&format!("{}/antigravity/v1beta", upstream.uri()));
@@ -214,11 +218,53 @@ async fn model_pages_preserve_native_metadata_and_filter_operation_support() {
     let value: Value = serde_json::from_slice(payload.body()).unwrap();
     assert_eq!(value["custom"], json!({"keep":true}));
     assert_eq!(value["outputTokenLimit"], 8192);
+    let model = PublicModelId::new("fixture-model").unwrap();
+    let generate = request(false);
+    let count = count_request(json!({"contents":[]}));
+    let kind = generate.candidate().provider();
+    let snapshot = RuntimeSnapshot::new(
+        ConfigRevision::new(1).unwrap(),
+        SettingsValues::new(1, "smart", Default::default(), None, None),
+        vec![kind.clone()],
+        fixture
+            .provider
+            .query_model_capabilities()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|entry| {
+                ProviderModel::new(
+                    kind.clone(),
+                    entry.upstream_model().clone(),
+                    entry.capabilities().clone(),
+                )
+            })
+            .collect(),
+        vec![],
+    )
+    .unwrap();
+    // API Key 的目录只声明生成，另一个 OAuth 账号的计数能力应限于获授权的范围
+    for (scope, can_count) in [
+        (generate.candidate().account_scope().clone(), false),
+        (fixture.store.account_scope(), true),
+    ] {
+        assert!(
+            snapshot
+                .public_models_for_operation(&scope, generate.operation())
+                .contains(&model)
+        );
+        assert_eq!(
+            snapshot
+                .public_models_for_operation(&scope, count.operation())
+                .contains(&model),
+            can_count
+        );
+    }
     let error = fixture
         .provider
         .clone()
         .execute(
-            count_request(json!({"contents":[]})),
+            count,
             context(
                 OpaqueProviderData::new(Default::default()),
                 CancellationToken::new(),

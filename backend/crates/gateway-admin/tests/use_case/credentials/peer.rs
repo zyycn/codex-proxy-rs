@@ -26,17 +26,16 @@ use super::super::{
 async fn imported_peer_accounts_should_start_observation_without_waiting_for_network() {
     let events = events();
     let provider = FakeProviderAdmin::new("openai", events.clone());
-    provider.set_import_account_ids(&["acct_disabled", "acct_first", "acct_second"]);
-    let mut first = account_record("openai");
-    first.id = "acct_first".into();
-    first.authentication_kind = "api_key".into();
-    let mut second = first.clone();
-    second.id = "acct_second".into();
-    let store = FakeAccountStore::with_account(first.clone(), events);
-    let mut disabled = first.clone();
+    provider.set_import_accounts(&[
+        ("acct_disabled", "api_key"),
+        ("acct_first", "api_key"),
+        ("acct_second", "api_key"),
+    ]);
+    let mut disabled = account_record("openai");
     disabled.id = "acct_disabled".into();
+    disabled.authentication_kind = "api_key".into();
     disabled.enabled = false;
-    store.set_accounts(vec![disabled, first, second]);
+    let store = FakeAccountStore::with_account(disabled, events);
     let peer = Arc::new(PendingPeer::default());
     let services = AdminHarness::new()
         .provider(provider.clone())
@@ -75,39 +74,61 @@ async fn imported_peer_accounts_should_start_observation_without_waiting_for_net
 }
 
 #[tokio::test]
-async fn disabled_native_account_should_observe_quota_when_peer_service_is_available() {
-    let events = events();
-    let provider = FakeProviderAdmin::new("openai", events.clone());
-    provider.set_import_account_ids(&["acct_test"]);
-    let mut account = account_record("openai");
-    account.enabled = false;
-    let store = FakeAccountStore::with_account(account, events);
-    let peer = Arc::new(PendingPeer::default());
-    let services = AdminHarness::new()
-        .provider(provider.clone())
-        .accounts(store)
-        .upstream_info(peer.clone())
-        .build()
-        .await;
-
-    services
-        .credentials()
-        .for_provider(&ProviderKind::new("openai").unwrap())
-        .unwrap()
-        .import_document(ImportCredentials {
-            outbound_proxy_id: None,
-            settings: None,
-            context: context("import-native"),
-            document: document(),
-        })
-        .await
-        .expect("native import");
-    provider.wait_for_quota_requests(1).await;
-    assert!(peer.requests.lock().unwrap().is_empty());
-    assert_eq!(
-        provider.quota_requests()[0].account_id.as_str(),
-        "acct_test"
-    );
+async fn native_import_observes_only_capable_accounts_owned_by_the_provider() {
+    for (kind, has_peer_service) in [
+        ("xai", true),
+        ("xai", false),
+        ("antigravity", true),
+        ("antigravity", false),
+        ("openai", true),
+        ("openai", false),
+    ] {
+        let events = events();
+        let provider = FakeProviderAdmin::new(kind, events.clone());
+        provider.set_import_accounts(&[
+            ("acct_api_key", "api_key"),
+            ("acct_other_provider", "oauth"),
+            ("acct_oauth", "oauth"),
+        ]);
+        let mut other = account_record("other");
+        other.id = "acct_other_provider".into();
+        let mut oauth = account_record(kind);
+        oauth.id = "acct_oauth".into();
+        oauth.enabled = false;
+        let store = FakeAccountStore::new(kind, events);
+        store.set_accounts(vec![other, oauth]);
+        let peer = Arc::new(PendingPeer::default());
+        peer.gate.add_permits(1);
+        let mut harness = AdminHarness::new()
+            .provider(provider.clone())
+            .accounts(store);
+        if has_peer_service {
+            harness = harness.upstream_info(peer.clone());
+        }
+        let services = harness.build().await;
+        services
+            .credentials()
+            .for_provider(&ProviderKind::new(kind).unwrap())
+            .unwrap()
+            .import_document(ImportCredentials {
+                outbound_proxy_id: None,
+                settings: None,
+                context: context("import-native"),
+                document: document(),
+            })
+            .await
+            .expect("native import");
+        provider.wait_for_quota_requests(1).await;
+        let requests = provider.quota_requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].account_id.as_str(), "acct_oauth");
+        let peer_requests = peer.requests.lock().unwrap();
+        if kind == "openai" && has_peer_service {
+            assert_eq!(*peer_requests, ["acct_api_key"]);
+        } else {
+            assert!(peer_requests.is_empty());
+        }
+    }
 }
 
 struct PendingPeer {

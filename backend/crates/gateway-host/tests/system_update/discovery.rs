@@ -178,7 +178,11 @@ async fn api_cooldown_is_shared_and_summary_does_not_advertise_an_unverified_rel
         )
         .await;
         let limit = if status == 429 {
-            ResponseTemplate::new(status).insert_header("retry-after", "300")
+            let retry_at = chrono::Utc::now() + Duration::from_secs(300);
+            ResponseTemplate::new(status).insert_header(
+                "retry-after",
+                retry_at.format("%a, %d %b %Y %T GMT").to_string(),
+            )
         } else {
             let reset = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

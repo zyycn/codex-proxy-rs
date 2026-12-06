@@ -43,6 +43,7 @@ async fn xai_import_should_prepare_before_atomic_store_commit() {
             "provider.prepare_import",
             "store.commit_import",
             "provider.account_facts_changed",
+            "store.load_account_record",
             "provider.quota"
         ]
     );
@@ -65,7 +66,7 @@ async fn xai_import_should_prepare_before_atomic_store_commit() {
 async fn xai_import_should_refresh_quota_for_every_imported_account() {
     let events = events();
     let provider = FakeProviderAdmin::new("xai", events.clone());
-    provider.set_import_account_ids(&["acct_first", "acct_second"]);
+    provider.set_import_accounts(&[("acct_first", "oauth"), ("acct_second", "oauth")]);
     let store = FakeAccountStore::new("xai", events);
     let services = service(provider.clone(), store).await;
 
@@ -170,6 +171,7 @@ async fn xai_authorization_should_observe_quota_without_affecting_commit() {
                 "provider.complete_authorization",
                 "store.commit_authorization",
                 "provider.account_facts_changed",
+                "store.load_account_record",
                 "provider.quota",
             ]
         );

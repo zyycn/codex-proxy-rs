@@ -179,7 +179,7 @@ async fn catalog(
                 )
             }
         };
-        if generated.binary_search(&model).is_err() || !super::valid_segment(model.as_str()) {
+        if !super::valid_segment(model.as_str()) {
             continue;
         }
         let order = if let Some(menu) = &menu {
@@ -190,9 +190,15 @@ async fn catalog(
         } else {
             0
         };
-        let mut methods = vec!["generateContent", "streamGenerateContent"];
+        let mut methods = Vec::new();
+        if generated.binary_search(&model).is_ok() {
+            methods.extend(["generateContent", "streamGenerateContent"]);
+        }
         if counted.binary_search(&model).is_ok() {
             methods.push("countTokens");
+        }
+        if methods.is_empty() {
+            continue;
         }
         // Cloud Code 模型对象完整保留，只适配 AGY Gateway 发现端点的资源名与调用方法
         object.insert("name".into(), json!(format!("models/{}", model.as_str())));

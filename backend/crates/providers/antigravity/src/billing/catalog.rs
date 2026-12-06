@@ -7,7 +7,7 @@
 
 pub(crate) const SUPPORTED_PRICING_BANDS: &[&str] = &["standard", "long_standard", "image"];
 
-use gateway_admin::ports::pricing::PricingSourceModel;
+use gateway_admin::ports::pricing::{PricingSourceModel, PricingSourcePolicy};
 use gateway_core::metering::{ModelPriceOverride, TokenPriceOverride};
 use std::{collections::BTreeMap, sync::LazyLock};
 
@@ -207,6 +207,10 @@ pub(crate) fn source_models() -> BTreeMap<String, PricingSourceModel> {
                     PricingSourceModel {
                         provider: family.provider.to_owned(),
                         model: family.source.to_owned(),
+                        policy: PricingSourcePolicy {
+                            long_context_tokens: Some(super::LONG_CONTEXT_THRESHOLD),
+                            text_only_input: family.provider == "google",
+                        },
                     },
                 )
             })

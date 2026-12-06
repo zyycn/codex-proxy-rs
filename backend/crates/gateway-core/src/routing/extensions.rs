@@ -1,6 +1,6 @@
 //! 可发布能力集合的中立身份、静态目录与保活合同；不解释包格式、进程或管理配置
 
-use std::{fmt, sync::Arc};
+use std::{collections::HashMap, fmt, sync::Arc};
 
 use futures::future::BoxFuture;
 
@@ -51,12 +51,24 @@ pub trait ExtensionSetLease: Send + Sync {
 pub struct ExtensionSetReference {
     id: ExtensionSetId,
     lease: Arc<dyn ExtensionSetLease>,
+    alias_positions: Arc<HashMap<String, usize>>,
 }
 
 impl ExtensionSetReference {
     #[must_use]
     pub fn new(id: ExtensionSetId, lease: Arc<dyn ExtensionSetLease>) -> Self {
-        Self { id, lease }
+        // 同名别名以发布顺序中的首条为准，目录投影和请求查找共享这一结果
+        let mut alias_positions = HashMap::new();
+        for (position, alias) in lease.model_aliases().iter().enumerate() {
+            alias_positions
+                .entry(alias.id.as_str().to_owned())
+                .or_insert(position);
+        }
+        Self {
+            id,
+            lease,
+            alias_positions: Arc::new(alias_positions),
+        }
     }
     #[must_use]
     pub const fn id(&self) -> &ExtensionSetId {
@@ -74,6 +86,19 @@ impl ExtensionSetReference {
     #[must_use]
     pub fn model_aliases(&self) -> &[ContributedModelAlias] {
         self.lease.model_aliases()
+    }
+
+    pub(super) fn model_alias(&self, id: &str) -> Option<&ContributedModelAlias> {
+        self.alias_positions
+            .get(id)
+            .map(|&position| &self.model_aliases()[position])
+    }
+
+    pub(super) fn effective_model_aliases(&self) -> impl Iterator<Item = &ContributedModelAlias> {
+        let aliases = self.model_aliases();
+        self.alias_positions
+            .values()
+            .map(|&position| &aliases[position])
     }
 
     #[must_use]

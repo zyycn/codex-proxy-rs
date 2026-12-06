@@ -1125,7 +1125,11 @@ impl Peer {
                         .unwrap();
                     let read: MiddlewareBodyReadResult = serde_json::from_value(result).unwrap();
                     assert!(!read.eof && read.source_id != 0);
-                    source.push(b' ');
+                    if let Some(body) = self.configuration["middleware_mapped_body"].as_str() {
+                        source = body.as_bytes().to_vec();
+                    } else {
+                        source.push(b' ');
+                    }
                     let response = MiddlewareResponseHead {
                         response: Some(downstream.response),
                         protocol: None,

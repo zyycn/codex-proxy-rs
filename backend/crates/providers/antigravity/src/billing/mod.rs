@@ -3,6 +3,8 @@
 mod calculate;
 mod catalog;
 
+pub(crate) const LONG_CONTEXT_THRESHOLD: u64 = 200_000;
+
 pub(crate) use calculate::{
     calculate, effective_pricing, supports_pricing, supports_pricing_fields,
 };

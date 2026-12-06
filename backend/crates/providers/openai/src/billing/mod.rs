@@ -4,6 +4,8 @@ mod calculate;
 mod catalog;
 mod images;
 
+pub(crate) const LONG_CONTEXT_THRESHOLD: u64 = 272_000;
+
 pub(crate) use calculate::{
     OpenAiBillingUsage, WebSearchPricing, configured_token_billing_breakdown,
     normalize_service_tier, openai_billing_breakdown, openai_billing_breakdown_with_override,

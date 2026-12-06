@@ -72,6 +72,37 @@ fn package_paths_reject_platform_escapes_and_ambiguous_names() {
 }
 
 #[test]
+fn declared_files_share_one_portable_namespace_with_the_manifest() {
+    for path in [
+        "Plugin.JSON",
+        "Plugin.JSON/logo",
+        "BIN",
+        "BIN/Worker",
+        "Bin/Worker/icon",
+    ] {
+        let mut author = source_manifest();
+        author
+            .resources
+            .insert(path.to_owned(), "text/plain".into());
+        assert_eq!(author.validate(), Err(ManifestError::Invalid), "{path}");
+
+        let mut built = packaged_manifest();
+        built
+            .package
+            .as_mut()
+            .unwrap()
+            .files
+            .insert(path.to_owned(), "b".repeat(64));
+        assert_eq!(built.validate(), Err(ManifestError::Invalid), "{path}");
+    }
+    let mut author = source_manifest();
+    author
+        .resources
+        .insert("bin/worker-help".to_owned(), "text/plain".into());
+    assert!(author.validate().is_ok());
+}
+
+#[test]
 fn source_manifest_allows_missing_package_and_wildcard_engine() {
     let manifest = source_manifest();
     assert_eq!(manifest.plugin_id().unwrap(), "9acme.request-tags");

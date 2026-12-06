@@ -171,7 +171,15 @@ fn router_with_sharing(
     plaintext: &str,
 ) -> Router {
     let group = fixture.client_key.lock().unwrap().as_ref().unwrap().groups[0].clone();
-    let provider = ProviderKind::new("openai").unwrap();
+    let provider = fixture
+        .account
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .account
+        .provider_kind
+        .clone();
     let id = ClientApiKeyId::new("key-42").unwrap();
     let directory = Arc::new(RuntimeAccountDirectory::new(BTreeMap::from([(
         ProviderAccountId::new("acct_private_sentinel").unwrap(),
@@ -307,15 +315,12 @@ async fn peer_budget_reports_window_availability_and_actual_duration_without_an_
 #[tokio::test]
 async fn pool_plans_use_account_plan_fallback_independently_of_quota_sharing() {
     for share_quota in [true, false] {
-        let (fixture, app) = fixture(
-            ClientPeerSharing {
-                share_plans: true,
-                share_quota,
-                ..sharing()
-            },
-            RAW_KEY,
-        )
-        .await;
+        let sharing = ClientPeerSharing {
+            share_plans: true,
+            share_quota,
+            ..sharing()
+        };
+        let (fixture, app) = fixture(sharing, RAW_KEY).await;
         for (account_plan, quota_plan, expected) in [
             (None, Some("free"), Some("Free")),
             (Some("unknown"), Some("free"), Some("Free")),
@@ -365,6 +370,27 @@ async fn pool_plans_use_account_plan_fallback_independently_of_quota_sharing() {
                 account_plan,
             );
         }
+        {
+            let mut account = fixture.account.lock().unwrap();
+            let account = &mut account.as_mut().unwrap().account;
+            account.provider_kind = ProviderKind::new("antigravity").unwrap();
+            account.plan_type = Some("g1-pro-tier".into());
+        }
+        {
+            let mut quota = fixture.provider_quota.lock().unwrap();
+            let quota = quota.as_mut().unwrap();
+            quota.plan_type = Some("g1-pro-tier".into());
+            quota.plan_type_display = Some("Pro subscription".into());
+        }
+        let app = router_with_sharing(&fixture, sharing, RAW_KEY);
+        let response = query(&app, PATH, Some(RAW_KEY)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response_json(response).await;
+        assert_eq!(
+            body["pool"]["plans"],
+            json!([{ "name": "Pro subscription", "count": 1 }])
+        );
+        assert_eq!(body.get("quota").is_some(), share_quota);
     }
 }
 

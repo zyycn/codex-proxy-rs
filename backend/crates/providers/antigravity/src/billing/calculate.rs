@@ -20,7 +20,7 @@ pub(crate) fn calculate(
     };
     let input = usage.input_tokens?;
     let output = usage.output_tokens?;
-    let long = input > 200_000 && band("long_standard").is_some();
+    let long = input > super::LONG_CONTEXT_THRESHOLD && band("long_standard").is_some();
     let rates = band(if long { "long_standard" } else { "standard" })?;
     let image_rates = band("image");
     // 图片模型必须报告输出模态数量，避免把图片误按文本单价计费

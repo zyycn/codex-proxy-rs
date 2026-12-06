@@ -300,10 +300,8 @@ async fn cli_service_callback_uses_the_same_public_settings_and_plugin_chain() {
         async fn fetch(
             &self,
             _: &gateway_admin::ports::pricing::PricingSourceScope,
-        ) -> Result<
-            gateway_admin::model::pricing::PricingSyncPreview,
-            gateway_admin::model::AdminError,
-        > {
+        ) -> Result<gateway_admin::ports::pricing::ExternalPrices, gateway_admin::model::AdminError>
+        {
             unreachable!("reading settings does not fetch external pricing")
         }
     }

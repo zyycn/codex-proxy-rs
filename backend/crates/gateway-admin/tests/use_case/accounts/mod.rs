@@ -83,7 +83,7 @@ pub(super) struct FakeProviderAdmin {
     pending: Arc<Mutex<Option<PendingAuthorizationMutation>>>,
     retry_authorization_after_abort: Mutex<bool>,
     export_inputs: Mutex<Vec<ProviderExportCredentialInput>>,
-    import_account_ids: Mutex<Vec<String>>,
+    import_accounts: Mutex<Vec<(&'static str, &'static str)>>,
     quota_requests: Mutex<Vec<ProviderQuotaRequest>>,
     quota_started: tokio::sync::Notify,
     quota_gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
@@ -106,7 +106,12 @@ impl FakeProviderAdmin {
         Arc::new(Self {
             kind: ProviderKind::new(kind).expect("provider kind"),
             usage_lookback: Mutex::default(),
-            capabilities: Mutex::default(),
+            capabilities: Mutex::new(
+                gateway_admin::model::accounts::ProviderAccountCapabilities {
+                    quota_refresh: true,
+                    ..Default::default()
+                },
+            ),
             events,
             failure: Mutex::new(None),
             import_gate: Mutex::new(None),
@@ -114,7 +119,7 @@ impl FakeProviderAdmin {
             pending: Arc::new(Mutex::new(None)),
             retry_authorization_after_abort: Mutex::new(false),
             export_inputs: Mutex::new(Vec::new()),
-            import_account_ids: Mutex::new(vec!["acct_prepared".to_owned()]),
+            import_accounts: Mutex::new(vec![("acct_prepared", "oauth")]),
             quota_requests: Mutex::new(Vec::new()),
             quota_started: tokio::sync::Notify::new(),
             quota_gate: Mutex::new(None),
@@ -172,14 +177,11 @@ impl FakeProviderAdmin {
         *self.quota_failure.lock().expect("provider quota failure") = Some(kind);
     }
 
-    pub(super) fn set_import_account_ids(&self, account_ids: &[&str]) {
+    pub(super) fn set_import_accounts(&self, accounts: &[(&'static str, &'static str)]) {
         *self
-            .import_account_ids
+            .import_accounts
             .lock()
-            .expect("provider import account IDs") = account_ids
-            .iter()
-            .map(|account_id| (*account_id).to_owned())
-            .collect();
+            .expect("provider import accounts") = accounts.to_vec();
     }
 
     pub(super) fn quota_requests(&self) -> Vec<ProviderQuotaRequest> {
@@ -291,15 +293,20 @@ impl ProviderAdmin for FakeProviderAdmin {
     }
 
     fn peer_authentication_kinds(&self) -> &[&str] {
-        &["api_key"]
+        match self.kind.as_str() {
+            "openai" => &["api_key"],
+            _ => &[],
+        }
     }
 
     fn account_capabilities(
         &self,
         _account_id: &ProviderAccountId,
-        _authentication_kind: &str,
+        authentication_kind: &str,
     ) -> gateway_admin::model::accounts::ProviderAccountCapabilities {
-        *self.capabilities.lock().unwrap()
+        let mut capabilities = *self.capabilities.lock().unwrap();
+        capabilities.quota_refresh &= authentication_kind == "oauth";
+        capabilities
     }
     fn provider_kind(&self) -> &ProviderKind {
         &self.kind
@@ -400,17 +407,20 @@ impl ProviderAdmin for FakeProviderAdmin {
             gate.acquire().await.expect("import permit").forget();
         }
         self.require_available()?;
-        let account_ids = self
-            .import_account_ids
+        let accounts = self
+            .import_accounts
             .lock()
-            .expect("provider import account IDs")
+            .expect("provider import accounts")
             .clone();
         Ok(PreparedCredentialImport {
             provider_kind: self.kind.clone(),
-            credentials: account_ids
+            credentials: accounts
                 .into_iter()
-                .map(|account_id| {
-                    prepared_create_with_id(self.kind.clone(), &account_id, "prepared-import")
+                .map(|(account_id, authentication_kind)| {
+                    let mut credential =
+                        prepared_create_with_id(self.kind.clone(), account_id, "prepared-import");
+                    credential.authentication_kind = authentication_kind.into();
+                    credential
                 })
                 .collect(),
         })
@@ -643,6 +653,23 @@ pub(super) struct FakeAccountStore {
 }
 
 impl FakeAccountStore {
+    fn insert_new_credential(&self, credential: &PreparedCredentialCreate) {
+        let mut accounts = self.accounts.lock().unwrap();
+        if accounts
+            .iter()
+            .any(|a| a.id == credential.account_id.as_str())
+        {
+            return;
+        }
+        let mut account = account_record(credential.provider_kind.as_str());
+        account.id = credential.account_id.to_string();
+        account
+            .authentication_kind
+            .clone_from(&credential.authentication_kind);
+        account.enabled = credential.enabled;
+        accounts.push(account);
+    }
+
     pub(super) fn new(kind: &str, events: EventLog) -> Arc<Self> {
         Self::with_account(account_record(kind), events)
     }
@@ -997,6 +1024,9 @@ impl AccountStore for FakeAccountStore {
         self.record("store.commit_import");
         self.record_context(context);
         self.require_commit()?;
+        for credential in &command.prepared.credentials {
+            self.insert_new_credential(credential);
+        }
         Ok(CredentialImportResult {
             created_ids: command
                 .prepared
@@ -1037,6 +1067,7 @@ impl AccountStore for FakeAccountStore {
         self.require_commit()?;
         let (account_id, credential_revision, change) = match command.credential {
             AuthorizationCredentialCommit::Create(credential) => {
+                self.insert_new_credential(&credential);
                 (credential.account_id, None, CredentialChange::Created)
             }
             AuthorizationCredentialCommit::Reauthorize(credential) => (
@@ -1617,6 +1648,7 @@ async fn plugin_account_save_publishes_native_credential_change() {
             "store.commit_rotation",
             "provider.account_facts_changed",
             "snapshot.publish_committed",
+            "store.load_account_record",
             "provider.quota"
         ]
     );

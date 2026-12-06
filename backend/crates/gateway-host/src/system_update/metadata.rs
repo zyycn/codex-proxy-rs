@@ -160,7 +160,8 @@ impl Metadata {
         if !status.is_success() {
             let headers = response.headers();
             let header = |name: &str| headers.get(name).and_then(|h| h.to_str().ok());
-            let retry = header("retry-after").and_then(|s| s.parse::<u64>().ok());
+            let retry =
+                header("retry-after").and_then(gateway_protocol::http::parse_retry_after_seconds);
             let exhausted = header("x-ratelimit-remaining") == Some("0");
             if status == StatusCode::TOO_MANY_REQUESTS || status == StatusCode::FORBIDDEN {
                 let now = SystemTime::now()

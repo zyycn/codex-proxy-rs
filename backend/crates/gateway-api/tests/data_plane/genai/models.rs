@@ -2,6 +2,7 @@
 
 use super::*;
 use gateway_core::{
+    account::ProviderAccountId,
     operation::OperationKind,
     routing::{
         ConfigRevision, ModelCapabilities, ProviderKind, ProviderModel, RuntimeSnapshot,
@@ -10,18 +11,32 @@ use gateway_core::{
 };
 
 fn client() -> AuthenticatedClient {
+    use OperationKind::{CountTokens, Generate};
+
     let source = authenticated_client(KEY);
-    let caps = ModelCapabilities::new(
-        [OperationKind::Generate, OperationKind::CountTokens].into(),
-        None,
-    )
-    .with_generation_protocol(GENAI_PROTOCOL);
     let provider = ProviderKind::new("openai").unwrap();
-    let models = ["model-a", "model-b", "model-c", "unreachable/name"].map(|id| {
+    let allowed = ProviderAccountId::new("acct_api_test").unwrap();
+    let other = ProviderAccountId::new("acct_other").unwrap();
+    let models = [
+        ("model-a", &allowed, &allowed),
+        ("model-b", &allowed, &allowed),
+        ("model-c", &allowed, &allowed),
+        ("only-count", &other, &allowed),
+        ("only-generate", &allowed, &other),
+        ("private", &other, &other),
+        ("unreachable/name", &allowed, &allowed),
+    ]
+    .map(|(id, generate_account, count_account)| {
+        let operations = [
+            (Generate, [generate_account.clone()].into()),
+            (CountTokens, [count_account.clone()].into()),
+        ]
+        .into();
         ProviderModel::new(
             provider.clone(),
             UpstreamModelId::new(id).unwrap(),
-            caps.clone(),
+            ModelCapabilities::from_operation_accounts(operations, None)
+                .with_generation_protocol(GENAI_PROTOCOL),
         )
     });
     let snapshot = RuntimeSnapshot::new(
@@ -76,9 +91,27 @@ async fn list_pages_and_details_expose_only_supported_native_models() {
     .await;
     assert_eq!(
         second["models"],
-        json!([{"name":"models/model-c","displayName":"model-c","supportedGenerationMethods":["generateContent","streamGenerateContent","countTokens"]}])
+        json!([
+            {"name":"models/model-c","displayName":"model-c","supportedGenerationMethods":["generateContent","streamGenerateContent","countTokens"]},
+            {"name":"models/only-count","displayName":"only-count","supportedGenerationMethods":["countTokens"]}
+        ])
     );
-    assert!(second.get("nextPageToken").is_none());
+    let (_, detail) = query(&router, "/v1beta/models/only-count", true).await;
+    assert_eq!(detail, second["models"][1]);
+    let (_, third) = query(
+        &router,
+        &format!(
+            "/v1beta/models?pageSize=2&pageToken={}",
+            second["nextPageToken"].as_str().unwrap()
+        ),
+        true,
+    )
+    .await;
+    assert_eq!(
+        third["models"],
+        json!([{"name":"models/only-generate","displayName":"only-generate","supportedGenerationMethods":["generateContent","streamGenerateContent"]}])
+    );
+    assert!(third.get("nextPageToken").is_none());
     let (status, _) = query(
         &router,
         &format!("/v1beta/models?pageSize=1&pageToken={token}"),
@@ -146,10 +179,7 @@ async fn google_api_key_reads_the_same_authorized_catalog() {
 }
 
 fn agent_menu_client() -> AuthenticatedClient {
-    use gateway_core::{
-        account::ProviderAccountId,
-        routing::{AccountModelMetadata, AgentModelListing},
-    };
+    use gateway_core::routing::{AccountModelMetadata, AgentModelListing};
     use std::collections::BTreeMap;
     let source = super::super::authenticated_client_for_provider(KEY, "antigravity");
     let provider = ProviderKind::new("antigravity").unwrap();

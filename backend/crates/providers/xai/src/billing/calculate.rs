@@ -6,8 +6,6 @@ use gateway_core::metering::{
     Money,
 };
 
-const LONG_CONTEXT_THRESHOLD: u64 = 200_000;
-
 /// 按响应确认的实际档位计算 xAI Token 费用；未知档位不估算
 #[must_use]
 pub(crate) fn grok_billing_breakdown_with_tier(
@@ -43,7 +41,7 @@ pub(crate) fn grok_billing_breakdown_with_override(
         Some("priority") => ("priority", 2),
         Some(_) => return None,
     };
-    let long = input_tokens >= LONG_CONTEXT_THRESHOLD;
+    let long = input_tokens >= super::LONG_CONTEXT_THRESHOLD;
     let standard_band = if long { "long_standard" } else { "standard" };
     let fast_band = if long { "long_fast" } else { "fast" };
     let convert = |rates: &gateway_core::metering::TokenPriceOverride| TokenRates {

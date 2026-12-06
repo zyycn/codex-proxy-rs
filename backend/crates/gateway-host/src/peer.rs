@@ -1,6 +1,6 @@
 //! 互联请求复用账号出口和证书策略，重定向不会携带密钥跨站点转发
 
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use futures::StreamExt as _;
 use gateway_core::account::{ProviderAccount, UpstreamInfoFailure};
@@ -59,22 +59,8 @@ impl PeerTransport for HttpPeerTransport {
                 .headers()
                 .get(reqwest::header::RETRY_AFTER)
                 .and_then(|value| value.to_str().ok())
-                .and_then(|value| {
-                    value
-                        .parse::<u64>()
-                        .ok()
-                        .map(Duration::from_secs)
-                        .or_else(|| {
-                            chrono::DateTime::parse_from_rfc2822(value)
-                                .ok()
-                                .and_then(|time| {
-                                    SystemTime::from(time)
-                                        .duration_since(SystemTime::now())
-                                        .ok()
-                                })
-                        })
-                })
-                .map(|value| value.min(Duration::from_secs(24 * 60 * 60)));
+                .and_then(gateway_protocol::http::parse_retry_after_seconds)
+                .map(|seconds| Duration::from_secs(seconds.min(24 * 60 * 60)));
             let kind = match response.status().as_u16() {
                 401 => UpstreamInfoFailure::Unauthorized,
                 403 => forbidden_reason(response).await,

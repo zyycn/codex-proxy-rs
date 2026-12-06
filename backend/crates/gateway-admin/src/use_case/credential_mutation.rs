@@ -61,38 +61,39 @@ pub(super) fn observe_account_quotas(
             if !seen.insert(account_id.clone()) {
                 continue;
             }
+            let account = match accounts.load_account_record(&account_id).await {
+                Ok(Some(account)) if &account.provider_kind == provider.provider_kind() => account,
+                Ok(_) => continue,
+                Err(error) => {
+                    tracing::warn!(request_id, account_id = %account_id, error = %error, "quota observation account lookup failed");
+                    continue;
+                }
+            };
+            let can_refresh = if peer.is_some()
+                && provider.supports_peer_connection(&account.authentication_kind)
+            {
+                account.enabled
+            } else {
+                provider
+                    .account_capabilities(&account_id, &account.authentication_kind)
+                    .quota_refresh
+            };
+            if !can_refresh {
+                continue;
+            }
             let request = ProviderQuotaRequest {
                 account_id: account_id.clone(),
                 refresh: true,
                 rolling_usage: None,
             };
-            let result = if let Some(peer) = peer.as_deref() {
-                let account = match accounts.load_account_record(&account_id).await {
-                    Ok(Some(account)) => account,
-                    Ok(None) => continue,
-                    Err(error) => {
-                        tracing::warn!(request_id, account_id = %account_id, error = %error, "quota observation account lookup failed");
-                        continue;
-                    }
-                };
-                if &account.provider_kind != provider.provider_kind()
-                    || (!account.enabled
-                        && provider.supports_peer_connection(&account.authentication_kind))
-                {
-                    continue;
-                }
-                // 后台查询与手动刷新共用认证能力分派，互联协议由 Admin 解释
-                super::peer_link::upstream::read_quota(
-                    Some(peer),
-                    provider.as_ref(),
-                    &account,
-                    request,
-                )
-                .await
-            } else {
-                provider.quota(request).await
-            };
-            if let Err(error) = result {
+            if let Err(error) = super::peer_link::upstream::read_quota(
+                peer.as_deref(),
+                provider.as_ref(),
+                &account,
+                request,
+            )
+            .await
+            {
                 tracing::warn!(
                     request_id,
                     provider = %provider.provider_kind().as_str(),

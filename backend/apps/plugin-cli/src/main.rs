@@ -182,11 +182,7 @@ fn package(options: &Options) -> Result<PackageOutput, PackagerError> {
                 source.display()
             )));
         }
-        if sources.insert(package_path.clone(), source).is_some() {
-            return Err(PackagerError::Invalid(format!(
-                "plugin main and resource share package path {package_path}"
-            )));
-        }
+        sources.insert(package_path.clone(), source);
     }
     if used_maps.len() != resource_maps.len() {
         let unused = resource_maps
@@ -199,8 +195,6 @@ fn package(options: &Options) -> Result<PackageOutput, PackagerError> {
             unused.join(", ")
         )));
     }
-    reject_case_folded_paths(sources.keys())?;
-
     let mut files = BTreeMap::new();
     let mut source_bytes = 0u64;
     for (package_path, source) in sources {
@@ -299,20 +293,6 @@ fn resource_source(
     } else {
         Ok(project_directory.join(package_path))
     }
-}
-
-fn reject_case_folded_paths<'a>(
-    paths: impl IntoIterator<Item = &'a String>,
-) -> Result<(), PackagerError> {
-    let mut folded = BTreeSet::new();
-    for path in paths {
-        if !folded.insert(path.to_ascii_lowercase()) {
-            return Err(PackagerError::Invalid(format!(
-                "package path collides case-insensitively: {path}"
-            )));
-        }
-    }
-    Ok(())
 }
 
 fn write_archive(

@@ -110,11 +110,14 @@ impl CatalogService {
     pub(crate) async fn capabilities(
         &self,
     ) -> Result<Vec<ProviderModelCapabilities>, ProviderError> {
-        let mut members =
-            BTreeMap::<UpstreamModelId, BTreeMap<ProviderAccountId, AccountModelMetadata>>::new();
+        #[derive(Default)]
+        struct ModelAccounts {
+            metadata: BTreeMap<ProviderAccountId, AccountModelMetadata>,
+            operations: BTreeMap<OperationKind, BTreeSet<ProviderAccountId>>,
+        }
+        let mut members = BTreeMap::<UpstreamModelId, ModelAccounts>::new();
         let mut groups = BTreeMap::new();
         let mut search_models = BTreeMap::new();
-        let mut operations = BTreeMap::<UpstreamModelId, BTreeSet<OperationKind>>::new();
         for (accounts, catalog) in self.catalogs().await? {
             super::model_groups::collect(&mut groups, &catalog, &accounts);
             if let Some(search_model) = catalog
@@ -130,23 +133,29 @@ impl CatalogService {
             let discovery_order = catalog.discovery_order();
             for (key, model) in catalog.models {
                 let id = UpstreamModelId::new(key).map_err(|_| unsent(Kind::Protocol))?;
-                let methods = operations.entry(id.clone()).or_default();
-                if model.supports_method("generateContent") {
-                    methods.insert(OperationKind::Generate);
-                }
-                if model.supports_method("countTokens") {
-                    methods.insert(OperationKind::CountTokens);
+                let member = members.entry(id.clone()).or_default();
+                for (method, operation) in [
+                    ("generateContent", OperationKind::Generate),
+                    ("countTokens", OperationKind::CountTokens),
+                ] {
+                    if model.supports_method(method) {
+                        member
+                            .operations
+                            .entry(operation)
+                            .or_default()
+                            .extend(accounts.iter().map(|account| account.account_id.clone()));
+                    }
                 }
                 let metadata = account_metadata(&id, model, discovery_order.as_ref());
-                members.entry(id).or_default().extend(
+                member.metadata.extend(
                     accounts
                         .iter()
                         .map(|a| (a.account_id.clone(), metadata.clone())),
                 );
             }
         }
-        let capabilities = |operations| {
-            ModelCapabilities::new(operations, None)
+        let capabilities = |model: ModelCapabilities| {
+            model
                 .with_native_web_search_helper(
                     "gemini-3.1-flash-lite-preview",
                     search_models.clone(),
@@ -158,12 +167,15 @@ impl CatalogService {
                 .with_upstream_feature_validation()
         };
         let mut models = BTreeMap::new();
-        for (id, metadata) in members {
-            let accounts = metadata.keys().cloned().collect();
+        for (id, member) in members {
+            let accounts = member.metadata.keys().cloned().collect();
             let model = ProviderModelCapabilities::new(
                 id.clone(),
-                capabilities(operations.remove(&id).unwrap_or_default())
-                    .with_account_metadata(metadata),
+                capabilities(ModelCapabilities::from_operation_accounts(
+                    member.operations,
+                    None,
+                ))
+                .with_account_metadata(member.metadata),
             );
             models.insert(id, model.with_catalog_accounts(accounts));
         }
@@ -176,8 +188,11 @@ impl CatalogService {
                     .collect();
                 ProviderModelCapabilities::new(
                     id,
-                    capabilities([OperationKind::Generate, OperationKind::CountTokens].into())
-                        .with_reasoning_variants(variants),
+                    capabilities(ModelCapabilities::new(
+                        [OperationKind::Generate, OperationKind::CountTokens].into(),
+                        None,
+                    ))
+                    .with_reasoning_variants(variants),
                 )
                 .with_catalog_accounts(accounts)
             });

@@ -19,7 +19,6 @@ use gateway_admin::{
                 PluginInstance,
             },
         },
-        pricing::PricingSyncPreview,
         proxies::ProxyTestResult,
         system::{SystemOperationAccepted, SystemUpdateDetail, SystemUpdateStatus, SystemVersion},
     },
@@ -944,7 +943,7 @@ impl PricingSource for UnusedAdminRuntime {
     async fn fetch(
         &self,
         _: &gateway_admin::ports::pricing::PricingSourceScope,
-    ) -> Result<PricingSyncPreview, AdminError> {
+    ) -> Result<gateway_admin::ports::pricing::ExternalPrices, AdminError> {
         Err(AdminError::unavailable("unused pricing source"))
     }
 }

@@ -2,10 +2,10 @@
 
 use async_trait::async_trait;
 use gateway_admin::{
-    model::{AdminError, pricing::PricingSyncPreview},
-    ports::pricing::{PricingSource, PricingSourceScope},
+    model::AdminError,
+    ports::pricing::{ExternalModelPrice, ExternalPrices, PricingSource, PricingSourceScope},
 };
-use gateway_core::metering::{ModelPriceOverride, TokenPrice, TokenPriceOverride};
+use gateway_core::metering::{TokenPrice, TokenPriceOverride};
 use serde_json::Value;
 use std::{collections::BTreeMap, time::Duration};
 
@@ -16,7 +16,7 @@ pub struct ModelsDevPricing;
 
 #[async_trait]
 impl PricingSource for ModelsDevPricing {
-    async fn fetch(&self, scope: &PricingSourceScope) -> Result<PricingSyncPreview, AdminError> {
+    async fn fetch(&self, scope: &PricingSourceScope) -> Result<ExternalPrices, AdminError> {
         let client = gateway_egress::http_client(None)
             .map_err(|_| source_error())?
             .https_only(true)
@@ -51,12 +51,9 @@ fn source_error() -> AdminError {
 pub fn decode_catalog(
     body: &[u8],
     scope: &PricingSourceScope,
-) -> Result<PricingSyncPreview, AdminError> {
+) -> Result<ExternalPrices, AdminError> {
     let catalog: Value = serde_json::from_slice(body).map_err(|_| source_error())?;
-    let mut result = PricingSyncPreview {
-        prices: BTreeMap::new(),
-        skipped: Vec::new(),
-    };
+    let mut result = ExternalPrices::new();
     for provider in scope.vendors() {
         let Some(models) = catalog
             .get(provider)
@@ -76,66 +73,61 @@ pub fn decode_catalog(
             {
                 continue;
             }
-            match model_price(provider, value) {
-                Some(price) => {
-                    prices.insert(model.clone(), price);
-                }
-                None => result.skipped.push(format!("{provider}/{model}")),
-            }
+            prices.insert(model.clone(), model_price(value));
         }
         if !prices.is_empty() {
-            result.prices.insert(provider.to_owned(), prices);
+            result.insert(provider.to_owned(), prices);
         }
     }
-    if result.prices.is_empty() {
+    if !result
+        .values()
+        .any(|models| models.values().any(Option::is_some))
+    {
         return Err(source_error());
     }
     Ok(result)
 }
 
-fn model_price(provider: &str, model: &Value) -> Option<ModelPriceOverride> {
+fn model_price(model: &Value) -> Option<ExternalModelPrice> {
     let output = model.pointer("/modalities/output")?.as_array()?;
     if output.len() != 1 || output[0].as_str()? != "text" {
         return None;
     }
     let cost = model.get("cost")?;
-    // Google 参考价只含文本单价，消费方须跳过无法据此拆分计费的音频请求
-    if ["reasoning", "input_audio", "output_audio"]
-        .iter()
-        .any(|key| cost.get(key).is_some() && !(provider == "google" && *key == "input_audio"))
-    {
-        return None;
-    }
-    let long_context_threshold = if provider == "openai" {
-        272_000
-    } else {
-        200_000
-    };
-    let mut bands = BTreeMap::from([("standard".to_owned(), rates(cost)?)]);
-    if let Some(tiers) = cost.get("tiers") {
-        let tiers = tiers.as_array()?;
-        if tiers.len() > 1 {
-            return None;
-        }
-        if let Some(tier) = tiers.first() {
-            if tier.pointer("/tier/size")?.as_u64()? != long_context_threshold {
-                return None;
+    let long = if let Some(tiers) = cost.get("tiers") {
+        match tiers.as_array()?.as_slice() {
+            [] => None,
+            [tier] => {
+                let band = tier.get("tier")?;
+                // models.dev 把省略的类型定义为 context
+                if band.get("type").is_some_and(|kind| kind != "context") {
+                    return None;
+                }
+                Some((band.get("size")?.as_u64()?, tier))
             }
-            bands.insert("long_standard".to_owned(), rates(tier)?);
+            _ => return None,
         }
-    } else if let Some(long) = cost.get("context_over_200k") {
-        if long_context_threshold != 200_000 {
-            return None;
-        }
-        bands.insert("long_standard".to_owned(), rates(long)?);
-    }
-    Some(ModelPriceOverride {
-        multiplier_bps: 10_000,
-        bands,
+    } else {
+        cost.get("context_over_200k").map(|tier| (200_000, tier))
+    };
+    let mut has_audio_input_price = cost.get("input_audio").is_some();
+    let long_context = if let Some((threshold, tier)) = long {
+        has_audio_input_price |= tier.get("input_audio").is_some();
+        Some((threshold, rates(tier)?))
+    } else {
+        None
+    };
+    Some(ExternalModelPrice {
+        standard: rates(cost)?,
+        long_context,
+        has_audio_input_price,
     })
 }
 
 fn rates(cost: &Value) -> Option<TokenPriceOverride> {
+    if cost.get("reasoning").is_some() || cost.get("output_audio").is_some() {
+        return None;
+    }
     let price = |key: &str| -> Option<TokenPrice> {
         cost.get(key)?.as_number()?.to_string().try_into().ok()
     };

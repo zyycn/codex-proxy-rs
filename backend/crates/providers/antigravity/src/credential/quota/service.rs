@@ -3,7 +3,7 @@
 use super::document::Document;
 use crate::{
     credential::catalog::CatalogService,
-    credential::{CredentialService, oauth::error},
+    credential::{Authentication, CredentialService, oauth::error},
     transport::CloudCodeClient,
 };
 use futures::{StreamExt, stream};
@@ -60,7 +60,10 @@ impl QuotaService {
     > {
         let authorized: BTreeMap<_, _> = accounts
             .iter()
-            .filter(|a| a.provider_kind == self.kind && a.authentication_kind == "oauth")
+            .filter(|a| {
+                a.provider_kind == self.kind
+                    && Authentication::is_direct_account_kind(&a.authentication_kind)
+            })
             .map(|a| (a.id.as_str(), a))
             .collect();
         let ids = authorized

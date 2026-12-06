@@ -154,7 +154,7 @@ pub enum SupportLevel {
 /// Provider 实时模型目录中的能力事实；不落 PostgreSQL
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelCapabilities {
-    operations: BTreeSet<OperationKind>,
+    operations: BTreeMap<OperationKind, Option<BTreeSet<crate::account::ProviderAccountId>>>,
     features: BTreeMap<Feature, SupportLevel>,
     max_output_tokens: Option<u64>,
     upstream_validates_features: bool,
@@ -431,6 +431,32 @@ impl PublicModelProfile {
 impl ModelCapabilities {
     #[must_use]
     pub fn new(operations: BTreeSet<OperationKind>, max_output_tokens: Option<u64>) -> Self {
+        Self::from_operations(
+            operations.into_iter().map(|kind| (kind, None)).collect(),
+            max_output_tokens,
+        )
+    }
+
+    /// 按账号声明各操作的支持范围，未声明该操作的账号不贡献原生能力
+    #[must_use]
+    pub fn from_operation_accounts(
+        accounts: BTreeMap<OperationKind, BTreeSet<crate::account::ProviderAccountId>>,
+        max_output_tokens: Option<u64>,
+    ) -> Self {
+        Self::from_operations(
+            accounts
+                .into_iter()
+                .filter(|(_, accounts)| !accounts.is_empty())
+                .map(|(kind, accounts)| (kind, Some(accounts)))
+                .collect(),
+            max_output_tokens,
+        )
+    }
+
+    fn from_operations(
+        operations: BTreeMap<OperationKind, Option<BTreeSet<crate::account::ProviderAccountId>>>,
+        max_output_tokens: Option<u64>,
+    ) -> Self {
         Self {
             operations,
             features: BTreeMap::new(),
@@ -530,8 +556,15 @@ impl ModelCapabilities {
         self
     }
 
+    fn operation_accounts(
+        &self,
+        kind: OperationKind,
+    ) -> Option<&BTreeSet<crate::account::ProviderAccountId>> {
+        self.operations.get(&kind).and_then(Option::as_ref)
+    }
+
     pub(crate) fn supports_generation_protocol(&self, protocol: &str) -> bool {
-        self.operations.contains(&OperationKind::Generate)
+        self.operations.contains_key(&OperationKind::Generate)
             && (self.native_generation_protocols.is_empty()
                 || self.native_generation_protocols.contains(protocol)
                 || self.translated_generation_protocols.contains(protocol))
@@ -571,7 +604,7 @@ impl ModelCapabilities {
         &self,
         requirements: &CapabilityRequirements,
     ) -> Option<BTreeSet<Feature>> {
-        if !self.operations.contains(&requirements.operation())
+        if !self.operations.contains_key(&requirements.operation())
             || requirements
                 .requested_output_tokens()
                 .is_some_and(|requested| {

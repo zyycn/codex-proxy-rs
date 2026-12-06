@@ -38,6 +38,10 @@ pub(crate) enum Authentication {
 }
 
 impl Authentication {
+    pub(crate) fn is_direct_account_kind(kind: &str) -> bool {
+        kind == "oauth"
+    }
+
     pub(crate) fn token(&self) -> &str {
         match self {
             Self::OAuth(material) => &material.access_token,

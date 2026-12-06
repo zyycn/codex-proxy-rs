@@ -3,6 +3,8 @@
 mod calculate;
 mod catalog;
 
+pub(crate) const LONG_CONTEXT_THRESHOLD: u64 = 200_000;
+
 pub(crate) use calculate::{
     grok_billing_breakdown_with_override, grok_billing_breakdown_with_tier,
 };
