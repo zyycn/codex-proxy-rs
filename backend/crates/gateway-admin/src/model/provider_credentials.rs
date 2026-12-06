@@ -1314,6 +1314,13 @@ pub struct ProviderExport {
     pub document: ProviderDocument,
 }
 
+/// 判断账号能否导出凭据所需的公开事实
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CredentialExportScope {
+    pub provider_kind: ProviderKind,
+    pub authentication_kind: String,
+}
+
 /// Store 为 Provider 导出序列化准备的最小输入；material 对公共层保持不透明
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProviderExportCredentialInput {

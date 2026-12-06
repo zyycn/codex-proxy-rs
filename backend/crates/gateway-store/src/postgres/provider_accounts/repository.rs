@@ -99,6 +99,22 @@ impl PgProviderAccountRepository {
         self
     }
 
+    pub(super) async fn load_export_records(
+        &self,
+        provider_kind: &str,
+        ids: &[String],
+        authentication_kinds: Option<&[&str]>,
+    ) -> StoreResult<Vec<ProviderAccountRecord>> {
+        let rows = sqlx::query(ACCOUNT_SELECT_BY_IDS)
+            .bind(ids)
+            .bind(provider_kind)
+            .bind(authentication_kinds)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|source| postgres_unavailable("export provider accounts", source))?;
+        rows.into_iter().map(account_record_from_row).collect()
+    }
+
     pub(super) async fn list_provider_account_summaries(
         &self,
         provider_kind: Option<&str>,
@@ -453,33 +469,15 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
     ) -> StoreResult<Vec<ProviderAccountRecord>> {
         scope.validate()?;
         validate_admin_account_ids(&account_ids)?;
-        let rows = sqlx::query(ACCOUNT_SELECT_BY_IDS)
-            .bind(&account_ids)
-            .bind(&scope.provider_kind)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|source| postgres_unavailable("export provider accounts", source))?;
-        let records = rows
-            .into_iter()
-            .map(account_record_from_row)
-            .collect::<StoreResult<Vec<_>>>()?;
+        let records = self
+            .load_export_records(&scope.provider_kind, &account_ids, None)
+            .await?;
         if records.len() != account_ids.len() {
             return Err(invalid(
                 "one or more exported accounts are missing or outside the Provider scope",
             ));
         }
-        let by_id = records
-            .into_iter()
-            .map(|record| (record.summary.id.clone(), record))
-            .collect::<std::collections::HashMap<_, _>>();
-        account_ids
-            .into_iter()
-            .map(|id| {
-                by_id.get(&id).cloned().ok_or_else(|| {
-                    invalid("one or more exported accounts are missing after loading")
-                })
-            })
-            .collect()
+        Ok(records)
     }
 
     async fn import_provider_accounts(

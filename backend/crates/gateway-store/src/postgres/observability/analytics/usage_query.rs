@@ -54,7 +54,14 @@ pub(crate) async fn declare_usage_statistics(
                 continue;
             }
             let (key, model, provider, account) = summary_columns(collection);
-            let group = group_expression(request.group_by, key, model, "null::text", false);
+            // 汇总以空串保存缺失维度，仅分组输出还原 NULL，筛选直接使用维度索引
+            let group = group_expression(
+                request.group_by,
+                &format!("nullif({key},'')"),
+                &format!("nullif({model},'')"),
+                "null::text",
+                false,
+            );
             query.push(format!(" union all select names.name,a.counts,a.costs from {table} a cross join lateral (values ({group}),('null')) names(name) where a.collection="))
                 .push_bind(collection).push(" and a.schema_version=").push_bind(SCHEMA_VERSION)
                 .push(" and a.histogram_version=").push_bind(HISTOGRAM_VERSION);
@@ -67,8 +74,9 @@ pub(crate) async fn declare_usage_statistics(
             ] {
                 if let Some(value) = value {
                     query
-                        .push(format!(" and {column}="))
-                        .push_bind(value.clone());
+                        .push(format!(" and {column}=nullif("))
+                        .push_bind(value.clone())
+                        .push(",'')");
                 }
             }
         }
@@ -208,28 +216,23 @@ fn collection(query: &QueryUsageStatistics) -> Option<&'static str> {
 
 fn summary_columns(collection: &str) -> (&'static str, &'static str, &'static str, &'static str) {
     match collection {
-        "key" => (
-            "nullif(a.dimensions[1],'')",
-            "null::text",
-            "null::text",
-            "null::text",
-        ),
+        "key" => ("a.dimensions[1]", "null::text", "null::text", "null::text"),
         "key_model" => (
-            "nullif(a.dimensions[1],'')",
-            "nullif(a.dimensions[4],'')",
-            "nullif(a.dimensions[2],'')",
+            "a.dimensions[1]",
+            "a.dimensions[4]",
+            "a.dimensions[2]",
             "null::text",
         ),
         "account_model" => (
             "null::text",
-            "nullif(a.dimensions[4],'')",
-            "nullif(a.dimensions[2],'')",
-            "nullif(a.dimensions[1],'')",
+            "a.dimensions[4]",
+            "a.dimensions[2]",
+            "a.dimensions[1]",
         ),
         _ => (
             "null::text",
-            "nullif(a.dimensions[3],'')",
-            "nullif(a.dimensions[1],'')",
+            "a.dimensions[3]",
+            "a.dimensions[1]",
             "null::text",
         ),
     }

@@ -58,12 +58,14 @@ impl UsageDataStore for PgUsageDataStore {
                 |mut connection| async move {
                     let mut tx = begin(&mut connection).await?;
                     let mut changed_ids = Vec::with_capacity(command.changes.len());
+                    let mut events = Vec::with_capacity(command.changes.len());
                     for (change, event) in command.changes {
                         if records::write(&mut tx, &change).await? {
                             changed_ids.push(change.id().to_owned());
                         }
-                        audit(&mut tx, event).await?;
+                        events.push(super::unversioned_audit_event(event));
                     }
+                    audit(&mut tx, &events).await?;
                     tx.commit().await.map_err(db_error)?;
                     Ok(UsageWriteResult { changed_ids })
                 },
@@ -91,18 +93,24 @@ impl UsageDataStore for PgUsageDataStore {
         &self,
         command: StoredAggregateWrite,
     ) -> UsageDataResult<UsageAggregateWriteResult> {
-        self.budget.run(&self.pool, "write usage aggregates", |mut connection| async move {
-            let mut tx = begin(&mut connection).await?;
-            let mut changed=Vec::with_capacity(command.changes.len());
-            for (change,event) in command.changes {
-                changed.push(aggregates::write(&mut tx,change).await?);
-                audit(&mut tx,event).await?;
-            }
-            // 沿用现有统计发布代次，让读缓存能观察到直接维护的聚合值
-            sqlx::query("update request_analytics_build_state set generation=generation+1,updated_at=clock_timestamp() where singleton").execute(&mut *tx).await.map_err(db_error)?;
-            tx.commit().await.map_err(db_error)?;
-            Ok(UsageAggregateWriteResult { changed })
-        }).await.map_err(public_error)
+        self.budget
+            .run(&self.pool, "write usage aggregates", |mut connection| async move {
+                let mut tx = begin(&mut connection).await?;
+                let mut changed = Vec::with_capacity(command.changes.len());
+                let mut events = Vec::with_capacity(command.changes.len());
+                for (change, event) in command.changes {
+                    changed.push(aggregates::write(&mut tx, change).await?);
+                    events.push(super::unversioned_audit_event(event));
+                }
+                audit(&mut tx, &events).await?;
+                // 沿用现有统计发布代次，让读缓存能观察到直接维护的聚合值
+                sqlx::query("update request_analytics_build_state set generation=generation+1,updated_at=clock_timestamp() where singleton")
+                    .execute(&mut *tx).await.map_err(db_error)?;
+                tx.commit().await.map_err(db_error)?;
+                Ok(UsageAggregateWriteResult { changed })
+            })
+            .await
+            .map_err(public_error)
     }
 }
 
@@ -158,24 +166,10 @@ fn public_error(error: StoreError) -> UsageDataError {
 }
 async fn audit(
     tx: &mut Transaction<'_, Postgres>,
-    event: gateway_admin::model::auth::AdminAuditEvent,
+    events: &[super::AdminAuditEvent],
 ) -> StoreResult<()> {
-    super::append_admin_audit_event_in_transaction(
-        tx,
-        super::AdminAuditEvent {
-            id: event.id,
-            actor_kind: event.actor_kind.into(),
-            actor_admin_user_id: event.actor_admin_user_id,
-            actor_ref: event.actor_ref,
-            admin_request_id: event.request_id,
-            action: event.action,
-            entity_kind: event.entity_kind,
-            entity_ref: event.entity_ref,
-            config_revision: None,
-            changed_fields: event.changed_fields,
-            created_at: event.occurred_at,
-        },
-        None,
-    )
-    .await
+    for batch in events.chunks(USAGE_DATA_MAX_TARGETS) {
+        super::insert_admin_audit_events(&mut **tx, batch).await?;
+    }
+    Ok(())
 }

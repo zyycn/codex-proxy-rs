@@ -1841,29 +1841,31 @@ async fn load_client_key_memberships(
         "with requested_keys(key_id) as (
            select unnest($1::text[])
          ),
-         global_providers as (
-           select coalesce(array_agg(distinct provider_kind order by provider_kind), '{}')
-                    as provider_kinds
-             from provider_accounts
+         bindings as (
+           select b.client_api_key_id, b.account_group_id
+             from client_api_key_groups b
+            where b.client_api_key_id = any($1::text[])
+         ),
+         group_providers as (
+           select m.account_group_id,
+                  array_agg(distinct a.provider_kind order by a.provider_kind) as provider_kinds
+             from (select distinct account_group_id from bindings) b
+             join account_groups g on g.id = b.account_group_id and g.enabled
+             join account_group_accounts m on m.account_group_id = g.id
+             join provider_accounts a on a.id = m.provider_account_id
+            group by m.account_group_id
          )
          select requested_keys.key_id,
                 groups.id as group_id, groups.name as group_name, groups.color as group_color,
                 groups.enabled as group_enabled,
-                global_providers.provider_kinds as global_provider_kinds,
-                coalesce(array_agg(distinct accounts.provider_kind order by accounts.provider_kind)
-                  filter (where accounts.provider_kind is not null), '{}')
-                  as group_provider_kinds
+                case when groups.id is null then
+                    (select coalesce(array_agg(distinct provider_kind order by provider_kind), '{}')
+                       from provider_accounts)
+                  else coalesce(group_providers.provider_kinds, '{}') end as provider_kinds
            from requested_keys
-           cross join global_providers
-           left join client_api_key_groups bindings
-             on bindings.client_api_key_id = requested_keys.key_id
+           left join bindings on bindings.client_api_key_id = requested_keys.key_id
            left join account_groups groups on groups.id = bindings.account_group_id
-           left join account_group_accounts memberships
-             on memberships.account_group_id = groups.id and groups.enabled
-           left join provider_accounts accounts
-             on accounts.id = memberships.provider_account_id
-          group by requested_keys.key_id, global_providers.provider_kinds,
-                   groups.id, groups.name, groups.color, groups.enabled
+           left join group_providers on group_providers.account_group_id = groups.id
           order by requested_keys.key_id, groups.id",
     )
     .bind(ids)
@@ -1896,20 +1898,13 @@ async fn load_client_key_memberships(
                         invalid("invalid client API key group state").with_source(source)
                     })?,
                 });
-            providers.entry(key_id).or_default().extend(
-                row.try_get::<Vec<String>, _>("group_provider_kinds")
-                    .map_err(|source| {
-                        invalid("invalid client API key provider kinds").with_source(source)
-                    })?,
-            );
-        } else {
-            providers.entry(key_id).or_default().extend(
-                row.try_get::<Vec<String>, _>("global_provider_kinds")
-                    .map_err(|source| {
-                        invalid("invalid global provider kinds").with_source(source)
-                    })?,
-            );
         }
+        providers.entry(key_id).or_default().extend(
+            row.try_get::<Vec<String>, _>("provider_kinds")
+                .map_err(|source| {
+                    invalid("invalid client API key provider kinds").with_source(source)
+                })?,
+        );
     }
     for record in records {
         record.groups = groups.remove(&record.id).unwrap_or_default();

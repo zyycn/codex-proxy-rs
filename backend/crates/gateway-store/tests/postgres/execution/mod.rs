@@ -1059,7 +1059,7 @@ async fn successful_replay_recovers_only_the_incomplete_request_that_required_it
     let affinity_hash = "a".repeat(64);
     let replay_at = Utc::now() - Duration::seconds(1);
     for (id, seconds_before_replay, reason) in [
-        ("req_rotated", 11, Some("account_rotated")),
+        ("req_rotated", 30, Some("account_rotated")),
         ("req_overloaded", 4, None),
     ] {
         let completed_at = replay_at - Duration::seconds(seconds_before_replay);
@@ -1117,8 +1117,9 @@ async fn successful_http_downgrade_should_mark_pending_websocket_failures_recove
         return;
     };
     let affinity_hash = "d".repeat(64);
-    let first_failure_at = Utc::now() - Duration::seconds(8);
-    let second_failure_at = first_failure_at + Duration::seconds(1);
+    let recovery_started_at = Utc::now() - Duration::seconds(4);
+    let first_failure_at = recovery_started_at - Duration::seconds(30);
+    let second_failure_at = recovery_started_at;
     seed_websocket_transport_failure(
         &database.pool,
         "req_websocket_failed_first",
@@ -1149,7 +1150,6 @@ async fn successful_http_downgrade_should_mark_pending_websocket_failures_recove
     .await
     .expect("mark control failure delivered downstream");
 
-    let recovery_started_at = first_failure_at + Duration::seconds(4);
     seed_transport_recovery_request(
         &database.pool,
         "req_http_fallback_succeeded",
@@ -1188,7 +1188,7 @@ async fn successful_http_downgrade_should_mark_pending_websocket_failures_recove
     let delivered = &recovered[0];
     assert_eq!(delivered.0, "req_websocket_failed_after_delivery");
     assert_eq!((&delivered.1, delivered.2, delivered.3), (&None, None, 0));
-    for (row, expected_delay_ms) in recovered[1..].iter().zip([4_000, 3_000]) {
+    for (row, expected_delay_ms) in recovered[1..].iter().zip([30_000, 0]) {
         assert_eq!(row.1.as_deref(), Some("req_http_fallback_succeeded"));
         assert!(row.2.is_some());
         assert_eq!(row.3, 1);
@@ -1265,7 +1265,7 @@ async fn websocket_success_or_late_http_success_should_not_hide_transport_failur
         &database.pool,
         "req_http_late_success",
         &late_affinity,
-        failure_at + Duration::seconds(31),
+        failure_at + Duration::seconds(30) + Duration::microseconds(1),
     )
     .await;
     let mut late_recovery = successful_core_finalization("req_http_late_success");
@@ -1342,7 +1342,7 @@ async fn failed_or_late_new_chain_should_leave_continuation_failure_unresolved()
         &database.pool,
         "req_continuation_retry_late",
         &affinity_hash,
-        failure_completed_at + Duration::seconds(31),
+        failure_completed_at + Duration::seconds(30) + Duration::microseconds(1),
         false,
     )
     .await;

@@ -73,8 +73,8 @@ pub(crate) fn push_usage_read_filter(query: &mut QueryBuilder<Postgres>, filter:
     }
     if let Some(group) = &filter.routing_group_ref {
         query
-            .push(" and ")
+            .push(" and mr.routing_group_refs @> array[")
             .push_bind(group.clone())
-            .push("=any(mr.routing_group_refs)");
+            .push("]::text[]");
     }
 }

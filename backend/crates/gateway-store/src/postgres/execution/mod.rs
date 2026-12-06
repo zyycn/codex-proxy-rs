@@ -678,8 +678,7 @@ impl ModelRequestRepository for PgExecutionStore {
                and prior.outcome in ('failed', 'incomplete')
                and prior.error_kind = 'continuation_recovery_required'
                and prior.recovered_at is null
-               and current.started_at >= prior.completed_at
-               and current.started_at <= prior.completed_at + interval '30 seconds'
+               and prior.completed_at between current.started_at - interval '30 seconds' and current.started_at
              order by prior.completed_at desc, prior.id desc
              limit 1
            ), recovery_update as (
@@ -720,8 +719,7 @@ impl ModelRequestRepository for PgExecutionStore {
                and prior.upstream_send_state = 'ambiguous'
                and prior.downstream_committed_at is null
                and prior.recovered_at is null
-               and current.started_at >= prior.completed_at
-               and current.started_at <= prior.completed_at + interval '30 seconds'
+               and prior.completed_at between current.started_at - interval '30 seconds' and current.started_at
            ), session_transport_recovery_update as (
              update model_requests prior
              set recovery_attempt_count = prior.recovery_attempt_count + 1,

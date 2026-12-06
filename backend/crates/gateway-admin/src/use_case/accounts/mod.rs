@@ -710,30 +710,40 @@ impl AccountsService for DefaultAccountsService {
         if account_ids.is_empty() || account_ids.len() > 200 {
             return Err(AdminError::invalid("账号导出数量必须在 1 到 200 之间"));
         }
-        let exported_ids = account_ids.clone();
+        if account_ids.iter().collect::<BTreeSet<_>>().len() != account_ids.len() {
+            return Err(AdminError::invalid("账号导出列表包含重复 ID"));
+        }
+        let mut scopes = self
+            .accounts
+            .credential_export_scopes(&account_ids)
+            .await
+            .map_err(|error| map_store_error(error, "provider account export"))?;
         let mut grouped = BTreeMap::new();
         // 混选时先检查每个账号的导出能力，再读取任何一组明文凭据
-        for id in account_ids {
-            let (item, provider) = self.provider_for_account(&id).await?;
+        for id in &account_ids {
+            let scope = scopes
+                .remove(id.as_str())
+                .ok_or_else(|| AdminError::not_found("服务商账号不存在"))?;
+            let provider = self
+                .providers
+                .require(&scope.provider_kind)
+                .map_err(|error| map_provider_error(error, "provider account"))?;
             if !provider
-                .account_capabilities(&id, &item.account.authentication_kind)
+                .account_capabilities(id, &scope.authentication_kind)
                 .credential_export
             {
                 return Err(AdminError::invalid("所选账号不支持导出"));
             }
-            let (_, ids) = grouped
-                .entry(item.account.provider_kind)
+            let (_, accounts) = grouped
+                .entry(scope.provider_kind)
                 .or_insert_with(|| (provider, Vec::new()));
-            if ids.contains(&id) {
-                return Err(AdminError::invalid("账号导出列表包含重复 ID"));
-            }
-            ids.push(id);
+            accounts.push((id.clone(), scope.authentication_kind));
         }
         let mut documents = Vec::with_capacity(grouped.len());
-        for (provider_kind, (provider, ids)) in grouped {
+        for (provider_kind, (provider, accounts)) in grouped {
             let credentials = self
                 .accounts
-                .load_credentials_for_export(&provider_kind, &ids)
+                .load_credentials_for_export(&provider_kind, &accounts)
                 .await
                 .map_err(|error| map_store_error(error, "provider account export"))?;
             documents.push(
@@ -744,7 +754,7 @@ impl AccountsService for DefaultAccountsService {
             );
         }
         self.accounts
-            .record_credential_export(&exported_ids, context)
+            .record_credential_export(&account_ids, context)
             .await
             .map_err(|error| map_store_error(error, "provider account export audit"))?;
         Ok(AccountExportBundle {

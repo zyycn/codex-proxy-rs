@@ -120,15 +120,17 @@ impl PgRequestAnalyticsRepository {
                 publish_generation(&mut transaction, true).await?;
             }
             transaction.commit().await.map_err(|error| postgres_unavailable("publish analytics maintenance", error))?;
-            // 快照后提交的源版本会让 RR 下的行锁直接序列化失败，持续写入时整批投影会反复回滚
-            // ACK 在投影提交后使用 READ COMMITTED，行锁按最新提交版本重新比较，已改写的版本不再匹配
-            let mut transaction = connection.begin().await.map_err(|error| postgres_unavailable("begin analytics acknowledgement", error))?;
-            sqlx::query("set local statement_timeout = '10s'").execute(&mut *transaction).await.map_err(|error| postgres_unavailable("set analytics query deadline", error))?;
-            // ACK 跳过源事务持有的队列行，避免等待并发更新或删除
-            // 被跳过的版本保留在持久队列中重放，只有精确匹配且已取得行锁的版本才确认
-            sqlx::query("with acknowledged as materialized (select pending.request_id,pending.change_version from request_analytics_pending_requests pending join unnest($1::text[],$2::bigint[]) job(id,version) on pending.request_id=job.id and pending.change_version=job.version for update of pending skip locked) delete from request_analytics_pending_requests pending using acknowledged where pending.request_id=acknowledged.request_id and pending.change_version=acknowledged.change_version")
-                .bind(ids).bind(versions).execute(&mut *transaction).await.map_err(|error| postgres_unavailable("confirm analytics request versions", error))?;
-            transaction.commit().await.map_err(|error| postgres_unavailable("complete analytics acknowledgement", error))?;
+            if !ids.is_empty() {
+                // 快照后提交的源版本会让 RR 下的行锁直接序列化失败，持续写入时整批投影会反复回滚
+                // ACK 在投影提交后使用 READ COMMITTED，行锁按最新提交版本重新比较，已改写的版本不再匹配
+                let mut transaction = connection.begin().await.map_err(|error| postgres_unavailable("begin analytics acknowledgement", error))?;
+                sqlx::query("set local statement_timeout = '10s'").execute(&mut *transaction).await.map_err(|error| postgres_unavailable("set analytics query deadline", error))?;
+                // ACK 跳过源事务持有的队列行，避免等待并发更新或删除
+                // 被跳过的版本保留在持久队列中重放，只有精确匹配且已取得行锁的版本才确认
+                sqlx::query("with acknowledged as materialized (select pending.request_id,pending.change_version from request_analytics_pending_requests pending join unnest($1::text[],$2::bigint[]) job(id,version) on pending.request_id=job.id and pending.change_version=job.version for update of pending skip locked) delete from request_analytics_pending_requests pending using acknowledged where pending.request_id=acknowledged.request_id and pending.change_version=acknowledged.change_version")
+                    .bind(ids).bind(versions).execute(&mut *transaction).await.map_err(|error| postgres_unavailable("confirm analytics request versions", error))?;
+                transaction.commit().await.map_err(|error| postgres_unavailable("complete analytics acknowledgement", error))?;
+            }
             // 每个阶段使用独立短事务，聚合只锁自己的队列，不把读放大传递到请求终结
             let mut transaction = begin_snapshot(&mut connection).await?;
             let acquired: bool = sqlx::query_scalar("select pg_try_advisory_xact_lock(hashtextextended(current_schema()::text,382032))")
@@ -158,19 +160,14 @@ impl PgRequestAnalyticsRepository {
         if ids.is_empty() {
             return Ok(());
         }
+        let columns = fact_columns();
         let previous = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "{} where mr.id=any($1::text[])",
-            fact_select()
+            "delete from request_analytics_facts mr where mr.id=any($1::text[]) returning {columns}"
         )))
         .bind(ids)
         .fetch_all(&mut **tx)
         .await
-        .map_err(|error| postgres_unavailable("read previous analytics contributions", error))?;
-        sqlx::query("delete from request_analytics_facts where id=any($1::text[])")
-            .bind(ids)
-            .execute(&mut **tx)
-            .await
-            .map_err(|error| postgres_unavailable("replace analytics facts", error))?;
+        .map_err(|error| postgres_unavailable("replace analytics facts", error))?;
         sqlx::query(PROJECT_REQUEST)
             .bind(ids)
             .execute(&mut **tx)
@@ -178,8 +175,7 @@ impl PgRequestAnalyticsRepository {
             .map_err(|error| postgres_unavailable("project analytics facts", error))?;
         self.project_billing_batch(tx, ids).await?;
         let current = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "{} where mr.id=any($1::text[])",
-            fact_select()
+            "select {columns} from request_analytics_facts mr where mr.id=any($1::text[])"
         )))
         .bind(ids)
         .fetch_all(&mut **tx)

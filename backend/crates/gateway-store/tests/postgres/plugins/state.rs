@@ -919,6 +919,8 @@ async fn state_cas_quota_and_fence_are_independent_from_global_revision() {
 
 #[tokio::test]
 async fn migration_promotes_atomically_and_incomplete_staging_cannot_replace_active_state() {
+    use PluginStateMigrationAction::{Delete, Keep, Replace};
+
     let Some(database) = TestDatabase::create("plugin_state_migration").await else {
         return;
     };
@@ -945,7 +947,7 @@ async fn migration_promotes_atomically_and_incomplete_staging_cannot_replace_act
         .await
         .unwrap()
         .unwrap();
-    for (key, value) in [("a", 1), ("b", 2)] {
+    for (key, value) in [("a", 1), ("b", 2), ("c", 3), ("d", 4)] {
         store
             .put(
                 &first_owner,
@@ -960,7 +962,7 @@ async fn migration_promotes_atomically_and_incomplete_staging_cannot_replace_act
             .unwrap();
     }
 
-    let second_state = configuration(schema(2, vec![1], 4));
+    let second_state = configuration(schema(2, vec![1], 2));
     assert!(
         store
             .transition_required(&saved.instance.id, &second_state)
@@ -977,7 +979,7 @@ async fn migration_promotes_atomically_and_incomplete_staging_cannot_replace_act
         .await
         .unwrap();
     let batch = store
-        .migration_batch(&transition.id, "cache", 64)
+        .migration_batch(&transition.id, "cache", 3)
         .await
         .unwrap();
     assert_eq!(
@@ -986,25 +988,57 @@ async fn migration_promotes_atomically_and_incomplete_staging_cannot_replace_act
             .iter()
             .map(|record| record.key.as_str())
             .collect::<Vec<_>>(),
-        ["a", "b"]
+        ["a", "b", "c"]
     );
-    store
-        .apply_migration_batch(ApplyPluginStateMigration {
+    let migration = |cursor: Option<String>, actions: Vec<(&str, PluginStateMigrationAction)>| {
+        ApplyPluginStateMigration {
             transition_id: transition.id.clone(),
             namespace: "cache".into(),
-            cursor: batch.cursor,
-            expected_keys: vec!["a".into(), "b".into()],
-            changes: vec![
-                PluginStateMigrationChange {
-                    key: "a".into(),
-                    action: PluginStateMigrationAction::Keep,
-                },
-                PluginStateMigrationChange {
-                    key: "b".into(),
-                    action: PluginStateMigrationAction::Replace(json!({"value": 20})),
-                },
+            cursor,
+            expected_keys: actions.iter().map(|(key, _)| (*key).to_owned()).collect(),
+            changes: actions
+                .into_iter()
+                .map(|(key, action)| PluginStateMigrationChange {
+                    key: key.to_owned(),
+                    action,
+                })
+                .collect(),
+        }
+    };
+    for (actions, expected_error) in [
+        (
+            vec![("a", Keep), ("a", Keep)],
+            PluginStateStoreErrorKind::Invalid,
+        ),
+        (
+            vec![("a", Keep), ("b", Keep), ("c", Keep)],
+            PluginStateStoreErrorKind::Quota,
+        ),
+    ] {
+        let error = store
+            .apply_migration_batch(migration(batch.cursor.clone(), actions))
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), expected_error);
+    }
+    store
+        .apply_migration_batch(migration(
+            batch.cursor,
+            vec![
+                ("a", Keep),
+                ("b", Delete),
+                ("c", Replace(json!({"value": 20}))),
             ],
-        })
+        ))
+        .await
+        .unwrap();
+    let remaining = store
+        .migration_batch(&transition.id, "cache", 64)
+        .await
+        .unwrap();
+    assert_eq!(remaining.cursor.as_deref(), Some("c"));
+    store
+        .apply_migration_batch(migration(remaining.cursor, vec![("d", Delete)]))
         .await
         .unwrap();
     let terminal = store
@@ -1012,14 +1046,9 @@ async fn migration_promotes_atomically_and_incomplete_staging_cannot_replace_act
         .await
         .unwrap();
     assert!(terminal.records.is_empty());
+    assert_eq!(terminal.cursor.as_deref(), Some("d"));
     store
-        .apply_migration_batch(ApplyPluginStateMigration {
-            transition_id: transition.id.clone(),
-            namespace: "cache".into(),
-            cursor: terminal.cursor,
-            expected_keys: vec![],
-            changes: vec![],
-        })
+        .apply_migration_batch(migration(terminal.cursor, vec![]))
         .await
         .unwrap();
     assert_eq!(
@@ -1049,11 +1078,27 @@ async fn migration_promotes_atomically_and_incomplete_staging_cannot_replace_act
         .await
         .unwrap()
         .unwrap();
-    let migrated = store
-        .get(&second_owner, "cache", "b")
+    let kept = store
+        .get(&second_owner, "cache", "a")
         .await
         .unwrap()
         .unwrap();
+    assert_eq!((kept.version, kept.value), (1, json!({"value": 1})));
+    for key in ["b", "d"] {
+        assert!(
+            store
+                .get(&second_owner, "cache", key)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    let migrated = store
+        .get(&second_owner, "cache", "c")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(migrated.version, 2);
     assert_eq!(migrated.schema_version, 2);
     assert_eq!(migrated.value, json!({"value": 20}));
     drop(transition);
@@ -1091,7 +1136,7 @@ async fn migration_promotes_atomically_and_incomplete_staging_cannot_replace_act
     store.abort_transition(&incomplete.id).await.unwrap();
     assert_eq!(
         store
-            .get(&second_owner, "cache", "b")
+            .get(&second_owner, "cache", "c")
             .await
             .unwrap()
             .unwrap()

@@ -90,6 +90,10 @@ impl JsonObject {
     pub fn fields(&self) -> &Map<String, Value> {
         &self.0
     }
+
+    pub(crate) fn into_fields(self) -> Map<String, Value> {
+        self.0
+    }
 }
 
 impl fmt::Debug for JsonObject {

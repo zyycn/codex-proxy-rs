@@ -1172,24 +1172,53 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
     assert_eq!(email_domain_page.items.len(), 2);
     assert_eq!(email_domain_page.summary, usage_page.summary);
 
+    let error_filter = AccountListQuery {
+        page: 1,
+        page_size: PageSize::new(10).expect("page size"),
+        provider_kind: None,
+        group_filter: None,
+        search: None,
+        status: Some(AccountStatus::Error),
+        sort: None,
+    };
     let error_accounts = store
-        .list_accounts(
-            AccountListQuery {
-                page: 1,
-                page_size: PageSize::new(10).expect("page size"),
-                provider_kind: None,
-                group_filter: None,
-                search: None,
-                status: Some(AccountStatus::Error),
-                sort: None,
-            },
-            Default::default(),
-        )
+        .list_accounts(error_filter.clone(), Default::default())
         .await
         .expect("filter error accounts");
     assert_eq!(error_accounts.items.len(), 2);
     assert_eq!(error_accounts.items[0].account.id, "acct_beta");
     assert_eq!(error_accounts.items[1].account.id, "acct_invalid");
+
+    // 候选账号的导入贡献参与排序，筛选范围外的超额负修正不能干扰本页
+    sqlx::query(
+        "insert into request_analytics_1h
+         (bucket_start,collection,dimensions,outcome,schema_version,histogram_version,counts,costs,distributions)
+         select date_trunc('hour',$1::timestamptz),'usage_contribution',
+                array['openai','',id,'','','','import'],'',0,0,jsonb_build_object('total_tokens',tokens),'{}','{}'
+         from (values ('acct_invalid',80),('acct_disabled',-1)) imported(id,tokens)",
+    )
+    .bind(now - TimeDelta::hours(1))
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let ranked_errors = store
+        .list_accounts(
+            AccountListQuery {
+                page_size: PageSize::new(1).expect("page size"),
+                sort: Some(AccountSort {
+                    field: AccountSortField::Usage,
+                    direction: SortDirection::Desc,
+                }),
+                ..error_filter
+            },
+            Default::default(),
+        )
+        .await
+        .expect("rank filtered accounts with aggregate contributions");
+    assert_eq!(ranked_errors.total, 2);
+    assert_eq!(ranked_errors.summary, usage_page.summary);
+    assert_eq!(ranked_errors.items.len(), 1);
+    assert_eq!(ranked_errors.items[0].account.id, "acct_invalid");
     // 上游耗尽优先展示，不重复计入本地额度暂停
     sqlx::query("update provider_accounts set quota_paused = true where id in ('acct_alpha', 'acct_charlie')")
         .execute(&database.pool).await.unwrap();

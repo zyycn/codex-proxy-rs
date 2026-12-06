@@ -127,8 +127,8 @@ pub(super) async fn rebuild_bucket_batch(
     if phase == 1 {
         // 增量前缀判断使用 Rust 字节序，SQL 游标必须使用同一排序规则
         let statement = format!(
-            "{} where mr.started_at >= $1 and mr.started_at < $1+interval '15 minutes' and (mr.started_at,mr.id collate \"C\")>($2,$3) order by mr.started_at,mr.id collate \"C\" limit $4",
-            fact_select()
+            "select {} from request_analytics_facts mr where mr.started_at >= $1 and mr.started_at < $1+interval '15 minutes' and (mr.started_at,mr.id collate \"C\")>($2,$3) order by mr.started_at,mr.id collate \"C\" limit $4",
+            fact_columns()
         );
         let rows = sqlx::query(sqlx::AssertSqlSafe(statement))
             .bind(bucket)

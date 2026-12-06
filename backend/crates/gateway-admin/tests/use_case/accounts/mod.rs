@@ -41,16 +41,16 @@ use gateway_admin::{
             AuthorizationCommit, AuthorizationCommitGuard, AuthorizationCredentialCommit,
             AuthorizationMutationTarget, AuthorizationStarted, CompleteAuthorization,
             ConsumeProviderResetCredit, CredentialChange, CredentialCommitGuard, CredentialDetails,
-            CredentialImportCommit, CredentialImportResult, CredentialMutationResult,
-            CredentialRotationCommit, PendingAuthorizationMutation, PrepareCredentialImport,
-            PrepareCredentialRefresh, PrepareCredentialRotation, PreparedAuthorizationCommit,
-            PreparedAuthorizationCredential, PreparedCredentialCreate, PreparedCredentialImport,
-            PreparedCredentialRotation, PreparedCredentialRotationFacts, PreparedPluginAccountSave,
-            ProviderDocument, ProviderExport, ProviderExportCredentialInput, ProviderModels,
-            ProviderProfileActivityInsights, ProviderProfileStatistics,
-            ProviderProfileStatisticsSummary, ProviderQuota, ProviderQuotaRequest,
-            ProviderQuotaWindow, ProviderResetCreditResult, ProviderSubscription,
-            QuotaLocalUsageAttribution,
+            CredentialExportScope, CredentialImportCommit, CredentialImportResult,
+            CredentialMutationResult, CredentialRotationCommit, PendingAuthorizationMutation,
+            PrepareCredentialImport, PrepareCredentialRefresh, PrepareCredentialRotation,
+            PreparedAuthorizationCommit, PreparedAuthorizationCredential, PreparedCredentialCreate,
+            PreparedCredentialImport, PreparedCredentialRotation, PreparedCredentialRotationFacts,
+            PreparedPluginAccountSave, ProviderDocument, ProviderExport,
+            ProviderExportCredentialInput, ProviderModels, ProviderProfileActivityInsights,
+            ProviderProfileStatistics, ProviderProfileStatisticsSummary, ProviderQuota,
+            ProviderQuotaRequest, ProviderQuotaWindow, ProviderResetCreditResult,
+            ProviderSubscription, QuotaLocalUsageAttribution,
         },
         quota_forecast::{QuotaForecastHistory, QuotaForecastUsage},
         settings::{
@@ -966,32 +966,59 @@ impl AccountStore for FakeAccountStore {
         }))
     }
 
+    async fn credential_export_scopes(
+        &self,
+        ids: &[ProviderAccountId],
+    ) -> AdminStoreResult<BTreeMap<String, CredentialExportScope>> {
+        self.record("store.credential_export_scopes");
+        Ok(self
+            .accounts
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|account| ids.iter().any(|id| id.as_str() == account.id))
+            .map(|account| {
+                (
+                    account.id.clone(),
+                    CredentialExportScope {
+                        provider_kind: account.provider_kind.clone(),
+                        authentication_kind: account.authentication_kind.clone(),
+                    },
+                )
+            })
+            .collect())
+    }
+
     async fn load_credentials_for_export(
         &self,
         provider_kind: &ProviderKind,
-        account_ids: &[ProviderAccountId],
+        selected: &[(ProviderAccountId, String)],
     ) -> AdminStoreResult<Vec<ProviderExportCredentialInput>> {
         self.record("store.load_credentials_for_export");
-        let accounts = self.accounts.lock().expect("accounts").clone();
-        if accounts.iter().any(|account| {
-            &account.provider_kind != provider_kind
-                || !account_ids
+        let accounts = self.accounts.lock().expect("accounts");
+        selected
+            .iter()
+            .map(|(id, auth)| {
+                let account = accounts
                     .iter()
-                    .any(|account_id| account_id.as_str() == account.id)
-        }) {
-            return Err(AdminStoreError::new(
-                AdminStoreErrorKind::NotFound,
-                "test account",
-                "credential not found",
-            ));
-        }
-        Ok(accounts
-            .into_iter()
-            .map(|account| ProviderExportCredentialInput {
-                account,
-                provider_material: document(),
+                    .find(|account| {
+                        account.id == id.as_str()
+                            && &account.provider_kind == provider_kind
+                            && &account.authentication_kind == auth
+                    })
+                    .ok_or_else(|| {
+                        AdminStoreError::new(
+                            AdminStoreErrorKind::NotFound,
+                            "test account",
+                            "credential not found",
+                        )
+                    })?;
+                Ok(ProviderExportCredentialInput {
+                    account: account.clone(),
+                    provider_material: document(),
+                })
             })
-            .collect())
+            .collect()
     }
 
     async fn load_credential_for_plugin(
@@ -1209,7 +1236,7 @@ impl AccountStore for FakeAccountStore {
     ) -> AdminStoreResult<()> {
         self.record("store.audit_export");
         self.record_context(context);
-        Ok(())
+        self.require_commit()
     }
 }
 
@@ -1528,22 +1555,43 @@ async fn connection_test_should_preserve_disabled_account_status() {
 #[tokio::test]
 async fn unsupported_account_export_stops_before_loading_credentials() {
     let calls = events();
-    let provider = FakeProviderAdmin::new("fixture", calls.clone());
-    let store = FakeAccountStore::new("fixture", calls.clone());
-    let id = ProviderAccountId::new(store.accounts.lock().unwrap()[0].id.clone()).unwrap();
-    let services = accounts_service(provider, store).await;
-    let error = services
-        .accounts()
-        .export(&context("export-unsupported"), vec![id])
-        .await
-        .unwrap_err();
-    assert_eq!(error.kind(), gateway_admin::model::AdminErrorKind::Invalid);
-    assert!(
-        !calls
-            .lock()
-            .unwrap()
-            .contains(&"store.load_credentials_for_export")
-    );
+    let supported = FakeProviderAdmin::new("openai", calls.clone());
+    supported.capabilities.lock().unwrap().credential_export = true;
+    let unsupported = FakeProviderAdmin::new("fixture", calls.clone());
+    let store = FakeAccountStore::new("openai", calls.clone());
+    let mut another = account_record("fixture");
+    another.id = "acct_unsupported".into();
+    store.accounts.lock().unwrap().push(another);
+    let services = super::AdminHarness::new()
+        .accounts(store)
+        .provider(supported)
+        .provider(unsupported)
+        .build()
+        .await;
+    let export = services.accounts();
+    for (second, expected) in [
+        (
+            "acct_unsupported",
+            gateway_admin::model::AdminErrorKind::Invalid,
+        ),
+        (
+            "acct_missing",
+            gateway_admin::model::AdminErrorKind::NotFound,
+        ),
+    ] {
+        calls.lock().unwrap().clear();
+        let result = export
+            .export(
+                &context("export-unsupported"),
+                vec![
+                    ProviderAccountId::new("acct_test").unwrap(),
+                    ProviderAccountId::new(second).unwrap(),
+                ],
+            )
+            .await;
+        assert_eq!(result.unwrap_err().kind(), expected);
+        assert_eq!(*calls.lock().unwrap(), ["store.credential_export_scopes"]);
+    }
 }
 
 #[tokio::test]
@@ -1552,17 +1600,28 @@ async fn accounts_export_should_pass_store_loaded_timestamps_and_material_to_pro
     provider.capabilities.lock().unwrap().credential_export = true;
     let store = FakeAccountStore::new("openai", events());
     let expected = store.accounts.lock().expect("accounts")[0].clone();
-    accounts_service(provider.clone(), store)
-        .await
+    let mut second = expected.clone();
+    second.id = "acct_second".into();
+    store.accounts.lock().unwrap().push(second.clone());
+    let services = accounts_service(provider.clone(), store.clone()).await;
+    let ids = vec![
+        ProviderAccountId::new(second.id.clone()).unwrap(),
+        ProviderAccountId::new(expected.id.clone()).unwrap(),
+    ];
+    services
         .accounts()
-        .export(
-            &context("export-complete-input"),
-            vec![ProviderAccountId::new(expected.id.clone()).expect("account ID")],
-        )
+        .export(&context("export-complete-input"), ids.clone())
         .await
         .expect("export credentials");
 
     let inputs = provider.export_inputs();
+    assert_eq!(
+        inputs
+            .iter()
+            .map(|input| &input.account.id)
+            .collect::<Vec<_>>(),
+        [&second.id, &expected.id]
+    );
     let input = inputs.first().expect("provider export input");
     assert_eq!(
         (
@@ -1570,7 +1629,18 @@ async fn accounts_export_should_pass_store_loaded_timestamps_and_material_to_pro
             input.account.updated_at,
             &input.provider_material,
         ),
-        (expected.created_at, expected.updated_at, &document()),
+        (second.created_at, second.updated_at, &document()),
+    );
+
+    store.fail_next_commit();
+    let error = services
+        .accounts()
+        .export(&context("export-failed-audit"), ids)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.kind(),
+        gateway_admin::model::AdminErrorKind::Unavailable
     );
 }
 

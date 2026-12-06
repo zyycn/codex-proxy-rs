@@ -10,6 +10,47 @@ pub(crate) struct AdminAccountPageRows {
     pub(crate) summary: AccountSummary,
 }
 
+// 目录筛选同时用于普通分页和用量排序的候选账号，分页前按相同条件确定集合
+const DIRECTORY_CTES: &str = "
+with account_statuses as (
+  select a.id, a.provider_kind, a.name, a.email, a.upstream_account_id, a.plan_type, a.access_token_expires_at,
+         case
+           when not a.enabled then 'disabled'
+           when a.credential_state <> 'ready'
+             or a.access_token_expires_at <= $2 then 'error'
+           when a.quota_access_state = 'exhausted'
+             and (a.quota_exhaustion_deadline is null or a.quota_exhaustion_deadline > $2) then 'quota_exhausted'
+           when a.id = any($1::text[]) or exists (
+             select 1 from unnest($8::text[], $9::bigint[]) as limits(account_id, revision)
+              where limits.account_id = a.id and limits.revision = a.credential_revision
+           ) then 'rate_limited'
+           when a.quota_paused then 'quota_paused'
+           else 'normal'
+         end as admin_status
+    from provider_accounts a
+),
+filtered as (
+  select a.*
+    from account_statuses a
+   where ($3::text is null or a.provider_kind = $3)
+     and ($4::text is null or
+          lower(a.name) like $4 escape '\\' or
+          lower(coalesce(a.email, '')) like $4 escape '\\')
+     and ($5::text is null or a.admin_status = $5)
+     and ($6::smallint = 0 or
+          ($6 = 1 and exists (
+            select 1
+              from account_group_accounts membership
+             where membership.provider_account_id = a.id
+               and membership.account_group_id = $7
+          )) or
+          ($6 = 2 and not exists (
+            select 1
+              from account_group_accounts membership
+             where membership.provider_account_id = a.id
+          )))
+)";
+
 pub(crate) async fn load_admin_account_page(
     pool: &PgPool,
     budget: &crate::postgres::ObservabilityQueryBudget,
@@ -45,29 +86,14 @@ pub(crate) async fn load_admin_account_page(
             AdminAccountSortField::Usage | AdminAccountSortField::LastUsedAt
         )
     });
-    let usage_join = if needs_usage {
-        "left join usage_values usage on usage.provider_account_ref = a.id"
+    let candidates = if needs_usage {
+        "usage_values"
     } else {
-        ""
+        "filtered"
     };
-
-    let statement = format!(
-        "with usage_values as (select * from unnest($10::text[],$11::bigint[],$12::timestamptz[]) as usage(provider_account_ref,total_tokens,last_used_at)), account_statuses as (
-           select a.id, a.provider_kind,
-                  case
-                    when not a.enabled then 'disabled'
-                    when a.credential_state <> 'ready'
-                      or a.access_token_expires_at <= $2 then 'error'
-                    when a.quota_access_state = 'exhausted'
-                      and (a.quota_exhaustion_deadline is null or a.quota_exhaustion_deadline > $2) then 'quota_exhausted'
-                    when a.id = any($1::text[]) or exists (
-                      select 1 from unnest($13::text[], $14::bigint[]) as limits(account_id, revision)
-                       where limits.account_id = a.id and limits.revision = a.credential_revision
-                    ) then 'rate_limited'
-                    when a.quota_paused then 'quota_paused'
-                    else 'normal'
-                  end as admin_status
-             from provider_accounts a
+    let page_sql = format!(
+        ", usage_values as (
+           select * from unnest($12::text[],$13::bigint[],$14::timestamptz[]) as usage(id,total_tokens,last_used_at)
          ),
          global_summary as (
            select count(*)::bigint as summary_total,
@@ -82,30 +108,8 @@ pub(crate) async fn load_admin_account_page(
                   count(*) filter (where admin_status = 'error')::bigint as summary_error
              from account_statuses
          ),
-         filtered as materialized (
-           select status.id, status.admin_status
-             from account_statuses status
-             join provider_accounts a on a.id = status.id
-            where ($3::text is null or a.provider_kind = $3)
-              and ($4::text is null or
-                   lower(a.name) like $4 escape '\\' or
-                   lower(coalesce(a.email, '')) like $4 escape '\\')
-              and ($5::text is null or status.admin_status = $5)
-              and ($6::smallint = 0 or
-                   ($6 = 1 and exists (
-                     select 1
-                       from account_group_accounts membership
-                      where membership.provider_account_id = a.id
-                        and membership.account_group_id = $7
-                   )) or
-                   ($6 = 2 and not exists (
-                     select 1
-                       from account_group_accounts membership
-                      where membership.provider_account_id = a.id
-                   )))
-         ),
          filtered_total as (
-           select count(*)::bigint as filtered_total from filtered
+           select count(*)::bigint as filtered_total from {candidates}
          ),
          settings as (
            select config_revision, usage_retention_days, max_concurrent_per_account
@@ -130,12 +134,10 @@ pub(crate) async fn load_admin_account_page(
            left join lateral (
              select ordered.*, row_number() over ()::bigint as page_position
                from (
-                 select filtered.id, filtered.admin_status
-                   from filtered
-                   join provider_accounts a on a.id = filtered.id
-                   {usage_join}
+                 select a.id
+                   from {candidates} a
                   order by {order_by}
-                  limit $8 offset $9
+                  limit $10 offset $11
                ) ordered
            ) page on true
            left join provider_accounts a on a.id = page.id
@@ -153,27 +155,43 @@ pub(crate) async fn load_admin_account_page(
                         &mut connection,
                     )
                     .await?;
+                let directory = |suffix: &str| {
+                    sqlx::query(sqlx::AssertSqlSafe(format!("{DIRECTORY_CTES}{suffix}")))
+                        .bind(&active_rate_limited_ids)
+                        .bind(now)
+                        .bind(&provider_kind)
+                        .bind(&search_pattern)
+                        .bind(&status)
+                        .bind(group_mode)
+                        .bind(&group_id)
+                        .bind(&model_account_ids)
+                        .bind(&model_revisions)
+                };
                 let (usage_ids, usage_tokens, usage_latest) = if needs_usage {
-                    crate::postgres::observability::account_usage_sort_values(&mut snapshot, now)
-                        .await?
+                    let ids: Vec<String> = directory(" select id from filtered")
+                        .try_map(|row| row.try_get("id"))
+                        .fetch_all(&mut *snapshot.tx)
+                        .await
+                        .map_err(|error| {
+                            postgres_unavailable("read account usage sort candidates", error)
+                        })?;
+                    let (tokens, latest) =
+                        crate::postgres::observability::account_usage_sort_values(
+                            &mut snapshot,
+                            now,
+                            &ids,
+                        )
+                        .await?;
+                    (ids, tokens, latest)
                 } else {
                     (Vec::new(), Vec::new(), Vec::new())
                 };
-                let rows = sqlx::query(sqlx::AssertSqlSafe(statement))
-                    .bind(active_rate_limited_ids)
-                    .bind(now)
-                    .bind(provider_kind)
-                    .bind(search_pattern)
-                    .bind(status)
-                    .bind(group_mode)
-                    .bind(group_id)
+                let rows = directory(&page_sql)
                     .bind(page_size)
                     .bind(offset)
                     .bind(usage_ids)
                     .bind(usage_tokens)
                     .bind(usage_latest)
-                    .bind(model_account_ids)
-                    .bind(model_revisions)
                     .fetch_all(&mut *snapshot.tx)
                     .await
                     .map_err(|source| postgres_unavailable("load admin account page", source))?;
@@ -266,11 +284,11 @@ fn admin_account_order(sort: Option<AdminAccountSort>) -> String {
             "lower(coalesce(nullif(btrim(a.name), ''), nullif(btrim(a.email), ''), a.upstream_account_id, a.id))"
         }
         AdminAccountSortField::Status => {
-            "case filtered.admin_status when 'normal' then 0 when 'rate_limited' then 1 when 'quota_exhausted' then 2 when 'quota_paused' then 3 when 'error' then 4 else 5 end"
+            "case a.admin_status when 'normal' then 0 when 'rate_limited' then 1 when 'quota_exhausted' then 2 when 'quota_paused' then 3 when 'error' then 4 else 5 end"
         }
         AdminAccountSortField::PlanType => "a.plan_type",
-        AdminAccountSortField::Usage => "usage.total_tokens",
-        AdminAccountSortField::LastUsedAt => "usage.last_used_at",
+        AdminAccountSortField::Usage => "a.total_tokens",
+        AdminAccountSortField::LastUsedAt => "a.last_used_at",
         AdminAccountSortField::ExpiresAt => "a.access_token_expires_at",
     };
     match sort.direction {

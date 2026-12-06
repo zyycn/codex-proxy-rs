@@ -28,7 +28,7 @@ use gateway_admin::{
         store::{AdminStoreError, AdminStoreErrorKind, AdminStoreResult},
     },
 };
-use sqlx::{PgConnection, Postgres, Row as _, Transaction};
+use sqlx::{PgConnection, Postgres, QueryBuilder, Row as _, Transaction};
 use tokio::sync::OwnedSemaphorePermit;
 
 use super::artifacts::PgPluginStore;
@@ -872,21 +872,14 @@ impl PluginStateStore for PgPluginStore {
         let mut next_version = generation.next_record_version;
         let mut record_count = generation.record_count;
         let mut total_bytes = generation.total_bytes;
-        for ((change, source), expected_key) in command
-            .changes
-            .iter()
-            .zip(source_rows.iter())
-            .zip(&command.expected_keys)
-        {
-            let value = match &change.action {
+        let mut records = Vec::with_capacity(command.changes.len());
+        for (change, source) in command.changes.into_iter().zip(source_rows) {
+            let value = match change.action {
                 PluginStateMigrationAction::Keep => {
-                    Some(source.try_get("value_json").map_err(|_| unavailable())?)
+                    source.try_get("value_json").map_err(|_| unavailable())?
                 }
-                PluginStateMigrationAction::Replace(value) => Some(value.clone()),
-                PluginStateMigrationAction::Delete => None,
-            };
-            let Some(value) = value else {
-                continue;
+                PluginStateMigrationAction::Replace(value) => value,
+                PluginStateMigrationAction::Delete => continue,
             };
             let bytes = u64::try_from(serde_json::to_vec(&value).map_err(|_| invalid())?.len())
                 .map_err(|_| quota())?;
@@ -900,28 +893,39 @@ impl PluginStateStore for PgPluginStore {
             }
             let version = next_version;
             next_version = next_version.checked_add(1).ok_or_else(quota)?;
-            sqlx::query(
-                "insert into plugin_state_records( \
-                   generation_id,state_key,value_json,value_bytes,record_version \
-                 ) values ($1,$2,$3,$4,$5)",
-            )
-            .bind(generation.id)
-            .bind(expected_key)
-            .bind(value)
-            .bind(i64::try_from(bytes).map_err(|_| quota())?)
-            .bind(i64::try_from(version).map_err(|_| quota())?)
-            .execute(&mut *transaction)
-            .await
-            .map_err(|error| {
-                if error
-                    .as_database_error()
-                    .is_some_and(|database| database.is_unique_violation())
-                {
-                    conflict()
-                } else {
-                    unavailable()
-                }
-            })?;
+            records.push((
+                change.key,
+                value,
+                i64::try_from(bytes).map_err(|_| quota())?,
+                i64::try_from(version).map_err(|_| quota())?,
+            ));
+        }
+        if !records.is_empty() {
+            let mut insert = QueryBuilder::<Postgres>::new(
+                "insert into plugin_state_records(generation_id,state_key,value_json,value_bytes,record_version) ",
+            );
+            insert.push_values(records, |mut row, (key, value, bytes, version)| {
+                row.push_bind(generation.id)
+                    .push_bind(key)
+                    .push_bind(value)
+                    .push_bind(bytes)
+                    .push_bind(version);
+            });
+            insert
+                .build()
+                .persistent(false)
+                .execute(&mut *transaction)
+                .await
+                .map_err(|error| {
+                    if error
+                        .as_database_error()
+                        .is_some_and(|database| database.is_unique_violation())
+                    {
+                        conflict()
+                    } else {
+                        unavailable()
+                    }
+                })?;
         }
         let complete = command.expected_keys.is_empty();
         let next_cursor = command.expected_keys.last().or(command.cursor.as_ref());

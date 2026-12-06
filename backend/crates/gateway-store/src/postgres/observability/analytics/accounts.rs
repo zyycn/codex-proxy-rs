@@ -692,19 +692,19 @@ async fn retained_account_usage_range(
 pub(crate) async fn account_usage_sort_values(
     snapshot: &mut AnalyticsSnapshot<'_>,
     now: DateTime<Utc>,
-) -> StoreResult<(Vec<String>, Vec<i64>, Vec<Option<DateTime<Utc>>>)> {
+    ids: &[String],
+) -> StoreResult<(Vec<i64>, Vec<Option<DateTime<Utc>>>)> {
+    if ids.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
     let range = retained_account_usage_range(snapshot, now).await?;
-    let ids: Vec<String> = sqlx::query_scalar("select id from provider_accounts")
-        .fetch_all(&mut *snapshot.tx)
-        .await
-        .map_err(|error| postgres_unavailable("read account usage sort identities", error))?;
     let mut totals = BTreeMap::<String, MetricState>::new();
-    for ((account, _), state) in snapshot.account_states(range, &ids, false).await? {
+    for ((account, _), state) in snapshot.account_states(range, ids, false).await? {
         totals.entry(account).or_default().merge(&state)?;
     }
     let mut tokens = Vec::with_capacity(ids.len());
     let mut latest = Vec::with_capacity(ids.len());
-    for id in &ids {
+    for id in ids {
         let state = totals.remove(id).unwrap_or_default();
         tokens.push(
             i64::try_from(state.count("window_total_tokens"))
@@ -712,7 +712,7 @@ pub(crate) async fn account_usage_sort_values(
         );
         latest.push(state.last_used_at());
     }
-    Ok((ids, tokens, latest))
+    Ok((tokens, latest))
 }
 
 pub(crate) async fn account_group_usage(

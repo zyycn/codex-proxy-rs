@@ -56,9 +56,9 @@ pub(crate) async fn begin_snapshot(
     Ok(transaction)
 }
 
-fn fact_select() -> String {
+fn fact_columns() -> String {
     format!(
-        "select mr.*, mr.cost_amount::text as cost_amount_text, mr.standard_cost_amount::text as standard_cost_amount_text, mr.no_cache_cost_amount::text as no_cache_cost_amount_text, coalesce(({}),false) as is_completed_usage from request_analytics_facts mr",
+        "mr.*, mr.cost_amount::text as cost_amount_text, mr.standard_cost_amount::text as standard_cost_amount_text, mr.no_cache_cost_amount::text as no_cache_cost_amount_text, coalesce(({}),false) as is_completed_usage",
         completed_usage_fact_predicate("mr")
     )
 }

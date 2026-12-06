@@ -124,6 +124,29 @@ async fn detail_crud_is_retry_safe_atomic_and_updates_native_statistics() {
         .write_records(records(vec![put("a", 10)]))
         .await
         .unwrap();
+    // 两次业务写入都成功后，审计主键冲突仍须回滚整批，包括已修改的明细
+    let mut conflict = records(vec![put("a", 99), put("audit-conflict", 35)]);
+    let repeated_id = conflict.changes[0].1.id.clone();
+    conflict.changes[1].1.id.clone_from(&repeated_id);
+    assert!(store.write_records(conflict).await.is_err());
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("select count(*) from admin_audit_events where id=$1")
+            .bind(repeated_id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        store
+            .get_record(GetUsageRecord {
+                id: "audit-conflict".into()
+            })
+            .await
+            .unwrap_err()
+            .kind,
+        UsageErrorKind::NotFound
+    );
     let first = store
         .list_records(ListUsageRecords {
             filter: filter(),
