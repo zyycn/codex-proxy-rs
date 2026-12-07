@@ -154,18 +154,9 @@ function quotaWindowCode(windowSeconds: number | null, role: AccountQuotaWindow[
             <dt class="font-emphasis text-z-text-tertiary">
               {{ t('accounts.quota.resetTime') }}
             </dt>
-            <dd class="m-0 min-w-0 text-right font-mono tabular-nums">
-              <template v-if="item.resetCountdownDisplay">
-                <div class="font-heavy text-z-text">
-                  {{ item.resetCountdownDisplay }}
-                </div>
-                <div class="truncate font-emphasis text-z-text-tertiary">
-                  {{ item.resetAtDisplay }}
-                </div>
-              </template>
-              <span v-else class="block truncate font-emphasis text-z-text-secondary">
-                {{ item.resetAtDisplay }}
-              </span>
+            <dd class="m-0 min-w-0 text-right font-mono font-emphasis text-z-text-secondary tabular-nums">
+              <span v-if="item.resetCountdownDisplay" class="whitespace-nowrap">{{ item.resetCountdownDisplay }} <span class="text-[0.85em]">/</span>{{ ' ' }}</span>
+              <span class="whitespace-nowrap">{{ item.resetAtDisplay }}</span>
             </dd>
           </template>
         </dl>
