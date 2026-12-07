@@ -2077,6 +2077,9 @@ async fn dashboard_summary_identifies_trend_metrics_and_account_usage_values() {
         assert_eq!(status, StatusCode::OK, "{kind}: {value}");
         let accounts = value["data"]["accountUsage"].as_array().unwrap();
         assert_eq!(accounts.len(), 5);
+        let window = &accounts[3]["usageWindow"];
+        assert_eq!(window.get("resetAt"), Some(&serde_json::Value::Null));
+        assert_eq!(window["resetAtDisplay"], "—");
         for (account, (metric, raw, last_used_at)) in accounts.iter().zip([
             ("tokens", Some(2_000), Some(now)),
             ("tokens", Some(0), None),

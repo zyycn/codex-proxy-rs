@@ -208,6 +208,14 @@
       "rollingWindow": "滚动窗口",
       "windowConsumption": "窗口消耗",
       "resetTime": "重置时间",
+      "resetCountdown": {
+        "soon": "即将重置",
+        "daysHours": "{days}天{hours}小时后",
+        "days": "{days}天后",
+        "hoursMinutes": "{hours}小时{minutes}分后",
+        "hours": "{hours}小时后",
+        "minutes": "{minutes}分钟后"
+      },
       "usageRate": "使用率",
       "windows": {
         "fiveHour": "5小时额度",

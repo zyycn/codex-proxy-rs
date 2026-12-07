@@ -359,6 +359,7 @@ pub(crate) fn quota_window_view(
         local_usage: local_usage
             .as_ref()
             .map(|value| quota_local_usage(value, time)),
+        reset_at: reset_at.map(|value| time.rfc3339(&value)),
         reset_at_display: reset_at.map_or_else(|| "—".to_owned(), |value| time.datetime(&value)),
     }
 }

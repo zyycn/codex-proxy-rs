@@ -1,9 +1,15 @@
 <script setup lang="ts">
 import type { AccountQuotaWindow } from '@/api'
 import { ZEmpty } from '@codex-proxy/ui'
+import { useIntervalFn, useNow } from '@vueuse/core'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { quotaWindowDetails, quotaWindowLabel, resolveAccountUsageWindowPresentation } from '../../../components/account-usage-window/presenter'
+import {
+  formatQuotaResetCountdown,
+  quotaWindowDetails,
+  quotaWindowLabel,
+  resolveAccountUsageWindowPresentation,
+} from '../../../components/account-usage-window/presenter'
 import AccountRequestTimeline from '../../../components/AccountRequestTimeline.vue'
 
 const props = withDefaults(defineProps<{
@@ -12,10 +18,14 @@ const props = withDefaults(defineProps<{
   showConsumption?: boolean
 }>(), { showConsumption: true })
 const { t } = useI18n({ useScope: 'global' })
+const now = useNow({
+  scheduler: callback => useIntervalFn(callback, 30_000),
+})
 const detailHeading = computed(() => props.label)
 const detailTitle = computed(() => props.label ?? t('accounts.quota.quotaDetails'))
-const detailItems = computed(() =>
-  props.windows.map((window) => {
+const detailItems = computed(() => {
+  const nowMs = now.value.getTime()
+  return props.windows.map((window) => {
     const view = resolveAccountUsageWindowPresentation({
       window,
       variant: 'detail',
@@ -24,6 +34,7 @@ const detailItems = computed(() =>
 
     return {
       ...quotaWindowDetails(window),
+      resetCountdownDisplay: formatQuotaResetCountdown(window.resetAt, nowMs),
       key: window.key,
       local: view.mode === 'local',
       localLabel: view.local.label,
@@ -38,8 +49,8 @@ const detailItems = computed(() =>
       barClass: view.quota.barClass,
       barStyle: view.quota.barStyle,
     }
-  }),
-)
+  })
+})
 function quotaWindowCode(windowSeconds: number | null, role: AccountQuotaWindow['role']) {
   if (typeof windowSeconds === 'number' && Number.isFinite(windowSeconds)) {
     const daySeconds = 24 * 60 * 60
@@ -143,8 +154,9 @@ function quotaWindowCode(windowSeconds: number | null, role: AccountQuotaWindow[
             <dt class="font-emphasis text-z-text-tertiary">
               {{ t('accounts.quota.resetTime') }}
             </dt>
-            <dd class="m-0 truncate text-right font-mono font-emphasis tabular-nums text-z-text-secondary">
-              {{ item.resetAtDisplay }}
+            <dd class="m-0 min-w-0 text-right font-mono font-emphasis text-z-text-secondary tabular-nums">
+              <span v-if="item.resetCountdownDisplay" class="whitespace-nowrap">{{ item.resetCountdownDisplay }} <span class="text-[0.85em]">/</span>{{ ' ' }}</span>
+              <span class="whitespace-nowrap">{{ item.resetAtDisplay }}</span>
             </dd>
           </template>
         </dl>
