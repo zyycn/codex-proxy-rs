@@ -1,7 +1,11 @@
-# v3.62.1-rc.4
+# v3.62.1-rc.5
+
+## 新增功能
+
+- 账号额度详情同时显示重置倒计时和准确时间，账号接口通过 `resetAt` 返回 RFC3339 格式的重置时间
 
 ## 问题修复
 
-- 通过 Antigravity OAuth 使用 Gemini Chat 时，沿用同一会话 ID 并回传完整历史，网关可在同一进程内为匹配的助手回复和工具调用补回原始思考签名
-- 修复 Antigravity 桌面版更新检查因官方下载页重定向而失败的问题
-- 使用 Codex Core `0.175.0-alpha.3` 及以上画像时，发往受信任官方端点的已认证 Responses 请求按 Core 规则携带安装 ID；Images、Search 和 Live 请求不再附加该请求头
+- Chat 转 Responses 时，缺少 ID 和名称的工具结果按顺序匹配紧邻的助手工具调用，重复或无法配对的结果会被略过
+- 所有 Codex Core 画像向配置的上游发送已认证的普通 Responses 请求时，HTTP 请求和 WebSocket 握手均携带与正文一致的安装 ID
+- Antigravity 自动跟随最新版本时，同一版本发布新构建也会重新核验安装包，核验成功后切换，失败时沿用上次已核验的画像
