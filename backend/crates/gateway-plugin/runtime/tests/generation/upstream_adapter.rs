@@ -1380,10 +1380,6 @@ async fn account_scoped_adapter_rechecks_the_invocation_account_before_sending()
 }
 
 #[tokio::test]
-#[expect(
-    clippy::result_large_err,
-    reason = "握手回调的错误类型由 tungstenite 固定"
-)]
 async fn websocket_continuation_reuses_exact_connection_and_consumes_each_handle_once() {
     use futures::SinkExt as _;
     use tokio_tungstenite::tungstenite::Message;
