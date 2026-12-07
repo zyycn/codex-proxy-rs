@@ -29,8 +29,12 @@ pub(super) fn prepare(
                     let mut raw = std::str::from_utf8(value.as_bytes())
                         .map_err(|_| "metadata 请求头编码无效")?
                         .to_owned();
-                    count += metadata(rule, &mut raw, budget)?;
-                    *value = HeaderValue::from_str(&raw).map_err(|_| "metadata 请求头编码无效")?;
+                    let matches = metadata(rule, &mut raw, budget)?;
+                    if matches > 0 {
+                        *value =
+                            HeaderValue::from_str(&raw).map_err(|_| "metadata 请求头编码无效")?;
+                    }
+                    count += matches;
                 }
             }
             count += metadata_fields(rule, body, changes, budget)?;
@@ -70,8 +74,10 @@ pub(super) fn prepare(
             }
             headers.remove(&name);
             for value in items {
-                let value = HeaderValue::from_str(value.as_str().ok_or("请求头只能保存字符串")?)
-                    .map_err(|_| "替换结果不能作为请求头")?;
+                let value = HeaderValue::from_bytes(
+                    value.as_str().ok_or("请求头只能保存字符串")?.as_bytes(),
+                )
+                .map_err(|_| "替换结果不能作为请求头")?;
                 // WS opening 会忽略不能转为 ASCII 文本的头，预览应提前暴露这个失败
                 value
                     .to_str()

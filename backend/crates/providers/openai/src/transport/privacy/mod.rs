@@ -240,7 +240,8 @@ pub fn preview(request: PrivacyPreviewRequest) -> Result<PrivacyPreviewResult, P
         for value in values {
             headers.append(
                 name.clone(),
-                HeaderValue::from_str(&value).map_err(|_| PrivacyError {
+                // 样本模拟收到的请求头，保留规则处理前的 UTF-8 字节
+                HeaderValue::from_bytes(value.as_bytes()).map_err(|_| PrivacyError {
                     rule_index: 0,
                     reason: "预览请求头值无效",
                 })?,
