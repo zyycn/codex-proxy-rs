@@ -92,9 +92,10 @@ fn privacy_removes_workspaces_from_every_copy_without_merging_metadata() {
         }),
     );
     request.turn_metadata = Some(header.to_string());
+    let unmatched = json!({"request_kind":"secondary","path":"/home/alex/项目"}).to_string();
     request.headers.insert(
         "x-codex-turn-metadata".into(),
-        vec![header.to_string(), header.to_string()],
+        vec![header.to_string(), header.to_string(), unmatched.clone()],
     );
     let output = preview(request).unwrap();
     assert_eq!(output.outcomes[0].matches, 7);
@@ -115,10 +116,13 @@ fn privacy_removes_workspaces_from_every_copy_without_merging_metadata() {
         .unwrap(),
         json!({"tool_namespaces_info":{"tools":["a"]}})
     );
-    assert!(
-        output.headers["x-codex-turn-metadata"]
-            .iter()
-            .all(|raw| !raw.contains("workspaces"))
+    assert_eq!(
+        output.headers["x-codex-turn-metadata"],
+        [
+            "{\"request_kind\":\"primary\"}",
+            "{\"request_kind\":\"primary\"}",
+            unmatched.as_str(),
+        ]
     );
 }
 

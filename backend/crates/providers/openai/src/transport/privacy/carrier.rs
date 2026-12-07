@@ -29,8 +29,12 @@ pub(super) fn prepare(
                     let mut raw = std::str::from_utf8(value.as_bytes())
                         .map_err(|_| "metadata 请求头编码无效")?
                         .to_owned();
-                    count += metadata(rule, &mut raw, budget)?;
-                    *value = HeaderValue::from_str(&raw).map_err(|_| "metadata 请求头编码无效")?;
+                    let matches = metadata(rule, &mut raw, budget)?;
+                    if matches > 0 {
+                        *value =
+                            HeaderValue::from_str(&raw).map_err(|_| "metadata 请求头编码无效")?;
+                    }
+                    count += matches;
                 }
             }
             count += metadata_fields(rule, body, changes, budget)?;
