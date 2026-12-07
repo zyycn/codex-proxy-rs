@@ -64,8 +64,6 @@ fn invalid_envelopes_and_chat_controls_keep_safe_field_errors() {
 #[test]
 fn invalid_tool_history_reports_source_path() {
     for (identity, parameter) in [
-        (json!({}), "messages[0].name"),
-        (json!({"name":null}), "messages[0].name"),
         (json!({"name":" "}), "messages[0].name"),
         (json!({"name":17}), "messages[0].name"),
         (
@@ -89,21 +87,24 @@ fn invalid_tool_history_reports_source_path() {
 }
 
 #[test]
-fn named_tool_outputs_preserve_the_original_request_and_target_requirements() {
-    let request = json!({"model":"m","messages":[
-        {"role":"tool","name":"notifications","namespace":"agent","content":"notice"}
-    ]});
-    let parsed = parse_request(&serde_json::to_vec(&request).unwrap()).unwrap();
-    assert_eq!(&parsed, request.as_object().unwrap());
-    assert!(responses::convert_request(&parsed).is_ok());
-    for result in [
-        messages::convert_request(&parsed, &Default::default()),
-        genai::convert_request(&parsed),
+fn idless_tool_outputs_preserve_the_original_request_and_target_requirements() {
+    for notice in [
+        json!({"role":"tool","name":"notifications","namespace":"agent","content":"notice"}),
+        json!({"role":"tool","content":"notice"}),
     ] {
-        assert_eq!(
-            result.unwrap_err().parameter(),
-            Some("messages[0].tool_call_id")
-        );
+        let request = json!({"model":"m","messages":[{"role":"user","content":"hello"},notice]});
+        let parsed = parse_request(&serde_json::to_vec(&request).unwrap()).unwrap();
+        assert_eq!(&parsed, request.as_object().unwrap());
+        assert!(responses::convert_request(&parsed).is_ok());
+        for result in [
+            messages::convert_request(&parsed, &Default::default()),
+            genai::convert_request(&parsed),
+        ] {
+            assert_eq!(
+                result.unwrap_err().parameter(),
+                Some("messages[1].tool_call_id")
+            );
+        }
     }
 }
 

@@ -79,6 +79,46 @@ fn named_tool_outputs_preserve_unpaired_identity_and_order() {
 }
 
 #[test]
+fn tool_results_consume_pending_calls_within_the_current_batch() {
+    let converted = convert(json!({"model":"m","messages":[
+        {"role":"tool","content":"<heartbeat/>"},
+        {"role":"assistant","tool_calls":[
+            {"id":"a","type":"custom","custom":{"name":"patch","input":"diff"}},
+            {"id":"b","type":"function","function":{"name":"lookup","arguments":"{}"}},
+            {"id":"c","type":"function","function":{"name":"lookup","arguments":"{}"}}
+        ]},
+        {"role":"tool","tool_call_id":"c","content":"explicit"},
+        {"role":"tool","tool_call_id":null,"name":null,"content":"first pending"},
+        {"role":"tool","tool_call_id":"a","content":"duplicate"},
+        {"role":"tool","content":"second pending"},
+        {"role":"tool","content":"extra"},
+        {"role":"assistant","tool_calls":[
+            {"id":"d","type":"function","function":{"name":"lookup","arguments":"{}"}}
+        ]},
+        {"role":"user","content":"continue"},
+        {"role":"tool","content":"late"}
+    ]}));
+    let input = converted["input"].as_array().unwrap();
+    assert_eq!(input.len(), 8);
+    assert_eq!(
+        &input[3..6],
+        [
+            json!({"type":"function_call_output","call_id":"c","output":"explicit"}),
+            json!({"type":"custom_tool_call_output","call_id":"a","output":"first pending"}),
+            json!({"type":"function_call_output","call_id":"b","output":"second pending"}),
+        ]
+    );
+    assert_eq!(input[7]["role"], "user");
+}
+
+#[test]
+fn orphan_tool_results_alone_leave_no_input() {
+    let body = json!({"model":"m","messages":[{"role":"tool","content":"notice"}]});
+    let error = convert_request(body.as_object().unwrap()).unwrap_err();
+    assert_eq!(error.parameter(), Some("messages"));
+}
+
+#[test]
 fn web_search_options_require_a_hosted_search_and_flatten_location() {
     for (options, expected) in [
         (json!({}), json!({"type":"web_search"})),

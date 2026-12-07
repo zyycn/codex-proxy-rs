@@ -342,7 +342,7 @@ print(completion.choices[0].message.content)
 | `file` 内容块 | `file.file_id`、`file.file_data`、`file.file_url` 至少提供一种，保留可选 `filename`；URL 和非 PDF 文件为网关的 Responses 扩展，实际支持由上游判断 |
 | `input_audio` 内容块 | Chat 的 `data` 和 `format` 转为 Responses `audio_url` data URL；原生音频引用与 `input_text`、`input_image`、`input_file` 内容块也可携带 |
 | `messages[].refusal`、assistant 的 `refusal` 内容块 | 保留 assistant 拒绝历史，各角色消息的 `refusal: ""` 按缺省处理 |
-| `messages[].tool_calls`、`messages[].tool_call_id` | function 和 custom 调用分别映射到对应 Responses 调用及结果，保留 ID、参数或输入字符串。空调用列表按缺省处理。tool 必须携带结果；Responses 目标允许调用 ID 缺省或为 `null` 的独立工具输出，此时必须提供非空 `name`，不推断配对或丢弃内容。显式空 ID 仍返回 `400`，其他角色忽略空 ID。custom 结果须携带前序调用历史 |
+| `messages[].tool_calls`、`messages[].tool_call_id` | function 和 custom 调用保留 ID、参数或输入字符串，空调用列表按缺省处理。tool 必须携带正文，显式空 ID 返回 `400`，其他角色忽略空 ID。Responses 将紧随 assistant 工具调用的结果按 ID 配对，每个调用只接收一次结果。ID 缺省或为 `null` 时，具名结果作为独立输出，匿名结果按调用顺序配对。需要配对的结果找不到调用时省略，若最终没有输入则返回 `400` |
 | `messages[].name`、`messages[].namespace` | Responses 将 tool 消息的非空字符串名称和命名空间随结果携带。Messages 和 GenAI 仍要求调用 ID 并匹配历史，不支持无 ID 的独立输出。其他角色的名称和命名空间作为辅助信息忽略 |
 | `tools` | 展开 function/custom 定义，保留 schema 及原生工具对象。custom 的 `format.grammar` 展开为 Responses 的 `format.syntax` 和 `format.definition`。function 的 `parameters: null` 按省略处理，`strict` 省略或为 `null` 时使用 `false` |
 | `tool_choice`、`parallel_tool_calls` | 展开指定 function/custom 和 `allowed_tools` 选择；原生选择与并行布尔值交给上游 |
