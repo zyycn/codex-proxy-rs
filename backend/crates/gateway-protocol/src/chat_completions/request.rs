@@ -59,13 +59,11 @@ pub fn validate_request(body: &Map<String, Value>) -> Result<(), ChatError> {
             }
         }
         if role == "tool" {
-            // Responses 的独立工具输出通过名称标识，不依赖前序调用
-            let field = if message.get("tool_call_id").is_none_or(Value::is_null) {
-                "name"
-            } else {
-                "tool_call_id"
-            };
-            string(message.get(field), &format!("{path}.{field}"), false)?;
+            if let Some(id) = message.get("tool_call_id").filter(|id| !id.is_null()) {
+                string(Some(id), &format!("{path}.tool_call_id"), false)?;
+            } else if let Some(name) = message.get("name").filter(|name| !name.is_null()) {
+                string(Some(name), &format!("{path}.name"), false)?;
+            }
         } else if message
             .get("tool_call_id")
             .is_some_and(|v| !v.is_null() && v != "")

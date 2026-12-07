@@ -1,6 +1,6 @@
 //! Chat 请求到 Responses 的直接字段与内容映射
 
-use std::collections::HashSet;
+use std::collections::VecDeque;
 
 use serde_json::{Map, Value, json};
 
@@ -160,33 +160,22 @@ fn web_search_tool(value: Value) -> Result<Value, RequestDecodeError> {
 fn messages(value: Value) -> Result<Vec<Value>, RequestDecodeError> {
     let messages = array(value, "messages")?;
     let mut input = Vec::with_capacity(messages.len());
-    let mut custom_calls = HashSet::new();
+    let mut pending_calls = VecDeque::new();
     for (index, value) in messages.into_iter().enumerate() {
         let path = format!("messages[{index}]");
         let mut message = object(value, &path)?;
         let role = required_string(&mut message, "role", &format!("{path}.role"), false)?;
         if role == "tool" {
-            let call_id = optional(&mut message, "tool_call_id");
+            let Some(mut item) = tool_output_identity(&message, &mut pending_calls, &input) else {
+                continue;
+            };
             let content_path = format!("{path}.content");
             let content = required(&mut message, "content", &content_path)?;
-            let output = if content.is_string() {
+            item["output"] = if content.is_string() {
                 content
             } else {
                 content_parts(content, &role, &content_path, false)?.into()
             };
-            let kind = if call_id
-                .as_ref()
-                .and_then(Value::as_str)
-                .is_some_and(|id| custom_calls.contains(id))
-            {
-                "custom_tool_call_output"
-            } else {
-                "function_call_output"
-            };
-            let mut item = json!({"type": kind, "output": output});
-            if let Some(call_id) = call_id {
-                item["call_id"] = call_id;
-            }
             for field in ["name", "namespace"] {
                 if let Some(value) = optional(&mut message, field).filter(|value| value != "") {
                     string(&value, &format!("{path}.{field}"), true)?;
@@ -197,6 +186,7 @@ fn messages(value: Value) -> Result<Vec<Value>, RequestDecodeError> {
             continue;
         }
 
+        pending_calls.clear();
         let calls = optional(&mut message, "tool_calls")
             .map(|value| tool_calls(value, &format!("{path}.tool_calls")))
             .transpose()?
@@ -223,16 +213,44 @@ fn messages(value: Value) -> Result<Vec<Value>, RequestDecodeError> {
             input.push(item);
         }
         for call in calls {
-            let id = string(&call["call_id"], &format!("{path}.tool_calls.id"), false)?.to_owned();
-            if call["type"] == "custom_tool_call" {
-                custom_calls.insert(id);
-            } else {
-                custom_calls.remove(&id);
-            }
+            pending_calls.push_back(input.len());
             input.push(call);
         }
     }
+    if input.is_empty() {
+        return Err(RequestDecodeError::EmptyField {
+            field: "messages".into(),
+        });
+    }
     Ok(input)
+}
+
+fn tool_output_identity(
+    message: &Map<String, Value>,
+    pending_calls: &mut VecDeque<usize>,
+    input: &[Value],
+) -> Option<Value> {
+    let call_id = message.get("tool_call_id").and_then(Value::as_str);
+    // 具名独立输出有自己的身份，不占用当前批次的调用
+    if call_id.is_none() && message.get("name").is_some_and(Value::is_string) {
+        return Some(json!({"type": "function_call_output"}));
+    }
+    let index = match call_id {
+        Some(id) => {
+            let position = pending_calls
+                .iter()
+                .position(|&i| input[i]["call_id"] == id)?;
+            pending_calls.remove(position)?
+        }
+        None => pending_calls.pop_front()?,
+    };
+    let call = &input[index];
+    let kind = if call["type"] == "custom_tool_call" {
+        "custom_tool_call_output"
+    } else {
+        "function_call_output"
+    };
+    Some(json!({"type": kind, "call_id": call["call_id"]}))
 }
 
 fn content_parts(
