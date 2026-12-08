@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import type { Occurrence, Span } from './intervals'
 import type { Account, Shift } from './model'
-import { defineTableColumns, ZButton, ZPopover, ZTable } from '@codex-proxy/ui'
-import { Activity, GripVertical } from '@lucide/vue'
+import { defineTableColumns, ZButton, ZIconButton, ZPopover, ZTable } from '@codex-proxy/ui'
+import { Activity, GripVertical, ListMinus } from '@lucide/vue'
 import { useEventListener, useResizeObserver, useTimeoutFn } from '@vueuse/core'
 import { computed, onUpdated, shallowRef, useTemplateRef } from 'vue'
 import AccountPlanBadge from '@/components/account-plan-badge/index.vue'
@@ -28,7 +28,7 @@ const coverageColors = [
 ]
 const accountWidth = 176
 const timelineMinWidth = 620
-const operationsWidth = 86
+const operationsWidth = 64
 const columns = defineTableColumns<ScheduleRow>([
   {
     key: 'account',
@@ -47,9 +47,8 @@ const columns = defineTableColumns<ScheduleRow>([
   {
     key: 'operations',
     label: t('accounts.schedule.operations'),
-    kind: 'custom',
-    fixedWidth: true,
-    fixed: 'right',
+    kind: 'actions',
+    align: 'center',
     width: operationsWidth,
     emptyText: '',
   },
@@ -156,10 +155,8 @@ function hideTip() {
 const { start: scheduleHide, stop: keepTip } = useTimeoutFn(hideTip, 150, { immediate: false })
 
 function needsTip(bar: HTMLElement) {
-  if (bar.hasAttribute('data-coverage'))
-    return true
   const labels = bar.querySelectorAll<HTMLElement>('[data-overflow-label]')
-  return [...labels].some(label => label.clientWidth === 0 || label.scrollWidth > label.clientWidth || getComputedStyle(label).visibility === 'hidden')
+  return !labels.length || [...labels].some(label => label.clientWidth === 0 || label.scrollWidth > label.clientWidth || getComputedStyle(label).visibility === 'hidden')
 }
 function checkTip(bar = tipAnchor.value) {
   if (!bar?.isConnected || drag.value || !needsTip(bar)) {
@@ -300,14 +297,18 @@ function shiftLabel(s: Occurrence) {
         <b data-overflow-label class="block truncate text-z-sm">{{ row.name }}</b>
         <span class="flex items-center gap-1.5">
           <small v-if="row.kind === 'group' || row.group" data-overflow-label class="truncate text-z-xs text-z-text-secondary">{{ row.kind === 'group' ? t('accounts.schedule.group') : row.group }}</small>
-          <AccountPlanBadge v-if="row.subscription" class="shrink-0" size="xs" :plan-type="row.subscription.planType" :plan-type-display="row.subscription.planTypeDisplay ?? t('accounts.schedule.unknownPlan')" :authentication-kind="row.subscription.authenticationKind" />
+          <AccountPlanBadge v-if="row.subscription" class="h-3.5! shrink-0 px-1! text-[9px]!" size="xs" :plan-type="row.subscription.planType" :plan-type-display="row.subscription.planTypeDisplay ?? t('accounts.schedule.unknownPlan')" :authentication-kind="row.subscription.authenticationKind" />
         </span>
       </button>
     </template>
     <template #operations="{ row }">
-      <ZButton size="small" type="danger" variant="plain" class="whitespace-nowrap" :aria-label="t('accounts.schedule.remove') + row.name" @click="emit('removeAccount', row.id)">
-        {{ t('accounts.schedule.remove') }}
-      </ZButton>
+      <ZIconButton
+        size="small" type="danger" :aria-label="t('accounts.schedule.remove', { name: row.name })" :data-detail="t('accounts.schedule.removeTarget')"
+        @pointerenter="$event.pointerType !== 'touch' && showTip($event)" @pointerleave="scheduleHide()" @focus="showTip" @blur="scheduleHide()"
+        @click="hideTip(); emit('removeAccount', row.id)"
+      >
+        <ListMinus aria-hidden="true" />
+      </ZIconButton>
     </template>
     <template #schedule="{ row }">
       <div class="relative h-16.25 min-w-0 touch-pan-y" :class="drag?.account === row.id && drag.moved ? 'cursor-grabbing' : 'cursor-crosshair'" :data-account="row.id" @pointerdown="down($event, row.id, row.shifts)" @pointermove="move" @pointerup="finish" @lostpointercapture.self="drag = undefined" @pointercancel="drag = undefined">
@@ -350,7 +351,7 @@ function shiftLabel(s: Occurrence) {
       <div class="px-3" :style="{ minWidth: `${timelineMinWidth}px` }">
         <div class="relative flex h-9 items-center">
           <button
-            v-for="band in coverageBands" :key="band.start" type="button" data-coverage
+            v-for="band in coverageBands" :key="band.start" type="button"
             class="@container/count absolute h-5.75 cursor-help text-center text-[11px] leading-5.75 font-emphasis hover:brightness-95 focus-visible:z-1 focus-visible:outline-z-control-outline"
             :class="coverageColors[Math.ceil(band.count * 3 / maxCoverage)]" :style="layout(band)"
             :data-detail="band.detail" :aria-label="band.detail"

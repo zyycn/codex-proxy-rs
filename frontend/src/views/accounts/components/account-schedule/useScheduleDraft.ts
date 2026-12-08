@@ -24,7 +24,7 @@ export function useScheduleDraft() {
   const { run, loading: saving } = useAsyncAction()
   const targets = new Map<string, Account>()
   const groups = shallowRef<ReadonlyMap<string, Account>>(new Map())
-  const pageStats = shallowRef<{ summary: ScheduleSummary, minute: number, ids: ReadonlySet<string> }>()
+  const pageStats = shallowRef<{ summary: ScheduleSummary, ids: ReadonlySet<string> }>()
   const clock = shallowRef<{ minute: number, minuteStartedAt: number, validUntil: number }>()
   const cleared = shallowRef(false)
   const pageVersion = shallowRef(0)
@@ -33,7 +33,7 @@ export function useScheduleDraft() {
   const policy = shallowRef<AccountSchedulePolicy>()
   let revision: number | undefined
 
-  const summary = computed(() => pageStats.value && projectScheduleSummary(pageStats.value.summary, pageStats.value.minute, shifts.value))
+  const summary = computed(() => pageStats.value && projectScheduleSummary(pageStats.value.summary, shifts.value))
 
   function prepareShifts(items: Shift[], enroll: string[]): ShiftEdit | undefined {
     const base = shifts.value
@@ -178,7 +178,6 @@ export function useScheduleDraft() {
       }
       pageStats.value = {
         summary: snapshot.summary,
-        minute: snapshot.clock.minute,
         ids: new Set(items.map(row => row.id)),
       }
     }
@@ -209,7 +208,6 @@ export function useScheduleDraft() {
     groups,
     summary,
     clock,
-    summaryMinute: computed(() => pageStats.value?.minute),
     pageVersion,
     loadPage,
     targets,

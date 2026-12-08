@@ -34,7 +34,7 @@ const minute = computed({
     <legend class="mb-1.5 p-0 text-z-sm font-semibold">
       {{ props.label }}<span v-if="nextDay" class="ml-1 text-z-xs text-z-primary">{{ t('accounts.schedule.nextDay') }}</span>
     </legend>
-    <div class="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1 font-mono tabular-nums">
+    <div class="grid grid-cols-[minmax(0,1fr)_0.5rem_minmax(0,1fr)] items-center gap-1 font-mono tabular-nums">
       <ZSelect v-model="hour" :disabled="disabled" :options="hours" size="small" :aria-label="label + t('accounts.schedule.hours')" />
       <span aria-hidden="true" class="text-z-text-secondary">:</span>
       <ZSelect v-model="minute" :disabled="disabled" :options="minutes" size="small" :aria-label="label + t('accounts.schedule.minutes')" />

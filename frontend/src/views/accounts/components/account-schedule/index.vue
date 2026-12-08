@@ -2,7 +2,7 @@
 import type { Shift } from './model'
 import type { ShiftEdit } from './useScheduleDraft'
 import type { AccountSchedulePolicy } from '@/api'
-import { ZButton, ZConfirmDialog, ZDialog, ZEmpty, ZIconButton, ZInput, ZPagination, ZPopover, ZSegmented, ZSelect, ZSkeleton, ZSwitch } from '@codex-proxy/ui'
+import { ZButton, ZConfirmDialog, ZDialog, ZEmpty, ZIconButton, ZInput, ZPagination, ZPopover, ZSegmented, ZSelect, ZSwitch } from '@codex-proxy/ui'
 import { CircleAlert, Plus, Search, Settings2 } from '@lucide/vue'
 import { useConfirmDialog, useEventListener, useIntervalFn, useTimestamp } from '@vueuse/core'
 import { computed, nextTick, onScopeDispose, ref, shallowRef, useTemplateRef, watch } from 'vue'
@@ -22,7 +22,7 @@ import { useScheduleDraft } from './useScheduleDraft'
 const emit = defineEmits<{ saved: [] }>()
 const dialog = useTemplateRef('dialog')
 const scheduleOpen = defineModel<boolean>({ required: true })
-const { groups, targets, summary, clock, summaryMinute, pageVersion, loadPage, policy, rulesByAccount, dirty, saving, save, prepareShifts, applyShifts, removeShift, removeTarget, clearSchedule } = useScheduleDraft()
+const { groups, targets, summary, clock, pageVersion, loadPage, policy, rulesByAccount, dirty, saving, save, prepareShifts, applyShifts, removeShift, removeTarget, clearSchedule } = useScheduleDraft()
 
 const discard = useConfirmDialog()
 let pendingClose: Promise<boolean> | undefined
@@ -153,10 +153,9 @@ const now = computed(() => {
 const clockExpired = computed(() => !!clock.value && timestamp.value >= clock.value.validUntil)
 const { search, page, pageSize, total, items: pageRows, execute, loading, error, invalidate: cancelLoad } = useAccountPages(loadPage, () => 'roster', 20, () => group.value.slice('group:'.length))
 watch(pageVersion, () => void execute())
-// 时间轴可从全天覆盖直接读出当前人数；全池选号示例只在策略弹窗可见时对时
 const plannedNow = computed(() => summary.value?.bands.find(band => band.start <= now.value && now.value < band.end)?.count ?? 0)
-watch([policyOpen, now, clockExpired], ([open, minute, expired]) => {
-  if ((expired || (open && summaryMinute.value !== minute)) && !saving.value && !loading.value && !error.value)
+watch([clockExpired, now], ([expired]) => {
+  if (expired && !saving.value && !loading.value && !error.value)
     void execute({ background: true })
 })
 const { bands, gaps, peak, gapDuration } = useScheduleCoverage(summary, view, total)
@@ -273,44 +272,22 @@ function confirmAction() {
 <template>
   <ZDialog ref="dialog" v-model="scheduleOpen" draggable :title="t('accounts.schedule.title')" width="84rem" destroy-on-close :before-close="beforeClose" @close="cancelLoad({ resetLoading: false })">
     <template #description>
-      <span v-if="loading || policy" class="grid w-fit max-w-full grid-cols-1 gap-x-4 gap-y-1 text-z-xs leading-4 font-normal min-[400px]:grid-cols-2 sm:grid-cols-[repeat(3,auto)] *:whitespace-nowrap [&_b]:font-emphasis [&_b]:text-z-text [&_b]:tabular-nums">
-        <template v-if="loading && !policy">
-          <span v-for="width in ['w-20', 'w-16', 'w-18']" :key="width" class="flex h-4 items-center">
-            <ZSkeleton shape="text" :class="width" />
-          </span>
-        </template>
-        <template v-else>
-          <span>{{ t('accounts.schedule.plannedNow') }} <b>{{ plannedNow }} / {{ summary?.visible ?? 0 }}</b></span>
-          <span>{{ t('accounts.schedule.peak') }} <b>{{ peak }} {{ t('accounts.schedule.unit') }}</b></span>
-          <span>{{ t('accounts.schedule.gaps') }} <b>{{ gapDuration }} {{ t('accounts.schedule.minutes') }}</b></span>
-        </template>
+      <span v-if="policy" class="grid w-fit max-w-full grid-cols-1 gap-x-4 gap-y-1 text-z-xs leading-4 font-normal min-[400px]:grid-cols-2 sm:grid-cols-[repeat(3,auto)] *:whitespace-nowrap [&_b]:font-emphasis [&_b]:text-z-text [&_b]:tabular-nums">
+        <span>{{ t('accounts.schedule.plannedNow') }} <b>{{ plannedNow }} / {{ summary?.visible ?? 0 }}</b></span>
+        <span>{{ t('accounts.schedule.peak') }} <b>{{ peak }} {{ t('accounts.schedule.unit') }}</b></span>
+        <span>{{ t('accounts.schedule.gaps') }} <b>{{ gapDuration }} {{ t('accounts.schedule.minutes') }}</b></span>
       </span>
     </template>
     <section class="flex h-[min(65dvh,42rem)] min-h-0 flex-col" :inert="saving" :aria-busy="loading || saving" :aria-label="t('accounts.schedule.timeline')">
-      <div v-if="loading && !policy" class="flex min-h-0 flex-1 flex-col gap-3" role="status" :aria-label="t('common.status.loading')">
-        <div class="flex flex-wrap justify-between gap-2">
-          <ZSkeleton class="h-8 w-64 max-w-full rounded-z-sm" />
-          <ZSkeleton class="h-8 w-44 rounded-z-sm" />
-        </div>
-        <ZSkeleton class="h-10 w-full rounded-z-sm" />
-        <div class="min-h-0 flex-1 overflow-hidden">
-          <div v-for="i in 8" :key="i" class="grid h-17 grid-cols-[minmax(5rem,9rem)_1fr] items-center gap-6" aria-hidden="true">
-            <ZSkeleton shape="text" class="w-3/4" />
-            <ZSkeleton class="h-6 w-2/5 rounded-z-sm" :class="i % 2 ? 'ml-[15%]' : 'ml-[40%]'" />
-          </div>
-        </div>
-        <ZSkeleton class="h-6 w-full" />
-        <ZSkeleton class="h-8 w-48 max-w-full self-end" />
-      </div>
-      <ZEmpty v-else-if="error" class="flex-1 content-center" surface="none" :title="error">
+      <ZEmpty v-if="error" class="flex-1 content-center" surface="none" :title="error">
         <template #action>
           <ZButton size="small" @click="execute()">
             {{ t('common.actions.refresh') }}
           </ZButton>
         </template>
       </ZEmpty>
-      <template v-else-if="policy">
-        <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pb-3">
+      <template v-else>
+        <div v-if="policy" class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pb-3">
           <div class="flex flex-wrap items-center gap-2 max-[760px]:w-full" role="group" :aria-label="t('accounts.schedule.filters')">
             <ZInput v-model="search" size="small" clearable class="w-40 max-[760px]:flex-[1_1_8rem]" :aria-label="t('accounts.schedule.searchSchedule')" :placeholder="t('accounts.schedule.search')">
               <template #prefix>
@@ -357,7 +334,7 @@ function confirmAction() {
             </ZPopover>
             <ZSwitch
               class="h-z-control-sm shrink-0"
-              size="default" inline-prompt :width="locale === 'en' ? 92 : 86"
+              size="default" inline-prompt :width="locale === 'en' ? 92 : 80"
               :model-value="policy.enabled"
               :aria-label="t('accounts.schedule.enable')"
               :active-text="t('accounts.schedule.enable')"
@@ -378,7 +355,8 @@ function confirmAction() {
             </ZButton>
           </div>
         </div>
-        <Timeline v-if="loading || total" :key="`${page}:${pageSize}`" :loading="loading" :rules-by-account="rulesByAccount" :rows="pageRows" :bands="bands" :view="view" :pending-shift="pendingShift" @edit="editor = $event" @change="stageShifts([$event])" @create="createShift" @remove-account="pending = { kind: 'account', id: $event }" />
+        <ZEmpty v-if="loading" class="flex-1 content-center" surface="none" role="status" :title="t('common.status.loading')" />
+        <Timeline v-else-if="total" :key="`${page}:${pageSize}`" :rules-by-account="rulesByAccount" :rows="pageRows" :bands="bands" :view="view" :pending-shift="pendingShift" @edit="editor = $event" @change="stageShifts([$event])" @create="createShift" @remove-account="pending = { kind: 'account', id: $event }" />
         <ZEmpty v-else class="flex-1 content-center" surface="none" :title="search.trim() ? t('accounts.schedule.noMatch') : targetCount ? t('accounts.schedule.emptyGroup') : t('accounts.schedule.empty')">
           <template v-if="search.trim() || targetCount" #action>
             <ZButton v-if="search.trim()" size="small" @click="search = ''">
@@ -393,7 +371,7 @@ function confirmAction() {
       </template>
     </section>
   </ZDialog>
-  <PolicyDialog v-if="policyOpen && policy && summary" :policy="policy" :summary="summary" @close="policyOpen = false" @apply="applyPolicy" />
+  <PolicyDialog v-if="policyOpen && policy" :policy="policy" @close="policyOpen = false" @apply="applyPolicy" />
   <ShiftEditor v-if="addingSchedule || editor" :rule="editor" :rules-by-account="rulesByAccount" :load-page="loadPage" :member-ids="memberIds" @preview="pendingShift = $event" @close="closeEditor" @apply="stageShifts" @remove="pending = { kind: 'shift', shift: $event }" />
   <ShiftConflictDialog v-if="overwrite" :conflicts="overwrite.conflicts" :incoming="overwrite.items" :names="overwrite.items.length > 1 ? targetNames() : undefined" @close="overwrite = undefined" @confirm="confirmShifts(overwrite)" />
   <ZConfirmDialog v-if="pending" v-model="confirmOpen" :title="confirmation.title" :confirm-text="confirmation.button" :cancel-text="t('accounts.schedule.cancel')" destructive @confirm="confirmAction">

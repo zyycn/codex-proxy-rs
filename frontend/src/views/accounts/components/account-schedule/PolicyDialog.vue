@@ -1,17 +1,16 @@
 <script setup lang="ts">
-import type { AccountSchedulePolicy, ScheduleSummary } from '@/api'
+import type { AccountSchedulePolicy } from '@/api'
 import { ZButton, ZDialog, ZInputNumber, ZSegmented } from '@codex-proxy/ui'
 import { computed, reactive, shallowRef, useId } from 'vue'
 import HelpPopover from '@/components/HelpPopover.vue'
 import { t } from '@/i18n'
 
-const props = defineProps<{ policy: AccountSchedulePolicy, summary: ScheduleSummary }>()
+const props = defineProps<{ policy: AccountSchedulePolicy }>()
 const emit = defineEmits<{ close: [], apply: [policy: AccountSchedulePolicy] }>()
 const sessionsId = useId()
 const earlyFinishId = useId()
 const sessionHelp = shallowRef(false)
 const quotaHelp = shallowRef(false)
-const previewHelp = shallowRef(false)
 const draft = reactive({ ...props.policy })
 const open = computed({
   get: () => true,
@@ -40,18 +39,10 @@ const cutoffOptions = computed(() => [
     label: t('accounts.schedule.cutoffOn'),
   },
 ])
-const available = computed(() => props.policy.enabled ? props.summary.available : props.summary.poolCount)
-const nextRequest = computed(() => {
-  if (draft.offShiftSession === 'keep')
-    return t('accounts.schedule.keep')
-  return available.value
-    ? t('accounts.schedule.chooseAgain')
-    : t('accounts.schedule.noneEligible')
-})
 </script>
 
 <template>
-  <ZDialog v-model="open" draggable :title="t('accounts.schedule.policy')" :description="t('accounts.schedule.policyDescription')" width="32rem" :close-on-press-escape="!sessionHelp && !quotaHelp && !previewHelp">
+  <ZDialog v-model="open" draggable :title="t('accounts.schedule.policy')" :description="t('accounts.schedule.policyDescription')" width="32rem" :close-on-press-escape="!sessionHelp && !quotaHelp">
     <div class="grid gap-5">
       <div class="grid justify-items-start gap-2">
         <div class="flex items-center gap-1 text-z-sm font-emphasis">
@@ -83,30 +74,6 @@ const nextRequest = computed(() => {
           />
         </div>
       </div>
-
-      <section class="rounded-z bg-z-fill-quaternary px-3.5 py-3" :aria-label="t('accounts.schedule.preview')">
-        <div class="flex items-center gap-1 text-z-xs text-z-text-secondary">
-          {{ t('accounts.schedule.available') }}
-          <HelpPopover v-if="policy.enabled" v-model="previewHelp" :label="t('accounts.schedule.preview')">
-            <p class="m-0">
-              {{ t('accounts.schedule.weights') }}
-            </p>
-            <p v-if="summary.offDuty" class="mb-0 mt-2 wrap-anywhere">
-              {{ t('accounts.schedule.example') }} · {{ summary.offDuty }} {{ t('accounts.schedule.offDuty') }}
-            </p>
-            <p class="mb-0 mt-1">
-              {{ summary.offDuty ? `${t('accounts.schedule.nextRequest')} · ${nextRequest}` : t('accounts.schedule.noneOff') }}
-            </p>
-          </HelpPopover>
-        </div>
-        <p class="m-0 mt-1 flex items-baseline gap-1.5 tabular-nums" aria-live="polite">
-          <strong class="text-xl font-emphasis leading-tight">{{ available }}</strong>
-          <span class="text-z-xs text-z-text-secondary">/ {{ summary.poolCount }} {{ t('accounts.schedule.accountsUnit') }}</span>
-        </p>
-        <p v-if="!policy.enabled" class="mb-0 mt-1 text-z-xs text-z-text-secondary">
-          {{ t('accounts.schedule.paused') }}
-        </p>
-      </section>
     </div>
     <template #footer>
       <ZButton @click="emit('close')">

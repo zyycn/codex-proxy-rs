@@ -81,13 +81,13 @@ function submit() {
     :description="rule ? undefined : t('accounts.schedule.subtitle')" :width="rule ? '33rem' : '52rem'"
   >
     <div class="@container/editor">
-      <div class="grid items-start gap-4 @min-[42rem]/editor:grid-cols-[minmax(0,1fr)_15rem] @min-[42rem]/editor:gap-8">
+      <div class="grid items-start gap-4 @min-[42rem]/editor:grid-cols-[minmax(0,1fr)_minmax(15rem,max-content)] @min-[42rem]/editor:gap-8">
         <AccountChecklist v-if="!rule" v-model="selected" :load-page="loadPage" :member-ids="memberIds" />
         <div class="grid min-w-0 gap-4">
-          <div class="flex flex-wrap items-center justify-between gap-2 @min-[42rem]/editor:flex-col @min-[42rem]/editor:items-start @min-[42rem]/editor:gap-4">
+          <div class="grid items-center gap-x-4 gap-y-2" :class="locale === 'en' ? '@min-[33rem]/editor:grid-cols-2' : '@min-[17rem]/editor:grid-cols-2'">
             <ZSegmented v-if="!rule" v-model="mode" :options="modes" size="small" :aria-label="t('accounts.schedule.mode')" />
             <ZSwitch
-              v-model="fullDay" class="only:ml-auto" inline-prompt :width="locale === 'en' ? 126 : 86" :disabled="deferred"
+              v-model="fullDay" class="justify-self-start only:col-span-full only:justify-self-end" inline-prompt :width="locale === 'en' ? 112 : 80" :disabled="deferred"
               :aria-label="t('accounts.schedule.fullDay')"
               :active-text="t('accounts.schedule.fullDay')" :inactive-text="t('accounts.schedule.fullDay')"
             />

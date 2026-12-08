@@ -6,7 +6,7 @@ import { computed } from 'vue'
 import { DAY, occurrences } from './intervals'
 
 // 每个集合中的账号共享相同的排班来源；先合并其时段，再按人数计入时间轴
-export function projectScheduleSummary(summary: ScheduleSummary, minute: number, shifts: ReadonlyMap<string, Shift[]>): ScheduleSummary {
+export function projectScheduleSummary(summary: ScheduleSummary, shifts: ReadonlyMap<string, Shift[]>) {
   const { editing } = summary
   const edges = new Map<number, number>()
   function addSpan(start: number, end: number, count: number) {
@@ -15,27 +15,20 @@ export function projectScheduleSummary(summary: ScheduleSummary, minute: number,
   }
   for (const band of editing.bands)
     addSpan(band.start, band.end, band.count)
-  let { available, offDuty } = editing
   const day = { start: 0, end: DAY }
   for (const cohort of editing.cohorts) {
     const spans: Span[] = cohort.fixed.map(([start, end]) => ({ start, end }))
     for (const target of cohort.targets)
       spans.push(...occurrences(shifts.get(target) ?? [], day))
     let coveredUntil = 0
-    let onDuty = false
     for (const span of spans.sort((a, b) => a.start - b.start)) {
       const start = Math.max(coveredUntil, span.start, 0)
       const end = Math.min(span.end, DAY)
       if (start >= end)
         continue
       addSpan(start, end, cohort.count)
-      onDuty ||= start <= minute && minute < end
       coveredUntil = end
     }
-    if (onDuty)
-      available += cohort.count
-    else if (offDuty === null || cohort.example < offDuty)
-      offDuty = cohort.example
   }
   const bands: ScheduleSummary['bands'] = []
   let count = 0
@@ -48,17 +41,10 @@ export function projectScheduleSummary(summary: ScheduleSummary, minute: number,
     count += delta
     start = at
   }
-  const current = bands.find(b => b.start <= minute && minute < b.end)?.count ?? 0
-  return {
-    ...summary,
-    available,
-    offDuty,
-    bands,
-    current,
-  }
+  return { targetCount: summary.targetCount, visible: summary.visible, bands }
 }
 
-export function useScheduleCoverage(summary: Readonly<Ref<ScheduleSummary | undefined>>, view: Readonly<Ref<Span>>, total: Readonly<Ref<number>>) {
+export function useScheduleCoverage(summary: Readonly<Ref<Pick<ScheduleSummary, 'bands'> | undefined>>, view: Readonly<Ref<Span>>, total: Readonly<Ref<number>>) {
   const bands = computed(() => {
     const clipped: ScheduleSummary['bands'] = []
     for (const offset of [0, DAY]) {
