@@ -41,9 +41,9 @@ impl CodexProvider {
         let mut translator = response::ChatResponseTranslator::new(target, identity, original);
         match target {
             ApiKeyProtocol::Messages => {
-                let capabilities = self
-                    .catalog
-                    .messages_model_capabilities(selected.lease.account(), &model)
+                let capabilities = selected
+                    .lease
+                    .messages_model_capabilities(&model)
                     .unwrap_or_default();
                 let mut body =
                     messages::convert_request(original, &capabilities).map_err(|error| {

@@ -8,7 +8,7 @@ use crate::identity::ProviderKind;
 
 use super::{
     AccountStateChange, CredentialCasOutcome, CredentialCasUpdate, CredentialRevision,
-    LoadedCredential, NewProviderAccount, ProviderAccount, ProviderAccountId,
+    LoadedCredential, NewProviderAccount, PlaintextCredential, ProviderAccount, ProviderAccountId,
     ProviderAccountUpdate, ProviderRefreshQuery, QuotaAccessChange, QuotaObservation,
     QuotaObservationTouch, QuotaObservationVersion, QuotaWriteOutcome, RecentRequestSnapshot,
 };
@@ -31,6 +31,13 @@ pub struct AccountCatalogObservation {
     pub plan: Option<String>,
     pub etag: Option<String>,
     pub observed_at: std::time::SystemTime,
+}
+
+/// 存储提交会话数据后返回的真实版本与写回时的套餐匹配结果
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionDataRevision {
+    pub revision: CredentialRevision,
+    pub same_plan: bool,
 }
 
 /// 批量恢复时每份不同的正文只传输、解析一次
@@ -148,6 +155,15 @@ pub trait ProviderAccountStore: Send + Sync {
         &self,
         update: CredentialCasUpdate,
     ) -> Result<CredentialCasOutcome, StoreError>;
+
+    /// 仅写回同一凭据的会话数据，不改账号资料和续期计划；同套餐的已确认目录随 CAS 结转
+    async fn compare_and_swap_session_data(
+        &self,
+        _account: &ProviderAccount,
+        _credential: PlaintextCredential,
+    ) -> Result<Option<SessionDataRevision>, StoreError> {
+        Err(StoreError::new(crate::error::StoreErrorKind::Unavailable))
+    }
 
     async fn get_quotas(
         &self,

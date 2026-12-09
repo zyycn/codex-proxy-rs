@@ -76,6 +76,8 @@ pub(crate) struct MemoryAccountStore {
         >,
     >,
     account_reads: AtomicUsize,
+    after_cookie_commit: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
+    before_catalog_write: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
     provider_list_reads: AtomicUsize,
     quota_reads: AtomicUsize,
     next_quota_read: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
@@ -104,6 +106,20 @@ impl gateway_core::account::UpstreamInfoSource for MemoryAccountStore {
 }
 
 impl MemoryAccountStore {
+    pub(crate) fn hold_catalog_write(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (signal, held) = oneshot::channel();
+        let (resume, wait) = oneshot::channel();
+        *self.before_catalog_write.lock().unwrap() = Some((signal, wait));
+        (held, resume)
+    }
+
+    pub(crate) fn hold_cookie_commit(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (signal, committed) = oneshot::channel();
+        let (release, resume) = oneshot::channel();
+        *self.after_cookie_commit.lock().unwrap() = Some((signal, resume));
+        (committed, release)
+    }
+
     pub(crate) fn with_pending_account_reads() -> Self {
         Self {
             pending_account_reads: true,
@@ -436,6 +452,11 @@ impl ProviderAccountStore for MemoryAccountStore {
         if self.fail_catalog_write.load(Ordering::SeqCst) {
             return Err(store_error(StoreErrorKind::Unavailable));
         }
+        let hold = self.before_catalog_write.lock().unwrap().take();
+        if let Some((signal, wait)) = hold {
+            signal.send(()).unwrap();
+            wait.await.unwrap();
+        }
         let rows = self.accounts.lock().unwrap();
         if !rows.get(&observation.account_id).is_some_and(|a| {
             a.account.revision() == observation.revision
@@ -687,6 +708,45 @@ impl ProviderAccountStore for MemoryAccountStore {
             stored.state_observed_at = Some(observed_at);
         }
         Ok(CredentialCasOutcome::Updated(next))
+    }
+
+    async fn compare_and_swap_session_data(
+        &self,
+        account: &ProviderAccount,
+        credential: gateway_core::account::PlaintextCredential,
+    ) -> Result<Option<gateway_core::account::SessionDataRevision>, StoreError> {
+        let outcome = {
+            let mut accounts = self.accounts.lock().unwrap();
+            let Some(stored) = accounts.get_mut(account.id()) else {
+                return Ok(None);
+            };
+            if stored.account.revision() != account.revision() {
+                return Ok(None);
+            }
+            let same_plan = stored.account.plan_type() == account.plan_type();
+            let revision = account.revision().next().unwrap();
+            if same_plan
+                && let Some((obs, _)) = self.catalogs.lock().unwrap().get_mut(account.id())
+                && obs.revision == account.revision()
+                && obs.plan.as_deref() == account.plan_type()
+            {
+                obs.revision = revision;
+            }
+            let mut update = AccountRebuild::preserving(&stored.account);
+            update.revision = revision;
+            stored.account = rebuild_account(&stored.account, update);
+            stored.credential = credential;
+            gateway_core::account::SessionDataRevision {
+                revision,
+                same_plan,
+            }
+        };
+        let pause = self.after_cookie_commit.lock().unwrap().take();
+        if let Some((signal, resume)) = pause {
+            signal.send(()).unwrap();
+            resume.await.unwrap();
+        }
+        Ok(Some(outcome))
     }
 
     async fn get_quotas(

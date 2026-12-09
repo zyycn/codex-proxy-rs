@@ -1397,3 +1397,54 @@ async fn ten_thousand_restored_accounts_serve_concurrent_native_reads_while_upst
     assert!(refresh.await.unwrap_err().is_cancelled());
     server.verify().await;
 }
+
+#[tokio::test]
+async fn observed_plan_changes_do_not_carry_the_previous_catalog() {
+    use gateway_core::account::ProviderAccountUpdate;
+
+    let store = Arc::new(MemoryAccountStore::default());
+    let id = "acct_plans";
+    let first = seed_account_with_plan(&store, id, "pro").await;
+    let scope = client_scope(std::slice::from_ref(&first));
+    let server = MockServer::start().await;
+    let calls = AtomicUsize::new(0);
+    Mock::given(method("GET"))
+        .and(path("/codex/models"))
+        .respond_with(move |_: &Request| {
+            let slug = format!("confirmed-{}", calls.fetch_add(1, Ordering::SeqCst));
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"models":[{"slug":slug,"display_name":"Test"}]}))
+        })
+        .expect(3)
+        .mount(&server)
+        .await;
+    let catalog = service_with_catalog_cache(&store, server.uri(), catalog_cache());
+    catalog.refresh_catalogs().await.unwrap();
+    for (plan, expected) in [("team", "confirmed-1"), ("pro", "confirmed-2")] {
+        store
+            .update_account(ProviderAccountUpdate {
+                account_id: first.id().clone(),
+                name: id.into(),
+                email: None,
+                plan_type: Some(plan.into()),
+            })
+            .await
+            .unwrap();
+        catalog
+            .invalidate_accounts(std::slice::from_ref(first.id()))
+            .await
+            .unwrap();
+        assert!(matches!(
+            catalog.client_model_catalog(&scope, OPENAI_PROTOCOL).await,
+            Err(CodexCredentialCatalogError::NoEligibleCredential)
+        ));
+        catalog.refresh_catalogs().await.unwrap();
+        let current = store.account(id).unwrap();
+        assert_eq!(current.revision(), first.revision());
+        assert_eq!(
+            catalog.cached_account_models(&current).unwrap().unwrap(),
+            [expected]
+        );
+    }
+    server.verify().await;
+}

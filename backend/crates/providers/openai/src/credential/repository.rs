@@ -8,16 +8,32 @@ use gateway_core::error::ErrorSource;
 use gateway_core::account::{
     AccountErrorReason, AccountStateChange, CredentialCasOutcome, CredentialCasUpdate,
     CredentialRevision, CredentialState, LoadedCredential, ProviderAccount, ProviderAccountId,
-    ProviderAccountStore, ProviderAccountUpdate, ProviderRefreshQuery,
+    ProviderAccountStore, ProviderAccountUpdate, ProviderRefreshQuery, SessionDataRevision,
 };
 use gateway_core::routing::ProviderKind;
 use secrecy::ExposeSecret;
 use thiserror::Error;
 
 use super::codec::{CodexCredentialCodec, CodexCredentialDataError, CodexRuntimeCredential};
-use super::types::{CodexCredentialData, CodexOAuthSecret};
+use super::types::{CodexCookie, CodexCredentialData, CodexOAuthSecret};
 
 const PROVIDER_NAME: &str = "openai";
+
+/// 只提供 Cookie 编辑视图；不能用令牌或账号资料变更申请目录结转
+pub(super) struct CookieDataUpdate<'a> {
+    account: &'a ProviderAccount,
+    data: CodexCredentialData,
+}
+
+impl CookieDataUpdate<'_> {
+    pub(super) fn account(&self) -> &ProviderAccount {
+        self.account
+    }
+
+    pub(super) fn cookies_mut(&mut self) -> Option<&mut Vec<CodexCookie>> {
+        self.data.cookies_mut()
+    }
+}
 
 #[derive(Clone)]
 pub struct CodexCredentialRepository {
@@ -234,33 +250,24 @@ impl CodexCredentialRepository {
         CodexCredentialCodec::decode_complete(&loaded.credential).map_err(Into::into)
     }
 
-    pub async fn compare_and_swap_data(
+    pub(super) async fn cookie_data<'a>(
         &self,
-        account: &ProviderAccount,
-        data: CodexCredentialData,
-    ) -> Result<CredentialRevision, CredentialRepositoryError> {
-        let has_refresh_token = data.has_refresh_token();
-        let credential = CodexCredentialCodec::encode_complete(data)?;
-        let update = CredentialCasUpdate::new(
-            account.id().clone(),
-            account.revision(),
-            ProviderAccountUpdate {
-                account_id: account.id().clone(),
-                name: account.name().to_owned(),
-                email: account.email().map(str::to_owned),
-                plan_type: account.plan_type().map(str::to_owned),
-            },
-            credential,
-            has_refresh_token,
-            account.access_token_expires_at(),
-            account.next_refresh_at(),
-        )
-        .map_err(|source| {
-            CredentialRepositoryError::InvalidCredentialData(Some(ErrorSource::new(source)))
-        })?
-        .preserving_profile()
-        .preserving_access_token_expiry();
-        cas_revision(self.store.compare_and_swap_credential(update).await?)
+        account: &'a ProviderAccount,
+    ) -> Result<CookieDataUpdate<'a>, CredentialRepositoryError> {
+        let data = self.load_complete_data(account).await?;
+        Ok(CookieDataUpdate { account, data })
+    }
+
+    /// 仅接受 Cookie 捕获或清理后的凭据；令牌刷新与账号管理不能走此入口
+    pub(super) async fn compare_and_swap_cookie_data(
+        &self,
+        update: CookieDataUpdate<'_>,
+    ) -> Result<SessionDataRevision, CredentialRepositoryError> {
+        let credential = CodexCredentialCodec::encode_complete(update.data)?;
+        self.store
+            .compare_and_swap_session_data(update.account, credential)
+            .await?
+            .ok_or(CredentialRepositoryError::RevisionConflict(None))
     }
 
     pub async fn apply_state(
