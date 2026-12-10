@@ -323,9 +323,8 @@ impl AccountStore for PgAdminAccountStore {
             accounts: accounts
                 .into_iter()
                 .map(|summary| {
-                    let account_id = summary.id.clone();
                     let mut account = admin_account_record(summary)?;
-                    account.groups = groups_by_account.remove(&account_id).unwrap_or_default();
+                    account.groups = groups_by_account.remove(&account.id).unwrap_or_default();
                     Ok(account)
                 })
                 .collect::<AdminStoreResult<_>>()?,
