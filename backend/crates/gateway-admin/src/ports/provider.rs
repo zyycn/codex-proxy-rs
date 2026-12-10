@@ -439,6 +439,11 @@ pub trait ProviderAdmin: Send + Sync {
         Ok(None)
     }
 
+    /// 解释成功推理响应的额度头，证据不足时不标记点数
+    fn response_used_quota_credits(&self, _headers: &serde_json::Value) -> bool {
+        false
+    }
+
     /// 历史文档由 Provider 按稳定窗口键解释，不支持的 Provider 不扫描请求记录
     fn quota_history_parser(&self) -> Option<crate::model::quota_history::QuotaHistoryParser> {
         None

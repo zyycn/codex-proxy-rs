@@ -820,6 +820,10 @@ impl ProviderAdmin for OpenAiAdminProvider {
         }
     }
 
+    fn response_used_quota_credits(&self, headers: &serde_json::Value) -> bool {
+        quota::response_used_quota_credits(headers)
+    }
+
     fn quota_history_parser(
         &self,
     ) -> Option<gateway_admin::model::quota_history::QuotaHistoryParser> {

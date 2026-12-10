@@ -547,6 +547,15 @@ impl DefaultObservabilityService {
             )
             .await;
         for record in records {
+            if let Some(headers) = record.rate_limit_headers.take()
+                && let Some(kind) = record
+                    .provider_kind
+                    .as_deref()
+                    .and_then(|v| ProviderKind::new(v).ok())
+                && let Ok(provider) = self.providers.require(&kind)
+            {
+                record.quota_credits_used = provider.response_used_quota_credits(&headers);
+            }
             record.provider_account_upstream_peer = record
                 .provider_account_ref
                 .as_ref()

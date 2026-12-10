@@ -45,6 +45,7 @@
       "cacheReadCost": "Cache read cost",
       "cacheWriteCost": "Cache write cost",
       "cacheWriteUnitPrice": "Cache write unit price",
+      "quotaCreditsUsed": "Using quota credits",
       "speedMode": "{mode} mode",
       "longContextBillingDetails": "Long-context cost details",
       "billingDetails": "Cost details",
@@ -128,6 +129,7 @@
     "stable": "Stable",
     "future": "Future",
     "status": {
+      "mappedModel": "Mapped model · {secondary}",
       "firstOutputWaiting": "First output",
       "reasoningToText": "Reasoning → Text",
       "firstOneIsOutputToText": "First output → Text",

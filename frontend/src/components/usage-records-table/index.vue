@@ -55,6 +55,7 @@ const { t } = useI18n({ useScope: 'global' })
 
     <template #provider="{ row }">
       <ProviderIconGroup
+        icon-hints
         :platform-icon="row.platformIcon" :provider="String(row.provider || '')"
         :authentication-kind="row.authenticationKind"
       />
@@ -76,6 +77,7 @@ const { t } = useI18n({ useScope: 'global' })
         class="-mx-3 flex min-w-0 justify-center"
       >
         <AccountPlanBadge
+          upstream-hint
           wrap
           :authentication-kind="row.authenticationKind ?? undefined"
           :upstream-peer="row.accountUpstreamPeer"

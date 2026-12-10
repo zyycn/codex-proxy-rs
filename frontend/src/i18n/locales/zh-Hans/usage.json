@@ -45,6 +45,7 @@
       "cacheReadCost": "缓存读取费用",
       "cacheWriteCost": "缓存写入费用",
       "cacheWriteUnitPrice": "缓存写入单价",
+      "quotaCreditsUsed": "使用额度点数",
       "speedMode": "{mode} 模式",
       "longContextBillingDetails": "长上下文计费明细",
       "billingDetails": "计费明细",
@@ -128,6 +129,7 @@
     "stable": "稳定",
     "future": "未来",
     "status": {
+      "mappedModel": "映射模型 · {secondary}",
       "firstOutputWaiting": "首个输出等待",
       "reasoningToText": "推理到正文",
       "firstOneIsOutputToText": "首个输出到正文",

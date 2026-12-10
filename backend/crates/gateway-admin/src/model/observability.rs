@@ -891,6 +891,9 @@ impl UsageErrorOrigin {
 /// 使用记录表格的窄读模型
 #[derive(Clone, PartialEq)]
 pub struct UsageListRecord {
+    /// 本条成功推理响应保存的额度头，仅供 Provider 解释
+    pub rate_limit_headers: Option<serde_json::Value>,
+    pub quota_credits_used: bool,
     pub platform_icon: Option<String>,
     pub outcome: RequestOutcome,
     /// 已保存的上游错误对象含非空字符串 code、type 或 message

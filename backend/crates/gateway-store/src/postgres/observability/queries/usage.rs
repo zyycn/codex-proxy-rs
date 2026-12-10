@@ -134,6 +134,8 @@ pub(crate) const USAGE_LIST_RECORD_SELECT: &str =
             mr.continuation_unavailable_reason, mr.upstream_connection_exit_reason,
             (mr.recovery_request_id is not null and mr.recovered_at is not null) as recovered,
             mr.provider_kind, mr.provider_account_ref,
+            case when mr.outcome = 'succeeded' and mr.request_kind is distinct from 'prewarm'
+                 then mr.provider_observation_json -> 'rateLimitHeaders' end as rate_limit_headers,
             mr.provider_account_name_snapshot as provider_account_name,
             mr.provider_account_email_snapshot as provider_account_email,
             (select a.platform_icon from provider_accounts a where a.id = mr.provider_account_ref) as platform_icon,

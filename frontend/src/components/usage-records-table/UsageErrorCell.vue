@@ -4,6 +4,7 @@ import { ZPopover, ZScrollbar } from '@codex-proxy/ui'
 import { CheckCheck, CircleHelp, Network, Server, Unplug } from '@lucide/vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import IconHintPopover from '@/components/IconHintPopover.vue'
 import { formatDuration } from '@/utils/format'
 import { usageErrorMessage, usageErrorOrigin, usageErrorSummary, usageErrorTitle } from './errors'
 
@@ -28,14 +29,13 @@ const message = computed(() => usageErrorMessage(props.record, props.record.erro
 <template>
   <div class="min-w-0 py-0.5">
     <div class="flex min-w-0 items-center gap-1.5 text-z-xs text-z-text-secondary">
-      <span
+      <IconHintPopover
         class="inline-flex size-5 shrink-0 items-center justify-center"
         :class="origin.className"
-        role="img"
-        :aria-label="origin.label"
+        :label="origin.hint ? `${origin.label} · ${origin.hint}` : origin.label"
       >
         <component :is="originIcons[origin.kind]" class="size-3.5" aria-hidden="true" />
-      </span>
+      </IconHintPopover>
       <span class="truncate">
         <span class="font-emphasis">{{ outcome }}</span>
         <span v-if="record.upstreamStatusCode != null" class="ms-1.5 font-mono">
@@ -45,11 +45,11 @@ const message = computed(() => usageErrorMessage(props.record, props.record.erro
           {{ t('usage.error.clientHttpStatus', { status: record.clientStatusCode }) }}
         </span>
       </span>
-      <span v-if="record.recovered" class="inline-flex shrink-0 text-z-success-text" role="img" :aria-label="t('usage.error.recovered')">
+      <IconHintPopover v-if="record.recovered" class="inline-flex shrink-0 text-z-success-text" :label="t('usage.error.recovered')">
         <CheckCheck class="size-4" :stroke-width="2.25" aria-hidden="true" />
-      </span>
+      </IconHintPopover>
     </div>
-    <ZPopover class="mt-1 flex!" trigger="hover-click" placement="top-start" role="tooltip">
+    <ZPopover class="mt-1 flex!" trigger="hover-click" :hover-delay="500" placement="top-start" role="tooltip">
       <template #reference="{ id, open }">
         <button
           type="button"

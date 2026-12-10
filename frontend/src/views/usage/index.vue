@@ -2,10 +2,11 @@
 import type { UsageErrorOrigin, UsageRecordStatus } from '@/api'
 import { ZCard, ZDatePicker, ZIconButton, ZPageHeader, ZPagination, ZSelect, ZTableColumnSettings } from '@codex-proxy/ui'
 import { Eye } from '@lucide/vue'
-
 import { useElementSize } from '@vueuse/core'
+
 import { computed, shallowRef, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import IconHintPopover from '@/components/IconHintPopover.vue'
 import ProviderFilter from '@/components/ProviderFilter.vue'
 import UsageRecordsTable from '@/components/usage-records-table/index.vue'
 import UsageRecordStatusFilter from '@/components/UsageRecordStatusFilter.vue'
@@ -177,13 +178,17 @@ watch(timeRange, () => {
             >
               <template #actions="{ row }">
                 <div class="flex items-center justify-start">
-                  <ZIconButton
-                    size="small"
-                    :aria-label="isErrorUsageRecord(row) ? t('usage.page.viewErrorDetails') : t('usage.page.viewUsageRecordDetails')"
-                    @click="handleViewDetail(row)"
-                  >
-                    <Eye class="size-3.5" />
-                  </ZIconButton>
+                  <IconHintPopover :label="isErrorUsageRecord(row) ? t('usage.page.viewErrorDetails') : t('usage.page.viewUsageRecordDetails')">
+                    <template #reference="{ label }">
+                      <ZIconButton
+                        size="small"
+                        :aria-label="label"
+                        @click="handleViewDetail(row)"
+                      >
+                        <Eye class="size-3.5" />
+                      </ZIconButton>
+                    </template>
+                  </IconHintPopover>
                 </div>
               </template>
             </UsageRecordsTable>

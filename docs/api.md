@@ -3337,6 +3337,8 @@ Antigravity 的展示名取自请求时已观测到的 Google 套餐描述，快
 
 ### 记录范围与统计口径
 
+管理端请求列表与首页最近请求的 `quotaCreditsUsed` 根据历史响应判断。OpenAI 成功推理的活动额度桶明确耗尽、禁止继续使用套餐且点数可用时标记为 `true`。预热、失败或缺少依据时为 `false`。该标记不提供单次扣点金额
+
 OpenAI 推理强度优先取 `input` 中最后一条 `type: "configuration_update"` 项的 `reasoning.effort`，
 原生续接未再次更新时沿用已关联响应的配置，否则取请求顶层 `reasoning.effort`。
 该字段是请求观测，不改写上游请求；网关未持有的续接历史无法用于推断档位

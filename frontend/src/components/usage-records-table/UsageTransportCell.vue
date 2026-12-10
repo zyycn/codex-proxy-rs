@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import IconHintPopover from '@/components/IconHintPopover.vue'
 import { usageTransportType } from './presenter'
 import UsageTransportBadge from './UsageTransportBadge.vue'
 
@@ -18,8 +19,8 @@ const description = computed(() => t('usage.transportDirection', {
 </script>
 
 <template>
-  <span class="inline-flex items-center overflow-hidden rounded-full" tabindex="0" :aria-label="description">
+  <IconHintPopover class="inline-flex items-center overflow-hidden rounded-full" :label="description">
     <UsageTransportBadge :transport="upstream" joined />
     <UsageTransportBadge v-if="upstreamLabel !== clientLabel" :transport="client" joined />
-  </span>
+  </IconHintPopover>
 </template>

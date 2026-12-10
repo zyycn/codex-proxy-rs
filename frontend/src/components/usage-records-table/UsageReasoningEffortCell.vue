@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import type { UsageReasoningRecord } from './presenter'
-
 import { Bot, SquareDashedBottomCode } from '@lucide/vue'
 
 import { computed } from 'vue'
+
 import { useI18n } from 'vue-i18n'
+import IconHintPopover from '@/components/IconHintPopover.vue'
 import { usageReasoningEffort } from './presenter'
 
 const props = defineProps<{
@@ -21,19 +22,19 @@ const { t } = useI18n({ useScope: 'global' })
     class="inline-flex items-center gap-1 whitespace-nowrap text-z-sm font-bold text-z-text"
   >
     <span v-if="effort">{{ effort }}</span>
-    <span
+    <IconHintPopover
       v-if="record.subagentKind"
       class="inline-flex shrink-0 text-z-purple-text"
-      :aria-label="t('usage.reasoning.subagentRequest')"
+      :label="t('usage.reasoning.subagentRequest')"
     >
-      <Bot class="size-3.5" stroke-width="2.2" />
-    </span>
-    <span
+      <Bot class="size-3.5" stroke-width="2.2" aria-hidden="true" />
+    </IconHintPopover>
+    <IconHintPopover
       v-if="record.subagentKind === 'review'"
       class="inline-flex shrink-0 text-z-purple-text"
-      :aria-label="t('usage.reasoning.reviewSubagentRequest')"
+      :label="t('usage.reasoning.reviewSubagentRequest')"
     >
-      <SquareDashedBottomCode class="size-3.25" stroke-width="2.2" />
-    </span>
+      <SquareDashedBottomCode class="size-3.25" stroke-width="2.2" aria-hidden="true" />
+    </IconHintPopover>
   </span>
 </template>

@@ -11,6 +11,7 @@ const props = withDefaults(
     authenticationKind?: string
     upstream?: AccountUpstream | null
     upstreamPeer?: boolean | null
+    upstreamHint?: boolean
     planTypeDisplay: string
     count?: number
     size?: 'xs' | 'sm' | 'md'
@@ -75,7 +76,7 @@ const appearanceClasses = computed(() => {
 </script>
 
 <template>
-  <AccountUpstreamBadge v-if="upstreamPeer || upstream?.discovered" :size="size" />
+  <AccountUpstreamBadge v-if="upstreamPeer || upstream?.discovered" :size="size" :show-hint="upstreamHint" />
   <span
     v-else-if="wrap"
     class="line-clamp-3 max-w-full text-center text-balance wrap-anywhere whitespace-normal"

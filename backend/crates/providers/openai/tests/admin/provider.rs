@@ -261,6 +261,39 @@ async fn openai_bundle_exposes_one_core_provider_and_drains_worker_contributions
 }
 
 #[tokio::test]
+async fn request_credit_indicator_requires_exhaustion_of_the_active_limit_and_available_credits() {
+    let provider = provider_openai::initialize(
+        valid_config().config.clone(),
+        provider_ports(),
+        Arc::new(gateway_core::account::UpstreamInfoReader::default()),
+    )
+    .await
+    .unwrap()
+    .admin;
+    for (active, reached, allowed, credits, expected) in [
+        ("codex", "true", "false", "true", true),
+        ("codex", "false", "true", "true", false),
+        ("premium", "true", "false", "true", false),
+        ("codex", "true", "false", "false", false),
+        ("codex", "true", "true", "true", false),
+    ] {
+        let headers = json!([
+            ["x-codex-active-limit", active],
+            ["x-codex-limit-reached", reached],
+            ["x-codex-allowed", allowed],
+            ["x-codex-credits-has-credits", credits],
+            ["x-codex-credits-unlimited", "false"],
+        ]);
+        assert_eq!(
+            provider.response_used_quota_credits(&headers),
+            expected,
+            "{headers}"
+        );
+    }
+    assert!(!provider.response_used_quota_credits(&json!(null)));
+}
+
+#[tokio::test]
 async fn quota_forecast_observation_reuses_protocol_parser_and_keeps_window_identity() {
     let config = valid_config();
     let bundle = provider_openai::initialize(

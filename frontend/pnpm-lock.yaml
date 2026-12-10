@@ -192,8 +192,8 @@ importers:
   .:
     dependencies:
       '@codex-proxy/ui':
-        specifier: github:zyycn/codex-proxy-ui#fb50a673cda3eb3537f79894c8460492036fc263
-        version: https://codeload.github.com/zyycn/codex-proxy-ui/tar.gz/fb50a673cda3eb3537f79894c8460492036fc263(axios@1.22.0(debug@4.4.3))(change-case@5.4.4)(jiti@2.7.0)(postcss@8.5.30)(vite@8.4.1(@types/node@26.6.11)(jiti@2.7.0)(yaml@2.9.0))(vue@3.5.47(typescript@6.0.3))(yaml@2.9.0)
+        specifier: github:zyycn/codex-proxy-ui#4da014a8a93812dae740fa9d1bdc58a211e30ca2
+        version: https://codeload.github.com/zyycn/codex-proxy-ui/tar.gz/4da014a8a93812dae740fa9d1bdc58a211e30ca2(axios@1.22.0(debug@4.4.3))(change-case@5.4.4)(jiti@2.7.0)(postcss@8.5.30)(vite@8.4.1(@types/node@26.6.11)(jiti@2.7.0)(yaml@2.9.0))(vue@3.5.47(typescript@6.0.3))(yaml@2.9.0)
       '@fontsource-variable/inter':
         specifier: ^5.3.0
         version: 5.3.0
@@ -438,8 +438,8 @@ packages:
     resolution: {integrity: sha512-dlT1m5e/0yUL0kRNcQn7yGLVThkgbB0Ga/1AmfDDC/8ik6AIiSf2QLQO2zPYvefsHP0aFgxO93cVLCCfDp7kzQ==}
     engines: {node: '>= 20.12.0'}
 
-  '@codex-proxy/ui@https://codeload.github.com/zyycn/codex-proxy-ui/tar.gz/fb50a673cda3eb3537f79894c8460492036fc263':
-    resolution: {gitHosted: true, integrity: sha512-7lqRAsGfhijCuM0r/meBJEvw+SldiO+/GH/Bb93pLBzvdnj3xfgXnocv7EvHffLwMZky/qE1ENDFQh+nje4U9Q==, tarball: https://codeload.github.com/zyycn/codex-proxy-ui/tar.gz/fb50a673cda3eb3537f79894c8460492036fc263}
+  '@codex-proxy/ui@https://codeload.github.com/zyycn/codex-proxy-ui/tar.gz/4da014a8a93812dae740fa9d1bdc58a211e30ca2':
+    resolution: {gitHosted: true, integrity: sha512-ZlgyTIQ74TDzjcn3IBxg+5HlDzhlFl22IIFbbZeeEVL9Z6W2wwRSutr3oUzq31i2eNI2uP82Ra3GJu4GzNx04g==, tarball: https://codeload.github.com/zyycn/codex-proxy-ui/tar.gz/4da014a8a93812dae740fa9d1bdc58a211e30ca2}
     version: 0.14.0
     engines: {node: '>=24'}
     peerDependencies:
@@ -3525,7 +3525,7 @@ snapshots:
       fast-wrap-ansi: 0.2.2
       sisteransi: 1.0.5
 
-  '@codex-proxy/ui@https://codeload.github.com/zyycn/codex-proxy-ui/tar.gz/fb50a673cda3eb3537f79894c8460492036fc263(axios@1.22.0(debug@4.4.3))(change-case@5.4.4)(jiti@2.7.0)(postcss@8.5.30)(vite@8.4.1(@types/node@26.6.11)(jiti@2.7.0)(yaml@2.9.0))(vue@3.5.47(typescript@6.0.3))(yaml@2.9.0)':
+  '@codex-proxy/ui@https://codeload.github.com/zyycn/codex-proxy-ui/tar.gz/4da014a8a93812dae740fa9d1bdc58a211e30ca2(axios@1.22.0(debug@4.4.3))(change-case@5.4.4)(jiti@2.7.0)(postcss@8.5.30)(vite@8.4.1(@types/node@26.6.11)(jiti@2.7.0)(yaml@2.9.0))(vue@3.5.47(typescript@6.0.3))(yaml@2.9.0)':
     dependencies:
       '@ant-design/colors': 8.0.1
       '@ant-design/fast-color': 3.0.1

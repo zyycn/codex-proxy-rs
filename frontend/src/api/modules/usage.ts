@@ -94,6 +94,7 @@ export interface UsageErrorFacts {
 }
 
 export interface UsageListRecord extends UsageErrorFacts {
+  quotaCreditsUsed: boolean
   platformIcon?: string | null
   logicalOutcome: string
   clientStatusCode: number | null

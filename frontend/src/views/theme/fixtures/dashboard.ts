@@ -108,6 +108,7 @@ function previewUsageRecord(options: PreviewUsageRecordOptions): UsageListRecord
   return {
     id: options.id,
     logicalOutcome: 'succeeded',
+    quotaCreditsUsed: false,
     errorCode: null,
     errorOrigin: 'unknown',
     clientStatusCode: null,

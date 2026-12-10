@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import type { UsageListRecord } from '@/api'
-
-import { Zap } from '@lucide/vue'
+import { Coins, Zap } from '@lucide/vue'
 
 import { computed } from 'vue'
+
 import { useI18n } from 'vue-i18n'
+import IconHintPopover from '@/components/IconHintPopover.vue'
 import { usageBillingText } from './presenter'
 import UsageDetailPopover from './UsageDetailPopover.vue'
 
 const props = defineProps<{
-  record: Pick<UsageListRecord, 'billing'> & Partial<Pick<UsageListRecord, 'serviceTier'>>
+  record: Pick<UsageListRecord, 'billing'> & Partial<Pick<UsageListRecord, 'serviceTier' | 'quotaCreditsUsed'>>
 }>()
 
 const { t } = useI18n({ useScope: 'global' })
@@ -147,16 +148,22 @@ function itemValueClass(tone?: string, accent?: boolean) {
       {{ usageBillingText(record) }}
     </span>
 
-    <div v-if="billing || speedMode" class="flex shrink-0 items-center gap-1">
-      <span
+    <div v-if="billing || speedMode || record.quotaCreditsUsed" class="flex shrink-0 items-center gap-1">
+      <IconHintPopover
+        v-if="record.quotaCreditsUsed"
+        :label="t('usage.billing.quotaCreditsUsed')"
+        class="size-4 rounded-full text-z-orange-text"
+      >
+        <Coins class="size-3.5" stroke-width="2.2" aria-hidden="true" />
+      </IconHintPopover>
+      <IconHintPopover
         v-if="speedMode"
         class="inline-flex h-4 items-center rounded-full bg-z-warning-container px-0.5 text-z-warning-on-container"
-        role="img"
-        :aria-label="speedModeLabel"
+        :label="speedModeLabel"
       >
         <Zap class="size-3" stroke-width="2.2" aria-hidden="true" />
         <Zap v-if="speedMode === 'Ultrafast'" class="size-3" stroke-width="2.2" aria-hidden="true" />
-      </span>
+      </IconHintPopover>
       <UsageDetailPopover
         v-if="billing"
         :title="billing.longContextBillingApplied ? t('usage.billing.longContextBillingDetails') : t('usage.billing.billingDetails')"

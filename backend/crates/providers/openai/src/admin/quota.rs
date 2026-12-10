@@ -179,10 +179,31 @@ pub(super) fn history_window(
         .expose_to_provider()
         .expose_to_provider()
         .get("rateLimitHeaders")?;
-    let headers: Vec<(String, String)> = serde::Deserialize::deserialize(headers).ok()?;
-    let parsed = gateway_protocol::openai::events::parse_rate_limit_headers(&headers)?;
+    let parsed = history_rate_limits(headers)?;
     let window = crate::credential::observed_quota_window(&parsed, key)?;
     Some((window, parsed.plan_type))
+}
+
+fn history_rate_limits(
+    headers: &Value,
+) -> Option<gateway_protocol::openai::events::ParsedRateLimits> {
+    let headers: Vec<(String, String)> = serde::Deserialize::deserialize(headers).ok()?;
+    gateway_protocol::openai::events::parse_rate_limit_headers(&headers)
+}
+
+pub(super) fn response_used_quota_credits(headers: &Value) -> bool {
+    let Some(parsed) = history_rate_limits(headers) else {
+        return false;
+    };
+    // 只认本次响应的活动额度桶；其他桶触顶或仅有点数余额都不足以标记
+    let active = parsed
+        .active_limit
+        .as_ref()
+        .and_then(|key| parsed.limits.get(key));
+    active.is_some_and(|limit| limit.limit_reached == Some(true) && limit.allowed == Some(false))
+        && parsed
+            .credits
+            .is_some_and(|credits| credits.has_credits || credits.unlimited)
 }
 
 pub(super) fn history_reading(
