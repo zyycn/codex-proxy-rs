@@ -35,6 +35,7 @@ pub(super) struct OpenAiResponseObservationState {
     requested_service_tier: Option<String>,
     upstream_service_tier: Option<String>,
     rate_limit_headers: Vec<(String, String)>,
+    quota_credits_used: bool,
     timings: ProviderResponseTimings,
     terminal: Option<OpenAiResponseTerminal>,
 }
@@ -83,6 +84,7 @@ impl OpenAiResponseObservationState {
         response: &CodexBackendStreamingResponse,
         request: &CodexResponsesRequest,
     ) -> Self {
+        let rate_limit_headers = selected_observation_headers(&response.rate_limit_headers);
         Self {
             transport: response.transport,
             diagnostics: response.diagnostics.clone(),
@@ -93,7 +95,8 @@ impl OpenAiResponseObservationState {
             stream: request.stream(),
             requested_service_tier: normalize_service_tier(request.service_tier()),
             upstream_service_tier: None,
-            rate_limit_headers: selected_observation_headers(&response.rate_limit_headers),
+            quota_credits_used: headers_used_quota_credits(&rate_limit_headers),
+            rate_limit_headers,
             timings: openai_response_timings(
                 &response.transport_metrics,
                 &response.response_metadata,
@@ -217,6 +220,9 @@ impl OpenAiResponseObservationState {
                 changed = true;
             }
         }
+        if changed {
+            self.quota_credits_used = headers_used_quota_credits(&self.rate_limit_headers);
+        }
         changed
     }
 
@@ -273,6 +279,9 @@ impl OpenAiResponseObservationState {
             Value::Bool(self.response_metadata.reasoning_included),
         );
         metadata.insert("stream".to_owned(), Value::Bool(self.stream));
+        if self.quota_credits_used {
+            metadata.insert("quotaCreditsUsed".to_owned(), Value::Bool(true));
+        }
         metadata.insert(
             "rateLimitHeaders".to_owned(),
             json!(self.rate_limit_headers),
@@ -480,6 +489,13 @@ pub(super) const fn json_value_kind(value: Option<&Value>) -> &'static str {
         Some(Value::Array(_)) => "array",
         Some(Value::Object(_)) => "object",
     }
+}
+
+fn headers_used_quota_credits(headers: &[(String, String)]) -> bool {
+    !headers.is_empty()
+        && parse_rate_limit_headers(headers)
+            .as_ref()
+            .is_some_and(crate::credential::response_used_quota_credits)
 }
 
 pub(super) fn selected_observation_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
