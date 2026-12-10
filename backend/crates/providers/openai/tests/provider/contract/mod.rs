@@ -10925,6 +10925,7 @@ async fn successful_http_sse_rate_limit_event_persists_structured_exhaustion() {
     let reset_at = 1_900_000_000_u64;
     let rate_limit_event = json!({
         "type": "codex.rate_limits",
+        "credits": {"has_credits": true, "unlimited": false},
         "rate_limits": {
             "allowed": false,
             "limit_reached": true,
@@ -10966,9 +10967,17 @@ async fn successful_http_sse_rate_limit_event_persists_structured_exhaustion() {
         )
         .await
         .expect("prepare provider stream");
+    let mut response_metadata = None;
     while let Some(event) = stream.next().await {
-        event.expect("successful upstream response");
+        let event = event.expect("successful upstream response");
+        if let Some(metadata) = event
+            .response_observation()
+            .and_then(|o| o.provider_metadata())
+        {
+            response_metadata = Some(serde_json::from_str::<Value>(metadata.as_json()).unwrap());
+        }
     }
+    assert_eq!(response_metadata.unwrap()["quotaCreditsUsed"], true);
 
     let account = store
         .account(account_id)

@@ -11,6 +11,8 @@ use sqlx::postgres::PgRow;
 
 pub(super) const COLLECTION: &str = "account_completion";
 const COMPLETION_SECONDS: i64 = 300;
+const USES_QUOTA_CREDITS: &str =
+    "coalesce(mr.provider_observation_json->'quotaCreditsUsed'='true'::jsonb,false)";
 const COUNTERS: [&str; 10] = [
     "request_count",
     "completed_request_count",
@@ -145,7 +147,7 @@ impl AnalyticsSnapshot<'_> {
                     .map_err(|error| {
                         postgres_unavailable("read forecast completion summaries", error)
                     })?;
-                merge_rows(&mut states, rows, false)?;
+                merge_rows(&mut states, rows, ForecastMerge::Add)?;
                 // 只有跨过采样截止值的完成时间小桶需要回读，按完成时间索引逐段定位
                 let rows = self
                     .forecast_facts(
@@ -158,7 +160,7 @@ impl AnalyticsSnapshot<'_> {
                         },
                     )
                     .await?;
-                merge_rows(&mut states, rows, false)?;
+                merge_rows(&mut states, rows, ForecastMerge::Add)?;
             }
             for (start, end) in self.uncovered_spans(range).await? {
                 let rows = self
@@ -169,23 +171,28 @@ impl AnalyticsSnapshot<'_> {
                         FactSelection::Projected,
                     )
                     .await?;
-                merge_rows(&mut states, rows, false)?;
+                merge_rows(&mut states, rows, ForecastMerge::Add)?;
             }
             if self.has_pending_requests().await? {
                 let old = self
                     .forecast_facts(account, range, &cutoffs, FactSelection::Previous)
                     .await?;
-                merge_rows(&mut states, old, true)?;
+                merge_rows(&mut states, old, ForecastMerge::Subtract)?;
                 let current = self
                     .forecast_facts(account, range, &cutoffs, FactSelection::Current)
                     .await?;
-                merge_rows(&mut states, current, false)?;
+                merge_rows(&mut states, current, ForecastMerge::Add)?;
             }
+            // 汇总包含全部交付。待投影版本补齐后，按同一快照把点数请求从对应完成时段移出
+            let credits = self
+                .forecast_facts(account, range, &cutoffs, FactSelection::Credits)
+                .await?;
+            merge_rows(&mut states, credits, ForecastMerge::ExcludeCredits)?;
         } else {
             let rows = self
                 .forecast_facts(account, range, &cutoffs, FactSelection::Source)
                 .await?;
-            merge_rows(&mut states, rows, false)?;
+            merge_rows(&mut states, rows, ForecastMerge::Add)?;
         }
         let pending_request_count = states
             .last()
@@ -221,7 +228,10 @@ impl AnalyticsSnapshot<'_> {
         cutoffs: &[DateTime<Utc>],
         selection: FactSelection<'_>,
     ) -> StoreResult<Vec<PgRow>> {
-        let source = matches!(selection, FactSelection::Source | FactSelection::Current);
+        let source = matches!(
+            selection,
+            FactSelection::Source | FactSelection::Current | FactSelection::Credits
+        );
         let table = if source {
             "model_requests"
         } else {
@@ -230,9 +240,17 @@ impl AnalyticsSnapshot<'_> {
         let mut query = QueryBuilder::<Postgres>::new(
             "with matching as (select mr.*,case when mr.completed_at is not null and mr.outcome <> 'running' then width_bucket(mr.completed_at-interval '1 microsecond',",
         );
-        query.push_bind(cutoffs).push("::timestamptz[]) else ").push_bind(cutoffs.len() as i32)
-            .push(" end as slot,coalesce((").push(completed_usage_fact_predicate("mr"))
-            .push("),false) and mr.completed_at is not null and mr.outcome <> 'running' as included from ");
+        query
+            .push_bind(cutoffs)
+            .push("::timestamptz[]) else ")
+            .push_bind(cutoffs.len() as i32)
+            .push(" end as slot,coalesce((")
+            .push(completed_usage_fact_predicate("mr"))
+            .push("),false) and mr.completed_at is not null and mr.outcome <> 'running'");
+        if matches!(selection, FactSelection::Source) {
+            query.push(" and not ").push(USES_QUOTA_CREDITS);
+        }
+        query.push(" as included from ");
         if let FactSelection::CompletionEdges { boundaries, .. } = selection {
             // 保留按完成时间小桶的参数化索引扫描，避免展开后扫描整段账号事实再逐桶匹配
             // OFFSET 0 不裁剪数据，只阻止此相关子查询被合并到外层连接
@@ -251,6 +269,11 @@ impl AnalyticsSnapshot<'_> {
             .push_bind(range.start)
             .push(" and mr.started_at < ")
             .push_bind(range.end);
+        if matches!(selection, FactSelection::Credits) {
+            query.push(" and mr.outcome='succeeded' and mr.provider_observation_json is not null and mr.completed_at >= ")
+                .push_bind(range.start).push(" and mr.completed_at <= ").push_bind(range.end)
+                .push(" and ").push(USES_QUOTA_CREDITS);
+        }
         if let FactSelection::CompletionEdges { quarters, .. } = selection {
             query.push(" and date_bin(interval '15 minutes',mr.started_at,timestamptz '2000-01-01 UTC')=any(").push_bind(quarters).push("::timestamptz[])");
         }
@@ -269,7 +292,11 @@ impl AnalyticsSnapshot<'_> {
                 'unavailable_cost_count',count(*) filter(where included and not known_cost),
                 'excluded_request_count',count(*) filter(where not included and completed_at is not null and outcome <> 'running')) as counts,
                 jsonb_build_object('USD',coalesce(sum(cost_amount) filter(where included and known_cost),0)::text) as costs,
-                '{}'::jsonb as distributions,null::timestamptz as last_used_at from classified group by slot");
+                '{}'::jsonb as distributions,null::timestamptz as last_used_at from classified");
+        if matches!(selection, FactSelection::Credits) {
+            query.push(" where included");
+        }
+        query.push(" group by slot");
         query
             .build()
             .fetch_all(&mut *self.tx)
@@ -281,6 +308,7 @@ impl AnalyticsSnapshot<'_> {
 #[derive(Clone, Copy)]
 enum FactSelection<'a> {
     Source,
+    Credits,
     Projected,
     Previous,
     Current,
@@ -290,7 +318,18 @@ enum FactSelection<'a> {
     },
 }
 
-fn merge_rows(states: &mut [MetricState], rows: Vec<PgRow>, subtract: bool) -> StoreResult<()> {
+#[derive(Clone, Copy)]
+enum ForecastMerge {
+    Add,
+    Subtract,
+    ExcludeCredits,
+}
+
+fn merge_rows(
+    states: &mut [MetricState],
+    rows: Vec<PgRow>,
+    operation: ForecastMerge,
+) -> StoreResult<()> {
     for row in rows {
         let index = usize::try_from(get::<i32>(&row, "slot")?)
             .map_err(|_| invalid("negative forecast slot"))?;
@@ -298,10 +337,16 @@ fn merge_rows(states: &mut [MetricState], rows: Vec<PgRow>, subtract: bool) -> S
             .get_mut(index)
             .ok_or_else(|| invalid("forecast slot out of range"))?;
         let state = MetricState::decode(&row)?;
-        if subtract {
-            incremental::subtract(target, &state, &MetricState::default())?;
-        } else {
-            target.merge(&state)?;
+        match operation {
+            ForecastMerge::Add => target.merge(&state)?,
+            ForecastMerge::Subtract | ForecastMerge::ExcludeCredits => {
+                incremental::subtract(target, &state, &MetricState::default())?;
+                if matches!(operation, ForecastMerge::ExcludeCredits) {
+                    let count = state.count("completed_request_count");
+                    target.increment("request_count", count)?;
+                    target.increment("excluded_request_count", count)?;
+                }
+            }
         }
     }
     Ok(())

@@ -192,18 +192,9 @@ fn history_rate_limits(
 }
 
 pub(super) fn response_used_quota_credits(headers: &Value) -> bool {
-    let Some(parsed) = history_rate_limits(headers) else {
-        return false;
-    };
-    // 只认本次响应的活动额度桶；其他桶触顶或仅有点数余额都不足以标记
-    let active = parsed
-        .active_limit
+    history_rate_limits(headers)
         .as_ref()
-        .and_then(|key| parsed.limits.get(key));
-    active.is_some_and(|limit| limit.limit_reached == Some(true) && limit.allowed == Some(false))
-        && parsed
-            .credits
-            .is_some_and(|credits| credits.has_credits || credits.unlimited)
+        .is_some_and(crate::credential::response_used_quota_credits)
 }
 
 pub(super) fn history_reading(

@@ -71,7 +71,7 @@ async fn quota_forecast_fractional_slots_keep_microsecond_edges_and_as_of_ties()
 }
 
 #[tokio::test]
-async fn quota_forecast_excludes_openai_prewarm_but_preserves_inference_and_audit() {
+async fn quota_forecast_excludes_prewarm_and_credit_usage_but_preserves_account_usage() {
     let Some(database) = TestDatabase::create("forecast_prewarm").await else {
         return;
     };
@@ -133,7 +133,37 @@ async fn quota_forecast_excludes_openai_prewarm_but_preserves_inference_and_audi
     assert_eq!(history.points.len(), 1);
     assert_eq!(history.points[0].usage, history.usage);
 
+    seed_model_request(
+        &database.pool,
+        ModelRequestSeed {
+            request_id: "credit",
+            account_id: "acct_prewarm",
+            provider_kind: "openai",
+            model: "gpt-test",
+            total_tokens: 80,
+            cost_amount: "0.5",
+            started_at: start + TimeDelta::minutes(4),
+        },
+    )
+    .await
+    .unwrap();
+    sqlx::query(r#"update model_requests set provider_observation_json='{"quotaCreditsUsed":true}' where id='credit'"#)
+        .execute(&database.pool).await.unwrap();
+    let mut expected = history.usage;
+    expected.excluded_request_count += 1;
+    let with_credits = store.load_quota_forecast_history(&query).await.unwrap();
+    assert_eq!(with_credits.usage, expected);
+    assert_eq!(with_credits.points.last().unwrap().usage, expected);
+
     crate::postgres::drain_analytics(&database.pool).await;
+    assert_eq!(
+        store
+            .load_quota_forecast_history(&query)
+            .await
+            .unwrap()
+            .usage,
+        expected
+    );
     let repository = crate::postgres::observability_repository(&database.pool);
     let range = ObservabilityRange::new(start, end).unwrap();
     let account_usage = repository
@@ -143,7 +173,9 @@ async fn quota_forecast_excludes_openai_prewarm_but_preserves_inference_and_audi
         )
         .await
         .unwrap();
-    assert_eq!(account_usage[0].request_count, 2);
+    assert_eq!(account_usage[0].request_count, 3);
+    assert_eq!(account_usage[0].total_tokens, Some(380));
+    assert_eq!(account_usage[0].costs[0].amount.as_str(), "2.5");
     assert_eq!(account_usage[0].cost_coverage.unavailable_count, 0);
     let records = repository
         .list_usage_records(UsageRecordQuery {
@@ -155,7 +187,7 @@ async fn quota_forecast_excludes_openai_prewarm_but_preserves_inference_and_audi
         })
         .await
         .unwrap();
-    assert_eq!(records.total, 2);
+    assert_eq!(records.total, 3);
     assert!(records.items.iter().all(|record| record.id != "prewarm"));
     let detail = repository.usage_record_detail("prewarm").await.unwrap();
     assert_eq!(detail.request.request_kind.as_deref(), Some("prewarm"));
@@ -174,8 +206,8 @@ async fn quota_forecast_excludes_openai_prewarm_but_preserves_inference_and_audi
         )
         .await
         .unwrap();
-    assert_eq!(dashboard.totals.request_count, 3);
-    assert_eq!(dashboard.totals.total_tokens, 300);
+    assert_eq!(dashboard.totals.request_count, 4);
+    assert_eq!(dashboard.totals.total_tokens, 380);
 
     // 真正推理的未知费用仍必须阻止费用外推，不能靠放宽覆盖门槛掩盖缺失
     sqlx::query(
@@ -190,7 +222,7 @@ async fn quota_forecast_excludes_openai_prewarm_but_preserves_inference_and_audi
     assert_eq!(history.usage.known_cost_count, 1);
     assert_eq!(history.usage.unavailable_cost_count, 1);
     assert_eq!(history.usage.usd, 1.0);
-    assert_eq!(history.usage.excluded_request_count, 1);
+    assert_eq!(history.usage.excluded_request_count, 2);
     database.close().await;
 }
 
@@ -550,6 +582,8 @@ async fn quota_forecast_summaries_match_source_during_moves_deletes_and_rebuilds
         .execute(&database.pool)
         .await
         .unwrap();
+    sqlx::query(r#"update model_requests set provider_observation_json='{"quotaCreditsUsed":true}' where id='forecast_projection_72'"#)
+        .execute(&database.pool).await.unwrap();
     let store = admin_account_store(&database.pool);
     let queries = [
         AccountUsageWindowQuery {
@@ -606,8 +640,9 @@ async fn quota_forecast_summaries_match_source_during_moves_deletes_and_rebuilds
     for query in &queries {
         pending.push(store.load_quota_forecast_history(query).await.unwrap());
     }
-    assert_eq!(pending[2].usage.request_count, 1);
-    assert_eq!(pending[2].usage.tokens, 1234);
+    assert_eq!(pending[2].usage.request_count, 0);
+    assert_eq!(pending[2].usage.tokens, 0);
+    assert_eq!(pending[2].usage.excluded_request_count, 1);
     drain_analytics(&database.pool).await;
     for (query, expected) in queries.iter().zip(&pending) {
         assert_same(
