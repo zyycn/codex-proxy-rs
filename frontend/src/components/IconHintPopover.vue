@@ -1,19 +1,24 @@
 <script setup lang="ts">
 import { ZPopover } from '@codex-proxy/ui'
+import { useTemplateRef } from 'vue'
 
 defineOptions({ inheritAttrs: false })
 defineProps<{ label: string, disabled?: boolean }>()
+
+const popover = useTemplateRef('popover')
 </script>
 
 <template>
   <span v-if="disabled" v-bind="$attrs"><slot /></span>
   <ZPopover
     v-else
+    ref="popover"
     :trigger="$slots.reference ? 'hover' : 'hover-click'"
     placement="top"
     role="tooltip"
     :hover-delay="500"
     class="shrink-0 items-center"
+    @click.capture="$slots.reference && popover?.close()"
   >
     <template #reference="{ open }">
       <slot name="reference" :label="label">
