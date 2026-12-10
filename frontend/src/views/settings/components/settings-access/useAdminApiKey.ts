@@ -6,7 +6,6 @@ import {
 } from '@/api'
 
 import { useAsyncAction } from '@/composables/useAsyncAction'
-import { useCopyText } from '@/composables/useCopyText'
 import { t } from '@/i18n'
 import { notification as ZNotification } from '@/plugins/notification'
 
@@ -15,7 +14,6 @@ export function useAdminApiKey() {
   const showDeleteModal = shallowRef(false)
   const generatedKey = shallowRef('')
   const status = reactive({ exists: false })
-  const copyText = useCopyText()
   const regenerateAction = useAsyncAction()
   const removeAction = useAsyncAction()
   const regenerating = regenerateAction.loading
@@ -38,14 +36,8 @@ export function useAdminApiKey() {
 
     await regenerateAction.run(
       async () => {
-        const wasEnabled = status.exists
         generatedKey.value = (await regenerateAdminApiKey()).key
         status.exists = true
-        ZNotification.success({
-          message: wasEnabled
-            ? t('settings.adminApiKey.adminApiKeyUpdated')
-            : t('settings.adminApiKey.generated'),
-        })
       },
     )
   }
@@ -67,10 +59,6 @@ export function useAdminApiKey() {
     )
   }
 
-  async function copyGeneratedKey() {
-    await copyText(generatedKey.value)
-  }
-
   return {
     loading,
     regenerating,
@@ -80,7 +68,6 @@ export function useAdminApiKey() {
     status,
     regenerate,
     remove,
-    copyGeneratedKey,
     loadStatus,
   }
 }

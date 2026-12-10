@@ -271,10 +271,9 @@
       "regenerate": "Regenerate",
       "generate": "Generate",
       "notGenerated": "Not generated",
-      "enabledDescription": "Admin API access is enabled, the full key is shown only when generated",
+      "enabledDescription": "The full key can only be copied when generated",
       "disabledDescription": "External systems cannot currently access the admin API with an API key",
-      "generatedNotice": "The full key is shown once, save it now",
-      "adminApiKeyUpdated": "Admin API key updated",
+      "generatedNotice": "Copy and save the full key before closing this dialog",
       "generated": "Admin API key generated",
       "adminApiKeyDeleted": "Admin API key deleted"
     },

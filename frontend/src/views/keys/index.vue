@@ -281,7 +281,6 @@ watch([showFormModal, showBatchEdit], ([editor, batch]) => {
     <ApiKeyCreatedModal
       v-model="showCreatedKeyModal"
       :created-key="createdKey"
-      @copy="copyToClipboard"
       @import-client="importCreatedKey"
       @closed="clearCreatedKey"
     />

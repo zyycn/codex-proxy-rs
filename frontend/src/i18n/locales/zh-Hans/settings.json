@@ -271,10 +271,9 @@
       "regenerate": "重新生成",
       "generate": "生成",
       "notGenerated": "未生成",
-      "enabledDescription": "管理员 API 访问已启用，完整 API密钥仅在生成时回显",
+      "enabledDescription": "完整密钥仅在生成时可复制",
       "disabledDescription": "外部系统暂时无法通过 API密钥调用管理接口",
-      "generatedNotice": "完整 API密钥仅显示一次，请立即保存",
-      "adminApiKeyUpdated": "管理员 API密钥已更新",
+      "generatedNotice": "请复制并保存完整密钥，关闭后无法再次复制",
       "generated": "管理员 API密钥已生成",
       "adminApiKeyDeleted": "管理员 API密钥已删除"
     },

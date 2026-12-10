@@ -3,6 +3,7 @@ import { ZConfirmDialog } from '@codex-proxy/ui'
 
 import { onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
+import ApiKeyResultDialog from '@/components/ApiKeyResultDialog.vue'
 import AdminApiKeyCard from './AdminApiKeyCard.vue'
 import AdminPasswordCard from './AdminPasswordCard.vue'
 import { useAdminApiKey } from './useAdminApiKey'
@@ -18,7 +19,6 @@ const {
   status,
   regenerate,
   remove,
-  copyGeneratedKey,
   loadStatus,
 } = useAdminApiKey()
 
@@ -34,10 +34,17 @@ onMounted(loadStatus)
       :loading="adminKeyLoading"
       :regenerating="regenerating"
       :deleting="deleting"
-      :generated-key="generatedKey"
       @regenerate="regenerate"
       @request-delete="showDeleteModal = true"
-      @copy="copyGeneratedKey"
+    />
+
+    <ApiKeyResultDialog
+      v-if="generatedKey"
+      masked
+      :created-key="generatedKey"
+      :title="t('settings.adminApiKey.generated')"
+      :notice="t('settings.adminApiKey.generatedNotice')"
+      @closed="generatedKey = ''"
     />
 
     <ZConfirmDialog
