@@ -94,6 +94,7 @@ impl CodexCredentialCatalogService {
             .list_for_accounts(accounts)
             .await
             .inspect_err(|_| self.schedule_refresh())?;
+        self.snapshot_after_cookies(&current).await?;
         let current = current
             .iter()
             .filter(|a| eligible_catalog_account(a, SystemTime::now()))
@@ -205,7 +206,7 @@ impl CodexCredentialCatalogService {
     pub(super) fn merge_observations(
         &self,
         revision: u64,
-        batch: Vec<(CodexCatalogScope, AccountEntry)>,
+        batch: Vec<(CatalogWrite<'_>, AccountEntry)>,
     ) -> Result<(), CodexCredentialCatalogError> {
         let _writer = self
             .publication
@@ -218,8 +219,8 @@ impl CodexCredentialCatalogService {
             .cached()?
             .map(|snapshot| snapshot.entries.clone())
             .unwrap_or_default();
-        for (scope, entry) in batch {
-            // 较旧的抓取可以在 Cookie 事务前落库、在交接后才发布，不能重建旧键
+        for (write, entry) in batch {
+            let scope = write.publication_scope()?;
             if has_newer_entry(&scope, &entries) {
                 continue;
             }
@@ -394,12 +395,12 @@ impl CodexCredentialCatalogService {
         let mut cycle_error = None;
         while let Some((scope, result)) = fetches.next().await {
             match result {
-                Ok((_, mut entry)) => {
+                Ok((_, write, mut entry)) => {
                     entry.content = contents
                         .entry(entry.content.digest)
                         .or_insert_with(|| entry.content.clone())
                         .clone();
-                    batch.push((scope, entry));
+                    batch.push((write, entry));
                     completed += 1;
                     if completed == 1 || completed.is_multiple_of(PUBLICATION_BATCH) {
                         self.merge_observations(revision, std::mem::take(&mut batch))?;

@@ -62,6 +62,26 @@ type CredentialLoadHook = dyn for<'a> Fn(
     + Sync;
 
 #[derive(Default)]
+pub(crate) struct StorePause(Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>);
+
+impl StorePause {
+    pub(crate) fn hold(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (signal, reached) = oneshot::channel();
+        let (release, resume) = oneshot::channel();
+        *self.0.lock().unwrap() = Some((signal, resume));
+        (reached, release)
+    }
+
+    async fn wait(&self) {
+        let pause = self.0.lock().unwrap().take();
+        if let Some((signal, resume)) = pause {
+            signal.send(()).unwrap();
+            resume.await.unwrap();
+        }
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct MemoryAccountStore {
     pub(crate) peer_discovered: AtomicBool,
     accounts: Mutex<BTreeMap<ProviderAccountId, StoredAccount>>,
@@ -76,8 +96,10 @@ pub(crate) struct MemoryAccountStore {
         >,
     >,
     account_reads: AtomicUsize,
-    after_cookie_commit: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
-    before_catalog_write: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
+    pub(crate) after_cookie_commit: StorePause,
+    pub(crate) before_catalog_write: StorePause,
+    pub(crate) after_catalog_write: StorePause,
+    pub(crate) before_scoped_read: StorePause,
     provider_list_reads: AtomicUsize,
     quota_reads: AtomicUsize,
     next_quota_read: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
@@ -106,20 +128,6 @@ impl gateway_core::account::UpstreamInfoSource for MemoryAccountStore {
 }
 
 impl MemoryAccountStore {
-    pub(crate) fn hold_catalog_write(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
-        let (signal, held) = oneshot::channel();
-        let (resume, wait) = oneshot::channel();
-        *self.before_catalog_write.lock().unwrap() = Some((signal, wait));
-        (held, resume)
-    }
-
-    pub(crate) fn hold_cookie_commit(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
-        let (signal, committed) = oneshot::channel();
-        let (release, resume) = oneshot::channel();
-        *self.after_cookie_commit.lock().unwrap() = Some((signal, resume));
-        (committed, release)
-    }
-
     pub(crate) fn with_pending_account_reads() -> Self {
         Self {
             pending_account_reads: true,
@@ -452,22 +460,21 @@ impl ProviderAccountStore for MemoryAccountStore {
         if self.fail_catalog_write.load(Ordering::SeqCst) {
             return Err(store_error(StoreErrorKind::Unavailable));
         }
-        let hold = self.before_catalog_write.lock().unwrap().take();
-        if let Some((signal, wait)) = hold {
-            signal.send(()).unwrap();
-            wait.await.unwrap();
+        self.before_catalog_write.wait().await;
+        {
+            let rows = self.accounts.lock().unwrap();
+            if !rows.get(&observation.account_id).is_some_and(|a| {
+                a.account.revision() == observation.revision
+                    && a.account.plan_type() == observation.plan.as_deref()
+            }) {
+                return Ok(false);
+            }
+            self.catalogs.lock().unwrap().insert(
+                observation.account_id.clone(),
+                (observation.clone(), bytes::Bytes::copy_from_slice(document)),
+            );
         }
-        let rows = self.accounts.lock().unwrap();
-        if !rows.get(&observation.account_id).is_some_and(|a| {
-            a.account.revision() == observation.revision
-                && a.account.plan_type() == observation.plan.as_deref()
-        }) {
-            return Ok(false);
-        }
-        self.catalogs.lock().unwrap().insert(
-            observation.account_id.clone(),
-            (observation.clone(), bytes::Bytes::copy_from_slice(document)),
-        );
+        self.after_catalog_write.wait().await;
         Ok(true)
     }
 
@@ -560,6 +567,7 @@ impl ProviderAccountStore for MemoryAccountStore {
                 ),
             ));
         }
+        self.before_scoped_read.wait().await;
         // 与 Postgres 实现的调度列表语义一致：停用账号不进入常规候选
         let accounts = self.accounts.lock().unwrap();
         Ok(account_ids
@@ -741,11 +749,7 @@ impl ProviderAccountStore for MemoryAccountStore {
                 same_plan,
             }
         };
-        let pause = self.after_cookie_commit.lock().unwrap().take();
-        if let Some((signal, resume)) = pause {
-            signal.send(()).unwrap();
-            resume.await.unwrap();
-        }
+        self.after_cookie_commit.wait().await;
         Ok(Some(outcome))
     }
 

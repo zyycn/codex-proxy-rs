@@ -4,6 +4,75 @@ use super::*;
 use gateway_core::account::SessionDataRevision;
 use tokio::sync::watch;
 
+pub(super) struct PendingWrites {
+    revision: CredentialRevision,
+    writers: usize,
+}
+
+// 从发起目录写入到批次发布期间，只有成功的同套餐 Cookie CAS 能推进发布版本
+pub(super) struct CatalogWrite<'a> {
+    catalog: &'a CodexCredentialCatalogService,
+    source: CodexCatalogScope,
+}
+
+impl<'a> CatalogWrite<'a> {
+    pub(super) fn begin(
+        catalog: &'a CodexCredentialCatalogService,
+        source: &CodexCatalogScope,
+    ) -> Result<Self, CodexCredentialCatalogError> {
+        let mut cache = catalog
+            .cache
+            .write()
+            .map_err(|_| CodexCredentialCatalogError::Cache)?;
+        let pending = cache
+            .pending_writes
+            .entry(source.clone())
+            .or_insert(PendingWrites {
+                revision: source.revision,
+                writers: 0,
+            });
+        pending.writers += 1;
+        Ok(Self {
+            catalog,
+            source: source.clone(),
+        })
+    }
+
+    pub(super) fn publication_scope(
+        &self,
+    ) -> Result<CodexCatalogScope, CodexCredentialCatalogError> {
+        let cache = self
+            .catalog
+            .cache
+            .read()
+            .map_err(|_| CodexCredentialCatalogError::Cache)?;
+        let pending = cache
+            .pending_writes
+            .get(&self.source)
+            .ok_or(CodexCredentialCatalogError::Cache)?;
+        Ok(CodexCatalogScope {
+            revision: pending.revision,
+            ..self.source.clone()
+        })
+    }
+}
+
+impl Drop for CatalogWrite<'_> {
+    fn drop(&mut self) {
+        let mut cache = self
+            .catalog
+            .cache
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Entry::Occupied(mut slot) = cache.pending_writes.entry(self.source.clone()) {
+            slot.get_mut().writers -= 1;
+            if slot.get().writers == 0 {
+                slot.remove();
+            }
+        }
+    }
+}
+
 pub(in crate::credential) struct CookiePublication<'a> {
     catalog: &'a CodexCredentialCatalogService,
     old: CodexCatalogScope,
@@ -91,6 +160,16 @@ impl CookiePublication<'_> {
             .cache
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (source, pending) in cache
+            .pending_writes
+            .range_mut(..=self.old.clone())
+            .rev()
+            .take_while(|(source, _)| source.account_id == self.old.account_id)
+        {
+            if source.plan == self.old.plan && pending.revision == self.old.revision {
+                pending.revision = self.next.revision;
+            }
+        }
         if let Some(snapshot) = cache.snapshot.as_mut()
             && snapshot.entries.contains_key(&self.old)
             && !snapshot.entries.contains_key(&self.next)

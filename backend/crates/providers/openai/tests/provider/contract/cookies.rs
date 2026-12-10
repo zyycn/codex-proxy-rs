@@ -423,11 +423,14 @@ async fn cookie_capture_and_recovery_keep_confirmed_fast_without_refetching() {
 
     let origin = url::Url::parse(&server.uri()).unwrap();
     // 让下一条请求在数据库已提交、内存尚未发布的窗口入场，不靠 sleep 命中竞态
-    let (committed, resume) = store.hold_cookie_commit();
+    let (committed, resume) = store.after_cookie_commit.hold();
     let cookie = ["cf_clearance=fixture; Path=/; Max-Age=3600".to_owned()];
     let writer = selector.capture_response_cookies(&original, &origin, &cookie);
     let reader = async {
         committed.await.unwrap();
+        let invalidate = catalog.invalidate_accounts(std::slice::from_ref(original.id()));
+        tokio::pin!(invalidate);
+        assert!(futures::poll!(&mut invalidate).is_pending());
         let read = catalog.client_model_catalog(&scope, "openai");
         tokio::pin!(read);
         assert!(futures::poll!(&mut read).is_pending());
@@ -435,6 +438,7 @@ async fn cookie_capture_and_recovery_keep_confirmed_fast_without_refetching() {
         tokio::pin!(next_request);
         assert!(futures::poll!(&mut next_request).is_pending());
         resume.send(()).unwrap();
+        invalidate.await.unwrap();
         assert_eq!(read.await.unwrap(), before);
         next_request.await;
     };
@@ -526,7 +530,7 @@ async fn cookie_update_fences_a_late_catalog_write_without_losing_confirmed_mode
         .await;
     catalog.refresh_catalogs().await.unwrap();
     let original = store.account(id).unwrap();
-    let (held, release) = store.hold_catalog_write();
+    let (held, release) = store.before_catalog_write.hold();
     let racing = catalog.refresh_account_catalog(original.id());
     let rotate = async {
         held.await.unwrap();
@@ -588,7 +592,7 @@ async fn cookie_capture_does_not_discard_another_accounts_concurrent_catalog() {
     catalog.refresh_catalogs().await.unwrap();
     let old = store.account(id).unwrap();
     let peer = store.account(peer_id).unwrap();
-    let (held, resume) = store.hold_catalog_write();
+    let (held, resume) = store.before_catalog_write.hold();
     let refresh = catalog.refresh_account_catalog(peer.id());
     let capture = async {
         held.await.unwrap();
@@ -608,5 +612,61 @@ async fn cookie_capture_does_not_discard_another_accounts_concurrent_catalog() {
         catalog.cached_account_models(&peer).unwrap().unwrap(),
         ["updated"]
     );
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn persisted_catalog_refresh_survives_cookie_updates_before_publication() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let id = "acct_provider_contract";
+    create_account(&store, id).await;
+    let server = MockServer::start().await;
+    let requests = std::sync::atomic::AtomicUsize::new(0);
+    Mock::given(method("GET"))
+        .and(path("/codex/models"))
+        .respond_with(move |_: &wiremock::Request| {
+            let slug = match requests.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0 => "initial",
+                _ => "updated",
+            };
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"models":[{"slug":slug,"display_name":slug}]}))
+        })
+        .expect(2)
+        .mount(&server)
+        .await;
+    let (_, selector, catalog) = cookie_services(&store, server.uri());
+    catalog.refresh_catalogs().await.unwrap();
+    let original = store.account(id).unwrap();
+    let (persisted, release) = store.after_catalog_write.hold();
+    let refresh = catalog.refresh_account_catalog(original.id());
+    let rotate = async {
+        persisted.await.unwrap();
+        let origin = url::Url::parse(&server.uri()).unwrap();
+        for value in ["first", "second"] {
+            selector
+                .capture_response_cookies(
+                    &store.account(id).unwrap(),
+                    &origin,
+                    &[format!("cf_clearance={value}; Path=/")],
+                )
+                .await
+                .unwrap();
+        }
+        release.send(()).unwrap();
+    };
+    let (result, ()) = tokio::join!(refresh, rotate);
+    assert_eq!(result.unwrap().models(), ["updated"]);
+    let current = store.account(id).unwrap();
+    assert_eq!(current.revision().get(), original.revision().get() + 2);
+    let (_, _, restored) = cookie_services(&store, server.uri());
+    restored.restore().await.unwrap();
+    for service in [&catalog, &restored] {
+        assert_eq!(
+            service.cached_account_models(&current).unwrap().unwrap(),
+            ["updated"]
+        );
+        assert!(service.cached_account_models(&original).unwrap().is_none());
+    }
     server.verify().await;
 }

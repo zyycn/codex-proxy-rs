@@ -1448,3 +1448,46 @@ async fn observed_plan_changes_do_not_carry_the_previous_catalog() {
     }
     server.verify().await;
 }
+
+#[tokio::test]
+async fn client_catalog_keeps_peer_models_when_the_representatives_catalog_changes() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let first = seed_account(&store, "acct_a").await;
+    let peer = seed_account(&store, "acct_b").await;
+    let scope = client_scope(&[first.clone(), peer]);
+    let server = MockServer::start().await;
+    let calls = AtomicUsize::new(0);
+    Mock::given(method("GET"))
+        .and(path("/codex/models"))
+        .respond_with(move |_: &Request| {
+            let model = if calls.fetch_add(1, Ordering::SeqCst) < 2 {
+                "shared"
+            } else {
+                "replacement"
+            };
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"models":[{"slug":model, "display_name":model}]}))
+        })
+        .expect(3)
+        .mount(&server)
+        .await;
+    let service = service_with_catalog_cache(&store, server.uri(), catalog_cache());
+    service.refresh_catalogs().await.unwrap();
+    let (reading, resume) = store.before_scoped_read.hold();
+    let read = service.client_model_catalog(&scope, OPENAI_PROTOCOL);
+    let refresh = async {
+        reading.await.unwrap();
+        service.refresh_account_catalog(first.id()).await.unwrap();
+        resume.send(()).unwrap();
+    };
+    let (models, ()) = tokio::join!(read, refresh);
+    assert_eq!(
+        models
+            .unwrap()
+            .iter()
+            .map(|m| m.model.as_str())
+            .collect::<Vec<_>>(),
+        ["replacement", "shared"]
+    );
+    server.verify().await;
+}
