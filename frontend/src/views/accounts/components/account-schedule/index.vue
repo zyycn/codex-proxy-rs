@@ -272,7 +272,7 @@ function confirmAction() {
 <template>
   <ZDialog ref="dialog" v-model="scheduleOpen" draggable :title="t('accounts.schedule.title')" width="84rem" destroy-on-close :before-close="beforeClose" @close="cancelLoad({ resetLoading: false })">
     <template #description>
-      <span v-if="policy" class="grid w-fit max-w-full grid-cols-1 gap-x-4 gap-y-1 text-z-xs leading-4 font-normal min-[400px]:grid-cols-2 sm:grid-cols-[repeat(3,auto)] *:whitespace-nowrap [&_b]:font-emphasis [&_b]:text-z-text [&_b]:tabular-nums">
+      <span :class="{ invisible: !policy }" :aria-hidden="!policy" class="grid w-fit max-w-full grid-cols-1 gap-x-4 gap-y-1 text-z-xs leading-4 font-normal min-[400px]:grid-cols-2 sm:grid-cols-[repeat(3,auto)] *:whitespace-nowrap [&_b]:font-emphasis [&_b]:text-z-text [&_b]:tabular-nums">
         <span>{{ t('accounts.schedule.plannedNow') }} <b>{{ plannedNow }} / {{ summary?.visible ?? 0 }}</b></span>
         <span>{{ t('accounts.schedule.peak') }} <b>{{ peak }} {{ t('accounts.schedule.unit') }}</b></span>
         <span>{{ t('accounts.schedule.gaps') }} <b>{{ gapDuration }} {{ t('accounts.schedule.minutes') }}</b></span>
@@ -287,7 +287,7 @@ function confirmAction() {
         </template>
       </ZEmpty>
       <template v-else>
-        <div v-if="policy" class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pb-3">
+        <div :class="{ invisible: !policy }" :inert="!policy" class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pb-3">
           <div class="flex flex-wrap items-center gap-2 max-[760px]:w-full" role="group" :aria-label="t('accounts.schedule.filters')">
             <ZInput v-model="search" size="small" clearable class="w-40 max-[760px]:flex-[1_1_8rem]" :aria-label="t('accounts.schedule.searchSchedule')" :placeholder="t('accounts.schedule.search')">
               <template #prefix>
@@ -335,11 +335,11 @@ function confirmAction() {
             <ZSwitch
               class="h-z-control-sm shrink-0"
               size="default" inline-prompt :width="locale === 'en' ? 92 : 80"
-              :model-value="policy.enabled"
+              :model-value="policy?.enabled ?? false"
               :aria-label="t('accounts.schedule.enable')"
               :active-text="t('accounts.schedule.enable')"
               :inactive-text="t('accounts.schedule.disable')"
-              @update:model-value="policy = { ...policy, enabled: $event }"
+              @update:model-value="policy && (policy = { ...policy, enabled: $event })"
             />
             <ZButton size="small" type="danger" variant="plain" :disabled="!targetCount || loading" @click="pending = { kind: 'all' }">
               {{ t('accounts.schedule.clearAll') }}
