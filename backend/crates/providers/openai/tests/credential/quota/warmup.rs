@@ -194,7 +194,7 @@ async fn warmup_consumes_completed_sse_and_persists_rate_limit_event() {
 }
 
 #[tokio::test]
-async fn warmup_uses_global_profile_and_lowest_reasoning_effort() {
+async fn warmup_uses_global_profile_account_identity_and_lowest_reasoning_effort() {
     let server = MockServer::start().await;
     let sse = concat!(
         "event: response.completed\n",
@@ -206,11 +206,27 @@ async fn warmup_uses_global_profile_and_lowest_reasoning_effort() {
         .and(wiremock::matchers::header("version", "0.169.0"))
         .and(wiremock::matchers::header("originator", "codex_cli_rs"))
         .respond_with(ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream"))
-        .expect(1)
+        .expect(2)
         .mount(&server)
         .await;
     let store = Arc::new(MemoryAccountStore::default());
-    create_account(&store, "acct_warmup_effort").await;
+    let mut identities = std::collections::BTreeMap::new();
+    for account_id in ["acct_warmup_effort", "acct_warmup_other"] {
+        create_account(&store, account_id).await;
+        let account = store.account(account_id).expect("account");
+        let credential = store
+            .repository()
+            .load_runtime_credential(&account)
+            .await
+            .expect("credential");
+        identities.insert(
+            account
+                .upstream_account_id()
+                .expect("upstream account")
+                .to_owned(),
+            credential.installation_id,
+        );
+    }
     let policy = Arc::new(crate::support::RequestProfileRuntimePolicy(std::sync::Mutex::new(
         OpaqueProviderData::new(json!({"client":"cli","platform":"macos","versionMode":"fixed","codexVersion":"0.169.0"}).as_object().unwrap().clone()),
     )));
@@ -228,13 +244,25 @@ async fn warmup_uses_global_profile_and_lowest_reasoning_effort() {
 
     let summary = service.execute_warmup("test-model").await.expect("warmup");
 
-    assert_eq!(summary.warmed_up, 1);
+    assert_eq!(summary.warmed_up, 2);
     let requests = server.received_requests().await.expect("recorded requests");
-    let decoded =
-        zstd::stream::decode_all(requests[0].body.as_slice()).expect("zstd body should decode");
-    let body: serde_json::Value =
-        serde_json::from_slice(&decoded).expect("warmup body should be valid JSON");
-    assert_eq!(body["reasoning"]["effort"], "low");
+    for request in requests {
+        let decoded =
+            zstd::stream::decode_all(request.body.as_slice()).expect("zstd body should decode");
+        let body: serde_json::Value =
+            serde_json::from_slice(&decoded).expect("warmup body should be valid JSON");
+        let account_id = request.headers["chatgpt-account-id"].to_str().unwrap();
+        let installation_id = &identities[account_id];
+        assert_eq!(
+            request.headers["x-codex-installation-id"],
+            installation_id.as_str()
+        );
+        assert_eq!(
+            body["client_metadata"],
+            json!({"x-codex-installation-id": installation_id})
+        );
+        assert_eq!(body["reasoning"]["effort"], "low");
+    }
     *policy.0.lock().unwrap() = OpaqueProviderData::new(
         json!({"mode":"custom","userAgent":"invalid"})
             .as_object()

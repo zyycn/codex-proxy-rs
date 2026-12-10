@@ -237,6 +237,10 @@ impl CodexCredentialQuotaService {
         // 目录里各模型的最低档都是 low，none 会收到上游 error 终态并让整次预热记为失败
         body.insert("reasoning".to_owned(), serde_json::json!({"effort": "low"}));
         body.insert("text".to_owned(), serde_json::json!({"verbosity": "low"}));
+        body.insert(
+            "client_metadata".to_owned(),
+            serde_json::json!({"x-codex-installation-id": credential.installation_id}),
+        );
 
         let upstream_request = CodexResponsesRequest::from_body(body);
         let request_id = format!("warmup_{}", Uuid::now_v7().simple());
@@ -254,7 +258,7 @@ impl CodexCredentialQuotaService {
             authorization.expose_secret(),
             account.upstream_account_id(),
             &request_id,
-            None,
+            Some(&credential.installation_id),
         );
 
         // HTTP 200 只确认响应头；必须消费 SSE 直到终态才能确认预热结果和额度事件
