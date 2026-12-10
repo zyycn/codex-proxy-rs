@@ -1,5 +1,6 @@
 //! OpenAI 账号模型目录的聚合、缓存与调度资格
 
+mod cookies;
 mod refresh;
 
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
@@ -28,6 +29,7 @@ use tokio::sync::Notify;
 
 use uuid::Uuid;
 
+use self::cookies::CatalogWrite;
 use super::repository::{CodexCredentialRepository, CredentialRepositoryError};
 use crate::profile::CodexWireProfileState;
 use crate::transport::{
@@ -125,7 +127,7 @@ impl CodexAccountCatalog {
     }
 }
 
-struct CatalogContent {
+pub(super) struct CatalogContent {
     generation_protocol: &'static str,
     models: Vec<CodexCatalogModel>,
     ids: Vec<String>,
@@ -133,6 +135,12 @@ struct CatalogContent {
 }
 
 impl CatalogContent {
+    pub(super) fn model(&self, model: &UpstreamModelId) -> Option<&CodexCatalogModel> {
+        self.models
+            .iter()
+            .find(|entry| entry.request_model() == model)
+    }
+
     fn new(snapshot: CodexModelCatalogSnapshot) -> Self {
         use sha2::Digest;
         Self {
@@ -168,12 +176,15 @@ impl AccountEntry {
     }
 }
 
+type CatalogSource = (Arc<CatalogContent>, Vec<ProviderAccountId>);
+
 type Entries = BTreeMap<CodexCatalogScope, Arc<AccountEntry>>;
 
+#[derive(Clone)]
 pub struct CodexCredentialCatalogSnapshot {
-    models: Vec<CodexCatalogModel>,
+    models: Arc<[CodexCatalogModel]>,
     entries: Entries,
-    sources: Vec<(Arc<CatalogContent>, Vec<ProviderAccountId>)>,
+    sources: Arc<[CatalogSource]>,
 }
 
 impl CodexCredentialCatalogSnapshot {
@@ -206,7 +217,7 @@ impl CodexCredentialCatalogSnapshot {
             }
         }
         Self {
-            models,
+            models: models.into(),
             entries,
             sources: sources.into_values().collect(),
         }
@@ -229,17 +240,10 @@ impl CodexCredentialCatalogSnapshot {
             .map(|e| e.content.ids.as_slice())
     }
 
-    fn account_model(
-        &self,
-        account: &ProviderAccount,
-        model: &UpstreamModelId,
-    ) -> Option<&CodexCatalogModel> {
+    pub(super) fn account_content(&self, account: &ProviderAccount) -> Option<Arc<CatalogContent>> {
         self.entries
-            .get(&CodexCatalogScope::for_account(account))?
-            .content
-            .models
-            .iter()
-            .find(|entry| entry.request_model() == model)
+            .get(&CodexCatalogScope::for_account(account))
+            .map(|entry| entry.content.clone())
     }
 
     #[must_use]
@@ -321,6 +325,8 @@ struct CatalogCacheState {
     generation: u64,
     snapshot: Option<Arc<CodexCredentialCatalogSnapshot>>,
     refreshes: BTreeMap<CodexCatalogScope, AccountCatalogRefresh>,
+    pending_writes: BTreeMap<CodexCatalogScope, cookies::PendingWrites>,
+    cookie_updates: BTreeMap<CodexCatalogScope, tokio::sync::watch::Receiver<()>>,
 }
 
 #[derive(Clone)]
@@ -383,12 +389,14 @@ impl CodexCredentialCatalogService {
         scope: &FrozenAccountScope,
         protocol: &str,
     ) -> Result<Vec<ProviderModelDescriptor>, CodexCredentialCatalogError> {
-        let snapshot = self
+        let candidate_sources = self
             .cached()?
-            .ok_or(CodexCredentialCatalogError::NoEligibleCredential)?;
+            .ok_or(CodexCredentialCatalogError::NoEligibleCredential)?
+            .sources
+            .clone();
         // 正文相同的账号只需核对每个模型在当前政策下的首选来源
         let mut candidates = BTreeSet::new();
-        for (content, members) in &snapshot.sources {
+        for (content, members) in candidate_sources.iter() {
             if let Some(id) = members.iter().find(|id| scope.allows(id)) {
                 candidates.insert(id.clone());
             } else {
@@ -405,9 +413,14 @@ impl CodexCredentialCatalogService {
         }
         let ids = candidates.into_iter().collect::<Vec<_>>();
         let mut accounts = self.repository.list_for_accounts(&ids).await?;
+        let mut snapshot = self
+            .snapshot_after_cookies(&accounts)
+            .await?
+            .ok_or(CodexCredentialCatalogError::NoEligibleCredential)?;
         let now = SystemTime::now();
-        // 代表账号刚被停用或轮换时，仅这一次扩大本地资格查询，仍不查询上游
-        if accounts.len() != ids.len()
+        // 正文来源变化后，旧代表账号不一定覆盖所有模型；一次核对冻结权限内的账号
+        if !Arc::ptr_eq(&candidate_sources, &snapshot.sources)
+            || accounts.len() != ids.len()
             || accounts.iter().any(|a| {
                 !eligible_catalog_account(a, now)
                     || !snapshot
@@ -415,13 +428,12 @@ impl CodexCredentialCatalogService {
                         .contains_key(&CodexCatalogScope::for_account(a))
             })
         {
-            let ids = snapshot
-                .entries
-                .keys()
-                .filter(|s| scope.allows(&s.account_id))
-                .map(|s| s.account_id.clone())
-                .collect::<Vec<_>>();
+            let ids = scope.allowed_account_ids().cloned().collect::<Vec<_>>();
             accounts = self.repository.list_for_accounts(&ids).await?;
+            snapshot = self
+                .snapshot_after_cookies(&accounts)
+                .await?
+                .ok_or(CodexCredentialCatalogError::NoEligibleCredential)?;
         }
         let mut selected = BTreeMap::new();
         let mut available = false;
@@ -484,49 +496,6 @@ impl CodexCredentialCatalogService {
                 }
             })
             .collect())
-    }
-
-    pub(crate) fn account_advertises_tier(
-        &self,
-        account: &ProviderAccount,
-        model: &UpstreamModelId,
-        tier: &str,
-    ) -> bool {
-        self.cached().ok().flatten().is_some_and(|snapshot| {
-            snapshot.account_model(account, model).is_some_and(|entry| {
-                entry
-                    .metadata()
-                    .service_tiers()
-                    .iter()
-                    .any(|item| item.id() == tier)
-            })
-        })
-    }
-
-    pub(crate) fn should_replace_none_with_low(
-        &self,
-        account: &ProviderAccount,
-        model: &UpstreamModelId,
-    ) -> bool {
-        self.cached().ok().flatten().is_some_and(|snapshot| {
-            snapshot.account_model(account, model).is_some_and(|entry| {
-                let levels = entry.capabilities().reasoning_efforts();
-                levels.iter().any(|level| level == "low")
-                    && !levels.iter().any(|level| level == "none")
-            })
-        })
-    }
-
-    pub(crate) fn messages_model_capabilities(
-        &self,
-        account: &ProviderAccount,
-        model: &UpstreamModelId,
-    ) -> Option<gateway_protocol::anthropic::MessagesModelCapabilities> {
-        let snapshot = self.cached().ok()??;
-        snapshot
-            .account_model(account, model)?
-            .messages_capabilities()
-            .cloned()
     }
 
     #[must_use]
@@ -622,14 +591,17 @@ impl CodexCredentialCatalogService {
             .map_err(CredentialRepositoryError::from)?
             .filter(|account| account.provider().as_str() == "openai")
             .ok_or(CodexCredentialCatalogError::NoEligibleCredential)?;
+        // 手动刷新直接读取账号，也须等当前 Cookie 版本发布后再写同一作用域
+        self.snapshot_after_cookies(std::slice::from_ref(&account))
+            .await?;
         let scope = CodexCatalogScope::for_account(&account);
         let client = self.discovery_client().await?;
         let revision = self.state_revision()?;
-        let (catalog, entry) = self
+        let (catalog, write, entry) = self
             .fetch_observation(&client, &account, &scope, None, mode)
             .await?;
         if eligible_catalog_account(&account, SystemTime::now())
-            && let Err(error) = self.merge_observations(revision, vec![(scope, entry)])
+            && let Err(error) = self.merge_observations(revision, vec![(write, entry)])
         {
             if !matches!(error, CodexCredentialCatalogError::ConcurrentUpdate) {
                 return Err(error);
@@ -639,14 +611,15 @@ impl CodexCredentialCatalogService {
         Ok(catalog)
     }
 
-    async fn fetch_observation(
-        &self,
+    async fn fetch_observation<'a>(
+        &'a self,
         client: &CodexBackendClient,
         account: &ProviderAccount,
         scope: &CodexCatalogScope,
         etag: Option<String>,
         mode: CatalogFetchMode,
-    ) -> Result<(CodexAccountCatalog, AccountEntry), CodexCredentialCatalogError> {
+    ) -> Result<(CodexAccountCatalog, CatalogWrite<'a>, AccountEntry), CodexCredentialCatalogError>
+    {
         let observed_at = SystemTime::now();
         let mut fetched = self.fetch_account_models(client, account, mode).await?;
         let observed = AccountCatalogObservation {
@@ -656,6 +629,7 @@ impl CodexCredentialCatalogService {
             observed_at,
             etag: fetched.etag.take().or_else(|| etag.clone()),
         };
+        let write = CatalogWrite::begin(self, scope)?;
         if !self
             .repository
             .store()
@@ -676,6 +650,7 @@ impl CodexCredentialCatalogService {
         }
         Ok((
             catalog,
+            write,
             AccountEntry {
                 observed_at,
                 content,
@@ -711,7 +686,9 @@ impl CodexCredentialCatalogService {
     ) -> Result<Option<CodexAccountCatalog>, CodexCredentialCatalogError> {
         let scope = CodexCatalogScope::for_account(account);
         let key = scope.cache_scope()?;
-        if let Some(snapshot) = self.cached()?
+        if let Some(snapshot) = self
+            .snapshot_after_cookies(std::slice::from_ref(account))
+            .await?
             && let Some(entry) = snapshot.entries.get(&scope)
         {
             return Ok(Some(CodexAccountCatalog::new(

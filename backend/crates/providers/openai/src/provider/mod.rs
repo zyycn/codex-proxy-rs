@@ -876,10 +876,7 @@ impl Provider for CodexProvider {
             && let Some(tier) = fast_policy_tier(
                 context.fast_mode_for_account(lease.account_id(), upstream_model.as_str()),
                 payload.body().get("service_tier").and_then(Value::as_str),
-                |tier| {
-                    self.catalog
-                        .account_advertises_tier(lease.account(), upstream_model, tier)
-                },
+                |tier| lease.advertises_tier(upstream_model, tier),
             )
         {
             let invalid = || {
@@ -977,8 +974,7 @@ impl CodexProvider {
             None,
         );
         let mut upstream = encode_generate_payload(&generate, upstream_model.as_str(), || {
-            self.catalog
-                .should_replace_none_with_low(lease.account(), &upstream_model)
+            lease.should_replace_none_with_low(&upstream_model)
         })
         .map_err(map_request_error)?;
         upstream.client_account_follow_only = crate::request_identity::follows_session_with_headers(

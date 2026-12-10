@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::core_store_error;
+use gateway_core::account::SessionDataRevision;
 
 fn loaded_credential_from_record(
     record: ProviderAccountRecord,
@@ -10,6 +11,20 @@ fn loaded_credential_from_record(
         account: core_account_from_summary(record.summary)?,
         credential: PlaintextCredential::new(record.provider_credentials_json.fields().clone()),
     })
+}
+
+impl PgProviderAccountRepository {
+    async fn committed_credential_revision(
+        &self,
+        account_id: &str,
+        next: i64,
+    ) -> Result<CoreCredentialRevision, CoreStoreError> {
+        let revision =
+            Revision::new(to_u64(next).map_err(core_store_error)?).map_err(core_store_error)?;
+        self.advance_protection_revision(account_id, revision).await;
+        CoreCredentialRevision::new(revision.get())
+            .map_err(|e| CoreStoreError::caused_by(CoreStoreErrorKind::InvalidData, e))
+    }
 }
 
 #[async_trait]
@@ -325,19 +340,53 @@ impl ProviderAccountStore for PgProviderAccountRepository {
                 .map_err(unavailable)?
         };
         match next {
-            Some(next) => {
-                let revision = Revision::new(to_u64(next).map_err(core_store_error)?)
-                    .map_err(core_store_error)?;
-                self.advance_protection_revision(&account_id, revision)
-                    .await;
-                Ok(CredentialCasOutcome::Updated(
-                    CoreCredentialRevision::new(revision.get()).map_err(|source| {
-                        CoreStoreError::caused_by(CoreStoreErrorKind::InvalidData, source)
-                    })?,
-                ))
-            }
+            Some(next) => Ok(CredentialCasOutcome::Updated(
+                self.committed_credential_revision(&account_id, next)
+                    .await?,
+            )),
             None => Ok(CredentialCasOutcome::Conflict),
         }
+    }
+
+    async fn compare_and_swap_session_data(
+        &self,
+        account: &CoreProviderAccount,
+        credential: PlaintextCredential,
+    ) -> Result<Option<SessionDataRevision>, CoreStoreError> {
+        let credential = JsonObject::try_from_value(
+            "provider_credentials_json",
+            serde_json::Value::Object(credential.into_inner()),
+            CREDENTIALS_MAX_BYTES,
+        )
+        .map_err(core_store_error)?;
+        let previous = to_i64(account.revision().get()).map_err(core_store_error)?;
+        let unavailable = |e| CoreStoreError::caused_by(CoreStoreErrorKind::Unavailable, e);
+        let mut tx = self.pool.begin().await.map_err(unavailable)?;
+        let changed: Option<(i64, bool)> = sqlx::query_as(
+            "update provider_accounts set provider_credentials_json=$3,
+                 credential_revision=credential_revision+1, quota_warmup_revision=quota_warmup_revision+1,
+                 updated_at=greatest(now(),updated_at)
+             where id=$1 and credential_revision=$2
+             returning credential_revision, plan_type is not distinct from $4",
+        ).bind(account.id().as_str()).bind(previous).bind(credential.as_value()).bind(account.plan_type())
+            .fetch_optional(&mut *tx).await.map_err(unavailable)?;
+        let Some((next, same_plan)) = changed else {
+            tx.rollback().await.map_err(unavailable)?;
+            return Ok(None);
+        };
+        if same_plan {
+            // 先锁账号，再读取可能在等锁期间提交的目录，不重写正文、观测时间或 ETag
+            sqlx::query("update provider_account_model_catalogs set credential_revision=$3
+                where account_id=$1 and credential_revision=$2 and plan_type is not distinct from $4")
+                .bind(account.id().as_str()).bind(previous).bind(next).bind(account.plan_type()).execute(&mut *tx).await.map_err(unavailable)?;
+        }
+        tx.commit().await.map_err(unavailable)?;
+        Ok(Some(SessionDataRevision {
+            revision: self
+                .committed_credential_revision(account.id().as_str(), next)
+                .await?,
+            same_plan,
+        }))
     }
 
     async fn get_quotas(

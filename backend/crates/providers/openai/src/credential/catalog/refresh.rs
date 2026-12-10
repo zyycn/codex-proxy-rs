@@ -2,6 +2,26 @@
 
 use super::*;
 
+// 账号清单在锁外读取；清理时保留扫描之后才完成的同账号版本交接
+fn keep_scanned_scope<T>(
+    scope: &CodexCatalogScope,
+    scanned: &BTreeMap<CodexCatalogScope, T>,
+) -> bool {
+    scanned.contains_key(scope)
+        || scanned.range(..scope).next_back().is_some_and(|(old, _)| {
+            old.account_id == scope.account_id && old.revision < scope.revision
+        })
+}
+
+fn has_newer_entry(scope: &CodexCatalogScope, entries: &Entries) -> bool {
+    use std::ops::Bound::{Excluded, Unbounded};
+    entries
+        .range((Excluded(scope), Unbounded))
+        .map(|(key, _)| key)
+        .take_while(|key| key.account_id == scope.account_id)
+        .any(|key| key.revision > scope.revision)
+}
+
 impl CodexCredentialCatalogService {
     /// 启动只恢复已成功落库、仍匹配账号身份的目录
     pub async fn restore(&self) -> Result<(), CodexCredentialCatalogError> {
@@ -74,11 +94,12 @@ impl CodexCredentialCatalogService {
             .list_for_accounts(accounts)
             .await
             .inspect_err(|_| self.schedule_refresh())?;
+        self.snapshot_after_cookies(&current).await?;
         let current = current
             .iter()
             .filter(|a| eligible_catalog_account(a, SystemTime::now()))
-            .map(CodexCatalogScope::for_account)
-            .collect::<BTreeSet<_>>();
+            .map(|a| (CodexCatalogScope::for_account(a), ()))
+            .collect::<BTreeMap<_, _>>();
         let _writer = self
             .publication
             .lock()
@@ -89,14 +110,14 @@ impl CodexCredentialCatalogService {
                 .write()
                 .map_err(|_| CodexCredentialCatalogError::Cache)?;
             cache.revision = cache.revision.wrapping_add(1);
-            cache
-                .refreshes
-                .retain(|scope, _| !ids.contains(&scope.account_id) || current.contains(scope));
+            cache.refreshes.retain(|scope, _| {
+                !ids.contains(&scope.account_id) || keep_scanned_scope(scope, &current)
+            });
             cache.revision
         };
         if let Some(snapshot) = self.cached()? {
             let keep = |scope: &CodexCatalogScope| {
-                !ids.contains(&scope.account_id) || current.contains(scope)
+                !ids.contains(&scope.account_id) || keep_scanned_scope(scope, &current)
             };
             if snapshot.entries.keys().any(|s| !keep(s)) {
                 let mut entries = snapshot.entries.clone();
@@ -185,7 +206,7 @@ impl CodexCredentialCatalogService {
     pub(super) fn merge_observations(
         &self,
         revision: u64,
-        batch: Vec<(CodexCatalogScope, AccountEntry)>,
+        batch: Vec<(CatalogWrite<'_>, AccountEntry)>,
     ) -> Result<(), CodexCredentialCatalogError> {
         let _writer = self
             .publication
@@ -198,7 +219,11 @@ impl CodexCredentialCatalogService {
             .cached()?
             .map(|snapshot| snapshot.entries.clone())
             .unwrap_or_default();
-        for (scope, entry) in batch {
+        for (write, entry) in batch {
+            let scope = write.publication_scope()?;
+            if has_newer_entry(&scope, &entries) {
+                continue;
+            }
             if entries
                 .get(&scope)
                 .is_none_or(|old| old.observed_at < entry.observed_at)
@@ -279,17 +304,17 @@ impl CodexCredentialCatalogService {
         let revision = self.state_revision()?;
         let now = SystemTime::now();
         let accounts = self.repository.list_for_provider(false).await?;
+        let previous = self.snapshot_after_cookies(&accounts).await?;
         let current: BTreeMap<_, _> = accounts
             .into_iter()
             .filter(|a| eligible_catalog_account(a, now))
             .map(|a| (CodexCatalogScope::for_account(&a), a))
             .collect();
-        let previous = self.cached()?;
         let mut entries = previous
             .as_ref()
             .map(|s| s.entries.clone())
             .unwrap_or_default();
-        entries.retain(|scope, _| current.contains_key(scope));
+        entries.retain(|scope, _| keep_scanned_scope(scope, &current));
         if previous
             .as_ref()
             .is_some_and(|s| s.entries.len() != entries.len())
@@ -302,7 +327,7 @@ impl CodexCredentialCatalogService {
                 .cached()?
                 .map(|s| s.entries.clone())
                 .unwrap_or_default();
-            latest.retain(|scope, _| current.contains_key(scope));
+            latest.retain(|scope, _| keep_scanned_scope(scope, &current));
             self.publish(revision, latest)?;
         }
         let mut contents: BTreeMap<_, _> = entries
@@ -319,11 +344,14 @@ impl CodexCredentialCatalogService {
             }
             cache
                 .refreshes
-                .retain(|scope, _| current.contains_key(scope));
+                .retain(|scope, _| keep_scanned_scope(scope, &current));
             let instant = tokio::time::Instant::now();
             current
                 .into_iter()
                 .filter_map(|(scope, account)| {
+                    if has_newer_entry(&scope, &entries) {
+                        return None;
+                    }
                     let work = cache.refreshes.get(&scope);
                     let mode = match work {
                         Some(AccountCatalogRefresh {
@@ -367,12 +395,12 @@ impl CodexCredentialCatalogService {
         let mut cycle_error = None;
         while let Some((scope, result)) = fetches.next().await {
             match result {
-                Ok((_, mut entry)) => {
+                Ok((_, write, mut entry)) => {
                     entry.content = contents
                         .entry(entry.content.digest)
                         .or_insert_with(|| entry.content.clone())
                         .clone();
-                    batch.push((scope, entry));
+                    batch.push((write, entry));
                     completed += 1;
                     if completed == 1 || completed.is_multiple_of(PUBLICATION_BATCH) {
                         self.merge_observations(revision, std::mem::take(&mut batch))?;
@@ -407,6 +435,13 @@ impl CodexCredentialCatalogService {
             return Err(CodexCredentialCatalogError::ConcurrentUpdate);
         }
         // 手动刷新可能在后台请求期间发布了新目录，迟到的失败不能恢复旧退避
+        if cache
+            .snapshot
+            .as_ref()
+            .is_some_and(|snapshot| has_newer_entry(scope, &snapshot.entries))
+        {
+            return Ok(());
+        }
         let latest = cache.snapshot.as_ref().and_then(|s| s.entries.get(scope));
         if latest.map(|e| e.observed_at) != previous.get(scope).map(|e| e.observed_at) {
             return Ok(());
