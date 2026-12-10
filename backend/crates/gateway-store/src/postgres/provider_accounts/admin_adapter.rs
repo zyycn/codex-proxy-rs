@@ -314,10 +314,19 @@ impl AccountStore for PgAdminAccountStore {
                     "plugin account cursor is invalid",
                 )
             })?;
+        let account_ids = accounts
+            .iter()
+            .map(|account| account.id.clone())
+            .collect::<Vec<_>>();
+        let mut groups_by_account = self.account_groups_by_account(&account_ids).await?;
         Ok(PluginAccountPage {
             accounts: accounts
                 .into_iter()
-                .map(admin_account_record)
+                .map(|summary| {
+                    let mut account = admin_account_record(summary)?;
+                    account.groups = groups_by_account.remove(&account.id).unwrap_or_default();
+                    Ok(account)
+                })
                 .collect::<AdminStoreResult<_>>()?,
             next_cursor,
         })

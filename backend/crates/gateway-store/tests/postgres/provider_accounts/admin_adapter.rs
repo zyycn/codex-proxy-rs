@@ -632,6 +632,29 @@ async fn plugin_account_provider_filter_is_optional_and_applied_before_cursor_pa
         .insert_provider_account(other_provider)
         .await
         .unwrap();
+    let group_primary = AccountGroupId::new(format!("grp_{}", "a".repeat(32))).unwrap();
+    let group_secondary = AccountGroupId::new(format!("grp_{}", "b".repeat(32))).unwrap();
+    sqlx::query(
+        "insert into account_groups (id, name, color, enabled, created_at, updated_at)
+         values ($1, 'Primary plugin group', '#2563EBFF', true, now(), now()),
+                ($2, 'Secondary plugin group', '#16A34AFF', false, now(), now())",
+    )
+    .bind(group_primary.as_str())
+    .bind(group_secondary.as_str())
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into account_group_accounts (account_group_id, provider_account_id, created_at)
+         values ($1, 'acct_plugin_a', now()),
+                ($2, 'acct_plugin_a', now()),
+                ($2, 'acct_plugin_b', now())",
+    )
+    .bind(group_primary.as_str())
+    .bind(group_secondary.as_str())
+    .execute(&database.pool)
+    .await
+    .unwrap();
     let store = admin_account_store(&database.pool);
     let first = store
         .list_plugin_accounts(PluginAccountListQuery {
@@ -648,6 +671,17 @@ async fn plugin_account_provider_filter_is_optional_and_applied_before_cursor_pa
             .map(|account| account.id.as_str())
             .collect::<Vec<_>>(),
         ["acct_plugin_a"]
+    );
+    assert_eq!(
+        first.accounts[0]
+            .groups
+            .iter()
+            .map(|group| (&group.id, group.name.as_str(), group.enabled))
+            .collect::<Vec<_>>(),
+        vec![
+            (&group_primary, "Primary plugin group", true),
+            (&group_secondary, "Secondary plugin group", false),
+        ]
     );
     assert_eq!(
         first.next_cursor.as_ref().map(ProviderAccountId::as_str),
@@ -671,11 +705,19 @@ async fn plugin_account_provider_filter_is_optional_and_applied_before_cursor_pa
         ["acct_plugin_b"]
     );
     assert_eq!(
+        second.accounts[0]
+            .groups
+            .iter()
+            .map(|group| &group.id)
+            .collect::<Vec<_>>(),
+        vec![&group_secondary]
+    );
+    assert_eq!(
         second.next_cursor.as_ref().map(ProviderAccountId::as_str),
         Some("acct_plugin_b")
     );
 
-    // 未指定 Provider 时按全局账号 ID 跨 Provider 分页，Provider 归属来自持久记录
+    // 未指定 Provider 时按全局账号 ID 跨 Provider 分页，Provider 归属与分组关联均来自持久记录
     let all = store
         .list_plugin_accounts(PluginAccountListQuery {
             provider_kind: None,
@@ -694,6 +736,24 @@ async fn plugin_account_provider_filter_is_optional_and_applied_before_cursor_pa
             "acct_plugin_b",
             "acct_plugin_c",
             "acct_plugin_other"
+        ]
+    );
+    assert_eq!(
+        all.accounts
+            .iter()
+            .map(|account| {
+                account
+                    .groups
+                    .iter()
+                    .map(|group| group.id.as_str())
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>(),
+        vec![
+            vec![group_primary.as_str(), group_secondary.as_str()],
+            vec![group_secondary.as_str()],
+            Vec::<&str>::new(),
+            Vec::<&str>::new(),
         ]
     );
     assert!(all.next_cursor.is_none());
