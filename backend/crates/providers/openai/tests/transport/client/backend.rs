@@ -39,6 +39,7 @@ fn request_context_debug_should_redact_all_identity_material() {
         parent_thread_id: None,
         cookie_header: Some("cookie-secret-marker"),
         installation_id: Some("installation-pseudonym-marker"),
+        client_api_key_id: None,
         session_id: None,
         thread_id: None,
         client_request_id: None,

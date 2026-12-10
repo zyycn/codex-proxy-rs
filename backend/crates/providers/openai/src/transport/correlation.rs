@@ -1,5 +1,6 @@
-//! 在出站副本中隔离账号的追踪标识，不改变本地亲和、续接引用或业务正文
+//! 按 Client Key 稳定映射出站会话标识，后台请求和 Live 使用账号安装身份
 
+use gateway_core::policy::ClientApiKeyId;
 use gateway_protocol::openai::CodexGuardianRole;
 use reqwest::header::{HeaderMap, HeaderValue};
 use serde_json::{Map, Value};
@@ -7,6 +8,24 @@ use sha2::{Digest, Sha256};
 
 use super::request::serialize_ascii_turn_metadata;
 use crate::automatic_context::{locate_contexts, rewrite_git_context};
+
+/// 模型会话按 Client Key 隔离；无调用方的后台请求及固定账号的 Live 沿用安装身份
+#[derive(Clone, Copy)]
+pub(super) enum CorrelationScope<'a> {
+    ClientKey(&'a ClientApiKeyId),
+    AccountInstallation(&'a str),
+}
+
+impl<'a> CorrelationScope<'a> {
+    pub(super) fn for_request(
+        client_api_key_id: Option<&'a ClientApiKeyId>,
+        installation_id: Option<&'a str>,
+    ) -> Option<Self> {
+        client_api_key_id
+            .map(Self::ClientKey)
+            .or_else(|| installation_id.map(Self::AccountInstallation))
+    }
+}
 
 // 轮次及父子轮次引用保留客户端原值，避免改变官方轮次身份与 UUIDv7 语义
 const ID_FIELDS: &[&str] = &[
@@ -34,10 +53,19 @@ const ID_HEADERS: &[&str] = &[
     "x-client-request-id",
 ];
 
-fn scoped_id(installation_id: &str, original: &str) -> String {
+fn scoped_id(scope: CorrelationScope<'_>, original: &str) -> String {
     let mut digest = Sha256::new();
-    digest.update(b"codex-account-correlation-v1\0");
-    digest.update(installation_id.as_bytes());
+    // 会话与缓存跟随调用方，换号只改变认证和安装身份；后台请求保留账号域
+    match scope {
+        CorrelationScope::ClientKey(key) => {
+            digest.update(b"codex-client-key-correlation-v1\0");
+            digest.update(key.as_str().as_bytes());
+        }
+        CorrelationScope::AccountInstallation(installation_id) => {
+            digest.update(b"codex-account-correlation-v1\0");
+            digest.update(installation_id.as_bytes());
+        }
+    }
     digest.update(b"\0");
     digest.update(original.as_bytes());
     let hash = digest.finalize();
@@ -47,7 +75,7 @@ fn scoped_id(installation_id: &str, original: &str) -> String {
         id.get_version() == Some(uuid::Version::SortRand)
             && id.get_variant() == uuid::Variant::RFC4122
     }) {
-        // 官方线程与会话使用 UUIDv7；保留毫秒时间，仅按账号隔离随机部分
+        // 官方线程与会话使用 UUIDv7；保留毫秒时间，仅按作用域映射随机部分
         bytes[..6].copy_from_slice(&id.as_bytes()[..6]);
         bytes[6] = (bytes[6] & 0x0f) | 0x70;
     } else {
@@ -58,7 +86,7 @@ fn scoped_id(installation_id: &str, original: &str) -> String {
     uuid::Uuid::from_bytes(bytes).to_string()
 }
 
-fn scoped_field_id(installation_id: &str, field: &str, original: &str) -> String {
+fn scoped_field_id(scope: CorrelationScope<'_>, field: &str, original: &str) -> String {
     // context_window_id 是独立标识，仅官方复合窗口字段引用 thread_id
     if matches!(field, "window_id" | "x-codex-window-id" | "codexWindowId")
         && let Some((thread_id, number)) = original.split_once(':')
@@ -67,19 +95,22 @@ fn scoped_field_id(installation_id: &str, field: &str, original: &str) -> String
             .parse::<u64>()
             .is_ok_and(|value| value.to_string() == number)
     {
-        return format!("{}:{number}", scoped_id(installation_id, thread_id));
+        return format!("{}:{number}", scoped_id(scope, thread_id));
     }
-    scoped_id(installation_id, original)
+    scoped_id(scope, original)
 }
 
 /// Search 的 id 是会话关联键，仅替换该值的原始字节，保留其他字段、重复键和空白
-pub(super) fn scope_search_body(body: bytes::Bytes, installation_id: Option<&str>) -> bytes::Bytes {
+pub(super) fn scope_search_body(
+    body: bytes::Bytes,
+    scope: Option<CorrelationScope<'_>>,
+) -> bytes::Bytes {
     #[derive(serde::Deserialize)]
     struct SearchIdentity<'a> {
         #[serde(borrow)]
         id: Option<&'a serde_json::value::RawValue>,
     }
-    let Some(installation_id) = installation_id else {
+    let Some(scope) = scope else {
         return body;
     };
     let Ok(identity) = serde_json::from_slice::<SearchIdentity<'_>>(&body) else {
@@ -96,7 +127,7 @@ pub(super) fn scope_search_body(body: bytes::Bytes, installation_id: Option<&str
     }
     // from_slice 返回的 RawValue 借用原始正文，跨度不包含相邻键或分隔符
     let offset = raw.as_ptr() as usize - body.as_ptr() as usize;
-    let replacement = format!("\"{}\"", scoped_id(installation_id, &original));
+    let replacement = format!("\"{}\"", scoped_id(scope, &original));
     let mut scoped = Vec::with_capacity(body.len() - raw.len() + replacement.len());
     scoped.extend_from_slice(&body[..offset]);
     scoped.extend_from_slice(replacement.as_bytes());
@@ -104,27 +135,31 @@ pub(super) fn scope_search_body(body: bytes::Bytes, installation_id: Option<&str
     scoped.into()
 }
 
-fn map_fields(object: &mut Map<String, Value>, installation_id: &str, fields: &[&str]) -> usize {
+fn map_fields(
+    object: &mut Map<String, Value>,
+    scope: CorrelationScope<'_>,
+    fields: &[&str],
+) -> usize {
     let mut changed = 0;
     for key in fields {
         if let Some(Value::String(value)) = object.get_mut(*key)
             && !value.is_empty()
         {
-            *value = scoped_field_id(installation_id, key, value);
+            *value = scoped_field_id(scope, key, value);
             changed += 1;
         }
     }
     changed
 }
 
-fn scope_metadata(value: &mut Value, installation_id: &str) {
+fn scope_metadata(value: &mut Value, scope: CorrelationScope<'_>) {
     match value {
         Value::Object(object) => {
-            map_fields(object, installation_id, ID_FIELDS);
+            map_fields(object, scope, ID_FIELDS);
         }
         Value::String(raw) => {
             if let Ok(Value::Object(mut object)) = serde_json::from_str(raw)
-                && map_fields(&mut object, installation_id, ID_FIELDS) > 0
+                && map_fields(&mut object, scope, ID_FIELDS) > 0
                 && let Some(encoded) = serialize_ascii_turn_metadata(&Value::Object(object))
             {
                 *raw = encoded;
@@ -134,8 +169,8 @@ fn scope_metadata(value: &mut Value, installation_id: &str) {
     }
 }
 
-pub(super) fn scope_headers(headers: &mut HeaderMap, installation_id: Option<&str>) {
-    let Some(installation_id) = installation_id else {
+pub(super) fn scope_headers(headers: &mut HeaderMap, scope: Option<CorrelationScope<'_>>) {
+    let Some(scope) = scope else {
         return;
     };
     for name in ID_HEADERS {
@@ -148,7 +183,7 @@ pub(super) fn scope_headers(headers: &mut HeaderMap, installation_id: Option<&st
                     .ok()
                     .filter(|value| !value.is_empty())
                     .and_then(|value| {
-                        HeaderValue::from_str(&scoped_field_id(installation_id, name, value)).ok()
+                        HeaderValue::from_str(&scoped_field_id(scope, name, value)).ok()
                     })
                     .unwrap_or_else(|| value.clone())
             })
@@ -166,7 +201,7 @@ pub(super) fn scope_headers(headers: &mut HeaderMap, installation_id: Option<&st
                 return value.clone();
             };
             let mut metadata = Value::String(raw.to_owned());
-            scope_metadata(&mut metadata, installation_id);
+            scope_metadata(&mut metadata, scope);
             metadata
                 .as_str()
                 .and_then(|raw| HeaderValue::from_str(raw).ok())
@@ -183,7 +218,7 @@ fn guardian_cache_key(
     metadata: &Value,
     role: CodexGuardianRole,
     cache: &str,
-    installation_id: &str,
+    scope: CorrelationScope<'_>,
 ) -> Option<String> {
     let (prefix, original) = cache.split_once(':')?;
     uuid::Uuid::parse_str(original).ok()?;
@@ -198,21 +233,21 @@ fn guardian_cache_key(
         }
         _ => return None,
     };
-    source.then(|| format!("{prefix}:{}", scoped_id(installation_id, original)))
+    source.then(|| format!("{prefix}:{}", scoped_id(scope, original)))
 }
 
 pub(super) fn scope_request(
     body: &mut Value,
     headers: &mut HeaderMap,
-    installation_id: Option<&str>,
+    scope: Option<CorrelationScope<'_>>,
     guardian: Option<CodexGuardianRole>,
 ) {
-    scope_headers(headers, installation_id);
-    let Some(installation_id) = installation_id else {
+    scope_headers(headers, scope);
+    let Some(scope) = scope else {
         return;
     };
     if let Some(object) = body.as_object_mut() {
-        map_fields(object, installation_id, ID_FIELDS);
+        map_fields(object, scope, ID_FIELDS);
         // 官方 Guardian 的复合缓存键引用父线程；自定义键仍作为一个整体隔离
         if let Some(cache) = object
             .get("prompt_cache_key")
@@ -221,21 +256,21 @@ pub(super) fn scope_request(
         {
             let mapped = guardian
                 .and_then(|role| {
-                    guardian_cache_key(object.get("client_metadata")?, role, cache, installation_id)
+                    guardian_cache_key(object.get("client_metadata")?, role, cache, scope)
                 })
-                .unwrap_or_else(|| scoped_id(installation_id, cache));
+                .unwrap_or_else(|| scoped_id(scope, cache));
             object.insert("prompt_cache_key".into(), Value::from(mapped));
         }
         for key in METADATA_FIELDS {
             if let Some(value) = object.get_mut(*key) {
-                scope_metadata(value, installation_id);
+                scope_metadata(value, scope);
             }
         }
         if let Some(Value::Object(metadata)) = object.get_mut("client_metadata") {
-            map_fields(metadata, installation_id, ID_FIELDS);
+            map_fields(metadata, scope, ID_FIELDS);
             for key in METADATA_FIELDS {
                 if let Some(value) = metadata.get_mut(*key) {
-                    scope_metadata(value, installation_id);
+                    scope_metadata(value, scope);
                 }
             }
         }
@@ -253,7 +288,7 @@ pub(super) fn scope_request(
         }
         let _ = rewrite_git_context(text, 1024 * 1024, |value| {
             Ok(value.as_object_mut().map_or(0, |object| {
-                map_fields(object, installation_id, &["sessionId", "threadId"])
+                map_fields(object, scope, &["sessionId", "threadId"])
             }))
         });
     }

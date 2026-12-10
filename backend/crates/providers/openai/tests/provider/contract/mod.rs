@@ -6468,7 +6468,7 @@ async fn runtime_routing_headers_override_request_identity_and_clear_when_unset(
 const KEY_INSTALLATION_SEED: &str = "3b11bc82-c666-417d-b9ff-2a34fd040385";
 
 #[tokio::test]
-async fn installation_seed_scopes_http_identity_and_cache_by_key_and_account() {
+async fn installation_seed_scopes_account_identity_while_cache_follows_client_key() {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_scope_same").await;
     create_account(&store, "acct_scope_new").await;
@@ -6606,17 +6606,14 @@ async fn installation_seed_scopes_http_identity_and_cache_by_key_and_account() {
             .len(),
         6
     );
-    assert_eq!(bodies[0]["prompt_cache_key"], bodies[7]["prompt_cache_key"]);
-    assert_eq!(bodies[1]["prompt_cache_key"], bodies[5]["prompt_cache_key"]);
-    assert_eq!(bodies[1]["prompt_cache_key"], bodies[8]["prompt_cache_key"]);
-    assert_eq!(
-        [0, 1, 2, 3, 4, 6]
-            .map(|i| bodies[i]["prompt_cache_key"].as_str().unwrap())
-            .into_iter()
-            .collect::<BTreeSet<_>>()
-            .len(),
-        6
-    );
+    for index in [1, 2, 5, 6, 7, 8] {
+        assert_eq!(
+            bodies[0]["prompt_cache_key"],
+            bodies[index]["prompt_cache_key"]
+        );
+    }
+    assert_eq!(bodies[3]["prompt_cache_key"], bodies[4]["prompt_cache_key"]);
+    assert_ne!(bodies[0]["prompt_cache_key"], bodies[3]["prompt_cache_key"]);
 }
 
 #[tokio::test]

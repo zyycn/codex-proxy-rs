@@ -18,7 +18,7 @@ use super::backend::{
 };
 
 use super::super::{
-    diagnostics::CodexUpstreamDiagnostics, endpoints::endpoint_url,
+    correlation::CorrelationScope, diagnostics::CodexUpstreamDiagnostics, endpoints::endpoint_url,
     headers::is_managed_model_header, response_meta,
 };
 
@@ -70,7 +70,12 @@ impl CodexBackendClient {
             );
         }
         self.append_middleware_headers(&mut headers)?;
-        super::super::correlation::scope_headers(&mut headers, context.installation_id);
+        super::super::correlation::scope_headers(
+            &mut headers,
+            context
+                .installation_id
+                .map(CorrelationScope::AccountInstallation),
+        );
         Ok(headers)
     }
 

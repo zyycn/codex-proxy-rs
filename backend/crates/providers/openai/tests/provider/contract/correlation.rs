@@ -1,4 +1,4 @@
-//! 账号追踪域的稳定性、轮次原值透传、HTTP/WS 一致性与工具端点归属回归
+//! Client Key 会话域的稳定性、换号缓存身份、HTTP/WS 一致性与工具端点归属回归
 
 use super::*;
 
@@ -72,7 +72,7 @@ fn payload(websocket: bool, window_number: u64) -> ProtocolPayload {
 }
 
 #[tokio::test]
-async fn account_correlation_preserves_turns_across_transports_and_account_switches() {
+async fn client_key_correlation_survives_account_switches_across_transports() {
     let stores = [
         Arc::new(MemoryAccountStore::default()),
         Arc::new(MemoryAccountStore::default()),
@@ -80,7 +80,14 @@ async fn account_correlation_preserves_turns_across_transports_and_account_switc
     create_account(&stores[0], "acct_scope_same").await;
     create_account(&stores[1], "acct_scope_new").await;
     let mut captures = Vec::new();
-    for account in [0, 0, 1, 0] {
+    let mut installations = Vec::new();
+    for (account, key) in [
+        (0, "key_a"),
+        (0, "key_a"),
+        (1, "key_a"),
+        (0, "key_b"),
+        (0, "key_a"),
+    ] {
         for (window_number, websocket) in [(0, false), (0, true), (1, false), (1, true)] {
             let (base_url, capture): (
                 String,
@@ -136,7 +143,14 @@ async fn account_correlation_preserves_turns_across_transports_and_account_switc
                             window_number,
                         ))),
                     ),
-                    context("req_correlation", CancellationToken::new()),
+                    context_for_request(
+                        RequestAttemptContext::new(
+                            ModelRequestId::new("req_correlation").unwrap(),
+                            ClientApiKeyId::new(key).unwrap(),
+                        )
+                        .with_request_location(Some(global_request_location())),
+                        CancellationToken::new(),
+                    ),
                 )
                 .await
                 .unwrap();
@@ -144,6 +158,13 @@ async fn account_correlation_preserves_turns_across_transports_and_account_switc
                 event.unwrap();
             }
             let (headers, body) = capture.await;
+            let account_id = ["acct_scope_same", "acct_scope_new"][account];
+            assert_eq!(headers["authorization"], format!("Bearer at-{account_id}"));
+            assert_eq!(
+                headers["chatgpt-account-id"],
+                format!("chatgpt-{account_id}")
+            );
+            installations.push(headers["x-codex-installation-id"].clone());
             assert_eq!(
                 headers["traceparent"],
                 "00-11111111111111111111111111111111-2222222222222222-01"
@@ -285,15 +306,18 @@ async fn account_correlation_preserves_turns_across_transports_and_account_switc
             ));
         }
     }
-    for index in [1, 2, 3, 4, 5, 6, 7, 12, 13, 14, 15] {
+    for index in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 16, 17, 18, 19] {
         assert_eq!(captures[0], captures[index]);
     }
-    for index in [9, 10, 11] {
-        assert_eq!(captures[8], captures[index]);
+    for index in [13, 14, 15] {
+        assert_eq!(captures[12], captures[index]);
     }
-    assert_ne!(captures[0].0, captures[8].0);
-    assert_ne!(captures[0].1, captures[8].1);
-    assert_eq!(captures[0].2, captures[8].2);
+    assert_ne!(captures[0].0, captures[12].0);
+    assert_ne!(captures[0].1, captures[12].1);
+    assert_eq!(captures[0].2, captures[12].2);
+    assert_ne!(installations[0], installations[8]);
+    assert_eq!(installations[0], installations[12]);
+    assert_eq!(installations[0], installations[16]);
 }
 
 #[tokio::test]
@@ -435,7 +459,7 @@ async fn guardian_cache_keys_reference_the_scoped_source_thread_on_http_and_webs
 }
 
 #[tokio::test]
-async fn cache_key_preserves_explicit_sharing_and_omission_within_an_account() {
+async fn cache_key_preserves_explicit_sharing_and_omission_within_a_client_key() {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_provider_contract").await;
     let server = MockServer::start().await;

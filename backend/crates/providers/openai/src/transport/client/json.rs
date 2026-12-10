@@ -11,7 +11,8 @@ use super::backend::{
 };
 
 use super::super::{
-    endpoints::endpoint_url, headers::insert_optional_protocol_header, response_meta,
+    correlation::CorrelationScope, endpoints::endpoint_url,
+    headers::insert_optional_protocol_header, response_meta,
 };
 
 impl CodexBackendClient {
@@ -25,7 +26,10 @@ impl CodexBackendClient {
         context: CodexRequestContext<'_>,
     ) -> CodexClientResult<CodexBackendJsonResponse> {
         let body = if endpoint_path == super::super::endpoints::CODEX_ALPHA_SEARCH_PATH {
-            super::super::correlation::scope_search_body(body, context.installation_id)
+            super::super::correlation::scope_search_body(
+                body,
+                CorrelationScope::for_request(context.client_api_key_id, context.installation_id),
+            )
         } else {
             body
         };
@@ -53,7 +57,10 @@ impl CodexBackendClient {
             context.turn_metadata,
         );
         self.append_middleware_headers(&mut headers)?;
-        super::super::correlation::scope_headers(&mut headers, context.installation_id);
+        super::super::correlation::scope_headers(
+            &mut headers,
+            CorrelationScope::for_request(context.client_api_key_id, context.installation_id),
+        );
         let body = if self.privacy.is_some() {
             let mut value: serde_json::Value =
                 serde_json::from_slice(&body).map_err(CodexClientError::RequestBodyEncode)?;

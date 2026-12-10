@@ -635,6 +635,7 @@ pub(super) async fn create_json_attempt(
         request_id,
         Some(&request.installation_id),
     );
+    request_context.client_api_key_id = Some(request.context.client_api_key_ref());
     request_context.trace = Some(&trace);
     request_context.cookie_header = cookie_header.map(ExposeSecret::expose_secret);
     request_context.turn_metadata = request.turn_metadata.as_deref();
@@ -868,7 +869,7 @@ pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
             &request,
             codex_request_context(
                 &request,
-                &request_id,
+                &context,
                 &active_account,
                 &installation_id,
                 &authorization,

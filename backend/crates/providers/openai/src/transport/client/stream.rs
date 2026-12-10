@@ -20,6 +20,7 @@ use reqwest::{
 use tokio_tungstenite::tungstenite::handshake::client::generate_key;
 
 use crate::transport::{
+    correlation::CorrelationScope,
     diagnostics::CodexUpstreamSendPhase,
     endpoints::endpoint_url,
     headers::websocket_header_pairs,
@@ -98,7 +99,7 @@ impl CodexBackendClient {
         super::super::correlation::scope_request(
             &mut upstream_body,
             &mut headers,
-            context.installation_id,
+            CorrelationScope::for_request(context.client_api_key_id, context.installation_id),
             (self.protocol == OpenAiUpstreamProtocol::Codex)
                 .then_some(upstream_request.guardian_role)
                 .flatten(),
@@ -298,7 +299,7 @@ impl CodexBackendClient {
         super::super::correlation::scope_request(
             &mut body,
             &mut headers,
-            context.installation_id,
+            CorrelationScope::for_request(context.client_api_key_id, context.installation_id),
             (self.protocol == OpenAiUpstreamProtocol::Codex)
                 .then_some(request.guardian_role)
                 .flatten(),

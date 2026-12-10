@@ -740,7 +740,7 @@ pub(super) const fn accepts_backend_transport(
 
 pub(super) fn codex_request_context<'a>(
     request: &'a CodexResponsesRequest,
-    request_id: &'a str,
+    context: &'a AttemptContext,
     account: &'a ProviderAccount,
     installation_id: &'a str,
     authorization: &'a SecretString,
@@ -752,7 +752,8 @@ pub(super) fn codex_request_context<'a>(
         trace: None,
         authorization: authorization.expose_secret(),
         account_id: account.upstream_account_id(),
-        request_id,
+        request_id: context.request_id().as_str(),
+        client_api_key_id: Some(context.client_api_key_ref()),
         turn_state: request.turn_state.as_deref(),
         turn_metadata: request.turn_metadata.as_deref(),
         version: request.version.as_deref(),
