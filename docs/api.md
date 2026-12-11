@@ -478,7 +478,7 @@ multipart 的 `image` 和 `image[]` 上传按出现顺序组成 `images` 数组�
 
 | 表单字段 | JSON 类型 |
 | --- | --- |
-| `n`、`output_compression`、`partial_images` | JSON 数字，不经浮点数中转 |
+| `n`、`output_compression`、`partial_images`、`frame_count`、`frame_duration_ms` | JSON 数字，不经浮点数中转 |
 | `stream` | JSON 布尔值 `true` 或 `false`；转换不增加流式响应支持 |
 | 其余文本字段，包括未知字段 | 字符串，保留字段名、空白与原值 |
 
