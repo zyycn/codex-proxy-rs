@@ -119,6 +119,39 @@ fn orphan_tool_results_alone_leave_no_input() {
 }
 
 #[test]
+fn delayed_tool_results_match_unique_ids_across_batches() {
+    let function =
+        |id| json!({"id":id,"type":"function","function":{"name":"lookup","arguments":"{}"}});
+    let result = |id, content| json!({"role":"tool","tool_call_id":id,"content":content});
+    let request = json!({"model":"m","messages":[
+        {"role":"assistant","tool_calls":[
+            {"id":"a","type":"custom","custom":{"name":"patch","input":"diff"}},
+            function("ambiguous")]},
+        {"role":"user","content":"continue"},
+        {"role":"assistant","tool_calls":[function("b"),function("ambiguous")]},
+        result("a","delayed"), {"role":"tool","content":"anonymous"},
+        result("ambiguous","unassignable"), result("a","duplicate"),
+        {"role":"assistant","tool_calls":[function("a")]},
+        result("a","reused")
+    ]});
+    let converted = convert(request);
+    let outputs: Vec<_> = converted["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item.get("output").is_some())
+        .collect();
+    assert_eq!(
+        json!(outputs),
+        json!([
+            {"type":"custom_tool_call_output","call_id":"a","output":"delayed"},
+            {"type":"function_call_output","call_id":"b","output":"anonymous"},
+            {"type":"function_call_output","call_id":"a","output":"reused"}
+        ])
+    );
+}
+
+#[test]
 fn web_search_options_require_a_hosted_search_and_flatten_location() {
     for (options, expected) in [
         (json!({}), json!({"type":"web_search"})),

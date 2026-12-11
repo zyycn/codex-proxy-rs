@@ -23,6 +23,48 @@ fn parsing_retains_original_protocol_and_usage_preference() {
 }
 
 #[test]
+fn serialized_inline_tool_images_match_typed_parts_in_routing_and_conversion() {
+    let request = |content: Value| {
+        json!({"model":"m","messages":[
+            {"role":"assistant","tool_calls":[{"type":"function","id":"call_a","function":{"name":"capture","arguments":"{}"}}]},
+            {"role":"tool","tool_call_id":"call_a","content":content}
+        ]})
+    };
+    let url = "data:image/png;base64,AA==";
+    for image in [
+        json!({"type":"image_url","image_url":{"url":url,"detail":"high"}}),
+        json!({"type":"input_image","image_url":url,"detail":"original"}),
+    ] {
+        let parts = json!([{"type":"text","text":"capture"},image]);
+        let encoded = request(parts.to_string().into());
+        let typed = request(parts);
+        let body = encoded.as_object().unwrap();
+        assert!(request_facts(CHAT_PROTOCOL, body).vision);
+        for (actual, expected) in target_requests(body)
+            .into_iter()
+            .zip(target_requests(typed.as_object().unwrap()))
+        {
+            assert_eq!(actual.unwrap(), expected.unwrap());
+        }
+    }
+    for text in [
+        "[broken",
+        r#"[{"type":"text","text":"example"}]"#,
+        r#"[{"type":"input_image","image_url":"https://example.com/img.png"}]"#,
+        r#"[{"type":"input_image","image_url":"data:image/png;base64,AA==","status":"example"}]"#,
+        r#"[{"type":"input_image","image_url":"data:image/png;base64,AA=="},{"type":"other"}]"#,
+    ] {
+        let encoded = request(text.into());
+        let body = encoded.as_object().unwrap();
+        assert!(!request_facts(CHAT_PROTOCOL, body).vision);
+        assert_eq!(
+            responses::convert_request(body).unwrap()["input"][1]["output"],
+            text
+        );
+    }
+}
+
+#[test]
 fn facts_are_extracted_from_chat_fields_directly() {
     let value = json!({"model":"m","max_tokens":12,"max_completion_tokens":34,"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,AA=="}}]}],"tools":[{"type":"function","function":{"name":"f"}}],"reasoning_effort":"high","response_format":{"type":"json_schema"}});
     let facts = request_facts(CHAT_PROTOCOL, value.as_object().unwrap());

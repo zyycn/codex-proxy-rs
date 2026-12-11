@@ -775,11 +775,12 @@ const OFFICIAL_FIXTURE: &[u8] =
 
 #[tokio::test]
 async fn replay_compatibility_should_remove_only_reasoning_status_on_both_transports() {
+    let call_id = format!("call_{}", "x".repeat(102));
     let input = json!([
         {"type":"message","role":"user","status":"completed","content":[{"type":"input_text","text":"hello"}]},
         {"type":"reasoning","id":"rs_replay","status":"completed","summary":[],"content":[],"encrypted_content":"test-cipher","extension":{"status":"keep","content":[1]}},
-        {"type":"function_call","call_id":"call_replay","name":"echo","arguments":"{}","status":"completed"},
-        {"type":"function_call_output","call_id":"call_replay","output":{"status":"keep","content":[1]},"status":"completed"},
+        {"type":"function_call","call_id":call_id,"name":"echo","arguments":"{}","status":"completed"},
+        {"type":"function_call_output","call_id":call_id,"output":{"status":"keep","content":[1]},"status":"completed"},
         {"type":"tool_search_output","call_id":"call_search","status":"completed","tools":[]},
         {"type":"reasoning","status":"in_progress","summary":[],"encrypted_content":"second-test-cipher"},
         {"type":"future_item","status":"keep","content":[1]},

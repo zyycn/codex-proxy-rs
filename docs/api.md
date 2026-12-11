@@ -336,13 +336,13 @@ print(completion.choices[0].message.content)
 | 字段 | 支持与映射 |
 | --- | --- |
 | `messages[].role` | `system`、`developer`、`user`、`assistant`、`tool`，保持顺序；assistant 文本历史转为 `output_text` |
-| `messages[].content` | 字符串或内容块数组。所有角色的 `text`、`input_text`、`output_text` 块均将显式 `"text": null` 按空字符串处理。缺少 `text` 或传入其他非字符串值时返回 `400`。user 和 tool 可包含图片、文件与音频，assistant 支持文本与拒绝内容 |
+| `messages[].content` | 字符串或内容块数组。所有角色的 `text`、`input_text`、`output_text` 块均将显式 `"text": null` 按空字符串处理。缺少 `text` 或传入其他非字符串值时返回 `400`。user 和 tool 可包含图片、文件与音频，assistant 支持文本与拒绝内容。tool 返回的字符串若是只含文本块和内联 Base64 图片块的 JSON 数组，且至少有一张图片，按内容块处理 |
 | `system`、`developer`、`assistant` 的空正文 | 正文缺省、为 `null` 或 `""` 时省略。数组中移除没有附加信息的空文本块，保留空白字符和带缓存断点的块。数组为空时仍转换 assistant 的工具调用和拒绝内容。全部消息均为空占位时返回 `400` |
 | `image_url` 内容块 | HTTP(S) URL 或非空 `data:image/...;base64,...`，保留 `detail`，网关不代取图片 |
 | `file` 内容块 | `file.file_id`、`file.file_data`、`file.file_url` 至少提供一种，保留可选 `filename`；URL 和非 PDF 文件为网关的 Responses 扩展，实际支持由上游判断 |
 | `input_audio` 内容块 | Chat 的 `data` 和 `format` 转为 Responses `audio_url` data URL；原生音频引用与 `input_text`、`input_image`、`input_file` 内容块也可携带 |
 | `messages[].refusal`、assistant 的 `refusal` 内容块 | 保留 assistant 拒绝历史，各角色消息的 `refusal: ""` 按缺省处理 |
-| `messages[].tool_calls`、`messages[].tool_call_id` | function 和 custom 调用保留 ID、参数或输入字符串，空调用列表按缺省处理。tool 必须携带正文，显式空 ID 返回 `400`，其他角色忽略空 ID。Responses 将紧随 assistant 工具调用的结果按 ID 配对，每个调用只接收一次结果。ID 缺省或为 `null` 时，具名结果作为独立输出，匿名结果按调用顺序配对。需要配对的结果找不到调用时省略，若最终没有输入则返回 `400` |
+| `messages[].tool_calls`、`messages[].tool_call_id` | function 和 custom 调用保留 ID、参数或输入字符串，空调用列表按缺省处理。tool 必须携带正文，显式空 ID 返回 `400`，其他角色忽略空 ID。Responses 按显式 ID 匹配尚未收到结果的调用，允许中间插入其他消息。多个未完成调用共用 ID 时省略歧义结果。ID 缺省或为 `null` 时，具名结果作为独立输出，匿名结果只按紧邻批次的调用顺序配对。需要配对的结果找不到调用时省略，若最终没有输入则返回 `400` |
 | `messages[].name`、`messages[].namespace` | Responses 将 tool 消息的非空字符串名称和命名空间随结果携带。Messages 和 GenAI 仍要求调用 ID 并匹配历史，不支持无 ID 的独立输出。其他角色的名称和命名空间作为辅助信息忽略 |
 | `tools` | 展开 function/custom 定义，保留 schema 及原生工具对象。custom 的 `format.grammar` 展开为 Responses 的 `format.syntax` 和 `format.definition`。function 的 `parameters: null` 按省略处理，`strict` 省略或为 `null` 时使用 `false` |
 | `tool_choice`、`parallel_tool_calls` | 展开指定 function/custom 和 `allowed_tools` 选择；原生选择与并行布尔值交给上游 |
@@ -361,10 +361,7 @@ print(completion.choices[0].message.content)
 `seed`、`frequency_penalty`、`presence_penalty`、`logit_bias` 和 `prediction` 没有对应的 Responses 控制语义，接受后忽略，不保证生效。
 消息的 `reasoning_content` 和 `reasoning` 作为辅助历史忽略，不转为用户正文
 
-Chat 发往 Codex/OAuth 时，包含 `[A-Za-z0-9_-]` 以外字符的工具名称转换为无冲突别名，
-工具声明、选择和历史使用同一映射，JSON 与 SSE 响应还原客户端名称。
-历史调用 ID 超过 64 字符时，调用和对应结果使用同一短 ID；名称与 ID 映射仅限当前请求，
-工具参数和结果正文保持原值
+Chat 发往 OpenAI Responses 上游时，超过 64 字符的历史调用 ID 在调用和对应结果中使用同一短 ID。含 `[A-Za-z0-9_-]` 以外字符的工具名在声明、选择和历史中使用同一无冲突别名，JSON 与 SSE 响应还原客户端名称。两种映射均限于当前请求
 
 `n`、`store`、`background`、`modalities` 和 `functions` 可省略或为 `null`。非空值仅接受 `n: 1`、`store: false`、`background: false`、`modalities: ["text"]` 和 `functions: []`。
 网关拒绝 `function_call`、`function` 消息角色、音频输出和无法映射的内容类型。

@@ -5,7 +5,7 @@ use crate::chat_completions::{
     error::{invalid, unsupported},
     request::{
         block_text, empty_history_content, empty_history_part, function_parameters,
-        reasoning_effort, response_format, stop_sequences, string,
+        reasoning_effort, response_format, serialized_tool_images, stop_sequences, string,
     },
     validate_request,
 };
@@ -51,7 +51,9 @@ pub fn convert_request(chat: &Map<String, Value>) -> Result<Map<String, Value>, 
             }
             let mut text = Vec::new();
             let mut media = Vec::new();
-            for part in parts(&message["content"], &format!("{path}.content"), role)? {
+            let images = serialized_tool_images(&message["content"]);
+            let result_content = images.as_ref().unwrap_or(&message["content"]);
+            for part in parts(result_content, &format!("{path}.content"), role)? {
                 if let Some(value) = part.get("text").and_then(Value::as_str) {
                     text.push(value.to_owned());
                 } else {

@@ -6,7 +6,7 @@ use crate::chat_completions::{
     error::{invalid, unsupported},
     request::{
         block_text, empty_history_content, empty_history_part, function_parameters,
-        reasoning_effort, response_format, stop_sequences, string,
+        reasoning_effort, response_format, serialized_tool_images, stop_sequences, string,
     },
     validate_request,
 };
@@ -89,8 +89,10 @@ pub fn convert_request(
             if !calls.contains_key(id) || !used.insert(id.to_owned()) {
                 return Err(invalid(&format!("{path}.tool_call_id")));
             }
+            let images = serialized_tool_images(&message["content"]);
+            let result_content = images.as_ref().unwrap_or(&message["content"]);
             vec![
-                json!({"type":"tool_result","tool_use_id":id,"content":content(&message["content"], &format!("{path}.content"), role)?}),
+                json!({"type":"tool_result","tool_use_id":id,"content":content(result_content, &format!("{path}.content"), role)?}),
             ]
         } else {
             let mut blocks = content(&message["content"], &format!("{path}.content"), role)?;
