@@ -4290,7 +4290,7 @@ dependencies = [
 [[package]]
 name = "sqlx"
 version = "0.9.0"
-source = "git+https://github.com/transact-rs/sqlx?rev=10462fa4414c6c7f1ed1d39bb31678e3b726878c#10462fa4414c6c7f1ed1d39bb31678e3b726878c"
+source = "git+https://github.com/Gk0Wk/sqlx?rev=b69908c906b5e6fc7f96b32a61e531980a760dc8#b69908c906b5e6fc7f96b32a61e531980a760dc8"
 dependencies = [
  "sqlx-core",
  "sqlx-macros",
@@ -4302,7 +4302,7 @@ dependencies = [
 [[package]]
 name = "sqlx-core"
 version = "0.9.0"
-source = "git+https://github.com/transact-rs/sqlx?rev=10462fa4414c6c7f1ed1d39bb31678e3b726878c#10462fa4414c6c7f1ed1d39bb31678e3b726878c"
+source = "git+https://github.com/Gk0Wk/sqlx?rev=b69908c906b5e6fc7f96b32a61e531980a760dc8#b69908c906b5e6fc7f96b32a61e531980a760dc8"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -4339,7 +4339,7 @@ dependencies = [
 [[package]]
 name = "sqlx-macros"
 version = "0.9.0"
-source = "git+https://github.com/transact-rs/sqlx?rev=10462fa4414c6c7f1ed1d39bb31678e3b726878c#10462fa4414c6c7f1ed1d39bb31678e3b726878c"
+source = "git+https://github.com/Gk0Wk/sqlx?rev=b69908c906b5e6fc7f96b32a61e531980a760dc8#b69908c906b5e6fc7f96b32a61e531980a760dc8"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4351,7 +4351,7 @@ dependencies = [
 [[package]]
 name = "sqlx-macros-core"
 version = "0.9.0"
-source = "git+https://github.com/transact-rs/sqlx?rev=10462fa4414c6c7f1ed1d39bb31678e3b726878c#10462fa4414c6c7f1ed1d39bb31678e3b726878c"
+source = "git+https://github.com/Gk0Wk/sqlx?rev=b69908c906b5e6fc7f96b32a61e531980a760dc8#b69908c906b5e6fc7f96b32a61e531980a760dc8"
 dependencies = [
  "cfg-if",
  "dotenvy",
@@ -4376,7 +4376,7 @@ dependencies = [
 [[package]]
 name = "sqlx-mysql"
 version = "0.9.0"
-source = "git+https://github.com/transact-rs/sqlx?rev=10462fa4414c6c7f1ed1d39bb31678e3b726878c#10462fa4414c6c7f1ed1d39bb31678e3b726878c"
+source = "git+https://github.com/Gk0Wk/sqlx?rev=b69908c906b5e6fc7f96b32a61e531980a760dc8#b69908c906b5e6fc7f96b32a61e531980a760dc8"
 dependencies = [
  "bitflags",
  "byteorder",
@@ -4403,7 +4403,7 @@ dependencies = [
 [[package]]
 name = "sqlx-postgres"
 version = "0.9.0"
-source = "git+https://github.com/transact-rs/sqlx?rev=10462fa4414c6c7f1ed1d39bb31678e3b726878c#10462fa4414c6c7f1ed1d39bb31678e3b726878c"
+source = "git+https://github.com/Gk0Wk/sqlx?rev=b69908c906b5e6fc7f96b32a61e531980a760dc8#b69908c906b5e6fc7f96b32a61e531980a760dc8"
 dependencies = [
  "atoi",
  "base64 0.22.1",
@@ -4439,7 +4439,7 @@ dependencies = [
 [[package]]
 name = "sqlx-sqlite"
 version = "0.9.0"
-source = "git+https://github.com/transact-rs/sqlx?rev=10462fa4414c6c7f1ed1d39bb31678e3b726878c#10462fa4414c6c7f1ed1d39bb31678e3b726878c"
+source = "git+https://github.com/Gk0Wk/sqlx?rev=b69908c906b5e6fc7f96b32a61e531980a760dc8#b69908c906b5e6fc7f96b32a61e531980a760dc8"
 dependencies = [
  "atoi",
  "chrono",
@@ -4622,7 +4622,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
