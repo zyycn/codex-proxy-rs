@@ -636,8 +636,26 @@ impl AccountQuotaSignals {
 pub struct AccountCandidate {
     /// 本次选号已确认的上游默认上限，与本地可编辑覆盖独立
     pub inherited_concurrency: Option<super::AccountConcurrencyLimit>,
+    /// 本轮额度排序参考的计划用卡时间，独立于上游额度观测
+    pub planned_weekly_reset: Option<SystemTime>,
     pub account: ProviderAccount,
     pub signals: AccountRuntimeSignals,
+}
+
+impl AccountCandidate {
+    fn planned_weekly_window(&self, now: SystemTime) -> Option<AccountQuotaResetWindow> {
+        let planned = self.planned_weekly_reset.filter(|at| *at > now)?;
+        let period = super::QuotaResetPeriod::Weekly;
+        self.signals
+            .quota_reset_windows
+            .as_deref()?
+            .iter()
+            .any(|window| window.period == period && window.reset_at > planned)
+            .then_some(AccountQuotaResetWindow {
+                period,
+                reset_at: planned,
+            })
+    }
 }
 
 /// 一次账号选择看到的可调度并发槽快照
@@ -948,21 +966,29 @@ impl AccountSelector {
 
         let candidate = match context.policy.strategy() {
             RotationStrategy::QuotaResetPriority => {
-                eligible.sort_by(|left, right| {
-                    let windows = context.policy.quota_reset_window_weights();
+                let windows = context.policy.quota_reset_window_weights();
+                eligible.iter().copied().min_by(|left, right| {
                     if windows.enabled() {
-                        windows
-                            .score(&right.signals, context.now)
-                            .total_cmp(&windows.score(&left.signals, context.now))
+                        let score = |candidate: &AccountCandidate| {
+                            windows.score(
+                                &candidate.signals,
+                                context.now,
+                                candidate.planned_weekly_window(context.now),
+                            )
+                        };
+                        score(right).total_cmp(&score(left))
                     } else {
-                        (
-                            left.signals.quota_reset_at.is_none(),
-                            left.signals.quota_reset_at,
-                        )
-                            .cmp(&(
-                                right.signals.quota_reset_at.is_none(),
-                                right.signals.quota_reset_at,
-                            ))
+                        let earliest = |candidate: &AccountCandidate| {
+                            let planned = candidate.planned_weekly_window(context.now);
+                            let reset_at = candidate
+                                .signals
+                                .quota_reset_at
+                                .into_iter()
+                                .chain(planned.map(|window| window.reset_at))
+                                .min();
+                            (reset_at.is_none(), reset_at)
+                        };
+                        earliest(left).cmp(&earliest(right))
                     }
                     .then_with(|| {
                         capacity_utilization(left, context)
@@ -974,8 +1000,7 @@ impl AccountSelector {
                             .cmp(&right.signals.last_started_at)
                     })
                     .then_with(|| left.account.id().cmp(right.account.id()))
-                });
-                eligible.first().copied()?
+                })?
             }
             RotationStrategy::RoundRobin => {
                 eligible.sort_by_key(|candidate| candidate.account.id().clone());

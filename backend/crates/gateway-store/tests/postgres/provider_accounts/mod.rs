@@ -30,8 +30,11 @@ use gateway_admin::{
             AuthorizationOwnerBinding, PendingAuthorizationMutation, PluginAccountListQuery,
             PreparedCredentialCreate, ProviderDocument,
         },
+        reset_credit_automation::{
+            PlannedResetCredit, ResetCreditAutomation, ResetCreditAutomationState,
+        },
     },
-    ports::store::AccountStore,
+    ports::{reset_credit_automation::ResetCreditAutomationStore, store::AccountStore},
 };
 use gateway_core::account::{
     AccountErrorReason, AccountStateChange, CredentialCasOutcome, CredentialCasUpdate,
@@ -251,6 +254,85 @@ async fn core_quota_batch_reads_only_observed_accounts_in_one_contract_call() {
         "quota observation is runtime state, not a global configuration mutation"
     );
 
+    database.close().await;
+}
+
+#[tokio::test]
+async fn planned_weekly_reset_reads_future_unconditional_automation_only() {
+    let Some(database) = TestDatabase::create("planned_weekly_reset").await else {
+        return;
+    };
+    let repository = PgProviderAccountRepository::new(database.pool.clone());
+    let store = admin_account_store(&database.pool);
+    let now = Utc::now();
+    let expiry = now + TimeDelta::days(2);
+    let ids = [
+        ("acct_upcoming_card", true, expiry, None),
+        ("acct_disabled_card", false, expiry, None),
+        ("acct_expired_card", true, now - TimeDelta::minutes(1), None),
+        (
+            "acct_retry_card",
+            true,
+            expiry,
+            Some(now + TimeDelta::minutes(1)),
+        ),
+    ];
+    for (id, enabled, expires_at, retry_at) in ids {
+        repository
+            .insert_provider_account(account(id, &format!("user-{id}")))
+            .await
+            .unwrap();
+        store
+            .save_reset_credit_automation(
+                &ResetCreditAutomation {
+                    account_id: id.to_owned(),
+                    enabled,
+                    revision: 0,
+                    next_run_at: now,
+                    state: ResetCreditAutomationState {
+                        next_discovery_at: now,
+                        credits: vec![PlannedResetCredit {
+                            id: "credit_test".to_owned(),
+                            expires_at,
+                        }],
+                        next_weekly_check_at: None,
+                        awaiting_weekly_recovery_since: None,
+                        pending: None,
+                        retry_at,
+                        failures: 0,
+                        last_result: None,
+                    },
+                },
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    let accounts = ids.map(|(id, _, _, _)| ProviderAccountId::new(id).unwrap());
+    let result = repository.planned_weekly_resets(&accounts).await.unwrap();
+    assert_eq!(result.len(), 1);
+    let deadline = result[&accounts[0]];
+    assert!(
+        deadline >= SystemTime::from(expiry - TimeDelta::minutes(10)) - Duration::from_micros(1)
+    );
+    assert!(deadline < SystemTime::from(expiry - TimeDelta::minutes(9)));
+
+    for settings_sql in [
+        "update runtime_settings set reset_credit_max_weekly_remaining_percent = 10",
+        "update runtime_settings set reset_credit_max_weekly_remaining_percent = null, reset_credit_on_low_weekly_quota = true",
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(settings_sql))
+            .execute(&database.pool)
+            .await
+            .unwrap();
+        assert!(
+            repository
+                .planned_weekly_resets(&accounts)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
     database.close().await;
 }
 

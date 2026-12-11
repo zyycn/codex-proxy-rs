@@ -1275,24 +1275,46 @@ impl AccountsService for DefaultAccountsService {
     ) -> Result<ProviderResetCreditResult, AdminError> {
         let lock = self.reset_credit_lock(&command.account_id).await;
         let _guard = lock.lock().await;
-        if self
+        let automation = self
             .accounts
             .reset_credit_automation(command.account_id.as_str())
             .await
-            .map_err(|e| map_store_error(e, "reset-credit automation"))?
-            .is_some_and(|record| {
-                record
-                    .state
-                    .pending
-                    .is_some_and(|pending| pending.credit.expires_at > Utc::now())
-            })
-        {
+            .map_err(|e| map_store_error(e, "reset-credit automation"))?;
+        if automation.as_ref().is_some_and(|record| {
+            record
+                .state
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.credit.expires_at > Utc::now())
+        }) {
             return Err(AdminError::new(
                 crate::model::AdminErrorKind::Conflict,
                 "自动重置结果待确认，请稍后刷新",
             ));
         }
-        self.consume_reset_credit_upstream(context, command).await
+        let account_id = command.account_id.clone();
+        let requested_credit = command.credit_id.clone();
+        let result = self.consume_reset_credit_upstream(context, command).await?;
+        // 停用会保留用卡计划，仍需移除已确认消费的卡片
+        if matches!(result.code.as_str(), "reset" | "already_redeemed")
+            && let Err(error) = self
+                .forget_redeemed_credit(
+                    &account_id,
+                    result
+                        .credit
+                        .as_ref()
+                        .map(|credit| credit.id.as_str())
+                        .or(requested_credit.as_deref()),
+                )
+                .await
+        {
+            tracing::warn!(
+                account_id = account_id.as_str(),
+                error_kind = error.kind().as_str(),
+                "更新已使用的重置卡计划失败"
+            );
+        }
+        Ok(result)
     }
 
     async fn models(

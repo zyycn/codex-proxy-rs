@@ -1,5 +1,7 @@
 //! Provider 账号持久化端口
 
+use std::{collections::BTreeMap, time::SystemTime};
+
 use async_trait::async_trait;
 use futures::future::BoxFuture;
 
@@ -169,6 +171,14 @@ pub trait ProviderAccountStore: Send + Sync {
         &self,
         accounts: &[ProviderAccountId],
     ) -> Result<Vec<QuotaObservation>, StoreError>;
+
+    /// 查询账号近期已知的计划用卡时间，仅作为额度排序参考
+    async fn planned_weekly_resets(
+        &self,
+        _accounts: &[ProviderAccountId],
+    ) -> Result<BTreeMap<ProviderAccountId, SystemTime>, StoreError> {
+        Ok(BTreeMap::new())
+    }
 
     /// 仅查询快照版本，列表缓存校验不物化额度正文
     async fn get_quota_versions(

@@ -10,6 +10,44 @@ use gateway_core::account::{
 use super::{candidate, context};
 
 #[test]
+fn planned_credit_changes_same_weight_order_until_its_deadline() {
+    let mut context = context(RotationStrategy::QuotaResetPriority);
+    let now = context.now;
+    let minute = Duration::from_secs(60);
+    let planned = now + minute * 2;
+    let weekly_candidate = |id, reset_at| {
+        let mut account = candidate(id, 0, None);
+        account.signals.quota_reset_at = Some(reset_at);
+        account.signals.quota_reset_windows = Some(
+            [AccountQuotaResetWindow {
+                period: QuotaResetPeriod::Weekly,
+                reset_at,
+            }]
+            .into(),
+        );
+        account
+    };
+    for (other_reset, after_deadline) in [(3, "acct_other"), (8, "acct_with_credit")] {
+        let mut with_credit = weekly_candidate("acct_with_credit", now + minute * 6);
+        with_credit.planned_weekly_reset = Some(planned);
+        let candidates = [
+            with_credit,
+            weekly_candidate("acct_other", now + minute * other_reset),
+        ];
+        for weights in [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+            context.policy = context
+                .policy
+                .with_quota_reset_window_weights(ResetWindowWeights::new(weights).unwrap());
+            for (at, expected) in [(now, "acct_with_credit"), (planned, after_deadline)] {
+                context.now = at;
+                let selected = AccountSelector.select(&candidates, &context).unwrap();
+                assert_eq!(selected.candidate().account.id().as_str(), expected);
+            }
+        }
+    }
+}
+
+#[test]
 fn selected_windows_rank_strictly_without_mixing_runtime_scores_or_rotating_near_ties() {
     let mut context = context(RotationStrategy::QuotaResetPriority);
     let mut early_weekly = candidate("acct_early_weekly", 2, Some(100));

@@ -221,6 +221,7 @@ impl GrokAccountSessionSelector {
                         account,
                         signals,
                         inherited_concurrency: None,
+                        planned_weekly_reset: None,
                     })
                 })
                 .collect::<Result<Vec<_>, GrokSessionSelectorError>>()?;

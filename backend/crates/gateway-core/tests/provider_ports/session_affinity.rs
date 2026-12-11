@@ -35,6 +35,7 @@ fn candidate(id: &str, busy: bool) -> AccountCandidate {
             None,
         ),
         inherited_concurrency: None,
+        planned_weekly_reset: None,
         signals: AccountRuntimeSignals {
             in_flight: u32::from(busy),
             recent_requests: 0,
