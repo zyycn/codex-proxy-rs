@@ -20,6 +20,7 @@ fn native_document_keeps_unknown_nested_fields_nulls_and_model_instructions() {
         "base_instructions": "original model instructions\nwith line breaks",
         "model_messages": {"future_instructions": {"template": "do not replace"}},
         "future_field": [null, {"new": true}], "explicit_null": null,
+        "available_access_programs": {"cyber":["standard", "future"], "daybreak_availability":"enrollment_required", "future":null},
         "service_tiers": [{"id":"priority", "name":"Fast", "description":"1.5x speed", "future":true}]
     });
     let body = serde_json::to_vec(&json!({"models":[original]})).expect("body");

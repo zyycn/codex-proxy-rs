@@ -2540,6 +2540,13 @@ pub struct CodexCredentialLease {
 }
 
 impl CodexCredentialLease {
+    pub(crate) fn advertises_standard_cyber(&self, model: &UpstreamModelId) -> bool {
+        self.catalog
+            .as_ref()
+            .and_then(|catalog| catalog.model(model))
+            .is_some_and(crate::transport::CodexCatalogModel::supports_standard_cyber)
+    }
+
     pub(crate) fn advertises_tier(&self, model: &UpstreamModelId, tier: &str) -> bool {
         self.catalog
             .as_ref()

@@ -628,6 +628,9 @@ WS 握手的轮次元数据头只随首次请求转发，后续帧在正文中�
 | `stream_options.include_usage` | 省略该成员，保留其他流式选项 |
 | `truncation`、`stop_sequences`、`prompt_cache_options` | 分别仅在值为 `"disabled"`、`[]`、`{}` 时省略；显式策略交给上游校验 |
 | 搜索工具声明与 `tool_choice` | `web_search_preview`、`web_search_preview_2025_03_11` 映射为 `web_search`，保留搜索选项；同样适用于 `additional_tools`、`tool_search_output` 和 `allowed_tools` 中的声明 |
+| `access_programs` | 正式生成请求未携带此字段，且选中 OAuth 账号的目标模型目录中 `available_access_programs.cyber` 包含 `standard` 时，补入 `{"cyber":"standard"}`；预热、目录未知或未声明支持时不补，显式字段（含 `null`）原样保留 |
+
+Cyber 默认值在选号后按实际上游模型解析，不使用其他账号或客户端别名的能力。此行为对齐 Codex 未开启 Daybreak 时的 OAuth 默认请求，无需额外客户端设置；API Key 上游不补入，网关不会自动选择 `daybreak_blue` 或 `daybreak_red`
 
 选定 Codex/OAuth 上游后，HTTP 和 WebSocket 按相同规则处理 `input` 中的回放条目，适用于所有 User-Agent。API Key 上游保留这些历史字段
 

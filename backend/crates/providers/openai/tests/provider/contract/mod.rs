@@ -1009,7 +1009,7 @@ async fn capture_downstream_with_settings(
     } else {
         create_account(&store, "acct_provider_contract").await;
     }
-    let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
+    let mut generate = GenerateRequest::from_protocol_payload(
         ProtocolPayload::json_object("openai", original.as_object().unwrap().clone())
             .unwrap()
             .with_context(Map::from_iter([
@@ -1019,7 +1019,25 @@ async fn capture_downstream_with_settings(
                     json!(if lite { "true" } else { "false" }),
                 ),
             ])),
-    ));
+    );
+    if original.get("generate") == Some(&Value::Bool(false)) {
+        // 此夹具未装配会话身份服务，预热需要已有会话才能建立池化连接
+        generate = generate.with_provider_session_state(
+            ProviderSessionState::new(
+                "openai",
+                json!({
+                    "account_id":"acct_provider_contract",
+                    "conversation_id":"capture-prewarm",
+                    "continuation_scope":"persisted"
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            )
+            .unwrap(),
+        );
+    }
+    let operation = Operation::Generate(generate);
     let provider = if let Some(catalog) = catalog {
         seed_account_catalog(&store, "acct_provider_contract", u8::from(api_key), catalog).await;
         provider_with_catalog_and_base_url(&store, base_url).await

@@ -1171,6 +1171,16 @@ impl CodexProvider {
             .request_location()
             .or(context.request_location());
         if codex_oauth {
+            // 对齐官方客户端未开启 Daybreak 的正式轮次；预热和显式选档保持原样
+            if upstream_request.generate()
+                && !upstream_request.body().contains_key("access_programs")
+                && lease.advertises_standard_cyber(&upstream_model)
+            {
+                upstream_request.body_mut().insert(
+                    "access_programs".to_owned(),
+                    serde_json::json!({"cyber": "standard"}),
+                );
+            }
             if matches!(
                 guardian_role,
                 Some(CodexGuardianRole::Reviewer | CodexGuardianRole::Classifier)
