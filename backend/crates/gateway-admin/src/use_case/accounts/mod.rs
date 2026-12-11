@@ -1292,14 +1292,14 @@ impl AccountsService for DefaultAccountsService {
                 "自动重置结果待确认，请稍后刷新",
             ));
         }
+        let account_id = command.account_id.clone();
         let requested_credit = command.credit_id.clone();
         let result = self.consume_reset_credit_upstream(context, command).await?;
         // 停用会保留用卡计划，仍需移除已确认消费的卡片
         if matches!(result.code.as_str(), "reset" | "already_redeemed")
-            && let Some(record) = automation
             && let Err(error) = self
                 .forget_redeemed_credit(
-                    record,
+                    &account_id,
                     result
                         .credit
                         .as_ref()
@@ -1309,6 +1309,7 @@ impl AccountsService for DefaultAccountsService {
                 .await
         {
             tracing::warn!(
+                account_id = account_id.as_str(),
                 error_kind = error.kind().as_str(),
                 "更新已使用的重置卡计划失败"
             );

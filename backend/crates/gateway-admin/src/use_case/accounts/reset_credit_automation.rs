@@ -324,23 +324,46 @@ impl DefaultAccountsService {
 
     pub(super) async fn forget_redeemed_credit(
         &self,
-        mut record: ResetCreditAutomation,
+        account_id: &ProviderAccountId,
         credit_id: Option<&str>,
     ) -> Result<(), AdminError> {
-        let now = Utc::now();
-        if let Some(credit_id) = credit_id {
-            record.state.credits.retain(|credit| credit.id != credit_id);
-        } else {
-            // 上游未指明用掉的卡片，先撤销基于旧库存的计划并重新发现
-            record.state.credits.clear();
-            record.state.next_discovery_at = now;
+        // 只重试本地清理；上游消费已经确认，不能因计划版本冲突再次发送
+        let mut retries = 2;
+        loop {
+            let Some(mut record) = self
+                .accounts
+                .reset_credit_automation(account_id.as_str())
+                .await
+                .map_err(|e| map_store_error(e, "reset-credit automation"))?
+            else {
+                return Ok(());
+            };
+            let now = Utc::now();
+            if let Some(id) = credit_id {
+                let count = record.state.credits.len();
+                record.state.credits.retain(|credit| credit.id != id);
+                if record.state.credits.len() == count {
+                    return Ok(());
+                }
+            } else {
+                // 上游未指明用掉的卡片，先撤销基于旧库存的计划并重新发现
+                record.state.credits.clear();
+                record.state.next_discovery_at = now;
+            }
+            reschedule(
+                &mut record,
+                Trigger::from_settings(&self.automation_settings().await?),
+                now,
+            );
+            match self.save_automation(&mut record, None).await {
+                Err(error)
+                    if error.kind() == crate::model::AdminErrorKind::Conflict && retries > 0 =>
+                {
+                    retries -= 1;
+                }
+                result => return result,
+            }
         }
-        reschedule(
-            &mut record,
-            Trigger::from_settings(&self.automation_settings().await?),
-            now,
-        );
-        self.save_automation(&mut record, None).await
     }
 
     async fn automation_failed(

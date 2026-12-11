@@ -719,6 +719,45 @@ async fn manual_redemption_while_disabled_does_not_restore_the_used_plan_on_reen
 }
 
 #[tokio::test]
+async fn manual_redemption_removes_only_the_used_card_after_a_plan_conflict() {
+    let events = events();
+    let provider = FakeProviderAdmin::new("openai", events.clone());
+    enable_capability(&provider);
+    let store = FakeAccountStore::new("openai", events);
+    let mut record = plan(Utc::now() + TimeDelta::days(1));
+    store
+        .automations
+        .lock()
+        .unwrap()
+        .insert(record.account_id.clone(), record.clone());
+    record.revision += 1;
+    record.state.credits.push(PlannedResetCredit {
+        id: "card_2".into(),
+        expires_at: Utc::now() + TimeDelta::days(2),
+    });
+    *store.automation_before_save.lock().unwrap() = Some(record);
+    let services = accounts_service(provider.clone(), store.clone()).await;
+    let result = services
+        .accounts()
+        .consume_reset_credit(
+            &context("manual-plan-conflict"),
+            ConsumeProviderResetCredit {
+                account_id: ProviderAccountId::new("acct_test").unwrap(),
+                credit_id: Some("card_1".into()),
+                redeem_request_id: uuid::Uuid::new_v4(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.code, "reset");
+    assert_eq!(provider.reset_credit_commands.lock().unwrap().len(), 1);
+    let records = store.automations.lock().unwrap();
+    let credits = &records["acct_test"].state.credits;
+    assert_eq!(credits.len(), 1);
+    assert_eq!(credits[0].id, "card_2");
+}
+
+#[tokio::test]
 async fn disabled_automation_only_blocks_manual_consume_until_pending_credit_expires() {
     let events = events();
     let provider = FakeProviderAdmin::new("openai", events.clone());

@@ -647,6 +647,8 @@ pub(super) struct FakeAccountStore {
     quota_window_queries: Mutex<Vec<AccountUsageWindowQuery>>,
     quota_forecast_history: Mutex<QuotaForecastHistory>,
     update_commands: Mutex<Vec<UpdateAccount>>,
+    automation_before_save:
+        Mutex<Option<gateway_admin::model::reset_credit_automation::ResetCreditAutomation>>,
     automations: Mutex<
         BTreeMap<String, gateway_admin::model::reset_credit_automation::ResetCreditAutomation>,
     >,
@@ -689,6 +691,7 @@ impl FakeAccountStore {
             quota_window_queries: Mutex::new(Vec::new()),
             quota_forecast_history: Mutex::new(QuotaForecastHistory::default()),
             update_commands: Mutex::new(Vec::new()),
+            automation_before_save: Mutex::default(),
             automations: Mutex::default(),
         })
     }
@@ -4366,6 +4369,9 @@ impl gateway_admin::ports::reset_credit_automation::ResetCreditAutomationStore
         context: Option<&MutationContext>,
     ) -> AdminStoreResult<u64> {
         let mut records = self.automations.lock().unwrap();
+        if let Some(concurrent) = self.automation_before_save.lock().unwrap().take() {
+            records.insert(concurrent.account_id.clone(), concurrent);
+        }
         if records.get(&record.account_id).map_or(0, |r| r.revision) != record.revision {
             return Err(AdminStoreError::new(
                 AdminStoreErrorKind::Conflict,
