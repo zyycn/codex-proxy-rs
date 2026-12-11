@@ -1294,8 +1294,9 @@ impl AccountsService for DefaultAccountsService {
         }
         let requested_credit = command.credit_id.clone();
         let result = self.consume_reset_credit_upstream(context, command).await?;
+        // 停用会保留用卡计划，仍需移除已确认消费的卡片
         if matches!(result.code.as_str(), "reset" | "already_redeemed")
-            && let Some(record) = automation.filter(|record| record.enabled)
+            && let Some(record) = automation
             && let Err(error) = self
                 .forget_redeemed_credit(
                     record,

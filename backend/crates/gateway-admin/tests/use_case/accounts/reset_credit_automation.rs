@@ -668,7 +668,7 @@ async fn automation_cancelled_discovery_preserves_next_random_time_across_restar
 }
 
 #[tokio::test]
-async fn manual_redemption_removes_the_confirmed_card_from_the_automation_plan() {
+async fn manual_redemption_while_disabled_does_not_restore_the_used_plan_on_reenable() {
     let events = events();
     let provider = FakeProviderAdmin::new("openai", events.clone());
     enable_capability(&provider);
@@ -684,18 +684,30 @@ async fn manual_redemption_removes_the_confirmed_card_from_the_automation_plan()
         .unwrap()
         .insert("acct_test".into(), record);
     let services = accounts_service(provider, store.clone()).await;
+    let account_id = ProviderAccountId::new("acct_test").unwrap();
+    services
+        .accounts()
+        .set_reset_credit_automation(&context("disable-plan"), account_id.clone(), false)
+        .await
+        .unwrap();
     services
         .accounts()
         .consume_reset_credit(
             &context("manual-plan"),
             ConsumeProviderResetCredit {
-                account_id: ProviderAccountId::new("acct_test").unwrap(),
+                account_id: account_id.clone(),
                 credit_id: Some("card_1".into()),
                 redeem_request_id: uuid::Uuid::new_v4(),
             },
         )
         .await
         .unwrap();
+    let status = services
+        .accounts()
+        .set_reset_credit_automation(&context("reenable-plan"), account_id, true)
+        .await
+        .unwrap();
+    assert!(status.enabled);
     let records = store.automations.lock().unwrap();
     let ids = records["acct_test"]
         .state
