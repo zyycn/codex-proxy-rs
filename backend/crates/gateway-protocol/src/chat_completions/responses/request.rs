@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 
 use crate::chat_completions::{
     ChatError as RequestDecodeError,
-    request::{block_text, empty_history_content, empty_history_part},
+    request::{block_text, empty_history_content, empty_history_part, serialized_tool_images},
     validate_request,
 };
 
@@ -174,6 +174,7 @@ fn messages(value: Value) -> Result<Vec<Value>, RequestDecodeError> {
             };
             let content_path = format!("{path}.content");
             let content = required(&mut message, "content", &content_path)?;
+            let content = serialized_tool_images(&content).unwrap_or(content);
             item["output"] = if content.is_string() {
                 content
             } else {

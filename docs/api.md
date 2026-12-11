@@ -336,7 +336,7 @@ print(completion.choices[0].message.content)
 | 字段 | 支持与映射 |
 | --- | --- |
 | `messages[].role` | `system`、`developer`、`user`、`assistant`、`tool`，保持顺序；assistant 文本历史转为 `output_text` |
-| `messages[].content` | 字符串或内容块数组。所有角色的 `text`、`input_text`、`output_text` 块均将显式 `"text": null` 按空字符串处理。缺少 `text` 或传入其他非字符串值时返回 `400`。user 和 tool 可包含图片、文件与音频，assistant 支持文本与拒绝内容 |
+| `messages[].content` | 字符串或内容块数组。所有角色的 `text`、`input_text`、`output_text` 块均将显式 `"text": null` 按空字符串处理。缺少 `text` 或传入其他非字符串值时返回 `400`。user 和 tool 可包含图片、文件与音频，assistant 支持文本与拒绝内容。tool 返回的字符串若是只含文本块和内联 Base64 图片块的 JSON 数组，且至少有一张图片，按内容块处理 |
 | `system`、`developer`、`assistant` 的空正文 | 正文缺省、为 `null` 或 `""` 时省略。数组中移除没有附加信息的空文本块，保留空白字符和带缓存断点的块。数组为空时仍转换 assistant 的工具调用和拒绝内容。全部消息均为空占位时返回 `400` |
 | `image_url` 内容块 | HTTP(S) URL 或非空 `data:image/...;base64,...`，保留 `detail`，网关不代取图片 |
 | `file` 内容块 | `file.file_id`、`file.file_data`、`file.file_url` 至少提供一种，保留可选 `filename`；URL 和非 PDF 文件为网关的 Responses 扩展，实际支持由上游判断 |
@@ -361,7 +361,7 @@ print(completion.choices[0].message.content)
 `seed`、`frequency_penalty`、`presence_penalty`、`logit_bias` 和 `prediction` 没有对应的 Responses 控制语义，接受后忽略，不保证生效。
 消息的 `reasoning_content` 和 `reasoning` 作为辅助历史忽略，不转为用户正文
 
-Chat 发往 OpenAI 的 Responses 上游时，超过 64 字符的历史调用 ID 在本次请求内映射为短 ID，调用和对应结果使用同一值。工具参数和结果正文保持原值
+Chat 发往 OpenAI 的 Responses 上游时，超过 64 字符的历史调用 ID 在本次请求内映射为短 ID，调用和对应结果使用同一值。ID 映射只作用于调用和结果的关联字段
 
 发往 Codex/OAuth 时，包含 `[A-Za-z0-9_-]` 以外字符的工具名称转换为无冲突别名，
 工具声明、选择和历史共用本次请求的名称映射，JSON 与 SSE 响应还原客户端名称
