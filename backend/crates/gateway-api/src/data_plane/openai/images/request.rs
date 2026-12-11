@@ -90,9 +90,11 @@ pub(super) async fn normalize_edit_body(
 
 fn scalar_field(name: &str, bytes: &[u8]) -> Result<Value, GatewayError> {
     match name {
-        "n" | "output_compression" | "partial_images" => serde_json::from_slice::<Number>(bytes)
-            .map(Value::Number)
-            .map_err(|_| invalid("Image edit numeric fields must contain JSON numbers.")),
+        "n" | "output_compression" | "partial_images" | "frame_count" | "frame_duration_ms" => {
+            serde_json::from_slice::<Number>(bytes)
+                .map(Value::Number)
+                .map_err(|_| invalid("Image edit numeric fields must contain JSON numbers."))
+        }
         "stream" => serde_json::from_slice::<bool>(bytes)
             .map(Value::Bool)
             .map_err(|_| invalid("Image edit stream field must contain a JSON boolean.")),
