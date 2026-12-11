@@ -2,7 +2,7 @@
 
 use std::time::SystemTime;
 
-use super::AccountRuntimeSignals;
+use super::{AccountQuotaResetWindow, AccountRuntimeSignals};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -104,7 +104,7 @@ impl SmartSchedulingConfig {
         if !self.reset_enabled() {
             return 0.0;
         }
-        self.reset_windows.score(signals, now)
+        self.reset_windows.score(signals, now, None)
     }
 
     pub(crate) fn score_tolerance(self) -> f64 {
@@ -210,12 +210,23 @@ impl ResetWindowWeights {
         !self.enabled() || self.weights[QuotaResetPeriod::Weekly as usize] > 0
     }
 
-    pub(crate) fn score(self, signals: &AccountRuntimeSignals, now: SystemTime) -> f64 {
+    pub(crate) fn score(
+        self,
+        signals: &AccountRuntimeSignals,
+        now: SystemTime,
+        planned: Option<AccountQuotaResetWindow>,
+    ) -> f64 {
         if !self.enabled() {
             return 0.0;
         }
         let mut scores = [0.0_f64; 3];
-        for window in signals.quota_reset_windows.as_deref().unwrap_or_default() {
+        for window in signals
+            .quota_reset_windows
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .chain(planned.as_ref())
+        {
             let Ok(remaining) = window.reset_at.duration_since(now) else {
                 continue;
             };

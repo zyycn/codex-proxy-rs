@@ -14,45 +14,35 @@ fn planned_credit_changes_same_weight_order_until_its_deadline() {
     let mut context = context(RotationStrategy::QuotaResetPriority);
     let now = context.now;
     let minute = Duration::from_secs(60);
-    let natural = now + minute * 6;
     let planned = now + minute * 2;
-    let mut earlier_natural = candidate("acct_earlier_natural", 0, None);
-    let mut with_credit = candidate("acct_with_credit", 0, None);
-    for (candidate, reset_at) in [
-        (&mut with_credit, natural),
-        (&mut earlier_natural, now + minute * 3),
-    ] {
-        candidate.signals.quota_reset_at = Some(reset_at);
-        candidate.signals.quota_reset_windows = Some(
+    let weekly_candidate = |id, reset_at| {
+        let mut account = candidate(id, 0, None);
+        account.signals.quota_reset_at = Some(reset_at);
+        account.signals.quota_reset_windows = Some(
             [AccountQuotaResetWindow {
                 period: QuotaResetPeriod::Weekly,
                 reset_at,
             }]
             .into(),
         );
-    }
-    for weights in [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
-        context.policy = context
-            .policy
-            .with_quota_reset_window_weights(ResetWindowWeights::new(weights).unwrap());
-        for (selection_time, expected) in
-            [(now, "acct_with_credit"), (planned, "acct_earlier_natural")]
-        {
-            context.now = selection_time;
-            let mut candidates = [with_credit.clone(), earlier_natural.clone()];
-            candidates[0]
-                .signals
-                .apply_planned_weekly_reset(planned, selection_time);
-            assert_eq!(
-                AccountSelector
-                    .select(&candidates, &context)
-                    .unwrap()
-                    .candidate()
-                    .account
-                    .id()
-                    .as_str(),
-                expected,
-            );
+        account
+    };
+    for (other_reset, after_deadline) in [(3, "acct_other"), (8, "acct_with_credit")] {
+        let mut with_credit = weekly_candidate("acct_with_credit", now + minute * 6);
+        with_credit.planned_weekly_reset = Some(planned);
+        let candidates = [
+            with_credit,
+            weekly_candidate("acct_other", now + minute * other_reset),
+        ];
+        for weights in [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+            context.policy = context
+                .policy
+                .with_quota_reset_window_weights(ResetWindowWeights::new(weights).unwrap());
+            for (at, expected) in [(now, "acct_with_credit"), (planned, after_deadline)] {
+                context.now = at;
+                let selected = AccountSelector.select(&candidates, &context).unwrap();
+                assert_eq!(selected.candidate().account.id().as_str(), expected);
+            }
         }
     }
 }

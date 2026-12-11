@@ -1201,6 +1201,7 @@ impl CodexCredentialSelector {
                         account,
                         signals,
                         inherited_concurrency,
+                        planned_weekly_reset: None,
                     }
                 })
                 .collect::<Vec<_>>();
@@ -1231,11 +1232,9 @@ impl CodexCredentialSelector {
             }
             drop(projection_fill);
             if !planned_resets.is_empty() {
-                let now = SystemTime::now();
                 for candidate in &mut candidates {
-                    if let Some(&planned) = planned_resets.get(candidate.account.id()) {
-                        candidate.signals.apply_planned_weekly_reset(planned, now);
-                    }
+                    candidate.planned_weekly_reset =
+                        planned_resets.get(candidate.account.id()).copied();
                 }
             }
             let mut affinity = binding

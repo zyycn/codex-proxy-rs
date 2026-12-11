@@ -2467,6 +2467,7 @@ impl Provider for PolicySelectingProvider {
         .with_scheduling(None, AccountWeight::new(100).unwrap());
         let candidates = [AccountCandidate {
             inherited_concurrency: None,
+            planned_weekly_reset: None,
             account,
             signals: AccountRuntimeSignals {
                 in_flight: 0,

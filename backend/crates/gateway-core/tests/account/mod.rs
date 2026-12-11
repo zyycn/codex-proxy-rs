@@ -55,6 +55,7 @@ fn account(id: &str) -> ProviderAccount {
 fn candidate(id: &str, in_flight: u32, remaining: Option<u64>) -> AccountCandidate {
     AccountCandidate {
         inherited_concurrency: None,
+        planned_weekly_reset: None,
         account: account(id),
         signals: AccountRuntimeSignals {
             in_flight,
@@ -225,6 +226,7 @@ fn diagnostic_selection_bypasses_all_local_account_eligibility() {
     let observed_at = SystemTime::now();
     let exhausted = AccountCandidate {
         inherited_concurrency: None,
+        planned_weekly_reset: None,
         account: account("acct_exhausted").with_account_facts(
             true,
             CredentialState::Ready,
@@ -247,6 +249,7 @@ fn diagnostic_selection_bypasses_all_local_account_eligibility() {
     };
     let disabled = AccountCandidate {
         inherited_concurrency: None,
+        planned_weekly_reset: None,
         account: account("acct_disabled").with_account_facts(
             false,
             CredentialState::Ready,
