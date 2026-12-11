@@ -1124,24 +1124,18 @@ impl CodexCredentialSelector {
                 async {
                     if policy.strategy() != RotationStrategy::QuotaResetPriority
                         || !policy.quota_reset_window_weights().includes_weekly()
-                        || projection
-                            .as_ref()
-                            .map_or(accounts.len(), |cached| cached.len())
-                            < 2
+                        || projection.is_some()
+                        || accounts.len() < 2
                     {
                         return Ok(Default::default());
                     }
-                    let oauth_ids =
-                        accounts
-                            .iter()
-                            .chain(projection.iter().flat_map(|cached| {
-                                cached.iter().map(|candidate| &candidate.account)
-                            }))
-                            .filter(|account| {
-                                account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
-                            })
-                            .map(|account| account.id().clone())
-                            .collect::<Vec<_>>();
+                    let oauth_ids = accounts
+                        .iter()
+                        .filter(|account| {
+                            account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
+                        })
+                        .map(|account| account.id().clone())
+                        .collect::<Vec<_>>();
                     if oauth_ids.is_empty() {
                         return Ok(Default::default());
                     }

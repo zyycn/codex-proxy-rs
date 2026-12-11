@@ -102,6 +102,7 @@ pub(crate) struct MemoryAccountStore {
     pub(crate) before_scoped_read: StorePause,
     provider_list_reads: AtomicUsize,
     quota_reads: AtomicUsize,
+    pub(crate) planned_reset_reads: AtomicUsize,
     pub(crate) planned_weekly_resets: Mutex<BTreeMap<ProviderAccountId, SystemTime>>,
     next_quota_read: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
     largest_quota_read: AtomicUsize,
@@ -758,6 +759,7 @@ impl ProviderAccountStore for MemoryAccountStore {
         &self,
         accounts: &[ProviderAccountId],
     ) -> Result<BTreeMap<ProviderAccountId, SystemTime>, StoreError> {
+        self.planned_reset_reads.fetch_add(1, Ordering::SeqCst);
         let plans = self.planned_weekly_resets.lock().unwrap();
         Ok(accounts
             .iter()
