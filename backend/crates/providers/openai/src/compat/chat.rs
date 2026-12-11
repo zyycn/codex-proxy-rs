@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
 
 /// 名称映射只属于本次 Chat 响应
-pub(crate) fn normalize_translated_codex_tool_names(
+pub(crate) fn normalize_translated_tool_names(
     body: &mut Map<String, Value>,
 ) -> HashMap<String, String> {
     let mut fields = Vec::new();

@@ -136,14 +136,10 @@ async fn chat_tool_aliases_preserve_pairing_names_and_account_boundaries() {
                     assert!(id.len() <= 64);
                     assert_ne!(id, original_id);
                 }
-                if api_key {
-                    assert_eq!(
-                        name,
-                        ["mcp.server/tool", "mcp_server_tool", "mcp/server/tool"][index]
-                    );
-                } else {
-                    assert!(name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')));
-                }
+                assert!(
+                    name.bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+                );
             }
             assert_eq!(sent["input"][6]["name"], sent["tools"][0]["name"]);
             assert_eq!(

@@ -83,9 +83,8 @@ impl CodexProvider {
                     CodexRuntimeAuthentication::OAuth(_)
                 ) {
                     crate::compat::normalize_translated_codex_service_tier(&mut body);
-                    translator.tool_names =
-                        crate::compat::normalize_translated_codex_tool_names(&mut body);
                 }
+                translator.tool_names = crate::compat::normalize_translated_tool_names(&mut body);
                 let body = serde_json::to_vec(&body).map_err(|_| request_error())?;
                 let operation = operation
                     .translate_protocol_wire(OPENAI_PROTOCOL, body.into())
