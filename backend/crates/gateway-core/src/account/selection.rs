@@ -546,6 +546,29 @@ fn update_feedback_ewma(target: &AtomicU64, sample: f64) {
 }
 
 impl AccountRuntimeSignals {
+    /// 仅供额度调度将计划用卡时间纳入已知的周窗口
+    pub fn apply_planned_weekly_reset(&mut self, planned: SystemTime, now: SystemTime) {
+        let Some(windows) = self.quota_reset_windows.as_mut() else {
+            return;
+        };
+        if planned <= now
+            || !windows.iter().any(|window| {
+                window.period == super::QuotaResetPeriod::Weekly && planned < window.reset_at
+            })
+        {
+            return;
+        }
+        for window in Arc::make_mut(windows) {
+            if window.period == super::QuotaResetPeriod::Weekly && window.reset_at > now {
+                window.reset_at = window.reset_at.min(planned);
+            }
+        }
+        self.quota_reset_at = Some(
+            self.quota_reset_at
+                .map_or(planned, |reset| reset.min(planned)),
+        );
+    }
+
     #[must_use]
     pub fn with_provider_quota(mut self, quota: Option<AccountQuotaSignals>) -> Self {
         if let Some(quota) = quota {

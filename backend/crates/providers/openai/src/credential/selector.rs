@@ -55,6 +55,7 @@ use super::types::{
 const SESSION_AFFINITY_TIMEOUT: Duration = Duration::from_millis(500);
 const CYBER_POLICY_TIMEOUT: Duration = Duration::from_millis(100);
 const CYBER_POLICY_SESSION_TTL: Duration = Duration::from_secs(60 * 60);
+const PLANNED_RESET_LOOKUP_TIMEOUT: Duration = Duration::from_millis(50);
 const MAX_ACCOUNT_SNAPSHOT_RETRIES: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1103,7 +1104,7 @@ impl CodexCredentialSelector {
                 && !(binding.is_some()
                     && (follow_only || affinity_mode == AccountAffinity::Preferred))
                 && queued_account.is_none();
-            let (scheduling, assignment_cursor) = futures::try_join!(
+            let (scheduling, assignment_cursor, planned_resets) = futures::try_join!(
                 self.leases.load_state(
                     client_key,
                     &self.provider_kind,
@@ -1119,6 +1120,40 @@ impl CodexCredentialSelector {
                     } else {
                         Ok(None)
                     }
+                },
+                async {
+                    if policy.strategy() != RotationStrategy::QuotaResetPriority
+                        || !policy.quota_reset_window_weights().includes_weekly()
+                        || projection
+                            .as_ref()
+                            .map_or(accounts.len(), |cached| cached.len())
+                            < 2
+                    {
+                        return Ok(Default::default());
+                    }
+                    let oauth_ids =
+                        accounts
+                            .iter()
+                            .chain(projection.iter().flat_map(|cached| {
+                                cached.iter().map(|candidate| &candidate.account)
+                            }))
+                            .filter(|account| {
+                                account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
+                            })
+                            .map(|account| account.id().clone())
+                            .collect::<Vec<_>>();
+                    if oauth_ids.is_empty() {
+                        return Ok(Default::default());
+                    }
+                    let deadlines = tokio::time::timeout(
+                        PLANNED_RESET_LOOKUP_TIMEOUT,
+                        self.repository.store().planned_weekly_resets(&oauth_ids),
+                    )
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .unwrap_or_default();
+                    Ok(deadlines)
                 },
             )?;
             let round_robin_cursor =
@@ -1142,11 +1177,8 @@ impl CodexCredentialSelector {
                     let health = self
                         .account_feedback
                         .scheduling_signals(&self.provider_kind, account.id());
-                    let (quota, inherited_concurrency) = self.scheduling_signals(
-                        &account,
-                        model,
-                        request.attempt.account_selection_policy().strategy(),
-                    );
+                    let (quota, inherited_concurrency) =
+                        self.scheduling_signals(&account, model, policy.strategy());
                     let mut signals = scheduling
                         .signals()
                         .get(account.id())
@@ -1204,6 +1236,14 @@ impl CodexCredentialSelector {
                     .publish(key.clone(), projection_started, &candidates);
             }
             drop(projection_fill);
+            if !planned_resets.is_empty() {
+                let now = SystemTime::now();
+                for candidate in &mut candidates {
+                    if let Some(&planned) = planned_resets.get(candidate.account.id()) {
+                        candidate.signals.apply_planned_weekly_reset(planned, now);
+                    }
+                }
+            }
             let mut affinity = binding
                 .as_ref()
                 .filter(|_| affinity_mode != AccountAffinity::Relaxed)

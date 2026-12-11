@@ -204,6 +204,12 @@ impl ResetWindowWeights {
         self.weights != [0; 3]
     }
 
+    /// 全零时额度调度按最早窗口排序，仍包含周窗口
+    #[must_use]
+    pub fn includes_weekly(self) -> bool {
+        !self.enabled() || self.weights[QuotaResetPeriod::Weekly as usize] > 0
+    }
+
     pub(crate) fn score(self, signals: &AccountRuntimeSignals, now: SystemTime) -> f64 {
         if !self.enabled() {
             return 0.0;

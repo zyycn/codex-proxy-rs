@@ -668,6 +668,45 @@ async fn automation_cancelled_discovery_preserves_next_random_time_across_restar
 }
 
 #[tokio::test]
+async fn manual_redemption_removes_the_confirmed_card_from_the_automation_plan() {
+    let events = events();
+    let provider = FakeProviderAdmin::new("openai", events.clone());
+    enable_capability(&provider);
+    let store = FakeAccountStore::new("openai", events);
+    let mut record = plan(Utc::now() + TimeDelta::days(1));
+    record.state.credits.push(PlannedResetCredit {
+        id: "card_2".into(),
+        expires_at: Utc::now() + TimeDelta::days(2),
+    });
+    store
+        .automations
+        .lock()
+        .unwrap()
+        .insert("acct_test".into(), record);
+    let services = accounts_service(provider, store.clone()).await;
+    services
+        .accounts()
+        .consume_reset_credit(
+            &context("manual-plan"),
+            ConsumeProviderResetCredit {
+                account_id: ProviderAccountId::new("acct_test").unwrap(),
+                credit_id: Some("card_1".into()),
+                redeem_request_id: uuid::Uuid::new_v4(),
+            },
+        )
+        .await
+        .unwrap();
+    let records = store.automations.lock().unwrap();
+    let ids = records["acct_test"]
+        .state
+        .credits
+        .iter()
+        .map(|credit| credit.id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, ["card_2"]);
+}
+
+#[tokio::test]
 async fn disabled_automation_only_blocks_manual_consume_until_pending_credit_expires() {
     let events = events();
     let provider = FakeProviderAdmin::new("openai", events.clone());

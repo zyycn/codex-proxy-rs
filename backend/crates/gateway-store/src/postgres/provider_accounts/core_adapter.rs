@@ -1,5 +1,7 @@
 //! Core `ProviderAccountStore` 端口适配与 core 投影映射
 
+use std::{collections::BTreeMap, time::SystemTime};
+
 use super::*;
 use crate::core_store_error;
 use gateway_core::account::SessionDataRevision;
@@ -29,6 +31,13 @@ impl PgProviderAccountRepository {
 
 #[async_trait]
 impl ProviderAccountStore for PgProviderAccountRepository {
+    async fn planned_weekly_resets(
+        &self,
+        accounts: &[CoreProviderAccountId],
+    ) -> Result<BTreeMap<CoreProviderAccountId, SystemTime>, CoreStoreError> {
+        self.load_planned_weekly_resets(accounts).await
+    }
+
     async fn load_quota_warmup_state(
         &self,
         account: &CoreProviderAccount,
