@@ -7,7 +7,7 @@ use sha2::{Digest as _, Sha256};
 
 #[tokio::test]
 async fn chat_tool_aliases_preserve_pairing_names_and_account_boundaries() {
-    let long_id = format!("call_{}", "x".repeat(80));
+    let long_id = format!("call_{}", "x".repeat(102));
     let mut collision_id = format!("call_{}", hex::encode(Sha256::digest(long_id.as_bytes())));
     collision_id.truncate(64);
     let long_custom_id = "调用".repeat(40);
@@ -130,13 +130,18 @@ async fn chat_tool_aliases_preserve_pairing_names_and_account_boundaries() {
                 let name = sent["tools"][index]["name"].as_str().unwrap();
                 assert_eq!(name, sent["input"][index]["name"]);
                 assert!(distinct_names.insert(name));
-                if api_key || index == 1 {
+                if index == 1 {
                     assert_eq!(id, original_id);
                 } else {
                     assert!(id.len() <= 64);
                     assert_ne!(id, original_id);
                 }
-                if !api_key {
+                if api_key {
+                    assert_eq!(
+                        name,
+                        ["mcp.server/tool", "mcp_server_tool", "mcp/server/tool"][index]
+                    );
+                } else {
                     assert!(name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')));
                 }
             }

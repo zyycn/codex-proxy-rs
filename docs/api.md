@@ -361,10 +361,10 @@ print(completion.choices[0].message.content)
 `seed`、`frequency_penalty`、`presence_penalty`、`logit_bias` 和 `prediction` 没有对应的 Responses 控制语义，接受后忽略，不保证生效。
 消息的 `reasoning_content` 和 `reasoning` 作为辅助历史忽略，不转为用户正文
 
-Chat 发往 Codex/OAuth 时，包含 `[A-Za-z0-9_-]` 以外字符的工具名称转换为无冲突别名，
-工具声明、选择和历史使用同一映射，JSON 与 SSE 响应还原客户端名称。
-历史调用 ID 超过 64 字符时，调用和对应结果使用同一短 ID；名称与 ID 映射仅限当前请求，
-工具参数和结果正文保持原值
+Chat 发往 OpenAI 的 Responses 上游时，超过 64 字符的历史调用 ID 在本次请求内映射为短 ID，调用和对应结果使用同一值。工具参数和结果正文保持原值
+
+发往 Codex/OAuth 时，包含 `[A-Za-z0-9_-]` 以外字符的工具名称转换为无冲突别名，
+工具声明、选择和历史共用本次请求的名称映射，JSON 与 SSE 响应还原客户端名称
 
 `n`、`store`、`background`、`modalities` 和 `functions` 可省略或为 `null`。非空值仅接受 `n: 1`、`store: false`、`background: false`、`modalities: ["text"]` 和 `functions: []`。
 网关拒绝 `function_call`、`function` 消息角色、音频输出和无法映射的内容类型。

@@ -77,13 +77,14 @@ impl CodexProvider {
                         .with_request_details(error.code(), error.parameter())
                         .with_source(error)
                 })?;
+                crate::compat::shorten_translated_call_ids(&mut body);
                 if matches!(
                     selected.lease.authentication(),
                     CodexRuntimeAuthentication::OAuth(_)
                 ) {
                     crate::compat::normalize_translated_codex_service_tier(&mut body);
                     translator.tool_names =
-                        crate::compat::normalize_translated_codex_tools(&mut body);
+                        crate::compat::normalize_translated_codex_tool_names(&mut body);
                 }
                 let body = serde_json::to_vec(&body).map_err(|_| request_error())?;
                 let operation = operation

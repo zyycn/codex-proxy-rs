@@ -8,8 +8,8 @@ use reqwest::header::HeaderMap;
 use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
 
-/// 名称映射只属于本次 Chat 响应，历史调用 ID 在出站副本中保持成对关联
-pub(crate) fn normalize_translated_codex_tools(
+/// 名称映射只属于本次 Chat 响应
+pub(crate) fn normalize_translated_codex_tool_names(
     body: &mut Map<String, Value>,
 ) -> HashMap<String, String> {
     let mut fields = Vec::new();
@@ -57,53 +57,39 @@ pub(crate) fn normalize_translated_codex_tools(
         });
         *field = Value::String(alias.clone());
     }
-    if let Some(input) = body.get_mut("input").and_then(Value::as_array_mut) {
-        let mut used = input
-            .iter()
-            .filter_map(|item| item.get("call_id").and_then(Value::as_str))
-            .map(str::to_owned)
-            .collect();
-        let mut ids = HashMap::new();
-        for item in input.iter().filter(|item| {
-            matches!(
-                item.get("type").and_then(Value::as_str),
-                Some("function_call" | "custom_tool_call")
-            )
-        }) {
-            let Some(id) = item
-                .get("call_id")
-                .and_then(Value::as_str)
-                .filter(|id| id.chars().count() > 64)
-            else {
-                continue;
-            };
-            ids.entry(id.to_owned()).or_insert_with(|| {
-                let digest = hex::encode(Sha256::digest(id.as_bytes()));
-                unique_tool_alias(&format!("call_{digest}"), &mut used)
-            });
-        }
-        for item in input {
-            if matches!(
-                item.get("type").and_then(Value::as_str),
-                Some(
-                    "function_call"
-                        | "custom_tool_call"
-                        | "function_call_output"
-                        | "custom_tool_call_output"
-                )
-            ) && let Some(alias) = item
-                .get("call_id")
-                .and_then(Value::as_str)
-                .and_then(|id| ids.get(id))
-            {
-                item["call_id"] = alias.clone().into();
-            }
-        }
-    }
     names
         .into_iter()
         .map(|(name, alias)| (alias, name))
         .collect()
+}
+
+/// Chat 转换已为调用和结果配对，出站时只替换条目上的关联 ID
+pub(crate) fn shorten_translated_call_ids(body: &mut Map<String, Value>) {
+    let Some(input) = body.get_mut("input").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let over_limit = |id: &str| id.len() > 64 && id.chars().count() > 64;
+    let call_ids = input
+        .iter()
+        .filter_map(|item| item.get("call_id").and_then(Value::as_str));
+    if !call_ids.clone().any(over_limit) {
+        return;
+    }
+    // 预留历史中所有合法 ID，包括出现在长 ID 之后的调用
+    let mut used = call_ids
+        .filter(|id| !over_limit(id))
+        .map(str::to_owned)
+        .collect();
+    let mut aliases = HashMap::new();
+    for field in input.iter_mut().filter_map(|item| item.get_mut("call_id")) {
+        if let Some(id) = field.as_str().filter(|id| over_limit(id)) {
+            let alias = aliases.entry(id.to_owned()).or_insert_with(|| {
+                let digest = hex::encode(Sha256::digest(id.as_bytes()));
+                unique_tool_alias(&format!("call_{digest}"), &mut used)
+            });
+            *field = Value::String(alias.clone());
+        }
+    }
 }
 
 fn collect_tool_names<'a>(tool: &'a mut Value, names: &mut Vec<&'a mut Value>) {
