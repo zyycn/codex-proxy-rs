@@ -4,9 +4,9 @@ import type { ShiftEdit } from './useScheduleDraft'
 import type { AccountSchedulePolicy } from '@/api'
 import { ZButton, ZConfirmDialog, ZDialog, ZEmpty, ZIconButton, ZInput, ZPagination, ZPopover, ZSegmented, ZSelect, ZSwitch } from '@codex-proxy/ui'
 import { CircleAlert, Plus, Search, Settings2 } from '@lucide/vue'
-import { useConfirmDialog, useEventListener, useIntervalFn, useTimestamp } from '@vueuse/core'
+import { useConfirmDialog, useIntervalFn, useTimestamp } from '@vueuse/core'
 import { computed, nextTick, onScopeDispose, ref, shallowRef, useTemplateRef, watch } from 'vue'
-import { onBeforeRouteLeave } from 'vue-router'
+import { useAdminDraftGuard } from '@/composables/useAdminDraftGuard'
 import { locale, t } from '@/i18n'
 import { notification } from '@/plugins/notification'
 import { coverage, DAY, duration, hm, intervalLabel, occurrences } from './intervals'
@@ -36,12 +36,8 @@ function beforeClose() {
   })
   return pendingClose
 }
-onBeforeRouteLeave(beforeClose)
+useAdminDraftGuard(dirty, beforeClose)
 onScopeDispose(discard.cancel)
-useEventListener(() => dirty.value ? window : undefined, 'beforeunload', (event: BeforeUnloadEvent) => {
-  event.preventDefault()
-  event.returnValue = ''
-})
 
 const memberIds = computed(() => new Set(rulesByAccount.value.keys()))
 const targetCount = computed(() => summary.value?.targetCount ?? 0)

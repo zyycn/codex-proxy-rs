@@ -1,8 +1,7 @@
-import type { SystemRestartPlan, SystemUpdateChannel, SystemUpdatePolicy, SystemUpdateStatus } from '@/api'
-import { until, useEventSource, useTimeoutPoll } from '@vueuse/core'
+import type { SystemRestartPlan, SystemUpdateChannel, SystemUpdateEvent, SystemUpdatePolicy, SystemUpdateStatus } from '@/api'
+import { createSharedComposable, until, useEventSource, useTimeoutPoll } from '@vueuse/core'
 import { delay } from 'es-toolkit'
-import { defineStore } from 'pinia'
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 
 import {
   getSystemUpdateDetail,
@@ -10,8 +9,8 @@ import {
   getSystemVersion,
   performSystemUpdate,
   restartSystem,
+  systemUpdateEvents,
 } from '@/api'
-import { API_BASE_URL } from '@/api/constants'
 import { ApiError } from '@/api/request'
 import { t } from '@/i18n'
 import { errorMessage } from '@/utils/operation'
@@ -23,17 +22,6 @@ const restartProbeTimeoutMs = 2_000
 const restartReadyPollIntervalMs = 500
 const updateStatusPollIntervalMs = 1_000
 const updateStatusTimeoutMs = 5_000
-
-interface SystemUpdateEvent {
-  id: string
-  operationId?: string | null
-  level: string
-  message: string
-  at: string
-  atDisplay: string
-  step?: string
-  terminal?: boolean
-}
 
 // 单一更新阶段状态机：互斥的操作态无法被类型同时表达。
 type SystemUpdatePhase
@@ -55,15 +43,17 @@ const UPDATE_BUSY_PHASES = new Set<SystemUpdatePhase['kind']>([
   'restarting',
 ])
 
-export const useSystemUpdateStore = defineStore('system-update', () => {
+// 侧栏和弹窗共享当前管理布局的更新状态，关闭弹窗不停止后台进度跟踪
+export const useSystemUpdate = createSharedComposable(() => {
+  const controller = new AbortController()
+  const { signal } = controller
   const version = shallowRef<Awaited<ReturnType<typeof getSystemVersion>> | null>(null)
   const updateInfo = shallowRef<Awaited<ReturnType<typeof getSystemUpdateDetail>> | null>(null)
   const phase = shallowRef<SystemUpdatePhase>({ kind: 'idle' })
   const updateError = shallowRef('')
   const statusAvailable = shallowRef(false)
   const policy = shallowRef<SystemUpdatePolicy | null>(null)
-  const updateLogs = ref<SystemUpdateEvent[]>([])
-  const updateStreaming = shallowRef(false)
+  const updateLogs = shallowRef<SystemUpdateEvent[]>([])
   const updateStreamError = shallowRef('')
   const updateStatus = shallowRef<SystemUpdateStatus | null>(null)
   const {
@@ -73,7 +63,7 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
     eventSource: updateEventSource,
     open: openUpdateEventSource,
     close: closeUpdateEventSource,
-  } = useEventSource(`${API_BASE_URL}/api/admin/system/update/events`, ['update'], {
+  } = useEventSource(systemUpdateEvents.url, [systemUpdateEvents.event], {
     autoConnect: false,
     immediate: false,
     withCredentials: true,
@@ -92,6 +82,13 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
   let activeOperationId: string | null = null
   let unconfirmedPreviousId: string | null | undefined
   const statusPoll = useTimeoutPoll(refreshUpdateStatus, updateStatusPollIntervalMs, { immediate: false })
+  const updateStreaming = computed(() => updateEventStatus.value === 'OPEN')
+
+  onScopeDispose(() => {
+    controller.abort()
+    statusPoll.pause()
+    closeUpdateEventSource()
+  })
 
   const phaseKind = computed(() => phase.value.kind)
   const loading = computed(() => phaseKind.value === 'loading')
@@ -148,9 +145,8 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
     updateStreamError.value = ''
   }
 
-  watch(updateEventStatus, (status) => {
-    updateStreaming.value = status === 'OPEN'
-    if (status === 'OPEN')
+  watch(updateStreaming, (connected) => {
+    if (connected)
       updateStreamError.value = ''
   })
 
@@ -176,8 +172,10 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
   })
 
   async function connectUpdateEvents(force = false) {
+    if (signal.aborted)
+      return false
     if (force) {
-      disconnectUpdateEvents()
+      closeUpdateEventSource()
     }
     else if (updateEventSource.value) {
       return updateEventStatus.value === 'OPEN'
@@ -196,13 +194,9 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
       })
     }
     const connected = updateEventStatus.value === 'OPEN'
-    if (!connected)
+    if (!connected && !signal.aborted)
       updateStreamError.value = t('systemUpdate.logs.timeout')
     return connected
-  }
-
-  function disconnectUpdateEvents() {
-    closeUpdateEventSource()
   }
 
   function applyUpdateStatus(status: SystemUpdateStatus) {
@@ -215,7 +209,7 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
       updateError.value = t('systemUpdate.errors.unconfirmed')
       setPhase({ kind: 'ready' })
       statusPoll.pause()
-      disconnectUpdateEvents()
+      closeUpdateEventSource()
       return
     }
     unconfirmedPreviousId = undefined
@@ -231,7 +225,7 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
       return
     }
     statusPoll.pause()
-    disconnectUpdateEvents()
+    closeUpdateEventSource()
     if (operation.status === 'failed' && activeOperationId && operation.operationId === activeOperationId) {
       updateInfo.value = null
       updateError.value = operation.error || operation.message || t('systemUpdate.errors.updateFailed')
@@ -241,27 +235,27 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
   }
 
   async function refreshUpdateStatus() {
-    if (submitting || restarting.value)
+    if (signal.aborted || submitting || restarting.value)
       return
     if (statusRequest)
       return statusRequest
     const generation = statusGeneration
     statusRequest = (async () => {
       try {
-        const status = await getSystemUpdateStatus({ silent: true, timeout: updateStatusTimeoutMs })
-        if (generation !== statusGeneration)
+        const status = await getSystemUpdateStatus({ signal, silent: true, timeout: updateStatusTimeoutMs })
+        if (signal.aborted || generation !== statusGeneration)
           return
         updateStreamError.value = ''
         applyUpdateStatus(status)
       }
       catch (error: unknown) {
-        if (generation !== statusGeneration)
+        if (signal.aborted || generation !== statusGeneration)
           return
         statusAvailable.value = false
         const nonRetryable = error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429
         if (nonRetryable || (!updating.value && unconfirmedPreviousId === undefined)) {
           statusPoll.pause()
-          disconnectUpdateEvents()
+          closeUpdateEventSource()
           updateError.value = errorMessage(error)
           setPhase({ kind: 'failed' })
           return
@@ -288,7 +282,7 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
   }
 
   async function loadDetail(refresh: boolean, generation: number, channel?: SystemUpdateChannel) {
-    const detail = await getSystemUpdateDetail({ refresh, channel }).catch((error: unknown) => {
+    const detail = await getSystemUpdateDetail({ refresh, channel }, { signal }).catch((error: unknown) => {
       if (generation === detailGeneration)
         updateInfo.value = null
       throw error
@@ -322,7 +316,7 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
     const local = await loadVersion()
     if (local.updateCached || generation !== runningSummaryGeneration)
       return
-    const detail = await getSystemUpdateDetail({ summaryOnly: true }, { silent: true })
+    const detail = await getSystemUpdateDetail({ summaryOnly: true }, { signal, silent: true })
     // 弹窗已写入运行通道的新结果时，迟到的侧栏请求不再覆盖
     if (generation === runningSummaryGeneration)
       applyRunningSummary(detail)
@@ -360,7 +354,7 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
       return loadVersionPromise
 
     const generation = runningSummaryGeneration
-    loadVersionPromise = getSystemVersion({ silent: true })
+    loadVersionPromise = getSystemVersion({ signal, silent: true })
     try {
       const versionData = await loadVersionPromise
       if (generation === runningSummaryGeneration)
@@ -438,12 +432,16 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
     setPhase({ kind: 'updating' })
     try {
       await connectUpdateEvents(true)
-      const result = await performSystemUpdate({ targetVersion: confirmedTargetVersion, channel }, { silent: true })
+      if (signal.aborted)
+        return null
+      const result = await performSystemUpdate({ targetVersion: confirmedTargetVersion, channel }, { signal, silent: true })
       activeOperationId = result.operationId
       updateLogs.value = updateLogs.value.filter(event => event.operationId === result.operationId)
       return result
     }
     catch (error: unknown) {
+      if (signal.aborted)
+        return null
       if (error instanceof ApiError && (error.status === 0 || error.status >= 500 || error.status === 408)) {
         unconfirmedPreviousId = previousId
         updateStreamError.value = t('systemUpdate.status.confirmingStart')
@@ -453,12 +451,12 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
         updateInfo.value = null
       updateError.value = errorMessage(error)
       setPhase({ kind: 'failed' })
-      disconnectUpdateEvents()
+      closeUpdateEventSource()
       throw error
     }
     finally {
       submitting = false
-      if (updating.value) {
+      if (!signal.aborted && updating.value) {
         statusPoll.resume()
         // 提交前的查询可能仍在返回，先丢弃旧代次结果，再读取本次任务。
         await statusRequest
@@ -472,7 +470,7 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
 
     while (Date.now() < deadline) {
       try {
-        const readyVersion = await getSystemVersion({ timeout: restartProbeTimeoutMs, silent: true })
+        const readyVersion = await getSystemVersion({ signal, timeout: restartProbeTimeoutMs, silent: true })
         // 同版本重启时，旧实例仍可能响应探测，必须等到新实例接管
         if (readyVersion.instanceId && readyVersion.instanceId !== previousInstanceId
           && normalizeSystemVersion(readyVersion.version) === expectedVersion) {
@@ -486,7 +484,7 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
 
       const remainingMs = deadline - Date.now()
       if (remainingMs > 0) {
-        await delay(Math.min(restartReadyPollIntervalMs, remainingMs))
+        await delay(Math.min(restartReadyPollIntervalMs, remainingMs), { signal })
       }
     }
 
@@ -502,21 +500,21 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
     statusPoll.pause()
     setPhase({ kind: 'restarting' })
     updateError.value = ''
-    disconnectUpdateEvents()
+    closeUpdateEventSource()
 
     try {
       // 提交前重新读取实例，避免页面缓存把此前发生的外部重启误判为本次完成
-      const runningVersion = await getSystemVersion({ timeout: restartProbeTimeoutMs, silent: true })
+      const runningVersion = await getSystemVersion({ signal, timeout: restartProbeTimeoutMs, silent: true })
       const expectedVersion = normalizeSystemVersion(confirmation.targetVersion ?? runningVersion.version)
       if (!expectedVersion)
         throw new Error(t('systemUpdate.errors.activationTargetMissing'))
 
       try {
-        await restartSystem({ confirmation }, { silent: true })
+        await restartSystem({ confirmation }, { signal, silent: true })
       }
       catch (error: unknown) {
         // 仅在响应因进程退出而丢失时继续探测，不重试重启请求
-        if (!(error instanceof ApiError) || error.status > 0)
+        if (signal.aborted || !(error instanceof ApiError) || error.status > 0)
           throw error
       }
 
@@ -532,7 +530,6 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
   return {
     version,
     updateInfo,
-    phase,
     loading,
     checking,
     changingChannel,
@@ -558,9 +555,6 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
     changeChannel,
     updateNow,
     restartNow,
-    connectUpdateEvents,
-    disconnectUpdateEvents,
-    clearUpdateLogs,
   }
 })
 

@@ -15,15 +15,13 @@ import {
   Terminal,
   TriangleAlert,
 } from '@lucide/vue'
-import { storeToRefs } from 'pinia'
-
 import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { checkSystemRestart } from '@/api'
 import { useRequestState } from '@/composables/useRequestState'
+import { normalizeSystemVersion, useSystemUpdate } from '@/layout/composables/useSystemUpdate'
 import { systemUpdateChannelLabels } from '@/layout/constants/system-update-channels'
 import { notification as ZNotification } from '@/plugins/notification'
-import { normalizeSystemVersion, useSystemUpdateStore } from '@/stores/modules/system-update'
 import { errorMessage } from '@/utils/operation'
 import {
   resolveSystemUpdateLogClasses,
@@ -34,7 +32,6 @@ const { t } = useI18n({ useScope: 'global' })
 
 const open = defineModel<boolean>({ default: false })
 
-const systemUpdateStore = useSystemUpdateStore()
 const {
   version,
   updateInfo,
@@ -56,8 +53,12 @@ const {
   hasCandidateUpdate: hasUpdate,
   canUpdate,
   canRestart,
-} = storeToRefs(systemUpdateStore)
-const { loadSystem, checkUpdates, changeChannel, updateNow, restartNow } = systemUpdateStore
+  loadSystem,
+  checkUpdates,
+  changeChannel,
+  updateNow,
+  restartNow,
+} = useSystemUpdate()
 
 const updateDialog = useTemplateRef<InstanceType<typeof ZDialog>>('updateDialog')
 const updateLogScrollbar = useTemplateRef<InstanceType<typeof ZScrollbar>>('updateLogScrollbar')

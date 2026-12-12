@@ -3,24 +3,24 @@ import { useModalFocus, ZScrollbar } from '@codex-proxy/ui'
 import { useMediaQuery } from '@vueuse/core'
 
 import { storeToRefs } from 'pinia'
-import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import { nextTick, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { RouterView, useRoute } from 'vue-router'
 import FestivalScene from '@/components/festival/index.vue'
-import { useSystemUpdateStore } from '@/stores/modules/system-update'
 import { useThemeStore } from '@/stores/modules/theme'
 import { useUiStore } from '@/stores/modules/ui'
 
 import AppSidebar from './components/AppSidebar.vue'
 import FloatingSidebarToggle from './components/FloatingSidebarToggle.vue'
 import SystemUpdateModal from './components/system-update-modal/index.vue'
+import { useSystemUpdate } from './composables/useSystemUpdate'
 
 const { t } = useI18n({ useScope: 'global' })
 
 const themeStore = useThemeStore()
 const uiStore = useUiStore()
-const systemUpdateStore = useSystemUpdateStore()
+const { loadSidebarVersion } = useSystemUpdate()
 const { sidebarCollapsed } = storeToRefs(uiStore)
 const { toggleSidebar } = uiStore
 const route = useRoute()
@@ -51,11 +51,7 @@ watch(desktop, (isDesktop) => {
 })
 
 onMounted(() => {
-  void systemUpdateStore.loadSidebarVersion().catch(() => undefined)
-})
-
-onBeforeUnmount(() => {
-  systemUpdateStore.disconnectUpdateEvents()
+  void loadSidebarVersion().catch(() => undefined)
 })
 
 watch(

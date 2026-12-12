@@ -28,11 +28,11 @@ import { useI18n } from 'vue-i18n'
 import { isNavigationFailure, NavigationFailureType, useRoute, useRouter } from 'vue-router'
 import AppLanguageMenu from '@/components/AppLanguageMenu.vue'
 import FestivalBrand from '@/components/festival/FestivalBrand.vue'
+import { normalizeSystemVersion, useSystemUpdate } from '@/layout/composables/useSystemUpdate'
 import { systemUpdateChannelLabels } from '@/layout/constants/system-update-channels'
 import { pluginPageLocation, shortPluginInstanceId } from '@/router/plugin'
 import { useAuthStore } from '@/stores/modules/auth'
 import { usePluginViewsStore } from '@/stores/modules/plugin-views'
-import { normalizeSystemVersion, useSystemUpdateStore } from '@/stores/modules/system-update'
 import { useThemeStore } from '@/stores/modules/theme'
 
 const props = withDefaults(defineProps<{
@@ -55,10 +55,9 @@ const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
 const pluginViewsStore = usePluginViewsStore()
-const systemUpdateStore = useSystemUpdateStore()
 const themeStore = useThemeStore()
 const { pageViews: pluginPageViews } = storeToRefs(pluginViewsStore)
-const { version, hasUpdate } = storeToRefs(systemUpdateStore)
+const { version, hasUpdate } = useSystemUpdate()
 const { effectiveTheme } = storeToRefs(themeStore)
 const { toggleTheme } = themeStore
 const isCollapsed = computed(() => !props.mobile && props.collapse)
