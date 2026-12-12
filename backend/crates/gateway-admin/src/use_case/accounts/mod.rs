@@ -531,7 +531,7 @@ impl DefaultAccountsService {
                     snapshot.account_schedule_duty(
                         account_id,
                         std::time::SystemTime::now(),
-                        quota.daily_used_percent,
+                        quota.weekly_used_percent,
                     )
                 }),
             model_cooldowns: stored.model_cooldowns,
@@ -680,7 +680,7 @@ impl AccountsService for DefaultAccountsService {
                 );
                 Ok(AccountDirectoryItem {
                     schedule_duty: published.as_ref().and_then(|snapshot| {
-                        snapshot.account_schedule_duty(&id, now.into(), quota.daily_used_percent)
+                        snapshot.account_schedule_duty(&id, now.into(), quota.weekly_used_percent)
                     }),
                     model_cooldowns: item.model_cooldowns,
                     platform_icon: item.platform_icon,

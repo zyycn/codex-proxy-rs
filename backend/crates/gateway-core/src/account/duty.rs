@@ -74,7 +74,7 @@ impl AccountSchedules {
         id: &ProviderAccountId,
         account: &RuntimeAccount,
         now: SystemTime,
-        daily_used_percent: Option<u8>,
+        weekly_used_percent: Option<u8>,
     ) -> Option<ScheduleDuty> {
         if !self.policy.enabled || (self.accounts.is_empty() && self.groups.is_empty()) {
             return None;
@@ -96,7 +96,7 @@ impl AccountSchedules {
             return Some(ScheduleDuty::OffDuty);
         }
         if self.policy.early_finish
-            && daily_used_percent.is_some_and(|used| used >= self.policy.limit_percent)
+            && weekly_used_percent.is_some_and(|used| used >= self.policy.limit_percent)
         {
             return Some(ScheduleDuty::QuotaReached);
         }

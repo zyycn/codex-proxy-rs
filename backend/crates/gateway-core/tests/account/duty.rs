@@ -133,7 +133,7 @@ fn disabled_schedule_bypasses_empty_shifts_and_quota_without_removing_them() {
 }
 
 #[test]
-fn daily_quota_and_empty_members_only_restrict_new_work() {
+fn weekly_quota_and_empty_members_respect_off_shift_session_policy() {
     let mut managed = candidate("acct_managed", 0, None);
     let mut context = context(RotationStrategy::Smart);
     let default_session = SchedulePolicy::default().off_shift_session;
@@ -169,8 +169,15 @@ fn daily_quota_and_empty_members_only_restrict_new_work() {
             OffShiftSession::Keep,
             true,
         ),
+        (
+            vec![shift(0, 0)],
+            Some(80),
+            true,
+            OffShiftSession::Rebind,
+            false,
+        ),
     ] {
-        managed.signals.daily_used_percent = percent;
+        managed.signals.weekly_used_percent = percent;
         context.bound_session_account = bound.then(|| managed.account.id().clone());
         let retained = bound
             && session_policy == OffShiftSession::Keep

@@ -451,7 +451,7 @@ async fn websocket_additional_rate_limit_resolves_by_name_without_touching_core(
             "allowed": true,
             "limit_reached": false,
             "primary": {
-                "used_percent": 2,
+                "used_percent": 96,
                 "window_minutes": 10080,
                 "reset_at": 1900000100
             },
@@ -462,7 +462,7 @@ async fn websocket_additional_rate_limit_resolves_by_name_without_touching_core(
                 "allowed": true,
                 "limit_reached": false,
                 "primary": {
-                    "used_percent": 2,
+                    "used_percent": 96,
                     "window_minutes": 10080,
                     "reset_at": 1900000100
                 },
@@ -490,7 +490,14 @@ async fn websocket_additional_rate_limit_resolves_by_name_without_touching_core(
     );
     assert_eq!(
         by_limit_id["codex_bengalfox"]["primary_window"]["used_percent"],
-        json!(2.0)
+        json!(96.0)
+    );
+    assert_eq!(
+        service
+            .scheduling_signals(&account)
+            .unwrap()
+            .weekly_used_percent(),
+        Some(84)
     );
     assert_eq!(persisted["active_limit"], json!("codex_bengalfox"));
     assert_eq!(by_limit_id.len(), 2);

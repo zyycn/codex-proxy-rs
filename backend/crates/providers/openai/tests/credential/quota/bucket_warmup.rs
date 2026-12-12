@@ -490,17 +490,24 @@ async fn reset_credit_consume_skips_warmup_when_new_cycle_already_has_usage() {
         quota.execute_bucket_warmup_at(now).await.unwrap().warmed_up,
         0
     );
+    let account = store.account("acct_bucket_warmup").unwrap();
+    quota
+        .prepare_scheduling(std::slice::from_ref(&account))
+        .await;
     mount_consume(&server, "reset", None).await;
     mount_usage(&server, now.timestamp() + 7 * 24 * 60 * 60, 1, 1).await;
     mount_warmup(&server, 0).await;
     quota
-        .consume_reset_credit(
-            &store.account("acct_bucket_warmup").unwrap().id().clone(),
-            None,
-            uuid::Uuid::new_v4(),
-        )
+        .consume_reset_credit(account.id(), None, uuid::Uuid::new_v4())
         .await
         .unwrap();
+    assert_eq!(
+        quota
+            .scheduling_signals(&account)
+            .unwrap()
+            .weekly_used_percent(),
+        Some(80)
+    );
     assert_eq!(
         quota
             .execute_bucket_warmup_at(Utc::now() + chrono::Duration::minutes(5))
@@ -508,6 +515,13 @@ async fn reset_credit_consume_skips_warmup_when_new_cycle_already_has_usage() {
             .unwrap()
             .warmed_up,
         0
+    );
+    assert_eq!(
+        quota
+            .scheduling_signals(&account)
+            .unwrap()
+            .weekly_used_percent(),
+        Some(1)
     );
 }
 

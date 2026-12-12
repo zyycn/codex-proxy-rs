@@ -13,7 +13,7 @@ use serde_json::{Map, Number, Value};
 
 pub(super) fn empty_quota() -> ProviderQuota {
     ProviderQuota {
-        daily_used_percent: None,
+        weekly_used_percent: None,
         paused_windows: Vec::new(),
         upstream: None,
         credits: None,
@@ -84,7 +84,7 @@ fn project_quota_snapshot(
     // 在窗口全部过期后继续维持限流
     let limit_reached = quota_windows_limit_reached(&windows);
     ProviderQuota {
-        daily_used_percent: snapshot.daily_used_percent(),
+        weekly_used_percent: snapshot.weekly_used_percent(),
         paused_windows: snapshot
             .limit_usage()
             .filter(|(key, used)| limits.reached(key, Some(*used)))

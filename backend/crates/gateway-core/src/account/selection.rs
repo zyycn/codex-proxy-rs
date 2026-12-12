@@ -261,7 +261,7 @@ pub struct AccountRuntimeSignals {
     pub recent_requests: u64,
     pub last_started_at: Option<SystemTime>,
     pub quota_reset_at: Option<SystemTime>,
-    pub daily_used_percent: Option<u8>,
+    pub weekly_used_percent: Option<u8>,
     pub quota_reset_windows: Option<Arc<[AccountQuotaResetWindow]>>,
     /// Provider 归一化的剩余额度基点：0 耗尽，10_000 全部可用
     pub quota_remaining_rank: Option<u64>,
@@ -550,7 +550,7 @@ impl AccountRuntimeSignals {
     pub fn with_provider_quota(mut self, quota: Option<AccountQuotaSignals>) -> Self {
         if let Some(quota) = quota {
             self.quota_reset_at = quota.reset_at;
-            self.daily_used_percent = quota.daily_used_percent();
+            self.weekly_used_percent = quota.weekly_used_percent();
             self.quota_reset_windows = quota.reset_windows;
             self.quota_remaining_rank = quota.remaining_rank;
         }
@@ -587,7 +587,7 @@ pub struct AccountQuotaResetWindow {
 /// Provider 从私有 quota JSON 投影出的中立调度事实
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountQuotaSignals {
-    daily_used_percent: Option<u8>,
+    weekly_used_percent: Option<u8>,
     reset_windows: Option<Arc<[AccountQuotaResetWindow]>>,
     reset_at: Option<SystemTime>,
     remaining_rank: Option<u64>,
@@ -600,19 +600,19 @@ impl AccountQuotaSignals {
         Self {
             reset_at,
             remaining_rank,
-            daily_used_percent: None,
+            weekly_used_percent: None,
             reset_windows: None,
         }
     }
 
     #[must_use]
-    pub const fn daily_used_percent(&self) -> Option<u8> {
-        self.daily_used_percent
+    pub const fn weekly_used_percent(&self) -> Option<u8> {
+        self.weekly_used_percent
     }
 
     #[must_use]
-    pub const fn with_daily_used_percent(mut self, percent: Option<u8>) -> Self {
-        self.daily_used_percent = percent;
+    pub const fn with_weekly_used_percent(mut self, percent: Option<u8>) -> Self {
+        self.weekly_used_percent = percent;
         self
     }
 
@@ -752,7 +752,7 @@ impl AccountSelectionContext {
                 id,
                 directory.account(id)?,
                 self.now,
-                candidate.signals.daily_used_percent,
+                candidate.signals.weekly_used_percent,
             )
             .filter(|duty| *duty != super::duty::ScheduleDuty::OnDuty)
             .map(|_| schedules.policy.off_shift_session)

@@ -906,8 +906,8 @@ pub struct ProviderQuotaReadRequest<'a> {
 /// Provider 已解析的 quota 结果及其不透明差异字段
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct ProviderQuota {
-    /// 与 Provider 选号使用同一日额度观测，仅在其有效期内提供
-    pub daily_used_percent: Option<u8>,
+    /// 与 Provider 选号共用账号级周额度观测
+    pub weekly_used_percent: Option<u8>,
     pub paused_windows: Vec<String>,
     pub upstream: Option<super::upstream_info::ProviderUpstreamInfo>,
     /// 上游额度响应明确提供的套餐，可用于补全账号展示

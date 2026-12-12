@@ -125,8 +125,8 @@ pub struct GrokQuotaSnapshot {
 }
 
 impl GrokQuotaSnapshot {
-    pub(crate) fn daily_used_percent(&self) -> Option<u8> {
-        quota_projection(self)?.1?.daily_used_percent()
+    pub(crate) fn weekly_used_percent(&self) -> Option<u8> {
+        quota_projection(self)?.1?.weekly_used_percent()
     }
 
     #[must_use]
@@ -611,63 +611,41 @@ fn quota_projection(
 ) -> Option<(Instant, Option<AccountQuotaSignals>)> {
     let inserted_at = Instant::now();
     let now = SystemTime::now();
-    let age = now
-        .duration_since(snapshot.observed_at().into())
-        .unwrap_or(Duration::ZERO);
-    let signals = quota_scheduling_signals(snapshot.billing(), now);
-    let until_reset = signals
-        .as_ref()
-        .and_then(AccountQuotaSignals::reset_at)
-        .and_then(|at| at.duration_since(now).ok());
-    if age < QUOTA_SCHEDULING_TTL {
-        let ttl = QUOTA_SCHEDULING_TTL - age;
-        return Some((
-            inserted_at + until_reset.map_or(ttl, |reset| reset.min(ttl)),
-            signals,
-        ));
-    }
-    // 普通排序信号已过期；有明确日周期边界时，排班仍可使用本周期的已用比例
-    let ttl = until_reset?.min(QUOTA_SCHEDULING_TTL);
-    let percent = signals?.daily_used_percent()?;
-    Some((
-        inserted_at + ttl,
-        Some(AccountQuotaSignals::new(None, None).with_daily_used_percent(Some(percent))),
-    ))
-}
-
-fn quota_scheduling_signals(
-    billing: &GrokBillingPresentation,
-    now: SystemTime,
-) -> Option<AccountQuotaSignals> {
-    let period_end = billing
+    let observed_at = SystemTime::from(snapshot.observed_at());
+    let age = now.duration_since(observed_at).unwrap_or(Duration::ZERO);
+    let billing = snapshot.billing();
+    let reset_at = billing
         .period_end()
         .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
         .map(|value| SystemTime::from(value.to_utc()));
-    let observation_expired = period_end.is_some_and(|period_end| period_end <= now);
-    let remaining_rank = (!observation_expired)
-        .then(|| {
-            billing
-                .used_percent()
-                .filter(|used| used.is_finite() && (0.0..=100.0).contains(used))
-                .map(|used| ((100.0 - used) * 100.0).round() as u64)
-        })
-        .flatten();
-    let reset_at = period_end.filter(|reset_at| *reset_at > now);
-    (remaining_rank.is_some() || reset_at.is_some()).then(|| {
-        // 仅使用账本明确给出的日周期和用量；不可用的滚动配额不推算百分比
-        let daily_used = billing
-            .period_type()
-            .filter(|kind| *kind == "USAGE_PERIOD_TYPE_DAILY" && !observation_expired)
-            .and_then(|_| billing.used_percent())
-            .filter(|used| (0.0..=100.0).contains(used))
-            .map(|used| used.floor() as u8);
-        let signals =
-            AccountQuotaSignals::new(reset_at, remaining_rank).with_daily_used_percent(daily_used);
-        let period = match billing.period_kind() {
-            GrokQuotaPeriodKind::Weekly => Some(QuotaResetPeriod::Weekly),
-            GrokQuotaPeriodKind::Monthly => Some(QuotaResetPeriod::Monthly),
-            GrokQuotaPeriodKind::Other => None,
-        };
+    let period = match billing.period_kind() {
+        GrokQuotaPeriodKind::Weekly => Some(QuotaResetPeriod::Weekly),
+        GrokQuotaPeriodKind::Monthly => Some(QuotaResetPeriod::Monthly),
+        GrokQuotaPeriodKind::Other => None,
+    };
+    let used = billing
+        .used_percent()
+        .filter(|used| (0.0..=100.0).contains(used));
+    let weekly_used = used
+        .filter(|_| period == Some(QuotaResetPeriod::Weekly))
+        .filter(|_| reset_at.map_or(age < QUOTA_SCHEDULING_TTL, |end| end > observed_at))
+        .map(|used| used.floor() as u8);
+    // 排序信号过期后只保留已确认的周用量，等待账本更新后再判断是否恢复接单
+    if age >= QUOTA_SCHEDULING_TTL || reset_at.is_some_and(|end| end <= now) {
+        let signals = weekly_used.map(|percent| {
+            AccountQuotaSignals::new(None, None).with_weekly_used_percent(Some(percent))
+        });
+        return (signals.is_some() || age < QUOTA_SCHEDULING_TTL)
+            .then_some((inserted_at + QUOTA_SCHEDULING_TTL, signals));
+    }
+    let ttl = QUOTA_SCHEDULING_TTL - age;
+    let ttl = reset_at
+        .and_then(|end| end.duration_since(now).ok())
+        .map_or(ttl, |until_reset| ttl.min(until_reset));
+    let remaining_rank = used.map(|used| ((100.0 - used) * 100.0).round() as u64);
+    let signals = (remaining_rank.is_some() || reset_at.is_some()).then(|| {
+        let signals = AccountQuotaSignals::new(reset_at, remaining_rank)
+            .with_weekly_used_percent(weekly_used);
         match (period, reset_at) {
             (Some(period), Some(reset_at)) if billing.has_authoritative_quota() => signals
                 .with_reset_windows(vec![AccountQuotaResetWindow {
@@ -677,7 +655,8 @@ fn quota_scheduling_signals(
                 }]),
             _ => signals,
         }
-    })
+    });
+    Some((inserted_at + ttl, signals))
 }
 
 /// 把 xAI billing 文档归一化为访问结论
