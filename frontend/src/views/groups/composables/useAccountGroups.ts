@@ -1,4 +1,4 @@
-import type { AccountGroup, AccountModelAccess, ApiKey, FastMode } from '@/api'
+import type { AccountGroup, AccountModelAccess, FastMode } from '@/api'
 import { normalizeRgbaHexColor } from '@codex-proxy/ui'
 import { computed, onMounted, ref, shallowRef, watch } from 'vue'
 import {
@@ -7,14 +7,12 @@ import {
   disableAccountGroup,
   enableAccountGroup,
   getAccountGroups,
-  getApiKeys,
   updateAccountGroup,
 } from '@/api'
 
 import { useAsyncAction } from '@/composables/useAsyncAction'
 import { useIdSet } from '@/composables/useIdSet'
 import { usePagedQuery } from '@/composables/usePagedQuery'
-import { useRequestState } from '@/composables/useRequestState'
 import { t } from '@/i18n'
 import { notification as ZNotification } from '@/plugins/notification'
 import { errorMessage } from '@/utils/operation'
@@ -41,8 +39,6 @@ export function useAccountGroups() {
   const pendingDeleteGroup = shallowRef<AccountGroup | null>(null)
   const pendingDisableGroup = shallowRef<AccountGroup | null>(null)
   const deleteCount = shallowRef(0)
-  const clientKeys = shallowRef<ApiKey[]>([])
-  const referenceKeysRequest = useRequestState()
   const form = ref<AccountGroupFormValue>(emptyForm())
   const savingAction = useAsyncAction()
   const deletingAction = useAsyncAction()
@@ -71,46 +67,11 @@ export function useAccountGroups() {
   const batchDeleting = batchDeletingAction.loading
   const disabling = disablingAction.loading
   const updatingStatusGroupIds = updatingStatusGroups.ids
-  const referencedKeyNames = computed(() => {
-    const groupId = pendingDisableGroup.value?.id
-    if (!groupId)
-      return []
-    return referenceKeyNamesFor(groupId)
-  })
+
   watch([showBatchDeleteModal, batchDeleting], ([open, busy]) => {
     if (open && !busy)
       deleteCount.value = selectedIds.value.size
   })
-
-  function referenceKeyNamesFor(groupId: string) {
-    return clientKeys.value
-      .filter(key => key.groups.some(group => group.id === groupId))
-      .map(key => key.name || key.prefix)
-  }
-
-  async function loadReferenceKeys() {
-    const requestId = referenceKeysRequest.start()
-    const requestOptions = { signal: referenceKeysRequest.signal }
-    try {
-      const items: ApiKey[] = []
-      let cursor: string | undefined
-      do {
-        const result = await getApiKeys({ limit: 200, cursor }, requestOptions)
-        if (!referenceKeysRequest.isCurrent(requestId))
-          return
-        items.push(...result.items)
-        cursor = result.nextCursor ?? undefined
-      } while (cursor)
-      clientKeys.value = items
-    }
-    catch {
-      if (referenceKeysRequest.isCurrent(requestId))
-        clientKeys.value = []
-    }
-    finally {
-      referenceKeysRequest.finish(requestId)
-    }
-  }
 
   function openCreate() {
     editingGroup.value = null
@@ -156,10 +117,7 @@ export function useAccountGroups() {
       else
         await createAccountGroup(payload)
       showFormModal.value = false
-      await Promise.all([
-        query.execute(),
-        loadReferenceKeys(),
-      ])
+      await query.execute()
       ZNotification.success({
         message: updating
           ? t('groups.actions.updated')
@@ -174,7 +132,16 @@ export function useAccountGroups() {
       showDisableModal.value = true
       return
     }
-    void toggleStatus(group)
+    void updatingStatusGroups.run(group.id, async () => {
+      try {
+        await enableAccountGroup({ id: group.id })
+        await query.execute()
+        ZNotification.success({
+          message: t('groups.actions.enabled'),
+        })
+      }
+      catch {}
+    })
   }
 
   async function confirmDisable() {
@@ -188,22 +155,6 @@ export function useAccountGroups() {
       ZNotification.success({
         message: t('groups.actions.disabled'),
       })
-    })
-  }
-
-  async function toggleStatus(group: AccountGroup) {
-    await updatingStatusGroups.run(group.id, async () => {
-      try {
-        const mutation = group.enabled ? disableAccountGroup : enableAccountGroup
-        await mutation({ id: group.id })
-        await query.execute()
-        ZNotification.success({
-          message: group.enabled
-            ? t('groups.actions.disabled')
-            : t('groups.actions.enabled'),
-        })
-      }
-      catch {}
     })
   }
 
@@ -290,10 +241,7 @@ export function useAccountGroups() {
     onCleanup(() => clearTimeout(timer))
   })
   onMounted(() => {
-    void Promise.all([
-      query.execute(),
-      loadReferenceKeys(),
-    ])
+    void query.execute()
   })
 
   return {
@@ -316,7 +264,6 @@ export function useAccountGroups() {
     batchDeleting,
     disabling,
     updatingStatusGroupIds,
-    referencedKeyNames,
     openCreate,
     openEdit,
     save,

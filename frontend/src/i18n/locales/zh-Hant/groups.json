@@ -69,7 +69,7 @@
       "batchDeleteWarning": "刪除後這些分組將立即失效，此操作不可撤銷",
       "batchDeleteDescription": "確定刪除選中的 {count} 個分組嗎？賬號本身不會被刪除",
       "disableAccountGrouping": "禁用賬號分組",
-      "disableDescription": "禁用後，使用該分組的 API密鑰將無法再使用其中的賬號",
+      "disableDescription": "API密鑰將無法透過該分組使用賬號",
       "confirmDisable": "確認禁用",
       "disable": "確定禁用“{name}”嗎？",
       "affectedApiKeys": "將影響 {count} 個 API密鑰：{value}",

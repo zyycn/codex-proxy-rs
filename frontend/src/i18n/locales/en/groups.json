@@ -69,7 +69,7 @@
       "batchDeleteWarning": "These groups will stop working immediately, deletion cannot be undone",
       "batchDeleteDescription": "Delete the {count} selected group? Accounts will be kept | Delete the {count} selected groups? Accounts will be kept",
       "disableAccountGrouping": "Disable account grouping",
-      "disableDescription": "API keys using this group will lose access to its accounts while the group is disabled",
+      "disableDescription": "API keys will lose access through this group",
       "confirmDisable": "Confirm disable",
       "disable": "Disable “{name}”?",
       "affectedApiKeys": "Affected API keys ({count}): {value}",

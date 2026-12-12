@@ -6,6 +6,7 @@ import { ImageOff, Zap, ZapOff } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 import { usePageSelection } from '@/composables/usePageSelection'
 import AccountGroupActions from './components/AccountGroupActions.vue'
+import AccountGroupDisableDialog from './components/AccountGroupDisableDialog.vue'
 import AccountGroupFilters from './components/AccountGroupFilters.vue'
 import AccountGroupFormModal from './components/AccountGroupFormModal.vue'
 import AccountGroupMetricsCell from './components/AccountGroupMetricsCell.vue'
@@ -42,7 +43,6 @@ const {
   batchDeleting,
   disabling,
   updatingStatusGroupIds,
-  referencedKeyNames,
   openCreate,
   openEdit,
   save,
@@ -212,24 +212,12 @@ const { allSelected, indeterminate, selectedRowKeys, toggleSelection, toggleAll 
       </p>
     </ZConfirmDialog>
 
-    <ZConfirmDialog
+    <AccountGroupDisableDialog
       v-model="showDisableModal"
-      :title="t('groups.page.disableAccountGrouping')"
-      :description="t('groups.page.disableDescription')"
-      :confirm-text="t('groups.page.confirmDisable')"
+      :group="pendingDisableGroup"
       :loading="disabling"
       @confirm="confirmDisable"
-    >
-      <p class="m-0">
-        {{ t('groups.page.disable', { name: pendingDisableGroup?.name }) }}
-      </p>
-      <p v-if="referencedKeyNames.length > 0" class="mt-2 mb-0 text-z-warning-text">
-        {{ t('groups.page.affectedApiKeys', { count: referencedKeyNames.length, value: referencedKeyNames.join('、') }) }}
-      </p>
-      <p v-else-if="pendingDisableGroup?.clientKeyCount" class="mt-2 mb-0 text-z-warning-text">
-        {{ t('groups.page.affectedKeys', { count: pendingDisableGroup.clientKeyCount }) }}
-      </p>
-    </ZConfirmDialog>
+    />
 
     <ZConfirmDialog
       v-model="showDeleteModal"
