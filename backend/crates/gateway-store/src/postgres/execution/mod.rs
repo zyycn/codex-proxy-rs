@@ -9,17 +9,17 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use gateway_core::diagnostics::MAX_TRACE_SNAPSHOT_BYTES;
+use gateway_core::engine::observation::{REQUEST_RECOVERY_WINDOW, SessionTransportRecovery};
+use gateway_core::engine::provider::ContinuationRequestObservation;
 use gateway_core::engine::{
     AttemptRecord as CoreAttemptRecord, ExecutionStore, IntermediateFailure,
     ModelRequestFinalization as CoreModelRequestFinalization, ModelRequestId,
-    NewModelRequest as CoreNewModelRequest, ProbeFailure, RecoveryReport as CoreRecoveryReport,
+    NewModelRequest as CoreNewModelRequest, ProbeFailure, RecoveryReport,
 };
-use gateway_core::error::{
-    ProviderErrorKind, StoreError as CoreStoreError, StoreErrorKind as CoreStoreErrorKind,
-};
-use gateway_core::metering::CostSource as CoreCostSource;
+use gateway_core::error::{StoreError as CoreStoreError, StoreErrorKind as CoreStoreErrorKind};
+use gateway_core::metering::CostSource;
 use gateway_core::routing::{AccountRoutingScopeKind, AccountRoutingSnapshot};
-use gateway_core::upstream::UpstreamSendState as CoreUpstreamSendState;
+use gateway_core::upstream::UpstreamSendState;
 
 use crate::{
     ConflictKind, DecimalAmount, StoreError, StoreResult, postgres_unavailable, require_nonempty,
@@ -30,24 +30,6 @@ mod request_observation;
 use request_observation::RequestObservation;
 
 const ENTITY: &str = "model request";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UpstreamSendState {
-    NotSent,
-    Sent,
-    Ambiguous,
-}
-
-impl UpstreamSendState {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::NotSent => "not_sent",
-            Self::Sent => "sent",
-            Self::Ambiguous => "ambiguous",
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelRequestOutcome {
@@ -65,24 +47,6 @@ impl ModelRequestOutcome {
             Self::Failed => "failed",
             Self::Cancelled => "cancelled",
             Self::Incomplete => "incomplete",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CostSource {
-    ProviderReported,
-    Calculated,
-    Unavailable,
-}
-
-impl CostSource {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::ProviderReported => "provider_reported",
-            Self::Calculated => "calculated",
-            Self::Unavailable => "unavailable",
         }
     }
 }
@@ -115,13 +79,6 @@ pub struct NewModelRequest {
     pub lease_expires_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ContinuationRequestObservation {
-    pub affinity_hash: Option<String>,
-    pub previous_response_id_hash: Option<String>,
-    pub requested: bool,
-}
-
 impl NewModelRequest {
     pub fn validate(&self) -> StoreResult<()> {
         require_nonempty(ENTITY, "id", &self.id)?;
@@ -143,33 +100,30 @@ impl NewModelRequest {
                 "revision and deadline violate the frozen constraints",
             ));
         }
-        self.continuation.validate()?;
-        Ok(())
+        validate_continuation(&self.continuation)
     }
 }
 
-impl ContinuationRequestObservation {
-    fn validate(&self) -> StoreResult<()> {
-        for value in [
-            self.affinity_hash.as_deref(),
-            self.previous_response_id_hash.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
+fn validate_continuation(value: &ContinuationRequestObservation) -> StoreResult<()> {
+    for hash in [
+        value.affinity_hash.as_deref(),
+        value.previous_response_id_hash.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if hash.len() != 64
+            || !hash
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
         {
-            if value.len() != 64
-                || !value
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-            {
-                return Err(invalid("continuation observation hash is invalid"));
-            }
+            return Err(invalid("continuation observation hash is invalid"));
         }
-        if !self.requested && self.previous_response_id_hash.is_some() {
-            return Err(invalid("continuation request facts do not agree"));
-        }
-        Ok(())
     }
+    if !value.requested && value.previous_response_id_hash.is_some() {
+        return Err(invalid("continuation request facts do not agree"));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -245,6 +199,7 @@ pub struct ModelRequestFinalization {
     pub upstream_request_id: Option<String>,
     pub upstream_response_id: Option<String>,
     pub upstream_transport: Option<String>,
+    pub session_transport_recovery: Option<SessionTransportRecovery>,
     pub http_version: Option<String>,
     pub websocket_pool: Option<String>,
     pub service_tier: Option<String>,
@@ -336,11 +291,6 @@ impl ModelRequestFinalization {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct ModelRequestRecoveryReport {
-    pub requests: u64,
-}
-
 #[async_trait]
 pub trait ModelRequestRepository: Send + Sync {
     async fn insert_model_request(&self, request: NewModelRequest) -> StoreResult<()>;
@@ -377,7 +327,7 @@ pub trait ModelRequestRepository: Send + Sync {
     async fn recover_expired_model_requests(
         &self,
         now: DateTime<Utc>,
-    ) -> StoreResult<ModelRequestRecoveryReport>;
+    ) -> StoreResult<RecoveryReport>;
 }
 
 #[derive(Clone)]
@@ -639,6 +589,7 @@ impl ModelRequestRepository for PgExecutionStore {
     ) -> StoreResult<bool> {
         finalization.validate()?;
         let observation = RequestObservation::finalized(&finalization)?;
+        let transport_recovery = finalization.session_transport_recovery.as_ref();
         // 墙上时间可能回拨；终态必须可落盘，实际耗时仍保留 Core 的单调时钟观测
         let finalized = sqlx::query_scalar::<_, i64>(
             "with finalized as (
@@ -663,9 +614,9 @@ impl ModelRequestRepository for PgExecutionStore {
                      || ($31::jsonb -> 'continuation'))
              where id = $1 and outcome = 'running'
              returning id, client_api_key_ref, continuation_affinity_hash, request_kind,
-                       continuation_requested, provider_kind, upstream_transport,
-                       outcome, started_at, completed_at
-           ), recovery_target as (
+                       continuation_requested, provider_kind, outcome, started_at, completed_at,
+                       started_at - make_interval(secs => $32) as recovery_since
+           ), continuation_target as (
              select prior.id
              from model_requests prior
              cross join finalized current
@@ -678,9 +629,28 @@ impl ModelRequestRepository for PgExecutionStore {
                and prior.outcome in ('failed', 'incomplete')
                and prior.error_kind = 'continuation_recovery_required'
                and prior.recovered_at is null
-               and prior.completed_at between current.started_at - interval '30 seconds' and current.started_at
+               and prior.completed_at between current.recovery_since and current.started_at
              order by prior.completed_at desc, prior.id desc
              limit 1
+           ), recovery_target as (
+             select id from continuation_target
+             union all
+             select prior.id
+             from model_requests prior
+             cross join finalized current
+             where current.outcome = 'succeeded'
+               and current.provider_kind = $33
+               and current.continuation_affinity_hash is not null
+               and prior.client_api_key_ref = current.client_api_key_ref
+               and prior.continuation_affinity_hash = current.continuation_affinity_hash
+               and prior.provider_kind = $33
+               and prior.outcome = 'failed'
+               and prior.error_kind = 'upstream_unavailable'
+               and prior.upstream_transport = $34
+               and prior.upstream_send_state = 'ambiguous'
+               and prior.downstream_committed_at is null
+               and prior.recovered_at is null
+               and prior.completed_at between current.recovery_since and current.started_at
            ), recovery_update as (
              update model_requests prior
              set recovery_attempt_count = prior.recovery_attempt_count + 1,
@@ -702,41 +672,8 @@ impl ModelRequestRepository for PgExecutionStore {
              where prior.id = target.id
                and prior.recovered_at is null
              returning prior.id
-           ), session_transport_recovery_target as (
-             select prior.id
-             from model_requests prior
-             cross join finalized current
-             where current.outcome = 'succeeded'
-               and current.provider_kind = 'openai'
-               and current.upstream_transport = 'http_sse'
-               and current.continuation_affinity_hash is not null
-               and prior.client_api_key_ref = current.client_api_key_ref
-               and prior.continuation_affinity_hash = current.continuation_affinity_hash
-               and prior.provider_kind = current.provider_kind
-               and prior.outcome = 'failed'
-               and prior.error_kind = 'upstream_unavailable'
-               and prior.upstream_transport = 'websocket'
-               and prior.upstream_send_state = 'ambiguous'
-               and prior.downstream_committed_at is null
-               and prior.recovered_at is null
-               and prior.completed_at between current.started_at - interval '30 seconds' and current.started_at
-           ), session_transport_recovery_update as (
-             update model_requests prior
-             set recovery_attempt_count = prior.recovery_attempt_count + 1,
-                 recovery_request_id = current.id,
-                 recovered_at = current.completed_at,
-                 request_observation_json = prior.request_observation_json || jsonb_build_object('recovery', jsonb_build_object(
-                   'retryDelayMs', greatest(0, floor(extract(epoch from (current.started_at - prior.completed_at)) * 1000))::bigint,
-                   'totalLatencyMs', greatest(0, floor(extract(epoch from (current.completed_at - prior.completed_at)) * 1000))::bigint))
-             from finalized current
-             join session_transport_recovery_target target on true
-             where prior.id = target.id
-               and prior.recovered_at is null
-             returning prior.id
            )
-           select (select count(*) from finalized)::bigint
-                + (select count(*) * 0 from recovery_update)::bigint
-                + (select count(*) * 0 from session_transport_recovery_update)::bigint",
+           select count(*) from finalized",
         )
         .bind(&finalization.model_request_id)
         .bind(finalization.outcome.as_str())
@@ -772,6 +709,9 @@ impl ModelRequestRepository for PgExecutionStore {
         .bind(finalization.diagnostic_trace_json.map(sqlx::types::Json))
         .bind(finalization.billing_snapshot_json.map(sqlx::types::Json))
         .bind(observation)
+        .bind(REQUEST_RECOVERY_WINDOW.as_secs_f64())
+        .bind(transport_recovery.map(|recovery| recovery.provider.as_str()))
+        .bind(transport_recovery.map(|recovery| recovery.failed_transport.as_str()))
         .fetch_one(&self.pool)
         .await
         .map_err(|source| postgres_unavailable("finalize model request", source))?;
@@ -781,7 +721,7 @@ impl ModelRequestRepository for PgExecutionStore {
     async fn recover_expired_model_requests(
         &self,
         now: DateTime<Utc>,
-    ) -> StoreResult<ModelRequestRecoveryReport> {
+    ) -> StoreResult<RecoveryReport> {
         let result = sqlx::query(
             "with candidates as materialized (
                select request.id from model_requests request
@@ -811,7 +751,7 @@ impl ModelRequestRepository for PgExecutionStore {
         .execute(&self.pool)
         .await
         .map_err(|source| postgres_unavailable("recover expired model requests", source))?;
-        Ok(ModelRequestRecoveryReport {
+        Ok(RecoveryReport {
             requests: result.rows_affected(),
         })
     }
@@ -904,10 +844,10 @@ impl ExecutionStore for PgExecutionStore {
     async fn mark_send_state(
         &self,
         request_id: &ModelRequestId,
-        state: CoreUpstreamSendState,
+        state: UpstreamSendState,
     ) -> Result<(), CoreStoreError> {
         let updated = self
-            .mark_upstream_send_state(request_id.as_str(), send_state_from_core(state))
+            .mark_upstream_send_state(request_id.as_str(), state)
             .await
             .map_err(core_store_error)?;
         require_core_update(updated)
@@ -1087,10 +1027,10 @@ impl ExecutionStore for PgExecutionStore {
         &self,
         finalization: CoreModelRequestFinalization,
     ) -> Result<(), CoreStoreError> {
+        let error_kind = finalization.observed_error_kind().map(str::to_owned);
         let continuation_unavailable_reason = finalization
             .failure_observation
-            .continuation_unavailable_reason
-            .clone();
+            .continuation_unavailable_reason;
         let connection_observation = finalization
             .failure_observation
             .upstream_connection
@@ -1117,7 +1057,7 @@ impl ExecutionStore for PgExecutionStore {
         }
         let (cost_source, cost_amount, cost_currency) = match finalization.cost.total() {
             Some(total) => (
-                cost_source_from_core(finalization.cost.source()),
+                finalization.cost.source(),
                 Some(
                     total
                         .amount()
@@ -1130,18 +1070,6 @@ impl ExecutionStore for PgExecutionStore {
                 Some(total.currency().as_str().to_owned()),
             ),
             None => (CostSource::Unavailable, None, None),
-        };
-        let error_kind = if continuation_unavailable_reason.is_some() {
-            Some(
-                ProviderErrorKind::ContinuationRecoveryRequired
-                    .as_str()
-                    .to_owned(),
-            )
-        } else {
-            finalization
-                .error
-                .as_ref()
-                .map(|error| error.kind().as_str().to_owned())
         };
         let error_message = finalization.error.as_ref().map(|error| {
             error.diagnostic().map_or_else(
@@ -1158,7 +1086,7 @@ impl ExecutionStore for PgExecutionStore {
                     .map(super::pricing::encode_billing_snapshot),
                 model_request_id: finalization.request_id.as_str().to_owned(),
                 outcome: outcome_from_core(finalization.outcome)?,
-                upstream_send_state: send_state_from_core(finalization.send_state),
+                upstream_send_state: finalization.send_state,
                 attempt_count: finalization.attempt_count,
                 downstream_committed_at: finalization
                     .downstream_committed_at
@@ -1169,6 +1097,7 @@ impl ExecutionStore for PgExecutionStore {
                 upstream_request_id: finalization.upstream_request_id,
                 upstream_response_id: finalization.upstream_response_id,
                 upstream_transport: finalization.upstream_transport,
+                session_transport_recovery: finalization.session_transport_recovery,
                 http_version: finalization.http_version,
                 websocket_pool: finalization.websocket_pool,
                 service_tier: finalization.service_tier,
@@ -1208,22 +1137,10 @@ impl ExecutionStore for PgExecutionStore {
     async fn recover_expired(
         &self,
         now: std::time::SystemTime,
-    ) -> Result<CoreRecoveryReport, CoreStoreError> {
-        let report = self
-            .recover_expired_model_requests(DateTime::<Utc>::from(now))
+    ) -> Result<RecoveryReport, CoreStoreError> {
+        self.recover_expired_model_requests(DateTime::<Utc>::from(now))
             .await
-            .map_err(core_store_error)?;
-        Ok(CoreRecoveryReport {
-            requests: report.requests,
-        })
-    }
-}
-
-const fn send_state_from_core(value: CoreUpstreamSendState) -> UpstreamSendState {
-    match value {
-        CoreUpstreamSendState::NotSent => UpstreamSendState::NotSent,
-        CoreUpstreamSendState::Sent => UpstreamSendState::Sent,
-        CoreUpstreamSendState::Ambiguous => UpstreamSendState::Ambiguous,
+            .map_err(core_store_error)
     }
 }
 
@@ -1238,14 +1155,6 @@ fn outcome_from_core(
         gateway_core::engine::ExecutionOutcome::Failed => Ok(ModelRequestOutcome::Failed),
         gateway_core::engine::ExecutionOutcome::Cancelled => Ok(ModelRequestOutcome::Cancelled),
         gateway_core::engine::ExecutionOutcome::Incomplete => Ok(ModelRequestOutcome::Incomplete),
-    }
-}
-
-const fn cost_source_from_core(value: CoreCostSource) -> CostSource {
-    match value {
-        CoreCostSource::ProviderReported => CostSource::ProviderReported,
-        CoreCostSource::Calculated => CostSource::Calculated,
-        CoreCostSource::Unavailable => CostSource::Unavailable,
     }
 }
 
@@ -1282,11 +1191,7 @@ fn new_model_request_row(request: CoreNewModelRequest) -> NewModelRequest {
         request_kind: request.request_kind,
         subagent_kind: request.subagent_kind,
         compact: request.compact,
-        continuation: ContinuationRequestObservation {
-            affinity_hash: request.continuation.affinity_hash,
-            previous_response_id_hash: request.continuation.previous_response_id_hash,
-            requested: request.continuation.requested,
-        },
+        continuation: request.continuation,
         image_generation_requested: request.image_generation_requested,
         admission_decision_ms: request.admission_decision_ms,
         started_at: DateTime::<Utc>::from(request.started_at),

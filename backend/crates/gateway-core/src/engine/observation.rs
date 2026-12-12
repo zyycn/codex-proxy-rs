@@ -7,7 +7,7 @@ use std::{
         Arc, RwLock, Weak,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Instant, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use super::{
@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     account::ProviderAccountId,
-    error::{GatewayError, GatewayErrorKind},
+    error::{GatewayError, GatewayErrorKind, ProviderErrorKind},
     event::{GatewayEvent, ProtocolWireEvent, ProviderResponseObservation},
     identity::ProviderKind,
     metering::{CostEstimate, CostSource, Usage},
@@ -24,8 +24,33 @@ use crate::{
     policy::ClientApiKeyId,
     routing::extensions::{ExtensionSetId, ExtensionSetReference},
     routing::{AccountGroupId, ConfigRevision, PublicModelId},
-    upstream::UpstreamSendState,
+    upstream::{UpstreamSendState, UpstreamTransport},
 };
+
+/// 从前次失败完成到本次请求开始，完整重放和传输恢复共用关联窗口
+pub const REQUEST_RECOVERY_WINDOW: Duration = Duration::from_secs(30);
+
+/// 只关联同一 Provider 的失败，避免重试切换平台后误记恢复
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionTransportRecovery {
+    pub provider: ProviderKind,
+    pub failed_transport: UpstreamTransport,
+}
+
+impl ModelRequestFinalization {
+    /// 续接丢失须按恢复要求关联，保留独立的原始上游失败和客户端错误
+    #[must_use]
+    pub fn observed_error_kind(&self) -> Option<&'static str> {
+        if self
+            .failure_observation
+            .continuation_unavailable_reason
+            .is_some()
+        {
+            return Some(ProviderErrorKind::ContinuationRecoveryRequired.as_str());
+        }
+        self.error.as_ref().map(|error| error.kind().as_str())
+    }
+}
 
 /// 一条 WebSocket 响应事件所属的实际上游 attempt 身份
 #[derive(Debug, Clone, PartialEq, Eq)]

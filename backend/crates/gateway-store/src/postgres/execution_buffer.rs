@@ -828,6 +828,9 @@ impl ExecutionObservationWrite {
                     failure.details.as_ref().map(|details| details.as_str()),
                 ])),
             Self::Finalize(finalization) => {
+                let recovery = finalization.session_transport_recovery.as_ref();
+                let failure = &finalization.failure_observation;
+                let connection = failure.upstream_connection.as_ref();
                 let error_bytes = finalization.error.as_ref().map_or(0, |error| {
                     text_bytes([
                         Some(error.client_message()),
@@ -846,6 +849,11 @@ impl ExecutionObservationWrite {
                     finalization.upstream_request_id.as_deref(),
                     finalization.upstream_response_id.as_deref(),
                     finalization.upstream_transport.as_deref(),
+                    recovery.map(|value| value.provider.as_str()),
+                    recovery.map(|value| value.failed_transport.as_str()),
+                    failure.continuation_unavailable_reason.as_deref(),
+                    connection.map(|value| value.connection_id()),
+                    connection.map(|value| value.exit_reason()),
                     finalization.http_version.as_deref(),
                     finalization.websocket_pool.as_deref(),
                     finalization.service_tier.as_deref(),
@@ -916,6 +924,8 @@ fn new_request_bytes(request: &NewModelRequest) -> usize {
         request.reasoning_preset.as_deref(),
         request.request_kind.as_deref(),
         request.subagent_kind.as_deref(),
+        request.continuation.affinity_hash.as_deref(),
+        request.continuation.previous_response_id_hash.as_deref(),
     ]))
 }
 

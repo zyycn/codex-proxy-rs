@@ -1781,10 +1781,19 @@ impl NativeResponseTranslator for TestNativeResponseTranslator {
     }
 }
 
-struct NativeResponseBoundaryProvider;
+struct NativeResponseBoundaryProvider {
+    observed_transport: Option<&'static str>,
+}
 
 #[async_trait]
 impl Provider for NativeResponseBoundaryProvider {
+    fn recovered_session_transport(
+        &self,
+        transport: &UpstreamTransport,
+    ) -> Option<UpstreamTransport> {
+        (transport.as_str() == "http_sse").then(|| UpstreamTransport::new("previous").unwrap())
+    }
+
     fn name(&self) -> &'static str {
         "xai"
     }
@@ -1814,12 +1823,18 @@ impl Provider for NativeResponseBoundaryProvider {
                 ProviderEvent::canonical_with_wire(facts, wire)
             }
         };
+        let mut created = event(
+            "response.created",
+            json!({"type":"response.created","future":{"nested":true}}),
+            vec![GatewayEvent::Started(response.clone())],
+        );
+        if let Some(transport) = self.observed_transport {
+            created.attach_observation(gateway_core::event::ProviderResponseObservation::new(
+                UpstreamTransport::new(transport).unwrap(),
+            ));
+        }
         let events = futures::stream::iter([
-            Ok(event(
-                "response.created",
-                json!({"type":"response.created","future":{"nested":true}}),
-                vec![GatewayEvent::Started(response.clone())],
-            )),
+            Ok(created),
             Ok(event(
                 "response.internal",
                 json!({"type":"response.internal","drop":true}),
@@ -1853,11 +1868,28 @@ impl Provider for NativeResponseBoundaryProvider {
 
 #[test]
 fn native_response_processing_uses_the_real_translation_boundary() {
+    check_native_response_observations(None, 4, None);
+}
+
+#[test]
+fn actual_http_response_links_transport_recovery_without_websocket_events() {
+    check_native_response_observations(Some("http_sse"), 0, Some(("xai", "previous")));
+}
+
+fn check_native_response_observations(
+    observed_transport: Option<&'static str>,
+    expected_websocket_events: usize,
+    expected_recovery: Option<(&str, &str)>,
+) {
     block_on(async {
         let provider_index =
-            ProviderRegistry::new([Arc::new(NativeResponseBoundaryProvider) as Arc<dyn Provider>])
-                .unwrap();
+            ProviderRegistry::new([
+                Arc::new(NativeResponseBoundaryProvider { observed_transport })
+                    as Arc<dyn Provider>,
+            ])
+            .unwrap();
         let generation = super::extensions::reference("native-response");
+        let store = Arc::new(TrackingExecutionStore::default());
         let observer_index = RequestObserverExtensionIndex::default();
         let observer = Arc::new(RecordingRequestObserver::default());
         let _observer_owner = observer_index
@@ -1868,7 +1900,7 @@ fn native_response_processing_uses_the_real_translation_boundary() {
                 generation,
                 &[ProviderKind::new("xai").unwrap()],
             )),
-            Arc::new(TrackingExecutionStore::default()),
+            store.clone(),
             provider_index.clone(),
             Arc::new(Admissions::default()),
             Arc::new(UnusedContinuation),
@@ -1931,7 +1963,7 @@ fn native_response_processing_uses_the_real_translation_boundary() {
 
         {
             let websocket = observer.websocket_observations.lock().unwrap();
-            assert_eq!(websocket.len(), 4);
+            assert_eq!(websocket.len(), expected_websocket_events);
             assert!(websocket.iter().all(|observation| {
                 observation.wire().protocol() == "xai"
                     && observation.wire().data().get("native_translated").is_none()
@@ -1939,6 +1971,12 @@ fn native_response_processing_uses_the_real_translation_boundary() {
         }
         started.session.commit_downstream(Some(200)).await.unwrap();
         started.session.detach_finalize().await;
+        let finalizations = store.finalizations.lock().unwrap();
+        let recovery = finalizations[0].session_transport_recovery.as_ref();
+        assert_eq!(
+            recovery.map(|value| (value.provider.as_str(), value.failed_transport.as_str())),
+            expected_recovery,
+        );
     });
 }
 

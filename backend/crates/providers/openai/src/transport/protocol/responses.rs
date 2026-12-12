@@ -823,7 +823,7 @@ impl CodexResponsesRequest {
 
     /// 提示缓存键
     pub fn prompt_cache_key(&self) -> Option<&str> {
-        self.body.get("prompt_cache_key").and_then(Value::as_str)
+        gateway_protocol::request::prompt_cache_key(&self.body)
     }
 
     /// client metadata（透传原值）

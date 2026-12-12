@@ -55,6 +55,25 @@ fn responses_facts_keep_native_continuation_separate_from_history() {
 }
 
 #[test]
+fn required_search_depends_on_the_protocol_and_tool_choice() {
+    let facts =
+        |protocol, body: serde_json::Value| request_facts(protocol, body.as_object().unwrap());
+    let declared = json!({"tools":[{"type":"web_search"}]});
+    assert!(!facts("openai", declared.clone()).requires_web_search);
+    let mut required = declared;
+    required["tool_choice"] = json!("required");
+    assert!(facts("openai", required).requires_web_search);
+    let chat = json!({"web_search_options":{}});
+    assert!(facts("chat_completions", chat.clone()).requires_web_search);
+    assert!(!facts("openai", chat).requires_web_search);
+    for options in [json!(null), json!(false)] {
+        assert!(
+            !facts("chat_completions", json!({"web_search_options":options})).requires_web_search
+        );
+    }
+}
+
+#[test]
 fn unknown_protocol_leaves_capability_fields_to_its_owner() {
     let body = json!({"tools":["editor"],"max_tokens":512,"input":[{"role":"user",
         "content":[{"type":"input_image","image_url":"https://example.invalid/image.png"}]}]});

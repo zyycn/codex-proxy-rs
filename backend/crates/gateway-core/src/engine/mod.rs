@@ -1225,6 +1225,7 @@ pub struct ModelRequestFinalization {
     pub upstream_request_id: Option<String>,
     pub upstream_response_id: Option<String>,
     pub upstream_transport: Option<String>,
+    pub session_transport_recovery: Option<observation::SessionTransportRecovery>,
     pub http_version: Option<String>,
     pub websocket_pool: Option<String>,
     pub service_tier: Option<String>,

@@ -314,6 +314,7 @@ pub(super) fn serialized_tool_images(content: &Value) -> Option<Value> {
 }
 
 pub(crate) fn request_facts(body: &Map<String, Value>) -> RequestFacts {
+    let search = body.get("web_search_options");
     RequestFacts {
         max_output_tokens: ["max_completion_tokens", "max_tokens", "max_output_tokens"]
             .into_iter()
@@ -322,7 +323,8 @@ pub(crate) fn request_facts(body: &Map<String, Value>) -> RequestFacts {
             .get("tools")
             .and_then(Value::as_array)
             .is_some_and(|v| !v.is_empty())
-            || body.get("web_search_options").is_some_and(|v| !v.is_null()),
+            || search.is_some_and(|v| !v.is_null()),
+        requires_web_search: search.is_some_and(Value::is_object),
         // 只读取协议内容块，不将工具参数、扩展字段或 schema 示例解释为请求能力
         vision: body
             .get("messages")

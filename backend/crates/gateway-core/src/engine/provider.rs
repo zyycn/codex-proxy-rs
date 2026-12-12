@@ -1297,6 +1297,14 @@ pub trait Provider: Send + Sync {
         ProviderRequestObservation::default()
     }
 
+    /// 成功响应可关联同会话内哪种传输的未交付失败，仅用于观测
+    fn recovered_session_transport(
+        &self,
+        _transport: &UpstreamTransport,
+    ) -> Option<UpstreamTransport> {
+        None
+    }
+
     /// 查询当前 Provider 的实时模型目录，并由 Provider 自己编译能力事实
     ///
     /// # Errors

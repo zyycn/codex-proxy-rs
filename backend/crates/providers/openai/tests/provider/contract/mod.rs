@@ -5255,6 +5255,11 @@ async fn websocket_upgrade_required_immediately_enables_session_http_fallback() 
         )
         .await
         .expect("prepare WebSocket stream");
+    assert!(
+        provider
+            .recovered_session_transport(first.metadata().transport())
+            .is_none()
+    );
     let error = loop {
         match first.next().await {
             Some(Ok(_)) => {}
@@ -5277,6 +5282,13 @@ async fn websocket_upgrade_required_immediately_enables_session_http_fallback() 
         .await
         .expect("same session should select HTTP");
     assert_eq!(second.metadata().transport().as_str(), "http_sse");
+    assert_eq!(
+        provider
+            .recovered_session_transport(second.metadata().transport())
+            .unwrap()
+            .as_str(),
+        "websocket"
+    );
     while let Some(event) = second.next().await {
         event.expect("HTTP fallback response");
     }

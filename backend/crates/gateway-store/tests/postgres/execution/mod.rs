@@ -9,6 +9,7 @@ use gateway_admin::{
     model::observability as admin_observability, ports::store::ObservabilityStore as _,
 };
 use gateway_core::diagnostics::{MAX_TRACE_SNAPSHOT_BYTES, TraceContext};
+use gateway_core::engine::observation::SessionTransportRecovery;
 use gateway_core::engine::{
     ExecutionOutcome, ExecutionStore, ModelRequestFailureObservation,
     ModelRequestFinalization as CoreModelRequestFinalization, ModelRequestId,
@@ -20,8 +21,8 @@ use gateway_core::error::{
 use gateway_core::metering::{CalculatedCost, CostEstimate, Usage};
 use gateway_core::operation::OperationKind;
 use gateway_core::policy::ClientApiKeyId;
-use gateway_core::routing::{AccountRoutingSnapshot, ConfigRevision, PublicModelId};
-use gateway_core::upstream::UpstreamSendState;
+use gateway_core::routing::{AccountRoutingSnapshot, ConfigRevision, ProviderKind, PublicModelId};
+use gateway_core::upstream::{UpstreamSendState, UpstreamTransport};
 use gateway_store::postgres::{
     ModelRequestAttemptStart, ModelRequestRepository, NewModelRequest, ObservabilityPageSize,
     ObservabilityRange, OpsErrorFilter, OpsErrorQuery, PgExecutionStore, UsageRecordFilter,
@@ -213,10 +214,7 @@ async fn merged_model_less_first_attempt_should_match_sequential_semantics() {
 
     // 后续 attempt 沿用常规 CAS 递增路径；已持久化的 sent 水位不被重试重置
     repository
-        .mark_upstream_send_state(
-            "req_merged",
-            gateway_store::postgres::UpstreamSendState::Sent,
-        )
+        .mark_upstream_send_state("req_merged", UpstreamSendState::Sent)
         .await
         .expect("mark sent before retry");
     let second = repository
@@ -657,6 +655,7 @@ fn successful_core_finalization(id: &str) -> CoreModelRequestFinalization {
         upstream_request_id: None,
         upstream_response_id: None,
         upstream_transport: Some("websocket".to_owned()),
+        session_transport_recovery: None,
         http_version: Some("HTTP/2".to_owned()),
         websocket_pool: None,
         service_tier: None,
@@ -1158,8 +1157,7 @@ async fn successful_http_downgrade_should_mark_pending_websocket_failures_recove
     )
     .await;
     let store = PgExecutionStore::new(database.pool.clone());
-    let mut recovery = successful_core_finalization("req_http_fallback_succeeded");
-    recovery.upstream_transport = Some("http_sse".to_owned());
+    let mut recovery = http_transport_recovery("req_http_fallback_succeeded");
     recovery.downstream_committed_at = Some(std::time::SystemTime::now());
     ExecutionStore::finalize_model_request(&store, recovery)
         .await
@@ -1223,7 +1221,7 @@ async fn successful_http_downgrade_should_mark_pending_websocket_failures_recove
 }
 
 #[tokio::test]
-async fn websocket_success_or_late_http_success_should_not_hide_transport_failure() {
+async fn transport_recovery_requires_a_matching_provider_signal_within_the_window() {
     let Some(database) = TestDatabase::create("execution_transport_downgrade_unresolved").await
     else {
         return;
@@ -1253,6 +1251,29 @@ async fn websocket_success_or_late_http_success_should_not_hide_transport_failur
     .await
     .expect("finalize successful WebSocket control request");
 
+    for id in ["req_http_without_signal", "req_http_other_provider"] {
+        seed_transport_recovery_request(
+            &database.pool,
+            id,
+            &websocket_affinity,
+            failure_at + Duration::seconds(5),
+        )
+        .await;
+        let mut request = http_transport_recovery(id);
+        if id == "req_http_without_signal" {
+            request.session_transport_recovery = None;
+        } else {
+            sqlx::query("update model_requests set provider_kind = 'other' where id = $1")
+                .bind(id)
+                .execute(&database.pool)
+                .await
+                .unwrap();
+        }
+        ExecutionStore::finalize_model_request(&store, request)
+            .await
+            .unwrap();
+    }
+
     let late_affinity = "f".repeat(64);
     seed_websocket_transport_failure(
         &database.pool,
@@ -1268,11 +1289,12 @@ async fn websocket_success_or_late_http_success_should_not_hide_transport_failur
         failure_at + Duration::seconds(30) + Duration::microseconds(1),
     )
     .await;
-    let mut late_recovery = successful_core_finalization("req_http_late_success");
-    late_recovery.upstream_transport = Some("http_sse".to_owned());
-    ExecutionStore::finalize_model_request(&store, late_recovery)
-        .await
-        .expect("finalize late HTTP request");
+    ExecutionStore::finalize_model_request(
+        &store,
+        http_transport_recovery("req_http_late_success"),
+    )
+    .await
+    .expect("finalize late HTTP request");
 
     type UnresolvedTransportFailure = (String, Option<String>, Option<chrono::DateTime<Utc>>, i32);
     let unresolved: Vec<UnresolvedTransportFailure> = sqlx::query_as(
@@ -1423,6 +1445,17 @@ async fn seed_continuation_request(
     .execute(pool)
     .await
     .expect("prepare seeded recovery request");
+}
+
+fn http_transport_recovery(id: &str) -> CoreModelRequestFinalization {
+    CoreModelRequestFinalization {
+        upstream_transport: Some("http_sse".to_owned()),
+        session_transport_recovery: Some(SessionTransportRecovery {
+            provider: ProviderKind::new("openai").unwrap(),
+            failed_transport: UpstreamTransport::new("websocket").unwrap(),
+        }),
+        ..successful_core_finalization(id)
+    }
 }
 
 async fn seed_websocket_transport_failure(
@@ -1668,6 +1701,7 @@ pub(super) fn early_failure(request: &CoreNewModelRequest) -> CoreModelRequestFi
         upstream_request_id: None,
         upstream_response_id: None,
         upstream_transport: None,
+        session_transport_recovery: None,
         http_version: None,
         websocket_pool: None,
         service_tier: None,
@@ -2403,7 +2437,7 @@ async fn retry_after_transport_commit_preserves_delivery_facts_and_attempt_order
             .await
             .unwrap();
         store
-            .mark_upstream_send_state(&id, gateway_store::postgres::UpstreamSendState::Sent)
+            .mark_upstream_send_state(&id, UpstreamSendState::Sent)
             .await
             .unwrap();
         // 可重放的 WS 前导事件或 HTTP 心跳先交付，不能替代 Core 的业务重放屏障

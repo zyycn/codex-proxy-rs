@@ -249,10 +249,8 @@ pub(super) fn scope_request(
     if let Some(object) = body.as_object_mut() {
         map_fields(object, scope, ID_FIELDS);
         // 官方 Guardian 的复合缓存键引用父线程；自定义键仍作为一个整体隔离
-        if let Some(cache) = object
-            .get("prompt_cache_key")
-            .and_then(Value::as_str)
-            .filter(|v| !v.is_empty())
+        if let Some(cache) =
+            gateway_protocol::request::prompt_cache_key(object).filter(|v| !v.is_empty())
         {
             let mapped = guardian
                 .and_then(|role| {

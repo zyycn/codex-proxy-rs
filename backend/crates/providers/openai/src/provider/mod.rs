@@ -514,6 +514,16 @@ impl Provider for CodexProvider {
         self.catalog.catalog_generation()
     }
 
+    fn recovered_session_transport(
+        &self,
+        transport: &UpstreamTransport,
+    ) -> Option<UpstreamTransport> {
+        match transport.as_str() {
+            HTTP_SSE_TRANSPORT => UpstreamTransport::new(WEBSOCKET_TRANSPORT).ok(),
+            _ => None,
+        }
+    }
+
     fn request_observation(
         &self,
         operation: &Operation,

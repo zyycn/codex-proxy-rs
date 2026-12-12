@@ -7,6 +7,8 @@ pub struct RequestFacts {
     pub max_output_tokens: Option<u64>,
     /// 工具声明
     pub tools: bool,
+    /// 本轮必须执行托管搜索，区别于仅声明可用工具
+    pub requires_web_search: bool,
     /// 图片输入
     pub vision: bool,
     /// 图片生成工具声明

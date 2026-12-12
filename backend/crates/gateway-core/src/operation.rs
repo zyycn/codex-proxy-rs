@@ -552,9 +552,7 @@ impl GenerateRequest {
     /// 返回客户端提供的 prompt cache 路由键
     #[must_use]
     pub fn prompt_cache_key(&self) -> Option<&str> {
-        self.body()
-            .get("prompt_cache_key")
-            .and_then(Value::as_str)
+        gateway_protocol::request::prompt_cache_key(self.protocol_payload().body())
             .filter(|key| !key.trim().is_empty())
     }
 
@@ -616,10 +614,6 @@ impl GenerateRequest {
             }
         }
         requirements
-    }
-
-    fn body(&self) -> &Map<String, Value> {
-        self.protocol_payload().body()
     }
 }
 
@@ -943,14 +937,7 @@ impl Operation {
     /// 请求强制执行托管搜索时，按账号目录选择搜索目标
     #[must_use]
     pub fn requires_web_search(&self) -> bool {
-        matches!(self, Self::Generate(request) if {
-            let payload = request.protocol_payload();
-            match payload.protocol() {
-                gateway_protocol::openai::OPENAI_PROTOCOL => gateway_protocol::openai::web_search::is_required(payload.body()),
-                gateway_protocol::chat_completions::CHAT_PROTOCOL => payload.body().get("web_search_options").is_some_and(serde_json::Value::is_object),
-                _ => false,
-            }
-        })
+        matches!(self, Self::Generate(request) if request.payload.wire_facts.requires_web_search)
     }
 
     /// 原生单次搜索可通过账号的搜索目标解析未选档的模型组
