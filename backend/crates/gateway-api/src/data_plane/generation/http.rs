@@ -15,7 +15,7 @@ use axum::{
     body::Bytes,
     extract::Extension,
     http::{
-        HeaderMap, HeaderName, HeaderValue, StatusCode,
+        HeaderMap, StatusCode,
         header::{CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE},
     },
     response::Response,
@@ -38,6 +38,7 @@ use tokio::time::Instant;
 use crate::data_plane::error::{
     engine_error_response, gateway_error_from_engine, protocol_error_response,
 };
+use crate::data_plane::headers::forwardable_response_headers;
 use crate::data_plane::middleware::{
     ExpectedBody, PendingExecution, RequestInput, error_response, finalize_session,
     into_http_response, invoke_request, pending_execution_response, request_parts,
@@ -664,49 +665,12 @@ fn engine_error_response_with_headers(
     error: &EngineError,
     response_headers: &[ProviderResponseHeader],
 ) -> Response {
-    let response = engine_error_response(error);
-    let failure_request_ids = gateway_protocol::http::RESPONSE_REQUEST_ID_HEADERS
-        .into_iter()
-        .flat_map(|name| {
-            response
-                .headers()
-                .get_all(name)
-                .iter()
-                .cloned()
-                .map(move |value| (name, value))
-        })
-        .collect::<Vec<_>>();
-    // 失败后仍须交付已采集的 turn state；只隔离 opening 身份，不丢弃会话状态
-    let mut response = apply_provider_response_headers(response, response_headers);
-    for name in gateway_protocol::http::RESPONSE_REQUEST_ID_HEADERS {
-        response.headers_mut().remove(name);
-    }
-    for (name, value) in failure_request_ids {
-        response.headers_mut().append(name, value);
-    }
-    response
-}
-
-fn apply_provider_response_headers(
-    mut response: Response,
-    response_headers: &[ProviderResponseHeader],
-) -> Response {
-    let connection_options =
-        crate::data_plane::headers::response_connection_options(response_headers);
-    for header in response_headers {
-        if !crate::data_plane::headers::response_header_is_forwardable(
-            header.name(),
-            &connection_options,
-        ) {
-            continue;
+    let mut response = engine_error_response(error);
+    // 保留会话状态，关联 ID 只取实际失败响应
+    for (_, name, value) in forwardable_response_headers(response_headers) {
+        if !gateway_protocol::http::RESPONSE_REQUEST_ID_HEADERS.contains(&name.as_str()) {
+            response.headers_mut().append(name, value);
         }
-        let Ok(name) = HeaderName::from_bytes(header.name().as_bytes()) else {
-            continue;
-        };
-        let Ok(value) = HeaderValue::from_bytes(header.value()) else {
-            continue;
-        };
-        response.headers_mut().append(name, value);
     }
     response
 }
@@ -715,8 +679,6 @@ fn response_headers(
     provider_headers: &[ProviderResponseHeader],
     streaming: bool,
 ) -> Vec<MiddlewareHeader> {
-    let connection_options =
-        crate::data_plane::headers::response_connection_options(provider_headers);
     let mut headers = Vec::new();
     headers.push(MiddlewareHeader::new(
         CONTENT_TYPE.as_str(),
@@ -726,20 +688,8 @@ fn response_headers(
             b"application/json"
         }),
     ));
-    for header in provider_headers {
-        if !crate::data_plane::headers::response_header_is_forwardable(
-            header.name(),
-            &connection_options,
-        ) || header.name().eq_ignore_ascii_case(CONTENT_TYPE.as_str())
-            || HeaderName::from_bytes(header.name().as_bytes()).is_err()
-            || HeaderValue::from_bytes(header.value()).is_err()
-        {
-            continue;
-        }
-        headers.push(MiddlewareHeader::new(
-            header.name(),
-            Bytes::copy_from_slice(header.value()),
-        ));
+    for (header, ..) in forwardable_response_headers(provider_headers) {
+        headers.push(MiddlewareHeader::new(header.name(), header.value().clone()));
     }
     headers
 }

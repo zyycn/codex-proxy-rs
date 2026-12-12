@@ -24,6 +24,21 @@ pub(crate) fn response_connection_options(headers: &[ProviderResponseHeader]) ->
         .collect()
 }
 
+/// 中间件保留原始头名与字节，HTTP 和 WebSocket 使用同一次校验得到的 HTTP 值
+pub(super) fn forwardable_response_headers(
+    headers: &[ProviderResponseHeader],
+) -> impl Iterator<Item = (&ProviderResponseHeader, HeaderName, HeaderValue)> {
+    let connection_options = response_connection_options(headers);
+    headers.iter().filter_map(move |header| {
+        if !response_header_is_forwardable(header.name(), &connection_options) {
+            return None;
+        }
+        let name = HeaderName::from_bytes(header.name().as_bytes()).ok()?;
+        let value = HeaderValue::from_maybe_shared(header.value().clone()).ok()?;
+        Some((header, name, value))
+    })
+}
+
 pub(crate) fn passthrough_headers(headers: &HeaderMap) -> Vec<Value> {
     passthrough_request_headers(headers)
         .map(|(name, value)| {

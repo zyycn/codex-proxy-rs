@@ -3,8 +3,9 @@
 use crate::client_error::capacity_error_for_client;
 use crate::data_plane::body::RequestDecodeError;
 use crate::data_plane::generation::DecodedGenerationRequest;
+use crate::data_plane::headers::forwardable_response_headers;
 
-use axum::http::{HeaderName, HeaderValue, StatusCode};
+use axum::http::{HeaderValue, StatusCode};
 use gateway_core::engine::EngineError;
 use gateway_core::error::ProviderErrorKind;
 use gateway_core::event::ProviderResponseHeader;
@@ -134,23 +135,9 @@ pub(super) fn response_metadata_event(
 }
 
 fn response_event_headers(response_headers: &[ProviderResponseHeader]) -> Map<String, Value> {
-    let connection_options =
-        crate::data_plane::headers::response_connection_options(response_headers);
     let mut headers = Map::new();
-    for header in response_headers {
-        if !crate::data_plane::headers::response_header_is_forwardable(
-            header.name(),
-            &connection_options,
-        ) {
-            continue;
-        }
-        let Ok(name) = HeaderName::from_bytes(header.name().as_bytes()) else {
-            continue;
-        };
-        let Ok(http_value) = HeaderValue::from_bytes(header.value()) else {
-            continue;
-        };
-        let Ok(value) = std::str::from_utf8(header.value()) else {
+    for (_, name, http_value) in forwardable_response_headers(response_headers) {
+        let Ok(value) = std::str::from_utf8(http_value.as_bytes()) else {
             continue;
         };
         if RESPONSE_REQUEST_ID_HEADERS.contains(&name.as_str())

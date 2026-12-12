@@ -11,7 +11,7 @@ use std::{
 
 use axum::{
     body::{Body, Bytes},
-    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header::CONTENT_TYPE},
+    http::{HeaderMap, HeaderValue, StatusCode, header::CONTENT_TYPE},
     response::{IntoResponse, Response},
 };
 use gateway_core::{
@@ -38,6 +38,7 @@ use gateway_core::event::{ProviderEvent, ProviderResponseHeader};
 
 use crate::data_plane::{
     error::{engine_error_response, gateway_error_response, protocol_error_response},
+    headers::forwardable_response_headers,
     service::DataPlaneService,
 };
 
@@ -222,28 +223,7 @@ fn json_body_response(
     response
         .headers_mut()
         .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    apply_response_headers(response, response_headers)
-}
-
-fn apply_response_headers(
-    mut response: Response,
-    response_headers: &[ProviderResponseHeader],
-) -> Response {
-    let connection_options =
-        crate::data_plane::headers::response_connection_options(response_headers);
-    for header in response_headers {
-        if !crate::data_plane::headers::response_header_is_forwardable(
-            header.name(),
-            &connection_options,
-        ) {
-            continue;
-        }
-        let Ok(name) = HeaderName::from_bytes(header.name().as_bytes()) else {
-            continue;
-        };
-        let Ok(value) = HeaderValue::from_bytes(header.value()) else {
-            continue;
-        };
+    for (_, name, value) in forwardable_response_headers(response_headers) {
         response.headers_mut().append(name, value);
     }
     response
