@@ -55,9 +55,7 @@ const {
   downloadBackup,
   requestDelete,
   confirmDelete,
-  startPolling,
-  stopPolling,
-} = useBackupRecords()
+} = useBackupRecords(() => props.active)
 
 const showR2Guide = ref(false)
 
@@ -65,20 +63,16 @@ const showR2Guide = ref(false)
 watch(
   () => props.active,
   async (isActive, _previous, onCleanup) => {
+    if (!isActive)
+      return
     let cancelled = false
     onCleanup(() => {
       cancelled = true
-      stopPolling()
     })
-    if (isActive) {
-      if (!loaded.value && !settingsLoading.value)
-        await loadSettings()
-      if (cancelled)
-        return
+    if (!loaded.value && !settingsLoading.value)
+      await loadSettings()
+    if (!cancelled)
       await loadRecords()
-      if (!cancelled)
-        startPolling()
-    }
   },
   { immediate: true },
 )
