@@ -1,6 +1,5 @@
 //! 账号调度参数与共享重置窗口评分；固定十分位保证快照可精确比较，浮点数只用于 wire 与评分
 
-use std::num::NonZeroU16;
 use std::time::{Duration, SystemTime};
 
 use super::{AccountQuotaResetWindow, AccountRuntimeSignals};
@@ -275,9 +274,7 @@ impl From<ResetWindowWeights> for ResetWindowValues {
 pub struct QuotaResetConfig {
     #[serde(flatten)]
     pub(crate) windows: ResetWindowWeights,
-    // 未启用时保留原有三字段格式，旧版网关和插件会拒绝未知字段
-    #[serde(skip_serializing_if = "Option::is_none")]
-    tolerance_minutes: Option<NonZeroU16>,
+    tolerance_minutes: u16,
 }
 
 #[derive(Deserialize)]
@@ -286,7 +283,6 @@ struct QuotaResetValues {
     five_hour: f64,
     weekly: f64,
     monthly: f64,
-    #[serde(default)]
     tolerance_minutes: u16,
 }
 
@@ -297,7 +293,7 @@ impl QuotaResetConfig {
         }
         Ok(Self {
             windows: ResetWindowWeights::new(weights)?,
-            tolerance_minutes: NonZeroU16::new(tolerance_minutes),
+            tolerance_minutes,
         })
     }
 
@@ -311,10 +307,9 @@ impl QuotaResetConfig {
     }
 
     pub(crate) fn tolerance(self) -> Option<Duration> {
-        let minutes = self.tolerance_minutes?;
         // 多窗口综合分没有唯一的重置时刻
-        (self.windows.weights.iter().filter(|w| **w > 0).count() <= 1)
-            .then(|| Duration::from_secs(u64::from(minutes.get()) * 60))
+        (self.tolerance_minutes > 0 && self.windows.weights.iter().filter(|w| **w > 0).count() <= 1)
+            .then(|| Duration::from_secs(u64::from(self.tolerance_minutes) * 60))
     }
 }
 

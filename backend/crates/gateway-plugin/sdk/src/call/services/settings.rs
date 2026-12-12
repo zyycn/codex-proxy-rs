@@ -338,7 +338,6 @@ pub struct QuotaResetConfig {
     pub five_hour: f64,
     pub weekly: f64,
     pub monthly: f64,
-    #[serde(default)]
     pub tolerance_minutes: u16,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

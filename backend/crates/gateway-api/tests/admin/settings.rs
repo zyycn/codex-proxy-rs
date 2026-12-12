@@ -387,6 +387,10 @@ async fn scheduling_settings_round_trip_and_invalid_updates_leave_the_saved_valu
     assert_eq!(response["data"]["smartScheduling"], custom);
     assert_eq!(response["data"]["quotaResetWindowWeights"], windows);
     assert_eq!(
+        response["data"]["quotaResetWindowWeightsDefaults"],
+        json!({"fiveHour":0.0,"weekly":0.0,"monthly":0.0,"toleranceMinutes":0})
+    );
+    assert_eq!(
         response["data"]["smartSchedulingDefaults"],
         json!(gateway_core::account::SmartSchedulingConfig::default())
     );
@@ -415,27 +419,30 @@ async fn scheduling_settings_round_trip_and_invalid_updates_leave_the_saved_valu
         json!({"fiveHour":0,"weekly":1,"monthly":10.1}),
         json!({"fiveHour":0,"weekly":1,"monthly":0,"daily":1}),
     ];
-    for windows in &invalid_windows {
+    let mut invalid_quota = vec![json!({"fiveHour":0,"weekly":1,"monthly":0})];
+    for mut windows in invalid_windows {
         let mut invalid = custom.clone();
         invalid["resetWindowWeights"] = windows.clone();
         invalid_values.push(invalid);
+        if windows.is_object() {
+            windows["toleranceMinutes"] = json!(30);
+        }
+        invalid_quota.push(windows);
     }
     let mut invalid_smart = custom.clone();
     invalid_smart["resetWindowWeights"]["toleranceMinutes"] = json!(30);
     invalid_values.push(invalid_smart);
+    for minutes in [json!(-1), json!(1.5), json!(1441), json!(null)] {
+        let mut invalid = windows.clone();
+        invalid["toleranceMinutes"] = minutes;
+        invalid_quota.push(invalid);
+    }
     for (field, invalid) in invalid_values
         .into_iter()
         .map(|value| ("smartScheduling", value))
         .chain(
-            invalid_windows
+            invalid_quota
                 .into_iter()
-                .chain(
-                    [json!(-1), json!(1.5), json!(1441), json!(null)].map(|minutes| {
-                        let mut invalid = windows.clone();
-                        invalid["toleranceMinutes"] = minutes;
-                        invalid
-                    }),
-                )
                 .map(|value| ("quotaResetWindowWeights", value)),
         )
     {

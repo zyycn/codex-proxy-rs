@@ -286,16 +286,3 @@ fn tolerance_keeps_affinity_and_weight_and_reanchors_after_capacity_filtering() 
     candidates[1].signals.in_flight = 3;
     assert_eq!(select(&candidates, &context).as_str(), "acct_late");
 }
-
-#[test]
-fn legacy_window_settings_keep_strict_order() {
-    let config: QuotaResetConfig =
-        serde_json::from_str(r#"{"fiveHour":0,"weekly":1,"monthly":0}"#).unwrap();
-    assert_eq!(config, QuotaResetConfig::new([0.0, 1.0, 0.0], 0).unwrap());
-    assert_eq!(
-        serde_json::to_value(config).unwrap(),
-        serde_json::json!({
-            "fiveHour": 0.0, "weekly": 1.0, "monthly": 0.0
-        })
-    );
-}

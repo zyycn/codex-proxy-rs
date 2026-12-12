@@ -33,7 +33,7 @@ const toleranceRule = computed<FormRule>(() => ({
 function replaceDraft(config: QuotaResetConfig) {
   for (const key of Object.keys(draft.value) as (keyof ResetWindowWeights)[])
     draft.value[key] = String(config[key])
-  toleranceMinutes.value = String(config.toleranceMinutes ?? 0)
+  toleranceMinutes.value = String(config.toleranceMinutes)
   submitted.value = false
   formRef.value?.clearValidate()
 }
@@ -47,12 +47,11 @@ async function confirm() {
   submitted.value = true
   if (!await formRef.value?.validate().catch(() => false))
     return
-  const minutes = Number(toleranceMinutes.value)
   emit('confirm', {
     fiveHour: Number(draft.value.fiveHour),
     weekly: Number(draft.value.weekly),
     monthly: Number(draft.value.monthly),
-    ...(minutes > 0 && { toleranceMinutes: minutes }),
+    toleranceMinutes: Number(toleranceMinutes.value),
   })
   open.value = false
 }

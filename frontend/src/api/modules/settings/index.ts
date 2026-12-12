@@ -31,7 +31,7 @@ export interface ResetWindowWeights {
 }
 
 export interface QuotaResetConfig extends ResetWindowWeights {
-  toleranceMinutes?: number
+  toleranceMinutes: number
 }
 
 export interface SmartSchedulingConfig {
