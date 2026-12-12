@@ -29,9 +29,6 @@ export function useKeyUsage() {
       ...pagination,
       kind: kind.value,
     }, options),
-    onSuccess: () => {
-      records.error.value = ''
-    },
   })
 
   async function loadOverview(silent = false) {

@@ -84,8 +84,8 @@ const modeOptions = computed(() => ([
   },
 ]))
 const batch = useProxyBatchCreate({
-  test: (proxy, options, detectLocation) => props.testSavedProxies(proxy, options, detectLocation),
-  reload: () => props.reloadAfterCreate(),
+  test: props.testSavedProxies,
+  reload: props.reloadAfterCreate,
 })
 const {
   text: batchText,

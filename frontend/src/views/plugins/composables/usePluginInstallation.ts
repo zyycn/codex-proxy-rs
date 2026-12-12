@@ -3,9 +3,10 @@ import type { PluginInstallMode, PluginInstallSelection } from '../utils/model'
 import type { PluginUpdateSelection } from './usePluginUpdateCheck'
 import type { PluginArtifact, PluginArtifactMutationResponse, PluginInstance, PluginRelease, PluginUpdateSourceBinding, QueryPluginReleaseRequest, VerifiedPluginArtifact } from '@/api'
 import { isEqual } from 'es-toolkit'
-import { onScopeDispose, shallowRef, watch } from 'vue'
+import { shallowRef, watch } from 'vue'
 import { acceptPluginArtifact, getPluginUpdateSources, installRemotePlugin, queryPluginRelease, updatePluginSource, uploadPluginArtifact, verifyRemotePlugin, verifyUploadedPlugin } from '@/api'
 import { useAsyncAction } from '@/composables/useAsyncAction'
+import { useRequestState } from '@/composables/useRequestState'
 import { t } from '@/i18n'
 import { notification as ZNotification } from '@/plugins/notification'
 import { notifyPluginError } from '../utils/actions'
@@ -28,12 +29,9 @@ export function usePluginInstallation({ onInstalled, onSourceSaved }: Installati
     onError: error => notifyPluginError(t('plugins.installation.pluginInstallationFailed'), error),
   })
   const installing = action.loading
-  const queryingRelease = shallowRef(false)
-  const verifyingArtifact = shallowRef(false)
+  const releaseQuery = useRequestState(error => notifyPluginError(t('plugins.installation.githubReleaseQueryFailed'), error))
+  const verification = useRequestState(error => notifyPluginError(t('plugins.installation.verificationFailed'), error))
   const verifiedArtifact = shallowRef<{ requestKey: string | File, artifact: VerifiedPluginArtifact } | null>(null)
-
-  let releaseController: AbortController | undefined
-  let verificationController: AbortController | undefined
 
   function openInstall(mode: PluginInstallMode) {
     resetArtifactVerification()
@@ -42,7 +40,6 @@ export function usePluginInstallation({ onInstalled, onSourceSaved }: Installati
     updateSource.value = null
     updateSelection.value = null
     acceptanceArtifact.value = null
-    release.value = null
     showInstall.value = true
   }
 
@@ -101,32 +98,23 @@ export function usePluginInstallation({ onInstalled, onSourceSaved }: Installati
   }
 
   function resetReleaseQuery() {
-    releaseController?.abort()
-    releaseController = undefined
-    queryingRelease.value = false
+    releaseQuery.invalidate()
     release.value = null
   }
 
   async function queryRelease(request: QueryPluginReleaseRequest) {
-    releaseController?.abort()
-    const controller = new AbortController()
-    releaseController = controller
-    queryingRelease.value = true
+    const id = releaseQuery.start()
     release.value = null
     try {
-      const result = await queryPluginRelease(request, { signal: controller.signal, silent: true })
-      if (releaseController === controller)
+      const result = await queryPluginRelease(request, { signal: releaseQuery.signal, silent: true })
+      if (releaseQuery.isCurrent(id))
         release.value = result
     }
     catch (error) {
-      if (releaseController === controller)
-        notifyPluginError(t('plugins.installation.githubReleaseQueryFailed'), error)
+      releaseQuery.fail(id, error)
     }
     finally {
-      if (releaseController === controller) {
-        releaseController = undefined
-        queryingRelease.value = false
-      }
+      releaseQuery.finish(id)
     }
   }
 
@@ -213,56 +201,42 @@ export function usePluginInstallation({ onInstalled, onSourceSaved }: Installati
   }
 
   function resetArtifactVerification() {
-    verificationController?.abort()
-    verificationController = undefined
+    verification.invalidate()
     verifiedArtifact.value = null
-    verifyingArtifact.value = false
   }
 
   async function verifyArtifact(request: PluginInstallSelection) {
-    resetArtifactVerification()
-    const controller = new AbortController()
-    verificationController = controller
-    verifyingArtifact.value = true
+    const id = verification.start()
+    verifiedArtifact.value = null
     try {
-      const options = { signal: controller.signal, silent: true }
+      const options = { signal: verification.signal, silent: true }
       const artifact = request instanceof File
         ? await verifyUploadedPlugin(request, options)
         : await verifyRemotePlugin(request, options)
+      if (!verification.isCurrent(id))
+        return
       if (updateSource.value && artifact.metadata.pluginId !== updateSource.value.pluginId)
         throw new Error(t('plugins.installation.packageMismatch'))
-      if (verificationController === controller) {
-        verifiedArtifact.value = {
-          requestKey: pluginInstallSelectionKey(request),
-          artifact,
-        }
+      verifiedArtifact.value = {
+        requestKey: pluginInstallSelectionKey(request),
+        artifact,
       }
     }
     catch (error) {
-      if (verificationController === controller)
-        notifyPluginError(t('plugins.installation.verificationFailed'), error)
+      verification.fail(id, error)
     }
     finally {
-      if (verificationController === controller) {
-        verificationController = undefined
-        verifyingArtifact.value = false
-      }
+      verification.finish(id)
     }
   }
 
   watch(showInstall, (open) => {
-    if (!open)
-      cancelQueries()
+    if (!open) {
+      releaseQuery.invalidate({ resetLoading: false })
+      verification.invalidate({ resetLoading: false })
+    }
   }, { flush: 'sync' })
 
-  function cancelQueries() {
-    releaseController?.abort()
-    verificationController?.abort()
-    releaseController = undefined
-    verificationController = undefined
-  }
-
-  onScopeDispose(cancelQueries)
   return {
     showInstall,
     installMode,
@@ -276,9 +250,9 @@ export function usePluginInstallation({ onInstalled, onSourceSaved }: Installati
     saveInstallSource,
     release,
     installing,
-    queryingRelease,
+    queryingRelease: releaseQuery.loading,
     verifiedArtifact,
-    verifyingArtifact,
+    verifyingArtifact: verification.loading,
     verifyArtifact,
     resetArtifactVerification,
     openInstall,

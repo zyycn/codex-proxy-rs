@@ -10,7 +10,7 @@ import { t } from '@/i18n'
 import { notification as ZNotification } from '@/plugins/notification'
 import { normalizeRequestLocation } from '@/utils/location'
 import { errorMessage } from '@/utils/operation'
-import { proxyResultData } from '../utils/batch'
+import { proxyResultData, ProxyTestBusyError } from '../utils/batch'
 
 export function useProxies() {
   const search = shallowRef('')
@@ -49,8 +49,9 @@ export function useProxies() {
   const pendingDisable = shallowRef<OutboundProxyRecord | null>(null)
   const disabling = computed(() => pendingDisable.value !== null && updating.has(pendingDisable.value.id))
   const formTestAction = useAsyncAction()
-  const testingForm = computed(() => formTestAction.loading.value || (editing.value !== null && testingIds.value.has(editing.value.id)))
-  const detectingLocation = shallowRef(false)
+  const locationAction = useAsyncAction()
+  const detectingLocation = locationAction.loading
+  const testingForm = computed(() => formTestAction.loading.value || detectingLocation.value || (editing.value !== null && testingIds.value.has(editing.value.id)))
   const testingConnection = computed(() => testingForm.value && !detectingLocation.value)
 
   function openForm(proxy: OutboundProxyRecord | null = null) {
@@ -76,13 +77,13 @@ export function useProxies() {
     showForm.value = true
   }
 
-  async function testSavedProxies(targets: OutboundProxyRecord[], options: RequestOptions = {}, detectLocation = false) {
+  async function testSavedProxies(targets: OutboundProxyRecord[], options: RequestOptions = {}) {
     if (targets.some(proxy => testing.has(proxy.id)))
-      throw new ApiError(t('proxies.actions.testInProgress'), 429)
+      throw new ProxyTestBusyError(t('proxies.actions.testInProgress'))
     for (const proxy of targets)
       testing.add(proxy.id)
     try {
-      const results = await testProxy(targets.map(proxy => ({ id: proxy.id, revision: proxy.revision, detectLocation })), options)
+      const results = await testProxy(targets.map(proxy => ({ id: proxy.id, revision: proxy.revision, detectLocation: true })), options)
       for (const [index, result] of results.entries()) {
         const target = targets[index]
         if (result.status !== 'succeeded' || !target)
@@ -109,7 +110,7 @@ export function useProxies() {
     if (testing.has(proxy.id))
       return
     try {
-      const result = proxyResultData((await testSavedProxies([proxy], {}, true))[0])
+      const result = proxyResultData((await testSavedProxies([proxy]))[0])
       const test = result.lastTest
       if (!test?.success) {
         ZNotification.error({ message: `${result.name}：${test?.message ?? t('proxies.actions.testFailed')}` })
@@ -169,53 +170,47 @@ export function useProxies() {
     if (saving.value || testingForm.value)
       return
     const proxyUrl = form.proxyUrl.trim()
-    detectingLocation.value = true
-    try {
-      await formTestAction.run(async () => {
-        let result: OutboundProxyTest | null
-        if (proxyUrl) {
-          // 新地址只解析草稿，不修改已保存代理或账号绑定。
-          result = await probeProxy({ proxyUrl, detectLocation: true })
-        }
-        else {
-          const proxy = editing.value!
-          const updated = proxyResultData((await testProxy([
-            { id: proxy.id, revision: proxy.revision, detectLocation: true },
-          ]))[0])
-          editing.value = updated
-          result = updated.lastTest
-          await query.execute({ silent: true })
-        }
+    await locationAction.run(async () => {
+      let result: OutboundProxyTest | null
+      if (proxyUrl) {
+        // 新地址只解析草稿，不修改已保存代理或账号绑定。
+        result = await probeProxy({ proxyUrl, detectLocation: true })
         formTestResult.value = result
-        if (!result?.success) {
-          ZNotification.error({ message: result?.message ?? t('proxies.actions.locationFailed') })
+      }
+      else {
+        if (!editing.value)
           return
-        }
-        if (result.location.status === 'detected') {
-          form.location = { ...result.location.location }
-          form.customLocation = true
-          ZNotification.success({
-            message: t('proxies.actions.exitLocationFilledIn'),
-          })
-        }
-        else if (result.location.status === 'conflict') {
-          ZNotification.warning({
-            message: t('proxies.editor.timeZoneMismatch'),
-          })
-        }
-        else if (result.location.status === 'failed') {
-          ZNotification.warning({ message: result.location.message })
-        }
-        else {
-          ZNotification.warning({
-            message: t('proxies.actions.unableToObtainExitLocation'),
-          })
-        }
-      })
-    }
-    finally {
-      detectingLocation.value = false
-    }
+        const updated = proxyResultData((await testSavedProxies([editing.value]))[0])
+        await query.execute({ silent: true })
+        if (editing.value !== updated)
+          return
+        result = updated.lastTest
+      }
+      if (!result?.success) {
+        ZNotification.error({ message: result?.message ?? t('proxies.actions.locationFailed') })
+        return
+      }
+      if (result.location.status === 'detected') {
+        form.location = { ...result.location.location }
+        form.customLocation = true
+        ZNotification.success({
+          message: t('proxies.actions.exitLocationFilledIn'),
+        })
+      }
+      else if (result.location.status === 'conflict') {
+        ZNotification.warning({
+          message: t('proxies.editor.timeZoneMismatch'),
+        })
+      }
+      else if (result.location.status === 'failed') {
+        ZNotification.warning({ message: result.location.message })
+      }
+      else {
+        ZNotification.warning({
+          message: t('proxies.actions.unableToObtainExitLocation'),
+        })
+      }
+    })
   }
 
   async function save() {

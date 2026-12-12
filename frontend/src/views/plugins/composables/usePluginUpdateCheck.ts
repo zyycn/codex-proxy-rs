@@ -2,8 +2,9 @@ import type { Ref } from 'vue'
 import type { InstalledPlugin } from '../utils/catalog'
 import type { PluginArtifact, PluginInstance, PluginRelease, PluginSourceCredential, PluginUpdateSourceBinding, VerifiedPluginArtifact, VerifyRemotePluginRequest } from '@/api'
 import { isEqual } from 'es-toolkit'
-import { onScopeDispose, shallowRef, watch } from 'vue'
+import { shallowRef, watch } from 'vue'
 import { checkPluginUpdate, getPluginUpdateSources, queryPluginRelease, verifyRemotePlugin } from '@/api'
+import { useRequestState } from '@/composables/useRequestState'
 import { t } from '@/i18n'
 import { notifyPluginError } from '../utils/actions'
 import { currentPluginInstance } from '../utils/catalog'
@@ -20,28 +21,20 @@ export interface PluginUpdateSelection {
 
 export function usePluginUpdateCheck(credentials: Ref<PluginSourceCredential[]>) {
   const open = shallowRef(false)
-  const checking = shallowRef(false)
   const plugin = shallowRef<InstalledPlugin | null>(null)
   const result = shallowRef<PluginUpdateSelection | null>(null)
-  let controller: AbortController | undefined
-
-  function cancel(resetLoading = true) {
-    controller?.abort()
-    controller = undefined
-    if (resetLoading)
-      checking.value = false
-  }
+  const updateCheck = useRequestState((error) => {
+    open.value = false
+    notifyPluginError(t('plugins.updates.checkForUpdatesFailed'), error)
+  })
 
   async function check(target: InstalledPlugin) {
-    cancel()
-    const current = new AbortController()
-    controller = current
+    const id = updateCheck.start()
     plugin.value = target
     result.value = null
     open.value = true
-    checking.value = true
     try {
-      const options = { signal: current.signal, silent: true }
+      const options = { signal: updateCheck.signal, silent: true }
       const binding = (await getPluginUpdateSources(options)).find(value => value.pluginId === target.id)
       if (!binding || (binding.source.kind !== 'github' && binding.source.kind !== 'url'))
         throw new Error(t('plugins.updates.unsupportedSource'))
@@ -101,31 +94,25 @@ export function usePluginUpdateCheck(credentials: Ref<PluginSourceCredential[]>)
       const latest = (await getPluginUpdateSources(options)).find(value => value.pluginId === target.id)
       if (!isEqual(binding, latest))
         throw new Error(t('plugins.updates.sourceChanged'))
-      if (controller === current)
+      if (updateCheck.isCurrent(id))
         result.value = candidate
     }
     catch (error) {
-      if (controller === current) {
-        open.value = false
-        notifyPluginError(t('plugins.updates.checkForUpdatesFailed'), error)
-      }
+      updateCheck.fail(id, error)
     }
     finally {
-      if (controller === current) {
-        controller = undefined
-        checking.value = false
-      }
+      updateCheck.finish(id)
     }
   }
 
   watch(open, (value) => {
     if (!value)
-      cancel(false)
+      updateCheck.invalidate({ resetLoading: false })
   }, { flush: 'sync' })
-  onScopeDispose(cancel)
+
   return {
     open,
-    checking,
+    checking: updateCheck.loading,
     plugin,
     result,
     check,

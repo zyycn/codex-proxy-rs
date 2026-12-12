@@ -1,15 +1,22 @@
 <script setup lang="ts">
-import type { ProxyBatchInput } from '../../utils/batch'
+import type { ProxyBatchInput } from './batchInput'
 
 import { ZForm, ZFormItem, ZIconButton, ZInput, ZPopover, ZSelect, ZTextarea } from '@codex-proxy/ui'
 import { CircleHelp } from '@lucide/vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { MAX_BATCH_CREATE, proxyProtocolOptions } from '../../utils/batch'
+import { MAX_BATCH_CREATE } from './batchInput'
 
 const props = defineProps<{ rows: ProxyBatchInput[], error: string, disabled: boolean }>()
 
 const { t } = useI18n({ useScope: 'global' })
+
+const proxyProtocolOptions = [
+  { label: 'HTTP', value: 'http' },
+  { label: 'HTTPS', value: 'https' },
+  { label: 'SOCKS5', value: 'socks5' },
+  { label: 'SOCKS5H', value: 'socks5h' },
+]
 
 const text = defineModel<string>({ required: true })
 const prefix = defineModel<string>('prefix', { required: true })

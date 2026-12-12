@@ -18,7 +18,6 @@ interface PageRequest {
 export function useStablePagedQuery<Result extends PageResult>(options: {
   initialPageSize: number
   load: (pagination: PageRequest, options: RequestOptions) => Promise<Result>
-  onSuccess?: (result: Result) => void
   onError?: (error: unknown) => void
 }) {
   const currentPage = shallowRef(1)
@@ -52,7 +51,7 @@ export function useStablePagedQuery<Result extends PageResult>(options: {
       confirmedPage = result.currentPage
       pageSize.value = result.pageSize
       total.value = result.total
-      options.onSuccess?.(result)
+      error.value = ''
       return true
     }
     catch (cause: unknown) {
