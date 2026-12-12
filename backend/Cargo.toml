@@ -63,5 +63,5 @@ codegen-units = 1
 panic = "abort"
 
 [patch.crates-io]
-# 固定包含 BEGIN 取消回滚及 SQLite 安全版本支持的上游提交；见 transact-rs/sqlx#4394、#4502
-sqlx = { git = "https://github.com/transact-rs/sqlx", rev = "10462fa4414c6c7f1ed1d39bb31678e3b726878c" }
+# 固定包含 BEGIN 取消回滚、SQLite 安全版本及禁用 rustls 会话票据复用的提交；见 transact-rs/sqlx#4394、#4502、#4595
+sqlx = { git = "https://github.com/Gk0Wk/sqlx", rev = "b69908c906b5e6fc7f96b32a61e531980a760dc8" }
