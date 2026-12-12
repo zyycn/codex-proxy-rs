@@ -359,8 +359,9 @@ async fn oauth_bundle_export_is_provider_owned_canonical_and_debug_redacted() {
     )
     .expect("policy");
     loaded.account = loaded.account.with_model_access(policy.clone());
+    let exported_at = Utc::now();
     let export = GrokCredentialAdmin
-        .export_oauth_bundle(&[loaded], Utc::now())
+        .export_oauth_bundle(&[loaded], exported_at)
         .expect("export");
     let debug = format!("{export:?}");
     assert!(debug.contains("REDACTED"));
@@ -370,8 +371,7 @@ async fn oauth_bundle_export_is_provider_owned_canonical_and_debug_redacted() {
     let value = export.into_value();
     assert_eq!(value["version"], 1);
     assert_eq!(value["type"], "oauth-account-bundle");
-    assert!(value.get("exportedAt").is_some());
-    assert!(value.get("exported_at").is_none());
+    assert_eq!(value["exportedAt"], exported_at.to_rfc3339());
     assert_eq!(value["accounts"][0]["platform"], "grok");
     assert_eq!(value["accounts"][0]["type"], "oauth");
     assert_eq!(

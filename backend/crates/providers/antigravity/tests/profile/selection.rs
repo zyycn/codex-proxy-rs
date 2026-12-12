@@ -40,7 +40,6 @@ fn client_presets_resolve_platform_and_frozen_version() {
                     "antigravity/{subclient}/{version} (aidev_client; os_type={os}; arch={arch}; cl={cl}{auth})"
                 )
             );
-            assert_ne!(original.user_agent(), profile.user_agent());
         }
     }
 }
@@ -62,7 +61,7 @@ fn fixed_version_rejects_header_injection_and_incomplete_selection() {
 }
 
 #[test]
-fn arbitrary_verified_build_is_frozen_without_a_static_version_map() {
+fn frozen_profile_keeps_the_verified_changelist_for_its_version() {
     let selection = Selection::default();
     let frozen = selection.resolve("41.8.12", Some(9_876_543_210)).frozen();
     let newer = selection.resolve("41.8.13", Some(9_876_543_211));

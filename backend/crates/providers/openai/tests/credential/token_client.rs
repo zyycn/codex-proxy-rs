@@ -586,31 +586,16 @@ async fn deactivated_account_should_be_classified_as_banned() {
 }
 
 #[tokio::test]
-async fn generic_banned_text_should_not_impersonate_the_deactivation_contract() {
-    let failure = refresh_failure(403, "account is banned").await;
-
-    assert_transport_failure(&failure, 403, None, "account is banned");
-}
-
-#[tokio::test]
-async fn unregistered_disabled_account_text_should_remain_a_transport_failure() {
-    let failure = refresh_failure(400, "account disabled").await;
-
-    assert_transport_failure(&failure, 400, None, "account disabled");
-}
-
-#[tokio::test]
-async fn quota_text_should_not_disable_the_oauth_credential() {
-    let failure = refresh_failure(400, "quota exceeded").await;
-
-    assert_transport_failure(&failure, 400, None, "quota exceeded");
-}
-
-#[tokio::test]
-async fn token_revoked_text_without_invalid_grant_should_remain_temporary() {
-    let failure = refresh_failure(400, "token_revoked").await;
-
-    assert_transport_failure(&failure, 400, None, "token_revoked");
+async fn unstructured_account_and_token_errors_remain_transient_refresh_failures() {
+    for (status, body) in [
+        (403, "account is banned"),
+        (400, "account disabled"),
+        (400, "quota exceeded"),
+        (400, "token_revoked"),
+    ] {
+        let failure = refresh_failure(status, body).await;
+        assert_transport_failure(&failure, status, None, body);
+    }
 }
 
 #[tokio::test]

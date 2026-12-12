@@ -1,4 +1,4 @@
-//! Live 引导模型事实与固定账号重连授权回归
+//! Live 引导模型事实与固定账号重连授权
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -32,7 +32,7 @@ use crate::support::MemoryAccountStore;
 
 const MODEL: &str = "gpt-live-1-codex";
 const ACCOUNT: &str = "acct_provider_contract";
-const CALL: &str = "call_live_regression";
+const CALL: &str = "call_live_bootstrap";
 
 #[tokio::test]
 async fn outbound_live_create_sends_final_body_headers_method_and_target() {
@@ -175,7 +175,7 @@ async fn bootstrap() -> (Arc<dyn Provider>, Arc<MemoryAccountStore>, MockServer)
         .execute(
             request,
             context_with_middleware(
-                "req_live_regression",
+                "req_live_bootstrap",
                 Arc::new(ModelMiddleware),
                 FastMode::Default,
             ),

@@ -2432,17 +2432,10 @@ async fn accounts_list_should_map_unknown_credential_to_error_not_normal() {
 }
 
 #[tokio::test]
-async fn accounts_list_should_not_derive_rate_limited_from_provider_quota_view() {
+async fn accounts_list_keeps_normal_status_when_only_the_display_quota_is_exhausted() {
     let provider = FakeProviderAdmin::new("openai", events());
     provider.set_quota(ProviderQuota {
-        daily_used_percent: None,
-        paused_windows: Vec::new(),
-        upstream: None,
-        credits: None,
-        plan_type: None,
-        plan_type_display: None,
         observed_at: Some(Utc::now()),
-        refresh_token_expires_at: None,
         windows: vec![ProviderQuotaWindow {
             upstream: None,
             key: "primary".to_owned(),
@@ -2460,61 +2453,7 @@ async fn accounts_list_should_not_derive_rate_limited_from_provider_quota_view()
             provider_data: None,
         }],
         limit_reached: true,
-        provider_data: None,
-    });
-    let store = FakeAccountStore::new("openai", events());
-
-    let page = accounts_service(provider, store)
-        .await
-        .accounts()
-        .list(AccountListQuery {
-            page: 1,
-            page_size: gateway_admin::model::PageSize::new(20).expect("page size"),
-            provider_kind: None,
-            group_filter: None,
-            search: None,
-            status: None,
-            sort: None,
-        })
-        .await
-        .expect("account directory with display quota cooldown");
-
-    assert_eq!(
-        page.items.first().expect("account item").projection.status,
-        gateway_admin::model::accounts::AccountStatus::Normal,
-    );
-}
-
-#[tokio::test]
-async fn accounts_list_should_not_derive_exhaustion_from_provider_quota_view() {
-    let provider = FakeProviderAdmin::new("openai", events());
-    provider.set_quota(ProviderQuota {
-        daily_used_percent: None,
-        paused_windows: Vec::new(),
-        upstream: None,
-        credits: None,
-        plan_type: None,
-        plan_type_display: None,
-        observed_at: Some(Utc::now()),
-        refresh_token_expires_at: None,
-        windows: vec![ProviderQuotaWindow {
-            upstream: None,
-            key: "primary".to_owned(),
-            group: "shortTerm".to_owned(),
-            label: "5小时限额".to_owned(),
-            limit_id: None,
-            limit_name: None,
-            role: None,
-            local_usage_attribution: QuotaLocalUsageAttribution::AccountWide,
-            window_seconds: Some(5 * 60 * 60),
-            used_percent: Some(100.0),
-            reset_at: Some(Utc::now() + TimeDelta::hours(1)),
-            limit_reached: true,
-            local_usage: None,
-            provider_data: None,
-        }],
-        limit_reached: true,
-        provider_data: None,
+        ..empty_quota()
     });
     let store = FakeAccountStore::new("openai", events());
 
@@ -2533,8 +2472,10 @@ async fn accounts_list_should_not_derive_exhaustion_from_provider_quota_view() {
         .await
         .expect("account directory with display quota limit");
 
+    let item = page.items.first().expect("account item");
+    assert!(item.quota.limit_reached);
     assert_eq!(
-        page.items.first().expect("account item").projection.status,
+        item.projection.status,
         gateway_admin::model::accounts::AccountStatus::Normal,
     );
 }
@@ -2890,7 +2831,6 @@ async fn quota_forecast_keeps_cycle_totals_through_reset_jitter_and_restarts_aft
             .await
             .unwrap()
     };
-    // 回放 #759 的金额和百分比，历史与快照各自报告的到期时间偏移时仍应保留整段累计
     for offset in [0, 3, 6, 7, 17, -23] {
         quota.windows[0].reset_at = Some(reset + TimeDelta::seconds(offset));
         provider.set_quota(quota.clone());
@@ -3603,68 +3543,57 @@ async fn accounts_refresh_provider_failure_should_not_call_store_commit() {
 }
 
 #[tokio::test]
-async fn reset_credit_oauth_refresh_should_reuse_the_exact_consume_command() {
-    let events = events();
-    let provider = FakeProviderAdmin::new("openai", events.clone());
-    provider.fail_next(ProviderAdminErrorKind::CredentialRefreshRequired);
-    let store = FakeAccountStore::new("openai", events.clone());
-    let services = accounts_service(provider.clone(), store).await;
-    let redeem_request_id =
-        uuid::Uuid::parse_str("8fbf302d-11df-4bd5-82e4-08e4b3df7874").expect("UUID v4");
-    let command = ConsumeProviderResetCredit {
-        account_id: ProviderAccountId::new("acct_test").expect("account ID"),
-        credit_id: Some("credit_1".to_owned()),
-        redeem_request_id,
-    };
+async fn reset_credit_retries_the_same_command_after_oauth_refresh_with_or_without_quota() {
+    for (kind, quota_failure) in [
+        ("openai", None),
+        ("example", Some(ProviderAdminErrorKind::Unsupported)),
+    ] {
+        let events = events();
+        let provider = FakeProviderAdmin::new(kind, events.clone());
+        provider.fail_next(ProviderAdminErrorKind::CredentialRefreshRequired);
+        if let Some(failure) = quota_failure {
+            provider.fail_next_quota(failure);
+        }
+        let store = FakeAccountStore::new(kind, events.clone());
+        let services = accounts_service(provider.clone(), store).await;
+        let command = ConsumeProviderResetCredit {
+            account_id: ProviderAccountId::new("acct_test").unwrap(),
+            credit_id: Some("credit_1".into()),
+            redeem_request_id: uuid::Uuid::parse_str("8fbf302d-11df-4bd5-82e4-08e4b3df7874")
+                .unwrap(),
+        };
 
-    let result = services
-        .accounts()
-        .consume_reset_credit(&context("reset-credit-refresh"), command.clone())
-        .await
-        .expect("consume after OAuth refresh");
+        let result = services
+            .accounts()
+            .consume_reset_credit(&context("reset-credit-refresh"), command.clone())
+            .await
+            .expect("consume after OAuth refresh");
 
-    assert_eq!(result.code, "reset");
-    assert_eq!(provider.reset_credit_commands(), [command.clone(), command]);
-    assert!(recorded(&events).contains(&"provider.prepare_refresh"));
-    assert!(recorded(&events).contains(&"store.commit_refresh"));
+        assert_eq!(result.code, "reset", "{kind}");
+        assert_eq!(
+            provider.reset_credit_commands(),
+            [command.clone(), command],
+            "{kind}"
+        );
+        let events = recorded(&events);
+        assert!(events.contains(&"provider.prepare_refresh"));
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| **event == "store.commit_refresh")
+                .count(),
+            1,
+            "{kind}"
+        );
+    }
 }
 
 #[tokio::test]
-async fn reset_credit_refresh_without_quota_should_complete_with_the_same_command() {
-    let events = events();
-    let provider = FakeProviderAdmin::new("example", events.clone());
-    provider.fail_next(ProviderAdminErrorKind::CredentialRefreshRequired);
-    *provider.quota_failure.lock().unwrap() = Some(ProviderAdminErrorKind::Unsupported);
-    let store = FakeAccountStore::new("example", events.clone());
-    let services = accounts_service(provider.clone(), store).await;
-    let command = ConsumeProviderResetCredit {
-        account_id: ProviderAccountId::new("acct_test").unwrap(),
-        credit_id: Some("credit_1".into()),
-        redeem_request_id: uuid::Uuid::parse_str("dbabeb20-040e-4e9f-8615-0b7c81e79987").unwrap(),
-    };
-
-    let result = services
-        .accounts()
-        .consume_reset_credit(&context("reset-without-quota"), command.clone())
-        .await
-        .expect("缺少可选额度能力不能中断凭据刷新后的消费重试");
-
-    assert_eq!(result.code, "reset");
-    assert_eq!(provider.reset_credit_commands(), [command.clone(), command]);
-    assert_eq!(
-        recorded(&events)
-            .iter()
-            .filter(|event| **event == "store.commit_refresh")
-            .count(),
-        1
-    );
-}
-
-#[tokio::test]
-async fn accounts_quota_refresh_should_still_reject_an_unsupported_operation() {
+async fn explicit_quota_refresh_rejects_an_unsupported_provider_response() {
     let provider = FakeProviderAdmin::new("example", events());
-    *provider.quota_failure.lock().unwrap() = Some(ProviderAdminErrorKind::Unsupported);
-    let services = accounts_service(provider, FakeAccountStore::new("example", events())).await;
+    provider.fail_next_quota(ProviderAdminErrorKind::Unsupported);
+    let services =
+        accounts_service(provider.clone(), FakeAccountStore::new("example", events())).await;
 
     let error = services
         .accounts()
@@ -3673,6 +3602,7 @@ async fn accounts_quota_refresh_should_still_reject_an_unsupported_operation() {
         .expect_err("显式刷新不能被解释为空额度投影");
 
     assert_eq!(error.kind(), gateway_admin::model::AdminErrorKind::Invalid);
+    assert!(matches!(provider.quota_requests().as_slice(), [request] if request.refresh));
 }
 
 #[tokio::test]

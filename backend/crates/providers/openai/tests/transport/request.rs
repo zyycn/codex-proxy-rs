@@ -671,49 +671,27 @@ fn body_topline_alias_should_only_fill_an_absent_header_context() {
 }
 
 #[test]
-fn encoder_should_project_explicit_websocket_transport_without_touching_body() {
-    let payload = ProtocolPayload::json_object(
-        "openai",
-        Map::from_iter([
-            ("model".to_owned(), json!("client-model")),
-            ("input".to_owned(), json!("prompt")),
-        ]),
-    )
-    .expect("OpenAI payload")
-    .with_context(Map::from_iter([(
-        "use_websocket".to_owned(),
-        Value::Bool(true),
-    )]));
-    let request = GenerateRequest::from_protocol_payload(payload);
+fn encoder_projects_the_explicit_transport_without_adding_it_to_the_body() {
+    for use_websocket in [true, false] {
+        let payload = ProtocolPayload::json_object(
+            "openai",
+            Map::from_iter([
+                ("model".to_owned(), json!("client-model")),
+                ("input".to_owned(), json!("prompt")),
+            ]),
+        )
+        .expect("OpenAI payload")
+        .with_context(Map::from_iter([(
+            "use_websocket".to_owned(),
+            json!(use_websocket),
+        )]));
+        let request = GenerateRequest::from_protocol_payload(payload);
+        let encoded = encode_generate_request(&request, "gpt-test", None).expect("encode");
 
-    let encoded = encode_generate_request(&request, "gpt-test", None).expect("encode");
-
-    assert!(encoded.use_websocket);
-    assert!(!encoded.force_http_sse);
-    assert!(encoded.body().get("transport").is_none());
-}
-
-#[test]
-fn encoder_should_project_explicit_http_transport_without_touching_body() {
-    let payload = ProtocolPayload::json_object(
-        "openai",
-        Map::from_iter([
-            ("model".to_owned(), json!("client-model")),
-            ("input".to_owned(), json!("prompt")),
-        ]),
-    )
-    .expect("OpenAI payload")
-    .with_context(Map::from_iter([(
-        "use_websocket".to_owned(),
-        Value::Bool(false),
-    )]));
-    let request = GenerateRequest::from_protocol_payload(payload);
-
-    let encoded = encode_generate_request(&request, "gpt-test", None).expect("encode");
-
-    assert!(!encoded.use_websocket);
-    assert!(encoded.force_http_sse);
-    assert!(encoded.body().get("transport").is_none());
+        assert_eq!(encoded.use_websocket, use_websocket);
+        assert_eq!(encoded.force_http_sse, !use_websocket);
+        assert!(encoded.body().get("transport").is_none());
+    }
 }
 
 #[test]

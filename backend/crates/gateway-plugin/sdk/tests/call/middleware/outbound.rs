@@ -22,7 +22,12 @@ fn outbound_websocket_head_keeps_duplicate_header_bytes() {
 
 #[test]
 fn outbound_return_cannot_replace_host_metadata() {
-    let value = json!({"target":{"kind":"http","method":"POST","uri":"https://example.test/"},"headers":[],"metadata":{"account_id":"forged"}});
-    assert!(serde_json::from_value::<RequestHead>(value).is_err());
-    assert!(serde_json::from_value::<CallHead>(json!({"request":{},"metadata":{}})).is_err());
+    let mut request = json!({
+        "target":{"kind":"http","method":"POST","uri":"https://example.test/"},
+        "headers":[]
+    });
+    assert!(serde_json::from_value::<RequestHead>(request.clone()).is_ok());
+    assert!(serde_json::from_value::<CallHead>(json!({"request":request,"metadata":{}})).is_err());
+    request["metadata"] = json!({"account_id":"forged"});
+    assert!(serde_json::from_value::<RequestHead>(request).is_err());
 }

@@ -8,11 +8,11 @@ use gateway_core::account::CredentialState;
 use provider_xai::{
     AuthorizationCallback, FailClosedTokenVerifier, FailureClass, FormValue, GrokCredentialAdmin,
     GrokOAuthClient, GrokOAuthConfig, GrokOAuthImportCandidate, GrokOAuthImportMetadata,
-    GrokOAuthImportTokens, OAuthError, OAuthHttpRequest, OAuthHttpResponse, OAuthHttpTransport,
-    RedirectUriAllowlist, RefreshTokenGrant, SecretValue, TokenCandidate, TokenVerificationContext,
-    TokenVerifier, TransportFailure, TransportFailureKind, TransportFuture, VerificationEvidence,
-    VerificationFailure, VerificationFlow, VerificationFuture, VerificationMethod,
-    VerifiedGrokAccount,
+    GrokOAuthImportTokens, HttpMethod, OAuthError, OAuthHttpRequest, OAuthHttpResponse,
+    OAuthHttpTransport, RedirectUriAllowlist, RefreshTokenGrant, SecretValue, TokenCandidate,
+    TokenVerificationContext, TokenVerifier, TransportFailure, TransportFailureKind,
+    TransportFuture, VerificationEvidence, VerificationFailure, VerificationFlow,
+    VerificationFuture, VerificationMethod, VerifiedGrokAccount,
 };
 
 use crate::support::account_id;
@@ -75,7 +75,12 @@ async fn oauth_discovery_exchange_and_refresh_use_current_global_identity() {
     *policy.0.lock().unwrap() = selected("9.8.8");
     let grant = RefreshTokenGrant::new(SecretValue::new("refresh-test"));
     client.refresh(&discovery, &grant).await.unwrap();
-    for (request, version) in transport.requests().iter().zip(["9.8.7", "9.8.7", "9.8.8"]) {
+    for (request, (method, version)) in transport.requests().iter().zip([
+        (HttpMethod::Get, "9.8.7"),
+        (HttpMethod::Post, "9.8.7"),
+        (HttpMethod::Post, "9.8.8"),
+    ]) {
+        assert_eq!(request.method(), method);
         let header = |name| {
             request
                 .headers()

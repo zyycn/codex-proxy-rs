@@ -136,28 +136,6 @@ fn package_retains_the_exact_verified_archive_for_recovery() {
 }
 
 #[tokio::test]
-async fn validated_icon_is_exposed_from_the_digest_bound_archive() {
-    let bytes = package_with_icon("assets/icon.png", "image/png", png(2, 3));
-    let digest = hex::encode(Sha256::digest(&bytes));
-    let inspector = PackageInspector::new(PackageLimits::default(), "1.0.0".parse().unwrap());
-    let artifact = inspector
-        .inspect(bytes, Some(digest.clone()))
-        .await
-        .unwrap();
-    assert_eq!(
-        artifact.metadata.icon,
-        Some(PluginArtifactIcon::Path("assets/icon.png".into()))
-    );
-    let icon = inspector
-        .icon(artifact.archive, digest, PluginIconTheme::Dark)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(icon.content_type, "image/png");
-    assert!(!icon.body.is_empty());
-}
-
-#[tokio::test]
 async fn common_icon_formats_are_verified_and_returned_without_transcoding() {
     for (path, mime, bytes) in [
         ("assets/icon.PNG", "image/png", png(2, 3)),
@@ -197,6 +175,10 @@ async fn common_icon_formats_are_verified_and_returned_without_transcoding() {
             .inspect(archive, Some(digest.clone()))
             .await
             .unwrap_or_else(|error| panic!("{path}: {error:?}"));
+        assert_eq!(
+            artifact.metadata.icon,
+            Some(PluginArtifactIcon::Path(path.into()))
+        );
         for theme in [PluginIconTheme::Light, PluginIconTheme::Dark] {
             let icon = inspector
                 .icon(artifact.archive.clone(), digest.clone(), theme)

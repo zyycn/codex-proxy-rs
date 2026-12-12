@@ -393,7 +393,7 @@ async fn usage_error_facts_preserve_recovery_and_validate_saved_close_frames() {
             ),
             None,
         ),
-        (Some("legacy plain-text error".to_owned()), None),
+        (Some("plain-text error".to_owned()), None),
         (None, None),
     ] {
         sqlx::query(
@@ -477,7 +477,6 @@ async fn output_throughput_uses_official_response_duration_without_local_fallbac
         .expect("observability range");
     super::drain_analytics(&database.pool).await;
     let repository = observability_repository(&database.pool);
-    super::drain_analytics(&database.pool).await;
     let store = admin_observability_store(&database.pool);
     let admin_range = admin_observability::TimeRange::new(range.start, range.end).unwrap();
 
@@ -540,7 +539,6 @@ async fn output_throughput_uses_official_response_duration_without_local_fallbac
             record.upstream_response_ms,
             upstream.map(|value| value as u64)
         );
-        super::drain_analytics(&database.pool).await;
         let detail = repository
             .usage_record_detail("req_observe_success")
             .await
@@ -550,7 +548,6 @@ async fn output_throughput_uses_official_response_duration_without_local_fallbac
             record.upstream_response_ms
         );
 
-        super::drain_analytics(&database.pool).await;
         let summary = repository
             .usage_insights_observation(
                 range,
@@ -574,7 +571,6 @@ async fn output_throughput_uses_official_response_duration_without_local_fallbac
             expected.map(|v| v as f64),
         );
 
-        super::drain_analytics(&database.pool).await;
         let usage = store
             .usage_trend(
                 admin_range,
@@ -583,7 +579,6 @@ async fn output_throughput_uses_official_response_duration_without_local_fallbac
             )
             .await
             .expect("usage throughput trend");
-        super::drain_analytics(&database.pool).await;
         let dashboard = store
             .dashboard_trend(
                 admin_range,
@@ -635,7 +630,6 @@ async fn observability_preserves_and_filters_opaque_response_ids() {
     super::drain_analytics(&database.pool).await;
     let repository = observability_repository(&database.pool);
 
-    super::drain_analytics(&database.pool).await;
     let records = repository
         .list_usage_records(UsageRecordQuery {
             status: Default::default(),
@@ -651,7 +645,6 @@ async fn observability_preserves_and_filters_opaque_response_ids() {
         .expect("filter opaque response ID");
     assert_eq!(records.total, 1);
     assert_eq!(records.items[0].id, "req_observe_success");
-    super::drain_analytics(&database.pool).await;
     let detail = repository
         .usage_record_detail("req_observe_success")
         .await
@@ -784,7 +777,6 @@ async fn usage_list_and_diagnostics_preserve_account_snapshots_by_id() {
         assert_eq!(personal.provider_account_notes.as_deref(), None);
         assert_eq!(personal.provider_account_plan_type.as_deref(), Some("pro"));
         assert_eq!(team.provider_account_plan_type.as_deref(), Some("team"));
-        super::drain_analytics(&database.pool).await;
         let diagnostics = store
             .usage_diagnostics(
                 range,
@@ -817,7 +809,6 @@ async fn usage_list_and_diagnostics_preserve_account_snapshots_by_id() {
         assert_eq!(team.provider_account_notes.as_deref(), Some("团队工作区"));
     }
 
-    super::drain_analytics(&database.pool).await;
     let dashboard = store
         .dashboard_summary(
             admin_observability::DashboardQuery::new(
@@ -878,7 +869,6 @@ async fn usage_list_and_diagnostics_preserve_account_snapshots_by_id() {
         page.items[0].provider_account_plan_type.as_deref(),
         Some("team")
     );
-    super::drain_analytics(&database.pool).await;
     let diagnostics = store
         .usage_diagnostics(
             range,
@@ -1234,7 +1224,7 @@ async fn usage_and_error_search_match_key_names_instead_of_credentials() {
 
     super::drain_analytics(&database.pool).await;
     let repository = observability_repository(&database.pool);
-    for key in [plaintext_key.as_str(), "legacy-key+/123"] {
+    for key in [plaintext_key.as_str(), "custom-key+/123"] {
         sqlx::query("update client_api_keys set key = $1 where id = 'key_observe'")
             .bind(key)
             .execute(&database.pool)
@@ -1274,7 +1264,6 @@ async fn usage_and_error_search_match_key_names_instead_of_credentials() {
                     Some("Production_%专用")
                 );
             }
-            super::drain_analytics(&database.pool).await;
             let errors = repository
                 .list_ops_errors(OpsErrorQuery {
                     range,
@@ -1326,7 +1315,6 @@ async fn usage_and_error_search_match_key_names_instead_of_credentials() {
             page.items[0].client_api_key_name.as_deref(),
             Some("Production_%专用")
         );
-        super::drain_analytics(&database.pool).await;
         let errors = repository
             .list_ops_errors(OpsErrorQuery {
                 range,
@@ -1667,7 +1655,6 @@ async fn recovered_continuation_failure_should_be_visible_in_ops_but_hidden_from
     super::drain_analytics(&database.pool).await;
     let repository = observability_repository(&database.pool);
 
-    super::drain_analytics(&database.pool).await;
     let overview = repository
         .usage_insights_observation(
             range,
@@ -1685,7 +1672,6 @@ async fn recovered_continuation_failure_should_be_visible_in_ops_but_hidden_from
     assert_eq!(overview.providers[0].request_count, 2);
     assert_eq!(overview.providers[0].failure_count, 0);
 
-    super::drain_analytics(&database.pool).await;
     let diagnostics = repository
         .usage_diagnostics(
             range,
@@ -1699,7 +1685,6 @@ async fn recovered_continuation_failure_should_be_visible_in_ops_but_hidden_from
     assert_eq!(diagnostics[0].request_count, 2);
     assert_eq!(diagnostics[0].failure_count, 0);
 
-    super::drain_analytics(&database.pool).await;
     let errors = repository
         .list_ops_errors(OpsErrorQuery {
             range,
@@ -1772,7 +1757,6 @@ async fn dashboard_account_metrics_should_partition_account_statuses() {
     let range = ObservabilityRange::new(now - TimeDelta::hours(1), now + TimeDelta::hours(1))
         .expect("dashboard range");
 
-    super::drain_analytics(&database.pool).await;
     let metrics = repository
         .dashboard_summary(
             admin_observability::DashboardQuery::new(
@@ -1790,23 +1774,16 @@ async fn dashboard_account_metrics_should_partition_account_statuses() {
         .provider_accounts;
 
     assert_eq!(
-        (
-            metrics.total,
-            metrics.normal,
-            metrics.quota_exhausted,
-            metrics.rate_limited,
-            metrics.disabled,
-            metrics.error,
-        ),
-        (6, 2, 1, 0, 1, 2),
-    );
-    assert_eq!(
-        metrics.total,
-        metrics.normal
-            + metrics.quota_exhausted
-            + metrics.rate_limited
-            + metrics.disabled
-            + metrics.error
+        metrics,
+        admin_observability::AccountPoolMetrics {
+            total: 6,
+            normal: 2,
+            rate_limited: 0,
+            quota_paused: 0,
+            quota_exhausted: 1,
+            disabled: 1,
+            error: 2,
+        }
     );
     database.close().await;
 }
@@ -1857,31 +1834,24 @@ async fn dashboard_account_metrics_with_cooldowns_should_only_reclassify_eligibl
     .execute(&database.pool)
     .await
     .expect("seed cooldown account metric states");
-    let cooldowns = DashboardRuntime {
-        snapshot: AccountRuntimeSnapshot {
-            cooldown: [
-                "acct_metrics_active_cooling",
-                "acct_metrics_cooling",
-                "acct_metrics_expired",
-                "acct_metrics_unknown",
-                "acct_metrics_stale_cooldown",
-            ]
-            .map(|id| {
-                (
-                    id.to_owned(),
-                    (SystemTime::now() + Duration::from_secs(60)).into(),
-                )
-            })
-            .into(),
-            ..Default::default()
-        },
+    let snapshot = AccountRuntimeSnapshot {
+        cooldown: [
+            "acct_metrics_active_cooling",
+            "acct_metrics_cooling",
+            "acct_metrics_expired",
+            "acct_metrics_unknown",
+            "acct_metrics_stale_cooldown",
+        ]
+        .map(|id| {
+            (
+                id.to_owned(),
+                (SystemTime::now() + Duration::from_secs(60)).into(),
+            )
+        })
+        .into(),
         ..Default::default()
     };
-    let repository = PgObservabilityRepository::new(
-        database.pool.clone(),
-        Some(Arc::new(cooldowns)),
-        observability_query_budget(),
-    );
+    let repository = dashboard_repository_with_snapshot(&database.pool, snapshot);
     let range = ObservabilityRange::new(now - TimeDelta::hours(1), now + TimeDelta::hours(1))
         .expect("dashboard range");
 
@@ -1903,25 +1873,32 @@ async fn dashboard_account_metrics_with_cooldowns_should_only_reclassify_eligibl
         .provider_accounts;
 
     assert_eq!(
-        (
-            metrics.total,
-            metrics.normal,
-            metrics.rate_limited,
-            metrics.quota_exhausted,
-            metrics.disabled,
-            metrics.error,
-        ),
-        (9, 1, 2, 3, 1, 2),
-    );
-    assert_eq!(
-        metrics.total,
-        metrics.normal
-            + metrics.rate_limited
-            + metrics.quota_exhausted
-            + metrics.disabled
-            + metrics.error
+        metrics,
+        admin_observability::AccountPoolMetrics {
+            total: 9,
+            normal: 1,
+            rate_limited: 2,
+            quota_paused: 0,
+            quota_exhausted: 3,
+            disabled: 1,
+            error: 2,
+        }
     );
     database.close().await;
+}
+
+pub(super) fn dashboard_repository_with_snapshot(
+    pool: &PgPool,
+    snapshot: AccountRuntimeSnapshot,
+) -> PgObservabilityRepository {
+    PgObservabilityRepository::new(
+        pool.clone(),
+        Some(Arc::new(DashboardRuntime {
+            snapshot,
+            ..Default::default()
+        })),
+        observability_query_budget(),
+    )
 }
 
 #[derive(Default)]
@@ -1988,8 +1965,6 @@ async fn calculated_usage_billing_facts_keep_only_completed_calculated_costs() {
     super::drain_analytics(&database.pool).await;
     let repository = observability_repository(&database.pool);
 
-    super::drain_analytics(&database.pool).await;
-    super::drain_analytics(&database.pool).await;
     let observation = repository
         .usage_insights_observation(
             range,
@@ -2006,9 +1981,7 @@ async fn calculated_usage_billing_facts_keep_only_completed_calculated_costs() {
         .collect::<Vec<_>>();
     assert_eq!(costs.len(), 1);
     assert_eq!(costs[0].as_str(), "1.25");
-    super::drain_analytics(&database.pool).await;
     let store = admin_observability_store(&database.pool);
-    super::drain_analytics(&database.pool).await;
     let observation = store
         .usage_insights_observation(
             admin_observability::TimeRange::new(range.start, range.end).unwrap(),
@@ -2047,7 +2020,6 @@ async fn admin_observability_adapter_preserves_utc_queries_metrics_costs_and_det
     super::drain_analytics(&database.pool).await;
     let store = admin_observability_store(&database.pool);
 
-    super::drain_analytics(&database.pool).await;
     let dashboard = store
         .dashboard_summary(
             admin_observability::DashboardQuery::new(
@@ -2113,7 +2085,6 @@ async fn admin_observability_adapter_preserves_utc_queries_metrics_costs_and_det
         "1.25",
     );
 
-    super::drain_analytics(&database.pool).await;
     let dashboard_trend = store
         .dashboard_trend(range, admin_observability::Granularity::FifteenMinutes)
         .await
@@ -2141,7 +2112,6 @@ async fn admin_observability_adapter_preserves_utc_queries_metrics_costs_and_det
         "Dashboard 趋势不应触发未展示的成本聚合",
     );
 
-    super::drain_analytics(&database.pool).await;
     let trend = store
         .usage_trend(
             range,
@@ -2171,7 +2141,6 @@ async fn admin_observability_adapter_preserves_utc_queries_metrics_costs_and_det
         "1.25",
     );
 
-    super::drain_analytics(&database.pool).await;
     let first_page = store
         .list_usage_records(admin_observability::UsageQuery {
             status: Default::default(),
@@ -2191,7 +2160,6 @@ async fn admin_observability_adapter_preserves_utc_queries_metrics_costs_and_det
         Some("priority")
     );
 
-    super::drain_analytics(&database.pool).await;
     let deep_page = store
         .list_usage_records(admin_observability::UsageQuery {
             status: Default::default(),
@@ -2207,7 +2175,6 @@ async fn admin_observability_adapter_preserves_utc_queries_metrics_costs_and_det
     assert_eq!(deep_page.total, 1);
     assert!(deep_page.items.is_empty());
 
-    super::drain_analytics(&database.pool).await;
     let filtered = store
         .list_usage_records(admin_observability::UsageQuery {
             status: Default::default(),
@@ -2239,7 +2206,6 @@ async fn admin_observability_adapter_preserves_utc_queries_metrics_costs_and_det
     assert_eq!(filtered.items[0].id, "req_observe_success");
     assert_eq!(filtered.items[0].service_tier.as_deref(), Some("priority"));
 
-    super::drain_analytics(&database.pool).await;
     let other_outcome = store
         .list_usage_records(admin_observability::UsageQuery {
             status: Default::default(),
@@ -2259,7 +2225,6 @@ async fn admin_observability_adapter_preserves_utc_queries_metrics_costs_and_det
     assert_eq!(other_outcome.total, 0);
     assert!(other_outcome.items.is_empty());
 
-    super::drain_analytics(&database.pool).await;
     let detail = store
         .usage_record_detail("req_observe_success")
         .await
@@ -2299,7 +2264,6 @@ async fn admin_observability_adapter_preserves_utc_queries_metrics_costs_and_det
             .is_ok()
     );
 
-    super::drain_analytics(&database.pool).await;
     let overview = store
         .usage_insights_observation(
             range,
@@ -2314,7 +2278,6 @@ async fn admin_observability_adapter_preserves_utc_queries_metrics_costs_and_det
     assert_eq!(overview.providers[0].provider_kind, "openai");
     assert_eq!(overview.attempts.costs[0].amount.as_str(), "1.25");
 
-    super::drain_analytics(&database.pool).await;
     let diagnostics = store
         .usage_diagnostics(
             range,
@@ -2334,7 +2297,6 @@ async fn admin_observability_adapter_preserves_utc_queries_metrics_costs_and_det
     assert_eq!(diagnostics[0].cost_coverage.provider_reported_count, 1);
     assert_eq!(diagnostics[0].costs[0].amount.as_str(), "1.25");
 
-    super::drain_analytics(&database.pool).await;
     let errors = store
         .list_ops_errors(admin_observability::OpsErrorQuery {
             range,
@@ -2356,7 +2318,6 @@ async fn admin_observability_adapter_preserves_utc_queries_metrics_costs_and_det
     assert_eq!(errors.total, 2);
     assert!(errors.items.iter().all(|item| item.occurred_at <= now));
 
-    super::drain_analytics(&database.pool).await;
     let deep_errors = store
         .list_ops_errors(admin_observability::OpsErrorQuery {
             range,
@@ -2397,7 +2358,6 @@ async fn admin_observability_adapter_preserves_utc_queries_metrics_costs_and_det
             ..admin_observability::OpsErrorFilter::default()
         },
     ] {
-        super::drain_analytics(&database.pool).await;
         let page = store
             .list_ops_errors(admin_observability::OpsErrorQuery {
                 range,
@@ -2436,7 +2396,6 @@ async fn dashboard_summary_totals_include_history_outside_selected_range() {
     super::drain_analytics(&database.pool).await;
     let repository = observability_repository(&database.pool);
 
-    super::drain_analytics(&database.pool).await;
     let dashboard = repository
         .dashboard_summary(
             admin_observability::DashboardQuery::new(
@@ -2461,7 +2420,6 @@ async fn dashboard_summary_totals_include_history_outside_selected_range() {
     );
     assert!(dashboard.account_usage.is_empty());
 
-    super::drain_analytics(&database.pool).await;
     let explicit_account_usage = repository
         .provider_account_usage(
             ProviderAccountUsageQuery::for_accounts(range, vec!["acct_observe".to_owned()])
@@ -2562,7 +2520,6 @@ async fn observability_queries_preserve_request_account_cost_and_diagnostic_fact
     super::drain_analytics(&database.pool).await;
     let repository = observability_repository(&database.pool);
 
-    super::drain_analytics(&database.pool).await;
     let dashboard = repository
         .dashboard_summary(
             admin_observability::DashboardQuery::new(
@@ -2703,7 +2660,6 @@ async fn observability_queries_preserve_request_account_cost_and_diagnostic_fact
         1
     );
 
-    super::drain_analytics(&database.pool).await;
     let account_usage = repository
         .provider_account_usage(
             ProviderAccountUsageQuery::for_accounts(range, vec!["acct_observe".to_owned()])
@@ -2739,7 +2695,6 @@ async fn observability_queries_preserve_request_account_cost_and_diagnostic_fact
         (Some(31), Some(9), 1, 0, 1, 0)
     );
 
-    super::drain_analytics(&database.pool).await;
     let usage_page = repository
         .list_usage_records(UsageRecordQuery {
             status: Default::default(),
@@ -2771,7 +2726,6 @@ async fn observability_queries_preserve_request_account_cost_and_diagnostic_fact
         (Some("priority"), Some("oauth"), Some(31), Some(9))
     );
 
-    super::drain_analytics(&database.pool).await;
     let successful_detail = repository
         .usage_record_detail("req_observe_success")
         .await
@@ -2792,7 +2746,6 @@ async fn observability_queries_preserve_request_account_cost_and_diagnostic_fact
             .is_ok()
     );
 
-    super::drain_analytics(&database.pool).await;
     let overview = repository
         .usage_insights_observation(
             range,
@@ -2817,7 +2770,6 @@ async fn observability_queries_preserve_request_account_cost_and_diagnostic_fact
         (3, 4, 1, 120),
     );
 
-    super::drain_analytics(&database.pool).await;
     let succeeded = repository
         .usage_insights_observation(
             range,
@@ -2846,7 +2798,6 @@ async fn observability_queries_preserve_request_account_cost_and_diagnostic_fact
         Some(900.0),
     );
 
-    super::drain_analytics(&database.pool).await;
     let diagnostics = repository
         .usage_diagnostics(
             range,
@@ -2869,7 +2820,6 @@ async fn observability_queries_preserve_request_account_cost_and_diagnostic_fact
     assert_eq!(diagnostics[0].retry_count, 1);
     assert_eq!(diagnostics[0].costs[0].amount.as_str(), "1.25");
 
-    super::drain_analytics(&database.pool).await;
     let errors = repository
         .list_ops_errors(OpsErrorQuery {
             range,
@@ -3138,7 +3088,6 @@ async fn calendar_trends_share_exact_day_boundaries_for_requests_costs_and_empty
                 .unwrap();
         super::drain_analytics(&database.pool).await;
         let store = admin_observability_store(&database.pool).with_timezone(timezone);
-        super::drain_analytics(&database.pool).await;
         let points = store
             .usage_trend(
                 range,
@@ -3160,7 +3109,6 @@ async fn calendar_trends_share_exact_day_boundaries_for_requests_costs_and_empty
             assert_eq!(point.bucket_start, boundary, "{name}");
             boundary = timezone.days_after(boundary, 1).unwrap();
         }
-        super::drain_analytics(&database.pool).await;
         let facts = store
             .usage_insights_observation(
                 range,
@@ -3260,7 +3208,6 @@ async fn account_hourly_buckets_use_utc_hours_independently_of_calendar_metrics(
             metrics_count,
             "{name} {end}"
         );
-        super::drain_analytics(&database.pool).await;
         let accounts = observability_repository(&database.pool)
             .provider_account_usage(
                 ProviderAccountUsageQuery::for_accounts(
@@ -3512,7 +3459,6 @@ async fn observability_store_executes_caller_selection_without_replacing_policy(
     query.recent_request_limit = 1;
     query.recent_request_filter = UsageFilter::default();
     query.granularity = Granularity::Hour;
-    super::drain_analytics(&database.pool).await;
     let dashboard = store.dashboard_summary(query.clone(), now).await.unwrap();
     assert_eq!(dashboard.account_usage.len(), 1);
     assert_eq!(dashboard.recent_requests.len(), 1);
@@ -3524,7 +3470,6 @@ async fn observability_store_executes_caller_selection_without_replacing_policy(
             .all(|point| point.granularity == Granularity::Hour)
     );
     query.recent_request_filter.request_id = Some("req_observe_calculated".to_owned());
-    super::drain_analytics(&database.pool).await;
     let selected = store.dashboard_summary(query.clone(), now).await.unwrap();
     assert_eq!(selected.recent_requests.len(), 1);
     assert_eq!(selected.recent_requests[0].id, "req_observe_calculated");
@@ -3542,12 +3487,10 @@ async fn observability_store_executes_caller_selection_without_replacing_policy(
             .is_empty()
     );
     for granularity in [Granularity::Hour, Granularity::Day] {
-        super::drain_analytics(&database.pool).await;
         let trend = store
             .usage_trend(range, UsageFilter::default(), granularity)
             .await
             .unwrap();
-        super::drain_analytics(&database.pool).await;
         let facts = store
             .usage_insights_observation(range, UsageFilter::default(), granularity, true)
             .await
@@ -3566,7 +3509,6 @@ async fn observability_store_executes_caller_selection_without_replacing_policy(
                     && point.metrics.request_count > 0)
         );
     }
-    super::drain_analytics(&database.pool).await;
     let diagnostics = store
         .usage_diagnostics(
             range,

@@ -203,7 +203,7 @@ impl CallbackHandler for Callbacks {
     }
 }
 
-async fn session<C>(callbacks: Arc<C>) -> (tempfile::TempDir, Arc<RpcSession>)
+pub(super) async fn session<C>(callbacks: Arc<C>) -> (tempfile::TempDir, Arc<RpcSession>)
 where
     C: CallbackHandler + 'static,
 {
@@ -754,23 +754,6 @@ async fn waiting_for_send_order_consumes_the_original_call_deadline() {
             .await
             .is_ok()
     );
-    session.shutdown(Duration::from_secs(1)).await;
-}
-
-#[tokio::test]
-async fn callback_reaches_host_without_permission_declarations() {
-    let callbacks = Arc::new(Callbacks::default());
-    let (_cache, session) = session(Arc::clone(&callbacks)).await;
-    let reply = session
-        .call(
-            "callback_method",
-            session.context(Stage::Management, Duration::from_secs(2)),
-            json!({"method":"host.http.do"}),
-            vec![],
-        )
-        .await;
-    assert!(reply.is_ok());
-    assert_eq!(callbacks.called.load(Ordering::Relaxed), 1);
     session.shutdown(Duration::from_secs(1)).await;
 }
 

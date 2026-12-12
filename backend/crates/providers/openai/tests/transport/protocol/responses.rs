@@ -1,79 +1,19 @@
 //! 验证 Responses 语义输出信号、传输要求与流式错误解析
 
-use gateway_protocol::openai::sse::parse_sse_events;
 use provider_openai::transport::protocol::responses::{
     CodexResponsesRequest, PreviousResponseScope, ResponsesSseFailure, TransportRequirement,
     response_event_signals, transport_requirement,
 };
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::super::codex_request;
-
-fn response_body_has_semantic_output(body_bytes: &[u8]) -> bool {
-    let body = String::from_utf8_lossy(body_bytes);
-    let lf_end = body.rfind("\n\n").map(|index| index + 2);
-    let crlf_end = body.rfind("\r\n\r\n").map(|index| index + 4);
-    let Some(end) = lf_end.into_iter().chain(crlf_end).max() else {
-        return false;
-    };
-    let Ok(events) = parse_sse_events(&body[..end]) else {
-        return false;
-    };
-    events.iter().any(|event| {
-        let Ok(value) = serde_json::from_str::<Value>(&event.data) else {
-            return false;
-        };
-        let event_type = event.event.as_deref().or_else(|| {
-            value
-                .get("type")
-                .and_then(Value::as_str)
-                .filter(|value| !value.trim().is_empty())
-        });
-        response_event_signals(event_type, &value).semantic_output
-    })
-}
-
-#[test]
-fn semantic_output_should_detect_a_text_delta() {
-    let body = b"event: response.output_text.delta\ndata: {\"delta\":\"hello\"}\n\n";
-
-    assert!(response_body_has_semantic_output(body));
-}
-
-#[test]
-fn semantic_output_should_detect_a_reasoning_delta() {
-    let body = b"event: response.reasoning_text.delta\ndata: {\"delta\":\"thinking\"}\n\n";
-
-    assert!(response_body_has_semantic_output(body));
-}
-
-#[test]
-fn semantic_output_should_detect_function_arguments() {
-    let body =
-        b"event: response.function_call_arguments.delta\ndata: {\"delta\":\"{\\\"q\\\":1}\"}\n\n";
-
-    assert!(response_body_has_semantic_output(body));
-}
-
-#[test]
-fn semantic_output_should_use_the_json_type_when_the_event_field_is_absent() {
-    let body = b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n";
-
-    assert!(response_body_has_semantic_output(body));
-}
-
-#[test]
-fn semantic_output_should_ignore_response_created() {
-    let body =
-        b"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{}}\n\n";
-
-    assert!(!response_body_has_semantic_output(body));
-}
 
 #[test]
 fn semantic_output_should_ignore_structural_empty_and_terminal_frames() {
     for value in [
         json!({"type": "response.created", "response": {}}),
+        json!({"type": "response.metadata"}),
+        json!({"type": "codex.rate_limits"}),
         json!({"type": "response.in_progress", "response": {}}),
         json!({"type": "response.output_item.added", "item": {"type": "message", "content": []}}),
         json!({"type": "response.content_part.added", "part": {"type": "output_text", "text": ""}}),
@@ -106,39 +46,39 @@ fn response_signals_should_count_text_inside_a_completed_output_item() {
 }
 
 #[test]
-fn response_signals_should_classify_reasoning_as_semantic_output() {
-    let signals = response_event_signals(
-        Some("response.reasoning_text.delta"),
-        &json!({"delta": "thinking"}),
-    );
-
-    assert!(signals.semantic_output);
-    assert!(signals.reasoning_output);
-    assert!(!signals.text_output);
-}
-
-#[test]
-fn response_signals_should_classify_refusal_as_visible_text() {
-    let signals = response_event_signals(
-        Some("response.refusal.delta"),
-        &json!({"delta": "I cannot help with that"}),
-    );
-
-    assert!(signals.semantic_output);
-    assert!(signals.text_output);
-    assert!(!signals.reasoning_output);
-}
-
-#[test]
-fn response_signals_should_count_a_future_nonempty_delta_without_a_name_table_entry() {
-    let signals = response_event_signals(
-        Some("response.future_tool_payload.delta"),
-        &json!({"delta": {"chunk": 1}}),
-    );
-
-    assert!(signals.semantic_output);
-    assert!(!signals.text_output);
-    assert!(!signals.reasoning_output);
+fn nonempty_deltas_distinguish_visible_text_reasoning_and_tool_output() {
+    for (event, delta, text, reasoning) in [
+        ("response.output_text.delta", json!("hello"), true, false),
+        (
+            "response.refusal.delta",
+            json!("I cannot help with that"),
+            true,
+            false,
+        ),
+        (
+            "response.reasoning_text.delta",
+            json!("thinking"),
+            false,
+            true,
+        ),
+        (
+            "response.function_call_arguments.delta",
+            json!("{\"q\":1}"),
+            false,
+            false,
+        ),
+        (
+            "response.future_tool_payload.delta",
+            json!({"chunk": 1}),
+            false,
+            false,
+        ),
+    ] {
+        let signals = response_event_signals(Some(event), &json!({"delta": delta}));
+        assert!(signals.semantic_output, "{event}");
+        assert_eq!(signals.text_output, text, "{event}");
+        assert_eq!(signals.reasoning_output, reasoning, "{event}");
+    }
 }
 
 #[test]
@@ -162,25 +102,6 @@ fn response_signals_should_count_a_hosted_tool_execution_phase() {
 }
 
 #[test]
-fn semantic_output_should_ignore_metadata_and_rate_limit_events() {
-    let body = concat!(
-        "event: response.metadata\n",
-        "data: {\"type\":\"response.metadata\"}\n\n",
-        "event: codex.rate_limits\n",
-        "data: {\"type\":\"codex.rate_limits\"}\n\n",
-    );
-
-    assert!(!response_body_has_semantic_output(body.as_bytes()));
-}
-
-#[test]
-fn semantic_output_should_ignore_an_empty_delta() {
-    let body = b"event: response.output_text.delta\ndata: {\"delta\":\"\"}\n\n";
-
-    assert!(!response_body_has_semantic_output(body));
-}
-
-#[test]
 fn structured_failure_should_preserve_empty_opaque_fields() {
     let failure = ResponsesSseFailure::from_event(
         "response.failed",
@@ -194,25 +115,6 @@ fn structured_failure_should_preserve_empty_opaque_fields() {
     assert_eq!(failure.message, "");
     assert_eq!(failure.upstream_code.as_deref(), Some(""));
     assert_eq!(failure.upstream_type.as_deref(), Some(""));
-}
-
-#[test]
-fn semantic_output_should_ignore_the_done_control_frame() {
-    assert!(!response_body_has_semantic_output(b"data: [DONE]\n\n"));
-}
-
-#[test]
-fn semantic_output_should_ignore_an_incomplete_frame() {
-    let body = b"event: response.output_text.delta\ndata: {\"delta\":\"hello\"}";
-
-    assert!(!response_body_has_semantic_output(body));
-}
-
-#[test]
-fn semantic_output_should_accept_crlf_frame_boundaries() {
-    let body = b"event: response.output_text.delta\r\ndata: {\"delta\":\"hello\"}\r\n\r\n";
-
-    assert!(response_body_has_semantic_output(body));
 }
 
 #[test]

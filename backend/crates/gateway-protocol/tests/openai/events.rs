@@ -317,23 +317,27 @@ fn extract_sse_usage_should_ignore_non_json_control_events() {
 }
 
 #[test]
-fn retry_after_should_read_structured_response_delay() {
-    let body = json!({
-        "response": {"error": {"resets_in_seconds": 45}}
-    })
-    .to_string();
-
-    assert_eq!(retry_after_seconds_from_body(&body), Some(45));
-}
-
-#[test]
-fn retry_after_should_read_string_reset_delay() {
-    let body = json!({
-        "error": {"type": "usage_limit_reached", "resets_in_seconds": "46"}
-    })
-    .to_string();
-
-    assert_eq!(retry_after_seconds_from_body(&body), Some(46));
+fn retry_after_reads_structured_delays_from_nested_errors() {
+    for (body, expected) in [
+        (
+            json!({"response": {"error": {"resets_in_seconds": 45}}}),
+            45,
+        ),
+        (
+            json!({"error": {"type": "usage_limit_reached", "resets_in_seconds": "46"}}),
+            46,
+        ),
+        (
+            json!({"type": "error", "error": {"retry_after_seconds": "19"}}),
+            19,
+        ),
+    ] {
+        assert_eq!(
+            retry_after_seconds_from_body(&body.to_string()),
+            Some(expected),
+            "{body}"
+        );
+    }
 }
 
 #[test]
@@ -366,17 +370,6 @@ fn retry_after_should_ignore_elapsed_reset_timestamps_and_keep_later_advice() {
 }
 
 #[test]
-fn retry_after_should_read_nested_error_delay() {
-    let body = json!({
-        "type": "error",
-        "error": {"retry_after_seconds": "19"}
-    })
-    .to_string();
-
-    assert_eq!(retry_after_seconds_from_body(&body), Some(19));
-}
-
-#[test]
 fn retry_after_should_ignore_header_arrays() {
     let body = json!({
         "type": "error",
@@ -388,46 +381,33 @@ fn retry_after_should_ignore_header_arrays() {
 }
 
 #[test]
-fn retry_after_should_round_fractional_seconds_up() {
-    let body = json!({
-        "response": {
-            "error": {
-                "code": "rate_limit_exceeded",
-                "message": "Rate limit reached. Please try again in 11.054s."
-            }
-        }
-    })
-    .to_string();
-
-    assert_eq!(retry_after_seconds_from_body(&body), Some(12));
-}
-
-#[test]
-fn retry_after_should_round_milliseconds_up_to_one_second() {
-    let body = json!({
-        "error": {
-            "code": "rate_limit_exceeded",
-            "message": "Rate limit reached. Please try again in 28ms."
-        }
-    })
-    .to_string();
-
-    assert_eq!(retry_after_seconds_from_body(&body), Some(1));
-}
-
-#[test]
-fn retry_after_should_not_infer_retry_from_unrelated_error_message() {
-    let body = json!({
-        "response": {
-            "error": {
-                "code": "upstream_transient_error",
-                "message": "Try again in 35 seconds."
-            }
-        }
-    })
-    .to_string();
-
-    assert_eq!(retry_after_seconds_from_body(&body), None);
+fn retry_after_rounds_up_message_delays_only_for_rate_limits() {
+    for (body, expected) in [
+        (
+            json!({"response":{"error":{
+                "code":"rate_limit_exceeded", "message":"Rate limit reached. Please try again in 11.054s."
+            }}}),
+            Some(12),
+        ),
+        (
+            json!({"error":{
+                "code":"rate_limit_exceeded", "message":"Rate limit reached. Please try again in 28ms."
+            }}),
+            Some(1),
+        ),
+        (
+            json!({"response":{"error":{
+                "code":"upstream_transient_error", "message":"Try again in 35 seconds."
+            }}}),
+            None,
+        ),
+    ] {
+        assert_eq!(
+            retry_after_seconds_from_body(&body.to_string()),
+            expected,
+            "{body}"
+        );
+    }
 }
 
 #[test]

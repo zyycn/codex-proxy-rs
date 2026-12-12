@@ -17,15 +17,19 @@ use wiremock::{
     matchers::{header, method, path, query_param},
 };
 
+fn cloud_code_client(origin: &url::Url) -> CloudCodeClient {
+    let profile = profile::default_profile(
+        &ReleaseService::new(crate::support::profile::cache(), std::env::temp_dir()).unwrap(),
+    );
+    CloudCodeClient::new(origin, None, &profile).unwrap()
+}
+
 #[tokio::test]
 async fn oauth_refresh_and_native_generate_preserve_grant_profile_and_wire_payload() {
     let server = MockServer::start().await;
     let (origin, access_token) = refreshed_credential(&server).await;
-    let profile = profile::default_profile(
-        &ReleaseService::new(crate::support::profile::cache(), std::env::temp_dir()).unwrap(),
-    );
     let user_agent = "antigravity/hub/2.37.0 (aidev_client; os_type=darwin; arch=arm64)";
-    let client = CloudCodeClient::new(&origin, None, &profile).unwrap();
+    let client = cloud_code_client(&origin);
     let post = |p| {
         Mock::given(method("POST"))
             .and(path(p))
@@ -172,10 +176,7 @@ async fn oauth_refresh_and_native_generate_preserve_grant_profile_and_wire_paylo
 #[tokio::test]
 async fn streamed_text_is_projected_once_across_native_frames() {
     let server = MockServer::start().await;
-    let profile = profile::default_profile(
-        &ReleaseService::new(crate::support::profile::cache(), std::env::temp_dir()).unwrap(),
-    );
-    let client = CloudCodeClient::new(&server.uri().parse().unwrap(), None, &profile).unwrap();
+    let client = cloud_code_client(&server.uri().parse().unwrap());
     let frames = [
         json!({"candidates":[{"content":{"parts":[{"text":""}]}}]}),
         json!({"responseId":"r","candidates":[{"content":{"parts":[{"text":"hidden","thought":true}]}}]}),
@@ -249,38 +250,13 @@ async fn streamed_text_is_projected_once_across_native_frames() {
 }
 
 #[tokio::test]
-async fn incomplete_native_stream_and_redirect_are_rejected() {
+async fn generation_rejects_redirects_before_forwarding_credentials() {
     let server = MockServer::start().await;
-    let profile = profile::default_profile(
-        &ReleaseService::new(crate::support::profile::cache(), std::env::temp_dir()).unwrap(),
-    );
-    let client = CloudCodeClient::new(&server.uri().parse().unwrap(), None, &profile).unwrap();
-    Mock::given(path("/v1internal:streamGenerateContent")).respond_with(ResponseTemplate::new(200).set_body_raw("data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"partial\"}]}}]}}\n\n","text/event-stream")).mount(&server).await;
-    let res = client
-        .generate("p", "m", "fixture", b"{}", true.into(), &[])
-        .await
-        .unwrap();
-    let result = transport::events(
-        res,
-        transport::ResponseContext {
-            stream: true,
-            model: UpstreamModelId::new("m").unwrap(),
-            deadline: Deadline::default(),
-            cancel: CancellationToken::new(),
-            token: "fixture".into(),
-            pricing: None,
-            started_at: std::time::Instant::now(),
-        },
-    )
-    .try_collect::<Vec<_>>()
-    .await;
-    assert_eq!(
-        result.unwrap_err().kind(),
-        gateway_core::error::ProviderErrorKind::Protocol
-    );
+    let client = cloud_code_client(&server.uri().parse().unwrap());
     let other = MockServer::start().await;
     Mock::given(path("/v1internal:generateContent"))
         .respond_with(ResponseTemplate::new(307).insert_header("Location", other.uri()))
+        .expect(1)
         .mount(&server)
         .await;
     assert!(
@@ -293,45 +269,60 @@ async fn incomplete_native_stream_and_redirect_are_rejected() {
 }
 
 #[tokio::test]
-async fn incomplete_stream_never_emits_a_calculated_cost() {
+async fn incomplete_stream_fails_without_charging_even_with_usage() {
     let server = MockServer::start().await;
-    let frame = json!({"response":{
-        "candidates":[{"content":{"parts":[{"text":"partial"}]}}],
-        "usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":20}
-    }});
-    Mock::given(method("GET"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_raw(format!("data: {frame}\n\n"), "text/event-stream"),
+    let client = cloud_code_client(&server.uri().parse().unwrap());
+    for has_usage in [false, true] {
+        let mut frame = json!({"response":{
+            "candidates":[{"content":{"parts":[{"text":"partial"}]}}]
+        }});
+        if has_usage {
+            frame["response"]["usageMetadata"] =
+                json!({"promptTokenCount":100,"candidatesTokenCount":20});
+        }
+        Mock::given(method("POST"))
+            .and(path("/v1internal:streamGenerateContent"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_raw(format!("data: {frame}\n\n"), "text/event-stream"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let response = client
+            .generate("p", "fixture-model", "fixture", b"{}", true.into(), &[])
+            .await
+            .unwrap();
+        let mut events = transport::events(
+            response,
+            transport::ResponseContext {
+                stream: true,
+                model: UpstreamModelId::new("fixture-model").unwrap(),
+                deadline: Deadline::default(),
+                cancel: CancellationToken::new(),
+                token: "fixture".into(),
+                pricing: Some(crate::billing_tests::pricing()),
+                started_at: std::time::Instant::now(),
+            },
         )
-        .mount(&server)
+        .collect::<Vec<_>>()
         .await;
-    let response = reqwest::get(server.uri()).await.unwrap();
-    let events = transport::events(
-        response,
-        transport::ResponseContext {
-            stream: true,
-            model: UpstreamModelId::new("fixture-model").unwrap(),
-            deadline: Deadline::default(),
-            cancel: CancellationToken::new(),
-            token: "fixture".into(),
-            pricing: Some(crate::billing_tests::pricing()),
-            started_at: std::time::Instant::now(),
-        },
-    )
-    .collect::<Vec<_>>()
-    .await;
-    assert_eq!(
-        events.last().unwrap().as_ref().unwrap_err().kind(),
-        gateway_core::error::ProviderErrorKind::Protocol
-    );
-    assert!(
-        !events
-            .iter()
-            .filter_map(|event| event.as_ref().ok())
-            .flat_map(|event| event.canonical_facts())
-            .any(|fact| matches!(fact, GatewayEvent::CalculatedCost(_)))
-    );
+        assert_eq!(
+            events.pop().unwrap().unwrap_err().kind(),
+            gateway_core::error::ProviderErrorKind::Protocol,
+            "has_usage={has_usage}"
+        );
+        assert!(
+            !events
+                .iter()
+                .map(|event| event.as_ref().expect("stream event before EOF"))
+                .flat_map(|event| event.canonical_facts())
+                .any(|fact| matches!(fact, GatewayEvent::CalculatedCost(_))),
+            "has_usage={has_usage}"
+        );
+        server.verify().await;
+        server.reset().await;
+    }
 }
 
 async fn compressed_response(status: u16, body: &[u8], media: &str) -> ResponseTemplate {
@@ -353,10 +344,7 @@ async fn compressed_response(status: u16, body: &[u8], media: &str) -> ResponseT
 async fn compressed_control_responses_keep_errors_and_decoded_size_limits() {
     use gateway_core::error::ProviderErrorKind;
     let server = MockServer::start().await;
-    let profile = profile::default_profile(
-        &ReleaseService::new(crate::support::profile::cache(), std::env::temp_dir()).unwrap(),
-    );
-    let client = CloudCodeClient::new(&server.uri().parse().unwrap(), None, &profile).unwrap();
+    let client = cloud_code_client(&server.uri().parse().unwrap());
     Mock::given(path("/v1internal:loadCodeAssist"))
         .respond_with(
             compressed_response(

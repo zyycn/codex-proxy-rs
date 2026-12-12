@@ -152,22 +152,19 @@ async fn slow_background_catalog_is_bounded_and_does_not_block_capability_reads(
 }
 
 #[tokio::test]
-async fn issue_666_same_plan_special_model_remains_visible_and_routes_only_to_its_source_after_restart()
- {
+async fn same_plan_accounts_route_an_exclusive_model_only_to_its_source_across_restarts() {
+    let exclusive = "source-only-model";
     let server = MockServer::start().await;
     let store = Arc::new(MemoryAccountStore::default());
     let source = "acct_provider_contract";
     let other = "acct_scope_new";
-    for (id, models) in [
-        (source, vec!["common", "special-666"]),
-        (other, vec!["common"]),
-    ] {
+    for (id, models) in [(source, vec!["common", exclusive]), (other, vec!["common"])] {
         create_account(&store, id).await;
         Mock::given(method("GET")).and(path("/codex/models")).and(header("chatgpt-account-id",format!("chatgpt-{id}")))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"models":models.iter().map(|id|json!({"slug":id,"display_name":id})).collect::<Vec<_>>()})))
             .expect(1).mount(&server).await;
     }
-    // 调度本来优先选 B，只有 A 自己的目录能授权特殊模型
+    // 同套餐的高权重账号也必须受自身模型目录约束
     store.set_scheduling(
         other,
         None,
@@ -203,11 +200,11 @@ async fn issue_666_same_plan_special_model_remains_visible_and_routes_only_to_it
                 .await
                 .unwrap()
                 .iter()
-                .any(|m| m.model.as_str() == "special-666")
+                .any(|m| m.model.as_str() == exclusive)
         );
         let sources = catalog.cached().unwrap().unwrap();
         assert_eq!(
-            sources.model_catalog_accounts()["special-666"],
+            sources.model_catalog_accounts()[exclusive],
             std::collections::BTreeSet::from([gateway_core::account::ProviderAccountId::new(
                 source
             )
@@ -216,7 +213,7 @@ async fn issue_666_same_plan_special_model_remains_visible_and_routes_only_to_it
         let op = Operation::Generate(GenerateRequest::from_protocol_payload(
             ProtocolPayload::json_object(
                 "openai",
-                json!({"model":"special-666","input":"hello"})
+                json!({"model":exclusive,"input":"hello"})
                     .as_object()
                     .unwrap()
                     .clone(),
@@ -226,8 +223,8 @@ async fn issue_666_same_plan_special_model_remains_visible_and_routes_only_to_it
         ));
         let mut stream = provider
             .execute(
-                planned_request_for_model("openai", op, "special-666"),
-                context("req_issue_666", CancellationToken::new()),
+                planned_request_for_model("openai", op, exclusive),
+                context("req_exclusive_model", CancellationToken::new()),
             )
             .await
             .unwrap();

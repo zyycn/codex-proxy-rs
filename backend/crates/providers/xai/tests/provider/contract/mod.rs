@@ -1681,36 +1681,40 @@ async fn unavailable_unauthorized_recovery_records_temporary_credential_feedback
 }
 
 #[tokio::test]
-async fn explicit_http_429_marks_provider_error_replay_safe() {
-    let error = mapped_transport_error(
-        GrokInferenceTransportError::new(
-            GrokInferenceTransportErrorKind::RateLimited,
-            UpstreamSendState::Sent,
+async fn explicit_http_rejections_preserve_error_kind_status_and_replay_policy() {
+    use GrokInferenceTransportErrorKind as Transport;
+
+    for (status, kind, expected, replay) in [
+        (408, Transport::Timeout, ProviderErrorKind::Timeout, false),
+        (
+            429,
+            Transport::RateLimited,
+            ProviderErrorKind::RateLimited,
+            true,
+        ),
+        (
+            429,
+            Transport::QuotaExhausted,
+            ProviderErrorKind::QuotaExhausted,
+            true,
+        ),
+        (
+            500,
+            Transport::Unavailable,
+            ProviderErrorKind::Unavailable,
+            true,
+        ),
+    ] {
+        let error = mapped_transport_error(
+            GrokInferenceTransportError::new(kind, UpstreamSendState::Sent).with_status(status),
+            false,
         )
-        .with_status(429),
-        false,
-    )
-    .await;
+        .await;
 
-    assert_eq!(error.upstream_status(), Some(429));
-    assert!(error.replay_is_safe());
-}
-
-#[tokio::test]
-async fn explicit_quota_http_429_marks_provider_error_replay_safe() {
-    let error = mapped_transport_error(
-        GrokInferenceTransportError::new(
-            GrokInferenceTransportErrorKind::QuotaExhausted,
-            UpstreamSendState::Sent,
-        )
-        .with_status(429),
-        false,
-    )
-    .await;
-
-    assert_eq!(error.kind(), ProviderErrorKind::QuotaExhausted);
-    assert_eq!(error.upstream_status(), Some(429));
-    assert!(error.replay_is_safe());
+        assert_eq!(error.kind(), expected, "{kind:?}");
+        assert_eq!(error.upstream_status(), Some(status), "{kind:?}");
+        assert_eq!(error.replay_is_safe(), replay, "{kind:?}");
+    }
 }
 
 #[tokio::test]
@@ -1939,22 +1943,6 @@ async fn transport_error_should_preserve_client_visible_upstream_detail() {
 }
 
 #[tokio::test]
-async fn explicit_http_408_does_not_mark_provider_error_replay_safe() {
-    let error = mapped_transport_error(
-        GrokInferenceTransportError::new(
-            GrokInferenceTransportErrorKind::Timeout,
-            UpstreamSendState::Sent,
-        )
-        .with_status(408),
-        false,
-    )
-    .await;
-
-    assert_eq!(error.kind(), ProviderErrorKind::Timeout);
-    assert!(!error.replay_is_safe());
-}
-
-#[tokio::test]
 async fn generic_http_403_cools_account_and_allows_next_account_replay() {
     let selector = StubSelector::success();
     let transport = StubInferenceTransport::error(
@@ -1982,22 +1970,6 @@ async fn generic_http_403_cools_account_and_allows_next_account_replay() {
         selector.feedback.lock().expect("feedback").as_slice(),
         &[GrokCredentialFailure::AccessDenied]
     );
-}
-
-#[tokio::test]
-async fn generic_http_500_allows_next_account_replay() {
-    let error = mapped_transport_error(
-        GrokInferenceTransportError::new(
-            GrokInferenceTransportErrorKind::Unavailable,
-            UpstreamSendState::Sent,
-        )
-        .with_status(500),
-        false,
-    )
-    .await;
-
-    assert_eq!(error.kind(), ProviderErrorKind::Unavailable);
-    assert!(error.replay_is_safe());
 }
 
 #[tokio::test]
@@ -2795,30 +2767,6 @@ async fn provider_keeps_server_reasoning_default_when_catalog_does_not_declare_o
 }
 
 #[tokio::test]
-async fn missing_catalog_tool_metadata_keeps_build_tools_routable() {
-    let provider = provider_with_catalog_transport(
-        StubSelector::success(),
-        StubInferenceTransport::success(),
-        StubRecovery::new(GrokCredentialRecoveryOutcome::Unavailable),
-        Arc::new(CatalogWithoutFeatureMetadataTransport),
-    )
-    .await;
-    let capabilities = provider
-        .query_model_capabilities()
-        .await
-        .expect("capabilities");
-    assert!(
-        capabilities[0]
-            .capabilities()
-            .match_requirements(
-                &gateway_core::operation::CapabilityRequirements::new(OperationKind::Generate,)
-                    .require(Feature::Tools)
-            )
-            .is_some()
-    );
-}
-
-#[tokio::test]
 async fn missing_catalog_feature_metadata_keeps_build_responses_routable() {
     let provider = provider_with_catalog_transport(
         StubSelector::success(),
@@ -2832,16 +2780,21 @@ async fn missing_catalog_feature_metadata_keeps_build_responses_routable() {
         .await
         .expect("capabilities");
 
-    assert!(
-        capabilities[0]
-            .capabilities()
-            .match_requirements(
-                &gateway_core::operation::CapabilityRequirements::new(OperationKind::Generate)
-                    .require(Feature::Vision)
-                    .require(Feature::JsonSchema)
-            )
-            .is_some()
-    );
+    let generate = gateway_core::operation::CapabilityRequirements::new(OperationKind::Generate);
+    for requirements in [
+        generate.clone().require(Feature::Tools),
+        generate
+            .require(Feature::Vision)
+            .require(Feature::JsonSchema),
+    ] {
+        assert!(
+            capabilities[0]
+                .capabilities()
+                .match_requirements(&requirements)
+                .is_some(),
+            "{requirements:?}"
+        );
+    }
 }
 
 #[tokio::test]

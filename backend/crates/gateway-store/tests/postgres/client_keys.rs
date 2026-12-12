@@ -520,24 +520,6 @@ async fn duplicate_custom_keys_conflict_atomically_without_extra_audits() {
     database.close().await;
 }
 
-#[test]
-fn generated_client_key_format_remains_valid() {
-    let key = NewClientApiKey {
-        validity: Default::default(),
-        peer_sharing: Default::default(),
-        request_profile_overrides: Default::default(),
-        budget: Default::default(),
-        id: "key-1".to_owned(),
-        name: "default".to_owned(),
-        label: None,
-        group_ids: Vec::new(),
-        key: format!("sk_{}", "a".repeat(43)),
-        max_concurrency: 0,
-        requests_per_minute: 0,
-    };
-    assert!(key.validate().is_ok());
-}
-
 #[tokio::test]
 async fn client_key_names_are_checked_atomically_on_create_and_rename() {
     use gateway_admin::{
@@ -641,7 +623,7 @@ async fn client_key_search_matches_names_and_labels_but_never_credential_values(
     let generated = format!("sk_{}", "K".repeat(43));
     for (id, name, key) in [
         ("key_generated", "Production", generated.as_str()),
-        ("key_custom", r"生产_%专用\测试", "legacy-token+/123"),
+        ("key_custom", r"生产_%专用\测试", "custom-token+/123"),
     ] {
         sqlx::query(
             "insert into client_api_keys (id, name, label, key, created_at, updated_at)
@@ -670,8 +652,8 @@ async fn client_key_search_matches_names_and_labels_but_never_credential_values(
         ("label", 2),
         (generated.as_str(), 0),
         (&generated[..10], 0),
-        ("legacy-token+/123", 0),
-        ("legacy-", 0),
+        ("custom-token+/123", 0),
+        ("custom-", 0),
     ] {
         let page = repository
             .list_client_api_keys(ClientApiKeyListQuery {
@@ -1101,8 +1083,7 @@ async fn dedicated_reveal_returns_plaintext_without_debug_exposure() {
 }
 
 #[test]
-fn client_key_debug_redacts_plaintext() {
-    let secret = format!("sk_{}", "s".repeat(43));
+fn new_client_key_accepts_generated_format_and_redacts_plaintext() {
     let key = NewClientApiKey {
         validity: Default::default(),
         peer_sharing: Default::default(),
@@ -1112,11 +1093,12 @@ fn client_key_debug_redacts_plaintext() {
         name: "default".to_owned(),
         label: None,
         group_ids: Vec::new(),
-        key: secret.clone(),
+        key: format!("sk_{}", "s".repeat(43)),
         max_concurrency: 0,
         requests_per_minute: 0,
     };
-    assert!(!format!("{key:?}").contains(&secret));
+    key.validate().expect("generated client key");
+    assert!(!format!("{key:?}").contains(&key.key));
 }
 
 #[tokio::test]

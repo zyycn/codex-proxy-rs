@@ -104,34 +104,28 @@ async fn connection_update_retains_secret_and_rejects_stale_revision() {
 #[tokio::test]
 async fn invalid_connections_fail_before_any_network_request() {
     let (server, credentials, _) = fixture().await;
-    for base in [
-        "ftp://host/v1beta",
-        "https://user:pass@host/v1beta",
-        "https://host/v1beta?key=bad",
-        "https://host/v1beta#fragment",
-        "https://host/\nv1beta",
+    for (field, invalid) in [
+        ("base_url", "ftp://host/v1beta"),
+        ("base_url", "https://user:pass@host/v1beta"),
+        ("base_url", "https://host/v1beta?key=bad"),
+        ("base_url", "https://host/v1beta#fragment"),
+        ("base_url", "https://host/\nv1beta"),
+        ("api_key", ""),
+        ("api_key", "contains space"),
+        ("api_key", "line\nbreak"),
     ] {
+        let mut input = json!({
+            "authentication_kind":"api_key", "base_url":server.uri(), "api_key":"fixture-key"
+        });
+        input[field] = json!(invalid);
         assert_eq!(
             credentials
-                .prepare_import(import(document(json!({
-                    "authentication_kind":"api_key","base_url":base,"api_key":"fixture-key"
-                }))))
+                .prepare_import(import(document(input)))
                 .await
                 .unwrap_err()
                 .kind(),
-            ProviderAdminErrorKind::Invalid
-        );
-    }
-    for key in ["", "contains space", "line\nbreak"] {
-        assert_eq!(
-            credentials
-                .prepare_import(import(document(json!({
-                    "authentication_kind":"api_key","base_url":server.uri(),"api_key":key
-                }))))
-                .await
-                .unwrap_err()
-                .kind(),
-            ProviderAdminErrorKind::Invalid
+            ProviderAdminErrorKind::Invalid,
+            "{field}"
         );
     }
     assert!(server.received_requests().await.unwrap().is_empty());

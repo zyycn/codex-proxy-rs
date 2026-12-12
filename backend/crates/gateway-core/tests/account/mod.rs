@@ -586,43 +586,29 @@ fn smart_selector_should_report_a_schedulable_preferred_account_hit() {
 }
 
 #[test]
-fn smart_selector_should_keep_preferred_account_despite_failure_signals() {
-    let mut fallback = candidate("acct_fallback", 0, Some(100));
-    fallback.signals.failure_rate_basis_points = Some(0);
-    fallback.signals.first_output_latency_ms = Some(100);
-    let mut preferred = candidate("acct_preferred", 0, Some(100));
-    preferred.signals.failure_rate_basis_points = Some(10_000);
-    preferred.signals.first_output_latency_ms = Some(100);
-    let preferred_id = preferred.account.id().clone();
-    let mut selection = context(RotationStrategy::Smart);
-    selection.preferred_account = Some(preferred_id);
-    let candidates = vec![fallback, preferred];
+fn smart_selector_keeps_a_schedulable_preferred_account_despite_health_signals() {
+    for (failure_rate, latency_ms) in [(10_000, 100), (0, 120_000)] {
+        let mut fallback = candidate("acct_fallback", 0, Some(100));
+        fallback.signals.failure_rate_basis_points = Some(0);
+        fallback.signals.first_output_latency_ms = Some(100);
+        let mut preferred = candidate("acct_preferred", 0, Some(100));
+        preferred.signals.failure_rate_basis_points = Some(failure_rate);
+        preferred.signals.first_output_latency_ms = Some(latency_ms);
+        let mut selection = context(RotationStrategy::Smart);
+        selection.preferred_account = Some(preferred.account.id().clone());
+        let candidates = [fallback, preferred];
 
-    let selected = AccountSelector
-        .select(&candidates, &selection)
-        .expect("preferred candidate available");
+        let selected = AccountSelector
+            .select(&candidates, &selection)
+            .expect("preferred candidate available");
 
-    assert_eq!(selected.candidate().account.id().as_str(), "acct_preferred");
-}
-
-#[test]
-fn smart_selector_should_keep_preferred_account_despite_latency_signals() {
-    let mut fallback = candidate("acct_fallback", 0, Some(100));
-    fallback.signals.failure_rate_basis_points = Some(0);
-    fallback.signals.first_output_latency_ms = Some(100);
-    let mut preferred = candidate("acct_preferred", 0, Some(100));
-    preferred.signals.failure_rate_basis_points = Some(0);
-    preferred.signals.first_output_latency_ms = Some(120_000);
-    let preferred_id = preferred.account.id().clone();
-    let mut selection = context(RotationStrategy::Smart);
-    selection.preferred_account = Some(preferred_id);
-    let candidates = vec![fallback, preferred];
-
-    let selected = AccountSelector
-        .select(&candidates, &selection)
-        .expect("preferred candidate available");
-
-    assert_eq!(selected.candidate().account.id().as_str(), "acct_preferred");
+        assert_eq!(
+            selected.candidate().account.id().as_str(),
+            "acct_preferred",
+            "failure rate {failure_rate}, latency {latency_ms}ms"
+        );
+        assert_eq!(selected.preferred(), PreferredAccountSelection::Hit);
+    }
 }
 
 #[test]
@@ -841,28 +827,22 @@ fn sticky_selector_should_fall_back_when_requested_account_is_excluded() {
 }
 
 #[test]
-fn round_robin_selector_should_be_stable_for_unsorted_candidates() {
-    let candidates = vec![
-        candidate("acct_second", 0, None),
+fn round_robin_selector_applies_the_frozen_cursor_in_stable_account_order() {
+    let mut candidates = [
         candidate("acct_first", 0, None),
+        candidate("acct_second", 0, None),
     ];
-    let mut context = context(RotationStrategy::RoundRobin);
-    context.round_robin_cursor = 0;
-    let first = AccountSelector
-        .select(&candidates, &context)
-        .expect("first candidate available");
-    context.round_robin_cursor = 1;
-    let second = AccountSelector
-        .select(&candidates, &context)
-        .expect("second candidate available");
-
-    assert_eq!(
-        (
-            first.candidate().account.id().as_str(),
-            second.candidate().account.id().as_str(),
-        ),
-        ("acct_first", "acct_second")
-    );
+    let mut selection = context(RotationStrategy::RoundRobin);
+    for _ in 0..2 {
+        for (cursor, expected) in [(0, "acct_first"), (1, "acct_second")] {
+            selection.round_robin_cursor = cursor;
+            let selected = AccountSelector
+                .select(&candidates, &selection)
+                .expect("candidate available");
+            assert_eq!(selected.candidate().account.id().as_str(), expected);
+        }
+        candidates.reverse();
+    }
 }
 
 #[test]
@@ -935,21 +915,6 @@ fn sticky_selector_without_request_binding_should_reuse_latest_account() {
         .expect("sticky candidate available");
 
     assert_eq!(selected.candidate().account.id().as_str(), "acct_latest");
-}
-
-#[test]
-fn round_robin_selector_should_use_frozen_cursor() {
-    let candidates = vec![
-        candidate("acct_first", 0, None),
-        candidate("acct_second", 0, None),
-    ];
-    let mut context = context(RotationStrategy::RoundRobin);
-    context.round_robin_cursor = 1;
-    let selected = AccountSelector
-        .select(&candidates, &context)
-        .expect("candidate available");
-
-    assert_eq!(selected.candidate().account.id().as_str(), "acct_second");
 }
 
 #[test]

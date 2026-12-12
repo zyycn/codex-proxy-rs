@@ -938,81 +938,44 @@ async fn update_should_reject_cross_major_target_before_fetching_release() {
 }
 
 #[tokio::test]
-async fn update_should_fail_when_release_checksum_is_missing() {
-    let server = MockServer::start().await;
-    let fixture = Fixture::new();
-    fixture
-        .mount_release(
-            &server,
-            TARGET_VERSION,
-            ArchiveKind::Safe,
-            ChecksumKind::Missing,
-        )
-        .await;
+async fn update_preserves_the_installed_binary_when_checksums_are_missing_or_mismatched() {
+    for (checksum, reason) in [
+        (ChecksumKind::Missing, "checksums.txt"),
+        (ChecksumKind::Mismatch, "更新包校验失败"),
+    ] {
+        let server = MockServer::start().await;
+        let fixture = Fixture::new();
+        fixture
+            .mount_release(&server, TARGET_VERSION, ArchiveKind::Safe, checksum)
+            .await;
 
-    assert_eq!(
-        complete_update(&fixture.service(&server), TARGET_VERSION)
-            .await
-            .operation
-            .status,
-        SystemOperationStatus::Failed,
-    );
+        let status = complete_update(&fixture.service(&server), TARGET_VERSION).await;
+        assert_eq!(status.operation.status, SystemOperationStatus::Failed);
+        assert!(
+            status.operation.error.as_deref().unwrap().contains(reason),
+            "{status:?}"
+        );
+        assert_eq!(fs::read(fixture.executable()).unwrap(), b"old-binary");
+    }
 }
 
 #[tokio::test]
-async fn update_should_fail_when_release_checksum_mismatches() {
-    let server = MockServer::start().await;
-    let fixture = Fixture::new();
-    fixture
-        .mount_release(
-            &server,
-            TARGET_VERSION,
-            ArchiveKind::Safe,
-            ChecksumKind::Mismatch,
-        )
-        .await;
+async fn update_requires_an_https_archive_on_a_trusted_release_host() {
+    for (url, reason) in [
+        ("http://github.com/archive", "HTTPS"),
+        ("https://evil.example/archive", "受信任的发行站点"),
+    ] {
+        let server = MockServer::start().await;
+        let fixture = Fixture::new();
+        fixture.mount_custom_release(&server, url, None).await;
 
-    assert_eq!(
-        complete_update(&fixture.service(&server), TARGET_VERSION)
-            .await
-            .operation
-            .status,
-        SystemOperationStatus::Failed,
-    );
-}
-
-#[tokio::test]
-async fn update_should_reject_insecure_release_archive() {
-    let server = MockServer::start().await;
-    let fixture = Fixture::new();
-    fixture
-        .mount_custom_release(&server, "http://github.com/archive", None)
-        .await;
-
-    assert_eq!(
-        complete_update(&fixture.service(&server), TARGET_VERSION)
-            .await
-            .operation
-            .status,
-        SystemOperationStatus::Failed,
-    );
-}
-
-#[tokio::test]
-async fn update_should_reject_release_archive_from_untrusted_host() {
-    let server = MockServer::start().await;
-    let fixture = Fixture::new();
-    fixture
-        .mount_custom_release(&server, "https://evil.example/archive", None)
-        .await;
-
-    assert_eq!(
-        complete_update(&fixture.service(&server), TARGET_VERSION)
-            .await
-            .operation
-            .status,
-        SystemOperationStatus::Failed,
-    );
+        let status = complete_update(&fixture.service(&server), TARGET_VERSION).await;
+        assert_eq!(status.operation.status, SystemOperationStatus::Failed);
+        assert!(
+            status.operation.error.as_deref().unwrap().contains(reason),
+            "{status:?}"
+        );
+    }
 }
 
 #[tokio::test]

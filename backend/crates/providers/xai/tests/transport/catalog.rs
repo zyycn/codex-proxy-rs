@@ -489,41 +489,31 @@ fn reasoning_menu_preserves_known_options_and_explicit_defaults() {
 }
 
 #[test]
-fn context_window_choices_supply_default_when_scalar_is_missing() {
-    let snapshot = parse_grok_model_catalog(
-        br#"{"object":"list","data":[{"model":"grok-4.7","context_windows":[500000,256000]}]}"#,
-        None,
-    )
-    .expect("window choices");
-    assert_eq!(
-        snapshot.models()[0]
-            .limits()
-            .context_window_tokens()
-            .map(std::num::NonZeroU64::get),
-        Some(500000)
-    );
-}
-
-#[test]
-fn context_window_choices_keep_scalar_default_and_publish_largest_supported_window() {
-    for (scalar, windows, maximum) in [
-        (256000, vec![500000, 256000], 500000),
-        (1000000, vec![256000, 500000], 1000000),
+fn context_windows_use_the_scalar_or_first_choice_and_publish_the_maximum() {
+    for (scalar, choices, default, maximum) in [
+        (None, [256_000, 500_000], 256_000, 500_000),
+        (Some(256_000), [500_000, 256_000], 256_000, 500_000),
+        (Some(1_000_000), [256_000, 500_000], 1_000_000, 1_000_000),
     ] {
-        let body = serde_json::to_vec(&serde_json::json!({"object":"list","data":[{"model":"grok-4.7","context_window":scalar,"context_windows":windows}]})).expect("fixture");
+        let mut entry = serde_json::json!({"model":"grok-4.7","context_windows":choices});
+        if let Some(scalar) = scalar {
+            entry["context_window"] = serde_json::json!(scalar);
+        }
+        let body =
+            serde_json::to_vec(&serde_json::json!({"object":"list","data":[entry]})).unwrap();
         let snapshot = parse_grok_model_catalog(&body, None).expect("window choices");
         let limits = snapshot.models()[0].limits();
         assert_eq!(
-            limits
-                .context_window_tokens()
-                .map(std::num::NonZeroU64::get),
-            Some(scalar)
-        );
-        assert_eq!(
-            limits
-                .max_context_window_tokens()
-                .map(std::num::NonZeroU64::get),
-            Some(maximum)
+            (
+                limits
+                    .context_window_tokens()
+                    .map(std::num::NonZeroU64::get),
+                limits
+                    .max_context_window_tokens()
+                    .map(std::num::NonZeroU64::get)
+            ),
+            (Some(default), Some(maximum)),
+            "{entry}"
         );
     }
 }
@@ -558,29 +548,30 @@ fn current_proxy_requires_the_explicit_request_model() {
 }
 
 #[test]
-fn official_responses_backend_should_be_native_without_redundant_supported_flag() {
-    let snapshot = parse_grok_model_catalog(
-        br#"{"object":"list","data":[{"id":"grok-responses","api_backend":"responses","model":"grok-responses"}]}"#,
-        None,
-    )
-    .expect("Responses backend is explicit capability evidence");
+fn responses_capability_depends_on_backend_and_api_availability() {
+    use GrokCatalogCapabilityEvidence::{DeclaredNative, DeclaredUnsupported};
 
-    assert_eq!(
-        snapshot.models()[0].capabilities().responses_api(),
-        GrokCatalogCapabilityEvidence::DeclaredNative
-    );
-}
-
-#[test]
-fn explicit_api_disable_and_non_responses_backend_should_remain_unsupported() {
-    for body in [
-        br#"{"object":"list","data":[{"id":"grok-disabled","api_backend":"responses","supported_in_api":false,"model":"grok-disabled"}]}"#.as_slice(),
-        br#"{"object":"list","data":[{"id":"grok-chat","api_backend":"chat_completions","supported_in_api":true,"model":"grok-chat"}]}"#.as_slice(),
+    for (entry, expected) in [
+        (
+            serde_json::json!({"model":"grok-responses","api_backend":"responses"}),
+            DeclaredNative,
+        ),
+        (
+            serde_json::json!({"model":"grok-disabled","api_backend":"responses","supported_in_api":false}),
+            DeclaredUnsupported,
+        ),
+        (
+            serde_json::json!({"model":"grok-chat","api_backend":"chat_completions","supported_in_api":true}),
+            DeclaredUnsupported,
+        ),
     ] {
-        let snapshot = parse_grok_model_catalog(body, None).expect("valid unsupported entry");
+        let body =
+            serde_json::to_vec(&serde_json::json!({"object":"list","data":[entry]})).unwrap();
+        let snapshot = parse_grok_model_catalog(&body, None).expect("backend declaration");
         assert_eq!(
             snapshot.models()[0].capabilities().responses_api(),
-            GrokCatalogCapabilityEvidence::DeclaredUnsupported
+            expected,
+            "{entry}"
         );
     }
 }

@@ -28,8 +28,4 @@ fn scheduling_state_preserves_provider_neutral_signals() {
         Some(125)
     );
     assert_eq!(state.round_robin_cursor(), 9);
-    assert_eq!(
-        CredentialRevision::new(1).expect("positive revision").get(),
-        1
-    );
 }

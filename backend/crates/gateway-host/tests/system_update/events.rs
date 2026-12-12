@@ -89,21 +89,7 @@ async fn update_events_should_close_after_terminal_update_log() {
 }
 
 #[tokio::test]
-async fn update_events_should_open_authenticated_sse_stream() {
-    let fixture = Fixture::new();
-    let mut config = fixture.config("https://api.github.com/repos");
-    config.build_type = "source".to_owned();
-    let service = ProcessSystemOperations::new(CancellationToken::new(), config);
-    let mut stream = service.update_events();
-    let _ = service
-        .perform_test_update(Some(TARGET_VERSION.to_owned()))
-        .await;
-
-    assert!(stream.next().await.is_some());
-}
-
-#[tokio::test]
-async fn update_events_should_preserve_complete_release_stage_sequence() {
+async fn update_events_report_release_stages_and_download_progress() {
     let server = MockServer::start().await;
     let fixture = Fixture::new();
     fixture
@@ -123,11 +109,11 @@ async fn update_events_should_preserve_complete_release_stage_sequence() {
             .status,
         SystemOperationStatus::Succeeded
     );
+    let events = events.collect::<Vec<_>>().await;
     let steps = events
-        .map(|event| event.step.expect("release update step"))
-        .collect::<Vec<_>>()
-        .await;
-
+        .iter()
+        .map(|event| event.step.as_deref().expect("release update step"))
+        .collect::<Vec<_>>();
     assert_eq!(
         steps,
         [
@@ -151,38 +137,11 @@ async fn update_events_should_preserve_complete_release_stage_sequence() {
             "done",
         ]
     );
-}
-
-#[tokio::test]
-async fn update_events_should_report_download_bytes_and_percent() {
-    let server = MockServer::start().await;
-    let fixture = Fixture::new();
-    fixture
-        .mount_release(
-            &server,
-            TARGET_VERSION,
-            ArchiveKind::Safe,
-            ChecksumKind::Valid,
-        )
-        .await;
-    let service = fixture.service(&server);
-    let events = service.update_events();
-    assert_eq!(
-        complete_update(&service, TARGET_VERSION)
-            .await
-            .operation
-            .status,
-        SystemOperationStatus::Succeeded
-    );
-    let progress = events
-        .filter_map(
-            |event| async move { event.progress_percent.map(|value| (value, event.message)) },
-        )
-        .collect::<Vec<_>>()
-        .await;
-
-    assert!(progress.iter().any(|(percent, message)| {
-        *percent == 100 && message.starts_with("已下载 ") && message.ends_with(" (100%)")
+    assert!(events.iter().any(|event| {
+        event.step.as_deref() == Some("download")
+            && event.progress_percent == Some(100)
+            && event.message.starts_with("已下载 ")
+            && event.message.ends_with(" (100%)")
     }));
 }
 

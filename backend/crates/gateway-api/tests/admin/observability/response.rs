@@ -1749,7 +1749,7 @@ async fn usage_card_routes_return_only_the_selected_metric_and_validate_options(
 }
 
 #[tokio::test]
-async fn observability_queries_reject_group_filters_and_analytics_search() {
+async fn observability_routes_reject_unknown_fields_and_unsupported_detail_filters() {
     use crate::admin::{AdminTestFixture, AdminTestState};
     use axum::{
         body::Body,
@@ -1761,19 +1761,14 @@ async fn observability_queries_reject_group_filters_and_analytics_search() {
     fixture.auth.insert_session("valid-session");
     let router = observability::router::<AdminTestState>().with_state(fixture.state());
     for (path, parameter) in [
-        ("/api/admin/usage/records", "routingGroupRefs=group-a"),
-        ("/api/admin/operations/errors", "routingGroupRefs=group-a"),
-        (
-            "/api/admin/usage/records/summary",
-            "routingGroupRefs=group-a",
-        ),
-        (
-            "/api/admin/usage/insights/overview",
-            "routingGroupRefs=group-a",
-        ),
+        ("/api/admin/dashboard/summary", "unknownField=true"),
+        ("/api/admin/usage/records", "unknownField=true"),
+        ("/api/admin/operations/errors", "unknownField=true"),
+        ("/api/admin/usage/records/summary", "unknownField=true"),
+        ("/api/admin/usage/insights/overview", "unknownField=true"),
         (
             "/api/admin/usage/insights/diagnostics",
-            "routingGroupRefs=group-a",
+            "dimension=account&unknownField=true",
         ),
         ("/api/admin/usage/records/summary", "search=request-prefix"),
         ("/api/admin/usage/records/summary", "errorOrigin=proxy"),

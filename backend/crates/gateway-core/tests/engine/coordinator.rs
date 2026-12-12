@@ -3126,133 +3126,56 @@ fn required_account_disables_account_retry_after_stream_creation() {
 }
 
 #[test]
-fn latest_provider_reported_cost_is_persisted_as_known_usd_total() {
-    let operation = generate_operation();
-    let route_plan = plan(&operation);
-    let events = vec![
-        Ok(GatewayEvent::Started(ResponseMeta::new(
-            "native-cost",
-            "gpt-5",
-        ))),
-        Ok(GatewayEvent::ProviderCost(
-            ProviderReportedCost::from_usd_ticks(10).expect("first cost"),
-        )),
-        Ok(GatewayEvent::ProviderCost(
-            ProviderReportedCost::from_usd_ticks(25).expect("latest cost"),
-        )),
-        Ok(GatewayEvent::Completed(ResponseMeta::new(
-            "native-cost",
-            "gpt-5",
-        ))),
-    ];
-    let (coordinator, store, _) = coordinator(vec![Script::Stream {
-        account_id: "acct_one",
-        items: events,
-    }]);
-    let mut session = block_on(coordinator.start(
-        model_request(&operation, SystemTime::now() + Duration::from_secs(30)),
-        operation,
-        route_plan,
-        None,
-        None,
-        CancellationToken::new(),
-    ))
-    .expect("start execution");
-    block_on(session.collect_uncommitted()).expect("collect response");
-    block_on(session.commit_downstream(Some(200))).expect("commit response");
-    let state = store.state.lock().expect("store lock");
-    assert_eq!(
-        state.finalizations[0].cost_source,
-        CostSource::ProviderReported
-    );
-    assert_eq!(state.finalizations[0].cost_ticks, Some(25));
-}
-
-#[test]
-fn calculated_cost_is_persisted_when_provider_does_not_report_cost() {
-    let operation = generate_operation();
-    let route_plan = plan(&operation);
-    let events = vec![
-        Ok(GatewayEvent::Started(ResponseMeta::new(
-            "calculated-cost",
-            "grok-4.5",
-        ))),
-        Ok(GatewayEvent::CalculatedCost(
-            CalculatedCost::from_usd_ticks(123).expect("calculated cost"),
-        )),
-        Ok(GatewayEvent::Completed(ResponseMeta::new(
-            "calculated-cost",
-            "grok-4.5",
-        ))),
-    ];
-    let (coordinator, store, _) = coordinator(vec![Script::Stream {
-        account_id: "acct_one",
-        items: events,
-    }]);
-    let mut session = block_on(coordinator.start(
-        model_request(&operation, SystemTime::now() + Duration::from_secs(30)),
-        operation,
-        route_plan,
-        None,
-        None,
-        CancellationToken::new(),
-    ))
-    .expect("start execution");
-    block_on(session.collect_uncommitted()).expect("collect response");
-    block_on(session.commit_downstream(Some(200))).expect("commit response");
-    let state = store.state.lock().expect("store lock");
-
-    assert_eq!(state.finalizations[0].cost_source, CostSource::Calculated);
-    assert_eq!(state.finalizations[0].cost_ticks, Some(123));
-}
-
-#[test]
-fn provider_reported_cost_should_not_be_replaced_by_calculated_cost() {
-    let operation = generate_operation();
-    let route_plan = plan(&operation);
-    let events = vec![
-        Ok(GatewayEvent::Started(ResponseMeta::new(
-            "reported-cost",
-            "grok-4.5",
-        ))),
-        Ok(GatewayEvent::CalculatedCost(
-            CalculatedCost::from_usd_ticks(10).expect("first calculated cost"),
-        )),
-        Ok(GatewayEvent::ProviderCost(
-            ProviderReportedCost::from_usd_ticks(25).expect("provider cost"),
-        )),
-        Ok(GatewayEvent::CalculatedCost(
-            CalculatedCost::from_usd_ticks(999).expect("later calculated cost"),
-        )),
-        Ok(GatewayEvent::Completed(ResponseMeta::new(
-            "reported-cost",
-            "grok-4.5",
-        ))),
-    ];
-    let (coordinator, store, _) = coordinator(vec![Script::Stream {
-        account_id: "acct_one",
-        items: events,
-    }]);
-    let mut session = block_on(coordinator.start(
-        model_request(&operation, SystemTime::now() + Duration::from_secs(30)),
-        operation,
-        route_plan,
-        None,
-        None,
-        CancellationToken::new(),
-    ))
-    .expect("start execution");
-    block_on(session.collect_uncommitted()).expect("collect response");
-    block_on(session.commit_downstream(Some(200))).expect("commit response");
-    let state = store.state.lock().expect("store lock");
-
-    assert_eq!(
+fn finalization_uses_the_latest_reported_cost_or_falls_back_to_calculated_cost() {
+    let reported = |ticks| {
+        GatewayEvent::ProviderCost(
+            ProviderReportedCost::from_usd_ticks(ticks).expect("reported cost"),
+        )
+    };
+    let calculated = |ticks| {
+        GatewayEvent::CalculatedCost(
+            CalculatedCost::from_usd_ticks(ticks).expect("calculated cost"),
+        )
+    };
+    for (costs, source, ticks) in [
         (
-            state.finalizations[0].cost_source,
-            state.finalizations[0].cost_ticks
+            vec![reported(10), reported(25)],
+            CostSource::ProviderReported,
+            25,
         ),
-        (CostSource::ProviderReported, Some(25))
-    );
+        (vec![calculated(123)], CostSource::Calculated, 123),
+        (
+            vec![calculated(10), reported(25), calculated(999)],
+            CostSource::ProviderReported,
+            25,
+        ),
+    ] {
+        let operation = generate_operation();
+        let route_plan = plan(&operation);
+        let mut items = complete_stream(None);
+        items.splice(1..1, costs.into_iter().map(Ok));
+        let (coordinator, store, _) = coordinator(vec![Script::Stream {
+            account_id: "acct_one",
+            items,
+        }]);
+        let mut session = block_on(coordinator.start(
+            model_request(&operation, SystemTime::now() + Duration::from_secs(30)),
+            operation,
+            route_plan,
+            None,
+            None,
+            CancellationToken::new(),
+        ))
+        .expect("start execution");
+        block_on(session.collect_uncommitted()).expect("collect response");
+        block_on(session.commit_downstream(Some(200))).expect("commit response");
+        let state = store.state.lock().expect("store lock");
+        let finalization = &state.finalizations[0];
+        assert_eq!(
+            (finalization.cost_source, finalization.cost_ticks),
+            (source, Some(ticks))
+        );
+    }
 }
 
 #[test]
@@ -3615,48 +3538,58 @@ fn retryable_error_after_credential_recovery_switches_account_instead_of_termina
 }
 
 #[test]
-fn non_idempotent_explicit_429_rejection_rotates_account_before_output() {
-    let operation = generate_operation();
-    let route_plan = plan(&operation);
-    let (coordinator, store, provider) = coordinator(vec![
-        Script::Stream {
-            account_id: "acct_first",
-            items: vec![Err(ProviderError::new(
-                ProviderErrorKind::RateLimited,
-                UpstreamSendState::Sent,
-            )
-            .with_status(429)
-            .with_replay_safe())],
-        },
-        Script::Stream {
-            account_id: "acct_second",
-            items: complete_stream(None),
-        },
-    ]);
+fn explicit_429_rotates_accounts_before_output_even_after_an_uncommitted_start() {
+    for started in [false, true] {
+        let operation = generate_operation();
+        let route_plan = plan(&operation);
+        let mut items = Vec::new();
+        if started {
+            items.push(Ok(GatewayEvent::Started(ResponseMeta::new(
+                "response-started",
+                "gpt-5",
+            ))));
+        }
+        items.push(Err(ProviderError::new(
+            ProviderErrorKind::RateLimited,
+            UpstreamSendState::Sent,
+        )
+        .with_status(429)
+        .with_replay_safe()));
+        let (coordinator, store, provider) = coordinator(vec![
+            Script::Stream {
+                account_id: "acct_first",
+                items,
+            },
+            Script::Stream {
+                account_id: "acct_second",
+                items: complete_stream(None),
+            },
+        ]);
 
-    let mut session = block_on(coordinator.start(
-        model_request(&operation, SystemTime::now() + Duration::from_secs(30)),
-        operation,
-        route_plan,
-        None,
-        None,
-        CancellationToken::new(),
-    ))
-    .expect("start execution");
-    block_on(session.collect_uncommitted()).expect("second account succeeds");
-    block_on(session.commit_downstream(Some(200))).expect("commit response");
+        let mut session = block_on(coordinator.start(
+            model_request(&operation, SystemTime::now() + Duration::from_secs(30)),
+            operation,
+            route_plan,
+            None,
+            None,
+            CancellationToken::new(),
+        ))
+        .expect("start execution");
+        block_on(session.collect_uncommitted()).expect("second account succeeds");
+        block_on(session.commit_downstream(Some(200))).expect("commit response");
 
-    let contexts = provider.contexts.lock().expect("contexts lock");
-    assert_eq!(contexts.len(), 2);
-    assert!(
-        contexts[1]
-            .excluded_accounts()
-            .contains(&ProviderAccountId::new("acct_first").expect("account id"))
-    );
-    let state = store.state.lock().expect("store lock");
-    assert_eq!(state.attempts.len(), 2);
-    assert_eq!(state.intermediate_failures, 1);
-    assert_eq!(state.finalizations[0].outcome, ExecutionOutcome::Succeeded);
+        let contexts = provider.contexts.lock().expect("contexts lock");
+        assert_eq!(contexts.len(), 2, "started {started}");
+        assert!(
+            contexts[1]
+                .excluded_accounts()
+                .contains(&ProviderAccountId::new("acct_first").expect("account id"))
+        );
+        let state = store.state.lock().expect("store lock");
+        assert_eq!(state.attempts.len(), 2);
+        assert_eq!(state.intermediate_failures, 1);
+        assert_eq!(state.finalizations[0].outcome, ExecutionOutcome::Succeeded);
+    }
 }
 
 #[test]
@@ -3757,50 +3690,6 @@ fn explicit_429_with_ambiguous_send_state_is_not_retried() {
         UpstreamSendState::Ambiguous
     );
     assert_eq!(state.intermediate_failures, 0);
-}
-
-#[test]
-fn explicit_429_after_structural_event_should_retry_before_commit() {
-    let operation = generate_operation();
-    let route_plan = plan(&operation);
-    let (coordinator, store, provider) = coordinator(vec![
-        Script::Stream {
-            account_id: "acct_first",
-            items: vec![
-                Ok(GatewayEvent::Started(ResponseMeta::new(
-                    "response-started",
-                    "gpt-5",
-                ))),
-                Err(
-                    ProviderError::new(ProviderErrorKind::RateLimited, UpstreamSendState::Sent)
-                        .with_status(429)
-                        .with_replay_safe(),
-                ),
-            ],
-        },
-        Script::Stream {
-            account_id: "acct_second",
-            items: complete_stream(None),
-        },
-    ]);
-    let mut session = block_on(coordinator.start(
-        model_request(&operation, SystemTime::now() + Duration::from_secs(30)),
-        operation,
-        route_plan,
-        None,
-        None,
-        CancellationToken::new(),
-    ))
-    .expect("start execution");
-
-    block_on(session.collect_uncommitted()).expect("second account succeeds");
-    block_on(session.commit_downstream(Some(200))).expect("commit response");
-
-    assert_eq!(provider.contexts.lock().expect("contexts lock").len(), 2);
-    let state = store.state.lock().expect("store lock");
-    assert_eq!(state.attempts.len(), 2);
-    assert_eq!(state.intermediate_failures, 1);
-    assert_eq!(state.finalizations[0].outcome, ExecutionOutcome::Succeeded);
 }
 
 #[test]
@@ -5412,7 +5301,7 @@ fn pre_delivery_retry_marker_is_ignored_after_downstream_commit() {
 }
 
 #[test]
-fn structural_event_before_replay_safe_failure_should_switch_account_before_commit() {
+fn committed_start_prevents_replay_even_when_the_provider_marks_it_safe() {
     let operation = generate_operation();
     let route_plan = plan(&operation);
     let (coordinator, store, provider) = coordinator(vec![
@@ -7155,8 +7044,6 @@ fn connection_failure_after_a_replay_safe_rejection_keeps_existing_account_rotat
 
 #[test]
 fn account_rotation_attempts_stop_at_the_independent_rotation_budget() {
-    // 四个账号依次交付前换号重试，第 4 次换号被独立预算拦下
-    // 不再重放到第 5 个账号，以最后账号上的原始上游错误终态
     let operation = generate_operation();
     let route_plan = plan(&operation);
     let (coordinator, store, provider) = coordinator(vec![
@@ -7296,8 +7183,7 @@ fn same_account_retries_do_not_consume_the_account_rotation_budget() {
 
 #[test]
 fn continuation_replay_rotation_stops_at_the_account_rotation_budget() {
-    // native → replay owner → replay any 的排除臂也受换号预算约束：
-    // 第三次换号后不再排除当前账号续写换号，以原始上游错误终态
+    // 原生续接转为完整重放后，排除账号仍消耗同一份换号预算
     let Operation::Generate(generate) = generate_operation() else {
         panic!("generate operation");
     };
@@ -7392,8 +7278,7 @@ fn continuation_replay_rotation_stops_at_the_account_rotation_budget() {
 
 #[test]
 fn provider_candidate_advance_stops_at_the_account_rotation_budget() {
-    // openai 上第三次换号耗尽预算后，空选路不再推进到 xai
-    // 沿用容量失败的原有终态语义，返回最后一个可重试上游错误
+    // OpenAI 耗尽换号预算后，空选路应保留最后一次上游错误并阻止切换到 xAI
     let operation = generate_operation();
     let route_plan = dual_provider_plan(&operation);
     let store = Arc::new(FakeStore::default());

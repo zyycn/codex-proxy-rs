@@ -510,13 +510,22 @@ async fn changing_source_validates_policy_and_publishes_only_explicit_valid_chan
 }
 
 #[test]
-fn existing_source_payload_defaults_to_manual_and_rejects_unknown_policy_fields() {
+fn source_binding_defaults_to_manual_and_rejects_unknown_policy_fields() {
     let binding: PluginSourceBinding = serde_json::from_value(
         serde_json::json!({"pluginId":"test.example","source":{"kind":"upload"}}),
     )
     .unwrap();
     assert_eq!(binding.policy, PluginUpdatePolicy::Manual {});
-    assert!(serde_json::from_value::<PluginSourceBinding>(serde_json::json!({"pluginId":"test.example","source":{"kind":"github","repository":"owner/plugin"},"policy":{"kind":"stable","autoInstall":true}})).is_err());
+
+    let mut payload = serde_json::json!({
+        "pluginId": "test.example",
+        "source": {"kind": "github", "repository": "owner/plugin"},
+        "policy": {"kind": "stable"},
+    });
+    let binding: PluginSourceBinding = serde_json::from_value(payload.clone()).unwrap();
+    assert_eq!(binding.policy, PluginUpdatePolicy::Stable {});
+    payload["policy"]["unknownField"] = serde_json::json!(true);
+    assert!(serde_json::from_value::<PluginSourceBinding>(payload).is_err());
 }
 
 fn preview_fixture() -> Fixture {

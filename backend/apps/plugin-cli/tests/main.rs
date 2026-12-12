@@ -8,7 +8,9 @@ use std::{
 };
 
 use flate2::read::MultiGzDecoder;
-use gateway_plugin_sdk::{Capability, MANIFEST_VERSION, Manifest, PROTOCOL_VERSION, Stage};
+use gateway_plugin_sdk::{
+    Capability, MANIFEST_VERSION, Manifest, PROTOCOL_VERSION, PluginIcon, PluginIconVariants, Stage,
+};
 use sha2::{Digest as _, Sha256};
 
 fn cli(arguments: &[&str]) -> Output {
@@ -130,36 +132,21 @@ fn rejects_duplicate_resource_prefixes() {
 }
 
 #[test]
-fn packages_only_generated_resources_with_current_metadata() {
-    assert_packaged_resources("assets/icon.png", "image/png", b"png");
-}
-
-#[test]
-fn packages_svg_icons_with_their_declared_mime_and_digest() {
-    assert_packaged_resources(
-        "assets/icon.svg",
-        "image/svg+xml",
-        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M2 2h20v20H2z"/></svg>"#,
-    );
-}
-
-fn assert_packaged_resources(icon_path: &str, icon_mime: &str, icon: &[u8]) {
+fn package_maps_generated_resources_and_preserves_themed_icon_bytes_and_digests() {
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"/>"#;
+    let icons = [
+        ("assets/icon.png", "image/png", b"png".as_slice()),
+        ("assets/icon.svg", "image/svg+xml", svg.as_slice()),
+    ];
     let directory = tempfile::tempdir().unwrap();
     let project = directory.path().join("example");
     fs::create_dir_all(project.join("web/dist")).unwrap();
     fs::create_dir_all(project.join("assets")).unwrap();
-    let mut source: serde_json::Value = serde_json::from_slice(source_manifest()).unwrap();
-    source["icon"] = icon_path.into();
-    let resources = source["resources"].as_object_mut().unwrap();
-    resources.remove("assets/icon.png");
-    resources.insert(icon_path.into(), icon_mime.into());
-    fs::write(
-        project.join("plugin.json"),
-        serde_json::to_vec(&source).unwrap(),
-    )
-    .unwrap();
+    fs::write(project.join("plugin.json"), source_manifest()).unwrap();
     fs::write(project.join("LICENSE"), b"license").unwrap();
-    fs::write(project.join(icon_path), icon).unwrap();
+    for (path, _, bytes) in icons {
+        fs::write(project.join(path), bytes).unwrap();
+    }
     fs::write(project.join("plugin-bin"), b"binary").unwrap();
     fs::write(project.join("web/index.html"), b"source html").unwrap();
     fs::write(project.join("web/dist/index.html"), b"built html").unwrap();
@@ -202,15 +189,16 @@ fn assert_packaged_resources(icon_path: &str, icon_mime: &str, icon: &[u8]) {
         entries.insert(path, bytes);
     }
     assert_eq!(
-        entries.keys().cloned().collect::<Vec<_>>(),
+        entries.keys().map(String::as_str).collect::<Vec<_>>(),
         vec![
-            "LICENSE".to_owned(),
-            icon_path.to_owned(),
-            "bin/plugin".to_owned(),
-            "plugin.json".to_owned(),
-            "web/app.css".to_owned(),
-            "web/app.js".to_owned(),
-            "web/index.html".to_owned(),
+            "LICENSE",
+            "assets/icon.png",
+            "assets/icon.svg",
+            "bin/plugin",
+            "plugin.json",
+            "web/app.css",
+            "web/app.js",
+            "web/index.html",
         ]
     );
     assert_eq!(entries["web/index.html"], b"built html");
@@ -224,14 +212,23 @@ fn assert_packaged_resources(icon_path: &str, icon_mime: &str, icon: &[u8]) {
         manifest.contributes[&Capability::Management].stages,
         [Stage::Management]
     );
-    assert_eq!(manifest.resources[icon_path], icon_mime);
-    assert_eq!(entries[icon_path], icon);
+    assert_eq!(
+        manifest.icon,
+        Some(PluginIcon::Themed(PluginIconVariants {
+            light: "assets/icon.png".into(),
+            dark: "assets/icon.svg".into(),
+        }))
+    );
     let package = manifest.package.unwrap();
-    assert_eq!(package.files[icon_path], hex::encode(Sha256::digest(icon)));
+    for (path, mime, bytes) in icons {
+        assert_eq!(manifest.resources[path], mime);
+        assert_eq!(entries[path], bytes);
+        assert_eq!(package.files[path], hex::encode(Sha256::digest(bytes)));
+    }
     assert_eq!(package.protocol_version, PROTOCOL_VERSION);
     assert_eq!(package.target.os, "linux");
     assert_eq!(package.target.architecture, "x86_64");
-    assert_eq!(package.files.len(), 6);
+    assert_eq!(package.files.len(), 7);
     let checksum = fs::read_to_string(checksum_path).unwrap();
     let digest = hex::encode(Sha256::digest(fs::read(archive_path).unwrap()));
     assert_eq!(checksum, format!("{digest}  {archive_name}\n"));
@@ -253,8 +250,7 @@ fn source_manifest() -> &'static [u8] {
         "middleware":{"version":6,"stages":["request"],"inputFormats":["openai"],"outputFormats":["openai"]},
         "management":{"version":2}
       },
-
-      "icon":"assets/icon.png",
-      "resources":{"LICENSE":"text/plain","assets/icon.png":"image/png","web/index.html":"text/html","web/app.js":"text/javascript","web/app.css":"text/css"}
+      "icon":{"light":"assets/icon.png","dark":"assets/icon.svg"},
+      "resources":{"LICENSE":"text/plain","assets/icon.png":"image/png","assets/icon.svg":"image/svg+xml","web/index.html":"text/html","web/app.js":"text/javascript","web/app.css":"text/css"}
     }"#
 }

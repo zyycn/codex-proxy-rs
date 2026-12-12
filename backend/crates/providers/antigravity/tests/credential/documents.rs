@@ -215,10 +215,9 @@ async fn malformed_files_fail_before_any_refresh() {
         input[key] = value;
         inputs.push(input);
     }
-    let mut unknown = file();
-    unknown["accounts"][0]["unknownField"] = json!(true);
-    inputs.push(unknown);
     for (key, value) in [
+        ("unknownField", json!(true)),
+        ("refreshToken", json!("")),
         ("accessTokenExpiresAt", json!("not-a-timestamp")),
         ("scopes", json!("not-an-array")),
         ("userId", json!({})),
@@ -233,9 +232,6 @@ async fn malformed_files_fail_before_any_refresh() {
         .unwrap()
         .push(file()["accounts"][0].clone());
     inputs.push(duplicate);
-    let mut missing_offline = file();
-    missing_offline["accounts"][0]["refreshToken"] = json!("");
-    inputs.push(missing_offline);
     for input in inputs {
         assert_eq!(
             credentials

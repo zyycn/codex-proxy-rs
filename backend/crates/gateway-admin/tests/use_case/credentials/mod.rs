@@ -1,9 +1,12 @@
 //! 验证账号归属分派，并组织凭据导入、授权与提交边界测试
 
+mod initial_quota;
 mod openai;
 mod peer;
-mod xai;
 
+use std::sync::Arc;
+
+use gateway_admin::AdminServices;
 use gateway_admin::model::{
     AdminErrorKind,
     provider_credentials::{CredentialMutation, RotateCredential},
@@ -17,6 +20,14 @@ use super::{
         revision,
     },
 };
+
+async fn service(provider: Arc<FakeProviderAdmin>, store: Arc<FakeAccountStore>) -> AdminServices {
+    AdminHarness::new()
+        .provider(provider)
+        .accounts(store)
+        .build()
+        .await
+}
 
 #[tokio::test]
 async fn account_rotation_should_dispatch_by_saved_provider_for_each_authentication_kind() {

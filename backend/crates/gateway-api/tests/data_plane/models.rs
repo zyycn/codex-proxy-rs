@@ -581,50 +581,50 @@ async fn models_should_encode_the_service_visible_catalog() {
 }
 
 #[tokio::test]
-async fn models_should_reject_recognized_cli_below_configured_min() {
-    let request = Request::get("/v1/models")
-        .header(AUTHORIZATION, "Bearer sk_models_test")
-        .header("user-agent", "codex_cli_rs/0.39.0 (Linux; x86_64)")
-        .body(Body::empty())
-        .expect("build models request");
-    let response = api_router(ModelsExecution::with_cli_min("0.40.0"))
-        .await
-        .oneshot(request)
-        .await
-        .expect("list models response");
-
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("read version rejection body");
-    let value: serde_json::Value = serde_json::from_slice(&body).expect("version rejection JSON");
-    assert_eq!(value["error"]["code"], "client_version_too_old");
-    assert_eq!(value["error"]["client"], "codex_cli");
-    assert_eq!(value["error"]["current_version"], "0.39.0");
-    assert_eq!(value["error"]["min_version"], "0.40.0");
-}
-
-#[tokio::test]
-async fn models_should_reject_recognized_cli_with_invalid_version() {
-    let request = Request::get("/v1/models")
-        .header(AUTHORIZATION, "Bearer sk_models_test")
-        .header("user-agent", "codex-cli/not-a-version")
-        .body(Body::empty())
-        .expect("build models request");
-    let response = api_router(ModelsExecution::with_cli_min("0.40.0"))
-        .await
-        .oneshot(request)
-        .await
-        .expect("list models response");
-
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("read version rejection body");
-    let value: serde_json::Value = serde_json::from_slice(&body).expect("version rejection JSON");
-    assert_eq!(value["error"]["code"], "client_version_unavailable");
-    assert!(value["error"]["current_version"].is_null());
-    assert_eq!(value["error"]["min_version"], "0.40.0");
+async fn models_apply_the_cli_minimum_only_to_recognized_clients() {
+    let router = api_router(ModelsExecution::with_cli_min("0.40.0")).await;
+    for (agent, rejection) in [
+        (
+            "codex_cli_rs/0.39.0 (Linux; x86_64)",
+            Some(("client_version_too_old", Some("0.39.0"))),
+        ),
+        (
+            "codex-cli/not-a-version",
+            Some(("client_version_unavailable", None)),
+        ),
+        ("codex_cli_rs/0.40.0 (Linux; x86_64)", None),
+        ("curl/8.14.1", None),
+    ] {
+        let request = Request::get("/v1/models")
+            .header(AUTHORIZATION, "Bearer sk_models_test")
+            .header("user-agent", agent)
+            .body(Body::empty())
+            .expect("build models request");
+        let response = router
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("list models response");
+        let Some((code, current)) = rejection else {
+            assert_eq!(response.status(), StatusCode::OK, "{agent}");
+            continue;
+        };
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{agent}");
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("read version rejection body");
+        let value: serde_json::Value =
+            serde_json::from_slice(&body).expect("version rejection JSON");
+        let error = &value["error"];
+        assert_eq!(error["code"], code, "{agent}");
+        assert_eq!(error["client"], "codex_cli", "{agent}");
+        assert_eq!(
+            error["current_version"],
+            serde_json::json!(current),
+            "{agent}"
+        );
+        assert_eq!(error["min_version"], "0.40.0", "{agent}");
+    }
 }
 
 #[tokio::test]
@@ -651,38 +651,6 @@ async fn models_should_reject_desktop_below_its_configured_min() {
     assert_eq!(value["error"]["client"], "codex_desktop");
     assert_eq!(value["error"]["current_version"], "26.825.50000");
     assert_eq!(value["error"]["min_version"], "26.825.51511");
-}
-
-#[tokio::test]
-async fn models_should_allow_cli_at_its_configured_min() {
-    let request = Request::get("/v1/models")
-        .header(AUTHORIZATION, "Bearer sk_models_test")
-        .header("user-agent", "codex_cli_rs/0.40.0 (Linux; x86_64)")
-        .body(Body::empty())
-        .expect("build models request");
-    let response = api_router(ModelsExecution::with_cli_min("0.40.0"))
-        .await
-        .oneshot(request)
-        .await
-        .expect("list models response");
-
-    assert_eq!(response.status(), StatusCode::OK);
-}
-
-#[tokio::test]
-async fn models_should_leave_unknown_clients_unrestricted() {
-    let request = Request::get("/v1/models")
-        .header(AUTHORIZATION, "Bearer sk_models_test")
-        .header("user-agent", "curl/8.14.1")
-        .body(Body::empty())
-        .expect("build models request");
-    let response = api_router(ModelsExecution::with_cli_min("0.40.0"))
-        .await
-        .oneshot(request)
-        .await
-        .expect("list models response");
-
-    assert_eq!(response.status(), StatusCode::OK);
 }
 
 #[tokio::test]

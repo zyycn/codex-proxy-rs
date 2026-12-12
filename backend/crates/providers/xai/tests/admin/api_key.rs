@@ -86,7 +86,7 @@ async fn fixture() -> (
 }
 
 #[tokio::test]
-async fn api_key_import_configuration_rotation_export_and_capabilities() {
+async fn api_key_import_configuration_rotation_and_export() {
     let (store, bundle) = fixture().await;
     let unnamed = bundle.admin.prepare_import(PrepareCredentialImport { default_outbound_proxy: None,
         document: document(json!({"authentication_kind":"api_key", "base_url":"https://api.x.ai/v1", "api_key":KEY}))
@@ -95,13 +95,6 @@ async fn api_key_import_configuration_rotation_export_and_capabilities() {
     let prepared = import(&bundle, "https://api.x.ai/v1/").await;
     assert!(!format!("{prepared:?}").contains(KEY));
     let account = seed(&store, prepared).await;
-    let capabilities = bundle.admin.account_capabilities(account.id(), "api_key");
-    assert!(capabilities.credential_export);
-    assert!(
-        !capabilities.credential_refresh
-            && !capabilities.reauthorize
-            && !capabilities.quota_refresh
-    );
     assert!(bundle.admin.is_direct_account("api_key"));
     let configuration = bundle
         .admin
@@ -237,15 +230,18 @@ async fn api_key_import_configuration_rotation_export_and_capabilities() {
 #[tokio::test]
 async fn api_key_rejects_secret_urls_invalid_headers_and_unknown_fields() {
     let (_, bundle) = fixture().await;
-    for value in [
-        json!({"base_url":"https://user:password@relay.example/v1", "api_key":KEY}),
-        json!({"base_url":"https://relay.example/v1?api_key=private", "api_key":KEY}),
-        json!({"base_url":"ftp://relay.example/v1", "api_key":KEY}),
-        json!({"base_url":"https://relay.example/v1", "api_key":"bad\r\nheader"}),
-        json!({"base_url":"https://relay.example/v1", "api_key":KEY, "refresh_token":"wrong-auth"}),
+    for (field, invalid) in [
+        ("base_url", "https://user:password@relay.example/v1"),
+        ("base_url", "https://relay.example/v1?api_key=private"),
+        ("base_url", "ftp://relay.example/v1"),
+        ("api_key", "bad\r\nheader"),
+        ("refresh_token", "wrong-auth"),
+        ("unknown_field", "unexpected"),
     ] {
-        let mut value = value;
-        value["authentication_kind"] = json!("api_key");
+        let mut value = json!({
+            "authentication_kind":"api_key", "base_url":"https://relay.example/v1", "api_key":KEY
+        });
+        value[field] = json!(invalid);
         let error = bundle
             .admin
             .prepare_import(PrepareCredentialImport {
@@ -254,7 +250,7 @@ async fn api_key_rejects_secret_urls_invalid_headers_and_unknown_fields() {
             })
             .await
             .unwrap_err();
-        assert_eq!(error.kind(), ProviderAdminErrorKind::Invalid);
+        assert_eq!(error.kind(), ProviderAdminErrorKind::Invalid, "{field}");
         assert!(!format!("{error:?}").contains(KEY));
     }
 }

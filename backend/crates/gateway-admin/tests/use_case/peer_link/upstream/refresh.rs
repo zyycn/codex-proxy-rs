@@ -360,7 +360,7 @@ async fn known_peer_identity_changes_only_on_definitive_detection() {
         );
 
         if failure == UpstreamInfoFailure::Unsupported {
-            // 已运行 v3.40.0 的节点可能持有这种不支持记录，读取时应直接显示为普通 API Key
+            // 持久化记录用 unavailable 的原因标记不支持互联时，重启后也应按普通 API Key 处理
             accounts.records.lock().unwrap().get_mut(&id).unwrap().quota =
                 serde_json::from_value(serde_json::json!({
                     "object": "cpr.peer.unavailable",

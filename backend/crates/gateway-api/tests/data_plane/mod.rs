@@ -164,29 +164,9 @@ fn api_router_with_config_and_execution(
     .router()
 }
 
-pub(super) async fn api_router_with_worker_health(
-    execution: Arc<dyn ExecutionService>,
-    worker_health: Arc<dyn WorkerHealthSource>,
-) -> axum::Router {
-    api_router_with_origins_and_worker_health(execution, Vec::new(), worker_health).await
-}
-
 pub(super) async fn api_router_with_origins(
     execution: Arc<dyn ExecutionService>,
     cors_allowed_origins: Vec<String>,
-) -> axum::Router {
-    api_router_with_origins_and_worker_health(
-        execution,
-        cors_allowed_origins,
-        Arc::new(EmptyWorkerHealth),
-    )
-    .await
-}
-
-async fn api_router_with_origins_and_worker_health(
-    execution: Arc<dyn ExecutionService>,
-    cors_allowed_origins: Vec<String>,
-    worker_health: Arc<dyn WorkerHealthSource>,
 ) -> axum::Router {
     let admin = crate::admin::AdminTestFixture::new().await;
     gateway_api::initialize(
@@ -200,7 +180,7 @@ async fn api_router_with_origins_and_worker_health(
         execution,
         admin.services,
         Vec::new(),
-        worker_health,
+        Arc::new(EmptyWorkerHealth),
         Arc::new(TestLifecycle::default()),
         Arc::new(crate::support::RecordingDiagnostics::default()),
     )

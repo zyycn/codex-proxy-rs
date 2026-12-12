@@ -16,17 +16,6 @@ use gateway_store::{
 use redis::aio::ConnectionManager;
 use uuid::Uuid;
 
-#[test]
-fn credential_cooldown_is_revision_fenced() {
-    let cooldown = CredentialCooldown {
-        provider_account_id: "account-1".to_owned(),
-        credential_revision: Revision::new(2).expect("positive revision"),
-        cooldown_until: Utc::now() + Duration::seconds(30),
-        kind: ProviderCooldownKind::RateLimit,
-    };
-    assert_eq!(cooldown.credential_revision.get(), 2);
-}
-
 #[tokio::test]
 async fn credential_cooldown_round_trips_and_indexes_active_account_without_raw_id_in_keys() {
     let Some((repository, mut connection, namespace)) = repository().await else {

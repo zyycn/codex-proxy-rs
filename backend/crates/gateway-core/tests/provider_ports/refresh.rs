@@ -14,28 +14,17 @@ fn refresh_policy_requires_a_positive_margin() {
 }
 
 #[test]
-fn refresh_policy_should_mark_tokens_due_at_the_exact_configured_margin() {
+fn refresh_policy_marks_tokens_due_from_the_margin_through_expiry() {
     let policy = ProviderRefreshPolicy::try_new(
         Duration::from_secs(3_600),
         NonZeroU32::new(2).expect("positive concurrency"),
     )
     .expect("valid policy");
     let observed_at = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000);
-    let expires_at = observed_at + Duration::from_secs(7_200);
+    let boundary = observed_at + policy.margin();
 
-    assert!(!policy.is_refresh_due(expires_at, observed_at));
-    assert!(policy.is_refresh_due(observed_at + Duration::from_secs(3_600), observed_at));
-}
-
-#[test]
-fn refresh_policy_should_mark_expired_tokens_due() {
-    let policy = ProviderRefreshPolicy::try_new(
-        Duration::from_secs(3_600),
-        NonZeroU32::new(1).expect("positive concurrency"),
-    )
-    .expect("valid policy");
-    let observed_at = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000);
-
+    assert!(!policy.is_refresh_due(boundary + Duration::from_secs(1), observed_at));
+    assert!(policy.is_refresh_due(boundary, observed_at));
     assert!(policy.is_refresh_due(observed_at - Duration::from_secs(1), observed_at));
 }
 
@@ -53,7 +42,6 @@ fn refresh_stagger_is_stable_and_bounded_by_the_margin() {
         assert_eq!(policy.refresh_stagger(&account), first);
     }
     assert!(first <= policy.margin());
-    // 偏移随 margin 缩放，不超出新窗口。
     let widened = ProviderRefreshPolicy::try_new(
         Duration::from_secs(3_600),
         NonZeroU32::new(1).expect("positive concurrency"),
@@ -79,7 +67,6 @@ fn refresh_stagger_should_spread_accounts_across_the_margin() {
         })
         .collect::<Vec<_>>();
 
-    // 确定性哈希下的分散性：64 个账号在 301 个可能取值中覆盖足够多的档位。
     let distinct = staggers.iter().collect::<BTreeSet<_>>().len();
     assert!(
         distinct >= 24,
@@ -88,7 +75,7 @@ fn refresh_stagger_should_spread_accounts_across_the_margin() {
 }
 
 #[test]
-fn refresh_policy_staggered_due_boundaries() {
+fn refresh_policy_staggered_due_matches_margin_plus_stagger() {
     let policy = ProviderRefreshPolicy::try_new(
         Duration::from_secs(300),
         NonZeroU32::new(2).expect("positive concurrency"),
@@ -99,48 +86,21 @@ fn refresh_policy_staggered_due_boundaries() {
     for index in 0..8 {
         let account =
             ProviderAccountId::new(format!("acct_boundary_{index}")).expect("valid account");
-        // 恰好 margin：任何偏移下都到期；2×margin+1 秒：任何偏移下都未到期。
-        assert!(policy.is_refresh_due_staggered(
-            &account,
-            observed_at + Duration::from_secs(300),
-            observed_at,
-        ));
-        assert!(!policy.is_refresh_due_staggered(
-            &account,
-            observed_at + Duration::from_secs(601),
-            observed_at,
-        ));
-        // 已过期账号不受偏移影响，恒到期。
-        assert!(policy.is_refresh_due_staggered(
-            &account,
-            observed_at - Duration::from_secs(1),
-            observed_at,
-        ));
-    }
-}
-
-#[test]
-fn refresh_policy_staggered_due_matches_margin_plus_stagger() {
-    let policy = ProviderRefreshPolicy::try_new(
-        Duration::from_secs(300),
-        NonZeroU32::new(1).expect("positive concurrency"),
-    )
-    .expect("valid policy");
-    let observed_at = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000);
-
-    for index in 0..4 {
-        let account =
-            ProviderAccountId::new(format!("acct_compose_{index}")).expect("valid account");
-        let staggered_margin = policy.margin() + policy.refresh_stagger(&account);
-        for remaining_secs in [299, 300, 301, 400, 450, 500, 599, 600, 601] {
+        let boundary = observed_at + policy.margin() + policy.refresh_stagger(&account);
+        for (expires_at, due) in [
+            (observed_at - Duration::from_secs(1), true),
+            (observed_at + policy.margin(), true),
+            (boundary, true),
+            (boundary + Duration::from_secs(1), false),
+            (
+                observed_at + policy.margin() * 2 + Duration::from_secs(1),
+                false,
+            ),
+        ] {
             assert_eq!(
-                policy.is_refresh_due_staggered(
-                    &account,
-                    observed_at + Duration::from_secs(remaining_secs),
-                    observed_at,
-                ),
-                Duration::from_secs(remaining_secs) <= staggered_margin,
-                "remaining {remaining_secs}s"
+                policy.is_refresh_due_staggered(&account, expires_at, observed_at),
+                due,
+                "account {index}, expires at {expires_at:?}"
             );
         }
     }

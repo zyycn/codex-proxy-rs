@@ -180,11 +180,15 @@ fn first_response_observation_uses_nonempty_data_before_json_or_event_classifica
             } else {
                 let _ = decoder
                     .push(b": ping\r\nevent: response.created\r\ndata: \t\r\n\r\ndata: [DONE]\n\n");
-                assert!(!decoder.take_timing_signals().response_data);
+                let signals = decoder.take_timing_signals();
+                assert!(!signals.response_data);
+                assert!(!signals.semantic_output);
                 let frame = format!("data: {data}\r\n\r\n");
                 let split = frame.len() / 2;
                 let _ = decoder.push(&frame.as_bytes()[..split]);
-                assert!(!decoder.take_timing_signals().response_data);
+                let signals = decoder.take_timing_signals();
+                assert!(!signals.response_data);
+                assert!(!signals.semantic_output);
                 let _ = decoder.push(&frame.as_bytes()[split..]);
             }
             let signals = decoder.take_timing_signals();
@@ -207,10 +211,11 @@ fn official_timing_frames_start_first_response_without_content() {
 
 #[test]
 fn decoder_should_not_forward_codex_rate_limit_metadata_fixture_as_openai_wire() {
-    let events = CodexCanonicalDecoder::new("fallback")
-        .with_raw_sse_passthrough()
+    let mut decoder = CodexCanonicalDecoder::new("fallback").with_raw_sse_passthrough();
+    let events = decoder
         .push(METADATA_PREFIX_FIXTURE.as_bytes())
         .expect("metadata fixture should remain open-world");
+    assert!(!decoder.take_timing_signals().semantic_output);
     let wire_types = events
         .iter()
         .filter_map(ProviderEvent::wire_event)
@@ -924,6 +929,26 @@ fn decoder_should_restore_done_only_reasoning_and_text_as_canonical_facts() {
 }
 
 #[test]
+fn text_output_requires_a_complete_sse_frame_with_an_event_or_json_type() {
+    for frame in [
+        "event: response.output_text.delta\ndata: {\"delta\":\"hello\"}",
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}",
+    ] {
+        for newline in ["\n", "\r\n"] {
+            let mut decoder = CodexCanonicalDecoder::new("fallback");
+            let frame = frame.replace('\n', newline);
+            decoder.push(frame.as_bytes()).expect("partial frame");
+            assert!(!decoder.take_timing_signals().semantic_output);
+            decoder
+                .push(newline.repeat(2).as_bytes())
+                .expect("complete frame");
+            let signals = decoder.take_timing_signals();
+            assert!(signals.semantic_output && signals.text_output, "{frame:?}");
+        }
+    }
+}
+
+#[test]
 fn decoder_timing_signals_distinguish_tool_item_start_from_argument_output() {
     let body = concat!(
         "event: response.created\n",
@@ -1180,26 +1205,6 @@ fn decoder_should_accept_done_only_after_terminal_event() {
 }
 
 #[test]
-fn decoder_should_classify_official_token_invalid_failure() {
-    assert_failed_event("token_invalid", "auth-secret-marker");
-}
-
-#[test]
-fn decoder_should_classify_official_model_not_supported_failure() {
-    assert_failed_event("model_not_supported", "model-secret-marker");
-}
-
-#[test]
-fn decoder_should_classify_official_quota_failure() {
-    assert_failed_event("quota_exceeded", "quota-secret-marker");
-}
-
-#[test]
-fn decoder_should_classify_official_server_overloaded_failure() {
-    assert_failed_event("server_is_overloaded", "server-secret-marker");
-}
-
-#[test]
 fn capacity_failure_preserves_original_wire_and_diagnostics() {
     for path in ["error", "response.failed"] {
         let data = if path == "error" {
@@ -1227,11 +1232,6 @@ fn capacity_failure_preserves_original_wire_and_diagnostics() {
         assert_eq!(upstream.raw_body(), data);
         assert_ne!(upstream.upstream_code.as_deref(), Some("server_error"));
     }
-}
-
-#[test]
-fn decoder_should_classify_official_cyber_policy_as_an_invalid_request() {
-    assert_failed_event("cyber_policy", "policy-secret-marker");
 }
 
 #[test]
@@ -1336,21 +1336,6 @@ fn decoder_should_preserve_same_chunk_output_before_typed_failure() {
 }
 
 #[test]
-fn decoder_should_map_max_output_tokens_incomplete_to_length() {
-    assert_incomplete_reason("max_output_tokens", FinishReason::Length);
-}
-
-#[test]
-fn decoder_should_map_content_filter_incomplete_to_content_filter() {
-    assert_incomplete_reason("content_filter", FinishReason::ContentFilter);
-}
-
-#[test]
-fn decoder_should_keep_unknown_incomplete_reason_explicit() {
-    assert_incomplete_reason("future_reason", FinishReason::Other);
-}
-
-#[test]
 fn decoder_should_preserve_changed_upstream_response_ids_as_wire() {
     let body = concat!(
         "event: response.created\n",
@@ -1384,39 +1369,56 @@ fn decoder_should_preserve_changed_upstream_response_ids_as_wire() {
     );
 }
 
-fn assert_failed_event(code: &str, marker: &str) {
-    let raw_error = format!(
-        "{{\"response\":{{\"id\":\"resp_failed\",\"status\":\"failed\",\"error\":{{\"code\":\"{code}\",\"message\":\"{marker}\"}}}}}}"
-    );
-    let body = format!("event: response.failed\ndata: {raw_error}\n\n");
-    let failure = CodexCanonicalDecoder::new("fallback")
-        .push(body.as_bytes())
-        .expect_err("failed event must become a typed error");
+#[test]
+fn failed_events_keep_the_upstream_code_and_body_but_redact_messages_in_debug() {
+    let marker = "private-upstream-message";
+    for code in [
+        "token_invalid",
+        "model_not_supported",
+        "quota_exceeded",
+        "server_is_overloaded",
+        "cyber_policy",
+    ] {
+        let raw_error = format!(
+            "{{\"response\":{{\"id\":\"resp_failed\",\"status\":\"failed\",\"error\":{{\"code\":\"{code}\",\"message\":\"{marker}\"}}}}}}"
+        );
+        let body = format!("event: response.failed\ndata: {raw_error}\n\n");
+        let failure = CodexCanonicalDecoder::new("fallback")
+            .push(body.as_bytes())
+            .expect_err("failed event must become a typed error");
 
-    let CodexCanonicalError::Upstream(upstream) = failure.error() else {
-        panic!("response.failed must preserve its typed upstream failure");
-    };
-    assert_eq!(upstream.upstream_code.as_deref(), Some(code));
-    assert_eq!(upstream.raw_body(), raw_error);
-    assert!(!failure.semantic_output_seen());
-    assert!(!format!("{failure:?}").contains(marker));
+        let CodexCanonicalError::Upstream(upstream) = failure.error() else {
+            panic!("response.failed must preserve its typed upstream failure");
+        };
+        assert_eq!(upstream.upstream_code.as_deref(), Some(code));
+        assert_eq!(upstream.raw_body(), raw_error);
+        assert!(!failure.semantic_output_seen());
+        assert!(!format!("{failure:?}").contains(marker));
+    }
 }
 
-fn assert_incomplete_reason(reason: &str, expected: FinishReason) {
-    let body = format!(
-        "event: response.created\ndata: {{\"response\":{{\"id\":\"resp_incomplete\",\"model\":\"gpt-test\"}}}}\n\nevent: response.incomplete\ndata: {{\"response\":{{\"id\":\"resp_incomplete\",\"model\":\"gpt-test\",\"status\":\"incomplete\",\"incomplete_details\":{{\"reason\":\"{reason}\"}}}}}}\n\n"
-    );
-    let events = CodexCanonicalDecoder::new("fallback")
-        .push(body.as_bytes())
-        .expect("incomplete response is terminal");
-    let finish_reason = canonical_facts(&events)
-        .into_iter()
-        .find_map(|event| match event {
-            GatewayEvent::Completed(meta) => meta.finish_reason(),
-            _ => None,
-        });
+#[test]
+fn incomplete_responses_map_known_and_unknown_finish_reasons() {
+    for (reason, expected) in [
+        ("max_output_tokens", FinishReason::Length),
+        ("content_filter", FinishReason::ContentFilter),
+        ("future_reason", FinishReason::Other),
+    ] {
+        let body = format!(
+            "event: response.created\ndata: {{\"response\":{{\"id\":\"resp_incomplete\",\"model\":\"gpt-test\"}}}}\n\nevent: response.incomplete\ndata: {{\"response\":{{\"id\":\"resp_incomplete\",\"model\":\"gpt-test\",\"status\":\"incomplete\",\"incomplete_details\":{{\"reason\":\"{reason}\"}}}}}}\n\n"
+        );
+        let events = CodexCanonicalDecoder::new("fallback")
+            .push(body.as_bytes())
+            .expect("incomplete response is terminal");
+        let finish_reason = canonical_facts(&events)
+            .into_iter()
+            .find_map(|event| match event {
+                GatewayEvent::Completed(meta) => meta.finish_reason(),
+                _ => None,
+            });
 
-    assert_eq!(finish_reason, Some(expected));
+        assert_eq!(finish_reason, Some(expected), "{reason}");
+    }
 }
 
 trait CanonicalOutcomeAssertions {

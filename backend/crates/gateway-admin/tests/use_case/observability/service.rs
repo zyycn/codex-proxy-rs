@@ -2,22 +2,6 @@
 
 use super::*;
 
-#[test]
-fn external_observability_range_accepts_exactly_366_days() {
-    let end = Utc::now();
-    let range = TimeRange::new(end - Duration::days(366), end)
-        .expect("366-day external range should be accepted");
-    assert_eq!(range.end, end);
-}
-
-#[test]
-fn external_observability_range_rejects_over_366_days_and_reversed_range() {
-    let end = Utc::now();
-    assert!(TimeRange::new(end - Duration::days(367), end).is_err());
-    assert!(TimeRange::new(end, end).is_err());
-    assert!(TimeRange::new(end + Duration::seconds(1), end).is_err());
-}
-
 #[tokio::test]
 async fn observability_services_should_calculate_usage_insights_and_diagnostic_shares() {
     let now = Utc::now();

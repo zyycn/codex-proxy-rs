@@ -210,19 +210,6 @@ async fn privacy_save_requires_provider_validation_and_preview_requires_admin_au
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
-#[test]
-fn privacy_policy_is_required_and_rejects_unknown_contract_fields() {
-    let mut missing = update_body();
-    missing
-        .as_object_mut()
-        .unwrap()
-        .remove("codexPrivacyPolicy");
-    assert!(serde_json::from_value::<UpdateRuntimeSettingsRequest>(missing).is_err());
-    let mut unknown = update_body();
-    unknown["codexPrivacyPolicy"]["unknownField"] = json!(true);
-    assert!(serde_json::from_value::<UpdateRuntimeSettingsRequest>(unknown).is_err());
-}
-
 #[tokio::test]
 async fn error_protection_rules_round_trip_and_invalid_policy_does_not_replace_them() {
     let fixture = AdminTestFixture::new().await;
@@ -293,18 +280,31 @@ async fn error_protection_rules_round_trip_and_invalid_policy_does_not_replace_t
 
 #[test]
 fn prompt_rewrite_requires_names_and_prefixes_and_rejects_unknown_fields() {
-    let mut body = update_body();
-    for rule in [
-        json!({"name":"规则", "matchMode":"prefix", "pattern":"prefix", "replacement":"", "unknownField":["xai"]}),
-        json!({"name":"规则", "matchMode":"prefix", "pattern":"", "replacement":""}),
-        json!({"matchMode":"prefix", "pattern":"prefix", "replacement":""}),
-        json!({"name":"规则", "pattern":"prefix", "replacement":""}),
-        json!({"name":"规则", "matchMode":"unknown", "pattern":"prefix", "replacement":""}),
-        json!({"name":"", "matchMode":"prefix", "pattern":"prefix", "replacement":""}),
-        json!({"name":"  ", "matchMode":"prefix", "pattern":"prefix", "replacement":""}),
+    let mut baseline = update_body();
+    baseline["promptRewriteRules"] = json!([{
+        "name":"规则", "matchMode":"prefix", "pattern":"prefix", "replacement":""
+    }]);
+    serde_json::from_value::<UpdateRuntimeSettingsRequest>(baseline.clone()).unwrap();
+    for (field, value) in [
+        ("unknownField", Some(json!(true))),
+        ("pattern", Some(json!(""))),
+        ("name", None),
+        ("matchMode", None),
+        ("matchMode", Some(json!("unknown"))),
+        ("name", Some(json!(""))),
+        ("name", Some(json!("  "))),
     ] {
-        body["promptRewriteRules"] = json!([rule]);
-        assert!(serde_json::from_value::<UpdateRuntimeSettingsRequest>(body.clone()).is_err());
+        let mut body = baseline.clone();
+        let rule = &mut body["promptRewriteRules"][0];
+        if let Some(value) = value {
+            rule[field] = value;
+        } else {
+            rule.as_object_mut().unwrap().remove(field).unwrap();
+        }
+        assert!(
+            serde_json::from_value::<UpdateRuntimeSettingsRequest>(body).is_err(),
+            "{field}"
+        );
     }
 }
 
@@ -350,19 +350,6 @@ async fn prompt_rewrite_preview_uses_runtime_matching_and_rejects_invalid_rules(
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-}
-
-#[test]
-fn error_protection_requires_an_explicit_policy_in_settings_replacement() {
-    let mut missing = update_body();
-    missing
-        .as_object_mut()
-        .unwrap()
-        .remove("accountErrorProtection");
-    assert!(serde_json::from_value::<UpdateRuntimeSettingsRequest>(missing).is_err());
-    let mut unknown = update_body();
-    unknown["accountErrorProtection"]["unknownField"] = json!(true);
-    assert!(serde_json::from_value::<UpdateRuntimeSettingsRequest>(unknown).is_err());
 }
 
 #[tokio::test]
@@ -666,14 +653,6 @@ fn settings_service_contract_flattens_values_and_rejects_unknown_fields() {
     }
     wire["unexpected_setting"] = json!(true);
     assert!(serde_json::from_value::<ReplaceRuntimeSettings>(wire).is_err());
-}
-
-#[test]
-fn settings_request_should_reject_unknown_fields() {
-    let mut body = update_body();
-    body["unknownSetting"] = json!(true);
-
-    assert!(serde_json::from_value::<UpdateRuntimeSettingsRequest>(body).is_err());
 }
 
 #[tokio::test]
@@ -1016,14 +995,24 @@ async fn settings_update_rejects_incomplete_and_unknown_fields_without_writing()
     fixture.auth.insert_session("valid-session");
     let app = app(fixture.state());
     let initial = fixture.settings.settings.lock().unwrap().clone();
-    let mut unknown = update_body();
-    unknown["unknownSetting"] = json!(true);
-    let mut incomplete = update_body();
-    incomplete
-        .as_object_mut()
-        .unwrap()
-        .remove("refreshMarginSeconds");
-    for body in [unknown, incomplete] {
+    let baseline = update_body();
+    serde_json::from_value::<UpdateRuntimeSettingsRequest>(baseline.clone()).unwrap();
+    let mut invalid = Vec::new();
+    for field in [
+        "refreshMarginSeconds",
+        "codexPrivacyPolicy",
+        "accountErrorProtection",
+    ] {
+        let mut missing = baseline.clone();
+        missing.as_object_mut().unwrap().remove(field).unwrap();
+        invalid.push(("missing", field, missing));
+    }
+    for field in ["", "/codexPrivacyPolicy", "/accountErrorProtection"] {
+        let mut unknown = baseline.clone();
+        unknown.pointer_mut(field).unwrap()["unknownField"] = json!(true);
+        invalid.push(("unknown", field, unknown));
+    }
+    for (case, field, body) in invalid {
         let response = app
             .clone()
             .oneshot(request(
@@ -1033,9 +1022,13 @@ async fn settings_update_rejects_incomplete_and_unknown_fields_without_writing()
             ))
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            response.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{case} field at {field}"
+        );
+        assert_eq!(*fixture.settings.settings.lock().unwrap(), initial);
     }
-    assert_eq!(*fixture.settings.settings.lock().unwrap(), initial);
 }
 
 #[tokio::test]
@@ -1625,14 +1618,6 @@ async fn runtime_settings_reject_incomplete_and_stale_replacements() {
     assert_eq!(response.status(), StatusCode::OK);
     let saved = response_json(response).await["data"].clone();
     assert_eq!(saved["resetCreditOnLowWeeklyQuota"], true);
-    assert_eq!(
-        saved["openaiRequestSettings"]["oauthGuardianReviewModel"],
-        false
-    );
-    assert_eq!(
-        saved["openaiRequestSettings"]["requestCountry"],
-        body["openaiRequestSettings"]["requestCountry"]
-    );
     assert_eq!(
         saved["openaiRequestSettings"],
         body["openaiRequestSettings"]

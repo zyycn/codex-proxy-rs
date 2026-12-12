@@ -200,72 +200,23 @@ impl PluginAccountAccess for Facts {
 }
 
 #[tokio::test]
-async fn management_facts_validate_queries_without_permission_declarations() {
+async fn management_queries_validate_account_and_quota_facts() {
     for email in [Some("private@example.invalid"), None] {
-        let (cache, store, runtime) = super::setup_with_contributions_and_restart_circuit(
-            Contributions::from([crate::support::contribution(
-                Capability::Management,
-                vec![Stage::Management],
-                vec![],
-                vec![],
-            )]),
-            Default::default(),
-        )
-        .await;
         let facts = Arc::new(Facts {
             email: email.map(str::to_owned),
             ..Default::default()
         });
-        let port: Arc<dyn PluginAccountAccess> = facts.clone();
-        runtime.bind_account_ports(&port).unwrap();
-        {
-            let mut snapshot = store.snapshot.lock().unwrap();
-            let instance = &mut snapshot.instances[0];
-            instance.configuration = json!({
-                "management_registration":{"routes":[{"method":"GET","path":"facts","request_content_types":[],"response_content_types":["application/json"]}]},
-                "data_queries":[
-                    {"method":"host.data.accounts.list","query":{"provider_id":"openai","cursor":"acct_before","limit":1}},
-                    {"method":"host.data.quota.get","query":{"account_id":"acct_facts"}},
-                    {"method":"host.data.quota.details","query":{"account_id":"acct_facts"}},
-                    {"method":"host.data.quota.history","query":{"account_id":"acct_facts","window_key":"weekly","start_ms":1000,"end_ms":2000}},
-                    {"method":"host.data.quota.history","query":{"account_id":"acct_facts","window_key":"weekly","start_ms":2000,"end_ms":1000}},
-                    {"method":"host.data.quota.history","query":{"account_id":"acct_facts","window_key":"weekly","start_ms":1000,"end_ms":2000,"cursor":"invalid"}},
-                    {"method":"host.data.accounts.list","query":{"limit":0}},
-                    {"method":"host.data.accounts.list","query":{"limit":65535}},
-                    {"method":"host.data.quota.get","query":{"account_id":"acct_facts","sql":"SELECT secret"}}
-                ]
-            });
-        }
-        let generation =
-            ExtensionPreparationPort::prepare(&runtime, ConfigRevision::new(1).unwrap())
-                .await
-                .unwrap();
-        assert!(
-            runtime
-                .execution_registry()
-                .middleware(&generation)
-                .is_none()
-        );
-        assert!(runtime.policy_registry().resolve(&generation).is_none());
-        let view = runtime.views(&generation).await.unwrap().remove(0);
-        let response = runtime
-            .handle(
-                &generation,
-                &view.target,
-                PluginManagementRequest {
-                    request_context: None,
-                    headers: Vec::new(),
-                    method: "GET".into(),
-                    path: "facts".into(),
-                    query: String::new(),
-                    content_type: None,
-                    body: vec![],
-                    request_id: "data-fixture".into(),
-                },
-            )
-            .await
-            .unwrap();
-        let result: Value = serde_json::from_slice(&response.body).unwrap();
+        let result = management_queries(Some(facts.clone()), None, json!({"data_queries":[
+            {"method":"host.data.accounts.list","query":{"provider_id":"openai","cursor":"acct_before","limit":1}},
+            {"method":"host.data.quota.get","query":{"account_id":"acct_facts"}},
+            {"method":"host.data.quota.details","query":{"account_id":"acct_facts"}},
+            {"method":"host.data.quota.history","query":{"account_id":"acct_facts","window_key":"weekly","start_ms":1000,"end_ms":2000}},
+            {"method":"host.data.quota.history","query":{"account_id":"acct_facts","window_key":"weekly","start_ms":2000,"end_ms":1000}},
+            {"method":"host.data.quota.history","query":{"account_id":"acct_facts","window_key":"weekly","start_ms":1000,"end_ms":2000,"cursor":"invalid"}},
+            {"method":"host.data.accounts.list","query":{"limit":0}},
+            {"method":"host.data.accounts.list","query":{"limit":65535}},
+            {"method":"host.data.quota.get","query":{"account_id":"acct_facts","unknown_field":true}}
+        ]})).await;
 
         assert_eq!(facts.reads.load(Ordering::SeqCst), 3, "{result}");
         assert_eq!(facts.refreshes.load(Ordering::SeqCst), 0);
@@ -306,104 +257,44 @@ async fn management_facts_validate_queries_without_permission_declarations() {
         for invalid in &result.as_array().unwrap()[4..] {
             assert_eq!(invalid["error"], "invalid_input");
         }
-
-        drop(generation);
-        runtime.shutdown().await;
-        super::wait_until_empty(cache.path()).await;
     }
 }
 
 #[tokio::test]
-async fn quota_refresh_is_available_without_permission_declarations() {
-    {
-        let (cache, store, runtime) = super::setup_with_contributions_and_restart_circuit(
-            Contributions::from([crate::support::contribution(
-                Capability::Management,
-                vec![Stage::Management],
-                vec![],
-                vec![],
-            )]),
-            Default::default(),
-        )
-        .await;
-        let facts = Arc::new(Facts::default());
-        let port: Arc<dyn PluginAccountAccess> = facts.clone();
-        runtime.bind_account_ports(&port).unwrap();
-        {
-            let mut snapshot = store.snapshot.lock().unwrap();
-            let instance = &mut snapshot.instances[0];
-            instance.configuration = json!({
-                "management_registration":{"routes":[{"method":"GET","path":"facts","request_content_types":[],"response_content_types":["application/json"]}]},
-                "data_queries":[
-                    {"method":"host.data.quota.get","query":{"account_id":"acct_facts"}},
-                    {"method":"host.quota_observations.refresh","query":{"account_id":"acct_facts"}},
-                    {"method":"host.quota_observations.refresh","query":{"account_id":"acct_facts","provider_id":"forged"}},
-                    {"method":"host.quota_observations.refresh","query":{"account_id":"acct_missing"}},
-                    {"method":"host.quota_observations.refresh","query":{"account_id":"acct_unsupported"}},
-                    {"method":"host.quota_observations.refresh","query":{"account_id":"acct_unavailable"}},
-                    {"method":"host.auth.get","query":{"account_id":"acct_facts"}}
+async fn quota_refresh_distinguishes_invalid_missing_and_unavailable_accounts() {
+    let facts = Arc::new(Facts::default());
+    let result = management_queries(Some(facts.clone()), None, json!({"data_queries":[
+        {"method":"host.data.quota.get","query":{"account_id":"acct_facts"}},
+        {"method":"host.quota_observations.refresh","query":{"account_id":"acct_facts"}},
+        {"method":"host.quota_observations.refresh","query":{"account_id":"acct_facts","provider_id":"forged"}},
+        {"method":"host.quota_observations.refresh","query":{"account_id":"acct_missing"}},
+        {"method":"host.quota_observations.refresh","query":{"account_id":"acct_unsupported"}},
+        {"method":"host.quota_observations.refresh","query":{"account_id":"acct_unavailable"}},
+        {"method":"host.auth.get","query":{"account_id":"acct_facts"}}
+    ]})).await;
 
-                ]
-            });
-        }
-        let generation =
-            ExtensionPreparationPort::prepare(&runtime, ConfigRevision::new(1).unwrap())
-                .await
-                .unwrap();
-        assert!(
-            runtime
-                .execution_registry()
-                .middleware(&generation)
-                .is_none()
-        );
-        assert!(runtime.policy_registry().resolve(&generation).is_none());
-        let view = runtime.views(&generation).await.unwrap().remove(0);
-        let response = runtime
-            .handle(
-                &generation,
-                &view.target,
-                PluginManagementRequest {
-                    request_context: None,
-                    headers: Vec::new(),
-                    method: "GET".into(),
-                    path: "facts".into(),
-                    query: String::new(),
-                    content_type: None,
-                    body: vec![],
-                    request_id: "data-fixture".into(),
-                },
-            )
-            .await
-            .unwrap();
-        let result: Value = serde_json::from_slice(&response.body).unwrap();
-
-        assert_eq!(facts.refreshes.load(Ordering::SeqCst), 4);
-        assert_eq!(result[0]["observed_at_ms"], Value::Null);
-        assert_eq!(
-            result[1],
-            json!({"schema_version":1,"account_id":"acct_facts","observed_at_ms":1767225600000i64,
-                "windows":[{"key":"weekly","window_seconds":604800,"used_percent":17.5,"reset_at_ms":null}]})
-        );
-        for (index, code) in [
-            (2, "invalid_input"),
-            (3, "rejected"),
-            (4, "invalid_input"),
-            (5, "fault"),
-            (6, "rejected"),
-        ] {
-            assert_eq!(result[index]["error"], code);
-        }
-
-        drop(generation);
-        runtime.shutdown().await;
-        super::wait_until_empty(cache.path()).await;
+    assert_eq!(facts.refreshes.load(Ordering::SeqCst), 4);
+    assert_eq!(result[0]["observed_at_ms"], Value::Null);
+    assert_eq!(
+        result[1],
+        json!({"schema_version":1,"account_id":"acct_facts","observed_at_ms":1767225600000i64,
+            "windows":[{"key":"weekly","window_seconds":604800,"used_percent":17.5,"reset_at_ms":null}]})
+    );
+    for (index, code) in [
+        (2, "invalid_input"),
+        (3, "rejected"),
+        (4, "invalid_input"),
+        (5, "fault"),
+        (6, "rejected"),
+    ] {
+        assert_eq!(result[index]["error"], code);
     }
 }
 
 async fn management_queries(
     accounts: Option<Arc<dyn PluginAccountAccess>>,
     proxies: Option<Arc<dyn gateway_admin::ports::proxy::PluginProxyAccess>>,
-    queries: Value,
+    mut configuration: Value,
 ) -> Value {
     let (cache, store, runtime) =
         super::setup_with_contributions(Contributions::from([crate::support::contribution(
@@ -419,14 +310,20 @@ async fn management_queries(
     if let Some(proxies) = &proxies {
         runtime.bind_proxy_ports(proxies).unwrap();
     }
-    store.snapshot.lock().unwrap().instances[0].configuration = json!({
-        "management_registration":{"routes":[{"method":"GET","path":"facts","request_content_types":[],"response_content_types":["application/json"]}]},
-        "data_queries":queries,
-        "sdk_session":true,
+    configuration["management_registration"] = json!({
+        "routes":[{"method":"GET","path":"facts","request_content_types":[],"response_content_types":["application/json"]}]
     });
+    store.snapshot.lock().unwrap().instances[0].configuration = configuration;
     let generation = ExtensionPreparationPort::prepare(&runtime, ConfigRevision::new(1).unwrap())
         .await
         .unwrap();
+    assert!(
+        runtime
+            .execution_registry()
+            .middleware(&generation)
+            .is_none()
+    );
+    assert!(runtime.policy_registry().resolve(&generation).is_none());
     let view = runtime.views(&generation).await.unwrap().remove(0);
     let response = runtime
         .handle(
@@ -440,7 +337,7 @@ async fn management_queries(
                 query: String::new(),
                 content_type: None,
                 body: vec![],
-                request_id: "account-http-fixture".into(),
+                request_id: "data-fixture".into(),
             },
         )
         .await
@@ -563,12 +460,12 @@ async fn selected_http_uses_account_or_proxy_without_fallback_or_redirects() {
                     runtime_account: Some(selected),
                     ..Default::default()
                 });
-                management_queries(Some(accounts), None, json!([{
+                management_queries(Some(accounts), None, json!({"sdk_session":true,"data_queries":[{
                     "method":"host.http.account", "params":{
                         "account_id":if scenario == "missing" {"acct_missing"} else {"acct_facts"},
                         "credential_revision":1, "request":request,
                     },
-                }])).await
+                }]})).await
             } else {
                 let resolution = match scenario {
                     "missing" => Err(AdminError::not_found("代理不存在")),
@@ -579,9 +476,9 @@ async fn selected_http_uses_account_or_proxy_without_fallback_or_redirects() {
                     resolutions: std::sync::Mutex::new([resolution].into()),
                     page: None,
                 });
-                management_queries(None, Some(proxies), json!([{
+                management_queries(None, Some(proxies), json!({"sdk_session":true,"data_queries":[{
                     "method":"host.http.proxy", "params":{"proxy_id":"proxy_login", "request":request},
-                }])).await
+                }]})).await
             };
             if let Some(task) = proxy_task {
                 assert_eq!(
@@ -698,10 +595,10 @@ async fn proxy_http_resolves_each_send_and_directory_only_exposes_selection_fact
     let results = management_queries(
         None,
         Some(proxies.clone()),
-        json!([
+        json!({"sdk_session":true,"data_queries":[
             request, request,
             {"method":"host.proxies.list", "query":{"page":2,"page_size":1,"search":"Login"}},
-        ]),
+        ]}),
     )
     .await;
     assert_eq!(results[0]["status"], 201);

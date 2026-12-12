@@ -25,57 +25,53 @@ fn metadata_ignores_unknown_fields_at_each_object_boundary() {
 
 #[test]
 fn metadata_defaults_only_optional_fields() {
-    let original = metadata();
-    let expected: PluginArtifactMetadata = serde_json::from_value(original.clone()).unwrap();
-    let mut older = original;
+    let mut minimal = metadata();
+    let expected: PluginArtifactMetadata = serde_json::from_value(minimal.clone()).unwrap();
     for field in ["configurationSchema", "secretFields", "stateNamespaces"] {
-        older.as_object_mut().unwrap().remove(field);
+        minimal.as_object_mut().unwrap().remove(field);
     }
     for field in ["stages", "inputFormats", "outputFormats"] {
-        older["contributes"]["middleware"]
+        minimal["contributes"]["middleware"]
             .as_object_mut()
             .unwrap()
             .remove(field);
     }
     assert_eq!(
-        serde_json::from_value::<PluginArtifactMetadata>(older).unwrap(),
+        serde_json::from_value::<PluginArtifactMetadata>(minimal).unwrap(),
         expected
     );
 }
 
 #[test]
-fn metadata_still_requires_identity_and_execution_facts() {
-    for field in [
-        "pluginId",
-        "version",
-        "name",
-        "publisher",
-        "sha256",
-        "platforms",
-        "contributes",
+fn metadata_requires_identity_and_execution_facts() {
+    for path in [
+        "/pluginId",
+        "/version",
+        "/name",
+        "/publisher",
+        "/sha256",
+        "/platforms",
+        "/contributes",
+        "/contributes/middleware/id",
+        "/contributes/middleware/version",
     ] {
         let mut incomplete = metadata();
-        incomplete.as_object_mut().unwrap().remove(field);
-        assert!(
-            serde_json::from_value::<PluginArtifactMetadata>(incomplete).is_err(),
-            "missing {field}"
-        );
-    }
-    for field in ["id", "version"] {
-        let mut incomplete = metadata();
-        incomplete["contributes"]["middleware"]
-            .as_object_mut()
+        let (parent, field) = path.rsplit_once('/').unwrap();
+        let object = incomplete
+            .pointer_mut(parent)
             .unwrap()
-            .remove(field);
+            .as_object_mut()
+            .unwrap();
+        assert!(object.remove(field).is_some(), "{path}");
         assert!(
             serde_json::from_value::<PluginArtifactMetadata>(incomplete).is_err(),
-            "missing contribution {field}"
+            "missing {path}"
         );
     }
 }
 
 #[test]
-fn metadata_still_rejects_wrong_types_in_known_fields() {
+fn metadata_rejects_wrong_types_in_known_fields() {
     for (path, value) in [
         ("/version", json!(1)),
         ("/secretFields", json!(false)),

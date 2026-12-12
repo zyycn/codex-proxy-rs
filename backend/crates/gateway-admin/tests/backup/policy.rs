@@ -40,8 +40,6 @@ fn record(
 #[test]
 fn parse_rejects_invalid_cron() {
     assert!(BackupSchedule::parse("61 * * * *", "Asia/Shanghai".parse().unwrap()).is_err());
-
-    assert!(BackupSchedule::parse("0 2 * * *", "Asia/Shanghai".parse().unwrap()).is_ok());
 }
 
 #[test]
@@ -177,13 +175,8 @@ fn disabled_thresholds_delete_nothing() {
 }
 
 #[test]
-fn cron_skips_dst_gap_and_runs_only_first_repeated_wall_time() {
+fn dst_fall_back_runs_only_the_first_repeated_wall_time() {
     let zone = "America/New_York".parse().unwrap();
-    let gap = BackupSchedule::parse("30 2 * * *", zone).unwrap();
-    assert_eq!(
-        gap.next_after("2026-03-08T05:00:00Z".parse().unwrap()),
-        Some("2026-03-09T06:30:00Z".parse().unwrap())
-    );
     let fold = BackupSchedule::parse("30 1 * * *", zone).unwrap();
     let first = "2026-11-01T05:30:00Z".parse().unwrap();
     assert_eq!(

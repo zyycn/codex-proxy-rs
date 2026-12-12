@@ -490,7 +490,7 @@ async fn account_scoped_cooldown_survives_credential_rotation() {
 }
 
 #[tokio::test]
-async fn rate_limit_feedback_persists_the_grok2api_cooldown_state() {
+async fn rate_limit_cools_the_account_without_invalidating_credentials() {
     let fixture = SelectorFixture::new(&["rate-limit", "available"]).await;
     let session = fixture
         .selector
@@ -521,76 +521,16 @@ async fn rate_limit_feedback_persists_the_grok2api_cooldown_state() {
         .await
         .expect("runtime cooldown should leave the other account available");
     assert_ne!(next.account_id(), &selected);
-}
-
-#[tokio::test]
-async fn successful_request_clears_the_persisted_cooldown_state() {
-    let fixture = SelectorFixture::new(&["cooldown-success"]).await;
-    let session = fixture
-        .selector
-        .select(fixture.request(BTreeSet::new()))
-        .await
-        .expect("session");
-    fixture
-        .selector
-        .record_failure(
-            &session,
-            GrokCredentialFailure::RateLimited {
-                retry_after: Some(Duration::from_secs(5)),
-            },
-        )
-        .await;
 
     fixture.selector.record_success(&session).await;
-
-    let account = fixture
-        .store
-        .account(session.account_id())
-        .expect("account");
-    assert_eq!(account.credential_state(), CredentialState::Ready);
-}
-
-#[tokio::test]
-async fn payment_required_feedback_writes_short_account_cooldown_without_persisting_exhaustion() {
-    let fixture = SelectorFixture::new(&["payment-required", "available"]).await;
-    let session = fixture
-        .selector
-        .select(fixture.request(BTreeSet::new()))
-        .await
-        .expect("session");
-    let selected = session.account_id().clone();
-    fixture
-        .selector
-        .record_failure(
-            &session,
-            GrokCredentialFailure::PaymentRequired {
-                retry_after: Some(Duration::from_secs(5)),
-            },
-        )
-        .await;
-
-    // bare 402 无结构化 quota code：只写短期账号 runtime cooldown，
-    // 不持久化 QuotaExhausted（避免长期错误状态）
     assert_eq!(
         fixture
             .store
             .account(&selected)
-            .expect("selected account")
+            .expect("account")
             .credential_state(),
         CredentialState::Ready
     );
-    assert!(
-        fixture
-            .cooldowns
-            .cooldown(&selected)
-            .is_some_and(|cooldown| cooldown.until() > SystemTime::now())
-    );
-    let next = fixture
-        .selector
-        .select(fixture.request(BTreeSet::new()))
-        .await
-        .expect("another account remains available");
-    assert_ne!(next.account_id(), &selected);
 }
 
 #[tokio::test]
@@ -685,7 +625,7 @@ async fn model_access_feedback_reports_model_cooldown_without_blocking_the_accou
 }
 
 #[tokio::test]
-async fn interrupted_stream_feedback_persists_the_grok2api_cooldown_state() {
+async fn interrupted_stream_triggers_a_short_account_cooldown() {
     let fixture = SelectorFixture::new(&["stream-interrupted"]).await;
     let session = fixture
         .selector
@@ -718,29 +658,6 @@ async fn interrupted_stream_feedback_persists_the_grok2api_cooldown_state() {
     };
     let retry_after = retry_after.expect("retry_after");
     assert!(retry_after <= Duration::from_secs(30));
-}
-
-#[tokio::test]
-async fn quota_feedback_uses_common_quota_exhausted_state() {
-    let fixture = SelectorFixture::new(&["quota"]).await;
-    let session = fixture
-        .selector
-        .select(fixture.request(BTreeSet::new()))
-        .await
-        .expect("session");
-    fixture
-        .selector
-        .record_failure(&session, GrokCredentialFailure::QuotaExhausted)
-        .await;
-    assert_eq!(
-        fixture
-            .store
-            .account(session.account_id())
-            .expect("account")
-            .quota()
-            .access(),
-        QuotaAccessState::Exhausted
-    );
 }
 
 #[tokio::test]
@@ -792,28 +709,32 @@ async fn quota_feedback_should_follow_the_account_across_a_credential_rotation()
 }
 
 #[tokio::test]
-async fn ordinary_success_clears_confirmed_exhaustion() {
-    let fixture = SelectorFixture::new(&["quota-success"]).await;
-    let session = fixture
-        .selector
-        .select(fixture.request(BTreeSet::new()))
-        .await
-        .expect("session");
-    fixture
-        .selector
-        .record_failure(&session, GrokCredentialFailure::FreeQuotaExhausted)
-        .await;
-    fixture.selector.record_success(&session).await;
+async fn confirmed_quota_exhaustion_is_cleared_by_a_later_success() {
+    for failure in [
+        GrokCredentialFailure::QuotaExhausted,
+        GrokCredentialFailure::FreeQuotaExhausted,
+    ] {
+        let fixture = SelectorFixture::new(&["quota"]).await;
+        let session = fixture
+            .selector
+            .select(fixture.request(BTreeSet::new()))
+            .await
+            .expect("session");
+        let access = || {
+            fixture
+                .store
+                .account(session.account_id())
+                .expect("account")
+                .quota()
+                .access()
+        };
 
-    assert_eq!(
-        fixture
-            .store
-            .account(session.account_id())
-            .expect("account")
-            .quota()
-            .access(),
-        QuotaAccessState::Allowed
-    );
+        fixture.selector.record_failure(&session, failure).await;
+        assert_eq!(access(), QuotaAccessState::Exhausted);
+
+        fixture.selector.record_success(&session).await;
+        assert_eq!(access(), QuotaAccessState::Allowed);
+    }
 }
 
 #[tokio::test]
@@ -1142,8 +1063,6 @@ async fn quota_reset_strategy_uses_provider_reported_earliest_reset() {
 
 #[tokio::test]
 async fn bare_402_cooldown_expires_and_account_recovers_without_persisted_exhaustion() {
-    // bare 402 只写短期 account cooldown，不持久化
-    // QuotaExhausted；退避到期后账号自动恢复可选
     let fixture = SelectorFixture::new(&["payment-recover", "available"]).await;
     let session = fixture
         .selector
@@ -1161,15 +1080,14 @@ async fn bare_402_cooldown_expires_and_account_recovers_without_persisted_exhaus
         )
         .await;
 
-    // 退避活跃期间该账号被排除，另一账号可选
-    assert_eq!(
+    let account = fixture.store.account(&selected).expect("account");
+    assert_eq!(account.credential_state(), CredentialState::Ready);
+    assert_ne!(account.quota().access(), QuotaAccessState::Exhausted);
+    assert!(
         fixture
-            .store
-            .account(&selected)
-            .expect("account")
-            .credential_state(),
-        CredentialState::Ready,
-        "bare 402 must not persist QuotaExhausted"
+            .cooldowns
+            .cooldown(&selected)
+            .is_some_and(|cooldown| cooldown.until() > SystemTime::now())
     );
     let next = fixture
         .selector
@@ -1178,7 +1096,6 @@ async fn bare_402_cooldown_expires_and_account_recovers_without_persisted_exhaus
         .expect("another account available during cooldown");
     assert_ne!(next.account_id(), &selected);
 
-    // 等短 cooldown 到期
     tokio::time::sleep(Duration::from_millis(1_100)).await;
     let recovered = fixture
         .selector

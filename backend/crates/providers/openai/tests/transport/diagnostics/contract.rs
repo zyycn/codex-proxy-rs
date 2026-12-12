@@ -316,94 +316,34 @@ fn diagnostics_should_ignore_malformed_identity_error_json() {
 }
 
 #[test]
-fn unauthorized_substring_in_a_server_error_body_is_not_credential_expiry() {
-    assert_eq!(
-        classify(
-            500,
-            r#"{"error":{"message":"upstream proxy replied: unauthorized"}}"#
-        ),
-        CodexFailureCategory::Unavailable
-    );
+fn http_429_requires_a_structured_usage_limit_type_for_quota_exhaustion() {
+    for body in [
+        "",
+        r#"{"error":{"code":"insufficient_quota","message":"rate limit reached"}}"#,
+        r#"{"error":{"message":"The usage limit has been reached"}}"#,
+        r#"{"error":{"code":"usage_limit_reached","message":"The usage limit has been reached"}}"#,
+        r#"{"error":{"type":"project_spend_limit_exceeded"}}"#,
+    ] {
+        assert_eq!(
+            classify(429, body),
+            CodexFailureCategory::RateLimited,
+            "{body}"
+        );
+    }
+    for body in [
+        r#"{"error":{"type":"usage_limit_reached","message":"quota window reached"}}"#,
+        r#"{"error":{"code":null,"type":"usage_limit_reached","message":"The usage limit has been reached"}}"#,
+    ] {
+        assert_eq!(
+            classify(429, body),
+            CodexFailureCategory::UsageLimitExhausted,
+            "{body}"
+        );
+    }
 }
 
 #[test]
-fn http_401_classifies_as_credential_expiry_without_body_evidence() {
-    assert_eq!(classify(401, ""), CodexFailureCategory::CredentialExpired);
-}
-
-#[test]
-fn auth_text_with_http_403_still_classifies_as_credential_expiry() {
-    assert_eq!(
-        classify(
-            403,
-            r#"{"error":{"message":"unauthorized: token expired"}}"#
-        ),
-        CodexFailureCategory::CredentialExpired
-    );
-}
-
-#[test]
-fn structured_expiry_code_classifies_without_an_auth_status() {
-    assert_eq!(
-        classify(
-            500,
-            r#"{"error":{"code":"token_expired","message":"internal"}}"#
-        ),
-        CodexFailureCategory::CredentialExpired
-    );
-}
-
-#[test]
-fn http_429_without_usage_limit_type_remains_a_temporary_rate_limit() {
-    assert_eq!(
-        classify(
-            429,
-            r#"{"error":{"code":"insufficient_quota","message":"rate limit reached"}}"#
-        ),
-        CodexFailureCategory::RateLimited
-    );
-}
-
-#[test]
-fn structured_usage_limit_type_is_resettable_quota_exhaustion() {
-    assert_eq!(
-        classify(
-            429,
-            r#"{"error":{"code":null,"type":"usage_limit_reached","message":"The usage limit has been reached"}}"#
-        ),
-        CodexFailureCategory::UsageLimitExhausted
-    );
-}
-
-#[test]
-fn http_429_usage_limit_message_without_a_type_remains_a_temporary_rate_limit() {
-    assert_eq!(
-        classify(
-            429,
-            r#"{"error":{"message":"The usage limit has been reached"}}"#
-        ),
-        CodexFailureCategory::RateLimited
-    );
-}
-
-#[test]
-fn http_429_usage_limit_code_without_a_type_remains_a_temporary_rate_limit() {
-    assert_eq!(
-        classify(
-            429,
-            r#"{"error":{"code":"usage_limit_reached","message":"The usage limit has been reached"}}"#
-        ),
-        CodexFailureCategory::RateLimited
-    );
-}
-
-#[test]
-fn bare_http_429_remains_a_temporary_rate_limit() {
-    assert_eq!(classify(429, ""), CodexFailureCategory::RateLimited);
-}
-
-#[test]
-fn openai_account_failure_matrix_is_preserved() {
+fn account_failure_classification_uses_status_and_structured_evidence() {
     let cases = [
         (
             400,
@@ -419,6 +359,12 @@ fn openai_account_failure_matrix_is_preserved() {
             400,
             r#"{"error":{"message":"invalid request payload"}}"#,
             CodexFailureCategory::InvalidRequest,
+        ),
+        (401, "", CodexFailureCategory::CredentialExpired),
+        (
+            401,
+            r#"{"error":{"code":"project_spend_limit_exceeded"}}"#,
+            CodexFailureCategory::CredentialExpired,
         ),
         (
             401,
@@ -442,6 +388,11 @@ fn openai_account_failure_matrix_is_preserved() {
         ),
         (
             403,
+            r#"{"error":{"message":"unauthorized: token expired"}}"#,
+            CodexFailureCategory::CredentialExpired,
+        ),
+        (
+            403,
             r#"{"error":{"message":"access forbidden"}}"#,
             CodexFailureCategory::PermissionDenied,
         ),
@@ -453,18 +404,13 @@ fn openai_account_failure_matrix_is_preserved() {
             CodexFailureCategory::InvalidRequest,
         ),
         (
-            429,
-            r#"{"error":{"type":"usage_limit_reached","message":"quota window reached"}}"#,
-            CodexFailureCategory::UsageLimitExhausted,
+            500,
+            r#"{"error":{"message":"upstream proxy replied: unauthorized"}}"#,
+            CodexFailureCategory::Unavailable,
         ),
         (
-            429,
-            r#"{"error":{"type":"project_spend_limit_exceeded"}}"#,
-            CodexFailureCategory::RateLimited,
-        ),
-        (
-            401,
-            r#"{"error":{"code":"project_spend_limit_exceeded"}}"#,
+            500,
+            r#"{"error":{"code":"token_expired","message":"internal"}}"#,
             CodexFailureCategory::CredentialExpired,
         ),
         (

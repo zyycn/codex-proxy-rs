@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use async_trait::async_trait;
 use gateway_admin::{
     model::{
-        AdminError, MutationContext, Revision,
+        AdminError, AdminErrorKind, MutationContext, Revision,
         plugins::{
             InspectedPluginArtifact, InstalledPluginArtifact, PluginArtifactMetadata,
             PluginArtifactMutation, PluginCompatibilityRequirements, PluginSource,
@@ -361,22 +361,24 @@ async fn rollback_preserves_plugins_when_target_capability_is_missing() {
 }
 
 #[tokio::test]
-async fn system_update_rejects_revision_changes() {
-    let stale = Fixture::new(requirements("^1.0", "executor"), &[7, 8]);
-    let services = crate::use_case::AdminHarness::new()
-        .plugins(stale.clone(), stale)
-        .system(Arc::new(PreflightingSystem {
-            candidate: candidate("executor"),
-        }))
-        .build()
-        .await;
-    assert!(
-        services
+async fn system_update_rejects_revision_changes_with_or_without_plugins() {
+    for instances in [vec![], vec![instance(true)]] {
+        let mut fixture = Fixture::new(requirements("^1.0", "executor"), &[7, 8]);
+        Arc::get_mut(&mut fixture).unwrap().instances = instances;
+        let services = crate::use_case::AdminHarness::new()
+            .plugins(fixture.clone(), fixture)
+            .system(Arc::new(PreflightingSystem {
+                candidate: candidate("executor"),
+            }))
+            .build()
+            .await;
+        let error = services
             .system()
             .perform_update(Some("1.2.0".into()), None)
             .await
-            .is_err()
-    );
+            .expect_err("configuration changed after preflight");
+        assert_eq!(error.kind(), AdminErrorKind::Conflict);
+    }
 }
 
 #[tokio::test]
@@ -442,26 +444,6 @@ async fn system_update_keeps_release_identity_validation_without_plugins() {
         );
         assert!(services.system().restart_plan().await.is_err(), "{field}");
     }
-}
-
-#[tokio::test]
-async fn system_update_still_rechecks_revision_without_plugins() {
-    let mut fixture = Fixture::new(requirements("^1.0", "executor"), &[7, 8]);
-    Arc::get_mut(&mut fixture).unwrap().instances.clear();
-    let services = crate::use_case::AdminHarness::new()
-        .plugins(fixture.clone(), fixture)
-        .system(Arc::new(PreflightingSystem {
-            candidate: candidate("executor"),
-        }))
-        .build()
-        .await;
-    assert!(
-        services
-            .system()
-            .perform_update(Some("1.2.0".into()), None)
-            .await
-            .is_err()
-    );
 }
 
 fn instance(enabled: bool) -> PluginInstance {

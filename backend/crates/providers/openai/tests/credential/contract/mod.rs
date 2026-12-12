@@ -449,97 +449,79 @@ fn codec_persists_tokens_as_plaintext_provider_json() {
 }
 
 #[test]
-fn api_key_codec_reads_persisted_settings_without_restoring_manual_discovery() {
+fn api_key_codec_normalizes_persisted_discovery_flags_and_rejects_unknown_fields() {
     use gateway_core::account::PlaintextCredential;
 
+    let value = json!({
+        "schema_version": 1,
+        "installation_id": "00000000-0000-4000-8000-000000000001",
+        "base_url": "https://relay.example/v1",
+        "api_key": "sk-test-only",
+        "transport": "http",
+    });
+    let baseline = PlaintextCredential::new(value.as_object().unwrap().clone());
+    let decoded = CodexCredentialCodec::decode_complete(&baseline).unwrap();
+    let canonical = CodexCredentialCodec::encode_complete(decoded).unwrap();
+    assert!(matches!(
+        CodexCredentialCodec::decode(&baseline)
+            .unwrap()
+            .authentication,
+        CodexRuntimeAuthentication::ApiKey(_)
+    ));
     for enabled in [false, true] {
-        let value = serde_json::json!({
-            "schema_version": 1,
-            "installation_id": "00000000-0000-4000-8000-000000000001",
-            "base_url": "https://relay.example/v1",
-            "api_key": "sk-test-only",
-            "transport": "http",
-            "upstream_info_enabled": enabled,
-        });
-        let credential = PlaintextCredential::new(value.as_object().unwrap().clone());
-        let runtime = CodexCredentialCodec::decode(&credential).unwrap();
+        let mut persisted = baseline.expose_to_provider().clone();
+        persisted.insert("upstream_info_enabled".into(), json!(enabled));
+        let credential = PlaintextCredential::new(persisted);
         assert!(matches!(
-            runtime.authentication,
-            provider_openai::credential::CodexRuntimeAuthentication::ApiKey(_)
+            CodexCredentialCodec::decode(&credential)
+                .unwrap()
+                .authentication,
+            CodexRuntimeAuthentication::ApiKey(_)
         ));
         let decoded = CodexCredentialCodec::decode_complete(&credential).unwrap();
         let encoded = CodexCredentialCodec::encode_complete(decoded).unwrap();
-        assert!(
-            !encoded
-                .expose_to_provider()
-                .contains_key("upstream_info_enabled")
-        );
-        let mut invalid = encoded.expose_to_provider().clone();
-        invalid.insert("unknown_field".into(), serde_json::json!(true));
-        let invalid = PlaintextCredential::new(invalid);
-        assert!(CodexCredentialCodec::decode(&invalid).is_err());
-        assert!(CodexCredentialCodec::decode_complete(&invalid).is_err());
+        assert_eq!(encoded.expose_to_provider(), canonical.expose_to_provider());
     }
+
+    let mut invalid = baseline.expose_to_provider().clone();
+    invalid.insert("unknown_field".into(), json!(true));
+    let invalid = PlaintextCredential::new(invalid);
+    assert!(CodexCredentialCodec::decode(&invalid).is_err());
+    assert!(CodexCredentialCodec::decode_complete(&invalid).is_err());
 }
 
 #[test]
-fn codec_reimport_preserves_existing_installation_id_for_the_same_principal() {
+fn oauth_reimport_keeps_the_installation_id_and_uses_the_incoming_token_across_principals() {
     let existing = CodexCredentialCodec::encode_new(
         &secret("existing-access-token"),
-        &profile("chatgpt-stable-installation"),
+        &profile("chatgpt-existing"),
         Vec::new(),
     )
     .expect("existing credential");
-    let incoming = CodexCredentialCodec::encode_new(
-        &secret("incoming-access-token"),
-        &profile("chatgpt-stable-installation"),
-        Vec::new(),
-    )
-    .expect("incoming credential");
-    let existing_id = CodexCredentialCodec::decode_complete(&existing)
-        .expect("existing data")
-        .installation_id()
-        .to_owned();
+    let existing_data = CodexCredentialCodec::decode_complete(&existing).unwrap();
 
-    let preserved = CodexCredentialCodec::preserve_installation_id(&incoming, &existing)
-        .expect("preserve installation ID");
-    let preserved = CodexCredentialCodec::decode_complete(&preserved).expect("preserved data");
+    for principal in ["chatgpt-existing", "chatgpt-other"] {
+        let incoming = CodexCredentialCodec::encode_new(
+            &secret("incoming-access-token"),
+            &profile(principal),
+            Vec::new(),
+        )
+        .expect("incoming credential");
+        let preserved = CodexCredentialCodec::preserve_installation_id(&incoming, &existing)
+            .expect("preserve installation ID");
+        let preserved = CodexCredentialCodec::decode_complete(&preserved).expect("preserved data");
 
-    assert_eq!(preserved.installation_id(), existing_id);
-    assert_eq!(
-        preserved.oauth().expect("OAuth data").access_token,
-        "incoming-access-token"
-    );
-}
-
-#[test]
-fn codec_reimport_preserves_installation_id_without_principal_validation() {
-    let existing = CodexCredentialCodec::encode_new(
-        &secret("existing-access-token"),
-        &profile("chatgpt-existing-principal"),
-        Vec::new(),
-    )
-    .expect("existing credential");
-    let incoming = CodexCredentialCodec::encode_new(
-        &secret("incoming-access-token"),
-        &profile("chatgpt-incoming-principal"),
-        Vec::new(),
-    )
-    .expect("incoming credential");
-
-    let existing_id = CodexCredentialCodec::decode_complete(&existing)
-        .expect("existing data")
-        .installation_id()
-        .to_owned();
-    let preserved = CodexCredentialCodec::preserve_installation_id(&incoming, &existing)
-        .expect("preserve installation ID");
-    let preserved = CodexCredentialCodec::decode_complete(&preserved).expect("preserved data");
-
-    assert_eq!(preserved.installation_id(), existing_id);
-    assert_eq!(
-        preserved.oauth().expect("OAuth data").access_token,
-        "incoming-access-token"
-    );
+        assert_eq!(
+            preserved.installation_id(),
+            existing_data.installation_id(),
+            "{principal}"
+        );
+        assert_eq!(
+            preserved.oauth().expect("OAuth data").access_token,
+            "incoming-access-token",
+            "{principal}"
+        );
+    }
 }
 
 #[test]

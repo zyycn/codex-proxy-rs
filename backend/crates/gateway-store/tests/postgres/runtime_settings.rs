@@ -61,12 +61,6 @@ pub(super) fn settings_with_margin(refresh_margin_seconds: u64) -> RuntimeSettin
     }
 }
 
-#[test]
-fn runtime_settings_keep_account_rotation_global() {
-    let settings = settings_with_margin(3_600);
-    assert!(settings.validate().is_ok());
-}
-
 #[tokio::test]
 async fn prompt_rewrite_order_and_scope_round_trip_into_the_runtime_snapshot() {
     use gateway_store::postgres::{PgRuntimeSnapshotRepository, RuntimeSnapshotRepository};
@@ -206,16 +200,8 @@ async fn scheduling_settings_round_trip_publish_and_restore_database_defaults() 
 
 #[test]
 fn runtime_settings_require_model_when_warmup_is_enabled() {
-    let settings = {
-        let runtime_settings_base = settings_with_margin(3_600);
-        RuntimeSettingsUpdate {
-            values: gateway_admin::model::settings::RuntimeSettingsValues {
-                account_warmup_enabled: true,
-                ..runtime_settings_base.values
-            },
-            ..runtime_settings_base
-        }
-    };
+    let mut settings = settings_with_margin(3_600);
+    settings.values.account_warmup_enabled = true;
     assert!(settings.validate().is_err());
 }
 
@@ -375,116 +361,44 @@ async fn refresh_margin_defaults_apply_to_initial_settings_and_database_resets()
 
 #[test]
 fn runtime_settings_reject_invalid_model_mapping() {
-    let settings = RuntimeSettingsUpdate {
-        model_mappings: BTreeMap::from([("".to_owned(), "gpt-5.5".to_owned())]),
-        ..settings_with_margin(3_600)
-    };
-
+    let mut settings = settings_with_margin(3_600);
+    settings.validate().expect("valid runtime settings");
+    settings.model_mappings = BTreeMap::from([("".to_owned(), "gpt-5.5".to_owned())]);
     assert!(settings.validate().is_err());
 }
 
 #[test]
 fn runtime_settings_reject_out_of_range_error_protection() {
-    for update in [
-        {
-            let runtime_settings_base = settings_with_margin(3_600);
-            RuntimeSettingsUpdate {
-                values: gateway_admin::model::settings::RuntimeSettingsValues {
-                    account_error_protection: gateway_core::account::AccountErrorProtection {
-                        threshold: 1,
-                        ..enabled_protection()
-                    },
-                    ..runtime_settings_base.values
-                },
-                ..runtime_settings_base
-            }
+    use gateway_core::account::AccountErrorProtection;
+    for protection in [
+        AccountErrorProtection {
+            threshold: 1,
+            ..enabled_protection()
         },
-        {
-            let runtime_settings_base = settings_with_margin(3_600);
-            RuntimeSettingsUpdate {
-                values: gateway_admin::model::settings::RuntimeSettingsValues {
-                    account_error_protection: gateway_core::account::AccountErrorProtection {
-                        window_seconds: 59,
-                        ..enabled_protection()
-                    },
-                    ..runtime_settings_base.values
-                },
-                ..runtime_settings_base
-            }
+        AccountErrorProtection {
+            window_seconds: 59,
+            ..enabled_protection()
         },
-        {
-            let runtime_settings_base = settings_with_margin(3_600);
-            RuntimeSettingsUpdate {
-                values: gateway_admin::model::settings::RuntimeSettingsValues {
-                    account_error_protection: gateway_core::account::AccountErrorProtection {
-                        duration_seconds: 299,
-                        ..enabled_protection()
-                    },
-                    ..runtime_settings_base.values
-                },
-                ..runtime_settings_base
-            }
+        AccountErrorProtection {
+            duration_seconds: 299,
+            ..enabled_protection()
         },
-        {
-            let runtime_settings_base = settings_with_margin(3_600);
-            RuntimeSettingsUpdate {
-                values: gateway_admin::model::settings::RuntimeSettingsValues {
-                    account_error_protection: gateway_core::account::AccountErrorProtection {
-                        probe_model: Some(" pad ".to_owned()),
-                        ..enabled_protection()
-                    },
-                    ..runtime_settings_base.values
-                },
-                ..runtime_settings_base
-            }
+        AccountErrorProtection {
+            probe_model: Some(" pad ".to_owned()),
+            ..enabled_protection()
         },
     ] {
-        assert!(update.validate().is_err());
+        let mut settings = settings_with_margin(3_600);
+        settings.values.account_error_protection = protection;
+        assert!(settings.validate().is_err());
     }
 }
 
 #[test]
 fn runtime_settings_reject_non_semver_client_min() {
-    let settings = {
-        let runtime_settings_base = settings_with_margin(3_600);
-        RuntimeSettingsUpdate {
-            values: gateway_admin::model::settings::RuntimeSettingsValues {
-                min_codex_cli_version: Some("v0.40.0".to_owned()),
-                ..runtime_settings_base.values
-            },
-            ..runtime_settings_base
-        }
-    };
-
+    let mut settings = settings_with_margin(3_600);
+    settings.values.min_codex_cli_version = Some("v0.40.0".to_owned());
     assert!(settings.validate().is_err());
-}
-
-#[tokio::test]
-async fn refresh_margin_change_should_preserve_existing_account_refresh_facts() {
-    let Some(database) = TestDatabase::create("refresh_margin_reschedule").await else {
-        return;
-    };
-    let expires_at = timestamp_micros(Utc::now() + TimeDelta::hours(2));
-    insert_refreshable_account(
-        &database.pool,
-        "acct_refresh_margin_changed",
-        expires_at,
-        expires_at - TimeDelta::hours(1),
-    )
-    .await;
-    let repository = PgRuntimeSettingsRepository::new(database.pool.clone());
-    let before = account_refresh_facts(&database.pool, "acct_refresh_margin_changed").await;
-
-    repository
-        .update_runtime_settings(settings_with_margin(1_800))
-        .await
-        .expect("update refresh margin");
-
-    assert_eq!(
-        account_refresh_facts(&database.pool, "acct_refresh_margin_changed").await,
-        before
-    );
-    database.close().await;
 }
 
 #[tokio::test]
@@ -518,31 +432,51 @@ async fn client_min_versions_should_round_trip_as_nullable_settings() {
 }
 
 #[tokio::test]
-async fn unchanged_refresh_margin_should_preserve_existing_account_refresh_facts() {
-    let Some(database) = TestDatabase::create("refresh_margin_unchanged").await else {
+async fn runtime_settings_preserve_account_refresh_schedules_and_retries() {
+    let Some(database) = TestDatabase::create("refresh_margin").await else {
         return;
     };
-    let expires_at = timestamp_micros(Utc::now() + TimeDelta::hours(2));
-    let retry_at = timestamp_micros(Utc::now() + TimeDelta::minutes(5));
-    insert_refreshable_account(
-        &database.pool,
-        "acct_refresh_margin_unchanged",
-        expires_at,
-        retry_at,
-    )
-    .await;
     let repository = PgRuntimeSettingsRepository::new(database.pool.clone());
-    let before = account_refresh_facts(&database.pool, "acct_refresh_margin_unchanged").await;
-
     repository
         .update_runtime_settings(settings_with_margin(3_600))
         .await
-        .expect("update unrelated runtime settings");
+        .unwrap();
+    let expires_at = timestamp_micros(Utc::now() + TimeDelta::hours(2));
+    let scheduled = "acct_refresh_scheduled";
+    let retry = "acct_refresh_retry";
+    insert_refreshable_account(
+        &database.pool,
+        scheduled,
+        expires_at,
+        expires_at - TimeDelta::hours(1),
+    )
+    .await;
+    insert_refreshable_account(
+        &database.pool,
+        retry,
+        expires_at,
+        timestamp_micros(Utc::now() + TimeDelta::minutes(5)),
+    )
+    .await;
+    let scheduled_before = account_refresh_facts(&database.pool, scheduled).await;
+    let retry_before = account_refresh_facts(&database.pool, retry).await;
 
-    assert_eq!(
-        account_refresh_facts(&database.pool, "acct_refresh_margin_unchanged").await,
-        before
-    );
+    for margin in [3_600, 1_800] {
+        let mut update = settings_with_margin(margin);
+        update.values.refresh_concurrency = 3;
+        repository
+            .update_runtime_settings(update)
+            .await
+            .expect("update runtime settings");
+        assert_eq!(
+            account_refresh_facts(&database.pool, scheduled).await,
+            scheduled_before
+        );
+        assert_eq!(
+            account_refresh_facts(&database.pool, retry).await,
+            retry_before
+        );
+    }
     database.close().await;
 }
 
@@ -1010,7 +944,7 @@ async fn decompression_setting_should_persist_and_reach_snapshot_facts() {
 }
 
 #[tokio::test]
-async fn request_profile_initialization_is_idempotent_and_old_updates_preserve_it() {
+async fn request_profiles_initialize_once_and_preserve_omitted_providers() {
     use gateway_core::{
         account::OpaqueProviderData, provider_ports::ProviderRuntimePolicyPort,
         routing::ProviderKind,
@@ -1019,35 +953,43 @@ async fn request_profile_initialization_is_idempotent_and_old_updates_preserve_i
         return;
     };
     let repository = PgRuntimeSettingsRepository::new(database.pool.clone());
-    let provider = ProviderKind::new("openai").unwrap();
-    let document = |name| {
+    let openai = ProviderKind::new("openai").unwrap();
+    let xai = ProviderKind::new("xai").unwrap();
+    let document = |version: &str| {
         OpaqueProviderData::new(
-            serde_json::json!({"marker":name})
+            serde_json::json!({"clientVersion":version})
                 .as_object()
                 .unwrap()
                 .clone(),
         )
     };
-    let initial = document("imported");
-    assert_eq!(
-        repository
-            .initialize_request_profile(&provider, initial.clone())
-            .await
-            .unwrap(),
-        initial
-    );
+    let profiles = [
+        (&openai, document("initial-openai")),
+        (&xai, document("initial-xai")),
+    ];
+    for (provider, initial) in &profiles {
+        assert_eq!(
+            repository
+                .initialize_request_profile(provider, initial.clone())
+                .await
+                .unwrap(),
+            *initial
+        );
+    }
     let revision = repository
         .load_runtime_settings()
         .await
         .unwrap()
         .config_revision;
-    assert_eq!(
-        repository
-            .initialize_request_profile(&provider, document("ignored"))
-            .await
-            .unwrap(),
-        initial
-    );
+    for (provider, initial) in &profiles {
+        assert_eq!(
+            repository
+                .initialize_request_profile(provider, document("ignored"))
+                .await
+                .unwrap(),
+            *initial
+        );
+    }
     assert_eq!(
         repository
             .load_runtime_settings()
@@ -1056,31 +998,40 @@ async fn request_profile_initialization_is_idempotent_and_old_updates_preserve_i
             .config_revision,
         revision
     );
+
     repository
         .update_runtime_settings(settings_with_margin(3600))
         .await
         .unwrap();
-    assert_eq!(
-        repository
-            .load_runtime_settings()
-            .await
-            .unwrap()
-            .request_profiles
-            .get(&provider),
-        Some(&initial)
-    );
+    let settings = repository.load_runtime_settings().await.unwrap();
+    for (provider, initial) in profiles {
+        assert_eq!(settings.request_profiles.get(provider), Some(&initial));
+    }
+    let mut update = settings_with_margin(3600);
+    update.request_profile_updates = BTreeMap::from([
+        (openai.clone(), Some(document("openai"))),
+        (xai.clone(), Some(document("xai"))),
+    ]);
+    repository.update_runtime_settings(update).await.unwrap();
     let mut update = settings_with_margin(3600);
     update
         .request_profile_updates
-        .insert(provider.clone(), Some(document("edited")));
+        .insert(xai.clone(), Some(document("edited")));
     repository.update_runtime_settings(update).await.unwrap();
-    assert_eq!(
-        repository
-            .initialize_request_profile(&provider, document("old-yaml"))
-            .await
-            .unwrap(),
-        document("edited")
-    );
+    let settings = repository.load_runtime_settings().await.unwrap();
+    for (provider, version) in [(&openai, "openai"), (&xai, "edited")] {
+        assert_eq!(
+            settings.request_profiles.get(provider),
+            Some(&document(version))
+        );
+        assert_eq!(
+            repository
+                .initialize_request_profile(provider, document("default"))
+                .await
+                .unwrap(),
+            document(version)
+        );
+    }
     database.close().await;
 }
 
@@ -1166,71 +1117,6 @@ async fn request_profile_updates_and_initialization_respect_the_merged_limit() {
             settings.request_profiles.get(&removed),
         ),
         (Some(&profile("kept")), None),
-    );
-    database.close().await;
-}
-
-#[tokio::test]
-async fn xai_profile_initialization_and_updates_preserve_other_providers() {
-    use gateway_core::{
-        account::OpaqueProviderData, provider_ports::ProviderRuntimePolicyPort,
-        routing::ProviderKind,
-    };
-    let Some(database) = TestDatabase::create("xai_profiles").await else {
-        return;
-    };
-    let repository = PgRuntimeSettingsRepository::new(database.pool.clone());
-    let document = |version: &str| {
-        OpaqueProviderData::new(
-            serde_json::json!({"clientVersion":version})
-                .as_object()
-                .unwrap()
-                .clone(),
-        )
-    };
-    let provider = ProviderKind::new("xai").unwrap();
-    repository
-        .initialize_request_profile(&provider, document("initial"))
-        .await
-        .unwrap();
-    assert_eq!(
-        repository
-            .initialize_request_profile(&provider, document("ignored"))
-            .await
-            .unwrap(),
-        document("initial")
-    );
-    let mut update = settings_with_margin(3600);
-    update.request_profile_updates.insert(
-        ProviderKind::new("openai").unwrap(),
-        Some(document("openai")),
-    );
-    update
-        .request_profile_updates
-        .insert(provider.clone(), Some(document("xai")));
-    repository.update_runtime_settings(update).await.unwrap();
-    let mut update = settings_with_margin(3600);
-    update
-        .request_profile_updates
-        .insert(provider.clone(), Some(document("edited")));
-    repository.update_runtime_settings(update).await.unwrap();
-    let settings = repository.load_runtime_settings().await.unwrap();
-    assert_eq!(
-        settings
-            .request_profiles
-            .get(&ProviderKind::new("openai").unwrap()),
-        Some(&document("openai"))
-    );
-    assert_eq!(
-        settings.request_profiles.get(&provider),
-        Some(&document("edited"))
-    );
-    assert_eq!(
-        repository
-            .initialize_request_profile(&provider, document("old-yaml"))
-            .await
-            .unwrap(),
-        document("edited")
     );
     database.close().await;
 }
