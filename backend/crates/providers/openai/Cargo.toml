@@ -68,9 +68,8 @@ url = "2.5.8"
 uuid = { version = "1.23.3", features = ["v4", "v7"] }
 # 静态链接 XZ 解码器，不要求部署环境安装 liblzma。
 xz2 = { version = "0.1.7", features = ["static"] }
-# 官方 Codex app-server 对 /v1/responses 请求体默认做 zstd 压缩（level 3），
-# 并携带 Content-Encoding: zstd；保留底层 Zstd 1.5.7 与压缩级别，仅更新 Rust 安全封装
-zstd = "=0.14.3"
+# 与 Codex HTTP 客户端对齐底层 Zstd 和压缩级别 3，升级时核对双方锁文件中的 zstd-sys
+zstd = "=0.14.5"
 zip = { version = "9.0.4", default-features = false, features = ["deflate-flate2"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

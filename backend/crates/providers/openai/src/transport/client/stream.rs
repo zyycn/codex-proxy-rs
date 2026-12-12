@@ -3,6 +3,7 @@
 use gateway_core::diagnostics::{StreamCapture, StreamFormat, TraceContext, diagnostic_json};
 
 use std::{
+    io::Write,
     sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
@@ -934,7 +935,10 @@ async fn compress_request_body(body: Vec<u8>) -> std::io::Result<Vec<u8>> {
     let permit = workers.acquire().await.map_err(std::io::Error::other)?;
     tokio_util::task::AbortOnDropHandle::new(tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        zstd::stream::encode_all(std::io::Cursor::new(body), 3)
+        // Codex 的流式帧不声明原始长度，encode_all 会为短请求写入该字段
+        let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 3)?;
+        encoder.write_all(&body)?;
+        encoder.finish()
     }))
     .await
     .map_err(std::io::Error::other)?

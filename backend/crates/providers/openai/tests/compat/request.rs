@@ -253,7 +253,9 @@ async fn backend_http_should_send_default_store_and_normalized_system_role() {
             .position(|window| window == b"\r\n\r\n")
             .expect("HTTP head terminator")
             + 4;
-        let body = zstd::stream::decode_all(&raw[head_end..]).expect("decode request body");
+        let frame = &raw[head_end..];
+        assert_eq!(zstd::decompressed_size(frame), None);
+        let body = zstd::stream::decode_all(frame).expect("decode request body");
         serde_json::from_slice::<Value>(&body).expect("HTTP request JSON")
     });
     let mut request = encode_downstream_request(json!({
