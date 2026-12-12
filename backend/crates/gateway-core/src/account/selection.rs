@@ -1148,6 +1148,8 @@ fn capacity_utilization(candidate: &AccountCandidate, context: &AccountSelection
 
 // 组内负载和剩余额度沿用 1:0.8 的默认比例，不受智能调度自定义系数影响
 const GROUP_QUOTA_WEIGHT: f64 = 0.8;
+// 组内得分在 -1 到 1.8 之间，容纳并发、近期负载和额度计算累积的浮点舍入误差
+const GROUP_SCORE_EPSILON: f64 = 4.0 * f64::EPSILON;
 
 fn select_quota_candidate<'a>(
     candidates: &[&'a AccountCandidate],
@@ -1172,18 +1174,21 @@ fn select_quota_candidate<'a>(
             Some((candidate, at, remaining))
         });
         if let Some(first) = timed.clone().map(|(_, at, _)| at).min() {
-            return timed
+            let scored = timed
                 .filter(|(_, at, _)| at.duration_since(first).is_ok_and(|gap| gap <= tolerance))
                 .map(|(candidate, at, remaining)| {
                     let score = load_score(candidate, context)
                         + GROUP_QUOTA_WEIGHT * quota_score(remaining);
                     (candidate, at, score)
-                })
-                .min_by(|(left, a, l), (right, b, r)| {
-                    r.total_cmp(l)
-                        .then_with(|| a.cmp(b))
-                        .then_with(|| tie(left, right))
-                })
+                });
+            // 统一与最高分比较，避免两两近似相等导致结果依赖候选顺序
+            let best = scored
+                .clone()
+                .map(|(_, _, score)| score)
+                .max_by(f64::total_cmp)?;
+            return scored
+                .filter(|(_, _, score)| best - score <= GROUP_SCORE_EPSILON)
+                .min_by(|(left, a, _), (right, b, _)| a.cmp(b).then_with(|| tie(left, right)))
                 .map(|(candidate, _, _)| candidate);
         }
         return candidates

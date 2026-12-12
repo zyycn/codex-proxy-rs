@@ -7,7 +7,7 @@ use gateway_core::account::{
     QuotaResetConfig, QuotaResetPeriod, RotationStrategy,
 };
 
-use super::{candidate, context, weighted_candidate};
+use super::{candidate, candidate_with_concurrency, context, weighted_candidate};
 
 #[test]
 fn planned_credit_changes_same_weight_order_until_its_deadline() {
@@ -230,6 +230,29 @@ fn nearby_plans_balance_weekly_remaining_and_load_without_chaining_deadlines() {
         check(&candidates, 30, "acct_first");
         candidates[2].planned_weekly_reset = Some(first + minute * 30);
         check(&candidates, 30, "acct_outside");
+    }
+}
+
+#[test]
+fn equal_group_scores_prefer_the_earlier_reset_in_both_orders() {
+    let mut context = context(RotationStrategy::QuotaResetPriority);
+    context.policy = context
+        .policy
+        .with_quota_reset_window_weights(QuotaResetConfig::new([0.0; 3], 30).unwrap());
+    let mut early = candidate_with_concurrency("acct_first", 0, 5);
+    let mut late = candidate_with_concurrency("acct_second", 1, 5);
+    early.signals.quota_reset_at = Some(context.now + Duration::from_secs(60 * 60));
+    late.signals.quota_reset_at = Some(context.now + Duration::from_secs(77 * 60));
+    early.signals.quota_remaining_rank = Some(5_000);
+    // 后者多出的 25 个百分点正好抵消 1/5 的并发占用，再多一个基点才应胜出
+    for (remaining, expected) in [(7_500, "acct_first"), (7_501, "acct_second")] {
+        late.signals.quota_remaining_rank = Some(remaining);
+        let mut candidates = [early.clone(), late.clone()];
+        for _ in 0..2 {
+            let selected = AccountSelector.select(&candidates, &context).unwrap();
+            assert_eq!(selected.candidate().account.id().as_str(), expected);
+            candidates.reverse();
+        }
     }
 }
 
