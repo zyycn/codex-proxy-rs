@@ -229,14 +229,15 @@ async fn smart_reselection_respects_native_and_required_account_boundaries() {
         .bind(&provider, &key, &original_id, Duration::from_secs(60))
         .await
         .unwrap();
-    let selector =
-        selector_with_affinity(&store, Arc::new(TestLeaseCoordinator::default()), affinity);
+    let leases = Arc::new(TestLeaseCoordinator::default());
+    let selector = selector_with_affinity(&store, leases.clone(), affinity);
     let request_url = Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap();
-    for binding in ["soft", "required", "native"] {
+    for binding in ["soft", "required", "native", "conflict", "excluded"] {
+        leases.requests.lock().unwrap().clear();
         if binding != "soft" {
             store.fail_provider_listing();
         }
-        let continuation = (binding == "native").then(|| {
+        let continuation = matches!(binding, "native" | "conflict" | "excluded").then(|| {
             ContinuationBinding::Pinned(NativeContinuationPin::new(
                 PreviousResponseId::new("client_response"),
                 PreviousResponseId::new("upstream_response"),
@@ -245,6 +246,16 @@ async fn smart_reselection_respects_native_and_required_account_boundaries() {
                 original_id.clone(),
             ))
         });
+        let required = match binding {
+            "required" => Some(original_id.clone()),
+            "conflict" => Some(ProviderAccountId::new("acct_primary").unwrap()),
+            _ => None,
+        };
+        let excluded = if binding == "excluded" {
+            BTreeSet::from([original_id.clone()])
+        } else {
+            BTreeSet::new()
+        };
         let attempt = AttemptContext::new(
             RequestAttemptContext::new(
                 ModelRequestId::new("req_smart_scope").unwrap(),
@@ -256,12 +267,8 @@ async fn smart_reselection_respects_native_and_required_account_boundaries() {
                 gateway_core::account::SmartSchedulingConfig::new([1.0, 0.8, 1.0, 0.5, 1.0, 1.0])
                     .unwrap(),
             ),
-            AccountAttemptContext::new(
-                BTreeSet::new(),
-                (binding == "required").then(|| original_id.clone()),
-                None,
-            )
-            .with_account_scope(contract_account_scope()),
+            AccountAttemptContext::new(excluded, required, None)
+                .with_account_scope(contract_account_scope()),
             continuation,
             CancellationToken::new(),
         );
@@ -273,9 +280,19 @@ async fn smart_reselection_respects_native_and_required_account_boundaries() {
                 attempt: &attempt,
                 session_affinity_key: Some(&key),
             })
-            .await
-            .unwrap();
-        assert_eq!(selected.account_id().as_str(), "acct_original", "{binding}");
+            .await;
+        if matches!(binding, "conflict" | "excluded") {
+            assert!(
+                matches!(
+                    selected,
+                    Err(CredentialSelectionError::NoEligibleCredential)
+                ),
+                "{binding}: {selected:?}"
+            );
+            assert!(leases.requests.lock().unwrap().is_empty(), "{binding}");
+        } else {
+            assert_eq!(selected.unwrap().account_id(), &original_id, "{binding}");
+        }
     }
 }
 
@@ -288,7 +305,7 @@ pub(super) fn selector(
 
 fn selector_with_affinity(
     store: &Arc<MemoryAccountStore>,
-    leases: Arc<TestLeaseCoordinator>,
+    leases: Arc<impl gateway_core::provider_ports::ProviderLeasePort + 'static>,
     session_affinity: Arc<MemorySessionAffinity>,
 ) -> CodexCredentialSelector {
     selector_with_runtime(
@@ -302,7 +319,7 @@ fn selector_with_affinity(
 
 fn selector_with_runtime(
     store: &Arc<MemoryAccountStore>,
-    leases: Arc<TestLeaseCoordinator>,
+    leases: Arc<impl gateway_core::provider_ports::ProviderLeasePort + 'static>,
     session_affinity: Arc<MemorySessionAffinity>,
     account_feedback: Arc<AccountFeedbackStats>,
     cooldowns: Arc<dyn ProviderCooldownPort>,
@@ -724,6 +741,52 @@ fn selector_rejects_quota_exhaustion_observed_after_selection() {
     assert!(matches!(error, CredentialSelectionError::QuotaExhausted));
     assert_eq!(store.credential_loads(), 1);
     assert!(leases.requests.lock().expect("lease requests").is_empty());
+}
+
+#[tokio::test]
+async fn selector_rechecks_token_expiry_after_reloading_an_unchanged_credential() {
+    use futures::FutureExt;
+
+    let store = Arc::new(MemoryAccountStore::default());
+    let leases = Arc::new(TestLeaseCoordinator::default());
+    let selector = selector(&store, leases.clone());
+    let expires_at = SystemTime::now() + Duration::from_secs(1);
+    let mut verified = profile("chatgpt-acct_primary");
+    verified.access_token_expires_at = Some(expires_at.into());
+    store
+        .seed_oauth_credential(ImportCodexOAuthCredential {
+            account_id: "acct_primary".to_owned(),
+            name: "acct_primary".to_owned(),
+            secret: secret("at-primary"),
+            verified_account: verified,
+            next_refresh_at: None,
+            enabled: true,
+        })
+        .await;
+    let attempt = attempt(BTreeSet::new());
+    let request = SelectCodexCredential {
+        protocol: gateway_protocol::openai::OPENAI_PROTOCOL,
+        upstream_model: "gpt-5.4",
+        request_url: &Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap(),
+        attempt: &attempt,
+        session_affinity_key: None,
+    };
+    let resume = store.hold_next_current_credential_read();
+    let mut selection = Box::pin(selector.select(&request));
+    assert!(selection.as_mut().now_or_never().is_none());
+    assert_eq!(store.credential_loads(), 1);
+    tokio::time::sleep(
+        expires_at
+            .duration_since(SystemTime::now())
+            .unwrap_or_default(),
+    )
+    .await;
+    resume.send(()).unwrap();
+    assert!(matches!(
+        selection.await,
+        Err(CredentialSelectionError::NoEligibleCredential)
+    ));
+    assert!(leases.requests.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -2728,6 +2791,10 @@ fn account_queue_is_bounded_and_resumes_after_capacity_is_released() {
         attempt: &attempt,
         session_affinity_key: None,
     };
+    // 先开始重读凭据的请求尚未入队，恢复后也要让位给此时已在等待的队首
+    let resume = store.hold_next_current_credential_read();
+    let mut delayed = Box::pin(selector.select(&request));
+    assert!(delayed.as_mut().now_or_never().is_none());
     let mut first = Box::pin(selector.select(&request));
     assert!(first.as_mut().now_or_never().is_none());
     let rejected = block_on(selector.select(&request)).unwrap_err();
@@ -2736,6 +2803,14 @@ fn account_queue_is_bounded_and_resumes_after_capacity_is_released() {
         CredentialSelectionError::QueueRejected(gateway_core::concurrency::QueueRejection::Full)
     ));
     *leases.busy.lock().unwrap() = false;
+    resume.send(()).unwrap();
+    assert!(matches!(
+        block_on(delayed),
+        Err(CredentialSelectionError::QueueRejected(
+            gateway_core::concurrency::QueueRejection::Full
+        ))
+    ));
+    assert_eq!(leases.requests.lock().unwrap().len(), 1);
     let selected = block_on(first).unwrap();
     assert_eq!(selected.account_id().as_str(), "acct_primary");
 }

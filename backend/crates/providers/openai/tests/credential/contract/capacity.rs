@@ -7,6 +7,10 @@ use gateway_core::engine::policy::{
     AccountScheduleDecision, AccountScheduleInput, ModelRouteDecision, ModelRouteInput,
     RequestPolicyContext, RequestPolicyFault, RequestPolicyPlan,
 };
+use gateway_core::provider_ports::{
+    ProviderConcurrencyPool, ProviderLeaseAcquisition, ProviderLeaseGuard, ProviderLeasePort,
+    ProviderLeaseRequest, ProviderSchedulingState, ProviderStoreError,
+};
 use gateway_core::routing::extensions::{ExtensionSetId, ExtensionSetLease, ExtensionSetReference};
 
 use super::*;
@@ -636,14 +640,52 @@ async fn all_filtered_is_terminal_before_queue_or_lease_even_for_native_pins() {
     }
 }
 
+// 只记录已完成的显式释放，区分等待释放后重选和依赖 Drop 异步回收
+#[derive(Clone, Default)]
+struct ClaimLeases(Arc<std::sync::Mutex<Vec<&'static str>>>);
+
+impl ProviderLeaseGuard for ClaimLeases {
+    fn release(self: Box<Self>) -> BoxFuture<'static, Result<(), ProviderStoreError>> {
+        Box::pin(async move {
+            self.0.lock().unwrap().push("release");
+            Ok(())
+        })
+    }
+}
+
+impl ProviderLeasePort for ClaimLeases {
+    fn load_state<'a>(
+        &'a self,
+        _: &'a ClientApiKeyId,
+        _: &'a ProviderKind,
+        _: &'a [ProviderAccountId],
+        _: ProviderConcurrencyPool,
+    ) -> BoxFuture<'a, Result<ProviderSchedulingState, ProviderStoreError>> {
+        Box::pin(async move {
+            self.0.lock().unwrap().push("read");
+            Ok(ProviderSchedulingState::new(BTreeMap::new(), 0))
+        })
+    }
+
+    fn try_acquire(
+        &self,
+        _: ProviderLeaseRequest,
+    ) -> BoxFuture<'_, Result<ProviderLeaseAcquisition, ProviderStoreError>> {
+        Box::pin(async move {
+            self.0.lock().unwrap().push("acquire");
+            Ok(ProviderLeaseAcquisition::Acquired(Box::new(self.clone())))
+        })
+    }
+}
+
 #[tokio::test]
 async fn round_robin_counts_concurrent_first_requests_as_one_session() {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_first", "test-first");
     create_account(&store, "acct_second", "test-second");
-    let leases = Arc::new(TestLeaseCoordinator::default());
+    let leases = Arc::new(ClaimLeases::default());
     let affinity = Arc::new(MemorySessionAffinity::with_initial_claim_barrier(2));
-    let selector = selector_with_affinity(&store, leases, affinity.clone());
+    let selector = selector_with_affinity(&store, leases.clone(), affinity.clone());
     let url = Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap();
     let mut winners = Vec::new();
     for key in ["session-1", "session-2"] {
@@ -652,6 +694,13 @@ async fn round_robin_counts_concurrent_first_requests_as_one_session() {
             select_strict_round_robin_session(&selector, &url, key),
         );
         assert_eq!(a, b);
+        assert_eq!(
+            *leases.0.lock().unwrap(),
+            [
+                "read", "acquire", "read", "acquire", "release", "read", "acquire"
+            ]
+        );
+        leases.0.lock().unwrap().clear();
         winners.push(a);
     }
     assert_eq!(affinity.binding_count(), 2);

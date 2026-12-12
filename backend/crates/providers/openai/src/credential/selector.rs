@@ -12,10 +12,10 @@ use gateway_core::error::ErrorSource;
 use gateway_core::account::{
     AccountAffinity, AccountCandidate, AccountCapacitySnapshot, AccountCooldown,
     AccountCooldownKind, AccountErrorReason, AccountFeedbackStats, AccountModelAccessMode,
-    AccountQuotaSignals, AccountRuntimeSignals, AccountSchedulingBlocker, AccountSelectionContext,
-    AccountSelectionPolicy, AccountSelector, AccountStatus, CredentialState,
-    PreferredAccountSelection, ProviderAccount, ProviderAccountId, QuotaEvidence, QuotaState,
-    RotationStrategy,
+    AccountQuotaSignals, AccountRuntimeSignals, AccountSchedulingBlocker, AccountSelection,
+    AccountSelectionContext, AccountSelectionPolicy, AccountSelector, AccountStatus,
+    CredentialState, PreferredAccountSelection, ProviderAccount, ProviderAccountId, QuotaEvidence,
+    QuotaState, RotationStrategy,
 };
 use gateway_core::concurrency::{
     CapacityWait, ConcurrencyQueuePolicy, ConcurrencyWaitQueue, QueueRejection, WaitPriority,
@@ -39,7 +39,7 @@ use url::Url;
 
 use super::affinity::CodexSessionAffinity;
 use super::catalog::{CatalogContent, CodexCredentialCatalogService};
-use super::codec::CodexRuntimeAuthentication;
+use super::codec::{CodexRuntimeAuthentication, CodexRuntimeCredential};
 use super::cookie::CodexCookiePolicy;
 use super::eligibility::{CodexSelectionModel, NativeProtocol};
 use super::quota::CodexCredentialQuotaService;
@@ -190,6 +190,7 @@ impl<'a> AffinitySelection<'a> {
         account: &'a ProviderAccountId,
         candidates: &[AccountCandidate],
         now: SystemTime,
+        pinned_account: Option<&ProviderAccountId>,
     ) -> Self {
         let status = candidates
             .iter()
@@ -201,6 +202,9 @@ impl<'a> AffinitySelection<'a> {
                     .status
             });
         match status {
+            Some(AccountStatus::Normal) if pinned_account.is_some_and(|id| id != account) => {
+                Self::Escaped(account, AffinityEscapeReason::PinnedAccount)
+            }
             Some(AccountStatus::Normal) => Self::Preferred(account),
             Some(AccountStatus::QuotaExhausted) => {
                 Self::Escaped(account, AffinityEscapeReason::QuotaExhausted)
@@ -226,6 +230,46 @@ impl<'a> AffinitySelection<'a> {
             Self::Preferred(account) => Some(account),
             _ => None,
         }
+    }
+
+    // 插件显式选号保留原裁决，委托内置调度时才应用跟随或优先规则
+    fn apply_preference<'c>(
+        &self,
+        selection: Option<AccountSelection<'c>>,
+        candidates: &'c [AccountCandidate],
+        context: &AccountSelectionContext,
+        excluded: &BTreeSet<ProviderAccountId>,
+        follow_account: Option<&ProviderAccountId>,
+    ) -> Result<Option<AccountSelection<'c>>, CredentialSelectionError> {
+        if selection.is_some_and(AccountSelection::is_policy_choice) {
+            return Ok(selection);
+        }
+        let target = if let Some(account) = follow_account {
+            if context.excluded_accounts.contains(account) && !excluded.contains(account) {
+                return Err(CredentialSelectionError::PolicyFiltered);
+            }
+            account
+        } else if context.policy.account_affinity() == AccountAffinity::Preferred
+            && let Some(account) = self.preferred_account()
+        {
+            account
+        } else {
+            return Ok(selection);
+        };
+        let mut follow_context = context.clone();
+        follow_context.now = SystemTime::now();
+        follow_context.excluded_accounts.extend(
+            candidates
+                .iter()
+                .filter(|candidate| candidate.account.id() != target)
+                .map(|candidate| candidate.account.id().clone()),
+        );
+        let preferred_selection = AccountSelector.select(candidates, &follow_context);
+        Ok(if follow_account.is_some() {
+            preferred_selection
+        } else {
+            preferred_selection.or(selection)
+        })
     }
 
     fn escape(&mut self, reason: AffinityEscapeReason) {
@@ -291,6 +335,107 @@ struct AffinityTelemetry {
     affinity_hit: bool,
     escape_reason: Option<AffinityEscapeReason>,
     account_switch: bool,
+}
+
+/// 一次尝试的固定归属跨排队周期不变，会话绑定和候选资格每轮重新判断
+struct AccountConstraints<'a> {
+    attempt: &'a AttemptContext,
+    continuation_account: Option<&'a ProviderAccountId>,
+}
+
+impl<'a> AccountConstraints<'a> {
+    fn resolve(
+        attempt: &'a AttemptContext,
+        provider: &ProviderKind,
+    ) -> Result<Self, CredentialSelectionError> {
+        let continuation_account = match attempt.continuation_attempt() {
+            ContinuationAttempt::Native => attempt
+                .continuation()
+                .and_then(gateway_core::engine::continuation::ContinuationBinding::pinned)
+                .map(|continuation| continuation.account()),
+            ContinuationAttempt::ReplayOwner => attempt
+                .account_state_owner()
+                .filter(|owner| owner.provider() == provider)
+                .map(|owner| owner.account()),
+            ContinuationAttempt::None
+            | ContinuationAttempt::ReplayAny
+            | ContinuationAttempt::RotateForClientReplay(_) => None,
+        };
+        if attempt
+            .required_account()
+            .zip(continuation_account)
+            .is_some_and(|(required, owner)| required != owner)
+        {
+            return Err(CredentialSelectionError::NoEligibleCredential);
+        }
+        Ok(Self {
+            attempt,
+            continuation_account,
+        })
+    }
+
+    fn pinned_account(&self) -> Option<&'a ProviderAccountId> {
+        self.attempt
+            .required_account()
+            .or(self.continuation_account)
+    }
+
+    fn validate_binding(
+        &self,
+        binding: Option<&ProviderSessionBinding>,
+    ) -> Result<(), CredentialSelectionError> {
+        // 非严格模式的续写可以归属分流账号，严格绑定迁移后旧归属只能完整重放
+        if self.attempt.account_selection_policy().account_affinity() == AccountAffinity::Strict
+            && binding
+                .zip(self.continuation_account)
+                .is_some_and(|(binding, owner)| binding.account_id() != owner)
+        {
+            return Err(CredentialSelectionError::ContinuationOwnerChanged);
+        }
+        Ok(())
+    }
+
+    fn excluded_accounts(
+        &self,
+        candidates: &[AccountCandidate],
+        follow_account: Option<&ProviderAccountId>,
+        session_exclusions: Option<&ProviderSessionExclusions>,
+    ) -> Result<BTreeSet<ProviderAccountId>, CredentialSelectionError> {
+        let mut excluded = self.attempt.excluded_accounts().clone();
+        if !self
+            .attempt
+            .account_eligibility()
+            .bypasses_local_eligibility()
+        {
+            for candidate in candidates {
+                if self
+                    .attempt
+                    .excludes_proxy(candidate.account.outbound_proxy())
+                {
+                    excluded.insert(candidate.account.id().clone());
+                }
+                if candidate.account.quota_paused() {
+                    if follow_account == Some(candidate.account.id()) {
+                        return Err(CredentialSelectionError::PolicyFiltered);
+                    }
+                    excluded.insert(candidate.account.id().clone());
+                }
+            }
+        }
+        if let Some(state) = session_exclusions {
+            excluded.extend(state.excluded_accounts().iter().cloned());
+        }
+        // 原生续写归属和显式固定账号优先于会话偏好，不能把增量状态发送给其他账号
+        if let Some(required) = self.pinned_account() {
+            excluded.extend(
+                candidates
+                    .iter()
+                    .filter(|candidate| candidate.account.id() != required)
+                    .map(|candidate| candidate.account.id().clone()),
+            );
+        }
+        Ok(excluded)
+    }
 }
 
 impl CodexCredentialSelector {
@@ -704,6 +849,44 @@ impl CodexCredentialSelector {
         (active, model_rate_limited_accounts)
     }
 
+    // 资格变化时先回到完整候选评估，避免占用即将放弃的租约
+    async fn reload_for_lease(
+        &self,
+        attempt: &AttemptContext,
+        selected: &AccountCandidate,
+        context: &mut AccountSelectionContext,
+        projection_key: Option<&SchedulingProjectionKey>,
+        snapshot_retries: &mut u32,
+    ) -> Result<Option<(ProviderAccount, CodexRuntimeCredential)>, CredentialSelectionError> {
+        let (account, runtime) = match self
+            .repository
+            .reload_selected_credential(&selected.account)
+            .await
+        {
+            Ok(reloaded) => reloaded,
+            Err(CredentialRepositoryError::RevisionConflict(_)) => {
+                if let Some(key) = projection_key {
+                    self.scheduling_projection.invalidate(key);
+                }
+                retry_account_snapshot(attempt, &selected.account, snapshot_retries)?;
+                return Ok(None);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        // 快照一致仍可能在插件选号或异步重读时跨过凭据到期或排班边界
+        context.now = SystemTime::now();
+        if !context.eligibility.bypasses_local_eligibility()
+            && (account
+                .status_projection(context.now, selected.signals.cooldown)
+                .status
+                != AccountStatus::Normal
+                || !context.allows_shift(selected))
+        {
+            return Ok(None);
+        }
+        Ok(Some((account, runtime)))
+    }
+
     async fn select_inner_loop(
         &self,
         request: &CredentialSelectionInput<'_>,
@@ -753,30 +936,8 @@ impl CodexCredentialSelector {
         } else {
             ProviderConcurrencyPool::Shared
         };
-        let continuation_account = match request.attempt.continuation_attempt() {
-            ContinuationAttempt::Native => request
-                .attempt
-                .continuation()
-                .and_then(gateway_core::engine::continuation::ContinuationBinding::pinned)
-                .map(|continuation| continuation.account().clone()),
-            ContinuationAttempt::ReplayOwner => request
-                .attempt
-                .account_state_owner()
-                .filter(|owner| owner.provider() == &self.provider_kind)
-                .map(|owner| owner.account().clone()),
-            ContinuationAttempt::None
-            | ContinuationAttempt::ReplayAny
-            | ContinuationAttempt::RotateForClientReplay(_) => None,
-        };
-        let required_account = request.attempt.required_account().cloned();
-        if required_account
-            .as_ref()
-            .zip(continuation_account.as_ref())
-            .is_some_and(|(required, continuation)| required != continuation)
-        {
-            return Err(CredentialSelectionError::NoEligibleCredential);
-        }
-        let pinned_account = required_account.or_else(|| continuation_account.clone());
+        let constraints = AccountConstraints::resolve(request.attempt, &self.provider_kind)?;
+        let pinned_account = constraints.pinned_account();
         let mut waiting = CapacityWait::new(
             if prioritized {
                 &self.reserved_waiting
@@ -836,16 +997,7 @@ impl CodexCredentialSelector {
             } else {
                 None
             };
-            // 非严格模式的续写可以归属分流账号；严格绑定迁移后才拒绝旧 owner
-            if affinity_mode == AccountAffinity::Strict
-                && binding
-                    .as_ref()
-                    .zip(continuation_account.as_ref())
-                    .is_some_and(|(binding, owner)| binding.account_id() != owner)
-            {
-                // 旧账号的增量状态不能把已迁移的会话拉回去，交回客户端完整历史重放
-                return Err(CredentialSelectionError::ContinuationOwnerChanged);
-            }
+            constraints.validate_binding(binding.as_ref())?;
             let force_full = std::mem::take(&mut refresh_candidates);
             // 只有固定归属的等待者可缩小重查范围，可分流请求还需发现其他账号释放的容量
             let queued_account = waiting
@@ -854,7 +1006,7 @@ impl CodexCredentialSelector {
                     !force_full
                         && queued_binding == binding
                         && request.attempt.request_policy_context().is_none()
-                        && (pinned_account.as_ref() == Some(queued)
+                        && (pinned_account == Some(queued)
                             || (follow_only || affinity_mode == AccountAffinity::Strict)
                                 && binding
                                     .as_ref()
@@ -880,7 +1032,6 @@ impl CodexCredentialSelector {
                 .and_then(|_| binding.as_ref().map(ProviderSessionBinding::account_id));
             let projection_started = std::time::Instant::now();
             let only_account = pinned_account
-                .as_ref()
                 .or(queued_account.as_ref())
                 .or(projected_account);
             let accounts = self
@@ -995,7 +1146,7 @@ impl CodexCredentialSelector {
                 let check_protocol = required_protocol.is_some()
                     && account.authentication_kind() == super::CODEX_AUTHENTICATION_KIND_API_KEY;
                 let check_ws = request.requires_websocket
-                    && pinned_account.as_ref().is_none_or(|id| id == account.id());
+                    && pinned_account.is_none_or(|id| id == account.id());
                 if adapter.is_none() && (check_protocol || check_ws) {
                     // 只复用同 revision 的协议类型；选中后仍以完整账号快照重读凭据
                     if check_protocol && !check_ws {
@@ -1245,60 +1396,30 @@ impl CodexCredentialSelector {
                         binding.account_id(),
                         &candidates,
                         SystemTime::now(),
+                        pinned_account,
                     )
                 });
             let cyber_policy_scope = self
                 .prepare_cyber_policy_scope(cyber_policy_session_key)
                 .await;
-            let mut excluded = request.attempt.excluded_accounts().clone();
-            if !diagnostic {
-                for candidate in &candidates {
-                    if request
-                        .attempt
-                        .excludes_proxy(candidate.account.outbound_proxy())
-                    {
-                        excluded.insert(candidate.account.id().clone());
-                    }
-                    if candidate.account.quota_paused() {
-                        if follow_only
-                            && binding.as_ref().is_some_and(|binding| {
-                                binding.account_id() == candidate.account.id()
-                            })
-                        {
-                            return Err(CredentialSelectionError::PolicyFiltered);
-                        }
-                        excluded.insert(candidate.account.id().clone());
-                    }
-                }
-            }
-            if let Some(state) = cyber_policy_scope
+            let bound_account = binding.as_ref().map(ProviderSessionBinding::account_id);
+            let follow_account = bound_account.filter(|_| follow_only);
+            let ownership = AccountScheduleOwnership {
+                bound_account: bound_account.filter(|_| !cache_preference),
+                follow_only,
+                pinned_account,
+            };
+            let session_exclusions = cyber_policy_scope
                 .as_ref()
-                .and_then(|scope| scope.state.as_ref())
-            {
-                excluded.extend(state.excluded_accounts().iter().cloned());
-            }
-            // 原生续写归属和显式固定账号优先于会话偏好，不能把增量状态发送给其他账号
-            if let Some(required) = pinned_account.as_ref() {
-                excluded.extend(
-                    candidates
-                        .iter()
-                        .filter(|candidate| candidate.account.id() != required)
-                        .map(|candidate| candidate.account.id().clone()),
-                );
-                if affinity
-                    .bound_account()
-                    .is_some_and(|bound| bound != required)
-                {
-                    affinity.escape(AffinityEscapeReason::PinnedAccount);
-                }
-            }
+                .and_then(|scope| scope.state.as_ref());
+            let excluded =
+                constraints.excluded_accounts(&candidates, follow_account, session_exclusions)?;
             let mut shortest_retry = None;
-            let mut busy_accounts = std::collections::BTreeSet::new();
+            let mut busy_accounts = BTreeSet::new();
             let binding_wait_error = |rejection| {
                 if rejection == QueueRejection::Timeout
-                    && follow_only
                     && pinned_account.is_none()
-                    && let Some(account) = binding.as_ref().map(ProviderSessionBinding::account_id)
+                    && let Some(account) = follow_account
                     && !account_ids.contains(account)
                 {
                     // 仅在本次授权范围内区分明确的模型限制，其余资格缺失不推测原因
@@ -1316,21 +1437,17 @@ impl CodexCredentialSelector {
                 }
             };
             loop {
-                let preferred = pinned_account
-                    .clone()
-                    .or_else(|| affinity.preferred_account().cloned());
+                let preferred = pinned_account.or_else(|| affinity.preferred_account());
                 let mut context = AccountSelectionContext {
                     policy,
                     now: SystemTime::now(),
                     excluded_accounts: excluded.clone(),
                     busy_accounts: busy_accounts.clone(),
-                    preferred_account: preferred.clone(),
-                    bound_session_account: continuation_account.clone().or_else(|| {
-                        binding
-                            .as_ref()
-                            .filter(|_| !cache_preference)
-                            .map(|b| b.account_id().clone())
-                    }),
+                    preferred_account: preferred.cloned(),
+                    bound_session_account: constraints
+                        .continuation_account
+                        .or(ownership.bound_account)
+                        .cloned(),
                     preferred_account_overrides_weight: true,
                     round_robin_cursor,
                     eligibility,
@@ -1345,10 +1462,10 @@ impl CodexCredentialSelector {
                             .find(|c| c.account.id() == id)
                             .is_some_and(|c| !context.allows_shift(c))
                 };
-                if continuation_account.as_ref().is_some_and(off_shift) {
+                if constraints.continuation_account.is_some_and(off_shift) {
                     return Err(CredentialSelectionError::ContinuationOwnerChanged);
                 }
-                let binding_off_shift = binding.as_ref().is_some_and(|b| off_shift(b.account_id()));
+                let binding_off_shift = bound_account.is_some_and(off_shift);
                 for candidate in &candidates {
                     if !waiting.can_try(candidate.account.id()) {
                         context.busy_accounts.insert(candidate.account.id().clone());
@@ -1361,14 +1478,7 @@ impl CodexCredentialSelector {
                         model.model(),
                         &candidates,
                         &mut context,
-                        AccountScheduleOwnership {
-                            bound_account: binding
-                                .as_ref()
-                                .filter(|_| !cache_preference)
-                                .map(ProviderSessionBinding::account_id),
-                            follow_only,
-                            pinned_account: pinned_account.as_ref(),
-                        },
+                        ownership,
                     )
                     .await
                 {
@@ -1399,7 +1509,7 @@ impl CodexCredentialSelector {
                     }
                     continue 'capacity;
                 }
-                let preferred_wait = preferred.as_ref().filter(|account| {
+                let preferred_wait = preferred.filter(|account| {
                     !diagnostic
                         && (affinity_mode == AccountAffinity::Strict || pinned_account.is_some())
                         && queue_policy.max_waiting > 0
@@ -1409,44 +1519,13 @@ impl CodexCredentialSelector {
                     wait_candidates.retain(|account| account == preferred);
                 }
                 let capacity = AccountSelector.capacity_snapshot(&candidates, &context);
-                // 只约束内置调度；插件的显式选号保留原裁决和完整候选
-                // 首次绑定由任意会话请求原子认领；后代只在已有绑定时限制为跟随当前账号
-                let selection = if ((follow_only && binding.is_some())
-                    || (affinity_mode == AccountAffinity::Preferred
-                        && affinity.preferred_account().is_some()))
-                    && selection.is_none_or(|selection| !selection.is_policy_choice())
-                {
-                    // 优先模式先尝试会话主账号，繁忙或不可用时才采用调度结果
-                    let preferred = if follow_only {
-                        binding.as_ref().map(ProviderSessionBinding::account_id)
-                    } else {
-                        preferred.as_ref()
-                    };
-                    if follow_only
-                        && preferred.is_some_and(|account| {
-                            context.excluded_accounts.contains(account)
-                                && !excluded.contains(account)
-                        })
-                    {
-                        return Err(CredentialSelectionError::PolicyFiltered);
-                    }
-                    let mut follow_context = context.clone();
-                    follow_context.now = SystemTime::now();
-                    follow_context.excluded_accounts.extend(
-                        candidates
-                            .iter()
-                            .filter(|candidate| preferred != Some(candidate.account.id()))
-                            .map(|candidate| candidate.account.id().clone()),
-                    );
-                    let preferred_selection = AccountSelector.select(&candidates, &follow_context);
-                    if follow_only {
-                        preferred_selection
-                    } else {
-                        preferred_selection.or(selection)
-                    }
-                } else {
-                    selection
-                };
+                let selection = affinity.apply_preference(
+                    selection,
+                    &candidates,
+                    &context,
+                    &excluded,
+                    follow_account,
+                )?;
                 // 软亲和只等待本地容量，策略排除不能被当作繁忙账号恢复
                 let selection = selection.filter(|selection| {
                     preferred_wait.is_none()
@@ -1476,7 +1555,7 @@ impl CodexCredentialSelector {
                     continue 'capacity;
                 }
                 let Some(selection) = selection else {
-                    if follow_only && let Some(binding) = binding.as_ref() {
+                    if let Some(account) = follow_account {
                         // 如果整个候选池共用本请求已排除的入口，等待根线程迁移也没有可用出口
                         if !candidates.is_empty()
                             && candidates.iter().all(|candidate| {
@@ -1489,7 +1568,7 @@ impl CodexCredentialSelector {
                         }
                         // 冷却、排除、停用或当前账号不在本次范围时也只等待根线程恢复或迁移
                         waiting
-                            .wait(std::slice::from_ref(binding.account_id()))
+                            .wait(std::slice::from_ref(account))
                             .await
                             .map_err(binding_wait_error)?;
                         continue 'capacity;
@@ -1515,106 +1594,31 @@ impl CodexCredentialSelector {
                             })?;
                         continue 'capacity;
                     }
-                    // 只判断本次账号范围；空池、认证失效和租约失败不能伪装成额度耗尽
-                    // 策略排除与临时容量阻塞分开，保留繁忙账号的可恢复语义
-                    // 只有本轮可选账号的原生模型限流才提供等待提示
-                    let cooldown_retry = candidates
-                        .iter()
-                        .filter(|candidate| {
-                            model_rate_limited_accounts.contains(candidate.account.id())
-                        })
-                        .filter(|candidate| {
-                            !context.excluded_accounts.contains(candidate.account.id())
-                        })
-                        .filter(|candidate| {
-                            context
-                                .account_scope
-                                .as_ref()
-                                .is_none_or(|scope| scope.allows(candidate.account.id()))
-                        })
-                        .filter(|candidate| {
-                            candidate
-                                .account
-                                .status_projection(context.now, candidate.signals.cooldown)
-                                .status
-                                == AccountStatus::RateLimited
-                        })
-                        .filter_map(|candidate| candidate.signals.cooldown)
-                        .filter(|cooldown| cooldown.kind == AccountCooldownKind::RateLimit)
-                        .filter_map(|cooldown| cooldown.until.duration_since(context.now).ok())
-                        .min();
-                    shortest_retry = minimum_duration(shortest_retry, cooldown_retry);
-                    let mut statuses = candidates
-                        .iter()
-                        .filter(|candidate| {
-                            !context.excluded_accounts.contains(candidate.account.id())
-                        })
-                        .map(|candidate| {
-                            candidate
-                                .account
-                                .status_projection(context.now, candidate.signals.cooldown)
-                                .status
-                        });
-                    let quota_exhausted = !diagnostic
-                        && statuses.next() == Some(AccountStatus::QuotaExhausted)
-                        && statuses.all(|status| status == AccountStatus::QuotaExhausted);
-                    return if !wait_candidates.is_empty() || shortest_retry.is_some() {
-                        Err(CredentialSelectionError::CapacityUnavailable {
-                            retry_after: shortest_retry,
-                        })
-                    } else if quota_exhausted && !websocket_rejected {
-                        Err(CredentialSelectionError::QuotaExhausted)
-                    } else if cyber_policy_scope
-                        .as_ref()
-                        .and_then(|scope| scope.state.as_ref())
-                        .is_some_and(|state| {
-                            let mut effective = candidates.iter().filter(|candidate| {
-                                pinned_account
-                                    .as_ref()
-                                    .is_none_or(|id| candidate.account.id() == id)
-                            });
-                            effective.next().is_some_and(|first| {
-                                state.excluded_accounts().contains(first.account.id())
-                                    && effective.all(|candidate| {
-                                        state.excluded_accounts().contains(candidate.account.id())
-                                    })
-                            })
-                        })
-                    {
-                        // 仅明确的会话策略排除使用此分类，空池、传输和容量失败保持原分类
-                        Err(CredentialSelectionError::SessionPolicyRestricted)
-                    } else if websocket_rejected {
-                        Err(CredentialSelectionError::WebSocketUnavailable { quota_exhausted })
-                    } else {
-                        Err(CredentialSelectionError::NoEligibleCredential)
-                    };
+                    return Err(no_candidate_error(
+                        &candidates,
+                        &context,
+                        &model_rate_limited_accounts,
+                        shortest_retry,
+                        !wait_candidates.is_empty(),
+                        websocket_rejected,
+                        session_exclusions,
+                    ));
                 };
                 affinity.observe_preferred_selection(selection.preferred());
                 let selected = selection.candidate();
-                let account = &selected.account;
-                // 凭据、状态或额度结论的并发更新会使账号快照失效，必须重新选号并校验资格；
-                // 仅额度观测时刻前进时沿用最新快照
-                // 在占用租约前完成校验，避免重读被自己的异步释放挡住
-                let (account, runtime) = match self
-                    .repository
-                    .reload_selected_credential(account)
-                    .await
-                {
-                    Ok(reloaded) => reloaded,
-                    Err(CredentialRepositoryError::RevisionConflict(_)) => {
-                        if let Some(key) = projection_key.as_ref() {
-                            self.scheduling_projection.invalidate(key);
-                        }
-                        refresh_candidates = true;
-                        retry_account_snapshot(request.attempt, account, &mut snapshot_retries)?;
-                        continue 'capacity;
-                    }
-                    Err(error) => return Err(error.into()),
-                };
-                if !diagnostic && account.quota_paused() {
+                let Some((account, runtime)) = self
+                    .reload_for_lease(
+                        request.attempt,
+                        selected,
+                        &mut context,
+                        projection_key.as_ref(),
+                        &mut snapshot_retries,
+                    )
+                    .await?
+                else {
                     refresh_candidates = true;
                     continue 'capacity;
-                }
+                };
                 // 凭据重读和插件选号都可能挂起，取得租约前再次让位于新队首
                 if !waiting.can_try(account.id()) {
                     busy_accounts.insert(account.id().clone());
@@ -2659,6 +2663,72 @@ impl fmt::Debug for CodexCredentialLease {
             .field("cookies", &self.cookies)
             .field("installation_id", &"<pseudonymous>")
             .finish()
+    }
+}
+
+fn no_candidate_error(
+    candidates: &[AccountCandidate],
+    context: &AccountSelectionContext,
+    model_rate_limited_accounts: &BTreeSet<ProviderAccountId>,
+    shortest_retry: Option<Duration>,
+    has_wait_candidates: bool,
+    websocket_rejected: bool,
+    session_exclusions: Option<&ProviderSessionExclusions>,
+) -> CredentialSelectionError {
+    // 仅本轮仍在范围内的原生模型限流提供等待提示
+    let remaining = candidates
+        .iter()
+        .filter(|candidate| !context.excluded_accounts.contains(candidate.account.id()));
+    let cooldown_retry = remaining
+        .clone()
+        .filter(|candidate| model_rate_limited_accounts.contains(candidate.account.id()))
+        .filter(|candidate| {
+            context
+                .account_scope
+                .as_ref()
+                .is_none_or(|scope| scope.allows(candidate.account.id()))
+        })
+        .filter(|candidate| {
+            candidate
+                .account
+                .status_projection(context.now, candidate.signals.cooldown)
+                .status
+                == AccountStatus::RateLimited
+        })
+        .filter_map(|candidate| candidate.signals.cooldown)
+        .filter(|cooldown| cooldown.kind == AccountCooldownKind::RateLimit)
+        .filter_map(|cooldown| cooldown.until.duration_since(context.now).ok())
+        .min();
+    let shortest_retry = minimum_duration(shortest_retry, cooldown_retry);
+    if has_wait_candidates || shortest_retry.is_some() {
+        return CredentialSelectionError::CapacityUnavailable {
+            retry_after: shortest_retry,
+        };
+    }
+    // 空池和策略排除不能判成额度耗尽
+    let mut statuses = remaining.map(|candidate| {
+        candidate
+            .account
+            .status_projection(context.now, candidate.signals.cooldown)
+            .status
+    });
+    let quota_exhausted = !context.eligibility.bypasses_local_eligibility()
+        && statuses.next() == Some(AccountStatus::QuotaExhausted)
+        && statuses.all(|status| status == AccountStatus::QuotaExhausted);
+    if quota_exhausted && !websocket_rejected {
+        CredentialSelectionError::QuotaExhausted
+    } else if session_exclusions.is_some_and(|state| {
+        !candidates.is_empty()
+            && candidates
+                .iter()
+                .all(|candidate| state.excluded_accounts().contains(candidate.account.id()))
+    }) {
+        // 仅明确的会话策略排除使用此分类，空池、传输和容量失败保持原分类
+        CredentialSelectionError::SessionPolicyRestricted
+    } else if websocket_rejected {
+        CredentialSelectionError::WebSocketUnavailable { quota_exhausted }
+    } else {
+        CredentialSelectionError::NoEligibleCredential
     }
 }
 
