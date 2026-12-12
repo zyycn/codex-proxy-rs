@@ -195,7 +195,7 @@ watch(timeRange, () => {
             <ZPagination
               v-bind="usagePagination"
               :disabled="loading"
-              @current-change="handlePageChange"
+              @update:current-page="handlePageChange"
               @size-change="handlePageSizeChange"
             />
           </div>

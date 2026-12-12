@@ -79,6 +79,6 @@ const { visibleColumns, columnOptions, setColumnVisible, setColumnOrder, resetCo
         </template>
       </ZTable>
     </div>
-    <ZPagination v-bind="pagination" :disabled="loading" @current-change="$emit('pageChange', $event)" @size-change="$emit('pageSizeChange', $event)" />
+    <ZPagination v-bind="pagination" :disabled="loading" @update:current-page="$emit('pageChange', $event)" @size-change="$emit('pageSizeChange', $event)" />
   </ZCard>
 </template>

@@ -1,119 +1,66 @@
 import type { TableSort } from '@codex-proxy/ui'
-import type { ApiKey } from '@/api'
-
+import { refDebounced } from '@vueuse/core'
 import { computed, onMounted, shallowRef, watch } from 'vue'
 import { getApiKeys } from '@/api'
-import { useRequestState } from '@/composables/useRequestState'
+import { useStablePagedQuery } from '@/composables/useStablePagedQuery'
 import { useTableSort } from '@/composables/useTableSort'
 import { apiKeyColumns } from '../constants'
 
 export function useApiKeysQuery() {
   const searchQuery = shallowRef('')
+  const search = refDebounced(searchQuery, 250)
   const sort = useTableSort(apiKeyColumns, 'api-keys')
-  const page = shallowRef(1)
-  const pageSize = shallowRef(20)
-  const total = shallowRef(0)
-  const apiKeys = shallowRef<ApiKey[]>([])
-  const request = useRequestState()
-  const { loading } = request
-  const cursors = new Map<number, string | undefined>([
-    [1, undefined],
-  ])
-
-  const apiKeyPagination = computed(() => ({
-    currentPage: page.value,
-    pageSize: pageSize.value,
-    total: total.value,
-  }))
-
-  function resetCursorPagination() {
-    cursors.clear()
-    cursors.set(1, undefined)
-    page.value = 1
-  }
-
-  function knownPageBefore(targetPage: number) {
-    return [
-      ...cursors.keys(),
-    ].reduce(
-      (known, candidate) => (candidate <= targetPage && candidate > known
-        ? candidate
-        : known),
-      1,
-    )
-  }
-
-  async function fetchPage(cursor: string | undefined, limit: number, search: string | undefined, signal?: AbortSignal) {
-    return getApiKeys({
-      cursor,
-      limit,
-      search,
-      sortBy: sort.value?.key,
-      sortDirection: sort.value?.direction,
-    }, { signal })
-  }
-
-  function applyPage(result: Awaited<ReturnType<typeof getApiKeys>>, targetPage: number) {
-    apiKeys.value = result.items
-    total.value = result.total
-    page.value = targetPage
-  }
-
-  async function execute(targetPage = page.value) {
-    const requestId = request.start()
-    const signal = request.signal
-    const requestedPage = Math.max(1, targetPage)
-    const requestedPageSize = pageSize.value
-    const requestedSearch = searchQuery.value.trim() || undefined
-
-    try {
-      let currentPage = knownPageBefore(requestedPage)
-      let result
-
-      while (currentPage < requestedPage) {
-        result = await fetchPage(cursors.get(currentPage), requestedPageSize, requestedSearch, signal)
-        if (!request.isCurrent(requestId))
-          return false
-
-        if (!result.nextCursor) {
-          applyPage(result, currentPage)
-          return true
-        }
-
-        cursors.set(currentPage + 1, result.nextCursor)
-        currentPage += 1
+  // 游标按页连续取得，第一页不传游标
+  const cursors: (string | undefined)[] = [undefined]
+  const table = useStablePagedQuery({
+    initialPageSize: 20,
+    async load({ currentPage, pageSize }, options) {
+      const query = {
+        limit: pageSize,
+        search: search.value.trim() || undefined,
+        sortBy: sort.value?.key,
+        sortDirection: sort.value?.direction,
       }
 
-      result = await fetchPage(cursors.get(currentPage), requestedPageSize, requestedSearch, signal)
-      if (!request.isCurrent(requestId))
-        return false
+      for (let page = Math.min(currentPage, cursors.length); ; page++) {
+        const result = await getApiKeys({
+          ...query,
+          cursor: cursors[page - 1],
+        }, options)
+        options.signal?.throwIfAborted()
 
-      if (result.nextCursor)
-        cursors.set(currentPage + 1, result.nextCursor)
-      else
-        cursors.delete(currentPage + 1)
-      applyPage(result, currentPage)
-      return true
-    }
-    catch {
-      return false
-    }
-    finally {
-      request.finish(requestId)
-    }
-  }
+        // 当前页边界变化后，后续页的旧游标不再对应这次查询
+        if (cursors[page] !== (result.nextCursor ?? undefined)) {
+          cursors.length = page
+          if (result.nextCursor)
+            cursors.push(result.nextCursor)
+        }
 
-  async function reloadFromStart() {
-    resetCursorPagination()
-    return execute(1)
-  }
+        if (page >= currentPage || !result.nextCursor) {
+          return {
+            items: result.items,
+            total: result.total,
+            currentPage: page,
+            pageSize,
+          }
+        }
+      }
+    },
+  })
 
-  function handlePageChange(page: number) {
-    void execute(page)
+  const apiKeyPagination = computed(() => ({
+    currentPage: table.currentPage.value,
+    pageSize: table.pageSize.value,
+    total: table.total.value,
+  }))
+
+  function reloadFromStart() {
+    cursors.length = 1
+    return table.reloadFromStart()
   }
 
   function handlePageSizeChange(nextPageSize: number) {
-    pageSize.value = nextPageSize
+    table.pageSize.value = nextPageSize
     void reloadFromStart()
   }
 
@@ -122,25 +69,20 @@ export function useApiKeysQuery() {
     void reloadFromStart()
   }
 
-  watch(searchQuery, (_value, _previous, onCleanup) => {
-    const timer = setTimeout(() => {
-      void reloadFromStart()
-    }, 250)
-    onCleanup(() => clearTimeout(timer))
-  })
+  watch(search, () => void reloadFromStart())
 
   onMounted(() => {
-    void execute()
+    void table.execute()
   })
 
   return {
-    loading,
-    apiKeys,
+    loading: table.loading,
+    apiKeys: table.items,
     loadApiKeys: reloadFromStart,
     searchQuery,
     sort,
     apiKeyPagination,
-    handlePageChange,
+    handlePageChange: table.execute,
     handlePageSizeChange,
     handleSortChange,
   }

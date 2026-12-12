@@ -15,12 +15,7 @@ interface UseUsageRecordsTableOptions {
   errorOrigin: Readonly<Ref<UsageErrorOrigin | 'all'>>
 }
 
-type UsageLoadScope = 'all' | 'table'
 export type UsageRecordFilterField = 'key' | 'account' | 'model'
-
-interface UsageLoadOptions {
-  scope?: UsageLoadScope
-}
 
 export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
   const filterField = shallowRef<UsageRecordFilterField>('key')
@@ -82,27 +77,15 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
       || tableParams.model !== filter.model
   }
 
-  function resetTable() {
+  function reloadLatestTable() {
     tableParams = snapshot()
-    // 筛选范围变化后不能继续展示上一范围的数据，即使新查询失败。
-    records.value = []
-    currentPage.value = 1
-    totalRecords.value = 0
+    return table.reloadFromStart()
   }
 
-  async function loadUsageRecords(loadOptions: UsageLoadOptions = {}) {
-    const { scope = 'all' } = loadOptions
-    const globalParams = scopedParams()
-    if (scope === 'all')
-      resetTable()
-
+  async function loadUsageRecords() {
     await Promise.all([
-      table.execute(),
-      ...(scope === 'all'
-        ? [
-            loadUsageAnalytics(globalParams),
-          ]
-        : []),
+      reloadLatestTable(),
+      loadUsageAnalytics(scopedParams()),
     ])
   }
 
@@ -116,11 +99,6 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
     finally {
       refreshingList.value = false
     }
-  }
-
-  function reloadLatestTable() {
-    resetTable()
-    return loadUsageRecords({ scope: 'table' })
   }
 
   function handlePageChange(nextPage: number) {

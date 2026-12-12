@@ -257,7 +257,7 @@ watch([showFormModal, showBatchEdit], ([editor, batch]) => {
           <ZPagination
             v-bind="apiKeyPagination"
             :disabled="loading"
-            @current-change="handlePageChange"
+            @update:current-page="handlePageChange"
             @size-change="handlePageSizeChange"
           />
         </div>
