@@ -181,9 +181,9 @@ fn fields(shape: Shape, kind: &str, value: &Value) -> Option<&'static [&'static 
         }
         (Shape::Content | Shape::ToolOutput, "input_audio") => {
             if value.get("audio_url").is_some_and(Value::is_string) {
-                &["audio_url"]
+                &["audio_url", "format", "prompt_cache_breakpoint"]
             } else {
-                &["file_id"]
+                &["file_id", "format", "prompt_cache_breakpoint"]
             }
         }
         (Shape::WebSearchAction, "search") => &["query", "queries"],

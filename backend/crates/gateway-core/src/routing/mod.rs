@@ -179,6 +179,7 @@ pub struct ModelPresentation {
     context_window_tokens: Option<u64>,
     max_context_window_tokens: Option<u64>,
     image_input: bool,
+    audio_input: bool,
     agent_tools: bool,
     parallel_tool_calls: bool,
     search_tool: bool,
@@ -289,6 +290,12 @@ impl ModelPresentation {
     }
 
     #[must_use]
+    pub const fn with_audio_input(mut self, audio_input: bool) -> Self {
+        self.audio_input = audio_input;
+        self
+    }
+
+    #[must_use]
     pub const fn with_agent_tools(mut self, agent_tools: bool, parallel_tool_calls: bool) -> Self {
         self.agent_tools = agent_tools;
         self.parallel_tool_calls = parallel_tool_calls;
@@ -363,6 +370,11 @@ impl ModelPresentation {
     #[must_use]
     pub const fn image_input(&self) -> bool {
         self.image_input
+    }
+
+    #[must_use]
+    pub const fn audio_input(&self) -> bool {
+        self.audio_input
     }
 
     #[must_use]

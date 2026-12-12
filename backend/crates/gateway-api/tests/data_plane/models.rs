@@ -151,6 +151,7 @@ impl ModelsExecution {
             .with_reasoning_summary(true)
             .with_max_context_window_tokens(Some(900_000))
             .with_image_input(true)
+            .with_audio_input(true)
             .with_agent_tools(true, true)
             .with_service_tiers(vec![
                 ModelServiceTier::new(
@@ -709,6 +710,10 @@ async fn models_should_encode_provider_profiles_for_current_codex_clients() {
     assert_eq!(model["default_reasoning_summary"], "auto");
     assert_eq!(model["context_window"], 500_000);
     assert_eq!(model["max_context_window"], 900_000);
+    assert_eq!(
+        model["input_modalities"],
+        serde_json::json!(["text", "image", "audio"])
+    );
     assert_eq!(model["apply_patch_tool_type"], "freeform");
     assert_eq!(model["additional_speed_tiers"], serde_json::json!(["fast"]));
     assert_eq!(

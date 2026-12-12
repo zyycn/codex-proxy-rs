@@ -273,9 +273,26 @@ fn unknown_top_level_pagination_fields_should_not_reject_the_snapshot() {
 }
 
 #[test]
+fn catalog_should_recognize_declared_audio_input() {
+    let snapshot = parse_codex_model_catalog(
+        br#"{"models":[{"slug":"gpt-6.3-astra","display_name":"Astra","input_modalities":["text","audio"]}]}"#,
+        None,
+    ).expect("native audio catalog");
+    let capabilities = snapshot.models()[0].capabilities();
+    assert_eq!(
+        capabilities.audio_input(),
+        CodexCatalogCapabilityEvidence::DeclaredNative
+    );
+    assert_eq!(
+        capabilities.image_input(),
+        CodexCatalogCapabilityEvidence::DeclaredUnsupported
+    );
+}
+
+#[test]
 fn unknown_input_modality_should_degrade_capability_evidence_to_unknown() {
     let snapshot = parse_codex_model_catalog(
-        br#"{"models":[{"slug":"gpt-future","display_name":"Future","input_modalities":["audio"]}]}"#,
+        br#"{"models":[{"slug":"gpt-future","display_name":"Future","input_modalities":["future-modality"]}]}"#,
         None,
     )
     .expect("future modality should not reject the snapshot");

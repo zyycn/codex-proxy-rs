@@ -768,7 +768,9 @@
         "/content/0/text": "other",
         "/content/1/detail": "low",
         "/content/1/file_id": "other",
-        "/content/2/audio_url": "other"
+        "/content/2/audio_url": "other",
+        "/content/2/format": {"type": "audio/pcm", "sample_rate": 16000},
+        "/content/2/prompt_cache_breakpoint": {"mode": "explicit"}
       },
       "name": "message_multimodal",
       "output": false,
