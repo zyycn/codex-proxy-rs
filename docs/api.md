@@ -1424,6 +1424,8 @@ config 返回 `{ name, plaintextKey }`，仅读取服务端会话绑定的当前
 
 账号列表的 `search` 仅按字面量包含匹配名称和邮箱，不区分大小写；`%`、`_` 和 `\` 按普通字符处理
 
+列表先排序再分页。`sortBy=usage` 按用量保留期内的累计 Token 排序，`lastUsedAt` 按同一范围内的最近使用时间排序。列表显示的用量按各账号的[用量窗口](#账号用量窗口)统计，显示值可能与排序顺序不同
+
 #### 账号用量窗口
 
 账号列表和详情的 `usage` 按账号类型确定统计范围。Token、费用和模型用量使用同一窗口
@@ -1820,11 +1822,11 @@ OAuth 等待回调期间允许修改代理。提交时若代理已删除、停�
 
 敏感账号导出要求所选每个账号均具有 `credentialExport` 能力。任一账号不支持时，服务端在读取凭据前拒绝整批请求
 
-账号列表及额度详情中的 `capabilities` 则针对当前账号，包含布尔字段 `quota`、`quotaRefresh`、`profile`、
-`subscription`、`avatar`、`resetCredits` 和 `consumeResetCredit`，分别表示额度读取、额度刷新、资料、订阅、
-头像、重置卡查询及消费能力。服务端结合 Provider 实现与账号认证类型生成，客户端据此显示
-操作；只读与写入能力分别判断，不按 Provider 名称推测。
-`credentialRefresh`、`reauthorize`、`credentialExport` 和 `modelCatalogDownload` 分别控制刷新凭据、重新授权、导出凭据和下载模型目录
+账号列表及额度详情中的 `capabilities` 由服务端按账号生成，客户端按各布尔字段独立展示操作
+
+- `quota`、`quotaRefresh`、`quotaForecast` 分别控制额度读取、刷新和[预测](#周月额度预测)。接入 CPR 互联服务时，支持互联认证的已启用账号可通过刷新探测上游，无需预先取得上游快照
+- `profile`、`subscription`、`avatar`、`resetCredits` 和 `consumeResetCredit` 分别控制资料、订阅、头像、重置卡查询及消费
+- `credentialRefresh`、`reauthorize`、`credentialExport` 和 `modelCatalogDownload` 分别控制刷新凭据、重新授权、导出凭据和下载模型目录
 
 能力是查询时的投影，不能代替实际操作的权限校验，也不保证上游可用
 
@@ -2082,8 +2084,7 @@ OpenAI 授权码交换与令牌刷新请求的连接超时为 30 秒，单次上
 
 #### 额度刷新与恢复条件
 
-- `GET /api/admin/accounts/quota` 只读取最后一次落库快照；`POST /api/admin/accounts/quota/refresh` 才访问上游。access token
-  已过期时，额度刷新要求先走 credential 刷新或重新授权，不会拿过期 token 探测额度
+- `GET /api/admin/accounts/quota` 只读取最后一次落库快照。`POST /api/admin/accounts/quota/refresh` 在 `capabilities.quotaRefresh` 为 `false` 时返回 `400`，不会请求上游。access token 已过期时，先刷新凭据或重新授权
 - Codex 已耗尽账号首次可复核，在 `resetAt` 尚未到达或未知时按 30 分钟间隔兜底，也可发现
   官方提前重置。到达最早未恢复窗口的 `resetAt` 后，先等待 10 秒传播余量，再在下一轮后台检查
   复核；reset 后前 5 分钟最小查询间隔为 30 秒，之后仍耗尽则改为 5 分钟。正常账号有非零用量或触顶窗口时，仍在
@@ -2122,8 +2123,10 @@ OpenAI 授权码交换与令牌刷新请求的连接超时为 30 秒，单次上
 
 ### 周/月额度预测
 
-`GET /api/admin/accounts/quota-forecast?accountId=...` 使用管理员鉴权，每次查询返回独立的预测结果。
-该接口不刷新上游额度；需要重新观测时，先调用 `POST /api/admin/accounts/quota/refresh`，再查询预测
+`GET /api/admin/accounts/quota-forecast?accountId=...` 使用管理员鉴权。当前支持 OpenAI 和 xAI 的 OAuth 账号。
+`capabilities.quotaForecast` 为 `false` 时返回 `400`，支持预测但样本不足时正常返回各周期的不可用原因
+
+查询预测不刷新上游额度。需要重新观测且 `capabilities.quotaRefresh` 为 `true` 时，先调用 `POST /api/admin/accounts/quota/refresh`，再查询预测
 
 响应 `data` 包含 `accountId`、`generatedAt` 和 `forecasts`（`weekly`、`monthly`）：
 
@@ -3354,6 +3357,10 @@ Antigravity 的 `client_identifier` 与实际 User-Agent 共用产品标识，�
 Antigravity 的 `version` 是生效版本，`release.latestVersion` 是最近发现的官方版本。`verifiedAt` 记录生效画像所用制品的核验时间，没有对应记录时返回 `null`
 
 ### Dashboard 容量与账号用量
+
+`poolSummary` 与账号列表使用同一套互斥状态。当前凭据下的有效模型限流计入 `rateLimited`，优先于正常和额度暂停，低于停用、凭据错误和额度耗尽
+
+`cards.credentials` 的可用和不可用账号数与 `capacityInfo` 都按整号状态计算。仅单个模型限流时，账号仍可用并保留槽位。因此 `availableValue` 可能高于 `poolSummary.normal`
 
 Dashboard 的 `capacityInfo` 统计普通容量，不含独立审批池；`maxConcurrentPerAccount` 为默认账号并发上限，`0` 表示不限制。
 `capacityInfo.totalSlots` 为 `number | null`；可用账号池含无限并发账号时为 `null`，此时 `availableSlots` 也为 `null`。

@@ -80,12 +80,9 @@ pub(crate) async fn load_admin_account_page(
     let page_size = i64::from(query.page_size.get());
     let offset = i64::from(query.page - 1).saturating_mul(page_size);
     let order_by = admin_account_order(query.sort);
-    let needs_usage = query.sort.is_some_and(|sort| {
-        matches!(
-            sort.field,
-            AdminAccountSortField::Usage | AdminAccountSortField::LastUsedAt
-        )
-    });
+    let needs_usage = query
+        .sort
+        .is_some_and(|sort| sort.field.uses_retained_usage());
     let candidates = if needs_usage {
         "usage_values"
     } else {
@@ -112,7 +109,7 @@ pub(crate) async fn load_admin_account_page(
            select count(*)::bigint as filtered_total from {candidates}
          ),
          settings as (
-           select config_revision, usage_retention_days, max_concurrent_per_account
+           select config_revision, max_concurrent_per_account
              from runtime_settings
             where id = 1
          )

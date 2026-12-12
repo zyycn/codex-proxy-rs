@@ -605,7 +605,7 @@ impl QuotaState {
     }
 }
 
-/// 对外唯一的账号状态
+/// 账号状态分类，整号状态不包含模型维度的冷却
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AccountStatus {
     Normal,
@@ -758,7 +758,7 @@ impl From<SystemTime> for AccountCooldown {
     }
 }
 
-/// 唯一状态解析器的完整输入事实
+/// 整号状态的输入事实
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountStatusFacts {
     pub quota_paused: bool,
@@ -771,7 +771,7 @@ pub struct AccountStatusFacts {
     pub last_error_message: Option<String>,
 }
 
-/// 唯一状态解析器的输出
+/// 账号状态及其错误或整号冷却详情
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountStatusProjection {
     pub status: AccountStatus,
@@ -781,7 +781,7 @@ pub struct AccountStatusProjection {
     pub cooldown: Option<AccountCooldown>,
 }
 
-/// 从独立事实派生唯一、互斥的对外状态
+/// 从独立事实派生整号状态，模型限制由具体请求或管理视图另行判断
 #[must_use]
 pub fn resolve_account_status(
     facts: &AccountStatusFacts,

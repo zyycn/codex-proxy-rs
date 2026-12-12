@@ -18,7 +18,7 @@ const emit = defineEmits<{ showConcurrency: [] }>()
 
 const { t } = useI18n({ useScope: 'global' })
 
-const localUsageOnly = computed(() => props.account.authenticationKind === 'api_key' && !props.account.upstream?.discovered)
+const localUsageOnly = computed(() => props.account.usage.windowKind === 'general')
 
 // 互联列表只展示此 Key 的消费限额，池内各账号的百分比不能代表整个上游
 const quotaWindows = computed(() => props.account.upstream?.discovered

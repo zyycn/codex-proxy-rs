@@ -20,7 +20,7 @@
       "issueCountsEmpty": "停用 — · 错误 —",
       "availableDescription": "账号当前可用",
       "limitedQuotaDescription": "额度耗尽或达到调度上限",
-      "limitedDescription": "账号请求暂时受限",
+      "limitedDescription": "整号或部分模型受限",
       "issueCounts": "停用 {disabled} · 错误 {error}",
       "title": "账号状态",
       "description": "账号池健康结构",

@@ -272,6 +272,7 @@ impl ProviderAdmin for XaiAdminProvider {
             credential_export: crate::credential::is_direct_account_kind(authentication_kind),
             quota: oauth,
             quota_refresh: oauth,
+            quota_forecast: oauth,
             ..Default::default()
         }
     }

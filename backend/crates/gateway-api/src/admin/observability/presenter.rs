@@ -913,7 +913,7 @@ pub(crate) fn dashboard_view(
     } = result;
     let domain::DashboardObservation {
         analytics,
-        runtime_slots: _,
+        runtime_slots,
         range,
         totals,
         provider_accounts,
@@ -975,7 +975,7 @@ pub(crate) fn dashboard_view(
     }
     let unavailable_accounts = provider_accounts
         .total
-        .saturating_sub(provider_accounts.normal);
+        .saturating_sub(runtime_slots.available_accounts);
 
     DashboardDataView {
         analytics: analytics_view(analytics, time),
@@ -985,8 +985,8 @@ pub(crate) fn dashboard_view(
             credentials: DashboardCredentialsCardView {
                 total: provider_accounts.total.to_string(),
                 total_value: provider_accounts.total,
-                available: provider_accounts.normal.to_string(),
-                available_value: provider_accounts.normal,
+                available: runtime_slots.available_accounts.to_string(),
+                available_value: runtime_slots.available_accounts,
                 unavailable: unavailable_accounts.to_string(),
                 unavailable_value: unavailable_accounts,
             },

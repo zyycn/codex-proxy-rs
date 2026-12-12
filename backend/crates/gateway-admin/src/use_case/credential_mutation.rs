@@ -69,16 +69,13 @@ pub(super) fn observe_account_quotas(
                     continue;
                 }
             };
-            let can_refresh = if peer.is_some()
-                && provider.supports_peer_connection(&account.authentication_kind)
-            {
-                account.enabled
-            } else {
-                provider
-                    .account_capabilities(&account_id, &account.authentication_kind)
-                    .quota_refresh
-            };
-            if !can_refresh {
+            let capabilities = super::peer_link::upstream::account_capabilities(
+                peer.as_deref(),
+                provider.as_ref(),
+                &account_id,
+                &account,
+            );
+            if !capabilities.quota_refresh {
                 continue;
             }
             let request = ProviderQuotaRequest {

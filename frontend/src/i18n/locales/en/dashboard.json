@@ -20,7 +20,7 @@
       "issueCountsEmpty": "Disabled: — · Errors: —",
       "availableDescription": "Account is currently available",
       "limitedQuotaDescription": "Quota exhausted or scheduling limit reached",
-      "limitedDescription": "Account requests are temporarily restricted",
+      "limitedDescription": "Account or model limits",
       "issueCounts": "Disabled: {disabled} · Errors: {error}",
       "title": "Account status",
       "description": "Account pool health",

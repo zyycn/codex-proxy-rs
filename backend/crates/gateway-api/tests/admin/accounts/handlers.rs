@@ -9,15 +9,12 @@ use tower::ServiceExt as _;
 
 use super::super::{AdminTestFixture, AdminTestState};
 
-#[tokio::test]
-async fn peer_refresh_uses_the_account_quota_endpoint_and_requires_admin() {
+fn peer_account(enabled: bool) -> gateway_admin::model::accounts::AccountPageItem {
     use gateway_core::account::{AccountStatusFacts, CredentialState, QuotaState};
-    let fixture = AdminTestFixture::new().await;
-    fixture.auth.insert_session("valid-session");
-    *fixture.account.lock().unwrap() = Some(account_page_item(
+    account_page_item(
         AccountStatusFacts {
             quota_paused: false,
-            enabled: true,
+            enabled,
             credential_state: CredentialState::Ready,
             access_token_expires_at: None,
             quota: QuotaState::unknown(),
@@ -27,12 +24,20 @@ async fn peer_refresh_uses_the_account_quota_endpoint_and_requires_admin() {
         },
         chrono::Utc::now(),
         "api_key",
-    ));
-    for (authenticated, id, expected) in [
-        (false, "acct_cooldown", StatusCode::UNAUTHORIZED),
-        (true, "invalid", StatusCode::BAD_REQUEST),
-        (true, "acct_cooldown", StatusCode::OK),
+    )
+}
+
+#[tokio::test]
+async fn peer_refresh_uses_the_account_quota_endpoint_and_requires_admin() {
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    for (authenticated, id, enabled, expected) in [
+        (false, "acct_cooldown", true, StatusCode::UNAUTHORIZED),
+        (true, "invalid", true, StatusCode::BAD_REQUEST),
+        (true, "acct_cooldown", false, StatusCode::BAD_REQUEST),
+        (true, "acct_cooldown", true, StatusCode::OK),
     ] {
+        *fixture.account.lock().unwrap() = Some(peer_account(enabled));
         let mut request = Request::builder()
             .method("POST")
             .uri("/api/admin/accounts/quota/refresh")
@@ -55,6 +60,9 @@ async fn peer_refresh_uses_the_account_quota_endpoint_and_requires_admin() {
             let body = to_bytes(response.into_body(), 8192).await.unwrap();
             let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(value["data"]["account"]["id"], "acct_cooldown");
+            let capabilities = &value["data"]["account"]["capabilities"];
+            assert_eq!(capabilities["quotaRefresh"], true);
+            assert_eq!(capabilities["quotaForecast"], false);
         }
     }
 }
@@ -455,7 +463,7 @@ fn account_page_item(
             has_refresh_token: authentication_kind == "oauth",
             access_token_expires_at: None,
             next_refresh_at: None,
-            enabled: true,
+            enabled: facts.enabled,
             concurrency_limit: None,
             weight: Default::default(),
             model_access: Default::default(),
@@ -604,6 +612,9 @@ async fn account_usage_preserves_periods_cache_counts_and_missing_values() {
         let body = to_bytes(response.into_body(), 32768).await.unwrap();
         let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(status, StatusCode::OK, "{value}");
+        let capabilities = &value["data"]["items"][0]["capabilities"];
+        assert_eq!(capabilities["quotaForecast"], provider_kind == "xai");
+        assert_eq!(capabilities["quotaRefresh"], true);
         let usage = &value["data"]["items"][0]["usage"];
         assert_eq!(usage["windowKind"], window_kind);
         assert_eq!(usage["models"][0]["successRateDisplay"], "33.3%");
@@ -810,7 +821,13 @@ async fn personal_info_requires_admin_and_a_valid_account_query() {
 async fn quota_forecast_requires_admin_and_valid_account_query() {
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
+    *fixture.account.lock().unwrap() = Some(peer_account(true));
     for (uri, authenticated, expected) in [
+        (
+            "/api/admin/accounts/quota-forecast?accountId=acct_cooldown",
+            true,
+            StatusCode::BAD_REQUEST,
+        ),
         (
             "/api/admin/accounts/quota-forecast?accountId=acct_test",
             false,

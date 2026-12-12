@@ -760,6 +760,7 @@
     "fields": {
       "platformType": "平台",
       "accountGrouping": "分组",
+      "usageSort": "按保留期内的累计 Token 排序",
       "lastUsed": "最后使用",
       "tokenExpires": "令牌过期",
       "quotaExhausted": "配额耗尽",

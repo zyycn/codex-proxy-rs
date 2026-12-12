@@ -16,6 +16,7 @@ import DashboardAccountIdentity from './DashboardAccountIdentity.vue'
 const props = defineProps<{
   accounts: DashboardAccountUsage[]
   pool?: DashboardPoolSummary
+  unavailable?: number
   capacity?: DashboardCapacityInfo
   rotationStrategy?: string | null
 }>()
@@ -115,7 +116,6 @@ const accountStatusCounts = computed(() => {
     rateLimited,
     disabled,
     error,
-    unavailable: quotaLimited + rateLimited + disabled + error,
   }
 })
 
@@ -352,7 +352,7 @@ const statusBars = computed(() => {
         <div class="mt-5.5 h-10.5 w-full">
           <div class="flex h-4 items-center justify-between">
             <span class="text-xs leading-[1.15] font-emphasis text-z-text-secondary">{{ t('dashboard.accountPool.distribution') }}</span>
-            <span class="text-xs leading-[1.15] font-emphasis text-z-error-text">{{ t('dashboard.accountPool.unavailableCount', { value: accountStatusCounts?.unavailable ?? '—' }) }}</span>
+            <span class="text-xs leading-[1.15] font-emphasis text-z-error-text">{{ t('dashboard.accountPool.unavailableCount', { value: unavailable ?? '—' }) }}</span>
           </div>
           <div class="mt-2.5 flex h-3 w-full overflow-hidden rounded-full bg-z-fill-tertiary">
             <i

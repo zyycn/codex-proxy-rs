@@ -274,6 +274,10 @@ const {
               </div>
             </template>
 
+            <template #header-usage="{ column }">
+              <span :title="t('accounts.fields.usageSort')">{{ column.label }}</span>
+            </template>
+
             <template #usage="{ row }">
               <AccountQuotaSummaryCell :account="row" @show-concurrency="openConcurrency(row)" />
             </template>

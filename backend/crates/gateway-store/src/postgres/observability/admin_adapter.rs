@@ -1,20 +1,17 @@
 //! Pg 观测查询与 Admin 观测端口适配
 
-use gateway_core::provider_ports::ProviderCooldownPort;
 use std::sync::Arc;
 
+use gateway_admin::ports::store::AccountRuntimeStore;
+
 use super::*;
-
-use crate::postgres::{ProviderAccountStatus, load_account_statuses, load_cooldown};
-
-use crate::redis::{CredentialLeaseRepository as _, RedisCredentialLeaseRepository};
+use crate::{postgres::load_account_statuses, redis::ACCOUNT_STATE_READ_CONCURRENCY};
 
 #[derive(Clone)]
 pub struct PgObservabilityRepository {
     timezone: gateway_core::time::DeploymentTimeZone,
     pool: PgPool,
-    cooldowns: Option<Arc<dyn ProviderCooldownPort>>,
-    runtime_signals: Option<RedisCredentialLeaseRepository>,
+    account_runtime: Option<Arc<dyn AccountRuntimeStore>>,
     query_budget: ObservabilityQueryBudget,
 }
 
@@ -22,15 +19,13 @@ impl PgObservabilityRepository {
     #[must_use]
     pub fn new(
         pool: PgPool,
-        cooldowns: Option<Arc<dyn ProviderCooldownPort>>,
+        account_runtime: Option<Arc<dyn AccountRuntimeStore>>,
         query_budget: ObservabilityQueryBudget,
-        runtime_signals: Option<RedisCredentialLeaseRepository>,
     ) -> Self {
         Self {
             timezone: Default::default(),
             pool,
-            cooldowns,
-            runtime_signals,
+            account_runtime,
             query_budget,
         }
     }
@@ -41,11 +36,10 @@ impl PgObservabilityRepository {
         self
     }
 
-    /// 从账号事实和当前冷却一次性派生 Dashboard 状态；不在 SQL 中复制状态机
     async fn account_status_snapshot(
         &self,
         observed_at: DateTime<Utc>,
-    ) -> StoreResult<(ProviderAccountMetrics, Vec<ProviderAccountStatus>)> {
+    ) -> StoreResult<admin_observability::DashboardAccountPool> {
         let accounts = self
             .query_budget
             .run(
@@ -54,86 +48,27 @@ impl PgObservabilityRepository {
                 |mut connection| async move { load_account_statuses(&mut *connection).await },
             )
             .await?;
+        let mut pool = admin_observability::DashboardAccountPool::default();
+        let mut accounts = accounts.into_iter();
         let now = observed_at.into();
-        let cooldown = load_cooldown(self.cooldowns.as_deref(), &accounts, now).await;
-        let mut metrics = ProviderAccountMetrics {
-            total: u64::try_from(accounts.len()).unwrap_or(u64::MAX),
-            ..ProviderAccountMetrics::default()
-        };
-        let mut normal_accounts = Vec::new();
-        for mut account in accounts {
-            account.facts.cooldown = cooldown.get(&account.id).copied();
-            let projection = gateway_core::account::resolve_account_status(&account.facts, now);
-            match projection.status {
-                gateway_core::account::AccountStatus::Normal => {
-                    metrics.normal = metrics.normal.saturating_add(1);
-                    normal_accounts.push(account);
-                }
-                gateway_core::account::AccountStatus::QuotaPaused => {
-                    metrics.quota_paused = metrics.quota_paused.saturating_add(1);
-                }
-                gateway_core::account::AccountStatus::QuotaExhausted => {
-                    metrics.quota_exhausted = metrics.quota_exhausted.saturating_add(1);
-                }
-                gateway_core::account::AccountStatus::RateLimited => {
-                    metrics.rate_limited = metrics.rate_limited.saturating_add(1);
-                }
-                gateway_core::account::AccountStatus::Disabled => {
-                    metrics.disabled = metrics.disabled.saturating_add(1);
-                }
-                gateway_core::account::AccountStatus::Error => {
-                    metrics.error = metrics.error.saturating_add(1);
-                }
+        while !accounts.as_slice().is_empty() {
+            let runtime = if let Some(store) = &self.account_runtime {
+                let ids = accounts
+                    .as_slice()
+                    .iter()
+                    .take(ACCOUNT_STATE_READ_CONCURRENCY)
+                    .map(|account| account.id.clone())
+                    .collect::<Vec<_>>();
+                // 冷却属于可丢失观测，读取失败时仍可展示持久状态，租约占用保持未知
+                store.account_runtime(&ids).await.unwrap_or_default()
+            } else {
+                Default::default()
+            };
+            for account in accounts.by_ref().take(ACCOUNT_STATE_READ_CONCURRENCY) {
+                pool.observe(account, &runtime, now);
             }
         }
-        Ok((metrics, normal_accounts))
-    }
-    async fn dashboard_runtime_slots(
-        &self,
-        normal_accounts: &[ProviderAccountStatus],
-    ) -> StoreResult<admin_observability::DashboardRuntimeSlots> {
-        let inherited_accounts = u64::try_from(
-            normal_accounts
-                .iter()
-                .filter(|account| account.concurrency_limit.is_none())
-                .count(),
-        )
-        .map_err(|_| invalid("inherited account count overflows u64"))?;
-        let overridden_slots = normal_accounts.iter().fold(0_u64, |total, account| {
-            total.saturating_add(
-                account
-                    .concurrency_limit
-                    .map_or(0, |limit| u64::from(limit.get())),
-            )
-        });
-        let used_slots = if normal_accounts.is_empty() {
-            Some(0)
-        } else if let Some(runtime_signals) = &self.runtime_signals {
-            let ids = normal_accounts
-                .iter()
-                .map(|account| account.id.clone())
-                .collect::<Vec<_>>();
-            runtime_signals
-                .credential_runtime_signals(&ids)
-                .await
-                .ok()
-                .map(|signals| {
-                    signals.into_iter().fold(0_u64, |total, signal| {
-                        total.saturating_add(u64::from(signal.in_flight))
-                    })
-                })
-        } else {
-            None
-        };
-        Ok(admin_observability::DashboardRuntimeSlots {
-            inherited_versions: normal_accounts
-                .iter()
-                .filter_map(|account| account.quota_version.clone())
-                .collect(),
-            inherited_accounts,
-            overridden_slots,
-            used_slots,
-        })
+        Ok(pool)
     }
 }
 
@@ -150,17 +85,11 @@ impl PgAdminObservabilityStore {
     #[must_use]
     pub fn new(
         pool: PgPool,
-        runtime_signals: Option<RedisCredentialLeaseRepository>,
-        cooldowns: Option<Arc<dyn ProviderCooldownPort>>,
+        account_runtime: Option<Arc<dyn AccountRuntimeStore>>,
         query_budget: ObservabilityQueryBudget,
     ) -> Self {
         Self {
-            repository: PgObservabilityRepository::new(
-                pool,
-                cooldowns,
-                query_budget,
-                runtime_signals,
-            ),
+            repository: PgObservabilityRepository::new(pool, account_runtime, query_budget),
         }
     }
     #[must_use]
@@ -214,8 +143,7 @@ impl PgObservabilityRepository {
                 },
             )
             .await?;
-        let (provider_accounts, normal_accounts) =
-            self.account_status_snapshot(observed_at).await?;
+        let accounts = self.account_status_snapshot(observed_at).await?;
         let recent_requests = self
             .query_budget
             .run(
@@ -226,14 +154,13 @@ impl PgObservabilityRepository {
                 },
             )
             .await?;
-        let runtime_slots = self.dashboard_runtime_slots(&normal_accounts).await?;
         Ok(DashboardObservation {
             analytics,
             range,
             totals,
             yesterday,
-            provider_accounts,
-            runtime_slots,
+            provider_accounts: accounts.metrics,
+            runtime_slots: accounts.slots,
             trend,
             account_usage,
             recent_requests,

@@ -851,6 +851,8 @@ pub enum AccountUsagePeriod {
     Monthly,
     Daily,
     RecentWeek,
+    General,
+    Quota,
 }
 
 /// 缺少可归属整号的额度窗口时，Provider 选择的本地用量范围
@@ -1110,8 +1112,9 @@ impl ProviderQuota {
 
     /// 互联账号按最长的 Key 消费周期统计本地用量，池内账号窗口不代表此 Key 的周期
     #[must_use]
-    pub fn upstream_usage_window(&self) -> Option<&ProviderQuotaWindow> {
-        self.windows
+    pub(crate) fn upstream_usage(&self) -> (Option<AccountUsage>, AccountUsagePeriod) {
+        let window = self
+            .windows
             .iter()
             .filter(|window| {
                 window
@@ -1120,7 +1123,14 @@ impl ProviderQuota {
                     .is_some_and(|upstream| upstream.amount.is_some())
                     && window.window_seconds.is_some_and(|seconds| seconds > 0)
             })
-            .max_by_key(|window| window.window_seconds)
+            .max_by_key(|window| window.window_seconds);
+        // 未开启的消费窗口仍保留周期，不能借用更短窗口或历史累计
+        let period = match window.and_then(|window| window.window_seconds) {
+            Some(86_400) => AccountUsagePeriod::Daily,
+            Some(604_800) => AccountUsagePeriod::Weekly,
+            _ => AccountUsagePeriod::Quota,
+        };
+        (window.and_then(|window| window.local_usage.clone()), period)
     }
 
     /// 周/月额度的归属规则，供额度周期统计与容量预测共用
@@ -1354,7 +1364,7 @@ pub struct AccountDirectoryItem {
     pub projection: gateway_core::account::AccountStatusProjection,
     pub usage: Option<super::accounts::AccountUsage>,
     /// Admin 选择的本地统计周期，不要求存在对应的上游额度窗口
-    pub usage_period: Option<AccountUsagePeriod>,
+    pub usage_period: AccountUsagePeriod,
     pub quota: ProviderQuota,
 }
 

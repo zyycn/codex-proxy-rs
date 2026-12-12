@@ -103,14 +103,14 @@ async fn usage_summary_keeps_request_attempt_cost_and_average_latency_wire_field
 }
 
 #[tokio::test]
-async fn dashboard_summary_should_include_quota_exhaustion_in_unavailable_headline_count() {
+async fn dashboard_summary_separates_model_rate_limits_from_unavailable_accounts() {
     use axum::{
         body::{Body, to_bytes},
         http::{Request, StatusCode, header},
     };
     use chrono::{Duration, Utc};
     use gateway_admin::model::observability::{
-        AccountPoolMetrics, DashboardObservation, TimeRange,
+        AccountPoolMetrics, DashboardObservation, DashboardRuntimeSlots, TimeRange,
     };
     use gateway_api::admin::observability;
     use tower::ServiceExt as _;
@@ -136,15 +136,20 @@ async fn dashboard_summary_should_include_quota_exhaustion_in_unavailable_headli
             histogram_version: 1,
             generation: 42,
         },
-        runtime_slots: None,
+        runtime_slots: DashboardRuntimeSlots {
+            available_accounts: 943,
+            inherited_accounts: 943,
+            used_slots: None,
+            ..Default::default()
+        },
         range: TimeRange::new(now - Duration::hours(1), now).expect("dashboard range"),
         totals: Default::default(),
         provider_accounts: AccountPoolMetrics {
             total: 1002,
-            normal: 943,
+            normal: 942,
             quota_paused: 0,
             quota_exhausted: 52,
-            rate_limited: 0,
+            rate_limited: 1,
             disabled: 3,
             error: 4,
         },
@@ -171,6 +176,8 @@ async fn dashboard_summary_should_include_quota_exhaustion_in_unavailable_headli
         .expect("dashboard response body");
     let value: serde_json::Value = serde_json::from_slice(&body).expect("dashboard response JSON");
     assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["data"]["poolSummary"]["normal"], 942);
+    assert_eq!(value["data"]["poolSummary"]["rateLimited"], 1);
     assert_eq!(value["data"]["analytics"]["state"], "lagging");
     assert_eq!(value["data"]["analytics"]["lagSeconds"], 12);
     assert_eq!(value["data"]["analytics"]["percentilesApproximate"], true);
@@ -236,7 +243,7 @@ async fn dashboard_summary_should_keep_yesterday_comparison_separate_from_today_
             ..Default::default()
         },
         analytics: Default::default(),
-        runtime_slots: None,
+        runtime_slots: Default::default(),
         range: TimeRange::new(now - Duration::hours(1), now).expect("dashboard range"),
         totals: DashboardTotals {
             request_count: 42,
@@ -323,7 +330,7 @@ async fn dashboard_summary_should_default_to_current_deployment_day() {
         .expect("dashboard observation") = Some(DashboardObservation {
         yesterday: Default::default(),
         analytics: Default::default(),
-        runtime_slots: None,
+        runtime_slots: Default::default(),
         range: TimeRange::new(now - Duration::hours(1), now).expect("dashboard range"),
         totals: Default::default(),
         provider_accounts: AccountPoolMetrics::default(),
@@ -1387,7 +1394,7 @@ async fn calendar_queries_and_display_follow_deployment_timezone_with_one_anchor
                 generated_at: end,
                 ..Default::default()
             },
-            runtime_slots: None,
+            runtime_slots: Default::default(),
             range,
             totals: Default::default(),
             provider_accounts: Default::default(),
@@ -1967,7 +1974,7 @@ async fn dashboard_summary_identifies_trend_metrics_and_account_usage_values() {
     *fixture.dashboard_observation.lock().unwrap() = Some(DashboardObservation {
         yesterday: Default::default(),
         analytics: Default::default(),
-        runtime_slots: None,
+        runtime_slots: Default::default(),
         range: TimeRange::new(now - Duration::hours(1), now).unwrap(),
         totals: Default::default(),
         provider_accounts: Default::default(),
@@ -2173,7 +2180,7 @@ async fn dashboard_relative_time_preserves_server_anchor_boundaries_and_deployme
             *fixture.dashboard_observation.lock().unwrap() = Some(DashboardObservation {
                 yesterday: Default::default(),
                 analytics: Default::default(),
-                runtime_slots: None,
+                runtime_slots: Default::default(),
                 range: TimeRange::new(now - Duration::hours(1), now).unwrap(),
                 totals: Default::default(),
                 provider_accounts: Default::default(),

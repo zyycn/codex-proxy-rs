@@ -760,6 +760,7 @@
     "fields": {
       "platformType": "Provider",
       "accountGrouping": "Groups",
+      "usageSort": "Sort by total tokens in the retention period",
       "lastUsed": "Last used",
       "tokenExpires": "Token expires",
       "quotaExhausted": "Quota exhausted",

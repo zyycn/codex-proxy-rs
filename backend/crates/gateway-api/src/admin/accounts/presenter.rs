@@ -88,25 +88,7 @@ pub(super) fn account_view(
         .map(|value| time.rfc3339(value));
     let added_at = time.rfc3339(&account.created_at);
     let updated_at = time.rfc3339(&account.updated_at);
-    let mut usage = account_usage_view(usage, usage_period, now, time);
-    if account.authentication_kind == "api_key" {
-        usage.window_kind = if quota
-            .upstream
-            .as_ref()
-            .is_some_and(|upstream| upstream.discovered)
-        {
-            match quota
-                .upstream_usage_window()
-                .and_then(|window| window.window_seconds)
-            {
-                Some(86_400) => AccountUsageWindowKind::Daily,
-                Some(604_800) => AccountUsageWindowKind::Weekly,
-                _ => AccountUsageWindowKind::Quota,
-            }
-        } else {
-            AccountUsageWindowKind::General
-        };
-    }
+    let usage = account_usage_view(usage, usage_period.into(), now, time);
     let upstream = quota
         .upstream
         .clone()
@@ -203,12 +185,7 @@ fn quota_forecast_view(
     time: crate::time::TimePresenter,
 ) -> AccountQuotaForecastView {
     AccountQuotaForecastView {
-        period: match forecast.period {
-            AccountUsagePeriod::Weekly => "weekly",
-            AccountUsagePeriod::Monthly => "monthly",
-            AccountUsagePeriod::Daily => "daily",
-            AccountUsagePeriod::RecentWeek => "recent_week",
-        },
+        period: forecast.period.into(),
         target_days: forecast.target_seconds as f64 / 86_400.0,
         extrapolated: forecast.extrapolated,
         source: forecast.source.map(|source| QuotaForecastSourceView {
@@ -389,22 +366,12 @@ pub(super) fn quota_local_usage(usage: &AccountUsage, time: crate::time::TimePre
 
 pub(super) fn account_usage_view(
     usage: Option<AccountUsage>,
-    period: Option<AccountUsagePeriod>,
+    window_kind: AccountUsageWindowKind,
     now: DateTime<Utc>,
     time: crate::time::TimePresenter,
 ) -> AccountUsageView {
-    let window_kind = match period {
-        Some(AccountUsagePeriod::Daily) => AccountUsageWindowKind::Daily,
-        Some(AccountUsagePeriod::RecentWeek) => AccountUsageWindowKind::RecentWeek,
-        Some(AccountUsagePeriod::Weekly) => AccountUsageWindowKind::Weekly,
-        Some(AccountUsagePeriod::Monthly) => AccountUsageWindowKind::Monthly,
-        None => AccountUsageWindowKind::Quota,
-    };
     let Some(usage) = usage else {
-        return AccountUsageView {
-            window_kind,
-            ..empty_account_usage()
-        };
+        return empty_account_usage(window_kind);
     };
     let known_count = usage
         .cost_coverage
@@ -533,9 +500,9 @@ pub(super) fn display_optional_tokens(value: Option<u64>) -> String {
     value.map_or_else(|| "—".to_owned(), format_compact_number)
 }
 
-pub(super) fn empty_account_usage() -> AccountUsageView {
+fn empty_account_usage(window_kind: AccountUsageWindowKind) -> AccountUsageView {
     AccountUsageView {
-        window_kind: AccountUsageWindowKind::Quota,
+        window_kind,
         request_count: None,
         request_count_display: "—".to_owned(),
         input_tokens: None,

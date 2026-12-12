@@ -19,7 +19,7 @@ use crate::{
         provider::ProviderAdminRegistry,
     },
 };
-pub(crate) use accounts::{read_quota, read_quotas};
+pub(crate) use accounts::{account_capabilities, read_quota, read_quotas};
 use gateway_core::{
     account::{ProviderAccountId, ProviderAccountStore, UpstreamInfoSource},
     error::StoreError,

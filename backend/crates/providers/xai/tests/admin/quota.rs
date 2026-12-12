@@ -16,6 +16,7 @@ async fn account_capabilities_advertise_only_xai_oauth_quota_operations() {
             credential_export: true,
             quota: true,
             quota_refresh: true,
+            quota_forecast: true,
             ..Default::default()
         }
     );

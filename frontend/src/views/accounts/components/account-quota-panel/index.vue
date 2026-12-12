@@ -52,12 +52,12 @@ const creditsOpen = shallowRef(false)
 const profileOpen = shallowRef(false)
 const forecastOpen = shallowRef(false)
 const hasPlanBadge = computed(() => Boolean(props.account.planType) || props.account.authenticationKind === 'api_key')
-// Antigravity 的额度按模型组返回，不能用于整号周/月预测。
-const hasForecast = computed(() => props.account.provider !== 'antigravity' && props.account.authenticationKind !== 'api_key')
 const hasPersonalInfo = computed(() => props.account.capabilities.profile || props.account.capabilities.subscription)
 const needsPeerDiscovery = computed(() => props.account.upstream?.discovered === false)
-const canRefresh = computed(() => props.account.capabilities.quotaRefresh || props.account.upstream != null)
-const hasActions = computed(() => hasPersonalInfo.value || hasForecast.value || canRefresh.value || props.account.capabilities.resetCredits || props.account.capabilities.quotaCredits)
+const hasActions = computed(() => {
+  const { quotaForecast, quotaRefresh, quotaSettingsSupported, resetCredits, quotaCredits } = props.account.capabilities
+  return hasPersonalInfo.value || quotaForecast || quotaRefresh || quotaSettingsSupported || resetCredits || quotaCredits
+})
 const lastRefreshed = computed(() => {
   const { upstream, quota } = props.account
   if (upstream?.discovered && !upstream.observedAt)
@@ -72,6 +72,10 @@ const lastRefreshed = computed(() => {
 watch(hasPersonalInfo, (available) => {
   if (!available)
     profileOpen.value = false
+})
+watch(() => props.account.capabilities.quotaForecast, (available) => {
+  if (!available)
+    forecastOpen.value = false
 })
 </script>
 
@@ -123,7 +127,7 @@ watch(hasPersonalInfo, (available) => {
           </ZDialog>
         </template>
         <QuotaActionButton
-          v-if="hasForecast"
+          v-if="account.capabilities.quotaForecast"
           :label="t('accounts.quota.forecastWeeklyMonthlyQuota')"
           aria-haspopup="dialog"
           :pressed="forecastOpen"
@@ -132,7 +136,7 @@ watch(hasPersonalInfo, (available) => {
           <ChartNoAxesCombined class="size-3.5" />
         </QuotaActionButton>
         <QuotaActionButton
-          v-if="canRefresh"
+          v-if="account.capabilities.quotaRefresh"
           :label="needsPeerDiscovery ? t('accounts.actions.discoverPeer') : t('accounts.quotaForecast.refreshQuota')"
           :loading="refreshing"
           :disabled="refreshing"
@@ -174,7 +178,7 @@ watch(hasPersonalInfo, (available) => {
     :account="account"
   />
   <AccountQuotaForecastModal
-    v-if="hasForecast"
+    v-if="account.capabilities.quotaForecast"
     v-model="forecastOpen"
     :account="account"
     @account-updated="emit('accountUpdated', $event)"

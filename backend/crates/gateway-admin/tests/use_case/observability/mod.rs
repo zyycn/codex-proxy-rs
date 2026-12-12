@@ -47,7 +47,7 @@ struct FixtureObservabilityStore {
     metric_selections: Mutex<Vec<gateway_admin::model::observability::UsageInsightMetric>>,
     summary_fail: AtomicBool,
     diagnostics: Mutex<DiagnosticsObservation>,
-    runtime_slots: Mutex<Option<DashboardRuntimeSlots>>,
+    runtime_slots: Mutex<DashboardRuntimeSlots>,
     summary_observed_at: Mutex<Option<DateTime<Utc>>>,
     summary_query: Mutex<Option<DashboardQuery>>,
     usage_granularities: Mutex<Vec<Granularity>>,
@@ -77,7 +77,7 @@ impl FixtureObservabilityStore {
             metric_selections: Mutex::new(Vec::new()),
             summary_fail: AtomicBool::new(false),
             diagnostics: Mutex::new(DiagnosticsObservation::default()),
-            runtime_slots: Mutex::new(None),
+            runtime_slots: Mutex::new(Default::default()),
             summary_observed_at: Mutex::new(None),
             summary_query: Mutex::new(None),
             usage_granularities: Mutex::new(Vec::new()),
@@ -113,7 +113,7 @@ impl FixtureObservabilityStore {
         *self.diagnostics.lock().expect("diagnostics") = diagnostics;
     }
 
-    fn replace_runtime_slots(&self, runtime_slots: Option<DashboardRuntimeSlots>) {
+    fn replace_runtime_slots(&self, runtime_slots: DashboardRuntimeSlots) {
         *self.runtime_slots.lock().expect("runtime slots") = runtime_slots;
     }
 

@@ -3,14 +3,15 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     pin::Pin,
+    time::SystemTime,
 };
 
 use chrono::{DateTime, Utc};
 use futures::Stream;
 
 use gateway_core::{
-    engine::probe::AccountProbeErrorSource, error::GatewayErrorKind, routing::ProviderKind,
-    upstream::UpstreamSendState,
+    engine::probe::AccountProbeErrorSource, error::GatewayErrorKind,
+    provider_ports::ProviderScopedCooldown, routing::ProviderKind, upstream::UpstreamSendState,
 };
 
 use super::{PageSize, Revision, account_groups::AccountGroupRef, observability::TimeRange};
@@ -32,6 +33,7 @@ pub struct ProviderAccountCapabilities {
     pub quota_credits: bool,
     pub quota: bool,
     pub quota_refresh: bool,
+    pub quota_forecast: bool,
     pub profile: bool,
     pub subscription: bool,
     pub avatar: bool,
@@ -61,6 +63,14 @@ pub enum AccountSortField {
     Usage,
     LastUsedAt,
     ExpiresAt,
+}
+
+impl AccountSortField {
+    /// 跨账号排序统一使用保留期内的请求，独立于每个账号的展示窗口
+    #[must_use]
+    pub const fn uses_retained_usage(self) -> bool {
+        matches!(self, Self::Usage | Self::LastUsedAt)
+    }
 }
 
 /// 账号列表排序方向
@@ -93,12 +103,70 @@ pub struct AccountListQuery {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AccountRuntimeSnapshot {
     /// 模型维度冷却独立于整账号冷却，不能据此阻断其他模型
-    pub model_cooldowns:
-        BTreeMap<String, Vec<gateway_core::provider_ports::ProviderScopedCooldown>>,
+    pub model_cooldowns: BTreeMap<String, Vec<ProviderScopedCooldown>>,
     pub protection_rules: BTreeMap<String, Vec<gateway_core::account::AccountProtectionMatch>>,
     pub cooldown: BTreeMap<String, gateway_core::account::AccountCooldown>,
     /// `None` 表示实时 lease 存储不可用；`Some` 中未出现的账号当前使用量为零
     pub in_flight: Option<BTreeMap<String, u64>>,
+}
+
+/// 展示状态会计入模型限流，整号可用性独立用于统计容量
+pub struct AccountDisplayStatus {
+    pub projection: AccountStatusProjection,
+    pub model_cooldowns: Vec<ProviderScopedCooldown>,
+    pub(super) available: bool,
+}
+
+impl AccountRuntimeSnapshot {
+    /// 分页筛选与逐账号投影使用同一时刻，凭据版本由各自的账号快照核对
+    pub fn active_model_revisions(&self, now: SystemTime) -> impl Iterator<Item = (&str, u64)> {
+        self.model_cooldowns.iter().flat_map(move |(id, models)| {
+            active_model_cooldowns(models, now)
+                .map(|model| (id.as_str(), model.credential_revision().get()))
+        })
+    }
+
+    #[must_use]
+    pub(super) fn display_status(
+        &self,
+        account_id: &str,
+        revision: Revision,
+        mut facts: AccountStatusFacts,
+        now: SystemTime,
+    ) -> AccountDisplayStatus {
+        facts.cooldown = self.cooldown.get(account_id).copied();
+        let mut projection = resolve_account_status(&facts, now);
+        let available = projection.status == AccountStatus::Normal;
+        let models = self
+            .model_cooldowns
+            .get(account_id)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let model_cooldowns = active_model_cooldowns(models, now)
+            .filter(|model| model.credential_revision().get() == revision.get())
+            .cloned()
+            .collect::<Vec<_>>();
+        if !model_cooldowns.is_empty()
+            && matches!(
+                projection.status,
+                AccountStatus::Normal | AccountStatus::QuotaPaused
+            )
+        {
+            projection.status = AccountStatus::RateLimited;
+        }
+        AccountDisplayStatus {
+            projection,
+            model_cooldowns,
+            available,
+        }
+    }
+}
+
+fn active_model_cooldowns(
+    models: &[ProviderScopedCooldown],
+    now: SystemTime,
+) -> impl Iterator<Item = &ProviderScopedCooldown> {
+    models.iter().filter(move |model| model.until() > now)
 }
 
 /// 恢复任务读取的冻结快照；generation 将异步结果绑定到本次冻结
@@ -157,6 +225,29 @@ pub struct AccountRecord {
 }
 
 impl AccountRecord {
+    #[must_use]
+    pub fn display_status(
+        &self,
+        runtime: &AccountRuntimeSnapshot,
+        now: SystemTime,
+    ) -> AccountDisplayStatus {
+        runtime.display_status(
+            &self.id,
+            self.credential_revision,
+            AccountStatusFacts {
+                quota_paused: self.quota_paused,
+                enabled: self.enabled,
+                credential_state: self.credential_state,
+                access_token_expires_at: self.access_token_expires_at.map(Into::into),
+                quota: self.quota,
+                cooldown: None,
+                last_error_reason: self.last_error_reason,
+                last_error_message: self.last_error_message.clone(),
+            },
+            now,
+        )
+    }
+
     /// 配置保留绑定，执行请求时禁用代理使用部署默认出口
     #[must_use]
     pub fn effective_outbound_proxy(&self) -> Option<&gateway_core::account::OutboundProxy> {
@@ -226,7 +317,7 @@ pub struct AccountPage {
 /// 同一状态快照下的账号事实与唯一状态投影
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountPageItem {
-    pub model_cooldowns: Vec<gateway_core::provider_ports::ProviderScopedCooldown>,
+    pub model_cooldowns: Vec<ProviderScopedCooldown>,
     pub platform_icon: Option<String>,
     pub protection_rules: Vec<gateway_core::account::AccountProtectionMatch>,
     pub account: AccountRecord,

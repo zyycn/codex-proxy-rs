@@ -10,16 +10,19 @@ use std::{
 };
 
 use chrono::{TimeDelta, Utc};
-use futures::future::BoxFuture;
 use gateway_admin::{
-    model::observability as admin_observability,
-    ports::store::ObservabilityStore as AdminObservabilityStore,
+    model::{
+        accounts::{AccountConcurrencyPage, AccountFreeze, AccountRuntimeSnapshot},
+        observability as admin_observability,
+    },
+    ports::store::{
+        AccountRuntimeStore, AdminStoreResult, ObservabilityStore as AdminObservabilityStore,
+    },
 };
 use gateway_core::{
     account::{CredentialRevision, ProviderAccountId},
     provider_ports::{
         ProviderCooldown, ProviderCooldownPort, ProviderCooldownScope, ProviderScopedCooldown,
-        ProviderStoreError,
     },
 };
 use gateway_store::postgres::{
@@ -1854,18 +1857,30 @@ async fn dashboard_account_metrics_with_cooldowns_should_only_reclassify_eligibl
     .execute(&database.pool)
     .await
     .expect("seed cooldown account metric states");
-    let cooldowns = StaticCooldowns::new([
-        test_cooldown("acct_metrics_active_cooling", 2),
-        test_cooldown("acct_metrics_cooling", 3),
-        test_cooldown("acct_metrics_expired", 5),
-        test_cooldown("acct_metrics_unknown", 6),
-        test_cooldown("acct_metrics_stale_cooldown", 3),
-    ]);
+    let cooldowns = DashboardRuntime {
+        snapshot: AccountRuntimeSnapshot {
+            cooldown: [
+                "acct_metrics_active_cooling",
+                "acct_metrics_cooling",
+                "acct_metrics_expired",
+                "acct_metrics_unknown",
+                "acct_metrics_stale_cooldown",
+            ]
+            .map(|id| {
+                (
+                    id.to_owned(),
+                    (SystemTime::now() + Duration::from_secs(60)).into(),
+                )
+            })
+            .into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
     let repository = PgObservabilityRepository::new(
         database.pool.clone(),
         Some(Arc::new(cooldowns)),
         observability_query_budget(),
-        None,
     );
     let range = ObservabilityRange::new(now - TimeDelta::hours(1), now + TimeDelta::hours(1))
         .expect("dashboard range");
@@ -1909,139 +1924,51 @@ async fn dashboard_account_metrics_with_cooldowns_should_only_reclassify_eligibl
     database.close().await;
 }
 
-struct StaticCooldowns {
+#[derive(Default)]
+struct DashboardRuntime {
     reads: std::sync::atomic::AtomicUsize,
-    active: std::sync::atomic::AtomicUsize,
     peak: std::sync::atomic::AtomicUsize,
-    delay: Duration,
-    cooldowns: BTreeMap<ProviderAccountId, ProviderCooldown>,
+    snapshot: AccountRuntimeSnapshot,
+    redis: Option<gateway_store::redis::RedisAdminAccountRuntimeStore>,
 }
 
-impl StaticCooldowns {
-    fn new(cooldowns: impl IntoIterator<Item = ProviderCooldown>) -> Self {
-        Self {
-            reads: Default::default(),
-            active: Default::default(),
-            peak: Default::default(),
-            delay: Duration::ZERO,
-            cooldowns: cooldowns
-                .into_iter()
-                .map(|cooldown| (cooldown.account_id().clone(), cooldown))
-                .collect(),
+#[async_trait::async_trait]
+impl AccountRuntimeStore for DashboardRuntime {
+    async fn account_concurrency(
+        &self,
+        _: &str,
+        _: u64,
+        _: u32,
+    ) -> AdminStoreResult<AccountConcurrencyPage> {
+        unreachable!()
+    }
+
+    async fn active_rate_limits(&self) -> AdminStoreResult<AccountRuntimeSnapshot> {
+        unreachable!()
+    }
+
+    async fn account_runtime(&self, ids: &[String]) -> AdminStoreResult<AccountRuntimeSnapshot> {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.reads.fetch_add(ids.len(), Relaxed);
+        self.peak.fetch_max(ids.len(), Relaxed);
+        if let Some(redis) = &self.redis {
+            return redis.account_runtime(ids).await;
         }
-    }
-}
-
-impl ProviderCooldownPort for StaticCooldowns {
-    fn read_many<'a>(
-        &'a self,
-        account_ids: &'a [ProviderAccountId],
-    ) -> BoxFuture<'a, Vec<Result<Option<ProviderCooldown>, ProviderStoreError>>> {
-        Box::pin(async move {
-            let mut results = Vec::with_capacity(account_ids.len());
-            for batch in account_ids.chunks(128) {
-                results
-                    .extend(futures::future::join_all(batch.iter().map(|id| self.read(id))).await);
-            }
-            results
-        })
+        Ok(self.snapshot.clone())
     }
 
-    fn read_scoped_many<'a>(
-        &'a self,
-        account_ids: &'a [ProviderAccountId],
-        scope: &'a ProviderCooldownScope,
-    ) -> BoxFuture<'a, Vec<Result<Option<ProviderScopedCooldown>, ProviderStoreError>>> {
-        Box::pin(async move {
-            let mut results = Vec::with_capacity(account_ids.len());
-            for batch in account_ids.chunks(128) {
-                results.extend(
-                    futures::future::join_all(batch.iter().map(|id| self.read_scoped(id, scope)))
-                        .await,
-                );
-            }
-            results
-        })
+    async fn active_freezes(&self) -> AdminStoreResult<BTreeMap<String, AccountFreeze>> {
+        unreachable!()
     }
 
-    fn put_if_later(
+    async fn finish_freeze(
         &self,
-        _cooldown: ProviderCooldown,
-    ) -> BoxFuture<'_, Result<bool, ProviderStoreError>> {
-        Box::pin(async { Ok(false) })
+        _: &str,
+        _: &AccountFreeze,
+        _: Option<chrono::DateTime<Utc>>,
+    ) -> AdminStoreResult<bool> {
+        unreachable!()
     }
-
-    fn read<'a>(
-        &'a self,
-        account_id: &'a ProviderAccountId,
-    ) -> BoxFuture<'a, Result<Option<ProviderCooldown>, ProviderStoreError>> {
-        Box::pin(async move {
-            use std::sync::atomic::Ordering::Relaxed;
-            self.reads.fetch_add(1, Relaxed);
-            let active = self.active.fetch_add(1, Relaxed) + 1;
-            self.peak.fetch_max(active, Relaxed);
-            if !self.delay.is_zero() {
-                tokio::time::sleep(self.delay).await;
-            }
-            self.active.fetch_sub(1, Relaxed);
-            Ok(self.cooldowns.get(account_id).cloned())
-        })
-    }
-
-    fn clear<'a>(
-        &'a self,
-        _account_id: &'a ProviderAccountId,
-        _through_revision: CredentialRevision,
-    ) -> BoxFuture<'a, Result<bool, ProviderStoreError>> {
-        Box::pin(async { Ok(false) })
-    }
-
-    fn put_scoped_if_later(
-        &self,
-        _cooldown: ProviderScopedCooldown,
-    ) -> BoxFuture<'_, Result<bool, ProviderStoreError>> {
-        Box::pin(async { Ok(false) })
-    }
-
-    fn read_scoped<'a>(
-        &'a self,
-        _account_id: &'a ProviderAccountId,
-        _scope: &'a ProviderCooldownScope,
-    ) -> BoxFuture<'a, Result<Option<ProviderScopedCooldown>, ProviderStoreError>> {
-        Box::pin(async { Ok(None) })
-    }
-
-    fn clear_scoped<'a>(
-        &'a self,
-        _account_id: &'a ProviderAccountId,
-        _scope: &'a ProviderCooldownScope,
-        _through_revision: CredentialRevision,
-    ) -> BoxFuture<'a, Result<bool, ProviderStoreError>> {
-        Box::pin(async { Ok(false) })
-    }
-
-    fn clear_all<'a>(
-        &'a self,
-        _account_id: &'a ProviderAccountId,
-    ) -> BoxFuture<'a, Result<bool, ProviderStoreError>> {
-        Box::pin(async { Ok(false) })
-    }
-
-    fn clear_after_success<'a>(
-        &'a self,
-        _account_id: &'a ProviderAccountId,
-        _through_revision: gateway_core::account::CredentialRevision,
-    ) -> BoxFuture<'a, Result<(), ProviderStoreError>> {
-        Box::pin(async { Ok(()) })
-    }
-}
-
-fn test_cooldown(account_id: &str, revision: u64) -> ProviderCooldown {
-    ProviderCooldown::new(
-        ProviderAccountId::new(account_id).expect("test account ID"),
-        CredentialRevision::new(revision).expect("test revision"),
-        SystemTime::now() + Duration::from_secs(60),
-    )
 }
 
 #[tokio::test]
@@ -3376,7 +3303,14 @@ async fn account_hourly_buckets_use_utc_hours_independently_of_calendar_metrics(
 }
 
 #[tokio::test]
-async fn dashboard_shares_account_facts_and_bounds_slow_cooldown_reads() {
+async fn dashboard_shares_bounded_account_reads_for_status_and_capacity() {
+    use gateway_admin::{
+        model::{
+            PageSize,
+            accounts::{AccountListQuery, AccountStatus},
+        },
+        ports::store::AccountStore as _,
+    };
     use std::sync::atomic::Ordering::Relaxed;
     let Some(database) = TestDatabase::create("dashboard_shared_state").await else {
         return;
@@ -3394,11 +3328,41 @@ async fn dashboard_shares_account_facts_and_bounds_slow_cooldown_reads() {
         .get_connection_manager()
         .await
         .unwrap();
-    let runtime = RedisCredentialLeaseRepository::new(
-        connection,
-        &format!("dashboard-shared-{}", uuid::Uuid::new_v4()),
-    )
-    .unwrap();
+    let namespace = format!("dashboard-shared-{}", uuid::Uuid::new_v4());
+    let runtime = RedisCredentialLeaseRepository::new(connection.clone(), &namespace).unwrap();
+    let cooldowns =
+        gateway_store::redis::RedisCredentialCooldownRepository::new(connection, &namespace)
+            .unwrap();
+    let until = SystemTime::now() + Duration::from_secs(60);
+    for (id, revision) in [
+        ("acct_shared_1", 1),
+        ("acct_shared_2", 1),
+        ("acct_shared_3", 2),
+        ("acct_shared_4", 1),
+    ] {
+        cooldowns
+            .put_scoped_if_later(
+                ProviderScopedCooldown::new(
+                    ProviderAccountId::new(id).unwrap(),
+                    CredentialRevision::new(revision).unwrap(),
+                    ProviderCooldownScope::upstream_model(
+                        gateway_core::routing::UpstreamModelId::new("model-a").unwrap(),
+                    ),
+                    until,
+                )
+                .with_rate_limited_until(Some(until)),
+            )
+            .await
+            .unwrap();
+    }
+    cooldowns
+        .put_if_later(ProviderCooldown::new(
+            ProviderAccountId::new("acct_shared_5").unwrap(),
+            CredentialRevision::new(2).unwrap(),
+            until,
+        ))
+        .await
+        .unwrap();
     let request = CredentialBoundedLeaseRequest {
         scope: CredentialLeaseScope::ProviderAccount,
         resource_id: "acct_shared_1".to_owned(),
@@ -3427,16 +3391,21 @@ async fn dashboard_shares_account_facts_and_bounds_slow_cooldown_reads() {
     .execute(&database.pool)
     .await
     .unwrap();
-    let mut cooldowns = StaticCooldowns::new([]);
-    cooldowns.delay = Duration::from_millis(3);
-    let cooldowns = Arc::new(cooldowns);
+    sqlx::query("update provider_accounts set quota_paused = true where id = 'acct_shared_4'")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    let runtime = Arc::new(DashboardRuntime {
+        redis: Some(gateway_store::redis::RedisAdminAccountRuntimeStore::new(
+            cooldowns, runtime,
+        )),
+        ..Default::default()
+    });
     let store = gateway_store::postgres::PgAdminObservabilityStore::new(
         database.pool.clone(),
-        Some(runtime),
-        Some(cooldowns.clone()),
+        Some(runtime.clone()),
         observability_query_budget(),
     );
-    let started = std::time::Instant::now();
     super::drain_analytics(&database.pool).await;
     let observation = store
         .dashboard_summary(
@@ -3449,31 +3418,61 @@ async fn dashboard_shares_account_facts_and_bounds_slow_cooldown_reads() {
         )
         .await
         .unwrap();
-    assert_eq!(observation.provider_accounts.normal, 1000);
-    let slots = observation.runtime_slots.unwrap();
+    // 单模型受限不扣除默认或覆盖容量，旧凭据限流失效，暂停与整号冷却仍扣除容量
+    assert_eq!(observation.provider_accounts.normal, 996);
+    assert_eq!(observation.provider_accounts.rate_limited, 4);
+    assert_eq!(observation.provider_accounts.quota_paused, 0);
+    let slots = observation.runtime_slots;
+    assert_eq!(slots.available_accounts, 998);
     assert_eq!(
         (
             slots.inherited_accounts,
             slots.overridden_slots,
             slots.used_slots
         ),
-        (500, 1500, Some(1))
+        (499, 1497, Some(1))
     );
     assert_eq!(
-        cooldowns.reads.load(Relaxed),
+        runtime.reads.load(Relaxed),
         1000,
         "summary and slots share one read per account"
     );
-    let peak = cooldowns.peak.load(Relaxed);
+    let peak = runtime.peak.load(Relaxed);
     assert!(
         (2..=128).contains(&peak),
-        "slow reads must be concurrent and bounded: {peak}"
+        "account reads must be batched and bounded: {peak}"
     );
-    assert_eq!(cooldowns.active.load(Relaxed), 0);
-    eprintln!(
-        "dashboard 1000 accounts, 3 ms cooldown delay: peak={peak}, elapsed={:?}",
-        started.elapsed()
-    );
+    let page = super::admin_account_store(&database.pool)
+        .list_accounts(
+            AccountListQuery {
+                page: 1,
+                page_size: PageSize::new(10).unwrap(),
+                provider_kind: None,
+                group_filter: None,
+                search: None,
+                status: Some(AccountStatus::RateLimited),
+                sort: None,
+            },
+            runtime
+                .redis
+                .as_ref()
+                .unwrap()
+                .active_rate_limits()
+                .await
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.summary, observation.provider_accounts);
+    assert_eq!(page.total, 4);
+    assert_eq!(page.items.len(), 4);
+    for item in page.items {
+        assert_eq!(item.projection.status, AccountStatus::RateLimited);
+        assert_eq!(
+            item.projection.cooldown.is_some(),
+            item.account.id == "acct_shared_5"
+        );
+    }
     lease.release().await.unwrap();
     database.close().await;
 }

@@ -24,8 +24,8 @@ const open = defineModel<boolean>({ default: false })
 const period = ref('weekly')
 const explanationOpen = ref(false)
 const explanationId = useId()
-const { report, loading, refreshing, refresh } = useAccountQuotaForecast(
-  toRef(() => props.account.id),
+const { report, loading, refreshing, canRefresh, refresh } = useAccountQuotaForecast(
+  toRef(() => props.account),
   open,
   account => emit('accountUpdated', account),
 )
@@ -146,7 +146,7 @@ function handleExplanationKeydown(event: KeyboardEvent) {
       <ZButton @click="open = false">
         {{ t('common.actions.close') }}
       </ZButton>
-      <ZButton type="primary" :loading="refreshing" :disabled="loading" @click="refresh">
+      <ZButton v-if="canRefresh" type="primary" :loading="refreshing" :disabled="loading" @click="refresh">
         <template #loading>
           <RefreshCw class="size-3.5 motion-safe:animate-spin" />
         </template>

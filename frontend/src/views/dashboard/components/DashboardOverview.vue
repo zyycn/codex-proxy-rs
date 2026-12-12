@@ -82,6 +82,7 @@ const emptyHealthTimeline = computed<DashboardHealthTimeline>(() => ({
       <AccountOverviewCard
         :accounts="summary?.accountUsage ?? []"
         :pool="summary?.poolSummary"
+        :unavailable="summary?.cards.credentials.unavailableValue"
         :capacity="summary?.capacityInfo"
         :rotation-strategy="summary?.rotationStrategy"
         class="mt-6"

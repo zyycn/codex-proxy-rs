@@ -819,9 +819,69 @@ pub struct DashboardAccountUsage {
     pub models: Vec<AccountModelUsage>,
 }
 
+/// Dashboard 读取账号的最小持久事实，不含身份资料或代理位置
+pub struct DashboardAccount {
+    pub id: String,
+    pub credential_revision: super::Revision,
+    pub facts: gateway_core::account::AccountStatusFacts,
+    pub concurrency_limit: Option<gateway_core::account::AccountConcurrencyLimit>,
+    pub quota_version: Option<gateway_core::account::QuotaObservationVersion>,
+}
+
+/// Dashboard 的状态分布和并发容量取自同一批账号观测
+#[derive(Default)]
+pub struct DashboardAccountPool {
+    pub metrics: AccountPoolMetrics,
+    pub slots: DashboardRuntimeSlots,
+}
+
+impl DashboardAccountPool {
+    pub fn observe(
+        &mut self,
+        account: DashboardAccount,
+        runtime: &super::accounts::AccountRuntimeSnapshot,
+        now: std::time::SystemTime,
+    ) {
+        use gateway_core::account::AccountStatus;
+        let status =
+            runtime.display_status(&account.id, account.credential_revision, account.facts, now);
+        self.metrics.total += 1;
+        match status.projection.status {
+            AccountStatus::Normal => self.metrics.normal += 1,
+            AccountStatus::QuotaPaused => self.metrics.quota_paused += 1,
+            AccountStatus::QuotaExhausted => self.metrics.quota_exhausted += 1,
+            AccountStatus::RateLimited => self.metrics.rate_limited += 1,
+            AccountStatus::Disabled => self.metrics.disabled += 1,
+            AccountStatus::Error => self.metrics.error += 1,
+        }
+        if !status.available {
+            return;
+        }
+        let slots = &mut self.slots;
+        slots.available_accounts += 1;
+        if let Some(limit) = account.concurrency_limit {
+            slots.overridden_slots = slots
+                .overridden_slots
+                .saturating_add(u64::from(limit.get()));
+        } else {
+            slots.inherited_accounts += 1;
+            slots.inherited_versions.extend(account.quota_version);
+        }
+        slots.used_slots =
+            slots
+                .used_slots
+                .zip(runtime.in_flight.as_ref())
+                .map(|(used, counts)| {
+                    used.saturating_add(counts.get(&account.id).copied().unwrap_or(0))
+                });
+    }
+}
+
 /// Dashboard 当前账号池的可重建运行时槽位事实
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DashboardRuntimeSlots {
+    /// 整号可用数，包含仅部分模型受限的账号
+    pub available_accounts: u64,
     /// 仅未设置本地覆盖的账号可能继承有效互联观测
     pub inherited_versions: Vec<gateway_core::account::QuotaObservationVersion>,
     /// 继承运行参数默认并发上限的可调度账号数
@@ -830,6 +890,19 @@ pub struct DashboardRuntimeSlots {
     pub overridden_slots: u64,
     /// Redis 可用时的实时 in-flight 槽位总数；不可用时为 `None`
     pub used_slots: Option<u64>,
+}
+
+impl Default for DashboardRuntimeSlots {
+    fn default() -> Self {
+        Self {
+            available_accounts: 0,
+            inherited_accounts: 0,
+            inherited_versions: Vec::new(),
+            overridden_slots: 0,
+            // 空池占用为零，有可用账号但缺少租约观测时才未知
+            used_slots: Some(0),
+        }
+    }
 }
 
 /// 仪表盘卡片脚注展示的全历史累计
@@ -850,7 +923,7 @@ pub struct DashboardObservation {
     pub totals: DashboardTotals,
     pub yesterday: RequestMetrics,
     pub provider_accounts: AccountPoolMetrics,
-    pub runtime_slots: Option<DashboardRuntimeSlots>,
+    pub runtime_slots: DashboardRuntimeSlots,
     pub trend: Vec<RequestMetricPoint>,
     pub account_usage: Vec<DashboardAccountUsage>,
     pub recent_requests: Vec<UsageListRecord>,

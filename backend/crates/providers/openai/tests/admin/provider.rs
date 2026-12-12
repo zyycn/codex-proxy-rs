@@ -62,6 +62,7 @@ async fn account_capabilities_distinguish_oauth_from_api_key_and_unknown_credent
     assert!(
         oauth.quota
             && oauth.quota_refresh
+            && oauth.quota_forecast
             && oauth.profile
             && oauth.subscription
             && oauth.avatar

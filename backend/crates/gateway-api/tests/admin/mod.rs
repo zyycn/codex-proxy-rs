@@ -1798,10 +1798,14 @@ impl ProviderAdmin for UnusedProvider {
     fn account_capabilities(
         &self,
         _: &ProviderAccountId,
-        _: &str,
+        authentication_kind: &str,
     ) -> gateway_admin::model::accounts::ProviderAccountCapabilities {
+        let oauth = authentication_kind == "oauth";
         gateway_admin::model::accounts::ProviderAccountCapabilities {
             credential_export: true,
+            quota: oauth,
+            quota_refresh: oauth,
+            quota_forecast: oauth && matches!(self.kind.as_str(), "openai" | "xai"),
             ..Default::default()
         }
     }

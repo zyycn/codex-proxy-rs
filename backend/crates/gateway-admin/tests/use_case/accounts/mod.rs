@@ -38,19 +38,20 @@ use gateway_admin::{
         },
         observability::TimeRange,
         provider_credentials::{
-            AuthorizationCommit, AuthorizationCommitGuard, AuthorizationCredentialCommit,
-            AuthorizationMutationTarget, AuthorizationStarted, CompleteAuthorization,
-            ConsumeProviderResetCredit, CredentialChange, CredentialCommitGuard, CredentialDetails,
-            CredentialExportScope, CredentialImportCommit, CredentialImportResult,
-            CredentialMutationResult, CredentialRotationCommit, PendingAuthorizationMutation,
-            PrepareCredentialImport, PrepareCredentialRefresh, PrepareCredentialRotation,
-            PreparedAuthorizationCommit, PreparedAuthorizationCredential, PreparedCredentialCreate,
-            PreparedCredentialImport, PreparedCredentialRotation, PreparedCredentialRotationFacts,
-            PreparedPluginAccountSave, ProviderDocument, ProviderExport,
-            ProviderExportCredentialInput, ProviderModels, ProviderProfileActivityInsights,
-            ProviderProfileStatistics, ProviderProfileStatisticsSummary, ProviderQuota,
-            ProviderQuotaRequest, ProviderQuotaWindow, ProviderResetCreditResult,
-            ProviderSubscription, QuotaLocalUsageAttribution,
+            AccountUsagePeriod, AuthorizationCommit, AuthorizationCommitGuard,
+            AuthorizationCredentialCommit, AuthorizationMutationTarget, AuthorizationStarted,
+            CompleteAuthorization, ConsumeProviderResetCredit, CredentialChange,
+            CredentialCommitGuard, CredentialDetails, CredentialExportScope,
+            CredentialImportCommit, CredentialImportResult, CredentialMutationResult,
+            CredentialRotationCommit, PendingAuthorizationMutation, PrepareCredentialImport,
+            PrepareCredentialRefresh, PrepareCredentialRotation, PreparedAuthorizationCommit,
+            PreparedAuthorizationCredential, PreparedCredentialCreate, PreparedCredentialImport,
+            PreparedCredentialRotation, PreparedCredentialRotationFacts, PreparedPluginAccountSave,
+            ProviderDocument, ProviderExport, ProviderExportCredentialInput, ProviderModels,
+            ProviderProfileActivityInsights, ProviderProfileStatistics,
+            ProviderProfileStatisticsSummary, ProviderQuota, ProviderQuotaRequest,
+            ProviderQuotaWindow, ProviderResetCreditResult, ProviderSubscription,
+            QuotaLocalUsageAttribution,
         },
         quota_forecast::{QuotaForecastHistory, QuotaForecastUsage},
         settings::{
@@ -109,6 +110,7 @@ impl FakeProviderAdmin {
             capabilities: Mutex::new(
                 gateway_admin::model::accounts::ProviderAccountCapabilities {
                     quota_refresh: true,
+                    quota_forecast: true,
                     ..Default::default()
                 },
             ),
@@ -306,6 +308,7 @@ impl ProviderAdmin for FakeProviderAdmin {
     ) -> gateway_admin::model::accounts::ProviderAccountCapabilities {
         let mut capabilities = *self.capabilities.lock().unwrap();
         capabilities.quota_refresh &= authentication_kind == "oauth";
+        capabilities.quota_forecast &= authentication_kind == "oauth";
         capabilities
     }
     fn provider_kind(&self) -> &ProviderKind {
@@ -2139,6 +2142,7 @@ async fn accounts_list_should_return_complete_directory_semantics() {
     let provider = FakeProviderAdmin::new("openai", events());
     let capabilities = gateway_admin::model::accounts::ProviderAccountCapabilities {
         quota: true,
+        quota_forecast: true,
         profile: true,
         ..Default::default()
     };
@@ -2533,6 +2537,33 @@ async fn accounts_list_should_not_derive_exhaustion_from_provider_quota_view() {
         page.items.first().expect("account item").projection.status,
         gateway_admin::model::accounts::AccountStatus::Normal,
     );
+}
+
+#[tokio::test]
+async fn quota_forecast_and_refresh_require_their_own_account_capability() {
+    let provider = FakeProviderAdmin::new("example", events());
+    let store = FakeAccountStore::new("example", events());
+    let services = accounts_service(provider.clone(), store.clone()).await;
+    let id = ProviderAccountId::new("acct_test").unwrap();
+    provider.capabilities.lock().unwrap().quota_forecast = false;
+    let error = services.accounts().quota_forecast(&id).await.unwrap_err();
+    assert_eq!(error.kind(), gateway_admin::model::AdminErrorKind::Invalid);
+    assert!(provider.quota_requests.lock().unwrap().is_empty());
+    assert!(store.quota_window_queries().is_empty());
+
+    *provider.capabilities.lock().unwrap() =
+        gateway_admin::model::accounts::ProviderAccountCapabilities {
+            quota: true,
+            quota_forecast: true,
+            ..Default::default()
+        };
+    let error = services.accounts().quota(&id, true).await.unwrap_err();
+    assert_eq!(error.kind(), gateway_admin::model::AdminErrorKind::Invalid);
+    assert!(provider.quota_requests.lock().unwrap().is_empty());
+    services.accounts().quota_forecast(&id).await.unwrap();
+    let requests = provider.quota_requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(!requests[0].refresh);
 }
 
 #[tokio::test]
@@ -2958,7 +2989,11 @@ async fn peer_account_usage_should_follow_budget_windows_without_borrowing_pool_
         ProviderUpstreamInfo, UpstreamQuotaAmount, UpstreamQuotaWindow,
     };
 
-    for longest in [86_400, 604_800] {
+    for (longest, period) in [
+        (86_400, AccountUsagePeriod::Daily),
+        (604_800, AccountUsagePeriod::Weekly),
+        (14 * 86_400, AccountUsagePeriod::Quota),
+    ] {
         let provider = FakeProviderAdmin::new("openai", events());
         let mut account = account_record("openai");
         account.concurrency_limit = None;
@@ -2977,7 +3012,7 @@ async fn peer_account_usage_should_follow_budget_windows_without_borrowing_pool_
             last_error: None,
             pool: None,
         });
-        quota.windows = [86_400, 604_800, 30 * 86_400]
+        quota.windows = [86_400, 604_800, 14 * 86_400, 30 * 86_400]
             .into_iter()
             .filter(|seconds| *seconds <= longest || *seconds == 30 * 86_400)
             .map(|seconds| ProviderQuotaWindow {
@@ -3012,7 +3047,7 @@ async fn peer_account_usage_should_follow_budget_windows_without_borrowing_pool_
             })
             .collect();
         provider.set_quota(quota.clone());
-        let window_usage = [86_400, 604_800]
+        let window_usage = [86_400, 604_800, 14 * 86_400]
             .into_iter()
             .filter(|seconds| *seconds <= longest)
             .map(|seconds| AccountUsageWindowResult {
@@ -3040,6 +3075,7 @@ async fn peer_account_usage_should_follow_budget_windows_without_borrowing_pool_
             page.items[0].usage.as_ref().unwrap().total_tokens,
             Some(1_234)
         );
+        assert_eq!(page.items[0].usage_period, period);
         assert_eq!(page.items[0].capacity.total_slots, Some(7));
         assert_eq!(page.items[0].account.concurrency_limit, None);
         let queries = store.quota_window_queries();
@@ -3082,6 +3118,7 @@ async fn peer_account_usage_should_follow_budget_windows_without_borrowing_pool_
         );
         let id = ProviderAccountId::new("acct_test").unwrap();
         let detail = services.accounts().quota(&id, false).await.unwrap();
+        assert_eq!(detail.usage_period, period);
         assert_eq!(detail.usage, page.items[0].usage);
         assert_eq!(detail.quota.windows, page.items[0].quota.windows);
         assert_eq!(store.quota_window_queries()[0].range, queries[0].range);
@@ -3100,6 +3137,7 @@ async fn peer_account_usage_should_follow_budget_windows_without_borrowing_pool_
                 .collect(),
         );
         let unopened = services.accounts().quota(&id, false).await.unwrap();
+        assert_eq!(unopened.usage_period, period);
         assert!(
             unopened.usage.is_none(),
             "未开启的最长窗口不能借用日窗口或历史累计"
@@ -3135,6 +3173,7 @@ async fn api_key_list_and_detail_should_accumulate_local_usage_without_subscript
         .await
         .unwrap();
     assert!(page.items[0].quota.windows.is_empty());
+    assert_eq!(page.items[0].usage_period, AccountUsagePeriod::General);
     assert_eq!(
         page.items[0].usage.as_ref().unwrap().total_tokens,
         Some(4_330_000)
@@ -3149,13 +3188,14 @@ async fn api_key_list_and_detail_should_accumulate_local_usage_without_subscript
         .await
         .unwrap();
     assert_eq!(detail.usage, page.items[0].usage);
+    assert_eq!(detail.usage_period, AccountUsagePeriod::General);
     assert!(detail.quota.windows.is_empty());
     assert_eq!(store.quota_window_queries()[0].range.start, added_at);
 }
 
 #[tokio::test]
 async fn accounts_list_and_detail_keep_recent_week_usage_separate_from_group_quotas() {
-    use gateway_admin::model::provider_credentials::{AccountUsageLookback, AccountUsagePeriod};
+    use gateway_admin::model::provider_credentials::AccountUsageLookback;
 
     let provider = FakeProviderAdmin::new("antigravity", events());
     *provider.usage_lookback.lock().unwrap() = AccountUsageLookback::RecentWeek;
@@ -3220,7 +3260,7 @@ async fn accounts_list_and_detail_keep_recent_week_usage_separate_from_group_quo
         for item in [&page.items[0], &detail, &refreshed] {
             assert_eq!(item.quota.windows, windows);
             assert_eq!(item.usage.as_ref(), Some(&expected_usage));
-            assert_eq!(item.usage_period, Some(AccountUsagePeriod::RecentWeek));
+            assert_eq!(item.usage_period, AccountUsagePeriod::RecentWeek);
         }
         assert!(store.quota_window_queries().is_empty());
         let daily = page
@@ -3229,7 +3269,7 @@ async fn accounts_list_and_detail_keep_recent_week_usage_separate_from_group_quo
             .find(|item| item.account.id == "acct_daily")
             .unwrap();
         assert_eq!(daily.usage.as_ref(), Some(&daily_usage));
-        assert_eq!(daily.usage_period, Some(AccountUsagePeriod::Daily));
+        assert_eq!(daily.usage_period, AccountUsagePeriod::Daily);
         let queries = std::mem::take(&mut *store.usage_queries.lock().unwrap());
         assert_eq!(queries.len(), 4);
         assert_eq!(queries[0].0.end, queries[1].0.end);

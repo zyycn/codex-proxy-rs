@@ -312,6 +312,7 @@ pub struct AccountCapabilitiesView {
     pub quota_credits: bool,
     pub quota: bool,
     pub quota_refresh: bool,
+    pub quota_forecast: bool,
     pub profile: bool,
     pub subscription: bool,
     pub avatar: bool,
@@ -328,6 +329,7 @@ impl From<gateway_admin::model::accounts::ProviderAccountCapabilities> for Accou
             model_catalog_download: value.model_catalog_download,
             quota: value.quota,
             quota_refresh: value.quota_refresh,
+            quota_forecast: value.quota_forecast,
             profile: value.profile,
             subscription: value.subscription,
             avatar: value.avatar,
@@ -351,7 +353,7 @@ pub struct AccountQuotaForecastData {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountQuotaForecastView {
-    pub period: &'static str,
+    pub period: AccountUsageWindowKind,
     pub target_days: f64,
     pub extrapolated: bool,
     pub source: Option<QuotaForecastSourceView>,
@@ -454,6 +456,19 @@ pub enum AccountUsageWindowKind {
     Weekly,
     Monthly,
     Quota,
+}
+
+impl From<AccountUsagePeriod> for AccountUsageWindowKind {
+    fn from(period: AccountUsagePeriod) -> Self {
+        match period {
+            AccountUsagePeriod::General => Self::General,
+            AccountUsagePeriod::Daily => Self::Daily,
+            AccountUsagePeriod::RecentWeek => Self::RecentWeek,
+            AccountUsagePeriod::Weekly => Self::Weekly,
+            AccountUsagePeriod::Monthly => Self::Monthly,
+            AccountUsagePeriod::Quota => Self::Quota,
+        }
+    }
 }
 
 /// 账号观测用量

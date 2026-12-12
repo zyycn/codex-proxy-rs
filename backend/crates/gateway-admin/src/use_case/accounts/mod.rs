@@ -49,11 +49,14 @@ use crate::{
 };
 
 use super::{
-    commit_credential_refresh, map_provider_error, map_store_error, publish_committed,
-    validate_prepared_rotation,
+    commit_credential_refresh, map_provider_error, map_store_error,
+    peer_link::upstream::account_capabilities, publish_committed, validate_prepared_rotation,
 };
 
 const CONNECTION_TEST_INPUT: &str = "Reply with exactly OK.";
+
+// 即使所选窗口内还没有请求，也需要把统计周期传给账号目录
+type SelectedUsage = (Option<AccountUsage>, AccountUsagePeriod);
 
 /// 统一账号页消费的服务
 #[async_trait]
@@ -406,7 +409,7 @@ impl DefaultAccountsService {
         &self,
         accounts: &[AccountPageItem],
         quotas: &[ProviderQuota],
-    ) -> Result<BTreeMap<String, AccountUsage>, AdminError> {
+    ) -> Result<BTreeMap<String, SelectedUsage>, AdminError> {
         let now = Utc::now();
         let mut usage = BTreeMap::new();
         // 互联账号复用已聚合的最长 Key 窗口，普通 API Key 保留累计口径
@@ -420,14 +423,10 @@ impl DefaultAccountsService {
                     .as_ref()
                     .is_some_and(|upstream| upstream.discovered)
                 {
-                    if let Some(local_usage) = quota
-                        .upstream_usage_window()
-                        .and_then(|window| window.local_usage.as_ref())
-                    {
-                        usage.insert(item.account.id.clone(), local_usage.clone());
-                    }
+                    usage.insert(item.account.id.clone(), quota.upstream_usage());
                     return None;
                 }
+                usage.insert(item.account.id.clone(), (None, AccountUsagePeriod::General));
                 Some(AccountUsageWindowQuery {
                     models: None,
                     account_id: item.account.id.clone(),
@@ -442,14 +441,16 @@ impl DefaultAccountsService {
         if windows.is_empty() {
             return Ok(usage);
         }
-        usage.extend(
-            self.accounts
-                .load_account_usage_by_windows(&windows)
-                .await
-                .map_err(|error| map_store_error(error, "API Key account usage"))?
-                .into_iter()
-                .map(|result| (result.account_id, result.usage)),
-        );
+        for result in self
+            .accounts
+            .load_account_usage_by_windows(&windows)
+            .await
+            .map_err(|error| map_store_error(error, "API Key account usage"))?
+        {
+            if let Some((value, _)) = usage.get_mut(&result.account_id) {
+                *value = Some(result.usage);
+            }
+        }
         Ok(usage)
     }
 
@@ -460,6 +461,17 @@ impl DefaultAccountsService {
     ) -> Result<AccountDirectoryItem, AdminError> {
         let (stored, provider) = self.provider_for_account(account_id).await?;
         let account = &stored.account;
+        if refresh_quota
+            && !account_capabilities(
+                self.upstream_info.as_deref(),
+                provider.as_ref(),
+                account_id,
+                account,
+            )
+            .quota_refresh
+        {
+            return Err(AdminError::invalid("该账号不支持刷新额度"));
+        }
         let now = Utc::now();
         let lookback = provider.account_usage_lookback();
         let rolling_range = lookback
@@ -509,13 +521,8 @@ impl DefaultAccountsService {
             .load_api_key_usage(std::slice::from_ref(&stored), std::slice::from_ref(&quota))
             .await?
             .remove(&stored.account.id);
-        let (usage, usage_period) = resolve_account_usage(
-            &stored.account.authentication_kind,
-            &quota,
-            rolling_usage,
-            api_key_usage,
-            lookback,
-        );
+        let (usage, usage_period) =
+            resolve_account_usage(&quota, rolling_usage, api_key_usage, lookback);
         Ok(AccountDirectoryItem {
             schedule_duty: self
                 .published
@@ -535,8 +542,12 @@ impl DefaultAccountsService {
                 stored.capacity,
                 &quota,
             ),
-            capabilities: provider
-                .account_capabilities(account_id, &stored.account.authentication_kind),
+            capabilities: account_capabilities(
+                self.upstream_info.as_deref(),
+                provider.as_ref(),
+                account_id,
+                &stored.account,
+            ),
             plan_type_display: self.providers.resolve_account_plan(
                 stored.account.provider_kind.as_str(),
                 &mut stored.account.plan_type,
@@ -651,13 +662,17 @@ impl AccountsService for DefaultAccountsService {
                     .require(&item.account.provider_kind)
                     .map(|provider| {
                         (
-                            provider.account_capabilities(&id, &item.account.authentication_kind),
+                            account_capabilities(
+                                self.upstream_info.as_deref(),
+                                provider.as_ref(),
+                                &id,
+                                &item.account,
+                            ),
                             provider.account_usage_lookback(),
                         )
                     })
                     .unwrap_or_default();
                 let (usage, usage_period) = resolve_account_usage(
-                    &item.account.authentication_kind,
                     &quota,
                     rolling_usage.remove(&item.account.id),
                     api_key_usage.remove(&item.account.id),
@@ -1075,6 +1090,12 @@ impl AccountsService for DefaultAccountsService {
         account_id: &ProviderAccountId,
     ) -> Result<AccountQuotaForecastReport, AdminError> {
         let (stored, provider) = self.provider_for_account(account_id).await?;
+        if !provider
+            .account_capabilities(account_id, &stored.account.authentication_kind)
+            .quota_forecast
+        {
+            return Err(AdminError::invalid("该账号不支持额度预测"));
+        }
         let quota = super::peer_link::upstream::read_quota(
             self.upstream_info.as_deref(),
             provider.as_ref(),
@@ -1418,20 +1439,19 @@ impl AccountsService for DefaultAccountsService {
 }
 
 fn resolve_account_usage(
-    authentication_kind: &str,
     quota: &ProviderQuota,
     rolling_usage: Option<AccountUsage>,
-    api_key_usage: Option<AccountUsage>,
+    api_key_usage: Option<SelectedUsage>,
     lookback: AccountUsageLookback,
-) -> (Option<AccountUsage>, Option<AccountUsagePeriod>) {
-    if authentication_kind == "api_key" {
-        return (api_key_usage, None);
+) -> SelectedUsage {
+    if let Some(usage) = api_key_usage {
+        return usage;
     }
     if let Some((window, period)) = quota.usage_window() {
-        return (window.local_usage.clone(), Some(period));
+        return (window.local_usage.clone(), period);
     }
     // 模型分组额度无法归属整号用量，本地统计独立回退，不能为此合成上游额度桶
-    (rolling_usage, Some(lookback.period()))
+    (rolling_usage, lookback.period())
 }
 
 fn map_reset_credits_error_after_refresh(

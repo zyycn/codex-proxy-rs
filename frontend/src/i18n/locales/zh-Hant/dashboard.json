@@ -20,7 +20,7 @@
       "issueCountsEmpty": "停用 — · 錯誤 —",
       "availableDescription": "賬號當前可用",
       "limitedQuotaDescription": "額度耗盡或達到調度上限",
-      "limitedDescription": "賬號請求暫時受限",
+      "limitedDescription": "整個賬號或部分模型受限",
       "issueCounts": "停用 {disabled} · 錯誤 {error}",
       "title": "賬號狀態",
       "description": "賬號池健康結構",
