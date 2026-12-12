@@ -2,17 +2,20 @@
 import type { ThemeScheme } from '@codex-proxy/ui/theme'
 
 import type { CSSProperties } from 'vue'
-
 import type { ThemeEditorPreview } from '../composables/useThemeEditor'
+
+import type { Festival } from '@/composables/useFestival'
 import { ZCard, ZSegmented } from '@codex-proxy/ui'
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, shallowRef } from 'vue'
 
 import { useI18n } from 'vue-i18n'
 
+import FestivalScene from '@/components/festival/index.vue'
 import ThemePreviewCanvas from './theme-preview-canvas/index.vue'
 import ThemePreviewError from './ThemePreviewError.vue'
 
 defineProps<{
+  festival?: Festival
   theme: ThemeScheme
   style: CSSProperties
 }>()
@@ -82,6 +85,7 @@ const previewOptions = computed(() => ([
       :styles-revision="stylesRevision"
     >
       <template v-if="previewReady">
+        <FestivalScene v-if="festival" :festival="festival" @ready="stylesRevision++" />
         <ThemeDashboardPreview v-if="preview === 'page'" />
         <ThemeComponentPreview v-else />
       </template>

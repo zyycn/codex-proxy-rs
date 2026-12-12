@@ -8,6 +8,7 @@ import type {
   ThemePresetId,
 } from '@codex-proxy/ui/theme'
 
+import type { FestivalMode } from '@/composables/useFestival'
 import { normalizeHexColor } from '@codex-proxy/ui'
 import {
   applyTheme,
@@ -27,6 +28,8 @@ import { usePreferredDark, usePreferredReducedMotion, useTimeoutFn } from '@vueu
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef, watch } from 'vue'
 
+import { festivalModes, useFestival } from '@/composables/useFestival'
+
 interface ThemeTransitionOrigin {
   x: number
   y: number
@@ -35,6 +38,7 @@ interface ThemeTransitionOrigin {
 interface ThemeConfigurationInput {
   preset: ThemePresetId
   mode: ThemeMode
+  festival: FestivalMode
   color: ThemeColorId
   customColor: string
   customization: ThemeCustomization
@@ -52,6 +56,8 @@ type ViewTransitionDocument = Document & {
 export const useThemeStore = defineStore(
   'theme',
   () => {
+    const festivalMode = shallowRef<FestivalMode>('auto')
+    const activeFestival = useFestival(festivalMode)
     const themeMode = shallowRef<ThemeMode>(defaultThemeMode)
     const themePreset = shallowRef<ThemePresetId>(defaultThemePresetId)
     const themeColor = shallowRef<ThemeColorId>(defaultThemeColorId)
@@ -93,6 +99,8 @@ export const useThemeStore = defineStore(
     }
 
     function normalizePersistedTheme(): void {
+      if (!festivalModes.includes(festivalMode.value))
+        festivalMode.value = 'auto'
       if (!isThemePresetId(themePreset.value))
         themePreset.value = defaultThemePresetId
       if (!isThemeMode(themeMode.value))
@@ -246,10 +254,11 @@ export const useThemeStore = defineStore(
       event?: MouseEvent,
     ): boolean {
       const customColor = normalizeHexColor(configuration.customColor)
-      if (!isThemePresetId(configuration.preset) || !isThemeMode(configuration.mode) || !isThemeColorId(configuration.color) || !customColor)
+      if (!festivalModes.includes(configuration.festival) || !isThemePresetId(configuration.preset) || !isThemeMode(configuration.mode) || !isThemeColorId(configuration.color) || !customColor)
         return false
 
       requestThemeTransition(event)
+      festivalMode.value = configuration.festival
       themePreset.value = configuration.preset
       themeMode.value = configuration.mode
       themeColor.value = configuration.color
@@ -260,7 +269,8 @@ export const useThemeStore = defineStore(
 
     function resetTheme(event?: MouseEvent): void {
       const unchanged
-        = themeMode.value === defaultThemeMode
+        = festivalMode.value === 'auto'
+          && themeMode.value === defaultThemeMode
           && themePreset.value === defaultThemePresetId
           && themeColor.value === defaultThemeColorId
           && customThemeColor.value === defaultThemePrimaryColor
@@ -270,6 +280,7 @@ export const useThemeStore = defineStore(
         return
       }
       requestThemeTransition(event)
+      festivalMode.value = 'auto'
       themeMode.value = defaultThemeMode
       themePreset.value = defaultThemePresetId
       themeColor.value = defaultThemeColorId
@@ -299,6 +310,8 @@ export const useThemeStore = defineStore(
     }
 
     return {
+      festivalMode,
+      activeFestival,
       themeMode,
       themePreset,
       themeColor,
@@ -321,6 +334,7 @@ export const useThemeStore = defineStore(
     persist: {
       key: 'codex-proxy-rs-theme',
       pick: [
+        'festivalMode',
         'themeMode',
         'themePreset',
         'themeColor',

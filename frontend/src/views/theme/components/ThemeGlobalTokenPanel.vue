@@ -2,6 +2,7 @@
 import type { Theme, ThemeColorPresetId, ThemeMode, ThemePresetId, ThemeSeedColors, ThemeSeedDimensions, ThemeSeedOverrides } from '@codex-proxy/ui/theme'
 
 import type { ThemeEditorDraft, ThemeEditorGlobalCategory } from '../composables/useThemeEditor'
+import type { FestivalMode } from '@/composables/useFestival'
 import { ZSegmented } from '@codex-proxy/ui'
 
 import { themeColorPresets, themePresets } from '@codex-proxy/ui/theme'
@@ -25,6 +26,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   mode: [value: ThemeMode]
   material: [value: ThemePresetId]
+  festival: [value: FestivalMode]
   resetPrimary: []
   profile: [value: ThemeColorPresetId]
   primary: [value: string]
@@ -57,6 +59,24 @@ const themePresetOptions = computed(() => themePresets.map(preset => ({
   ...themePresetDetails.value[preset.id],
   value: preset.id,
 })))
+const festivalOptions = computed(() => [
+  {
+    value: 'auto',
+    label: t('appearance.festival.auto'),
+  },
+  {
+    value: 'off',
+    label: t('appearance.festival.off'),
+  },
+  {
+    value: 'christmas',
+    label: t('appearance.festival.christmas'),
+  },
+  {
+    value: 'spring',
+    label: t('appearance.festival.spring'),
+  },
+] satisfies { value: FestivalMode, label: string }[])
 const categoryOptions = computed(() => ([
   {
     label: t('common.fields.color'),
@@ -221,6 +241,20 @@ function seedOverridden(key: keyof ThemeSeedOverrides) {
         :options="themePresetOptions"
         class="w-full"
         @update:model-value="emit('material', $event as ThemePresetId)"
+      />
+    </section>
+
+    <section v-if="matches(t('appearance.festival.title')) || festivalOptions.some(option => matches(option.label))" class="grid gap-2">
+      <h3 class="m-0 px-1 text-z font-heavy text-z-text">
+        {{ t('appearance.festival.title') }}
+      </h3>
+      <ZSegmented
+        :model-value="draft.festival"
+        :aria-label="t('appearance.festival.title')"
+        :options="festivalOptions"
+        size="small"
+        class="w-full"
+        @update:model-value="emit('festival', $event as FestivalMode)"
       />
     </section>
 

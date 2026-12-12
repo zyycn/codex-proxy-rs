@@ -7,7 +7,9 @@ import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, 
 import { useI18n } from 'vue-i18n'
 
 import { RouterView, useRoute } from 'vue-router'
+import FestivalScene from '@/components/festival/index.vue'
 import { useSystemUpdateStore } from '@/stores/modules/system-update'
+import { useThemeStore } from '@/stores/modules/theme'
 import { useUiStore } from '@/stores/modules/ui'
 
 import AppSidebar from './components/AppSidebar.vue'
@@ -16,6 +18,7 @@ import SystemUpdateModal from './components/system-update-modal/index.vue'
 
 const { t } = useI18n({ useScope: 'global' })
 
+const themeStore = useThemeStore()
 const uiStore = useUiStore()
 const systemUpdateStore = useSystemUpdateStore()
 const { sidebarCollapsed } = storeToRefs(uiStore)
@@ -78,7 +81,8 @@ watch(
     <main class="relative isolate h-dvh min-w-0 flex-1 overflow-hidden">
       <!-- 让主滚动区自身绘制不透明底色，浏览器可在合成线程滚动 -->
       <ZScrollbar ref="pageScrollbarRef" class="[&>.z-scrollbar-hidden]:bg-z-bg-layout">
-        <div class="page-content flex min-h-full min-w-0 flex-col p-(--page-padding)">
+        <div class="page-content flex min-h-full min-w-0 flex-col p-(--page-padding)" :class="{ 'relative isolate': themeStore.activeFestival }">
+          <FestivalScene v-if="themeStore.activeFestival" :festival="themeStore.activeFestival" />
           <RouterView v-slot="{ Component }">
             <component :is="Component" class="min-h-0 flex-1" />
           </RouterView>

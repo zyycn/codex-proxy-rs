@@ -1,13 +1,15 @@
 <script setup lang="ts">
+import type { Festival } from '@/composables/useFestival'
 import { ZButton, ZCard, ZFormItem, ZInput, ZMotionIcon, ZSegmented } from '@codex-proxy/ui'
 
 import { KeyRound, Mail, ShieldCheck } from '@lucide/vue'
 
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import AppBrandMark from '@/components/AppBrandMark.vue'
+import FestivalBrand from '@/components/festival/FestivalBrand.vue'
 
 const props = defineProps<{
+  festival?: Festival
   loading: boolean
   submitDisabled: boolean
 }>()
@@ -61,7 +63,7 @@ const submitLabel = computed(() => {
     <header class="flex min-w-0 items-center justify-between gap-4.5 max-[560px]:gap-3.5">
       <div class="flex min-w-0 items-center gap-2">
         <ZMotionIcon variant="brand" class="login-logo">
-          <AppBrandMark class="block size-10.5 select-none" />
+          <FestivalBrand :festival="festival" class="size-10.5" />
         </ZMotionIcon>
         <span class="grid min-w-0 gap-1">
           <strong

@@ -59,7 +59,7 @@ const boardStyle = computed<CSSProperties>(() => ({
       :style="stageStyle"
     >
       <ThemePreviewScope :theme="theme" :style="style" :styles-revision="stylesRevision">
-        <div class="overflow-hidden bg-z-bg-layout p-6 empty:invisible" data-theme-preview-board :style="boardStyle">
+        <div class="relative isolate overflow-hidden bg-z-bg-layout p-6 empty:invisible" data-theme-preview-board :style="boardStyle">
           <slot />
         </div>
       </ThemePreviewScope>

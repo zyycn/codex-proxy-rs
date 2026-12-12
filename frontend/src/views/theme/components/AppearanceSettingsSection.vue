@@ -22,6 +22,7 @@ const {
   globalCategory,
   preview,
   previewTheme,
+  previewFestival,
   component,
   query,
   resolvedPreview,
@@ -162,6 +163,7 @@ function saveTheme(event: MouseEvent) {
                 :query="query"
                 @mode="setMode"
                 @material="selectMaterial"
+                @festival="draft.festival = $event"
                 @profile="applyProfile"
                 @reset-primary="resetPrimaryColor"
                 @primary="setPrimaryColor"
@@ -185,7 +187,7 @@ function saveTheme(event: MouseEvent) {
         </ZCard>
 
         <div class="min-h-0 md:block md:max-xl:min-h-180" :class="mobilePreviewOpen ? 'block' : 'hidden'">
-          <ThemeEditorPreview v-model="preview" class="h-full" :theme="previewTheme" :style="previewStyle" />
+          <ThemeEditorPreview v-model="preview" class="h-full" :theme="previewTheme" :festival="previewFestival" :style="previewStyle" />
         </div>
       </div>
     </section>

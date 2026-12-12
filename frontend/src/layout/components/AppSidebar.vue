@@ -26,8 +26,8 @@ import { storeToRefs } from 'pinia'
 import { computed, onMounted, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { isNavigationFailure, NavigationFailureType, useRoute, useRouter } from 'vue-router'
-import AppBrandMark from '@/components/AppBrandMark.vue'
 import AppLanguageMenu from '@/components/AppLanguageMenu.vue'
+import FestivalBrand from '@/components/festival/FestivalBrand.vue'
 import { systemUpdateChannelLabels } from '@/layout/constants/system-update-channels'
 import { pluginPageLocation, shortPluginInstanceId } from '@/router/plugin'
 import { useAuthStore } from '@/stores/modules/auth'
@@ -229,7 +229,7 @@ onMounted(() => {
         variant="brand"
         class="inline-flex size-11 items-center justify-center relative -top-0.5 rounded-z"
       >
-        <AppBrandMark class="block size-11 select-none" />
+        <FestivalBrand :festival="themeStore.activeFestival" class="size-11" />
       </ZMotionIcon>
     </template>
     <template #brand>
@@ -237,7 +237,7 @@ onMounted(() => {
         <strong class="text-base leading-[1.1] font-heavy text-z-text">Codex Proxy</strong>
         <span
           v-if="runningVersion?.channelLabel"
-          class="shrink-0 rounded bg-z-warning-container-active px-1.25 text-[10px] leading-[15px] font-semibold text-z-warning-on-container"
+          class="shrink-0 rounded bg-z-warning-container-active px-1.25 text-[10px] leading-3.75 font-semibold text-z-warning-on-container"
         >
           {{ runningVersion.channelLabel }}
         </span>

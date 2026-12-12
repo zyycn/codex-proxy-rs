@@ -2,6 +2,14 @@
   "appearance": {
     "switchToLight": "Switch to light mode",
     "switchToDark": "Switch to dark mode",
+    "festival": {
+      "title": "Festive effects",
+      "auto": "Auto",
+      "off": "Off",
+      "christmas": "Christmas",
+      "spring": "Lunar New Year",
+      "play": "Play festive effect"
+    },
     "themePresets": {
       "material": "Surface material",
       "title": "Theme preset",
