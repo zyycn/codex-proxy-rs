@@ -467,6 +467,19 @@ impl CodexOAuthAdmin for CodexOAuthAdminService {
         ) {
             return Err(CodexOAuthAdminError::InvalidInput);
         }
+        // 智能体名称仅用于首次动态注册，不能把本地账号备注作为名称发给上游
+        let registering = mutation.authentication_kind() == Some(SIWC)
+            && matches!(
+                mutation.target(),
+                AuthorizationMutationTarget::Create { .. }
+            );
+        if registering != mutation.agent_name().is_some()
+            || mutation
+                .agent_name()
+                .is_some_and(|name| !valid_text(name) || name.trim().is_empty())
+        {
+            return Err(CodexOAuthAdminError::InvalidInput);
+        }
         let (name, reauthorization, installation_id) = match mutation.target() {
             AuthorizationMutationTarget::Create { name } => {
                 (name.clone(), None, Uuid::new_v4().to_string())
@@ -699,6 +712,7 @@ impl CodexOAuthAdminService {
                 pending.state().expose_secret(),
                 pending.nonce().expose_secret(),
                 registered.as_deref(),
+                pending.mutation.agent_name(),
                 self.siwc_host_id,
                 &challenge,
             )?

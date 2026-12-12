@@ -19,6 +19,14 @@ export function useAccountOnboarding(options: {
   const reauthorizingAccount = shallowRef<Account | null>(null)
   const creatingAccountAction = useAsyncAction()
   const createForm = ref(emptyAccountCreateForm())
+  const agentName = computed({
+    get: () => createForm.value.mode === 'siwc' && !reauthorizingAccount.value
+      ? createForm.value.agentName
+      : undefined,
+    set: (value: string | undefined) => {
+      createForm.value.agentName = value ?? ''
+    },
+  })
   const authorization = useAccountAuthorization(() => finishCreate(reauthorizingAccount.value
     ? t('accounts.onboarding.reauthorized')
     : t('accounts.onboarding.accountAdded')))
@@ -128,12 +136,15 @@ export function useAccountOnboarding(options: {
         : providerAccounts(provider)?.modes.includes(form.mode)
       if (!provider || !isAuthorizationMode(form.mode) || !canAuthorize)
         throw new Error(t('accounts.onboarding.accountPlatformIsNotSupported'))
+      if (agentName.value !== undefined && !agentName.value.trim())
+        return
       await authorization.start({
         start: {
           provider,
           authenticationKind: form.mode === 'siwc'
             ? form.mode
             : undefined,
+          agentName: agentName.value?.trim(),
           name: account?.name ?? form.name.trim(),
           accountId: account?.id,
           outboundProxyId: account
@@ -189,6 +200,7 @@ export function useAccountOnboarding(options: {
       return
     createForm.value = {
       ...createForm.value,
+      agentName: '',
       mode: createForm.value.source?.kind === 'bundle'
         ? 'json'
         : providerAccounts(accountCreateProvider(createForm.value))?.modes[0] ?? 'json',
@@ -199,6 +211,7 @@ export function useAccountOnboarding(options: {
   watch([
     () => accountCreateSourceKey(createForm.value),
     () => createForm.value.mode,
+    () => agentName.value?.trim(),
     () => createForm.value.step,
     () => createForm.value.proxyMode,
     () => createForm.value.proxyMode === 'proxy'
@@ -212,6 +225,7 @@ export function useAccountOnboarding(options: {
     showCreateModal,
     reauthorizingAccount,
     creatingAccount: creatingAccountAction.loading,
+    agentName,
     authorization: authorization.view,
     authorizationCallback: authorization.callback,
     createForm,

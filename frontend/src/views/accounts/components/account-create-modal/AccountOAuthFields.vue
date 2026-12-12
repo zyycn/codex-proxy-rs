@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { AccountAuthorizationView } from './useAccountAuthorization'
 
-import { ZButton, ZForm, ZFormItem, ZIconButton, ZScrollbar, ZTextarea } from '@codex-proxy/ui'
+import { ZButton, ZForm, ZFormItem, ZIconButton, ZInput, ZScrollbar, ZTextarea } from '@codex-proxy/ui'
 import { Copy, KeyRound } from '@lucide/vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -20,6 +20,7 @@ const emit = defineEmits<{ regenerate: [] }>()
 
 const { t } = useI18n({ useScope: 'global' })
 
+const agentName = defineModel<string>('agentName')
 const callback = defineModel<string>({ required: true })
 const copyWithToast = useCopyText()
 const authUrl = computed(() => props.authorization.flow?.authorizationUrl ?? '')
@@ -45,10 +46,20 @@ const authUrl = computed(() => props.authorization.flow?.authorizationUrl ?? '')
       </div>
     </div>
 
-    <div class="flex flex-wrap items-center gap-2">
+    <div class="flex flex-wrap items-end gap-3">
+      <ZForm v-if="agentName !== undefined" class="min-w-0 flex-1 basis-48">
+        <ZFormItem :label="t('accounts.onboarding.siwcAgentName')" required>
+          <ZInput
+            v-model="agentName"
+            :aria-label="t('accounts.onboarding.siwcAgentName')"
+            :placeholder="t('accounts.onboarding.siwcAgentNamePlaceholder')"
+            :disabled="disabled"
+          />
+        </ZFormItem>
+      </ZForm>
       <ZButton
         :loading="authorization.status === 'starting'"
-        :disabled="disabled"
+        :disabled="disabled || (agentName !== undefined && !agentName.trim())"
         @click="emit('regenerate')"
       >
         {{ authUrl ? t('accounts.onboarding.regenerateAuthorizationLink') : t('accounts.onboarding.generateAuthorizationLink') }}

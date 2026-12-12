@@ -33,6 +33,7 @@ const {
   showCreateModal: open,
   reauthorizingAccount: account,
   creatingAccount: saving,
+  agentName,
   authorization,
   authorizationCallback: callback,
   createForm: form,
@@ -171,6 +172,7 @@ async function continueToImport() {
         <AccountOAuthFields
           v-if="view.authorizing"
           v-model="callback"
+          v-model:agent-name="agentName"
           :authorization="authorization"
           :panel-title="view.oauth.title"
           :panel-description="view.oauth.description"

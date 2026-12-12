@@ -505,6 +505,8 @@
       "jsonDescription": "Paste or upload account JSON to import accounts or update matching credentials",
       "packageDescription": "Paste or upload a CPR account package to import accounts from multiple providers",
       "oauthDescription": "Import a {label} account through browser authorization",
+      "siwcAgentName": "Agent name",
+      "siwcAgentNamePlaceholder": "Agent name shown in ChatGPT",
       "siwcDescription": "Authorize use of your ChatGPT plan",
       "apiKeyDescription": "Connect a {label} upstream using an API key",
       "pasteAccessTokenLineByLineIf": "Paste one access token per line (automatic renewal requires a refresh token)",

@@ -34,6 +34,7 @@ pub(in super::super) fn authorization_url(
     state: &str,
     nonce: &str,
     client_id: Option<&str>,
+    agent_name: Option<&str>,
     host_id: Uuid,
     challenge: &str,
 ) -> Result<String, Error> {
@@ -50,9 +51,9 @@ pub(in super::super) fn authorization_url(
         .append_pair("nonce", nonce)
         .append_pair("code_challenge", challenge)
         .append_pair("code_challenge_method", "S256");
-    if client_id.is_none() {
+    if let Some(name) = agent_name {
         url.query_pairs_mut()
-            .append_pair("agent_name_hint", "Codex Proxy RS");
+            .append_pair("agent_name_hint", name.trim());
     }
     Ok(url.into())
 }

@@ -93,6 +93,7 @@ async fn authorization_rejects_an_undeclared_kind_before_opening_a_flow() {
         .for_provider(&gateway_core::routing::ProviderKind::new("openai").unwrap())
         .unwrap()
         .start_authorization(StartAuthorization {
+            agent_name: None,
             authentication_kind: Some("not_supported".to_owned()),
             outbound_proxy: None,
             context: context("oauth-unknown"),
@@ -125,6 +126,7 @@ async fn openai_authorization_store_failure_should_release_claim_for_retry() {
         .for_provider(&gateway_core::routing::ProviderKind::new("openai").unwrap())
         .unwrap()
         .start_authorization(StartAuthorization {
+            agent_name: None,
             authentication_kind: None,
             outbound_proxy: None,
             context: context("oauth-store-retry"),
@@ -205,6 +207,7 @@ async fn openai_reauthorization_should_commit_after_credential_revision_advances
         .for_provider(&gateway_core::routing::ProviderKind::new("openai").unwrap())
         .unwrap()
         .start_authorization(StartAuthorization {
+            agent_name: None,
             authentication_kind: None,
             outbound_proxy: None,
             context: context("oauth-start-openai"),
@@ -282,6 +285,7 @@ async fn reauthorization_with_import_settings_releases_claim_without_committing(
         .for_provider(&gateway_core::routing::ProviderKind::new("openai").unwrap())
         .unwrap()
         .start_authorization(StartAuthorization {
+            agent_name: None,
             authentication_kind: None,
             outbound_proxy: None,
             context: context("reauthorization-settings"),

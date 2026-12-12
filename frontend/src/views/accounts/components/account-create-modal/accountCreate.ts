@@ -7,6 +7,7 @@ type AccountImportInputMode = 'access_token' | 'refresh_token' | 'json'
 
 export interface AccountCreateForm {
   name: string
+  agentName: string
   source: AccountCreateSource | null
   notes: string
   platformIcon?: string
@@ -25,6 +26,7 @@ export interface AccountCreateForm {
 export function emptyAccountCreateForm(): AccountCreateForm {
   return {
     name: '',
+    agentName: '',
     source: null,
     notes: '',
     enabled: true,

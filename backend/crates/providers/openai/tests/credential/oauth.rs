@@ -721,6 +721,33 @@ async fn first_exchange_permits_missing_identity_claims_but_requires_a_parseable
 }
 
 #[tokio::test]
+async fn siwc_registration_requires_a_separate_agent_name_before_creating_a_flow() {
+    let pending = Arc::new(PendingStore::default());
+    let service = CodexOAuthAdminService::new(
+        pending.clone(),
+        Arc::new(Exchanger {
+            id_token: String::new(),
+        }),
+        Arc::new(MemoryAccountStore::default()),
+        CodexCredentialAdmin,
+        profile(),
+        crate::support::runtime_policy(),
+    );
+    for agent_name in [None, Some("  "), Some("bad\nname")] {
+        let mutation = mutation()
+            .with_authentication_kind(Some("siwc".into()))
+            .with_agent_name(agent_name.map(str::to_owned));
+        assert!(matches!(
+            service
+                .start_authorization(StartCodexOAuthAuthorization { mutation })
+                .await,
+            Err(CodexOAuthAdminError::InvalidInput)
+        ));
+    }
+    assert!(pending.pending.lock().unwrap().is_none());
+}
+
+#[tokio::test]
 async fn siwc_registration_preserves_pkce_and_rejects_ambiguous_callbacks() {
     use secrecy::ExposeSecret;
     use sha2::{Digest, Sha256};
@@ -746,7 +773,9 @@ async fn siwc_registration_preserves_pkce_and_rejects_ambiguous_callbacks() {
             crate::support::runtime_policy(),
         )
         .with_siwc_host_id(host_id);
-        let mutation = mutation().with_authentication_kind(Some("siwc".into()));
+        let mutation = mutation()
+            .with_authentication_kind(Some("siwc".into()))
+            .with_agent_name(Some("  工作台 & QA + #1  ".into()));
         let mutation = PendingAuthorizationMutation::from_storage_v1(serde_json::Value::Object(
             mutation.to_storage_v1(),
         ))
@@ -762,7 +791,12 @@ async fn siwc_registration_preserves_pkce_and_rejects_ambiguous_callbacks() {
         );
         let params = url.query_pairs().into_owned().collect::<BTreeMap<_, _>>();
         assert_eq!(params["client_id"], "dynamic_agent_client");
-        assert_eq!(params["agent_name_hint"], "Codex Proxy RS");
+        assert_eq!(params["agent_name_hint"], "工作台 & QA + #1");
+        assert!(
+            !params
+                .values()
+                .any(|value| value.contains("new OAuth account"))
+        );
         assert_eq!(params["ext_agent_host_id"], host_id.urn().to_string());
         assert_eq!(params["resource"], "https://api.openai.com/v1");
         assert_eq!(

@@ -2054,8 +2054,9 @@ OpenAI 首次授权省略 `authenticationKind` 或传 `oauth` 时使用 Codex OA
 
 #### Sign in with ChatGPT (SIWC)
 
-在账号页选择 OpenAI → SIWC，生成授权链接，用 ChatGPT 账号授权套餐使用权限。授权范围见 [OpenAI 使用条款](https://openai.com/policies/sign-in-with-chatgpt-terms/)。将浏览器中的完整 `http://127.0.0.1:1455/auth/callback?…` 地址粘贴回账号页。CPR 不监听该端口，页面提示无法连接时仍可复制地址。首次回调须包含 OpenAI 签发的 `client_id`，重新授权复用该注册并校验原账号身份
+在账号页选择 OpenAI → SIWC，输入智能体名称后生成授权链接，用 ChatGPT 账号授权套餐使用权限。授权范围见 [OpenAI 使用条款](https://openai.com/policies/sign-in-with-chatgpt-terms/)。将浏览器中的完整 `http://127.0.0.1:1455/auth/callback?…` 地址粘贴回账号页。CPR 不监听该端口，页面提示无法连接时仍可复制地址。首次回调须包含 OpenAI 签发的 `client_id`，重新授权复用该注册并校验原账号身份
 
+- 首次授权在 `start` 中填写智能体名称 `agentName`（必填，最多 512 字节），网关去除首尾空白后作为 `agent_name_hint` 发送给 OpenAI。请按[官方注册说明](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)填写应用的真实名称。本地账号名称 `name` 与此字段独立，重新授权时省略 `agentName`
 - SIWC 和 Codex OAuth 共用[账号调度](#智能调度)和[冷却与重试规则](#容量拒绝与重试)，受 Client Key 的分组和模型权限约束。互联共享范围见 [CPR 内置共享规则](#cpr-内置共享规则)
 - 模型目录来自 `GET https://api.openai.com/v1/models`，生成走 `POST https://api.openai.com/v1/responses`，上游使用 HTTP 流和 `store: false`。每轮发送完整上下文，不支持 `previous_response_id` 续接、后台生成或独立 Images、Search、Live 接口。模型与工具能力以 [OpenAI 预览限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations) 为准
 - 账号类型为 `siwc`，支持自动和手工刷新。刷新遵守上游最早刷新时间并保存替换后的刷新令牌。套餐用量与应用授权在 [ChatGPT 设置](https://chatgpt.com/settings/usage) 中管理，网关不查询 Codex 额度。删除本地账号不会撤销 ChatGPT 侧的授权

@@ -136,6 +136,7 @@ impl AccountImportRequest {
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StartAccountAuthorizationRequest {
+    pub agent_name: Option<String>,
     pub authentication_kind: Option<String>,
     pub outbound_proxy_id: Option<String>,
     pub provider: String,
@@ -147,6 +148,12 @@ impl StartAccountAuthorizationRequest {
     pub fn validate(&self) -> Result<(), WireValidationError> {
         parse_provider(&self.provider)?;
         validate_account_name(&self.name)?;
+        if let Some(agent_name) = &self.agent_name {
+            require_text(agent_name, MAX_NAME_BYTES, "agentName")?;
+            if self.account_id.is_some() {
+                return Err(WireValidationError::new("agentName"));
+            }
+        }
         if let Some(kind) = &self.authentication_kind {
             require_text(kind, 64, "authenticationKind")?;
         }
@@ -170,6 +177,7 @@ impl StartAccountAuthorizationRequest {
         Ok((
             provider,
             StartAuthorization {
+                agent_name: self.agent_name.map(|name| name.trim().to_owned()),
                 context,
                 authentication_kind: self.authentication_kind,
                 name: self.name.trim().to_owned(),

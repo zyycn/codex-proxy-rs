@@ -781,11 +781,20 @@ mod actions {
     #[test]
     fn authorization_kind_is_selected_only_at_start() {
         let request: StartAccountAuthorizationRequest = serde_json::from_value(json!({
-            "provider": "openai", "name": "", "authenticationKind": "siwc"
+            "provider": "openai", "name": "local", "authenticationKind": "siwc", "agentName": "Studio"
         }))
         .unwrap();
         request.validate().unwrap();
         assert_eq!(request.authentication_kind.as_deref(), Some("siwc"));
+        assert_eq!(request.agent_name.as_deref(), Some("Studio"));
+        assert_eq!(request.name, "local");
+        for name in ["  ", "bad\nname", &"x".repeat(513)] {
+            let invalid: StartAccountAuthorizationRequest = serde_json::from_value(json!({
+                "provider": "openai", "name": "", "authenticationKind": "siwc", "agentName": name
+            }))
+            .unwrap();
+            assert_eq!(invalid.validate().unwrap_err().field(), "agentName");
+        }
         let invalid: StartAccountAuthorizationRequest = serde_json::from_value(json!({
             "provider": "openai", "name": "", "authenticationKind": ""
         }))
