@@ -115,7 +115,7 @@ where
         .route("/api/auth", any(not_found))
         .route("/api/auth/{*path}", any(not_found))
         .method_not_allowed_fallback(method_not_allowed)
-        .layer(middleware::map_response(no_store))
+        .layer(middleware::map_response(crate::no_store))
 }
 
 async fn login<S>(
@@ -343,10 +343,4 @@ async fn method_not_allowed() -> AdminError {
 }
 async fn not_found() -> AdminError {
     AdminError::not_found("认证接口不存在")
-}
-async fn no_store(mut response: Response) -> Response {
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
 }
