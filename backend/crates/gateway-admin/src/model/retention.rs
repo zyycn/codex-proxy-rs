@@ -1,6 +1,17 @@
 //! 历史数据保留规则；存储实现只接受已校验的窗口
 
+use chrono::{DateTime, Days, Utc};
+
 use super::AdminError;
+
+/// 按 UTC 整天回溯，未启用按天清理或窗口覆盖全部可表示时间时没有截止点
+#[must_use]
+pub fn retention_cutoff(now: DateTime<Utc>, days: u32) -> Option<DateTime<Utc>> {
+    if days == 0 {
+        return None;
+    }
+    now.checked_sub_days(Days::new(u64::from(days)))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RetentionTarget {

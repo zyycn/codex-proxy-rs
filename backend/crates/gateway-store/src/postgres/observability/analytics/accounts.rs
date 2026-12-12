@@ -680,10 +680,8 @@ async fn retained_account_usage_range(
     .fetch_one(&mut *snapshot.tx)
     .await
     .map_err(|error| postgres_unavailable("read retained account usage range", error))?;
-    let duration =
-        TimeDelta::try_days(days).ok_or_else(|| invalid("invalid account usage retention"))?;
-    let start = now
-        .checked_sub_signed(duration)
+    let days = u32::try_from(days).map_err(|_| invalid("invalid account usage retention"))?;
+    let start = gateway_admin::model::retention::retention_cutoff(now, days)
         .unwrap_or(earliest)
         .max(earliest);
     ObservabilityRange::new(start, now)

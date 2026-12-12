@@ -69,7 +69,7 @@ impl UsageDataService for DefaultUsageDataService {
         cancellation: gateway_core::lifecycle::CancellationToken,
     ) -> UsageDataResult<Box<dyn UsageReadSession>> {
         let filter = query.filter();
-        validation::query(&filter.records, None, None)?;
+        validation::query(&filter.records)?;
         if let Some(group) = &filter.routing_group_ref {
             validation::text(group, 128)?;
         }
@@ -82,8 +82,8 @@ impl UsageDataService for DefaultUsageDataService {
         &self,
         request: ListUsageAggregates,
     ) -> UsageDataResult<UsageAggregatePage> {
-        validation::query(&request.filter, request.cursor.as_deref(), request.limit)?;
-        self.store.list_aggregates(request).await
+        let query = validation::page(request.filter, request.cursor, request.limit)?;
+        self.store.list_aggregates(query).await
     }
     async fn write_aggregates(
         &self,
@@ -120,8 +120,8 @@ impl UsageDataService for DefaultUsageDataService {
         self.store.get_record(request).await
     }
     async fn list_records(&self, request: ListUsageRecords) -> UsageDataResult<UsageRecordPage> {
-        validation::query(&request.filter, request.cursor.as_deref(), request.limit)?;
-        self.store.list_records(request).await
+        let query = validation::page(request.filter, request.cursor, request.limit)?;
+        self.store.list_records(query).await
     }
     async fn write_records(
         &self,

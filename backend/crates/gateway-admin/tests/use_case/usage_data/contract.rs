@@ -87,6 +87,18 @@ fn sdk_wire_types_match_host_contracts() {
 async fn batch_and_wire_limits_fail_before_reaching_storage() {
     let admin = super::super::AdminHarness::new().build().await;
     let registry = admin.public_services();
+    for name in ["usage.records.list", "usage.aggregates.list"] {
+        for limit in [0, USAGE_DATA_MAX_PAGE_SIZE + 1] {
+            let error = registry
+                .call(
+                    name,
+                    json!({"filter":{"start_ms":0,"end_ms":1},"limit":limit}),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(error.kind, "invalid_input");
+        }
+    }
     let changes = (0..501)
         .map(|i| json!({"kind":"delete","id":format!("item_{i}")}))
         .collect::<Vec<_>>();

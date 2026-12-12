@@ -1,6 +1,9 @@
 //! 用量输入沿用原生记录的数值、时间和资源边界
 
-use crate::model::usage_data::*;
+use crate::{
+    model::{PageSize, usage_data::*},
+    ports::usage_data::UsagePageQuery,
+};
 use gateway_core::metering::Decimal;
 use serde::Serialize;
 
@@ -120,17 +123,32 @@ pub(super) fn change(value: &UsageRecordChange) -> UsageDataResult<()> {
     }
     Ok(())
 }
-pub(super) fn query(
-    filter: &UsageRecordFilter,
-    cursor: Option<&str>,
+
+pub(super) fn page(
+    filter: UsageRecordFilter,
+    cursor: Option<String>,
     limit: Option<u16>,
-) -> UsageDataResult<()> {
-    if limit.is_some_and(|v| v == 0 || v > USAGE_DATA_MAX_PAGE_SIZE)
-        || filter.start_ms >= filter.end_ms
+) -> UsageDataResult<UsagePageQuery> {
+    query(&filter)?;
+    let limit = PageSize::new(limit.unwrap_or(100)).map_err(|_| {
+        UsageDataError::invalid(format!("分页大小应为 1 到 {USAGE_DATA_MAX_PAGE_SIZE}"))
+    })?;
+    if cursor.as_ref().is_some_and(|v| v.len() > 4096) {
+        return Err(UsageDataError::invalid("游标过长"));
+    }
+    Ok(UsagePageQuery {
+        filter,
+        cursor,
+        limit,
+    })
+}
+
+pub(super) fn query(filter: &UsageRecordFilter) -> UsageDataResult<()> {
+    if filter.start_ms >= filter.end_ms
         || chrono::DateTime::from_timestamp_millis(filter.start_ms).is_none()
         || chrono::DateTime::from_timestamp_millis(filter.end_ms).is_none()
     {
-        return Err(UsageDataError::invalid("查询时间范围或分页大小无效"));
+        return Err(UsageDataError::invalid("查询时间范围无效"));
     }
     for v in [
         &filter.provider,
@@ -142,9 +160,6 @@ pub(super) fn query(
     .flatten()
     {
         text(v, 128)?;
-    }
-    if cursor.is_some_and(|v| v.len() > 4096) {
-        return Err(UsageDataError::invalid("游标过长"));
     }
     Ok(())
 }

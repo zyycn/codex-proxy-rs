@@ -121,10 +121,10 @@ async fn scan_delivers_ten_thousand_records_from_one_snapshot() {
     let mut baseline_batches = 0;
     loop {
         let page = store
-            .list_records(ListUsageRecords {
+            .list_records(UsagePageQuery {
                 filter: filter(),
                 cursor,
-                limit: Some(200),
+                limit: gateway_admin::model::PageSize::new(200).unwrap(),
             })
             .await
             .unwrap();

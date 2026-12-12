@@ -134,6 +134,11 @@ fn retention_days_deletes_old_scheduled_but_keeps_newest() {
     let decisions = decide_retention(30, 0, now, 0, &records);
     let ids: Vec<_> = decisions.iter().map(|d| d.record_id.as_str()).collect();
     assert_eq!(ids, vec!["ancient"]);
+    assert!(decide_retention(u32::MAX, 0, now, 0, &records).is_empty());
+    assert_eq!(
+        decide_retention(u32::MAX, 1, now, 0, &records)[0].reason,
+        RetentionReason::Count
+    );
 }
 
 #[test]

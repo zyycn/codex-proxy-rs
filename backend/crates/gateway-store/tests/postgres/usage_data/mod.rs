@@ -148,18 +148,18 @@ async fn detail_crud_is_retry_safe_atomic_and_updates_native_statistics() {
         UsageErrorKind::NotFound
     );
     let first = store
-        .list_records(ListUsageRecords {
+        .list_records(UsagePageQuery {
             filter: filter(),
             cursor: None,
-            limit: Some(1),
+            limit: gateway_admin::model::PageSize::new(1).unwrap(),
         })
         .await
         .unwrap();
     let second = store
-        .list_records(ListUsageRecords {
+        .list_records(UsagePageQuery {
             filter: filter(),
             cursor: first.next_cursor,
-            limit: Some(1),
+            limit: gateway_admin::model::PageSize::new(1).unwrap(),
         })
         .await
         .unwrap();
@@ -347,18 +347,18 @@ async fn aggregate_import_and_signed_correction_survive_native_rebuild_without_s
         drain_analytics(&db.pool).await;
     }
     let page = store
-        .list_aggregates(ListUsageAggregates {
+        .list_aggregates(UsagePageQuery {
             filter: filter(),
             cursor: None,
-            limit: Some(1),
+            limit: gateway_admin::model::PageSize::new(1).unwrap(),
         })
         .await
         .unwrap();
     let next = store
-        .list_aggregates(ListUsageAggregates {
+        .list_aggregates(UsagePageQuery {
             filter: filter(),
             cursor: page.next_cursor,
-            limit: Some(1),
+            limit: gateway_admin::model::PageSize::new(1).unwrap(),
         })
         .await
         .unwrap();

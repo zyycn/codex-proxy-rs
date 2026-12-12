@@ -436,14 +436,11 @@ where
     S: SessionState + Send + Sync,
 {
     let time = crate::time::TimePresenter::new(state.admin_services().timezone());
-    let expires_at = body
-        .and_then(|body| body.0.expires_in_days)
-        .filter(|&days| days > 0)
-        .map(|days| Utc::now() + chrono::Duration::days(i64::from(days)));
+    let expires_in_days = body.and_then(|body| body.0.expires_in_days);
     let record = state
         .admin_services()
         .backups()
-        .create_backup(&auth.context().mutation_context(), expires_at)
+        .create_backup(&auth.context().mutation_context(), expires_in_days)
         .await
         .map_err(map_service_error)?;
     Ok(AdminResponse::new(

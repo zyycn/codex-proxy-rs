@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use gateway_core::runtime::SnapshotControl;
 use secrecy::ExposeSecret as _;
 
@@ -13,8 +13,8 @@ use crate::model::{
     audit::{MutationAuditIntent, MutationAuditOperation},
     backup::{
         BackupError, BackupRecord, BackupRecordListQuery, BackupRecordPage, BackupSettings,
-        BackupStatus, BackupStorageConfig, BackupTriggerKind, ConnectionTestResult,
-        DownloadUrlResult, UpdateBackupScheduleCommand, UpdateBackupStorageCommand,
+        BackupStatus, BackupStorageConfig, ConnectionTestResult, DownloadUrlResult,
+        UpdateBackupScheduleCommand, UpdateBackupStorageCommand, backup_expires_at,
         build_backup_seed, code,
     },
 };
@@ -54,7 +54,7 @@ pub trait BackupService: Send + Sync {
     async fn create_backup(
         &self,
         context: &MutationContext,
-        expires_at: Option<DateTime<Utc>>,
+        expires_in_days: Option<u32>,
     ) -> Result<BackupRecord, AdminError>;
 
     async fn list_records(
@@ -134,10 +134,12 @@ impl BackupService for DefaultBackupService {
         let schedule =
             crate::backup::policy::BackupSchedule::parse(&command.cron_expression, self.timezone)
                 .map_err(map_backup_error)?;
+        let now = Utc::now();
+        backup_expires_at(now, command.retention_days).map_err(map_backup_error)?;
         let next_run_at = if command.schedule_enabled {
             Some(
                 schedule
-                    .next_after(Utc::now())
+                    .next_after(now)
                     .ok_or_else(|| AdminError::bad_request("无法从计划推导下次执行时间"))?,
             )
         } else {
@@ -198,7 +200,7 @@ impl BackupService for DefaultBackupService {
     async fn create_backup(
         &self,
         context: &MutationContext,
-        expires_at: Option<DateTime<Utc>>,
+        expires_in_days: Option<u32>,
     ) -> Result<BackupRecord, AdminError> {
         let settings = self
             .repository
@@ -211,13 +213,11 @@ impl BackupService for DefaultBackupService {
         if !settings.storage_verified() {
             return Err(AdminError::bad_request("请先通过备份存储连接测试"));
         }
-        let prefix = settings.prefix.as_deref().unwrap_or_default();
         let seed = build_backup_seed(
-            BackupTriggerKind::Manual,
+            &settings,
             None,
-            prefix,
             Utc::now(),
-            expires_at,
+            expires_in_days.unwrap_or_default(),
         )
         .map_err(map_backup_error)?;
         let record = self

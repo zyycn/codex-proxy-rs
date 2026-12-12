@@ -66,14 +66,14 @@ pub trait BackupRepository: Send + Sync {
         at: DateTime<Utc>,
     ) -> AdminStoreResult<bool>;
 
-    /// 同事务插入人工 queued 任务与审计；存在活跃任务时返回 `backup.active_task_conflict`
+    /// 在同一事务核对存储版本，插入手动任务并写审计
     async fn insert_backup_record(
         &self,
         seed: BackupRecordSeed,
         context: &MutationContext,
     ) -> AdminStoreResult<BackupRecord>;
 
-    /// 核对启停、Cron、时区及旧游标后，同事务推进游标并插入 scheduled 任务
+    /// 核对存储版本、启停、Cron、时区、旧游标与保留天数后，同事务推进游标并插入计划任务
     /// 配置已变化时不写入；同一时间点或活跃冲突时只推进游标，返回 `false`
     async fn insert_scheduled_record(
         &self,
@@ -82,6 +82,7 @@ pub trait BackupRepository: Send + Sync {
         expected_cron: &str,
         expected_timezone: &str,
         expected_next_run_at: Option<DateTime<Utc>>,
+        expected_retention_days: u32,
     ) -> AdminStoreResult<bool>;
 
     /// 分页查询记录
@@ -100,7 +101,11 @@ pub trait BackupRepository: Send + Sync {
     async fn list_pending_deletions(&self, limit: u32) -> AdminStoreResult<Vec<BackupRecord>>;
 
     /// 读取 `expires_at` 已到期且非活跃的记录（completed/failed），供保留清理
-    async fn list_expired_records(&self, limit: u32) -> AdminStoreResult<Vec<BackupRecord>>;
+    async fn list_expired_records(
+        &self,
+        now: DateTime<Utc>,
+        limit: u32,
+    ) -> AdminStoreResult<Vec<BackupRecord>>;
 
     /// 原子领取最旧的 queued 任务并迁移到 dumping；无任务返回 `None`
     async fn claim_next_queued(&self, now: DateTime<Utc>)
@@ -330,6 +335,7 @@ impl BackupRepository for UnavailableBackupRepository {
         _expected_cron: &str,
         _expected_timezone: &str,
         _expected_next_run_at: Option<DateTime<Utc>>,
+        _expected_retention_days: u32,
     ) -> AdminStoreResult<bool> {
         Err(disabled_store())
     }
@@ -348,7 +354,11 @@ impl BackupRepository for UnavailableBackupRepository {
     async fn list_pending_deletions(&self, _limit: u32) -> AdminStoreResult<Vec<BackupRecord>> {
         Err(disabled_store())
     }
-    async fn list_expired_records(&self, _limit: u32) -> AdminStoreResult<Vec<BackupRecord>> {
+    async fn list_expired_records(
+        &self,
+        _now: DateTime<Utc>,
+        _limit: u32,
+    ) -> AdminStoreResult<Vec<BackupRecord>> {
         Err(disabled_store())
     }
     async fn claim_next_queued(

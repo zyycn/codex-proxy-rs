@@ -14,13 +14,13 @@ impl UsageDataStore for TestPluginPorts {
     async fn get_record(&self, _: GetUsageRecord) -> UsageDataResult<UsageRecord> {
         unreachable!("unexpected usage call")
     }
-    async fn list_records(&self, _: ListUsageRecords) -> UsageDataResult<UsageRecordPage> {
+    async fn list_records(&self, _: UsagePageQuery) -> UsageDataResult<UsageRecordPage> {
         unreachable!("unexpected usage call")
     }
     async fn write_records(&self, _: StoredUsageWrite) -> UsageDataResult<UsageWriteResult> {
         unreachable!("unexpected usage call")
     }
-    async fn list_aggregates(&self, _: ListUsageAggregates) -> UsageDataResult<UsageAggregatePage> {
+    async fn list_aggregates(&self, _: UsagePageQuery) -> UsageDataResult<UsageAggregatePage> {
         unreachable!("unexpected usage call")
     }
     async fn write_aggregates(

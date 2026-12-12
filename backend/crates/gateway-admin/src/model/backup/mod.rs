@@ -356,14 +356,26 @@ impl BackupRecordPage {
     }
 }
 
-/// 创建备份任务的持久化数据；id 与对象 key 由领域生成
+/// 入队时核对生成对象 key 所用的存储版本，版本不随任务持久化
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackupRecordSeed {
+    pub storage_revision: u64,
     pub id: String,
-    pub trigger_kind: BackupTriggerKind,
     pub scheduled_at: Option<DateTime<Utc>>,
     pub object_key: String,
+    pub created_at: DateTime<Utc>,
     pub expires_at: Option<DateTime<Utc>>,
+}
+
+impl BackupRecordSeed {
+    #[must_use]
+    pub const fn trigger_kind(&self) -> BackupTriggerKind {
+        if self.scheduled_at.is_some() {
+            BackupTriggerKind::Scheduled
+        } else {
+            BackupTriggerKind::Manual
+        }
+    }
 }
 
 /// 连接测试结果；只携带稳定阶段与脱敏消息
@@ -565,21 +577,36 @@ pub fn new_backup_id() -> String {
     format!("backup_{}", Uuid::now_v7().simple())
 }
 
-/// 从触发类型与计划时间构造可持久化 seed；id 与对象 key 一次生成保持一致
-pub fn build_backup_seed(
-    trigger_kind: BackupTriggerKind,
+pub(crate) fn backup_expires_at(
+    created_at: DateTime<Utc>,
+    days: u32,
+) -> Result<Option<DateTime<Utc>>, BackupError> {
+    if days == 0 {
+        return Ok(None);
+    }
+    created_at
+        .checked_add_days(chrono::Days::new(u64::from(days)))
+        .map(Some)
+        .ok_or_else(|| BackupError::new(code::INVALID_CONFIG, "备份保留天数过大".to_owned()))
+}
+
+/// 补跑计划时以实际创建时间生成对象 key 和到期时间
+pub(crate) fn build_backup_seed(
+    settings: &BackupSettings,
     scheduled_at: Option<DateTime<Utc>>,
-    prefix: &str,
-    at: DateTime<Utc>,
-    expires_at: Option<DateTime<Utc>>,
+    created_at: DateTime<Utc>,
+    expires_in_days: u32,
 ) -> Result<BackupRecordSeed, BackupError> {
+    let expires_at = backup_expires_at(created_at, expires_in_days)?;
     let id = new_backup_id();
-    let object_key = build_object_key(prefix, &id, at)?;
+    let prefix = settings.prefix.as_deref().unwrap_or_default();
+    let object_key = build_object_key(prefix, &id, created_at)?;
     Ok(BackupRecordSeed {
+        storage_revision: settings.storage_revision,
         id,
-        trigger_kind,
         scheduled_at,
         object_key,
+        created_at,
         expires_at,
     })
 }

@@ -43,9 +43,9 @@ pub(super) async fn write(
 }
 pub(super) async fn list(
     tx: &mut Transaction<'_, Postgres>,
-    request: ListUsageAggregates,
+    request: UsagePageQuery,
 ) -> StoreResult<UsageAggregatePage> {
-    let limit = request.limit.unwrap_or(100).min(USAGE_DATA_MAX_PAGE_SIZE);
+    let limit = request.limit.get();
     let mut q = QueryBuilder::new(
         "select bucket_start,dimensions,counts,costs from request_analytics_1h where collection=",
     );

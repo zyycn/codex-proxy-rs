@@ -3274,8 +3274,7 @@ errorCode, errorMessage, startedAt, completedAt, expiresAt, createdAt, updatedAt
 
 记录中的时间点同时返回对应的 `*Display` 字段
 
-`expiresAt` 在创建时确定：手动备份来自 `expiresInDays`，计划备份来自当时的
-`retentionDays`；到期后由 Worker 进入删除流程
+`expiresAt` 从 `createdAt` 起算，手动备份使用 `expiresInDays`，计划备份使用入队时的 `retentionDays`。天数为 0 时 `expiresAt` 为 `null`，到期后由 Worker 删除。手动备份的到期时间超出可表示范围时返回 `400`，入队时存储版本已变化则返回 `409`
 
 ### 连接测试与失败处理
 
