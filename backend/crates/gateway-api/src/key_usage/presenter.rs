@@ -189,6 +189,7 @@ pub(super) struct RecordView {
     model: Option<String>,
     route: Option<String>,
     reasoning_effort: Option<String>,
+    reasoning_preset: Option<String>,
     client_transport: Option<String>,
     upstream_transport: Option<String>,
     token_details: Option<TokenDetailsView>,
@@ -242,6 +243,10 @@ fn usage_record(value: UsageListRecord, time: crate::time::TimePresenter) -> Rec
         model: value.requested_model_id,
         route: Some(value.endpoint),
         reasoning_effort: value.reasoning_effort,
+        // Key 日志不公开子代理身份，子代理只展示自身的请求强度
+        reasoning_preset: value
+            .reasoning_preset
+            .filter(|_| value.subagent_kind.is_none()),
         client_transport: Some(value.client_transport),
         upstream_transport: value.upstream_transport,
         token_details,

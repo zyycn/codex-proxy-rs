@@ -63,6 +63,7 @@ export interface KeyUsageRecord {
   model: string | null
   route: string | null
   reasoningEffort: string | null
+  reasoningPreset: string | null
   clientTransport: string | null
   upstreamTransport: string | null
   tokenDetails: UsageTokenDetails | null

@@ -1314,7 +1314,7 @@ overview 返回 `asOf`、`asOfDisplay`、`startTime`、`endTime`、`key`、`summ
 `costUsd` 为十进制字符串或 null；`costIncomplete` 表示部分请求计费不完整，不能把已知费用当作完整总费用。
 空请求范围的成本为 `"0"`，缺失定价保持 null
 
-日志只返回时间、公开请求模型、推理强度、接口、上下游传输方式、当前请求的 IP / User-Agent、
+日志只返回时间、公开请求模型、推理强度与预设、接口、上下游传输方式、当前请求的 IP / User-Agent、
 Token 明细、费用明细、用时/首字与状态。Token 和费用复用现有展示合同；延迟仅包含当前请求的首事件、
 首推理、首文本、总耗时与上游性能指标，口径见[记录范围与统计口径](#记录范围与统计口径)，不含账号容量或调度诊断。
 `status` 为 `success`、`error`、`incomplete`、`cancelled`、`running` 或 `unknown`，`statusCode` 只返回已记录的客户端状态码。
@@ -3355,9 +3355,13 @@ Antigravity 的展示名取自请求时已观测到的 Google 套餐描述，快
 
 管理端请求列表与首页最近请求的 `quotaCreditsUsed` 根据历史响应判断。OpenAI 成功推理的活动额度桶明确耗尽、禁止继续使用套餐且点数可用时标记为 `true`。预热、失败或缺少依据时为 `false`。该标记不提供单次扣点金额
 
-OpenAI 推理强度优先取 `input` 中最后一条 `type: "configuration_update"` 项的 `reasoning.effort`，
+OpenAI 推理强度 `reasoningEffort` 优先取 `input` 中最后一条 `type: "configuration_update"` 项的 `reasoning.effort`，
 原生续接未再次更新时沿用已关联响应的配置，否则取请求顶层 `reasoning.effort`。
 该字段是请求观测，不改写上游请求；网关未持有的续接历史无法用于推断档位
+
+管理端和 Key 用量日志优先展示 Codex 主线程的 `reasoningPreset`，子代理和无预设的请求展示 `reasoningEffort`。
+预设取自 `x-codex-turn-metadata` 的 `reasoning_effort`，识别 `ultra` 和 `persistent`，WebSocket 优先取当前帧。
+缺少或无法识别所选档位时，预设为 `null`，不从请求强度或历史消息推断
 
 Messages 推理强度取请求顶层 `output_config.effort` 的非空字符串，保留客户端设置的档位。
 未显式设置时保持未知，不根据 `thinking.budget_tokens` 或模型默认值推断；该记录不代表上游最终执行的档位

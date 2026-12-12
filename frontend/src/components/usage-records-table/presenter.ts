@@ -11,7 +11,7 @@ export type UsagePerformanceRecord = Pick<UsageCommonRecord, 'latencyDetails' | 
 }
 
 export type UsageModelRecord = Pick<UsageCommonRecord, 'model'> & Partial<Pick<UsageCommonRecord, 'requestedModel' | 'upstreamModel'>>
-export type UsageReasoningRecord = Pick<UsageCommonRecord, 'reasoningEffort'> & Partial<Pick<UsageCommonRecord, 'reasoningPreset' | 'subagentKind'>>
+export type UsageReasoningRecord = Pick<UsageCommonRecord, 'reasoningEffort' | 'reasoningPreset'> & Partial<Pick<UsageCommonRecord, 'subagentKind'>>
 
 interface UsageTimingItem {
   label: string

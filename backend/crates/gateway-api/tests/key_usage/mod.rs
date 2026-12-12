@@ -291,6 +291,7 @@ async fn records_keep_pagination_and_hide_admin_and_upstream_data() {
                 "model",
                 "route",
                 "reasoningEffort",
+                "reasoningPreset",
                 "clientTransport",
                 "upstreamTransport",
                 "tokenDetails",
@@ -310,6 +311,7 @@ async fn records_keep_pagination_and_hide_admin_and_upstream_data() {
         );
         assert_eq!(record["model"], "coding");
         assert_eq!(record["reasoningEffort"], "xhigh");
+        assert!(record["reasoningPreset"].is_null());
         assert_eq!(record["clientTransport"], "http_sse");
         assert_eq!(record["upstreamTransport"], "websocket");
         assert_eq!(record["clientIp"], "192.0.2.42");
@@ -353,6 +355,26 @@ async fn records_keep_pagination_and_hide_admin_and_upstream_data() {
         assert_eq!(query.filter.model_contains.as_deref(), Some("coding"));
         assert!(query.filter.provider_account_ref.is_none());
         assert!(query.filter.provider_kind.is_none());
+    }
+}
+
+#[tokio::test]
+async fn records_show_the_selected_preset_alongside_the_request_effort() {
+    let fixture = fixtures::fixture().await;
+    let app = crate::data_plane::api_router_with_admin(fixture.services.clone());
+    let cookie = login(&app, "key").await;
+    for (effort, preset) in [("xhigh", "ultra"), ("disabled", "persistent")] {
+        {
+            let mut records = fixture.usage_records.lock().unwrap();
+            let record = &mut records[0];
+            record.subagent_kind = None;
+            record.reasoning_effort = Some(effort.to_owned());
+            record.reasoning_preset = Some(preset.to_owned());
+        }
+        let data = response_json(get(&app, "records", "&kind=all", &cookie).await).await;
+        let record = &data["data"]["items"][0];
+        assert_eq!(record["reasoningEffort"], effort);
+        assert_eq!(record["reasoningPreset"], preset);
     }
 }
 

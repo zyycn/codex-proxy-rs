@@ -848,29 +848,24 @@ fn observability_semantics_should_use_the_transparent_openai_payload() {
         json!({
             "model": "gpt-test",
             "reasoning": {"effort": "max"},
-            "input": [
-                {
-                    "type": "message",
-                    "role": "developer",
-                    "content": [{
-                        "type": "input_text",
-                        "text": "<multi_agent_mode>Proactive multi-agent delegation is active.</multi_agent_mode>"
-                    }]
-                },
-                {"type": "compaction_trigger"}
-            ]
+            "input": [{"type": "compaction_trigger"}]
         })
         .as_object()
         .expect("request object")
         .clone(),
     )
-    .expect("OpenAI payload");
+    .expect("OpenAI payload")
+    .with_context(Map::from_iter([(
+        "turn_metadata".to_owned(),
+        json!(r#"{"reasoning_effort":"ultra"}"#),
+    )]));
     let request = GenerateRequest::from_protocol_payload(payload);
+    let encoded = encode_generate_request(&request, "observability", None)
+        .expect("transparent OpenAI request should encode");
+    let semantics = encoded.semantics(None);
 
-    let semantics = encode_generate_request(&request, "observability", None)
-        .expect("transparent OpenAI request should encode")
-        .semantics(None);
-
+    assert_eq!(encoded.body()["reasoning"]["effort"], "max");
+    assert_eq!(semantics.reasoning_effort.as_deref(), Some("max"));
     assert_eq!(semantics.reasoning_preset, Some("ultra"));
     assert!(semantics.compact);
 }

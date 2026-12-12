@@ -1,10 +1,6 @@
-//! 解析 Codex 请求的会话身份、轮次元数据与多代理模式语义
+//! 解析 Codex 请求的会话身份、轮次元数据与推理预设
 
 use serde_json::{Map, Value};
-
-const MULTI_AGENT_MODE_OPEN_TAG: &str = "<multi_agent_mode>";
-const MULTI_AGENT_MODE_CLOSE_TAG: &str = "</multi_agent_mode>";
-const PROACTIVE_MULTI_AGENT_MODE_PREFIX: &str = "Proactive multi-agent delegation is active.";
 
 /// 标记实际入站的 Responses WS 帧，独立于出站传输偏好
 pub const WEBSOCKET_FRAME_CONTEXT_KEY: &str = "websocket_frame";
@@ -142,7 +138,7 @@ pub struct CodexResponsesRequestSemantics {
     pub request_kind: Option<String>,
     /// Codex turn metadata 中的子代理类型
     pub subagent_kind: Option<String>,
-    /// 网关侧派生出的推理预设
+    /// 主线程选用的推理预设，独立于实际请求强度
     pub reasoning_preset: Option<&'static str>,
     /// 请求是否为 Codex 压缩请求
     pub compact: bool,
@@ -183,23 +179,18 @@ pub fn codex_responses_request_semantics_with_turn_metadata(
         .clone()
         .or_else(|| reasoning_effort(body.get("reasoning")));
     let parsed_turn_metadata = parsed_turn_metadata(body, turn_metadata);
-    let mut request_kind = parsed_turn_metadata
-        .as_ref()
-        .and_then(|metadata| non_empty_string(metadata.get("request_kind")))
-        .map(ToOwned::to_owned);
-    let subagent_kind = parsed_turn_metadata
-        .as_ref()
-        .and_then(|metadata| non_empty_string(metadata.get("subagent_kind")))
-        .map(ToOwned::to_owned);
-    let proactive_multi_agent = latest_multi_agent_mode(input_items(body).iter())
-        .is_some_and(|mode| mode.starts_with(PROACTIVE_MULTI_AGENT_MODE_PREFIX));
+    let turn_field = |key: &str| non_empty_string(parsed_turn_metadata.as_ref()?.get(key));
+    let mut request_kind = turn_field("request_kind").map(ToOwned::to_owned);
+    let subagent_kind = turn_field("subagent_kind").map(ToOwned::to_owned);
+    // Codex 在轮次元数据中保留所选预设，正文强度可能已按模型转换或沿用续接基线
+    let reasoning_preset = match (subagent_kind.as_ref(), turn_field("reasoning_effort")) {
+        (None, Some("ultra")) => Some("ultra"),
+        (None, Some("persistent")) => Some("persistent"),
+        _ => None,
+    };
     let compact_trigger = input_items(body)
         .iter()
         .any(|item| non_empty_string(item.get("type")) == Some("compaction_trigger"));
-    let reasoning_preset = (subagent_kind.is_none()
-        && reasoning_effort.as_deref() == Some("max")
-        && proactive_multi_agent)
-        .then_some("ultra");
     let compact = request_kind.as_deref() == Some("compaction") || compact_trigger;
     // generate=false 才是预热，客户端分类提示不能把真实推理排除在用量统计外
     if body.get("generate").and_then(Value::as_bool) == Some(false) {
@@ -272,33 +263,6 @@ fn input_items(body: &Map<String, Value>) -> &[Value] {
     body.get("input")
         .and_then(Value::as_array)
         .map_or(&[], Vec::as_slice)
-}
-
-fn latest_multi_agent_mode<'a>(
-    input: impl DoubleEndedIterator<Item = &'a Value>,
-) -> Option<&'a str> {
-    input.rev().find_map(|item| {
-        // 显式 system 消息会由 Codex 编码器转为 developer，观测在编码前保持等价
-        let system_message = item.get("type").and_then(Value::as_str) == Some("message")
-            && item.get("role").and_then(Value::as_str) == Some("system");
-        if non_empty_string(item.get("role")) != Some("developer") && !system_message {
-            return None;
-        }
-        item.get("content")?
-            .as_array()?
-            .iter()
-            .rev()
-            .filter_map(|content| non_empty_string(content.get("text")))
-            .find_map(multi_agent_mode_from_text)
-    })
-}
-
-fn multi_agent_mode_from_text(text: &str) -> Option<&str> {
-    let close = text.rfind(MULTI_AGENT_MODE_CLOSE_TAG)?;
-    let before_close = &text[..close];
-    let open = before_close.rfind(MULTI_AGENT_MODE_OPEN_TAG)?;
-    let body = &before_close[open + MULTI_AGENT_MODE_OPEN_TAG.len()..];
-    Some(body.trim())
 }
 
 fn non_empty_string(value: Option<&Value>) -> Option<&str> {
