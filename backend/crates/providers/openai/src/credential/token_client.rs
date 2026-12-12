@@ -323,6 +323,7 @@ impl fmt::Debug for AuthorizationCodeGrant {
 pub struct AuthorizationTokenSet {
     pub secret: crate::credential::CodexOAuthSecret,
     pub id_token: SecretString,
+    pub scopes: Option<Vec<String>>,
 }
 
 impl fmt::Debug for AuthorizationTokenSet {
@@ -580,6 +581,7 @@ impl RefreshErrorResponse {
 
 #[derive(Deserialize)]
 struct AuthorizationCodeResponse {
+    scope: Option<String>,
     access_token: String,
     refresh_token: String,
     id_token: String,
@@ -715,6 +717,10 @@ impl AuthorizationCodeExchanger for OpenAiTokenClient {
                 id_token: None,
             },
             id_token,
+            // 仅记录上游确认的范围，不能把请求范围当成授权结果
+            scopes: tokens
+                .scope
+                .map(|scope| scope.split_ascii_whitespace().map(str::to_owned).collect()),
         })
     }
 }

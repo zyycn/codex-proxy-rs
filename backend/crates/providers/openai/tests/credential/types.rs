@@ -42,7 +42,7 @@ fn account_profile_debug_redacts_identity_fields() {
 fn plaintext_provider_schema_round_trips_dynamic_cookie_data() {
     let data = CodexCredentialData::OAuth(CodexOAuthCredentialData {
         transport: provider_openai::credential::ResponsesTransport::PreferWebsocket,
-        schema_version: 1,
+        schema_version: 2,
         principal: Some(CodexCredentialPrincipal {
             oauth_subject: "subject-private".to_owned(),
             poid: Some("poid-private".to_owned()),
@@ -51,8 +51,8 @@ fn plaintext_provider_schema_round_trips_dynamic_cookie_data() {
         access_token: "at".to_owned(),
         refresh_token: Some("rt".to_owned()),
         id_token: None,
-        oauth_client_id: Some("client".to_owned()),
-        oauth_scope: Some("openid profile".to_owned()),
+        client_id: Some("client".to_owned()),
+        scopes: Some(vec!["openid".into(), "profile".into()]),
         cookies: vec![CodexCookie {
             name: "oai-did".to_owned(),
             value: "cookie-private".to_owned(),
@@ -66,7 +66,7 @@ fn plaintext_provider_schema_round_trips_dynamic_cookie_data() {
     let encoded = serde_json::to_value(&data).expect("serialize provider JSON");
     let decoded: CodexCredentialData =
         serde_json::from_value(encoded).expect("deserialize provider JSON");
-    assert_eq!(decoded.oauth().expect("OAuth data").schema_version, 1);
+    assert_eq!(decoded.oauth().expect("OAuth data").schema_version, 2);
     assert_eq!(decoded.cookies()[0].name, "oai-did");
     assert!(!format!("{decoded:?}").contains("cookie-private"));
 }
@@ -74,7 +74,7 @@ fn plaintext_provider_schema_round_trips_dynamic_cookie_data() {
 #[test]
 fn provider_schema_requires_installation_id_and_rejects_unknown_fields() {
     let valid = serde_json::json!({
-        "schema_version": 1,
+        "schema_version": 2,
         "principal": {"oauth_subject": "subject-private", "poid": null},
         "installation_id": "00000000-0000-4000-8000-000000000001",
         "access_token": "at",

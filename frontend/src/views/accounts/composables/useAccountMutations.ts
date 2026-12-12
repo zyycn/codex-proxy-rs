@@ -165,8 +165,8 @@ export function useAccountMutations(options: {
           accountIds: selected.join(','),
           confirm: 'export_sensitive_accounts',
         })
-        const fileName = payload.fileName
-        await downloadJson(payload, fileName)
+        const { fileName, ...file } = payload
+        await downloadJson(file, fileName)
         ZNotification.success({
           message: t('accounts.actions.exported', { count: selected.length }),
         })

@@ -560,7 +560,7 @@ async fn pat_import_requires_a_validation_client() {
 #[tokio::test]
 async fn pat_auth_json_import_and_cpr_round_trip_preserve_a_token_without_email() {
     use gateway_core::account::{LoadedCredential, ProviderAccount};
-    use provider_openai::credential::{CodexCredentialAdmin, ExportManagedCodexCredential};
+    use provider_openai::credential::CodexCredentialAdmin;
 
     let server = MockServer::start().await;
     let mut identity = pat_identity();
@@ -603,20 +603,15 @@ async fn pat_auth_json_import_and_cpr_round_trip_preserve_a_token_without_email(
         prepared.account.plan_type().map(str::to_owned),
     )
     .with_model_access(policy.clone());
-    let now = Utc::now();
     let exported = CodexCredentialAdmin
-        .format_cpr_export(vec![ExportManagedCodexCredential {
-            current: LoadedCredential {
-                account,
-                credential: prepared.credential,
-            },
-            created_at: now,
-            updated_at: now,
+        .format_cpr_export(vec![LoadedCredential {
+            account,
+            credential: prepared.credential,
         }])
         .expect("export PAT using the existing credential schema");
     let document = serde_json::to_value(exported).expect("export JSON");
-    assert!(document["accounts"][0].get("label").is_none());
-    assert_eq!(document["accounts"][0]["createdAt"], now.to_rfc3339());
+    assert_eq!(document["accounts"][0]["label"], "");
+    assert!(document["accounts"][0].get("createdAt").is_none());
     let imported = service
         .prepare_import_document_with_proxy(document, None)
         .await
@@ -1047,9 +1042,7 @@ async fn pat_import_uses_account_proxy_without_direct_fallback() {
 #[tokio::test]
 async fn api_key_import_export_preserves_target_without_oauth_exchange() {
     use gateway_core::account::LoadedCredential;
-    use provider_openai::credential::{
-        CodexCredentialAdmin, CodexCredentialData, ExportManagedCodexCredential,
-    };
+    use provider_openai::credential::{CodexCredentialAdmin, CodexCredentialData};
     let service = CodexCredentialAdminService::new(
         Arc::new(UnusedRefresher),
         Arc::new(TestLeaseCoordinator::default()),
@@ -1091,15 +1084,10 @@ async fn api_key_import_export_preserves_target_without_oauth_exchange() {
             )
             .contains("sk-test-only")
         );
-        let now = Utc::now();
         let document = CodexCredentialAdmin
-            .format_cpr_export(vec![ExportManagedCodexCredential {
-                current: LoadedCredential {
-                    account: imported.account,
-                    credential: imported.credential,
-                },
-                created_at: now,
-                updated_at: now,
+            .format_cpr_export(vec![LoadedCredential {
+                account: imported.account,
+                credential: imported.credential,
             }])
             .expect("export")
             .into_json()
@@ -1129,9 +1117,7 @@ async fn api_key_import_export_preserves_target_without_oauth_exchange() {
 #[tokio::test]
 async fn messages_api_key_import_export_preserves_protocol_and_rejects_websocket() {
     use gateway_core::account::LoadedCredential;
-    use provider_openai::credential::{
-        ApiKeyProtocol, CodexCredentialAdmin, CodexCredentialData, ExportManagedCodexCredential,
-    };
+    use provider_openai::credential::{ApiKeyProtocol, CodexCredentialAdmin, CodexCredentialData};
     let service = CodexCredentialAdminService::new(
         Arc::new(UnusedRefresher),
         Arc::new(TestLeaseCoordinator::default()),
@@ -1147,15 +1133,10 @@ async fn messages_api_key_import_export_preserves_protocol_and_rejects_websocket
         .pop()
         .unwrap();
     assert_eq!(imported.account.name(), "密钥账号");
-    let now = Utc::now();
     let exported = CodexCredentialAdmin
-        .format_cpr_export(vec![ExportManagedCodexCredential {
-            current: LoadedCredential {
-                account: imported.account,
-                credential: imported.credential,
-            },
-            created_at: now,
-            updated_at: now,
+        .format_cpr_export(vec![LoadedCredential {
+            account: imported.account,
+            credential: imported.credential,
         }])
         .unwrap()
         .into_json()

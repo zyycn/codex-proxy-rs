@@ -1,6 +1,7 @@
 //! SIWC 注册与授权范围，访问令牌的寿命仅取自交换响应
 
 use chrono::{DateTime, TimeDelta, Utc};
+use gateway_admin::model::credential_file::CREDENTIAL_SCHEMA_VERSION;
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, SystemTime};
 
@@ -10,24 +11,28 @@ pub(super) const BOOTSTRAP: &str = "dynamic_agent_client";
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SiwcCredential {
+    pub(in super::super) schema_version: u32,
     pub(in super::super) installation_id: String,
     pub(in super::super) client_id: String,
     pub(in super::super) subject: String,
     pub(in super::super) access_token: String,
-    pub(super) refresh_token: String,
-    pub(super) scope: String,
+    pub(in super::super) refresh_token: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(in super::super) id_token: Option<String>,
+    pub(in super::super) scopes: Vec<String>,
     pub(in super::super) earliest_refresh_at: Option<DateTime<Utc>>,
 }
 
 impl SiwcCredential {
     pub(in super::super) fn valid(&self) -> bool {
-        valid_client_id(&self.client_id)
+        self.schema_version == CREDENTIAL_SCHEMA_VERSION
+            && valid_client_id(&self.client_id)
             && !self.subject.trim().is_empty()
             && !self.subject.chars().any(char::is_control)
             && [&self.access_token, &self.refresh_token]
                 .iter()
                 .all(|token| !token.is_empty() && token.bytes().all(|b| b.is_ascii_graphic()))
-            && sharing_enabled(&self.scope)
+            && sharing_enabled(&self.scopes)
     }
 }
 
@@ -110,10 +115,14 @@ impl Tokens {
         installation_id: String,
         client_id: String,
         subject: String,
-        previous_scope: Option<String>,
+        previous_scopes: Option<Vec<String>>,
     ) -> Result<Grant, Error> {
-        let scope = self.scope.or(previous_scope).ok_or(Error::Rejected)?;
-        if !sharing_enabled(&scope) {
+        let scopes = self
+            .scope
+            .map(|scope| scope.split_ascii_whitespace().map(str::to_owned).collect())
+            .or(previous_scopes)
+            .ok_or(Error::Rejected)?;
+        if !sharing_enabled(&scopes) {
             return Err(Error::SharingDisabled);
         }
         if !self.token_type.eq_ignore_ascii_case("bearer") || self.expires_in <= 0 {
@@ -134,13 +143,15 @@ impl Tokens {
             })
             .transpose()?;
         let data = SiwcCredential {
+            schema_version: CREDENTIAL_SCHEMA_VERSION,
             installation_id,
             client_id,
             subject,
-            scope,
+            scopes,
             earliest_refresh_at,
             access_token: self.access_token,
             refresh_token: self.refresh_token,
+            id_token: self.id_token,
         };
         if !data.valid() {
             return Err(Error::Rejected);
@@ -160,8 +171,9 @@ impl Tokens {
     }
 }
 
-fn sharing_enabled(scope: &str) -> bool {
-    scope
-        .split_ascii_whitespace()
-        .any(|s| s == "chatgpt.tokens.use.direct")
+fn sharing_enabled(scopes: &[String]) -> bool {
+    scopes.iter().any(|s| s == "chatgpt.tokens.use.direct")
+        && scopes
+            .iter()
+            .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_graphic()))
 }

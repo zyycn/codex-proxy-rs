@@ -98,7 +98,7 @@ impl MemoryPorts {
         );
         loaded.credential = PlaintextCredential::new(
             json!({
-                "schema_version":1,"base_url":base_url,"api_key":"fixture-key"
+                "schema_version":2,"base_url":base_url,"api_key":"fixture-key"
             })
             .as_object()
             .unwrap()
@@ -210,7 +210,7 @@ impl Fixture {
                     observed_at: SystemTime::now(),
                 };
                 let material = json!({
-                    "registration": oauth.registration(),
+                    "schema_version":2, "registration": oauth.registration(),
                     "subject": subject,
                     "access_token": format!("{name}-access"),
                     "refresh_token": format!("{name}-refresh"),

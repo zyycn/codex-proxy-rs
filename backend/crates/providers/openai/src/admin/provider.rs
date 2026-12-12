@@ -21,8 +21,7 @@ use crate::credential::{
     CodexCredentialAdmin, CodexCredentialAdminService, CodexCredentialCatalogService,
     CodexCredentialCodec, CodexCredentialProfileService, CodexCredentialQuotaService,
     CodexOAuthAdmin, CompleteCodexOAuthAuthorization, CompletedCodexOAuthCredential,
-    ExportManagedCodexCredential, StartCodexOAuthAuthorization, oauth_owner_ref,
-    parse_access_token_expiration,
+    StartCodexOAuthAuthorization, oauth_owner_ref, parse_access_token_expiration,
 };
 use crate::profile::{CodexDesktopReleaseStatus, CodexWireProfileState};
 use crate::transport::CodexWebSocketPool;
@@ -1050,11 +1049,7 @@ impl ProviderAdmin for OpenAiAdminProvider {
                 ),
             };
             account_ids.push(current.account.id().clone());
-            items.push(ExportManagedCodexCredential {
-                current,
-                created_at: input.account.created_at,
-                updated_at: input.account.updated_at,
-            });
+            items.push(current);
         }
         let document = CodexCredentialAdmin
             .format_cpr_export(items)

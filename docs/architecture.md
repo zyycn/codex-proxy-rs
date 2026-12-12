@@ -890,7 +890,9 @@ Host 对重启、OS 关闭信号和内部取消执行同一关闭流程。先停
 
 ### 凭据、日志与诊断
 
-Provider 的凭据 JSON 以明文保存在 PostgreSQL，数据库与备份按敏感数据保护。OAuth pending flow 使用带期限与所有者的一次性 claim，事务提交后才消费，失败时释放。明文读取限于明确的敏感接口
+Provider 的凭据 JSONB 以明文保存在 PostgreSQL，数据库与备份按敏感数据保护。内置 Provider 统一使用 `schema_version` 和 snake_case 字段，凭据内容由所属 Provider 解释。管理端定义[账号文件](api.md#cpr-账号文件)的公共字段，Provider 显式选择导出的凭据与连接参数
+
+OAuth pending flow 使用带期限与所有者的一次性 claim，事务提交后才消费，失败时释放。明文读取限于明确的敏感接口
 
 Host 分开管理普通日志、OAuth 恢复与请求转储。后两项默认关闭，开启后可包含原始令牌、头和正文。转储随实际消费采集，取消、读取失败或未消费的内容标记为不完整。配置及保留期见[日志与保留窗口](../deploy/README.md#日志与保留窗口)
 

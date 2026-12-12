@@ -2,6 +2,7 @@
 
 use super::api_key::ApiKeyAuthentication;
 use crate::transport::{CodexBackendClient, CodexClientResult};
+use gateway_admin::model::credential_file::CREDENTIAL_SCHEMA_VERSION;
 use gateway_core::account::{PlaintextCredential, ProviderAccount};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
@@ -12,9 +13,26 @@ use super::types::{
     CodexOAuthCredentialData, CodexOAuthSecret, RuntimeCodexCookie,
 };
 
-const CODEX_CREDENTIAL_SCHEMA_VERSION: u32 = 1;
 const MAX_CREDENTIAL_BYTES: usize = 256 * 1024;
 const MAX_COOKIES: usize = 128;
+
+pub(super) struct OAuthRegistration {
+    pub installation_id: String,
+    pub client_id: Option<String>,
+    pub scopes: Option<Vec<String>>,
+    pub transport: super::ResponsesTransport,
+}
+
+impl OAuthRegistration {
+    pub(super) fn new(installation_id: String) -> Self {
+        Self {
+            installation_id,
+            client_id: None,
+            scopes: None,
+            transport: super::ResponsesTransport::oauth_default(),
+        }
+    }
+}
 
 /// 已解析且只在 Provider 内可见的认证材料
 pub struct CodexRuntimeCredential {
@@ -23,8 +41,6 @@ pub struct CodexRuntimeCredential {
     pub principal: Option<CodexCredentialPrincipal>,
     pub installation_id: String,
     pub cookies: Vec<RuntimeCodexCookie>,
-    pub oauth_client_id: Option<String>,
-    pub oauth_scope: Option<String>,
 }
 
 impl std::fmt::Debug for CodexRuntimeCredential {
@@ -35,8 +51,6 @@ impl std::fmt::Debug for CodexRuntimeCredential {
             .field("principal", &self.principal)
             .field("installation_id", &"<pseudonymous>")
             .field("cookies", &self.cookies)
-            .field("oauth_client_id", &self.oauth_client_id)
-            .field("oauth_scope", &self.oauth_scope)
             .finish()
     }
 }
@@ -137,31 +151,30 @@ impl CodexCredentialCodec {
                 oauth_subject: account.oauth_subject.clone(),
                 poid: account.poid.clone(),
             }),
-            uuid::Uuid::new_v4().to_string(),
+            OAuthRegistration::new(uuid::Uuid::new_v4().to_string()),
             cookies,
         )
     }
 
     /// 为尚未解析资料的 OAuth 账号编码凭据
-    pub(crate) fn encode_unresolved(
+    pub(super) fn encode_unresolved(
         secret: &CodexOAuthSecret,
-        installation_id: String,
-        cookies: Vec<CodexCookie>,
+        registration: OAuthRegistration,
     ) -> Result<PlaintextCredential, CodexCredentialDataError> {
-        Self::encode_oauth(secret, None, installation_id, cookies)
+        Self::encode_oauth(secret, None, registration, Vec::new())
     }
 
     fn encode_oauth(
         secret: &CodexOAuthSecret,
         principal: Option<CodexCredentialPrincipal>,
-        installation_id: String,
+        registration: OAuthRegistration,
         cookies: Vec<CodexCookie>,
     ) -> Result<PlaintextCredential, CodexCredentialDataError> {
         Self::encode_complete(CodexCredentialData::OAuth(CodexOAuthCredentialData {
-            schema_version: CODEX_CREDENTIAL_SCHEMA_VERSION,
-            transport: super::ResponsesTransport::oauth_default(),
+            schema_version: CREDENTIAL_SCHEMA_VERSION,
+            transport: registration.transport,
             principal,
-            installation_id,
+            installation_id: registration.installation_id,
             access_token: secret.access_token.expose_secret().to_owned(),
             refresh_token: secret
                 .refresh_token
@@ -171,8 +184,8 @@ impl CodexCredentialCodec {
                 .id_token
                 .as_ref()
                 .map(|value| value.expose_secret().to_owned()),
-            oauth_client_id: None,
-            oauth_scope: None,
+            client_id: registration.client_id,
+            scopes: registration.scopes,
             cookies,
         }))
     }
@@ -181,18 +194,12 @@ impl CodexCredentialCodec {
         data: CodexCredentialData,
     ) -> Result<PlaintextCredential, CodexCredentialDataError> {
         validate(&data)?;
-        let value = serde_json::to_value(data).map_err(|_| CodexCredentialDataError::Invalid)?;
-        let object = value
-            .as_object()
-            .cloned()
-            .ok_or(CodexCredentialDataError::Invalid)?;
-        if serde_json::to_vec(&object)
-            .map_err(|_| CodexCredentialDataError::Invalid)?
-            .len()
-            > MAX_CREDENTIAL_BYTES
-        {
-            return Err(CodexCredentialDataError::TooLarge);
-        }
+        let Value::Object(object) =
+            serde_json::to_value(&data).map_err(|_| CodexCredentialDataError::Invalid)?
+        else {
+            return Err(CodexCredentialDataError::Invalid);
+        };
+        validate_size(&data, &object)?;
         Ok(PlaintextCredential::new(object))
     }
 
@@ -205,21 +212,10 @@ impl CodexCredentialCodec {
     pub fn decode_complete(
         credential: &PlaintextCredential,
     ) -> Result<CodexCredentialData, CodexCredentialDataError> {
-        let mut value = credential.expose_to_provider().clone();
-        if serde_json::to_vec(&value)
-            .map_err(|_| CodexCredentialDataError::Invalid)?
-            .len()
-            > MAX_CREDENTIAL_BYTES
-        {
-            return Err(CodexCredentialDataError::TooLarge);
-        }
-        // 已保存的 API Key 凭据可带旧开关，自动发现不再读取或写入该设置
-        if value.contains_key("api_key") {
-            value.remove("upstream_info_enabled");
-        }
-        let value = Value::Object(value);
+        let value = Value::Object(credential.expose_to_provider().clone());
         let data = serde_json::from_value::<CodexCredentialData>(value)
             .map_err(|_| CodexCredentialDataError::Invalid)?;
+        validate_size(&data, credential.expose_to_provider())?;
         validate(&data)?;
         Ok(data)
     }
@@ -251,40 +247,33 @@ impl CodexCredentialData {
             CodexCredentialData::ApiKey(data) => data.transport,
             CodexCredentialData::Siwc(_) => super::ResponsesTransport::Http,
         };
-        let (authentication, principal, installation_id, cookies, oauth_client_id, oauth_scope) =
-            match self {
-                CodexCredentialData::Siwc(data) => (
-                    CodexRuntimeAuthentication::Siwc(SecretString::from(data.access_token)),
-                    None,
-                    data.installation_id,
-                    Vec::new(),
-                    None,
-                    None,
-                ),
-                CodexCredentialData::ApiKey(data) => (
-                    CodexRuntimeAuthentication::ApiKey(ApiKeyAuthentication {
-                        configuration: data.configuration(),
-                        secret: SecretString::from(data.api_key),
-                    }),
-                    None,
-                    data.installation_id,
-                    Vec::new(),
-                    None,
-                    None,
-                ),
-                CodexCredentialData::OAuth(data) => (
-                    CodexRuntimeAuthentication::OAuth(CodexOAuthSecret {
-                        access_token: SecretString::from(data.access_token),
-                        refresh_token: data.refresh_token.map(SecretString::from),
-                        id_token: data.id_token.map(SecretString::from),
-                    }),
-                    data.principal,
-                    data.installation_id,
-                    data.cookies,
-                    data.oauth_client_id,
-                    data.oauth_scope,
-                ),
-            };
+        let (authentication, principal, installation_id, cookies) = match self {
+            CodexCredentialData::Siwc(data) => (
+                CodexRuntimeAuthentication::Siwc(SecretString::from(data.access_token)),
+                None,
+                data.installation_id,
+                Vec::new(),
+            ),
+            CodexCredentialData::ApiKey(data) => (
+                CodexRuntimeAuthentication::ApiKey(ApiKeyAuthentication {
+                    configuration: data.configuration(),
+                    secret: SecretString::from(data.api_key),
+                }),
+                None,
+                data.installation_id,
+                Vec::new(),
+            ),
+            CodexCredentialData::OAuth(data) => (
+                CodexRuntimeAuthentication::OAuth(CodexOAuthSecret {
+                    access_token: SecretString::from(data.access_token),
+                    refresh_token: data.refresh_token.map(SecretString::from),
+                    id_token: data.id_token.map(SecretString::from),
+                }),
+                data.principal,
+                data.installation_id,
+                data.cookies,
+            ),
+        };
         CodexRuntimeCredential {
             transport,
             authentication,
@@ -302,10 +291,27 @@ impl CodexCredentialData {
                     expires_at: cookie.expires_at,
                 })
                 .collect(),
-            oauth_client_id,
-            oauth_scope,
         }
     }
+}
+
+fn validate_size(
+    data: &CodexCredentialData,
+    object: &serde_json::Map<String, Value>,
+) -> Result<(), CodexCredentialDataError> {
+    // 紧凑 JSON 中每项权限多一对引号，SIWC 还需容纳新增的版本字段
+    let overhead = match data {
+        CodexCredentialData::OAuth(oauth) => 2 * oauth.scopes.as_ref().map_or(0, Vec::len),
+        CodexCredentialData::Siwc(siwc) => 2 * siwc.scopes.len() + r#""schema_version":2,"#.len(),
+        CodexCredentialData::ApiKey(_) => 0,
+    };
+    let size = serde_json::to_vec(object)
+        .map_err(|_| CodexCredentialDataError::Invalid)?
+        .len();
+    if size > MAX_CREDENTIAL_BYTES + overhead {
+        return Err(CodexCredentialDataError::TooLarge);
+    }
+    Ok(())
 }
 
 fn validate(data: &CodexCredentialData) -> Result<(), CodexCredentialDataError> {
@@ -321,7 +327,7 @@ fn validate(data: &CodexCredentialData) -> Result<(), CodexCredentialDataError> 
                 .ok_or(CodexCredentialDataError::Invalid);
         }
         CodexCredentialData::OAuth(data) => {
-            if data.schema_version != CODEX_CREDENTIAL_SCHEMA_VERSION {
+            if data.schema_version != CREDENTIAL_SCHEMA_VERSION {
                 return Err(CodexCredentialDataError::Invalid);
             }
             (&data.installation_id, &data.cookies)

@@ -181,11 +181,11 @@ impl MemoryAccountStore {
         let credential = provider_openai::credential::CodexCredentialCodec::encode_complete(
             serde_json::from_value(serde_json::json!({
                 "installation_id": uuid::Uuid::new_v4().to_string(),
-                "client_id": "app_issued",
+                "client_id": "app_issued", "id_token": "test-identity",
                 "subject": format!("user-{id}"),
                 "access_token": format!("opaque-test-access-{id}"),
                 "refresh_token": format!("opaque-test-refresh-{id}"),
-                "scope": "chatgpt.tokens.use.direct offline_access"
+                "schema_version": 2, "scopes": ["chatgpt.tokens.use.direct", "offline_access"]
             }))
             .unwrap(),
         )
@@ -257,7 +257,7 @@ impl MemoryAccountStore {
         let credential = provider_openai::credential::CodexCredentialCodec::encode_complete(
             provider_openai::credential::CodexCredentialData::ApiKey(
                 provider_openai::credential::ApiKeyCredentialData {
-                    schema_version: 1,
+                    schema_version: 2,
                     installation_id: uuid::Uuid::new_v4().to_string(),
                     base_url,
                     protocol,

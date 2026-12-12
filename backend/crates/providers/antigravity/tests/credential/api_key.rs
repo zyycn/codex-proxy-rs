@@ -50,7 +50,7 @@ async fn api_key_export_reimports_without_identity_or_refresh() {
         }])
         .unwrap();
     assert_eq!(
-        exported.document.expose_to_provider().expose_to_provider()["accounts"][0]["name"],
+        exported.document.expose_to_provider().expose_to_provider()["accounts"][0]["label"],
         "Relay"
     );
     let reimported = credentials

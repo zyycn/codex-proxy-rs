@@ -1296,15 +1296,18 @@ async fn openai_admin_provider_projects_cached_quota_models_and_canonical_export
         .expect("canonical export");
     assert_eq!(exported.account_ids, vec![account_id]);
     let document = exported.document.expose_to_provider().expose_to_provider();
-    assert_eq!(
-        document.get("sourceFormat").and_then(Value::as_str),
-        Some("cpr")
-    );
+    assert_eq!(document.len(), 1);
     let exported_account = document
         .get("accounts")
         .and_then(Value::as_array)
         .and_then(|accounts| accounts.first())
         .expect("exported OAuth account");
+    assert_eq!(exported_account["authenticationKind"], "oauth");
+    assert_eq!(exported_account["credentials"]["schemaVersion"], 2);
+    assert!(exported_account["credentials"]["installationId"].is_string());
+    assert!(exported_account["credentials"]["principal"]["oauthSubject"].is_string());
+    assert_eq!(exported_account["credentials"]["cookies"], json!([]));
+    let exported_account = &exported_account["credentials"];
     assert_eq!(
         exported_account.get("accessToken").and_then(Value::as_str),
         Some("admin-projection-access")
@@ -1365,6 +1368,14 @@ async fn siwc_export_restores_registration_and_refresh_schedule_alone_and_in_mix
             record.next_refresh_at = Some(earliest);
             record.email = Some("siwc@example.org".to_owned());
             material.insert("earliest_refresh_at".into(), json!(earliest));
+        } else if account.authentication_kind() == "oauth" {
+            material.insert("client_id".into(), json!("test-client"));
+            material.insert("scopes".into(), json!(["profile", "offline_access"]));
+            material.insert("transport".into(), json!("http"));
+            material.insert("cookies".into(),json!([{
+                "name":"oai-did", "value":"fixture-cookie-value", "domain":"chatgpt.com", "path":"/",
+                "secure":true, "host_only":true, "expires_at":null
+            }]));
         }
         inputs.push(ProviderExportCredentialInput {
             account: record,
@@ -1375,6 +1386,17 @@ async fn siwc_export_restores_registration_and_refresh_schedule_alone_and_in_mix
         let exported = admin.export_credentials(selected.to_vec()).await.unwrap();
         assert_eq!(exported.account_ids.len(), selected.len());
         assert!(!format!("{exported:?}").contains("opaque-test-"));
+        assert!(!format!("{exported:?}").contains("fixture-cookie-value"));
+        let items = &exported.document.expose_to_provider().expose_to_provider()["accounts"];
+        assert_eq!(items[0]["credentials"]["idToken"], "test-identity");
+        if selected.len() > 1 {
+            assert_eq!(items[1]["credentials"].get("idToken"), Some(&Value::Null));
+            assert_eq!(items[1]["credentials"]["cookies"][0]["hostOnly"], true);
+            assert_eq!(
+                items[1]["credentials"]["cookies"][0]["value"],
+                "fixture-cookie-value"
+            );
+        }
         let imported = admin
             .prepare_import(PrepareCredentialImport {
                 default_outbound_proxy: None,
@@ -1388,6 +1410,29 @@ async fn siwc_export_restores_registration_and_refresh_schedule_alone_and_in_mix
                 restored.authentication_kind,
                 original.account.authentication_kind
             );
+            let source = original
+                .provider_material
+                .expose_to_provider()
+                .expose_to_provider();
+            let stored = restored
+                .provider_material
+                .expose_to_provider()
+                .expose_to_provider();
+            assert_eq!(source["installation_id"], stored["installation_id"]);
+            if restored.authentication_kind == "oauth" {
+                for field in [
+                    "access_token",
+                    "refresh_token",
+                    "client_id",
+                    "scopes",
+                    "transport",
+                ] {
+                    assert_eq!(stored[field], source[field]);
+                }
+                assert_eq!(stored.get("id_token"), source.get("id_token"));
+                assert_eq!(stored["cookies"], json!([]));
+                assert!(!stored.contains_key("principal"));
+            }
         }
         let restored = &imported.credentials[0];
         assert_eq!(restored.provider_material, selected[0].provider_material);
@@ -1409,11 +1454,13 @@ async fn siwc_export_restores_registration_and_refresh_schedule_alone_and_in_mix
         .unwrap();
     let data = exported.document.expose_to_provider().expose_to_provider();
     for (field, invalid) in [
+        ("/authenticationKind", json!("oauth")),
+        ("/credentials/schemaVersion", json!(10)),
         ("/userId", json!("wrong-subject")),
-        ("/credentials/client_id", json!("dynamic_agent_client")),
-        ("/credentials/refresh_token", Value::Null),
-        ("/credentials/scope", json!("openid profile")),
-        ("/accessTokenExpiresAt", Value::Null),
+        ("/credentials/clientId", json!("dynamic_agent_client")),
+        ("/credentials/refreshToken", Value::Null),
+        ("/credentials/scopes", json!(["openid", "profile"])),
+        ("/credentials/accessTokenExpiresAt", Value::Null),
     ] {
         let mut item = data["accounts"][0].clone();
         *item.pointer_mut(field).unwrap() = invalid;

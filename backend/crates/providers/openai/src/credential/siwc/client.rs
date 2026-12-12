@@ -128,18 +128,20 @@ pub(in super::super) async fn refresh(
         ("refresh_token", &data.refresh_token),
         ("resource", crate::SIWC_RESOURCE),
     ];
-    let (tokens, keys) = request(&form, proxy).await?;
+    let (mut tokens, keys) = request(&form, proxy).await?;
     if let Some(token) = &tokens.id_token
         && keys.verify(token, &data.client_id, None)?.sub != data.subject
     {
         return Err(Error::Rejected.into());
     }
+    // 上游续期可以省略 ID Token，沿用已有快照，不将其用于本次验签
+    tokens.id_token = tokens.id_token.or(data.id_token);
     tokens
         .into_grant(
             data.installation_id,
             data.client_id,
             data.subject,
-            Some(data.scope),
+            Some(data.scopes),
         )
         .map_err(Into::into)
 }

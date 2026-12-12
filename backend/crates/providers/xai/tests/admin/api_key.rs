@@ -190,13 +190,14 @@ async fn api_key_import_configuration_rotation_and_export() {
             .expose_to_provider()
             .clone(),
     );
+    assert_eq!(canonical["accounts"][0]["credentials"]["apiKey"], KEY);
     for (field, wrong) in [
-        ("version", json!(2)),
-        ("provider", json!("antigravity")),
-        ("type", json!("other-bundle")),
+        ("/credentials/schemaVersion", json!(99)),
+        ("/authenticationKind", json!("oauth")),
+        ("/connection/baseUrl", json!("ftp://invalid.example")),
     ] {
         let mut invalid = canonical.clone();
-        invalid[field] = wrong;
+        *invalid["accounts"][0].pointer_mut(field).unwrap() = wrong;
         assert_eq!(
             bundle
                 .admin

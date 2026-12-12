@@ -522,11 +522,9 @@ async fn xai_admin_provider_projects_cached_quota_models_and_canonical_export() 
         .expect("canonical export");
     assert_eq!(exported.account_ids, vec![input.account_id]);
     let document = exported.document.expose_to_provider().expose_to_provider();
-    assert_eq!(document.get("version").and_then(Value::as_u64), Some(1));
-    assert_eq!(
-        document.get("type").and_then(Value::as_str),
-        Some("oauth-account-bundle")
-    );
+    assert_eq!(document.len(), 1);
+    assert_eq!(document["accounts"][0]["authenticationKind"], "oauth");
+    assert_eq!(document["accounts"][0]["credentials"]["schemaVersion"], 2);
     let entries =
         provider_xai::GrokOAuthImportDocument::parse_json(&serde_json::to_vec(document).unwrap())
             .unwrap()

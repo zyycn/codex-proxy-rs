@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use gateway_admin::model::credential_file::CREDENTIAL_SCHEMA_VERSION;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 
@@ -62,7 +63,7 @@ impl ApiKeyCredentialData {
     }
 
     pub(crate) fn validate(&self) -> bool {
-        self.schema_version == 1
+        self.schema_version == CREDENTIAL_SCHEMA_VERSION
             && self.configuration().validate()
             && !self.api_key.is_empty()
             && self.api_key.len() <= 16 * 1024

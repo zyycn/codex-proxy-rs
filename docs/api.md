@@ -1841,17 +1841,17 @@ OAuth 等待回调期间允许修改代理。提交时若代理已删除、停�
 导入的 `data` 必须是 JSON object，Admin API 请求上限为 64 MiB；Provider 可以收紧限制，
 当前 xAI 导入上限为 16 MiB。内部 schema 由目标 Provider 独占解释：
 
-- OpenAI 接受单账号 OAuth、[SIWC](#sign-in-with-chatgpt-siwc) 或 API Key 文档、`accounts` 数组（最多 200 项）、CPR 账号 bundle 和含代理引用的 sub2api 导出
+- OpenAI 接受单账号 OAuth、[SIWC](#sign-in-with-chatgpt-siwc) 或 API Key 文档、`accounts` 数组（最多 200 项）、[CPR 账号文件](#cpr-账号文件) 和含代理引用的 sub2api 导出
 - OpenAI OAuth token 字段接受 `accessToken`、`refreshToken`、`idToken`，以及官方
   `auth.json` 中的 `access_token`、`refresh_token`、`id_token`，可以嵌套在 `tokens` 等账号 object 内；
   每项至少包含 AT 或 RT。仅含 `OPENAI_API_KEY` 的客户端代理配置不是 OAuth 账号导入材料；
   RT-only 会在导入时换取 AT，已知过期的 AT-only 会拒绝导入，其他 AT-only 不具备自动续期能力
-- OpenAI 与 xAI 的账号条目接受 `outboundProxyUrl`；OpenAI 还会解析 sub2api 的 `proxy_key` 和顶层 `proxies`。
+- 内置平台的 CPR 账号条目接受 `outboundProxyUrl`；OpenAI 还会解析 sub2api 的 `proxy_key` 和顶层 `proxies`。
   代理在 token 刷新前绑定。缺失、重复、停用、带到期时间或配置回退策略的 sub2api 代理会拒绝导入
 - xAI 从单账号 object 或 `accounts` 数组中提取 OAuth token；并发、优先级等字段不参与认证
 - xAI 批量导入逐条独立校验：失败条目跳过并记录日志，不中断其余条目，仅当没有任何条目成功时整个导入才报错
 - xAI 接受 `authentication_kind: "api_key"` 的独立凭据，使用 Responses 上游；可与 OAuth 账号并存
-- Antigravity 接受单个 API Key 文档或本项目导出的版本 1 账号文件，文件可包含 OAuth 与 API Key 账号；OAuth 使用内置注册验证 refresh token 与 Google 身份，文件中的身份、套餐及权限只作历史记录
+- Antigravity 接受单个 API Key 文档或[CPR 账号文件](#cpr-账号文件)，文件可包含 OAuth 与 API Key 账号；OAuth 使用内置注册验证 refresh token 与 Google 身份，文件中的身份、套餐及权限只作历史记录
 - OAuth 导入由目标 Provider 完成必要的 token exchange 或身份投影。API Key 导入校验凭据格式与地址，不调用 OAuth 或 ChatGPT 身份接口；可用性由模型目录和连接测试验证
 
 #### API Key 账号
@@ -1950,12 +1950,53 @@ API Key 账号未指定名称时默认使用「密钥账号」
 
 账号列表的每个 item 返回轻量 `groups: [{ id, name, enabled }]`
 
-内置 Provider 的账号导出统一使用 `label` 表示本地名称，名称为空时省略；本地创建与更新时间使用
-`createdAt`、`updatedAt`，AT 有效期使用 `accessTokenExpiresAt`，授权范围（如有）使用 `scopes` 字符串数组。
-xAI 的 token、有效期和范围位于条目的 `credentials` 对象，字段集合与外层结构由各 Provider 定义
+#### CPR 账号文件
 
-OpenAI 与 xAI 的 CPR 账号条目均包含
-`modelAccess`，重新导入时恢复；导入 `settings.modelAccess` 显式提供时覆盖条目中的政策。
+管理端下载的 JSON 按平台分组。导出接口在同一层额外返回 `fileName`，供浏览器命名文件。文件可能包含明文令牌、API Key、Cookie 和代理认证信息，仅导入可信来源的文件
+
+```json
+{
+  "version": 1,
+  "exportedAt": "2026-12-12T18:00:00+00:00",
+  "documents": [
+    {
+      "provider": "xai",
+      "accounts": [
+        {
+          "authenticationKind": "api_key",
+          "label": "推理服务",
+          "email": null,
+          "userId": null,
+          "accountId": null,
+          "planType": null,
+          "credentials": { "schemaVersion": 2, "apiKey": "<api-key>" },
+          "connection": { "baseUrl": "https://api.x.ai/v1" },
+          "modelAccess": { "mode": "all", "models": [] }
+        }
+      ]
+    }
+  ]
+}
+```
+
+- 账号文件要求 `version: 1` 和非空 `documents`。调用导入接口时按平台拆成 `{ provider, data: { accounts: [...] } }`，每组至少一个账号。扩展平台的自定义文档以 `{ provider, document }` 保存，导入时将 `document` 传给 `data`
+- `label` 是本地名称，`userId`、`accountId` 是上游标识。文件不包含本地账号 ID、状态、分组、调度设置或使用记录。有代理时包含 `outboundProxyUrl`，有连接参数时包含 `connection`
+- `credentials.schemaVersion` 为 2。OAuth 和 SIWC 共用 `accessToken`、`refreshToken`、`accessTokenExpiresAt`、`nextRefreshAt`、`scopes`。权限用字符串数组，时间用 RFC 3339，未知的可选凭据字段用 `null`。导出读取当前快照，不触发刷新
+
+| 平台与认证类型 | 其他凭据字段 | 连接参数 |
+| --- | --- | --- |
+| OpenAI `oauth`（含 PAT） | `installationId`、`clientId`、`idToken`、`principal`、`cookies` | `transport` |
+| OpenAI `siwc` | `installationId`、`clientId`、`idToken`、`subject`、`earliestRefreshAt` | 无 |
+| xAI `oauth` | `clientId`、`tokenType`、`idToken`、`refreshTokenExpiresAt` | `baseUrl` |
+| Antigravity `oauth` | `registration`（注册指纹）、`subject` | 无 |
+| OpenAI `api_key` | `apiKey`、`installationId` | `baseUrl`、`protocol`、`transport` |
+| xAI、Antigravity `api_key` | `apiKey` | `baseUrl` |
+
+OpenAI OAuth 的 `principal` 包含 `oauthSubject`、`poid`，`cookies` 保留名称、值、域、路径、`hostOnly`、`secure` 和 `expiresAt`。这两项仅作快照，导入时重新确认身份，不回放文件中的 Cookie
+
+xAI OAuth 在刷新前跳过名称或邮箱无效的条目。导入时若刷新了访问令牌，网关会重新安排下次刷新。若继续使用原刷新令牌，则保留文件中的 `refreshTokenExpiresAt`
+
+内置平台均导出 `modelAccess`，重新导入时恢复。显式提供的 `settings.modelAccess` 覆盖文件中的政策。
 导入条目未提供 `modelAccess` 且 `settings` 未指定该字段时，新账号默认 `all`，已有账号保留原值；凭据刷新、重新授权和目录刷新均保留政策。
 sub2api 的 `credentials.model_mapping` 不转换为本项目的账号模型限制
 
@@ -2019,7 +2060,7 @@ OpenAI 首次授权省略 `authenticationKind` 或传 `oauth` 时使用 Codex OA
 - 模型目录来自 `GET https://api.openai.com/v1/models`，生成走 `POST https://api.openai.com/v1/responses`，上游使用 HTTP 流和 `store: false`。每轮发送完整上下文，不支持 `previous_response_id` 续接、后台生成或独立 Images、Search、Live 接口。模型与工具能力以 [OpenAI 预览限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations) 为准
 - 账号类型为 `siwc`，支持自动和手工刷新。刷新遵守上游最早刷新时间并保存替换后的刷新令牌。套餐用量与应用授权在 [ChatGPT 设置](https://chatgpt.com/settings/usage) 中管理，网关不查询 Codex 额度。删除本地账号不会撤销 ChatGPT 侧的授权
 - 可单独导出，也可与 OAuth、API Key 账号一起导出。通过「账号文件」导入可信的 CPR 文件，保留原注册和刷新计划。文件包含明文令牌，迁移时避免两端同时刷新同一份凭据
-- 文件条目用 `authentication_kind: "siwc"` 标识。`credentials` 保存 `client_id`、`installation_id`、`subject`、`access_token`、`refresh_token`、`scope` 和 `earliest_refresh_at`。`userId` 与 `subject` 必须一致，`accessTokenExpiresAt` 和 `nextRefreshAt` 记录有效期与下次刷新时间。导入时校验文件字段，不向上游换发令牌
+- [CPR 账号文件](#cpr-账号文件)中 `userId` 与 `credentials.subject` 必须一致。导入时校验注册与凭据字段，不换发令牌。下次刷新不早于 `earliestRefreshAt`，未保存的 `idToken` 为 `null`
 
 #### Antigravity OAuth
 
@@ -2029,30 +2070,7 @@ OAuth 服务端请求使用 HTTP/1.1。同一轮 token、userinfo 和 tokeninfo 
 
 Google 授权后，将浏览器中的完整 `http://localhost:8085/auth/callback?…` 地址粘贴回账号页。CPR 不监听此本机端口，浏览器提示无法连接时仍可复制地址。回调地址和 `state` 必须与当前流程匹配，不接受单独的授权码
 
-账号文件的 `data` 形态如下，敏感导出返回同一格式，并由 CPR 的 `documents` 信封包装：
-
-```json
-{
-  "provider": "antigravity",
-  "version": 1,
-  "accounts": [{
-    "label": "个人账号",
-    "email": "user@example.com",
-    "userId": "<google-user-id>",
-    "accessToken": "<access-token>",
-    "refreshToken": "<refresh-token>",
-    "accessTokenExpiresAt": "2026-11-25T13:00:00Z",
-    "scopes": ["<granted-scope>"],
-    "planType": "Google AI Pro",
-    "createdAt": "2026-11-20T12:00:00Z",
-    "updatedAt": "2026-11-25T12:00:00Z"
-  }]
-}
-```
-
-`accounts` 不能为空。OAuth 条目必须提供非空 `refreshToken`，API Key 条目见[账号导入格式](#账号能力导入与-oauth)。`label` 可省略或为空字符串，表示未设置本地名称，列表使用已验证的邮箱展示。重复凭据或重复 Google 账号拒绝导入
-
-其余字段记录导出时已保存的凭据和账号观测，未知值省略；`createdAt`、`updatedAt` 是本地账号时间，`accessTokenExpiresAt` 是当前 AT 的有效期。导出不触发上游刷新，已过期 AT 也按原值记录。导入使用 RT 换取新 AT 并重新验证 Google 身份与权限，套餐由上游重新发现，文件中的历史观测不覆盖验证结果。出站代理通过导入请求的 `outboundProxyId` 指定
+[CPR 账号文件](#cpr-账号文件)的 OAuth 条目必须提供非空 `credentials.refreshToken`。导入时用它换取新 AT，重新验证 Google 身份和权限，套餐由上游重新发现。重复凭据或重复 Google 账号会被拒绝。未设置 `label` 时使用已验证的邮箱展示
 
 Antigravity 的 `planType` 取自 `paidTier.id`，没有 `paidTier` 时使用 `currentTier.id`。所有档位的展示名均取自 Google 返回的 `paidTier.description`。缺少描述时，账号页显示“未知套餐”。刷新额度后会更新描述
 
@@ -2068,7 +2086,7 @@ OpenAI 授权码交换与令牌刷新请求的连接超时为 30 秒，单次上
 
 ### OpenAI 身份、额度与状态
 
-- OAuth 文件导入接受 camelCase 与 snake_case 的三个 token 字段，内部统一保存为
+- 第三方 OAuth 文件导入接受 camelCase 与 snake_case 的三个 token 字段，CPR 文件使用
   `accessToken`、`refreshToken`、`idToken`，不接受含义模糊的 `token`。
   仅有 refresh token 时先换取 access token
 - 普通 OAuth 的身份补全复用官方 `token_data.rs::parse_chatgpt_jwt_claims`：优先解析 `idToken`，缺失字段再由

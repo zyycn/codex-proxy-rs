@@ -1061,11 +1061,38 @@ mod actions {
     #[test]
     fn provider_export_document_should_serialize_but_never_debug_secret() {
         let secret = "provider-refresh-token-must-not-enter-debug";
-        let document = AccountExportData::new(json!({ "refresh_token": secret }));
+        use gateway_admin::model::provider_credentials::{
+            AccountExportBundle, ProviderDocument, ProviderExport,
+        };
+        use gateway_core::{account::OpaqueProviderData, routing::ProviderKind};
+        let export = |kind: &str, value: serde_json::Value| ProviderExport {
+            provider_kind: ProviderKind::new(kind).unwrap(),
+            account_ids: vec![ProviderAccountId::new("acct_1").unwrap()],
+            document: ProviderDocument::new(OpaqueProviderData::new(
+                value.as_object().unwrap().clone(),
+            )),
+        };
+        let accounts =
+            json!([{"authenticationKind":"oauth","credentials":{"refreshToken":secret}}]);
+        let custom = json!({"format":"opaque","accounts":[{"token":secret}]});
+        let bundle = AccountExportBundle {
+            exported_at: chrono::Utc::now(),
+            documents: vec![
+                export("openai", json!({"accounts":accounts})),
+                export("custom", custom.clone()),
+            ],
+        };
+        let document =
+            AccountExportData::from((bundle, gateway_api::TimePresenter::new(Default::default())));
         assert!(!format!("{document:?}").contains(secret));
+        let value = serde_json::to_value(document).unwrap();
+        assert_eq!(value["version"], 1);
+        assert!(value["fileName"].as_str().unwrap().ends_with(".json"));
         assert_eq!(
-            serde_json::to_value(document).expect("serialize export"),
-            json!({ "refresh_token": secret })
+            value["documents"],
+            json!([
+                {"provider":"openai","accounts":accounts},{"provider":"custom","document":custom}
+            ])
         );
     }
 }

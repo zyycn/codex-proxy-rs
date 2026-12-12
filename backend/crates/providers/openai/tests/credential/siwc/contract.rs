@@ -78,7 +78,7 @@ fn siwc_checks_signature_issuer_audience_nonce_and_time() {
 fn siwc_requires_direct_scope_and_replacement_refresh_token() {
     let now = Utc::now().timestamp();
     let response = json!({
-        "token_type":"Bearer","access_token":"opaque","refresh_token":"rotated",
+        "token_type":"Bearer","access_token":"opaque","refresh_token":"rotated","id_token":"issued-id",
         "expires_in":3600,"earliest_refresh_at":now+3570,
     });
     let grant = |value, scope| {
@@ -98,9 +98,14 @@ fn siwc_requires_direct_scope_and_replacement_refresh_token() {
         grant(json!({"scope":"chatgpt.tokens.use.direct"}), None),
         Err(Error::Rejected)
     ));
-    let scope = "offline_access chatgpt.tokens.use.direct";
-    let refreshed = grant(response.clone(), Some(scope.into())).unwrap();
+    let scope = vec![
+        "offline_access".to_owned(),
+        "chatgpt.tokens.use.direct".to_owned(),
+    ];
+    let refreshed = grant(response.clone(), Some(scope.clone())).unwrap();
     assert_eq!(refreshed.data.refresh_token, "rotated");
+    assert_eq!(refreshed.data.id_token.as_deref(), Some("issued-id"));
+    assert_eq!(refreshed.data.scopes, scope);
     assert_eq!(
         refreshed.next_refresh_at,
         Some(SystemTime::UNIX_EPOCH + Duration::from_secs((now + 3570) as u64))
@@ -111,13 +116,13 @@ fn siwc_requires_direct_scope_and_replacement_refresh_token() {
         .as_object_mut()
         .unwrap()
         .remove("earliest_refresh_at");
-    let unrestricted = grant(normal.clone(), Some(scope.into())).unwrap();
+    let unrestricted = grant(normal.clone(), Some(scope.clone())).unwrap();
     assert!(unrestricted.next_refresh_at.is_none());
     let instant = SystemTime::now();
     assert!(!super::grant::refresh_due(unrestricted.expires_at, instant));
     assert!(super::grant::refresh_due(instant, instant));
     normal["expires_in"] = json!(30);
-    let short = grant(normal, Some(scope.into())).unwrap();
+    let short = grant(normal, Some(scope.clone())).unwrap();
     assert_eq!(
         short
             .expires_at
@@ -128,12 +133,12 @@ fn siwc_requires_direct_scope_and_replacement_refresh_token() {
     let mut revoked = response.clone();
     revoked["scope"] = json!("offline_access");
     assert!(matches!(
-        grant(revoked, Some(scope.into())),
+        grant(revoked, Some(scope.clone())),
         Err(Error::SharingDisabled)
     ));
     let mut missing = response;
     missing["refresh_token"] = json!("");
-    assert!(grant(missing, Some(scope.into())).is_err());
+    assert!(grant(missing, Some(scope)).is_err());
 }
 
 #[test]

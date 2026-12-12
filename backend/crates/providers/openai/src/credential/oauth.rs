@@ -23,14 +23,14 @@ use url::Url;
 use uuid::Uuid;
 
 use super::admin::{
-    CodexCredentialAdmin, CodexCredentialAdminError, PreparedCodexCredentialRotation,
-    UnresolvedCodexOAuthCredential,
+    CodexCredentialAdmin, CodexCredentialAdminError, OAuthAuthorization,
+    PreparedCodexCredentialRotation, UnresolvedCodexOAuthCredential,
 };
 use super::codec::CodexCredentialCodec;
 use super::recovery_log::{CodexOAuthRecoveryOperation, record_oauth_recovery};
 use super::token_client::{
     AuthorizationCodeExchangeError, AuthorizationCodeExchanger, AuthorizationCodeGrant,
-    OFFICIAL_CODEX_OAUTH_CLIENT_ID, OFFICIAL_CODEX_REDIRECT_URI,
+    AuthorizationTokenSet, OFFICIAL_CODEX_OAUTH_CLIENT_ID, OFFICIAL_CODEX_REDIRECT_URI,
 };
 use super::types::{parse_access_token_expiration, parse_chatgpt_jwt_claims};
 use super::{CODEX_AUTHENTICATION_KIND_OAUTH, CodexCredentialData, SIWC, siwc};
@@ -599,7 +599,11 @@ impl CodexOAuthAdminService {
             };
             return Ok((pending.mutation, credential));
         }
-        let (mut secret, id_token) = self.exchange_pending(&pending, code, proxy).await?;
+        let AuthorizationTokenSet {
+            mut secret,
+            id_token,
+            scopes,
+        } = self.exchange_pending(&pending, code, proxy).await?;
         let mutation = pending.mutation.clone();
         let access_token_expires_at =
             parse_access_token_expiration(secret.access_token.expose_secret());
@@ -613,7 +617,11 @@ impl CodexOAuthAdminService {
                     .prepare_oauth_rotation(
                         current,
                         secret,
-                        Some(metadata),
+                        Some(OAuthAuthorization {
+                            metadata,
+                            client_id: self.oauth_client_id.clone(),
+                            scopes,
+                        }),
                         access_token_expires_at,
                         None,
                     )
@@ -626,7 +634,11 @@ impl CodexOAuthAdminService {
                 .prepare_unresolved_oauth(UnresolvedCodexOAuthCredential {
                     account_id,
                     name: pending.name,
-                    installation_id: pending.installation_id,
+                    registration: super::codec::OAuthRegistration {
+                        client_id: Some(self.oauth_client_id.clone()),
+                        scopes,
+                        ..super::codec::OAuthRegistration::new(pending.installation_id)
+                    },
                     secret,
                     metadata,
                     access_token_expires_at,
@@ -767,7 +779,7 @@ impl CodexOAuthAdminService {
         pending: &CodexPendingAuthorization,
         code: SecretString,
         proxy: Option<&gateway_core::account::OutboundProxy>,
-    ) -> Result<(super::types::CodexOAuthSecret, SecretString), CodexOAuthAdminError> {
+    ) -> Result<AuthorizationTokenSet, CodexOAuthAdminError> {
         let tokens = self
             .exchanger
             .exchange_with_proxy(
@@ -779,7 +791,7 @@ impl CodexOAuthAdminService {
             )
             .await
             .map_err(CodexOAuthAdminError::Exchange)?;
-        let secret = tokens.secret;
+        let secret = &tokens.secret;
         record_oauth_recovery(
             CodexOAuthRecoveryOperation::AuthorizationCode,
             pending
@@ -791,7 +803,7 @@ impl CodexOAuthAdminService {
                 .as_ref()
                 .map(ExposeSecret::expose_secret),
         );
-        Ok((secret, tokens.id_token))
+        Ok(tokens)
     }
 }
 

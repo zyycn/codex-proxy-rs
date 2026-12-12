@@ -493,27 +493,19 @@ impl ProviderAdmin for XaiAdminProvider {
                 credentials,
             });
         }
-        if document
-            .get("accounts")
-            .and_then(Value::as_array)
-            .is_some_and(|entries| {
-                entries.iter().any(|entry| {
-                    entry.get("authentication_kind").and_then(Value::as_str)
-                        == Some(crate::credential::XAI_AUTHENTICATION_KIND_API_KEY)
-                })
-            })
-        {
-            super::api_key::validate_bundle(&document)?;
-        }
+        let standalone = document.len() == 1;
         if let Some(Value::Array(entries)) = document.get_mut("accounts") {
             if entries.len() > 200 {
                 return Err(provider_error(ProviderAdminErrorKind::Invalid));
             }
             let mut oauth_entries = Vec::new();
             for entry in std::mem::take(entries) {
-                if entry.get("authentication_kind").and_then(Value::as_str)
+                if entry.get("authenticationKind").and_then(Value::as_str)
                     == Some(crate::credential::XAI_AUTHENTICATION_KIND_API_KEY)
                 {
+                    if !standalone {
+                        return Err(provider_error(ProviderAdminErrorKind::Invalid));
+                    }
                     credentials.push(super::api_key::prepare_import(
                         entry,
                         command.default_outbound_proxy.as_ref(),
@@ -598,7 +590,7 @@ impl ProviderAdmin for XaiAdminProvider {
                     tracing::warn!(
                         target: "xai_admin",
                         account = account.name.as_str(),
-                        "已验证条目本地入册失败，已跳过；其 refresh token 已被轮换，需重新授权该账号"
+                        "已验证条目本地入册失败，已跳过，刷新令牌可能已轮换"
                     );
                     first_failure.get_or_insert_with(|| map_repository_error(error));
                     continue;
@@ -615,7 +607,7 @@ impl ProviderAdmin for XaiAdminProvider {
                     tracing::warn!(
                         target: "xai_admin",
                         account = account.name.as_str(),
-                        "已验证条目序列化失败，已跳过；其 refresh token 已被轮换，需重新授权该账号"
+                        "已验证条目序列化失败，已跳过，刷新令牌可能已轮换"
                     );
                     first_failure.get_or_insert(error);
                 }
@@ -926,7 +918,7 @@ impl ProviderAdmin for XaiAdminProvider {
             loaded.push(current);
         }
         let document = GrokCredentialAdmin
-            .export_oauth_bundle(&loaded, Utc::now())
+            .export_accounts(&loaded)
             .map_err(map_repository_error)?
             .into_value();
         let Value::Object(document) = document else {

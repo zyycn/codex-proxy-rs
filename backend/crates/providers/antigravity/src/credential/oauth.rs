@@ -1,5 +1,6 @@
 //! Provider 的 OAuth 客户端、PKCE 及 Google 身份校验
 
+use gateway_admin::model::credential_file::CREDENTIAL_SCHEMA_VERSION;
 use std::{fmt, time::Duration};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -128,12 +129,23 @@ struct TokenInfo {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Material {
+    #[serde(deserialize_with = "credential_version")]
+    pub(super) schema_version: u32,
     pub(super) registration: String,
     pub(super) subject: String,
     pub(crate) access_token: String,
     pub(super) refresh_token: String,
     pub(super) scopes: Vec<String>,
+}
+
+fn credential_version<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    let version = u32::deserialize(deserializer)?;
+    if version != CREDENTIAL_SCHEMA_VERSION {
+        return Err(serde::de::Error::custom("unsupported credential version"));
+    }
+    Ok(version)
 }
 
 pub(super) struct VerifiedGrant {
@@ -466,6 +478,7 @@ impl GoogleOAuth {
             email,
             expires_at: Utc::now() + chrono::Duration::seconds(i64::from(token.expires_in)),
             material: Material {
+                schema_version: CREDENTIAL_SCHEMA_VERSION,
                 registration: self.registration(),
                 subject,
                 access_token: token.access_token,
