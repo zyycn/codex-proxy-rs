@@ -4,6 +4,58 @@ use super::*;
 use gateway_core::engine::policy::{AccountPolicyError, AccountScheduleOwnership};
 
 #[tokio::test]
+async fn undecodable_schedule_response_fails_only_the_current_call() {
+    let starts = tempfile::NamedTempFile::new().unwrap();
+    let (cache, runtime) = setup(vec![InstanceFixture {
+        id: "scheduler",
+        // 夹具优先选择第二个候选，只有一个候选时返回无法解码的决定
+        configuration: serde_json::json!({
+            "startup_marker": starts.path(),
+            "schedule_pick_index": 1,
+            "schedule_decision": {"decision": "invalid"},
+        }),
+        bindings: vec![binding(
+            SCHEDULER_CONTRIBUTION,
+            "scheduling",
+            0,
+            PluginFailurePolicy::Reject,
+        )],
+    }])
+    .await;
+    let generation = prepare(&runtime).await;
+    let candidates = [candidate("acct_a", 100), candidate("acct_b", 100)];
+    let provider = ProviderKind::new("example").unwrap();
+    let first = policy_context(&runtime, generation.clone(), "req_invalid")
+        .select_account(
+            NonZeroU32::MIN,
+            &provider,
+            None,
+            &candidates[..1],
+            &mut selection_context(),
+            Default::default(),
+        )
+        .await;
+    assert!(matches!(first, Err(AccountPolicyError::Fault)));
+
+    let next = policy_context(&runtime, generation.clone(), "req_valid")
+        .select_account(
+            NonZeroU32::MIN,
+            &provider,
+            None,
+            &candidates,
+            &mut selection_context(),
+            Default::default(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.candidate().account.id().as_str(), "acct_b");
+    assert_eq!(marker_lines(starts.path(), 1).await.len(), 1);
+    drop(generation);
+    super::super::wait_until_empty(cache.path()).await;
+}
+
+#[tokio::test]
 async fn scheduler_filter_contract_covers_busy_candidates_and_rejects_out_of_scope_ids() {
     for (decision, expected) in [
         (
