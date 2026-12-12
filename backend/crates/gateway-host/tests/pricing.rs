@@ -107,6 +107,7 @@ fn source_distinguishes_equal_audio_input_prices_from_separate_rates() {
         (json!(8.0), Some(json!(16)), false),
         (json!(9), None, true),
         (json!(8), Some(json!(17)), true),
+        (json!(8), Some(json!(null)), true),
         (json!("invalid"), None, true),
     ] {
         let mut cost = json!({
