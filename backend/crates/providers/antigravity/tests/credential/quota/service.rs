@@ -516,6 +516,98 @@ async fn background_refresh_requires_new_generation_and_an_aged_snapshot() {
     assert_eq!(queries().await, 3);
 }
 
+async fn gemini_reset(server: &MockServer, remaining: Option<f64>, ago: u64) {
+    let reset = chrono::DateTime::<chrono::Utc>::from(SystemTime::now() - Duration::from_secs(ago));
+    let summary = json!({"groups":[
+        {"displayName":"Gemini","description":"Models within this group: Gemini Neon","buckets":[
+            {"bucketId":"g-5h","displayName":"5h","window":"5h","remainingFraction":remaining,"resetTime":reset}
+        ]},
+        {"displayName":"Claude","description":"Models within this group: Claude","buckets":[
+            {"bucketId":"c-weekly","displayName":"weekly","window":"weekly","remainingFraction":0.8,"resetTime":"2099-01-01T00:00:00Z"}
+        ]}
+    ]});
+    Mock::given(path("/v1internal:retrieveUserQuotaSummary"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(summary))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn used_group_windows_refresh_after_reset_without_generation() {
+    use std::sync::atomic::Ordering;
+
+    let server = MockServer::start().await;
+    two_groups(&server, Duration::ZERO).await;
+    let f = Fixture::new(&server.uri());
+    let account = f.store.primary();
+    let current = account.loaded.lock().unwrap().account.clone();
+    let last_observed = || account.quota.lock().unwrap().as_ref().unwrap().observed_at;
+    let cancel = CancellationToken::new();
+    for (remaining, ago, due) in [
+        (Some(0.0), 30, false),
+        (Some(0.0), 180, true),
+        (Some(0.5), 180, true),
+        (Some(1.0), 180, false),
+        (None, 180, false),
+    ] {
+        gemini_reset(&server, remaining, ago).await;
+        f.quota.refresh(current.id()).await.unwrap();
+        // 刚查过的上游即使仍返回旧窗口，也不立即重复查询
+        let fresh = last_observed();
+        f.quota.reconcile(&cancel).await.unwrap();
+        assert_eq!(last_observed(), fresh);
+        // 模拟重置前已保存的快照，其他额度组可用，之后没有生成请求
+        let observed = fresh - Duration::from_secs(900);
+        {
+            let mut quota = account.quota.lock().unwrap();
+            let snapshot = quota.as_mut().unwrap();
+            assert!(!snapshot.state.is_exhausted());
+            snapshot.observed_at = observed;
+        }
+        f.store.background_refresh.store(false, Ordering::SeqCst);
+        f.quota.reconcile(&cancel).await.unwrap();
+        assert_eq!(last_observed(), observed);
+        f.store.background_refresh.store(true, Ordering::SeqCst);
+        f.quota.reconcile(&cancel).await.unwrap();
+        let after = last_observed();
+        assert_eq!(after > observed, due);
+        if due {
+            let quota = f.quota.read(current.id()).await.unwrap();
+            assert!((quota.windows[0].used_percent.unwrap() - 20.0).abs() < 0.01);
+        }
+        f.quota.reconcile(&cancel).await.unwrap();
+        assert_eq!(last_observed(), after);
+    }
+}
+
+#[tokio::test]
+async fn failed_window_refresh_preserves_quota_and_defers_retry() {
+    let server = MockServer::start().await;
+    two_groups(&server, Duration::ZERO).await;
+    gemini_reset(&server, Some(0.0), 180).await;
+    let f = Fixture::new(&server.uri());
+    let account = f.store.primary();
+    let cancel = CancellationToken::new();
+    f.quota.reconcile(&cancel).await.unwrap();
+    let observed = SystemTime::now() - Duration::from_secs(900);
+    account.quota.lock().unwrap().as_mut().unwrap().observed_at = observed;
+    Mock::given(path("/v1internal:retrieveUserQuotaSummary"))
+        .respond_with(ResponseTemplate::new(503))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    assert!(f.quota.reconcile(&cancel).await.is_err());
+    let requests = server.received_requests().await.unwrap().len();
+    f.quota.reconcile(&cancel).await.unwrap();
+    assert_eq!(server.received_requests().await.unwrap().len(), requests);
+    assert_eq!(
+        account.quota.lock().unwrap().as_ref().unwrap().observed_at,
+        observed
+    );
+}
+
 #[tokio::test]
 async fn exhausted_quota_is_rechecked_when_due_even_without_generation() {
     use gateway_core::account::QuotaEvidence;

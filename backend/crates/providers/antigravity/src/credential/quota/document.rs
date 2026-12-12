@@ -117,6 +117,22 @@ impl ModelQuota {
 }
 
 impl Document {
+    pub(super) fn next_window_refresh(&self, version: SystemTime) -> Option<SystemTime> {
+        // 给上游留出重置传播时间，拒绝记录合并不代表重新查询过额度
+        const RESET_GRACE: Duration = Duration::from_secs(120);
+        let sampled = self.sampled_at(version);
+        self.summary
+            .groups
+            .iter()
+            .flat_map(|group| &group.buckets)
+            .filter(|bucket| bucket.quota.remaining().is_some_and(|v| v < 1.0))
+            .filter_map(|bucket| {
+                SystemTime::from(bucket.quota.reset_time?).checked_add(RESET_GRACE)
+            })
+            .filter(|due| *due > sampled)
+            .min()
+    }
+
     pub(super) fn from_upstream(
         info: AccountInfo,
         catalog: &Catalog,
