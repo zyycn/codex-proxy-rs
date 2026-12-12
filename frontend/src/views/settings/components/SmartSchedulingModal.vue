@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import type { SmartSchedulingConfig } from '@/api'
-import { ZButton, ZDialog, ZForm, ZFormItem, ZIconButton, ZInput, ZPopover } from '@codex-proxy/ui'
-import { CircleHelp } from '@lucide/vue'
-
+import { ZButton, ZDialog, ZForm, ZFormItem, ZInput } from '@codex-proxy/ui'
 import { computed, reactive, ref, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import HelpPopover from '@/components/HelpPopover.vue'
 import { schedulingWeightRule } from '../utils/scheduling'
 import ResetWindowWeightsFields from './ResetWindowWeightsFields.vue'
 
@@ -134,16 +133,7 @@ async function confirm() {
         <div class="grid gap-4" :class="group.id === 'runtime' ? 'sm:grid-cols-3' : 'sm:grid-cols-2'">
           <ZFormItem v-for="field in group.fields" :key="field.key" :label="field.label" :prop="field.key" :rules="weightRule">
             <template #label-extra>
-              <ZPopover class="-my-1" trigger="hover-click" placement="top-start">
-                <template #reference="{ open: helpOpen }">
-                  <ZIconButton variant="link" :aria-label="t('settings.scheduling.about', { label: field.label })" :aria-expanded="helpOpen" class="size-6!">
-                    <CircleHelp class="size-3.5" />
-                  </ZIconButton>
-                </template>
-                <p class="m-0 max-w-64 px-3 py-2 text-z-sm leading-relaxed">
-                  {{ field.help }}
-                </p>
-              </ZPopover>
+              <HelpPopover icon="question" :label="t('common.form.fieldHelp', { label: field.label })" :content="field.help" />
             </template>
             <ZInput v-model="draft[field.key]" :validate-event="submitted" type="number" min="0" max="10" step="0.1" :placeholder="t('settings.scheduling.zeroWeightHelp')" :aria-label="field.label" />
           </ZFormItem>

@@ -226,7 +226,6 @@
       },
       "enterValueFromToUpToOne": "請輸入 0～10 的數值，最多一位小數",
       "description": "調整賬號選擇偏好",
-      "about": "{label}說明",
       "zeroWeightHelp": "0 表示不參與評分",
       "weightsRequired": "至少一項係數需要大於 0"
     },
@@ -822,8 +821,8 @@
       "description": "按所選視窗的重置時間和係數排序",
       "windowHelp": "係數決定各視窗的相對占比，0 表示忽略該視窗，全部為 0 時按最近的有效重置時間排序",
       "tolerance": "重設時間容差",
-      "toleranceHelp": "從最早的重設時間（含預定用卡）起，容差內優先選擇負載低、剩餘額度比例高的帳號。設為 0 時不分流",
-      "multipleWindows": "多個視窗同時加權時只按綜合分數排序。容差會保留，但不參與調度",
+      "toleranceHelp": "從最早重設時間（含預定用卡）起算，容差內優先選擇負載低、剩餘額度比例高的帳號\n設為 0 時不分流",
+      "multipleWindows": "多個視窗加權時按綜合分數排序，容差會保留但不生效",
       "invalidTolerance": "請輸入 0 到 1440 之間的整數"
     },
     "requestOptions": {

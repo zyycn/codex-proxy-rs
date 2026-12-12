@@ -4,6 +4,7 @@ import type { QuotaResetConfig, ResetWindowWeights } from '@/api'
 import { ZButton, ZDialog, ZForm, ZFormItem, ZInput } from '@codex-proxy/ui'
 import { computed, ref, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import HelpPopover from '@/components/HelpPopover.vue'
 import { settingsLimits } from '../constants'
 import ResetWindowWeightsFields from './ResetWindowWeightsFields.vue'
 
@@ -64,9 +65,17 @@ async function confirm() {
       <ZFormItem
         prop="toleranceMinutes"
         :label="t('settings.resetPriority.tolerance')"
-        :description="multipleWindows ? t('settings.resetPriority.multipleWindows') : t('settings.resetPriority.toleranceHelp')"
+        :description="multipleWindows ? t('settings.resetPriority.multipleWindows') : undefined"
         :rules="toleranceRule"
       >
+        <template #label-extra>
+          <HelpPopover
+            icon="question"
+            placement="top"
+            :label="t('common.form.fieldHelp', { label: t('settings.resetPriority.tolerance') })"
+            :content="t('settings.resetPriority.toleranceHelp')"
+          />
+        </template>
         <ZInput v-model="toleranceMinutes" type="number" v-bind="settingsLimits.quotaResetToleranceMinutes" step="1" :aria-label="t('settings.resetPriority.tolerance')" :validate-event="submitted">
           <template #suffix>
             {{ t('settings.units.minutes') }}
