@@ -101,13 +101,11 @@ fn adapted_codex_model_json(profile: &PublicModelProfile, index: usize) -> Value
     let reasoning_summary = presentation.reasoning_summary();
     let context_window = presentation.context_window_tokens();
     let max_context_window = presentation.max_context_window_tokens();
-    let mut input_modalities = vec!["text"];
-    if presentation.image_input() {
-        input_modalities.push("image");
-    }
-    if presentation.audio_input() {
-        input_modalities.push("audio");
-    }
+    let input_modalities = if presentation.image_input() {
+        vec!["text", "image"]
+    } else {
+        vec!["text"]
+    };
     let additional_speed_tiers = presentation
         .service_tiers()
         .iter()

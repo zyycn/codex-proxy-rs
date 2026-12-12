@@ -49,7 +49,6 @@ pub struct CodexCatalogCapabilities {
     parallel_tool_calls: CodexCatalogCapabilityEvidence,
     text_input: CodexCatalogCapabilityEvidence,
     image_input: CodexCatalogCapabilityEvidence,
-    audio_input: CodexCatalogCapabilityEvidence,
     image_detail_original: CodexCatalogCapabilityEvidence,
     web_search: CodexCatalogCapabilityEvidence,
     verbosity: CodexCatalogCapabilityEvidence,
@@ -79,12 +78,6 @@ impl CodexCatalogCapabilities {
     #[must_use]
     pub const fn text_input(&self) -> CodexCatalogCapabilityEvidence {
         self.text_input
-    }
-
-    /// 返回音频输入支持证据
-    #[must_use]
-    pub const fn audio_input(&self) -> CodexCatalogCapabilityEvidence {
-        self.audio_input
     }
 
     /// 返回图片输入支持证据
@@ -369,7 +362,6 @@ struct CodexReasoningEffortWire {
 enum CodexInputModalityWire {
     Text,
     Image,
-    Audio,
     #[serde(other)]
     Unknown,
 }
@@ -485,7 +477,7 @@ fn normalize_model(
     }
 
     let (reasoning, reasoning_efforts) = reasoning_evidence(wire.supported_reasoning_levels)?;
-    let (text_input, image_input, audio_input) = modality_evidence(wire.input_modalities)?;
+    let (text_input, image_input) = modality_evidence(wire.input_modalities)?;
     let image_detail_original =
         CodexCatalogCapabilityEvidence::from_wire(wire.supports_image_detail_original);
     if image_input == CodexCatalogCapabilityEvidence::DeclaredUnsupported
@@ -508,7 +500,6 @@ fn normalize_model(
             ),
             text_input,
             image_input,
-            audio_input,
             image_detail_original,
             web_search: CodexCatalogCapabilityEvidence::from_wire(wire.supports_search_tool),
             verbosity: CodexCatalogCapabilityEvidence::from_wire(wire.support_verbosity),
@@ -566,7 +557,6 @@ fn modality_evidence(
     (
         CodexCatalogCapabilityEvidence,
         CodexCatalogCapabilityEvidence,
-        CodexCatalogCapabilityEvidence,
     ),
     CodexModelCatalogError,
 > {
@@ -574,12 +564,10 @@ fn modality_evidence(
         return Ok((
             CodexCatalogCapabilityEvidence::Unknown,
             CodexCatalogCapabilityEvidence::Unknown,
-            CodexCatalogCapabilityEvidence::Unknown,
         ));
     };
     let mut has_text = false;
     let mut has_image = false;
-    let mut has_audio = false;
     let mut has_unknown = false;
     for value in values {
         match value {
@@ -589,10 +577,6 @@ fn modality_evidence(
             CodexInputModalityWire::Image if has_image => {
                 return Err(CodexModelCatalogError::InvalidCapabilities);
             }
-            CodexInputModalityWire::Audio if has_audio => {
-                return Err(CodexModelCatalogError::InvalidCapabilities);
-            }
-            CodexInputModalityWire::Audio => has_audio = true,
             CodexInputModalityWire::Text => has_text = true,
             CodexInputModalityWire::Image => has_image = true,
             CodexInputModalityWire::Unknown => has_unknown = true,
@@ -601,7 +585,6 @@ fn modality_evidence(
     Ok((
         modality_presence(has_text, has_unknown),
         modality_presence(has_image, has_unknown),
-        modality_presence(has_audio, has_unknown),
     ))
 }
 
