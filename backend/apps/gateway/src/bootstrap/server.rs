@@ -1,7 +1,5 @@
 //! 服务模式完成全部组装后交给 Host 监听，并在停止监听与 Worker 收尾后关闭插件
 
-use gateway_host::ConfigError;
-
 use super::{
     BootstrapError, GatewayConfig,
     plugins::{ManagementPorts, or_shutdown, prepare_plugins, service_middleware},
@@ -17,11 +15,14 @@ pub async fn run() -> Result<(), BootstrapError> {
         host,
         mut store,
         timezone,
-        plugin_cache,
-        version,
+        plugin_config,
         plugin_http,
     } = environment;
-    let plugin_runtime = prepare_plugins(&store, plugin_cache, &version, plugin_http.clone())?;
+    let plugin_inspector = std::sync::Arc::new(gateway_plugin_runtime::PackageInspector::new(
+        plugin_config.package_limits,
+        plugin_config.host_version.clone(),
+    ));
+    let plugin_runtime = prepare_plugins(&store, plugin_config, plugin_http.clone());
     let core = gateway_core::prepare(
         store.core_ports(),
         providers.core,
@@ -54,17 +55,6 @@ pub async fn run() -> Result<(), BootstrapError> {
         plugin_runtime.bind_model_ports(&nested_models, &affinity_lookup)
     );
     host.report_startup_ready("Core");
-    let host_version = or_shutdown!(
-        plugin_runtime,
-        version
-            .trim_start_matches('v')
-            .parse()
-            .map_err(|_| ConfigError::InvalidField("host.version"))
-    );
-    let plugin_inspector = std::sync::Arc::new(gateway_plugin_runtime::PackageInspector::new(
-        gateway_plugin_runtime::PackageLimits::default(),
-        host_version,
-    ));
     let plugin_distribution = std::sync::Arc::new(or_shutdown!(
         plugin_runtime,
         gateway_host::plugin_distribution::HttpPluginDistribution::new(plugin_http)

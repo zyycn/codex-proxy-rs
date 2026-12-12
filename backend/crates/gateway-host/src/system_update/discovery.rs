@@ -233,7 +233,8 @@ fn candidate(
     channel: Channel,
     index: &Yaml,
 ) -> Result<(SystemUpdateDetail, Version), OperationError> {
-    let current = Version::parse(config.version.trim_start_matches('v'))
+    let current = config
+        .running_version()
         .map_err(|_| conflict("当前版本号无效"))?;
     let target = published_version(index, &current, channel)?;
     let mut detail = base_update_detail(config, channel, None, None);

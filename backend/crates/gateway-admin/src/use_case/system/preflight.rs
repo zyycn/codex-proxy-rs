@@ -19,7 +19,17 @@ use crate::{
     },
 };
 
-use super::super::plugins::official::{update_compatibility, validate_update_release};
+use super::super::plugins::official::{SealedReleaseManifest, validate_update_release};
+
+fn validated_release(
+    candidate: &SystemUpdateCandidate,
+) -> Result<(semver::Version, SealedReleaseManifest), SystemOperationError> {
+    let target = candidate.target_version.trim_start_matches('v');
+    let version = semver::Version::parse(target).map_err(|_| invalid("目标网关版本不合法"))?;
+    let manifest = validate_update_release(&candidate.release_manifest, target)
+        .map_err(|_| invalid("目标发行清单不合法或版本不匹配"))?;
+    Ok((version, manifest))
+}
 
 /// 只读取启用实例及其固定包体，检查目标宿主合同；不准备或执行插件
 pub(crate) struct PluginSystemUpdatePreflight {
@@ -42,24 +52,14 @@ impl SystemUpdatePreflight for PluginSystemUpdatePreflight {
         &self,
         candidate: SystemUpdateCandidate,
     ) -> Result<Revision, SystemOperationError> {
-        let target_version = candidate.target_version.trim_start_matches('v');
-        semver::Version::parse(target_version).map_err(|_| invalid("目标网关版本不合法"))?;
         // 下载阶段只校验发行身份；插件兼容性在用户点击重启时检查并确认
-        validate_update_release(candidate.release_manifest.as_ref(), target_version)
-            .map_err(|_| invalid("目标发行清单不合法或版本不匹配"))?;
+        validated_release(&candidate)?;
         Ok(self
             .store
             .load_instances()
             .await
             .map_err(map_store_error)?
             .config_revision)
-    }
-
-    async fn validate_rollback(
-        &self,
-        candidate: SystemUpdateCandidate,
-    ) -> Result<Revision, SystemOperationError> {
-        self.validate(candidate).await
     }
 
     async fn confirm_revision(&self, expected: Revision) -> Result<(), SystemOperationError> {
@@ -123,26 +123,12 @@ impl PluginSystemUpdatePreflight {
             config_revision: snapshot.config_revision.get(),
             incompatible_plugins: Vec::new(),
         };
+        // 未知目标合同不能证明兼容，列出风险供确认，不改写插件启用配置
         let target = candidate
             .as_ref()
-            .map(|item| semver::Version::parse(item.target_version.trim_start_matches('v')))
-            .transpose()
-            .map_err(|_| invalid("目标网关版本不合法"))?;
-        if let Some(candidate) = &candidate {
-            validate_update_release(
-                &candidate.release_manifest,
-                candidate.target_version.trim_start_matches('v'),
-            )
-            .map_err(|_| invalid("目标发行清单不合法或版本不匹配"))?;
-        }
-        // 未知目标合同不能证明兼容，列出风险供确认，不改写插件启用配置
-        let host = candidate.as_ref().and_then(|item| {
-            update_compatibility(
-                &item.release_manifest,
-                item.target_version.trim_start_matches('v'),
-            )
-            .ok()
-        });
+            .map(validated_release)
+            .transpose()?
+            .map(|(version, manifest)| (version, manifest.into_host_compatibility().ok()));
         let mut inspected: BTreeMap<String, Option<String>> = BTreeMap::new();
         for instance in snapshot.instances.iter().filter(|item| item.enabled) {
             let reason = if let Some(reason) = inspected.get(&instance.artifact_sha256) {
@@ -153,9 +139,9 @@ impl PluginSystemUpdatePreflight {
                     .load_artifact(&instance.artifact_sha256)
                     .await
                     .map_err(map_store_error)?;
-                let reason = if let Some(target) = &target {
+                let reason = if let Some((target, host)) = &target {
                     match (
-                        &host,
+                        host,
                         self.inspector
                             .compatibility(artifact.archive, instance.artifact_sha256.clone())
                             .await,

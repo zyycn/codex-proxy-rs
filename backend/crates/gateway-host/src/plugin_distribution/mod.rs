@@ -16,6 +16,7 @@ use gateway_admin::{
                 DownloadedPlugin, GithubReleaseQuery, PluginDistributionEgress, PluginRelease,
                 RemotePluginLocation, SourceCredential,
             },
+            valid_artifact_sha256,
         },
     },
     ports::plugins::PluginDistribution,
@@ -189,11 +190,7 @@ fn source_error() -> AdminError {
 }
 
 fn validate_digest(value: &str) -> Result<(), AdminError> {
-    if value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
+    if valid_artifact_sha256(value) {
         Ok(())
     } else {
         Err(AdminError::invalid("需要小写十六进制 SHA-256 摘要"))

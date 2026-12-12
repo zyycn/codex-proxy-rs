@@ -121,6 +121,15 @@ fn valid_identifier(value: &str) -> bool {
         })
 }
 
+/// 下载、制品接受和实例引用使用同一份小写十六进制摘要
+#[must_use]
+pub fn valid_artifact_sha256(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+}
+
 pub(crate) fn valid_plugin_id(value: &str) -> bool {
     if value.len() > 64 {
         return false;

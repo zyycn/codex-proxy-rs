@@ -43,10 +43,9 @@ async fn help(
 ) -> Result<gateway_plugin_runtime::PluginCommandOutput, BootstrapError> {
     let runtime = prepare_plugins(
         &environment.store,
-        environment.plugin_cache,
-        &environment.version,
+        environment.plugin_config,
         environment.plugin_http,
-    )?;
+    );
     let commands = or_shutdown!(runtime, runtime.prepare_command_line().await);
     let stdout = commands.help(command.instance_id.as_deref(), command.name.as_deref());
     commands.shutdown().await;
@@ -68,12 +67,10 @@ async fn execute(
         host,
         mut store,
         timezone,
-        plugin_cache,
-        version,
+        plugin_config,
         plugin_http,
-        ..
     } = environment;
-    let plugin_runtime = prepare_plugins(&store, plugin_cache, &version, plugin_http)?;
+    let plugin_runtime = prepare_plugins(&store, plugin_config, plugin_http);
     let instance_id = or_shutdown!(
         plugin_runtime,
         command

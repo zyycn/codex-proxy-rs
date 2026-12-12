@@ -382,6 +382,7 @@ async fn system_update_rejects_revision_changes() {
 #[tokio::test]
 async fn system_update_accepts_new_plugin_contracts_for_empty_disabled_and_enabled_plugins() {
     for instances in [vec![], vec![instance(false)], vec![instance(true)]] {
+        let enabled = instances.iter().filter(|instance| instance.enabled).count();
         let mut fixture = Fixture::new(requirements("^1.0", "executor"), &[7]);
         Arc::get_mut(&mut fixture)
             .expect("exclusive fixture")
@@ -402,6 +403,12 @@ async fn system_update_accepts_new_plugin_contracts_for_empty_disabled_and_enabl
             .perform_update(Some("1.2.0".into()), None)
             .await
             .expect("plugin confirmation is deferred until restart");
+        let plan = services.system().restart_plan().await.unwrap();
+        assert_eq!(plan.incompatible_plugins.len(), enabled);
+        if enabled > 0 {
+            assert!(services.system().restart(None).await.is_err());
+            services.system().restart(Some(plan)).await.unwrap();
+        }
     }
 }
 
@@ -433,6 +440,7 @@ async fn system_update_keeps_release_identity_validation_without_plugins() {
                 .is_err(),
             "{field}"
         );
+        assert!(services.system().restart_plan().await.is_err(), "{field}");
     }
 }
 
@@ -500,13 +508,6 @@ fn candidate(capability: &str) -> SystemUpdateCandidate {
     }
 }
 
-fn context() -> MutationContext {
-    MutationContext {
-        actor: gateway_admin::model::MutationActor::AdminApiKey,
-        request_id: "restart-test".into(),
-    }
-}
-
 #[tokio::test]
 async fn incompatible_restart_requires_exact_confirmation_and_preserves_enabled_plugins() {
     let fixture = Fixture::new(requirements("^1.0", "executor"), &[7]);
@@ -524,7 +525,7 @@ async fn incompatible_restart_requires_exact_confirmation_and_preserves_enabled_
         fixture.disabled.lock().unwrap().is_empty(),
         "检查及取消不能停用插件"
     );
-    assert!(services.system().restart(None, &context()).await.is_err());
+    assert!(services.system().restart(None).await.is_err());
     for altered in 0..3 {
         let mut changed = plan.clone();
         match altered {
@@ -532,20 +533,10 @@ async fn incompatible_restart_requires_exact_confirmation_and_preserves_enabled_
             1 => changed.release_manifest_sha256 = Some("b".repeat(64)),
             _ => changed.incompatible_plugins.clear(),
         }
-        assert!(
-            services
-                .system()
-                .restart(Some(changed), &context())
-                .await
-                .is_err()
-        );
+        assert!(services.system().restart(Some(changed)).await.is_err());
         assert!(fixture.disabled.lock().unwrap().is_empty());
     }
-    services
-        .system()
-        .restart(Some(plan), &context())
-        .await
-        .unwrap();
+    services.system().restart(Some(plan)).await.unwrap();
     assert!(fixture.disabled.lock().unwrap().is_empty());
     assert_eq!(fixture.next_revision().get(), 7);
     assert_eq!(
@@ -579,7 +570,7 @@ async fn compatible_restart_does_not_change_plugin_configuration() {
             .incompatible_plugins
             .is_empty()
     );
-    services.system().restart(None, &context()).await.unwrap();
+    services.system().restart(None).await.unwrap();
     assert!(fixture.disabled.lock().unwrap().is_empty());
     assert_eq!(fixture.next_revision().get(), 7);
 }
@@ -595,12 +586,6 @@ async fn changed_configuration_after_restart_check_requires_a_new_confirmation()
         .build()
         .await;
     let plan = services.system().restart_plan().await.unwrap();
-    assert!(
-        services
-            .system()
-            .restart(Some(plan), &context())
-            .await
-            .is_err()
-    );
+    assert!(services.system().restart(Some(plan)).await.is_err());
     assert!(fixture.disabled.lock().unwrap().is_empty());
 }

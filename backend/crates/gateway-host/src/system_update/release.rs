@@ -72,13 +72,13 @@ impl GitHubRelease {
     }
 }
 
-pub(crate) fn confirmed_target(target: Option<String>) -> Result<String, OperationError> {
-    let target = target.ok_or_else(|| conflict("请先确认目标版本"))?;
-    let target = normalize_version(&target);
-    if target.is_empty() || semver::Version::parse(&target).is_err() {
-        return Err(invalid("目标版本号格式无效"));
-    }
-    Ok(target)
+pub(super) fn confirmed_target(target: Option<&str>) -> Result<semver::Version, OperationError> {
+    let target = target
+        .map(str::trim)
+        .filter(|version| !version.is_empty())
+        .ok_or_else(|| conflict("请先确认目标版本"))?;
+    semver::Version::parse(target.trim_start_matches('v'))
+        .map_err(|_| invalid("目标版本号格式无效"))
 }
 
 /// 校验 GitHub Release 资产 URL 及其重定向目标是否位于受信任边界内
@@ -162,10 +162,6 @@ pub(crate) fn validate_api_base(raw: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn normalize_version(version: &str) -> String {
-    version.trim().trim_start_matches('v').to_owned()
-}
-
 pub(super) fn channel_for_version(version: &semver::Version) -> Option<UpdateChannel> {
     if version.pre.is_empty() {
         return Some(UpdateChannel::Stable);
@@ -182,11 +178,6 @@ pub(super) fn channel_for_version(version: &semver::Version) -> Option<UpdateCha
         "exp" => Some(UpdateChannel::Experimental),
         _ => None,
     }
-}
-
-pub(crate) fn version_channel(version: &str) -> Option<UpdateChannel> {
-    let version = semver::Version::parse(&normalize_version(version)).ok()?;
-    channel_for_version(&version)
 }
 
 /// 检查更新与执行更新共用同一规则；构建元数据不构成更新
@@ -225,16 +216,15 @@ pub(super) fn channel_accepts(selected: UpdateChannel, target_channel: UpdateCha
     )
 }
 
-pub(crate) fn validate_update_target(
-    current: &str,
-    target: &str,
+pub(super) fn validate_update_target(
+    config: &SystemUpdateConfig,
+    target: &semver::Version,
     channel: UpdateChannel,
 ) -> Result<(), OperationError> {
-    let current = semver::Version::parse(&normalize_version(current))
+    let current = config
+        .running_version()
         .map_err(|_| conflict("当前版本格式无效"))?;
-    let target = semver::Version::parse(&normalize_version(target))
-        .map_err(|_| invalid("目标版本号格式无效"))?;
-    if !update_target_allowed(&current, &target, channel) {
+    if !update_target_allowed(&current, target, channel) {
         return Err(conflict(
             "所选通道不允许此目标，或目标涉及跨实验线、跨大版本、降级",
         ));
@@ -284,11 +274,15 @@ fn url_host_is_loopback(url: &reqwest::Url) -> bool {
 }
 
 impl SystemUpdateConfig {
+    pub(super) fn version_channel(&self) -> Option<UpdateChannel> {
+        channel_for_version(&self.running_version().ok()?)
+    }
+
     pub(super) fn update_support_error(&self) -> Option<String> {
         if !matches!(self.build_type.as_str(), "release" | "experimental") {
             return Some("在线更新需要官方发布构建".to_owned());
         }
-        let Some(channel) = version_channel(&self.version) else {
+        let Some(channel) = self.version_channel() else {
             return Some("当前版本不符合发行命名规范，无法确定更新通道".to_owned());
         };
         if self.build_type == "experimental" && channel != UpdateChannel::Experimental {
@@ -317,7 +311,7 @@ pub(super) fn update_policy(
     use UpdateChannel::{Alpha, Beta, Experimental, Rc, Stable};
     SystemUpdatePolicy {
         channel,
-        available_channels: if version_channel(&config.version) == Some(Experimental) {
+        available_channels: if config.version_channel() == Some(Experimental) {
             vec![Experimental]
         } else {
             vec![Stable, Rc, Beta, Alpha]

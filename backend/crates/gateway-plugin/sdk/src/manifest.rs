@@ -141,16 +141,23 @@ pub enum ManifestError {
 }
 
 impl Manifest {
+    /// 解析作者清单和安装清单的共同格式，保留各入口独立的规范化与校验规则
+    ///
+    /// # Errors
+    ///
+    /// JSON 格式不符或任意层级出现重复对象键时返回错误
+    pub fn from_json_slice(bytes: &[u8]) -> serde_json::Result<Self> {
+        let UniqueValue(source) = serde_json::from_slice(bytes)?;
+        serde_json::from_value(source)
+    }
+
     /// 读取作者清单并生成与 CLI、运行注册一致的完整声明
     ///
     /// # Errors
     ///
     /// JSON、版本、能力声明或安装包字段不符合作者合同时返回错误
     pub fn from_author_slice(bytes: &[u8]) -> Result<Self, ManifestError> {
-        let UniqueValue(source) =
-            serde_json::from_slice(bytes).map_err(|_| ManifestError::Invalid)?;
-        let mut manifest: Self =
-            serde_json::from_value(source).map_err(|_| ManifestError::Invalid)?;
+        let mut manifest = Self::from_json_slice(bytes).map_err(|_| ManifestError::Invalid)?;
         manifest.normalize_author()?;
         Ok(manifest)
     }
@@ -440,7 +447,7 @@ impl Manifest {
     }
 }
 
-/// `serde_json::Value` 默认保留重复对象键的最后一个值；作者清单不能让同一声明因解析入口而改变含义
+/// 清单的重复声明必须在 `serde_json::Value` 覆盖前拒绝
 struct UniqueValue(Value);
 
 impl<'de> Deserialize<'de> for UniqueValue {

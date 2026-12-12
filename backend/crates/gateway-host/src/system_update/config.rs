@@ -81,6 +81,12 @@ impl Default for SystemUpdateConfig {
 }
 
 impl SystemUpdateConfig {
+    /// 插件校验、发行查询与安装检查使用同一个运行版本
+    pub fn running_version(&self) -> Result<semver::Version, ConfigError> {
+        semver::Version::parse(self.version.trim_start_matches('v'))
+            .map_err(|_| ConfigError::InvalidField("host.system_update.version"))
+    }
+
     pub(crate) fn resolve_and_validate(
         &mut self,
         source_dir: &Path,
@@ -110,9 +116,7 @@ impl SystemUpdateConfig {
                 *path = runtime_data_dir.join(&*path);
             }
         }
-        if self.version.trim().is_empty() {
-            return Err(ConfigError::InvalidField("host.system_update.version"));
-        }
+        self.running_version()?;
         if !matches!(
             self.deployment_mode.as_str(),
             "source" | "binary" | "docker"

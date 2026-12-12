@@ -6,6 +6,26 @@ use gateway_host::config::{FileLoggingConfig, HostConfig, ListenConfig, LoggingC
 use gateway_host::system_update::SystemUpdateConfig;
 
 #[test]
+fn host_config_validates_the_running_version_before_initialization() {
+    let mut config = valid_config();
+    config.system_update.version = "v1.2.3-beta.1".to_owned();
+    assert_eq!(
+        config.system_update.running_version().unwrap().to_string(),
+        "1.2.3-beta.1"
+    );
+    config.system_update.version = "latest".to_owned();
+    assert!(matches!(
+        config.resolve_and_validate(
+            std::path::Path::new("/srv/gateway/deploy"),
+            std::path::Path::new("/srv/gateway/web/dist"),
+        ),
+        Err(gateway_host::ConfigError::InvalidField(
+            "host.system_update.version"
+        ))
+    ));
+}
+
+#[test]
 fn host_config_should_default_update_assets_to_the_resolved_api_directory() {
     let mut config = valid_config();
     config.system_update.web_dist_dir = None;

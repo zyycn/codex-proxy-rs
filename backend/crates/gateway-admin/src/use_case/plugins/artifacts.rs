@@ -21,6 +21,7 @@ use crate::{
                 ConfigurePluginInstance, PluginCapabilityBinding, PluginFailurePolicy,
                 PluginInstance,
             },
+            valid_artifact_sha256,
         },
     },
     ports::plugins::{
@@ -92,7 +93,7 @@ impl PluginsService {
         digest: &str,
         theme: PluginIconTheme,
     ) -> Result<PluginArtifactIconResource, AdminError> {
-        if !valid_digest(digest) {
+        if !valid_artifact_sha256(digest) {
             return Err(AdminError::invalid("插件制品摘要不合法"));
         }
         let artifact = self
@@ -143,7 +144,7 @@ impl PluginsService {
         digest: &str,
         context: &MutationContext,
     ) -> Result<PluginInstallResult, AdminError> {
-        if !valid_digest(digest) {
+        if !valid_artifact_sha256(digest) {
             return Err(AdminError::invalid("插件制品摘要不合法"));
         }
         let mutation = self
@@ -300,13 +301,6 @@ impl PluginsService {
         publish_committed(self.snapshots.as_ref(), revision).await?;
         Ok(revision)
     }
-}
-
-fn valid_digest(digest: &str) -> bool {
-    digest.len() == 64
-        && digest
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 fn default_instance_id(plugin_id: &str) -> String {

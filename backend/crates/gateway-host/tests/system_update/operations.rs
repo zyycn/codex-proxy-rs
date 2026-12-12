@@ -804,6 +804,27 @@ async fn experimental_update_should_install_same_channel_release() {
 }
 
 #[tokio::test]
+async fn update_requires_an_explicit_valid_target_before_starting() {
+    let server = MockServer::start().await;
+    let fixture = Fixture::new();
+    let service = fixture.service(&server);
+    for (target, expected) in [
+        (None, SystemOperationErrorKind::Conflict),
+        (Some("   "), SystemOperationErrorKind::Conflict),
+        (Some(" v "), SystemOperationErrorKind::Invalid),
+        (Some("latest"), SystemOperationErrorKind::Invalid),
+    ] {
+        let error = service
+            .perform_test_update(target.map(str::to_owned))
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), expected);
+    }
+    assert!(!fixture.state().exists());
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn update_should_reject_cross_channel_targets_before_fetching_or_replacing_files() {
     for (build_type, current, target) in [
         ("experimental", "3.10.0-exp.2", "3.12.0"),
@@ -906,7 +927,7 @@ async fn update_should_reject_cross_major_target_before_fetching_release() {
     );
 
     let error = service
-        .perform_test_update(Some(CROSS_MAJOR_VERSION.to_owned()))
+        .perform_test_update(Some(format!("  v{CROSS_MAJOR_VERSION} ")))
         .await
         .expect_err("cross-major target must be rejected");
     assert_eq!(error.kind(), SystemOperationErrorKind::Conflict);

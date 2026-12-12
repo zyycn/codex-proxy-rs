@@ -1,10 +1,11 @@
 //! 启动模式共享的基础设施与 Provider 组装，不启动 HTTP 或 Worker
 
-use std::{path::PathBuf, sync::Arc};
+use std::sync::Arc;
 
 use gateway_admin::ports::provider::ProviderAdminRegistry;
 use gateway_core::{engine::provider::ProviderRegistry, time::DeploymentTimeZone};
 use gateway_host::{HostBundle, HostConfig, outbound::HttpClient};
+use gateway_plugin_runtime::{PackageLimits, PluginRuntimeConfig, RpcLimits};
 use gateway_store::{StoreBundle, StoreConfig};
 
 use super::BootstrapError;
@@ -19,8 +20,7 @@ pub(super) struct Environment {
     pub(super) host: HostBundle,
     pub(super) store: StoreBundle,
     pub(super) timezone: DeploymentTimeZone,
-    pub(super) plugin_cache: PathBuf,
-    pub(super) version: String,
+    pub(super) plugin_config: PluginRuntimeConfig,
     pub(super) plugin_http: Arc<HttpClient>,
 }
 
@@ -32,9 +32,14 @@ impl Environment {
     ) -> Result<Self, BootstrapError> {
         let timezone = host.timezone;
         let store = store.with_timezone(timezone);
-        let plugin_cache = host.runtime_data_dir().join("plugins");
         // 插件兼容检查只需本地运行版本，管理端版本查询还会等待远端发行服务
-        let version = host.system_update.version.clone();
+        let plugin_config = PluginRuntimeConfig {
+            cache_directory: host.runtime_data_dir().join("plugins"),
+            host_version: host.system_update.running_version()?,
+            package_limits: PackageLimits::default(),
+            rpc_limits: RpcLimits::default(),
+            restart_circuit: Default::default(),
+        };
         let host = match mode {
             Mode::Server => gateway_host::initialize(host).await?,
             Mode::Command | Mode::Help => gateway_host::initialize_command_line(host).await?,
@@ -51,8 +56,7 @@ impl Environment {
             host,
             store,
             timezone,
-            plugin_cache,
-            version,
+            plugin_config,
             plugin_http,
         })
     }

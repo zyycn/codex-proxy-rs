@@ -7,8 +7,12 @@ use secrecy::ExposeSecret;
 
 use crate::model::{
     AdminError, Revision,
-    plugins::instances::{
-        ConfigurePluginInstance, PluginInstance, PluginInstanceReplacement, PluginInstanceSnapshot,
+    plugins::{
+        instances::{
+            ConfigurePluginInstance, PluginInstance, PluginInstanceReplacement,
+            PluginInstanceSnapshot,
+        },
+        valid_artifact_sha256,
     },
 };
 
@@ -51,11 +55,7 @@ pub(super) fn validate_input(instance: &PluginInstance) -> Result<(), AdminError
     if instance.name.is_empty()
         || instance.name.len() > 128
         || instance.name.chars().any(char::is_control)
-        || instance.artifact_sha256.len() != 64
-        || !instance
-            .artifact_sha256
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        || !valid_artifact_sha256(&instance.artifact_sha256)
         || !instance.configuration.is_object()
         || serde_json::to_vec(&instance.configuration).map_or(true, |bytes| bytes.len() > 48 * 1024)
         || instance.secrets.len() > 64

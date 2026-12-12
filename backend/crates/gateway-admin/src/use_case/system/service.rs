@@ -3,15 +3,14 @@
 use std::sync::Arc;
 
 use super::preflight::{ConfirmedPluginRestart, PluginSystemUpdatePreflight};
-use crate::model::{MutationContext, system::SystemRestartPlan};
 use async_trait::async_trait;
 
 use crate::{
     model::{
         AdminError, AdminErrorKind,
         system::{
-            SystemOperationAccepted, SystemUpdateChannel, SystemUpdateCheck, SystemUpdateDetail,
-            SystemUpdateStatus, SystemVersion,
+            SystemOperationAccepted, SystemRestartPlan, SystemUpdateChannel, SystemUpdateCheck,
+            SystemUpdateDetail, SystemUpdateStatus, SystemVersion,
         },
     },
     ports::system::{
@@ -40,7 +39,6 @@ pub trait SystemService: Send + Sync {
     async fn restart(
         &self,
         confirmation: Option<SystemRestartPlan>,
-        context: &MutationContext,
     ) -> Result<SystemOperationAccepted, AdminError>;
 }
 
@@ -89,9 +87,6 @@ impl SystemService for DefaultSystemService {
         target_version: Option<String>,
         channel: Option<SystemUpdateChannel>,
     ) -> Result<SystemOperationAccepted, AdminError> {
-        let target_version = target_version
-            .map(|version| version.trim().to_owned())
-            .filter(|version| !version.is_empty());
         self.operations
             .perform_update(target_version, channel, self.preflight.clone())
             .await
@@ -127,7 +122,6 @@ impl SystemService for DefaultSystemService {
     async fn restart(
         &self,
         confirmation: Option<SystemRestartPlan>,
-        _context: &MutationContext,
     ) -> Result<SystemOperationAccepted, AdminError> {
         self.operations
             .restart(Arc::new(ConfirmedPluginRestart {
