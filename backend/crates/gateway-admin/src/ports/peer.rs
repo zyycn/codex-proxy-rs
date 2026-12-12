@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use gateway_core::account::{ProviderAccount, UpstreamInfoFailure};
+use gateway_core::account::ProviderAccount;
 use secrecy::SecretString;
 
 /// 仅供后台请求使用，不进入日志、持久观测或管理响应
@@ -12,18 +12,17 @@ pub struct PeerConnection {
     pub bearer_token: SecretString,
 }
 
-pub struct PeerFetchFailure {
-    pub kind: UpstreamInfoFailure,
-    pub retry_after: Option<Duration>,
-}
-
-impl From<UpstreamInfoFailure> for PeerFetchFailure {
-    fn from(kind: UpstreamInfoFailure) -> Self {
-        Self {
-            kind,
-            retry_after: None,
-        }
-    }
+/// 传输只报告 HTTP 事实，互联身份与共享授权由刷新用例判断
+#[derive(Clone)]
+pub enum PeerFetchFailure {
+    Unavailable,
+    ResponseTooLarge,
+    Http {
+        status: u16,
+        retry_after: Option<Duration>,
+        /// 仅 403 需要错误正文，读取失败仍保留状态码
+        body: Vec<u8>,
+    },
 }
 
 #[async_trait]

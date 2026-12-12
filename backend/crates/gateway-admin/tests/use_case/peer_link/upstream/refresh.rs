@@ -6,7 +6,7 @@ use gateway_core::task::WorkerRegistration;
 
 #[tokio::test(start_paused = true)]
 async fn unsupported_detection_survives_restart_until_manual_rediscovery() {
-    let (mut bundle, accounts, transport, id) = fixture(UpstreamInfoFailure::Unsupported);
+    let (mut bundle, accounts, transport, id) = fixture(Some(http_failure(404)));
     // 入库后的首查与手动刷新使用同一入口，不支持协议也是可保存的正常发现结果
     let initial = bundle.service().refresh_quota(&id).await.unwrap();
     assert!(!initial.upstream.unwrap().discovered);
@@ -52,8 +52,7 @@ async fn unsupported_detection_survives_restart_until_manual_rediscovery() {
 
 #[tokio::test(start_paused = true)]
 async fn healthy_peer_refresh_requires_generation_after_an_aged_local_snapshot() {
-    let (mut bundle, accounts, transport, id) = fixture(UpstreamInfoFailure::Unavailable);
-    *transport.failure.lock().unwrap() = None;
+    let (mut bundle, accounts, transport, id) = fixture(None);
     cycle(&worker(&mut bundle)).await;
     let initial = accounts.records.lock().unwrap()[&id].observed_at;
 
@@ -103,8 +102,7 @@ async fn healthy_peer_refresh_requires_generation_after_an_aged_local_snapshot()
 
 #[tokio::test(start_paused = true)]
 async fn exhausted_peer_rechecks_at_reset_or_after_five_minutes_without_usage() {
-    let (mut bundle, accounts, transport, id) = fixture(UpstreamInfoFailure::Unavailable);
-    *transport.failure.lock().unwrap() = None;
+    let (mut bundle, accounts, transport, id) = fixture(None);
     let worker = worker(&mut bundle);
     cycle(&worker).await;
     let now = SystemTime::now();
@@ -138,14 +136,14 @@ async fn exhausted_peer_rechecks_at_reset_or_after_five_minutes_without_usage() 
 
 #[tokio::test(start_paused = true)]
 async fn unsupported_detection_keeps_manual_refresh_throttling() {
-    for retry_after in [None, Some(Duration::from_secs(90))] {
-        let (bundle, _, transport, id) = fixture(UpstreamInfoFailure::Unsupported);
-        *transport.failure.lock().unwrap() = Some(PeerFetchFailure {
-            kind: UpstreamInfoFailure::Unsupported,
-            retry_after,
-        });
+    for (retry_after, delay) in [(None, 15), (Some(90), 90), (Some(100000), 86400)] {
+        let (bundle, _, transport, id) = fixture(Some(PeerFetchFailure::Http {
+            status: 404,
+            retry_after: retry_after.map(Duration::from_secs),
+            body: Vec::new(),
+        }));
         bundle.service().refresh_quota(&id).await.unwrap();
-        let delay = retry_after.unwrap_or(Duration::from_secs(15));
+        let delay = Duration::from_secs(delay);
         tokio::time::advance(delay - Duration::from_secs(1)).await;
         bundle.service().refresh_quota(&id).await.unwrap();
         assert_eq!(transport.requests.load(Ordering::SeqCst), 1);
@@ -167,7 +165,7 @@ async fn unsupported_detection_keeps_manual_refresh_throttling() {
 
 #[tokio::test(start_paused = true)]
 async fn ordinary_edits_keep_detection_but_proxy_and_credential_changes_reprobe() {
-    let (mut bundle, accounts, transport, id) = fixture(UpstreamInfoFailure::Unsupported);
+    let (mut bundle, accounts, transport, id) = fixture(Some(http_failure(404)));
     let worker = worker(&mut bundle);
     // 无识别记录的存量账号由周期任务补查
     cycle(&worker).await;
@@ -212,13 +210,19 @@ async fn ordinary_edits_keep_detection_but_proxy_and_credential_changes_reprobe(
 
 #[tokio::test(start_paused = true)]
 async fn uncertain_discovery_failures_retry_without_becoming_unsupported() {
-    for failure in [
-        UpstreamInfoFailure::Unauthorized,
-        UpstreamInfoFailure::Unavailable,
-        UpstreamInfoFailure::RateLimited,
-        UpstreamInfoFailure::InvalidResponse,
+    for (response, failure) in [
+        (http_failure(401), UpstreamInfoFailure::Unauthorized),
+        (
+            PeerFetchFailure::Unavailable,
+            UpstreamInfoFailure::Unavailable,
+        ),
+        (http_failure(429), UpstreamInfoFailure::RateLimited),
+        (
+            PeerFetchFailure::ResponseTooLarge,
+            UpstreamInfoFailure::InvalidResponse,
+        ),
     ] {
-        let (mut bundle, _, transport, id) = fixture(failure);
+        let (mut bundle, _, transport, id) = fixture(Some(response));
         let worker = worker(&mut bundle);
         cycle(&worker).await;
         let info = bundle
@@ -260,20 +264,32 @@ async fn uncertain_discovery_failures_retry_without_becoming_unsupported() {
 
 #[tokio::test(start_paused = true)]
 async fn known_peer_identity_changes_only_on_definitive_detection() {
-    for failure in [
-        UpstreamInfoFailure::Unauthorized,
-        UpstreamInfoFailure::Unsupported,
-        UpstreamInfoFailure::SharingDisabled,
-        UpstreamInfoFailure::Unavailable,
-        UpstreamInfoFailure::RateLimited,
-        UpstreamInfoFailure::InvalidResponse,
+    for (response, failure) in [
+        (http_failure(401), UpstreamInfoFailure::Unauthorized),
+        (http_failure(403), UpstreamInfoFailure::Unauthorized),
+        (http_failure(404), UpstreamInfoFailure::Unsupported),
+        (http_failure(405), UpstreamInfoFailure::Unsupported),
+        (http_failure(501), UpstreamInfoFailure::Unsupported),
+        (
+            PeerFetchFailure::Http {
+                status: 403,
+                retry_after: None,
+                body: br#"{"error":{"code":"peer_sharing_disabled"}}"#.to_vec(),
+            },
+            UpstreamInfoFailure::SharingDisabled,
+        ),
+        (http_failure(503), UpstreamInfoFailure::Unavailable),
+        (http_failure(429), UpstreamInfoFailure::RateLimited),
+        (
+            PeerFetchFailure::ResponseTooLarge,
+            UpstreamInfoFailure::InvalidResponse,
+        ),
     ] {
-        let (bundle, accounts, transport, id) = fixture(failure);
-        *transport.failure.lock().unwrap() = None;
+        let (bundle, accounts, transport, id) = fixture(None);
         let before = bundle.service().refresh_quota(&id).await.unwrap();
         assert!(!before.windows.is_empty());
         tokio::time::advance(Duration::from_secs(15)).await;
-        *transport.failure.lock().unwrap() = Some(failure.into());
+        *transport.failure.lock().unwrap() = Some(response);
         let result = bundle.service().refresh_quota(&id).await;
         let clears_identity = matches!(
             failure,
@@ -355,15 +371,14 @@ async fn known_peer_identity_changes_only_on_definitive_detection() {
 
 #[tokio::test(start_paused = true)]
 async fn peer_detection_after_revocation_is_scoped_to_the_connection() {
-    for failure in [
-        UpstreamInfoFailure::Unauthorized,
-        UpstreamInfoFailure::Unsupported,
+    for (response, failure) in [
+        (http_failure(401), UpstreamInfoFailure::Unauthorized),
+        (http_failure(404), UpstreamInfoFailure::Unsupported),
     ] {
-        let (bundle, accounts, transport, id) = fixture(failure);
-        *transport.failure.lock().unwrap() = None;
+        let (bundle, accounts, transport, id) = fixture(None);
         bundle.service().refresh_quota(&id).await.unwrap();
         tokio::time::advance(Duration::from_secs(15)).await;
-        *transport.failure.lock().unwrap() = Some(failure.into());
+        *transport.failure.lock().unwrap() = Some(response);
         let _result = bundle.service().refresh_quota(&id).await;
         let initial = accounts.accounts.lock().unwrap()[0].clone();
         let edited = initial.clone().with_notes(Some("保留连接身份".into()));
@@ -426,12 +441,12 @@ async fn peer_detection_after_revocation_is_scoped_to_the_connection() {
 #[tokio::test(start_paused = true)]
 async fn manual_rediscovery_does_not_wait_for_authorization_backoff_but_respects_retry_after() {
     for retry_after in [None, Some(Duration::from_secs(90))] {
-        let (mut bundle, _, transport, id) = fixture(UpstreamInfoFailure::Unauthorized);
-        *transport.failure.lock().unwrap() = None;
+        let (mut bundle, _, transport, id) = fixture(None);
         bundle.service().refresh_quota(&id).await.unwrap();
         tokio::time::advance(Duration::from_secs(15)).await;
-        *transport.failure.lock().unwrap() = Some(PeerFetchFailure {
-            kind: UpstreamInfoFailure::Unauthorized,
+        *transport.failure.lock().unwrap() = Some(PeerFetchFailure::Http {
+            status: 401,
+            body: Vec::new(),
             retry_after,
         });
         assert!(bundle.service().refresh_quota(&id).await.is_err());
@@ -452,8 +467,16 @@ async fn manual_rediscovery_does_not_wait_for_authorization_backoff_but_respects
     }
 }
 
+fn http_failure(status: u16) -> PeerFetchFailure {
+    PeerFetchFailure::Http {
+        status,
+        retry_after: None,
+        body: Vec::new(),
+    }
+}
+
 fn fixture(
-    failure: UpstreamInfoFailure,
+    failure: Option<PeerFetchFailure>,
 ) -> (
     PeerUpstreamBundle,
     Arc<TestAccounts>,
@@ -470,7 +493,7 @@ fn fixture(
     });
     let transport = Arc::new(DetectionTransport {
         requests: AtomicUsize::new(0),
-        failure: Mutex::new(Some(failure.into())),
+        failure: Mutex::new(failure),
     });
     (
         initialize(accounts.clone(), transport.clone()),
@@ -526,10 +549,7 @@ impl PeerTransport for DetectionTransport {
     ) -> Result<Vec<u8>, PeerFetchFailure> {
         self.requests.fetch_add(1, Ordering::SeqCst);
         if let Some(failure) = self.failure.lock().unwrap().as_ref() {
-            return Err(PeerFetchFailure {
-                kind: failure.kind,
-                retry_after: failure.retry_after,
-            });
+            return Err(failure.clone());
         }
         Ok(peer_snapshot(true))
     }

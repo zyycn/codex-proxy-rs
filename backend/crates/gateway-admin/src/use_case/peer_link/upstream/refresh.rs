@@ -3,7 +3,10 @@
 use super::{PeerInfoService, accounts::store_error, quota, snapshot};
 use crate::{
     model::provider_credentials::ProviderQuota,
-    ports::provider::{ProviderAdminError, ProviderAdminErrorKind},
+    ports::{
+        peer::PeerFetchFailure,
+        provider::{ProviderAdminError, ProviderAdminErrorKind},
+    },
 };
 use gateway_core::account::{
     OpaqueProviderData, ProviderAccountId, QuotaObservation, QuotaState, QuotaWriteOutcome,
@@ -125,8 +128,11 @@ impl PeerInfoService {
         let started_at = SystemTime::now();
         let (result, retry_after) =
             match self.transport.fetch(&loaded.account, &authentication).await {
-                Ok(bytes) => (snapshot::parse(&bytes, SystemTime::now()), None),
-                Err(failure) => (Err(failure.kind), failure.retry_after),
+                Ok(bytes) => (snapshot::parse(&bytes, SystemTime::now()), Duration::ZERO),
+                Err(failure) => {
+                    let (kind, delay) = classify_failure(failure);
+                    (Err(kind), delay)
+                }
             };
         let now = SystemTime::now();
         let failure = result.as_ref().err().copied();
@@ -138,10 +144,10 @@ impl PeerInfoService {
             }
             Some(_) => Duration::from_secs(30),
         }
-        .max(retry_after.unwrap_or_default());
+        .max(retry_after);
         state.next_attempt = Instant::now() + delay;
         // 管理员修复授权后可主动复核，不继承自动重试的长退避，仍遵守上游限流
-        state.manual_after = Instant::now() + min_delay.max(retry_after.unwrap_or_default());
+        state.manual_after = Instant::now() + min_delay.max(retry_after);
         state.last_error = failure;
         let document = match result {
             Ok(document) => Some(document),
@@ -215,6 +221,44 @@ impl PeerInfoService {
             .map_err(store_error)
             .map(Option::unwrap_or_default)
     }
+}
+
+fn classify_failure(failure: PeerFetchFailure) -> (UpstreamInfoFailure, Duration) {
+    match failure {
+        PeerFetchFailure::Unavailable => (UpstreamInfoFailure::Unavailable, Duration::ZERO),
+        PeerFetchFailure::ResponseTooLarge => {
+            (UpstreamInfoFailure::InvalidResponse, Duration::ZERO)
+        }
+        PeerFetchFailure::Http {
+            status,
+            retry_after,
+            body,
+        } => {
+            let kind = match status {
+                // 普通 403 只说明本次失权，明确关闭共享才撤销互联身份
+                403 if sharing_disabled(&body) => UpstreamInfoFailure::SharingDisabled,
+                401 | 403 => UpstreamInfoFailure::Unauthorized,
+                404 | 405 | 501 => UpstreamInfoFailure::Unsupported,
+                429 => UpstreamInfoFailure::RateLimited,
+                _ => UpstreamInfoFailure::Unavailable,
+            };
+            (
+                kind,
+                retry_after
+                    .unwrap_or_default()
+                    .min(Duration::from_secs(24 * 60 * 60)),
+            )
+        }
+    }
+}
+
+fn sharing_disabled(body: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(body).is_ok_and(|value| {
+        value
+            .pointer("/error/code")
+            .and_then(serde_json::Value::as_str)
+            == Some(gateway_protocol::peer::SHARING_DISABLED_CODE)
+    })
 }
 
 fn refresh_error(error: UpstreamInfoFailure) -> Option<ProviderAdminError> {
