@@ -4,6 +4,39 @@ use super::*;
 use gateway_admin::PeerUpstreamBundle;
 use gateway_core::task::WorkerRegistration;
 
+#[tokio::test]
+async fn disabled_peer_hides_saved_quota_and_rejects_refresh_without_fetching() {
+    let (bundle, accounts, transport, id) = fixture(None);
+    let service = bundle.service();
+    let observed = service.refresh_quota(&id).await.unwrap();
+    assert!(!observed.windows.is_empty());
+
+    let enabled = accounts.accounts.lock().unwrap()[0].clone();
+    accounts.accounts.lock().unwrap()[0] = enabled.clone().with_account_facts(
+        false,
+        CredentialState::Ready,
+        QuotaState::unknown(),
+        None,
+        None,
+    );
+    service.account_changed(&id).await.unwrap();
+    assert!(service.read_summary(&id).await.unwrap().is_none());
+    assert!(service.read_quota(&id).await.unwrap().is_none());
+    let error = service.refresh_quota(&id).await.unwrap_err();
+    assert_eq!(
+        error.kind(),
+        gateway_admin::ports::provider::ProviderAdminErrorKind::Conflict
+    );
+
+    accounts.accounts.lock().unwrap()[0] = enabled;
+    service.account_changed(&id).await.unwrap();
+    assert_eq!(
+        service.read_quota(&id).await.unwrap().unwrap().windows,
+        observed.windows
+    );
+    assert_eq!(transport.requests.load(Ordering::SeqCst), 1);
+}
+
 #[tokio::test(start_paused = true)]
 async fn unsupported_detection_survives_restart_until_manual_rediscovery() {
     let (mut bundle, accounts, transport, id) = fixture(Some(http_failure(404)));

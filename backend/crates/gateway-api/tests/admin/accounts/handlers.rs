@@ -9,7 +9,10 @@ use tower::ServiceExt as _;
 
 use super::super::{AdminTestFixture, AdminTestState};
 
-fn peer_account(enabled: bool) -> gateway_admin::model::accounts::AccountPageItem {
+fn quota_account(
+    enabled: bool,
+    authentication_kind: &str,
+) -> gateway_admin::model::accounts::AccountPageItem {
     use gateway_core::account::{AccountStatusFacts, CredentialState, QuotaState};
     account_page_item(
         AccountStatusFacts {
@@ -23,21 +26,110 @@ fn peer_account(enabled: bool) -> gateway_admin::model::accounts::AccountPageIte
             last_error_message: None,
         },
         chrono::Utc::now(),
-        "api_key",
+        authentication_kind,
     )
 }
 
 #[tokio::test]
-async fn peer_refresh_uses_the_account_quota_endpoint_and_requires_admin() {
+async fn quota_operations_match_account_list_capabilities() {
+    use gateway_admin::model::provider_credentials::ProviderQuota;
+    use gateway_core::routing::ProviderKind;
+    use serde_json::Value;
+
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
-    for (authenticated, id, enabled, expected) in [
-        (false, "acct_cooldown", true, StatusCode::UNAUTHORIZED),
-        (true, "invalid", true, StatusCode::BAD_REQUEST),
-        (true, "acct_cooldown", false, StatusCode::BAD_REQUEST),
-        (true, "acct_cooldown", true, StatusCode::OK),
+    let app = admin::router::<AdminTestState>().with_state(fixture.state());
+    let (ok, rejected) = (StatusCode::OK, StatusCode::BAD_REQUEST);
+    let request = async |uri: &str, body: Option<&'static str>, expected: StatusCode| {
+        let builder = Request::builder()
+            .uri(uri)
+            .header("x-request-id", "req_quota_capabilities")
+            .header(header::COOKIE, "cpr_session=valid-session");
+        let request = match body {
+            Some(body) => builder
+                .method("POST")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body)),
+            None => builder.body(Body::empty()),
+        };
+        let response = app.clone().oneshot(request.unwrap()).await.unwrap();
+        assert_eq!(response.status(), expected, "{uri}");
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let body = to_bytes(response.into_body(), 32768).await.unwrap();
+        let mut value: Value = serde_json::from_slice(&body).unwrap();
+        if expected == rejected {
+            assert!(value["data"].is_null());
+            assert!(value["message"].is_string());
+        }
+        value["data"].take()
+    };
+
+    for (provider, auth, enabled, readable, refresh, forecast) in [
+        ("openai", "api_key", false, false, rejected, rejected),
+        ("openai", "api_key", true, false, ok, rejected),
+        ("antigravity", "oauth", true, true, ok, rejected),
+        ("xai", "oauth", true, true, ok, ok),
     ] {
-        *fixture.account.lock().unwrap() = Some(peer_account(enabled));
+        let mut account = quota_account(enabled, auth);
+        account.account.provider_kind = ProviderKind::new(provider).unwrap();
+        *fixture.account.lock().unwrap() = Some(account);
+        *fixture.provider_quota.lock().unwrap() = readable.then(|| ProviderQuota {
+            observed_at: Some(chrono::Utc::now()),
+            ..Default::default()
+        });
+
+        let list = request("/api/admin/accounts", None, ok).await;
+        let capabilities = &list["items"][0]["capabilities"];
+        assert_eq!(capabilities["quota"], readable);
+        assert_eq!(capabilities["quotaRefresh"], refresh == ok);
+        assert_eq!(capabilities["quotaForecast"], forecast == ok);
+
+        let quota = request(
+            "/api/admin/accounts/quota?accountId=acct_cooldown",
+            None,
+            ok,
+        )
+        .await;
+        let account = &quota["account"];
+        assert_eq!(&account["capabilities"], capabilities);
+        assert_eq!(account["quota"]["refreshedAt"].is_string(), readable);
+
+        let result = request(
+            "/api/admin/accounts/quota/refresh",
+            Some(r#"{"accountId":"acct_cooldown"}"#),
+            refresh,
+        )
+        .await;
+        if refresh == ok {
+            assert_eq!(result["account"]["id"], "acct_cooldown");
+            assert_eq!(&result["account"]["capabilities"], capabilities);
+        }
+        let report = request(
+            "/api/admin/accounts/quota-forecast?accountId=acct_cooldown",
+            None,
+            forecast,
+        )
+        .await;
+        if forecast == ok {
+            assert_eq!(report["accountId"], "acct_cooldown");
+            for (index, period) in ["weekly", "monthly"].into_iter().enumerate() {
+                let item = &report["forecasts"][index];
+                assert_eq!(item["period"], period);
+                assert!(item["unavailableReason"].is_string());
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn quota_refresh_requires_admin_and_valid_account_id() {
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    *fixture.account.lock().unwrap() = Some(quota_account(true, "api_key"));
+    for (authenticated, id, expected) in [
+        (false, "acct_cooldown", StatusCode::UNAUTHORIZED),
+        (true, "invalid", StatusCode::BAD_REQUEST),
+    ] {
         let mut request = Request::builder()
             .method("POST")
             .uri("/api/admin/accounts/quota/refresh")
@@ -56,14 +148,6 @@ async fn peer_refresh_uses_the_account_quota_endpoint_and_requires_admin() {
             .await
             .unwrap();
         assert_eq!(response.status(), expected);
-        if expected == StatusCode::OK {
-            let body = to_bytes(response.into_body(), 8192).await.unwrap();
-            let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
-            assert_eq!(value["data"]["account"]["id"], "acct_cooldown");
-            let capabilities = &value["data"]["account"]["capabilities"];
-            assert_eq!(capabilities["quotaRefresh"], true);
-            assert_eq!(capabilities["quotaForecast"], false);
-        }
     }
 }
 
@@ -821,13 +905,7 @@ async fn personal_info_requires_admin_and_a_valid_account_query() {
 async fn quota_forecast_requires_admin_and_valid_account_query() {
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
-    *fixture.account.lock().unwrap() = Some(peer_account(true));
     for (uri, authenticated, expected) in [
-        (
-            "/api/admin/accounts/quota-forecast?accountId=acct_cooldown",
-            true,
-            StatusCode::BAD_REQUEST,
-        ),
         (
             "/api/admin/accounts/quota-forecast?accountId=acct_test",
             false,
