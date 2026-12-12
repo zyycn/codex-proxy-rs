@@ -8,6 +8,7 @@ import { Activity, CircleAlert, Gauge, Plus, Snowflake, Timer } from '@lucide/vu
 import { computed, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { generateRequestId } from '@/utils/operation'
+import { settingsLimits } from '../../constants'
 import { createProtectionCondition, protectionLimits } from './policy'
 import ProtectionRuleRow from './ProtectionRuleRow.vue'
 
@@ -166,8 +167,7 @@ function removeRule(id: string) {
           :disabled="disabled || !policy.enabled"
           :aria-label="t('settings.errorProtection.failureCountThreshold')"
           type="number"
-          min="2"
-          max="1000"
+          v-bind="settingsLimits.accountErrorProtection.threshold"
           step="1"
         >
           <template #prefix>
@@ -189,8 +189,7 @@ function removeRule(id: string) {
           :disabled="disabled || !policy.enabled"
           :aria-label="t('settings.errorProtection.countValiditySeconds')"
           type="number"
-          min="60"
-          max="3600"
+          v-bind="settingsLimits.accountErrorProtection.windowSeconds"
           step="1"
         >
           <template #prefix>
@@ -212,8 +211,7 @@ function removeRule(id: string) {
           :disabled="disabled || !policy.enabled"
           :aria-label="t('settings.errorProtection.cooldownTimeInSeconds')"
           type="number"
-          min="300"
-          max="604800"
+          v-bind="settingsLimits.accountErrorProtection.durationSeconds"
           step="1"
         >
           <template #prefix>

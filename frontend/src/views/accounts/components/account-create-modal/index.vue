@@ -1,10 +1,6 @@
 <script setup lang="ts">
-import type { AccountAuthorizationView } from '../../composables/useAccountAuthorization'
-
-import type { AccountCreateForm } from '../../utils/accountCreate'
-import type { Account, AccountGroupRef } from '@/api'
+import type { AccountGroupRef, AccountImportTask } from '@/api'
 import type { AccountImportMode } from '@/providers/accounts'
-
 import { ZButton, ZDialog, ZForm, ZIconButton, ZSegmented } from '@codex-proxy/ui'
 import { Copy, LayoutGrid, Settings2 } from '@lucide/vue'
 import { computed, useId, useTemplateRef, watch } from 'vue'
@@ -15,43 +11,53 @@ import { useCopyText } from '@/composables/useCopyText'
 import { providerAccounts } from '@/providers/accounts'
 import { providerIcon } from '@/providers/catalog'
 import { useAccountSettingsFormRules } from '../../composables/useAccountSettingsFormRules'
-import { accountCreateProvider } from '../../utils/accountCreate'
 import AccountIdentityCell from '../AccountIdentityCell.vue'
+import { accountCreateProvider } from './accountCreate'
 import AccountImportFields from './AccountImportFields.vue'
 import AccountOAuthFields from './AccountOAuthFields.vue'
 import AccountSetupFields from './AccountSetupFields.vue'
 import { resolveAccountCreatePresentation } from './presenter'
+import { useAccountOnboarding } from './useAccountOnboarding'
 
-const props = withDefaults(defineProps<{
+const props = defineProps<{
   groups: AccountGroupRef[]
   groupsLoading: boolean
-  saving?: boolean
-  reauthorizing?: boolean
-  account?: Account | null
-  authorization: AccountAuthorizationView
-}>(), {
-  saving: false,
-  reauthorizing: false,
-  account: null,
-})
-
-const emit = defineEmits<{ create: [document?: Record<string, unknown>], generateOauth: [], closed: [] }>()
+  reload: () => Promise<unknown>
+}>()
+const emit = defineEmits<{
+  importTaskCreated: [task: AccountImportTask, reveal?: boolean]
+}>()
 
 const { t } = useI18n({ useScope: 'global' })
+const {
+  showCreateModal: open,
+  reauthorizingAccount: account,
+  creatingAccount: saving,
+  authorization,
+  authorizationCallback: callback,
+  createForm: form,
+  handleCreate,
+  handleAuthorizeOAuth,
+  openCreateAccount,
+  openReauthorizeAccount,
+  clearCreate,
+} = useAccountOnboarding({
+  reload: props.reload,
+  onImportTaskCreated: (task, reveal) => emit('importTaskCreated', task, reveal),
+})
 
-const open = defineModel<boolean>({ default: false })
-const form = defineModel<AccountCreateForm>('form', { required: true })
-const callback = defineModel<string>('callback', { required: true })
+defineExpose({ open: openCreateAccount, reauthorize: openReauthorizeAccount })
+
 const copyWithToast = useCopyText()
 const accountCopyValue = computed(() =>
-  props.account?.email?.trim()
-  || props.account?.accountId?.trim()
-  || props.account?.id
+  account.value?.email?.trim()
+  || account.value?.accountId?.trim()
+  || account.value?.id
   || '',
 )
-const busy = computed(() => props.saving
-  || props.authorization.status === 'starting'
-  || props.authorization.status === 'completing')
+const busy = computed(() => saving.value
+  || authorization.value.status === 'starting'
+  || authorization.value.status === 'completing')
 const canSelect = computed(() => form.value.source?.kind === 'bundle' || Boolean(accountCreateProvider(form.value)))
 const formRef = useTemplateRef<InstanceType<typeof ZForm>>('formElement')
 const settingsRules = useAccountSettingsFormRules(() => ({
@@ -64,15 +70,15 @@ const importFormId = useId()
 const apiKeyForm = computed(() => providerAccounts(accountCreateProvider(form.value))?.apiKeyImportForm)
 const view = computed(() => resolveAccountCreatePresentation({
   form: form.value,
-  authorization: props.authorization,
+  authorization: authorization.value,
   callback: callback.value,
   busy: busy.value,
-  reauthorizing: props.reauthorizing,
+  reauthorizing: !!account.value,
 }))
 const mode = computed({
   get: () => form.value.mode,
   set: (value: string) => {
-    if (!props.reauthorizing && view.value.modeOptions.some(option => option.value === value))
+    if (!account.value && view.value.modeOptions.some(option => option.value === value))
       form.value.mode = value as AccountImportMode
   },
 })
@@ -108,7 +114,7 @@ async function continueToImport() {
     :type="view.modal.type"
     :width="view.modal.width"
     :show-close="!busy" :close-on-click-modal="!busy" :close-on-press-escape="!busy"
-    @closed="emit('closed')"
+    @closed="clearCreate"
   >
     <template #icon>
       <Settings2 v-if="view.configuring" class="text-z-text" :size="20" aria-hidden="true" />
@@ -118,7 +124,7 @@ async function continueToImport() {
 
     <div class="grid gap-4">
       <div
-        v-if="reauthorizing && account"
+        v-if="account"
         class="flex flex-wrap items-center justify-between gap-4 rounded-z bg-z-fill-quaternary px-4 py-3.5"
       >
         <AccountIdentityCell
@@ -155,7 +161,7 @@ async function continueToImport() {
       </ZForm>
       <template v-if="!view.configuring">
         <ZSegmented
-          v-if="!reauthorizing && !view.isBatch"
+          v-if="!account && !view.isBatch"
           v-model="mode"
           :aria-label="t('accounts.onboarding.howToAddAccount')"
           :options="view.modeOptions"
@@ -167,13 +173,13 @@ async function continueToImport() {
           v-model="callback"
           :auth-url="authorization.flow?.authorizationUrl ?? ''"
           :authorization="authorization"
-          :panel-title="`${view.label} ${reauthorizing ? t('accounts.actions.reauthorize') : t('accounts.onboarding.authorize')}`"
+          :panel-title="`${view.label} ${account ? t('accounts.actions.reauthorize') : t('accounts.onboarding.authorize')}`"
           :panel-description="view.oauth.description"
           :loading="authorization.status === 'starting'"
           :callback-label="view.oauth.callbackLabel"
           :callback-placeholder="view.oauth.callbackPlaceholder"
           :disabled="busy || !view.provider"
-          @regenerate="emit('generateOauth')"
+          @regenerate="handleAuthorizeOAuth()"
         />
         <AccountImportFields
           v-else-if="mode !== 'api_key'"
@@ -193,13 +199,13 @@ async function continueToImport() {
           :id="importFormId"
           :disabled="busy"
           v-bind="providerAccounts(view.provider)?.apiKeyFormProps"
-          @create="emit('create', $event)"
+          @create="handleCreate"
         />
       </KeepAlive>
     </div>
 
     <template #footer>
-      <ZButton v-if="view.configuring || reauthorizing" :disabled="busy" @click="open = false">
+      <ZButton v-if="view.configuring || account" :disabled="busy" @click="open = false">
         {{ t('common.actions.cancel') }}
       </ZButton>
       <ZButton v-else class="mr-auto" :disabled="busy" @click="form.step = 'settings'">
@@ -211,7 +217,7 @@ async function continueToImport() {
       <ZButton v-else-if="mode === 'api_key'" type="primary" native-type="submit" :form="importFormId" :loading="saving" :disabled="!view.canSubmit">
         {{ view.submitLabel }}
       </ZButton>
-      <ZButton v-else type="primary" :loading="saving || authorization.status === 'completing'" :disabled="!view.canSubmit" @click="emit('create')">
+      <ZButton v-else type="primary" :loading="saving || authorization.status === 'completing'" :disabled="!view.canSubmit" @click="handleCreate()">
         {{ view.submitLabel }}
       </ZButton>
     </template>

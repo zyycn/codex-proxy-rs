@@ -16,7 +16,7 @@ interface AccountSettingsFormValue {
 
 export function useAccountSettingsFormRules(
   form: () => AccountSettingsFormValue,
-  options: { editedFields?: () => ReadonlySet<string>, savedName?: () => string } = {},
+  options: { editedFields?: ReadonlySet<string>, savedName?: () => string } = {},
 ) {
   const { editedFields, savedName } = options
   const { t } = useI18n({ useScope: 'global' })
@@ -29,7 +29,7 @@ export function useAccountSettingsFormRules(
     concurrencyLimit: {
       type: 'integer',
       trigger: ['blur', 'change'],
-      transform: value => (editedFields && !editedFields().has('concurrencyLimit')) || !String(value).trim()
+      transform: value => (editedFields && !editedFields.has('concurrencyLimit')) || !String(value).trim()
         ? undefined
         : Number(value),
       min: 1,
@@ -40,7 +40,7 @@ export function useAccountSettingsFormRules(
       type: 'integer',
       required: true,
       trigger: ['blur', 'change'],
-      transform: value => editedFields && !editedFields().has('weight')
+      transform: value => editedFields && !editedFields.has('weight')
         ? 1
         : String(value ?? '').trim()
           ? Number(value)

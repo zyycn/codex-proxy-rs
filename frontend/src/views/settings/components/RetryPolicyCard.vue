@@ -5,6 +5,7 @@ import { CircleAlert } from '@lucide/vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import HelpPopover from '@/components/HelpPopover.vue'
+import { settingsLimits } from '../constants'
 
 const { t } = useI18n({ useScope: 'global' })
 
@@ -27,7 +28,7 @@ const queueFailureOptions = computed(() => [
   <ZCard :title="t('settings.concurrency.retryTitle')" :description="t('settings.concurrency.retryDescription')" class="@container">
     <div class="grid min-w-0 gap-4.5 @md:grid-cols-2 @md:items-end @xl:grid-cols-3">
       <ZFormItem :show-message="Boolean(maxAccountRotations.trim())" prop="maxAccountRotations" :label="t('settings.affinity.maxAccountSwitches')" :description="t('settings.affinity.switchLimitHelp')">
-        <ZInput v-model="maxAccountRotations" :aria-label="t('settings.affinity.maxAccountSwitches')" type="number" min="0" max="31" step="1" />
+        <ZInput v-model="maxAccountRotations" :aria-label="t('settings.affinity.maxAccountSwitches')" type="number" v-bind="settingsLimits.maxAccountRotations" step="1" />
       </ZFormItem>
       <ZFormItem :show-message="Boolean(maxRetryAfterSeconds.trim())" prop="maxRetryAfterSeconds" :label="t('settings.concurrency.retryAfter.label')" :description="t('settings.concurrency.retryAfter.help')">
         <template #label-extra>
@@ -44,7 +45,7 @@ const queueFailureOptions = computed(() => [
             </div>
           </ZPopover>
         </template>
-        <ZInput v-model="maxRetryAfterSeconds" :aria-label="t('settings.units.inSeconds', { label: t('settings.concurrency.retryAfter.label') })" type="number" min="0" max="4294967295" step="1">
+        <ZInput v-model="maxRetryAfterSeconds" :aria-label="t('settings.units.inSeconds', { label: t('settings.concurrency.retryAfter.label') })" type="number" v-bind="settingsLimits.maxRetryAfterSeconds" step="1">
           <template #suffix>
             {{ t('settings.units.seconds') }}
           </template>

@@ -1,9 +1,9 @@
-import type { AccountAuthorizationView } from '../../composables/useAccountAuthorization'
-import type { AccountCreateForm } from '../../utils/accountCreate'
+import type { AccountCreateForm } from './accountCreate'
+import type { AccountAuthorizationView } from './useAccountAuthorization'
 import { t } from '@/i18n'
 import { importModeOptions, oauthCallback } from '@/providers/accounts'
 import { formatProviderLabel } from '@/providers/catalog'
-import { accountCreateProvider } from '../../utils/accountCreate'
+import { accountCreateProvider } from './accountCreate'
 
 export function resolveAccountCreatePresentation(input: {
   form: AccountCreateForm

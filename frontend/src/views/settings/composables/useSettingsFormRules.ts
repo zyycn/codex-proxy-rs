@@ -3,13 +3,14 @@ import type { useSettingsForm } from './useSettingsForm'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { protectionPolicyError, trimProtectionText } from '../components/error-protection/policy'
+import { settingsLimits } from '../constants'
 import { isSemver } from '../utils/version'
 
 type SettingsForm = ReturnType<typeof useSettingsForm>['form']
 
 export function useSettingsFormRules(form: () => SettingsForm) {
   const { t } = useI18n({ useScope: 'global' })
-  const integer = (min: number, max: number | undefined, message: string): FormRule => ({
+  const integer = ({ min, max }: { min: number, max?: number }, message: string): FormRule => ({
     type: 'integer',
     required: true,
     min,
@@ -25,34 +26,34 @@ export function useSettingsFormRules(form: () => SettingsForm) {
   })
 
   return computed<FormRules<SettingsForm>>(() => ({
-    'openaiWebsocketPool.maxAgeMs': integer(1, Number.MAX_SAFE_INTEGER, t('settings.websocketPool.invalidPositive')),
-    'openaiWebsocketPool.maxConnecting': integer(1, 4294967295, t('settings.websocketPool.invalidPositive')),
-    'openaiWebsocketPool.fastPathBudgetMs': integer(1, 15000, t('settings.websocketPool.invalidBudget')),
-    'openaiWebsocketPool.idleTimeoutMs': integer(1, Number.MAX_SAFE_INTEGER, t('settings.websocketPool.invalidPositive')),
-    'openaiWebsocketPool.streamIdleTimeoutMs': integer(0, Number.MAX_SAFE_INTEGER, t('settings.websocketPool.invalidTimeout')),
-    'refreshMarginSeconds': integer(0, Number.MAX_SAFE_INTEGER, t('settings.form.invalidRefreshSettings')),
-    'refreshConcurrency': integer(0, 4_294_967_295, t('settings.form.invalidRefreshSettings')),
-    'maxConcurrentPerAccount': integer(0, 4_294_967_295, t('settings.form.invalidConcurrency')),
-    'openaiGuardianReservedConcurrency': integer(0, 4_294_967_295, t('settings.form.invalidReviewConcurrency')),
+    'openaiWebsocketPool.maxAgeMs': integer(settingsLimits.openaiWebsocketPool.maxAgeMs, t('settings.websocketPool.invalidPositive')),
+    'openaiWebsocketPool.maxConnecting': integer(settingsLimits.openaiWebsocketPool.maxConnecting, t('settings.websocketPool.invalidPositive')),
+    'openaiWebsocketPool.fastPathBudgetMs': integer(settingsLimits.openaiWebsocketPool.fastPathBudgetMs, t('settings.websocketPool.invalidBudget')),
+    'openaiWebsocketPool.idleTimeoutMs': integer(settingsLimits.openaiWebsocketPool.idleTimeoutMs, t('settings.websocketPool.invalidPositive')),
+    'openaiWebsocketPool.streamIdleTimeoutMs': integer(settingsLimits.openaiWebsocketPool.streamIdleTimeoutMs, t('settings.websocketPool.invalidTimeout')),
+    'refreshMarginSeconds': integer(settingsLimits.refreshMarginSeconds, t('settings.form.invalidRefreshSettings')),
+    'refreshConcurrency': integer(settingsLimits.refreshConcurrency, t('settings.form.invalidRefreshSettings')),
+    'maxConcurrentPerAccount': integer(settingsLimits.maxConcurrentPerAccount, t('settings.form.invalidConcurrency')),
+    'openaiGuardianReservedConcurrency': integer(settingsLimits.openaiGuardianReservedConcurrency, t('settings.form.invalidReviewConcurrency')),
     'accountAffinity': {
       required: true,
       trigger: 'change',
       message: t('settings.form.requiredSettings'),
     },
-    'maxAccountRotations': integer(0, 31, t('settings.form.invalidSwitchLimit')),
-    'sessionAffinityTtlHours': integer(1, 720, t('settings.form.invalidAffinityDuration')),
-    'maxWaitingPerKey': integer(0, 1000, t('settings.form.invalidQueueSettings')),
-    'maxWaitingPerAccount': integer(0, 1000, t('settings.form.invalidQueueSettings')),
-    'keyQueueTimeoutSeconds': integer(1, 120, t('settings.form.invalidQueueSettings')),
-    'accountQueueTimeoutSeconds': integer(1, 120, t('settings.form.invalidQueueSettings')),
-    'maxRetryAfterSeconds': integer(0, 4_294_967_295, t('settings.form.invalidRetryAfterLimit')),
-    'responsesMaxDecompressedBodyMiB': integer(1, Math.floor(Number.MAX_SAFE_INTEGER / 1024 / 1024), t('settings.form.invalidBodyLimit')),
-    'resetCreditLeadMinutes': integer(1, 1440, t('settings.form.invalidResetLeadTime')),
+    'maxAccountRotations': integer(settingsLimits.maxAccountRotations, t('settings.form.invalidSwitchLimit')),
+    'sessionAffinityTtlHours': integer(settingsLimits.sessionAffinityTtlHours, t('settings.form.invalidAffinityDuration')),
+    'maxWaitingPerKey': integer(settingsLimits.queueCapacity, t('settings.form.invalidQueueSettings')),
+    'maxWaitingPerAccount': integer(settingsLimits.queueCapacity, t('settings.form.invalidQueueSettings')),
+    'keyQueueTimeoutSeconds': integer(settingsLimits.queueTimeoutSeconds, t('settings.form.invalidQueueSettings')),
+    'accountQueueTimeoutSeconds': integer(settingsLimits.queueTimeoutSeconds, t('settings.form.invalidQueueSettings')),
+    'maxRetryAfterSeconds': integer(settingsLimits.maxRetryAfterSeconds, t('settings.form.invalidRetryAfterLimit')),
+    'responsesMaxDecompressedBodyMiB': integer(settingsLimits.responsesMaxDecompressedBodyMiB, t('settings.form.invalidBodyLimit')),
+    'resetCreditLeadMinutes': integer(settingsLimits.resetCreditLeadMinutes, t('settings.form.invalidResetLeadTime')),
     'resetCreditMaxWeeklyRemainingPercent': {
-      ...integer(0, 100, t('settings.form.invalidQuotaThreshold')),
+      ...integer(settingsLimits.resetCreditMaxWeeklyRemainingPercent, t('settings.form.invalidQuotaThreshold')),
       required: false,
     },
-    'usageRetentionDays': integer(1, undefined, t('settings.form.invalidRetention')),
+    'usageRetentionDays': integer(settingsLimits.usageRetentionDays, t('settings.form.invalidRetention')),
     'minCodexDesktopVersion': version(),
     'minCodexCliVersion': version(),
     'accountWarmupCron': [
@@ -82,9 +83,9 @@ export function useSettingsFormRules(form: () => SettingsForm) {
         message: t('settings.form.invalidWarmupModel'),
       },
     ],
-    'accountErrorProtection.threshold': integer(2, 1000, t('settings.form.invalidProtectionSettings')),
-    'accountErrorProtection.windowSeconds': integer(60, 3600, t('settings.form.invalidProtectionSettings')),
-    'accountErrorProtection.durationSeconds': integer(300, 604800, t('settings.form.invalidProtectionSettings')),
+    'accountErrorProtection.threshold': integer(settingsLimits.accountErrorProtection.threshold, t('settings.form.invalidProtectionSettings')),
+    'accountErrorProtection.windowSeconds': integer(settingsLimits.accountErrorProtection.windowSeconds, t('settings.form.invalidProtectionSettings')),
+    'accountErrorProtection.durationSeconds': integer(settingsLimits.accountErrorProtection.durationSeconds, t('settings.form.invalidProtectionSettings')),
     'accountErrorProtection.probeModel': [
       {
         pattern: /^\P{Cc}*$/u,

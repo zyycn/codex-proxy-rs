@@ -1,15 +1,14 @@
 <script setup lang="ts">
 import type { TargetTestProxy } from '../composables/useProxyTargetTest'
 import type { ProxyTestTarget, ProxyTestTargets } from '@/api'
-import { ZButton, ZCheckbox, ZDialog, ZSelect } from '@codex-proxy/ui'
-import { Settings2 } from '@lucide/vue'
+import { ZButton, ZCheckbox, ZDialog, ZIconButton, ZInput, ZSelect } from '@codex-proxy/ui'
+import { Plus, Settings2, Trash2 } from '@lucide/vue'
 import { computed, ref, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getProxyTestTargets, saveProxyTestTargets } from '@/api'
 import { ApiError } from '@/api/request'
 import { useRequestState } from '@/composables/useRequestState'
 import { useProxyTargetTest } from '../composables/useProxyTargetTest'
-import ProxyTargetEditor from './ProxyTargetEditor.vue'
 import ProxyTargetResultCard from './ProxyTargetResultCard.vue'
 
 const props = defineProps<{ proxy: TargetTestProxy, selectedProxies: TargetTestProxy[] }>()
@@ -100,7 +99,21 @@ function test() {
 
 <template>
   <ZDialog v-model="open" :title="t(draft ? 'proxies.targets.manage' : 'proxies.targets.custom')" :description="draft ? t('proxies.targets.shared') : undefined" width="38rem" :show-close="!draft || !loading" :close-on-click-modal="!draft || !loading" :close-on-press-escape="!draft || !loading" @open="load" @close="cancelRequests" @closed="emit('closed')">
-    <ProxyTargetEditor v-if="draft" v-model="draft" :disabled="loading || stale" />
+    <div v-if="draft" class="grid gap-3">
+      <div v-for="(target, index) in draft" :key="index" class="flex items-center gap-2">
+        <div class="grid min-w-0 flex-1 gap-2 sm:grid-cols-[1fr_2fr]">
+          <ZInput v-model="target.name" maxlength="100" :disabled="loading || stale" :aria-label="t('proxies.targets.name')" :placeholder="t('proxies.targets.name')" />
+          <ZInput v-model="target.url" maxlength="2048" :disabled="loading || stale" :aria-label="t('proxies.targets.address')" :placeholder="t('proxies.targets.address')" />
+        </div>
+        <ZIconButton :aria-label="t('proxies.targets.remove')" :disabled="loading || stale" @click="draft?.splice(index, 1)">
+          <Trash2 class="size-4" />
+        </ZIconButton>
+      </div>
+      <ZButton class="justify-self-start" :disabled="loading || stale || draft.length >= 32" @click="draft?.push({ name: '', url: '' })">
+        <Plus class="size-4" />
+        {{ t('proxies.targets.add') }}
+      </ZButton>
+    </div>
     <template v-else-if="settings">
       <div v-if="selected" class="grid gap-2">
         <span class="text-z-sm font-emphasis text-z-text">{{ t('proxies.targets.site') }}</span>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { AccountAuthorizationView } from '../../composables/useAccountAuthorization'
+import type { AccountAuthorizationView } from './useAccountAuthorization'
 
 import { ZButton, ZForm, ZFormItem, ZIconButton, ZScrollbar, ZTextarea } from '@codex-proxy/ui'
 import { Copy, KeyRound } from '@lucide/vue'

@@ -1,68 +1,98 @@
 <script setup lang="ts">
-import type { Account, AccountConnectionUpdate, AccountGroupRef, AccountModelAccess } from '@/api'
-
+import type { Account, AccountGroupRef } from '@/api'
 import type { AccountConnectionForm } from '@/providers/accounts'
-
 import { ZButton, ZDialog, ZForm } from '@codex-proxy/ui'
-import { computed, useTemplateRef } from 'vue'
+import { computed, reactive, shallowRef, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { updateAccount } from '@/api'
 import AccountPlanBadge from '@/components/account-plan-badge/index.vue'
 import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
+import { useAsyncAction } from '@/composables/useAsyncAction'
+import { notification as ZNotification } from '@/plugins/notification'
 import { providerAccounts } from '@/providers/accounts'
 import { useAccountSettingsFormRules } from '../composables/useAccountSettingsFormRules'
+import { accountNameUpdate } from '../utils/accountName'
+import { accountSchedulingValues, concurrencyLimitInput } from '../utils/schedulingForm'
 import AccountIdentityCell from './AccountIdentityCell.vue'
 import AccountSettingsFields from './AccountSettingsFields.vue'
 
 const props = defineProps<{
-  account: Account | null
+  account: Account
   groups: AccountGroupRef[]
   groupsLoading: boolean
-  saving: boolean
 }>()
 
 const emit = defineEmits<{
-  save: [connection?: AccountConnectionUpdate]
+  saved: []
+  closed: []
 }>()
 
 const { t } = useI18n({ useScope: 'global' })
-
-const open = defineModel<boolean>({ required: true })
+const open = shallowRef(true)
+const { loading: saving, run } = useAsyncAction()
+const draft = reactive({
+  name: props.account.name,
+  notes: props.account.notes ?? '',
+  platformIcon: props.account.platformIcon ?? undefined,
+  enabled: props.account.enabled,
+  concurrencyLimit: concurrencyLimitInput(props.account.concurrencyLimit),
+  weight: String(props.account.weight),
+  modelAccess: {
+    ...props.account.modelAccess,
+    models: [...props.account.modelAccess.models],
+  },
+  proxyMode: 'preserve',
+  proxyId: '',
+  selectedGroupIds: props.account.groups.map(group => group.id),
+})
 const connectionComponent = computed(() => {
-  const editor = providerAccounts(props.account?.provider)?.connectionEditor
-  return editor?.authenticationKinds.includes(props.account?.authenticationKind ?? '')
+  const editor = providerAccounts(props.account.provider)?.connectionEditor
+  return editor?.authenticationKinds.includes(props.account.authenticationKind)
     ? editor.component
     : undefined
 })
 const connection = useTemplateRef<AccountConnectionForm>('connectionEditor')
-const notes = defineModel<string>('notes', { required: true })
-const name = defineModel<string>('name', { required: true })
-const platformIcon = defineModel<string | undefined>('platformIcon', { required: true })
-const enabled = defineModel<boolean>('enabled', { required: true })
-const concurrencyLimit = defineModel<string>('concurrencyLimit', { required: true })
-const modelAccess = defineModel<AccountModelAccess | undefined>('modelAccess', { required: true })
-const weight = defineModel<string>('weight', { required: true })
-const proxyMode = defineModel<string>('proxyMode', { required: true })
-const proxyId = defineModel<string>('proxyId', { required: true })
-const selectedGroupIds = defineModel<string[]>('selectedGroupIds', { required: true })
 const formRef = useTemplateRef<InstanceType<typeof ZForm>>('formElement')
-const form = computed(() => ({
-  name: name.value,
-  connection: connection.value?.formModel,
-  concurrencyLimit: concurrencyLimit.value,
-  weight: weight.value,
-  modelAccess: modelAccess.value,
-  proxyMode: proxyMode.value,
-  proxyId: proxyId.value,
-}))
+const form = computed(() => ({ ...draft, connection: connection.value?.formModel }))
 const rules = useAccountSettingsFormRules(() => form.value, {
-  savedName: () => props.account?.name ?? '',
+  savedName: () => props.account.name,
 })
-const saveDisabled = computed(() => !props.account || props.groupsLoading || (!!connectionComponent.value && !connection.value?.canSave))
+const saveDisabled = computed(() => props.groupsLoading || (!!connectionComponent.value && !connection.value?.canSave))
 
 async function requestSave() {
-  if (props.saving || saveDisabled.value || !await formRef.value?.validate().catch(() => false))
+  if (saving.value || saveDisabled.value || !await formRef.value?.validate().catch(() => false))
     return
-  emit('save', connection.value?.change)
+
+  const { account } = props
+  const scheduling = accountSchedulingValues(draft.concurrencyLimit, draft.weight)
+  await run(async () => {
+    await updateAccount({
+      connection: connection.value?.change,
+      platformIcon: draft.platformIcon === (account.platformIcon ?? undefined)
+        ? undefined
+        : draft.platformIcon ?? '',
+      accountId: account.id,
+      name: accountNameUpdate(draft.name, account.name),
+      notes: draft.notes,
+      outboundProxyId: draft.proxyMode === 'preserve'
+        ? undefined
+        : draft.proxyMode === 'deployment'
+          ? ''
+          : draft.proxyId.trim(),
+      enabled: draft.enabled,
+      concurrencyLimit: scheduling.concurrencyLimit,
+      weight: scheduling.weight,
+      modelAccess: draft.modelAccess,
+      groupIds: [
+        ...new Set(draft.selectedGroupIds),
+      ],
+    })
+    open.value = false
+    ZNotification.success({
+      message: t('accounts.editor.saved'),
+    })
+    emit('saved')
+  })
 }
 </script>
 
@@ -73,9 +103,9 @@ async function requestSave() {
     :title="t('accounts.editor.title')"
     width="52rem"
     :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving"
-    @open="formRef?.clearValidate()"
+    @closed="emit('closed')"
   >
-    <ZForm v-if="account" ref="formElement" :model="form" :rules="rules" :validate-on-rule-change="false" scroll-to-error focus-on-error novalidate @submit="requestSave">
+    <ZForm ref="formElement" :model="form" :rules="rules" :validate-on-rule-change="false" scroll-to-error focus-on-error novalidate @submit="requestSave">
       <div
         class="flex flex-wrap items-center justify-between gap-4 rounded-z bg-z-fill-quaternary px-4 py-3.5"
       >
@@ -95,16 +125,16 @@ async function requestSave() {
       </div>
 
       <AccountSettingsFields
-        v-model:name="name"
-        v-model:notes="notes"
-        v-model:platform-icon="platformIcon"
-        v-model:enabled="enabled"
-        v-model:concurrency-limit="concurrencyLimit"
-        v-model:weight="weight"
-        v-model:model-access="modelAccess"
-        v-model:selected-group-ids="selectedGroupIds"
-        v-model:proxy-mode="proxyMode"
-        v-model:proxy-id="proxyId"
+        v-model:name="draft.name"
+        v-model:notes="draft.notes"
+        v-model:platform-icon="draft.platformIcon"
+        v-model:enabled="draft.enabled"
+        v-model:concurrency-limit="draft.concurrencyLimit"
+        v-model:weight="draft.weight"
+        v-model:model-access="draft.modelAccess"
+        v-model:selected-group-ids="draft.selectedGroupIds"
+        v-model:proxy-mode="draft.proxyMode"
+        v-model:proxy-id="draft.proxyId"
         :groups="groups"
         :groups-loading="groupsLoading"
         :disabled="saving"

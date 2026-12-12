@@ -1,39 +1,35 @@
 <script setup lang="ts">
-import type { useAccountConnectionTest } from '../composables/useAccountConnectionTest'
-
 import { ZButton, ZDialog, ZIconButton, ZSelect } from '@codex-proxy/ui'
-
 import { RefreshCw } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
-import AccountStatusBadge from './account-status-badge/index.vue'
-import AccountIdentityCell from './AccountIdentityCell.vue'
+import AccountStatusBadge from '../account-status-badge/index.vue'
+import AccountIdentityCell from '../AccountIdentityCell.vue'
+import { useAccountConnectionTest } from './useAccountConnectionTest'
 
-defineProps<{
-  account: ConnectionTest['testingAccount']['value']
-  status: ConnectionTest['connectionTestStatus']['value']
-  model: string
-  logs: ConnectionTest['connectionTestLogs']['value']
-  error: string
-  startedAt: string
-  finishedAt: string
-  durationMs: number | null
-  loadingModels: boolean
-  refreshingModels: boolean
-  modelOptions: ConnectionTest['connectionTestModelOptions']['value']
-  statusView: ConnectionTest['connectionTestStatusView']['value']
-}>()
-
-const emit = defineEmits<{
-  test: []
-  refreshModels: []
-}>()
-
+const emit = defineEmits<{ completed: [] }>()
 const { t } = useI18n({ useScope: 'global' })
+const {
+  showConnectionTestModal: open,
+  testingAccount: account,
+  connectionTestStatus: status,
+  connectionTestModel: model,
+  connectionTestLogs: logs,
+  connectionTestError: error,
+  connectionTestStartedAt: startedAt,
+  connectionTestFinishedAt: finishedAt,
+  connectionTestDurationMs: durationMs,
+  testingAccountId,
+  loadingConnectionTestModels: loadingModels,
+  refreshingConnectionTestModels: refreshingModels,
+  connectionTestSelectedModel: selectedModel,
+  connectionTestModelOptions: modelOptions,
+  connectionTestStatusView: statusView,
+  openConnectionTest,
+  handleRefreshConnectionTestModels,
+  handleTestConnection,
+} = useAccountConnectionTest(() => emit('completed'))
 
-type ConnectionTest = ReturnType<typeof useAccountConnectionTest>
-
-const open = defineModel<boolean>({ default: false })
-const selectedModel = defineModel<string>('selectedModel', { required: true })
+defineExpose({ open: openConnectionTest, testingAccountId })
 
 function connectionLogClass(tone: string) {
   if (tone === 'success')
@@ -85,7 +81,7 @@ function connectionLogClass(tone: string) {
               :aria-label="t('accounts.connectionTest.refreshModels')"
               :loading="refreshingModels"
               :disabled="status === 'running' || loadingModels"
-              @click="emit('refreshModels')"
+              @click="handleRefreshConnectionTestModels()"
             >
               <template #loading>
                 <RefreshCw class="size-3.5 animate-spin motion-reduce:animate-none" />
@@ -217,7 +213,7 @@ function connectionLogClass(tone: string) {
         type="primary"
         :loading="status === 'running'"
         :disabled="!account || loadingModels || refreshingModels || !selectedModel"
-        @click="emit('test')"
+        @click="handleTestConnection()"
       >
         {{ logs.length > 0 || error ? t('accounts.connectionTest.retry') : t('accounts.connectionTest.start') }}
       </ZButton>

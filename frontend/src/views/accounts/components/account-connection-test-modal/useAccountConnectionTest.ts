@@ -168,7 +168,7 @@ function connectionTestFailureDiagnostics(event: ConnectionTestFailureEvent) {
   }
 }
 
-export function useAccountConnectionTest(options: { reload: () => Promise<unknown> }) {
+export function useAccountConnectionTest(onComplete: () => void) {
   const showConnectionTestModal = shallowRef(false)
   const testingAccount = shallowRef<Account | null>(null)
   const connectionTestStatus = shallowRef<ConnectionTestStatus>('idle')
@@ -396,7 +396,7 @@ export function useAccountConnectionTest(options: { reload: () => Promise<unknow
         )
       }
       closeConnectionTestEventSource()
-      void options.reload()
+      onComplete()
       return
     }
     if (event.type === 'error') {
@@ -408,7 +408,7 @@ export function useAccountConnectionTest(options: { reload: () => Promise<unknow
         event,
       )
       closeConnectionTestEventSource()
-      void options.reload()
+      onComplete()
     }
   }
 

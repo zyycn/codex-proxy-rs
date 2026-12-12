@@ -55,8 +55,7 @@ export function usageTransportType(transport?: string | null) {
   return transport || '—'
 }
 
-export function usageTransportTypeClass(transport?: string | null) {
-  const type = usageTransportType(transport)
+export function usageTransportTypeClass(type: string) {
   if (type === 'WS')
     return 'bg-z-blue-container text-z-blue-on-container'
   if (type === 'SSE')

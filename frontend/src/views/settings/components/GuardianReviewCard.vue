@@ -2,6 +2,7 @@
 import { ZCard, ZFormItem, ZInput, ZSwitch } from '@codex-proxy/ui'
 import { useI18n } from 'vue-i18n'
 import HelpPopover from '@/components/HelpPopover.vue'
+import { settingsLimits } from '../constants'
 
 defineProps<{ disabled: boolean }>()
 const { t } = useI18n({ useScope: 'global' })
@@ -40,7 +41,7 @@ const reservedConcurrency = defineModel<string>('reservedConcurrency', { require
             </div>
           </HelpPopover>
         </template>
-        <ZInput v-model="reservedConcurrency" :aria-label="t('settings.concurrency.autoReview.label')" :disabled="disabled" type="number" min="0" max="4294967295" step="1" />
+        <ZInput v-model="reservedConcurrency" :aria-label="t('settings.concurrency.autoReview.label')" :disabled="disabled" type="number" v-bind="settingsLimits.openaiGuardianReservedConcurrency" step="1" />
       </ZFormItem>
     </div>
   </ZCard>

@@ -7,8 +7,8 @@ import { notification as ZNotification } from '@/plugins/notification'
 import { providerAccounts } from '@/providers/accounts'
 import { isBuiltinProvider } from '@/providers/catalog'
 import { errorMessage, generateRequestId } from '@/utils/operation'
-import { accountCreateProvider, accountCreateSourceKey, accountImportSettings, emptyAccountCreateForm } from '../utils/accountCreate'
-import { accountImportBatches, accountImportDocuments, mixedImportDocuments } from '../utils/accountImport'
+import { accountCreateProvider, accountCreateSourceKey, accountImportSettings, emptyAccountCreateForm } from './accountCreate'
+import { accountImportBatches, accountImportDocuments, mixedImportDocuments } from './accountImport'
 import { useAccountAuthorization } from './useAccountAuthorization'
 
 export function useAccountOnboarding(options: {

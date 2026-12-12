@@ -1,7 +1,7 @@
 import type { Ref } from 'vue'
-import type { Account, AccountImportTask } from '@/api'
+import type { Account, AccountUpstream } from '@/api'
 import type { RequestOptions } from '@/api/request'
-import { computed, ref, shallowReactive, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import {
   batchUpdateAccounts,
   deleteAccounts,
@@ -18,24 +18,30 @@ import { useIdSet } from '@/composables/useIdSet'
 import { t } from '@/i18n'
 import { notification as ZNotification } from '@/plugins/notification'
 import { errorMessage, withMinimumDuration } from '@/utils/operation'
-import { accountUpstreamErrorMessage } from '@/views/accounts/utils/account-upstream'
 
-import { useAccountOnboarding } from './useAccountOnboarding'
+function accountUpstreamErrorMessage(reason: AccountUpstream['lastError']): string {
+  if (!reason)
+    return ''
+  return {
+    unauthorized: t('accounts.upstream.unauthorized'),
+    sharing_disabled: t('accounts.upstream.sharingDisabled'),
+    unsupported: t('accounts.upstream.unsupported'),
+    rate_limited: t('accounts.upstream.rateLimited'),
+    invalid_response: t('accounts.upstream.invalidResponse'),
+    unavailable: t('accounts.upstream.unavailable'),
+  }[reason]
+}
 
 export function useAccountMutations(options: {
   accounts: Ref<Account[]>
   selectedIds: Ref<Set<string>>
-  onImportTaskCreated: (task: AccountImportTask, reveal?: boolean) => void
+  selectedAccountsById: ReadonlyMap<string, Account>
+  getSelectedAccounts: () => Account[]
   reload: () => Promise<unknown>
   replaceAccount: (account: Account) => Promise<boolean>
 }) {
   const loadAccounts = options.reload
   const { downloadJson } = useDownload()
-  const onboarding = useAccountOnboarding({
-    reload: loadAccounts,
-    onImportTaskCreated: options.onImportTaskCreated,
-  })
-  const selectedAccountsById = shallowReactive(new Map<string, Account>())
   const showDeleteModal = ref(false)
   const showSingleDeleteModal = ref(false)
   const pendingDeleteAccount = ref<Account | null>(null)
@@ -64,7 +70,7 @@ export function useAccountMutations(options: {
     if (options.selectedIds.value.size === 0)
       return ''
     for (const id of options.selectedIds.value) {
-      const account = selectedAccountsById.get(id)
+      const account = options.selectedAccountsById.get(id)
       if (!account)
         return t('accounts.actions.staleSelection')
       if (!account.capabilities.credentialExport)
@@ -72,21 +78,6 @@ export function useAccountMutations(options: {
     }
     return ''
   })
-
-  watch(
-    [options.accounts, options.selectedIds],
-    ([accounts, selectedIds]) => {
-      for (const account of accounts) {
-        if (selectedIds.has(account.id))
-          selectedAccountsById.set(account.id, account)
-      }
-      for (const accountId of selectedAccountsById.keys()) {
-        if (!selectedIds.has(accountId))
-          selectedAccountsById.delete(accountId)
-      }
-    },
-    { immediate: true, flush: 'sync' },
-  )
 
   function requestDeleteAccount(account: Account) {
     pendingDeleteAccount.value = account
@@ -120,7 +111,7 @@ export function useAccountMutations(options: {
     let deletedCount = 0
     await batchDeletingAction.run(
       async () => {
-        const selected = accountsById([...options.selectedIds.value])
+        const selected = options.getSelectedAccounts()
         for (const accounts of accountDeletionGroups(selected)) {
           await deleteAccountBatch(accounts, { silent: true })
           deletedCount += accounts.length
@@ -311,17 +302,6 @@ export function useAccountMutations(options: {
     })
   }
 
-  function accountsById(ids: string[]) {
-    const accounts = []
-    for (const id of ids) {
-      const account = selectedAccountsById.get(id)
-      if (!account)
-        throw new Error(t('accounts.actions.staleAccount', { id }))
-      accounts.push(account)
-    }
-    return accounts
-  }
-
   async function deleteAccountBatch(accounts: Account[], options?: RequestOptions) {
     const account = accounts[0]
     if (!account)
@@ -349,7 +329,6 @@ export function useAccountMutations(options: {
   }
 
   return {
-    ...onboarding,
     showDeleteModal,
     showSingleDeleteModal,
     pendingDeleteAccount,

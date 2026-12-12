@@ -1,6 +1,6 @@
 import type { AccountModelAccess } from '@/api'
 import type { AccountImportMode } from '@/providers/accounts'
-import { accountSchedulingValues } from './schedulingForm'
+import { accountSchedulingValues } from '../../utils/schedulingForm'
 
 export type AccountCreateSource = { kind: 'bundle' } | { kind: 'provider', id: string }
 type AccountImportInputMode = 'access_token' | 'refresh_token' | 'json'

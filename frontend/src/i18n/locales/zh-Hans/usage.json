@@ -151,7 +151,6 @@
       "cancelled": "已取消"
     },
     "balanceUnavailable": "未提供余额",
-    "quota": "额度",
     "usage": "用量",
     "averageTtft": "平均 TTFT",
     "budget": {

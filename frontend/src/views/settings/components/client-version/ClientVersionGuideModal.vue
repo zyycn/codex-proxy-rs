@@ -1,37 +1,43 @@
 <script setup lang="ts">
 import type { CodexDesktopWindowsDownloads } from '@/api'
-
 import { ZButton, ZDialog, ZSegmented } from '@codex-proxy/ui'
 import { MonitorUp, PackageOpen, TerminalSquare } from '@lucide/vue'
-
-import { shallowRef } from 'vue'
+import { shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-
+import { getCodexDesktopWindowsDownloads } from '@/api'
 import ClientCliInstallPanel from './ClientCliInstallPanel.vue'
 import ClientDesktopInstallPanel from './ClientDesktopInstallPanel.vue'
 
 defineOptions({ name: 'ClientVersionGuideModal' })
-
-withDefaults(
-  defineProps<{
-    downloads?: CodexDesktopWindowsDownloads | null
-    loading?: boolean
-  }>(),
-  {
-    downloads: null,
-    loading: false,
-  },
-)
-
-const emit = defineEmits<{
-  refresh: []
-}>()
 
 const { t } = useI18n({ useScope: 'global' })
 
 type ClientSection = 'desktop' | 'cli'
 
 const open = defineModel<boolean>({ default: false })
+const loading = shallowRef(false)
+const downloads = shallowRef<CodexDesktopWindowsDownloads | null>(null)
+
+async function load(refresh = false): Promise<void> {
+  if (loading.value)
+    return
+  loading.value = true
+  try {
+    downloads.value = await getCodexDesktopWindowsDownloads({ refresh })
+  }
+  catch {
+    // 请求层统一提示失败，保留上次可用的下载链接
+  }
+  finally {
+    loading.value = false
+  }
+}
+
+watch(open, (visible) => {
+  if (visible && !downloads.value)
+    void load()
+})
+
 const activeSection = shallowRef<ClientSection>('desktop')
 const sectionOptions = [
   { label: 'Codex Desktop', value: 'desktop', icon: MonitorUp },
@@ -64,7 +70,7 @@ const sectionOptions = [
         v-if="activeSection === 'desktop'"
         :downloads="downloads"
         :loading="loading"
-        @refresh="emit('refresh')"
+        @refresh="load(true)"
       />
       <ClientCliInstallPanel v-else />
     </div>

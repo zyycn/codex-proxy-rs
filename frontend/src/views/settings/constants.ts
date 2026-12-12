@@ -24,3 +24,34 @@ export const rotationOptions = computed(() => ([
     description: t('settings.rotation.stickyDescription'),
   },
 ] as const))
+
+export const settingsLimits = {
+  openaiWebsocketPool: {
+    maxAgeMs: { min: 1, max: Number.MAX_SAFE_INTEGER },
+    maxConnecting: { min: 1, max: 4_294_967_295 },
+    fastPathBudgetMs: { min: 1, max: 15_000 },
+    idleTimeoutMs: { min: 1, max: Number.MAX_SAFE_INTEGER },
+    streamIdleTimeoutMs: { min: 0, max: Number.MAX_SAFE_INTEGER },
+  },
+  accountErrorProtection: {
+    threshold: { min: 2, max: 1000 },
+    windowSeconds: { min: 60, max: 3600 },
+    durationSeconds: { min: 300, max: 604800 },
+  },
+  refreshMarginSeconds: { min: 0, max: Number.MAX_SAFE_INTEGER },
+  refreshConcurrency: { min: 0, max: 4_294_967_295 },
+  maxConcurrentPerAccount: { min: 0, max: 4_294_967_295 },
+  openaiGuardianReservedConcurrency: { min: 0, max: 4_294_967_295 },
+  maxAccountRotations: { min: 0, max: 31 },
+  sessionAffinityTtlHours: { min: 1, max: 720 },
+  queueCapacity: { min: 0, max: 1000 },
+  queueTimeoutSeconds: { min: 1, max: 120 },
+  maxRetryAfterSeconds: { min: 0, max: 4_294_967_295 },
+  resetCreditLeadMinutes: { min: 1, max: 1440 },
+  resetCreditMaxWeeklyRemainingPercent: { min: 0, max: 100 },
+  responsesMaxDecompressedBodyMiB: {
+    min: 1,
+    max: Math.floor(Number.MAX_SAFE_INTEGER / 1024 / 1024),
+  },
+  usageRetentionDays: { min: 1 },
+} as const

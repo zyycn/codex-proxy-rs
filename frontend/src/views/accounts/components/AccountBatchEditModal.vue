@@ -1,37 +1,47 @@
 <script setup lang="ts">
 import type { Account, AccountGroupRef, AccountModelAccess } from '@/api'
-
 import { ZButton, ZDialog, ZForm, ZFormItem, ZSegmented } from '@codex-proxy/ui'
-
-import { computed, useTemplateRef } from 'vue'
+import { computed, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { batchUpdateAccounts } from '@/api'
+import { useAsyncAction } from '@/composables/useAsyncAction'
+import { notification as ZNotification } from '@/plugins/notification'
 import { useAccountSettingsFormRules } from '../composables/useAccountSettingsFormRules'
+import { accountSchedulingValues, concurrencyLimitInput } from '../utils/schedulingForm'
 import AccountSettingsFields from './AccountSettingsFields.vue'
 
 const props = defineProps<{
-  selectedCount: number
-  catalogAccount?: Pick<Account, 'id' | 'provider'>
-  provider?: string
+  accounts: Account[]
   groups: AccountGroupRef[]
   groupsLoading: boolean
-  saving: boolean
-  editedFields: ReadonlySet<string>
 }>()
 
 const emit = defineEmits<{
-  save: []
+  saved: []
+  failed: []
+  closed: []
 }>()
 
 const { t } = useI18n({ useScope: 'global' })
+const open = shallowRef(true)
+const { loading: saving, run } = useAsyncAction()
+const catalogAccount = props.accounts[0]
+const provider = props.accounts.every(account => account.provider === catalogAccount?.provider)
+  ? catalogAccount?.provider
+  : undefined
+const enabled = shallowRef<boolean>()
+const concurrencyLimit = shallowRef(sharedConcurrencyLimit(props.accounts))
+const weight = shallowRef(sharedWeight(props.accounts))
+const modelAccess = ref<AccountModelAccess>()
+const proxyMode = shallowRef('preserve')
+const proxyId = shallowRef('')
+const selectedGroupIds = ref(sharedGroupIds(props.accounts))
+// 初始共同值只用于展示，批量保存仅覆盖用户改过的字段
+const editedFields = new Set<'concurrencyLimit' | 'weight' | 'groupIds'>()
+watch(concurrencyLimit, () => editedFields.add('concurrencyLimit'), { flush: 'sync' })
+watch(weight, () => editedFields.add('weight'), { flush: 'sync' })
+watch(selectedGroupIds, () => editedFields.add('groupIds'), { flush: 'sync' })
 
-const open = defineModel<boolean>({ required: true })
-const enabled = defineModel<boolean | undefined>('enabled', { required: true })
-const concurrencyLimit = defineModel<string>('concurrencyLimit', { required: true })
-const modelAccess = defineModel<AccountModelAccess | undefined>('modelAccess', { required: true })
-const weight = defineModel<string>('weight', { required: true })
-const proxyMode = defineModel<string>('proxyMode', { required: true })
-const proxyId = defineModel<string>('proxyId', { required: true })
-const selectedGroupIds = defineModel<string[]>('selectedGroupIds', { required: true })
 const formRef = useTemplateRef<InstanceType<typeof ZForm>>('formElement')
 const form = computed(() => ({
   concurrencyLimit: concurrencyLimit.value,
@@ -40,14 +50,49 @@ const form = computed(() => ({
   proxyMode: proxyMode.value,
   proxyId: proxyId.value,
 }))
-const rules = useAccountSettingsFormRules(() => form.value, {
-  editedFields: () => props.editedFields,
-})
+const rules = useAccountSettingsFormRules(() => form.value, { editedFields })
 
 async function requestSave() {
-  if (props.saving || !props.selectedCount || props.groupsLoading || !await formRef.value?.validate().catch(() => false))
+  if (saving.value || !props.accounts.length || props.groupsLoading || !await formRef.value?.validate().catch(() => false))
     return
-  emit('save')
+  if (enabled.value === undefined && modelAccess.value === undefined
+    && editedFields.size === 0 && proxyMode.value === 'preserve') {
+    open.value = false
+    return
+  }
+  const scheduling = accountSchedulingValues(concurrencyLimit.value, weight.value)
+
+  await run(async () => {
+    const accountIds = props.accounts.map(account => account.id)
+    await batchUpdateAccounts({
+      accountIds,
+      modelAccess: modelAccess.value,
+      outboundProxyId: proxyMode.value === 'preserve'
+        ? undefined
+        : proxyMode.value === 'deployment'
+          ? ''
+          : proxyId.value.trim(),
+      enabled: enabled.value,
+      concurrencyLimit: editedFields.has('concurrencyLimit')
+        ? scheduling.concurrencyLimit
+        : undefined,
+      weight: editedFields.has('weight')
+        ? scheduling.weight
+        : undefined,
+      groupIds: editedFields.has('groupIds')
+        ? [
+            ...new Set(selectedGroupIds.value),
+          ]
+        : undefined,
+    })
+    open.value = false
+    ZNotification.success({
+      message: t('accounts.batchEdit.saved', { count: accountIds.length }),
+    })
+    emit('saved')
+  }, {
+    onError: () => emit('failed'),
+  })
 }
 
 const schedulingModes = computed(() => [
@@ -74,6 +119,36 @@ const schedulingMode = computed({
       : value === 'enabled'
   },
 })
+
+function sharedConcurrencyLimit(accounts: Account[]) {
+  const first = accounts[0]?.concurrencyLimit ?? null
+  return accounts.every(account => account.concurrencyLimit === first)
+    ? concurrencyLimitInput(first)
+    : ''
+}
+
+function sharedWeight(accounts: Account[]) {
+  const first = accounts[0]?.weight ?? 1
+  return accounts.every(account => account.weight === first)
+    ? String(first)
+    : '1'
+}
+
+function sharedGroupIds(accounts: Account[]) {
+  const [first, ...rest] = accounts
+  if (!first)
+    return []
+
+  const shared = new Set(first.groups.map(group => group.id))
+  for (const account of rest) {
+    const current = new Set(account.groups.map(group => group.id))
+    for (const groupId of shared) {
+      if (!current.has(groupId))
+        shared.delete(groupId)
+    }
+  }
+  return [...shared]
+}
 </script>
 
 <template>
@@ -81,10 +156,10 @@ const schedulingMode = computed({
     v-model="open"
     destroy-on-close
     :title="t('accounts.batchEdit.title')"
-    :description="t('accounts.batchEdit.selectionTitle', { count: selectedCount })"
+    :description="t('accounts.batchEdit.selectionTitle', { count: accounts.length })"
     width="48rem"
     :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving"
-    @open="formRef?.clearValidate()"
+    @closed="emit('closed')"
   >
     <ZForm ref="formElement" :model="form" :rules="rules" :validate-on-rule-change="false" scroll-to-error focus-on-error novalidate @submit="requestSave">
       <AccountSettingsFields
@@ -95,7 +170,6 @@ const schedulingMode = computed({
         v-model:proxy-mode="proxyMode"
         v-model:proxy-id="proxyId"
         preserve-model-access
-
         :model-account="catalogAccount"
         :provider="provider"
         :groups="groups"
@@ -123,7 +197,7 @@ const schedulingMode = computed({
       <ZButton
         type="primary"
         :loading="saving"
-        :disabled="selectedCount === 0 || groupsLoading"
+        :disabled="accounts.length === 0 || groupsLoading"
         @click="requestSave"
       >
         {{ t('common.actions.save') }}
