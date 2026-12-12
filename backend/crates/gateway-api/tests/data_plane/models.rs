@@ -444,6 +444,7 @@ async fn model_query_middleware_short_circuit_sets_json_content_type_without_cal
 async fn native_catalog_preserves_upstream_fields_except_alias_and_group_subagent_policy() {
     let original = serde_json::json!({
         "slug": "gpt-native", "display_name": "Official name", "priority": 47,
+        "input_modalities": ["text", "image", "audio"],
         "base_instructions": "Official instructions\nDo not replace.",
         "model_messages": {"token_budget": "upstream template", "future_section": [null, {"a": true}]},
         "service_tiers": [{"id": "priority", "name": "Fast", "description": "Official speed tier"}],

@@ -508,6 +508,7 @@ async fn copying_builtin_prices_keeps_cache_read_and_write_fallback_costs() {
     for model in [
         "gpt-4",
         "gpt-4o",
+        "gpt-6.3-astra",
         "gpt-6.2-astra",
         "gpt-6.2-sol",
         "gpt-6-astra",

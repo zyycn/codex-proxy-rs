@@ -2829,10 +2829,16 @@ Token，范围 0～1000000、最多四位小数。`"0"` 表示免费，缺少整
 
 `bands` 可用键为 `standard`、`fast`、`ultrafast`、`flex`、`long_standard`、`long_fast`、`long_ultrafast`、`long_flex`、`image`。
 OpenAI 长上下文为输入超过 272000 Token，xAI 为输入达到 200000 Token；仍按 Provider 支持的
-模型与服务档位判断是否能估算。OpenAI 内置 Ultrafast 价目覆盖 `gpt-6-astra`、`gpt-6.1-sol`、
+模型与服务档位判断是否能估算。[GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra)
+内置标准和 Fast 的长短上下文价目，音频与视频帧按上游报告的输入用量计费，视频读取无额外调用费。
+OpenAI 内置 Ultrafast 价目覆盖 `gpt-6-astra`、`gpt-6.1-sol`、
 `gpt-6.2-astra` 和 `gpt-6.2-sol`，均按对应上下文标准价的 6 倍估算。
 xAI 不接受 `flex`、`long_flex`、`ultrafast`、`long_ultrafast`、`image`。图像端点的 `standard`
 用于文本输入，`image` 用于图像 Token；不能用文本输出单价替代图像输出单价。用量无法完整拆分时不估算
+
+OpenAI 内置单独收取缓存写入费的型号中，`cacheWrite` 表示 30 分钟写入单价，12 小时写入按其两倍计费。
+Responses 返回 `usage.input_tokens_details.cache_write_tokens_details` 时，按两种时长分别计算，
+明细展示加权单价。时长明细不完整或与写入总量不符时不估算，仅返回总量时按默认 30 分钟计费
 
 Antigravity 内置已登记 Gemini、Claude 和 GPT-OSS 模型的公开 API 参考价，思考档位共用对应基础模型单价；
 参考价用于本地费用估算，不代表订阅套餐的现金账单。`models.dev` 同步通过 Provider 明确登记的对应关系读取
@@ -2862,6 +2868,7 @@ JSON 或 SSE 完整结束后按最终累计用量保存一次费用快照
 返回 422；Provider、模型 ID、批量数量、倍率上限和不支持的档位等业务校验错误返回 400。
 定价页按当前选择的 Provider 预览和确认同步；来源没有该平台的价目时提示手动定价。
 models.dev 同步按各 Provider 声明的模型来源、音频输入计价条件和上下文阈值导入文本 Token 单价。
+音频输入价与对应档位文本输入价相同时，可共用输入单价；存在不同音频输入价时，仅允许明确声明可独立采用文本单价的平台导入。
 价格不完整或与声明不匹配的模型在 `skipped` 中返回 `provider/model`。确认会重新抓取价目；若与预览不同返回 400，
 需重新预览。来源不可用返回 502，已有价目保持不变。`preview` 必须原样提交，`models` 按 Provider
 指定 1～10000 个待同步模型；空选择或未登记的模型返回 400。同步只更新选中模型的来源层，未选中模型

@@ -17,6 +17,7 @@ const OFFICIAL_FIXTURE: &[u8] = include_bytes!("fixtures/official_models_snapsho
 fn native_document_keeps_unknown_nested_fields_nulls_and_model_instructions() {
     let original = json!({
         "slug": "gpt-native", "display_name": "Native",
+        "input_modalities": ["text", "image", "audio"],
         "base_instructions": "original model instructions\nwith line breaks",
         "model_messages": {"future_instructions": {"template": "do not replace"}},
         "future_field": [null, {"new": true}], "explicit_null": null,

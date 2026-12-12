@@ -101,6 +101,40 @@ fn source_rejects_empty_partial_or_malformed_documents() {
 }
 
 #[test]
+fn source_distinguishes_equal_audio_input_prices_from_separate_rates() {
+    for (audio, long_audio, distinct) in [
+        (json!(8), None, false),
+        (json!(8.0), Some(json!(16)), false),
+        (json!(9), None, true),
+        (json!(8), Some(json!(17)), true),
+        (json!(8), Some(json!(null)), true),
+        (json!("invalid"), None, true),
+    ] {
+        let mut cost = json!({
+            "input":8,"output":40,"cache_read":0.4,"cache_write":10,
+            "input_audio":audio,
+            "tiers":[{"tier":{"type":"context","size":272000},
+                "input":16,"output":60,"cache_read":0.8,"cache_write":20}]
+        });
+        if let Some(audio) = long_audio {
+            cost["tiers"][0]["input_audio"] = audio;
+        }
+        let source = json!({"xai":{"models":{}},"openai":{"models":{
+            "gpt-6.3-astra":{"modalities":{"output":["text"]},"cost":cost}
+        }}});
+        let result = decode_catalog(&serde_json::to_vec(&source).unwrap()).unwrap();
+        let model = result["openai"]["gpt-6.3-astra"].as_ref().unwrap();
+        assert_eq!(model.has_distinct_audio_input_price, distinct, "{source}");
+        assert_eq!(model.standard.input.ticks_per_token(), 80_000);
+        assert_eq!(model.standard.output.ticks_per_token(), 400_000);
+        let (threshold, long) = model.long_context.as_ref().unwrap();
+        assert_eq!(*threshold, 272_000);
+        assert_eq!(long.input.ticks_per_token(), 160_000);
+        assert_eq!(long.output.ticks_per_token(), 600_000);
+    }
+}
+
+#[test]
 fn source_exposes_google_anthropic_and_vertex_reference_prices_with_supported_context_tiers() {
     let source = json!({
         "openai":{"models":{}}, "xai":{"models":{}},
@@ -115,7 +149,7 @@ fn source_exposes_google_anthropic_and_vertex_reference_prices_with_supported_co
     let result = decode_catalog(&serde_json::to_vec(&source).unwrap()).unwrap();
     let flash = result["google"]["flash"].as_ref().unwrap();
     assert_eq!(flash.standard.input.ticks_per_token(), 3000);
-    assert!(flash.has_audio_input_price);
+    assert!(flash.has_distinct_audio_input_price);
     let pro = result["google"]["pro"].as_ref().unwrap();
     let (threshold, rates) = pro.long_context.as_ref().unwrap();
     assert_eq!(*threshold, 200_000);

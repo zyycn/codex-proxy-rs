@@ -2,6 +2,64 @@
 
 use super::*;
 
+#[tokio::test]
+async fn inline_audio_should_reach_codex_and_preserve_streamed_text_and_reported_usage() {
+    let server = wiremock::MockServer::start().await;
+    let model = "gpt-6.3-astra";
+    let wav = "UklGRjQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YRAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    let input = json!({"role":"user", "content":[
+        {"type":"input_audio","audio_url":format!("data:audio/wav;base64,{wav}")},
+        {"type":"input_text","text":"Describe the sound"}
+    ]});
+    let delta = json!({"type":"response.output_text.delta","delta":"silence"});
+    let completed = json!({"type":"response.completed","response":{
+        "id":"resp_audio","model":model,"status":"completed","output":[],
+        "usage":{"input_tokens":24,"output_tokens":1,"total_tokens":25,
+                 "input_tokens_details":{"audio_tokens":12}}
+    }});
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/codex/responses"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_raw(
+            format!("data: {delta}\n\ndata: {completed}\n\n"),
+            "text/event-stream",
+        ))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let client = CodexBackendClient::new(
+        reqwest::Client::builder().no_proxy().build().unwrap(),
+        server.uri(),
+        test_wire_profile(),
+    );
+    let chat = json!({"model":model, "stream":true,"messages":[{"role":"user","content":[
+        {"type":"input_audio","input_audio":{"data":wav,"format":"wav"}},
+        {"type":"text","text":"Describe the sound"}
+    ]}]});
+    let converted =
+        gateway_protocol::chat_completions::responses::convert_request(chat.as_object().unwrap())
+            .expect("convert Chat audio");
+    for body in [
+        codex_request_body(model, "", vec![input.clone()]),
+        converted,
+    ] {
+        let mut request = encode_request_with_headers(body, &[]);
+        request.force_http_sse = true;
+        let response = client
+            .create_response(&request, request_context("req_audio", None))
+            .await
+            .unwrap();
+        assert!(response.body.contains(&delta.to_string()));
+        assert_eq!(response.usage.expect("reported usage").input_tokens, 24);
+    }
+    for request in server.received_requests().await.unwrap() {
+        let bytes = zstd::stream::decode_all(request.body.as_slice()).expect("Codex zstd body");
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["model"], model);
+        assert_eq!(body["input"][0]["role"], "user");
+        assert_eq!(body["input"][0]["content"], input["content"]);
+    }
+}
+
 #[test]
 fn custom_ca_should_report_environment_cache_key_consistently() {
     const CASE_ENV: &str = "CODEX_PROXY_TEST_CUSTOM_CA_CACHE_KEY_CASE";

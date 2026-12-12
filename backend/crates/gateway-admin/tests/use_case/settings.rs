@@ -424,14 +424,14 @@ async fn external_reference_prices_project_to_exact_provider_ids_in_preview_and_
     let base = ExternalModelPrice {
         standard: rates,
         long_context: None,
-        has_audio_input_price: false,
+        has_distinct_audio_input_price: false,
     };
     let tiered = ExternalModelPrice {
         long_context: Some((200_000, base.standard.clone())),
         ..base.clone()
     };
     let audio = ExternalModelPrice {
-        has_audio_input_price: true,
+        has_distinct_audio_input_price: true,
         ..base.clone()
     };
     let source = Arc::new(ReferencePrices(Mutex::new(BTreeMap::from([(

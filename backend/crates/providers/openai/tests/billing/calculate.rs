@@ -71,6 +71,17 @@ fn gpt_6_models_should_use_published_prices_across_tiers_and_context_boundary() 
     // 每档依次核对每百万 Token 的输入、缓存读取、缓存写入和输出价格
     for (model, cases) in [
         (
+            "gpt-6.3-astra",
+            [
+                (None, 272_000, ["8", "0.4", "10", "40"]),
+                (None, 272_001, ["16", "0.8", "20", "60"]),
+                (Some("fast"), 272_000, ["16", "0.8", "20", "80"]),
+                (Some("fast"), 272_001, ["32", "1.6", "40", "120"]),
+                (Some("priority"), 272_000, ["16", "0.8", "20", "80"]),
+                (Some("priority"), 272_001, ["32", "1.6", "40", "120"]),
+            ],
+        ),
+        (
             "gpt-6.2-astra",
             [
                 (None, 272_000, ["8", "0.4", "10", "40"]),
@@ -446,6 +457,10 @@ fn billing_should_not_inherit_prices_for_unknown_models_or_tiers() {
         ("gpt-5.5-cyber", 272_001, None),
         ("gpt-5.6-cyber", 1, Some("fast")),
         ("gpt-5.3-codex", 1, Some("flex")),
+        ("gpt-6.3-astra", 1, Some("flex")),
+        ("gpt-6.3-astra", 272_001, Some("flex")),
+        ("gpt-6.3-astra", 1, Some("ultrafast")),
+        ("gpt-6.3-astra", 272_001, Some("ultrafast")),
         ("gpt-6.2-astra", 1, Some("flex")),
         ("gpt-6.2-astra", 272_001, Some("flex")),
         ("gpt-6.2-sol", 1, Some("flex")),
@@ -519,6 +534,36 @@ fn custom_price_has_exact_cache_and_multiplier_math() {
         )
         .is_none()
     );
+}
+
+#[test]
+fn cache_lifetime_uses_the_effective_write_price_without_changing_tier_selection() {
+    let usage = billing_usage(300_000, 0, 0, 300_000)
+        .with_cache_write_details(Some(&json!({"ttl_30m_tokens":0,"ttl_12h_tokens":300_000})))
+        .unwrap();
+    // 标准价由来源覆盖，Fast 继承内置价，倍率最后统一应用
+    let pricing = serde_json::from_value(json!({"multiplierBps":15000,"bands":{
+        "long_standard":{"input":"16","output":"60","cacheRead":"0.8","cacheWrite":"15"}
+    }}))
+    .unwrap();
+    let fast = openai_billing_breakdown_with_override(
+        "gpt-6.3-astra",
+        usage,
+        Some("priority"),
+        Some(&pricing),
+    )
+    .unwrap();
+    assert_eq!(fast.standard_amount().amount().canonical(), "13.5");
+    assert_eq!(fast.total_amount().amount().canonical(), "36");
+    assert_eq!(
+        fast.cache_write_price_per_million().amount().canonical(),
+        "120"
+    );
+    // 只有人工价的其他模型不继承 OpenAI 的时长倍率
+    let custom =
+        openai_billing_breakdown_with_override("custom-model", usage, None, Some(&pricing))
+            .unwrap();
+    assert_eq!(custom.total_amount().amount().canonical(), "6.75");
 }
 
 #[test]

@@ -5,7 +5,7 @@ use gateway_core::metering::{
 };
 use serde_json::Value;
 
-use super::calculate::{token_amounts, usd_money, usd_price_per_million};
+use super::calculate::{OpenAiBillingUsage, token_amounts, usd_money, usd_price_per_million};
 use super::catalog::{IMAGE_MODELS, IMAGE_TEXT_RATES, IMAGE_TOKEN_RATES, TokenRates};
 
 /// 独立 Images 端点按公开标准 API 单价估算；不是 ChatGPT 账号实际扣费
@@ -76,8 +76,16 @@ pub(crate) fn image_calculated_cost(
     // 价格来源：https://developers.openai.com/api/docs/pricing，核验日期 2026-09-09
     // GPT Image 2 和两个 2.5 型号按相同的 token 单价计费，不使用按张估价
     // 每百万 token 的美元单价：文本 5 / 缓存 1.25；图片 8 / 缓存 2 / 输出 30
-    let text = token_amounts(text_rates, 0, text_input, 0, cached_text, 0)?;
-    let image = token_amounts(image_rates, 0, image_input, output, cached_image, 0)?;
+    let text = token_amounts(
+        text_rates,
+        0,
+        OpenAiBillingUsage::new(text_input, 0, cached_text, 0),
+    )?;
+    let image = token_amounts(
+        image_rates,
+        0,
+        OpenAiBillingUsage::new(image_input, output, cached_image, 0),
+    )?;
     let total = usd_money(text.total_ticks.checked_add(image.total_ticks)?)?;
     let breakdown = CalculatedCostBreakdown::new(
         CalculatedCostAmounts::new(
