@@ -174,7 +174,7 @@ export interface PluginFrontendIdentityBinding {
   clientKeyId: string
 }
 
-export type PluginObserverEvent = 'request_completed' | 'websocket_response'
+export type PluginObserverEvent = 'request_completed' | 'websocket_response' | 'attempt_failed'
 
 export interface PluginCapabilityBinding {
   event?: PluginObserverEvent | null

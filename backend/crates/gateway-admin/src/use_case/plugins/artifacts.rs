@@ -389,11 +389,18 @@ pub(super) fn default_bindings(metadata: &PluginArtifactMetadata) -> Vec<PluginC
         })
         .flat_map(|(capability, contribution)| {
             contribution.stages.iter().flat_map(move |stage| {
-                let events: &[Option<&str>] = if capability == "observer" {
-                    &[Some("request_completed"), Some("websocket_response")]
-                } else {
-                    &[None]
-                };
+                let events: &[Option<&str>] =
+                    if capability == "observer" && contribution.version >= 3 {
+                        &[
+                            Some("request_completed"),
+                            Some("websocket_response"),
+                            Some("attempt_failed"),
+                        ]
+                    } else if capability == "observer" {
+                        &[Some("request_completed"), Some("websocket_response")]
+                    } else {
+                        &[None]
+                    };
                 events.iter().map(move |event| PluginCapabilityBinding {
                     contribution: contribution.id.clone(),
                     stage: stage.clone(),

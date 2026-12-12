@@ -12,8 +12,8 @@ use gateway_admin::model::{
 };
 use gateway_core::{
     engine::observation::{
-        RequestObservation, RequestObservationOutcome, RequestObserverPlan,
-        WebSocketResponseObservation,
+        AttemptFailureObservation, RequestObservation, RequestObservationOutcome,
+        RequestObserverPlan, WebSocketResponseObservation,
     },
     metering::{CostEstimateStatus, CostSource},
     routing::extensions::ExtensionSetReference,
@@ -22,9 +22,9 @@ use gateway_core::{
 use gateway_plugin_sdk::{
     Capability, Manifest, SendState, Stage,
     call::observation::{
-        Event, EventKind, RequestCompleted, RequestCost, RequestCostSource, RequestCostStatus,
-        RequestFailure, RequestMoney, RequestOutcome, RequestTerminal, RequestTimings,
-        RequestUsage, WebSocketResponse,
+        AttemptFailed, EventKind, EventV3, RequestCompleted, RequestCost, RequestCostSource,
+        RequestCostStatus, RequestFailure, RequestMoney, RequestOutcome, RequestTerminal,
+        RequestTimings, RequestUsage, WebSocketResponse,
     },
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
@@ -40,11 +40,27 @@ pub(crate) struct ObserverEntry {
     instance_id: String,
     session: Arc<RpcSession>,
     callbacks: Arc<crate::callback::PluginCallbacks>,
+    failed: Option<BindingScope>,
     completed: Option<BindingScope>,
     websocket: Option<BindingScope>,
 }
 
 impl ObserverEntry {
+    fn matches_failure(&self, observation: &AttemptFailureObservation) -> bool {
+        !observation.extension_scope.contains(&self.instance_id)
+            && self.failed.as_ref().is_some_and(|scope| {
+                scope.matches_processing(
+                    observation.client_scope.client_key_id(),
+                    observation.client_scope.account_group_ids(),
+                    Some(&observation.provider),
+                    observation
+                        .requested_model
+                        .as_ref()
+                        .map(|model| model.as_str()),
+                )
+            })
+    }
+
     fn matches_completed(&self, observation: &RequestObservation) -> bool {
         self.completed
             .as_ref()
@@ -53,7 +69,7 @@ impl ObserverEntry {
 
     async fn observe(
         &self,
-        event: Event,
+        event: EventV3,
         payload: Vec<u8>,
         extensions: gateway_core::engine::extensions::ExtensionCallScope,
     ) {
@@ -85,6 +101,7 @@ impl ObserverEntry {
 }
 
 struct CompiledBindings {
+    failed: Option<BindingScope>,
     order: i32,
     completed: Option<BindingScope>,
     websocket: Option<BindingScope>,
@@ -94,12 +111,13 @@ fn compile_bindings(
     manifest: &Manifest,
     bindings: &[PluginCapabilityBinding],
 ) -> Result<Option<CompiledBindings>, AdminError> {
+    let mut failed = None;
     let mut completed = None;
     let mut websocket = None;
     let mut order = None;
     for binding in bindings {
-        let capability = crate::contribution::resolve(manifest, binding)?.capability;
-        if capability != Capability::Observer {
+        let contribution = crate::contribution::resolve(manifest, binding)?;
+        if contribution.capability != Capability::Observer {
             continue;
         }
         let stage: Stage = serde_json::from_value(serde_json::Value::String(binding.stage.clone()))
@@ -116,6 +134,10 @@ fn compile_bindings(
         });
         let target = match event {
             Some(EventKind::RequestCompleted) => &mut completed,
+            Some(EventKind::AttemptFailed) if contribution.declaration.version >= 3 => &mut failed,
+            Some(EventKind::AttemptFailed) => {
+                return Err(AdminError::invalid("尝试失败事件需要 observer v3"));
+            }
             Some(EventKind::WebSocketResponse) => &mut websocket,
             None => return Err(AdminError::invalid("观察绑定必须选择有效事件类型")),
         };
@@ -124,6 +146,7 @@ fn compile_bindings(
         }
     }
     Ok(order.map(|order| CompiledBindings {
+        failed,
         order,
         completed,
         websocket,
@@ -152,6 +175,7 @@ pub(crate) fn compile_entry(
             instance_id: instance_id.to_owned(),
             session,
             callbacks,
+            failed: compiled.failed,
             completed: compiled.completed,
             websocket: compiled.websocket,
         }),
@@ -161,6 +185,7 @@ pub(crate) fn compile_entry(
 pub(crate) struct PluginObserverPlan {
     entries: Arc<[ObserverEntry]>,
     slots: Arc<Semaphore>,
+    failure_slots: Arc<Semaphore>,
     websocket_worker_slots: Arc<Semaphore>,
     websocket_payload_slots: Arc<Semaphore>,
     websocket_queues: Arc<Mutex<BTreeMap<String, mpsc::Sender<QueuedWebSocketObservation>>>>,
@@ -196,6 +221,7 @@ impl PluginObserverPlan {
         Some(Arc::new(Self {
             entries: entries.into(),
             slots: Arc::new(Semaphore::new(maximum_calls)),
+            failure_slots: Arc::new(Semaphore::new(maximum_calls)),
             websocket_worker_slots: Arc::new(Semaphore::new(maximum_calls)),
             websocket_payload_slots: Arc::new(Semaphore::new(
                 maximum_websocket_payload_bytes.max(1),
@@ -215,6 +241,49 @@ impl PluginObserverPlan {
 }
 
 impl RequestObserverPlan for PluginObserverPlan {
+    fn dispatch_attempt_failure(
+        &self,
+        generation: ExtensionSetReference,
+        observation: AttemptFailureObservation,
+    ) {
+        if !self
+            .entries
+            .iter()
+            .any(|entry| entry.matches_failure(&observation))
+        {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let Ok(slot) = self.failure_slots.clone().try_acquire_owned() else {
+            tracing::warn!(
+                request_id = observation.request_id.as_str(),
+                attempt_index = observation.attempt_index.get(),
+                "插件尝试失败观察并发已满，已丢弃"
+            );
+            return;
+        };
+        let entries = Arc::clone(&self.entries);
+        handle.spawn(async move {
+            let _generation = generation;
+            let _slot = slot;
+            let event = EventV3::AttemptFailed(Box::new(wire_attempt_failure(&observation)));
+            for entry in entries
+                .iter()
+                .filter(|entry| entry.matches_failure(&observation))
+            {
+                entry
+                    .observe(
+                        event.clone(),
+                        Vec::new(),
+                        observation.extension_scope.clone(),
+                    )
+                    .await;
+            }
+        });
+    }
+
     fn dispatch_websocket_response(
         &self,
         generation: ExtensionSetReference,
@@ -335,7 +404,7 @@ impl RequestObserverPlan for PluginObserverPlan {
                 }
                 entry
                     .observe(
-                        Event::RequestCompleted(Box::new(wire_observation(&observation))),
+                        EventV3::RequestCompleted(Box::new(wire_observation(&observation))),
                         Vec::new(),
                         observation.extension_scope().clone(),
                     )
@@ -411,7 +480,7 @@ async fn dispatch_websocket_queue(
             };
             entry
                 .observe(
-                    Event::WebSocketResponse(Box::new(request)),
+                    EventV3::WebSocketResponse(Box::new(request)),
                     queued.payload.to_vec(),
                     queued.observation.extension_scope().clone(),
                 )
@@ -431,6 +500,38 @@ fn websocket_payload(observation: &WebSocketResponseObservation) -> Result<Vec<u
         return serde_json::to_vec(observation.wire().data()).map_err(|_| ());
     }
     Ok(Vec::new())
+}
+
+fn wire_attempt_failure(observation: &AttemptFailureObservation) -> AttemptFailed {
+    AttemptFailed {
+        event_id: observation.event_id.clone(),
+        request_id: observation.request_id.as_str().to_owned(),
+        config_revision: observation.config_revision.get(),
+        operation: observation.operation.as_str().to_owned(),
+        client_key_id: observation.client_scope.client_key_id().as_str().to_owned(),
+        attempt_index: observation.attempt_index.get(),
+        provider: observation.provider.as_str().to_owned(),
+        account_id: observation
+            .account_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned()),
+        requested_model: observation
+            .requested_model
+            .as_ref()
+            .map(|model| model.as_str().to_owned()),
+        upstream_model: observation.upstream_model.clone(),
+        send_state: wire_send_state(observation.send_state),
+        error_kind: observation.error_kind.as_str().to_owned(),
+        upstream_status_code: observation.upstream_status_code,
+        upstream_error_code: observation
+            .upstream_error_code
+            .as_ref()
+            .map(|code| code.as_str().to_owned()),
+        upstream_request_id: observation
+            .upstream_request_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned()),
+    }
 }
 
 fn wire_observation(observation: &RequestObservation) -> RequestCompleted {

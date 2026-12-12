@@ -16,7 +16,9 @@ use super::{
 };
 use crate::{
     account::ProviderAccountId,
-    error::{GatewayError, GatewayErrorKind},
+    error::{
+        GatewayError, GatewayErrorKind, OpaqueUpstreamValue, ProviderError, ProviderErrorKind,
+    },
     event::{GatewayEvent, ProtocolWireEvent, ProviderResponseObservation},
     identity::ProviderKind,
     metering::{CostEstimate, CostSource, Usage},
@@ -488,8 +490,35 @@ impl RequestObservation {
     }
 }
 
+/// 协调器收到的一次 Provider 失败，身份来自该尝试的执行事实
+pub struct AttemptFailureObservation {
+    pub event_id: String,
+    pub request_id: ModelRequestId,
+    pub config_revision: ConfigRevision,
+    pub client_scope: RequestObservationScope,
+    pub extension_scope: ExtensionCallScope,
+    pub operation: OperationKind,
+    pub requested_model: Option<PublicModelId>,
+    pub attempt_index: NonZeroU32,
+    pub provider: ProviderKind,
+    pub account_id: Option<ProviderAccountId>,
+    pub upstream_model: Option<String>,
+    pub send_state: UpstreamSendState,
+    pub error_kind: ProviderErrorKind,
+    pub upstream_status_code: Option<u16>,
+    pub upstream_error_code: Option<OpaqueUpstreamValue>,
+    pub upstream_request_id: Option<OpaqueUpstreamValue>,
+}
+
 /// 一个发布代次的不可变请求观察计划；实现必须自行保证派发有界且不阻塞业务结果
 pub trait RequestObserverPlan: Send + Sync {
+    fn dispatch_attempt_failure(
+        &self,
+        _generation: ExtensionSetReference,
+        _observation: AttemptFailureObservation,
+    ) {
+    }
+
     /// 旁路观察一条实际上游 WebSocket 事件；未启用观察时，默认实现不额外处理事件
     fn dispatch_websocket_response(
         &self,
@@ -631,6 +660,42 @@ impl RequestObservationDispatch {
             timings: ModelRequestTimings::default(),
             completed_at: SystemTime::now(),
         });
+    }
+
+    pub(super) fn attempt_failed(
+        &self,
+        attempt_index: NonZeroU32,
+        provider: &ProviderKind,
+        account_id: Option<&ProviderAccountId>,
+        upstream_model: Option<&str>,
+        send_state: UpstreamSendState,
+        error: &ProviderError,
+    ) {
+        let context = &self.state.context;
+        self.state.plan.dispatch_attempt_failure(
+            self.state.generation.clone(),
+            AttemptFailureObservation {
+                event_id: uuid::Uuid::now_v7().to_string(),
+                request_id: context.request_id.clone(),
+                config_revision: context.config_revision,
+                client_scope: context.client_scope.clone(),
+                extension_scope: context.extension_scope.clone(),
+                operation: context.operation,
+                requested_model: context.requested_model.clone(),
+                attempt_index,
+                provider: provider.clone(),
+                account_id: account_id.cloned(),
+                upstream_model: upstream_model.map(str::to_owned),
+                send_state,
+                error_kind: error.kind(),
+                upstream_status_code: error.upstream_status(),
+                upstream_error_code: match error.upstream_failure_fields() {
+                    Some(fields) => fields.code.as_ref().map(OpaqueUpstreamValue::new),
+                    None => error.upstream_code().cloned(),
+                },
+                upstream_request_id: error.upstream_request_id().cloned(),
+            },
+        );
     }
 
     pub(super) fn websocket_response(

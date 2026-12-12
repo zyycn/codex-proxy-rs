@@ -14,6 +14,7 @@ export const PLUGIN_CONFIGURATION_MAX_BYTES = 48 * 1024
 export const PLUGIN_OBSERVER_EVENT_LABELS = computed<Record<PluginObserverEvent, string>>(() => ({
   request_completed: t('plugins.fields.requestCompletionAndUsage'),
   websocket_response: t('plugins.fields.upstreamWebsocketEvents'),
+  attempt_failed: t('plugins.fields.upstreamAttemptFailed'),
 }))
 
 export const PLUGIN_CAPABILITY_LABELS = computed<Record<string, string>>(() => ({

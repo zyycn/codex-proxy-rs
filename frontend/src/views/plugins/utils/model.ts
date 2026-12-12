@@ -43,7 +43,9 @@ export function pluginRequestBindingEntries(metadata: PluginArtifactMetadata) {
       if (!description)
         return []
       const events: { event?: PluginObserverEvent, label: string }[] = capability === 'observer'
-        ? Object.entries(PLUGIN_OBSERVER_EVENT_LABELS.value).map(([event, label]) => ({ event: event as PluginObserverEvent, label }))
+        ? Object.entries(PLUGIN_OBSERVER_EVENT_LABELS.value)
+            .filter(([event]) => event !== 'attempt_failed' || contribution.version >= 3)
+            .map(([event, label]) => ({ event: event as PluginObserverEvent, label }))
         : [
             { label: description.label },
           ]

@@ -500,6 +500,7 @@
     "fields": {
       "requestCompletionAndUsage": "请求完成与用量",
       "upstreamWebsocketEvents": "上游 WebSocket 事件",
+      "upstreamAttemptFailed": "上游尝试失败",
       "requestScheduling": "请求调度",
       "modelRouting": "模型路由",
       "modelCatalog": "模型目录",

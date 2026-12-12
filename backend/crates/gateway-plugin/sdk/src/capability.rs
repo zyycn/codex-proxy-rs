@@ -34,8 +34,8 @@ impl Capability {
             | Self::ModelRouter
             | Self::ModelCatalog
             | Self::RetryPolicy
-            | Self::Observer
             | Self::Management => &[2],
+            Self::Observer => &[2, 3],
             Self::Scheduler => &[4],
             Self::UpstreamAdapter => &[5],
             Self::CommandLine | Self::Maintenance => &[1],

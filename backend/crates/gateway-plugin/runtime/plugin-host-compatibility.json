@@ -10,7 +10,7 @@
     { "capability": "retry_policy", "versions": [2] },
     { "capability": "middleware", "versions": [6] },
     { "capability": "upstream_adapter", "versions": [5] },
-    { "capability": "observer", "versions": [2] },
+    { "capability": "observer", "versions": [2, 3] },
     { "capability": "command_line", "versions": [1] },
     { "capability": "management", "versions": [2] },
     { "capability": "maintenance", "versions": [1] }

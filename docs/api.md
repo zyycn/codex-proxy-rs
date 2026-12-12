@@ -3817,7 +3817,7 @@ GitHub 的 `location` 使用 `kind: "github"`、`repository: "owner/repo"`、`ta
 
 `bindings` 通过 `contribution` 指定清单已声明的贡献项，并包含该贡献项声明支持的 `stage`、顺序和失败策略；
 尚未声明、尚未注册或阶段不匹配的贡献项不能启用。
-首次安装生成的默认实例会为适用贡献项的每个声明阶段创建 binding；`observer` 分别创建完成与 WebSocket 两类事件绑定。
+首次安装生成的默认实例会为适用贡献项的每个声明阶段创建 binding。`observer` 默认绑定请求完成和 WebSocket 事件，v3 同时绑定尝试失败事件。
 默认 `order=0`、所有范围数组为空；观察阶段使用 `observe`，重试阶段使用 `delegate`，其他阶段使用 `reject`。
 `model_catalog`、`management`、`command_line` 和 `maintenance` 按清单声明注册，不接受 binding；
 `frontend_authentication` 必须由管理员显式配置身份映射，也不自动创建
@@ -3832,8 +3832,8 @@ GitHub 的 `location` 使用 `kind: "github"`、`repository: "owner/repo"`、`ta
 它使用最终上游模型匹配范围，下一层返回准备后的请求，不执行发送；字节、headers、HTTP 方法和目标的合同见 [SDK 出站请求准备](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#上游出站准备)。
 该阶段不包括 OAuth、额度刷新等后台请求，也不包括由 `upstream_adapter` 自行执行的发送
 
-`observer` 固定使用 `observation/observe`，必填 `event` 为 `request_completed` 或 `websocket_response`。
-每种事件最多一条绑定，可分别设置请求范围；同一实例两类事件的 `order` 必须相同。其他能力不接受非空 `event`。
+`observer` 固定使用 `observation/observe`，必填 `event` 可选 `request_completed`、`websocket_response`，v3 另支持 `attempt_failed`。
+每种事件最多一条绑定，可分别设置请求范围，同一实例的观察绑定须使用相同 `order`。其他能力不接受非空 `event`。
 完成事件完整提供终态、用量、费用与耗时，订阅不裁剪字段
 
 ```json

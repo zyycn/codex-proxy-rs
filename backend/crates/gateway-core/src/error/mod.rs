@@ -555,6 +555,7 @@ struct ProviderErrorUpstreamValues {
 
 #[derive(Clone, Default)]
 struct ProviderErrorFailureObservation {
+    attempt_account: Option<crate::account::ProviderAccountId>,
     invalid_request_message: Option<&'static str>,
     invalid_request_details: Option<RequestErrorDetails>,
     unreachable_proxy: Option<crate::upstream::ProxyEndpoint>,
@@ -745,6 +746,19 @@ impl ProviderError {
         self.failure_observation
             .as_deref()
             .and_then(|observation| observation.unreachable_proxy.as_ref())
+    }
+
+    /// 记录返回此错误的已选账号，避免协调器使用上一轮的账号
+    pub(crate) fn with_attempt_account(
+        mut self,
+        account: crate::account::ProviderAccountId,
+    ) -> Self {
+        self.failure_observation_mut().attempt_account = Some(account);
+        self
+    }
+
+    pub(crate) fn attempt_account(&self) -> Option<&crate::account::ProviderAccountId> {
+        self.failure_observation.as_ref()?.attempt_account.as_ref()
     }
 
     fn failure_observation_mut(&mut self) -> &mut ProviderErrorFailureObservation {

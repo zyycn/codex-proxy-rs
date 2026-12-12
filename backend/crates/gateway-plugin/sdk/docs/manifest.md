@@ -60,7 +60,8 @@ CLI 按 SDK 合同校验声明。安装包清单拒绝未知字段，并校验�
 | `middleware` | `6` |
 | `scheduler` | `4` |
 | `upstream_adapter` | `5` |
-| `frontend_authentication`、`model_router`、`model_catalog`、`retry_policy`、`observer`、`management` | `2` |
+| `frontend_authentication`、`model_router`、`model_catalog`、`retry_policy`、`management` | `2` |
+| `observer` | `2`、`3` |
 | `command_line`、`maintenance` | `1` |
 
 例如，仅声明管理页面、命令行和模型请求中间件：

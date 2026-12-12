@@ -500,6 +500,7 @@
     "fields": {
       "requestCompletionAndUsage": "Request completion and usage",
       "upstreamWebsocketEvents": "Upstream WebSocket events",
+      "upstreamAttemptFailed": "Upstream attempt failure",
       "requestScheduling": "Request scheduling",
       "modelRouting": "Model routing",
       "modelCatalog": "Model catalog",

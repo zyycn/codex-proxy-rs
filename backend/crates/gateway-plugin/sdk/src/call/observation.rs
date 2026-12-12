@@ -1,4 +1,4 @@
-//! 请求完成与实际上游 WebSocket 事件的统一观察合同
+//! 请求完成、尝试失败与实际上游 WebSocket 事件的统一观察合同
 
 use serde::{Deserialize, Serialize};
 
@@ -9,6 +9,7 @@ use crate::SendState;
 #[serde(rename_all = "snake_case")]
 pub enum EventKind {
     RequestCompleted,
+    AttemptFailed,
     #[serde(rename = "websocket_response")]
     WebSocketResponse,
 }
@@ -35,6 +36,53 @@ impl Event {
             Self::WebSocketResponse(event) => &event.request_id,
         }
     }
+}
+
+/// v3 保留 v2 的线格式，并增加独立的尝试失败通知
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "event",
+    content = "data",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum EventV3 {
+    RequestCompleted(Box<RequestCompleted>),
+    AttemptFailed(Box<AttemptFailed>),
+    #[serde(rename = "websocket_response")]
+    WebSocketResponse(Box<WebSocketResponse>),
+}
+
+impl EventV3 {
+    #[must_use]
+    pub fn request_id(&self) -> &str {
+        match self {
+            Self::RequestCompleted(event) => &event.request_id,
+            Self::AttemptFailed(event) => &event.request_id,
+            Self::WebSocketResponse(event) => &event.request_id,
+        }
+    }
+}
+
+/// 一次宿主可见的 Provider 尝试失败，缺失的归属或上游字段为 null
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AttemptFailed {
+    pub event_id: String,
+    pub request_id: String,
+    pub config_revision: u64,
+    pub operation: String,
+    pub client_key_id: String,
+    pub attempt_index: u32,
+    pub provider: String,
+    pub account_id: Option<String>,
+    pub requested_model: Option<String>,
+    pub upstream_model: Option<String>,
+    pub send_state: SendState,
+    pub error_kind: String,
+    pub upstream_status_code: Option<u16>,
+    pub upstream_error_code: Option<String>,
+    pub upstream_request_id: Option<String>,
 }
 
 /// 请求终态分类；`rejected` 表示请求在进入 Provider 执行前被宿主拒绝

@@ -1194,11 +1194,26 @@ impl Peer {
                 return;
             }
             "observer.observe" => match serde_json::from_value::<
-                gateway_plugin_sdk::call::observation::Event,
+                gateway_plugin_sdk::call::observation::EventV3,
             >(params)
             .unwrap()
             {
-                gateway_plugin_sdk::call::observation::Event::WebSocketResponse(observation) => {
+                gateway_plugin_sdk::call::observation::EventV3::AttemptFailed(observation) => {
+                    self.append_observation_marker(
+                        "observation_marker",
+                        &json!({"observation": observation, "payload_bytes": payload.len()}),
+                    );
+                    self.send(
+                        Message::Result {
+                            id,
+                            result: json!({}),
+                        },
+                        vec![],
+                    )
+                    .await;
+                    return;
+                }
+                gateway_plugin_sdk::call::observation::EventV3::WebSocketResponse(observation) => {
                     let payload_text = (payload.len() <= 4096)
                         .then(|| std::str::from_utf8(&payload).ok())
                         .flatten();
@@ -1243,7 +1258,7 @@ impl Peer {
                     .await;
                     return;
                 }
-                gateway_plugin_sdk::call::observation::Event::RequestCompleted(observation) => {
+                gateway_plugin_sdk::call::observation::EventV3::RequestCompleted(observation) => {
                     let marked = json!({
                         "label": self.configuration.get("observation_label"),
                         "observation": observation,

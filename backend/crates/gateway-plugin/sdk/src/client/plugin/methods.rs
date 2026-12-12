@@ -115,6 +115,13 @@ pub const OBSERVE: Method<observation::Event, Empty> = Method::new(
     decode_metadata,
     encode_metadata,
 );
+pub const OBSERVE_V3: Method<observation::EventV3, Empty> = Method::new(
+    OBSERVE.name,
+    &[C::Observer],
+    &[S::Observation],
+    decode_metadata,
+    encode_metadata,
+);
 pub const FRONTEND_IDENTIFIER: Method<Empty, frontend::FrontendAuthenticationIdentifier> =
     Method::new(
         "frontend_auth.identifier",

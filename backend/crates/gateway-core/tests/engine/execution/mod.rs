@@ -2596,6 +2596,7 @@ fn known_charge() -> Decimal {
 enum ObservationProviderBehavior {
     CompleteWithUsage,
     RetryableFailure,
+    PrepareFailure,
     CapacityFailure,
 }
 
@@ -2624,7 +2625,7 @@ impl Provider for ObservationProvider {
     async fn execute(
         self: Arc<Self>,
         request: ProviderRequest,
-        _: AttemptContext,
+        context: AttemptContext,
     ) -> Result<ProviderStream, ProviderError> {
         let call_index = self.calls.fetch_add(1, Ordering::SeqCst);
         match self.behavior {
@@ -2664,6 +2665,33 @@ impl Provider for ObservationProvider {
                     (),
                 ))
             }
+            ObservationProviderBehavior::PrepareFailure => {
+                let candidate = request.candidate();
+                context
+                    .execute_middleware(
+                        request.operation().clone(),
+                        candidate.provider().clone(),
+                        candidate
+                            .upstream_model()
+                            .map(|model| model.as_str().to_owned()),
+                        ProviderAccountId::new("acct_prepare").unwrap(),
+                        Box::new(|_, _| {
+                            Box::pin(async {
+                                Err(ProviderError::new(
+                                    ProviderErrorKind::InvalidRequest,
+                                    UpstreamSendState::Sent,
+                                )
+                                .with_status(400)
+                                .with_upstream_code(
+                                    gateway_core::upstream::OpaqueUpstreamValue::new(
+                                        "invalid_input",
+                                    ),
+                                ))
+                            })
+                        }),
+                    )
+                    .await
+            }
             ObservationProviderBehavior::CapacityFailure => Err(ProviderError::new(
                 ProviderErrorKind::NoEligibleAccount,
                 UpstreamSendState::NotSent,
@@ -2685,6 +2713,14 @@ impl Provider for ObservationProvider {
                 let error =
                     ProviderError::new(ProviderErrorKind::Transport, UpstreamSendState::NotSent)
                         .with_status(503)
+                        .with_upstream_failure_fields(
+                            gateway_core::upstream::UpstreamFailureFields {
+                                status: Some(503),
+                                code: Some("service_unavailable".into()),
+                                error_type: None,
+                                message: Some("upstream message not in event".into()),
+                            },
+                        )
                         .with_retry_after(Duration::from_millis(750))
                         .with_pre_delivery_retry();
                 Ok(ProviderStream::new(
@@ -2699,11 +2735,21 @@ impl Provider for ObservationProvider {
 
 #[derive(Default)]
 struct RecordingRequestObserver {
+    attempt_failures: Mutex<Vec<gateway_core::engine::observation::AttemptFailureObservation>>,
     observations: Mutex<Vec<RequestObservation>>,
     websocket_observations: Mutex<Vec<WebSocketResponseObservation>>,
 }
 
 impl RequestObserverPlan for RecordingRequestObserver {
+    fn dispatch_attempt_failure(
+        &self,
+        generation: ExtensionSetReference,
+        observation: gateway_core::engine::observation::AttemptFailureObservation,
+    ) {
+        assert!(generation.is_ready());
+        self.attempt_failures.lock().unwrap().push(observation);
+    }
+
     fn dispatch_websocket_response(
         &self,
         generation: ExtensionSetReference,
@@ -2884,6 +2930,105 @@ fn fallback_exhaustion_observation_uses_the_last_actual_provider_not_the_candida
         assert_eq!(observations[0].upstream_status_code(), Some(503));
         assert_eq!(observations[0].retry_after_ms(), Some(750));
         assert_observation_scope(&observations[0]);
+    });
+}
+
+#[test]
+fn attempt_failure_observation_keeps_the_selected_account_before_stream_creation() {
+    block_on(async {
+        let (service, observer, _owner) =
+            observation_service(ObservationProviderBehavior::PrepareFailure, false);
+        let mut started = service
+            .start(request(&service, ClientTransport::HttpJson))
+            .await
+            .unwrap();
+        assert!(matches!(
+            started.session.collect_uncommitted().await,
+            Err(EngineError::Provider(error)) if error.kind() == ProviderErrorKind::InvalidRequest
+        ));
+        started.session.detach_finalize().await;
+        let failures = observer.attempt_failures.lock().unwrap();
+        assert_eq!(failures.len(), 1);
+        assert_eq!(
+            failures[0].account_id.as_ref().unwrap().as_str(),
+            "acct_prepare"
+        );
+        assert_eq!(failures[0].upstream_status_code, Some(400));
+        assert_eq!(
+            failures[0].upstream_error_code.as_ref().unwrap().as_str(),
+            "invalid_input"
+        );
+    });
+}
+
+#[test]
+fn attempt_failure_observation_keeps_the_failed_account_when_fallback_succeeds() {
+    block_on(async {
+        let openai = Arc::new(ObservationProvider {
+            name: "openai",
+            behavior: ObservationProviderBehavior::RetryableFailure,
+            calls: AtomicUsize::new(0),
+        });
+        let xai = Arc::new(ObservationProvider {
+            name: "xai",
+            behavior: ObservationProviderBehavior::CompleteWithUsage,
+            calls: AtomicUsize::new(0),
+        });
+        let providers = ProviderRegistry::new([
+            openai.clone() as Arc<dyn Provider>,
+            xai.clone() as Arc<dyn Provider>,
+        ])
+        .unwrap();
+        let generation = super::extensions::reference("observer-attempt-failure");
+        let observer_index = RequestObserverExtensionIndex::default();
+        let observer = Arc::new(RecordingRequestObserver::default());
+        let _observer_owner = observer_index
+            .register(generation.id().clone(), observer.clone())
+            .unwrap();
+        let service = DefaultExecutionService::new(
+            RuntimeSnapshotHandle::new(fallback_observation_snapshot(generation)),
+            Arc::new(TrackingExecutionStore::default()),
+            providers,
+            Arc::new(Admissions::default()),
+            Arc::new(UnusedContinuation),
+            Arc::new(RecordingClientApiKeyUsage::default()),
+            Arc::new(crate::RecordingDiagnostics::default()),
+        )
+        .with_request_observers(observer_index);
+        let mut started = service
+            .start(request(&service, ClientTransport::HttpJson))
+            .await
+            .unwrap();
+        assert_eq!(
+            started.session.collect_uncommitted().await.unwrap().len(),
+            4
+        );
+        started.session.commit_downstream(Some(200)).await.unwrap();
+        started.session.detach_finalize().await;
+
+        let observations = observer.observations.lock().unwrap();
+        assert_eq!(observations.len(), 1);
+        let terminal = &observations[0];
+        assert_eq!(terminal.outcome(), RequestObservationOutcome::Succeeded);
+        assert_eq!(terminal.account_id().unwrap().as_str(), "acct_xai");
+
+        let failures = observer.attempt_failures.lock().unwrap();
+        let first = &failures[0];
+        assert_eq!(&first.request_id, terminal.request_id());
+        assert_eq!(first.client_scope.client_key_id(), terminal.client_key_id());
+        assert_eq!(first.attempt_index.get(), 1);
+        assert_eq!(first.provider.as_str(), "openai");
+        assert_eq!(first.account_id.as_ref().unwrap().as_str(), "acct_openai");
+        assert_eq!(first.error_kind, ProviderErrorKind::Transport);
+        assert_eq!(first.upstream_status_code, Some(503));
+        assert_eq!(
+            first.upstream_error_code.as_ref().unwrap().as_str(),
+            "service_unavailable"
+        );
+        assert_eq!(failures.len(), 2);
+        assert_eq!(failures[1].error_kind, ProviderErrorKind::NoEligibleAccount);
+        assert!(failures[1].account_id.is_none());
+        assert_ne!(first.event_id, failures[1].event_id);
     });
 }
 

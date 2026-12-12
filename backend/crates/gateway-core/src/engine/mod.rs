@@ -916,7 +916,7 @@ impl AttemptContext {
             Some(operation.kind()),
             provider,
             model,
-            account_id,
+            account_id.clone(),
         );
         provider::execute_attempt_middleware(
             self.request.middleware.as_ref(),
@@ -926,6 +926,7 @@ impl AttemptContext {
             terminal,
         )
         .await
+        .map_err(|error| error.with_attempt_account(account_id))
     }
 
     /// 为当前实际账号冻结出站准备链，无此阶段时保留 Provider 原生路径

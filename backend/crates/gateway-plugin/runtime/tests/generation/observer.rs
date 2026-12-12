@@ -16,11 +16,11 @@ use gateway_core::{
     engine::{
         ModelRequestId, ModelRequestTimings,
         observation::{
-            RequestObservation, RequestObservationOutcome, RequestObservationScope,
-            WebSocketResponseAttempt, WebSocketResponseObservation,
+            AttemptFailureObservation, RequestObservation, RequestObservationOutcome,
+            RequestObservationScope, WebSocketResponseAttempt, WebSocketResponseObservation,
         },
     },
-    error::GatewayErrorKind,
+    error::{GatewayErrorKind, OpaqueUpstreamValue, ProviderErrorKind},
     event::ProtocolWireEvent,
     identity::ProviderKind,
     metering::{ProviderReportedCost, Usage},
@@ -88,13 +88,23 @@ async fn setup_instances(
 
     rpc_limits: RpcLimits,
 ) -> (tempfile::TempDir, Arc<Store>, PluginRuntime) {
+    setup_instances_with_version(instances, rpc_limits, 2).await
+}
+
+async fn setup_instances_with_version(
+    instances: Vec<InstanceFixture>,
+    rpc_limits: RpcLimits,
+    version: u32,
+) -> (tempfile::TempDir, Arc<Store>, PluginRuntime) {
     let cache = tempfile::tempdir().unwrap();
-    let contributes = Contributions::from([crate::support::contribution(
+    let (capability, mut contribution) = crate::support::contribution(
         Capability::Observer,
         vec![Stage::Observation],
         vec![],
         vec![],
-    )]);
+    );
+    contribution.version = version;
+    let contributes = Contributions::from([(capability, contribution)]);
     let artifact = PackageInspector::new(PackageLimits::default(), "1.0.0".parse().unwrap())
         .inspect(
             crate::support::package_with_contributions(crate::support::worker(), contributes),
@@ -664,6 +674,7 @@ async fn invalid_observer_stage_policy_and_mixed_order_are_rejected_before_publi
     let mut unknown_event = binding(EventKind::RequestCompleted, 1);
     unknown_event.event = Some("unknown".into());
     for bindings in [
+        vec![binding(EventKind::AttemptFailed, 1)],
         vec![missing_event],
         vec![unknown_event],
         vec![
@@ -1067,6 +1078,76 @@ async fn one_observer_matches_completed_and_websocket_scopes_independently() {
             observation(id, RequestObservationOutcome::Succeeded),
         );
     }
+    drop(plan);
+    drop(generation);
+    super::wait_until_empty(cache.path()).await;
+}
+
+#[tokio::test]
+async fn attempt_failure_observation_delivers_scoped_identities_and_upstream_code() {
+    let markers = tempfile::tempdir().unwrap();
+    let marker = markers.path().join("attempt.jsonl");
+    let failed_binding = binding(EventKind::AttemptFailed, 0);
+    let (cache, _store, runtime) = setup_instances_with_version(
+        vec![InstanceFixture {
+            id: "observer".into(),
+            configuration: serde_json::json!({ "observation_marker": marker }),
+            bindings: vec![failed_binding],
+        }],
+        RpcLimits::default(),
+        3,
+    )
+    .await;
+    let revision = ConfigRevision::new(1).unwrap();
+    let generation =
+        gateway_core::routing::extensions::ExtensionPreparationPort::prepare(&runtime, revision)
+            .await
+            .unwrap();
+    let plan = runtime.observer_registry().resolve(&generation).unwrap();
+    for (id, model) in [
+        ("req_matched", "gpt-observed"),
+        ("req_unmatched", "gpt-other"),
+    ] {
+        plan.dispatch_attempt_failure(
+            generation.clone(),
+            AttemptFailureObservation {
+                event_id: format!("{id}:failure"),
+                request_id: ModelRequestId::new(id).unwrap(),
+                config_revision: revision,
+                client_scope: RequestObservationScope::new(
+                    ClientApiKeyId::new("key_observed").unwrap(),
+                    vec![],
+                ),
+                extension_scope: Default::default(),
+                operation: OperationKind::Generate,
+                requested_model: Some(PublicModelId::new(model).unwrap()),
+                attempt_index: NonZeroU32::MIN,
+                provider: ProviderKind::new("openai").unwrap(),
+                account_id: Some(ProviderAccountId::new("acct_failed").unwrap()),
+                upstream_model: Some("gpt-upstream".into()),
+                send_state: UpstreamSendState::Sent,
+                error_kind: ProviderErrorKind::RateLimited,
+                upstream_status_code: Some(429),
+                upstream_error_code: Some(OpaqueUpstreamValue::new("rate_limit_exceeded")),
+                upstream_request_id: Some(OpaqueUpstreamValue::new("upstream-request")),
+            },
+        );
+    }
+    let lines = wait_for_lines(&marker, 1).await;
+    assert_eq!(lines[0]["payload_bytes"], 0);
+    assert_eq!(
+        lines[0]["observation"],
+        serde_json::json!({
+            "event_id": "req_matched:failure", "request_id": "req_matched", "config_revision": 1,
+            "operation": "generate", "client_key_id": "key_observed", "attempt_index": 1,
+            "provider": "openai", "account_id": "acct_failed", "requested_model": "gpt-observed",
+            "upstream_model": "gpt-upstream", "send_state": "sent", "error_kind": "rate_limited",
+            "upstream_status_code": 429, "upstream_error_code": "rate_limit_exceeded",
+            "upstream_request_id": "upstream-request",
+        })
+    );
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(wait_for_lines(&marker, 1).await.len(), 1);
     drop(plan);
     drop(generation);
     super::wait_until_empty(cache.path()).await;

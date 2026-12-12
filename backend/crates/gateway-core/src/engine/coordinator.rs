@@ -1471,6 +1471,16 @@ where
         attempt_trace: &TraceContext,
     ) -> Result<PullOutcome, EngineError> {
         attempt_trace.record_provider_failure(&error);
+        if let Some(observer) = &self.request_observation {
+            observer.attempt_failed(
+                next_attempt,
+                candidate.provider(),
+                error.attempt_account(),
+                candidate.upstream_model().map(|model| model.as_str()),
+                error.send_state(),
+                &error,
+            );
+        }
         if matches!(
             self.continuation_attempt,
             ContinuationAttempt::RotateForClientReplay(_)
@@ -1704,6 +1714,19 @@ where
         } else {
             error.send_state()
         };
+        if let Some(observer) = &self.request_observation {
+            observer.attempt_failed(
+                current.index,
+                current.metadata.provider(),
+                Some(current.metadata.provider_account_id()),
+                current
+                    .metadata
+                    .upstream_model()
+                    .map(|model| model.as_str()),
+                attempt_send_state,
+                &error,
+            );
+        }
         if attempt_send_state != UpstreamSendState::NotSent {
             // 已发送的容量拒绝、凭据恢复沿用原策略，不再受首次建连窗口限制
             self.connection_budget.complete();
