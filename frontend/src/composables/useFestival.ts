@@ -1,10 +1,7 @@
-import type { MaybeRefOrGetter } from 'vue'
 import { useDocumentVisibility } from '@vueuse/core'
-import { shallowRef, toValue, watch } from 'vue'
+import { shallowRef, watch } from 'vue'
 
-export const festivalModes = ['auto', 'off', 'christmas', 'spring'] as const
-export type FestivalMode = typeof festivalModes[number]
-export type Festival = Exclude<FestivalMode, 'off' | 'auto'>
+export type Festival = 'christmas' | 'spring'
 
 const dayMs = 24 * 60 * 60 * 1000
 const beijingOffsetMs = 8 * 60 * 60 * 1000
@@ -39,19 +36,13 @@ export function festivalOn(date: Date): Festival | undefined {
     return 'spring'
 }
 
-export function useFestival(mode: MaybeRefOrGetter<FestivalMode>) {
+export function useFestival() {
   const active = shallowRef<Festival>()
   const visibility = useDocumentVisibility()
-  watch([
-    () => toValue(mode),
-    visibility,
-  ], ([value, state], _, onCleanup) => {
-    if (value !== 'auto') {
-      active.value = value === 'off'
-        ? undefined
-        : value
+  watch(visibility, (state, _, onCleanup) => {
+    if (state !== 'visible')
       return
-    }
+
     let timer: number
     function refresh() {
       const today = new Date()
@@ -60,10 +51,8 @@ export function useFestival(mode: MaybeRefOrGetter<FestivalMode>) {
       const untilBeijingMidnight = dayMs - (today.getTime() + beijingOffsetMs) % dayMs
       timer = window.setTimeout(refresh, Math.min(localMidnight.getTime() - today.getTime(), untilBeijingMidnight))
     }
-    if (state === 'visible') {
-      refresh()
-      onCleanup(() => window.clearTimeout(timer))
-    }
+    refresh()
+    onCleanup(() => window.clearTimeout(timer))
   }, { immediate: true })
   return active
 }

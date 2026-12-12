@@ -85,7 +85,7 @@ const previewOptions = computed(() => ([
       :styles-revision="stylesRevision"
     >
       <template v-if="previewReady">
-        <FestivalScene v-if="festival" :festival="festival" @ready="stylesRevision++" />
+        <FestivalScene v-if="festival" :festival="festival" />
         <ThemeDashboardPreview v-if="preview === 'page'" />
         <ThemeComponentPreview v-else />
       </template>

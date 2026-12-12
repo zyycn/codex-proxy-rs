@@ -11,7 +11,6 @@ import type {
   ThemeTokenName,
 } from '@codex-proxy/ui/theme'
 
-import type { FestivalMode } from '@/composables/useFestival'
 import { normalizeHexColor } from '@codex-proxy/ui'
 import {
   createTheme,
@@ -32,7 +31,6 @@ import {
 import { omitBy } from 'es-toolkit'
 import { storeToRefs } from 'pinia'
 import { computed, ref, shallowRef, watch } from 'vue'
-import { useFestival } from '@/composables/useFestival'
 import { useThemeStore } from '@/stores/modules/theme'
 
 type ThemeEditorScope = 'global' | 'component'
@@ -49,7 +47,6 @@ export type ThemeEditorComponent
 export interface ThemeEditorDraft {
   preset: ThemePresetId
   mode: ThemeMode
-  festival: FestivalMode
   color: ThemeColorId
   customColor: string
   customization: ThemeCustomization
@@ -60,7 +57,7 @@ type ComponentNumberKey = keyof ThemeComponentOverrides
 export function useThemeEditor() {
   const themeStore = useThemeStore()
   const {
-    festivalMode,
+    activeFestival,
     themeMode,
     themePreset,
     themeColor,
@@ -71,7 +68,6 @@ export function useThemeEditor() {
 
   const saved = ref(createStoreDraft())
   const draft = ref(cloneDraft(saved.value))
-  const previewFestival = useFestival(() => draft.value.festival)
   const scope = shallowRef<ThemeEditorScope>('global')
   const globalCategory = shallowRef<ThemeEditorGlobalCategory>('color')
   const preview = shallowRef<ThemeEditorPreview>('page')
@@ -113,7 +109,6 @@ export function useThemeEditor() {
 
   watch(
     [
-      festivalMode,
       themeMode,
       themePreset,
       themeColor,
@@ -133,7 +128,6 @@ export function useThemeEditor() {
     return {
       preset: themePreset.value,
       mode: themeMode.value,
-      festival: festivalMode.value,
       color: themeColor.value,
       customColor: customThemeColor.value,
       customization: normalizeThemeCustomization(themeCustomization.value),
@@ -267,7 +261,6 @@ export function useThemeEditor() {
     draft.value = {
       preset: defaultThemePresetId,
       mode: defaultThemeMode,
-      festival: 'auto',
       color: defaultThemeColorId,
       customColor: defaultThemePrimaryColor,
       customization: {},
@@ -309,7 +302,7 @@ export function useThemeEditor() {
     globalCategory,
     preview,
     previewTheme,
-    previewFestival,
+    activeFestival,
     component,
     query,
     resolvedPreview,
@@ -343,7 +336,6 @@ function normalizeDraft(value: ThemeEditorDraft): ThemeEditorDraft | null {
   return {
     preset: value.preset,
     mode: value.mode,
-    festival: value.festival,
     color: value.color,
     customColor,
     customization: normalizeThemeCustomization(value.customization),
@@ -370,8 +362,6 @@ function cloneDraft(value: ThemeEditorDraft): ThemeEditorDraft {
 function countDraftChanges(saved: ThemeEditorDraft, draft: ThemeEditorDraft) {
   let count = 0
   if (saved.preset !== draft.preset)
-    count += 1
-  if (saved.festival !== draft.festival)
     count += 1
   if (saved.mode !== draft.mode)
     count += 1

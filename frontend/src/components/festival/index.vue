@@ -1,69 +1,48 @@
 <script setup lang="ts">
 import type { Festival } from '@/composables/useFestival'
 import { useDocumentVisibility, usePreferredReducedMotion } from '@vueuse/core'
-import { defineAsyncComponent } from 'vue'
 
 defineProps<{
   festival: Festival
 }>()
-const emit = defineEmits<{ ready: [] }>()
 
-const Christmas = defineAsyncComponent(() => import('./Christmas.vue'))
-const SpringFestival = defineAsyncComponent(() => import('./SpringFestival.vue'))
 const visibility = useDocumentVisibility()
 const motion = usePreferredReducedMotion()
 </script>
 
 <template>
   <span
-    class="festival ambient pointer-events-none absolute inset-0 block select-none"
+    v-if="motion !== 'reduce'"
+    class="festival ambient pointer-events-none absolute inset-0 -z-1 block overflow-hidden opacity-56 select-none"
     :class="{ paused: visibility !== 'visible' }"
     :data-festival="festival"
     aria-hidden="true"
   >
-    <component
-      :is="festival === 'christmas' ? Christmas : SpringFestival"
-      @vue:mounted="emit('ready')"
+    <i
+      v-for="n in 16"
+      :key="n"
+      :style="{
+        left: `${(n * 61.8) % 100}%`,
+        width: `${2 + n % 5}px`,
+        opacity: 0.32 + (n % 6) / 10,
+        animationDelay: `${-((n * 7.7) % 19)}s`,
+        animationDuration: `${11 + n % 9}s`,
+      }"
     />
-    <span v-if="motion !== 'reduce'" class="dust absolute inset-0 overflow-hidden">
-      <i
-        v-for="n in 16"
-        :key="n"
-        :style="{
-          left: `${(n * 61.8) % 100}%`,
-          width: `${2 + n % 5}px`,
-          opacity: 0.32 + (n % 6) / 10,
-          animationDelay: `${-((n * 7.7) % 19)}s`,
-          animationDuration: `${11 + n % 9}s`,
-        }"
-      />
-    </span>
   </span>
 </template>
 
 <style scoped>
 .ambient {
-  z-index: -1;
-  overflow: hidden;
+  --flake: light-dark(color-mix(in srgb, var(--z-color-primary) 46%, white), white);
   height: min(100%, 100dvh);
 }
 
-@media (width < 1200px) {
-  .ambient :deep(svg) {
-    max-height: 18px;
-  }
-}
-
-.ambient .dust {
-  --flake: light-dark(color-mix(in srgb, var(--z-color-primary) 46%, white), white);
-  opacity: 0.56;
-}
-
-.ambient[data-festival='spring'] .dust {
+.ambient[data-festival='spring'] {
   --flake: #ffba55;
 }
 
-.dust i {
+.ambient i {
   position: absolute;
   top: -10px;
   aspect-ratio: 1;
@@ -73,12 +52,12 @@ const motion = usePreferredReducedMotion()
   animation: fall linear infinite;
 }
 
-.dust i:nth-child(3n) {
+.ambient i:nth-child(3n) {
   filter: blur(1px);
 }
 
-.paused :deep(*) {
-  animation-play-state: paused !important;
+.paused i {
+  animation-play-state: paused;
 }
 
 @keyframes fall {

@@ -3,11 +3,6 @@
     "switchToLight": "切换浅色模式",
     "switchToDark": "切换暗黑模式",
     "festival": {
-      "title": "节日氛围",
-      "auto": "自动",
-      "off": "关闭",
-      "christmas": "圣诞节",
-      "spring": "春节",
       "play": "播放节日特效"
     },
     "themePresets": {
