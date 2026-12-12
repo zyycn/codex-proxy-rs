@@ -85,15 +85,10 @@ impl RuntimeSettingsUpdate {
             )
             .is_err()
             || RotationStrategy::parse(&self.rotation_strategy).is_none()
-            || self.request_profile_updates.len() > 256
-            || self
-                .request_profile_updates
-                .values()
-                .flatten()
-                .any(|profile| {
-                    serde_json::to_vec(profile.expose_to_provider())
-                        .map_or(true, |encoded| encoded.len() > 64 * 1024)
-                })
+            || gateway_admin::model::settings::validate_request_profiles(
+                self.request_profile_updates.values().map(Option::as_ref),
+            )
+            .is_err()
         {
             return Err(StoreError::InvalidData {
                 source: None,
@@ -141,7 +136,8 @@ impl RuntimeSettingsRepository for PgRuntimeSettingsRepository {
             .begin()
             .await
             .map_err(|source| postgres_unavailable("begin runtime settings update", source))?;
-        let revision = update_runtime_settings_in_transaction(&mut transaction, &update).await?;
+        let (revision, _) =
+            update_runtime_settings_in_transaction(&mut transaction, &update).await?;
         transaction
             .commit()
             .await
@@ -273,18 +269,27 @@ impl ProviderRuntimePolicyPort for PgRuntimeSettingsRepository {
         Result<gateway_core::account::OpaqueProviderData, ProviderStoreError>,
     > {
         Box::pin(async move {
+            use gateway_admin::model::settings::{MAX_REQUEST_PROFILES, validate_request_profiles};
+
+            // 已有配置始终优先，仅在首次写入时检查默认值和行锁下的剩余容量
+            let valid = validate_request_profiles(std::iter::once(Some(&initial))).is_ok();
             let document = sqlx::query_scalar::<_, sqlx::types::Json<serde_json::Map<String, serde_json::Value>>>(
                 "update runtime_settings set
                     provider_request_profiles_json = case when provider_request_profiles_json ? $1 then provider_request_profiles_json
                         else jsonb_set(provider_request_profiles_json, array[$1], $2) end,
                     settings_revision = case when provider_request_profiles_json ? $1 then settings_revision else config_revision + 1 end,
                     config_revision = config_revision + case when provider_request_profiles_json ? $1 then 0 else 1 end
-                 where id = 1 returning provider_request_profiles_json -> $1"
+                 where id = 1 and (provider_request_profiles_json ? $1 or
+                     ($3 and (select count(*) from jsonb_object_keys(provider_request_profiles_json)) < $4))
+                 returning provider_request_profiles_json -> $1"
             )
             .bind(provider.as_str())
             .bind(sqlx::types::Json(initial.expose_to_provider()))
-            .fetch_one(&self.pool).await
-            .map_err(|source| crate::provider_unavailable("initialize Provider request profile", source))?;
+            .bind(valid)
+            .bind(i64::from(MAX_REQUEST_PROFILES))
+            .fetch_optional(&self.pool).await
+            .map_err(|source| crate::provider_unavailable("initialize Provider request profile", source))?
+            .ok_or_else(|| provider_invalid("initialize Provider request profile"))?;
             Ok(gateway_core::account::OpaqueProviderData::new(document.0))
         })
     }
@@ -384,7 +389,7 @@ pub(crate) async fn load_runtime_settings_in_transaction(
                 min_codex_cli_version, updated_at, responses_max_decompressed_body_bytes, max_waiting_per_key, max_waiting_per_account, key_queue_timeout_seconds, account_queue_timeout_seconds, switch_account_on_queue_failure, max_retry_after_seconds, openai_guardian_reserved_concurrency, openai_request_settings_json, openai_websocket_pool_json, account_affinity, max_account_rotations, session_affinity_ttl_hours,
                 prompt_rewrite_rules_json, account_error_protection_json, account_error_protection_revision,
                 account_warmup_enabled, account_warmup_cron, account_warmup_model, reset_credit_lead_minutes, reset_credit_max_weekly_remaining_percent, reset_credit_on_low_weekly_quota
-         from runtime_settings where id = 1",
+         from runtime_settings where id = 1 for update",
     )
     .fetch_optional(&mut **transaction)
     .await
@@ -400,13 +405,16 @@ pub(crate) async fn load_runtime_settings_in_transaction(
 pub(crate) async fn update_runtime_settings_in_transaction(
     transaction: &mut Transaction<'_, Postgres>,
     update: &RuntimeSettingsUpdate,
-) -> StoreResult<Revision> {
-    let previous_reset_settings: (i32, Option<i32>, bool) = sqlx::query_as(
-        "select reset_credit_lead_minutes, reset_credit_max_weekly_remaining_percent, reset_credit_on_low_weekly_quota from runtime_settings where id = 1 for update",
-    )
-    .fetch_one(&mut **transaction)
-    .await
-    .map_err(|source| postgres_unavailable("load reset-credit settings", source))?;
+) -> StoreResult<(Revision, RuntimeSettings)> {
+    let previous = load_runtime_settings_in_transaction(transaction).await?;
+    let retained = previous
+        .request_profiles
+        .keys()
+        .filter(|kind| !update.request_profile_updates.contains_key(*kind))
+        .count();
+    let replacements = update.request_profile_updates.values().flatten().count();
+    gateway_admin::model::settings::validate_request_profile_count(retained + replacements)
+        .map_err(|_| invalid_request_profile())?;
     let refresh_margin_seconds =
         i64::try_from(update.values.refresh_margin_seconds).map_err(|_| invalid_numeric())?;
     let request_profile_updates = update
@@ -530,19 +538,18 @@ pub(crate) async fn update_runtime_settings_in_transaction(
         id: "1".to_owned(),
     })?;
     // 自动使用配置变化只唤醒本地计划重算，不触发账号全量上游查询
-    if i64::from(previous_reset_settings.0) != i64::from(update.values.reset_credit_lead_minutes)
-        || previous_reset_settings.2 != update.values.reset_credit_on_low_weekly_quota
-        || previous_reset_settings.1.map(i64::from)
-            != update
-                .values
-                .reset_credit_max_weekly_remaining_percent
-                .map(i64::from)
+    if previous.values.reset_credit_lead_minutes != update.values.reset_credit_lead_minutes
+        || previous.values.reset_credit_on_low_weekly_quota
+            != update.values.reset_credit_on_low_weekly_quota
+        || previous.values.reset_credit_max_weekly_remaining_percent
+            != update.values.reset_credit_max_weekly_remaining_percent
     {
         sqlx::query("update provider_accounts set reset_credit_next_run_at = least(reset_credit_next_run_at, now()), reset_credit_automation_json = jsonb_set(reset_credit_automation_json, '{revision}', to_jsonb((reset_credit_automation_json ->> 'revision')::bigint + 1)) where reset_credit_automation_json ->> 'enabled' = 'true' ")
             .execute(&mut **transaction).await
             .map_err(|source| postgres_unavailable("reschedule reset-credit automation", source))?;
     }
-    Revision::new(u64::try_from(next).map_err(|_| invalid_numeric())?)
+    let revision = Revision::new(u64::try_from(next).map_err(|_| invalid_numeric())?)?;
+    Ok((revision, previous))
 }
 
 pub(crate) async fn bump_config_revision_in_transaction(
@@ -734,7 +741,7 @@ fn invalid_request_profile() -> StoreError {
     StoreError::InvalidData {
         source: None,
         entity: "runtime settings",
-        message: "Provider request profile key is invalid".to_owned(),
+        message: "Provider request profiles are invalid".to_owned(),
     }
 }
 

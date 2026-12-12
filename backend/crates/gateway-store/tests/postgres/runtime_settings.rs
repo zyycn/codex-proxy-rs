@@ -1085,7 +1085,7 @@ async fn request_profile_initialization_is_idempotent_and_old_updates_preserve_i
 }
 
 #[tokio::test]
-async fn request_profile_deletion_is_explicit_and_preserves_other_profiles() {
+async fn request_profile_updates_and_initialization_respect_the_merged_limit() {
     use gateway_core::{
         account::OpaqueProviderData, provider_ports::ProviderRuntimePolicyPort,
         routing::ProviderKind,
@@ -1104,6 +1104,13 @@ async fn request_profile_deletion_is_explicit_and_preserves_other_profiles() {
                 .clone(),
         )
     };
+    let oversized = profile(&"x".repeat(64 * 1024));
+    assert!(
+        repository
+            .initialize_request_profile(&kept, oversized.clone())
+            .await
+            .is_err()
+    );
     repository
         .initialize_request_profile(&kept, profile("kept"))
         .await
@@ -1114,9 +1121,44 @@ async fn request_profile_deletion_is_explicit_and_preserves_other_profiles() {
         .unwrap();
 
     let mut update = settings_with_margin(3_600);
+    for n in 0..255 {
+        update.request_profile_updates.insert(
+            ProviderKind::new(format!("provider.{n}")).unwrap(),
+            Some(profile("new")),
+        );
+    }
+    assert!(
+        repository
+            .update_runtime_settings(update.clone())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        repository
+            .load_runtime_settings()
+            .await
+            .unwrap()
+            .request_profiles
+            .len(),
+        2
+    );
     update.request_profile_updates.insert(removed.clone(), None);
     repository.update_runtime_settings(update).await.unwrap();
+    assert!(
+        repository
+            .initialize_request_profile(&removed, profile("overflow"))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        repository
+            .initialize_request_profile(&kept, oversized)
+            .await
+            .unwrap(),
+        profile("kept"),
+    );
     let settings = repository.load_runtime_settings().await.unwrap();
+    assert_eq!(settings.request_profiles.len(), 256);
 
     assert_eq!(
         (

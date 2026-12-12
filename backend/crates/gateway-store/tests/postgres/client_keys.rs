@@ -31,7 +31,7 @@ async fn peer_sharing_persists_across_reads_and_cannot_lose_its_group_scope() {
         model::{
             MutationActor, MutationContext,
             account_groups::{AccountGroupColor, NewAccountGroup},
-            client_keys::{NewClientKey, UpdateClientKey},
+            client_keys::{NewClientKey, SetClientKeyEnabled, UpdateClientKey},
         },
         ports::store::{AccountGroupStore as _, AdminStoreErrorKind},
     };
@@ -155,12 +155,31 @@ async fn peer_sharing_persists_across_reads_and_cannot_lose_its_group_scope() {
         .unwrap_err();
     assert_eq!(error.kind(), AdminStoreErrorKind::Invalid);
     assert!(store.get_client_key(&id).await.unwrap().unwrap().enabled);
+    let (same_revision, _) = store
+        .set_client_key_enabled(
+            SetClientKeyEnabled {
+                id: id.clone(),
+                enabled: true,
+            },
+            &context,
+        )
+        .await
+        .unwrap();
     update.group_ids = vec![group];
-    let (_, updated) = store
+    let (rename_revision, updated) = store
         .update_client_key(update.clone(), &context)
         .await
         .unwrap();
     assert_eq!(updated.peer_sharing, sharing);
+    let changes: Vec<Vec<String>> = sqlx::query_scalar(
+        "select changed_fields from admin_audit_events where config_revision in ($1, $2) order by config_revision",
+    )
+    .bind(i64::try_from(same_revision.get()).unwrap())
+    .bind(i64::try_from(rename_revision.get()).unwrap())
+    .fetch_all(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(changes, [Vec::<String>::new(), vec!["name".to_owned()]]);
     update.group_ids.clear();
     update.peer_sharing = Some(ClientPeerSharing::default());
     let (_, updated) = store.update_client_key(update, &context).await.unwrap();
@@ -277,6 +296,15 @@ async fn batch_key_changes_preserve_unselected_fields_and_roll_back_the_whole_se
         .await
         .unwrap();
     assert_eq!(second_revision.get(), first_revision.get() + 1);
+    // 第二次仍提交同一份共享设置，真正变化的只有启用状态
+    let fields: Vec<String> = sqlx::query_scalar(
+        "select changed_fields from admin_audit_events where config_revision = $1",
+    )
+    .bind(i64::try_from(second_revision.get()).unwrap())
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(fields, ["enabled"]);
     assert_eq!(
         store
             .get_client_key(&ids[0])
@@ -1060,7 +1088,8 @@ async fn key_profile_override_roundtrips_and_explicit_clear_restores_inheritance
         MutationActor, MutationContext,
         client_keys::{NewClientKey, UpdateClientKey},
     };
-    use gateway_core::{account::OpaqueProviderData, policy::RateLimits};
+    use gateway_admin::ports::store::AdminStoreErrorKind;
+    use gateway_core::{account::OpaqueProviderData, policy::RateLimits, routing::ProviderKind};
     use gateway_store::postgres::{PgRuntimeSnapshotRepository, RuntimeSnapshotRepository};
     let Some(database) = TestDatabase::create("key_profiles").await else {
         return;
@@ -1077,8 +1106,8 @@ async fn key_profile_override_roundtrips_and_explicit_clear_restores_inheritance
             .clone(),
     );
     let id = ClientApiKeyId::new("key_profile").unwrap();
-    let openai = gateway_core::routing::ProviderKind::new("openai").unwrap();
-    let xai = gateway_core::routing::ProviderKind::new("xai").unwrap();
+    let openai = ProviderKind::new("openai").unwrap();
+    let xai = ProviderKind::new("xai").unwrap();
     let (_, record) = store
         .create_client_key(
             NewClientKey {
@@ -1119,10 +1148,34 @@ async fn key_profile_override_roundtrips_and_explicit_clear_restores_inheritance
             .map(|profile| BTreeMap::from([(openai.clone(), profile)]))
             .unwrap_or_default(),
     };
-    let (_, unchanged) = store
+    let mut over_limit = update(None);
+    for n in 0..255 {
+        over_limit.request_profile_override_updates.insert(
+            ProviderKind::new(format!("provider.{n}")).unwrap(),
+            Some(profile.clone()),
+        );
+    }
+    assert_eq!(
+        store
+            .update_client_key(over_limit, &context)
+            .await
+            .unwrap_err()
+            .kind(),
+        AdminStoreErrorKind::Invalid,
+    );
+    let (unchanged_revision, unchanged) = store
         .update_client_key(update(None), &context)
         .await
         .unwrap();
+    let unchanged_fields: Vec<String> = sqlx::query_scalar(
+        "select changed_fields from admin_audit_events where config_revision = $1",
+    )
+    .bind(i64::try_from(unchanged_revision.get()).unwrap())
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert!(unchanged_fields.is_empty());
+    assert_eq!(unchanged.request_profile_overrides.len(), 2);
     assert_eq!(
         unchanged.request_profile_overrides.get(&openai),
         Some(&profile)
@@ -1147,7 +1200,15 @@ async fn key_profile_override_roundtrips_and_explicit_clear_restores_inheritance
     clear_xai
         .request_profile_override_updates
         .insert(xai.clone(), None);
-    let (_, cleared_xai) = store.update_client_key(clear_xai, &context).await.unwrap();
+    let (revision, cleared_xai) = store.update_client_key(clear_xai, &context).await.unwrap();
+    let fields: Vec<String> = sqlx::query_scalar(
+        "select changed_fields from admin_audit_events where config_revision = $1",
+    )
+    .bind(i64::try_from(revision.get()).unwrap())
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(fields, ["provider_request_profiles_json"]);
     assert!(!cleared_xai.request_profile_overrides.contains_key(&xai));
     assert_eq!(
         cleared_xai.request_profile_overrides.get(&openai),

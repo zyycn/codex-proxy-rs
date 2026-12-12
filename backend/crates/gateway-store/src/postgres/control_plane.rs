@@ -118,12 +118,15 @@ impl ControlPlaneRepository for PgControlPlaneRepository {
                     kind: crate::ConflictKind::StaleRevision,
                 });
             }
-            let revision =
+            let (revision, previous) =
                 update_runtime_settings_in_transaction(&mut transaction, &replacement.settings)
                     .await?;
-            append_admin_audit_event_in_transaction(&mut transaction, replacement.audit, revision)
+            let saved = load_control_plane_in_transaction(&mut transaction).await?;
+            let mut audit = replacement.audit;
+            audit.changed_fields = settings_changed_fields(&previous, &saved.settings)?;
+            append_admin_audit_event_in_transaction(&mut transaction, audit, revision)
                 .await?;
-            load_control_plane_in_transaction(&mut transaction).await
+            Ok(saved)
         }
         .await;
         match result {
@@ -234,12 +237,13 @@ impl PgControlPlaneRepository {
             let revision = bump_config_revision_in_transaction(&mut transaction).await?;
             match mutation {
                 ControlPlaneMutation::BatchUpdateClientKeys(command, merge_profiles) => {
-                    super::client_keys::batch_update_client_keys_in_transaction(
-                        &mut transaction,
-                        &command,
-                        &merge_profiles,
-                    )
-                    .await?;
+                    audit.changed_fields =
+                        super::client_keys::batch_update_client_keys_in_transaction(
+                            &mut transaction,
+                            &command,
+                            &merge_profiles,
+                        )
+                        .await?;
                 }
                 ControlPlaneMutation::CreateClientApiKey(key) => {
                     audit.changed_fields.push(if key.group_ids.is_empty() {
@@ -250,31 +254,13 @@ impl PgControlPlaneRepository {
                     insert_client_api_key_in_transaction(&mut transaction, &key).await?;
                 }
                 ControlPlaneMutation::UpdateClientApiKey(key) => {
-                    let previously_restricted = sqlx::query_scalar::<_, bool>(
-                        "select exists(
-                           select 1 from client_api_key_groups where client_api_key_id = $1
-                         )",
-                    )
-                    .bind(&key.id)
-                    .fetch_one(&mut *transaction)
-                    .await
-                    .map_err(|source| {
-                        postgres_unavailable("load client API key routing scope for audit", source)
-                    })?;
-                    if previously_restricted && key.group_ids.is_empty() {
-                        audit
-                            .changed_fields
-                            .push("routing_scope:groups->all".to_owned());
-                    } else if !previously_restricted && !key.group_ids.is_empty() {
-                        audit
-                            .changed_fields
-                            .push("routing_scope:all->groups".to_owned());
-                    }
-                    update_client_api_key_in_transaction(&mut transaction, &key).await?;
+                    audit.changed_fields =
+                        update_client_api_key_in_transaction(&mut transaction, &key).await?;
                 }
                 ControlPlaneMutation::SetClientApiKeyEnabled { id, enabled } => {
-                    set_client_api_key_enabled_in_transaction(&mut transaction, &id, enabled)
-                        .await?;
+                    audit.changed_fields =
+                        set_client_api_key_enabled_in_transaction(&mut transaction, &id, enabled)
+                            .await?;
                 }
                 ControlPlaneMutation::DeleteClientApiKey(id) => {
                     delete_client_api_key_in_transaction(&mut transaction, &id).await?;
@@ -310,4 +296,59 @@ async fn load_control_plane_in_transaction(
 ) -> StoreResult<ControlPlaneSnapshot> {
     let settings = load_runtime_settings_in_transaction(transaction).await?;
     Ok(ControlPlaneSnapshot { settings })
+}
+
+// 比较补全默认值、合并各平台配置后的业务字段，排除版本、时间和独立管理的管理员密钥
+fn settings_changed_fields(
+    previous: &RuntimeSettings,
+    saved: &RuntimeSettings,
+) -> StoreResult<Vec<String>> {
+    let values = |settings: &RuntimeSettings| {
+        serde_json::to_value(&settings.values).map_err(|source| StoreError::InvalidData {
+            entity: "runtime settings",
+            message: "cannot compare settings for audit".to_owned(),
+            source: Some(source.into()),
+        })
+    };
+    let before = values(previous)?;
+    let after = values(saved)?;
+    let mut fields = Vec::new();
+    if let serde_json::Value::Object(values) = after {
+        for (field, value) in values {
+            if before.get(&field) == Some(&value) {
+                continue;
+            }
+            let name = match field.as_str() {
+                "provider_settings"
+                | "request_location"
+                | "codex_privacy_policy"
+                | "openai_request_settings"
+                | "openai_websocket_pool"
+                | "smart_scheduling"
+                | "quota_reset_window_weights"
+                | "prompt_rewrite_rules" => format!("{field}_json"),
+                _ => field,
+            };
+            fields.push(name);
+        }
+    }
+    for (changed, field) in [
+        (
+            previous.request_profiles != saved.request_profiles,
+            "provider_request_profiles_json",
+        ),
+        (
+            previous.model_mappings != saved.model_mappings,
+            "model_mappings_json",
+        ),
+        (
+            previous.rotation_strategy != saved.rotation_strategy,
+            "rotation_strategy",
+        ),
+    ] {
+        if changed {
+            fields.push(field.to_owned());
+        }
+    }
+    Ok(fields)
 }

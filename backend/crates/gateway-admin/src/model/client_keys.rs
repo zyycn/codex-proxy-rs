@@ -1,6 +1,6 @@
 //! Client API Key 的 Command、Result 与安全秘密类型
 
-use std::{collections::BTreeMap, fmt, num::NonZeroU16};
+use std::{fmt, num::NonZeroU16};
 
 use chrono::{DateTime, Utc};
 
@@ -15,10 +15,8 @@ use super::{
     plugin_resources::PluginResourceOwner,
 };
 
-pub type ProviderRequestProfileOverrides =
-    BTreeMap<ProviderKind, gateway_core::account::OpaqueProviderData>;
-pub type ProviderRequestProfileOverrideUpdates =
-    BTreeMap<ProviderKind, Option<gateway_core::account::OpaqueProviderData>>;
+pub type ProviderRequestProfileOverrides = super::settings::ProviderRequestProfiles;
+pub type ProviderRequestProfileOverrideUpdates = super::settings::ProviderRequestProfileUpdates;
 
 /// Client Key 关联分组的数量与唯一性约束
 pub fn validate_group_ids(group_ids: &[AccountGroupId]) -> Result<(), AdminModelError> {

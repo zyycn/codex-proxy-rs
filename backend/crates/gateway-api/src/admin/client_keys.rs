@@ -741,7 +741,6 @@ fn normalize_request_profile_overrides(
     profiles
         .into_iter()
         .map(|(provider, profile)| {
-            validate_request_profile_size(&profile)?;
             Ok((
                 ProviderKind::new(provider)
                     .map_err(|_| WireValidationError::new("providerRequestProfileOverrides"))?,
@@ -760,9 +759,6 @@ fn normalize_request_profile_override_updates(
     profiles
         .into_iter()
         .map(|(provider, profile)| {
-            if let Some(profile) = profile.as_ref() {
-                validate_request_profile_size(profile)?;
-            }
             Ok((
                 ProviderKind::new(provider)
                     .map_err(|_| WireValidationError::new("providerRequestProfileOverrides"))?,
@@ -770,15 +766,6 @@ fn normalize_request_profile_override_updates(
             ))
         })
         .collect()
-}
-
-fn validate_request_profile_size(
-    profile: &serde_json::Map<String, serde_json::Value>,
-) -> Result<(), WireValidationError> {
-    if serde_json::to_vec(profile).map_or(true, |encoded| encoded.len() > 64 * 1024) {
-        return Err(WireValidationError::new("providerRequestProfileOverrides"));
-    }
-    Ok(())
 }
 
 fn validate_required_text(value: &str, field: &'static str) -> Result<(), WireValidationError> {

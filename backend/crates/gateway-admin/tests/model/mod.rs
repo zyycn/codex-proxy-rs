@@ -10,3 +10,4 @@ mod plugins;
 mod provider_credentials;
 mod quota_forecast;
 mod retention;
+mod settings;

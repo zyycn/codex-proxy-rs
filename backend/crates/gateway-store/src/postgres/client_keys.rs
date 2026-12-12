@@ -26,6 +26,7 @@ use gateway_admin::{
             SetClientKeyEnabled, SortDirection as AdminSortDirection,
             UpdateClientKey as AdminUpdateClientKey,
         },
+        settings::{validate_request_profile_count, validate_request_profiles},
     },
     ports::store::{AdminStoreResult, BatchClientKeyProfileMerger, ClientKeyStore},
 };
@@ -318,7 +319,8 @@ impl NewClientApiKey {
         require_nonempty(ENTITY, "id", &self.id)?;
         require_nonempty(ENTITY, "name", &self.name)?;
         validate_group_ids(&self.group_ids)?;
-        validate_request_profiles(self.request_profile_overrides.values())?;
+        validate_request_profiles(self.request_profile_overrides.values().map(Some))
+            .map_err(invalid)?;
         self.peer_sharing
             .validate(!self.group_ids.is_empty())
             .map_err(|_| invalid("invalid peer sharing scope"))?;
@@ -346,14 +348,12 @@ impl UpdateClientApiKeyDetails {
         require_nonempty(ENTITY, "id", &self.id)?;
         require_nonempty(ENTITY, "name", &self.name)?;
         validate_group_ids(&self.group_ids)?;
-        if self.request_profile_override_updates.len() > 256 {
-            return Err(invalid("request profiles exceed the supported bounds"));
-        }
         validate_request_profiles(
             self.request_profile_override_updates
                 .values()
-                .filter_map(Option::as_ref),
-        )?;
+                .map(Option::as_ref),
+        )
+        .map_err(invalid)?;
         to_i64(self.max_concurrency)?;
         to_i64(self.requests_per_minute)?;
         Ok(())
@@ -1066,27 +1066,7 @@ impl ClientKeyStore for PgAdminClientKeyStore {
                     context,
                     MutationAuditOperation::ClientApiKeyUpdate,
                     id.as_str(),
-                    [
-                        "name",
-                        "label",
-                        "group_ids",
-                        "max_concurrency",
-                        "requests_per_minute",
-                        "daily_limit_usd",
-                        "weekly_limit_usd",
-                        "provider_request_profiles_json",
-                        "peer_sharing_json",
-                    ]
-                    .into_iter()
-                    .chain(
-                        command
-                            .validity
-                            .map(|_| ["starts_at", "expires_at"])
-                            .into_iter()
-                            .flatten(),
-                    )
-                    .map(str::to_owned)
-                    .collect(),
+                    Vec::new(),
                 ),
             )
             .await
@@ -1100,41 +1080,11 @@ impl ClientKeyStore for PgAdminClientKeyStore {
         merge_profiles: BatchClientKeyProfileMerger,
         context: &MutationContext,
     ) -> AdminStoreResult<gateway_admin::model::Revision> {
-        let mut fields = Vec::new();
-        if let Some(groups) = &command.group_ids {
-            fields.push("group_ids".to_owned());
-            fields.push(
-                if groups.is_empty() {
-                    "routing_scope:all"
-                } else {
-                    "routing_scope:groups"
-                }
-                .to_owned(),
-            );
-        }
-        fields.extend(
-            [
-                (command.enabled.is_some(), "enabled"),
-                (command.max_concurrency.is_some(), "max_concurrency"),
-                (command.requests_per_minute.is_some(), "requests_per_minute"),
-                (command.daily_limit_usd.is_some(), "daily_limit_usd"),
-                (command.weekly_limit_usd.is_some(), "weekly_limit_usd"),
-                (!command.peer_sharing.is_empty(), "peer_sharing_json"),
-                (
-                    !command.request_profile_override_updates.is_empty()
-                        || command.installation_seed.is_some(),
-                    "provider_request_profiles_json",
-                ),
-            ]
-            .into_iter()
-            .filter(|(changed, _)| *changed)
-            .map(|(_, field)| field.to_owned()),
-        );
         let audit = mutation_audit(
             context,
             MutationAuditOperation::ClientApiKeyBatchUpdate,
             "client_api_keys",
-            fields,
+            Vec::new(),
         );
         self.control_plane
             .batch_update_client_keys(command, merge_profiles, audit)
@@ -1160,7 +1110,7 @@ impl ClientKeyStore for PgAdminClientKeyStore {
                         enabled: command.enabled,
                     },
                     id.as_str(),
-                    vec!["enabled".to_owned()],
+                    Vec::new(),
                 ),
             )
             .await
@@ -1357,39 +1307,63 @@ pub(crate) async fn insert_client_api_key_in_transaction(
     Ok(())
 }
 
+// 同一语句的表快照是更新前的值，RETURNING 给出实际写回值
+// 只比较可编辑列，批量更新按字段取并集，明文 Key 与实时用量不进入审计
+fn client_key_update_sql(update: &'static str) -> sqlx::AssertSqlSafe<String> {
+    sqlx::AssertSqlSafe(format!(
+        "with saved as ({update}
+             returning id, name, label, enabled, max_concurrency, requests_per_minute,
+                       daily_limit_usd, weekly_limit_usd, provider_request_profiles_json, peer_sharing_json, starts_at, expires_at)
+         select count(*), array_remove(array[
+             case when bool_or(k.name is distinct from s.name) then 'name' end,
+             case when bool_or(k.label is distinct from s.label) then 'label' end,
+             case when bool_or(k.enabled is distinct from s.enabled) then 'enabled' end,
+             case when bool_or(k.max_concurrency is distinct from s.max_concurrency) then 'max_concurrency' end,
+             case when bool_or(k.requests_per_minute is distinct from s.requests_per_minute) then 'requests_per_minute' end,
+             case when bool_or(k.daily_limit_usd is distinct from s.daily_limit_usd) then 'daily_limit_usd' end,
+             case when bool_or(k.weekly_limit_usd is distinct from s.weekly_limit_usd) then 'weekly_limit_usd' end,
+             case when bool_or(k.provider_request_profiles_json is distinct from s.provider_request_profiles_json) then 'provider_request_profiles_json' end,
+             case when bool_or(k.peer_sharing_json is distinct from s.peer_sharing_json) then 'peer_sharing_json' end,
+             case when bool_or(k.starts_at is distinct from s.starts_at) then 'starts_at' end,
+             case when bool_or(k.expires_at is distinct from s.expires_at) then 'expires_at' end
+         ], null)
+         from saved s join client_api_keys k using (id)"
+    ))
+}
+
 pub(crate) async fn update_client_api_key_in_transaction(
     transaction: &mut Transaction<'_, Postgres>,
     key: &UpdateClientApiKeyDetails,
-) -> StoreResult<()> {
+) -> StoreResult<Vec<String>> {
     key.validate()?;
     ensure_client_key_name_available(transaction, &key.id, key.name.trim()).await?;
     // 控制面行锁已串行化配置写入，按同一事务里的保留配置验证分组修改
-    let sharing = match key.peer_sharing {
-        Some(sharing) => sharing,
-        None => {
-            sqlx::query_scalar::<_, sqlx::types::Json<ClientPeerSharing>>(
-                "select peer_sharing_json from client_api_keys where id = $1",
-            )
-            .bind(&key.id)
-            .fetch_optional(&mut **transaction)
-            .await
-            .map_err(|source| postgres_unavailable("load client peer sharing", source))?
-            .ok_or_else(|| StoreError::NotFound {
-                source: None,
-                entity: ENTITY,
-                id: key.id.clone(),
-            })?
-            .0
-        }
-    };
-    sharing
-        .validate(!key.group_ids.is_empty())
-        .map_err(|_| invalid("invalid peer sharing scope"))?;
     let removed_profiles = key
         .request_profile_override_updates
         .keys()
         .map(|provider| provider.as_str().to_owned())
         .collect::<Vec<_>>();
+    let (sharing, had_groups, retained) =
+        sqlx::query_as::<_, (sqlx::types::Json<ClientPeerSharing>, bool, i64)>(
+            "select peer_sharing_json,
+                    exists(select 1 from client_api_key_groups where client_api_key_id = $1),
+                    (select count(*) from jsonb_object_keys(provider_request_profiles_json - $2::text[]))
+             from client_api_keys where id = $1 for update",
+        )
+        .bind(&key.id)
+        .bind(&removed_profiles)
+        .fetch_optional(&mut **transaction)
+        .await
+        .map_err(|source| postgres_unavailable("load client key sharing and groups", source))?
+        .ok_or_else(|| StoreError::NotFound {
+            source: None,
+            entity: ENTITY,
+            id: key.id.clone(),
+        })?;
+    key.peer_sharing
+        .unwrap_or(sharing.0)
+        .validate(!key.group_ids.is_empty())
+        .map_err(|_| invalid("invalid peer sharing scope"))?;
     let replacement_profiles = key
         .request_profile_override_updates
         .iter()
@@ -1402,7 +1376,12 @@ pub(crate) async fn update_client_api_key_in_transaction(
             })
         })
         .collect::<BTreeMap<_, _>>();
-    let result = sqlx::query(
+    validate_request_profile_count(
+        usize::try_from(retained).map_err(|_| invalid("invalid profile count"))?
+            + replacement_profiles.len(),
+    )
+    .map_err(invalid)?;
+    let (_, mut changed) = sqlx::query_as::<_, (i64, Vec<String>)>(client_key_update_sql(
         "update client_api_keys
          set name = $2, label = $3, max_concurrency = $4,
              requests_per_minute = $5, updated_at = now(),
@@ -1414,7 +1393,7 @@ pub(crate) async fn update_client_api_key_in_transaction(
              starts_at = case when $11 then $12 else starts_at end,
              expires_at = case when $11 then $13 else expires_at end
          where id = $1",
-    )
+    ))
     .bind(&key.id)
     .bind(key.name.trim())
     .bind(&key.label)
@@ -1428,16 +1407,24 @@ pub(crate) async fn update_client_api_key_in_transaction(
     .bind(key.validity.is_some())
     .bind(key.validity.and_then(|range| range.starts_at))
     .bind(key.validity.and_then(|range| range.expires_at))
-    .execute(&mut **transaction)
+    .fetch_one(&mut **transaction)
     .await
     .map_err(|source| postgres_unavailable("update client API key in transaction", source))?;
-    require_changed(result.rows_affected(), &key.id)?;
-    replace_client_api_key_groups_in_transaction(
+    if replace_client_api_key_groups_in_transaction(
         transaction,
         std::slice::from_ref(&key.id),
         &key.group_ids,
     )
-    .await
+    .await?
+    {
+        changed.push("group_ids".to_owned());
+        if key.group_ids.is_empty() {
+            changed.push("routing_scope:groups->all".to_owned());
+        } else if !had_groups {
+            changed.push("routing_scope:all->groups".to_owned());
+        }
+    }
+    Ok(changed)
 }
 
 async fn ensure_client_key_name_available(
@@ -1471,18 +1458,18 @@ pub(crate) async fn set_client_api_key_enabled_in_transaction(
     transaction: &mut Transaction<'_, Postgres>,
     id: &str,
     enabled: bool,
-) -> StoreResult<()> {
+) -> StoreResult<Vec<String>> {
     require_nonempty(ENTITY, "id", id)?;
-    let result =
-        sqlx::query("update client_api_keys set enabled = $2, updated_at = now() where id = $1")
-            .bind(id)
-            .bind(enabled)
-            .execute(&mut **transaction)
-            .await
-            .map_err(|source| {
-                postgres_unavailable("set client API key state in transaction", source)
-            })?;
-    require_changed(result.rows_affected(), id)
+    let (updated, changed) = sqlx::query_as::<_, (i64, Vec<String>)>(client_key_update_sql(
+        "update client_api_keys set enabled = $2, updated_at = now() where id = $1",
+    ))
+    .bind(id)
+    .bind(enabled)
+    .fetch_one(&mut **transaction)
+    .await
+    .map_err(|source| postgres_unavailable("set client API key state in transaction", source))?;
+    require_single_key(updated == 1, id)?;
+    Ok(changed)
 }
 
 pub(crate) async fn delete_client_api_key_in_transaction(
@@ -1495,11 +1482,11 @@ pub(crate) async fn delete_client_api_key_in_transaction(
         .execute(&mut **transaction)
         .await
         .map_err(|source| postgres_unavailable("delete client API key in transaction", source))?;
-    require_changed(result.rows_affected(), id)
+    require_single_key(result.rows_affected() == 1, id)
 }
 
-fn require_changed(rows_affected: u64, id: &str) -> StoreResult<()> {
-    if rows_affected == 1 {
+fn require_single_key(found: bool, id: &str) -> StoreResult<()> {
+    if found {
         Ok(())
     } else {
         Err(StoreError::NotFound {
@@ -1514,7 +1501,7 @@ pub(super) async fn batch_update_client_keys_in_transaction(
     transaction: &mut Transaction<'_, Postgres>,
     command: &BatchUpdateClientKeys,
     merge_profiles: &BatchClientKeyProfileMerger,
-) -> StoreResult<()> {
+) -> StoreResult<Vec<String>> {
     let ids: Vec<_> = command
         .ids
         .iter()
@@ -1528,18 +1515,28 @@ pub(super) async fn batch_update_client_keys_in_transaction(
     } else {
         ids.len().max(1)
     };
+    let mut changed = BTreeSet::new();
     for chunk in ids.chunks(chunk_size) {
-        update_client_key_chunk(transaction, chunk, command, update_profiles, merge_profiles)
-            .await?;
+        changed.extend(
+            update_client_key_chunk(transaction, chunk, command, update_profiles, merge_profiles)
+                .await?,
+        );
     }
     if let Some(groups) = &command.group_ids {
         let groups = groups
             .iter()
             .map(|id| id.as_str().to_owned())
             .collect::<Vec<_>>();
-        replace_client_api_key_groups_in_transaction(transaction, &ids, &groups).await?;
+        if replace_client_api_key_groups_in_transaction(transaction, &ids, &groups).await? {
+            changed.insert("group_ids".to_owned());
+            changed.insert(if groups.is_empty() {
+                "routing_scope:all".to_owned()
+            } else {
+                "routing_scope:groups".to_owned()
+            });
+        }
     }
-    Ok(())
+    Ok(changed.into_iter().collect())
 }
 
 async fn update_client_key_chunk(
@@ -1548,7 +1545,7 @@ async fn update_client_key_chunk(
     command: &BatchUpdateClientKeys,
     update_profiles: bool,
     merge_profiles: &BatchClientKeyProfileMerger,
-) -> StoreResult<()> {
+) -> StoreResult<Vec<String>> {
     use sqlx::types::Json;
 
     let mut profiles_by_id = BTreeMap::new();
@@ -1583,12 +1580,12 @@ async fn update_client_key_chunk(
                 merge_profiles(&mut profiles).map_err(|source| {
                     invalid("invalid client key request profile").with_source(source)
                 })?;
-                validate_request_profiles(profiles.values())?;
+                validate_request_profiles(profiles.values().map(Some)).map_err(invalid)?;
                 profiles_by_id.insert(id, profiles);
             }
         }
     }
-    let updated = sqlx::query(
+    let (updated, changed) = sqlx::query_as::<_, (i64, Vec<String>)>(client_key_update_sql(
         "update client_api_keys set enabled = coalesce($2, enabled),
             max_concurrency = coalesce($3, max_concurrency), requests_per_minute = coalesce($4, requests_per_minute),
             daily_limit_usd = coalesce($5::text::numeric, daily_limit_usd),
@@ -1597,7 +1594,7 @@ async fn update_client_key_chunk(
             provider_request_profiles_json = coalesce($8::jsonb -> id, provider_request_profiles_json),
             updated_at = now()
          where id = any($1)",
-    )
+    ))
     .bind(ids)
     .bind(command.enabled)
     .bind(command.max_concurrency.map(to_i64).transpose()?)
@@ -1606,24 +1603,24 @@ async fn update_client_key_chunk(
     .bind(command.weekly_limit_usd.map(Decimal::canonical))
     .bind(Json(sharing_by_id))
     .bind(Json(profiles_by_id))
-    .execute(&mut **transaction)
+    .fetch_one(&mut **transaction)
     .await
     .map_err(|source| postgres_unavailable("batch update client API keys", source))?;
-    if usize::try_from(updated.rows_affected()).ok() != Some(ids.len()) {
+    if usize::try_from(updated).ok() != Some(ids.len()) {
         return Err(StoreError::NotFound {
             source: None,
             entity: ENTITY,
             id: "selected client API keys".to_owned(),
         });
     }
-    Ok(())
+    Ok(changed)
 }
 
 async fn replace_client_api_key_groups_in_transaction(
     transaction: &mut Transaction<'_, Postgres>,
     key_ids: &[String],
     group_ids: &[String],
-) -> StoreResult<()> {
+) -> StoreResult<bool> {
     validate_group_ids(group_ids)?;
     if !group_ids.is_empty() {
         let count = sqlx::query_scalar::<_, i64>(
@@ -1641,24 +1638,30 @@ async fn replace_client_api_key_groups_in_transaction(
             });
         }
     }
-    sqlx::query("delete from client_api_key_groups where client_api_key_id = any($1::text[])")
-        .bind(key_ids)
-        .execute(&mut **transaction)
-        .await
-        .map_err(|source| postgres_unavailable("delete client API key groups", source))?;
-    if !group_ids.is_empty() {
-        sqlx::query(
+    let removed = sqlx::query(
+        "delete from client_api_key_groups where client_api_key_id = any($1::text[])
+         and not (account_group_id = any($2::text[]))",
+    )
+    .bind(key_ids)
+    .bind(group_ids)
+    .execute(&mut **transaction)
+    .await
+    .map_err(|source| postgres_unavailable("delete client API key groups", source))?;
+    if group_ids.is_empty() {
+        return Ok(removed.rows_affected() > 0);
+    }
+    let added = sqlx::query(
             "insert into client_api_key_groups
              (client_api_key_id, account_group_id, created_at)
-             select key_id, group_id, now() from unnest($1::text[]) key_id cross join unnest($2::text[]) group_id",
+             select key_id, group_id, now() from unnest($1::text[]) key_id cross join unnest($2::text[]) group_id
+             on conflict (client_api_key_id, account_group_id) do nothing",
         )
         .bind(key_ids)
         .bind(group_ids)
         .execute(&mut **transaction)
         .await
         .map_err(|source| postgres_unavailable("insert client API key groups", source))?;
-    }
-    Ok(())
+    Ok(removed.rows_affected() > 0 || added.rows_affected() > 0)
 }
 
 fn validate_group_ids(group_ids: &[String]) -> StoreResult<()> {
@@ -1675,20 +1678,6 @@ fn validate_key(key: &str) -> StoreResult<()> {
     PlaintextClientApiKey::validate(key).map_err(|source| {
         invalid("key must contain nonempty visible ASCII characters").with_source(source)
     })
-}
-
-fn validate_request_profiles<'a>(
-    profiles: impl IntoIterator<Item = &'a OpaqueProviderData>,
-) -> StoreResult<()> {
-    for (index, profile) in profiles.into_iter().enumerate() {
-        if index >= 256
-            || serde_json::to_vec(profile.expose_to_provider())
-                .map_or(true, |encoded| encoded.len() > 64 * 1024)
-        {
-            return Err(invalid("request profiles exceed the supported bounds"));
-        }
-    }
-    Ok(())
 }
 
 fn encode_request_profiles(

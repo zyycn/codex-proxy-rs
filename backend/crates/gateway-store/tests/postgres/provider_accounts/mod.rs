@@ -1673,16 +1673,7 @@ async fn terminal_admin_mutations_keep_revision_account_and_audit_atomic() {
     assert_eq!(
         audit_rows,
         vec![
-            (
-                "update".to_owned(),
-                2,
-                vec![
-                    "enabled".to_owned(),
-                    "concurrency_limit".to_owned(),
-                    "weight".to_owned(),
-                    "groups".to_owned(),
-                ],
-            ),
+            ("update".to_owned(), 2, vec!["enabled".to_owned()],),
             ("delete".to_owned(), 3, Vec::new()),
         ]
     );
@@ -1838,8 +1829,8 @@ async fn account_rename_preserves_facts_and_is_searchable() {
     .fetch_one(&database.pool)
     .await
     .unwrap();
-    assert!(fields.iter().any(|field| field == "name"));
-    store
+    assert_eq!(fields, ["name"]);
+    let unchanged = store
         .update_account(
             UpdateAccount {
                 name: None,
@@ -1849,6 +1840,14 @@ async fn account_rename_preserves_facts_and_is_searchable() {
         )
         .await
         .unwrap();
+    let unchanged_fields: Vec<String> = sqlx::query_scalar(
+        "select changed_fields from admin_audit_events where config_revision = $1",
+    )
+    .bind(i64::try_from(unchanged.config_revision.get()).unwrap())
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert!(unchanged_fields.is_empty());
     assert_eq!(
         store
             .load_account("acct_rename", Default::default())

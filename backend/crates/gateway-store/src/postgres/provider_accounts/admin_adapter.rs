@@ -718,27 +718,6 @@ impl AccountStore for PgAdminAccountStore {
                 "invalid provider account ID",
             )
         })?;
-        let mut changed_fields = vec![
-            "enabled".to_owned(),
-            "concurrency_limit".to_owned(),
-            "weight".to_owned(),
-            "groups".to_owned(),
-        ];
-        if command.model_access.is_some() {
-            changed_fields.push("model_access".to_owned());
-        }
-        if command.outbound_proxy.is_some() {
-            changed_fields.push("outbound_proxy".to_owned());
-        }
-        if command.platform_icon.is_some() {
-            changed_fields.push("platform_icon".to_owned());
-        }
-        if command.notes.is_some() {
-            changed_fields.push("notes".to_owned());
-        }
-        if command.name.is_some() {
-            changed_fields.push("name".to_owned());
-        }
         let config_revision = self
             .accounts
             .batch_update_provider_accounts_admin(BatchUpdateProviderAccountsAdmin {
@@ -759,7 +738,7 @@ impl AccountStore for PgAdminAccountStore {
                     context,
                     MutationAuditOperation::ProviderAccountUpdate,
                     &command.account_id,
-                    changed_fields,
+                    Vec::new(),
                 ),
             })
             .await
@@ -829,28 +808,6 @@ impl AccountStore for PgAdminAccountStore {
         } else {
             "provider_accounts".to_owned()
         };
-        let mut changed_fields = Vec::new();
-        for (changed, field) in [
-            (command.quota_settings.is_some(), "quota_settings"),
-            (
-                command.auto_use_quota_credits.is_some(),
-                "auto_use_quota_credits",
-            ),
-            (command.enabled.is_some(), "enabled"),
-            (command.concurrency_limit.is_some(), "concurrency_limit"),
-            (command.weight.is_some(), "weight"),
-            (command.group_ids.is_some(), "groups"),
-        ] {
-            if changed {
-                changed_fields.push(field.to_owned());
-            }
-        }
-        if command.model_access.is_some() {
-            changed_fields.push("model_access".to_owned());
-        }
-        if command.outbound_proxy.is_some() {
-            changed_fields.push("outbound_proxy".to_owned());
-        }
         let config_revision = self
             .accounts
             .batch_update_provider_accounts_admin(BatchUpdateProviderAccountsAdmin {
@@ -871,7 +828,7 @@ impl AccountStore for PgAdminAccountStore {
                     context,
                     MutationAuditOperation::ProviderAccountBatchUpdate,
                     &audit_target,
-                    changed_fields,
+                    Vec::new(),
                 ),
             })
             .await

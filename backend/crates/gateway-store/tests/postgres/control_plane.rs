@@ -34,7 +34,7 @@ async fn control_plane_replacement_commits_one_writer_per_revision_and_preserves
             entity_kind: "runtime_settings".into(),
             entity_ref: "1".into(),
             config_revision: None,
-            changed_fields: vec!["refresh_margin_seconds".into()],
+            changed_fields: Vec::new(),
             created_at: Utc::now(),
         },
     };
@@ -76,7 +76,7 @@ async fn control_plane_replacement_commits_one_writer_per_revision_and_preserves
     .await
     .unwrap();
     assert_eq!(audit_count, 1);
-    // 轮换密钥后仍可提交原设置草稿，同时保留新密钥。
+    // 轮换密钥后仍可提交原设置草稿，同时保留新密钥
     let mut key_audit = replacement("key", 3600).audit;
     key_audit.action = "settings.admin_key".into();
     repository
@@ -85,6 +85,9 @@ async fn control_plane_replacement_commits_one_writer_per_revision_and_preserves
         .unwrap();
     let mut draft = replacement("after-key", 3600);
     draft.expected_revision = saved.config_revision;
+    draft.settings.values = saved.values.clone();
+    draft.settings.values.reset_credit_lead_minutes = 31;
+    draft.settings.values.account_warmup_model = Some("test-model".into());
     let committed = repository
         .replace_control_plane(draft.clone())
         .await
@@ -92,6 +95,15 @@ async fn control_plane_replacement_commits_one_writer_per_revision_and_preserves
     assert_eq!(
         committed.settings.config_revision.get(),
         saved.config_revision.get() + 2
+    );
+    let fields: Vec<String> =
+        sqlx::query_scalar("select changed_fields from admin_audit_events where id = 'after-key'")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        fields,
+        ["account_warmup_model", "reset_credit_lead_minutes"]
     );
     assert!(matches!(
         repository.replace_control_plane(draft).await,
