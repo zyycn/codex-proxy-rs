@@ -3398,6 +3398,7 @@ dependencies = [
  "hyper",
  "hyper-rustls",
  "hyper-util",
+ "jsonwebtoken",
  "lru 0.19.2",
  "native-tls",
  "openssl",

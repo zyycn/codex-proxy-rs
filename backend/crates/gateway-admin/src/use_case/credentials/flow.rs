@@ -114,6 +114,13 @@ impl ProviderCredentials {
         &self,
         command: StartAuthorization,
     ) -> Result<AuthorizationStarted, AdminError> {
+        if command
+            .authentication_kind
+            .as_deref()
+            .is_some_and(|kind| !self.provider.authorization_kinds().contains(&kind))
+        {
+            return Err(AdminError::invalid("服务商不支持该授权方式"));
+        }
         let pending = pending_authorization(
             self.accounts.as_ref(),
             self.proxies.as_ref(),

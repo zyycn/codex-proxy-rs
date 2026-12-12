@@ -47,7 +47,7 @@ async fn plan_display_uses_pro_short_names_and_codex_status_labels_for_other_kno
 }
 
 #[tokio::test]
-async fn account_capabilities_distinguish_oauth_from_api_key_and_unknown_credentials() {
+async fn account_capabilities_distinguish_oauth_siwc_api_key_and_unknown_credentials() {
     let config = valid_config();
     let bundle = provider_openai::initialize(
         config.config.clone(),
@@ -57,6 +57,16 @@ async fn account_capabilities_distinguish_oauth_from_api_key_and_unknown_credent
     .await
     .unwrap();
     let provider = bundle.admin.clone();
+    for (kind, direct) in [
+        ("oauth", true),
+        ("siwc", true),
+        ("api_key", false),
+        ("unknown", false),
+    ] {
+        assert_eq!(bundle.core.is_direct_account(kind), direct);
+        assert_eq!(provider.is_direct_account(kind), direct);
+    }
+    assert!(!provider.supports_peer_connection("siwc"));
     let id = ProviderAccountId::new("acct_capabilities").unwrap();
     let oauth = provider.account_capabilities(&id, "oauth");
     assert!(
@@ -75,6 +85,9 @@ async fn account_capabilities_distinguish_oauth_from_api_key_and_unknown_credent
             && oauth.credential_export
             && oauth.model_catalog_download
     );
+    let siwc = provider.account_capabilities(&id, "siwc");
+    assert!(siwc.credential_refresh && siwc.reauthorize && siwc.credential_export);
+    assert!(!siwc.quota && !siwc.quota_refresh);
     assert_eq!(
         provider.account_capabilities(&id, "api_key"),
         gateway_admin::model::accounts::ProviderAccountCapabilities {
@@ -1301,6 +1314,121 @@ async fn openai_admin_provider_projects_cached_quota_models_and_canonical_export
         Some("header.id-token.signature")
     );
     assert!(exported_account.get("token").is_none());
+}
+
+#[tokio::test]
+async fn siwc_export_restores_registration_and_refresh_schedule_alone_and_in_mixed_files() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let siwc = store.seed_siwc("acct_siwc").await;
+    store
+        .seed_oauth_credential(ImportCodexOAuthCredential {
+            account_id: "acct_oauth".to_owned(),
+            name: "oauth".to_owned(),
+            secret: secret("test-oauth-access"),
+            verified_account: profile("chatgpt-oauth"),
+            next_refresh_at: None,
+            enabled: true,
+        })
+        .await;
+    store
+        .seed_api_key(
+            "acct_key",
+            "https://example.org/v1".into(),
+            provider_openai::credential::ResponsesTransport::Http,
+        )
+        .await;
+    let config = valid_config();
+    let admin = provider_openai::initialize(
+        config.config.clone(),
+        provider_ports_with(store.clone(), Arc::new(TestOAuthPending::default())),
+        Arc::new(gateway_core::account::UpstreamInfoReader::default()),
+    )
+    .await
+    .unwrap()
+    .admin
+    .clone();
+    let earliest = Utc::now() + chrono::Duration::minutes(30);
+    let mut inputs = Vec::new();
+    for account in [
+        &siwc,
+        &store.account("acct_oauth").unwrap(),
+        &store.account("acct_key").unwrap(),
+    ] {
+        let mut record = account_record(account);
+        let mut material = store
+            .load_current_credential(account.id())
+            .await
+            .unwrap()
+            .credential
+            .into_inner();
+        if account.id() == siwc.id() {
+            record.next_refresh_at = Some(earliest);
+            record.email = Some("siwc@example.org".to_owned());
+            material.insert("earliest_refresh_at".into(), json!(earliest));
+        }
+        inputs.push(ProviderExportCredentialInput {
+            account: record,
+            provider_material: ProviderDocument::new(OpaqueProviderData::new(material)),
+        });
+    }
+    for selected in [&inputs[..1], &inputs[..]] {
+        let exported = admin.export_credentials(selected.to_vec()).await.unwrap();
+        assert_eq!(exported.account_ids.len(), selected.len());
+        assert!(!format!("{exported:?}").contains("opaque-test-"));
+        let imported = admin
+            .prepare_import(PrepareCredentialImport {
+                default_outbound_proxy: None,
+                document: exported.document.clone(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(imported.credentials.len(), selected.len());
+        for (original, restored) in selected.iter().zip(&imported.credentials) {
+            assert_eq!(
+                restored.authentication_kind,
+                original.account.authentication_kind
+            );
+        }
+        let restored = &imported.credentials[0];
+        assert_eq!(restored.provider_material, selected[0].provider_material);
+        assert_eq!(
+            restored.upstream_user_id,
+            selected[0].account.upstream_user_id
+        );
+        assert_eq!(restored.email, selected[0].account.email);
+        assert_eq!(
+            restored.access_token_expires_at,
+            selected[0].account.access_token_expires_at
+        );
+        assert_eq!(restored.next_refresh_at, Some(earliest));
+        assert!(restored.has_refresh_token);
+    }
+    let exported = admin
+        .export_credentials(vec![inputs.remove(0)])
+        .await
+        .unwrap();
+    let data = exported.document.expose_to_provider().expose_to_provider();
+    for (field, invalid) in [
+        ("/userId", json!("wrong-subject")),
+        ("/credentials/client_id", json!("dynamic_agent_client")),
+        ("/credentials/refresh_token", Value::Null),
+        ("/credentials/scope", json!("openid profile")),
+        ("/accessTokenExpiresAt", Value::Null),
+    ] {
+        let mut item = data["accounts"][0].clone();
+        *item.pointer_mut(field).unwrap() = invalid;
+        let err = admin
+            .prepare_import(PrepareCredentialImport {
+                default_outbound_proxy: None,
+                document: ProviderDocument::new(OpaqueProviderData::new(
+                    item.as_object().unwrap().clone(),
+                )),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), ProviderAdminErrorKind::Invalid);
+        assert!(!format!("{err:?}").contains("opaque-test-"));
+    }
 }
 
 #[tokio::test]

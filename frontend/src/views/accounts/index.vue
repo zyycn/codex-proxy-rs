@@ -248,6 +248,7 @@ const {
 
             <template #provider="{ row }">
               <ProviderIconGroup
+                icon-hints
                 :platform-icon="row.platformIcon" :provider="row.provider"
                 :authentication-kind="row.authenticationKind"
               />

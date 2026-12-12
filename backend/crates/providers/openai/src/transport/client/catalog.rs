@@ -30,14 +30,19 @@ impl CodexBackendClient {
         client_version: Option<&str>,
     ) -> CodexClientResult<CodexModelCatalogSnapshot> {
         let profile = self.profile.snapshot();
+        const MESSAGES_LIMIT: (&str, &str) = ("limit", "1000");
         let query = match self.protocol {
-            OpenAiUpstreamProtocol::Codex | OpenAiUpstreamProtocol::ResponsesApi => (
+            OpenAiUpstreamProtocol::Codex | OpenAiUpstreamProtocol::ResponsesApi => Some((
                 "client_version",
                 client_version.unwrap_or(&profile.codex_version),
-            ),
-            OpenAiUpstreamProtocol::MessagesApi => ("limit", "1000"),
+            )),
+            OpenAiUpstreamProtocol::Siwc => None,
+            OpenAiUpstreamProtocol::MessagesApi => Some(MESSAGES_LIMIT),
         };
-        let (body, etag) = match self.fetch_models_page(context, &profile, &[query]).await {
+        let (body, etag) = match self
+            .fetch_models_page(context, &profile, query.as_slice())
+            .await
+        {
             Err(CodexClientError::Upstream {
                 status, ref body, ..
             }) if self.protocol == OpenAiUpstreamProtocol::ResponsesApi
@@ -49,7 +54,7 @@ impl CodexBackendClient {
         };
         match self.protocol {
             OpenAiUpstreamProtocol::Codex => Ok(parse_codex_model_catalog(&body, etag.as_deref())?),
-            OpenAiUpstreamProtocol::ResponsesApi => {
+            OpenAiUpstreamProtocol::ResponsesApi | OpenAiUpstreamProtocol::Siwc => {
                 Ok(super::super::catalog::parse_api_model_catalog(
                     &body,
                     etag.as_deref(),
@@ -83,7 +88,11 @@ impl CodexBackendClient {
                         return Err(super::super::CodexModelCatalogError::InvalidWire.into());
                     }
                     (page, _) = self
-                        .fetch_models_page(context, &profile, &[query, ("after_id", cursor)])
+                        .fetch_models_page(
+                            context,
+                            &profile,
+                            &[MESSAGES_LIMIT, ("after_id", cursor)],
+                        )
                         .await?;
                 }
                 let body = serde_json::to_vec(&serde_json::json!({"data":models}))
@@ -105,15 +114,19 @@ impl CodexBackendClient {
     ) -> CodexClientResult<(bytes::Bytes, Option<String>)> {
         let path = match self.protocol {
             OpenAiUpstreamProtocol::Codex => "codex/models",
-            OpenAiUpstreamProtocol::ResponsesApi | OpenAiUpstreamProtocol::MessagesApi => "models",
+            OpenAiUpstreamProtocol::ResponsesApi
+            | OpenAiUpstreamProtocol::Siwc
+            | OpenAiUpstreamProtocol::MessagesApi => "models",
         };
         let headers = self.model_request_headers(profile, context)?;
-        let mut request = self
+        let mut builder = self
             .client
             .get(endpoint_url(&self.base_url, path))
-            .headers(headers)
-            .query(query)
-            .build()?;
+            .headers(headers);
+        if !query.is_empty() {
+            builder = builder.query(query);
+        }
+        let mut request = builder.build()?;
         if let Some(route) = self.route_to(request.url()) {
             request
                 .headers_mut()

@@ -599,6 +599,8 @@ async fn account_usage_preserves_periods_cache_counts_and_missing_values() {
     for (provider_kind, authentication_kind, window_kind, read, write) in [
         ("openai", "api_key", "general", Some(13), Some(7)),
         ("openai", "api_key", "general", None, None),
+        ("openai", "siwc", "general", Some(13), Some(7)),
+        ("openai", "siwc", "general", None, None),
         ("xai", "oauth", "daily", Some(13), Some(7)),
         ("xai", "oauth", "daily", None, None),
         ("antigravity", "oauth", "recent_week", Some(13), Some(7)),
@@ -698,7 +700,7 @@ async fn account_usage_preserves_periods_cache_counts_and_missing_values() {
         assert_eq!(status, StatusCode::OK, "{value}");
         let capabilities = &value["data"]["items"][0]["capabilities"];
         assert_eq!(capabilities["quotaForecast"], provider_kind == "xai");
-        assert_eq!(capabilities["quotaRefresh"], true);
+        assert_eq!(capabilities["quotaRefresh"], authentication_kind != "siwc");
         let usage = &value["data"]["items"][0]["usage"];
         assert_eq!(usage["windowKind"], window_kind);
         assert_eq!(usage["models"][0]["successRateDisplay"], "33.3%");

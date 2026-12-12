@@ -133,6 +133,7 @@ async fn first_authorization_commits_before_refreshing_quota_and_survives_refres
             .for_provider(&provider_kind)
             .unwrap()
             .start_authorization(StartAuthorization {
+                authentication_kind: None,
                 outbound_proxy: None,
                 context: context("oauth-create"),
                 name: "new credential".to_owned(),

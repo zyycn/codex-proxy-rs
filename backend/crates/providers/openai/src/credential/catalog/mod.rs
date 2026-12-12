@@ -445,7 +445,7 @@ impl CodexCredentialCatalogService {
                 continue;
             };
             available = true;
-            let api = account.authentication_kind() == super::CODEX_AUTHENTICATION_KIND_API_KEY;
+            let api = account.authentication_kind() != super::CODEX_AUTHENTICATION_KIND_OAUTH;
             // 一个账号目录来自同一协议，先筛选来源再合并同名条目
             if entry.content.generation_protocol != protocol {
                 continue;

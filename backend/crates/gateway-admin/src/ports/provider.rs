@@ -369,6 +369,11 @@ pub trait ProviderAdmin: Send + Sync {
         command: PrepareCredentialImport,
     ) -> Result<PreparedCredentialImport, ProviderAdminError>;
 
+    /// 默认授权方式无需显式选择，其他方式由各 Provider 声明
+    fn authorization_kinds(&self) -> &[&str] {
+        &[]
+    }
+
     async fn start_authorization(
         &self,
         pending: crate::model::provider_credentials::PendingAuthorizationMutation,

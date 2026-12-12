@@ -126,6 +126,10 @@ pub(super) fn map_oauth_error(error: CodexOAuthAdminError) -> ProviderAdminError
     use ProviderAdminErrorKind as Kind;
     let (kind, message) = match &error {
         Error::InvalidInput => (Kind::Invalid, "授权参数无效，请重新授权"),
+        Error::SharingDisabled => (
+            Kind::Invalid,
+            "未授予 ChatGPT 套餐使用权限，请启用后重新授权",
+        ),
         Error::CallbackRejected => (Kind::Invalid, "授权回调校验失败，请重新授权"),
         Error::TokenRejected | Error::Exchange(Exchange::Rejected) => {
             (Kind::Invalid, "授权码被拒绝，请重新授权")
@@ -158,6 +162,7 @@ pub(super) const fn oauth_error_code(error: &CodexOAuthAdminError) -> &'static s
         CodexOAuthAdminError::NotFound => "not_found",
         CodexOAuthAdminError::Conflict => "conflict",
         CodexOAuthAdminError::FlowExpired => "flow_expired",
+        CodexOAuthAdminError::SharingDisabled => "sharing_disabled",
         CodexOAuthAdminError::CallbackRejected => "callback_rejected",
         CodexOAuthAdminError::TokenRejected
         | CodexOAuthAdminError::Exchange(Exchange::Rejected) => "token_rejected",

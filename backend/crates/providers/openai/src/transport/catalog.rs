@@ -664,8 +664,12 @@ pub(super) fn parse_api_model_catalog(
     let mut value: serde_json::Value =
         serde_json::from_slice(body).map_err(|_| CodexModelCatalogError::InvalidWire)?;
     // 部分 Responses 上游按客户端版本返回完整 Codex 目录；不能降格为只有 ID 的画像
-    if protocol == OpenAiUpstreamProtocol::ResponsesApi && value.get("models").is_some() {
-        return parse_native_model_catalog(body, etag, OpenAiUpstreamProtocol::ResponsesApi);
+    if matches!(
+        protocol,
+        OpenAiUpstreamProtocol::ResponsesApi | OpenAiUpstreamProtocol::Siwc
+    ) && value.get("models").is_some()
+    {
+        return parse_native_model_catalog(body, etag, protocol);
     }
     if let Some(top) = value.as_object_mut() {
         top.retain(|key, _| key == "data");
@@ -750,7 +754,7 @@ fn archive(
 ) -> Result<Bytes, CodexModelCatalogError> {
     let mut bytes = vec![match protocol {
         OpenAiUpstreamProtocol::Codex => 0,
-        OpenAiUpstreamProtocol::ResponsesApi => 1,
+        OpenAiUpstreamProtocol::ResponsesApi | OpenAiUpstreamProtocol::Siwc => 1,
         OpenAiUpstreamProtocol::MessagesApi => 2,
     }];
     serde_json::to_writer(&mut bytes, value).map_err(|_| CodexModelCatalogError::InvalidWire)?;

@@ -64,6 +64,26 @@ fn signal(in_flight: u32) -> AccountRuntimeSignals {
 }
 
 #[tokio::test]
+async fn shared_group_keeps_siwc_affinity_until_the_account_leaves_scope() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let siwc = store.seed_siwc("acct_first").await;
+    create_account(&store, "acct_second", "test-second");
+    let oauth = store.account("acct_second").unwrap();
+    let scope = crate::credential::grouped_scope(&[&siwc, &oauth]).requiring_groups();
+    let selector = selector(&store, Arc::new(TestLeaseCoordinator::default()));
+    let key = ProviderSessionAffinityKey::try_new("siwc-group").unwrap();
+    for (scope, expected) in [
+        (scope.excluding_account(oauth.id().clone()), siwc.id()),
+        (scope.clone(), siwc.id()),
+        (scope.excluding_account(siwc.id().clone()), oauth.id()),
+    ] {
+        let attempt = projection_attempt("key_codex_contract", Arc::new(scope), account_policy());
+        let lease = select(&selector, &attempt, &key, "gpt-5.4").await.unwrap();
+        assert_eq!(lease.account_id(), expected);
+    }
+}
+
+#[tokio::test]
 async fn healthy_binding_reuses_complete_capacity_and_refreshes_selected_account() {
     for strategy in [
         RotationStrategy::Smart,

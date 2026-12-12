@@ -404,13 +404,7 @@ impl OpenAiTokenClient {
         let Some(proxy) = proxy else {
             return Ok(self.clone());
         };
-        let builder = gateway_egress::http_client(Some(proxy))
-            .map_err(|_| TokenClientBuildError)?
-            .redirect(Policy::none())
-            .connect_timeout(TOKEN_CONNECT_TIMEOUT)
-            .timeout(TOKEN_REQUEST_TIMEOUT);
-        let client =
-            build_reqwest_client_with_custom_ca(builder).map_err(|_| TokenClientBuildError)?;
+        let client = token_http_client(Some(proxy))?;
         Ok(Self {
             client,
             ..self.clone()
@@ -514,13 +508,7 @@ pub fn openai_token_client(
     profile: CodexWireProfileState,
     runtime_policy: Arc<dyn ProviderRuntimePolicyPort>,
 ) -> Result<OpenAiTokenClient, TokenClientBuildError> {
-    ensure_rustls_provider();
-    let builder = gateway_egress::http_client(None)
-        .map_err(|_| TokenClientBuildError)?
-        .redirect(Policy::none())
-        .connect_timeout(TOKEN_CONNECT_TIMEOUT)
-        .timeout(TOKEN_REQUEST_TIMEOUT);
-    let client = build_reqwest_client_with_custom_ca(builder).map_err(|_| TokenClientBuildError)?;
+    let client = token_http_client(None)?;
     Ok(OpenAiTokenClient::new(
         client,
         config,
@@ -731,7 +719,19 @@ impl AuthorizationCodeExchanger for OpenAiTokenClient {
     }
 }
 
-async fn read_bounded_response(
+pub(super) fn token_http_client(
+    proxy: Option<&gateway_core::account::OutboundProxy>,
+) -> Result<Client, TokenClientBuildError> {
+    ensure_rustls_provider();
+    let builder = gateway_egress::http_client(proxy)
+        .map_err(|_| TokenClientBuildError)?
+        .redirect(Policy::none())
+        .connect_timeout(TOKEN_CONNECT_TIMEOUT)
+        .timeout(TOKEN_REQUEST_TIMEOUT);
+    build_reqwest_client_with_custom_ca(builder).map_err(|_| TokenClientBuildError)
+}
+
+pub(super) async fn read_bounded_response(
     mut response: reqwest::Response,
 ) -> Result<(StatusCode, Vec<u8>), RefreshFailure> {
     let status = response.status();

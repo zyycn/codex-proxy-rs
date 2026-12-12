@@ -107,6 +107,7 @@ mod guardian;
 mod live;
 mod messages;
 mod observation;
+mod siwc;
 mod upstream_adapter;
 pub(crate) mod workers;
 pub(crate) use live::{CodexLiveGateway, CodexLiveRegistry};
@@ -442,6 +443,17 @@ impl Provider for CodexProvider {
         let Operation::Generate(generate) = operation else {
             return Ok(true);
         };
+        // SIWC 也是直连账号，但专用审核模型只接受 Codex OAuth
+        let supports_review = |id: &gateway_core::account::ProviderAccountId| {
+            scope
+                .directory()
+                .account(id)
+                .and_then(|account| account.direct_authentication_kind())
+                == Some(crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH)
+        };
+        if !scope.allowed_account_ids().any(supports_review) {
+            return Ok(false);
+        }
         let payload = generate.protocol_payload();
         if policy.account_affinity() != AccountAffinity::Strict
             || !crate::request_identity::follows_session_with_headers(
@@ -463,7 +475,9 @@ impl Provider for CodexProvider {
             .lookup_session_affinity(affinity.key())
             .await
             .map_err(map_selection_error)?;
-        Ok(binding.is_none_or(|binding| scope.allows(binding.account_id())))
+        Ok(binding.is_none_or(|binding| {
+            scope.allows(binding.account_id()) && supports_review(binding.account_id())
+        }))
     }
 
     fn compile_privacy_policy(
@@ -838,9 +852,10 @@ impl Provider for CodexProvider {
         };
         let account_selection_wait_ms =
             u64::try_from(selection_started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
-        // 账号可能在快照编译后轮换认证方式；专用审核目标不能发给新换入的 API Key。
+        // 账号可能在快照编译后轮换认证方式，发送专用审核目标前复核实际凭据
         if direct_model
-            && !crate::credential::is_direct_account_kind(lease.account().authentication_kind())
+            && lease.account().authentication_kind()
+                != crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH
         {
             return Err(map_selection_error(
                 CredentialSelectionError::NoEligibleCredential,
@@ -1211,6 +1226,12 @@ impl CodexProvider {
             );
         }
         align_structured_location_fields(upstream_request.body_mut(), location);
+        if matches!(
+            lease.authentication(),
+            crate::credential::CodexRuntimeAuthentication::Siwc(_)
+        ) {
+            siwc::prepare(upstream_request.body_mut())?;
+        }
         let requirement = transport_requirement(&upstream_request);
         let http_only = lease.transport() == crate::credential::ResponsesTransport::Http;
         if http_only && requirement.requires_websocket() {

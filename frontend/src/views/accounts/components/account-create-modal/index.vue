@@ -8,7 +8,7 @@ import { useI18n } from 'vue-i18n'
 import AccountPlanBadge from '@/components/account-plan-badge/index.vue'
 import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
 import { useCopyText } from '@/composables/useCopyText'
-import { providerAccounts } from '@/providers/accounts'
+import { isAuthorizationMode, providerAccounts } from '@/providers/accounts'
 import { providerIcon } from '@/providers/catalog'
 import { useAccountSettingsFormRules } from '../../composables/useAccountSettingsFormRules'
 import AccountIdentityCell from '../AccountIdentityCell.vue'
@@ -83,11 +83,11 @@ const mode = computed({
   },
 })
 const importText = computed({
-  get: () => form.value.mode === 'oauth' || form.value.mode === 'api_key'
+  get: () => isAuthorizationMode(form.value.mode) || form.value.mode === 'api_key'
     ? ''
     : form.value.importTexts[form.value.mode],
   set: (value: string) => {
-    if (form.value.mode !== 'oauth' && form.value.mode !== 'api_key')
+    if (!isAuthorizationMode(form.value.mode) && form.value.mode !== 'api_key')
       form.value.importTexts[form.value.mode] = value
   },
 })
@@ -169,13 +169,11 @@ async function continueToImport() {
           class="w-full"
         />
         <AccountOAuthFields
-          v-if="mode === 'oauth'"
+          v-if="view.authorizing"
           v-model="callback"
-          :auth-url="authorization.flow?.authorizationUrl ?? ''"
           :authorization="authorization"
-          :panel-title="`${view.label} ${account ? t('accounts.actions.reauthorize') : t('accounts.onboarding.authorize')}`"
+          :panel-title="view.oauth.title"
           :panel-description="view.oauth.description"
-          :loading="authorization.status === 'starting'"
           :callback-label="view.oauth.callbackLabel"
           :callback-placeholder="view.oauth.callbackPlaceholder"
           :disabled="busy || !view.provider"

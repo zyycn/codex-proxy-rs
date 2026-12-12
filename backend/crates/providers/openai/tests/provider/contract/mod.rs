@@ -102,7 +102,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::support::{
     MemoryAccountStore, MemoryCooldownPort, MemorySessionAffinity, MemorySessionExclusions,
-    TestLeaseCoordinator, account_policy, catalog_cache, profile, secret,
+    TestLeaseCoordinator, account_policy, catalog_cache, profile, secret, seed_account_catalog,
 };
 use crate::transport::accept_codex_test_websocket;
 
@@ -8433,28 +8433,6 @@ async fn seed_service_tiers(store: &MemoryAccountStore, id: &str, model: &str, t
         }]}),
     )
     .await;
-}
-
-async fn seed_account_catalog(store: &MemoryAccountStore, id: &str, protocol: u8, catalog: Value) {
-    use gateway_core::account::AccountCatalogObservation;
-    let account = store.account(id).unwrap();
-    let mut document = vec![protocol];
-    serde_json::to_writer(&mut document, &catalog).unwrap();
-    assert!(
-        store
-            .save_account_catalog(
-                &AccountCatalogObservation {
-                    account_id: account.id().clone(),
-                    revision: account.revision(),
-                    plan: account.plan_type().map(str::to_owned),
-                    etag: None,
-                    observed_at: SystemTime::now(),
-                },
-                &document
-            )
-            .await
-            .unwrap()
-    );
 }
 
 #[tokio::test]

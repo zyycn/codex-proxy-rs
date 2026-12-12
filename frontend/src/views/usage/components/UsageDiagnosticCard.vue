@@ -226,14 +226,12 @@ function diagnosticNameDisplay(item: Diagnostics['items'][number]) {
 
         <template #accountPlanType="{ row }">
           <AccountPlanBadge
-            v-if="row.accountUpstreamPeer || row.authenticationKind === 'api_key' || row.accountPlanTypeDisplay"
             :authentication-kind="row.authenticationKind ?? undefined"
             :upstream-peer="row.accountUpstreamPeer"
             :plan-type="row.accountPlanType"
             :plan-type-display="row.accountPlanTypeDisplay || ''"
             size="sm"
           />
-          <span v-else class="text-z-text-quaternary">—</span>
         </template>
 
         <template #requestCount="{ row }">

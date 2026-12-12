@@ -3,16 +3,15 @@ import type { AccountAuthorizationView } from './useAccountAuthorization'
 
 import { ZButton, ZForm, ZFormItem, ZIconButton, ZScrollbar, ZTextarea } from '@codex-proxy/ui'
 import { Copy, KeyRound } from '@lucide/vue'
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useCopyText } from '@/composables/useCopyText'
 
-defineProps<{
-  authUrl: string
+const props = defineProps<{
   panelTitle: string
   panelDescription: string
   callbackLabel: string
   callbackPlaceholder: string
-  loading: boolean
   disabled: boolean
   authorization: AccountAuthorizationView
 }>()
@@ -23,6 +22,7 @@ const { t } = useI18n({ useScope: 'global' })
 
 const callback = defineModel<string>({ required: true })
 const copyWithToast = useCopyText()
+const authUrl = computed(() => props.authorization.flow?.authorizationUrl ?? '')
 </script>
 
 <template>
@@ -47,7 +47,7 @@ const copyWithToast = useCopyText()
 
     <div class="flex flex-wrap items-center gap-2">
       <ZButton
-        :loading="loading"
+        :loading="authorization.status === 'starting'"
         :disabled="disabled"
         @click="emit('regenerate')"
       >
@@ -68,7 +68,7 @@ const copyWithToast = useCopyText()
             <Copy class="size-3.5" />
           </ZIconButton>
         </template>
-        <ZScrollbar max-height="92px">
+        <ZScrollbar :key="authorization.flow?.flowId" max-height="92px" :inert="authorization.status === 'starting'">
           <div class="rounded-z bg-(--z-input-bg) px-3.5 py-3 shadow-z-tertiary">
             <pre
               class="m-0 whitespace-pre-wrap wrap-break-word font-mono text-z-sm leading-[1.6] font-emphasis text-z-text-secondary"

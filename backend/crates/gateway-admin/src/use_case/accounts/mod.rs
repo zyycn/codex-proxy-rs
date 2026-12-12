@@ -405,18 +405,23 @@ impl DefaultAccountsService {
         Ok(())
     }
 
-    async fn load_api_key_usage(
+    async fn load_cumulative_or_peer_usage(
         &self,
         accounts: &[AccountPageItem],
         quotas: &[ProviderQuota],
     ) -> Result<BTreeMap<String, SelectedUsage>, AdminError> {
         let now = Utc::now();
         let mut usage = BTreeMap::new();
-        // 互联账号复用已聚合的最长 Key 窗口，普通 API Key 保留累计口径
+        // 互联账号复用上游最长 Key 窗口，普通 API Key 和 SIWC 从账号创建时累计
         let windows = accounts
             .iter()
             .zip(quotas)
-            .filter(|(item, _)| item.account.authentication_kind == "api_key")
+            .filter(|(item, _)| {
+                matches!(
+                    item.account.authentication_kind.as_str(),
+                    "api_key" | "siwc"
+                )
+            })
             .filter_map(|(item, quota)| {
                 if quota
                     .upstream
@@ -445,7 +450,7 @@ impl DefaultAccountsService {
             .accounts
             .load_account_usage_by_windows(&windows)
             .await
-            .map_err(|error| map_store_error(error, "API Key account usage"))?
+            .map_err(|error| map_store_error(error, "cumulative account usage"))?
         {
             if let Some((value, _)) = usage.get_mut(&result.account_id) {
                 *value = Some(result.usage);
@@ -517,12 +522,15 @@ impl DefaultAccountsService {
             std::slice::from_mut(&mut quota),
         )
         .await?;
-        let api_key_usage = self
-            .load_api_key_usage(std::slice::from_ref(&stored), std::slice::from_ref(&quota))
+        let selected_usage = self
+            .load_cumulative_or_peer_usage(
+                std::slice::from_ref(&stored),
+                std::slice::from_ref(&quota),
+            )
             .await?
             .remove(&stored.account.id);
         let (usage, usage_period) =
-            resolve_account_usage(&quota, rolling_usage, api_key_usage, lookback);
+            resolve_account_usage(&quota, rolling_usage, selected_usage, lookback);
         Ok(AccountDirectoryItem {
             schedule_duty: self
                 .published
@@ -649,7 +657,9 @@ impl AccountsService for DefaultAccountsService {
         let mut quotas = self.read_quotas(&page.items, &rolling_usage).await;
         self.attach_quota_local_usage(&page.items, &mut quotas)
             .await?;
-        let mut api_key_usage = self.load_api_key_usage(&page.items, &quotas).await?;
+        let mut selected_usage = self
+            .load_cumulative_or_peer_usage(&page.items, &quotas)
+            .await?;
         let published = self.published.snapshot_for_diagnostics();
         let items = page
             .items
@@ -675,7 +685,7 @@ impl AccountsService for DefaultAccountsService {
                 let (usage, usage_period) = resolve_account_usage(
                     &quota,
                     rolling_usage.remove(&item.account.id),
-                    api_key_usage.remove(&item.account.id),
+                    selected_usage.remove(&item.account.id),
                     lookback,
                 );
                 Ok(AccountDirectoryItem {
@@ -1441,10 +1451,10 @@ impl AccountsService for DefaultAccountsService {
 fn resolve_account_usage(
     quota: &ProviderQuota,
     rolling_usage: Option<AccountUsage>,
-    api_key_usage: Option<SelectedUsage>,
+    selected_usage: Option<SelectedUsage>,
     lookback: AccountUsageLookback,
 ) -> SelectedUsage {
-    if let Some(usage) = api_key_usage {
+    if let Some(usage) = selected_usage {
         return usage;
     }
     if let Some((window, period)) = quota.usage_window() {

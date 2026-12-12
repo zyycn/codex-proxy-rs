@@ -34,6 +34,33 @@ use provider_openai::credential::{
 use secrecy::SecretString;
 use tokio::sync::oneshot;
 
+pub(crate) async fn seed_account_catalog(
+    store: &MemoryAccountStore,
+    id: &str,
+    protocol: u8,
+    catalog: serde_json::Value,
+) {
+    use gateway_core::account::AccountCatalogObservation;
+    let account = store.account(id).unwrap();
+    let mut document = vec![protocol];
+    serde_json::to_writer(&mut document, &catalog).unwrap();
+    assert!(
+        store
+            .save_account_catalog(
+                &AccountCatalogObservation {
+                    account_id: account.id().clone(),
+                    revision: account.revision(),
+                    plan: account.plan_type().map(str::to_owned),
+                    etag: None,
+                    observed_at: SystemTime::now(),
+                },
+                &document
+            )
+            .await
+            .unwrap()
+    );
+}
+
 pub(crate) fn quota_header_observations(
     headers: &[(String, String)],
     observed_at: SystemTime,
@@ -148,6 +175,46 @@ impl MemoryAccountStore {
         self.create_account(account)
             .await
             .expect("seed test OAuth credential");
+    }
+
+    pub(crate) async fn seed_siwc(&self, id: &str) -> ProviderAccount {
+        let credential = provider_openai::credential::CodexCredentialCodec::encode_complete(
+            serde_json::from_value(serde_json::json!({
+                "installation_id": uuid::Uuid::new_v4().to_string(),
+                "client_id": "app_issued",
+                "subject": format!("user-{id}"),
+                "access_token": format!("opaque-test-access-{id}"),
+                "refresh_token": format!("opaque-test-refresh-{id}"),
+                "scope": "chatgpt.tokens.use.direct offline_access"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let account = ProviderAccount::new(
+            ProviderAccountId::new(id).unwrap(),
+            ProviderKind::new("openai").unwrap(),
+            id.to_owned(),
+            Some(format!("user-{id}")),
+            "siwc".to_owned(),
+            CredentialRevision::new(1).unwrap(),
+            Some(SystemTime::now() + Duration::from_secs(3600)),
+        )
+        .with_account_facts(
+            true,
+            CredentialState::Ready,
+            QuotaState::unknown(),
+            None,
+            None,
+        )
+        .with_refresh_schedule(true, None);
+        self.create_account(NewProviderAccount {
+            account: account.clone(),
+            credential,
+            model_access: None,
+        })
+        .await
+        .unwrap();
+        account
     }
 
     pub(crate) fn set_oauth_transport(

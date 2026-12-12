@@ -69,7 +69,7 @@ flowchart TB
 | `gateway-host` | 配置加载、日志、HTTP 生命周期、Worker 监督与历史保留任务、系统更新、互联 HTTP 与外部价格源适配 |
 | `gateway-plugin/sdk`（包名 `gateway-plugin-sdk`） | 公开插件清单与线协议，独立于网关领域；异步收发通过可选 `io` feature 提供 |
 | `gateway-plugin/runtime`（包名 `gateway-plugin-runtime`） | 插件包校验、能力适配、双向 RPC 与发布集合；通过 Host 管理子进程和受管 HTTP |
-| `providers/openai` | OpenAI OAuth、API Key 凭据、账号选择、目录、额度和 Responses/Messages/Images/Search transport |
+| `providers/openai` | OpenAI Codex OAuth、SIWC、API Key 凭据、账号选择、目录、额度和 Responses/Messages/Images/Search transport |
 | `providers/xai` | xAI OAuth session、API Key、账号选择、目录、额度和原生 Responses 传输 |
 | `providers/antigravity` | 个人账号 OAuth、GenAI API Key 与凭据文件、项目与模型目录、套餐和模型分组额度、原生生成与人工计费，以及 Desktop／CLI 发布资料和请求身份 |
 | `frontend` | Vue 管理端与 Key 用量页，仅通过各自身份允许的控制面 API 访问状态 |
@@ -452,7 +452,7 @@ Provider 在选定账号后验证认证方式、套餐、协议和传输资格�
 
 | 执行路径 | 平台负责的边界 |
 | --- | --- |
-| OpenAI Responses | OAuth 与支持 Responses 的 API Key 复用原生协议链。Provider 在出站副本上应用兼容、安装身份、关联标识和隐私规则。本地选号与诊断保留原身份。SSE/WS 保留原始事件，API 负责非流式响应聚合。原生续接在所属账号和连接执行 |
+| OpenAI Responses | [SIWC](api.md#sign-in-with-chatgpt-siwc) 与 Codex OAuth 共用调度规则和互联直连资格，固定使用 OpenAI API 的无状态 HTTP 流。Codex OAuth 与支持 Responses 的 API Key 复用原生协议链。Provider 在出站副本上应用兼容、安装身份、关联标识和隐私规则。本地选号与诊断保留原身份。SSE/WS 保留原始事件，API 负责非流式响应聚合。原生续接在所属账号和连接执行 |
 | OpenAI Messages | 使用所选 API Key 的认证与 Anthropic 协议头，原生 SSE 透传并旁路采集用量和终态。输入计数由 Provider 选择原生计数或本地 tokenizer，本地路径不产生上游发送或生成费用。见 [Messages 输入计数](api.md#messages-输入计数) |
 | OpenAI 平台端点 | Images、standalone Search 与 Live 由约定该平台的入口发起。图片模型从图片请求取值，按账号模型政策检查，attempt 改写后再校验。模型无需出现在文本目录中。Live 将通话关联到固定账号。见 [Provider 自有操作](api.md#provider-自有操作) |
 | xAI Responses | HTTP/SSE 保留原始响应，由 Provider 旁路提取用量、费用及时间。Chat 从原始事件直接转换。认证、会话、TLS 与出站协议由 xAI transport 处理，原生续接见[原生续接与会话亲和](#原生续接与会话亲和) |
@@ -699,7 +699,7 @@ Provider 发布模型、协议、操作与来源账号。Core 从当前快照取
 
 | Provider | 上游事实与写入约束 |
 | --- | --- |
-| OpenAI | OAuth 从受信身份声明、PAT 从官方身份查询取得实际主体。令牌交换与提交持有同一账号刷新租约，迟到的 401 只作用于仍相符的令牌。额度接口、真实响应头和流内事件共用窗口合并规则，按凭据版本与原观测时间拒绝过期更新。具名额度、通用额度、点数放行及管理员设定的用量上限各有依据 |
+| OpenAI | SIWC 独立保存动态客户端注册，按 OpenAI 公钥校验身份，按令牌响应安排轮换。Codex OAuth 从受信身份声明、PAT 从官方身份查询取得实际主体。令牌交换与提交持有同一账号刷新租约，迟到的 401 只作用于仍相符的令牌。额度接口、真实响应头和流内事件共用窗口合并规则，按凭据版本与原观测时间拒绝过期更新。具名额度、通用额度、点数放行及管理员设定的用量上限各有依据 |
 | xAI | OAuth 查询官方额度与订阅，缺失的套餐观测保持未知。API Key 不使用 OAuth 身份、续期或官方额度操作。普通续期保留当前账号资料与额度，显式凭据轮换按事务失效约定处理 |
 | Antigravity | Google OAuth 重新核验权限与主体，API Key 按配置的 GenAI 地址工作。模型、分组及成员的额度观测绑定凭据版本。真实配额拒绝优先作用于可确认的额度组，归属不清时仅限制目标模型。全部相关额度耗尽才限制整号。明确的停用或验证要求独立于普通权限拒绝，正常续期不能清除较新的拒绝 |
 

@@ -779,6 +779,31 @@ mod actions {
     }
 
     #[test]
+    fn authorization_kind_is_selected_only_at_start() {
+        let request: StartAccountAuthorizationRequest = serde_json::from_value(json!({
+            "provider": "openai", "name": "", "authenticationKind": "siwc"
+        }))
+        .unwrap();
+        request.validate().unwrap();
+        assert_eq!(request.authentication_kind.as_deref(), Some("siwc"));
+        let invalid: StartAccountAuthorizationRequest = serde_json::from_value(json!({
+            "provider": "openai", "name": "", "authenticationKind": ""
+        }))
+        .unwrap();
+        assert_eq!(
+            invalid.validate().unwrap_err().field(),
+            "authenticationKind"
+        );
+        assert!(
+            serde_json::from_value::<CompleteAccountAuthorizationRequest>(json!({
+                "provider": "openai", "flowId": "flow", "callbackUrl": "http://localhost/",
+                "authenticationKind": "siwc"
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
     fn authorization_accepts_optional_names_with_the_same_text_limits() {
         for name in ["", " ", "My account"] {
             let request: StartAccountAuthorizationRequest = serde_json::from_value(json!({

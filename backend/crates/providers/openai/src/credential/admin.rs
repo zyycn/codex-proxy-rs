@@ -20,9 +20,10 @@ use gateway_core::provider_ports::{
 };
 use gateway_core::routing::ProviderKind;
 use secrecy::{ExposeSecret, SecretString};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
+use uuid::Uuid;
 
 use super::api_key::{ApiKeyCredentialData, ApiKeyProtocol, CODEX_AUTHENTICATION_KIND_API_KEY};
 use super::codec::CodexCredentialCodec;
@@ -132,6 +133,7 @@ struct ParsedCodexImportAccount {
 #[derive(Debug)]
 enum ParsedCodexAuthentication {
     OAuth(ParsedOAuthAuthentication),
+    Siwc(CodexCprSiwcAuthorization),
     ApiKey(ApiKeyCredentialData),
 }
 
@@ -247,7 +249,30 @@ struct CodexCprExportCommon {
 #[serde(untagged)]
 enum CodexCprExportAccount {
     OAuth(CodexCprOAuthExportAccount),
+    Siwc {
+        #[serde(flatten)]
+        common: CodexCprExportCommon,
+        provider: &'static str,
+        authentication_kind: &'static str,
+        #[serde(flatten)]
+        authorization: CodexCprSiwcAuthorization,
+    },
     ApiKey(CodexCprApiKeyExportAccount),
+}
+
+// SIWC 的令牌与签发它的动态注册必须一同迁移，不能按普通 OAuth 令牌重新交换
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CodexCprSiwcAuthorization {
+    credentials: super::SiwcCredential,
+    access_token_expires_at: DateTime<Utc>,
+    next_refresh_at: Option<DateTime<Utc>>,
+}
+
+impl fmt::Debug for CodexCprSiwcAuthorization {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Siwc([REDACTED])")
+    }
 }
 
 #[derive(Serialize)]
@@ -382,6 +407,74 @@ impl CodexCredentialAdminError {
             | Self::RefreshLeaseUnavailable
             | Self::RefreshUnavailable => None,
         }
+    }
+}
+
+impl super::siwc::Grant {
+    pub(super) fn create(
+        self,
+        name: String,
+    ) -> Result<NewProviderAccount, CodexCredentialAdminError> {
+        let account = ProviderAccount::new(
+            ProviderAccountId::new(format!("acct_{}", Uuid::now_v7().simple()))
+                .map_err(|_| CodexCredentialAdminError::InvalidInput)?,
+            ProviderKind::new(PROVIDER_NAME)
+                .map_err(|_| CodexCredentialAdminError::InvalidInput)?,
+            name,
+            Some(self.data.subject.clone()),
+            super::SIWC.to_owned(),
+            CredentialRevision::new(1).map_err(|_| CodexCredentialAdminError::InvalidCredential)?,
+            Some(self.expires_at),
+        )
+        .with_profile(self.email, None, None)
+        .with_account_facts(
+            true,
+            CredentialState::Ready,
+            QuotaState::unknown(),
+            None,
+            None,
+        )
+        .with_refresh_schedule(true, self.next_refresh_at);
+        let credential =
+            CodexCredentialCodec::encode_complete(CodexCredentialData::Siwc(self.data))
+                .map_err(|_| CodexCredentialAdminError::InvalidCredential)?;
+        Ok(NewProviderAccount {
+            account,
+            credential,
+            model_access: None,
+        })
+    }
+
+    pub(super) fn rotation(
+        self,
+        account: &ProviderAccount,
+    ) -> Result<PreparedCodexCredentialRotation, CodexCredentialAdminError> {
+        if account.authentication_kind() != super::SIWC
+            || account.upstream_user_id() != Some(self.data.subject.as_str())
+        {
+            return Err(CodexCredentialAdminError::InvalidCredential);
+        }
+        let profile = super::repository::unchanged_profile(account);
+        let credential =
+            CodexCredentialCodec::encode_complete(CodexCredentialData::Siwc(self.data))
+                .map_err(|_| CodexCredentialAdminError::InvalidCredential)?;
+        let credential = CredentialCasUpdate::new(
+            account.id().clone(),
+            account.revision(),
+            profile.clone(),
+            credential,
+            true,
+            Some(self.expires_at),
+            self.next_refresh_at,
+        )
+        .map_err(|_| CodexCredentialAdminError::InvalidCredential)?
+        .preserving_profile();
+        Ok(PreparedCodexCredentialRotation {
+            profile,
+            credential,
+            replacement_identity: None,
+            refresh_guards: None,
+        })
     }
 }
 
@@ -671,6 +764,27 @@ impl CodexCredentialAdmin {
                     .map(|proxy| proxy.expose_url().to_owned()),
             };
             let exported = match data {
+                CodexCredentialData::Siwc(data) => {
+                    if account.authentication_kind() != super::SIWC
+                        || !account.has_refresh_token()
+                        || account.upstream_user_id() != Some(data.subject.as_str())
+                    {
+                        return Err(CodexCredentialAdminError::InvalidCredential);
+                    }
+                    CodexCprExportAccount::Siwc {
+                        common,
+                        provider: PROVIDER_NAME,
+                        authentication_kind: super::SIWC,
+                        authorization: CodexCprSiwcAuthorization {
+                            credentials: data,
+                            access_token_expires_at: account
+                                .access_token_expires_at()
+                                .ok_or(CodexCredentialAdminError::InvalidCredential)?
+                                .into(),
+                            next_refresh_at: account.next_refresh_at().map(DateTime::<Utc>::from),
+                        },
+                    }
+                }
                 CodexCredentialData::ApiKey(data) => {
                     if account.authentication_kind() != CODEX_AUTHENTICATION_KIND_API_KEY {
                         return Err(CodexCredentialAdminError::InvalidCredential);
@@ -898,8 +1012,20 @@ impl CodexCredentialAdminService {
         if current.account.provider().as_str() != PROVIDER_NAME {
             return Err(CodexCredentialAdminError::NotFound);
         }
-        let runtime = CodexCredentialCodec::decode(&current.credential)
+        let data = CodexCredentialCodec::decode_complete(&current.credential)
             .map_err(|_| CodexCredentialAdminError::InvalidCredential)?;
+        if data.authentication_kind() != current.account.authentication_kind() {
+            return Err(CodexCredentialAdminError::InvalidCredential);
+        }
+        if let CodexCredentialData::Siwc(data) = data {
+            let grant = super::siwc::refresh(data, current.account.outbound_proxy())
+                .await
+                .map_err(map_refresh_failure)?;
+            let mut prepared = grant.rotation(&current.account)?;
+            prepared.refresh_guards = Some(guards);
+            return Ok(prepared);
+        }
+        let runtime = data.into_runtime();
         let oauth = runtime
             .authentication
             .oauth()
@@ -968,7 +1094,7 @@ impl CodexCredentialAdminService {
         Ok(prepared)
     }
 
-    /// 归一导入 OAuth 凭据到唯一 `NewProviderAccount` 写入路径
+    /// 将各类导入凭据归一为 `NewProviderAccount`，由同一写入路径绑定代理和模型策略
     ///
     /// OAuth 导入先取得 access token（直接提供或 RT exchange），再按官方
     /// `parse_chatgpt_jwt_claims` 从 ID token/access token 本地投影账号资料
@@ -991,89 +1117,100 @@ impl CodexCredentialAdminService {
         }
         let mut accounts = Vec::with_capacity(candidates.len());
         for candidate in candidates {
-            let account_id = format!("acct_{}", uuid::Uuid::now_v7().simple());
-            let authentication = match candidate.authentication {
-                ParsedCodexAuthentication::ApiKey(data) => {
-                    let mut prepared = CodexCredentialAdmin.prepare_api_key(
-                        account_id,
-                        candidate.name.unwrap_or_else(|| "密钥账号".to_owned()),
-                        data,
-                    )?;
-                    prepared.model_access = candidate.model_access;
-                    prepared.account = prepared
-                        .account
-                        .with_outbound_proxy(candidate.outbound_proxy);
-                    accounts.push(prepared);
-                    continue;
+            let mut prepared = match candidate.authentication {
+                ParsedCodexAuthentication::ApiKey(data) => CodexCredentialAdmin.prepare_api_key(
+                    format!("acct_{}", Uuid::now_v7().simple()),
+                    candidate.name.unwrap_or_else(|| "密钥账号".to_owned()),
+                    data,
+                )?,
+                ParsedCodexAuthentication::Siwc(auth) => super::siwc::Grant {
+                    expires_at: auth.access_token_expires_at.into(),
+                    next_refresh_at: auth
+                        .next_refresh_at
+                        .max(auth.credentials.earliest_refresh_at)
+                        .map(SystemTime::from),
+                    data: auth.credentials,
+                    email: candidate.email,
                 }
-                ParsedCodexAuthentication::OAuth(authentication) => authentication,
+                .create(candidate.name.unwrap_or_default())?,
+                ParsedCodexAuthentication::OAuth(authentication) => {
+                    self.prepare_oauth_import(
+                        authentication,
+                        candidate.name.or(candidate.email),
+                        candidate.outbound_proxy.as_ref(),
+                    )
+                    .await?
+                }
             };
-            let typed_account_id = ProviderAccountId::new(account_id.clone())
-                .map_err(|_| CodexCredentialAdminError::InvalidInput)?;
-            let (mut secret, mut access_token_expires_at) = self
-                .resolve_import_tokens(
-                    &typed_account_id,
-                    authentication.access_token.clone(),
-                    authentication.refresh_token.clone(),
-                    authentication.id_token.clone(),
-                    candidate.outbound_proxy.as_ref(),
-                )
-                .await?;
-            let metadata = if secret
-                .access_token
-                .expose_secret()
-                .trim()
-                .starts_with("at-")
-            {
-                let token = secret.access_token.expose_secret().trim();
-                let metadata = self
-                    .personal_access_token_client
-                    .as_ref()
-                    .ok_or(PersonalAccessTokenError::Unavailable)?
-                    .personal_access_token_metadata(token, candidate.outbound_proxy.as_ref())
-                    .await?;
-                secret = CodexOAuthSecret {
-                    access_token: SecretString::from(token),
-                    refresh_token: None,
-                    id_token: None,
-                };
-                access_token_expires_at = None;
-                metadata
-            } else {
-                // 普通 OAuth 仍按 ID token、access token 的顺序投影，不调用 whoami
-                let id_metadata = secret
-                    .id_token
-                    .as_ref()
-                    .and_then(|token| parse_chatgpt_jwt_claims(token.expose_secret()).ok())
-                    .unwrap_or_default();
-                id_metadata.with_access_token_fallback(&secret.access_token)
-            };
-            let prepared =
-                CodexCredentialAdmin.prepare_unresolved_oauth(UnresolvedCodexOAuthCredential {
-                    account_id,
-                    name: candidate
-                        .name
-                        .clone()
-                        .or_else(|| candidate.email.clone())
-                        .or_else(|| metadata.email.clone())
-                        .filter(|name| !name.trim().is_empty())
-                        .unwrap_or_else(|| "Codex OAuth".to_owned()),
-                    installation_id: uuid::Uuid::new_v4().to_string(),
-                    secret,
-                    metadata,
-                    access_token_expires_at,
-                    next_refresh_at: None,
-                    enabled: true,
-                })?;
-            accounts.push(NewProviderAccount {
-                model_access: candidate.model_access,
-                account: prepared
-                    .account
-                    .with_outbound_proxy(candidate.outbound_proxy),
-                credential: prepared.credential,
-            });
+            prepared.model_access = candidate.model_access;
+            prepared.account = prepared
+                .account
+                .with_outbound_proxy(candidate.outbound_proxy);
+            accounts.push(prepared);
         }
         Ok(PreparedCodexAccountImport { accounts })
+    }
+
+    async fn prepare_oauth_import(
+        &self,
+        authentication: ParsedOAuthAuthentication,
+        name: Option<String>,
+        proxy: Option<&gateway_core::account::OutboundProxy>,
+    ) -> Result<NewProviderAccount, CodexCredentialAdminError> {
+        let account_id = format!("acct_{}", Uuid::now_v7().simple());
+        let typed_account_id = ProviderAccountId::new(account_id.clone())
+            .map_err(|_| CodexCredentialAdminError::InvalidInput)?;
+        let (mut secret, mut access_token_expires_at) = self
+            .resolve_import_tokens(
+                &typed_account_id,
+                authentication.access_token,
+                authentication.refresh_token,
+                authentication.id_token,
+                proxy,
+            )
+            .await?;
+        let metadata = if secret
+            .access_token
+            .expose_secret()
+            .trim()
+            .starts_with("at-")
+        {
+            let token = secret.access_token.expose_secret().trim();
+            let metadata = self
+                .personal_access_token_client
+                .as_ref()
+                .ok_or(PersonalAccessTokenError::Unavailable)?
+                .personal_access_token_metadata(token, proxy)
+                .await?;
+            secret = CodexOAuthSecret {
+                access_token: SecretString::from(token),
+                refresh_token: None,
+                id_token: None,
+            };
+            access_token_expires_at = None;
+            metadata
+        } else {
+            // 普通 OAuth 仍按 ID token、access token 的顺序投影，不调用 whoami
+            let id_metadata = secret
+                .id_token
+                .as_ref()
+                .and_then(|token| parse_chatgpt_jwt_claims(token.expose_secret()).ok())
+                .unwrap_or_default();
+            id_metadata.with_access_token_fallback(&secret.access_token)
+        };
+        CodexCredentialAdmin.prepare_unresolved_oauth(UnresolvedCodexOAuthCredential {
+            account_id,
+            name: name
+                .or_else(|| metadata.email.clone())
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| "Codex OAuth".to_owned()),
+            installation_id: uuid::Uuid::new_v4().to_string(),
+            secret,
+            metadata,
+            access_token_expires_at,
+            next_refresh_at: None,
+            enabled: true,
+        })
     }
 
     async fn resolve_import_tokens(
@@ -1238,7 +1375,18 @@ fn parse_codex_import_account(
             .map_err(|_| CodexCredentialAdminError::InvalidInput)?,
         name: first_string(value, &["name", "label"]),
         email: first_string(value, &["email"]).or_else(|| first_string(credentials, &["email"])),
-        authentication: if is_api_key_import(value) {
+        authentication: if value.get("authentication_kind").and_then(Value::as_str)
+            == Some(super::SIWC)
+        {
+            let authorization = CodexCprSiwcAuthorization::deserialize(value)
+                .map_err(|_| CodexCredentialAdminError::InvalidCredential)?;
+            if value.get("userId").and_then(Value::as_str)
+                != Some(authorization.credentials.subject.as_str())
+            {
+                return Err(CodexCredentialAdminError::InvalidCredential);
+            }
+            ParsedCodexAuthentication::Siwc(authorization)
+        } else if is_api_key_import(value) {
             ParsedCodexAuthentication::ApiKey(parse_api_key_import(value)?)
         } else {
             ParsedCodexAuthentication::OAuth(parse_oauth_import_tokens(value)?)

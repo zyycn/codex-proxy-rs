@@ -971,6 +971,57 @@ async fn selector_round_robin_cursor_advances_across_requests() {
 }
 
 #[tokio::test]
+async fn siwc_and_oauth_share_rotation_and_honor_account_cooldowns() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let first = store.seed_siwc("acct_first").await;
+    store.seed_siwc("acct_second").await;
+    create_account(&store, "acct_other", "at-other");
+    store.seed_siwc("acct_outside_scope").await;
+    let selector = selector(&store, Arc::new(TestLeaseCoordinator::default()));
+    let request_url = Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap();
+    let mut selected = Vec::new();
+    // 冷却后再跑两轮，确认不会在下一次轮到该账号时重新选中
+    for _ in 0..8 {
+        let lease = selector
+            .select(&SelectCodexCredential {
+                protocol: gateway_protocol::openai::OPENAI_PROTOCOL,
+                upstream_model: "gpt-5.4",
+                request_url: &request_url,
+                attempt: &round_robin_attempt(),
+                session_affinity_key: None,
+            })
+            .await
+            .unwrap();
+        selected.push(lease.account_id().as_str().to_owned());
+        if selected.len() == 4 {
+            assert_eq!(lease.account_id(), first.id());
+            selector
+                .record_failure(
+                    lease.account(),
+                    lease.authentication(),
+                    CodexAccountFailure::RateLimited {
+                        retry_after: Some(Duration::from_secs(60)),
+                    },
+                    None,
+                )
+                .await
+                .unwrap();
+        }
+    }
+    assert_eq!(
+        &selected[..4],
+        ["acct_first", "acct_other", "acct_second", "acct_first"]
+    );
+    assert_eq!(
+        selected[4..]
+            .iter()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from(["acct_other", "acct_second"])
+    );
+}
+
+#[tokio::test]
 async fn strict_round_robin_rotates_each_new_session_across_eligible_accounts() {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_fallback", "at-fallback");

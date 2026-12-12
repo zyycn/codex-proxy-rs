@@ -45,7 +45,12 @@ impl<'a> CodexSelectionModel<'a> {
     }
 
     pub(crate) fn allows_account(self, account: &ProviderAccount) -> bool {
-        if account.authentication_kind() != CODEX_AUTHENTICATION_KIND_OAUTH {
+        if account.authentication_kind() == super::SIWC && !matches!(self, Self::Requested(_)) {
+            return false;
+        }
+        if account.authentication_kind() != CODEX_AUTHENTICATION_KIND_OAUTH
+            && account.authentication_kind() != super::SIWC
+        {
             // Live 绑定 ChatGPT OAuth 身份；API Key 不套用 ChatGPT 套餐资格
             return !matches!(self, Self::Live(_));
         }

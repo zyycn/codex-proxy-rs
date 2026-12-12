@@ -4,7 +4,7 @@ import { createAccountImportTask, importAccounts } from '@/api'
 import { useAsyncAction } from '@/composables/useAsyncAction'
 import { t } from '@/i18n'
 import { notification as ZNotification } from '@/plugins/notification'
-import { providerAccounts } from '@/providers/accounts'
+import { isAuthorizationMode, providerAccounts } from '@/providers/accounts'
 import { isBuiltinProvider } from '@/providers/catalog'
 import { errorMessage, generateRequestId } from '@/utils/operation'
 import { accountCreateProvider, accountCreateSourceKey, accountImportSettings, emptyAccountCreateForm } from './accountCreate'
@@ -51,20 +51,18 @@ export function useAccountOnboarding(options: {
   }
 
   async function handleCreate(document?: Record<string, unknown>) {
-    if (createForm.value.mode === 'oauth') {
+    const form = createForm.value
+    const { mode } = form
+    if (isAuthorizationMode(mode)) {
       await authorization.complete()
       return
     }
     let submitted = 0
     await creatingAccountAction.run(async () => {
-      const form = createForm.value
       const settings = accountImportSettings(form)
       const outboundProxyId = form.proxyMode === 'proxy'
         ? form.proxyId.trim()
         : undefined
-      const mode = form.mode
-      if (mode === 'oauth')
-        return
       const provider = accountCreateProvider(form)
       if (mode === 'api_key') {
         const id = requireImportProvider(provider)
@@ -127,12 +125,15 @@ export function useAccountOnboarding(options: {
       const account = reauthorizingAccount.value
       const canAuthorize = account
         ? account.capabilities.reauthorize
-        : providerAccounts(provider)?.modes.includes('oauth')
-      if (!provider || !canAuthorize)
+        : providerAccounts(provider)?.modes.includes(form.mode)
+      if (!provider || !isAuthorizationMode(form.mode) || !canAuthorize)
         throw new Error(t('accounts.onboarding.accountPlatformIsNotSupported'))
       await authorization.start({
         start: {
           provider,
+          authenticationKind: form.mode === 'siwc'
+            ? form.mode
+            : undefined,
           name: account?.name ?? form.name.trim(),
           accountId: account?.id,
           outboundProxyId: account
@@ -168,6 +169,9 @@ export function useAccountOnboarding(options: {
     createForm.value = {
       ...emptyAccountCreateForm(),
       source: { kind: 'provider', id: account.provider },
+      mode: account.authenticationKind === 'siwc'
+        ? 'siwc'
+        : 'oauth',
       step: 'import',
     }
     showCreateModal.value = true
@@ -181,13 +185,13 @@ export function useAccountOnboarding(options: {
   }
 
   watch(() => accountCreateSourceKey(createForm.value), () => {
+    if (reauthorizingAccount.value)
+      return
     createForm.value = {
       ...createForm.value,
-      mode: reauthorizingAccount.value
-        ? 'oauth'
-        : createForm.value.source?.kind === 'bundle'
-          ? 'json'
-          : providerAccounts(accountCreateProvider(createForm.value))?.modes[0] ?? 'json',
+      mode: createForm.value.source?.kind === 'bundle'
+        ? 'json'
+        : providerAccounts(accountCreateProvider(createForm.value))?.modes[0] ?? 'json',
       importTexts: { access_token: '', refresh_token: '', json: '' },
     }
   }, { flush: 'sync' })

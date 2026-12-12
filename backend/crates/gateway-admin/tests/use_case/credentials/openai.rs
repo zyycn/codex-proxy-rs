@@ -83,6 +83,29 @@ async fn openai_import_should_expose_only_explicit_public_errors_without_committ
 }
 
 #[tokio::test]
+async fn authorization_rejects_an_undeclared_kind_before_opening_a_flow() {
+    let events = events();
+    let provider = FakeProviderAdmin::new("openai", events.clone());
+    let store = FakeAccountStore::new("openai", events.clone());
+    let services = service(provider, store).await;
+    let error = services
+        .credentials()
+        .for_provider(&gateway_core::routing::ProviderKind::new("openai").unwrap())
+        .unwrap()
+        .start_authorization(StartAuthorization {
+            authentication_kind: Some("not_supported".to_owned()),
+            outbound_proxy: None,
+            context: context("oauth-unknown"),
+            name: String::new(),
+            reauthorization: None,
+        })
+        .await
+        .expect_err("unknown authorization kind");
+    assert_eq!(error.kind(), gateway_admin::model::AdminErrorKind::Invalid);
+    assert!(recorded(&events).is_empty());
+}
+
+#[tokio::test]
 async fn openai_authorization_store_failure_should_release_claim_for_retry() {
     let events = events();
     let provider = FakeProviderAdmin::new("openai", events.clone());
@@ -102,6 +125,7 @@ async fn openai_authorization_store_failure_should_release_claim_for_retry() {
         .for_provider(&gateway_core::routing::ProviderKind::new("openai").unwrap())
         .unwrap()
         .start_authorization(StartAuthorization {
+            authentication_kind: None,
             outbound_proxy: None,
             context: context("oauth-store-retry"),
             name: "new OpenAI credential".to_owned(),
@@ -181,6 +205,7 @@ async fn openai_reauthorization_should_commit_after_credential_revision_advances
         .for_provider(&gateway_core::routing::ProviderKind::new("openai").unwrap())
         .unwrap()
         .start_authorization(StartAuthorization {
+            authentication_kind: None,
             outbound_proxy: None,
             context: context("oauth-start-openai"),
             name: "reauthorize".to_owned(),
@@ -257,6 +282,7 @@ async fn reauthorization_with_import_settings_releases_claim_without_committing(
         .for_provider(&gateway_core::routing::ProviderKind::new("openai").unwrap())
         .unwrap()
         .start_authorization(StartAuthorization {
+            authentication_kind: None,
             outbound_proxy: None,
             context: context("reauthorization-settings"),
             name: "existing account".to_owned(),

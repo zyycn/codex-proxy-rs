@@ -190,9 +190,10 @@ impl ProviderAdmin for OpenAiAdminProvider {
     ) -> gateway_admin::model::accounts::ProviderAccountCapabilities {
         let oauth = authentication_kind == crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH;
         gateway_admin::model::accounts::ProviderAccountCapabilities {
-            credential_refresh: oauth,
-            reauthorize: oauth,
+            credential_refresh: self.authorization_kinds().contains(&authentication_kind),
+            reauthorize: self.authorization_kinds().contains(&authentication_kind),
             credential_export: oauth
+                || authentication_kind == crate::credential::SIWC
                 || authentication_kind == crate::credential::CODEX_AUTHENTICATION_KIND_API_KEY,
             model_catalog_download: oauth,
             quota_settings_supported: oauth,
@@ -542,6 +543,13 @@ impl ProviderAdmin for OpenAiAdminProvider {
         })
     }
 
+    fn authorization_kinds(&self) -> &[&str] {
+        &[
+            crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH,
+            crate::credential::SIWC,
+        ]
+    }
+
     async fn start_authorization(
         &self,
         pending: gateway_admin::model::provider_credentials::PendingAuthorizationMutation,
@@ -550,7 +558,7 @@ impl ProviderAdmin for OpenAiAdminProvider {
             return Err(provider_admin_error(ProviderAdminErrorKind::Invalid));
         }
         if let gateway_admin::model::provider_credentials::AuthorizationMutationTarget::Reauthorize { account_id } = pending.target()
-            && self.account(account_id).await?.authentication_kind() != crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH {
+            && !self.authorization_kinds().contains(&self.account(account_id).await?.authentication_kind()) {
             return Err(provider_admin_error(ProviderAdminErrorKind::Unsupported));
         }
         let started = self
@@ -639,6 +647,9 @@ impl ProviderAdmin for OpenAiAdminProvider {
             return Err(provider_admin_error(ProviderAdminErrorKind::Conflict)
                 .with_public_message("凭据已更新，请刷新账号列表"));
         }
+        if current.account.authentication_kind() == crate::credential::SIWC {
+            return Err(provider_admin_error(ProviderAdminErrorKind::Unsupported));
+        }
         if current.account.authentication_kind()
             == crate::credential::CODEX_AUTHENTICATION_KIND_API_KEY
         {
@@ -686,7 +697,9 @@ impl ProviderAdmin for OpenAiAdminProvider {
         &self,
         command: PrepareCredentialRefresh,
     ) -> Result<PreparedCredentialRotation, ProviderAdminError> {
-        if command.account.authentication_kind != crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH
+        if !self
+            .authorization_kinds()
+            .contains(&command.account.authentication_kind.as_str())
         {
             return Err(provider_admin_error(ProviderAdminErrorKind::Unsupported));
         }
@@ -737,6 +750,7 @@ impl ProviderAdmin for OpenAiAdminProvider {
                 serde_json::to_value(data.configuration())
                     .map_err(|_| provider_admin_error(ProviderAdminErrorKind::Internal))?
             }
+            crate::credential::CodexCredentialData::Siwc(_) => return Ok(None),
             crate::credential::CodexCredentialData::OAuth(data) => {
                 serde_json::json!({"transport": data.transport})
             }
@@ -760,7 +774,7 @@ impl ProviderAdmin for OpenAiAdminProvider {
             rolling_usage: _,
         } = request;
         let mut account = self.account(&account_id).await?;
-        if account.authentication_kind() == crate::credential::CODEX_AUTHENTICATION_KIND_API_KEY {
+        if account.authentication_kind() != crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH {
             if refresh {
                 return Err(provider_admin_error(ProviderAdminErrorKind::Unsupported));
             }
@@ -817,7 +831,8 @@ impl ProviderAdmin for OpenAiAdminProvider {
                     bearer_token: authentication.secret,
                 }))
             }
-            crate::credential::CodexRuntimeAuthentication::OAuth(_) => Ok(None),
+            crate::credential::CodexRuntimeAuthentication::OAuth(_)
+            | crate::credential::CodexRuntimeAuthentication::Siwc(_) => Ok(None),
         }
     }
 
@@ -1116,7 +1131,7 @@ impl OpenAiAdminProvider {
             .zip(&identities)
             .filter(|(request, _)| {
                 request.account.authentication_kind
-                    != crate::credential::CODEX_AUTHENTICATION_KIND_API_KEY
+                    == crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH
             })
             .filter_map(|(_, identity)| identity.as_ref().ok().map(|(id, _)| id.clone()))
             .collect::<Vec<_>>();
@@ -1140,7 +1155,7 @@ impl OpenAiAdminProvider {
             .map(|(request, identity)| {
                 let (id, revision) = identity?;
                 let snapshot = if request.account.authentication_kind
-                    == crate::credential::CODEX_AUTHENTICATION_KIND_API_KEY
+                    != crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH
                 {
                     return Ok(empty_quota());
                 } else {

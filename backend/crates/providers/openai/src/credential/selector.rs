@@ -1106,6 +1106,11 @@ impl CodexCredentialSelector {
                 } else {
                     None
                 };
+                if account.authentication_kind() == super::SIWC
+                    && (adapter.is_some() || request.guardian)
+                {
+                    continue;
+                }
                 if adapter.as_ref().is_some_and(|adapter| {
                     !adapter.supports_authentication(account.authentication_kind())
                 }) {
@@ -1138,7 +1143,7 @@ impl CodexCredentialSelector {
                 };
                 // OAuth 的原生协议固定，只有 API Key 需要读取与 revision 绑定的协议配置
                 if adapter.is_none()
-                    && account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
+                    && account.authentication_kind() != super::CODEX_AUTHENTICATION_KIND_API_KEY
                     && required_protocol == Some(ApiKeyProtocol::Messages)
                 {
                     continue;
@@ -2156,7 +2161,7 @@ impl CodexCredentialSelector {
         message: Option<String>,
     ) -> Result<(), CredentialSelectionError> {
         // 空闲时保持到期写入与恢复标记先于 RT exchange；租约忙也不能丢弃 401
-        let _guard = if sent.has_refresh_token() && authentication.oauth().is_some() {
+        let _guard = if sent.has_refresh_token() && authentication.access_token().is_some() {
             self.credential_mutation_guard(sent).await?
         } else {
             None
@@ -2193,8 +2198,10 @@ impl CodexCredentialSelector {
         message: Option<String>,
     ) -> Result<bool, CredentialSelectionError> {
         let expires_at = account.access_token_expires_at().filter(|_| {
-            account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
-                && account.has_refresh_token()
+            matches!(
+                account.authentication_kind(),
+                CODEX_AUTHENTICATION_KIND_OAUTH | super::SIWC
+            ) && account.has_refresh_token()
         });
         let pending_refresh =
             expires_at.and_then(|_| self.feedback().pending_refresh(account.id(), now));
@@ -2311,7 +2318,7 @@ impl CodexCredentialSelector {
         account_id: &ProviderAccountId,
         authentication: &CodexRuntimeAuthentication,
     ) -> Result<Option<ProviderAccount>, CredentialSelectionError> {
-        let Some(sent) = authentication.oauth() else {
+        let Some(sent) = authentication.access_token() else {
             return Ok(None);
         };
         let loaded = self
@@ -2322,9 +2329,10 @@ impl CodexCredentialSelector {
             .map_err(|error| CredentialSelectionError::Store(ErrorSource::new(error)))?;
         let runtime = self.repository.decode_runtime_credential(&loaded)?;
         Ok((loaded.account.enabled()
-            && runtime.authentication.oauth().is_some_and(|oauth| {
-                oauth.access_token.expose_secret() == sent.access_token.expose_secret()
-            }))
+            && runtime
+                .authentication
+                .access_token()
+                .is_some_and(|token| token.expose_secret() == sent.expose_secret()))
         .then_some(loaded.account))
     }
 

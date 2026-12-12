@@ -1,5 +1,5 @@
 import type { Component } from 'vue'
-import { Fingerprint, Key, Link as LinkIcon, Plug } from '@lucide/vue'
+import { Bot, Fingerprint, Key, Link as LinkIcon, Plug } from '@lucide/vue'
 import { t } from '@/i18n'
 
 import { platformIcon } from './platformIcons'
@@ -55,6 +55,7 @@ export function formatAuthenticationLabel(value?: string | null) {
   const normalized = value?.trim()
   switch (normalized?.toLowerCase()) {
     case 'oauth': return 'OAuth'
+    case 'siwc': return 'SIWC'
     case 'api_key': return t('common.fields.apiKey')
     default: return normalized
       ? t('common.providers.customAuth', { normalized })
@@ -65,6 +66,7 @@ export function formatAuthenticationLabel(value?: string | null) {
 export function authenticationIcon(value?: string | null): Component | undefined {
   switch (value?.trim().toLowerCase()) {
     case 'oauth': return LinkIcon
+    case 'siwc': return Bot
     case 'api_key': return Key
     case undefined:
     case '': return undefined

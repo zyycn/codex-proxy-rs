@@ -157,6 +157,59 @@ async fn restored_catalog_is_account_scoped_and_keeps_original_objects() {
 }
 
 #[tokio::test]
+async fn siwc_and_oauth_catalogs_respect_the_same_group_and_model_scope() {
+    use crate::support::seed_account_catalog;
+    use serde_json::json;
+    let store = Arc::new(MemoryAccountStore::default());
+    let oauth = seed_account(&store, "acct_codex").await;
+    let siwc = store.seed_siwc("acct_siwc").await;
+    seed_account_catalog(
+        &store,
+        oauth.id().as_str(),
+        0,
+        json!({"models":[{"slug":"codex-only","display_name":"Codex"}]}),
+    )
+    .await;
+    seed_account_catalog(
+        &store,
+        siwc.id().as_str(),
+        1,
+        json!({"data":[{"id":"siwc-only"},{"id":"hidden"}]}),
+    )
+    .await;
+    let catalog = service(&store);
+    catalog.restore().await.unwrap();
+    let siwc = siwc.with_model_access(
+        gateway_core::account::AccountModelAccess::new(
+            gateway_core::account::AccountModelAccessMode::Denylist,
+            vec!["hidden".into()],
+        )
+        .unwrap(),
+    );
+    let scope = crate::credential::grouped_scope(&[&oauth, &siwc]).requiring_groups();
+    for (scope, expected) in [
+        (scope.clone(), vec!["codex-only", "siwc-only"]),
+        (
+            scope.excluding_account(oauth.id().clone()),
+            vec!["siwc-only"],
+        ),
+        (
+            scope.excluding_account(siwc.id().clone()),
+            vec!["codex-only"],
+        ),
+    ] {
+        let models = catalog
+            .client_model_catalog(&scope, OPENAI_PROTOCOL)
+            .await
+            .unwrap();
+        assert_eq!(
+            models.iter().map(|m| m.model.as_str()).collect::<Vec<_>>(),
+            expected
+        );
+    }
+}
+
+#[tokio::test]
 async fn client_catalog_cache_does_not_survive_credential_rotation() {
     let store = Arc::new(MemoryAccountStore::default());
     let account = seed_account(&store, "acct_client_rotate").await;

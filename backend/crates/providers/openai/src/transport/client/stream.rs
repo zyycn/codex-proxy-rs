@@ -95,15 +95,17 @@ impl CodexBackendClient {
         if compress {
             headers.insert(CONTENT_ENCODING, HeaderValue::from_static("zstd"));
         }
-        profile.apply_context_versions(&mut upstream_body);
-        super::super::correlation::scope_request(
-            &mut upstream_body,
-            &mut headers,
-            CorrelationScope::for_request(context.client_api_key_id, context.installation_id),
-            (self.protocol == OpenAiUpstreamProtocol::Codex)
-                .then_some(upstream_request.guardian_role)
-                .flatten(),
-        );
+        if self.protocol != OpenAiUpstreamProtocol::Siwc {
+            profile.apply_context_versions(&mut upstream_body);
+            super::super::correlation::scope_request(
+                &mut upstream_body,
+                &mut headers,
+                CorrelationScope::for_request(context.client_api_key_id, context.installation_id),
+                (self.protocol == OpenAiUpstreamProtocol::Codex)
+                    .then_some(upstream_request.guardian_role)
+                    .flatten(),
+            );
+        }
         self.apply_privacy(&mut upstream_body, &mut headers)?;
         let body =
             serde_json::to_vec(&upstream_body).map_err(CodexClientError::RequestBodyEncode)?;

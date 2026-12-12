@@ -454,6 +454,10 @@ fn classify_upstream_failure(
     if code == "flex_unavailable" {
         return CodexFailureCategory::FlexUnavailable;
     }
+    // 应用限额也会返回此码，按账号限流冷却，不推断整个套餐耗尽
+    if code == "subscription_sharing_usage_limit_exceeded" {
+        return CodexFailureCategory::RateLimited;
+    }
     if code == "turn_rate_limit_exceeded" {
         return CodexFailureCategory::TurnRateLimited;
     }

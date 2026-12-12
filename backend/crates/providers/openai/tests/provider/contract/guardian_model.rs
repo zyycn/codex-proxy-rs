@@ -174,20 +174,43 @@ async fn guardian_direct_model_respects_the_strict_parent_account() {
     let reviewer = Operation::Generate(GenerateRequest::from_protocol_payload(
         ProtocolPayload::json_object("openai", body.as_object().unwrap().clone()).unwrap(),
     ));
+    let siwc = ProviderAccountId::new("acct_siwc").unwrap();
     let scope = FrozenAccountScope::new(
         Arc::new(RuntimeAccountDirectory::new(
-            [(
-                oauth.clone(),
-                RuntimeAccount::new(kind.clone(), BTreeSet::new())
-                    .with_direct_authentication_kind(Some("oauth".into())),
-            )]
-            .into(),
+            [(&oauth, "oauth"), (&siwc, "siwc")]
+                .into_iter()
+                .map(|(account, auth)| {
+                    (
+                        account.clone(),
+                        RuntimeAccount::new(kind.clone(), BTreeSet::new())
+                            .with_direct_authentication_kind(Some(auth.into())),
+                    )
+                })
+                .collect(),
         )),
         ClientRoutingScope::all_accounts(),
     );
     let strict = crate::support::account_policy();
     assert!(
         provider
+            .allows_direct_model_scope(&reviewer, &key, &scope, strict)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !provider
+            .allows_direct_model_scope(
+                &reviewer,
+                &key,
+                &scope.excluding_account(oauth.clone()),
+                strict
+            )
+            .await
+            .unwrap()
+    );
+    affinity.seed_binding(&kind, &hash, siwc);
+    assert!(
+        !provider
             .allows_direct_model_scope(&reviewer, &key, &scope, strict)
             .await
             .unwrap()

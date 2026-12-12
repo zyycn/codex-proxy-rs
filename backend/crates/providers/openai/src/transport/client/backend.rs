@@ -677,6 +677,7 @@ pub struct CodexBackendJsonResponse {
 pub(in crate::transport) enum OpenAiUpstreamProtocol {
     Codex,
     ResponsesApi,
+    Siwc,
     MessagesApi,
 }
 
@@ -684,7 +685,7 @@ impl OpenAiUpstreamProtocol {
     pub(in crate::transport) const fn responses_path(self) -> &'static str {
         match self {
             Self::Codex => super::super::endpoints::CODEX_RESPONSES_PATH,
-            Self::ResponsesApi => "/responses",
+            Self::ResponsesApi | Self::Siwc => "/responses",
             Self::MessagesApi => "/messages",
         }
     }
@@ -892,6 +893,12 @@ impl CodexBackendClient {
             self.egress_key
         );
         self
+    }
+
+    pub(crate) fn with_siwc(self) -> Self {
+        let mut client = self.with_responses_api_base_url(crate::SIWC_RESOURCE);
+        client.protocol = OpenAiUpstreamProtocol::Siwc;
+        client
     }
 
     pub(crate) fn with_messages_api_base_url(self, base_url: &str) -> Self {
