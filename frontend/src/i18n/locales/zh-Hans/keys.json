@@ -1,5 +1,6 @@
 {
   "keys": {
+    "repeatedCursor": "服务返回了重复的分页位置",
     "validity": {
       "noExpiry": "长期有效",
       "timeLimited": "限时有效",

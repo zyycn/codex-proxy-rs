@@ -2359,6 +2359,7 @@ HTTP 返回 `403` 和 `image_generation_disabled`，WebSocket 每个 `response.c
 | 方法 | 路由 | 主要 query/body | 说明 |
 | --- | --- | --- | --- |
 | `GET` | `/api/admin/client-keys` | `cursor`、`limit`、`search`、`sortBy`、`sortDirection` | 游标分页查询 |
+| `GET` | `/api/admin/client-keys/options` | `groupId`、`cursor`、`limit` | 分页查询密钥选择项，可按绑定的账号分组筛选 |
 | `POST` | `/api/admin/client-keys/create` | 创建字段 | 创建带账号范围的 Client Key |
 | `GET` | `/api/admin/client-keys/reveal` | `id` | 显式读取完整明文 Key |
 | `POST` | `/api/admin/client-keys/update` | 更新字段 | 原子更新名称、分组范围和限额 |
@@ -2372,6 +2373,12 @@ HTTP 返回 `403` 和 `image_generation_disabled`，WebSocket 每个 `response.c
 | `POST` | `/api/admin/client-keys/enable` | `{ id }` | 启用 |
 | `POST` | `/api/admin/client-keys/disable` | `{ id }` | 禁用 |
 | `POST` | `/api/admin/client-keys/delete` | `{ id }` | 删除 |
+
+### 密钥选择项
+
+`GET /api/admin/client-keys/options` 返回 `{ items, nextCursor }`，每项仅含 `id`、`name`、`prefix` 和 `enabled`，包括已停用的密钥。指定 `groupId` 时只返回显式绑定该分组的密钥，未限制账号范围的密钥不计入
+
+按创建时间和 ID 降序排列，`limit` 与 `cursor` 沿用列表查询约束。翻页时保持分组条件，切换分组时省略游标
 
 ### 列表查询
 

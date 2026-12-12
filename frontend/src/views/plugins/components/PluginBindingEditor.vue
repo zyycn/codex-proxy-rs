@@ -4,6 +4,10 @@ import type { PluginArtifactMetadata, PluginCapabilityBinding } from '@/api'
 import { ZCheckbox, ZFormItem, ZInputNumber, ZSelect, ZSwitch } from '@codex-proxy/ui'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useAccountGroupCatalog } from '@/composables/useAccountGroupCatalog'
+import { useApiKeyCatalog } from '@/composables/useApiKeyCatalog'
+import { notification as ZNotification } from '@/plugins/notification'
+import { errorMessage } from '@/utils/operation'
 import { pluginCapabilityLabel, pluginRequestBindingEntries } from '../utils/model'
 import PluginHelpPopover from './PluginHelpPopover.vue'
 import PluginResourcePicker from './PluginResourcePicker.vue'
@@ -96,9 +100,46 @@ function setGlobal(key: string, value: boolean) {
       patch(key, draft)
   }
 }
+
+function usesResourcePicker(entry: typeof entries.value[number]) {
+  return entry.scope !== 'none' && !globalScopes.value.has(entry.key)
+}
+
+// 同一弹窗的多个绑定共享选项，分组和密钥查询可能返回相同的错误
+function onResourceError(error: unknown) {
+  ZNotification.error({
+    message: errorMessage(error),
+    deduplicate: true,
+  })
+}
+
+const keyCatalog = useApiKeyCatalog(onResourceError)
+const groupCatalog = useAccountGroupCatalog({ immediate: false, onError: onResourceError })
+const keyOptions = computed(() => keyCatalog.keys.value.map(item => ({
+  id: item.id,
+  label: `${item.name} · ${item.prefix}`,
+  disabled: !item.enabled,
+})))
+const groupOptions = computed(() => groupCatalog.groups.value.map(item => ({
+  id: item.id,
+  label: item.name,
+  disabled: !item.enabled,
+})))
+
+watch(() => props.active && entries.value.some(entry => bindingFor(entry.key) && usesResourcePicker(entry)), (active) => {
+  if (active) {
+    void keyCatalog.loadKeys()
+    void groupCatalog.loadGroups()
+  }
+  else {
+    keyCatalog.invalidate()
+    groupCatalog.invalidate()
+  }
+}, { immediate: true })
+
 const valid = computed(() => entries.value.every((entry) => {
   const binding = bindingFor(entry.key)
-  return !binding || entry.scope === 'none' || globalScopes.value.has(entry.key) || hasScope(binding)
+  return !binding || !usesResourcePicker(entry) || hasScope(binding)
 }))
 watch(valid, value => emit('validityChange', value), { immediate: true })
 </script>
@@ -122,12 +163,28 @@ watch(valid, value => emit('validityChange', value), { immediate: true })
             {{ t('plugins.bindings.scopeHelp') }}
           </PluginHelpPopover>
         </div>
-        <div v-if="entry.scope !== 'none' && !globalScopes.has(entry.key)" class="grid gap-4 sm:grid-cols-2">
+        <div v-if="usesResourcePicker(entry)" class="grid gap-4 sm:grid-cols-2">
           <ZFormItem :label="t('plugins.bindings.clientKey')">
-            <PluginResourcePicker :model-value="bindingFor(entry.key)!.clientKeyIds" kind="keys" :active="active" :disabled="disabled" @update:model-value="patch(entry.key, { clientKeyIds: $event })" />
+            <PluginResourcePicker
+              :model-value="bindingFor(entry.key)!.clientKeyIds"
+              kind="keys"
+              :options="keyOptions"
+              :loading="keyCatalog.loading.value"
+              :error="keyCatalog.error.value"
+              :disabled="disabled"
+              @update:model-value="patch(entry.key, { clientKeyIds: $event })"
+            />
           </ZFormItem>
           <ZFormItem :label="t('plugins.bindings.accountGrouping')">
-            <PluginResourcePicker :model-value="bindingFor(entry.key)!.accountGroupIds" kind="groups" :active="active" :disabled="disabled" @update:model-value="patch(entry.key, { accountGroupIds: $event })" />
+            <PluginResourcePicker
+              :model-value="bindingFor(entry.key)!.accountGroupIds"
+              kind="groups"
+              :options="groupOptions"
+              :loading="groupCatalog.loading.value"
+              :error="groupCatalog.error.value"
+              :disabled="disabled"
+              @update:model-value="patch(entry.key, { accountGroupIds: $event })"
+            />
           </ZFormItem>
           <PluginScopeInput :model-value="bindingFor(entry.key)!.models" :label="t('plugins.bindings.modelScope')" :placeholder="t('plugins.bindings.oneModelNamePerLineExactMatch')" :class="entry.scope === 'model' ? 'sm:col-span-2' : undefined" :disabled="disabled" @update:model-value="patch(entry.key, { models: $event })" />
           <PluginScopeInput v-if="entry.scope === 'provider'" :model-value="bindingFor(entry.key)!.providerIds" :label="t('plugins.bindings.providerScope')" :placeholder="t('plugins.bindings.oneProviderIdentifierPerLine')" :disabled="disabled" @update:model-value="patch(entry.key, { providerIds: $event })" />

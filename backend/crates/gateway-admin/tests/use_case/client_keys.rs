@@ -10,10 +10,10 @@ use gateway_admin::{
     model::{
         AdminErrorKind, MutationActor, MutationContext, PageSize, Revision,
         client_keys::{
-            ClientKeyCursor, ClientKeyCursorValue, ClientKeyListQuery, ClientKeyPage,
-            ClientKeyPageSize, ClientKeyRecord, ClientKeySecret, ClientKeySort, ClientKeySortField,
-            CreateClientKey, DeleteClientKey, NewClientKey, SetClientKeyEnabled, SortDirection,
-            UpdateClientKey,
+            ClientKeyCursor, ClientKeyCursorValue, ClientKeyListQuery, ClientKeyOptionsPage,
+            ClientKeyOptionsQuery, ClientKeyPage, ClientKeyPageSize, ClientKeyRecord,
+            ClientKeySecret, ClientKeySort, ClientKeySortField, CreateClientKey, DeleteClientKey,
+            NewClientKey, SetClientKeyEnabled, SortDirection, UpdateClientKey,
         },
         plugin_client_keys::{
             PluginClientKey, PluginClientKeyCursor, PluginClientKeyListQuery, PluginClientKeyPage,
@@ -113,6 +113,13 @@ impl ClientKeyStore for TestClientKeyStore {
         &self,
         _: &ClientApiKeyId,
     ) -> AdminStoreResult<Option<ClientKeyRecord>> {
+        Err(unused())
+    }
+
+    async fn list_client_key_options(
+        &self,
+        _: ClientKeyOptionsQuery,
+    ) -> AdminStoreResult<ClientKeyOptionsPage> {
         Err(unused())
     }
 

@@ -4,14 +4,17 @@ import { onMounted, shallowRef } from 'vue'
 import { getAccountGroupOptions } from '@/api'
 import { useRequestState } from './useRequestState'
 
-export function useAccountGroupCatalog(options: { immediate?: boolean } = {}) {
+export function useAccountGroupCatalog(options: { immediate?: boolean, onError?: (error: unknown) => void } = {}) {
   const groups = shallowRef<AccountGroupRef[]>([])
-  const request = useRequestState()
+  const request = useRequestState(options.onError)
   const { loading } = request
 
   async function loadGroups() {
     const requestId = request.start()
-    const requestOptions = { signal: request.signal }
+    const requestOptions = {
+      signal: request.signal,
+      silent: Boolean(options.onError),
+    }
     try {
       const first = await getAccountGroupOptions({ page: 1, pageSize: 200 }, requestOptions)
       if (!request.isCurrent(requestId))
@@ -26,7 +29,8 @@ export function useAccountGroupCatalog(options: { immediate?: boolean } = {}) {
       groups.value = items
       return items
     }
-    catch {
+    catch (error) {
+      request.fail(requestId, error)
       return []
     }
     finally {
@@ -43,6 +47,8 @@ export function useAccountGroupCatalog(options: { immediate?: boolean } = {}) {
   return {
     groups,
     loading,
+    error: request.error,
+    invalidate: request.invalidate,
     loadGroups,
   }
 }

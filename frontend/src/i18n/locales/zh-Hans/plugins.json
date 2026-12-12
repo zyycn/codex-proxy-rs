@@ -183,7 +183,6 @@
       "invalidIdentity": "身份标识必须是 1–256 个 UTF-8 字节，且不能含首尾空白或控制字符",
       "duplicateIdentity": "同一身份标识只能配置一次",
       "keyRequired": "请为每个身份标识选择 API密钥",
-      "repeatedCursor": "服务返回了重复的分页位置",
       "failedToLoadClientKey": "加载 API密钥失败",
       "enableClientAuthentication": "启用客户端认证",
       "helpTitle": "客户端认证说明",

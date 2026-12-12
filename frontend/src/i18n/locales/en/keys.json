@@ -1,5 +1,6 @@
 {
   "keys": {
+    "repeatedCursor": "The service returned a repeated pagination cursor",
     "validity": {
       "noExpiry": "No expiry",
       "timeLimited": "Time-limited",

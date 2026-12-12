@@ -166,7 +166,7 @@ function clearSecrets() {
         :key="`${instance.id}:${artifact.metadata.sha256}`"
         v-model="bindings"
         :metadata="artifact.metadata"
-        :active="open"
+        :active="open && section === 'requests'"
         :disabled="saving"
         @validity-change="bindingsValid = $event"
       />
@@ -176,7 +176,7 @@ function clearSecrets() {
         ref="authenticationEditor"
         v-model="authenticationBinding"
         :contribution="authenticationContribution"
-        :active="open"
+        :active="open && section === 'authentication'"
         :disabled="saving"
         @validity-change="authenticationValid = $event"
       />

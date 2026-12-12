@@ -42,8 +42,9 @@ use gateway_admin::{
         auth::{AdminAuditEvent, AuthSession},
         client_distribution::CodexDesktopWindowsDownloads,
         client_keys::{
-            ClientKeyListQuery, ClientKeyPage, ClientKeyRecord, ClientKeySecret, DeleteClientKey,
-            NewClientKey, SetClientKeyEnabled, UpdateClientKey,
+            ClientKeyListQuery, ClientKeyOptionsPage, ClientKeyOptionsQuery, ClientKeyPage,
+            ClientKeyRecord, ClientKeySecret, DeleteClientKey, NewClientKey, SetClientKeyEnabled,
+            UpdateClientKey,
         },
         observability::{
             DashboardDesktopRelease, DashboardObservation, DashboardQuery, DashboardWireAttribute,
@@ -804,6 +805,13 @@ impl ClientKeyStore for UnavailableStore {
         _: &ClientApiKeyId,
     ) -> AdminStoreResult<Option<ClientKeyRecord>> {
         Err(unavailable("client key"))
+    }
+
+    async fn list_client_key_options(
+        &self,
+        _: ClientKeyOptionsQuery,
+    ) -> AdminStoreResult<ClientKeyOptionsPage> {
+        Err(unavailable("client key options"))
     }
 
     async fn list_client_keys(&self, _: ClientKeyListQuery) -> AdminStoreResult<ClientKeyPage> {

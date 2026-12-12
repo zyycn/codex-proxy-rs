@@ -19,7 +19,8 @@ use gateway_admin::{
             BatchUpdateClientKeys, BudgetReferenceAccountPage,
             ClientKeyCursor as AdminClientKeyCursor,
             ClientKeyCursorValue as AdminClientKeyCursorValue,
-            ClientKeyListQuery as AdminClientKeyListQuery, ClientKeyPage as AdminClientKeyPage,
+            ClientKeyListQuery as AdminClientKeyListQuery, ClientKeyOption, ClientKeyOptionsPage,
+            ClientKeyOptionsQuery, ClientKeyPage as AdminClientKeyPage,
             ClientKeyRecord as AdminClientKeyRecord, ClientKeySecret as AdminClientKeySecret,
             ClientKeySort as AdminClientKeySort, ClientKeySortField as AdminClientKeySortField,
             DeleteClientKey, NewClientKey, ProviderRequestProfileOverrides, ResetClientKeyBudget,
@@ -53,6 +54,8 @@ use crate::{
 use super::{ControlPlaneRepository, PgControlPlaneRepository};
 
 const ENTITY: &str = "client API key";
+// 选择项、列表和详情共用脱敏投影，短密钥最多显示一半
+const KEY_SUMMARY_SELECT: &str = "select k.id, k.name, left(k.key, least(10, length(k.key) / 2)) as prefix, k.enabled, k.created_at";
 const CLIENT_API_KEY_LAST_USED_FLUSH_DELAY: Duration = Duration::from_secs(1);
 const CLIENT_API_KEY_LAST_USED_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -394,10 +397,10 @@ impl ClientApiKeyRepository for PgClientApiKeyRepository {
     ) -> StoreResult<ClientApiKeyPage> {
         query.validate()?;
         let total = count_client_api_keys(&self.pool, query.search.as_deref()).await?;
-        let mut statement = QueryBuilder::<Postgres>::new(
-            "select k.id, k.name, k.label, k.peer_sharing_json, k.provider_request_profiles_json as request_profile_overrides,
-                    left(k.key, least(10, length(k.key) / 2)) as prefix, k.enabled, k.starts_at, k.expires_at,
-                    k.max_concurrency, k.requests_per_minute, k.last_used_at, k.created_at,
+        let mut statement = QueryBuilder::<Postgres>::new(KEY_SUMMARY_SELECT);
+        statement.push(
+            ", k.label, k.peer_sharing_json, k.provider_request_profiles_json as request_profile_overrides,
+                    k.starts_at, k.expires_at, k.max_concurrency, k.requests_per_minute, k.last_used_at,
                     k.updated_at, '[]'::jsonb as groups, '{}'::text[] as provider_kinds
              from client_api_keys k
              where true",
@@ -454,10 +457,10 @@ impl ClientApiKeyRepository for PgClientApiKeyRepository {
 
     async fn get_client_api_key(&self, id: &str) -> StoreResult<Option<ClientApiKeyRecord>> {
         require_nonempty(ENTITY, "id", id)?;
-        let record = sqlx::query(
-            "select k.id, k.name, k.label, k.peer_sharing_json, k.provider_request_profiles_json as request_profile_overrides,
-                    left(k.key, least(10, length(k.key) / 2)) as prefix, k.enabled, k.starts_at, k.expires_at,
-                    k.max_concurrency, k.requests_per_minute, k.last_used_at, k.created_at,
+        let mut statement = QueryBuilder::<Postgres>::new(KEY_SUMMARY_SELECT);
+        statement.push(
+            ", k.label, k.peer_sharing_json, k.provider_request_profiles_json as request_profile_overrides,
+                    k.starts_at, k.expires_at, k.max_concurrency, k.requests_per_minute, k.last_used_at,
                     k.updated_at, coalesce(groups.groups, '[]'::jsonb) as groups,
                     case
                       when groups.binding_count = 0 then coalesce(
@@ -486,15 +489,16 @@ impl ClientApiKeyRepository for PgClientApiKeyRepository {
                   join provider_accounts a on a.id = gm.provider_account_id
                   where kg.client_api_key_id = k.id) as provider_kinds
              ) groups on true
-             where k.id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|source| postgres_unavailable("get client API key", source))?
-        .as_ref()
-        .map(client_record_from_row)
-        .transpose()?;
+             where k.id = ",
+        ).push_bind(id);
+        let record = statement
+            .build()
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|source| postgres_unavailable("get client API key", source))?
+            .as_ref()
+            .map(client_record_from_row)
+            .transpose()?;
         let Some(mut record) = record else {
             return Ok(None);
         };
@@ -943,6 +947,59 @@ impl ClientKeyStore for PgAdminClientKeyStore {
             .transpose()
     }
 
+    async fn list_client_key_options(
+        &self,
+        query: ClientKeyOptionsQuery,
+    ) -> AdminStoreResult<ClientKeyOptionsPage> {
+        let mut statement = QueryBuilder::<Postgres>::new(KEY_SUMMARY_SELECT);
+        statement.push(" from client_api_keys k where true");
+        if let Some(group_id) = &query.group_id {
+            statement.push(" and exists (select 1 from client_api_key_groups g where g.client_api_key_id = k.id and g.account_group_id = ");
+            statement.push_bind(group_id.as_str()).push(")");
+        }
+        let sort = store_client_key_sort(ClientKeyOptionsQuery::SORT);
+        if let Some(cursor) = query.cursor {
+            push_client_key_cursor(&mut statement, &store_client_key_cursor(cursor, sort)?);
+        }
+        push_client_key_order(&mut statement, sort);
+        statement
+            .push(" limit ")
+            .push_bind(i64::from(query.page_size.get()) + 1);
+        let mut rows = statement
+            .build_query_as::<(String, String, String, bool, DateTime<Utc>)>()
+            .fetch_all(&self.keys.pool)
+            .await
+            .map_err(|source| {
+                admin_store_error(
+                    ENTITY,
+                    postgres_unavailable("list client key options", source),
+                )
+            })?;
+        let mut next_cursor = None;
+        if rows.len() > usize::from(query.page_size.get()) {
+            rows.pop();
+            if let Some((id, _, _, _, created_at)) = rows.last() {
+                next_cursor = Some(AdminClientKeyCursor {
+                    sort: ClientKeyOptionsQuery::SORT,
+                    value: AdminClientKeyCursorValue::CreatedAt(*created_at),
+                    id: admin_client_key_id(id.clone())?,
+                });
+            }
+        }
+        let items = rows
+            .into_iter()
+            .map(|(id, name, prefix, enabled, _)| {
+                Ok(ClientKeyOption {
+                    id: admin_client_key_id(id)?,
+                    name,
+                    prefix,
+                    enabled,
+                })
+            })
+            .collect::<AdminStoreResult<Vec<_>>>()?;
+        Ok(ClientKeyOptionsPage { items, next_cursor })
+    }
+
     async fn list_client_keys(
         &self,
         query: AdminClientKeyListQuery,
@@ -1205,9 +1262,12 @@ fn admin_client_key_cursor(cursor: ClientApiKeyCursor) -> AdminStoreResult<Admin
     Ok(AdminClientKeyCursor {
         sort,
         value,
-        id: ClientApiKeyId::new(cursor.id)
-            .map_err(|_| admin_store_error(ENTITY, invalid("invalid client key id")))?,
+        id: admin_client_key_id(cursor.id)?,
     })
+}
+
+fn admin_client_key_id(id: String) -> AdminStoreResult<ClientApiKeyId> {
+    ClientApiKeyId::new(id).map_err(|_| admin_store_error(ENTITY, invalid("invalid client key id")))
 }
 
 fn admin_client_key_record(record: ClientApiKeyRecord) -> AdminStoreResult<AdminClientKeyRecord> {
@@ -1215,8 +1275,7 @@ fn admin_client_key_record(record: ClientApiKeyRecord) -> AdminStoreResult<Admin
         validity: record.validity,
         peer_sharing: record.peer_sharing,
         request_profile_overrides: record.request_profile_overrides,
-        id: ClientApiKeyId::new(record.id)
-            .map_err(|_| admin_store_error(ENTITY, invalid("invalid client key id")))?,
+        id: admin_client_key_id(record.id)?,
         name: record.name,
         label: record.label,
         groups: record

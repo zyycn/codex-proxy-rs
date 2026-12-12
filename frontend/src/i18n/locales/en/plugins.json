@@ -183,7 +183,6 @@
       "invalidIdentity": "Identity must be 1–256 UTF-8 bytes without surrounding whitespace or control characters",
       "duplicateIdentity": "Each identity can be mapped only once",
       "keyRequired": "Select a client API key for each identity",
-      "repeatedCursor": "The service returned a repeated pagination cursor",
       "failedToLoadClientKey": "Failed to load client Key",
       "enableClientAuthentication": "Enable client authentication",
       "helpTitle": "About client authentication",

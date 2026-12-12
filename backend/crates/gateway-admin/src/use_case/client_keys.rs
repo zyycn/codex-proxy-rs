@@ -16,8 +16,9 @@ use crate::{
         AdminError, MutationContext,
         client_keys::{
             BatchUpdateClientKeys, BudgetReferenceAccountPage, ClientKeyBudgetMutationOrigin,
-            ClientKeyBudgetWindow, ClientKeyBudgetWindowPeriod, ClientKeyCursorValue,
-            ClientKeyListQuery, ClientKeyMutation, ClientKeyPage, ClientKeyRecord, ClientKeySecret,
+            ClientKeyBudgetWindow, ClientKeyBudgetWindowPeriod, ClientKeyCursor,
+            ClientKeyCursorValue, ClientKeyListQuery, ClientKeyMutation, ClientKeyOptionsPage,
+            ClientKeyOptionsQuery, ClientKeyPage, ClientKeyRecord, ClientKeySecret, ClientKeySort,
             ClientKeySortField, CreateClientKey, CreatedClientKey, DeleteClientKey, NewClientKey,
             ResetClientKeyBudget, SetClientKeyBudgetWindow, SetClientKeyEnabled, UpdateClientKey,
             UpdateClientKeyBudgetLimits,
@@ -55,6 +56,10 @@ pub trait ClientKeyService: Send + Sync {
 
     async fn get(&self, id: &ClientApiKeyId) -> Result<ClientKeyRecord, AdminError>;
     async fn list(&self, query: ClientKeyListQuery) -> Result<ClientKeyPage, AdminError>;
+    async fn list_options(
+        &self,
+        query: ClientKeyOptionsQuery,
+    ) -> Result<ClientKeyOptionsPage, AdminError>;
     async fn reveal(&self, id: &ClientApiKeyId) -> Result<ClientKeySecret, AdminError>;
     async fn create(
         &self,
@@ -325,9 +330,20 @@ impl ClientKeyService for DefaultClientKeyService {
     }
 
     async fn list(&self, query: ClientKeyListQuery) -> Result<ClientKeyPage, AdminError> {
-        validate_cursor(&query)?;
+        validate_cursor(query.cursor.as_ref(), query.sort)?;
         self.store
             .list_client_keys(query)
+            .await
+            .map_err(|error| map_store_error(error, "client API key"))
+    }
+
+    async fn list_options(
+        &self,
+        query: ClientKeyOptionsQuery,
+    ) -> Result<ClientKeyOptionsPage, AdminError> {
+        validate_cursor(query.cursor.as_ref(), ClientKeyOptionsQuery::SORT)?;
+        self.store
+            .list_client_key_options(query)
             .await
             .map_err(|error| map_store_error(error, "client API key"))
     }
@@ -476,11 +492,14 @@ fn map_client_key_write_error(error: AdminStoreError) -> AdminError {
     }
 }
 
-fn validate_cursor(query: &ClientKeyListQuery) -> Result<(), AdminError> {
-    let Some(cursor) = &query.cursor else {
+fn validate_cursor(
+    cursor: Option<&ClientKeyCursor>,
+    sort: ClientKeySort,
+) -> Result<(), AdminError> {
+    let Some(cursor) = cursor else {
         return Ok(());
     };
-    if cursor.sort != query.sort {
+    if cursor.sort != sort {
         return Err(AdminError::invalid("分页游标与排序条件不一致"));
     }
     let matches = matches!(

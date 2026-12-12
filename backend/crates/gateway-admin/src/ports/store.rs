@@ -23,8 +23,9 @@ use crate::model::{
     auth::{AdminAuditEvent, AuthSession},
     client_keys::{
         BatchUpdateClientKeys, BudgetReferenceAccountPage, ClientKeyBudgetMutationOrigin,
-        ClientKeyBudgetWindow, ClientKeyBudgetWindowPeriod, ClientKeyListQuery, ClientKeyPage,
-        ClientKeyRecord, ClientKeySecret, DeleteClientKey, NewClientKey, ResetClientKeyBudget,
+        ClientKeyBudgetWindow, ClientKeyBudgetWindowPeriod, ClientKeyListQuery,
+        ClientKeyOptionsPage, ClientKeyOptionsQuery, ClientKeyPage, ClientKeyRecord,
+        ClientKeySecret, DeleteClientKey, NewClientKey, ResetClientKeyBudget,
         SetClientKeyBudgetWindow, SetClientKeyEnabled, UpdateClientKey,
         UpdateClientKeyBudgetLimits,
     },
@@ -422,6 +423,11 @@ pub trait ClientKeyStore: Send + Sync {
         &self,
         id: &gateway_core::policy::ClientApiKeyId,
     ) -> AdminStoreResult<Option<ClientKeyRecord>>;
+
+    async fn list_client_key_options(
+        &self,
+        query: ClientKeyOptionsQuery,
+    ) -> AdminStoreResult<ClientKeyOptionsPage>;
 
     async fn list_client_keys(&self, query: ClientKeyListQuery) -> AdminStoreResult<ClientKeyPage>;
 

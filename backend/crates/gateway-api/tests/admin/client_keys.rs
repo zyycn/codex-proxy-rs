@@ -633,6 +633,76 @@ async fn reveal_route_should_use_query_id_and_no_store_response() {
 }
 
 #[tokio::test]
+async fn client_key_options_require_admin_and_only_return_selection_fields() {
+    use crate::support::{cookie_request, key_fixture, response_json};
+    use axum::http::{Method, StatusCode};
+    use gateway_core::policy::ClientApiKeyId;
+    use tower::ServiceExt as _;
+
+    let fixture = key_fixture().await;
+    fixture.auth.insert_session("options-admin");
+    let record = fixture
+        .services
+        .client_keys()
+        .reveal(&ClientApiKeyId::new("key-42").unwrap())
+        .await
+        .unwrap()
+        .record;
+    let expected = json!({"id": record.id.as_str(), "name": record.name, "prefix": record.prefix, "enabled": record.enabled});
+    *fixture.client_key.lock().unwrap() = Some(record);
+    let app = client_keys::router::<AdminTestState>().with_state(fixture.state());
+    let wrong_sort = encode_client_key_cursor(&ClientKeyCursorData {
+        sort: ClientKeySort {
+            field: ClientKeySortField::Name,
+            direction: ClientKeySortDirection::Asc,
+        },
+        value: ClientKeyCursorValue::Name("example".to_owned()),
+        id: "key-42".to_owned(),
+    })
+    .unwrap();
+    let admin = "cpr_session=options-admin";
+    for (query, cookie, status) in [
+        ("", "", StatusCode::UNAUTHORIZED),
+        ("?groupId=bad", admin, StatusCode::BAD_REQUEST),
+        ("?limit=0", admin, StatusCode::BAD_REQUEST),
+        ("?unknown=1", admin, StatusCode::BAD_REQUEST),
+        (
+            &format!("?cursor={wrong_sort}"),
+            admin,
+            StatusCode::BAD_REQUEST,
+        ),
+        ("?limit=200", admin, StatusCode::OK),
+        (
+            "?groupId=grp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            admin,
+            StatusCode::OK,
+        ),
+    ] {
+        let mut request = cookie_request(
+            Method::GET,
+            &format!("/api/admin/client-keys/options{query}"),
+            cookie,
+        );
+        request
+            .headers_mut()
+            .insert("x-request-id", "req_key_options".parse().unwrap());
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), status, "{query}");
+        if status.is_success() {
+            let items = if query.starts_with("?groupId=") {
+                json!([])
+            } else {
+                json!([expected])
+            };
+            assert_eq!(
+                response_json(response).await["data"],
+                json!({"items":items,"nextCursor":null})
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn list_route_should_accept_the_full_nonzero_u16_page_size() {
     use axum::{
         body::Body,
