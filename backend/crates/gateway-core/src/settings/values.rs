@@ -35,7 +35,7 @@ pub struct SettingsValues {
     pub(crate) responses_max_decompressed_body_bytes: u64,
     pub(crate) smart_scheduling: crate::account::SmartSchedulingConfig,
     #[serde(default)]
-    pub(crate) quota_reset_window_weights: crate::account::ResetWindowWeights,
+    pub(crate) quota_reset_window_weights: crate::account::QuotaResetConfig,
     pub(crate) rotation_strategy: String,
     pub(crate) model_mappings: Arc<BTreeMap<String, String>>,
     pub(crate) min_codex_desktop_version: Option<String>,
@@ -157,7 +157,7 @@ impl SettingsValues {
     #[must_use]
     pub const fn with_quota_reset_window_weights(
         mut self,
-        weights: crate::account::ResetWindowWeights,
+        weights: crate::account::QuotaResetConfig,
     ) -> Self {
         self.quota_reset_window_weights = weights;
         self
@@ -256,7 +256,7 @@ impl SettingsValues {
             session_affinity_ttl_hours: 24,
             responses_max_decompressed_body_bytes: 64 * 1024 * 1024,
             smart_scheduling: crate::account::SmartSchedulingConfig::default(),
-            quota_reset_window_weights: crate::account::ResetWindowWeights::default(),
+            quota_reset_window_weights: crate::account::QuotaResetConfig::default(),
             rotation_strategy: rotation_strategy.into(),
             model_mappings: Arc::new(model_mappings),
             min_codex_desktop_version,

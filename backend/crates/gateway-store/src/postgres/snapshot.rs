@@ -243,7 +243,7 @@ struct SnapshotSettingsRow {
     account_error_protection_json: sqlx::types::Json<gateway_core::account::AccountErrorProtection>,
     max_concurrent_per_account: i64,
     smart_scheduling_json: sqlx::types::Json<gateway_core::account::SmartSchedulingConfig>,
-    quota_reset_window_weights_json: sqlx::types::Json<gateway_core::account::ResetWindowWeights>,
+    quota_reset_window_weights_json: sqlx::types::Json<gateway_core::account::QuotaResetConfig>,
     rotation_strategy: String,
     model_mappings_json: sqlx::types::Json<BTreeMap<String, String>>,
     min_codex_desktop_version: Option<String>,

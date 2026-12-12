@@ -83,6 +83,7 @@ fn reset_weight_rewards_only_future_resets_and_preserves_capacity_checks() {
     ]) {
         candidate.signals.quota_reset_windows = Some(
             [AccountQuotaResetWindow {
+                remaining_rank: None,
                 period: QuotaResetPeriod::Weekly,
                 reset_at,
             }]
@@ -139,6 +140,7 @@ fn zero_or_absent_window_weights_disable_reset_scores_and_tolerance() {
     let mut candidate = candidate_with_concurrency("acct_reset", 0, 2);
     candidate.signals.quota_reset_windows = Some(
         [AccountQuotaResetWindow {
+            remaining_rank: None,
             period: QuotaResetPeriod::Monthly,
             reset_at: context.now + Duration::from_secs(1),
         }]
@@ -406,6 +408,7 @@ fn missing_expired_and_duplicate_periods_do_not_inflate_reset_score() {
             (QuotaResetPeriod::FiveHour, 0),
         ]
         .map(|(period, delta)| AccountQuotaResetWindow {
+            remaining_rank: None,
             period,
             reset_at: context.now + Duration::from_secs(delta),
         })

@@ -47,6 +47,7 @@ export const settingsLimits = {
   queueCapacity: { min: 0, max: 1000 },
   queueTimeoutSeconds: { min: 1, max: 120 },
   maxRetryAfterSeconds: { min: 0, max: 4_294_967_295 },
+  quotaResetToleranceMinutes: { min: 0, max: 1440 },
   resetCreditLeadMinutes: { min: 1, max: 1440 },
   resetCreditMaxWeeklyRemainingPercent: { min: 0, max: 100 },
   responsesMaxDecompressedBodyMiB: {

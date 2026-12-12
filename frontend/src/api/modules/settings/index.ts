@@ -30,6 +30,10 @@ export interface ResetWindowWeights {
   monthly: number
 }
 
+export interface QuotaResetConfig extends ResetWindowWeights {
+  toleranceMinutes?: number
+}
+
 export interface SmartSchedulingConfig {
   loadWeight: number
   quotaWeight: number
@@ -80,8 +84,8 @@ export interface RuntimeSettings {
   configRevision: number
   smartScheduling: SmartSchedulingConfig
   smartSchedulingDefaults: SmartSchedulingConfig
-  quotaResetWindowWeights: ResetWindowWeights
-  quotaResetWindowWeightsDefaults: ResetWindowWeights
+  quotaResetWindowWeights: QuotaResetConfig
+  quotaResetWindowWeightsDefaults: QuotaResetConfig
   providerRequestProfiles: ProviderRequestProfiles
 
   codexPrivacyPolicy: CodexPrivacyPolicy

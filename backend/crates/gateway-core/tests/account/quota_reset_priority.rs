@@ -3,11 +3,11 @@
 use std::time::Duration;
 
 use gateway_core::account::{
-    AccountQuotaResetWindow, AccountSelector, QuotaResetPeriod, ResetWindowWeights,
-    RotationStrategy,
+    AccountCandidate, AccountQuotaResetWindow, AccountSelectionContext, AccountSelector,
+    QuotaResetConfig, QuotaResetPeriod, RotationStrategy,
 };
 
-use super::{candidate, context};
+use super::{candidate, context, weighted_candidate};
 
 #[test]
 fn planned_credit_changes_same_weight_order_until_its_deadline() {
@@ -20,6 +20,7 @@ fn planned_credit_changes_same_weight_order_until_its_deadline() {
         account.signals.quota_reset_at = Some(reset_at);
         account.signals.quota_reset_windows = Some(
             [AccountQuotaResetWindow {
+                remaining_rank: None,
                 period: QuotaResetPeriod::Weekly,
                 reset_at,
             }]
@@ -37,7 +38,7 @@ fn planned_credit_changes_same_weight_order_until_its_deadline() {
         for weights in [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
             context.policy = context
                 .policy
-                .with_quota_reset_window_weights(ResetWindowWeights::new(weights).unwrap());
+                .with_quota_reset_window_weights(QuotaResetConfig::new(weights, 0).unwrap());
             for (at, expected) in [(now, "acct_with_credit"), (planned, after_deadline)] {
                 context.now = at;
                 let selected = AccountSelector.select(&candidates, &context).unwrap();
@@ -67,6 +68,7 @@ fn selected_windows_rank_strictly_without_mixing_runtime_scores_or_rotating_near
                 (QuotaResetPeriod::Weekly, weekly),
             ]
             .map(|(period, seconds)| AccountQuotaResetWindow {
+                remaining_rank: None,
                 period,
                 reset_at: context.now + Duration::from_secs(seconds),
             })
@@ -84,9 +86,14 @@ fn selected_windows_rank_strictly_without_mixing_runtime_scores_or_rotating_near
         ([10.0, 1.0, 0.0], "acct_late_weekly"),
         ([0.1, 10.0, 0.0], "acct_early_weekly"),
     ] {
+        let minutes = if weights[0] > 0.0 && weights[1] > 0.0 {
+            1440
+        } else {
+            0
+        };
         context.policy = context
             .policy
-            .with_quota_reset_window_weights(ResetWindowWeights::new(weights).unwrap());
+            .with_quota_reset_window_weights(QuotaResetConfig::new(weights, minutes).unwrap());
         for cursor in 0..6 {
             context.round_robin_cursor = cursor;
             assert_eq!(
@@ -132,10 +139,11 @@ fn missing_or_elapsed_selected_windows_do_not_fall_back_to_disabled_periods() {
     let mut context = context(RotationStrategy::QuotaResetPriority);
     context.policy = context
         .policy
-        .with_quota_reset_window_weights(ResetWindowWeights::new([0.0, 0.0, 1.0]).unwrap());
+        .with_quota_reset_window_weights(QuotaResetConfig::new([0.0, 0.0, 1.0], 0).unwrap());
     let mut known = candidate("acct_known_monthly", 1, None);
     known.signals.quota_reset_windows = Some(
         vec![AccountQuotaResetWindow {
+            remaining_rank: None,
             period: QuotaResetPeriod::Monthly,
             reset_at: context.now + Duration::from_secs(30 * 86_400),
         }]
@@ -152,6 +160,7 @@ fn missing_or_elapsed_selected_windows_do_not_fall_back_to_disabled_periods() {
             reset_at
                 .into_iter()
                 .map(|reset_at| AccountQuotaResetWindow {
+                    remaining_rank: None,
                     period: QuotaResetPeriod::Monthly,
                     reset_at,
                 })
@@ -170,4 +179,100 @@ fn missing_or_elapsed_selected_windows_do_not_fall_back_to_disabled_periods() {
             "acct_known_monthly"
         );
     }
+}
+
+#[test]
+fn nearby_plans_balance_weekly_remaining_and_load_without_chaining_deadlines() {
+    let context = context(RotationStrategy::QuotaResetPriority);
+    let minute = Duration::from_secs(60);
+    let first = context.now + minute * 60;
+    let weekly = |id, offset, rank, total| {
+        let mut account = candidate(id, 0, Some(total));
+        let reset_at = first + minute * 2880;
+        account.signals.quota_reset_at = Some(reset_at);
+        account.signals.quota_reset_windows = Some(
+            [AccountQuotaResetWindow {
+                period: QuotaResetPeriod::Weekly,
+                reset_at,
+                remaining_rank: Some(rank),
+            }]
+            .into(),
+        );
+        account.planned_weekly_reset = Some(first + offset);
+        account
+    };
+    for weights in [[0.0; 3], [0.0, 1.0, 0.0]] {
+        let mut candidates = [
+            weekly("acct_first", Duration::ZERO, 2000, 2000),
+            weekly("acct_second", minute * 17, 9000, 100),
+            weekly(
+                "acct_outside",
+                minute * 30 + Duration::from_secs(1),
+                10000,
+                10000,
+            ),
+            candidate("acct_unknown", 0, Some(10000)),
+        ];
+        let check = |candidates: &[AccountCandidate], minutes, expected| {
+            let mut ctx = context.clone();
+            ctx.policy = ctx
+                .policy
+                .with_quota_reset_window_weights(QuotaResetConfig::new(weights, minutes).unwrap());
+            let selected = AccountSelector.select(candidates, &ctx).unwrap();
+            assert_eq!(selected.candidate().account.id().as_str(), expected);
+        };
+        check(&candidates, 0, "acct_first");
+        check(&candidates, 30, "acct_second");
+        candidates[1].signals.in_flight = 2;
+        check(&candidates, 30, "acct_first");
+        candidates[1].signals.in_flight = 0;
+        candidates[1].signals.recent_requests = 20;
+        check(&candidates, 30, "acct_first");
+        candidates[2].planned_weekly_reset = Some(first + minute * 30);
+        check(&candidates, 30, "acct_outside");
+    }
+}
+
+#[test]
+fn tolerance_keeps_affinity_and_weight_and_reanchors_after_capacity_filtering() {
+    let mut context = context(RotationStrategy::QuotaResetPriority);
+    context.policy = context
+        .policy
+        .with_quota_reset_window_weights(QuotaResetConfig::new([0.0; 3], 30).unwrap());
+    let mut candidates = [
+        weighted_candidate("acct_lower", 1, 0),
+        weighted_candidate("acct_early", 2, 2),
+        weighted_candidate("acct_late", 2, 0),
+    ];
+    for (account, minutes) in candidates.iter_mut().zip([1, 2, 40]) {
+        account.signals.quota_reset_at = Some(context.now + Duration::from_secs(minutes * 60));
+    }
+    let select = |accounts: &[AccountCandidate], ctx: &AccountSelectionContext| {
+        AccountSelector
+            .select(accounts, ctx)
+            .unwrap()
+            .candidate()
+            .account
+            .id()
+            .clone()
+    };
+    assert_eq!(select(&candidates, &context).as_str(), "acct_early");
+    context.preferred_account = Some(candidates[2].account.id().clone());
+    assert_eq!(select(&candidates, &context).as_str(), "acct_late");
+    context.preferred_account = None;
+    candidates[1].signals.in_flight = 3;
+    assert_eq!(select(&candidates, &context).as_str(), "acct_late");
+}
+
+#[test]
+fn legacy_window_settings_keep_strict_order() {
+    let config: QuotaResetConfig =
+        serde_json::from_str(r#"{"fiveHour":0,"weekly":1,"monthly":0}"#).unwrap();
+    assert_eq!(config, QuotaResetConfig::new([0.0, 1.0, 0.0], 0).unwrap());
+    assert_eq!(
+        serde_json::to_value(config).unwrap(),
+        serde_json::json!({
+            "fiveHour": 0.0, "weekly": 1.0, "monthly": 0.0
+        })
+    );
 }

@@ -820,7 +820,11 @@
     },
     "resetPriority": {
       "description": "Rank by reset times and weights of the selected windows",
-      "windowHelp": "Weights control each window's relative influence; 0 ignores a window, and all zeros use the earliest valid reset time"
+      "windowHelp": "Weights control each window's relative influence; 0 ignores a window, and all zeros use the earliest valid reset time",
+      "tolerance": "Reset time tolerance",
+      "toleranceHelp": "Within this many minutes of the earliest reset (including scheduled credits), prefer accounts with lower load and a higher percentage of quota left. Set to 0 to disable balancing.",
+      "multipleWindows": "With multiple weighted windows, only the combined score applies. Your tolerance is saved but inactive.",
+      "invalidTolerance": "Enter a whole number from 0 to 1440"
     },
     "requestOptions": {
       "title": "Request settings",

@@ -413,15 +413,18 @@ pub(crate) fn quota_scheduling_signals(
             continue;
         }
         let window_reset_at = window.reset_at().map(SystemTime::from);
-        if let Some(used) = window
+        let used_percent = window
             .used_percent()
-            .filter(|used| used.is_finite() && (0.0..=100.0).contains(used))
+            .filter(|used| used.is_finite() && (0.0..=100.0).contains(used));
+        let window_rank = used_percent.map(|used| ((100.0 - used) * 100.0).round() as u64);
+        if let Some(used) = used_percent
+            && window.is_account_wide()
+            && window.window_seconds() == Some(86_400)
         {
-            if window.is_account_wide() && window.window_seconds() == Some(86_400) {
-                let percent = used.floor() as u8;
-                daily_used = Some(daily_used.unwrap_or(0).max(percent));
-            }
-            let rank = ((100.0 - used) * 100.0).round() as u64;
+            let percent = used.floor() as u8;
+            daily_used = Some(daily_used.unwrap_or(0).max(percent));
+        }
+        if let Some(rank) = window_rank {
             remaining_rank = Some(remaining_rank.map_or(rank, |current| current.min(rank)));
         }
         if let Some(reset) = window_reset_at.filter(|reset| *reset > now) {
@@ -436,6 +439,7 @@ pub(crate) fn quota_scheduling_signals(
                 reset_windows.push(AccountQuotaResetWindow {
                     period,
                     reset_at: reset,
+                    remaining_rank: window_rank,
                 });
             }
         }

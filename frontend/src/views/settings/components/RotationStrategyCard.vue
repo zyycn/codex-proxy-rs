@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { rotationOptions } from '../constants'
 
-import type { ResetWindowWeights, SmartSchedulingConfig } from '@/api'
+import type { QuotaResetConfig, SmartSchedulingConfig } from '@/api'
 import { ZCard, ZIconButton } from '@codex-proxy/ui'
 import { Settings2 } from '@lucide/vue'
 import { isEqual } from 'es-toolkit'
@@ -13,7 +13,7 @@ import SmartSchedulingModal from './SmartSchedulingModal.vue'
 const props = defineProps<{
   options: readonly RotationOption[]
   smartDefaults?: SmartSchedulingConfig
-  quotaResetDefaults?: ResetWindowWeights
+  quotaResetDefaults?: QuotaResetConfig
   disabled: boolean
 }>()
 
@@ -24,7 +24,7 @@ type RotationStrategy = RotationOption['value']
 
 const model = defineModel<RotationStrategy | ''>({ required: true })
 const smartScheduling = defineModel<SmartSchedulingConfig | undefined>('smartScheduling', { required: true })
-const quotaResetWindowWeights = defineModel<ResetWindowWeights | undefined>('quotaResetWindowWeights', { required: true })
+const quotaResetWindowWeights = defineModel<QuotaResetConfig | undefined>('quotaResetWindowWeights', { required: true })
 const settingsOpen = shallowRef<RotationStrategy>()
 const strategySettings = computed<Partial<Record<RotationStrategy, { label: string, ready: boolean, customized: boolean }>>>(() => ({
   smart: {

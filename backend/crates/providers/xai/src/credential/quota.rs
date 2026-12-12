@@ -669,9 +669,12 @@ fn quota_scheduling_signals(
             GrokQuotaPeriodKind::Other => None,
         };
         match (period, reset_at) {
-            (Some(period), Some(reset_at)) if billing.has_authoritative_quota() => {
-                signals.with_reset_windows(vec![AccountQuotaResetWindow { period, reset_at }])
-            }
+            (Some(period), Some(reset_at)) if billing.has_authoritative_quota() => signals
+                .with_reset_windows(vec![AccountQuotaResetWindow {
+                    period,
+                    reset_at,
+                    remaining_rank,
+                }]),
             _ => signals,
         }
     })
