@@ -110,17 +110,28 @@ fn model_price(model: &Value) -> Option<ExternalModelPrice> {
     } else {
         cost.get("context_over_200k").map(|tier| (200_000, tier))
     };
-    let mut has_audio_input_price = cost.get("input_audio").is_some();
+    let standard = rates(cost)?;
+    // 音频与文本同价时无需独立费率；无法解析的音频价仍不能视为同价
+    let distinct_audio_price = |cost: &Value, input: TokenPrice| {
+        cost.get("input_audio").is_some_and(|audio| {
+            audio
+                .as_number()
+                .and_then(|value| TokenPrice::try_from(value.to_string()).ok())
+                != Some(input)
+        })
+    };
+    let mut has_distinct_audio_input_price = distinct_audio_price(cost, standard.input);
     let long_context = if let Some((threshold, tier)) = long {
-        has_audio_input_price |= tier.get("input_audio").is_some();
-        Some((threshold, rates(tier)?))
+        let rates = rates(tier)?;
+        has_distinct_audio_input_price |= distinct_audio_price(tier, rates.input);
+        Some((threshold, rates))
     } else {
         None
     };
     Some(ExternalModelPrice {
-        standard: rates(cost)?,
+        standard,
         long_context,
-        has_audio_input_price,
+        has_distinct_audio_input_price,
     })
 }
 

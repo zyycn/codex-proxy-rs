@@ -537,7 +537,7 @@ impl gateway_admin::ports::pricing::PricingSource for StaticPricingSource {
             }))
             .expect("rates"),
             long_context: None,
-            has_audio_input_price: false,
+            has_distinct_audio_input_price: false,
         };
         Ok(std::collections::BTreeMap::from([(
             "openai".into(),
