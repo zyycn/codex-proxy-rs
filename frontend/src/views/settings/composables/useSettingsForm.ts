@@ -1,6 +1,6 @@
 import type { ProtectionDraft } from '../components/error-protection/policy'
 import type { rotationOptions } from '../constants'
-import type { AccountAffinity, CodexPrivacyPolicy, OpenAiRequestCountry, PromptRewriteRule, ProviderRequestProfiles, ResetWindowWeights, SmartSchedulingConfig } from '@/api'
+import type { AccountAffinity, CodexPrivacyPolicy, OpenAiRequestCountry, PromptRewriteRule, ProviderRequestProfiles, QuotaResetConfig, SmartSchedulingConfig } from '@/api'
 import { cloneDeep, isEqual } from 'es-toolkit'
 import { computed, reactive, ref, shallowRef } from 'vue'
 import { detectRequestLocation, getSettings, updateSettings } from '@/api'
@@ -27,12 +27,12 @@ export function useSettingsForm() {
   const error = shallowRef('')
   const mappings = ref<Array<{ requestedModel: string, upstreamModel: string }>>([])
   const smartSchedulingDefaults = shallowRef<SmartSchedulingConfig>()
-  const quotaResetWindowWeightsDefaults = shallowRef<ResetWindowWeights>()
+  const quotaResetWindowWeightsDefaults = shallowRef<QuotaResetConfig>()
   const form = reactive({
     configRevision: 0,
     antigravityBackgroundRefresh: true,
     smartScheduling: undefined as SmartSchedulingConfig | undefined,
-    quotaResetWindowWeights: undefined as ResetWindowWeights | undefined,
+    quotaResetWindowWeights: undefined as QuotaResetConfig | undefined,
     providerRequestProfiles: {} as ProviderRequestProfiles,
     codexPrivacyPolicy: { enabled: false, onError: 'skip_rule', rules: [] } as CodexPrivacyPolicy,
     openaiWebsocketPool: {

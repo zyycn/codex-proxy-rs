@@ -1747,14 +1747,14 @@ fn compiler_accepts_unlimited_default_account_concurrency() {
 
 #[test]
 fn compiled_plans_keep_their_scheduling_config_after_a_new_snapshot_is_built() {
-    use gateway_core::account::{ResetWindowWeights, SmartSchedulingConfig};
+    use gateway_core::account::{QuotaResetConfig, SmartSchedulingConfig};
     let configs = [
         SmartSchedulingConfig::default(),
         SmartSchedulingConfig::new([0.0, 2.0, 1.0, 0.5, 1.2, 2.3]).unwrap(),
     ];
     let windows = [
-        ResetWindowWeights::default(),
-        ResetWindowWeights::new([0.0, 1.5, 0.0]).unwrap(),
+        QuotaResetConfig::default(),
+        QuotaResetConfig::new([0.0, 1.5, 0.0], 30).unwrap(),
     ];
     let mut plans = Vec::new();
     for (index, config) in configs.into_iter().enumerate() {

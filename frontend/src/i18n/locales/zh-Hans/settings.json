@@ -226,7 +226,6 @@
       },
       "enterValueFromToUpToOne": "请输入 0～10 的数值，最多一位小数",
       "description": "调整账号选择偏好",
-      "about": "{label}说明",
       "zeroWeightHelp": "0 表示不参与评分",
       "weightsRequired": "至少一项系数需要大于 0"
     },
@@ -820,7 +819,11 @@
     },
     "resetPriority": {
       "description": "按所选窗口的重置时间和系数排序",
-      "windowHelp": "系数决定各窗口的相对占比，0 表示忽略该窗口，全部为 0 时按最近的有效重置时间排序"
+      "windowHelp": "系数决定各窗口的相对占比，0 表示忽略该窗口，全部为 0 时按最近的有效重置时间排序",
+      "tolerance": "重置时间容差",
+      "toleranceHelp": "从最早重置时间（含计划用卡）起算，容差内优先选负载低、剩余额度比例高的账号\n设为 0 不分流",
+      "multipleWindows": "多窗口加权时按综合分排序，容差会保留但不生效",
+      "invalidTolerance": "请输入 0 到 1440 之间的整数"
     },
     "requestOptions": {
       "title": "请求设置",

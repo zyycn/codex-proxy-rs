@@ -106,7 +106,7 @@ fn contract_type(mut item: Item, name: &str) -> Item {
     attrs.retain(|attr| attr.path().is_ident("serde"));
     attrs.insert(
         0,
-        if name == "ResetWindowWeights" {
+        if matches!(name, "ResetWindowWeights" | "QuotaResetConfig") {
             parse_quote!(#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)])
         } else if name == "SmartSchedulingConfig" {
             parse_quote!(#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)])
@@ -290,7 +290,11 @@ fn sdk_settings_contract_matches_host_declarations() {
         ),
         (
             "../gateway-core/src/account/scheduling.rs",
-            &["SmartSchedulingValues", "ResetWindowValues"][..],
+            &[
+                "SmartSchedulingValues",
+                "ResetWindowValues",
+                "QuotaResetValues",
+            ][..],
         ),
         (
             "../gateway-core/src/metering/pricing.rs",
@@ -361,6 +365,7 @@ fn sdk_settings_contract_matches_host_declarations() {
                 match *name {
                     "SmartSchedulingValues" => "SmartSchedulingConfig",
                     "ResetWindowValues" => "ResetWindowWeights",
+                    "QuotaResetValues" => "QuotaResetConfig",
                     _ => name,
                 },
             ));

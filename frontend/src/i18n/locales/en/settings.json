@@ -226,7 +226,6 @@
       },
       "enterValueFromToUpToOne": "Please enter a value from 0 to 10, up to one decimal place",
       "description": "Adjust account selection preferences",
-      "about": "About {label}",
       "zeroWeightHelp": "Set to 0 to exclude a factor from scoring",
       "weightsRequired": "At least one weight must be greater than 0"
     },
@@ -820,7 +819,11 @@
     },
     "resetPriority": {
       "description": "Rank by reset times and weights of the selected windows",
-      "windowHelp": "Weights control each window's relative influence; 0 ignores a window, and all zeros use the earliest valid reset time"
+      "windowHelp": "Set a window’s weight to 0 to ignore it\nSet all weights to 0 to use the earliest valid reset time",
+      "tolerance": "Reset time tolerance",
+      "toleranceHelp": "Within this many minutes of the earliest reset (including scheduled credits), prefer accounts with lower load and a higher percentage of quota left\nSet to 0 to disable balancing",
+      "multipleWindows": "With multiple weighted windows, the combined score applies and the saved tolerance is inactive",
+      "invalidTolerance": "Enter a whole number from 0 to 1440"
     },
     "requestOptions": {
       "title": "Request settings",

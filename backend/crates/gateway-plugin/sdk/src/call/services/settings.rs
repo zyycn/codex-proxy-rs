@@ -213,7 +213,7 @@ pub struct RuntimeSettings {
     pub session_affinity_ttl_hours: u32,
     pub responses_max_decompressed_body_bytes: u64,
     pub smart_scheduling: SmartSchedulingConfig,
-    pub quota_reset_window_weights: ResetWindowWeights,
+    pub quota_reset_window_weights: QuotaResetConfig,
     pub min_codex_desktop_version: Option<String>,
     pub min_codex_cli_version: Option<String>,
     pub usage_retention_days: u32,
@@ -259,7 +259,7 @@ pub struct ReplaceRuntimeSettings {
     pub session_affinity_ttl_hours: u32,
     pub responses_max_decompressed_body_bytes: u64,
     pub smart_scheduling: SmartSchedulingConfig,
-    pub quota_reset_window_weights: ResetWindowWeights,
+    pub quota_reset_window_weights: QuotaResetConfig,
     pub min_codex_desktop_version: Option<String>,
     pub min_codex_cli_version: Option<String>,
     pub usage_retention_days: u32,
@@ -331,6 +331,14 @@ pub struct ResetWindowWeights {
     pub five_hour: f64,
     pub weekly: f64,
     pub monthly: f64,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QuotaResetConfig {
+    pub five_hour: f64,
+    pub weekly: f64,
+    pub monthly: f64,
+    pub tolerance_minutes: u16,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

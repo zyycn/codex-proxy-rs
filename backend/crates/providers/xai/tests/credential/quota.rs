@@ -336,8 +336,11 @@ async fn billing_projects_only_recognized_periods_with_quota_evidence() {
         let mut signals = AccountQuotaSignals::new(Some(reset_at), used.map(|_| 7500))
             .with_daily_used_percent(daily_used);
         if let Some(period) = expected {
-            signals =
-                signals.with_reset_windows(vec![AccountQuotaResetWindow { period, reset_at }]);
+            signals = signals.with_reset_windows(vec![AccountQuotaResetWindow {
+                period,
+                reset_at,
+                remaining_rank: used.map(|_| 7500),
+            }]);
         }
         assert_eq!(
             service.scheduling_signals(&store.account(&id).unwrap()),

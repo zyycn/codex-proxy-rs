@@ -117,6 +117,13 @@ fn round_robin_attempt() -> AttemptContext {
 }
 
 fn attempt_with_rotation(strategy: RotationStrategy) -> AttemptContext {
+    attempt_with_policy(AccountSelectionPolicy::new(
+        strategy,
+        NonZeroU32::new(2).expect("concurrency"),
+    ))
+}
+
+fn attempt_with_policy(policy: AccountSelectionPolicy) -> AttemptContext {
     AttemptContext::new(
         RequestAttemptContext::new(
             ModelRequestId::new("req_codex_round_robin").expect("request id"),
@@ -124,7 +131,7 @@ fn attempt_with_rotation(strategy: RotationStrategy) -> AttemptContext {
         ),
         NonZeroU32::new(1).expect("attempt"),
         SystemTime::now() + Duration::from_secs(30),
-        AccountSelectionPolicy::new(strategy, NonZeroU32::new(2).expect("concurrency")),
+        policy,
         AccountAttemptContext::new(BTreeSet::new(), None, None)
             .with_account_scope(contract_account_scope()),
         None,
@@ -148,7 +155,12 @@ async fn quota_selection_uses_the_current_planned_credit_deadline() {
             "primary_window": {
                 "limit_window_seconds": 604800,
                 "reset_at": reset.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs(),
-                "used_percent": 50,
+                "used_percent": if id == "acct_first" {80} else {10},
+            },
+            "secondary_window": {
+                "limit_window_seconds": 18000,
+                "reset_at": (now + hour).duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs(),
+                "used_percent": if id == "acct_first" {10} else {99},
             }
         }});
         store
@@ -168,13 +180,26 @@ async fn quota_selection_uses_the_current_planned_credit_deadline() {
     }
     let selector = selector(&store, Arc::new(TestLeaseCoordinator::default()));
     let request_url = Url::parse("https://chatgpt.com/backend-api/codex/responses").unwrap();
-    for (deadline, expected) in [(now + hour, "acct_first"), (now - hour, "acct_second")] {
+    for (deadline, minutes, expected) in [
+        (now + hour, 0, "acct_first"),
+        (now - hour, 0, "acct_second"),
+        (now + hour, 30, "acct_first"),
+        (now + hour, 90, "acct_second"),
+    ] {
         store
             .planned_weekly_resets
             .lock()
             .unwrap()
             .insert(ProviderAccountId::new("acct_first").unwrap(), deadline);
-        let attempt = attempt_with_rotation(RotationStrategy::QuotaResetPriority);
+        let config =
+            gateway_core::account::QuotaResetConfig::new([0.0, 1.0, 0.0], minutes).unwrap();
+        let attempt = attempt_with_policy(
+            AccountSelectionPolicy::new(
+                RotationStrategy::QuotaResetPriority,
+                NonZeroU32::new(2).unwrap(),
+            )
+            .with_quota_reset_window_weights(config),
+        );
         let lease = selector
             .select(&SelectCodexCredential {
                 protocol: gateway_protocol::openai::OPENAI_PROTOCOL,
