@@ -1,7 +1,7 @@
 import type { Account } from '@/api'
 
 type AccountIdentity = Pick<Account, 'id' | 'email'>
-  & Partial<Pick<Account, 'accountId' | 'name' | 'authenticationKind'>>
+  & Partial<Pick<Account, 'accountId' | 'name'>>
 
 export function accountIdentityLabel(account: AccountIdentity): string {
   const name = account.name?.trim()

@@ -7,8 +7,8 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import AccountPlanBadge from '@/components/account-plan-badge/index.vue'
+import { accountIdentityLabel } from '@/utils/accountIdentity'
 import { stablePresetVisualToneClass } from '@/utils/color'
-import { accountIdentityLabel } from '../utils/accountIdentity'
 import AccountSecondaryText from './AccountSecondaryText.vue'
 
 type AccountIdentity = Pick<Account, 'id' | 'email' | 'planType' | 'planTypeDisplay'>

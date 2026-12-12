@@ -6,7 +6,7 @@ import { useI18n } from 'vue-i18n'
 import { getBudgetReferenceAccounts } from '@/api'
 import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
 import { useRequestState } from '@/composables/useRequestState'
-import { accountIdentityLabel } from '@/views/accounts/utils/accountIdentity'
+import { accountIdentityLabel } from '@/utils/accountIdentity'
 
 interface ReferenceAccountOption extends SelectOption {
   provider: string
