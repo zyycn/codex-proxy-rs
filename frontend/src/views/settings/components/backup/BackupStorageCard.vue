@@ -40,7 +40,7 @@ function updateStorage<Key extends keyof StorageForm>(key: Key, value: StorageFo
 </script>
 
 <template>
-  <ZCard :title="t('settings.backup.storage.s3StorageConfiguration')">
+  <ZCard :header="t('settings.backup.storage.s3StorageConfiguration')">
     <template #description>
       <I18nT keypath="settings.backup.storage.description" tag="span" scope="global" class="text-z-text-secondary">
         <template #service>

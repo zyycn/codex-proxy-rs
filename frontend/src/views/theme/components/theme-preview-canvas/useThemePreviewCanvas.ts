@@ -13,10 +13,9 @@ interface ThemePreviewCanvasOptions {
   boardHeight: number
 }
 
-const minimumScale = 0.25
+const minimumScale = 0.1
 const maximumScale = 1.5
 const zoomStep = 0.1
-const scaleGrid = 0.05
 const viewportPadding = 48
 
 export function useThemePreviewCanvas(options: ThemePreviewCanvasOptions) {
@@ -34,7 +33,7 @@ export function useThemePreviewCanvas(options: ThemePreviewCanvasOptions) {
 
   function clampScale(value: number) {
     const clamped = Math.min(maximumScale, Math.max(minimumScale, value))
-    return Math.round(Math.round(clamped / scaleGrid) * scaleGrid * 100) / 100
+    return Math.round(clamped * 100) / 100
   }
 
   function applyPosition() {
@@ -93,13 +92,17 @@ export function useThemePreviewCanvas(options: ThemePreviewCanvasOptions) {
       return
 
     const rect = viewport.getBoundingClientRect()
-    const availableWidth = Math.max(0, rect.width - viewportPadding * 2)
+    if (!rect.width || !rect.height)
+      return
+
+    const horizontalPadding = Math.min(viewportPadding, rect.width * 0.04)
+    const availableWidth = rect.width - horizontalPadding * 2
     const availableHeight = Math.max(0, rect.height - viewportPadding * 2)
     const rawScale = Math.min(
       availableWidth / options.boardWidth,
       availableHeight / options.boardHeight,
     )
-    const nextScale = clampScale(Math.floor(rawScale / scaleGrid) * scaleGrid)
+    const nextScale = clampScale(Math.floor(rawScale * 100) / 100)
 
     scale.value = nextScale
     x.value = Math.round((rect.width - options.boardWidth * nextScale) / 2)

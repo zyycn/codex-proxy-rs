@@ -240,7 +240,7 @@ Provider 执行按 continuation、stream、failure、observation 和 worker 等�
 
 ### 3.4 前端模块职责
 
-`frontend/src` 持有应用状态和业务交互，基础组件与主题算法由 `@codex-proxy/ui` 提供，组件目录与合同见 [UI 组件架构](https://github.com/zyycn/codex-proxy-ui/blob/main/playground/guide/architecture.md)：
+`frontend/src` 持有应用状态和业务交互，基础组件与主题算法由 `@codex-proxy/ui` 提供，组件目录与合同见 [UI 组件架构](https://github.com/zyycn/codex-proxy-ui/blob/main/docs/architecture.md)：
 
 | 入口 | 职责 |
 | --- | --- |

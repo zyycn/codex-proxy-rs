@@ -153,7 +153,7 @@ function diagnosticNameDisplay(item: Diagnostics['items'][number]) {
 <template>
   <ZCard
     as="article"
-    :title="t('usage.diagnostics.title')"
+    :header="t('usage.diagnostics.title')"
     :description="t('usage.diagnostics.groupBy', { resultDimensionLabel })"
     class="max-h-105 min-w-0 w-full xl:h-full"
   >

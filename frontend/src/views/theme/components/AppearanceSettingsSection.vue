@@ -25,6 +25,8 @@ const {
   component,
   query,
   resolvedPreview,
+  defaultSeed,
+  defaultTokens,
   previewStyle,
   modificationCount,
   dirty,
@@ -64,6 +66,7 @@ function saveTheme(event: MouseEvent) {
     return
   }
   ZNotification.success({
+    position: 'bottom-right',
     message: t('appearance.settings.themeSavedAndApplied'),
   })
 }
@@ -118,11 +121,11 @@ function saveTheme(event: MouseEvent) {
     </ZPageHeader>
 
     <section
-      class="theme-workbench isolate mt-5 overflow-hidden xl:flex xl:min-h-0 xl:flex-1 xl:flex-col"
+      class="theme-workbench isolate mt-5 xl:flex xl:min-h-0 xl:flex-1 xl:flex-col"
       :aria-label="t('appearance.settings.themeEditor')"
     >
       <div
-        class="theme-workbench-body grid min-h-180 gap-3 xl:min-h-0 xl:flex-1 xl:overflow-hidden xl:grid-cols-[370px_minmax(0,1fr)]"
+        class="theme-workbench-body grid min-h-180 gap-3 xl:min-h-0 xl:flex-1 xl:grid-cols-[370px_minmax(0,1fr)]"
       >
         <ZCard
           as="aside"
@@ -154,6 +157,7 @@ function saveTheme(event: MouseEvent) {
                 v-if="scope === 'global'"
                 v-model:category="globalCategory"
                 :draft="draft"
+                :defaults="defaultSeed"
                 :resolved="resolvedPreview"
                 :query="query"
                 @mode="setMode"
@@ -168,7 +172,7 @@ function saveTheme(event: MouseEvent) {
               <ThemeComponentTokenPanel
                 v-else
                 v-model="component"
-                :draft="draft"
+                :defaults="defaultTokens"
                 :resolved="resolvedPreview"
                 :query="query"
                 @change="setTokenOverride"
@@ -180,7 +184,7 @@ function saveTheme(event: MouseEvent) {
           </ZScrollbar>
         </ZCard>
 
-        <div class="min-h-0 md:block" :class="mobilePreviewOpen ? 'block' : 'hidden'">
+        <div class="min-h-0 md:block md:max-xl:min-h-180" :class="mobilePreviewOpen ? 'block' : 'hidden'">
           <ThemeEditorPreview v-model="preview" class="h-full" :theme="previewTheme" :style="previewStyle" />
         </div>
       </div>

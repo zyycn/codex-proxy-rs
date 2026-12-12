@@ -2,10 +2,8 @@
 import type { Theme, ThemeComponentOverrides, ThemeTokenName } from '@codex-proxy/ui/theme'
 
 import type { Component } from 'vue'
-import type {
-  ThemeEditorComponent,
-  ThemeEditorDraft,
-} from '../composables/useThemeEditor'
+import type { ThemeEditorComponent } from '../composables/useThemeEditor'
+import { supportsThemeTokenAlpha } from '@codex-proxy/ui/theme'
 import {
   AppWindow,
   Compass,
@@ -24,7 +22,7 @@ import ThemeNumberTokenField from './ThemeNumberTokenField.vue'
 import ThemeTextTokenField from './ThemeTextTokenField.vue'
 
 const props = defineProps<{
-  draft: ThemeEditorDraft
+  defaults: Theme['tokens']
   resolved: Theme
   query: string
 }>()
@@ -32,7 +30,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   change: [name: ThemeTokenName, value: string]
   reset: [name: ThemeTokenName]
-  componentNumber: [key: keyof ThemeComponentOverrides, value: number]
+  componentNumber: [key: keyof ThemeComponentOverrides, value: number, name: ThemeTokenName]
   resetComponentNumber: [key: keyof ThemeComponentOverrides]
 }>()
 
@@ -45,15 +43,17 @@ interface ComponentOption {
   icon: Component
 }
 
-interface EditableToken {
+interface TokenField {
   name: ThemeTokenName
   label: string
-  kind: 'color' | 'shadow' | 'number'
   description: string
-  componentKey?: keyof ThemeComponentOverrides
-  min?: number
-  max?: number
 }
+
+type EditableToken = TokenField & (
+  | { kind: 'color' }
+  | { kind: 'shadow' }
+  | { kind: 'number', componentKey: keyof ThemeComponentOverrides, min: number, max: number }
+)
 
 const component = defineModel<ThemeEditorComponent>({ required: true })
 
@@ -96,141 +96,79 @@ const components = computed<readonly ComponentOption[]>(() => ([
   },
 ]))
 
+function color(name: ThemeTokenName, label: string, description: string): EditableToken {
+  return {
+    name,
+    label,
+    description,
+    kind: 'color',
+  }
+}
+
+function shadow(name: ThemeTokenName, label: string, description: string): EditableToken {
+  return {
+    name,
+    label,
+    description,
+    kind: 'shadow',
+  }
+}
+
+function radius(name: ThemeTokenName, label: string, componentKey: keyof ThemeComponentOverrides, description: string = componentKey): EditableToken {
+  return {
+    name,
+    label,
+    description,
+    kind: 'number',
+    componentKey,
+    min: 0,
+    max: 32,
+  }
+}
+
 const tokenCatalog = computed<Record<ThemeEditorComponent, readonly EditableToken[]>>(() => ({
   action: [
-    {
-      name: 'button-primary-color',
-      label: t('appearance.componentTokens.mainButtonText'),
-      kind: 'color',
-      description: 'primaryColor',
-    },
-    {
-      name: 'button-primary-bg',
-      label: t('appearance.componentTokens.mainButtonBackground'),
-      kind: 'color',
-      description: 'primaryBg',
-    },
-    {
-      name: 'button-primary-hover-bg',
-      label: t('appearance.componentTokens.mainButtonHover'),
-      kind: 'color',
-      description: 'primaryHoverBg',
-    },
-    {
-      name: 'button-primary-active-bg',
-      label: t('appearance.componentTokens.mainButtonActive'),
-      kind: 'color',
-      description: 'primaryActiveBg',
-    },
-    {
-      name: 'button-secondary-bg',
-      label: t('appearance.componentTokens.secondaryButtonBackground'),
-      kind: 'color',
-      description: 'secondaryBg',
-    },
-    {
-      name: 'button-secondary-hover-bg',
-      label: t('appearance.componentTokens.secondaryButtonHover'),
-      kind: 'color',
-      description: 'secondaryHoverBg',
-    },
-    {
-      name: 'button-secondary-active-bg',
-      label: t('appearance.componentTokens.secondaryButtonActive'),
-      kind: 'color',
-      description: 'secondaryActiveBg',
-    },
-    {
-      name: 'icon-button-secondary-bg',
-      label: t('appearance.componentTokens.secondaryIconButtonBackground'),
-      kind: 'color',
-      description: 'secondaryBg',
-    },
-    {
-      name: 'icon-button-secondary-hover-bg',
-      label: t('appearance.componentTokens.secondaryIconButtonHover'),
-      kind: 'color',
-      description: 'secondaryHoverBg',
-    },
-    {
-      name: 'icon-button-secondary-active-bg',
-      label: t('appearance.componentTokens.secondaryIconButtonActive'),
-      kind: 'color',
-      description: 'secondaryActiveBg',
-    },
+    color('button-primary-color', t('appearance.componentTokens.mainButtonText'), 'primaryColor'),
+    color('button-primary-bg', t('appearance.componentTokens.mainButtonBackground'), 'primaryBg'),
+    color('button-primary-hover-bg', t('appearance.componentTokens.mainButtonHover'), 'primaryHoverBg'),
+    color('button-primary-active-bg', t('appearance.componentTokens.mainButtonActive'), 'primaryActiveBg'),
+    color('button-secondary-bg', t('appearance.componentTokens.secondaryButtonBackground'), 'secondaryBg'),
+    color('button-secondary-hover-bg', t('appearance.componentTokens.secondaryButtonHover'), 'secondaryHoverBg'),
+    color('button-secondary-active-bg', t('appearance.componentTokens.secondaryButtonActive'), 'secondaryActiveBg'),
+    color('icon-button-secondary-bg', t('appearance.componentTokens.secondaryIconButtonBackground'), 'secondaryBg'),
+    color('icon-button-secondary-hover-bg', t('appearance.componentTokens.secondaryIconButtonHover'), 'secondaryHoverBg'),
+    color('icon-button-secondary-active-bg', t('appearance.componentTokens.secondaryIconButtonActive'), 'secondaryActiveBg'),
+    shadow('button-shadow', t('appearance.componentTokens.solidButtonShadow'), 'solidButtonShadow'),
+    shadow('button-active-shadow', t('appearance.componentTokens.solidButtonActiveShadow'), 'solidButtonActiveShadow'),
   ],
   form: [
-    {
-      name: 'input-bg',
-      label: t('appearance.componentTokens.inputBoxBackground'),
-      kind: 'color',
-      description: 'controlBg',
-    },
-    {
-      name: 'input-hover-bg',
-      label: t('appearance.componentTokens.inputBoxHover'),
-      kind: 'color',
-      description: 'hoverBg',
-    },
-    {
-      name: 'input-active-bg',
-      label: t('appearance.componentTokens.inputBoxActive'),
-      kind: 'color',
-      description: 'activeBg',
-    },
-    {
-      name: 'input-shadow',
-      label: t('appearance.componentTokens.inputBoxShadow'),
-      kind: 'shadow',
-      description: 'shadow',
-    },
-    {
-      name: 'input-hover-shadow',
-      label: t('appearance.componentTokens.inputBoxHoverShadow'),
-      kind: 'shadow',
-      description: 'hoverShadow',
-    },
-    {
-      name: 'input-active-shadow',
-      label: t('appearance.componentTokens.inputBoxFocusOuterCircle'),
-      kind: 'shadow',
-      description: 'activeShadow',
-    },
+    color('switch-unchecked-bg', t('appearance.componentTokens.switchUncheckedBg'), 'switchUncheckedBg'),
+    color('input-tag-bg', t('appearance.componentTokens.inputTagBg'), 'inputTagBg'),
+    color('input-bg', t('appearance.componentTokens.inputBoxBackground'), 'controlBg'),
+    color('input-hover-bg', t('appearance.componentTokens.inputBoxHover'), 'hoverBg'),
+    color('input-active-bg', t('appearance.componentTokens.inputBoxActive'), 'activeBg'),
+    shadow('input-shadow', t('appearance.componentTokens.inputBoxShadow'), 'shadow'),
+    shadow('input-hover-shadow', t('appearance.componentTokens.inputBoxHoverShadow'), 'hoverShadow'),
+    shadow('input-active-shadow', t('appearance.componentTokens.inputBoxFocusOuterCircle'), 'activeShadow'),
+    color('input-error-active-bg', t('appearance.componentTokens.inputErrorActiveBg'), 'inputErrorActiveBg'),
+    shadow('input-error-active-shadow', t('appearance.componentTokens.inputErrorActiveShadow'), 'inputErrorActiveShadow'),
+    color('segmented-track-bg', t('appearance.componentTokens.segmentedTrackBg'), 'segmentedTrackBg'),
+    color('segmented-selected-bg', t('appearance.componentTokens.segmentedSelectedBg'), 'segmentedSelectedBg'),
+    shadow('segmented-selected-shadow', t('appearance.componentTokens.segmentedSelectedShadow'), 'segmentedSelectedShadow'),
+    color('option-card-bg', t('appearance.componentTokens.optionCardBg'), 'optionCardBg'),
+    color('option-card-hover-bg', t('appearance.componentTokens.optionCardHoverBg'), 'optionCardHoverBg'),
+    color('option-card-selected-bg', t('appearance.componentTokens.optionCardSelectedBg'), 'optionCardSelectedBg'),
   ],
   surface: [
-    {
-      name: 'card-bg',
-      label: t('appearance.componentTokens.cardBackground'),
-      kind: 'color',
-      description: 'colorBgContainer',
-    },
-    {
-      name: 'modal-bg',
-      label: t('appearance.componentTokens.popUpBackground'),
-      kind: 'color',
-      description: 'contentBg',
-    },
-    {
-      name: 'popover-header-bg',
-      label: t('appearance.componentTokens.floatingTitleBackground'),
-      kind: 'color',
-      description: 'headerBg',
-    },
-    {
-      name: 'card-border-radius',
-      label: t('appearance.componentTokens.cardRoundedCorners'),
-      kind: 'number',
-      description: 'borderRadius',
-      componentKey: 'cardBorderRadius',
-      min: 0,
-      max: 32,
-    },
-    {
-      name: 'card-shadow',
-      label: t('appearance.componentTokens.cardShadow'),
-      kind: 'shadow',
-      description: 'cardShadow',
-    },
+    color('card-bg', t('appearance.componentTokens.cardBackground'), 'colorBgContainer'),
+    radius('card-border-radius', t('appearance.componentTokens.cardRoundedCorners'), 'cardBorderRadius', 'borderRadius'),
+    shadow('card-shadow', t('appearance.componentTokens.cardShadow'), 'cardShadow'),
+    color('modal-bg', t('appearance.componentTokens.popUpBackground'), 'contentBg'),
+    radius('modal-border-radius', t('appearance.componentTokens.modalBorderRadius'), 'modalBorderRadius'),
+    shadow('modal-shadow', t('appearance.componentTokens.modalShadow'), 'modalShadow'),
+    color('popover-header-bg', t('appearance.componentTokens.floatingTitleBackground'), 'headerBg'),
+    shadow('popover-shadow', t('appearance.componentTokens.popoverShadow'), 'popoverShadow'),
+    radius('notification-border-radius', t('appearance.componentTokens.notificationBorderRadius'), 'notificationBorderRadius'),
   ],
   data: [
     {
@@ -242,82 +180,28 @@ const tokenCatalog = computed<Record<ThemeEditorComponent, readonly EditableToke
       min: 44,
       max: 84,
     },
-    {
-      name: 'table-header-bg',
-      label: t('appearance.componentTokens.headerBackground'),
-      kind: 'color',
-      description: 'headerBg',
-    },
-    {
-      name: 'table-row-bg',
-      label: t('appearance.componentTokens.lineBackground'),
-      kind: 'color',
-      description: 'rowBg',
-    },
-    {
-      name: 'table-row-stripe-bg',
-      label: t('appearance.componentTokens.zebraPatternBackground'),
-      kind: 'color',
-      description: 'rowStripeBg',
-    },
-    {
-      name: 'table-row-hover-bg',
-      label: t('appearance.componentTokens.rowHover'),
-      kind: 'color',
-      description: 'rowHoverBg',
-    },
-    {
-      name: 'table-row-selected-bg',
-      label: t('appearance.componentTokens.selectedRowBackground'),
-      kind: 'color',
-      description: 'rowSelectedBg',
-    },
-    {
-      name: 'table-row-selected-hover-bg',
-      label: t('appearance.componentTokens.selectRowHover'),
-      kind: 'color',
-      description: 'rowSelectedHoverBg',
-    },
-    {
-      name: 'progress-remaining-color',
-      label: t('appearance.componentTokens.progressTrack'),
-      kind: 'color',
-      description: 'progressRemainingColor',
-    },
+    color('table-header-bg', t('appearance.componentTokens.headerBackground'), 'headerBg'),
+    color('table-row-bg', t('appearance.componentTokens.lineBackground'), 'rowBg'),
+    color('table-row-stripe-bg', t('appearance.componentTokens.zebraPatternBackground'), 'rowStripeBg'),
+    color('table-row-hover-bg', t('appearance.componentTokens.rowHover'), 'rowHoverBg'),
+    color('table-row-selected-bg', t('appearance.componentTokens.selectedRowBackground'), 'rowSelectedBg'),
+    color('table-row-selected-hover-bg', t('appearance.componentTokens.selectRowHover'), 'rowSelectedHoverBg'),
+    color('progress-remaining-color', t('appearance.componentTokens.progressTrack'), 'progressRemainingColor'),
+    color('pagination-active-bg', t('appearance.componentTokens.paginationActiveBg'), 'paginationActiveBg'),
+    color('pagination-active-color', t('appearance.componentTokens.paginationActiveColor'), 'paginationActiveColor'),
   ],
   navigation: [
-    {
-      name: 'menu-item-selected-bg',
-      label: t('appearance.componentTokens.menuSelectionBackground'),
-      kind: 'color',
-      description: 'itemSelectedBg',
-    },
+    color('menu-item-hover-bg', t('appearance.componentTokens.menuItemHoverBg'), 'menuItemHoverBg'),
+    color('menu-item-selected-bg', t('appearance.componentTokens.menuSelectionBackground'), 'itemSelectedBg'),
+    shadow('menu-item-selected-shadow', t('appearance.componentTokens.menuItemSelectedShadow'), 'menuItemSelectedShadow'),
   ],
   layout: [
-    {
-      name: 'layout-sider-bg',
-      label: t('appearance.componentTokens.sidebarBackground'),
-      kind: 'color',
-      description: 'siderBg',
-    },
-    {
-      name: 'layout-sider-shadow',
-      label: t('appearance.componentTokens.sidebarShadow'),
-      kind: 'shadow',
-      description: 'siderShadow',
-    },
-    {
-      name: 'scrollbar-thumb-bg',
-      label: t('appearance.componentTokens.scrollBarSlider'),
-      kind: 'color',
-      description: 'scrollbarThumbBg',
-    },
-    {
-      name: 'scrollbar-thumb-hover-bg',
-      label: t('appearance.componentTokens.scrollBarHover'),
-      kind: 'color',
-      description: 'scrollbarThumbHoverBg',
-    },
+    color('brand-mark-bg', t('appearance.componentTokens.brandMarkBg'), 'brandMarkBg'),
+    color('layout-sider-bg', t('appearance.componentTokens.sidebarBackground'), 'siderBg'),
+    radius('layout-sider-border-radius', t('appearance.componentTokens.layoutSiderBorderRadius'), 'layoutSiderBorderRadius'),
+    shadow('layout-sider-shadow', t('appearance.componentTokens.sidebarShadow'), 'siderShadow'),
+    color('scrollbar-thumb-bg', t('appearance.componentTokens.scrollBarSlider'), 'scrollbarThumbBg'),
+    color('scrollbar-thumb-hover-bg', t('appearance.componentTokens.scrollBarHover'), 'scrollbarThumbHoverBg'),
   ],
 }))
 
@@ -330,13 +214,7 @@ const visibleTokens = computed(() => tokenCatalog.value[component.value].filter(
 }))
 
 function overridden(name: ThemeTokenName) {
-  return Object.hasOwn(props.draft.customization.tokenOverrides ?? {}, name)
-}
-
-function componentOverridden(key: keyof ThemeComponentOverrides | undefined) {
-  return key
-    ? Object.hasOwn(props.draft.customization.component ?? {}, key)
-    : false
+  return props.resolved.tokens[name] !== props.defaults[name]
 }
 
 function numericTokenValue(name: ThemeTokenName) {
@@ -359,12 +237,12 @@ function numericTokenValue(name: ThemeTokenName) {
           :key="option.id"
           type="button"
           role="option"
-          class="flex min-h-14 items-center gap-2.5 rounded-z-lg bg-z-fill-quaternary px-3 text-left outline-none transition-[background-color,box-shadow] duration-150 hover:bg-z-bg-text-hover focus-visible:ring-2 focus-visible:ring-z-control-outline"
-          :class="component === option.id ? 'bg-z-control-item-bg-active shadow-z-tertiary' : undefined"
+          class="flex min-h-14 items-center gap-2.5 rounded-z-lg px-3 text-left outline-none transition-[background-color,box-shadow] duration-150 motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-z-control-outline"
+          :class="component === option.id ? 'bg-z-option-card-selected shadow-z-tertiary' : 'bg-z-option-card hover:bg-z-option-card-hover'"
           :aria-selected="component === option.id"
           @click="component = option.id"
         >
-          <component :is="option.icon" class="size-4 shrink-0" :class="component === option.id ? 'text-z-primary-text' : 'text-z-text-tertiary'" />
+          <component :is="option.icon" class="size-4 shrink-0" :class="component === option.id ? 'text-z-primary-on-container' : 'text-z-text-tertiary'" />
           <span class="min-w-0">
             <strong class="block truncate text-z-xs font-bold text-z-text">{{ option.label }}</strong>
             <span class="mt-0.5 block text-[9px] font-emphasis text-z-text-quaternary">{{ option.description }}</span>
@@ -377,6 +255,7 @@ function numericTokenValue(name: ThemeTokenName) {
       <template v-for="token in visibleTokens" :key="token.name">
         <ThemeColorTokenField
           v-if="token.kind === 'color'"
+          :show-alpha="supportsThemeTokenAlpha(token.name)"
           :label="token.label"
           :token="token.description"
           :value="resolved.tokens[token.name]"
@@ -394,14 +273,14 @@ function numericTokenValue(name: ThemeTokenName) {
           @reset="emit('reset', token.name)"
         />
         <ThemeNumberTokenField
-          v-else-if="token.componentKey"
+          v-else
           :label="token.label"
           :token="token.description"
           :value="numericTokenValue(token.name)"
-          :min="token.min ?? 0"
-          :max="token.max ?? 100"
-          :overridden="componentOverridden(token.componentKey)"
-          @change="emit('componentNumber', token.componentKey, $event)"
+          :min="token.min"
+          :max="token.max"
+          :overridden="overridden(token.name)"
+          @change="emit('componentNumber', token.componentKey, $event, token.name)"
           @reset="emit('resetComponentNumber', token.componentKey)"
         />
       </template>

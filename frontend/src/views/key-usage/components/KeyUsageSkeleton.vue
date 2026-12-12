@@ -46,7 +46,7 @@ const metrics = computed(() => ([
   </section>
 
   <div class="grid min-w-0 gap-5 xl:grid-cols-[minmax(0,1.4fr)_minmax(400px,1fr)]">
-    <ZCard :title="t('usage.page.usageTrends')" aria-busy="true">
+    <ZCard :header="t('usage.page.usageTrends')" aria-busy="true">
       <div class="flex h-71.25 flex-col" aria-hidden="true">
         <div class="flex h-12 shrink-0 flex-wrap content-start justify-end gap-3">
           <ZSkeleton v-for="item in 6" :key="item" shape="text" class="h-2 w-10" />
@@ -62,7 +62,7 @@ const metrics = computed(() => ([
         </div>
       </div>
     </ZCard>
-    <ZCard :title="t('usage.budget.quotaOverview')" aria-busy="true">
+    <ZCard :header="t('usage.budget.quotaOverview')" aria-busy="true">
       <div class="flex flex-1 flex-col justify-between gap-6" aria-hidden="true">
         <div class="grid flex-1 gap-6 sm:grid-cols-2">
           <div v-for="label in [t('usage.budget.todaySQuota'), t('usage.budget.weeklyQuota')]" :key="label" class="flex min-w-0 flex-col justify-between gap-4">
@@ -92,7 +92,7 @@ const metrics = computed(() => ([
     </ZCard>
   </div>
 
-  <ZCard :title="t('usage.page.requestHealthTimeline')" :description="t('usage.health.point.validRequestAvailability')" aria-busy="true">
+  <ZCard :header="t('usage.page.requestHealthTimeline')" :description="t('usage.health.point.validRequestAvailability')" aria-busy="true">
     <template #actions>
       <ZSkeleton shape="text" class="h-3.5 w-56 max-w-full" aria-hidden="true" />
     </template>

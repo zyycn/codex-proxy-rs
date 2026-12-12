@@ -306,6 +306,7 @@ export const useThemeStore = defineStore(
       themeCustomization,
       themeRevision,
       themeTransitioning,
+      preferredDark,
       effectiveTheme,
       initializeTheme,
       setThemeMode,

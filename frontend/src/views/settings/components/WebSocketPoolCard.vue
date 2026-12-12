@@ -51,7 +51,7 @@ function update(key: keyof OpenAiWebSocketPoolSettings, value: string) {
 </script>
 
 <template>
-  <ZCard class="@container" :title="t('settings.websocketPool.title')" :description="t('settings.websocketPool.description')">
+  <ZCard class="@container" :header="t('settings.websocketPool.title')" :description="t('settings.websocketPool.description')">
     <div class="grid min-w-0 gap-4.5 @md:grid-cols-2 @4xl:grid-cols-5">
       <ZFormItem v-for="field in fields" :key="field.key" :prop="`openaiWebsocketPool.${field.key}`" :label="field.label">
         <template #label-extra>

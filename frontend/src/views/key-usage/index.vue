@@ -39,7 +39,7 @@ const { showConfig, configKey, configuring, openConfig, copyConfig } = useKeyCon
           <KeyUsageSummary :summary="overview.summary" />
           <div class="grid min-w-0 gap-5 xl:grid-cols-[minmax(0,1.4fr)_minmax(400px,1fr)]">
             <KeyUsageTrend class="min-w-0" :points="overview.trend" />
-            <ZCard :title="t('usage.budget.quotaOverview')">
+            <ZCard :header="t('usage.budget.quotaOverview')">
               <KeyUsageBudget :budget="overview.key" />
             </ZCard>
           </div>

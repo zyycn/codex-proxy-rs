@@ -231,7 +231,7 @@ function formatThroughput(value: number | null) {
 <template>
   <ZCard
     as="article"
-    :title="t('usage.performance.title')"
+    :header="t('usage.performance.title')"
     :description="t('usage.performance.description')"
     class="min-h-90 xl:h-full"
   >

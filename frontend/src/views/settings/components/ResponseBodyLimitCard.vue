@@ -10,7 +10,7 @@ const model = defineModel<string>({ required: true })
 </script>
 
 <template>
-  <ZCard :title="t('settings.responseLimit.requestBodyLimit')" :description="t('settings.responseLimit.description')">
+  <ZCard :header="t('settings.responseLimit.requestBodyLimit')" :description="t('settings.responseLimit.description')">
     <div class="grid min-w-0 gap-4.5">
       <ZFormItem :show-message="Boolean(model.trim())" prop="responsesMaxDecompressedBodyMiB" :label="t('settings.responseLimit.maximumSize')" :description="t('settings.responseLimit.sizeHelp')">
         <ZInput v-model="model" :aria-label="t('settings.responseLimit.maxSizeLabel')" type="number" v-bind="settingsLimits.responsesMaxDecompressedBodyMiB" step="1">

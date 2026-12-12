@@ -13,7 +13,7 @@ const accountQueueTimeoutSeconds = defineModel<string>('accountQueueTimeoutSecon
 </script>
 
 <template>
-  <ZCard :title="t('settings.concurrency.title')" :description="t('settings.concurrency.description')" class="@container">
+  <ZCard :header="t('settings.concurrency.title')" :description="t('settings.concurrency.description')" class="@container">
     <div class="grid min-w-0 gap-4.5 @md:grid-cols-2 @md:items-end @5xl:grid-cols-5">
       <ZFormItem
         class="col-span-full @5xl:col-span-1"

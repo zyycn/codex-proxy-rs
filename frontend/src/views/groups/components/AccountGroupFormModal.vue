@@ -103,7 +103,8 @@ const description = computed(() => props.group
           v-model="form.color"
           class="sm:pl-0"
           :aria-label="t('groups.editor.selectGroupColor')"
-          :presets="ACCOUNT_GROUP_COLOR_PRESETS"
+          :predefine="ACCOUNT_GROUP_COLOR_PRESETS"
+          show-alpha
           :disabled="saving"
         />
       </ZFormItem>

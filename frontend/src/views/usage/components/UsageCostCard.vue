@@ -189,7 +189,7 @@ function formatTooltip(params: unknown) {
 <template>
   <ZCard
     as="article"
-    :title="t('usage.cost.costEfficiency')"
+    :header="t('usage.cost.costEfficiency')"
     :description="t('usage.cost.description')"
     class="@container/cost min-h-90 xl:h-full"
   >

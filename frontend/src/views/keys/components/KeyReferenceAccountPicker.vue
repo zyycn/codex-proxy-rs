@@ -111,7 +111,7 @@ function loadMore(direction: string) {
   <ZSelect
     :model-value="accountId" :options="options" filterable remote :remote-method="searchAccounts" :disabled="disabled"
     :loading="pending || (loading && !items.length)" :aria-label="t('keys.alignment.account')" :placeholder="t('keys.alignment.select')"
-    :empty-text="t('keys.alignment.noAccounts')" :no-match-text="t('keys.alignment.noAccounts')"
+    :no-data-text="t('keys.alignment.noAccounts')" :no-match-text="t('keys.alignment.noAccounts')"
     @update:model-value="choose" @visible-change="visibility" @query-change="filter" @end-reached="loadMore"
   >
     <template #option="{ option }">

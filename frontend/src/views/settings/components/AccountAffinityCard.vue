@@ -31,7 +31,7 @@ const affinityOptions = computed(() => ([
 </script>
 
 <template>
-  <ZCard :title="t('settings.affinity.title')" :description="t('settings.affinity.description')" class="@container">
+  <ZCard :header="t('settings.affinity.title')" :description="t('settings.affinity.description')" class="@container">
     <div class="grid min-w-0 gap-4.5 @md:grid-cols-2 @md:items-end">
       <ZFormItem :show-message="false" prop="accountAffinity" :label="t('settings.affinity.mode')" :description="t('settings.affinity.policyHelp')">
         <template #label-extra>

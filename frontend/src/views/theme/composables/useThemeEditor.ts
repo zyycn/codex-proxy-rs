@@ -5,7 +5,6 @@ import type {
   ThemeCustomization,
   ThemeMode,
   ThemePresetId,
-  ThemeScheme,
   ThemeSeedColors,
   ThemeSeedDimensions,
   ThemeSeedOverrides,
@@ -15,6 +14,7 @@ import type {
 import { normalizeHexColor } from '@codex-proxy/ui'
 import {
   createTheme,
+  createThemeSeedTokens,
   createThemeVars,
   defaultThemeColorId,
   defaultThemeMode,
@@ -24,9 +24,11 @@ import {
   isThemeMode,
   isThemePresetId,
   normalizeThemeCustomization,
-  resolveThemeProfile,
+  resolveThemeScheme,
+  themeProfiles,
 } from '@codex-proxy/ui/theme'
 
+import { omitBy } from 'es-toolkit'
 import { storeToRefs } from 'pinia'
 import { computed, ref, shallowRef, watch } from 'vue'
 import { useThemeStore } from '@/stores/modules/theme'
@@ -60,7 +62,7 @@ export function useThemeEditor() {
     themeColor,
     customThemeColor,
     themeCustomization,
-    effectiveTheme,
+    preferredDark,
   } = storeToRefs(themeStore)
 
   const saved = ref(createStoreDraft())
@@ -68,17 +70,35 @@ export function useThemeEditor() {
   const scope = shallowRef<ThemeEditorScope>('global')
   const globalCategory = shallowRef<ThemeEditorGlobalCategory>('color')
   const preview = shallowRef<ThemeEditorPreview>('page')
-  const previewTheme = shallowRef<ThemeScheme>(effectiveTheme.value)
+  const previewTheme = computed(() => resolveThemeScheme(draft.value.mode, preferredDark.value))
   const component = shallowRef<ThemeEditorComponent>('action')
   const query = shallowRef('')
 
-  const resolvedPreview = computed(() => createTheme({
+  const themeOptions = computed(() => ({
     scheme: previewTheme.value,
     preset: draft.value.preset,
     colorId: draft.value.color,
     primaryColor: draft.value.customColor,
+  }))
+  const resolvedPreview = computed(() => createTheme({
+    ...themeOptions.value,
     customization: draft.value.customization,
   }))
+
+  // 单项恢复保留当前预设的尺寸，组件样式继续跟随用户设置的全局颜色和阴影强度。
+  const profile = computed<ThemeCustomization>(() =>
+    draft.value.color === 'custom'
+      ? {}
+      : themeProfiles[draft.value.color].customization,
+  )
+  const defaultSeed = computed(() => createThemeSeedTokens({
+    ...themeOptions.value,
+    customization: profile.value,
+  }))
+  const defaultTokens = computed(() => createTheme({
+    ...themeOptions.value,
+    customization: { seed: draft.value.customization.seed, component: profile.value.component },
+  }).tokens)
   const previewStyle = computed<Record<string, string>>(() => ({
     ...createThemeVars(resolvedPreview.value.tokens),
     colorScheme: previewTheme.value,
@@ -97,18 +117,11 @@ export function useThemeEditor() {
     () => {
       const hadUnsavedChanges = dirty.value
       saved.value = createStoreDraft()
-      if (!hadUnsavedChanges) {
+      if (!hadUnsavedChanges)
         draft.value = cloneDraft(saved.value)
-        previewTheme.value = resolvedDraftTheme(draft.value)
-      }
     },
     { deep: true },
   )
-
-  watch(effectiveTheme, () => {
-    if (draft.value.mode === 'system')
-      previewTheme.value = effectiveTheme.value
-  })
 
   function createStoreDraft(): ThemeEditorDraft {
     return {
@@ -125,11 +138,30 @@ export function useThemeEditor() {
   }
 
   function applyProfile(color: ThemeColorPresetId) {
+    const { color: current, customization } = draft.value
+    if (color === current)
+      return
+
+    // 预设尺寸与手动值存放在一起，只替换仍等于原预设的值。
+    const original = profile.value
+    const next = themeProfiles[color].customization
+    const seed = omitBy(customization.seed ?? {}, (value, key) => value === original.seed?.[key])
+    const component = omitBy(customization.component ?? {}, (value, key) => value === original.component?.[key])
     draft.value = {
       ...draft.value,
       color,
       customColor: defaultThemePrimaryColor,
-      ...resolveThemeProfile(color, draft.value.customization.seed),
+      customization: normalizeThemeCustomization({
+        seed: {
+          ...next.seed,
+          ...seed,
+        },
+        component: {
+          ...next.component,
+          ...component,
+        },
+        tokenOverrides: customization.tokenOverrides,
+      }),
     }
   }
 
@@ -150,40 +182,42 @@ export function useThemeEditor() {
 
   function setMode(mode: ThemeMode) {
     draft.value = { ...draft.value, mode }
-    previewTheme.value = mode === 'system'
-      ? effectiveTheme.value
-      : mode
   }
 
   function setSeedColor(key: keyof ThemeSeedColors, color: string) {
     const normalized = normalizeHexColor(color)
     if (!normalized)
       return
+    if (normalized === defaultSeed.value[key])
+      return resetSeed(key)
     updateSeed({ [key]: normalized })
   }
 
   function setSeedNumber(key: keyof ThemeSeedDimensions, value: number) {
     if (!Number.isFinite(value))
       return
+    if (value === defaultSeed.value[key])
+      return resetSeed(key)
     updateSeed({ [key]: value })
   }
 
   function resetSeed(key: keyof ThemeSeedOverrides) {
-    const nextSeed = {
-      ...(draft.value.customization.seed ?? {}),
-    }
-    delete nextSeed[key]
-    setCustomization({
-      ...draft.value.customization,
-      seed: Object.keys(nextSeed).length > 0
-        ? nextSeed
-        : undefined,
-    })
+    updateSeed({ [key]: profile.value.seed?.[key] })
   }
 
-  function setComponentNumber(key: ComponentNumberKey, value: number) {
+  function setComponentNumber(key: ComponentNumberKey, value: number, name: ThemeTokenName) {
     if (!Number.isFinite(value))
       return
+    if (value === Number.parseFloat(defaultTokens.value[name]))
+      return resetComponentNumber(key)
+    updateComponentNumber(key, value)
+  }
+
+  function resetComponentNumber(key: ComponentNumberKey) {
+    updateComponentNumber(key, profile.value.component?.[key])
+  }
+
+  function updateComponentNumber(key: ComponentNumberKey, value: number | undefined) {
     setCustomization({
       ...draft.value.customization,
       component: {
@@ -193,20 +227,9 @@ export function useThemeEditor() {
     })
   }
 
-  function resetComponentNumber(key: ComponentNumberKey) {
-    const component = {
-      ...(draft.value.customization.component ?? {}),
-    }
-    delete component[key]
-    setCustomization({
-      ...draft.value.customization,
-      component: Object.keys(component).length > 0
-        ? component
-        : undefined,
-    })
-  }
-
   function setTokenOverride(name: ThemeTokenName, value: string) {
+    if (value.trim() === defaultTokens.value[name])
+      return resetTokenOverride(name)
     setCustomization({
       ...draft.value.customization,
       tokenOverrides: {
@@ -231,7 +254,6 @@ export function useThemeEditor() {
 
   function resetDraft() {
     draft.value = cloneDraft(saved.value)
-    previewTheme.value = resolvedDraftTheme(draft.value)
   }
 
   function restoreDefaults() {
@@ -242,7 +264,6 @@ export function useThemeEditor() {
       customColor: defaultThemePrimaryColor,
       customization: {},
     }
-    previewTheme.value = effectiveTheme.value
   }
 
   function save(event?: MouseEvent) {
@@ -274,12 +295,6 @@ export function useThemeEditor() {
     }
   }
 
-  function resolvedDraftTheme(value: ThemeEditorDraft): ThemeScheme {
-    return value.mode === 'system'
-      ? effectiveTheme.value
-      : value.mode
-  }
-
   return {
     draft,
     scope,
@@ -289,6 +304,8 @@ export function useThemeEditor() {
     component,
     query,
     resolvedPreview,
+    defaultSeed,
+    defaultTokens,
     previewStyle,
     modificationCount,
     dirty,

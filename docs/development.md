@@ -50,7 +50,7 @@ pnpm --dir frontend dev
 
 ## 源码入口
 
-[后端 Workspace 边界](architecture.md#3-workspace-边界) · [前端模块职责](architecture.md#34-前端模块职责) · [共享 UI 组件架构](https://github.com/zyycn/codex-proxy-ui/blob/main/playground/guide/architecture.md)
+[后端 Workspace 边界](architecture.md#3-workspace-边界) · [前端模块职责](architecture.md#34-前端模块职责) · [共享 UI 组件架构](https://github.com/zyycn/codex-proxy-ui/blob/main/docs/architecture.md)
 
 协议转换、原生类型和 Provider 执行入口见 [Provider 与协议边界](architecture.md#5-provider-与协议边界)，请求格式与支持范围见 [模型数据面](api.md#3-模型数据面与模型目录)
 

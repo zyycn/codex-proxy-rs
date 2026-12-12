@@ -31,9 +31,8 @@
       "searchPlaceholder": "搜索 Seed、Alias 或 Component Token"
     },
     "color": {
-      "modified": "已修改",
       "edit": "编辑 {label}",
-      "restoreDerivedValue": "恢复派生值"
+      "restoreDerivedValue": "重置{label}"
     },
     "preview": {
       "components": {
@@ -81,9 +80,9 @@
         "automaticRotation": "自动轮换",
         "selectCurrentPage": "选择当前页",
         "partialSelection": "部分选择",
-        "equilibrium": "均衡",
-        "sticky": "粘性",
-        "manual": "手动",
+        "optionSelected": "已选中",
+        "optionHover": "悬停",
+        "optionNormal": "常态",
         "feedbackSemantics": "反馈语义",
         "themeSettingsSaved": "主题设置已保存",
         "quotaOfAccountsIsCloseToUpper": "3 个账号额度接近上限",
@@ -112,12 +111,9 @@
         "deactivateAccount": "停用账号",
         "overlayHelp": "浮层始终使用独立 Surface 与 Shadow Token",
         "eyebrow": "组件预览",
-        "count": "{count} 个基础组件",
         "buttonLabel": "按钮 / 操作",
         "feedbackTypes": "成功 · 警告 · 错误 · 信息",
-        "tagComponents": "ZTag · 进度 Token",
-        "loadingComponents": "ZSkeleton · ZButton 加载态",
-        "overlayComponents": "ZPopover · ZMenuItem · 浮层表面"
+        "loadingComponents": "ZSkeleton · ZButton 加载态"
       },
       "dashboard": {
         "justUpdated": "刚刚更新",
@@ -146,6 +142,23 @@
       "loadFailed": "预览加载失败"
     },
     "componentTokens": {
+      "paginationActiveBg": "当前页码背景",
+      "paginationActiveColor": "当前页码文字",
+      "solidButtonShadow": "实心按钮阴影",
+      "solidButtonActiveShadow": "实心按钮按下阴影",
+      "segmentedTrackBg": "分段控件轨道",
+      "segmentedSelectedBg": "分段选中背景",
+      "segmentedSelectedShadow": "分段选中阴影",
+      "optionCardBg": "选项卡片背景",
+      "optionCardHoverBg": "选项卡片悬停背景",
+      "optionCardSelectedBg": "选项卡片选中背景",
+      "modalBorderRadius": "弹窗圆角",
+      "modalShadow": "弹窗阴影",
+      "popoverShadow": "浮层阴影",
+      "notificationBorderRadius": "通知圆角",
+      "menuItemHoverBg": "菜单悬停背景",
+      "menuItemSelectedShadow": "菜单选中阴影",
+      "layoutSiderBorderRadius": "侧栏圆角",
       "cardsAndContainers": "卡片与容器",
       "dataDisplay": "数据展示",
       "navigation": "导航",
@@ -160,6 +173,11 @@
       "secondaryIconButtonBackground": "次要图标按钮背景",
       "secondaryIconButtonHover": "次要图标按钮 Hover",
       "secondaryIconButtonActive": "次要图标按钮 Active",
+      "switchUncheckedBg": "开关关闭背景",
+      "inputTagBg": "输入标签背景",
+      "inputErrorActiveBg": "错误输入框激活背景",
+      "inputErrorActiveShadow": "错误输入框激活阴影",
+      "brandMarkBg": "品牌图标背景",
       "inputBoxBackground": "输入框背景",
       "inputBoxHover": "输入框 Hover",
       "inputBoxActive": "输入框 Active",

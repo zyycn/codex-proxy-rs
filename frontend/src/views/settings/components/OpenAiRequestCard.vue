@@ -46,7 +46,7 @@ function setMode(mode: OpenAiRequestCountry['mode'] | undefined) {
 </script>
 
 <template>
-  <ZCard class="@container" :title="t('settings.requestOptions.title')" :description="t('settings.requestOptions.description')">
+  <ZCard class="@container" :header="t('settings.requestOptions.title')" :description="t('settings.requestOptions.description')">
     <div class="grid min-w-0 items-start gap-4.5 @md:grid-cols-3">
       <div class="grid min-w-0 gap-4.5">
         <ZFormItem :label="t('settings.location.requestCountry')">

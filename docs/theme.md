@@ -18,9 +18,9 @@ Vue 组件通过 CSS Variables 和 Tailwind CSS 4 使用主题，无需 Ant Desi
 
 - **Seed 与 Map 可追踪**：主色和功能色均按 Ant Design 从 Seed 派生 P1-P10；浅色 P6 等于 Seed，深色 P6
   经过暗色色板适配。全局 `colorPrimary` 保留原始 Seed；功能色 Base 保留 P6。文字和按钮组件可在派生层做对比度校正，Seed 不随之改写
-- **主色与表面分离**：品牌色负责交互和强调，页面、容器与浮层使用预设底色或自定义背景，文字由文本 Seed 派生
+- **主色与表面**：品牌色负责交互和强调，柔光可从主色提取环境色。手动背景和组件覆盖优先，文字由文本 Seed 派生
 - **语义独立**：成功、警告、错误、信息和链接色各自派生，不随品牌色改变
-- **无边设计**：默认依靠表面色差、间距和轻阴影表达层级；边框只用于焦点、错误和必要分隔
+- **无边设计**：依靠表面色差、间距和光影表达层级，不使用装饰边框、竖向分隔线或竖条选中标记。保留键盘焦点与错误提示
 - **运行时可定制**：浏览器按用户设置实时生成 CSS Variables
 - **单一事实源**：Store 只保存最小配置，所有 Map、Alias 与未覆盖的 Component Token 均由纯函数生成
 - **行为透明**：任意自定义 Seed 都进入统一算法，页面只选择角色。功能色 `text` 与 `on-container` 分别依据中性
@@ -137,11 +137,13 @@ interface ThemeCustomization {
 | 尺寸 | `fontSize`、`sizeUnit`、`sizeStep`、`controlHeight` |
 | 风格 | `borderRadius`、`shadowStrength` |
 
-表格行高与卡片圆角通过 `customization.component` 的 `tableRowHeight`、`cardBorderRadius` 配置，属于组件尺寸覆盖
+`customization.component` 单独配置表格行高 `tableRowHeight`，以及卡片、弹窗、通知、侧栏的圆角
+`cardBorderRadius`、`modalBorderRadius`、`notificationBorderRadius`、`layoutSiderBorderRadius`
 
-切换内置主题预设会更新草稿中的品牌色、材质、尺寸与风格，保留明暗模式以及「功能色与中性色」的设置；保存后应用到管理端
+主题预设与[表面材质](#表面材质)独立选择，保存后一起应用到管理端
 
-表面材质可单独选择：`default` 使用简洁表面，`soft` 使用柔和光影。材质只影响表面高光、渐变与阴影，不改变配色、圆角、字号或组件尺寸
+- 切换主题预设时更新品牌色和预设尺寸，保留材质、明暗模式、功能色、中性色和组件样式覆盖。尺寸和阴影强度仍等于原预设时随新预设变化，其他值保留
+- 切换材质仅更新 `themePreset`，保留主题的选中标记和自定义设置
 
 持久化键为 `codex-proxy-rs-theme`，`themePreset` 缺省为 `default`。Store 不保存完整色板或 CSS Variables，损坏的模式、预设、颜色与自定义值会在
 初始化时规范化并回退到默认配置
@@ -187,14 +189,17 @@ Preset 的实心色使用 P6，普通 Container、Strong Container 与边界按 
 - `colorText / Heading / Secondary / Tertiary / Quaternary / Disabled`
 - `colorBorder / BorderSecondary / Split / Shadow`
 
-编辑器中的背景和文字基色只随明暗模式或手动设置改变。未指定 `colorBgBase` 时，页面、卡片和浮层从当前预设的明暗底色派生；无预设底色时使用模式默认值。手动设置 `colorBgBase` 后，两个模式均以该值为底色，直至单项恢复
+编辑器中的背景和文字基色只随明暗模式或手动设置改变。手动设置 `colorBgBase` 后，两个模式均以该值为底色，直至单项恢复
+
+未指定基础背景时，优先使用当前预设的明暗底色。没有预设底色时，默认材质使用模式底色，柔光根据主色的色相和色度轻调环境底色。主色接近星津夜航时平滑过渡到原有蓝白基准。环境色只参与表面派生，不写回 Seed
+
 默认浅色采用中性锚点，默认深色使用 HSL 色调派生；自定义中性色按外观距离平滑过渡到背景和文字 Seed 的 RGB 混色结果。
 Input、阴影与其他 Component Token 从 Fill、Surface、Primary 和 Semantic 派生，不在常量文件维护整套颜色表
 
 Surface 中的三级 Fill 表示不透明的背景层级，Control Fill 与实际宿主叠加，分别描述控件默认、Hover、Active 与内部条目的底色。内部条目使用文本 Seed 的 6% 透明填充，明暗主题共用规则，组件通过对应 Token 消费
 
-正常文字同时检查 Layout、Container、Elevated、文字交互背景、三级 Fill，以及控件透明填充和内部条目在各宿主上的合成色
-和浅色的选中 / 选中 Hover 背景。正文、标题和 Secondary 至少 7:1，
+正常文字同时检查 Layout、Container、Elevated、文字交互背景、三级 Fill，以及控件透明填充和内部条目在各宿主上的合成色。
+浅色额外检查选中和选中悬停背景，深色柔光也检查选项卡片的选中背景。正文、标题和 Secondary 至少 7:1，
 Tertiary 至少 5.5:1，Quaternary 至少 4.5:1。
 Disabled 使用独立的弱化颜色，不承担正常信息。控件填充由文字 Seed 和透明度派生，placeholder 使用 Quaternary。主按钮白字与功能色文字遵循各自的容器配对规则
 
@@ -224,16 +229,22 @@ Token 直接覆盖时不会自动重算同组件的其他状态；需要保持�
 
 | 组件 | 代表 Token |
 | --- | --- |
-| Button | `--z-button-primary-color / bg / hover-bg / active-bg`、`--z-button-secondary-bg / hover-bg / active-bg` |
+| Button | `--z-button-primary-color / bg / hover-bg / active-bg`、`--z-button-secondary-bg / hover-bg / active-bg`、`--z-button-shadow / active-shadow` |
 | IconButton | `--z-icon-button-secondary-bg / hover-bg / active-bg` |
 | Input | `--z-input-bg / hover-bg / active-bg / error-active-bg` 与对应 Shadow，`--z-input-tag-bg` 供 Select、InputTag 和折叠标签使用 |
-| Menu | `--z-menu-item-selected-bg / bg-image / shadow` |
+| Switch | `--z-switch-unchecked-bg`、`--z-switch-unchecked-color` |
+| Segmented | `--z-segmented-track-bg`、`--z-segmented-selected-bg / shadow` |
+| 选项卡片 | `--z-option-card-bg / hover-bg / selected-bg` |
+| Menu | `--z-menu-item-hover-bg`、`--z-menu-item-selected-bg / bg-image / shadow` |
+| Dialog | `--z-modal-bg / border-radius / shadow / mask-filter` |
+| Notification | `--z-notification-border-radius` |
 | Popover | `--z-popover-header-bg`、`--z-popover-shadow` |
 | Table | `--z-table-row-bg / stripe-bg / hover-bg / selected-bg / selected-hover-bg / height` |
+| Pagination | `--z-pagination-active-bg / color` |
 | Card | `--z-card-bg / bg-image / border-radius / shadow` |
-| Layout | `--z-layout-sider-bg / bg-image / border-radius / shadow` |
+| Layout | `--z-layout-sider-bg / bg-image / border-radius / shadow / mask-bg / mask-filter` |
 | Scrollbar | `--z-scrollbar-thumb-bg / hover-bg` |
-| BrandMark | `--z-brand-mark-bg` |
+| BrandMark | `--z-brand-mark-bg`、`--z-brand-mark-color` |
 
 管理端侧栏由 UI 库的 `ZSidebar` 提供容器、折叠展示、两级导航与选中状态。应用提供菜单数据、品牌和底部操作插槽，在 `select` 中执行路由或插件导航；移动端遮罩与模态焦点由宿主布局持有
 
@@ -243,18 +254,18 @@ Token 直接覆盖时不会自动重算同组件的其他状态；需要保持�
 | --- | --- |
 | 主按钮 | 白字背景至少达到 4.5:1；Hover / Active 加深，不反向改写 Primary Seed |
 | 输入控件 | Input、Select、Textarea、InputNumber 共用 Token；常态无边，Hover 与 Focus 保持相同背景和外圈 |
+| 选项卡片 | 悬停底色接近选中色，移开即恢复。两种状态的强调文字均用 `primary-on-container`。选中项保留标记和投影，键盘聚焦显示焦点圈 |
 | 次级操作 | 普通按钮与图标按钮各用自己的 Secondary Token；透明填充与宿主表面合成，`text` 与 `link` 无常态底色 |
+| 侧栏导航 | 默认浅色下悬停与选中底色逐级加深，独立于表头。选中时加重图标和文字，折叠后保留图标的粗细差异 |
 | 表格 | 表头、斑马纹、Hover 独立派生；固定列使用不透明合成背景，选中行保留 Primary 语义 |
 | 错误与焦点 | Hover / Focus 不覆盖错误反馈；焦点外圈不受装饰性阴影强度影响 |
 | 浮层头部 | 浅色取 Secondary Fill，深色取 Tertiary Fill；箭头与头部使用同一 Token，不借用表格背景 |
 
-明暗模式分别派生，但共用组件合同。表格背景过渡覆盖普通行、选中行和固定列，尊重减少动态效果偏好
+明暗模式分别派生，但共用组件合同。表格背景过渡覆盖普通行、选中行和固定列。组件遵循 [UI 库的过渡约定](../modules/ui/playground/guide/installation.md#公共过渡动画)，尊重系统的减少动态效果偏好
 
 可编辑字段与覆盖限制见[主题编辑器](#编辑能力)
 
-应用内品牌图标使用 [`AppBrandMark.vue`](../frontend/src/components/AppBrandMark.vue)：浅色模式取
-`colorBgSpotlight`，深色模式取 `colorBgElevated`，保持中性暗面与白色图形；浏览器 favicon 继续使用固定黑白
-图标，不随主题改变，由 `frontend/public/favicon.svg` 提供，页面通过 `/favicon.svg` 引用
+[`AppBrandMark.vue`](../frontend/src/components/AppBrandMark.vue) 的底色在浅色模式默认取 `colorBgSpotlight`，深色模式默认取 `colorBgElevated`。自定义底色时，图形颜色自动校正对比度。浏览器通过 `/favicon.svg` 引用 `frontend/public/favicon.svg` 提供的固定黑白图标
 
 ### 通用颜色消费
 
@@ -271,16 +282,24 @@ Purple Strong Container 或 Purple Solid；同一组颜色仍由运行时色板�
 | ID | 名称 | 推荐品牌色 | 表面 |
 | --- | --- | --- | --- |
 | `default` | 默认 | 星津夜航 | 简洁表面与轻量阴影 |
-| `soft` | 柔光 | 星津夜航 | 表面高光、渐变与分层阴影 |
+| `soft` | 柔光 | 星津夜航 | 平整卡面、圆润下沿、短接触影与向下散开的柔影 |
+
+柔光的卡面高光随卡片底色派生。侧栏使用容器底色和柔影，圆角只应用于靠内容一侧。选中导航在浅色模式使用偏白的填充，深色模式使用主色容器底。调节阴影强度时选中底色保持不变
+
+选中导航、实心按钮与分段选中块默认使用较短的柔影，投影支持分别覆盖。按下实心按钮时缩短投影。输入区以浅填充区分，表格保留不透明行底
+
+下拉与气泡使用中等投影，弹窗使用更宽的投影。弹窗底色介于容器与浮层之间，保留内部选项的层次。弹窗和移动端侧栏共用柔光遮罩，背景轻微虚化。开启系统减少透明度偏好时关闭虚化
+
+装饰阴影关闭时仍保留悬停、选中、焦点和错误反馈
 
 ### 主题预设
 
-| 配色 ID | 名称 | 主色 | 推荐材质与组件 |
+| 配色 ID | 名称 | 主色 | 预设尺寸示例 |
 | --- | --- | --- | --- |
-| `relay-blue` | 星津夜航 | `#5983F4` | 默认材质，标准控件与表格 |
-| `deep-teal` | 水墨江汀 | `#50605E` | 默认材质，6px 卡片圆角与 60px 表格行高 |
-| `signal-violet` | 粉墙回廊 | `#D395A8` | 默认材质，14px 正文与 68px 表格行高 |
-| `graphite` | 朱阙金瓦 | `#A34537` | 柔光，12px 卡片圆角与 54px 表格行高 |
+| `relay-blue` | 星津夜航 | `#5983F4` | 18px 卡片圆角与 60px 表格行高 |
+| `deep-teal` | 水墨江汀 | `#50605E` | 6px 卡片圆角与 60px 表格行高 |
+| `signal-violet` | 粉墙回廊 | `#D395A8` | 8px 卡片圆角与 68px 表格行高 |
+| `graphite` | 朱阙金瓦 | `#A34537` | 12px 卡片圆角与 54px 表格行高 |
 
 单独编辑品牌主色不改变尺寸和风格。预置与自定义主题使用相同的 Surface、Map、Alias 与 Component 派生链路
 
@@ -344,7 +363,7 @@ UI 构建插件 `CodexProxyUI({ themePrefix: 'z' })` 同时配置变量生成与
 
 | 区域 | 能力 |
 | --- | --- |
-| 全局 / 预设 | 模式、完整主题预设、表面材质 |
+| 全局 / 预设 | 模式、主题预设、表面材质 |
 | 全局 / 颜色 | 自定义主色、功能色、链接、基础文本与背景、派生变量查看 |
 | 全局 / 尺寸 | 字号、基础间距、尺寸步长、控件高度 |
 | 全局 / 风格 | 通用圆角、阴影强度 |
@@ -353,28 +372,32 @@ UI 构建插件 `CodexProxyUI({ themePrefix: 'z' })` 同时配置变量生成与
 
 Component Token 只开放对应组件实际消费的白名单字段，不允许在组件目录覆盖全局 Alias。未覆盖项使用全局 Seed 与
 Alias 算法，避免主题配置逐渐退化成一份无法维护的完整 CSS 快照。
-Input、Button Secondary 与 Icon Button Secondary 的三个背景 Token 支持 HEX Alpha 编辑和保存；Seed、容器与表格背景仍只接受实色。
-透明填充先合成再参与默认文字对比度计算，用户显式覆盖 Component Token 时仍由用户负责整组状态的搭配
+
+- 相同的默认值可以共享派生规则。输入背景覆盖只影响输入类控件，分段轨道单独设置。主按钮配色独立于当前页码和单选、复选标记
+- 输入框、次级按钮、次级图标按钮的常态、悬停、激活底色，以及输入标签、分段轨道、菜单悬停底色均支持透明度。Seed、容器和表格背景只接受实色
+- 开关关闭底色与品牌图标底色独立调整，对应文字和图形按实际底色校正对比度。错误输入框的激活底色和阴影独立于普通输入框
+- 透明填充先合成再参与默认文字对比度计算，显式覆盖组件颜色时需检查各状态的可读性
 
 ### 草稿与保存
 
 编辑器维护 `saved` 与 `draft` 两份状态：
 
 1. 输入只更新草稿和局部预览
-2. 修改计数按模式、主题色、Seed、组件值和 Token override 分项统计
+2. 修改计数按模式、材质、主题色、Seed、组件值和 Token override 分项统计
 3. “撤销草稿”恢复到最近一次已保存配置
-4. “保存并应用”先规范化草稿，再原子更新 Theme Store
+4. 单项恢复采用当前预设的尺寸和当前全局设置派生的组件样式。手动改回相同值时同步清除该项的自定义覆盖
+5. “保存并应用”先规范化草稿，再原子更新 Theme Store
 
 Store 在其他入口发生变化时更新保存基线；没有未保存修改才同步替换当前草稿，避免覆盖正在编辑的内容
 
 ### 隔离预览
 
 [`ThemePreviewScope.vue`](../frontend/src/views/theme/components/theme-preview-canvas/ThemePreviewScope.vue) 创建开放 Shadow Root，复制应用
-样式，并把预览内容 Teleport 到影子根中。预览可独立切换浅色和深色，不受外层主题影响。
+样式，并把预览内容 Teleport 到影子根中。预览读取草稿模式，选择跟随系统时直接响应系统外观变化。
 画布和操作控件先显示，选中的预览内容异步加载，就绪前画布留空，资源加载完成后同步影子根样式
 
 - **首页画板**通过 `views/dashboard/components/DashboardOverview.vue` 展示固定样本，请求和刷新由真实概览页管理
-- **组件概览**展示基础组件、表格、空状态、骨架、浮层和菜单等关键状态
+- **组件概览**直接使用卡片、表单、提示、进度条、表格和菜单等组件，预览对应的背景、圆角和阴影
 - 画板固定为 `1600 × 1808`，使用 CSS `zoom` 重排，不使用 `transform: scale()` 长期缩放文字
 - 空白区域可拖拽，滚轮以指针为锚点缩放，并提供缩小、100%、放大和适应画板操作
 - 编辑面板和组件概览统一使用 `ZScrollbar`，滚动条空闲时自动隐藏
@@ -421,13 +444,13 @@ utility / arbitrary variant；Vue Transition、跨浏览器 Range、动态富文
 - 结构化浮层头部使用 `popover-header-bg`，明暗模式分别检查它与表格背景的区分
 - Card 和选项默认不增加装饰性边框；键盘焦点必须保留可见反馈
 - 帮助与说明图标常态、Hover 和 Active 均保持透明背景，按钮使用 `variant="link"`，保留键盘焦点反馈；已有说明浮层时不重复显示原生 `title` 提示
-- 阴影保持中性，`shadowStrength` 只调节层级强弱，不给阴影染品牌色
+- 默认阴影保持中性，柔光阴影从环境底色提取少量色温。`shadowStrength` 只调节投影强弱
 
 ## 扩展指南
 
 ### 增加预置主题
 
-在 UI 库的 `themeProfiles` 中为每个配色 ID 配置材质与 `ThemeCustomization`。内置预设不指定功能色与中性色。设置页通过 `resolveThemeProfile` 应用预设，保留预设未指定的颜色；选中状态由同一结果推导。材质由组件 Token 派生层实现
+在 UI 库的 `themeProfiles` 中为每个配色 ID 配置预设。编辑器分别按配色 ID 和材质 ID 标记选中项。自定义主色时不勾选内置配色
 
 单独增加品牌配色：
 

@@ -25,7 +25,7 @@ interface AdminApiKeyStatus {
 </script>
 
 <template>
-  <ZCard :title="t('settings.adminApiKey.adminApiKey')" :description="t('settings.adminApiKey.description')">
+  <ZCard :header="t('settings.adminApiKey.adminApiKey')" :description="t('settings.adminApiKey.description')">
     <template #actions>
       <div class="flex flex-wrap items-center gap-2">
         <ZButton

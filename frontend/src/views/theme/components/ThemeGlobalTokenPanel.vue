@@ -4,10 +4,9 @@ import type { Theme, ThemeColorPresetId, ThemeMode, ThemePresetId, ThemeSeedColo
 import type { ThemeEditorDraft, ThemeEditorGlobalCategory } from '../composables/useThemeEditor'
 import { ZSegmented } from '@codex-proxy/ui'
 
-import { resolveThemeProfile, themeColorPresets, themePresets } from '@codex-proxy/ui/theme'
+import { themeColorPresets, themePresets } from '@codex-proxy/ui/theme'
 import { Check, ChevronDown, Laptop, Moon, PanelsTopLeft, Sparkles, Sun } from '@lucide/vue'
 
-import { isEqual } from 'es-toolkit'
 import { computed, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { uiLocale } from '@/i18n'
@@ -18,6 +17,7 @@ import ThemeNumberTokenField from './ThemeNumberTokenField.vue'
 
 const props = defineProps<{
   draft: ThemeEditorDraft
+  defaults: Theme['seedTokens']
   resolved: Theme
   query: string
 }>()
@@ -42,15 +42,6 @@ const localizedPresets = computed(() => themeColorPresets.map(p => ({
   ...p,
   ...uiLocale.value.theme[p.id],
 })))
-const activeProfile = computed(() => {
-  const { color, preset, customization } = props.draft
-  if (color === 'custom')
-    return undefined
-  const profile = resolveThemeProfile(color, customization.seed)
-  return profile.preset === preset && isEqual(profile.customization, customization)
-    ? color
-    : undefined
-})
 const colorPresets = themeColorPresets.map(preset => preset.seed)
 const themePresetDetails = computed(() => ({
   default: {
@@ -163,13 +154,13 @@ function matches(value: string) {
 }
 
 function seedOverridden(key: keyof ThemeSeedOverrides) {
-  return Object.hasOwn(props.draft.customization.seed ?? {}, key)
+  return props.resolved.seedTokens[key] !== props.defaults[key]
 }
 </script>
 
 <template>
   <div class="grid gap-4">
-    <div class="grid gap-2 rounded-z-lg bg-z-bg-container p-2 shadow-z-tertiary">
+    <div class="grid gap-2 rounded-z-lg bg-z-bg-container p-2">
       <ZSegmented
         :model-value="draft.mode"
         :aria-label="t('appearance.globalTokens.themeMode')"
@@ -190,9 +181,9 @@ function seedOverridden(key: keyof ThemeSeedOverrides) {
           :key="preset.id"
           type="button"
           role="radio"
-          class="relative flex min-h-20 flex-col items-stretch justify-between gap-2 rounded-z-lg bg-z-fill-quaternary p-2.5 text-left outline-none transition-[background-color,box-shadow] duration-150 hover:bg-z-bg-text-hover focus-visible:ring-2 focus-visible:ring-z-control-outline"
-          :class="activeProfile === preset.id ? 'bg-z-control-item-bg-active shadow-z-tertiary' : undefined"
-          :aria-checked="activeProfile === preset.id"
+          class="relative flex min-h-20 flex-col items-stretch justify-between gap-2 rounded-z-lg p-2.5 text-left outline-none transition-[background-color,box-shadow] duration-150 motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-z-control-outline"
+          :class="draft.color === preset.id ? 'bg-z-option-card-selected shadow-z-tertiary' : 'bg-z-option-card hover:bg-z-option-card-hover'"
+          :aria-checked="draft.color === preset.id"
           :aria-label="`${preset.label}: ${preset.description}`"
           @click="emit('profile', preset.id)"
         >
@@ -212,8 +203,8 @@ function seedOverridden(key: keyof ThemeSeedOverrides) {
             </span>
           </span>
           <Check
-            v-if="activeProfile === preset.id"
-            class="absolute right-2 bottom-2 size-3 text-z-primary-text"
+            v-if="draft.color === preset.id"
+            class="absolute right-2 bottom-2 size-3 text-z-primary-on-container"
             stroke-width="3"
           />
         </button>
@@ -242,7 +233,7 @@ function seedOverridden(key: keyof ThemeSeedOverrides) {
           token="colorPrimary"
           :value="resolved.seedTokens.colorPrimary"
           :description="t('appearance.globalTokens.paletteDescription')"
-          :presets="colorPresets"
+          :predefine="colorPresets"
           :overridden="draft.color === 'custom'"
           @change="emit('primary', $event)"
           @reset="emit('resetPrimary')"
@@ -260,7 +251,7 @@ function seedOverridden(key: keyof ThemeSeedOverrides) {
           :token="field.token"
           :value="field.value"
           :description="field.description"
-          :presets="colorPresets"
+          :predefine="colorPresets"
           :overridden="seedOverridden(field.key)"
           @change="emit('seedColor', field.key, $event)"
           @reset="emit('resetSeed', field.key)"

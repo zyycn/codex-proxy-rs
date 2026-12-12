@@ -11,7 +11,7 @@ const reservedConcurrency = defineModel<string>('reservedConcurrency', { require
 </script>
 
 <template>
-  <ZCard id="oauth-guardian-review-model-help" :title="t('settings.routing.guardianReviewTitle')" :description="t('settings.routing.guardianReviewDescription')" class="@container">
+  <ZCard id="oauth-guardian-review-model-help" :header="t('settings.routing.guardianReviewTitle')" :description="t('settings.routing.guardianReviewDescription')" class="@container">
     <div class="grid min-w-0 gap-4.5 @md:grid-cols-2 @md:items-start">
       <ZFormItem :show-message="false" :label="t('settings.routing.oauthGuardianReviewModel')" :description="t('settings.routing.oauthGuardianReviewModelHelp')">
         <template #label-extra>

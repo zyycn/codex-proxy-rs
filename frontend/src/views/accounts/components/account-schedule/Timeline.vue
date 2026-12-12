@@ -314,7 +314,7 @@ function shiftLabel(s: Occurrence) {
       <div class="relative h-16.25 min-w-0 touch-pan-y" :class="drag?.account === row.id && drag.moved ? 'cursor-grabbing' : 'cursor-crosshair'" :data-account="row.id" @pointerdown="down($event, row.id, row.shifts)" @pointermove="move" @pointerup="finish" @lostpointercapture.self="drag = undefined" @pointercancel="drag = undefined">
         <span
           v-for="tick in innerTicks" :key="tick" aria-hidden="true"
-          class="pointer-events-none absolute inset-y-0 w-px bg-z-border-secondary opacity-50"
+          class="pointer-events-none absolute top-1/2 size-1 -translate-1/2 rounded-full bg-z-border-secondary"
           :style="{ left: `${percent(tick)}%` }"
         />
         <div v-if="!rulesByAccount.get(row.id)?.length && preview?.rule.account !== row.id && pendingShift?.account !== row.id" class="pointer-events-none absolute inset-0 z-1 flex items-center justify-center gap-2 text-z-xs text-z-text-secondary">

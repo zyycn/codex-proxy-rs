@@ -12,7 +12,7 @@ const mistGradientId = `${id}-brand-mist`
 </script>
 
 <template>
-  <svg :class="{ 'text-z-text-light-solid': props.variant === 'tile' }" xmlns="http://www.w3.org/2000/svg" viewBox="48 48 416 416" focusable="false">
+  <svg :class="{ 'text-(--z-brand-mark-color)': props.variant === 'tile' }" xmlns="http://www.w3.org/2000/svg" viewBox="48 48 416 416" focusable="false">
     <defs v-if="props.variant === 'tile'">
       <filter :id="noiseFilterId" x="0" y="0" width="100%" height="100%">
         <feTurbulence type="fractalNoise" baseFrequency="1.7" numOctaves="2" seed="31" result="noise" />

@@ -73,7 +73,7 @@ function remove(rule: PrivacyRule) {
 </script>
 
 <template>
-  <ZCard id="privacy-policy" :title="t('settings.privacy.privacyPolicy')" :description="t('settings.privacy.description')">
+  <ZCard id="privacy-policy" :header="t('settings.privacy.privacyPolicy')" :description="t('settings.privacy.description')">
     <template #actions>
       <ZSwitch v-model="model.enabled" :aria-label="t('settings.privacy.enableRequestRules')" :active-text="t('common.values.on')" :inactive-text="t('common.values.off')" inline-prompt :width="56" :disabled="disabled" />
     </template>

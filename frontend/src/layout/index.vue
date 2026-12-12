@@ -92,7 +92,7 @@ watch(
           <button
             type="button"
             tabindex="-1"
-            class="absolute inset-0 border-0 bg-black/32 backdrop-blur-[1px] cursor-default"
+            class="absolute inset-0 cursor-default border-0 bg-(--z-layout-sider-mask-bg) backdrop-filter-(--z-layout-sider-mask-filter) [@media(prefers-reduced-transparency:reduce)]:backdrop-filter-none"
             :aria-label="t('navigation.sidebar.close')"
             @click="closeMobileSidebar"
           />

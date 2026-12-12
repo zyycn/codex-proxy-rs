@@ -23,7 +23,7 @@ const modes = computed(() => [
 </script>
 
 <template>
-  <ZCard id="reset-credits" :title="t('settings.quotaReset.title')" :description="t('settings.quotaReset.enableHelp')" class="@container">
+  <ZCard id="reset-credits" :header="t('settings.quotaReset.title')" :description="t('settings.quotaReset.enableHelp')" class="@container">
     <template #actions>
       <ZSegmented
         :model-value="onLowWeeklyQuota ? 'weekly' : 'expiry'"

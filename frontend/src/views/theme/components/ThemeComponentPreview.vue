@@ -1,12 +1,10 @@
 <script setup lang="ts">
 import type { PaginationState } from '@codex-proxy/ui'
 
-import { defineTableColumns, ZFormItem as FormItem, ZButton, ZCard, ZCheckbox, ZColorPicker, ZEmpty, ZForm, ZIconButton, ZInput, ZInputNumber, ZMenuItem, ZMotionIcon, ZPagination, ZPopover, ZRadio, ZSegmented, ZSelect, ZSkeleton, ZSlider, ZSwitch, ZTable, ZTag, ZTextarea } from '@codex-proxy/ui'
+import { defineTableColumns, ZFormItem as FormItem, ZAlert, ZAvatar, ZBadge, ZButton, ZCard, ZCheckbox, ZColorPicker, ZEmpty, ZForm, ZIconButton, ZInput, ZInputNumber, ZInputTag, ZMenuItem, ZMotionIcon, ZPagination, ZPopover, ZProgress, ZRadio, ZSegmented, ZSelect, ZSkeleton, ZSlider, ZSwitch, ZTable, ZTag, ZTextarea } from '@codex-proxy/ui'
 
 import {
   Bell,
-  Check,
-  CircleAlert,
   Download,
   Info,
   KeyRound,
@@ -14,12 +12,12 @@ import {
   Plus,
   Search,
   Trash2,
-  TriangleAlert,
 } from '@lucide/vue'
 
 import { computed, shallowRef } from 'vue'
 
 import { useI18n } from 'vue-i18n'
+import AppBrandMark from '@/components/AppBrandMark.vue'
 import { formatProviderLabel } from '@/providers/catalog'
 
 const { t } = useI18n({ useScope: 'global' })
@@ -35,7 +33,6 @@ interface PreviewTableRow {
 }
 
 // 示例文案随语言变化，用户编辑后保留输入内容
-const search = shallowRef<string>()
 const notes = shallowRef<string>()
 const brandColor = shallowRef('#5983F4')
 const invalidKey = shallowRef('sk-invalid')
@@ -45,7 +42,6 @@ const notifications = shallowRef(true)
 const autoRotate = shallowRef(false)
 const selected = shallowRef(true)
 const partialSelected = shallowRef(false)
-const strategy = shallowRef('balanced')
 const controlHeight = shallowRef(38)
 const syncTagVisible = shallowRef(true)
 
@@ -90,17 +86,17 @@ const progressItems = computed(() => ([
   {
     label: t('appearance.preview.components.accountAvailability'),
     value: '94%',
-    width: '94%',
+    percentage: 94,
   },
   {
     label: t('appearance.preview.components.todaySQuota'),
     value: '68%',
-    width: '68%',
+    percentage: 68,
   },
   {
     label: t('appearance.preview.components.batchImport'),
     value: '12 / 20',
-    width: '60%',
+    percentage: 60,
   },
 ]))
 const tableColumns = computed(() => (defineTableColumns<PreviewTableRow>([
@@ -222,7 +218,7 @@ function statusClass(status: PreviewTableRow['status']) {
 </script>
 
 <template>
-  <div class="grid h-full min-w-0 grid-rows-[80px_352px_290px_520px_374px] gap-5 overflow-hidden rounded-z-card bg-(--z-card-bg) p-6 shadow-z-card">
+  <div class="grid h-full min-w-0 grid-rows-[auto_auto_auto_minmax(0,1fr)_auto] gap-5 bg-z-bg-layout">
     <header class="flex items-center justify-between gap-8 px-1">
       <div class="min-w-0">
         <p class="m-0 font-mono text-z-xs font-heavy tracking-[0.16em] text-z-primary-text uppercase">
@@ -237,9 +233,7 @@ function statusClass(status: PreviewTableRow['status']) {
       </div>
 
       <div class="flex shrink-0 items-center gap-6">
-        <span class="rounded-full bg-z-primary-container px-3 py-1.5 font-mono text-[10px] font-heavy tracking-wide text-z-primary-on-container uppercase">
-          {{ t('appearance.preview.components.count', { count: 21 }) }}
-        </span>
+        <AppBrandMark class="size-12 shrink-0 rounded-z-lg" aria-hidden="true" />
         <div class="flex items-center gap-5" :aria-label="t('appearance.preview.components.currentThemeSemanticColor')">
           <div
             v-for="item in themeSwatches"
@@ -254,7 +248,7 @@ function statusClass(status: PreviewTableRow['status']) {
     </header>
 
     <section class="grid min-w-0 grid-cols-12 gap-6" :aria-label="t('appearance.preview.components.basicControlComponents')">
-      <ZCard padding="compact" class="col-span-7 h-full min-w-0 bg-z-fill-quaternary! shadow-none!" :title="t('appearance.preview.components.buttonsAndActions')" description="ZButton · ZIconButton · ZMotionIcon">
+      <ZCard padding="compact" class="col-span-7 h-full min-w-0" :header="t('appearance.preview.components.buttonsAndActions')" description="ZButton · ZIconButton · ZMotionIcon · ZBadge">
         <template #body>
           <div class="grid flex-1 content-start gap-6">
             <div>
@@ -310,11 +304,13 @@ function statusClass(status: PreviewTableRow['status']) {
                 </div>
               </div>
               <div class="flex items-center gap-2">
-                <ZIconButton :aria-label="t('appearance.preview.components.notification')" variant="solid">
-                  <ZMotionIcon>
-                    <Bell />
-                  </ZMotionIcon>
-                </ZIconButton>
+                <ZBadge is-dot :hidden="!notifications">
+                  <ZIconButton :aria-label="t('appearance.preview.components.notification')" variant="solid">
+                    <ZMotionIcon>
+                      <Bell />
+                    </ZMotionIcon>
+                  </ZIconButton>
+                </ZBadge>
                 <ZIconButton :aria-label="t('appearance.preview.components.moreActions')" variant="solid">
                   <MoreHorizontal />
                 </ZIconButton>
@@ -327,33 +323,34 @@ function statusClass(status: PreviewTableRow['status']) {
         </template>
       </ZCard>
 
-      <ZCard padding="compact" class="col-span-5 h-full min-w-0 bg-z-fill-quaternary! shadow-none!" :title="t('appearance.preview.components.formsAndInput')" description="ZInput · ZSelect · ZInputNumber · ZSlider · ZTextarea · ZColorPicker">
+      <ZCard padding="compact" class="col-span-5 h-full min-w-0" :header="t('appearance.preview.components.formsAndInput')" description="ZInput · ZInputTag · ZSelect · ZInputNumber · ZSlider · ZTextarea · ZColorPicker">
         <template #body>
           <ZForm class="grid-cols-2 gap-3!">
-            <ZInput :model-value="search ?? t('appearance.preview.components.relayAccount')" :aria-label="t('appearance.preview.components.searchAccount')" :placeholder="t('appearance.preview.components.searchAccount')" @update:model-value="search = $event">
-              <template #prefix>
-                <Search class="size-4" />
-              </template>
-            </ZInput>
+            <ZInputTag :model-value="[t('appearance.preview.components.relayAccount'), 'OAuth']" :aria-label="t('appearance.preview.components.searchAccount')" />
             <ZSelect v-model="provider" :aria-label="t('appearance.preview.components.choosePlatform')" :options="providerOptions" />
-            <ZInput v-model="invalidKey" :aria-label="t('appearance.preview.components.accessKeyErrorExample')" aria-invalid="true">
+            <!-- 画板用于拖拽，静态展示错误输入框获得焦点后的反馈。 -->
+            <ZInput
+              v-model="invalidKey"
+              :aria-label="t('appearance.preview.components.accessKeyErrorExample')"
+              aria-invalid="true"
+              class="[--z-color-error-container:var(--z-input-error-active-bg)] [--z-input-shadow:var(--z-input-error-active-shadow)]"
+            >
               <template #prefix>
                 <KeyRound class="size-4" />
               </template>
             </ZInput>
             <ZInput :model-value="t('appearance.preview.components.notEditable')" :aria-label="t('appearance.preview.components.disableInputBox')" disabled />
-            <FormItem :label="t('appearance.preview.components.brandColors')" description="ZColorPicker">
+            <FormItem :label="t('appearance.preview.components.brandColors')">
               <ZColorPicker
                 v-model="brandColor"
                 :aria-label="t('appearance.preview.components.editBrandColors')"
-                :allow-alpha="false"
-                :presets="['#5983F4', '#0F766E', '#7C3AED', '#475569']"
+                :predefine="['#5983F4', '#0F766E', '#7C3AED', '#475569']"
               />
             </FormItem>
-            <FormItem :label="t('appearance.preview.components.schedulingNotes')" description="ZTextarea">
+            <FormItem :label="t('appearance.preview.components.schedulingNotes')">
               <ZTextarea :model-value="notes ?? t('appearance.preview.components.stickyHelp')" :aria-label="t('appearance.preview.components.schedulingNotes')" :rows="2" @update:model-value="notes = $event" />
             </FormItem>
-            <FormItem class="col-span-2" :label="t('appearance.preview.components.controlHeight')" description="ZInputNumber · ZSlider">
+            <FormItem class="col-span-2" :label="t('appearance.preview.components.controlHeight')">
               <div class="flex items-center gap-3">
                 <ZInputNumber
                   v-model="controlHeight"
@@ -379,7 +376,7 @@ function statusClass(status: PreviewTableRow['status']) {
     </section>
 
     <section class="grid min-w-0 grid-cols-12 gap-6" :aria-label="t('appearance.preview.components.choiceAndFeedbackComponents')">
-      <ZCard padding="compact" class="col-span-4 h-full min-w-0 bg-z-fill-quaternary! shadow-none!" :title="t('appearance.preview.components.selectAndSwitch')" description="ZSegmented · ZSwitch · ZCheckbox · ZRadio">
+      <ZCard padding="compact" class="col-span-4 h-full min-w-0" :header="t('appearance.preview.components.selectAndSwitch')" description="ZSegmented · ZSwitch · ZCheckbox · ZRadio">
         <template #body>
           <div class="grid gap-5">
             <ZSegmented v-model="view" :aria-label="t('appearance.preview.components.accountView')" :options="viewOptions" class="w-full" />
@@ -389,35 +386,28 @@ function statusClass(status: PreviewTableRow['status']) {
               <ZCheckbox v-model="selected" :label="t('appearance.preview.components.selectCurrentPage')" />
               <ZCheckbox v-model="partialSelected" :label="t('appearance.preview.components.partialSelection')" indeterminate />
             </div>
-            <div class="flex items-center gap-6">
-              <ZRadio v-model="strategy" value="balanced" name="strategy" :label="t('appearance.preview.components.equilibrium')" />
-              <ZRadio v-model="strategy" value="sticky" name="strategy" :label="t('appearance.preview.components.sticky')" />
-              <ZRadio v-model="strategy" value="manual" name="strategy" :label="t('appearance.preview.components.manual')" />
+            <!-- 画板接管指针用于拖拽，三个状态同时展示，方便对比草稿配色。 -->
+            <div class="grid grid-cols-3 gap-3" inert>
+              <ZRadio model-value="selected" value="selected" :label="t('appearance.preview.components.optionSelected')" class="rounded-z bg-z-option-card-selected px-3 py-2 text-z-primary-on-container shadow-z-tertiary" />
+              <ZRadio model-value="selected" value="hover" :label="t('appearance.preview.components.optionHover')" class="rounded-z bg-z-option-card-hover px-3 py-2 text-z-primary-on-container" />
+              <ZRadio model-value="selected" value="normal" :label="t('appearance.preview.components.optionNormal')" class="rounded-z bg-z-option-card px-3 py-2" />
             </div>
           </div>
         </template>
       </ZCard>
 
-      <ZCard padding="compact" class="col-span-4 h-full min-w-0 bg-z-fill-quaternary! shadow-none!" :title="t('appearance.preview.components.feedbackSemantics')" :description="t('appearance.preview.components.feedbackTypes')">
+      <ZCard padding="compact" class="col-span-4 h-full min-w-0" :header="t('appearance.preview.components.feedbackSemantics')" :description="t('appearance.preview.components.feedbackTypes')">
         <template #body>
-          <div class="grid gap-2.5">
-            <div class="flex items-center gap-3 rounded-z bg-z-success-container px-3.5 py-3 text-z-success-on-container">
-              <Check class="size-4 shrink-0" /><strong class="text-z-sm">{{ t('appearance.preview.components.themeSettingsSaved') }}</strong>
-            </div>
-            <div class="flex items-center gap-3 rounded-z bg-z-warning-container px-3.5 py-3 text-z-warning-on-container">
-              <TriangleAlert class="size-4 shrink-0" /><strong class="text-z-sm">{{ t('appearance.preview.components.quotaOfAccountsIsCloseToUpper') }}</strong>
-            </div>
-            <div class="flex items-center gap-3 rounded-z bg-z-error-container px-3.5 py-3 text-z-error-on-container">
-              <CircleAlert class="size-4 shrink-0" /><strong class="text-z-sm">{{ t('appearance.preview.components.connectionTestFailed') }}</strong>
-            </div>
-            <div class="flex items-center gap-3 rounded-z bg-z-info-container px-3.5 py-3 text-z-info-on-container">
-              <Info class="size-4 shrink-0" /><strong class="text-z-sm">{{ t('appearance.preview.components.schedulingNotice') }}</strong>
-            </div>
+          <div class="grid gap-2">
+            <ZAlert type="success" :title="t('appearance.preview.components.themeSettingsSaved')" show-icon :closable="false" />
+            <ZAlert type="warning" :title="t('appearance.preview.components.quotaOfAccountsIsCloseToUpper')" show-icon :closable="false" />
+            <ZAlert type="error" :title="t('appearance.preview.components.connectionTestFailed')" show-icon :closable="false" />
+            <ZAlert type="info" :title="t('appearance.preview.components.schedulingNotice')" show-icon :closable="false" />
           </div>
         </template>
       </ZCard>
 
-      <ZCard padding="compact" class="col-span-4 h-full min-w-0 bg-z-fill-quaternary! shadow-none!" :title="t('appearance.preview.components.statusAndProgress')" :description="t('appearance.preview.components.tagComponents')">
+      <ZCard padding="compact" class="col-span-4 h-full min-w-0" :header="t('appearance.preview.components.statusAndProgress')" description="ZTag · ZProgress">
         <template #body>
           <div class="grid gap-4">
             <div class="flex flex-wrap gap-2">
@@ -441,16 +431,14 @@ function statusClass(status: PreviewTableRow['status']) {
               <div class="flex justify-between text-z-sm font-heavy text-z-text-secondary">
                 <span>{{ item.label }}</span><span class="font-mono text-z-text">{{ item.value }}</span>
               </div>
-              <div class="h-2 overflow-hidden rounded-full bg-z-progress-remaining">
-                <div class="h-full rounded-full bg-z-primary" :style="{ width: item.width }" />
-              </div>
+              <ZProgress :percentage="item.percentage" :aria-label="item.label" :stroke-width="8" :show-text="false" />
             </div>
           </div>
         </template>
       </ZCard>
     </section>
 
-    <ZCard padding="compact" class="h-full min-w-0 bg-z-fill-quaternary! shadow-none!" :title="t('appearance.preview.components.dataTable')" :description="t('appearance.preview.components.tableComponents')">
+    <ZCard padding="compact" class="h-full min-w-0" :header="t('appearance.preview.components.dataTable')" :description="t('appearance.preview.components.tableComponents')">
       <template #actions>
         <ZInput :aria-label="t('appearance.preview.components.filterForm')" size="small" :placeholder="t('appearance.preview.components.filterAccounts')" class="w-64">
           <template #prefix>
@@ -478,8 +466,8 @@ function statusClass(status: PreviewTableRow['status']) {
       </template>
     </ZCard>
 
-    <section class="grid min-w-0 grid-cols-12 gap-6 overflow-hidden" :aria-label="t('appearance.preview.components.boundaryStateComponent')">
-      <ZCard padding="compact" class="col-span-4 h-full min-w-0 bg-z-fill-quaternary! shadow-none!" :title="t('appearance.preview.components.emptyState')" description="ZEmpty · ZButton">
+    <section class="grid min-w-0 grid-cols-12 gap-6" :aria-label="t('appearance.preview.components.boundaryStateComponent')">
+      <ZCard padding="compact" class="col-span-4 h-full min-w-0" :header="t('appearance.preview.components.emptyState')" description="ZEmpty · ZButton">
         <template #body>
           <ZEmpty :title="t('appearance.preview.components.noMatchingAccountYet')" :description="t('appearance.preview.components.emptyHelp')" class="flex-1">
             <template #action>
@@ -491,7 +479,7 @@ function statusClass(status: PreviewTableRow['status']) {
         </template>
       </ZCard>
 
-      <ZCard padding="compact" class="col-span-4 h-full min-w-0 bg-z-fill-quaternary! shadow-none!" :title="t('appearance.preview.components.loadingAndSkeleton')" :description="t('appearance.preview.components.loadingComponents')">
+      <ZCard padding="compact" class="col-span-4 h-full min-w-0" :header="t('appearance.preview.components.loadingAndSkeleton')" :description="t('appearance.preview.components.loadingComponents')">
         <template #body>
           <div class="grid flex-1 content-between gap-5 rounded-z-lg bg-z-fill-quaternary p-4">
             <div class="grid gap-4">
@@ -517,11 +505,14 @@ function statusClass(status: PreviewTableRow['status']) {
         </template>
       </ZCard>
 
-      <ZCard padding="compact" class="col-span-4 h-full min-w-0 bg-z-fill-quaternary! shadow-none!" :title="t('appearance.preview.components.overlaysAndMenus')" :description="t('appearance.preview.components.overlayComponents')">
+      <ZCard padding="compact" class="col-span-4 h-full min-w-0" :header="t('appearance.preview.components.overlaysAndMenus')" description="ZAvatar · ZPopover · ZMenuItem">
         <template #body>
           <div class="grid min-w-0 flex-1 grid-rows-[auto_1fr_auto] overflow-hidden rounded-z-lg bg-z-bg-container p-4">
-            <div class="flex items-center justify-between rounded-z bg-z-bg-container px-4 py-3 shadow-z-tertiary">
-              <div>
+            <div class="flex items-center gap-3 rounded-z bg-z-fill-quaternary px-4 py-3">
+              <ZAvatar size="small" alt="relay">
+                R
+              </ZAvatar>
+              <div class="min-w-0 flex-1">
                 <strong class="block text-z-sm text-z-text">relay@example.com</strong>
                 <span class="mt-1 block text-[10px] text-z-text-quaternary">{{ formatProviderLabel('openai') }} · OAuth</span>
               </div>
@@ -541,7 +532,7 @@ function statusClass(status: PreviewTableRow['status']) {
               </ZPopover>
             </div>
 
-            <div class="mt-3 ml-auto w-64 max-w-full self-start rounded-z-lg bg-z-bg-elevated p-2 shadow-z">
+            <div class="mt-3 ml-auto w-64 max-w-full self-start rounded-z-lg bg-z-bg-elevated p-2 shadow-z-popover">
               <ZMenuItem>
                 <template #icon>
                   <KeyRound class="size-3.5" />
@@ -562,7 +553,7 @@ function statusClass(status: PreviewTableRow['status']) {
               </ZMenuItem>
             </div>
 
-            <div class="flex min-w-0 items-center gap-3 rounded-z bg-z-bg-spotlight px-4 py-3 text-z-text-light-solid shadow-z-popup">
+            <div class="flex min-w-0 items-center gap-3 rounded-z bg-z-bg-spotlight px-4 py-3 text-z-text-light-solid shadow-z-secondary">
               <Info class="size-4 shrink-0" />
               <span class="min-w-0 text-z-xs font-heavy">{{ t('appearance.preview.components.overlayHelp') }}</span>
             </div>

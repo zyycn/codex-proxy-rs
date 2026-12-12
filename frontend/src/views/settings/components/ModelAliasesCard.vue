@@ -40,7 +40,7 @@ const uniqueModelRule = computed<FormRule>(() => ({
 <template>
   <ZCard
     class="@container"
-    :title="t('settings.modelMapping')"
+    :header="t('settings.modelMapping')"
     :description="t('settings.routing.modelMapHelp')"
   >
     <template #actions>

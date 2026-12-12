@@ -22,7 +22,7 @@ const modes = computed(() => [
 </script>
 
 <template>
-  <ZCard :title="t('settings.antigravityQueries.title')" :description="t('settings.antigravityQueries.description')">
+  <ZCard :header="t('settings.antigravityQueries.title')" :description="t('settings.antigravityQueries.description')">
     <ZFormItem
       :show-message="false"
       :label="t('settings.antigravityQueries.mode')"

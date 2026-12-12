@@ -17,7 +17,7 @@ const enabled = defineModel<boolean>('enabled', { required: true })
 </script>
 
 <template>
-  <ZCard :title="t('settings.location.requestLocationOverride')" :description="t('settings.location.description')" class="@container">
+  <ZCard :header="t('settings.location.requestLocationOverride')" :description="t('settings.location.description')" class="@container">
     <template #actions>
       <div class="flex flex-wrap items-center gap-3">
         <RequestLocationDetectButton :loading="detectingLocation" :disabled="disabled" @detect="emit('detectLocation')" />

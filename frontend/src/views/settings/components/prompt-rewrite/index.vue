@@ -41,7 +41,7 @@ function apply(rule: PromptRewriteRule) {
 </script>
 
 <template>
-  <ZCard :title="t('settings.promptRewrite.title')" :description="t('settings.promptRewrite.description')">
+  <ZCard :header="t('settings.promptRewrite.title')" :description="t('settings.promptRewrite.description')">
     <template #actions>
       <ZButton :disabled="disabled" @click="edit(null)">
         <template #icon>

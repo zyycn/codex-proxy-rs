@@ -33,7 +33,7 @@ function updateSchedule<Key extends keyof ScheduleForm>(key: Key, value: Schedul
 
 <template>
   <ZCard
-    :title="t('settings.backup.schedule.backupPlan')"
+    :header="t('settings.backup.schedule.backupPlan')"
     :description="t('settings.backup.schedule.description')"
   >
     <template #actions>

@@ -73,7 +73,7 @@ const boardStyle = computed<CSSProperties>(() => ({
     </div>
 
     <div
-      class="absolute top-3 right-3 z-10 flex items-center gap-1 rounded-z-lg bg-z-bg-container/94 p-1.5 shadow-z-popup backdrop-blur-md"
+      class="absolute top-3 right-3 z-10 flex items-center gap-1 rounded-z-lg bg-z-bg-container/94 p-1.5 shadow-z-secondary backdrop-blur-md"
       data-canvas-control
       @pointerdown.stop
       @dblclick.stop
@@ -93,7 +93,6 @@ const boardStyle = computed<CSSProperties>(() => ({
       <ZIconButton :aria-label="t('appearance.preview.canvas.enlargeArtboard')" size="small" :disabled="!canZoomIn" @click="zoomIn">
         <Plus class="size-3.5" />
       </ZIconButton>
-      <span class="mx-0.5 h-4 w-px bg-z-fill-secondary" />
       <ZIconButton :aria-label="t('appearance.preview.canvas.adaptToArtboard')" size="small" @click="fitToViewport()">
         <Maximize2 class="size-3.5" />
       </ZIconButton>

@@ -96,7 +96,7 @@ function connectionLogClass(tone: string) {
             :options="modelOptions"
             :disabled="status === 'running' || loadingModels || refreshingModels"
             :placeholder="loadingModels ? t('accounts.connectionTest.loadingModels') : t('accounts.connectionTest.modelPlaceholder')"
-            :empty-text="t('accounts.connectionTest.noModels')"
+            :no-data-text="t('accounts.connectionTest.noModels')"
           />
         </div>
       </section>

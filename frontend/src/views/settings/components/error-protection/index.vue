@@ -84,7 +84,7 @@ function removeRule(id: string) {
 <template>
   <ZCard
     class="@container"
-    :title="t('settings.errorProtection.title')"
+    :header="t('settings.errorProtection.title')"
     :description="t('settings.errorProtection.description')"
   >
     <template #actions>

@@ -43,7 +43,7 @@ function selectKind(value: string) {
 </script>
 
 <template>
-  <ZCard as="article" :title="t('dashboard.trends.title')" class="min-h-95 w-full">
+  <ZCard as="article" :header="t('dashboard.trends.title')" class="min-h-95 w-full">
     <template #actions>
       <ZSegmented
         :model-value="activeKind"

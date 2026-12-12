@@ -324,7 +324,7 @@ defineExpose({ validationError })
               :options="keyOptions"
               :disabled="disabled || loadingKeys || keysFailed"
               :placeholder="loadingKeys ? t('common.status.loading') : t('plugins.frontendAuth.selectClientApiKey')"
-              :empty-text="t('plugins.frontendAuth.noClientKeyYet')"
+              :no-data-text="t('plugins.frontendAuth.noClientKeyYet')"
               class="w-full min-w-0"
               @update:model-value="updateIdentity(index, { clientKeyId: $event })"
             />

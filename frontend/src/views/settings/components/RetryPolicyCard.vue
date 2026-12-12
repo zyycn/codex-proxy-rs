@@ -25,7 +25,7 @@ const queueFailureOptions = computed(() => [
 </script>
 
 <template>
-  <ZCard :title="t('settings.concurrency.retryTitle')" :description="t('settings.concurrency.retryDescription')" class="@container">
+  <ZCard :header="t('settings.concurrency.retryTitle')" :description="t('settings.concurrency.retryDescription')" class="@container">
     <div class="grid min-w-0 gap-4.5 @md:grid-cols-2 @md:items-end @xl:grid-cols-3">
       <ZFormItem :show-message="Boolean(maxAccountRotations.trim())" prop="maxAccountRotations" :label="t('settings.affinity.maxAccountSwitches')" :description="t('settings.affinity.switchLimitHelp')">
         <ZInput v-model="maxAccountRotations" :aria-label="t('settings.affinity.maxAccountSwitches')" type="number" v-bind="settingsLimits.maxAccountRotations" step="1" />

@@ -66,7 +66,7 @@ const previewOptions = computed(() => ([
 </script>
 
 <template>
-  <section class="grid h-full min-h-0 grid-rows-[auto_minmax(0,1fr)] gap-3 overflow-hidden" :aria-label="t('appearance.preview.themeRealTimePreview')">
+  <section class="grid h-full min-h-0 grid-rows-[auto_minmax(0,1fr)] gap-3" :aria-label="t('appearance.preview.themeRealTimePreview')">
     <ZCard as="header" padding="none" class="shrink-0 flex flex-wrap items-center justify-between gap-3 px-3 py-2.5">
       <div>
         <strong class="block text-z-sm font-heavy text-z-text">{{ t('appearance.preview.livePreview') }}</strong>

@@ -31,9 +31,8 @@
       "searchPlaceholder": "Search seed, alias, or component tokens"
     },
     "color": {
-      "modified": "Modified",
       "edit": "Edit {label}",
-      "restoreDerivedValue": "Restore derived value"
+      "restoreDerivedValue": "Reset {label}"
     },
     "preview": {
       "components": {
@@ -81,9 +80,9 @@
         "automaticRotation": "Automatic rotation",
         "selectCurrentPage": "Select current page",
         "partialSelection": "Partial selection",
-        "equilibrium": "Equilibrium",
-        "sticky": "Sticky",
-        "manual": "Manual",
+        "optionSelected": "Selected",
+        "optionHover": "Hover",
+        "optionNormal": "Default",
         "feedbackSemantics": "Feedback semantics",
         "themeSettingsSaved": "Theme settings saved",
         "quotaOfAccountsIsCloseToUpper": "The quota of 3 accounts is close to the upper limit",
@@ -112,12 +111,9 @@
         "deactivateAccount": "Deactivate account",
         "overlayHelp": "Overlays use their own surface and shadow tokens",
         "eyebrow": "Component preview",
-        "count": "{count} base component | {count} base components",
         "buttonLabel": "Button / action",
         "feedbackTypes": "Success · Warning · Error · Info",
-        "tagComponents": "ZTag · Progress tokens",
-        "loadingComponents": "ZSkeleton · ZButton loading",
-        "overlayComponents": "ZPopover · ZMenuItem · Elevated surface"
+        "loadingComponents": "ZSkeleton · ZButton loading"
       },
       "dashboard": {
         "justUpdated": "Just updated",
@@ -146,6 +142,23 @@
       "loadFailed": "Preview could not be loaded"
     },
     "componentTokens": {
+      "paginationActiveBg": "Current page background",
+      "paginationActiveColor": "Current page text",
+      "solidButtonShadow": "Solid button shadow",
+      "solidButtonActiveShadow": "Pressed button shadow",
+      "segmentedTrackBg": "Segmented track",
+      "segmentedSelectedBg": "Segmented selection background",
+      "segmentedSelectedShadow": "Segmented selection shadow",
+      "optionCardBg": "Option card background",
+      "optionCardHoverBg": "Option card hover background",
+      "optionCardSelectedBg": "Selected option card background",
+      "modalBorderRadius": "Dialog radius",
+      "modalShadow": "Dialog shadow",
+      "popoverShadow": "Popover shadow",
+      "notificationBorderRadius": "Notification radius",
+      "menuItemHoverBg": "Menu hover background",
+      "menuItemSelectedShadow": "Menu selection shadow",
+      "layoutSiderBorderRadius": "Sidebar radius",
       "cardsAndContainers": "Cards and Containers",
       "dataDisplay": "Data display",
       "navigation": "Navigation",
@@ -160,6 +173,11 @@
       "secondaryIconButtonBackground": "Secondary icon button background",
       "secondaryIconButtonHover": "Secondary icon button hover",
       "secondaryIconButtonActive": "Secondary icon button active",
+      "switchUncheckedBg": "Switch off background",
+      "inputTagBg": "Input tag background",
+      "inputErrorActiveBg": "Active invalid input background",
+      "inputErrorActiveShadow": "Active invalid input shadow",
+      "brandMarkBg": "Brand icon background",
       "inputBoxBackground": "Input box background",
       "inputBoxHover": "Input box Hover",
       "inputBoxActive": "Input box Active",

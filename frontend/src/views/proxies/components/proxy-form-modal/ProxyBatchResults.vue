@@ -71,7 +71,7 @@ const skipped = computed(() => additions.value.skipped + connections.value.skipp
       <span v-if="attention">{{ t('proxies.batchTest.needsAttention', { attention }) }}</span>
       <span v-if="skipped">{{ t('proxies.batchTest.skipped', { skipped }) }}</span>
     </div>
-    <ZScrollbar max-height="min(26rem, 50dvh)" always-visible role="region" :aria-label="t('proxies.batchTest.scrollListOfProxyResults')">
+    <ZScrollbar max-height="min(26rem, 50dvh)" always role="region" :aria-label="t('proxies.batchTest.scrollListOfProxyResults')">
       <ol class="m-0 list-none space-y-1 p-0">
         <li v-for="row in rows" :key="row.item.key" class="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 rounded-z-sm px-3 py-2.5 odd:bg-z-fill-quaternary">
           <span class="min-w-0 truncate font-mono text-z-xs text-z-text">{{ row.item.endpoint || t('proxies.batchTest.lineNumber', { key: row.item.key }) }}</span>

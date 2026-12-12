@@ -281,7 +281,7 @@ watch(() => !loading.value && route.hash === '#reset-credits', async (ready) => 
               class="grid min-w-0 gap-5"
               :class="providerId === 'antigravity' ? '@3xl/settings:grid-cols-2' : '@6xl/settings:grid-cols-2'"
             >
-              <ZCard class="col-span-full" :title="t('settings.clientProfile.clientIdentity')" :description="t('settings.clientProfile.identityDescription')">
+              <ZCard class="col-span-full" :header="t('settings.clientProfile.clientIdentity')" :description="t('settings.clientProfile.identityDescription')">
                 <ProviderRequestProfilesEditor
                   v-model="form.providerRequestProfiles"
                   :provider="providerId"
