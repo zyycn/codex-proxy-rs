@@ -4,9 +4,35 @@ use std::time::SystemTime;
 
 use futures::future::BoxFuture;
 
-use crate::{error::GatewayError, metering::Decimal, policy::ClientApiKeyId};
+use crate::{
+    error::GatewayError,
+    metering::{CostEstimate, Decimal, Money},
+    policy::ClientApiKeyId,
+};
 
 use super::ModelRequestId;
+
+/// 丢弃的响应不再参与最终观测，已知费用仍归入同一逻辑请求
+#[derive(Default)]
+pub(super) struct AttemptCosts {
+    prior_usd: Decimal,
+}
+
+impl AttemptCosts {
+    pub(super) fn accumulate(&mut self, cost: &CostEstimate) {
+        self.prior_usd = self.total_usd(Some(cost));
+    }
+
+    pub(super) fn total_usd(&self, current: Option<&CostEstimate>) -> Decimal {
+        // 发送事实不代表费用，缺少 USD 金额时只保留之前已取得的费用
+        let amount = current
+            .and_then(CostEstimate::total)
+            .filter(|money| money.currency().as_str() == "USD")
+            .map(Money::amount)
+            .unwrap_or(Decimal::ZERO);
+        self.prior_usd.checked_add(amount).unwrap_or(Decimal::MAX)
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ClientBudgetLimits {

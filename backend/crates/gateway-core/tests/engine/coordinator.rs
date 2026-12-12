@@ -5464,10 +5464,80 @@ fn structural_event_before_replay_safe_failure_should_switch_account_before_comm
 }
 
 #[test]
+fn discarded_first_batch_keeps_its_cost_but_does_not_commit_output() {
+    let operation = generate_operation();
+    let (coordinator, store, provider) = coordinator(vec![
+        Script::Stream {
+            account_id: "acct_first",
+            items: vec![
+                Ok(GatewayEvent::Started(ResponseMeta::new(
+                    "discarded",
+                    "gpt-5",
+                ))),
+                Ok(GatewayEvent::ProviderCost(
+                    ProviderReportedCost::from_usd_ticks(23).unwrap(),
+                )),
+                Err(
+                    ProviderError::new(ProviderErrorKind::Transport, UpstreamSendState::Sent)
+                        .with_replay_safe(),
+                ),
+            ],
+        },
+        Script::Stream {
+            account_id: "acct_second",
+            items: complete_stream(None),
+        },
+    ]);
+    let mut session = retry_session(&coordinator, "req_discard", operation, "key_client_1");
+    let transport = session.response_commit();
+    transport.record(Some(200));
+    for _ in 0..2 {
+        let event = block_on(session.next_event()).unwrap().unwrap();
+        assert_eq!(
+            event.commit_requirement(),
+            CommitRequirement::CommitBeforeDelivery
+        );
+        session.discard_pending_delivery().unwrap();
+    }
+    let event = block_on(session.next_event()).unwrap().unwrap();
+    assert_eq!(
+        event.commit_requirement(),
+        CommitRequirement::CommitBeforeDelivery
+    );
+    block_on(session.commit_downstream(Some(200))).unwrap();
+    assert!(session.discard_pending_delivery().is_err());
+    let last = block_on(session.next_event()).unwrap().unwrap();
+    assert_eq!(
+        last.commit_requirement(),
+        CommitRequirement::AlreadyCommitted
+    );
+    assert!(block_on(session.next_event()).unwrap().is_none());
+    assert_eq!(session.budget_charge().amount_usd.scaled(), 23);
+    let contexts = provider.contexts.lock().unwrap();
+    assert_eq!(contexts.len(), 2);
+    assert!(
+        contexts[1]
+            .excluded_accounts()
+            .contains(&ProviderAccountId::new("acct_first").unwrap())
+    );
+    let state = store.state.lock().unwrap();
+    assert_eq!(state.commits, 1);
+    assert_eq!(
+        state.finalizations[0].client_response_id.as_deref(),
+        Some("response-1")
+    );
+    assert_eq!(state.finalizations[0].cost_source, CostSource::Unavailable);
+}
+
+#[test]
 fn delivered_prelude_allows_retry_without_control_until_non_replayable_delivery() {
-    for (close_window, excessive_retry_after) in
-        [(false, false), (true, false), (false, true), (true, true)]
-    {
+    for (output, excessive_retry_after) in [
+        (None, false),
+        (Some("response.future"), false),
+        (Some("response.output_text.delta"), false),
+        (None, true),
+        (Some("response.future"), true),
+    ] {
         let operation = generate_operation();
         let route_plan = plan(&operation);
         let prelude = || {
@@ -5482,16 +5552,16 @@ fn delivered_prelude_allows_retry_without_control_until_non_replayable_delivery(
             .with_replayable_prelude()
         };
         let mut items = vec![Ok(prelude())];
-        if close_window {
+        let close_window = output.is_some();
+        if let Some(event_type) = output {
+            let mut data = json!({"type":event_type});
+            if event_type == "response.output_text.delta" {
+                data["delta"] = json!("hello");
+            }
             items.push(Ok(ProviderEvent::wire(
-                ProtocolWireEvent::json(
-                    "openai",
-                    Some("response.future".to_owned()),
-                    json!({"type":"response.future"}),
-                )
-                .unwrap(),
+                ProtocolWireEvent::json("openai", Some(event_type.to_owned()), data).unwrap(),
             )));
-            // 后续前导不能撤销已经交付未知事件的事实
+            // 后续前导不能撤销已交付的正文或未知事件
             items.push(Ok(prelude()));
         }
         items.push(Err(if excessive_retry_after {
@@ -5522,6 +5592,20 @@ fn delivered_prelude_allows_retry_without_control_until_non_replayable_delivery(
         let first = block_on(session.next_event()).unwrap().unwrap();
         assert!(first.into_provider_events()[0].is_replayable_prelude());
         block_on(session.commit_downstream(Some(200))).unwrap();
+        if let Some(event_type) = output {
+            let event = block_on(session.next_event()).unwrap().unwrap();
+            assert_eq!(
+                event.commit_requirement(),
+                CommitRequirement::AlreadyCommitted
+            );
+            assert_eq!(
+                event.into_provider_events()[0]
+                    .wire_event()
+                    .unwrap()
+                    .event_type(),
+                Some(event_type)
+            );
+        }
         let result = loop {
             match block_on(session.next_event()) {
                 Ok(Some(_)) => {}
