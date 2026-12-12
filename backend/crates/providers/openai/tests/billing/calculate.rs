@@ -537,6 +537,36 @@ fn custom_price_has_exact_cache_and_multiplier_math() {
 }
 
 #[test]
+fn cache_lifetime_uses_the_effective_write_price_without_changing_tier_selection() {
+    let usage = billing_usage(300_000, 0, 0, 300_000)
+        .with_cache_write_details(Some(&json!({"ttl_30m_tokens":0,"ttl_12h_tokens":300_000})))
+        .unwrap();
+    // 标准价由来源覆盖，Fast 继承内置价，倍率最后统一应用
+    let pricing = serde_json::from_value(json!({"multiplierBps":15000,"bands":{
+        "long_standard":{"input":"16","output":"60","cacheRead":"0.8","cacheWrite":"15"}
+    }}))
+    .unwrap();
+    let fast = openai_billing_breakdown_with_override(
+        "gpt-6.3-astra",
+        usage,
+        Some("priority"),
+        Some(&pricing),
+    )
+    .unwrap();
+    assert_eq!(fast.standard_amount().amount().canonical(), "13.5");
+    assert_eq!(fast.total_amount().amount().canonical(), "36");
+    assert_eq!(
+        fast.cache_write_price_per_million().amount().canonical(),
+        "120"
+    );
+    // 只有人工价的其他模型不继承 OpenAI 的时长倍率
+    let custom =
+        openai_billing_breakdown_with_override("custom-model", usage, None, Some(&pricing))
+            .unwrap();
+    assert_eq!(custom.total_amount().amount().canonical(), "6.75");
+}
+
+#[test]
 fn a_custom_long_tier_does_not_require_a_long_standard_band() {
     for (tier, band) in [("priority", "long_fast"), ("ultrafast", "long_ultrafast")] {
         let pricing = serde_json::from_value(json!({"multiplierBps":10000,"bands":{

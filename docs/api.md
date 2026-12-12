@@ -2836,6 +2836,10 @@ OpenAI 内置 Ultrafast 价目覆盖 `gpt-6-astra`、`gpt-6.1-sol`、
 xAI 不接受 `flex`、`long_flex`、`ultrafast`、`long_ultrafast`、`image`。图像端点的 `standard`
 用于文本输入，`image` 用于图像 Token；不能用文本输出单价替代图像输出单价。用量无法完整拆分时不估算
 
+OpenAI 内置单独收取缓存写入费的型号中，`cacheWrite` 表示 30 分钟写入单价，12 小时写入按其两倍计费。
+Responses 返回 `usage.input_tokens_details.cache_write_tokens_details` 时，按两种时长分别计算，
+明细展示加权单价。时长明细不完整或与写入总量不符时不估算，仅返回总量时按默认 30 分钟计费
+
 Antigravity 内置已登记 Gemini、Claude 和 GPT-OSS 模型的公开 API 参考价，思考档位共用对应基础模型单价；
 参考价用于本地费用估算，不代表订阅套餐的现金账单。`models.dev` 同步通过 Provider 明确登记的对应关系读取
 Google、Anthropic 和 Google Vertex 来源，未登记的内部型号不按名称猜测价格

@@ -999,6 +999,10 @@ impl CodexCanonicalDecoder {
                 crate::billing::openai_billing_breakdown_with_override(
                     &self.upstream_model,
                     OpenAiBillingUsage::from(usage)
+                        .with_cache_write_details(
+                            response
+                                .pointer("/usage/input_tokens_details/cache_write_tokens_details"),
+                        )?
                         .with_web_search_calls(web_search_calls, self.web_search_pricing)
                         .with_file_search_calls(file_search_calls),
                     service_tier,

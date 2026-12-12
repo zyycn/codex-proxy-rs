@@ -439,6 +439,25 @@ fn decoder_should_bill_the_sent_model_independently_of_the_response_model() {
 }
 
 #[test]
+fn decoder_should_emit_calculated_cost_for_complete_known_model_usage() {
+    let body = concat!(
+        "event: response.created\n",
+        "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_cost\",\"model\":\"gpt-5.4\"}}\n\n",
+        "event: response.completed\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_cost\",\"model\":\"gpt-5.4\",\"status\":\"completed\",\"usage\":{\"input_tokens\":100,\"output_tokens\":10,\"input_tokens_details\":{\"cached_tokens\":25,\"cache_write_tokens\":0},\"total_tokens\":110}}}\n\n",
+    );
+    let events = CodexCanonicalDecoder::new("gpt-5.4")
+        .push(body.as_bytes())
+        .expect("canonical priced response");
+
+    assert!(canonical_facts(&events).into_iter().any(|event| matches!(
+        event,
+        GatewayEvent::CalculatedCost(cost)
+            if cost.total().amount().scaled() == 3_437_500
+    )));
+}
+
+#[test]
 fn astra_media_uses_reported_tokens_without_a_separate_tool_fee() {
     let model = "gpt-6.3-astra";
     let created = json!({"type":"response.created","response":{"id":"resp_media","model":model}});
@@ -461,6 +480,68 @@ fn astra_media_uses_reported_tokens_without_a_separate_tool_fee() {
         GatewayEvent::CalculatedCost(cost)
             if cost.total().amount().scaled() == 10_100_000
     )));
+}
+
+#[test]
+fn astra_cache_writes_use_reported_lifetimes_and_keep_aggregate_usage() {
+    let model = "gpt-6.3-astra";
+    let created = json!({"type":"response.created","response":{"id":"resp_cache","model":model}});
+    let split = |short: u64, long: u64| Some(json!({"ttl_30m_tokens":short,"ttl_12h_tokens":long}));
+    // 写入费用、每百万写入 Token 的加权单价、请求总额
+    for (details, expected) in [
+        (None, Some(["0.07", "10", "0.08"])),
+        (split(7000, 0), Some(["0.07", "10", "0.08"])),
+        (split(3000, 4000), Some(["0.11", "15.7142857142", "0.12"])),
+        (split(0, 7000), Some(["0.14", "20", "0.15"])),
+        (split(3000, 4001), None),
+        (split(u64::MAX, 7001), None),
+        (Some(json!({"ttl_12h_tokens":7000})), None),
+        (
+            Some(json!({"ttl_30m_tokens":0,"ttl_12h_tokens":"7000"})),
+            None,
+        ),
+    ] {
+        let mut input = json!({"cached_tokens":4000,"cache_write_tokens":7000});
+        if let Some(details) = details {
+            input["cache_write_tokens_details"] = details;
+        }
+        let completed = json!({"type":"response.completed","response":{
+            "id":"resp_cache","model":model,"status":"completed",
+            "usage":{"input_tokens":12000,"output_tokens":10,"input_tokens_details":input}
+        }});
+        let events = CodexCanonicalDecoder::new(model)
+            .push(format!("data: {created}\n\ndata: {completed}\n\n").as_bytes())
+            .expect("cache response");
+        let facts = canonical_facts(&events);
+        assert!(facts.iter().any(|event| matches!(
+            event, GatewayEvent::Usage(usage) if usage.cache_write_input_tokens == Some(7000)
+        )));
+        assert!(
+            facts
+                .iter()
+                .any(|event| matches!(event, GatewayEvent::Completed(_)))
+        );
+        let actual = facts.into_iter().find_map(|event| match event {
+            GatewayEvent::CalculatedCost(cost) => {
+                let estimate = cost.clone().into_estimate();
+                let bill = estimate.breakdown().unwrap();
+                Some(
+                    [
+                        bill.cache_write_amount(),
+                        bill.cache_write_price_per_million(),
+                        bill.total_amount(),
+                    ]
+                    .map(|money| money.amount().canonical()),
+                )
+            }
+            _ => None,
+        });
+        assert_eq!(
+            actual,
+            expected.map(|values| values.map(String::from)),
+            "{input}"
+        );
+    }
 }
 
 #[test]
