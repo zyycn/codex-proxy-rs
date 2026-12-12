@@ -10,12 +10,12 @@
 | --- | --- | --- |
 | `GetRecord` | `usage.records.get` | 按 `id` 读取原生请求明细，包含费用快照与 Provider 观测 |
 | `ListRecords` | `usage.records.list` | 按时间、Provider、模型、账号、Key 筛选，返回明细与下一页游标 |
-| `WriteRecords` | `usage.records.write` | 批量 `put`、`update`、`delete`，返回实际变更的 ID |
+| [`WriteRecords`](#明细维护) | `usage.records.write` | 批量 `put`、`update`、`delete`，返回实际变更的 ID |
 | `ListAggregates` | `usage.aggregates.list` | 分页读取调用方维护的聚合贡献，支持同样的时间与维度筛选 |
-| `WriteAggregates` | `usage.aggregates.write` | 按聚合键批量覆盖或删除统计贡献 |
-| `EvaluatePricing` | `pricing.evaluate` | 根据当前价目或指定价格试算，逐项返回 `estimated` 或 `not_estimable` |
+| [`WriteAggregates`](#聚合维护) | `usage.aggregates.write` | 按聚合键批量覆盖或删除统计贡献 |
+| [`EvaluatePricing`](#费用试算与写回) | `pricing.evaluate` | 根据当前价目或指定价格试算，逐项返回 `estimated` 或 `not_estimable` |
 
-请求列表只含明细。全局与分组统计包含聚合贡献，趋势由统计查询提供
+请求列表只含明细。全局与分组统计包含聚合贡献，趋势由[统计查询](#完整扫描与分组统计)提供。批量写入前先核对[限制与重试规则](#批量错误与重试)
 
 ## 完整扫描与分组统计
 

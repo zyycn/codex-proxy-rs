@@ -35,13 +35,15 @@
 curl -fsSL https://raw.githubusercontent.com/zyycn/codex-proxy-rs/main/deploy/install.sh -o install.sh && bash install.sh
 ```
 
+首次安装后，从部署主机访问 `http://127.0.0.1:8080`，用脚本输出的管理员账号和密码登录。按[客户端配置](deploy/README.md#客户端配置)添加上游账号、创建 Client Key 并接入客户端
+
 [安装脚本选项](deploy/README.md#安装脚本选项) · [macOS 发行包](https://github.com/zyycn/codex-proxy-rs/releases) · [Windows 安装](deploy/README.md#windows-二进制部署) · [已有部署升级](deploy/README.md#镜像升级与源码构建)
 
 ## 文档
 
 | 主题 | 文档 |
 | --- | --- |
-| 部署与使用 | [部署、备份与恢复](deploy/README.md) · [客户端接入](deploy/README.md#客户端配置) |
+| 部署与运维 | [安装与配置](deploy/README.md) · [公网访问](deploy/README.md#公网访问) · [请求排查](deploy/README.md#请求错误排查) · [备份与恢复](deploy/README.md#备份与恢复) |
 | 接口集成 | [API 参考](docs/api.md) · [模型目录](docs/api.md#模型目录) · [模型定价](docs/api.md#模型定价) |
 | 使用插件 | [安装、配置与使用](docs/plugins.md) |
 | 开发插件 | [SDK 与合同](backend/crates/gateway-plugin/sdk/README.md) · [打包工具](backend/apps/plugin-cli/README.md) · [官方示例](https://github.com/zyycn/codex-proxy-plugins/blob/main/README.md) |

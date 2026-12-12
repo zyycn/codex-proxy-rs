@@ -1,221 +1,18 @@
 # 部署与运维
 
-首次安装见[快速开始](../README.md#快速开始)。部署命令在安装目录 `codex-proxy-rs/` 执行。`deploy/` 存放 Compose 文件和配置，`.runtime/` 存放持久化数据
+在 Linux 上首次安装时，按[快速开始](../README.md#快速开始)运行脚本，然后[验证服务](#验证服务)并[接入客户端](#客户端配置)。升级已有部署时，先做[升级前检查](#升级前检查)
 
 | 任务 | 入口 |
 | --- | --- |
-| 安装与启动 | [手动安装](#手动安装) · [Windows 二进制部署](#windows-二进制部署) · [启动](#启动) · [公网访问](#公网访问) |
-| 接入客户端 | [客户端配置](#客户端配置) · [时区与客户端环境信息](#时区与客户端环境信息) · [登录与生图排查](#登录与生图排查) |
-| 日常运维 | [运行设置](#启动后的运行设置) · [小内存优化](#小内存优化) · [持久化与日志](#持久化与备份) · [请求排查](#请求错误排查) · [密码轮换](#密码语义) |
-| 更新与恢复 | [镜像升级](#镜像升级与源码构建) · [在线更新](#管理端在线更新) · [备份与恢复](#备份与恢复) · [停止与重启](#停止与重启) |
-| 运行源码 | [开发与源码联调](../docs/development.md) |
+| 安装与启动 | [部署结构](#部署结构) · [安装脚本选项](#安装脚本选项) · [手动安装](#手动安装) · [启动](#启动) · [Windows 二进制部署](#windows-二进制部署) |
+| 接入网关 | [公网访问](#公网访问) · [URL 子路径](#url-子路径部署) · [客户端配置](#客户端配置) · [安装管理端应用](#安装管理端应用) |
+| 管理账号与流量 | [运行设置](#启动后的运行设置) · [CPR 互联](#cpr-互联) · [代理](#批量维护代理) · [插件命令行](#插件命令行) · [密码轮换](#密码语义) |
+| 配置服务 | [配置归属](#配置归属) · [部署时区](#部署时区) · [小内存优化](#小内存优化) · [停止与重启](#停止与重启) |
+| 排查故障 | [启动与迁移](#启动等待与迁移冲突) · [登录与生图](#登录与生图排查) · [客户端时区](#时区与客户端环境信息) · [请求错误](#请求错误排查) · [日志](#日志与保留窗口) |
+| 更新与恢复 | [更新镜像](#更新镜像) · [在线更新](#管理端在线更新) · [数据目录](#数据目录) · [备份与恢复](#备份与恢复) |
+| 运行源码 | [开发与源码联调](../docs/development.md) · [构建镜像](#从源码构建) |
 
-## 配置归属
-
-| 位置 | 内容 | 修改方式 |
-| --- | --- | --- |
-| `deploy/config.yaml` | 监听、数据库/Redis 连接、部署凭据、时区、日志与可选内存分配策略等启动配置 | 从模板创建，已有部署合并修改，不覆盖原文件 |
-| `deploy/compose.yaml` | 镜像、容器网络、端口、挂载、PostgreSQL 启动参数与资源限制 | 调整 Compose 并重建受影响容器 |
-| `frontend/.env` | 前端部署前缀 | 通过 `.env.local` 覆盖后重新构建，详见 [URL 子路径部署](#url-子路径部署) |
-| PostgreSQL | 账号、Key、运行设置、上游身份、插件配置等业务数据 | 管理端或管理 API |
-| 浏览器本地 | 主题和界面偏好 | 当前浏览器的主题设置 |
-
-后端不使用 `.env` 配置文件。Compose 环境变量用于容器地址、镜像选择和构建发布；
-可选的内存分配策略由 `config.yaml` 的 `services.app-runtime` 桥接到应用容器。
-配置加载会忽略未知字段，并在启动控制台提示字段名；不输出对应值。缺少必填字段时会指出缺项并停止启动，
-已知字段的类型和取值仍需合法；可选字段省略时使用默认值
-
-`store.pool.observability_timeout_seconds` 默认 120 秒，控制观测查询与统计 Worker 的操作预算，
-缓存等待和统计事务的 SQL 时限沿用该配置。修改后重启应用；连接排队仍受
-`store.pool.acquire_timeout_seconds` 约束，模型请求时限由 `api.request_timeout_seconds` 单独控制
-
-后端从当前目录向上查找 `deploy/config.yaml`，相对数据、日志和静态资源路径以该文件所在目录解析
-
-Compose 通过环境变量将监听和数据库地址设为容器内地址，并指定镜像中的静态资源目录
-
-### 部署时区
-
-在 `deploy/config.yaml` 设置统一的 IANA 时区，省略时默认 `Asia/Shanghai`：
-
-```yaml
-host:
-  timezone: 'Asia/Shanghai'
-```
-
-支持 `UTC`、`America/New_York`、`Asia/Kathmandu` 等名称；空值、未知名称和错误类型会阻止启动，
-错误指出 `host.timezone`，不输出配置值。修改后重启网关生效，二进制与 Compose 使用同一配置
-
-管理端与 Key 用量页的时间文本由后端生成；自然日筛选、日统计、Key 限额、账号预热和备份 Cron 使用该时区。
-浏览器、进程 `TZ` 和 PostgreSQL 会话时区不覆盖业务配置；Compose 的基础设施时间基准为 UTC。
-上游请求身份中的位置时区仍由对应运行设置或代理配置控制，与部署时区独立
-
-切换时区保留已打开限额窗口的 UTC 边界与用量，到期后按新时区续接；不会因重启立即清零。
-备份调度从切换后的当前时刻计算未来执行点，不补跑旧时区漏过的任务，已入队任务保持原状态。
-夏令时中不存在的预热或 Cron 时刻跳过，重复时刻只选较早一次。日志日期与保留规则见[日志与保留窗口](#日志与保留窗口)
-
-### 小内存优化
-
-1 GB 内存、网关与 PostgreSQL / Redis 同机、低并发部署可从本节参数开始评估。
-这些值是调优起点，不是整机内存上限或容量保证；先记录实际负载下的内存峰值，优先缩小数据库连接池和缓冲，再按需调整 Redis 与应用空闲内存回收
-
-| 调整对象 | 配置入口 | 生效方式 |
-| --- | --- | --- |
-| 应用空闲内存回收 | `config.yaml` → `services.app-runtime.environment.GLIBC_TUNABLES` | 重建应用容器 |
-| 应用 PostgreSQL 连接池 | `config.yaml` → `store.pool.max_connections` | 重启应用；Compose 可按下文重建 |
-| PostgreSQL 内存与连接预算 | `compose.yaml` → `services.postgres.command` | 重建 PostgreSQL 容器 |
-| Redis 持久化与内存预算 | `config.yaml` → `services.redis-credentials.command` | 重建 Redis 容器 |
-
-以下 YAML 片段合并到已有节点，不要重复创建顶层 `store` / `services`，也不要覆盖凭据、挂载和健康检查。
-这些参数没有管理端热更新入口；二进制部署沿用 `store.pool`，PostgreSQL / Redis 参数则配置到各自服务的配置文件或启动命令，应用不会读取 `services` 桥接区来修改外部数据库
-
-#### 应用空闲内存回收
-
-Linux/glibc 部署可选择更积极地归还请求结束后的空闲内存，适合内存紧张且请求后 RSS 长时间偏高的机器。
-该选项默认关闭，官方 Linux 镜像支持；更频繁的映射与回收可能增加 CPU 开销，应结合实际负载观察
-
-在 `deploy/config.yaml` 的 `services.app-runtime.environment` 中设置 `GLIBC_TUNABLES`，空字符串表示不启用额外调优：
-
-```yaml
-services:
-  app-runtime:
-    environment:
-      GLIBC_TUNABLES: 'glibc.malloc.mmap_threshold=131072:glibc.malloc.trim_threshold=131072'
-```
-
-Compose 从 `services.app-runtime` 取得参数；不开启优化时保留该段并将值设为 `''`。
-PostgreSQL 和 Redis 的凭据桥接配置与该段并列，无需在 `compose.yaml` 重复填写 `GLIBC_TUNABLES`
-
-校验并重建应用容器使配置生效；`docker compose restart` 不会更新容器环境变量：
-
-```bash
-docker compose -f deploy/compose.yaml config --quiet
-docker compose -f deploy/compose.yaml up -d --no-build --no-deps --force-recreate codex-proxy-rs
-```
-
-此配置将 glibc 的 mmap 与 trim 阈值固定为 128 KiB，关闭对应的动态阈值调整。
-如已有 `GLIBC_TUNABLES`，用冒号合并这两个参数，避免重复同名项；同时检查是否另设了 `MALLOC_MMAP_THRESHOLD_` 或 `MALLOC_TRIM_THRESHOLD_`，统一在一处维护。
-参数含义见 [glibc 文档](https://sourceware.org/glibc/manual/latest/html_node/Memory-Allocation-Tunables.html)
-
-关闭时删除这两个参数；没有其他 tunable 时将值恢复为 `''`，然后再次重建应用容器。
-`services` 是 Compose 桥接区，直接运行二进制不会读取这一段。Linux/glibc 二进制部署需由启动器在进程启动前设置同一环境变量，例如：
-
-```bash
-GLIBC_TUNABLES=glibc.malloc.mmap_threshold=131072:glibc.malloc.trim_threshold=131072 ./codex-proxy-rs
-```
-
-该变量由 glibc 在进程启动时读取，不支持管理端热更新。
-它不设置内存上限，不释放仍被请求或连接持有的缓冲，也不处理容器文件缓存；观察时分别比较进程 RSS、cgroup 的 `anon` 与 `file`
-
-#### PostgreSQL 与应用连接池
-
-在 `deploy/config.yaml` 的 `store` 下设置连接池上限，未列出的池参数保留默认值：
-
-```yaml
-store:
-  pool:
-    max_connections: 5
-```
-
-应用默认上限为 20，允许的最小值为 2；降低上限可以限制实际数据库连接数，但也会增加请求、后台写入与管理查询之间的等待。
-如果出现连接获取超时，应结合数据库负载调大池容量，不要仅延长等待时间
-
-统计 Worker 重算分组时，若临时文件写入较多且数据库有内存余量，可在 `store.pool` 下设置 `analytics_projection_work_mem_mb: 8`（单位 MB）。
-默认省略，沿用 PostgreSQL 的 `work_mem`；显式设置仅影响增量投影和历史回填所在的事务，队列确认、整桶重建和在线查询继续沿用原值
-
-将 `deploy/compose.yaml` 中 `services.postgres.command` 替换为以下列表，保留 UTC 参数：
-
-```yaml
-command:
-  - postgres
-  - -c
-  - timezone=UTC
-  - -c
-  - log_timezone=UTC
-  - -c
-  - shared_buffers=64MB
-  - -c
-  - max_connections=30
-  - -c
-  - work_mem=2MB
-  - -c
-  - maintenance_work_mem=32MB
-  - -c
-  - autovacuum_work_mem=16MB
-  - -c
-  - max_parallel_workers_per_gather=0
-```
-
-`shared_buffers` 缩小共享缓冲；服务端 `max_connections` 限制整个数据库的连接数，应覆盖所有应用池，并为备份、维护和其他客户端留余量。
-它与应用连接池上限是两个配置，调小服务端上限不会主动回收应用池里的空闲连接
-
-`work_mem` 是每个排序或哈希操作的基础预算，哈希还受 `hash_mem_multiplier` 影响，一条 SQL 可以同时使用多份预算。
-`maintenance_work_mem` 限制维护操作内存，`autovacuum_work_mem` 按自动清理进程分别计；保持自动清理开启。
-关闭并行查询、缩小这些预算可能增加临时文件 I/O，并延长统计、索引创建与维护时间
-
-参数定义见 [PostgreSQL 18 内存与并行查询](https://www.postgresql.org/docs/18/runtime-config-resource.html)和[连接设置](https://www.postgresql.org/docs/18/runtime-config-connection.html)
-
-#### Redis 持久化与内存预算
-
-项目默认开启 AOF，未显式设置 `maxmemory` 和定时 RDB 快照规则。
-小内存部署可保留 AOF，关闭定时 RDB 快照以减少快照期间的 fork / 写时复制峰值；代价是少一份独立的 RDB 快照，AOF 重写仍需要预留额外内存
-
-在已有 `deploy/config.yaml` 中替换 `services.redis-credentials.command`，复用同一文件内的密码锚点，保留该服务的 `healthcheck`：
-
-```yaml
-services:
-  redis-credentials:
-    command:
-      - redis-server
-      - --appendonly
-      - 'yes'
-      - --save
-      - ''
-      - --requirepass
-      - *redis_password
-      # 当前用量和负载峰值明显低于 64 MiB 时，再取消以下注释
-      # - --maxmemory
-      # - 64mb
-      # - --maxmemory-policy
-      # - noeviction
-```
-
-`--save` 后的空字符串必须保留，它表示关闭定时快照。持久化取舍见 [Redis 文档](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/)
-
-设置内存上限前先查看 `INFO memory` 的 `used_memory`、`used_memory_peak` 和 `used_memory_rss`，为业务增长、分配器和持久化峰值留余量。
-`maxmemory 64mb` 只是可选起点，未达到上限时不会因此降低 RSS，也不是进程或容器的总内存上限。
-达到上限后，`noeviction` 会拒绝需要增加内存的写入，可能影响登录与请求调度，应调大预算或减少负载
-
-Redis 保存租约、冷却和登录会话等[协调状态](../docs/architecture.md#8-状态所有权)，不要使用 `allkeys-lru`、`volatile-lru` 等提前淘汰键的策略。
-预算与策略定义见 [Redis 内存限制](https://redis.io/docs/latest/develop/reference/eviction/)
-
-#### 使配置生效与检查效果
-
-只调整应用配置时，按[应用空闲内存回收](#应用空闲内存回收)中的命令重建应用容器。
-调整 PostgreSQL / Redis 启动参数需要短暂停服，在维护窗口执行；只改其中一个服务时，数据库重建命令只列出该服务：
-
-```bash
-docker compose -f deploy/compose.yaml config --quiet
-docker compose -f deploy/compose.yaml stop codex-proxy-rs
-docker compose -f deploy/compose.yaml up -d --no-build --no-deps --force-recreate --wait postgres redis
-docker compose -f deploy/compose.yaml up -d --no-build --no-deps --force-recreate --wait codex-proxy-rs
-```
-
-数据库健康检查通过后再执行最后一条命令；`restart` 不会更新容器启动命令或环境变量。
-外部数据库需通过其管理方式应用参数，不能用本地 Compose 命令代替
-
-通过交互提示输入对应数据库密码，核对实际生效值与内存占用，避免将密码写入命令行：
-
-```bash
-docker compose -f deploy/compose.yaml exec postgres psql -U codex_proxy -d codex_proxy -W \
-  -c 'SHOW shared_buffers; SHOW max_connections; SHOW work_mem; SHOW maintenance_work_mem; SHOW autovacuum_work_mem; SHOW max_parallel_workers_per_gather;'
-docker compose -f deploy/compose.yaml exec redis redis-cli --askpass CONFIG GET appendonly save maxmemory maxmemory-policy
-docker compose -f deploy/compose.yaml exec redis redis-cli --askpass INFO memory
-docker compose -f deploy/compose.yaml stats --no-stream
-```
-
-在相同负载下比较空闲、请求峰值与后台统计 / 维护期间的占用，并检查实际模型请求、管理查询是否正常，有无连接获取超时、Redis OOM 或容器重启。
-不要把 PostgreSQL 各进程的 RSS 直接相加，共享页会重复计数；容器文件缓存也应与匿名内存区分。
-容器硬内存上限不能代替这些预算，过紧会导致 OOM；需要回退时恢复调整前的参数，按同样流程重建对应容器
+部署命令在安装目录 `codex-proxy-rs/` 执行。`deploy/` 存放 Compose 文件和配置，`.runtime/` 存放持久化数据
 
 ## 部署结构
 
@@ -257,6 +54,8 @@ INSTALL_DIR="$HOME/services/codex-proxy-rs" bash install.sh
 
 Linux amd64/arm64 需要 Docker Engine、Docker Compose Plugin、curl、sha256sum 和 OpenSSL。当前用户须可访问 Docker，并能通过 `sudo` 或 root 设置目录权限
 
+### 下载与校验
+
 首次安装时，下载同一 Release 的部署文件并核验 SHA-256。默认使用最新正式版，也可预先设置目标标签 `CPR_RELEASE_TAG`
 
 ```bash
@@ -276,13 +75,23 @@ mkdir -p codex-proxy-rs/deploy && cd codex-proxy-rs
 )
 ```
 
+### 创建目录与配置
+
 确认 `compose.yaml` 和 `config.example.yaml` 均显示校验成功后，创建数据目录和配置。Release 的 Compose 文件默认拉取该版本镜像
+
+**已有 `deploy/config.yaml` 时跳过最后一条命令**，以免模板覆盖部署凭据和自定义设置
 
 ```bash
 install -d -m 0750 .runtime/postgres .runtime/redis
 sudo install -d -m 0770 -o "$(id -u)" -g 10001 .runtime/data .runtime/logs
 sudo install -m 0640 -o "$(id -u)" -g 10001 deploy/config.example.yaml deploy/config.yaml
 ```
+
+Linux 上应用容器以 `10001:10001` 运行。上述命令将应用数据和日志目录设为 `0770`，
+配置设为 `0640`，均由当前用户持有、容器组 `10001` 访问。
+`config.yaml` 通过 Compose `configs` 只读挂载，普通 Compose 保留宿主机文件的 UID/GID 和 mode
+
+### 设置密码
 
 为 PostgreSQL 与 Redis 分别生成一个密码：
 
@@ -291,12 +100,19 @@ openssl rand -hex 24
 openssl rand -hex 24
 ```
 
-把两个 48 位十六进制结果分别写入 `deploy/config.yaml` 的：
-
-- `store.database.password`
-- `store.redis.password`
+把两个 48 位十六进制密码分别写入 `deploy/config.yaml` 的 `store.database.password` 和 `store.redis.password`
 
 另行设置 `admin.default_password`：至少 12 个字符，不能使用常见弱口令或包含 `$`
+
+PostgreSQL 与 Redis 密码统一接受 16–128 字节，不能全为空白或包含控制字符；仍须满足
+各自服务端的密码策略。托管服务可使用服务商允许的高强度密码，安装脚本默认生成 48 位随机十六进制密码
+
+Compose 通过 `config.yaml` 的凭据桥接区引用同一密码；三个值都不需要额外导出为环境变量，
+数据库和 Redis 密码不能嵌入连接 URL。通过环境变量提供密码时分别使用
+`CPR_DATABASE_PASSWORD` 与 `CPR_REDIS_PASSWORD`，原始密码由连接 URL 构造器编码，不要预先做 URL 编码。Compose 凭据桥接建议沿用上面的
+随机十六进制密码，避免 `$` 的变量插值语义
+
+### 会话期限
 
 | 会话配置 | 含义 | 配置模板 / 默认值 |
 | --- | --- | --- |
@@ -307,18 +123,6 @@ openssl rand -hex 24
 管理员访问凭据最多有效 24 小时，由内部策略控制；不活动期限较短时，访问期限缩短到其四分之一，为自动续期留出窗口。
 推荐使用模板中的 7 天不活动期限和 30 天最长登录期限。修改配置需重启，不能延长已建立会话的最长有效期。
 浏览器会话与续期规则见[认证 API](../docs/api.md#统一登录与会话)，独立于 `/v1/*` 鉴权和限额
-
-PostgreSQL 与 Redis 密码统一接受 16–128 字节，不能全为空白或包含控制字符；仍须满足
-各自服务端的密码策略。托管服务可使用服务商允许的高强度密码，默认安装继续生成 48 位随机十六进制密码
-
-Compose 通过 `config.yaml` 的凭据桥接区引用同一密码；三个值都不需要额外导出为环境变量，
-数据库和 Redis 密码不能嵌入连接 URL。通过环境变量提供密码时分别使用
-`CPR_DATABASE_PASSWORD` 与 `CPR_REDIS_PASSWORD`，原始密码由连接 URL 构造器编码，不要预先做 URL 编码。Compose 凭据桥接建议沿用上面的
-随机十六进制密码，避免 `$` 的变量插值语义
-
-Linux 上应用容器以 `10001:10001` 运行。上述命令将应用数据和日志目录设为 `0770`，
-配置设为 `0640`，均由当前用户持有、容器组 `10001` 访问。
-`config.yaml` 通过 Compose `configs` 只读挂载，普通 Compose 保留宿主机文件的 UID/GID 和 mode
 
 ### Redis ACL 用户
 
@@ -338,6 +142,47 @@ store:
 `redis://redis:6379/`，使用 ACL 用户时还需把应用服务的该环境变量改为
 `redis://u1@redis-host:6379/0`，其中主机名必须能从应用容器访问；只改 `config.yaml` 不会生效。
 默认 Compose Redis 服务使用密码认证，不会自动创建 ACL 用户
+
+## 启动
+
+手动安装时，在安装目录执行下面的 Compose 命令。使用一键安装脚本的部署可直接[验证服务](#验证服务)
+
+```bash
+docker compose -f deploy/compose.yaml config --quiet
+docker compose -f deploy/compose.yaml pull
+docker compose -f deploy/compose.yaml up -d --no-build --wait
+docker compose -f deploy/compose.yaml ps
+```
+
+不要把未脱敏的 `docker compose config` 或 `docker inspect` 输出上传到工单；它们会包含
+PostgreSQL/Redis 启动密码。日常校验使用 `config --quiet`
+
+### 验证服务
+
+在部署主机请求 `GET /readyz`，返回 `204` 表示实例可以接收流量
+
+```bash
+curl -i http://127.0.0.1:8080/readyz
+```
+
+Consul 或负载均衡器也应使用这项就绪检查。如果路由还依赖 Docker 容器健康状态，将应用容器的 `healthcheck.test` 也指向 `/readyz`
+
+用独立监控定期请求 `GET /healthz`，对文件日志故障、账号解冻等关键后台任务异常告警。镜像和 Compose 默认使用这项综合检查。
+两个接口的状态码见[健康检查 API](../docs/api.md#2-健康检查)
+
+`/healthz` 返回 `503` 时，失败组件与原因保存在运维错误记录中，组件为 `health`，关联标识以
+`probe:` 或 `worker:` 开头。Worker 事件的错误详情包含任务状态和 `last_error`。连续相同故障去重，恢复后再次失败重新记录，
+应用日志记录故障与恢复摘要。健康响应保持空正文，详情沿用有界观测队列，队列或存储故障时可能缺失
+
+### 启动等待与迁移冲突
+
+HTTP 在数据库迁移和初始化完成后才监听。迁移期间启动日志每 15 秒报告已等待时间，
+包含执行迁移和等待迁移锁的时间，不代表完成比例；不要因暂时无法访问而反复重启。
+镜像和 Compose 默认提供 5 分钟健康检查启动宽限期，探测成功后立即转为健康，无需等满宽限期。
+历史数据较多时应提前延长 `healthcheck.start_period` 和部署工具的等待超时；只修改 Compose
+文件不会改变已创建容器的检查配置，需要在维护窗口重新创建容器
+
+若日志报告迁移编号缺失或校验和不一致，先核对程序版本与目标库，再按[迁移冲突排查](../backend/migrations/README.md#排查迁移冲突)比对记录
 
 ## Windows 二进制部署
 
@@ -374,140 +219,6 @@ api:
 官方构建支持管理端[在线更新、重启与回滚](#管理端在线更新)，安装目录与 `.runtime` 必须可写。
 手动更换版本时先停止进程并备份当前发行文件，再整体替换 EXE、`web/dist` 和 `plugins/official`，
 保留 `deploy/config.yaml` 与 `.runtime`，按新版本模板合并配置后重新启动
-
-## 启动
-
-```bash
-docker compose -f deploy/compose.yaml config --quiet
-docker compose -f deploy/compose.yaml pull
-docker compose -f deploy/compose.yaml up -d --no-build --wait
-docker compose -f deploy/compose.yaml ps
-```
-
-Consul 或负载均衡器使用 `GET /readyz` 检查实例，收到 `204` 后接入流量。如果路由还依赖 Docker 容器健康状态，将应用容器的 `healthcheck.test` 也指向 `/readyz`
-
-```bash
-curl -i http://127.0.0.1:8080/readyz
-```
-
-用独立监控定期请求 `GET /healthz`，对文件日志故障、账号解冻等关键后台任务异常告警。镜像和 Compose 默认使用这项综合检查。
-两个接口的状态码见[健康检查 API](../docs/api.md#2-健康检查)
-
-`/healthz` 返回 `503` 时，失败组件与原因保存在运维错误记录中，组件为 `health`，关联标识以
-`probe:` 或 `worker:` 开头。Worker 事件的错误详情包含任务状态和 `last_error`。连续相同故障去重，恢复后再次失败重新记录，
-应用日志记录故障与恢复摘要。健康响应保持空正文，详情沿用有界观测队列，队列或存储故障时可能缺失
-
-HTTP 在数据库迁移和初始化完成后才监听。迁移期间启动日志每 15 秒报告已等待时间，
-包含执行迁移和等待迁移锁的时间，不代表完成比例；不要因暂时无法访问而反复重启。
-镜像和 Compose 默认提供 5 分钟健康检查启动宽限期，探测成功后立即转为健康，无需等满宽限期。
-历史数据较多时应提前延长 `healthcheck.start_period` 和部署工具的等待超时；只修改 Compose
-文件不会改变已创建容器的检查配置，需要在维护窗口重新创建容器
-
-不要把未脱敏的 `docker compose config` 或 `docker inspect` 输出上传到工单；它们会包含
-PostgreSQL/Redis 启动密码。日常校验使用 `config --quiet`
-
-### 安装管理端应用
-
-用 Chrome、Edge 等支持 PWA 的浏览器通过 HTTPS、`http://localhost` 或 `http://127.0.0.1` 访问管理端，从地址栏或浏览器菜单安装。入口是否显示取决于浏览器、访问交互及安装状态
-
-应用在独立窗口打开首页，须联网并按原流程登录。Chrome 窗口右上角可隐藏标题栏名称，顶部空白区域仍可拖动窗口
-
-### 启动后的运行设置
-
-在管理端修改以下设置，保存后对新请求生效，重启不会覆盖已保存的选择：
-
-| 设置 | 入口与边界 |
-| --- | --- |
-| 上游客户端身份 | 在“系统设置 → 平台设置”选择平台后编辑“客户端身份”。Key 可按 Provider 覆盖，OpenAI Key 可独立配置[安装身份种子](../docs/api.md#key-客户端身份) |
-| 并发与排队 | “系统设置 → 通用设置 → 并发与排队”分别配置 Key 与账号的排队容量和超时。账号排队失败后的处理在同页“重试与换号”中设置，见[排队规则](../docs/api.md#并发与排队) |
-| 账号错误保护 | “系统设置 → 通用设置 → 错误保护”默认关闭，按[自定义规则](../docs/api.md#账号错误保护)暂停账号调度 |
-| 全局请求位置 | “系统设置 → 平台设置 → OpenAI → 请求位置覆盖”，默认关闭 |
-| Codex OAuth 请求国家 | “系统设置 → 平台设置 → OpenAI → 请求国家”，默认“空值”，也可选择“跟随位置”“透传”或“自定义” |
-| OpenAI OAuth 同步审核模型 | “系统设置 → 平台设置 → OpenAI → 自动审批”中的“专用审核模型”默认开启，关闭后沿用客户端模型。[适用条件](../docs/api.md#正文兼容) |
-| 代理位置 | “代理管理”；优先于全局位置，全局关闭时仍可独立生效 |
-
-位置覆盖只影响 OpenAI 请求中受支持的位置与时区信息，不改变上下文日期、真实出口 IP、epoch 时间戳或系统时区。
-数据驻留与账号路由在“系统设置 → 平台设置 → OpenAI → 请求设置”中填写，支持自定义值，留空删除对应请求头。
-保存后对新请求生效，无需重启。字段与适用范围见 [运行设置 API](../docs/api.md#数据驻留与路由)
-
-OAuth 续期和额度刷新等后台操作使用对应平台的全局客户端身份。发布资料刷新不改写用户选择或 `config.yaml`，见 [Provider 客户端身份](../docs/api.md#provider-客户端身份)
-
-### CPR 互联
-
-在上游的「API 密钥」中为专用密钥选择账号分组并开启「CPR 互联」，即可共享密钥预算、并发上限和 RPM，并按需公开账号池、账号额度和套餐信息。
-共享 Key 按所选分组正常调度，包括 OAuth 和 API Key 账号。请求回到已经过的 CPR 部署时停止转发；正常链路没有固定跳数上限。转发链上的代理须保留 `X-CPR-Route` 请求头。
-同库副本共用部署标记。如果从整库副本搭建独立节点，在新库执行 `UPDATE runtime_settings SET peer_routing_id = gen_random_uuid() WHERE id = 1` 后启动，以免被当作原部署
-
-在下游导入或编辑 OpenAI API Key 账号，填写上游 API 地址和该 Key，后台自动发现 CPR 互联能力。
-地址包含自定义前缀时保留完整前缀，后台在该地址下请求 `cpr/link`。
-展开账号行，点击「账号额度」右上角的链环图标可手动检测 CPR 互联。识别成功后账号显示为 CPR，可在「上游额度」查看上游密钥限制和刷新额度。普通账号并发留空时跟随上游有效的正数上限。上游明确关闭共享或不支持互联时，账号显示为 API
-
-第三方网关通过插件实现相同协议也可被识别，不按软件名称判定兼容。
-上游明确返回 Key 预算耗尽时，下游暂停该账号；后续同步确认允许使用后自动恢复，普通限流冷却独立保留。
-金额只供展示，缺少访问状态时不根据余额推断恢复。账号池额度观测作为 Smart 选择的参考，不能保证下一次请求成功
-互联两端均须使用 CPR Link v3；协议、第三方接入与公开边界见 [CPR 互联 API](../docs/api.md#cpr-互联只读协议)
-
-### 批量维护代理
-
-在“代理管理 → 新增代理”切换到“批量”，每行粘贴一个完整代理 URL、`host:port` 或 `host:port:用户名:密码`，最多 100 条。
-完整 URL 使用各自协议，简写使用表单选择的协议；IPv6 主机使用方括号，简写中的密码可包含冒号。
-名称按前缀和输入顺序生成，请求位置继承全局设置。勾选“添加后测试”时，只测试本次成功添加的记录。
-添加和测试结果合并展示，便于区分保存失败和连接测试失败
-
-列表支持跨页选中，勾选代理后显示“批量测试”按钮，点击直接测试选中项。
-测试同时检测连通性和出口地区；测试前固定实际名单，同时执行两条，结果更新到列表。
-批量添加中的停止操作只阻止后续提交，已开始的请求仍会完成。
-离开代理页面停止后续提交，批量进度不在刷新后保留，已保存代理和测试结果仍可在列表查询
-
-格式错误、重复或配置冲突不覆盖已有代理，也不阻止其他条目处理。
-“修改未添加项”只带回明确未添加的条目；连接测试失败的代理已经保存，可在列表中重新测试。
-请求中断或结果无法确认时暂停后续提交，添加结果待确认的条目可能已保存，应先刷新列表核对，不能直接重复添加
-
-“部署默认出口”表示跟随网关进程的环境。账号上游请求、插件受管网络和网关下载优先使用业务指定的代理，只有未指定时才读取 `HTTP_PROXY`（HTTP/WS）或 `HTTPS_PROXY`（HTTPS/WSS）。缺少对应协议的代理时使用 `ALL_PROXY`；命中 `NO_PROXY` 或没有适用的代理时直连。环境变量支持小写，大写优先。选中的代理连接失败会报错，不会回退直连。
-
-使用 Docker Compose 时，把环境变量加到 `codex-proxy-rs` 服务已有的 `environment` 下，修改后重新创建该容器。无需修改 CPR 的 `config.yaml` 或 Docker daemon 的代理设置。例如，让网关通过代理访问外部 HTTPS 服务，同时直连公司内网域名：
-
-```yaml
-services:
-  codex-proxy-rs:
-    environment:
-      HTTPS_PROXY: "http://proxy.example:3128"
-      NO_PROXY: "localhost,127.0.0.1,::1,.corp.example"
-```
-
-创建或编辑账号时，在“出站隧道”选择部署默认出口或已保存的代理，点击右侧的“测试出口”图标。
-耗时显示在对应选项右侧，悬浮可查看 IPv4 / IPv6，测试失败通过通知提示。
-禁用代理的账号使用部署默认出口。出口测试不保存账号设置，也不验证账号权限或额度；账号可用性使用账号连接测试
-
-在代理列表点击关联账号数量，再点击“分配账号”，搜索并跨页勾选账号后点击右上角的“分配”，一次最多 1000 个。
-已使用此代理的账号不可重复选择；所选账号原有代理会被替换，凭据、分组与调度设置保留。禁用代理须先启用
-
-### 插件命令行
-
-使用与网关相同的工作目录和 `deploy/config.yaml`，读取制品已接受且当前已启用的插件实例：
-
-```bash
-codex-proxy-rs plugin --help
-codex-proxy-rs plugin '实例ID' '命令' --help
-codex-proxy-rs plugin '实例ID' '命令' --参数 '值'
-```
-
-将示例中的实例 ID、命令、参数名和值替换为插件实际提供的内容
-
-不带子命令或使用 `serve` 时启动网关；插件命令不监听 HTTP、不启动后台任务，也不恢复或清理正在运行的
-网关准入状态。顶层 `--help/--version` 不读取配置。插件帮助只读数据库，不执行迁移、登录或账号保存，
-因此需要先由正常部署完成数据库初始化。宿主诊断保留在配置的文件日志中，stdout/stderr 专用于命令结果
-
-参数支持 `--名称=值` 或 `--名称 值`；布尔参数可直接写 `--名称`，关闭时写 `--名称=false`。
-duration 使用 `500ms`、`1m30s` 等带单位形式。参数可能进入 shell 历史和系统进程列表，不能因为插件声明
-了敏感参数就认为命令行是安全的密钥输入通道；真实凭据优先使用对应插件提供的受控登录或导入入口
-
-成功命令原样返回插件退出码与输出。命令受总期限约束，`Ctrl-C` 或终止信号会取消调用并回收插件进程。
-若命令产生账号，只有成功结果才按顺序通过 Admin 保存；调用仍检查期限、实例版本和当前资源事实，
-模型执行 Key 由具体调用选择，不在实例中预绑定。
-部分保存后失败或取消不会自动重放，先核对账号和审计记录，再决定是否重新执行
-
-独立仓库 `codex-proxy-plugins` 的 `examples/workbench` 提供命令行、请求处理与管理页面示例；模型相关操作会产生真实上游用量
 
 ## 公网访问
 
@@ -607,7 +318,9 @@ Caddy 与应用同在容器网络时，将回源地址改为 `codex-proxy-rs:808
 
 ## 客户端配置
 
-在管理端创建客户端密钥，将其填入 API 客户端的 API Key 字段。根据客户端自动追加的请求路径选择 Base URL，远程接入时将 `http://127.0.0.1:8080` 替换为网关的 HTTPS 地址
+1. 登录管理端，在「账号管理」中接入[上游账号](../docs/api.md#账号能力导入与-oauth)，用连接测试确认目标模型可用
+2. 在「API密钥」中创建 Client Key。若需限定账号范围，创建密钥时选择[账号分组](../docs/api.md#6-账号分组)。未绑定分组的 Key 可使用全部符合条件的账号
+3. 将 Client Key 填入客户端的 API Key 字段，按客户端自动追加的路径选择 Base URL。远程接入时，将 `http://127.0.0.1:8080` 替换为[网关的 HTTPS 地址](#公网访问)
 
 | 客户端自动追加的路径 | Base URL（本机部署） |
 | --- | --- |
@@ -619,9 +332,13 @@ Caddy 与应用同在容器网络时，将回源地址改为 `codex-proxy-rs:808
 
 在密钥列表点「使用密钥」，或在密钥用量页点「配置」，按平台切换 Codex（OpenAI）、Grok Build（xAI）和 Antigravity，再选择操作系统复制配置。Codex 和 Grok Build 模板使用固定模型，可在复制后改为密钥可用的型号
 
+[Antigravity](#antigravity) · [CC Switch](#导入-cc-switch) · [Codex 配置](#configtoml) · [生图与 WebSocket](#生图和-websocket) · [语音](#语音通话)
+
+### Antigravity
+
 Antigravity 桌面版与 CLI 共用 `~/.gemini/config/config.json`（Windows 为 `%USERPROFILE%\.gemini\config\config.json`）：
 
-1. 如 CLI 仍登录旧 Google 账号，在 `agy` 中输入 `/logout`，回到登录选择页后按 Ctrl+C 退出
+1. 如 CLI 仍处于 Google 账号登录状态，在 `agy` 中输入 `/logout`，回到登录选择页后按 Ctrl+C 退出
 2. 在 macOS／Linux 用以下命令准备文件。将弹窗中的 JSON 写入空文件；已有配置只合并或更新顶层 `gateway`，保留 `plugins`、`sidecars`、`userSettings` 等字段
 
    ```sh
@@ -633,23 +350,25 @@ Antigravity 桌面版与 CLI 共用 `~/.gemini/config/config.json`（Windows 为
 3. `gateway.url` 填网关根地址，子路径部署保留部署前缀。使用 `genai` 时客户端会追加 `/v1beta/models`
 4. 完全退出并重新打开桌面版。CLI 可用 `agy models` 查看目录，运行 `agy` 后输入 `/model` 选择模型
 
+### 导入 CC Switch
+
+点「导入到」后选择 CC Switch，导入当前平台的客户端配置和日／周额度查询，默认每 30 分钟刷新。密钥列表的更多菜单和密钥创建成功弹窗也支持直接导入，可在工具选择框切换平台。
+Antigravity 导入为 CC Switch 的 CLI 供应商卡片，模型使用显示名 `Gemini 4 Neon (High)`，从卡片打开终端即可使用。桌面版和独立启动的 CLI 使用 [Antigravity 共享网关配置](#antigravity)。
+查询地址和凭据随导入生成，在 CC Switch 中修改 Provider 的地址或 Key 后，需重新导入以同步用量查询。
+导入不包含 [Codex 模板](#configtoml)中的远程压缩、异步压缩、原生生图、WebSocket 和语音设置。需要这些设置时，按模板直连 CPR，
+避免 CC Switch 切换或接管后重写 Provider 配置
+
+### config.toml
+
 使用 Codex 时，按操作系统复制 `config.toml`。
 已有配置先备份，合并后完全退出并重启 Codex。代理密钥由 Provider 配置提供，
 不需要另写 `auth.json`，已有官方登录文件可以保留
-
-点「导入到」后选择 CC Switch，导入当前平台的客户端配置和日／周额度查询，默认每 30 分钟刷新。密钥列表的更多菜单和密钥创建成功弹窗也支持直接导入，可在工具选择框切换平台。
-Antigravity 导入为 CC Switch 的 CLI 供应商卡片，模型使用显示名 `Gemini 4 Neon (High)`，从卡片打开终端即可使用。桌面版和独立启动的 CLI 使用上面的共享网关配置。
-查询地址和凭据随导入生成，在 CC Switch 中修改 Provider 的地址或 Key 后，需重新导入以同步用量查询。
-导入不包含下方模板的远程压缩、异步压缩、原生生图、WebSocket 和语音设置。需要这些设置时，使用下方配置直连 CPR，
-避免 CC Switch 切换或接管后重写 Provider 配置
 
 Linux/macOS 默认目录为 `~/.codex/`，Windows 为 `%USERPROFILE%\.codex\`；
 设置过 `CODEX_HOME` 时以该目录为准。Provider 设置应写入用户配置，不要只写到项目目录。
 配置层级见 [官方配置参考](https://learn.chatgpt.com/docs/config-file/config-reference)
 
-### config.toml
-
-以下示例与当前管理端模板的配置项一致。替换地址和密钥，模型可改成该密钥有权限使用的模型：
+将模板中的地址、密钥和模型替换为实际值，确认密钥有权使用所选模型
 
 ```toml
 model_provider = "OpenAI"
@@ -735,7 +454,7 @@ Codex OAuth 账号的上游传输方式默认 WS；固定为 SSE 的账号不承
 Codex 回答仍显示本机时区时，先核对请求是否使用了预期账号和代理，再区分时间上下文与工具结果：
 
 - 使用新会话询问环境上下文中的时区，避免已有工具输出或历史回答影响判断
-- 检查 `environment_context` 和 Desktop 的 `codex_apps_client_time_context` 是否满足[时间上下文识别条件](../docs/api.md#独立代理管理--managed-proxies)；显式普通文本分类或非法 XML 不会被覆盖
+- 检查 `environment_context` 和 Desktop 的 `codex_apps_client_time_context` 是否满足[时间上下文识别条件](../docs/api.md#代理位置)；显式普通文本分类或非法 XML 不会被覆盖
 - 若模型调用 `date` 等工具查询本机，工具结果仍反映真实系统时区，覆盖不会修改客户端操作系统
 
 网关的请求头画像和位置覆盖不提供完整匿名化。正文与工作区 metadata 的保留范围见
@@ -768,9 +487,163 @@ metrics_exporter = "none"
 - `401`：检查代理密钥是否正确、是否启用；Actor 标记不能代替密钥
 - `400` 且错误码为 `client_version_too_old` 或 `client_version_unavailable`：检查客户端版本及反向代理是否保留版本头，
   低于管理员设置的最低版本时需要更新客户端
-  手机远程控制的版本识别范围见 [版本门禁规则](../docs/api.md#1-鉴权与公共约定)
+  手机远程控制的版本识别范围见 [版本检查规则](../docs/api.md#codex-客户端版本检查)
 - 地址包含 `5173/dev/v1`：这是开发代理地址，依赖 Vite 服务。日常使用改成后端或 HTTPS 地址；
   验证 WebSocket 时直接连接后端，当前 Vite 代理未显式开启 WebSocket 转发
+
+## 日常管理
+
+### 安装管理端应用
+
+用 Chrome、Edge 等支持 PWA 的浏览器通过 HTTPS、`http://localhost` 或 `http://127.0.0.1` 访问管理端，从地址栏或浏览器菜单安装。入口是否显示取决于浏览器、访问交互及安装状态
+
+应用在独立窗口打开首页，须联网并按原流程登录。Chrome 窗口右上角可隐藏标题栏名称，顶部空白区域仍可拖动窗口
+
+### 启动后的运行设置
+
+在管理端修改以下设置，保存后对新请求生效，重启不会覆盖已保存的选择：
+
+| 设置 | 入口与边界 |
+| --- | --- |
+| 上游客户端身份 | 在“系统设置 → 平台设置”选择平台后编辑“客户端身份”。Key 可按 Provider 覆盖，OpenAI Key 可独立配置[安装身份种子](../docs/api.md#key-客户端身份) |
+| 并发与排队 | “系统设置 → 通用设置 → 并发与排队”分别配置 Key 与账号的排队容量和超时。账号排队失败后的处理在同页“重试与换号”中设置，见[排队规则](../docs/api.md#并发与排队) |
+| 账号错误保护 | “系统设置 → 通用设置 → 错误保护”默认关闭，按[自定义规则](../docs/api.md#账号错误保护)暂停账号调度 |
+| 全局请求位置 | “系统设置 → 平台设置 → OpenAI → 请求位置覆盖”，默认关闭 |
+| Codex OAuth 请求国家 | “系统设置 → 平台设置 → OpenAI → 请求国家”，默认“空值”，也可选择“跟随位置”“透传”或“自定义” |
+| OpenAI OAuth 同步审核模型 | “系统设置 → 平台设置 → OpenAI → 自动审批”中的“专用审核模型”默认开启，关闭后沿用客户端模型。[适用条件](../docs/api.md#guardian-审核请求) |
+| 代理位置 | “代理管理”；优先于全局位置，全局关闭时仍可独立生效 |
+
+位置覆盖只影响 OpenAI 请求中受支持的位置与时区信息，不改变上下文日期、真实出口 IP、epoch 时间戳或系统时区。
+数据驻留与账号路由在“系统设置 → 平台设置 → OpenAI → 请求设置”中填写，支持自定义值，留空删除对应请求头。
+字段与适用范围见 [运行设置 API](../docs/api.md#数据驻留与路由)
+
+OAuth 续期和额度刷新等后台操作使用对应平台的全局客户端身份。发布资料刷新不改写用户选择或 `config.yaml`，见 [Provider 客户端身份](../docs/api.md#provider-客户端身份)
+
+### CPR 互联
+
+在上游的「API密钥」中为专用密钥选择账号分组并开启「CPR 互联」，即可共享密钥预算、并发上限和 RPM，并按需公开账号池、账号额度和套餐信息。
+共享 Key 按所选分组正常调度，包括 OAuth 和 API Key 账号。请求回到已经过的 CPR 部署时停止转发；正常链路没有固定跳数上限。转发链上的代理须保留 `X-CPR-Route` 请求头。
+同库副本共用部署标记。如果从整库副本搭建独立节点，在新库执行 `UPDATE runtime_settings SET peer_routing_id = gen_random_uuid() WHERE id = 1` 后启动，以免被当作原部署
+
+在下游导入或编辑 OpenAI API Key 账号，填写上游 API 地址和该 Key，后台自动发现 CPR 互联能力。
+地址包含自定义前缀时保留完整前缀，后台在该地址下请求 `cpr/link`。
+展开账号行，点击「账号额度」右上角的链环图标可手动检测 CPR 互联。识别成功后账号显示为 CPR，可在「上游额度」查看上游密钥限制和刷新额度。普通账号并发留空时跟随上游有效的正数上限。上游明确关闭共享或不支持互联时，账号显示为 API
+
+第三方网关通过插件实现相同协议也可被识别，不按软件名称判定兼容。
+上游明确返回 Key 预算耗尽时，下游暂停该账号；后续同步确认允许使用后自动恢复，普通限流冷却独立保留。
+金额只供展示，缺少访问状态时不根据余额推断恢复。账号池额度观测作为 Smart 选择的参考，不能保证下一次请求成功
+互联两端均须使用 CPR Link v3；协议、第三方接入与公开边界见 [CPR 互联 API](../docs/api.md#cpr-互联只读协议)
+
+### 批量维护代理
+
+在“代理管理 → 新增代理”切换到“批量”，每行粘贴一个完整代理 URL、`host:port` 或 `host:port:用户名:密码`，最多 100 条。
+完整 URL 使用各自协议，简写使用表单选择的协议；IPv6 主机使用方括号，简写中的密码可包含冒号。
+名称按前缀和输入顺序生成，请求位置继承全局设置。勾选“添加后测试”时，只测试本次成功添加的记录。
+添加和测试结果合并展示，便于区分保存失败和连接测试失败
+
+列表支持跨页选中，勾选代理后显示“批量测试”按钮，点击直接测试选中项。
+测试同时检测连通性和出口地区；测试前固定实际名单，同时执行两条，结果更新到列表。
+批量添加中的停止操作只阻止后续提交，已开始的请求仍会完成。
+离开代理页面停止后续提交，批量进度不在刷新后保留，已保存代理和测试结果仍可在列表查询
+
+格式错误、重复或配置冲突不覆盖已有代理，也不阻止其他条目处理。
+“修改未添加项”只带回明确未添加的条目；连接测试失败的代理已经保存，可在列表中重新测试。
+请求中断或结果无法确认时暂停后续提交，添加结果待确认的条目可能已保存，应先刷新列表核对，不能直接重复添加
+
+“部署默认出口”表示跟随网关进程的环境。账号上游请求、插件受管网络和网关下载优先使用业务指定的代理，只有未指定时才读取 `HTTP_PROXY`（HTTP/WS）或 `HTTPS_PROXY`（HTTPS/WSS）。缺少对应协议的代理时使用 `ALL_PROXY`；命中 `NO_PROXY` 或没有适用的代理时直连。环境变量支持小写，大写优先。选中的代理连接失败会报错，不会回退直连。
+
+使用 Docker Compose 时，把环境变量加到 `codex-proxy-rs` 服务已有的 `environment` 下，修改后重新创建该容器。无需修改 CPR 的 `config.yaml` 或 Docker daemon 的代理设置。例如，让网关通过代理访问外部 HTTPS 服务，同时直连公司内网域名：
+
+```yaml
+services:
+  codex-proxy-rs:
+    environment:
+      HTTPS_PROXY: "http://proxy.example:3128"
+      NO_PROXY: "localhost,127.0.0.1,::1,.corp.example"
+```
+
+创建或编辑账号时，在“出站隧道”选择部署默认出口或已保存的代理，点击右侧的“测试出口”图标。
+耗时显示在对应选项右侧，悬浮可查看 IPv4 / IPv6，测试失败通过通知提示。
+禁用代理的账号使用部署默认出口。出口测试不保存账号设置，也不验证账号权限或额度；账号可用性使用账号连接测试
+
+在代理列表点击关联账号数量，再点击“分配账号”，搜索并跨页勾选账号后点击右上角的“分配”，一次最多 1000 个。
+已使用此代理的账号不可重复选择；所选账号原有代理会被替换，凭据、分组与调度设置保留。禁用代理须先启用
+
+### 插件命令行
+
+使用与网关相同的工作目录和 `deploy/config.yaml`，读取制品已接受且当前已启用的插件实例：
+
+```bash
+codex-proxy-rs plugin --help
+codex-proxy-rs plugin '实例ID' '命令' --help
+codex-proxy-rs plugin '实例ID' '命令' --参数 '值'
+```
+
+将示例中的实例 ID、命令、参数名和值替换为插件实际提供的内容
+
+不带子命令或使用 `serve` 时启动网关；插件命令不监听 HTTP、不启动后台任务，也不恢复或清理正在运行的
+网关准入状态。顶层 `--help/--version` 不读取配置。插件帮助只读数据库，不执行迁移、登录或账号保存，
+因此需要先由正常部署完成数据库初始化。宿主诊断保留在配置的文件日志中，stdout/stderr 专用于命令结果
+
+参数支持 `--名称=值` 或 `--名称 值`；布尔参数可直接写 `--名称`，关闭时写 `--名称=false`。
+duration 使用 `500ms`、`1m30s` 等带单位形式。参数可能进入 shell 历史和系统进程列表，不能因为插件声明
+了敏感参数就认为命令行是安全的密钥输入通道；真实凭据优先使用对应插件提供的受控登录或导入入口
+
+成功命令原样返回插件退出码与输出。命令受总期限约束，`Ctrl-C` 或终止信号会取消调用并回收插件进程。
+若命令产生账号，只有成功结果才按顺序通过 Admin 保存；调用仍检查期限、实例版本和当前资源事实，
+模型执行 Key 由具体调用选择，不在实例中预绑定。
+部分保存后失败或取消不会自动重放，先核对账号和审计记录，再决定是否重新执行
+
+独立仓库 `codex-proxy-plugins` 的 `examples/workbench` 提供命令行、请求处理与管理页面示例；模型相关操作会产生真实上游用量
+
+### 密码语义
+
+- **管理员**：`admin.default_password` 只在创建首个管理员时使用。已有管理员在「系统设置 → 通用设置 → 管理员密码」验证当前密码后修改，所有管理员会话须重新登录
+- **PostgreSQL**：镜像只在空数据目录初始化时设置 `database.password`。轮换须先修改数据库用户密码，再同步更新 `config.yaml`，否则应用无法连接
+- **Redis**：容器创建时读取 `redis.password`。在维护窗口更新配置并重新创建 Redis 和应用容器，保留数据目录
+
+## 配置归属
+
+| 位置 | 内容 | 修改方式 |
+| --- | --- | --- |
+| `deploy/config.yaml` | 监听、数据库/Redis 连接、部署凭据、时区、日志与可选内存分配策略等启动配置 | 从模板创建，已有部署合并修改，不覆盖原文件 |
+| `deploy/compose.yaml` | 镜像、容器网络、端口、挂载、PostgreSQL 启动参数与资源限制 | 调整 Compose 并重建受影响容器 |
+| `frontend/.env` | 前端部署前缀 | 通过 `.env.local` 覆盖后重新构建，详见 [URL 子路径部署](#url-子路径部署) |
+| PostgreSQL | 账号、Key、运行设置、上游身份、插件配置等业务数据 | 管理端或管理 API |
+| 浏览器本地 | 主题和界面偏好 | 当前浏览器的主题设置 |
+
+后端不使用 `.env` 配置文件。Compose 环境变量用于容器地址、镜像选择和构建发布；
+可选的内存分配策略由 `config.yaml` 的 `services.app-runtime` 桥接到应用容器。
+配置加载会忽略未知字段，并在启动控制台提示字段名；不输出对应值。缺少必填字段时会指出缺项并停止启动，
+已知字段的类型和取值仍需合法；可选字段省略时使用默认值
+
+`store.pool.observability_timeout_seconds` 默认 120 秒，控制观测查询与统计 Worker 的操作预算，
+缓存等待和统计事务的 SQL 时限沿用该配置。修改后重启应用；连接排队仍受
+`store.pool.acquire_timeout_seconds` 约束，模型请求时限由 `api.request_timeout_seconds` 单独控制
+
+后端从当前目录向上查找 `deploy/config.yaml`，相对数据、日志和静态资源路径以该文件所在目录解析
+
+Compose 通过环境变量将监听和数据库地址设为容器内地址，并指定镜像中的静态资源目录
+
+### 部署时区
+
+在 `deploy/config.yaml` 设置统一的 IANA 时区，省略时默认 `Asia/Shanghai`：
+
+```yaml
+host:
+  timezone: 'Asia/Shanghai'
+```
+
+支持 `UTC`、`America/New_York`、`Asia/Kathmandu` 等名称；空值、未知名称和错误类型会阻止启动，
+错误指出 `host.timezone`，不输出配置值。修改后重启网关生效，二进制与 Compose 使用同一配置
+
+管理端与 Key 用量页的时间文本由后端生成；自然日筛选、日统计、Key 限额、账号预热和备份 Cron 使用该时区。
+浏览器、进程 `TZ` 和 PostgreSQL 会话时区不覆盖业务配置；Compose 的基础设施时间基准为 UTC。
+上游请求身份中的位置时区仍由对应运行设置或代理配置控制，与部署时区独立
+
+切换时区保留已打开限额窗口的 UTC 边界与用量，到期后按新时区续接；不会因重启立即清零。
+备份调度从切换后的当前时刻计算未来执行点，不补跑旧时区漏过的任务，已入队任务保持原状态。
+夏令时中不存在的预热或 Cron 时刻跳过，重复时刻只选较早一次。日志日期与保留规则见[日志与保留窗口](#日志与保留窗口)
 
 ## 停止与重启
 
@@ -791,17 +664,11 @@ WebSocket 会话完成，进程退出时强制断开剩余连接。待写费用�
 Compose 的 `stop_grace_period` 为 75 秒，覆盖默认 30 秒后台收尾及进程清理余量。
 调大后台关闭预算时，也必须同步预留容器停止宽限期，否则 Docker 会在宽限期结束时 SIGKILL
 
-## 本地开发
-
-源码环境、前后端启动与组件库联调见 [开发与源码联调](../docs/development.md)
-
-本机开发可使用 Compose 提供 PostgreSQL 和 Redis，集成测试另用[专用测试库](../backend/migrations/README.md#本地测试库)
-
 ## 持久化与备份
 
 ### 数据目录
 
-Compose 使用以下绑定目录：
+Compose 将持久化数据绑定到宿主机目录
 
 | 目录 | 内容 |
 | --- | --- |
@@ -849,6 +716,8 @@ Provider schema 以明文 JSON 保存于 PostgreSQL。Redis 只保存可重建�
 清理发生在启动和轮转时；空闲期间过期文件可能暂时多保留。请求转储重启时新建分片，避免反复追加延后旧记录的过期点。
 检索时须同时读取 `.log` 与 `.log.gz`
 
+#### 请求转储与 OAuth 恢复记录
+
 报文开关为 `host.logging.request_dump`，默认关闭；开启时原始报文按块写入独立文件，
 缓冲拒收或写入失败可能造成缺块，需结合 `file_logging` 健康状态判断完整性。
 数据库请求诊断仍是有界摘要，不能用摘要事件数代替全量报文完整性
@@ -860,6 +729,8 @@ OAuth 恢复开关为 `host.logging.oauth_recovery`，默认关闭，与普通�
 
 恢复记录和请求转储含原始凭据，`.runtime/logs` 须按敏感数据控制访问和备份
 
+#### 文件写入与健康检查
+
 每个文件输出使用非阻塞队列，普通额度为 4096 条 / 64 MiB，WARN / ERROR 另有 512 条 / 8 MiB 预留，
 额度包含正在写入的记录。后台批量缓冲写文件，正常退出会排空已接收的队列并同步。
 持续拥堵、超大记录或输出关闭导致的拒收会损失整条记录，所有接口均不会为日志等待；
@@ -869,13 +740,11 @@ OAuth 恢复开关为 `host.logging.oauth_recovery`，默认关闭，与普通�
 容量不足时不会提前删除保留窗口内日志，必须根据完整日期的压缩后实际用量规划空间，并监控磁盘余量和
 健康探针。Docker stdout 的独立轮转不承担应用文件日志的完整保留承诺
 
-完整运行时、Provider、revision 与恢复边界见 [架构文档](../docs/architecture.md)
-
 ## 请求错误排查
 
 1. 先记录故障时间和时区、网关版本/提交、客户端名称与版本，以及 HTTP/SSE/WebSocket 传输。
    区分“上游返回”“网关实际响应”和“客户端终端展示”，不要只凭终端的统一文案推断根因
-2. 收集响应中的 `x-gateway-request-id`、`x-request-id` / `x-oai-request-id`；配置了
+2. 从[响应头](../docs/api.md#响应标识与错误头)收集 `x-gateway-request-id`、`x-request-id` / `x-oai-request-id`；配置了
    `api.request_id_header` 时也记录该入口头。WebSocket 合成错误的关联头位于本条错误的 `headers`。
    在管理端错误列表按 ID 和时间搜索；检查平台条件并主动刷新，翻页不会推进查询时间。
    只有入口 ID 时，在运维错误中按该 ID 搜索，并结合入口日志和时间定位
@@ -901,8 +770,7 @@ OAuth 恢复开关为 `host.logging.oauth_recovery`，默认关闭，与普通�
    按配置的保留窗口及组织的数据处理要求管理已生成文件。不要为普通请求排查开启 OAuth 恢复记录，
    也不要直接上传整个日志目录或完整转储
 
-请求问题反馈使用 [接口问题反馈表单](../.github/ISSUE_TEMPLATE/api-bug-report.yml)；错误诊断与查询合同见
-[API 文档](../docs/api.md#10-dashboard用量与错误)
+错误字段见[请求错误与来源](../docs/api.md#请求错误与来源)，导出内容见[诊断与恢复关联](../docs/api.md#诊断与恢复关联)。反馈时使用[接口问题反馈表单](../.github/ISSUE_TEMPLATE/api-bug-report.yml)
 
 ### 插件取文与 DNS
 
@@ -912,17 +780,11 @@ OAuth 恢复开关为 `host.logging.oauth_recovery`，默认关闭，与普通�
 
 排障区分域名解析失败、超时、连接失败和响应读取失败，避免在日志或截图中输出真实请求头、正文及凭据
 
-## 密码语义
-
-- **管理员**：`admin.default_password` 只在创建首个管理员时使用。已有管理员在「系统设置 → 通用设置 → 管理员密码」验证当前密码后修改，所有管理员会话须重新登录
-- **PostgreSQL**：镜像只在空数据目录初始化时设置 `database.password`。轮换须先修改数据库用户密码，再同步更新 `config.yaml`，否则应用无法连接
-- **Redis**：容器创建时读取 `redis.password`。在维护窗口更新配置并重新创建 Redis 和应用容器，保留数据目录
-
 ## 镜像升级与源码构建
 
 ### 升级前检查
 
-1. 阅读目标发行版的发布说明，核对[支持的升级通道](#版本命名与升级规则)。保存当前发行文件、部署配置及[数据库备份](#备份与恢复)。程序回滚只恢复二进制、Web 资源和官方插件目录，降级前须确认目标程序能读取数据库的[迁移记录](../backend/migrations/README.md#冻结规则)
+1. 阅读目标发行版的发布说明，核对[支持的升级通道](#版本命名与升级规则)。保存当前发行文件、部署配置及[数据库备份](#备份与恢复)。程序回滚只恢复二进制、Web 资源和官方插件目录，降级前须确认目标程序能读取数据库的[迁移记录](../backend/migrations/README.md#排查迁移冲突)
 2. 从目标 Release 下载部署附件并校验摘要。对照同版 `config.example.yaml` 将所需配置合入现有 `config.yaml`，保留凭据和 Compose 自定义项
 3. Compose 使用同一 Release 的 `compose.yaml`，其中固定了镜像版本。使用二进制归档时，将 `api.asset_directory` 指向归档内的 `../web/dist`。如果设置了 `host.system_update.web_dist_dir`，应指向同一静态资源目录
 
@@ -975,17 +837,21 @@ Exp 只接受相同 `X.Y.Z` 的更高实验编号。跨实验线或从 exp 转�
 
 ### 管理端在线更新
 
-在线更新要求官方构建且起始版本不低于 **v3.18.1**，版本选择遵循上述规则；源码等非官方构建返回不支持原因，不提供可用更新。
-不满足在线更新条件时，使用完整发行包或镜像[手动部署](#镜像升级与源码构建)。
-检查到可用版本后，右侧的「检查更新」切换为「下载更新」。操作日志显示下载、校验与安装过程，完成后显示待生效版本，点击右侧「重启服务」后生效。重启前检查目标版本和插件兼容性，目标变化或有不兼容插件时需要确认。
-「当前版本」表示正在运行的版本，「通道最新」显示所选通道已发布的版本。通道版本较低时仍显示其版本号，并提示无可用更新
+在线更新支持 **v3.18.1** 及以上的官方构建，目标版本须符合[升级通道规则](#版本命名与升级规则)。非官方构建显示不支持的原因。无法在线更新时，使用完整发行包或镜像[手动部署](#升级前检查)
 
-没有待生效版本时，可点击「重启服务」并确认。重启会中断正在进行的请求，服务恢复后页面自动刷新。未启用在线重启时按钮不可用
+1. 在「系统更新」点击「检查更新」，对照「当前版本」与「通道最新」。通道版本较低时仍显示版本号，并提示无可用更新
+2. 有可用版本时点击「下载更新」，在操作日志中查看下载、校验与安装进度
+3. 安装完成后核对待生效版本，点击「重启服务」。目标版本变化或插件不兼容时须再次确认
 
-手动更换镜像或程序后，更新器会核对安装文件并校准历史状态，不以旧成功记录推断需要重启。
-运行期间检测到外部文件变动或文件缺失时会报告异常，需要核对完整发行包并重启服务后再检查。
-回滚入口只接受与记录指纹一致的完整备份；缺少指纹，或备份被替换、丢失时，不提供在线回滚，
-但不会删除备份文件。此时需要按人工部署流程恢复已经核实的发行包
+重启会中断在途请求，服务恢复后页面自动刷新。没有待生效版本时也可单独重启。未启用在线重启时按钮不可用
+
+#### 手动部署与回滚
+
+手动更换镜像或程序后，更新器按实际安装文件判断是否需要重启。运行期间检测到外部文件变动或文件缺失时，核对完整发行包并重启服务后再检查
+
+在线回滚需要完整备份且文件指纹与记录一致。缺少指纹、备份被替换或丢失时，更新器保留现有文件，须手动恢复经核实的发行包
+
+#### 二进制与 Compose 配置
 
 直接运行二进制时，若未设置 `CPR_ENABLE_SELF_RESTART=true`，管理端自重启默认关闭。
 在现有 `deploy/config.yaml` 的 `host` 下合并以下配置：
@@ -1016,6 +882,8 @@ Compose 提供以下在线更新运行参数：
   Compose 的 `restart: unless-stopped` 拉起新进程
 
 管理端自重启遵循统一的[停止与重启](#停止与重启)策略，客户端需在新进程完成迁移与初始化后重新连接
+
+#### 安装校验与状态文件
 
 Release 必须提供当前 OS/架构的 `codex-proxy-rs_<version>_<os>_<arch>.tar.gz` 与 `checksums.txt`。
 服务在下载安装包前复核通道、目标版本及下载地址并取得 SHA-256，校验文件大小、摘要、归档路径和发行身份；
@@ -1091,7 +959,177 @@ OpenAI 主动额度重置卡及消费结果由上游持有，不属于本地备�
      --dbname='postgresql://restore_user@127.0.0.1:5432/restore_db'
    ```
 
-3. 应用保持停止，核对目标库的业务数据及[迁移记录](../backend/migrations/README.md#冻结规则)。禁用快照中的旧计划，检查备份任务状态（`queued`、`dumping`、`uploading`、`deleting`）、调度游标和到期清理条件。按目标库实际情况处理会继续执行或删除远端对象的记录。仅禁用计划仍会运行任务恢复与到期删除
+3. 应用保持停止，核对目标库的业务数据及[迁移记录](../backend/migrations/README.md#排查迁移冲突)。禁用快照中的旧计划，检查备份任务状态（`queued`、`dumping`、`uploading`、`deleting`）、调度游标和到期清理条件。按目标库实际情况处理会继续执行或删除远端对象的记录。仅禁用计划仍会运行任务恢复与到期删除
 4. 确认旧任务和清理策略安全后，将网关指向目标库，以空 Redis 和空插件解包缓存冷启动。逐一核对启用实例的包摘要与平台、制品接受状态、配置与绑定、账号引用和私有状态版本，执行实际插件操作。核对 Key 限额窗口与用量汇总，验证 S3 连接后恢复计划，再接入业务流量
 
-后台任务启动与数据库恢复的关系见[生命周期、安全与恢复](../docs/architecture.md#11-生命周期安全与恢复)
+后台任务与恢复顺序见[数据库恢复](../docs/architecture.md#数据库恢复)
+
+## 小内存优化
+
+1 GB 内存、网关与 PostgreSQL / Redis 同机、低并发部署可从本节参数开始评估。
+这些值是调优起点，不是整机内存上限或容量保证；先记录实际负载下的内存峰值，优先缩小数据库连接池和缓冲，再按需调整 Redis 与应用空闲内存回收
+
+| 调整对象 | 配置入口 | 生效方式 |
+| --- | --- | --- |
+| 应用空闲内存回收 | `config.yaml` → `services.app-runtime.environment.GLIBC_TUNABLES` | 重建应用容器 |
+| 应用 PostgreSQL 连接池 | `config.yaml` → `store.pool.max_connections` | 重启应用；Compose 可按下文重建 |
+| PostgreSQL 内存与连接预算 | `compose.yaml` → `services.postgres.command` | 重建 PostgreSQL 容器 |
+| Redis 持久化与内存预算 | `config.yaml` → `services.redis-credentials.command` | 重建 Redis 容器 |
+
+以下 YAML 片段合并到已有节点，不要重复创建顶层 `store` / `services`，也不要覆盖凭据、挂载和健康检查。
+这些参数没有管理端热更新入口；二进制部署沿用 `store.pool`，PostgreSQL / Redis 参数则配置到各自服务的配置文件或启动命令，应用不会读取 `services` 桥接区来修改外部数据库
+
+### 应用空闲内存回收
+
+Linux/glibc 部署可选择更积极地归还请求结束后的空闲内存，适合内存紧张且请求后 RSS 长时间偏高的机器。
+该选项默认关闭，官方 Linux 镜像支持；更频繁的映射与回收可能增加 CPU 开销，应结合实际负载观察
+
+在 `deploy/config.yaml` 的 `services.app-runtime.environment` 中设置 `GLIBC_TUNABLES`，空字符串表示不启用额外调优：
+
+```yaml
+services:
+  app-runtime:
+    environment:
+      GLIBC_TUNABLES: 'glibc.malloc.mmap_threshold=131072:glibc.malloc.trim_threshold=131072'
+```
+
+Compose 从 `services.app-runtime` 取得参数；不开启优化时保留该段并将值设为 `''`。
+PostgreSQL 和 Redis 的凭据桥接配置与该段并列，无需在 `compose.yaml` 重复填写 `GLIBC_TUNABLES`
+
+校验并重建应用容器使配置生效；`docker compose restart` 不会更新容器环境变量：
+
+```bash
+docker compose -f deploy/compose.yaml config --quiet
+docker compose -f deploy/compose.yaml up -d --no-build --no-deps --force-recreate codex-proxy-rs
+```
+
+此配置将 glibc 的 mmap 与 trim 阈值固定为 128 KiB，关闭对应的动态阈值调整。
+如已有 `GLIBC_TUNABLES`，用冒号合并这两个参数，避免重复同名项；同时检查是否另设了 `MALLOC_MMAP_THRESHOLD_` 或 `MALLOC_TRIM_THRESHOLD_`，统一在一处维护。
+参数含义见 [glibc 文档](https://sourceware.org/glibc/manual/latest/html_node/Memory-Allocation-Tunables.html)
+
+关闭时删除这两个参数；没有其他 tunable 时将值恢复为 `''`，然后再次重建应用容器。
+`services` 是 Compose 桥接区，直接运行二进制不会读取这一段。Linux/glibc 二进制部署需由启动器在进程启动前设置同一环境变量，例如：
+
+```bash
+GLIBC_TUNABLES=glibc.malloc.mmap_threshold=131072:glibc.malloc.trim_threshold=131072 ./codex-proxy-rs
+```
+
+该变量由 glibc 在进程启动时读取，不支持管理端热更新。
+它不设置内存上限，不释放仍被请求或连接持有的缓冲，也不处理容器文件缓存；观察时分别比较进程 RSS、cgroup 的 `anon` 与 `file`
+
+### PostgreSQL 与应用连接池
+
+在 `deploy/config.yaml` 的 `store` 下设置连接池上限，未列出的池参数保留默认值：
+
+```yaml
+store:
+  pool:
+    max_connections: 5
+```
+
+应用默认上限为 20，允许的最小值为 2；降低上限可以限制实际数据库连接数，但也会增加请求、后台写入与管理查询之间的等待。
+如果出现连接获取超时，应结合数据库负载调大池容量，不要仅延长等待时间
+
+统计 Worker 重算分组时，若临时文件写入较多且数据库有内存余量，可在 `store.pool` 下设置 `analytics_projection_work_mem_mb: 8`（单位 MB）。
+默认省略，沿用 PostgreSQL 的 `work_mem`；显式设置仅影响增量投影和历史回填所在的事务，队列确认、整桶重建和在线查询继续沿用原值
+
+将 `deploy/compose.yaml` 中 `services.postgres.command` 替换为以下列表，保留 UTC 参数：
+
+```yaml
+command:
+  - postgres
+  - -c
+  - timezone=UTC
+  - -c
+  - log_timezone=UTC
+  - -c
+  - shared_buffers=64MB
+  - -c
+  - max_connections=30
+  - -c
+  - work_mem=2MB
+  - -c
+  - maintenance_work_mem=32MB
+  - -c
+  - autovacuum_work_mem=16MB
+  - -c
+  - max_parallel_workers_per_gather=0
+```
+
+`shared_buffers` 缩小共享缓冲；服务端 `max_connections` 限制整个数据库的连接数，应覆盖所有应用池，并为备份、维护和其他客户端留余量。
+它与应用连接池上限是两个配置，调小服务端上限不会主动回收应用池里的空闲连接
+
+`work_mem` 是每个排序或哈希操作的基础预算，哈希还受 `hash_mem_multiplier` 影响，一条 SQL 可以同时使用多份预算。
+`maintenance_work_mem` 限制维护操作内存，`autovacuum_work_mem` 按自动清理进程分别计；保持自动清理开启。
+关闭并行查询、缩小这些预算可能增加临时文件 I/O，并延长统计、索引创建与维护时间
+
+参数定义见 [PostgreSQL 18 内存与并行查询](https://www.postgresql.org/docs/18/runtime-config-resource.html)和[连接设置](https://www.postgresql.org/docs/18/runtime-config-connection.html)
+
+### Redis 持久化与内存预算
+
+项目默认开启 AOF，未显式设置 `maxmemory` 和定时 RDB 快照规则。
+小内存部署可保留 AOF，关闭定时 RDB 快照以减少快照期间的 fork / 写时复制峰值；代价是少一份独立的 RDB 快照，AOF 重写仍需要预留额外内存
+
+在已有 `deploy/config.yaml` 中替换 `services.redis-credentials.command`，复用同一文件内的密码锚点，保留该服务的 `healthcheck`：
+
+```yaml
+services:
+  redis-credentials:
+    command:
+      - redis-server
+      - --appendonly
+      - 'yes'
+      - --save
+      - ''
+      - --requirepass
+      - *redis_password
+      # 当前用量和负载峰值明显低于 64 MiB 时，再取消以下注释
+      # - --maxmemory
+      # - 64mb
+      # - --maxmemory-policy
+      # - noeviction
+```
+
+`--save` 后的空字符串必须保留，它表示关闭定时快照。持久化取舍见 [Redis 文档](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/)
+
+设置内存上限前先查看 `INFO memory` 的 `used_memory`、`used_memory_peak` 和 `used_memory_rss`，为业务增长、分配器和持久化峰值留余量。
+`maxmemory 64mb` 只是可选起点，未达到上限时不会因此降低 RSS，也不是进程或容器的总内存上限。
+达到上限后，`noeviction` 会拒绝需要增加内存的写入，可能影响登录与请求调度，应调大预算或减少负载
+
+Redis 保存租约、冷却和登录会话等[协调状态](../docs/architecture.md#8-状态所有权)，不要使用 `allkeys-lru`、`volatile-lru` 等提前淘汰键的策略。
+预算与策略定义见 [Redis 内存限制](https://redis.io/docs/latest/develop/reference/eviction/)
+
+### 使配置生效与检查效果
+
+只调整应用配置时，按[应用空闲内存回收](#应用空闲内存回收)中的命令重建应用容器。
+调整 PostgreSQL / Redis 启动参数需要短暂停服，在维护窗口执行；只改其中一个服务时，数据库重建命令只列出该服务：
+
+```bash
+docker compose -f deploy/compose.yaml config --quiet
+docker compose -f deploy/compose.yaml stop codex-proxy-rs
+docker compose -f deploy/compose.yaml up -d --no-build --no-deps --force-recreate --wait postgres redis
+docker compose -f deploy/compose.yaml up -d --no-build --no-deps --force-recreate --wait codex-proxy-rs
+```
+
+数据库健康检查通过后再执行最后一条命令；`restart` 不会更新容器启动命令或环境变量。
+外部数据库需通过其管理方式应用参数，不能用本地 Compose 命令代替
+
+通过交互提示输入对应数据库密码，核对实际生效值与内存占用，避免将密码写入命令行：
+
+```bash
+docker compose -f deploy/compose.yaml exec postgres psql -U codex_proxy -d codex_proxy -W \
+  -c 'SHOW shared_buffers; SHOW max_connections; SHOW work_mem; SHOW maintenance_work_mem; SHOW autovacuum_work_mem; SHOW max_parallel_workers_per_gather;'
+docker compose -f deploy/compose.yaml exec redis redis-cli --askpass CONFIG GET appendonly save maxmemory maxmemory-policy
+docker compose -f deploy/compose.yaml exec redis redis-cli --askpass INFO memory
+docker compose -f deploy/compose.yaml stats --no-stream
+```
+
+在相同负载下比较空闲、请求峰值与后台统计 / 维护期间的占用，并检查实际模型请求、管理查询是否正常，有无连接获取超时、Redis OOM 或容器重启。
+不要把 PostgreSQL 各进程的 RSS 直接相加，共享页会重复计数；容器文件缓存也应与匿名内存区分。
+容器硬内存上限不能代替这些预算，过紧会导致 OOM；需要回退时恢复调整前的参数，按同样流程重建对应容器
+
+## 本地开发
+
+源码环境、前后端启动与组件库联调见 [开发与源码联调](../docs/development.md)
+
+本机开发可使用 Compose 提供 PostgreSQL 和 Redis，集成测试另用[专用测试库](../backend/migrations/README.md#本地测试库)

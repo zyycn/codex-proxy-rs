@@ -6,7 +6,7 @@
 | --- | --- |
 | 修改宿主前后端 | [环境与依赖](#环境与依赖) → [启动宿主](#启动宿主) |
 | 定位模块与共享实现 | [源码入口](#源码入口) |
-| 验证后端改动 | [测试环境](../backend/migrations/README.md#本地测试库) → [验证命令](architecture.md#验证命令) |
+| 验证宿主改动 | [后端与前端检查](#验证宿主) · [协议联调](#协议联调) |
 | 同时修改 UI 或插件 | [源码联调](#源码联调) → [启动与检查](#启动与检查) |
 | 验证本地 SDK | [本地 SDK 验证](#本地-sdk-验证) |
 | 提交跨仓库改动 | [编辑与提交](#编辑与提交) |
@@ -29,7 +29,9 @@ pnpm --dir frontend install --frozen-lockfile
 
 ## 启动宿主
 
-从源码树的 `deploy/config.example.yaml` 创建 `deploy/config.yaml`，填写数据库、Redis 和管理员密码，并按[手动安装](../deploy/README.md#手动安装)准备 `.runtime/` 目录与权限。已有配置保留原值。使用仓内 Compose 时，本机网关通过 `127.0.0.1:5432` 和 `127.0.0.1:6379` 访问两个服务
+1. 使用源码树中的部署文件，按[创建目录与配置](../deploy/README.md#创建目录与配置)准备 `.runtime/` 及其权限。已有 `deploy/config.yaml` 时保留原文件
+2. 首次配置时，在 `deploy/config.yaml` 中[设置数据库、Redis 和管理员密码](../deploy/README.md#设置密码)
+3. 启动依赖服务和本机网关。使用仓内 Compose 时，网关通过 `127.0.0.1:5432` 连接 PostgreSQL，通过 `127.0.0.1:6379` 连接 Redis
 
 ```bash
 docker compose -f deploy/compose.yaml up -d --wait postgres redis
@@ -46,15 +48,18 @@ pnpm --dir frontend dev
 
 访问管理端开发服务输出的地址。HTTP 请求由 `frontend/vite.config.ts` 代理至后端，验证 WebSocket 时直接连接后端
 
-验证后端时，先在测试终端配置[专用 PostgreSQL 与 Redis](../backend/migrations/README.md#本地测试库)，再运行[格式、Clippy 和测试命令](architecture.md#验证命令)。只验证一个 crate 时，可给测试命令加 `-p gateway-store` 等包名。前端检查见[贡献与审查](../CONTRIBUTING.md#验证)
+## 验证宿主
+
+- 后端先在测试终端配置[专用 PostgreSQL 与 Redis](../backend/migrations/README.md#本地测试库)，再运行[格式、Clippy 和测试命令](architecture.md#验证命令)。只验证一个 crate 时，可给测试命令加 `-p gateway-store` 等包名
+- 前端按[验证范围](../CONTRIBUTING.md#验证)执行检查，页面变更还需[界面验证](../CONTRIBUTING.md#界面验证)
 
 ## 源码入口
 
 [后端 Workspace 边界](architecture.md#3-workspace-边界) · [前端模块职责](architecture.md#34-前端模块职责) · [共享 UI 组件架构](https://github.com/zyycn/codex-proxy-ui/blob/main/docs/architecture.md)
 
-协议转换、原生类型和 Provider 执行入口见 [Provider 与协议边界](architecture.md#5-provider-与协议边界)，请求格式与支持范围见 [模型数据面](api.md#3-模型数据面与模型目录)
+## 协议联调
 
-联调协议时：
+协议转换、原生类型和 Provider 执行入口见 [Provider 与协议边界](architecture.md#5-provider-与协议边界)，请求格式与支持范围见 [模型数据面](api.md#3-模型数据面与模型目录)
 
 1. 为各 Provider 准备对应的原生账号，通过账号分组与 Client Key 固定上游范围；OpenAI 的 Responses 与 Messages API Key 账号分组验证
 2. 分别检查原生入口与 Chat 入口的 JSON、SSE、工具往返、取消和错误，确认其他原生协议入口不会触发内置转换

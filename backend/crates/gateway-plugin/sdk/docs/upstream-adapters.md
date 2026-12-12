@@ -44,6 +44,8 @@
 适配器收到经过 attempt 中间件处理的正文；attempt 中间件显式改写档位后，宿主不会在发送前再次应用 Fast 策略。
 其他请求设置与 Key 作用域的覆盖规则见[模型请求与 attempt](capabilities.md#模型请求与-attempt)
 
+### HTTP 请求与响应流
+
 HTTP 请求使用 `call.host.upstream_http(request, body).await?`，返回 `HostHttpResponse`：
 
 ```rust,ignore
@@ -61,6 +63,8 @@ while let Some(bytes) = body.read().await? {
 正文每次 `read` 至多 64 KiB，SDK 按需读取并管理流 ID。JSON 可用 `collect(maximum_bytes)`，SSE 须跨读取块增量解析。
 显式 `close`、收集超限或父调用结束、取消时释放正文。HTTP 版本、字节头及 trailers 见[网络](capabilities.md#网络)
 
+### WebSocket 连接
+
 WebSocket 使用 `call.host.upstream_websocket(request).await?`，返回
 `UpstreamWebSocketUpgrade::Connected { http_version, headers, connection }` 或 `Rejected { status, http_version, headers, body, trailers }`。
 连接提供 `send(kind, body)`、`read()`、`close()`，支持完整文本与二进制消息，Ping/Pong 由宿主处理。
@@ -76,6 +80,8 @@ let (message, ()) = tokio::try_join!(
 )?;
 ```
 
+### 认证、路径与代理
+
 宿主先注入已选账号认证，插件显式提供的同名头覆盖默认值。请求路径可相对 `base_url`，也可使用完整 HTTP(S) URL。宿主按调用传入的路径字符串精确匹配 `paths`，未声明的路径按 `inference` 处理。例如上传附件时应将调用使用的路径声明为 `auxiliary`，辅助出站计入请求副作用，影响失败后的重放资格。
 
 出站使用账号绑定的代理，无显式绑定时走部署默认出口。代理失败时请求失败，重定向不自动跟随。
@@ -87,6 +93,8 @@ WebSocket 握手只接受 `inference` 用途的路径。
 
 `WirePayload::RawSse` 的 `frame` 和 `WirePayload::Json` 的 `raw_sse` 均只接受一个完整 UTF-8 SSE 帧，不能夹带下一帧字节。若随 JSON 一并提供原始 SSE，其事件名、ID、重试值和解码后的 JSON 数据必须与所报字段一致。
 
+### 失败与重试
+
 错误使用 `UpstreamFailure`。`status`、`code`、可选 `error_type` 和 `message` 保留实际上游错误字段，缺失类型保持空值。流内失败不能使用成功握手状态或从业务码推导状态。发送状态以宿主网络观测为准，插件不能将其降为未发送。
 
 宿主只对一次受管 `inference` HTTP 调用明确返回的 429 提供有限重放证明：插件必须报告
@@ -97,6 +105,8 @@ WebSocket 握手只接受 `inference` 用途的路径。
 Core 仍复核续接归属、外部副作用、交付与重试预算；这不保证一定换号，也不证明完整信任插件绕过宿主执行的操作可重放
 
 初始 RPC 回复默认限时 120 秒。持续接收与解析应放在返回的流中，遵循模型请求期限。受管 HTTP 正文每次读取单独计时，读取超时、客户端取消或流结束时回收资源
+
+### 用量与观测
 
 用量提交标准 `Usage`，费用由内置 Provider 按已冻结的上游模型与价格计算，响应回显模型不切换计价。
 `observation.service_tier` 记录上游回显的最新档位，允许上游在完成时确定实际值；OpenAI 计价沿用请求策略，回显档位仅作观测。
@@ -113,6 +123,8 @@ Core 仍复核续接归属、外部副作用、交付与重试预算；这不保
 开始、心跳和空增量不构成首个输出，显式报告的计时优先于宿主缺省观测。
 `upstream_response_ms`、`upstream_api_overhead_ms`、`upstream_engine_ms` 只能来自上游原始计时，
 没有来源时保持缺失。观测合同不包含总耗时、速率或计算费用，这些由宿主业务层消费原始值计算
+
+### 续接与连接回收
 
 成功终态可附带 `UpstreamContinuation`，包含上游响应 ID、不超过 32 KiB 的私有续接材料和作用域：
 

@@ -2,8 +2,12 @@
 
 Rust 插件只需依赖 `gateway-plugin-sdk`。SDK `0.1.0` 处于实验阶段，独立于网关发版。清单、进程协议和能力分别版本化，插件可用能力取决于宿主支持、清单声明与实际注册
 
-编写[清单](docs/manifest.md) → 实现[处理器](docs/capabilities.md) → 用 [CLI 打包](../../../apps/plugin-cli/README.md) → [安装并启用](../../../../docs/plugins.md)。
-完整示例见 `codex-proxy-plugins/examples/workbench`，AI 协作入口见 [cpr-plugin-dev](../../../../.agents/skills/cpr-plugin-dev/SKILL.md)
+| 开发任务 | 入口 |
+| --- | --- |
+| 编写插件 | [Workbench 示例](https://github.com/zyycn/codex-proxy-plugins/blob/main/examples/workbench/README.md) · [清单](docs/manifest.md) · [能力与回调](docs/capabilities.md) · [AI 协作](../../../../.agents/skills/cpr-plugin-dev/SKILL.md) |
+| 处理并发与通信 | [并发与期限](#并发与期限) · [声明调用预算](#声明调用预算) · [帧与会话](#帧与会话) |
+| 打包与部署 | [CLI 打包](../../../apps/plugin-cli/README.md) → [安装并启用](../../../../docs/plugins.md#安装) → [确认运行状态](../../../../docs/plugins.md#确认运行状态) |
+| 修改 SDK | [生成服务合同](#生成服务合同) · [验证命令](#验证命令) · [与独立插件联调](../../../../docs/development.md#本地-sdk-验证) |
 
 ## 模块与依赖
 

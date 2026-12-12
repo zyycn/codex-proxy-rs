@@ -9,11 +9,11 @@
 | `publisher` + `name` | 发布者命名空间与机器短名；`plugin_id()` 派生唯一 ID，如 `acme.echo` |
 | `displayName` / `author` | 人类可读名称 / 可选作者文字，不参与身份与授权 |
 | `version` / `engines` | 插件业务版本 / 宿主版本范围；安装包不能使用全版本通配 `*` |
-| `contributes` | 插件提供的扩展能力；作者可省略可推导字段 |
+| [`contributes`](#扩展项简写) | 插件提供的扩展能力；作者可省略可推导字段 |
 | `configurationSchema` / `secretFields` | 普通设置的 schema / 单独保存的敏感字段 |
-| `main` / `resources` | 包内可执行文件 / 资源路径与 MIME 类型 |
+| `main` / `resources` | 可执行文件与资源的[包内路径](#包内路径)、资源的 MIME 类型 |
 | `state` | [私有状态](capabilities.md#状态日志与迁移)的命名空间、schema 与配额 |
-| `package` | 作者清单须省略。CLI 填入协议版本、目标平台与文件摘要 |
+| `package` | 作者清单须省略。[打包 CLI](../../../../apps/plugin-cli/README.md#打包) 填入协议版本、目标平台与文件摘要 |
 
 直接反序列化 `Manifest` 只应用可选字段默认值。需要推导 ID 和固定阶段时使用作者清单入口。
 
@@ -46,7 +46,7 @@ CLI 按 SDK 合同校验声明。安装包清单拒绝未知字段，并校验�
 
 ## 接口弃用
 
-当前支持范围由[宿主兼容声明](../../runtime/plugin-host-compatibility.json)给出，弃用状态、剩余兼容窗口及作者说明以[弃用清单](../../runtime/plugin-api-deprecations.json)为准，管理端和加载日志展示同一提示
+[弃用清单](../../runtime/plugin-api-deprecations.json)列出接口的弃用状态、剩余兼容窗口和作者说明。管理端和加载日志展示同一提示
 
 兼容窗口自替代合同首次正式发布起至少覆盖 7 个后续正式版本；主版本、次版本和补丁版本各计一次，预发行与同标签重试不计。
 窗口内提供适配，窗口外不保证兼容；是否使用过特定字段不改变判断，版本号差值也不能代替清单中的计数
