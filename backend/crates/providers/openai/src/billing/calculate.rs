@@ -300,7 +300,8 @@ fn reasoning_model(model: &str) -> bool {
     model.starts_with("gpt-5")
         || matches!(
             model,
-            "gpt-6.2-astra"
+            "gpt-6.3-astra"
+                | "gpt-6.2-astra"
                 | "gpt-6.2-sol"
                 | "gpt-6-astra"
                 | "gpt-6.1-sol"

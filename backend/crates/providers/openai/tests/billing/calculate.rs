@@ -71,6 +71,17 @@ fn gpt_6_models_should_use_published_prices_across_tiers_and_context_boundary() 
     // 每档依次核对每百万 Token 的输入、缓存读取、缓存写入和输出价格
     for (model, cases) in [
         (
+            "gpt-6.3-astra",
+            [
+                (None, 272_000, ["8", "0.4", "10", "40"]),
+                (None, 272_001, ["16", "0.8", "20", "60"]),
+                (Some("fast"), 272_000, ["16", "0.8", "20", "80"]),
+                (Some("fast"), 272_001, ["32", "1.6", "40", "120"]),
+                (Some("priority"), 272_000, ["16", "0.8", "20", "80"]),
+                (Some("priority"), 272_001, ["32", "1.6", "40", "120"]),
+            ],
+        ),
+        (
             "gpt-6.2-astra",
             [
                 (None, 272_000, ["8", "0.4", "10", "40"]),
@@ -446,6 +457,10 @@ fn billing_should_not_inherit_prices_for_unknown_models_or_tiers() {
         ("gpt-5.5-cyber", 272_001, None),
         ("gpt-5.6-cyber", 1, Some("fast")),
         ("gpt-5.3-codex", 1, Some("flex")),
+        ("gpt-6.3-astra", 1, Some("flex")),
+        ("gpt-6.3-astra", 272_001, Some("flex")),
+        ("gpt-6.3-astra", 1, Some("ultrafast")),
+        ("gpt-6.3-astra", 272_001, Some("ultrafast")),
         ("gpt-6.2-astra", 1, Some("flex")),
         ("gpt-6.2-astra", 272_001, Some("flex")),
         ("gpt-6.2-sol", 1, Some("flex")),

@@ -439,21 +439,27 @@ fn decoder_should_bill_the_sent_model_independently_of_the_response_model() {
 }
 
 #[test]
-fn decoder_should_price_reported_input_once_including_audio_details() {
-    let body = concat!(
-        "event: response.created\n",
-        "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_cost\",\"model\":\"gpt-5.4\"}}\n\n",
-        "event: response.completed\n",
-        "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_cost\",\"model\":\"gpt-5.4\",\"status\":\"completed\",\"usage\":{\"input_tokens\":100,\"output_tokens\":10,\"input_tokens_details\":{\"audio_tokens\":30,\"cached_tokens\":25,\"cache_write_tokens\":0},\"total_tokens\":110}}}\n\n",
-    );
-    let events = CodexCanonicalDecoder::new("gpt-5.4")
-        .push(body.as_bytes())
-        .expect("canonical priced response");
-
+fn astra_media_uses_reported_tokens_without_a_separate_tool_fee() {
+    let model = "gpt-6.3-astra";
+    let created = json!({"type":"response.created","response":{"id":"resp_media","model":model}});
+    let completed = json!({"type":"response.completed","response":{
+        "id":"resp_media","model":model,"status":"completed",
+        "output":[
+            {"type":"video_metadata_call","id":"vm_1","status":"completed"},
+            {"type":"video_metadata_call_output","id":"vmo_1","status":"completed"},
+            {"type":"video_read_call","id":"vr_1","status":"completed"},
+            {"type":"video_read_call_output","id":"vro_1","status":"completed"}
+        ],
+        "usage":{"input_tokens":100,"output_tokens":10,"total_tokens":110,
+                 "input_tokens_details":{"audio_tokens":30,"cached_tokens":25,"cache_write_tokens":0}}
+    }});
+    let events = CodexCanonicalDecoder::new(model)
+        .push(format!("data: {created}\n\ndata: {completed}\n\n").as_bytes())
+        .expect("media response");
     assert!(canonical_facts(&events).into_iter().any(|event| matches!(
         event,
         GatewayEvent::CalculatedCost(cost)
-            if cost.total().amount().scaled() == 3_437_500
+            if cost.total().amount().scaled() == 10_100_000
     )));
 }
 
@@ -546,6 +552,7 @@ fn decoder_should_use_non_reasoning_preview_web_search_price() {
 fn gpt_6_decoders_should_use_reasoning_preview_web_search_price() {
     let tools = vec![json!({ "type": "web_search_preview" })];
     for model in [
+        "gpt-6.3-astra",
         "gpt-6.2-astra",
         "gpt-6.2-sol",
         "gpt-6-astra",

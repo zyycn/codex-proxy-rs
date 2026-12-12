@@ -1158,6 +1158,11 @@ fn billable_tool_calls(response: &Value) -> Option<(u64, u64)> {
             | "mcp_call"
             | "mcp_list_tools"
             | "mcp_approval_request"
+            // 视频元数据和片段读取只按上游用量中的帧与音频计费
+            | "video_metadata_call"
+            | "video_metadata_call_output"
+            | "video_read_call"
+            | "video_read_call_output"
             | "compaction" => {}
             // 容器会话、生图及未知工具需要额外计费事实，不能把 token 小计
             // 当作完整费用
