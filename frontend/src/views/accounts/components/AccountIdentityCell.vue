@@ -79,9 +79,9 @@ const avatarToneClass = computed(() => {
 </script>
 
 <template>
-  <div class="relative flex min-w-0 items-center gap-3" :class="{ 'max-sm:pb-6': daybreak?.length }">
+  <div class="flex min-w-0 items-center gap-3 @max-md/table:gap-1.5">
     <div
-      class="relative inline-flex shrink-0 items-center justify-center rounded-lg font-extrabold"
+      class="relative inline-flex shrink-0 items-center justify-center rounded-lg font-extrabold @max-md/table:size-6"
       :class="[avatarSizeClass, avatarToneClass]"
     >
       {{ initial }}
@@ -103,7 +103,7 @@ const avatarToneClass = computed(() => {
         </span>
         <ZPopover
           v-if="daybreak?.length"
-          class="-mx-1 -my-1 shrink-0 max-sm:absolute! max-sm:bottom-0 max-sm:left-0 max-sm:mx-0 max-sm:w-9 max-sm:justify-center"
+          class="-mx-1 -my-1 shrink-0"
           :trigger="canHover ? 'hover-click' : 'click'"
           role="tooltip"
           placement="top"
