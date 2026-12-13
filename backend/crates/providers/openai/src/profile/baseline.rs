@@ -57,62 +57,62 @@ pub(super) struct DesktopArtifact {
     pub etag: &'static str,
 }
 
-// 官方 npm 稳定版本及六个平台依赖，核验于 2026-12-12T18:58:14Z
+// 官方 npm 稳定版本及六个平台依赖，核验于 2026-12-13T11:33:38Z
 pub(super) const CLI_RELEASE: CoreRelease = CoreRelease {
-    version: "0.177.3",
-    verified_at_millis: 1_797_101_894_000,
+    version: "0.177.4",
+    verified_at_millis: 1_797_161_618_000,
 };
 
-// macOS arm64 ZIP；核验于 2026-11-14T02:09:52Z
+// macOS arm64 ZIP；核验于 2026-12-13T11:34:03Z
 pub(super) const MACOS_RELEASE: DesktopRelease = DesktopRelease {
     core: CoreRelease {
-        version: "0.169.0-alpha.11.1",
-        verified_at_millis: 1_794_622_192_000,
+        version: "0.177.4",
+        verified_at_millis: 1_797_161_643_000,
     },
-    version: "26.1111.21308",
-    build: "27194",
+    version: "26.1209.41427",
+    build: "40556",
 };
 
-// Windows 两种架构的 MSIX；核验于 2026-11-14T02:09:52Z
+// Windows 两种架构的 MSIX；核验于 2026-12-13T11:33:55Z
 pub(super) const WINDOWS_RELEASE: DesktopRelease = DesktopRelease {
     core: CoreRelease {
-        version: "0.167.0-alpha.4.1",
-        verified_at_millis: 1_794_622_192_000,
+        version: "0.177.4",
+        verified_at_millis: 1_797_161_635_000,
     },
-    version: "26.1106.51428",
-    build: "26605",
+    version: "26.1209.41427",
+    build: "40556",
 };
 pub(super) const WINDOWS_ARTIFACTS: [DesktopArtifact; 2] = [
     DesktopArtifact {
         arch: "x86_64",
-        size: 1_057_680_859,
-        etag: "\"0x8DF3FEB5404E49A\"",
+        size: 773_705_386,
+        etag: "\"0x8DF58E69BEB3536\"",
     },
     DesktopArtifact {
         arch: "arm64",
-        size: 1_158_775_140,
-        etag: "\"0x8DF3FEB5ABF50ED\"",
+        size: 797_207_886,
+        etag: "\"0x8DF58E6A0B9BF72\"",
     },
 ];
 
-// Linux 两种架构的 DEB；核验于 2026-11-14T02:09:52Z
+// Linux 两种架构的 DEB；核验于 2026-12-13T11:34:00Z
 pub(super) const LINUX_RELEASE: DesktopRelease = DesktopRelease {
     core: CoreRelease {
-        version: "0.169.0-alpha.11.1",
-        verified_at_millis: 1_794_622_192_000,
+        version: "0.177.4",
+        verified_at_millis: 1_797_161_640_000,
     },
-    version: "26.1111.21308",
-    build: "27194",
+    version: "26.1209.41427",
+    build: "40556",
 };
 pub(super) const LINUX_ARTIFACTS: [DesktopArtifact; 2] = [
     DesktopArtifact {
         arch: "x86_64",
-        size: 567_877_422,
-        etag: "\"0x8DF4126A0871331\"",
+        size: 532_449_018,
+        etag: "\"0x8DF58B03EEDE248\"",
     },
     DesktopArtifact {
         arch: "arm64",
-        size: 553_033_238,
-        etag: "\"0x8DF41269D464E6A\"",
+        size: 515_044_130,
+        etag: "\"0x8DF58B03C18E8C6\"",
     },
 ];
