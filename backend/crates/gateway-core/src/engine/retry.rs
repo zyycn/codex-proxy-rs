@@ -24,6 +24,7 @@ pub(super) struct RetryBudget {
     pub(super) routing_attempts_left: u32,
     pub(super) can_rotate_account: bool,
     pub(super) credential_recovery_attempted: bool,
+    pub(super) max_same_account_retries: u32,
     pub(super) transient_retries: u32,
     pub(super) client_retry_failed: bool,
     pub(super) max_retry_after: Duration,
@@ -168,7 +169,6 @@ impl StreamFailure {
         let suppress_transient = return_error && budget.client_retry_failed;
         let transient_delay = match retry {
             Some(PreDeliveryRetry::SameAccountTransientRetry {
-                max_retries,
                 initial_delay,
                 max_delay,
                 jitter,
@@ -177,7 +177,7 @@ impl StreamFailure {
                 && same_account_allowed
                 && !suppress_transient
                 && !retry_after_exceeded
-                && budget.transient_retries < max_retries.get() =>
+                && budget.transient_retries < budget.max_same_account_retries =>
             {
                 // 服务器建议优先，不截断或追加抖动
                 Some(error.retry_after().unwrap_or_else(|| {

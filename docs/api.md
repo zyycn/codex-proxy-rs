@@ -933,7 +933,7 @@ HTTP 建连重试从 200ms 开始指数退避，每次加入 ±10% 抖动。允�
 证书、TLS 协议及配置错误不进入该恢复，取消与请求截止时间优先终止等待
 
 客户端推理请求提供有效逻辑线程、轮次及 `request_kind=turn` 时，网关按 Client Key 隔离短期失败状态。
-“同账号重试后返回错误”策略终态失败后，5 分钟内同轮次再次命中该策略时直接返回错误，不重复执行其最多 5 次重试；
+“同账号重试后返回错误”策略终态失败后，5 分钟内同轮次再次命中该策略时直接返回错误，跳过该策略的同账号重试。
 再次失败刷新有效期，成功结束后解除限制。其他重试策略不受影响，缺少有效身份、状态过期或状态存储不可用时沿用原策略。
 这是一项轮次重试预算控制，不是客户端重试意图的精确检测；状态与交付顺序见[数据面请求生命周期](architecture.md#4-数据面请求生命周期)
 
@@ -981,12 +981,13 @@ WebSocket 已连接、尚未交付有效输出时断线或超时，可按 `strea
 次数限制不保证上游只执行一次，诊断保留原始发送状态。精确连接续接、显式终止拒绝、已观测的
 外部副作用和下游提交仍限制恢复；取消与请求截止时间随时终止等待
 
-OpenAI 仅在允许安全重放且尚未交付不可重放输出时执行下表的同账号重试；次数指首次尝试之外的额外尝试：
+`maxSameAccountRetries` 限制单个请求在每个账号上的额外重试次数，默认 3，取值 0～31。首次尝试不计入，0 表示直接执行耗尽动作。
+下表中的 OpenAI 拒绝共用该次数，仅在允许安全重放且尚未交付不可重放输出时重试。建连、传输恢复与凭据续期沿用各自的限制
 
-| 上游拒绝 | 同账号重试上限 | 没有有效 `Retry-After` 时的退避 | 耗尽动作 |
-| --- | --- | --- | --- |
-| `server_is_overloaded`、`slow_down` 或明确模型容量不足 | 3 次 | 500ms 起步的指数退避，单次最多 8 秒 | 按调度规则换号 |
-| 普通 `503` 且 `error.code=server_error` | 5 次 | 500ms 起步的指数退避，基准最多 2 秒，每次追加 `[50ms, 250ms)` 等待 | 返回最后一次上游错误，不因此换号 |
+| 上游拒绝 | 没有有效 `Retry-After` 时的退避 | 耗尽动作 |
+| --- | --- | --- |
+| `server_is_overloaded`、`slow_down` 或明确模型容量不足 | 500ms 起步的指数退避，单次最多 8 秒 | 在[换号次数](#账号亲和与换号)内尝试其他账号 |
+| 普通 `503` 且 `error.code=server_error` | 500ms 起步的指数退避，基准最多 2 秒，每次追加 `[50ms, 250ms)` 等待 | 返回最后一次上游错误，不因此换号 |
 
 有效 `Retry-After` 优先，接受秒数、HTTP 日期和零延迟，不受本地退避上限截断，也不追加随机等待。
 流内失败事件使用相同解析规则，WS 同账号传输重试与转 HTTP 回退也遵守服务器建议；等待受请求截止时间和取消约束，
@@ -1023,7 +1024,7 @@ OpenAI Responses 在 HTTP 429、WebSocket 握手 429 或流内错误（无状态
 网关保留原码并终止本次请求，包括原生续写。仅本次选中的上游账号记为额度耗尽，`Retry-After` 不触发重试或临时冷却。
 调整上游预算后，可在管理端对已启用的 API Key 账号执行强制恢复
 
-其他明确额度耗尽触发账号隔离与安全换号，包括 WebSocket 握手返回的 429；不会因其长 `Retry-After` 而转入同账号传输恢复等待
+其他明确额度耗尽按账号、模型或模型组隔离，可[安全重选账号](#账号亲和与换号)。WebSocket 握手返回的额度耗尽同样适用，长 `Retry-After` 不触发同账号传输恢复等待
 
 Client Key 日周预算超限返回 `429`，`error.type` 为官方额度耗尽类型 `usage_limit_reached`，
 `error.code` 分别保留 `key_daily_budget_exceeded` 与 `key_weekly_budget_exceeded`，`Retry-After` 指向预算重置边界。
@@ -2647,7 +2648,7 @@ HTTP 返回 `429`，`error.code` 为 `key_daily_budget_exceeded` 或 `key_weekly
 | [模型映射](#模型映射) | `modelMappings` |
 | 凭据刷新 | `refreshMarginSeconds`、`refreshConcurrency` |
 | [并发与排队](#并发与排队) | `maxConcurrentPerAccount`、`maxWaitingPerKey`、`maxWaitingPerAccount`、`openaiGuardianReservedConcurrency`、`keyQueueTimeoutSeconds`、`accountQueueTimeoutSeconds`、`switchAccountOnQueueFailure` |
-| [上游重试等待](#容量拒绝与重试) | `maxRetryAfterSeconds` |
+| [同账号重试与等待](#容量拒绝与重试) | `maxSameAccountRetries`、`maxRetryAfterSeconds` |
 | [亲和与换号](#账号亲和与换号) | `accountAffinity`、`sessionAffinityTtlHours`、`maxAccountRotations` |
 | [调度策略](#智能调度) | `rotationStrategy`、`smartScheduling`、`quotaResetWindowWeights` |
 | [请求解压](#请求解压上限) | `responsesMaxDecompressedBodyBytes` |
@@ -2933,10 +2934,14 @@ Chat Completions 和 Responses 通过原生 OpenAI Provider 选号时，缺少�
 响应完成不回写或续期。调整时长不扫描已有 Redis 键，已有记录保留原到期时间，下一次成功准入时使用新值；
 真正过期或丢失后按缺失绑定处理，存储读取错误不会被当作过期
 
-`maxAccountRotations` 是单请求最大换号次数，默认 3，取值 0～31；0 表示不换号。
-首次选号、同账号重试和选号时过滤不可用候选不计入换号次数，总路由尝试仍最多 32 次。
-例如设为 2，A 遇到限流后换到 B 只计 1 次，A、B 可以使用同一代理。实际换号次数仍受可用账号、建连预算和安全重放条件限制。
-设置更新请求须包含账号亲和、亲和时长与最大换号次数，保存后对新请求生效，执行中请求及其重试沿用冻结值
+`maxAccountRotations` 限制单个请求因故障实际换号的次数，默认 3，取值 0～31。设为 0 时，普通限流、容量不足和建连故障都不会触发换号。
+账号、单个模型或模型组额度耗尽，或上游明确指出该账号不支持目标模型时，即使剩余换号次数为 0 也可重选，且不扣次数。
+普通权限错误和仅有 HTTP 429 状态不属于这些情形。API 支出上限和 Client Key 预算超限仍终止请求
+
+首次选号、同账号重试和过滤不可用候选不计换号次数。单个请求最多尝试路由 32 次，包括同账号瞬态重试和额度耗尽后的重选。
+重选仍受授权范围、固定账号、原生续接归属和安全重放条件限制。没有替代账号时保留最后一次上游错误
+
+设置更新请求须包含账号亲和、亲和时长、最大换号次数与[同账号重试次数](#容量拒绝与重试)。保存后对新请求生效，执行中请求及其重试沿用冻结值
 
 ### 请求解压上限
 

@@ -3,7 +3,6 @@
 #[path = "../../src/engine/retry.rs"]
 mod implementation;
 
-use std::num::NonZeroU32;
 use std::time::Duration;
 
 use gateway_core::{
@@ -31,6 +30,7 @@ fn budget() -> RetryBudget {
         routing_attempts_left: 1,
         can_rotate_account: true,
         credential_recovery_attempted: false,
+        max_same_account_retries: 3,
         transient_retries: 0,
         client_retry_failed: false,
         max_retry_after: Duration::from_secs(5),
@@ -107,7 +107,6 @@ fn retry_after_limit_and_account_budget_apply_to_different_actions() {
     let rejection = ProviderError::new(ProviderErrorKind::Unavailable, failure.attempt_send)
         .with_replay_safe()
         .with_transient_retry(
-            NonZeroU32::MIN,
             Duration::ZERO,
             Duration::ZERO,
             Duration::ZERO,

@@ -2100,6 +2100,7 @@ impl RuntimeSnapshot {
     ) -> RoutingPlan {
         RoutingPlan {
             request_body_limit: self.responses_max_decompressed_body_bytes(),
+            max_same_account_retries: self.settings.values.max_same_account_retries,
             max_retry_after: std::time::Duration::from_secs(u64::from(
                 self.settings.values.max_retry_after_seconds,
             )),
@@ -2117,7 +2118,7 @@ impl RuntimeSnapshot {
                 .account_error_protection_revision,
             account_selection_policy: self.settings.account_selection_policy,
             operation: operation.kind(),
-            max_attempts: NonZeroU32::new(super::MAX_REQUEST_ATTEMPTS)
+            max_attempts: NonZeroU32::new(crate::settings::MAX_REQUEST_ATTEMPTS)
                 .expect("constant request attempt limit is non-zero"),
             account_scope,
             candidates: Arc::from(candidates),
@@ -2204,6 +2205,7 @@ impl RuntimeSnapshot {
         };
         Ok(RoutingPlan {
             request_body_limit: self.responses_max_decompressed_body_bytes(),
+            max_same_account_retries: self.settings.values.max_same_account_retries,
             max_retry_after: std::time::Duration::from_secs(u64::from(
                 self.settings.values.max_retry_after_seconds,
             )),
@@ -2221,7 +2223,7 @@ impl RuntimeSnapshot {
                 .account_error_protection_revision,
             account_selection_policy: self.settings.account_selection_policy,
             operation: operation.kind(),
-            max_attempts: NonZeroU32::new(super::MAX_REQUEST_ATTEMPTS)
+            max_attempts: NonZeroU32::new(crate::settings::MAX_REQUEST_ATTEMPTS)
                 .expect("constant request attempt limit is non-zero"),
             account_scope,
             candidates: Arc::from([candidate]),

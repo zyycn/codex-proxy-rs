@@ -50,9 +50,6 @@ impl RotationStrategy {
     }
 }
 
-/// 单请求换号预算不能超过路由尝试总数减一
-pub const MAX_ACCOUNT_ROTATIONS: u32 = 31;
-
 /// 会话绑定与轮次关联共用的保留时长上限，单位小时
 pub const MAX_SESSION_AFFINITY_TTL_HOURS: u32 = 720;
 

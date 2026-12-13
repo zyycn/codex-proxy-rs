@@ -89,6 +89,7 @@ impl CompiledSettings {
             settings.max_waiting_per_account,
             settings.key_queue_timeout_seconds,
             settings.account_queue_timeout_seconds,
+            settings.max_same_account_retries,
             settings.max_account_rotations,
             settings.session_affinity_ttl_hours,
         )

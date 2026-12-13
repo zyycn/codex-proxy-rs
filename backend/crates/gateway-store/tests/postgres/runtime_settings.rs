@@ -36,6 +36,7 @@ pub(super) fn settings_with_margin(refresh_margin_seconds: u64) -> RuntimeSettin
             key_queue_timeout_seconds: 30,
             account_queue_timeout_seconds: 30,
             switch_account_on_queue_failure: false,
+            max_same_account_retries: 3,
             max_retry_after_seconds: 240,
             openai_guardian_reserved_concurrency: 0,
             account_affinity: gateway_core::account::AccountAffinity::Relaxed,
@@ -534,42 +535,30 @@ fn timestamp_micros(value: DateTime<Utc>) -> DateTime<Utc> {
 }
 
 #[tokio::test]
-async fn retry_after_limit_defaults_and_updates_reach_the_runtime_snapshot() {
+async fn retry_limits_default_and_updates_reach_the_runtime_snapshot() {
     use gateway_store::postgres::{PgRuntimeSnapshotRepository, RuntimeSnapshotRepository};
     let Some(database) = TestDatabase::create("retry_after_limit").await else {
         return;
     };
     let repository = PgRuntimeSettingsRepository::new(database.pool.clone());
-    assert_eq!(
-        repository
-            .load_runtime_settings()
-            .await
-            .unwrap()
-            .values
-            .max_retry_after_seconds,
-        240
-    );
-    for limit in [60, 0, u32::MAX] {
+    let initial = repository.load_runtime_settings().await.unwrap().values;
+    assert_eq!(initial.max_same_account_retries, 3);
+    assert_eq!(initial.max_retry_after_seconds, 240);
+    for (limit, retries) in [(60, 0), (0, 31), (u32::MAX, 2)] {
         let mut update = settings_with_margin(300);
+        update.values.max_same_account_retries = retries;
         update.values.max_retry_after_seconds = limit;
         repository.update_runtime_settings(update).await.unwrap();
-        assert_eq!(
-            repository
-                .load_runtime_settings()
-                .await
-                .unwrap()
-                .values
-                .max_retry_after_seconds,
-            limit
-        );
+        let saved = repository.load_runtime_settings().await.unwrap().values;
+        assert_eq!(saved.max_same_account_retries, retries);
+        assert_eq!(saved.max_retry_after_seconds, limit);
         let snapshot = PgRuntimeSnapshotRepository::new(database.pool.clone())
             .load_runtime_snapshot()
             .await
             .unwrap();
-        assert_eq!(
-            serde_json::to_value(snapshot.settings).unwrap()["max_retry_after_seconds"],
-            limit
-        );
+        let values = serde_json::to_value(snapshot.settings).unwrap();
+        assert_eq!(values["max_same_account_retries"], retries);
+        assert_eq!(values["max_retry_after_seconds"], limit);
     }
     for invalid in [-1_i64, i64::from(u32::MAX) + 1] {
         assert!(

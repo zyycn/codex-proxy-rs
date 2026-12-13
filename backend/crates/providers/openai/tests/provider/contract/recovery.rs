@@ -122,13 +122,11 @@ async fn server_error_503_stream_recovery_requires_replayable_events() {
                 assert!(!error.retry_is_prohibited());
                 assert!(
                     matches!(error.pre_delivery_retry(), Some(PreDeliveryRetry::SameAccountTransientRetry {
-                        max_retries,
                         initial_delay,
                         max_delay,
                         jitter,
                         policy: TransientRetryPolicy::RetryThenReturnError,
-                    }) if max_retries.get() == 5
-                        && initial_delay == Duration::from_millis(500)
+                    }) if initial_delay == Duration::from_millis(500)
                         && max_delay == Duration::from_secs(2)
                         && jitter >= Duration::from_millis(50)
                         && jitter < Duration::from_millis(250))

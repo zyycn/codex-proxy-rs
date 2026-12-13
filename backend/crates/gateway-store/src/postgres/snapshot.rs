@@ -253,6 +253,7 @@ struct SnapshotSettingsRow {
     key_queue_timeout_seconds: i64,
     account_queue_timeout_seconds: i64,
     switch_account_on_queue_failure: bool,
+    max_same_account_retries: i64,
     max_retry_after_seconds: i64,
     openai_guardian_reserved_concurrency: i64,
     openai_websocket_pool_json:
@@ -274,7 +275,7 @@ async fn load_settings(
     transaction: &mut Transaction<'_, Postgres>,
 ) -> StoreResult<(Revision, SettingsValues)> {
     let row = sqlx::query_as::<_, SnapshotSettingsRow>(
-        "select config_revision, prompt_rewrite_rules_json, account_error_protection_revision, account_error_protection_json, max_concurrent_per_account, rotation_strategy, smart_scheduling_json, quota_reset_window_weights_json, model_mappings_json, min_codex_desktop_version, min_codex_cli_version, max_waiting_per_key, max_waiting_per_account, key_queue_timeout_seconds, account_queue_timeout_seconds, switch_account_on_queue_failure, max_retry_after_seconds, openai_guardian_reserved_concurrency, openai_request_settings_json, openai_websocket_pool_json, account_affinity, max_account_rotations, session_affinity_ttl_hours, request_location_json, request_location_enabled, codex_privacy_policy_json, responses_max_decompressed_body_bytes, provider_request_profiles_json, pricing_overrides_json, pricing_synced_json from runtime_settings where id = 1",
+        "select config_revision, prompt_rewrite_rules_json, account_error_protection_revision, account_error_protection_json, max_concurrent_per_account, rotation_strategy, smart_scheduling_json, quota_reset_window_weights_json, model_mappings_json, min_codex_desktop_version, min_codex_cli_version, max_waiting_per_key, max_waiting_per_account, key_queue_timeout_seconds, account_queue_timeout_seconds, switch_account_on_queue_failure, max_same_account_retries, max_retry_after_seconds, openai_guardian_reserved_concurrency, openai_request_settings_json, openai_websocket_pool_json, account_affinity, max_account_rotations, session_affinity_ttl_hours, request_location_json, request_location_enabled, codex_privacy_policy_json, responses_max_decompressed_body_bytes, provider_request_profiles_json, pricing_overrides_json, pricing_synced_json from runtime_settings where id = 1",
     )
     .fetch_optional(&mut **transaction)
     .await
@@ -306,6 +307,7 @@ async fn load_settings(
                 .ok_or_else(|| invalid("invalid account affinity"))?,
         )
         .with_max_account_rotations(to_u32(row.max_account_rotations)?)
+        .with_max_same_account_retries(to_u32(row.max_same_account_retries)?)
         .with_max_retry_after_seconds(to_u32(row.max_retry_after_seconds)?)
         .with_session_affinity_ttl_hours(to_u32(row.session_affinity_ttl_hours)?)
         .with_smart_scheduling(row.smart_scheduling_json.0)

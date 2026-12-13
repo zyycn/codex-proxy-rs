@@ -27,8 +27,6 @@ use crate::account::AccountSelectionPolicy;
 use crate::operation::{CapabilityRequirements, Feature, OperationKind};
 use crate::validation::{IdentifierError, RoutingError, validate_text};
 
-const MAX_REQUEST_ATTEMPTS: u32 = crate::account::MAX_ACCOUNT_ROTATIONS + 1;
-
 /// 客户端请求中的模型名称
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
 #[serde(transparent)]
@@ -758,6 +756,7 @@ pub struct RoutingPlan {
     account_error_protection: Arc<crate::account::CompiledAccountErrorProtection>,
     account_error_protection_revision: u64,
     request_body_limit: usize,
+    max_same_account_retries: u32,
     max_retry_after: std::time::Duration,
     pricing: Arc<crate::metering::PricingOverrides>,
     openai_websocket_pool: crate::settings::OpenAiWebSocketPoolSettings,
@@ -789,6 +788,11 @@ impl RoutingPlan {
     #[must_use]
     pub fn account_error_protection(&self) -> Arc<crate::account::CompiledAccountErrorProtection> {
         Arc::clone(&self.account_error_protection)
+    }
+
+    #[must_use]
+    pub const fn max_same_account_retries(&self) -> u32 {
+        self.max_same_account_retries
     }
 
     /// 本次请求接受的单次 Retry-After 等待上限

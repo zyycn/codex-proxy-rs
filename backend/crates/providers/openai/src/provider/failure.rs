@@ -1601,6 +1601,9 @@ pub(super) fn map_upstream_failure(
     };
     let mut error = provider_error(error_kind, send_state)
         .with_upstream_failure_fields(failure.upstream_fields.clone());
+    if category == CodexFailureCategory::ModelUnsupported {
+        error = error.with_account_model_unsupported();
+    }
     let replay_safe = failure.replay_is_safe() || cyber_policy_failure;
     // WS opening 的 426 是明确的传输切换信号；普通拒绝不能仅凭 NotSent 触发换号
     let upgrade_required = failure.send_phase == CodexUpstreamSendPhase::BeforePayload
@@ -1655,24 +1658,17 @@ pub(super) fn map_upstream_failure(
     if let Some(policy) = retry_policy
         && error.replay_is_safe()
     {
-        let (max_retries, max_delay, jitter) = match policy {
+        let (max_delay, jitter) = match policy {
             TransientRetryPolicy::RetryThenRotateAccount => {
-                (3, Duration::from_secs(8), Duration::ZERO)
+                (Duration::from_secs(8), Duration::ZERO)
             }
             // 服务故障只在原账号恢复，以较短的等待上限控制总延迟，并逐次采样分散重试
             TransientRetryPolicy::RetryThenReturnError => (
-                5,
                 Duration::from_secs(2),
                 crate::jitter::server_error_retry_jitter(crate::jitter::random_u64()),
             ),
         };
-        error = error.with_transient_retry(
-            NonZeroU32::new(max_retries).unwrap_or(NonZeroU32::MIN),
-            Duration::from_millis(500),
-            max_delay,
-            jitter,
-            policy,
-        );
+        error = error.with_transient_retry(Duration::from_millis(500), max_delay, jitter, policy);
     }
     if failure.no_more_retry {
         // 保留耗尽策略供 Core 决定换号或返回错误，但不再对当前账号退避

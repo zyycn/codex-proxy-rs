@@ -13,6 +13,9 @@ pub use values::{
 };
 pub use websocket::OpenAiWebSocketPoolSettings;
 
+/// 首次选号、同号业务重试和重选账号共享的单请求路由尝试上限
+pub(crate) const MAX_REQUEST_ATTEMPTS: u32 = 32;
+
 #[derive(Debug, thiserror::Error)]
 #[error("request settings are invalid")]
 pub struct InvalidSettings;

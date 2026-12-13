@@ -248,7 +248,9 @@
       "durationHours": "Binding duration (h)",
       "hours": "h",
       "maxAccountSwitches": "Max account switches",
-      "switchLimitHelp": "Per request, 0 disables switching"
+      "switchLimitTitle": "About account switching limits",
+      "switchLimitExceptions": "Each request has its own limit. If an account runs out of quota or lacks access to the model, the request can still switch accounts when safe without counting toward the limit",
+      "switchLimitHelp": "0 disables switching on failures"
     },
     "warmup": {
       "title": "Scheduled warmup",
@@ -336,16 +338,23 @@
         "description": "Extra slots per account, 0 shares regular concurrency",
         "helpTitle": "About auto review concurrency"
       },
+      "sameAccountRetries": {
+        "label": "Retries per account",
+        "help": "Excludes the first attempt. Set to 0 to skip retries",
+        "helpTitle": "About retries per account",
+        "scope": "Overload, capacity errors and 503 server errors share this limit. Each account gets 3 retries per request by default",
+        "exhausted": "After the last retry, overload and capacity errors may trigger a switch. Other 503 server errors are returned to the client"
+      },
       "retryAfter": {
         "label": "Upstream retry wait limit",
-        "help": "Try another account above the limit",
+        "help": "Skip waits above the limit",
         "helpTitle": "About upstream retry waits",
         "waitLimit": "The default 240-second limit applies to each Retry-After wait rather than the total request time",
         "zeroLimit": "Set to 0 to treat any positive wait as over the limit",
-        "switchConditions": "Above the limit, only retryable requests with account switches remaining can switch accounts, and an error is returned if none is available"
+        "switchConditions": "Above the limit, eligible requests can switch accounts. Other requests return an error"
       },
       "retryTitle": "Retries and account switching",
-      "retryDescription": "Limit retry waits and account switches"
+      "retryDescription": "Limit retries, wait times and account switches per request"
     },
     "modelMapping": "Model mapping",
     "routing": {
@@ -709,7 +718,8 @@
       "requiredSettings": "Complete concurrency, queue, credential refresh, and scheduling settings",
       "invalidRefreshSettings": "Credential refresh lead time and concurrency must be non-negative integers",
       "invalidAffinityDuration": "Affinity duration must be an integer from 1 to 720 hours",
-      "invalidSwitchLimit": "Maximum account switches must be an integer from 0 to 31, set to 0 to disable switching",
+      "invalidSameAccountRetries": "Retries per account must be an integer from 0 to 31",
+      "invalidSwitchLimit": "Maximum account switches must be an integer from 0 to 31",
       "invalidConcurrency": "Default account concurrency must be an integer from 0 to 4,294,967,295, set to 0 for unlimited",
       "invalidReviewConcurrency": "Auto review concurrency must be an integer from 0 to 4,294,967,295, set to 0 to share regular concurrency",
       "invalidBodyLimit": "Request body limit must be a positive integer in MiB",

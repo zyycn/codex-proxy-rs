@@ -110,6 +110,7 @@ const {
   quotaResetWindowWeightsDefaults,
   maxConcurrentPerAccountValue,
   maxAccountRotationsValue,
+  maxSameAccountRetriesValue,
   sessionAffinityTtlHoursValue,
   maxWaitingPerKeyValue,
   maxWaitingPerAccountValue,
@@ -245,6 +246,7 @@ watch(() => !loading.value && route.hash === '#reset-credits', async (ready) => 
               v-model:switch-account-on-queue-failure="form.switchAccountOnQueueFailure"
               v-model:max-retry-after-seconds="maxRetryAfterSecondsValue"
               v-model:max-account-rotations="maxAccountRotationsValue"
+              v-model:max-same-account-retries="maxSameAccountRetriesValue"
               class="col-span-full"
             />
             <AccountAffinityCard

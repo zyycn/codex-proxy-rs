@@ -524,10 +524,7 @@ pub struct ResponseExecutionSession<S: ?Sized> {
     /// 旧 CurrentAttempt 在丢弃时被 drop、excluded_accounts 无序、持久化记录异步
     /// best-effort，都不能还原「上一账号」，因此由本字段单独记账。
     last_attempt_account: Option<crate::account::ProviderAccountId>,
-    /// 已发生的换号次数：选中账号与上一 attempt 不同的路由 attempt 计一次。
-    /// 首个 attempt 不计；同账号钉选重试（瞬态退避、传输恢复、凭据恢复重放、
-    /// continuation 精确重连）不消耗。预算耗尽后所有必然换号的重试门关闭，
-    /// 换号深度由请求冻结的调度策略封顶
+    /// 本次请求已实际发生的故障换号次数，额度或模型资格导致的重选不计入
     account_rotations: u32,
     candidate_index: usize,
     excluded_accounts: BTreeSet<crate::account::ProviderAccountId>,
@@ -1068,8 +1065,9 @@ where
         }
     }
 
-    fn has_account_rotation_budget(&self) -> bool {
-        self.account_rotations < self.plan.account_selection_policy().max_account_rotations()
+    fn can_rotate_account(&self, error: &ProviderError) -> bool {
+        error.account_rotation_exempt()
+            || self.account_rotations < self.plan.account_selection_policy().max_account_rotations()
     }
 
     async fn prepare_attempt(&mut self) -> Result<Option<PullOutcome>, EngineError> {
@@ -1426,15 +1424,16 @@ where
             .await?;
             return Err(EngineError::ContinuationPinMismatch);
         }
-        // 换号预算按实际选中账号记账：与上一 attempt 选中账号不同即消耗一次。决策门
-        // （重试分类、候选推进、continuation 排除臂）已拦截预算耗尽后的必然换号，
-        // 这里是统一事实源，覆盖 Provider 自主换号（如 replay owner 重放）等路径；
-        // 首 attempt 与同账号钉选重试不计数。
+        // 仅在新账号选中后按上次失败原因记账，排除首次选号、同号恢复和资格重选
         if self.last_attempt_account.as_ref() != Some(metadata.provider_account_id())
             && self
                 .last_attempt_account
                 .replace(metadata.provider_account_id().clone())
                 .is_some()
+            && !self
+                .last_retryable_failure
+                .as_ref()
+                .is_some_and(ProviderError::account_rotation_exempt)
         {
             self.account_rotations = self.account_rotations.saturating_add(1);
         }
@@ -1561,9 +1560,8 @@ where
                 self.continuation_attempt,
                 ContinuationAttempt::None | ContinuationAttempt::ReplayAny
             )
-            // 跨 Provider 候选推进必然换号（账号行按 Provider 隔离），
-            // 预算耗尽后不再推进，交回容量类失败的原有终态语义
-            && self.has_account_rotation_budget()
+            // 跨 Provider 候选必然换号，仍须判断额度和换号预算
+            && self.can_rotate_account(&error)
             && self.advance_provider_candidate();
         let retryable = self
             .apply_retry_policy(super::policy::RetryFacts {
@@ -1771,7 +1769,8 @@ where
                 .max_attempts()
                 .get()
                 .saturating_sub(self.routing_attempts),
-            can_rotate_account: self.has_account_rotation_budget(),
+            can_rotate_account: self.can_rotate_account(&error),
+            max_same_account_retries: self.plan.max_same_account_retries(),
             credential_recovery_attempted: self
                 .credential_recovery_attempted_accounts
                 .contains(account),
@@ -1836,6 +1835,8 @@ where
             "connectionRotation": plan.rotate_connection,
             "reserveConnectionRotation": plan.reserve_rotation,
             "transientRetry": plan.transient_delay.is_some(),
+            "maxSameAccountRetries": budget.max_same_account_retries,
+            "accountRotationExempt": error.account_rotation_exempt(),
             "retryAfterExceeded": plan.retry_after_exceeded,
             "sameAccountRetryBlocked": error.same_account_retry_blocked(),
             "maxRetryAfterSeconds": budget.max_retry_after.as_secs(),
@@ -2178,8 +2179,7 @@ where
         {
             return false;
         }
-        // Native 期间仍可能配置为禁止换号，跨账号重放共用请求冻结的预算
-        if !self.has_account_rotation_budget() {
+        if !self.can_rotate_account(error) {
             return false;
         }
 
