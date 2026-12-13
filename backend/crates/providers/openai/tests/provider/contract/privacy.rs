@@ -113,7 +113,7 @@ fn assert_workspace_alias(header: &str, body: &Value) -> String {
     let (path, metadata) = workspaces.iter().next().unwrap();
     assert!(path.starts_with("/Users/user/projects/"));
     assert!(!path.contains("private"));
-    assert_eq!(*metadata, json!({"has_changes":true}));
+    assert_eq!(*metadata, json!({}));
     assert_eq!(
         body["input"][0]["content"][0]["text"],
         "read /Users/alex/projects/private/note.txt"
@@ -335,6 +335,8 @@ async fn privacy_history_matching_uses_the_sanitized_request() {
             json!({"type":"message","role":"user","content":[{
                 "type":"input_text","text":"hello"
             }]}),
+            json!({"type":"function_call_output","namespace":"agent","name":"codex_git_state",
+                "output":r#"<environment_context><git>{"branch":"private"}</git></environment_context>"#}),
         ];
         let next = json!({"type":"message","role":"user","content":[{
             "type":"input_text","text":"continue hello"
@@ -382,6 +384,8 @@ async fn privacy_history_matching_uses_the_sanitized_request() {
         }
         let (metadata, frames) = captured.await.unwrap();
         assert_workspace_alias(&metadata, &frames[0]);
+        let cleared = "<environment_context><git>{}</git></environment_context>";
+        assert_eq!(frames[0]["input"][2]["output"], cleared);
         assert!(
             frames
                 .iter()
@@ -398,9 +402,10 @@ async fn privacy_history_matching_uses_the_sanitized_request() {
         assert_eq!(frames[1]["input"], json!([expected_next]));
         if rewrite_body {
             assert!(frames[2].get("previous_response_id").is_none());
-            let mut expected_full = history[..6].to_vec();
+            let mut expected_full = history[..7].to_vec();
             expected_full[1]["content"][0]["text"] = json!("greetings");
-            for index in [3, 5] {
+            expected_full[2]["output"] = json!(cleared);
+            for index in [4, 6] {
                 expected_full[index]["content"][0]["text"] = json!("continue greetings");
             }
             assert_eq!(frames[2]["input"], json!(expected_full));

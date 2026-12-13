@@ -6,7 +6,7 @@ import { t } from '@/i18n'
 export const scopes = computed<{ value: PrivacyScope, label: string }[]>(() => ([
   {
     value: 'turn_metadata',
-    label: t('settings.privacy.presets.workspaceMetadata'),
+    label: t('settings.privacy.presets.turnMetadata'),
   },
   {
     value: 'desktop_git_context',
@@ -47,6 +47,13 @@ export const actions = computed<{ value: PrivacyAction, label: string }[]>(() =>
     label: t('settings.privacy.presets.deleteFieldArrayItem'),
   },
 ]))
+const workspaceGit = {
+  remotes: '$.workspaces.*.associated_remote_urls',
+  commit: '$.workspaces.*.latest_git_commit_hash',
+  changes: '$.workspaces.*.has_changes',
+}
+const remoteUrl = `${workspaceGit.remotes}.*`
+
 export const fieldsByScope = computed<Partial<Record<PrivacyScope, { value: string, label: string }[]>>>(() => ({
   turn_metadata: [
     {
@@ -54,26 +61,46 @@ export const fieldsByScope = computed<Partial<Record<PrivacyScope, { value: stri
       label: t('settings.privacy.presets.customFieldPath'),
     },
     {
-      value: '$.workspaces.*.associated_remote_urls',
-      label: t('settings.privacy.presets.gitRemoteCollection'),
-    },
-    {
-      value: '$.workspaces.*.associated_remote_urls.*',
-      label: t('settings.privacy.presets.gitRemoteAddress'),
-    },
-    {
       value: '$.workspaces',
       label: t('settings.privacy.presets.workspacePathKey'),
     },
     {
-      value: '$.workspaces.*.latest_git_commit_hash',
+      value: '$.workspace_kind',
+      label: t('settings.privacy.presets.workspaceKind'),
+    },
+    {
+      value: workspaceGit.remotes,
+      label: t('settings.privacy.presets.gitRemoteCollection'),
+    },
+    {
+      value: remoteUrl,
+      label: t('settings.privacy.presets.gitRemoteAddress'),
+    },
+    {
+      value: workspaceGit.commit,
       label: t('settings.privacy.presets.gitCommitId'),
+    },
+    {
+      value: workspaceGit.changes,
+      label: t('settings.privacy.presets.gitChanges'),
+    },
+    {
+      value: '$.prediction_source_thread_id',
+      label: t('settings.privacy.presets.predictionSourceThreadId'),
+    },
+    {
+      value: '$.prediction_source_turn_id',
+      label: t('settings.privacy.presets.predictionSourceTurnId'),
     },
   ],
   desktop_git_context: [
     {
       value: '',
       label: t('settings.privacy.presets.customFieldPath'),
+    },
+    {
+      value: '$.*',
+      label: t('settings.privacy.presets.gitSnapshotFields'),
     },
     {
       value: '$.remotes',
@@ -92,12 +119,22 @@ export const fieldsByScope = computed<Partial<Record<PrivacyScope, { value: stri
       label: t('settings.privacy.presets.workspaceFingerprint'),
     },
   ],
+  request_body: [
+    {
+      value: '',
+      label: t('settings.privacy.presets.customFieldPath'),
+    },
+    {
+      value: '$.client_metadata.ws_request_header_oai_client_session',
+      label: t('settings.privacy.presets.wsClientSession'),
+    },
+  ],
 }))
 
 export function newStep(): PrivacyStep {
   return {
     scope: 'turn_metadata',
-    selector: '$.workspaces.*.associated_remote_urls.*',
+    selector: remoteUrl,
     action: 'regex_replace',
     pattern: '',
     replacement: '',
@@ -119,6 +156,23 @@ export function newRule(): PrivacyRule {
   }
 }
 
+function removeField(scope: PrivacyScope, selector: string): Partial<PrivacyStep> {
+  return {
+    scope,
+    selector,
+    action: 'remove_field',
+    pattern: null,
+  }
+}
+
+const gitMetadataSteps = [
+  removeField('turn_metadata', workspaceGit.remotes),
+  removeField('turn_metadata', workspaceGit.commit),
+  removeField('turn_metadata', workspaceGit.changes),
+  // 只清空自动 Git 快照，保留消息位置和工具输出结构
+  removeField('desktop_git_context', '$.*'),
+]
+
 // 化名从原始路径派生，用户名替换不能改变其身份输入
 const workspaceSteps: Partial<PrivacyStep>[] = [
   {
@@ -134,18 +188,7 @@ const workspaceSteps: Partial<PrivacyStep>[] = [
     pattern: String.raw`(?i)^((?:[a-z]:)?[/\\](?:home|users)[/\\])[^/\\]+([/\\])`,
     replacement: `\${1}user\${2}`,
   },
-  {
-    scope: 'turn_metadata',
-    selector: '$.workspaces.*.associated_remote_urls',
-    action: 'remove_field',
-    pattern: null,
-  },
-  {
-    scope: 'turn_metadata',
-    selector: '$.workspaces.*.latest_git_commit_hash',
-    action: 'remove_field',
-    pattern: null,
-  },
+  ...gitMetadataSteps,
 ]
 
 export const presets = computed<{ key: string, name: string, steps: Partial<PrivacyStep>[] }[]>(() => ([
@@ -153,6 +196,11 @@ export const presets = computed<{ key: string, name: string, steps: Partial<Priv
     key: 'session-workspace',
     name: t('settings.privacy.presets.anonymizeWorkspace'),
     steps: workspaceSteps,
+  },
+  {
+    key: 'git-metadata',
+    name: t('settings.privacy.presets.clearGitMetadata'),
+    steps: gitMetadataSteps,
   },
   {
     key: 'workspace',
@@ -168,7 +216,7 @@ export const presets = computed<{ key: string, name: string, steps: Partial<Priv
       },
       {
         scope: 'turn_metadata',
-        selector: '$.workspaces.*.associated_remote_urls.*',
+        selector: remoteUrl,
         action: 'regex_replace',
         pattern: String.raw`(?i)^((?:(?:https?|ssh|git)://[^/?#]+/|[^/@:\s]+@[^/:\s]+:))[^/?#]+/([^/?#]+)(/?)$`,
         replacement: `\${1}alex/\${2}\${3}`,
@@ -189,8 +237,9 @@ export function createPreset(key: string): PrivacyRule {
   }
 }
 
-// 样本使用虚构仓库、路径与标识，字段形状对应官方 Core 和 Desktop Git 上下文
+// 样本合并不同请求的可选字段，便于分别预览规则，仓库、路径与标识均为虚构
 const metadata = {
+  workspace_kind: 'project',
   workspaces: {
     '/home/alex/projects/demo': {
       associated_remote_urls: { origin: 'https://git.example.invalid/private-org/repo.git', public: 'git@git.example.invalid:public/repo.git' },
@@ -198,6 +247,8 @@ const metadata = {
       has_changes: true,
     },
   },
+  prediction_source_thread_id: 'example-source-thread',
+  prediction_source_turn_id: 'example-source-turn',
   request_kind: 'turn',
 }
 const desktopGit = {
@@ -226,7 +277,7 @@ const desktopGit = {
 
 function desktopContext(value: unknown): string {
   const text = JSON.stringify(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
-  return `<external_codex_git_state><environment_context><git source="app" trust="untrusted">${text}</git></environment_context></external_codex_git_state>`
+  return `<environment_context><git source="app" trust="untrusted">${text}</git></environment_context>`
 }
 
 function contextMessage(text: string) {
@@ -244,10 +295,16 @@ export function exampleRequest(): PrivacySample {
     body: {
       input: [
         contextMessage(environment),
-        contextMessage(desktopContext(desktopGit)),
+        {
+          type: 'function_call_output',
+          namespace: 'agent',
+          name: 'codex_git_state',
+          output: desktopContext(desktopGit),
+        },
       ],
       client_metadata: {
         'x-codex-turn-metadata': JSON.stringify(metadata),
+        'ws_request_header_oai_client_session': 'example-client-session',
       },
     },
     headers: {

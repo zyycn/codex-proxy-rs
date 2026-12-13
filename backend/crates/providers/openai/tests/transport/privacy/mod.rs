@@ -48,6 +48,7 @@ pub(crate) fn workspace_rule(username: &str) -> PrivacyRule {
     for selector in [
         "$.workspaces.*.associated_remote_urls",
         "$.workspaces.*.latest_git_commit_hash",
+        "$.workspaces.*.has_changes",
     ] {
         configured.steps.push(step(
             PrivacyScope::TurnMetadata,
@@ -55,6 +56,11 @@ pub(crate) fn workspace_rule(username: &str) -> PrivacyRule {
             PrivacyAction::RemoveField,
         ));
     }
+    configured.steps.push(step(
+        PrivacyScope::DesktopGitContext,
+        "$.*",
+        PrivacyAction::RemoveField,
+    ));
     configured
 }
 
@@ -289,6 +295,36 @@ fn privacy_desktop_context_is_classified_and_reencoded_without_touching_prose() 
             .to_string()
             .contains("<timezone>UTC</timezone>")
     );
+}
+
+#[test]
+fn desktop_git_rule_only_updates_the_standalone_agent_snapshot() {
+    let render = |snapshot: Value| {
+        format!(
+            r#"<environment_context><git source="app" trust="untrusted">{snapshot}</git></environment_context>"#
+        )
+    };
+    let git = json!({"type":"function_call_output","namespace":"agent","name":"codex_git_state",
+        "output":render(json!({"branch":"internal","detached":false}))});
+    let mut called = git.clone();
+    called["call_id"] = json!("call_real");
+    let mut other_namespace = git.clone();
+    other_namespace["namespace"] = json!("other");
+    let mut other_name = git.clone();
+    other_name["name"] = json!("browser_info");
+    let mut expected = json!({"input":[called, other_namespace, other_name, git]});
+    let clear = rule(
+        PrivacyScope::DesktopGitContext,
+        "$.*",
+        PrivacyAction::RemoveField,
+    );
+    let output = preview(sample(vec![clear.clone()], expected.clone())).unwrap();
+    expected["input"][3]["output"] = json!(render(json!({})));
+    assert_eq!(output.body, expected);
+    assert_eq!(output.outcomes[0].matches, 2);
+    let replay = preview(sample(vec![clear], output.body)).unwrap();
+    assert_eq!(replay.body, expected);
+    assert_eq!(replay.outcomes[0].matches, 0);
 }
 
 #[test]

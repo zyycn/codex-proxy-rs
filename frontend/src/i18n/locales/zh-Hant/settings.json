@@ -671,7 +671,10 @@
         "deleteStep": "刪除步驟 {value}：{field}"
       },
       "presets": {
-        "workspaceMetadata": "工作區附加信息",
+        "clearGitMetadata": "清理 Git 中繼資料",
+        "gitChanges": "Git 變更狀態",
+        "gitSnapshotFields": "Git 快照全部欄位",
+        "turnMetadata": "輪次與工作區資訊",
         "desktopGitInformation": "Desktop Git 信息",
         "automaticEnvironmentContext": "自動環境上下文",
         "specifyRequestFields": "指定請求字段",
@@ -683,6 +686,10 @@
         "customFieldPath": "自定義字段路徑",
         "gitRemoteAddress": "Git 遠端地址",
         "workspacePathKey": "工作區路徑鍵",
+        "workspaceKind": "工作區類型",
+        "predictionSourceThreadId": "預測來源執行緒 ID",
+        "predictionSourceTurnId": "預測來源輪次 ID",
+        "wsClientSession": "WS 客戶端工作階段",
         "gitCommitId": "Git 提交 ID",
         "gitRemoteCollection": "Git 遠端集合",
         "workspaceFingerprint": "工作區指紋",

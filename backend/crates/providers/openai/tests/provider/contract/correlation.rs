@@ -36,13 +36,27 @@ fn payload(websocket: bool, window_number: u64) -> ProtocolPayload {
             "source-previous-turn"
         });
     }
-    input.insert(0, json!({"role":"user", "content":[{"type":"input_text", "text":concat!(
-        "<external_codex_git_state><environment_context><git>",
-        r#"{"sessionId":"019b1234-5678-7abc-8def-0123456789ab","threadId":"019b1234-5679-7def-8abc-0123456789ab","clientUserMessageId":"source-turn","path":"/workspace/project"}"#,
-        "</git></environment_context></external_codex_git_state>"
-    )}], "internal_chat_message_metadata_passthrough":{
-        "turn_id":"source-turn", "content_item_kinds":["additional_content.codex_git_state"]
-    }}));
+    let git = json!({
+        "sessionId":SESSION_ID, "threadId":THREAD_ID, "clientUserMessageId":"source-turn",
+        "appVersion":"previous", "appServerVersion":"previous", "path":"/workspace/project",
+        "branch":"main", "headCommitSha":"a".repeat(40), "detached":false
+    });
+    let context = format!(
+        r#"<environment_context><git source="app" trust="untrusted">{git}</git></environment_context>"#
+    );
+    input.insert(
+        0,
+        json!({"role":"user", "content":[{"type":"input_text",
+            "text":format!("<external_codex_git_state>{context}</external_codex_git_state>")
+        }], "internal_chat_message_metadata_passthrough":{
+            "turn_id":"source-turn", "content_item_kinds":["additional_content.codex_git_state"]
+        }}),
+    );
+    input.insert(
+        1,
+        json!({"type":"function_call_output","namespace":"agent",
+        "name":"codex_git_state","output":context}),
+    );
     ProtocolPayload::json_object("openai", json!({
         "model":"gpt-5.4", "input":input,
         "prompt_cache_key":SESSION_ID, "client_metadata":{
@@ -254,7 +268,7 @@ async fn client_key_correlation_survives_account_switches_across_transports() {
                 input[0]["internal_chat_message_metadata_passthrough"],
                 json!({"turn_id":flat["turn_id"], "content_item_kinds":["additional_content.codex_git_state"]}),
             );
-            let previous_turn = &input[1]["internal_chat_message_metadata_passthrough"]["turn_id"];
+            let previous_turn = &input[2]["internal_chat_message_metadata_passthrough"]["turn_id"];
             assert_eq!(previous_turn, "source-previous-turn");
             assert_ne!(previous_turn, &flat["turn_id"]);
             let mut expected_history = account_isolation::isolation_history();
@@ -275,10 +289,13 @@ async fn client_key_correlation_survives_account_switches_across_transports() {
                     "source-previous-turn"
                 });
             }
-            assert_eq!(json!(&input[1..]), expected_history);
-            let document =
-                roxmltree::Document::parse(input[0]["content"][0]["text"].as_str().unwrap())
-                    .unwrap();
+            assert_eq!(json!(&input[2..]), expected_history);
+            let context = input[1]["output"].as_str().unwrap();
+            assert_eq!(
+                input[0]["content"][0]["text"],
+                format!("<external_codex_git_state>{context}</external_codex_git_state>")
+            );
+            let document = roxmltree::Document::parse(context).unwrap();
             let git: Value = serde_json::from_str(
                 document
                     .descendants()
@@ -296,6 +313,14 @@ async fn client_key_correlation_survives_account_switches_across_transports() {
                 assert_eq!(git[desktop], flat[wire]);
             }
             assert_eq!(git["path"], "/workspace/project");
+            assert_eq!(
+                git["appServerVersion"],
+                wire_profile().snapshot().codex_version
+            );
+            assert_eq!(git["appVersion"], wire_profile().snapshot().desktop_version);
+            assert_eq!(git["branch"], "main");
+            assert_eq!(git["headCommitSha"], "a".repeat(40));
+            assert_eq!(git["detached"], false);
             assert_scoped_id(body["prompt_cache_key"].as_str().unwrap(), SESSION_ID);
             assert_eq!(body["prompt_cache_key"], flat["session_id"]);
             captures.push((

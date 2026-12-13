@@ -2797,7 +2797,11 @@ WebSocket 请求头在握手时发送。隐私规则改变握手头时，普通�
 处理结果稳定时可继续复用，不因每次执行删除动作而重连。
 依赖原连接的精确续接在响应排除项等连接归属条件仍匹配时保留原连接，规则变更不能撤回已有握手发送的值
 
-例如，`turn_metadata` 范围的 `$.workspaces` 配合 `remove_field` 删除整个工作区映射；
+WebSocket 请求的 `client_metadata` 若携带 `ws_request_header_oai_client_session`，
+可在 `request_body` 范围用 `$.client_metadata.ws_request_header_oai_client_session` 配合 `remove_field` 删除。
+若自定义 turn metadata 中也包含同名字段，需在 `turn_metadata` 范围单独匹配 `$.ws_request_header_oai_client_session`
+
+`turn_metadata` 范围的 `$.workspaces` 配合 `remove_field` 删除整个工作区映射，工作区类型 `$.workspace_kind` 需单独匹配；
 `$.workspaces.*.associated_remote_urls.*` 配合 `remove_field` 和 `pattern: "private-org"` 只删除命中的远端；
 `$.workspaces` 配合 `rename_key` 可改写工作区路径键名。环境文本替换必须保留 XML 包裹结构
 
@@ -2813,25 +2817,34 @@ WebSocket 请求头在握手时发送。隐私规则改变握手头时，普通�
 UA、平台参数及自动 Git 上下文版本由 [OpenAI 上游客户端身份](#openai-上游客户端身份)管理。
 保存后的规则按其 `steps` 执行，不随预设定义变化
 
-「按账号与会话匿名化工作区」预设按顺序生成四个可编辑步骤：
+「按账号与会话匿名化工作区」预设生成一条含六个步骤的规则，前两步处理路径，后四步与「清理 Git 元数据」相同
 
 1. `anonymize_project` 根据原始路径生成项目化名，保留分隔符与父目录
 2. `rename_key` 将 Linux、macOS 和 Windows 用户目录中的用户名改为 `user`，替换内容可自定义
 3. `remove_field` 删除 `$.workspaces.*.associated_remote_urls`
 4. `remove_field` 删除 `$.workspaces.*.latest_git_commit_hash`
+5. `remove_field` 删除 `$.workspaces.*.has_changes`
+6. `remove_field` 在 `desktop_git_context` 范围用 `$.*` 清空自动 Git 快照
 
 各步骤可以修改、删除或调整顺序；用户名替换与 Git 信息处理不由项目匿名化动作隐式执行。
 工程名取原名的前 48 个字母或数字打乱顺序，再加两组 1～1000 的数字和短后缀；没有字母或数字时使用 `project`。
 例如 `codex-proxy-rs` 可变为 `xrpceodxroys-427-83-a1b2c3d4`。同一 Client Key、账号、逻辑会话和工作区的化名在重试与重启后保持一致；
 换账号、新会话或更换工作区重新派生化名，切回原账号和原会话恢复对应化名，不保存路径映射表。正常令牌续期与代理出口变化不重置化名。
-默认组合移除 Git 远端与提交信息，其余字段保留。真实执行目录、正文和工具参数保持原值，仍可能暴露真实路径
+真实执行目录、普通对话和工具参数保持原值，仍可能暴露真实路径
 
 工作区必须是绝对路径，映射值必须是对象。缺少稳定会话身份、路径无效或化名冲突时按策略失败模式处理，不随机补造会话。
 预览从样本请求头或正文识别会话，可在样本的 `headers` 中填写 `"session-id": ["example-session"]`；预览只使用样本身份，实际出站另外按 Client Key 和选定账号隔离
 
+单独使用「清理 Git 元数据」只执行第 3～6 步，保留工作区路径。两种预设均保留工作区的其他字段，没有其他字段时路径对应的值为 `{}`
+
+清空自动 Git 快照会删除分支、上游、工作树标识及快照内的版本和会话信息等全部字段。
+快照识别覆盖旧版 `<external_codex_git_state>` 包裹和新版 `agent` 命名空间下名为 `codex_git_state`、不带 `call_id` 的独立 `function_call_output`。
+保留消息顺序和 XML 结构，`<git>` 内的 JSON 变为 `{}`。普通对话和带 `call_id` 的工具结果保持原值
+
 #### 执行限制与失败处理
 
-一条规则内的所有步骤和承载副本共同提交或回滚。目标为 `null` 时仍遵循类型校验与失败策略，路径键重名时失败，不合并不同工作区
+一条规则内的所有步骤和承载副本共同提交或回滚。例如，使用「按账号与会话匿名化工作区」时，若自动 Git 快照解析失败，
+「跳过当前规则」也会撤销本条规则的路径匿名化。目标为 `null` 时仍遵循类型校验与失败策略，路径键重名时失败，不合并不同工作区
 
 正则使用 Rust `regex` 语法，不支持前后顾或模式反向引用；替换内容支持 `${1}`、`${name}` 和字面量 `$$`。
 `replaceAll` 控制首个或全部匹配，另支持忽略大小写和多行锚点。最多 32 条规则，所有规则合计最多 32 个处理步骤；路径最多 16 层、1024 字节，
