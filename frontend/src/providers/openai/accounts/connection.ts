@@ -6,9 +6,15 @@ export interface ApiKeyConfiguration {
   transport: NonNullable<AccountConnectionUpdate['transport']>
 }
 
+export const transportOnlyKinds: readonly string[] = ['oauth', 'siwc']
+
 export function connectionKind(account: Account | null) {
-  if (account?.provider === 'openai' && (account.authenticationKind === 'api_key' || account.authenticationKind === 'oauth'))
-    return account.authenticationKind
+  if (account?.provider !== 'openai')
+    return
+  if (account.authenticationKind === 'api_key')
+    return 'api_key'
+  if (transportOnlyKinds.includes(account.authenticationKind))
+    return 'transport'
 }
 
 export interface ApiKeyAccountForm extends Omit<ApiKeyConfiguration, 'transport'> {

@@ -5,6 +5,7 @@ import ApiKeyConnectionEditor from '@/components/api-key-account/ApiKeyConnectio
 import ApiKeyImportForm from '@/components/api-key-account/ApiKeyImportForm.vue'
 import { t } from '@/i18n'
 import { formatAuthenticationLabel, isBuiltinProvider } from './catalog'
+import { transportOnlyKinds } from './openai/accounts/connection'
 import { splitDocument, tokenDocuments } from './openai/accounts/import'
 import OpenAiAccountConnectionEditor from './openai/accounts/OpenAiAccountConnectionEditor.vue'
 import OpenAiApiKeyImportForm from './openai/accounts/OpenAiApiKeyImportForm.vue'
@@ -56,7 +57,7 @@ const providers: Record<BuiltinProvider, ProviderAccounts> = {
         },
     apiKeyImportForm: OpenAiApiKeyImportForm,
     connectionEditor: {
-      authenticationKinds: ['oauth', 'api_key'],
+      authenticationKinds: [...transportOnlyKinds, 'api_key'],
       component: OpenAiAccountConnectionEditor,
       sharesSchedulingRow: true,
     },

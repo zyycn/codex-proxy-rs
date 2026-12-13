@@ -178,9 +178,22 @@ impl MemoryAccountStore {
     }
 
     pub(crate) async fn seed_siwc(&self, id: &str) -> ProviderAccount {
+        self.seed_siwc_with_transport(
+            id,
+            provider_openai::credential::ResponsesTransport::PreferWebsocket,
+        )
+        .await
+    }
+
+    pub(crate) async fn seed_siwc_with_transport(
+        &self,
+        id: &str,
+        transport: provider_openai::credential::ResponsesTransport,
+    ) -> ProviderAccount {
         let credential = provider_openai::credential::CodexCredentialCodec::encode_complete(
             serde_json::from_value(serde_json::json!({
                 "installation_id": uuid::Uuid::new_v4().to_string(),
+                "transport": transport,
                 "client_id": "app_issued", "id_token": "test-identity",
                 "subject": format!("user-{id}"),
                 "access_token": format!("opaque-test-access-{id}"),

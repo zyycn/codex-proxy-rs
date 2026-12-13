@@ -646,9 +646,6 @@ impl ProviderAdmin for OpenAiAdminProvider {
             return Err(provider_admin_error(ProviderAdminErrorKind::Conflict)
                 .with_public_message("凭据已更新，请刷新账号列表"));
         }
-        if current.account.authentication_kind() == crate::credential::SIWC {
-            return Err(provider_admin_error(ProviderAdminErrorKind::Unsupported));
-        }
         if current.account.authentication_kind()
             == crate::credential::CODEX_AUTHENTICATION_KIND_API_KEY
         {
@@ -674,6 +671,9 @@ impl ProviderAdmin for OpenAiAdminProvider {
                 .map_err(map_credential_admin_error)?;
             return prepared_rotation(prepared, command.account.provider_kind)
                 .map(PreparedCredentialRotation::preserving_credential_state);
+        }
+        if current.account.authentication_kind() == crate::credential::SIWC {
+            return Err(provider_admin_error(ProviderAdminErrorKind::Unsupported));
         }
         let mut secret = rotation_secret(command.provider_material)?;
         if secret.id_token.is_none() {
@@ -749,9 +749,9 @@ impl ProviderAdmin for OpenAiAdminProvider {
                 serde_json::to_value(data.configuration())
                     .map_err(|_| provider_admin_error(ProviderAdminErrorKind::Internal))?
             }
-            crate::credential::CodexCredentialData::Siwc(_) => return Ok(None),
-            crate::credential::CodexCredentialData::OAuth(data) => {
-                serde_json::json!({"transport": data.transport})
+            crate::credential::CodexCredentialData::Siwc(_)
+            | crate::credential::CodexCredentialData::OAuth(_) => {
+                serde_json::json!({"transport": data.transport()})
             }
         };
         let object = value

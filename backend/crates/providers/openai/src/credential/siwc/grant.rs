@@ -1,5 +1,6 @@
 //! SIWC 注册与授权范围，访问令牌的寿命仅取自交换响应
 
+use super::super::ResponsesTransport;
 use chrono::{DateTime, TimeDelta, Utc};
 use gateway_admin::model::credential_file::CREDENTIAL_SCHEMA_VERSION;
 use serde::{Deserialize, Serialize};
@@ -11,6 +12,11 @@ pub(super) const BOOTSTRAP: &str = "dynamic_agent_client";
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SiwcCredential {
+    #[serde(
+        default = "ResponsesTransport::oauth_default",
+        skip_serializing_if = "ResponsesTransport::is_oauth_default"
+    )]
+    pub(in super::super) transport: ResponsesTransport,
     pub(in super::super) schema_version: u32,
     pub(in super::super) installation_id: String,
     pub(in super::super) client_id: String,
@@ -143,6 +149,7 @@ impl Tokens {
             })
             .transpose()?;
         let data = SiwcCredential {
+            transport: ResponsesTransport::oauth_default(),
             schema_version: CREDENTIAL_SCHEMA_VERSION,
             installation_id,
             client_id,

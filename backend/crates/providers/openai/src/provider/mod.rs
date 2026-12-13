@@ -81,7 +81,7 @@ use crate::transport::diagnostics::{
 };
 use crate::transport::protocol::responses::{
     CodexResponsesRequest, PreviousResponseScope, ResponseEventSignals, TransportRequirement,
-    fast_policy_tier, transport_requirement,
+    WebSocketRequirement, fast_policy_tier, transport_requirement,
 };
 use crate::transport::request::{
     CodexRequestEncodeError, RequestAccountScope, align_structured_location_fields,
@@ -107,7 +107,6 @@ mod guardian;
 mod live;
 mod messages;
 mod observation;
-mod siwc;
 mod upstream_adapter;
 pub(crate) mod workers;
 pub(crate) use live::{CodexLiveGateway, CodexLiveRegistry};
@@ -730,7 +729,7 @@ impl Provider for CodexProvider {
             (
                 derive_codex_session_affinity(request, context.client_api_key_ref()),
                 derive_codex_cyber_policy_session_key(request, context.client_api_key_ref()),
-                false,
+                WebSocketRequirement::Optional,
             )
         });
         let direct_model = candidate.requires_direct_authentication();
@@ -753,20 +752,22 @@ impl Provider for CodexProvider {
             .and_then(|prepared| {
                 derive_cache_preference(&prepared.upstream, context.client_api_key_ref())
             });
-        let (selection_session_affinity, selection_cyber_policy_key, requires_websocket) =
-            preselection.map_or(adapter_affinity.unwrap_or((None, None, false)), |prepared| {
-                let requires_websocket =
-                    transport_requirement(&prepared.upstream).requires_websocket()
-                        || (context.continuation_attempt() == ContinuationAttempt::Native
-                            && (prepared.previous_session.as_ref().is_some_and(|state| {
-                                state.continuation_scope
-                                    == OpenAiContinuationScope::ConnectionLocal
-                            }) || matches!(context.continuation(), Some(ContinuationBinding::Pinned(binding))
-                                    if binding.scope() == NativeContinuationScope::ConnectionLocal)));
+        let (selection_session_affinity, selection_cyber_policy_key, websocket_requirement) =
+            preselection.map_or(adapter_affinity.unwrap_or((None, None, WebSocketRequirement::Optional)), |prepared| {
+                let websocket_requirement = if context.continuation_attempt() == ContinuationAttempt::Native
+                    && (prepared.previous_session.as_ref().is_some_and(|state| {
+                        state.continuation_scope == OpenAiContinuationScope::ConnectionLocal
+                    }) || matches!(context.continuation(), Some(ContinuationBinding::Pinned(binding))
+                        if binding.scope() == NativeContinuationScope::ConnectionLocal))
+                {
+                    WebSocketRequirement::Required
+                } else {
+                    WebSocketRequirement::for_request(&prepared.upstream)
+                };
                 (
                     prepared.session_affinity,
                     prepared.cyber_policy_session_key,
-                    requires_websocket,
+                    websocket_requirement,
                 )
             });
         if let ContinuationAttempt::RotateForClientReplay(trigger) = context.continuation_attempt()
@@ -816,7 +817,7 @@ impl Provider for CodexProvider {
                     },
                     selection_cyber_policy_key.as_ref(),
                     account_affinity,
-                    requires_websocket,
+                    websocket_requirement,
                     guardian,
                 )
                 .await
@@ -966,7 +967,7 @@ impl CodexProvider {
     async fn execute_selected_generate(
         self: Arc<Self>,
         operation: Operation,
-        middleware_headers: Vec<MiddlewareHeader>,
+        mut middleware_headers: Vec<MiddlewareHeader>,
         upstream_model: UpstreamModelId,
         context: AttemptContext,
         selected: SelectedGenerate,
@@ -1054,11 +1055,16 @@ impl CodexProvider {
         }
         let provider_kind = ProviderKind::new(PROVIDER_NAME)
             .map_err(|_| provider_error(ProviderErrorKind::Protocol, UpstreamSendState::NotSent))?;
-        let oauth_identity = matches!(
+        let codex_oauth = matches!(
             lease.authentication(),
             crate::credential::CodexRuntimeAuthentication::OAuth(_)
-        )
-        .then(|| crate::request_identity::oauth_identity_key(lease.account()));
+        );
+        let siwc = matches!(
+            lease.authentication(),
+            crate::credential::CodexRuntimeAuthentication::Siwc(_)
+        );
+        let oauth_identity = (codex_oauth || siwc)
+            .then(|| crate::request_identity::oauth_identity_key(lease.account()));
         let native_owner = context.continuation().and_then(ContinuationBinding::pinned);
         let state_owner_cross_account = native_owner
             .is_some_and(|owner| !owner.matches(&provider_kind, lease.account_id()))
@@ -1125,11 +1131,13 @@ impl CodexProvider {
             // 上一轮已确认需要重放，只有客户端持有完整历史
             return Err(continuation_replay_required_error("scope_unavailable"));
         }
+        if siwc {
+            crate::transport::siwc::validate(upstream_request.body())?;
+        }
         let trace = context.trace();
         let state_before = trace
             .is_enabled()
             .then(|| crate::transport::diagnostics::evidence::request_state(&upstream_request));
-        let codex_oauth = oauth_identity.is_some();
         let effective_guardian = upstream_request.effective_guardian_role(&middleware_headers);
         let guardian_role = effective_guardian.filter(|_| codex_oauth);
         let guardian_parent = (!state_owner_cross_account
@@ -1226,25 +1234,33 @@ impl CodexProvider {
             );
         }
         align_structured_location_fields(upstream_request.body_mut(), location);
-        if matches!(
-            lease.authentication(),
-            crate::credential::CodexRuntimeAuthentication::Siwc(_)
-        ) {
-            siwc::prepare(upstream_request.body_mut())?;
+        // 压缩请求的传输意图可能只在 client_metadata 中，出站裁剪前读取
+        let http_only = lease.transport() == crate::credential::ResponsesTransport::Http;
+        let requested_transport = if http_only {
+            CodexProviderTransport::HttpOnly
+        } else {
+            selected_transport(&upstream_request, guardian_role)
+        };
+        crate::compat::normalize_responses_options(upstream_request.body_mut(), siwc);
+        if siwc {
+            crate::transport::siwc::prepare(upstream_request.body_mut());
+            // SIWC 不发送业务头，不能用这些头拒绝握手或拆分同一上游连接
+            middleware_headers.clear();
         }
         let requirement = transport_requirement(&upstream_request);
-        let http_only = lease.transport() == crate::credential::ResponsesTransport::Http;
+        // SIWC 不持久化响应，只有连接池能证明原连接仍持有该响应
+        if siwc
+            && upstream_request.previous_response_id().is_some()
+            && requirement != TransportRequirement::ExactWebSocketContinuation
+        {
+            return Err(continuation_replay_required_error("scope_unavailable"));
+        }
         if http_only && requirement.requires_websocket() {
             return Err(provider_error(
                 ProviderErrorKind::Unsupported,
                 UpstreamSendState::NotSent,
             ));
         }
-        let requested_transport = if http_only {
-            CodexProviderTransport::HttpOnly
-        } else {
-            selected_transport(&upstream_request, guardian_role)
-        };
         let session_http_fallback = requirement.allows_pre_send_http_fallback()
             && session_transport_key
                 .as_ref()

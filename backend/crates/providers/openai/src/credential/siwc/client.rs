@@ -137,14 +137,14 @@ pub(in super::super) async fn refresh(
     }
     // 上游续期可以省略 ID Token，沿用已有快照，不将其用于本次验签
     tokens.id_token = tokens.id_token.or(data.id_token);
-    tokens
-        .into_grant(
-            data.installation_id,
-            data.client_id,
-            data.subject,
-            Some(data.scopes),
-        )
-        .map_err(Into::into)
+    let mut grant = tokens.into_grant(
+        data.installation_id,
+        data.client_id,
+        data.subject,
+        Some(data.scopes),
+    )?;
+    grant.data.transport = data.transport;
+    Ok(grant)
 }
 
 async fn request(

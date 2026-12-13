@@ -333,7 +333,7 @@
       "transportLabel": "上游傳輸方式",
       "loadError": "上游設置讀取失敗",
       "notesHelp": "最多 500 字，留空可清除備註",
-      "oauthUnavailable": "該賬號沒有 OAuth 上游設置",
+      "transportUnavailable": "該賬號的上游傳輸設置不可用",
       "apiKeyUnavailable": "該賬號沒有 API密鑰上游設置",
       "saved": "賬號已更新"
     },

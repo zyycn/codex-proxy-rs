@@ -247,6 +247,28 @@ fn exact_continuation_should_remain_stricter_than_forced_websocket() {
 }
 
 #[test]
+fn warmup_with_connection_local_history_should_require_the_exact_socket() {
+    let mut request = CodexResponsesRequest::from_body(
+        json!({"generate":false,"store":false,"previous_response_id":"resp_previous"})
+            .as_object()
+            .unwrap()
+            .clone(),
+    );
+    assert_eq!(
+        transport_requirement(&request),
+        TransportRequirement::ExplicitWebSocketWarmup
+    );
+    request.previous_response_scope = Some(PreviousResponseScope::ConnectionLocal);
+    let requirement = transport_requirement(&request);
+    assert_eq!(
+        requirement,
+        TransportRequirement::ExactWebSocketContinuation
+    );
+    assert!(!requirement.allows_pre_send_http_fallback());
+    assert!(!requirement.allows_connection_restart());
+}
+
+#[test]
 fn transport_should_require_websocket_for_store_false_warmup() {
     let mut body = serde_json::Map::new();
     body.insert("generate".to_owned(), json!(false));

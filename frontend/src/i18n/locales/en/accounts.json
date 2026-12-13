@@ -333,7 +333,7 @@
       "transportLabel": "Upstream transport",
       "loadError": "Could not load upstream settings",
       "notesHelp": "Up to 500 characters, leave blank to clear notes",
-      "oauthUnavailable": "This account has no OAuth upstream settings",
+      "transportUnavailable": "Upstream transport settings are unavailable for this account",
       "apiKeyUnavailable": "This account has no upstream API key settings",
       "saved": "Account updated"
     },

@@ -18,6 +18,7 @@ mod scheduling_projection;
 mod selector;
 mod siwc;
 pub mod token_client;
+mod transport;
 mod types;
 
 pub(crate) use affinity::{
@@ -82,10 +83,11 @@ pub use selector::{
 };
 pub(crate) use selector::{CodexCyberPolicyScope, SelectCodexProviderEndpointCredential};
 pub use siwc::SiwcCredential;
+pub use transport::ResponsesTransport;
 pub use types::{
     CODEX_AUTHENTICATION_KIND_OAUTH, CodexAccountProfile, CodexCookie, CodexCookieCaptureOutcome,
     CodexCredentialData, CodexCredentialPrincipal, CodexOAuthCredentialData, CodexOAuthSecret,
-    ResponsesTransport, RuntimeCodexCookie, UpsertCodexCookie,
+    RuntimeCodexCookie, UpsertCodexCookie,
 };
 
 mod diagnostics;

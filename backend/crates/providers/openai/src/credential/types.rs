@@ -1,5 +1,6 @@
 //! Codex credential 的 Provider-owned 明文结构与安全运行时值对象
 
+use super::ResponsesTransport;
 use std::fmt;
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -309,24 +310,6 @@ impl fmt::Debug for CodexCookie {
             .field("secure", &self.secure)
             .field("expires_at", &self.expires_at)
             .finish()
-    }
-}
-
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ResponsesTransport {
-    #[default]
-    Http,
-    PreferWebsocket,
-}
-
-impl ResponsesTransport {
-    pub(crate) const fn oauth_default() -> Self {
-        Self::PreferWebsocket
-    }
-
-    fn is_oauth_default(&self) -> bool {
-        *self == Self::oauth_default()
     }
 }
 

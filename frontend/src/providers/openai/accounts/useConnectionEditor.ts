@@ -14,9 +14,9 @@ export function useConnectionEditor(account: () => Account | null, open: () => b
     message: errorMessage(cause, t('accounts.editor.loadError')),
   }))
   const savedConfiguration = shallowRef<ApiKeyConfiguration>()
-  const oauthTransport = shallowRef<ApiKeyConfiguration['transport'] | ''>('')
-  const savedOAuthTransport = shallowRef<ApiKeyConfiguration['transport']>()
-  const configurationReady = computed(() => !!savedConfiguration.value || !!savedOAuthTransport.value)
+  const selectedTransport = shallowRef<ApiKeyConfiguration['transport'] | ''>('')
+  const savedTransport = shallowRef<ApiKeyConfiguration['transport']>()
+  const configurationReady = computed(() => !!savedConfiguration.value || !!savedTransport.value)
 
   async function loadConfiguration(accountId: string) {
     const requestId = configurationRequest.start()
@@ -24,12 +24,12 @@ export function useConnectionEditor(account: () => Account | null, open: () => b
       const detail = await getAccountDetail({ accountId }, { signal: configurationRequest.signal, silent: true })
       if (!configurationRequest.isCurrent(requestId))
         return
-      if (connectionKind(detail.account) === 'oauth') {
+      if (connectionKind(detail.account) === 'transport') {
         const transport = detail.credentialConfiguration?.transport
         if (transport !== 'http' && transport !== 'prefer_websocket')
-          throw new Error(t('accounts.editor.oauthUnavailable'))
-        oauthTransport.value = transport
-        savedOAuthTransport.value = transport
+          throw new Error(t('accounts.editor.transportUnavailable'))
+        selectedTransport.value = transport
+        savedTransport.value = transport
         return
       }
       const configuration = parseApiKeyConfiguration(detail.credentialConfiguration)
@@ -52,8 +52,8 @@ export function useConnectionEditor(account: () => Account | null, open: () => b
   const kind = computed(() => connectionKind(account()))
   const canSave = computed(() => kind.value !== 'api_key' || (configurationReady.value && !!parseApiKeyConfiguration(apiKey.value)))
   const change = computed<AccountConnectionUpdate | undefined>(() => {
-    if (kind.value === 'oauth' && savedOAuthTransport.value && oauthTransport.value && oauthTransport.value !== savedOAuthTransport.value)
-      return { transport: oauthTransport.value }
+    if (kind.value === 'transport' && savedTransport.value && selectedTransport.value && selectedTransport.value !== savedTransport.value)
+      return { transport: selectedTransport.value }
 
     const saved = savedConfiguration.value
     if (kind.value !== 'api_key' || !saved)
@@ -79,15 +79,15 @@ export function useConnectionEditor(account: () => Account | null, open: () => b
       transport: '',
     }
     savedConfiguration.value = undefined
-    oauthTransport.value = ''
-    savedOAuthTransport.value = undefined
+    selectedTransport.value = ''
+    savedTransport.value = undefined
     if (visible && selected && kind.value)
       void loadConfiguration(selected.id)
   }, { immediate: true })
 
   return {
     apiKey,
-    oauthTransport,
+    selectedTransport,
     kind,
     configurationReady,
     canSave,

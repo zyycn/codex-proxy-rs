@@ -1,4 +1,4 @@
-//! 验证压缩请求的上游传输选择与显式策略、WS 连接约束
+//! 验证 Responses 上游传输选择、压缩请求与 WS 连接约束
 
 use super::*;
 
@@ -15,6 +15,133 @@ fn request(body: Value, protocol_context: Map<String, Value>) -> GenerateRequest
             .unwrap()
             .with_context(protocol_context),
     )
+}
+
+#[tokio::test]
+async fn siwc_selection_uses_effective_storage_before_leasing_an_http_account() {
+    use provider_openai::credential::ResponsesTransport::{Http, PreferWebsocket};
+
+    // SIWC 只支持连接内续接；同池 OAuth 仍可按显式 store=true 选择 HTTP
+    for (persist, oauth, expected) in [
+        (false, None, None),
+        (true, None, None),
+        (false, Some(Http), None),
+        (true, Some(Http), Some("http_sse")),
+        (true, Some(PreferWebsocket), Some("websocket")),
+    ] {
+        let store = Arc::new(MemoryAccountStore::default());
+        store
+            .seed_siwc_with_transport("acct_provider_contract", Http)
+            .await;
+        if let Some(transport) = oauth {
+            create_account(&store, "acct_scope_new").await;
+            store.set_oauth_transport("acct_scope_new", transport);
+        }
+        let mut body = compaction_body();
+        body["store"] = json!(persist);
+        let context_fields = Map::from_iter([(
+            "downstream_websocket_connection_id".to_owned(),
+            json!("ws_local"),
+        )]);
+        let result = provider(&store)
+            .execute(
+                planned_request("openai", Operation::Generate(request(body, context_fields))),
+                context("req_siwc_ws", CancellationToken::new()),
+            )
+            .await;
+        if let Some(transport) = expected {
+            let stream = result.unwrap();
+            assert_eq!(
+                stream.metadata().provider_account_id().as_str(),
+                "acct_scope_new"
+            );
+            assert_eq!(stream.metadata().transport().as_str(), transport);
+        } else {
+            let error = result.err().expect("no eligible WebSocket account");
+            assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+            assert_eq!(
+                gateway_core::error::GatewayError::from_provider(&error).client_error_code(),
+                Some("websocket_account_unavailable")
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn siwc_rejects_references_before_account_scoping_can_remove_them() {
+    let store = Arc::new(MemoryAccountStore::default());
+    store.seed_siwc("acct_provider_contract").await;
+    for (key, value) in [
+        ("conversation", json!("conv_id")),
+        ("prompt", json!({"id":"pmpt_id"})),
+        ("background", json!(true)),
+    ] {
+        let mut body = compaction_body();
+        body[key] = value;
+        let result = provider(&store)
+            .execute(
+                planned_request("openai", Operation::Generate(request(body, Map::new()))),
+                context("req_siwc_reference", CancellationToken::new()),
+            )
+            .await;
+        let Err(error) = result else {
+            panic!("accepted unsupported {key}")
+        };
+        assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+        assert_eq!(error.kind(), ProviderErrorKind::InvalidRequest);
+    }
+}
+
+#[tokio::test]
+async fn siwc_ignores_unsent_middleware_headers_when_preparing_a_websocket() {
+    let store = Arc::new(MemoryAccountStore::default());
+    store.seed_siwc("acct_provider_contract").await;
+    let stream = provider(&store)
+        .execute(
+            planned_request(
+                "openai",
+                Operation::Generate(request(compaction_body(), Map::new())),
+            ),
+            context_with_middleware(
+                "req_siwc_ws_headers",
+                Arc::new(RecordingMiddleware {
+                    observed: Arc::default(),
+                    replacement: ("service_tier".to_owned(), json!("priority")),
+                    request_headers: vec![MiddlewareHeader::new(
+                        "x-business-context",
+                        Bytes::from_static(&[0x80]),
+                    )],
+                }),
+                FastMode::Default,
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stream.metadata().transport().as_str(), "websocket");
+}
+
+#[tokio::test]
+async fn siwc_selects_transport_before_removing_client_metadata() {
+    let store = Arc::new(MemoryAccountStore::default());
+    store.seed_siwc("acct_provider_contract").await;
+    for (prefer_ws, expected) in [(None, "http_sse"), (Some(true), "websocket")] {
+        let mut body = compaction_body();
+        body["client_metadata"] =
+            json!({"x-codex-turn-metadata":json!({"request_kind":"compaction"}).to_string()});
+        let mut fields = Map::new();
+        if let Some(ws) = prefer_ws {
+            fields.insert("use_websocket".to_owned(), json!(ws));
+        }
+        // 只验证 Provider 选择的传输，不轮询会向固定上游发包的响应流
+        let stream = provider(&store)
+            .execute(
+                planned_request("openai", Operation::Generate(request(body, fields))),
+                context("req_siwc_compaction", CancellationToken::new()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stream.metadata().transport().as_str(), expected);
+    }
 }
 
 #[tokio::test]

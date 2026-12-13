@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use super::api_key::ApiKeyProtocol;
+use crate::transport::protocol::responses::WebSocketRequirement;
 use gateway_core::account::CredentialRevision;
 use gateway_core::error::ErrorSource;
 
@@ -115,7 +116,7 @@ pub(crate) struct SelectCodexProviderEndpointCredential<'a> {
 struct CredentialSelectionInput<'a> {
     native_protocol: NativeProtocol,
     managed_upstream: bool,
-    requires_websocket: bool,
+    websocket_requirement: WebSocketRequirement,
     request_url: &'a Url,
     attempt: &'a AttemptContext,
     session_affinity_key: Option<&'a ProviderSessionAffinityKey>,
@@ -484,7 +485,7 @@ impl CodexCredentialSelector {
         let input = CredentialSelectionInput {
             managed_upstream: false,
             native_protocol: NativeProtocol::for_source(request.protocol),
-            requires_websocket: false,
+            websocket_requirement: WebSocketRequirement::Optional,
             request_url: request.request_url,
             attempt: request.attempt,
             session_affinity_key: request.session_affinity_key,
@@ -539,13 +540,13 @@ impl CodexCredentialSelector {
         request: &SelectCodexCredential<'_>,
         cyber_policy_session_key: Option<&ProviderSessionAffinityKey>,
         session_affinity_observation: Option<&CodexSessionAffinity>,
-        requires_websocket: bool,
+        websocket_requirement: WebSocketRequirement,
         guardian: bool,
     ) -> Result<CodexCredentialLease, CredentialSelectionError> {
         let input = CredentialSelectionInput {
             managed_upstream: true,
             native_protocol: NativeProtocol::for_source(request.protocol),
-            requires_websocket,
+            websocket_requirement,
             request_url: request.request_url,
             attempt: request.attempt,
             session_affinity_key: request.session_affinity_key,
@@ -620,7 +621,7 @@ impl CodexCredentialSelector {
         let input = CredentialSelectionInput {
             native_protocol: NativeProtocol::Fixed(ApiKeyProtocol::Responses),
             managed_upstream: false,
-            requires_websocket: false,
+            websocket_requirement: WebSocketRequirement::Optional,
             request_url: request.request_url,
             attempt: request.attempt,
             session_affinity_key: request.session_affinity.map(CodexSessionAffinity::key),
@@ -972,7 +973,7 @@ impl CodexCredentialSelector {
                         model: model.to_owned(),
                         native_protocol: request.native_protocol,
                         policy: request.attempt.account_selection_policy(),
-                        requires_websocket: request.requires_websocket,
+                        websocket_requirement: request.websocket_requirement,
                         concurrency_pool,
                     }),
             _ => None,
@@ -1150,8 +1151,14 @@ impl CodexCredentialSelector {
                 }
                 let check_protocol = required_protocol.is_some()
                     && account.authentication_kind() == super::CODEX_AUTHENTICATION_KIND_API_KEY;
-                let check_ws = request.requires_websocket
-                    && pinned_account.is_none_or(|id| id == account.id());
+                let check_ws = pinned_account.is_none_or(|id| id == account.id())
+                    && match request.websocket_requirement {
+                        WebSocketRequirement::Optional => false,
+                        WebSocketRequirement::WithoutStorage => {
+                            account.authentication_kind() == super::SIWC
+                        }
+                        WebSocketRequirement::Required => true,
+                    };
                 if adapter.is_none() && (check_protocol || check_ws) {
                     // 只复用同 revision 的协议类型；选中后仍以完整账号快照重读凭据
                     if check_protocol && !check_ws {
@@ -1205,9 +1212,7 @@ impl CodexCredentialSelector {
                     {
                         continue;
                     }
-                    if request.requires_websocket
-                        && runtime.transport == super::ResponsesTransport::Http
-                    {
+                    if check_ws && runtime.transport == super::ResponsesTransport::Http {
                         // 仅记录基础状态正常的 HTTP 账号，失效或已耗尽账号不能掩盖真实额度失败
                         websocket_rejected |= (diagnostic
                             || account.status_projection(SystemTime::now(), None).status

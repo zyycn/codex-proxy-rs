@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 use thiserror::Error;
 use uuid::Uuid;
 
+use super::ResponsesTransport;
 use super::api_key::{ApiKeyCredentialData, ApiKeyProtocol, CODEX_AUTHENTICATION_KIND_API_KEY};
 use super::codec::CodexCredentialCodec;
 use super::recovery_log::{CodexOAuthRecoveryOperation, record_oauth_recovery};
@@ -34,7 +35,7 @@ use super::token_client::{
 };
 use super::types::{
     CODEX_AUTHENTICATION_KIND_OAUTH, CodexAccountProfile, CodexCredentialData, CodexOAuthMetadata,
-    CodexOAuthSecret, ResponsesTransport, parse_access_token_expiration, parse_chatgpt_jwt_claims,
+    CodexOAuthSecret, parse_access_token_expiration, parse_chatgpt_jwt_claims,
 };
 
 const PROVIDER_NAME: &str = "openai";
@@ -509,18 +510,17 @@ impl CodexCredentialAdmin {
         current: LoadedCredential,
         material: Value,
     ) -> Result<PreparedCodexCredentialRotation, CodexCredentialAdminError> {
-        #[derive(serde::Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Connection {
-            transport: ResponsesTransport,
-        }
-        let connection: Connection = serde_json::from_value(material)
+        let connection: OAuthConnection = serde_json::from_value(material)
             .map_err(|_| CodexCredentialAdminError::InvalidInput)?;
         let mut data = CodexCredentialCodec::decode_complete(&current.credential)
             .map_err(|_| CodexCredentialAdminError::InvalidCredential)?;
-        data.oauth_mut()
-            .ok_or(CodexCredentialAdminError::InvalidCredential)?
-            .transport = connection.transport;
+        match &mut data {
+            CodexCredentialData::OAuth(data) => data.transport = connection.transport,
+            CodexCredentialData::Siwc(data) => data.transport = connection.transport,
+            CodexCredentialData::ApiKey(_) => {
+                return Err(CodexCredentialAdminError::InvalidCredential);
+            }
+        }
         let credential = CodexCredentialCodec::encode_complete(data)
             .map_err(|_| CodexCredentialAdminError::InvalidCredential)?;
         let profile = ProviderAccountUpdate {
@@ -692,7 +692,7 @@ impl CodexCredentialAdmin {
                             "nextRefreshAt": next,
                             "scopes": data.scopes,
                         }),
-                        None,
+                        Some(json!({"transport": data.transport})),
                     )
                 }
                 CodexCredentialData::ApiKey(data)
@@ -1384,15 +1384,17 @@ fn parse_file_authentication(
     const INVALID: CodexCredentialAdminError = CodexCredentialAdminError::InvalidCredential;
     match value.get("authenticationKind").and_then(Value::as_str) {
         Some(super::SIWC) => {
-            let entry =
-                FileAccount::<SiwcFileCredentials>::deserialize(value).map_err(|_| INVALID)?;
+            let entry = FileAccount::<SiwcFileCredentials, OAuthConnection>::deserialize(value)
+                .map_err(|_| INVALID)?;
             let data = entry.credentials;
-            if entry.connection.is_some() || entry.user_id.as_deref() != Some(data.subject.as_str())
-            {
+            if entry.user_id.as_deref() != Some(data.subject.as_str()) {
                 return Err(INVALID);
             }
             Ok(ParsedCodexAuthentication::Siwc(CodexCprSiwcAuthorization {
                 credentials: super::SiwcCredential {
+                    transport: entry
+                        .connection
+                        .map_or_else(ResponsesTransport::oauth_default, |c| c.transport),
                     schema_version: data.schema_version,
                     installation_id: data.installation_id,
                     client_id: data.client_id,

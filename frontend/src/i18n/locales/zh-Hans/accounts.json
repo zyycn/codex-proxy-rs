@@ -333,7 +333,7 @@
       "transportLabel": "上游传输方式",
       "loadError": "上游设置读取失败",
       "notesHelp": "最多 500 字，留空可清除备注",
-      "oauthUnavailable": "该账号没有 OAuth 上游设置",
+      "transportUnavailable": "该账号的上游传输设置不可用",
       "apiKeyUnavailable": "该账号没有 API密钥上游设置",
       "saved": "账号已更新"
     },
