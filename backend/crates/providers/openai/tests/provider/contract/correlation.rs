@@ -10,6 +10,7 @@ fn metadata(window_number: u64) -> Value {
     json!({"session_id":SESSION_ID, "thread_id":THREAD_ID, "turn_id":"source-turn",
         "parent_thread_id":SESSION_ID, "forked_from_thread_id":SESSION_ID,
         "guardian_classifier_source_thread_id":SESSION_ID,
+        "prediction_source_thread_id":SESSION_ID, "prediction_source_turn_id":"source-turn",
         "parent_turn_id":"source-turn", "root_turn_id":"source-turn",
         "window_id":format!("{THREAD_ID}:{window_number}"), "window_number":window_number,
         "context_window_id":CONTEXT_WINDOW_ID, "future":{"keep":true},
@@ -219,6 +220,8 @@ async fn client_key_correlation_survives_account_switches_across_transports() {
                 assert_eq!(metadata["turn_id"], "source-turn");
                 assert_eq!(metadata["parent_turn_id"], "source-turn");
                 assert_eq!(metadata["root_turn_id"], "source-turn");
+                assert_eq!(metadata["prediction_source_thread_id"], flat["session_id"]);
+                assert_eq!(metadata["prediction_source_turn_id"], "source-turn");
             }
             assert_eq!(full["parent_thread_id"], flat["session_id"]);
             assert_eq!(full["forked_from_thread_id"], flat["session_id"]);
