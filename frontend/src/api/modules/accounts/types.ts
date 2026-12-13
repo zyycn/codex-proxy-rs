@@ -147,6 +147,7 @@ export interface AccountQuotaBucketSettings {
 }
 
 export interface Account {
+  daybreakModels?: { blue?: string[], red?: string[] }
   scheduleDuty?: 'onDuty' | 'offDuty' | 'quotaReached'
   platformIcon?: string | null
   quotaSettings: Record<string, AccountQuotaBucketSettings>

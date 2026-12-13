@@ -21,6 +21,7 @@ import AccountQuotaSummaryCell from './components/account-quota-summary-cell/ind
 import AccountSchedule from './components/account-schedule/index.vue'
 import AccountStatusBadge from './components/account-status-badge/index.vue'
 import AccountBatchEditModal from './components/AccountBatchEditModal.vue'
+import AccountDaybreakBadge from './components/AccountDaybreakBadge.vue'
 import AccountEditModal from './components/AccountEditModal.vue'
 import AccountFilters from './components/AccountFilters.vue'
 import AccountIdentityCell from './components/AccountIdentityCell.vue'
@@ -270,8 +271,9 @@ const {
             </template>
 
             <template #planType="{ row }">
-              <div class="-mx-3 flex min-w-0 justify-center">
+              <div class="-mx-3 flex min-w-0 flex-col items-center gap-1">
                 <AccountPlanBadge wrap :upstream="row.upstream" :authentication-kind="row.authenticationKind" :plan-type="row.planType" :plan-type-display="row.planTypeDisplay" />
+                <AccountDaybreakBadge v-if="row.daybreakModels" :models="row.daybreakModels" />
               </div>
             </template>
 
