@@ -104,6 +104,15 @@ impl ProviderAdmin for AntigravityAdmin {
             pricing,
         ))
     }
+
+    fn quota_plan_fields(&self) -> Option<gateway_admin::ports::provider::QuotaPlanFields> {
+        Some(gateway_admin::ports::provider::QuotaPlanFields {
+            authentication: "oauth",
+            plan: &["tier", "id"],
+            display: Some(&["plan_description"]),
+        })
+    }
+
     fn provider_kind(&self) -> &ProviderKind {
         &self.kind
     }

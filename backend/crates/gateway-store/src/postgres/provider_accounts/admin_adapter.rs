@@ -330,8 +330,9 @@ impl AccountStore for PgAdminAccountStore {
     async fn list_accounts(
         &self,
         query: AdminAccountListQuery,
-        runtime: gateway_admin::model::accounts::AccountRuntimeSnapshot,
+        context: gateway_admin::ports::store::AccountListContext<'_>,
     ) -> AdminStoreResult<AccountPage> {
+        let runtime = context.runtime;
         if query.page == 0 {
             return Err(AdminStoreError::new(
                 AdminStoreErrorKind::Invalid,
@@ -361,6 +362,7 @@ impl AccountStore for PgAdminAccountStore {
             &self.pool,
             &self.query_budget,
             &query,
+            context.plan_sort,
             now,
             active_rate_limited_ids,
             active_model_revisions,

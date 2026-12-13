@@ -1283,7 +1283,7 @@ impl AccountStore for UnusedStore {
     async fn list_accounts(
         &self,
         _: AccountListQuery,
-        _: AccountRuntimeSnapshot,
+        _: gateway_admin::ports::store::AccountListContext<'_>,
     ) -> AdminStoreResult<AccountPage> {
         if let Some(account) = self.account.lock().expect("account").as_ref() {
             let status = account.projection.status;

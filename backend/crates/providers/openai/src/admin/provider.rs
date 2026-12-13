@@ -287,6 +287,14 @@ impl ProviderAdmin for OpenAiAdminProvider {
             .map_err(map_client_profile_error)
     }
 
+    fn quota_plan_fields(&self) -> Option<gateway_admin::ports::provider::QuotaPlanFields> {
+        Some(gateway_admin::ports::provider::QuotaPlanFields {
+            authentication: crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH,
+            plan: &["plan_type"],
+            display: None,
+        })
+    }
+
     fn provider_kind(&self) -> &ProviderKind {
         &self.provider_kind
     }

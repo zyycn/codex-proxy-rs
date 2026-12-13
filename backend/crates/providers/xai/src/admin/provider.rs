@@ -346,6 +346,15 @@ impl ProviderAdmin for XaiAdminProvider {
     fn pricing_catalog(&self) -> gateway_admin::model::pricing::ProviderPricingCatalog {
         crate::billing::pricing_catalog()
     }
+
+    fn quota_plan_fields(&self) -> Option<gateway_admin::ports::provider::QuotaPlanFields> {
+        Some(gateway_admin::ports::provider::QuotaPlanFields {
+            authentication: crate::credential::XAI_AUTHENTICATION_KIND_OAUTH,
+            plan: &["subscriptionTier"],
+            display: None,
+        })
+    }
+
     fn provider_kind(&self) -> &ProviderKind {
         &self.provider_kind
     }
