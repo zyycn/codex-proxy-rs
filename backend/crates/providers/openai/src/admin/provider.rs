@@ -182,6 +182,21 @@ impl ProviderAdmin for OpenAiAdminProvider {
         crate::transport::privacy::preview(request)
     }
 
+    fn cached_daybreak_models(
+        &self,
+        account: &AccountRecord,
+    ) -> gateway_admin::model::accounts::AccountDaybreakModels {
+        let (Ok(Some(snapshot)), Ok(account)) =
+            (self.catalog.cached(), account_from_record(account))
+        else {
+            return Default::default();
+        };
+        snapshot
+            .daybreak_models(&account)
+            .cloned()
+            .unwrap_or_default()
+    }
+
     fn account_capabilities(
         &self,
         _account_id: &ProviderAccountId,

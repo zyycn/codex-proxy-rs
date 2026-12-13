@@ -532,6 +532,7 @@ impl DefaultAccountsService {
         let (usage, usage_period) =
             resolve_account_usage(&quota, rolling_usage, selected_usage, lookback);
         Ok(AccountDirectoryItem {
+            daybreak_models: provider.cached_daybreak_models(&stored.account),
             schedule_duty: self
                 .published
                 .snapshot_for_diagnostics()
@@ -668,7 +669,7 @@ impl AccountsService for DefaultAccountsService {
             .map(|(mut item, quota)| {
                 let id = ProviderAccountId::new(item.account.id.clone())
                     .map_err(|_| AdminError::invalid("服务商账号 ID 不合法"))?;
-                let (capabilities, lookback) = providers
+                let (capabilities, lookback, daybreak_models) = providers
                     .require(&item.account.provider_kind)
                     .map(|provider| {
                         (
@@ -679,6 +680,7 @@ impl AccountsService for DefaultAccountsService {
                                 &item.account,
                             ),
                             provider.account_usage_lookback(),
+                            provider.cached_daybreak_models(&item.account),
                         )
                     })
                     .unwrap_or_default();
@@ -689,6 +691,7 @@ impl AccountsService for DefaultAccountsService {
                     lookback,
                 );
                 Ok(AccountDirectoryItem {
+                    daybreak_models,
                     schedule_duty: published.as_ref().and_then(|snapshot| {
                         snapshot.account_schedule_duty(&id, now.into(), quota.weekly_used_percent)
                     }),
