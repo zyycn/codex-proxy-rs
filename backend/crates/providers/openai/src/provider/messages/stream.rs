@@ -80,7 +80,7 @@ pub(super) fn cold_messages_stream(mut request: ColdMessages) -> EventStream {
                 _ = request.context.deadline().wait() => Err(provider_error(ProviderErrorKind::Timeout, UpstreamSendState::Sent)),
                 chunk = body.next() => match chunk {
                     Some(Ok(bytes)) => Ok(Some(bytes)),
-                    Some(Err(error)) => Err(map_stream_error(error).error),
+                    Some(Err(error)) => Err(map_stream_error(error, None).error),
                     None => Ok(None),
                 },
             }?;

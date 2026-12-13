@@ -325,3 +325,45 @@ async fn compaction_preserves_websocket_requirements_and_explicit_preference() {
         .expect("WS request completes");
     }
 }
+
+#[tokio::test]
+async fn siwc_model_quota_blocks_only_the_rejected_model_even_after_probe_time() {
+    use gateway_core::provider_ports::{
+        ModelQuotaProbe, ProviderCooldownPort as _, ProviderCooldownScope, ProviderScopedCooldown,
+    };
+    let store = Arc::new(MemoryAccountStore::default());
+    let account = store.seed_siwc("acct_provider_contract").await;
+    let cooldowns = Arc::new(MemoryCooldownPort::new());
+    let pending = ModelQuotaProbe::schedule(SystemTime::now() - Duration::from_secs(600), 0, None);
+    cooldowns
+        .put_scoped_if_later(
+            ProviderScopedCooldown::new(
+                account.id().clone(),
+                account.revision(),
+                ProviderCooldownScope::upstream_model(UpstreamModelId::new("gpt-5.4").unwrap()),
+                SystemTime::UNIX_EPOCH,
+            )
+            .with_quota_probe(Some(pending)),
+        )
+        .await
+        .unwrap();
+    let (provider, _) = provider_with_cooldowns(&store, "http://127.0.0.1:1".to_owned(), cooldowns);
+    let error = Arc::clone(&provider)
+        .execute(
+            planned_request("openai", generate_operation()),
+            context("req_quota_waiting", CancellationToken::new()),
+        )
+        .await
+        .err()
+        .expect("model quota must block scheduling");
+    assert_eq!(error.kind(), ProviderErrorKind::AccountPoolQuotaExhausted);
+    // 只检查选号，不消费惰性网络流
+    let other = provider
+        .execute(
+            planned_request_for_model("openai", generate_operation(), "gpt-5.5"),
+            context("req_other_model", CancellationToken::new()),
+        )
+        .await
+        .unwrap();
+    drop(other);
+}

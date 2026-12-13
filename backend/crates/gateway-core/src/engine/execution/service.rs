@@ -1568,6 +1568,7 @@ impl DefaultExecutionService {
             upstream_response,
         );
         if let EngineError::Provider(provider_error) = error {
+            failure.retry_after = provider_error.retry_after();
             if source == AccountProbeErrorSource::Provider {
                 failure.proxy_hint = provider_error
                     .diagnostic()

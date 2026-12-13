@@ -6,6 +6,7 @@ use crate::ports::provider::AccountFactsChange;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
+    time::SystemTime,
 };
 
 use async_trait::async_trait;
@@ -14,6 +15,8 @@ use futures::StreamExt as _;
 use gateway_core::{
     account::ProviderAccountId,
     engine::probe::{AccountProbe, AccountProbeRequest, AccountProbeTarget},
+    error::GatewayErrorKind,
+    provider_ports::{ModelQuotaProbe, ProviderCooldownScope, ProviderScopedCooldown},
     routing::{ProviderKind, UpstreamModelId},
     runtime::SnapshotControl,
 };
@@ -187,6 +190,11 @@ pub trait AccountsService: Send + Sync {
         &self,
         account_id: &ProviderAccountId,
     ) -> Result<ProviderModelCatalogDocument, AdminError>;
+
+    async fn probe_model_quota(
+        &self,
+        expected: &ProviderScopedCooldown,
+    ) -> Result<Option<ModelQuotaProbe>, AdminError>;
 
     async fn test_connection(
         &self,
@@ -1371,6 +1379,71 @@ impl AccountsService for DefaultAccountsService {
             .map_err(|error| map_provider_error(error, "provider model catalog document"))
     }
 
+    async fn probe_model_quota(
+        &self,
+        expected: &ProviderScopedCooldown,
+    ) -> Result<Option<ModelQuotaProbe>, AdminError> {
+        let probe = expected
+            .quota_probe()
+            .ok_or_else(|| AdminError::invalid("缺少模型额度探测计划"))?;
+        let id = expected.account_id();
+        let (stored, provider) = match self.provider_for_account(id).await {
+            Err(error) if error.kind() == crate::model::AdminErrorKind::NotFound => {
+                return Ok(None);
+            }
+            other => other?,
+        };
+        let account = stored.account;
+        let ProviderCooldownScope::UpstreamModel(model) = expected.scope();
+        if account.credential_revision.get() != expected.credential_revision().get()
+            || !stored
+                .model_cooldowns
+                .iter()
+                .any(|item| item.scope() == expected.scope() && item.quota_probe() == Some(probe))
+        {
+            return Ok(None);
+        }
+        // 恢复诊断绕过本地冷却，不可用它绕开停用、账号保护或模型权限
+        if stored.projection.status != gateway_core::account::AccountStatus::RateLimited
+            || account.quota_paused
+            || stored.projection.cooldown.is_some()
+            || !account.model_access.allows(model.as_str())
+        {
+            return Ok(Some(probe.postponed(SystemTime::now())));
+        }
+        let catalog = provider
+            .models(id, false)
+            .await
+            .map_err(|error| map_provider_error(error, "model quota catalog"))?;
+        if !catalog.models.iter().any(|entry| entry.id == *model) {
+            return Ok(Some(probe.postponed(SystemTime::now())));
+        }
+        let operation = provider
+            .connection_test_operation(model, CONNECTION_TEST_INPUT)
+            .await
+            .map_err(|error| map_provider_error(error, "model quota probe"))?;
+        let result = self
+            .probe
+            .probe(
+                AccountProbeRequest {
+                    target: AccountProbeTarget::FreezeRecovery(id.clone()),
+                    provider_kind: account.provider_kind,
+                    upstream_model: model.clone(),
+                    operation,
+                },
+                None,
+            )
+            .await;
+        let now = SystemTime::now();
+        Ok(match result {
+            Ok(_) => None,
+            Err(error) if error.kind() == GatewayErrorKind::QuotaExhausted => Some(
+                ModelQuotaProbe::schedule(now, probe.step.saturating_add(1), error.retry_after()),
+            ),
+            Err(_) => Some(probe.postponed(now)),
+        })
+    }
+
     async fn test_connection(
         &self,
         target: AccountProbeTarget,
@@ -1379,6 +1452,14 @@ impl AccountsService for DefaultAccountsService {
         let (stored, provider) = self.provider_for_account(target.account_id()).await?;
         let account = stored.account;
         let model = upstream_model.as_str().to_owned();
+        // 只允许手动测试解除开始前已存在的同模型限制，普通推理和整号探测均不参与
+        let pending = stored.model_cooldowns.into_iter().find(|item| {
+            matches!(target, AccountProbeTarget::ConnectionTest(_))
+                && account.enabled
+                && item.scope().value() == model
+                && item.quota_probe().is_some()
+        });
+        let runtime = Arc::clone(&self.account_runtime);
         let operation = provider
             .connection_test_operation(&upstream_model, CONNECTION_TEST_INPUT)
             .await
@@ -1407,6 +1488,12 @@ impl AccountsService for DefaultAccountsService {
                     None,
                 )
                 .await;
+            if result.is_ok()
+                && let Some(expected) = pending
+                && let Err(error) = runtime.finish_model_probe(&expected, None).await
+            {
+                tracing::warn!(error = %error, "手动测试后解除模型额度限制失败");
+            }
             match result {
                 Ok(result) => result
                     .text

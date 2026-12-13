@@ -1241,6 +1241,15 @@ impl CodexProvider {
         } else {
             selected_transport(&upstream_request, guardian_role)
         };
+        if context.account_eligibility()
+            == gateway_core::account::AccountEligibilityPolicy::FreezeRecovery
+            && let Some(effort) = lease.lowest_reasoning_effort(&upstream_model)
+        {
+            upstream_request.body_mut().insert(
+                "reasoning".to_owned(),
+                serde_json::json!({"effort": effort}),
+            );
+        }
         crate::compat::normalize_responses_options(upstream_request.body_mut(), siwc);
         if siwc {
             crate::transport::siwc::prepare(upstream_request.body_mut());

@@ -136,15 +136,16 @@ const presentation = computed(() =>
 
         <div v-if="presentation.modelRateLimits.length" class="grid gap-1.5">
           <span class="text-z-xs font-emphasis text-z-text-tertiary">{{ t('accounts.status.limitedModels') }}</span>
-          <ZScrollbar max-height="192px">
+          <ZScrollbar max-height="216px">
             <dl class="m-0 grid gap-2">
               <div v-for="limit in presentation.modelRateLimits" :key="limit.model" class="rounded-z bg-z-fill-quaternary px-3 py-2">
-                <dt class="font-mono font-emphasis wrap-anywhere text-z-text">
-                  {{ limit.model }}
+                <dt class="flex items-baseline justify-between gap-2">
+                  <span class="min-w-0 font-mono font-emphasis wrap-anywhere text-z-text">{{ limit.model }}</span>
+                  <span class="shrink-0 text-z-xs text-z-text-secondary">{{ limit.reason }}</span>
                 </dt>
                 <dd class="m-0 mt-1 flex flex-wrap justify-between gap-x-3 gap-y-1 text-z-xs tabular-nums text-z-text-secondary">
-                  <span>{{ limit.remaining }}</span>
-                  <span>{{ limit.untilDisplay }}</span>
+                  <span>{{ limit.timing }}</span>
+                  <span v-if="limit.untilDisplay">{{ limit.untilDisplay }}</span>
                 </dd>
               </div>
             </dl>

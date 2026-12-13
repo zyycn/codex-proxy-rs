@@ -8,7 +8,7 @@ use crate::{
     routing::UpstreamModelId,
 };
 use futures::future::BoxFuture;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 /// 可丢失的账号冷却事实，不进入持久状态；探测冻结到期后仍需确认恢复
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,6 +106,37 @@ impl ProviderCooldownScope {
     }
 }
 
+/// 每一轮探测都有独立代次，旧结果不能解开同一凭据的新限流
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelQuotaProbe {
+    pub generation: uuid::Uuid,
+    pub at: SystemTime,
+    pub step: u8,
+}
+
+impl ModelQuotaProbe {
+    /// 只有明确的额度拒绝才升级退避，网络故障单独短暂顺延
+    #[must_use]
+    pub fn schedule(now: SystemTime, step: u8, retry_after: Option<Duration>) -> Self {
+        const MINUTES: [u64; 4] = [5, 15, 30, 60];
+        let step = step.min(3);
+        let fallback = Duration::from_secs(MINUTES[usize::from(step)] * 60);
+        Self {
+            generation: uuid::Uuid::now_v7(),
+            at: retry_after
+                .filter(|delay| !delay.is_zero())
+                .and_then(|delay| now.checked_add(delay))
+                .unwrap_or(now + fallback),
+            step,
+        }
+    }
+
+    #[must_use]
+    pub fn postponed(self, now: SystemTime) -> Self {
+        Self::schedule(now, self.step, Some(Duration::from_secs(60)))
+    }
+}
+
 /// 不进入账号持久状态的账号+作用域 cooldown
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderScopedCooldown {
@@ -114,6 +145,7 @@ pub struct ProviderScopedCooldown {
     scope: ProviderCooldownScope,
     until: SystemTime,
     rate_limited_until: Option<SystemTime>,
+    quota_probe: Option<ModelQuotaProbe>,
 }
 
 impl ProviderScopedCooldown {
@@ -130,6 +162,7 @@ impl ProviderScopedCooldown {
             scope,
             until,
             rate_limited_until: None,
+            quota_probe: None,
         }
     }
 
@@ -153,6 +186,17 @@ impl ProviderScopedCooldown {
     #[must_use]
     pub const fn rate_limited_until(&self) -> Option<SystemTime> {
         self.rate_limited_until
+    }
+
+    #[must_use]
+    pub const fn with_quota_probe(mut self, probe: Option<ModelQuotaProbe>) -> Self {
+        self.quota_probe = probe;
+        self
+    }
+
+    #[must_use]
+    pub const fn quota_probe(&self) -> Option<ModelQuotaProbe> {
+        self.quota_probe
     }
 
     #[must_use]

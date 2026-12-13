@@ -832,8 +832,18 @@ impl CodexCredentialSelector {
         for (account, cooldown) in native.zip(model_cooldowns) {
             if let Some(cooldown) = cooldown.ok().flatten().filter(|cooldown| {
                 cooldown.credential_revision() == account.revision()
-                    && cooldown.until() > SystemTime::now()
+                    && (cooldown.quota_probe().is_some() || cooldown.until() > SystemTime::now())
             }) {
+                if let Some(probe) = cooldown.quota_probe() {
+                    active.insert(
+                        account.id().clone(),
+                        AccountCooldown {
+                            kind: AccountCooldownKind::ModelQuotaProbe,
+                            until: probe.at,
+                        },
+                    );
+                    continue;
+                }
                 if cooldown.rate_limited_until() == Some(cooldown.until()) {
                     model_rate_limited_accounts.insert(account.id().clone());
                 }
@@ -2577,6 +2587,35 @@ impl CodexCredentialLease {
             })
     }
 
+    pub(crate) fn lowest_reasoning_effort(&self, model: &UpstreamModelId) -> Option<&'static str> {
+        let entry = self
+            .catalog
+            .as_ref()
+            .and_then(|catalog| catalog.model(model));
+        // SIWC 的标准模型列表可能只有 ID。主动探测显式请求关闭推理，不能依赖模型默认档
+        let Some(entry) = entry.filter(|entry| {
+            entry.capabilities().reasoning()
+                != crate::transport::CodexCatalogCapabilityEvidence::Unknown
+        }) else {
+            return Some("none");
+        };
+        // 目录顺序不代表推理成本，明确不支持推理的模型不发送该参数
+        let levels = entry.capabilities().reasoning_efforts();
+        [
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra",
+            "persistent",
+        ]
+        .into_iter()
+        .find(|effort| levels.iter().any(|level| level == effort))
+    }
+
     pub(crate) fn should_replace_none_with_low(&self, model: &UpstreamModelId) -> bool {
         self.catalog
             .as_ref()
@@ -2720,10 +2759,18 @@ fn no_candidate_error(
     }
     // 空池和策略排除不能判成额度耗尽
     let mut statuses = remaining.map(|candidate| {
-        candidate
+        let cooldown = candidate.signals.cooldown;
+        let status = candidate
             .account
-            .status_projection(context.now, candidate.signals.cooldown)
-            .status
+            .status_projection(context.now, cooldown)
+            .status;
+        if status == AccountStatus::RateLimited
+            && cooldown.is_some_and(|state| state.kind == AccountCooldownKind::ModelQuotaProbe)
+        {
+            AccountStatus::QuotaExhausted
+        } else {
+            status
+        }
     });
     let quota_exhausted = !context.eligibility.bypasses_local_eligibility()
         && statuses.next() == Some(AccountStatus::QuotaExhausted)

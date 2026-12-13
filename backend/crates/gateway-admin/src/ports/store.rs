@@ -6,6 +6,7 @@ use std::{collections::BTreeMap, net::IpAddr, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use gateway_core::provider_ports::{ModelQuotaProbe, ProviderScopedCooldown};
 
 use super::backup::BackupStorePorts;
 use crate::model::{
@@ -321,6 +322,19 @@ pub trait AccountRuntimeStore: Send + Sync {
         account_ids: &[String],
     ) -> AdminStoreResult<AccountRuntimeSnapshot> {
         self.account_runtime(account_ids).await
+    }
+
+    async fn pending_model_probes(&self) -> AdminStoreResult<Vec<ProviderScopedCooldown>> {
+        Ok(Vec::new())
+    }
+
+    /// 恢复结果只更新对应代次的模型额度，保留其他冷却
+    async fn finish_model_probe(
+        &self,
+        _expected: &ProviderScopedCooldown,
+        _next: Option<ModelQuotaProbe>,
+    ) -> AdminStoreResult<bool> {
+        Ok(false)
     }
 
     /// 账号错误保护中的账号与其冻结快照；临时限流不包含在内

@@ -606,7 +606,14 @@ impl ProviderAdmin for FakeProviderAdmin {
         _: bool,
     ) -> Result<ProviderModels, ProviderAdminError> {
         Ok(ProviderModels {
-            models: Vec::new(),
+            models: ["other-model", "snapshot-model"]
+                .map(
+                    |model| gateway_admin::model::provider_credentials::ProviderModel {
+                        id: gateway_core::routing::UpstreamModelId::new(model).unwrap(),
+                        name: model.to_owned(),
+                    },
+                )
+                .into(),
             observed_at: None,
         })
     }
@@ -856,7 +863,7 @@ impl AccountStore for FakeAccountStore {
     async fn load_account(
         &self,
         account_id: &str,
-        _: AccountRuntimeSnapshot,
+        runtime: AccountRuntimeSnapshot,
     ) -> AdminStoreResult<Option<AccountPageItem>> {
         self.record("store.load_account");
         // probe 后的账号状态覆盖只对同一 id 生效；其余按账号列表查询
@@ -874,7 +881,13 @@ impl AccountStore for FakeAccountStore {
                     .find(|account| account.id == account_id)
                     .cloned()
             });
-        Ok(account.map(Self::page_item))
+        Ok(account.map(|account| {
+            let status = account.display_status(&runtime, std::time::SystemTime::now());
+            let mut item = Self::page_item(account);
+            item.model_cooldowns = status.model_cooldowns;
+            item.projection = status.projection;
+            item
+        }))
     }
 
     async fn load_account_usage(
