@@ -642,6 +642,7 @@ impl Provider for CodexProvider {
         protocol: &str,
         _client_version: &str,
         _peer_route: Option<&reqwest::header::HeaderValue>,
+        has_upstream_adapters: bool,
     ) -> Result<
         Option<Vec<gateway_core::routing::ProviderModelDescriptor>>,
         gateway_core::routing::ProviderCatalogUnavailable,
@@ -654,7 +655,7 @@ impl Provider for CodexProvider {
             return Ok(None);
         }
         self.catalog
-            .client_model_catalog(scope, protocol)
+            .client_model_catalog(scope, protocol, has_upstream_adapters)
             .await
             .map(Some)
             .map_err(|_| gateway_core::routing::ProviderCatalogUnavailable)

@@ -351,6 +351,10 @@
       "importAccount": "導入賬號",
       "editSelected": "編輯 ({count})"
     },
+    "daybreak": {
+      "blue": "藍隊 · Daybreak Blue",
+      "red": "紅隊 · Daybreak Red"
+    },
     "modelAccess": {
       "reserve": "保留",
       "allowlist": "白名單",
@@ -359,7 +363,7 @@
       "modelRestrictionMode": "模型限制",
       "catalogHelpTitle": "模型目錄說明",
       "catalogObservedAtHelp": "時間表示最近一次成功取得上游目錄的時間",
-      "catalogDescription": "目錄僅提供模型 ID，端點能力請透過實際請求確認，連線測試僅驗證測試所用端點",
+      "catalogDescription": "目錄顯示模型 ID 與上游宣告的級別，連線測試僅驗證測試所用端點",
       "searchOrAddModels": "搜索或添加模型",
       "searchOrEnterId": "搜索模型或輸入完整 ID",
       "addModel": "添加模型",

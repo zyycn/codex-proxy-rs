@@ -1663,6 +1663,17 @@ impl ExecutionService for DefaultExecutionService {
         Box::pin(async move {
             let scope = client.policy.account_scope();
             let providers = &self.providers;
+            let adapters = client
+                .snapshot
+                .extensions()
+                .and_then(|set| self.execution_extensions.as_ref()?.upstream_adapters(set));
+            let groups = scope
+                .routing_snapshot()
+                .groups_snapshot()
+                .iter()
+                .map(|group| group.id().clone())
+                .collect::<Vec<_>>();
+            let extensions = ExtensionCallScope::default();
             let mut result = Vec::new();
             let mut seen = BTreeSet::new();
             for kind in scope.provider_kinds() {
@@ -1674,6 +1685,7 @@ impl ExecutionService for DefaultExecutionService {
                         protocol,
                         client_version,
                         peer_route,
+                        adapters.is_some(),
                     )
                     .await?
                 else {
@@ -1704,7 +1716,32 @@ impl ExecutionService for DefaultExecutionService {
                             .map(|model| (&model.id, &model.presentation)),
                     );
                 }
-                // 保留上游顺序；映射只选择完整的目标对象，不能跨账号/模型混拼字段
+                // 适配器按公开名称绑定，即使目标相同，别名与原名也可能有不同的原生账号
+                let project =
+                    |model: PublicModelId, source: &crate::routing::ProviderModelDescriptor| {
+                        let route = ModelRouteScope {
+                            client_api_key: client.policy.key_id(),
+                            account_groups: &groups,
+                            extensions: &extensions,
+                            model: model.as_str(),
+                        };
+                        source.for_public_model(
+                            model.clone(),
+                            &contributed_by_model,
+                            |feature, accounts| {
+                                client.snapshot.supports_native_feature(
+                                    kind,
+                                    &source.model,
+                                    feature,
+                                ) && adapters.as_ref().is_none_or(|plan| {
+                                    accounts.iter().any(|account| {
+                                        plan.uses_native_upstream(route, kind, account)
+                                    })
+                                })
+                            },
+                        )
+                    };
+                // 保留上游顺序和目标模型的原生正文
                 let by_id = models
                     .iter()
                     .map(|entry| (entry.model.as_str(), entry))
@@ -1727,11 +1764,7 @@ impl ExecutionService for DefaultExecutionService {
                         continue;
                     }
                     if seen.insert(model.clone()) {
-                        result.push(
-                            source
-                                .content
-                                .for_public_model(model, &contributed_by_model),
-                        );
+                        result.push(project(model, source));
                     }
                 }
                 for model in client.snapshot.public_models_for_provider(kind) {
@@ -1750,11 +1783,7 @@ impl ExecutionService for DefaultExecutionService {
                     }
                     if let Some(source) = by_id.get(target.as_str()) {
                         seen.insert(model.clone());
-                        result.push(
-                            source
-                                .content
-                                .for_public_model(model, &contributed_by_model),
-                        );
+                        result.push(project(model, source));
                     }
                 }
                 // 没有 Provider 目录条目的适配模型仍由当前授权账号贡献

@@ -247,8 +247,8 @@ pub struct AccountSummaryView {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountView {
-    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub daybreak_models: gateway_admin::model::accounts::AccountDaybreakModels,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub daybreak: Vec<gateway_protocol::request::Daybreak>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub schedule_duty: Option<gateway_core::account::duty::ScheduleDuty>,
     pub platform_icon: Option<String>,
@@ -753,6 +753,8 @@ impl AccountTestQuery {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AccountModelView {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub daybreak: Vec<gateway_protocol::request::Daybreak>,
     pub id: String,
     pub label: String,
 }
@@ -761,6 +763,7 @@ impl From<UpstreamModelId> for AccountModelView {
     fn from(model: UpstreamModelId) -> Self {
         let id = model.to_string();
         Self {
+            daybreak: Vec::new(),
             label: id.clone(),
             id,
         }

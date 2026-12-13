@@ -1285,6 +1285,7 @@ fn is_week_window(seconds: u64) -> bool {
 /// Provider 实时模型目录的一项
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderModel {
+    pub daybreak: Vec<gateway_protocol::request::Daybreak>,
     pub id: UpstreamModelId,
     pub name: String,
 }
@@ -1393,7 +1394,8 @@ impl fmt::Debug for ProviderExport {
 /// 统一账号目录的一行完整结果
 #[derive(Debug, Clone, PartialEq)]
 pub struct AccountDirectoryItem {
-    pub daybreak_models: super::accounts::AccountDaybreakModels,
+    /// 只返回确认过的档位，逐模型资格由账号模型目录提供
+    pub daybreak: Vec<gateway_protocol::request::Daybreak>,
     pub schedule_duty: Option<gateway_core::account::duty::ScheduleDuty>,
     pub model_cooldowns: Vec<gateway_core::provider_ports::ProviderScopedCooldown>,
     pub platform_icon: Option<String>,

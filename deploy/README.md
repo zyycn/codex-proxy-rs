@@ -392,6 +392,7 @@ experimental_bearer_token = "<client-api-key>"
 [model_providers.OpenAI.capabilities]
 # V2 远程压缩
 remote_compaction = "v2"
+cyber_access_programs = true
 
 [model_providers.OpenAI.http_headers]
 # 服务端托管认证
@@ -413,6 +414,8 @@ goals = true
 
 V2 远程压缩通过 Responses 接口发送 `compaction_trigger`，网关和上游需支持该协议。
 若 Provider ID 改为 `custom`，相应能力配置也要改到 `[model_providers.custom.capabilities]`
+
+`cyber_access_programs = true` 声明代理支持转发 Daybreak 选档。支持该能力的 Codex CLI 可用 `/daybreak` 切换，具体档位由客户端根据模型目录选择。该设置不授予账号权限
 
 需要指定完整模型目录时，在账号的模型列表中导出所选 Codex 模型，并在 `config.toml` 顶层设置
 `model_catalog_json = "/absolute/path/to/cpr-model-catalog.json"`。导出文件不含账号凭据；

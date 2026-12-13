@@ -22,9 +22,6 @@ pub use gateway_core::account::{
     QuotaState, resolve_account_status,
 };
 
-/// 账号目录明确声明的各档位上游模型
-pub type AccountDaybreakModels = BTreeMap<gateway_protocol::request::Daybreak, BTreeSet<String>>;
-
 /// 账号可用的管理操作
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ProviderAccountCapabilities {

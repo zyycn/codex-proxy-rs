@@ -146,8 +146,10 @@ export interface AccountQuotaBucketSettings {
   warmup: { model: string } | null
 }
 
+export type DaybreakTier = 'blue' | 'red'
+
 export interface Account {
-  daybreakModels?: { blue?: string[], red?: string[] }
+  daybreak?: DaybreakTier[]
   scheduleDuty?: 'onDuty' | 'offDuty' | 'quotaReached'
   platformIcon?: string | null
   quotaSettings: Record<string, AccountQuotaBucketSettings>

@@ -21,7 +21,6 @@ import AccountQuotaSummaryCell from './components/account-quota-summary-cell/ind
 import AccountSchedule from './components/account-schedule/index.vue'
 import AccountStatusBadge from './components/account-status-badge/index.vue'
 import AccountBatchEditModal from './components/AccountBatchEditModal.vue'
-import AccountDaybreakBadge from './components/AccountDaybreakBadge.vue'
 import AccountEditModal from './components/AccountEditModal.vue'
 import AccountFilters from './components/AccountFilters.vue'
 import AccountIdentityCell from './components/AccountIdentityCell.vue'
@@ -244,7 +243,7 @@ const {
             </template>
 
             <template #identity="{ row }">
-              <AccountIdentityCell :account="row" :schedule-duty="row.scheduleDuty" show-notes />
+              <AccountIdentityCell :account="row" :schedule-duty="row.scheduleDuty" :daybreak="row.daybreak" show-notes />
             </template>
 
             <template #provider="{ row }">
@@ -271,9 +270,8 @@ const {
             </template>
 
             <template #planType="{ row }">
-              <div class="-mx-3 flex min-w-0 flex-col items-center gap-1">
+              <div class="-mx-3 flex min-w-0 justify-center">
                 <AccountPlanBadge wrap :upstream="row.upstream" :authentication-kind="row.authenticationKind" :plan-type="row.planType" :plan-type-display="row.planTypeDisplay" />
-                <AccountDaybreakBadge v-if="row.daybreakModels" :models="row.daybreakModels" />
               </div>
             </template>
 
@@ -370,6 +368,7 @@ const {
       :account="editingAccount"
       :groups="groups"
       :groups-loading="groupsLoading"
+      @catalog-refreshed="refreshAccountsSilently"
       @saved="reloadAccountsAndGroups"
       @closed="editingAccount = undefined"
     />
@@ -379,6 +378,7 @@ const {
       :accounts="batchAccounts"
       :groups="groups"
       :groups-loading="groupsLoading"
+      @catalog-refreshed="refreshAccountsSilently"
       @saved="finishBatchEdit"
       @failed="loadAccounts()"
       @closed="batchAccounts = undefined"

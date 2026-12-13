@@ -1316,6 +1316,7 @@ pub trait Provider: Send + Sync {
 
     /// 读取当前客户端协议的原生目录，必须限定到认证时冻结的账号范围
     /// `None` 表示不提供该协议的原生目录；读取失败不能伪装成不支持
+    /// 有适配器时，同档位的不同账号可能按公开模型名分别命中绑定，须保留每个候选来源
     async fn query_client_model_catalog(
         &self,
         _client_api_key_id: &ClientApiKeyId,
@@ -1323,6 +1324,7 @@ pub trait Provider: Send + Sync {
         _protocol: &str,
         _client_version: &str,
         _peer_route: Option<&http::HeaderValue>,
+        _has_upstream_adapters: bool,
     ) -> Result<
         Option<Vec<crate::routing::ProviderModelDescriptor>>,
         crate::routing::ProviderCatalogUnavailable,

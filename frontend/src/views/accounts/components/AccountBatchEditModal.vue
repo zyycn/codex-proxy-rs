@@ -17,6 +17,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
+  catalogRefreshed: []
   saved: []
   failed: []
   closed: []
@@ -175,6 +176,7 @@ function sharedGroupIds(accounts: Account[]) {
         :groups="groups"
         :groups-loading="groupsLoading"
         :disabled="saving"
+        @catalog-refreshed="emit('catalogRefreshed')"
       >
         <template #scheduling>
           <ZFormItem :label="t('accounts.scheduling.scheduling')">

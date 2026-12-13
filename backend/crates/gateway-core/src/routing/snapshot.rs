@@ -1381,6 +1381,19 @@ impl RuntimeSnapshot {
             })
     }
 
+    pub(crate) fn supports_native_feature(
+        &self,
+        provider: &ProviderKind,
+        model: &UpstreamModelId,
+        feature: crate::operation::Feature,
+    ) -> bool {
+        self.provider_models
+            .get(provider)
+            .and_then(|models| models.get(model))
+            .and_then(|capabilities| capabilities.features.get(&feature))
+            == Some(&super::SupportLevel::Native)
+    }
+
     fn model_group(&self, provider: &ProviderKind, model: &str) -> Option<&ModelCapabilities> {
         self.provider_models
             .get(provider)?

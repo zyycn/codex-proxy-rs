@@ -23,6 +23,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
+  catalogRefreshed: []
   saved: []
   closed: []
 }>()
@@ -145,6 +146,7 @@ async function requestSave() {
         :endpoint="account.outboundProxyEndpoint"
         :account-id="account.id"
         :provider="account.provider"
+        @catalog-refreshed="emit('catalogRefreshed')"
       >
         <template v-if="connectionComponent" #connection>
           <component

@@ -182,18 +182,18 @@ impl ProviderAdmin for OpenAiAdminProvider {
         crate::transport::privacy::preview(request)
     }
 
-    fn cached_daybreak_models(
+    fn cached_daybreak_tiers(
         &self,
         account: &AccountRecord,
-    ) -> gateway_admin::model::accounts::AccountDaybreakModels {
+    ) -> Vec<gateway_protocol::request::Daybreak> {
         let (Ok(Some(snapshot)), Ok(account)) =
             (self.catalog.cached(), account_from_record(account))
         else {
-            return Default::default();
+            return Vec::new();
         };
         snapshot
             .daybreak_models(&account)
-            .cloned()
+            .map(|tiers| tiers.keys().copied().collect())
             .unwrap_or_default()
     }
 
@@ -1006,7 +1006,11 @@ impl ProviderAdmin for OpenAiAdminProvider {
             .map(|model| {
                 let id = UpstreamModelId::new(model.clone())
                     .map_err(|_| provider_admin_error(ProviderAdminErrorKind::Internal))?;
-                Ok(ProviderModel { id, name: model })
+                Ok(ProviderModel {
+                    daybreak: catalog.daybreak(&model),
+                    id,
+                    name: model,
+                })
             })
             .collect::<Result<Vec<_>, ProviderAdminError>>()?;
         Ok(ProviderModels {

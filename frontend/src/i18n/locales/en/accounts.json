@@ -351,6 +351,10 @@
       "importAccount": "Import",
       "editSelected": "Edit ({count})"
     },
+    "daybreak": {
+      "blue": "Blue team · Daybreak Blue",
+      "red": "Red team · Daybreak Red"
+    },
     "modelAccess": {
       "reserve": "Reserve",
       "allowlist": "Allowlist",
@@ -359,7 +363,7 @@
       "modelRestrictionMode": "Model restrictions",
       "catalogHelpTitle": "Model catalog details",
       "catalogObservedAtHelp": "The time shows when the upstream catalog was last successfully fetched",
-      "catalogDescription": "The catalog lists model IDs, verify endpoint support with an actual request — a connection test only checks the endpoint it uses",
+      "catalogDescription": "The catalog lists model IDs and tiers reported by the upstream. A connection test only verifies the endpoint it uses.",
       "searchOrAddModels": "Search or add models",
       "searchOrEnterId": "Search models or enter a full ID",
       "addModel": "Add model",

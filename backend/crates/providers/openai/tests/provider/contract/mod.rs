@@ -11350,6 +11350,7 @@ async fn provider_compiles_catalog_presentation_for_codex_models() {
             "openai",
             "0.154.0",
             None,
+            false,
         )
         .await
         .expect("native catalog")
@@ -12282,6 +12283,7 @@ async fn api_key_default_http_uses_own_prefix_plain_json_and_only_own_authentica
                 "openai",
                 "1.0.0",
                 None,
+                false,
             )
             .await
             .unwrap()

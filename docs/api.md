@@ -834,7 +834,9 @@ Codex 目录按当前 Key 的 Responses 执行能力筛选。只绑定内置 Gen
 
 OpenAI 聚合当前 Key 范围内合格账号的目录。每个账号只贡献其模型政策允许的条目；
 同名模型优先采用 OAuth 原生对象，其次采用 API Key 的完整 Codex 对象，再使用普通模型 ID。
-同类来源按账号 ID 排序，保留各来源的上游条目顺序。仅 Daybreak 档位按当前 Key 获准的同名模型来源取并集，补入缺少的档位时将 `available_access_programs.daybreak_availability` 标为 `available`。其他字段沿用首选来源
+同类来源按账号 ID 排序，保留各来源的上游条目顺序。其他字段沿用首选来源
+
+Daybreak 档位取当前 Key 获准的同名模型来源的并集，仅公布路由快照已支持的档位。按公开模型名排除由适配器接管的账号，原名与别名的结果可能不同。存在可用档位时，`available_access_programs.daybreak_availability` 为 `available`
 
 后台刷新失败或超时保留该账号最后成功的结果。当前范围没有任何可用的已知目录时返回 `503 model_catalog_unavailable`。
 成功读取但全部条目被账号政策过滤时返回空列表。
@@ -1478,7 +1480,9 @@ config 返回 `{ name, plaintextKey }`，仅读取服务端会话绑定的当前
 
 #### 模型目录查询与导出
 
-账号列表和详情的 `daybreakModels` 按档位列出上游模型 ID，例如 `{"blue":["gpt-5.4","gpt-5.5"],"red":["gpt-5.5"]}`。未声明的档位省略，未确认任何档位时省略整个字段。账号管理的订阅列优先展示 Daybreak Red，点击标签可查看各档位的模型
+账号列表和详情的 `daybreak` 仅汇总账号已确认的档位，例如 `["blue","red"]`。账号名旁的小旗表示至少有一个模型支持该档位
+
+查询和刷新账号模型目录时，`models[].daybreak` 只列出对应模型的档位。未确认档位时省略该字段。管理端在上游目录的模型名旁显示对应旗子，勾选白名单或黑名单不改变上游资格
 
 资格取自账号最近成功同步的原生目录中每个模型的 `available_access_programs.cyber`。Blue 和 Red 独立判断，`daybreak_availability`、套餐名和模型白名单均不能授予档位。列表和推理不额外查询上游，可通过 `POST /api/admin/accounts/models/refresh` 刷新指定账号的目录
 

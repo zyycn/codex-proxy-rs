@@ -2,11 +2,15 @@
 
 mod identity;
 mod outbound;
+use gateway_core::engine::extensions::{ExecutionExtensionIndex, ExecutionExtensionPlans};
 use gateway_core::engine::probe::AccountProbeTarget;
+use gateway_core::engine::upstream_adapter::{UpstreamAdapterPlan, UpstreamAdapterSelection};
+use gateway_core::operation::Feature;
 use gateway_core::routing::{
     ContributedModel, ContributedModelAlias,
     extensions::{ExtensionSetId, ExtensionSetLease, ExtensionSetReference},
 };
+use gateway_protocol::request::Daybreak;
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -3811,6 +3815,7 @@ impl Provider for CatalogProvider {
         protocol: &str,
         version: &str,
         _peer_route: Option<&http::HeaderValue>,
+        _has_upstream_adapters: bool,
     ) -> Result<
         Option<Vec<gateway_core::routing::ProviderModelDescriptor>>,
         gateway_core::routing::ProviderCatalogUnavailable,
@@ -3827,6 +3832,16 @@ impl Provider for CatalogProvider {
         let mut models = ["gpt-new", "gpt-start"]
             .into_iter()
             .map(|id| gateway_core::routing::ProviderModelDescriptor {
+                feature_sources: BTreeMap::from([
+                    (
+                        Feature::Daybreak(Daybreak::Blue),
+                        vec![ProviderAccountId::new("acct_start").unwrap()],
+                    ),
+                    (
+                        Feature::Daybreak(Daybreak::Red),
+                        vec![ProviderAccountId::new("acct_start").unwrap()],
+                    ),
+                ]),
                 model: UpstreamModelId::new(id).expect("id"),
                 content: gateway_core::routing::ProviderModelContent::Native(
                     RawJsonPayload::new(
@@ -3842,6 +3857,7 @@ impl Provider for CatalogProvider {
         if matches!(self, Self::Generic) {
             models.extend(["shared-model", "z-last"].map(|id| {
                 gateway_core::routing::ProviderModelDescriptor {
+                    feature_sources: BTreeMap::new(),
                     model: UpstreamModelId::new(id).unwrap(),
                     content: gateway_core::routing::ProviderModelContent::Adapted(
                         gateway_core::routing::ModelPresentation::new(
@@ -3877,6 +3893,120 @@ impl ExtensionSetLease for CatalogContributions {
     }
     fn models(&self) -> &[ContributedModel] {
         &self.models
+    }
+}
+
+#[derive(Debug)]
+struct AliasAdapter;
+
+impl gateway_core::engine::upstream_adapter::UpstreamAdapter for AliasAdapter {
+    fn execute(
+        self: Arc<Self>,
+        _: gateway_core::engine::upstream_adapter::UpstreamAdapterInvocation,
+    ) -> gateway_core::engine::provider::EventStream {
+        panic!("catalog lookup cannot execute an adapter")
+    }
+    fn transport(&self) -> &str {
+        "http_sse"
+    }
+    fn supports_authentication(&self, _: &str) -> bool {
+        true
+    }
+}
+
+impl UpstreamAdapterPlan for AliasAdapter {
+    fn select(
+        &self,
+        route: gateway_core::engine::ModelRouteScope<'_>,
+        _: &ProviderKind,
+        account: Option<&ProviderAccountId>,
+    ) -> Result<UpstreamAdapterSelection, ProviderError> {
+        assert_eq!(route.client_api_key.as_str(), "key_start_test");
+        assert_eq!(account.unwrap().as_str(), "acct_start");
+        if route.model == "alias" {
+            return Ok(UpstreamAdapterSelection::Adapter(Arc::new(Self)));
+        }
+        Ok(UpstreamAdapterSelection::Native)
+    }
+}
+
+#[test]
+fn client_catalog_limits_live_features_to_published_routes_and_native_accounts_by_alias() {
+    let original = start_snapshot();
+    let provider = ProviderKind::new("openai").unwrap();
+    let extensions = ExecutionExtensionIndex::default();
+    let id = ExtensionSetId::new("catalog-adapter".into()).unwrap();
+    let _plans = extensions
+        .register(
+            id.clone(),
+            Arc::new(ExecutionExtensionPlans {
+                upstream_adapters: Some(Arc::new(AliasAdapter)),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let blue = Feature::Daybreak(Daybreak::Blue);
+    let red = Feature::Daybreak(Daybreak::Red);
+    for published in [vec![red], vec![blue, red]] {
+        let mut capabilities = ModelCapabilities::new([OperationKind::Generate].into(), None)
+            .with_upstream_feature_validation();
+        for &feature in &published {
+            capabilities =
+                capabilities.with_feature(feature, gateway_core::routing::SupportLevel::Native);
+        }
+        let snapshot = RuntimeSnapshot::new(
+            ConfigRevision::new(1).unwrap(),
+            original
+                .settings()
+                .clone()
+                .with_model_mappings(BTreeMap::from([(
+                    "alias".to_owned(),
+                    "gpt-start".to_owned(),
+                )])),
+            vec![provider.clone()],
+            vec![ProviderModel::new(
+                provider.clone(),
+                UpstreamModelId::new("gpt-start").unwrap(),
+                capabilities,
+            )],
+            original.client_policies().cloned().collect(),
+        )
+        .unwrap()
+        .with_extensions(Some(ExtensionSetReference::new(
+            id.clone(),
+            Arc::new(CatalogContributions {
+                aliases: vec![],
+                models: vec![],
+            }),
+        )));
+        let service = DefaultExecutionService::new(
+            RuntimeSnapshotHandle::new(snapshot),
+            Arc::new(TrackingExecutionStore::default()),
+            ProviderRegistry::new([Arc::new(CatalogProvider::Native) as Arc<dyn Provider>])
+                .unwrap(),
+            Arc::new(UnusedAdmissions),
+            Arc::new(UnusedContinuation),
+            Arc::new(RecordingClientApiKeyUsage::default()),
+            Arc::new(crate::RecordingDiagnostics::default()),
+        )
+        .with_execution_extensions(extensions.clone());
+        let client = service.authenticate("sk_start_test").unwrap();
+        let entries =
+            block_on(service.client_model_catalog(&client, "openai", "0.154.0", None)).unwrap();
+        assert_eq!(entries.len(), 2);
+        for entry in entries {
+            let gateway_core::routing::PublicModelDescriptor::Native {
+                model, features, ..
+            } = entry
+            else {
+                panic!("native")
+            };
+            match model.as_str() {
+                "alias" => assert!(features.is_empty()),
+                "gpt-start" => assert_eq!(features, published.iter().copied().collect()),
+                _ => panic!("unknown model"),
+            }
+        }
     }
 }
 
@@ -3978,7 +4108,8 @@ fn client_catalog_forwards_scope_maps_whole_objects_and_omits_unroutable_models(
                 )
             })
             .map(|entry| {
-                let gateway_core::routing::PublicModelDescriptor::Native { model, payload } = entry
+                let gateway_core::routing::PublicModelDescriptor::Native { model, payload, .. } =
+                    entry
                 else {
                     panic!("native required")
                 };

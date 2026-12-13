@@ -196,7 +196,7 @@ async fn same_plan_accounts_route_an_exclusive_model_only_to_its_source_across_r
         catalog.refresh_catalogs().await.unwrap();
         assert!(
             catalog
-                .client_model_catalog(&contract_account_scope(), OPENAI_PROTOCOL)
+                .client_model_catalog(&contract_account_scope(), OPENAI_PROTOCOL, false)
                 .await
                 .unwrap()
                 .iter()

@@ -1,7 +1,9 @@
 //! 协议解码与请求聚合共同使用的能力事实，不依赖协议分派
 
 /// Responses 显式选择的 Daybreak 档位，两个档位独立授权
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Daybreak {
     Blue,

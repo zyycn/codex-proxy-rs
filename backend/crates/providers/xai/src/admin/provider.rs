@@ -888,6 +888,7 @@ impl ProviderAdmin for XaiAdminProvider {
             .iter()
             .map(|model| {
                 Ok(ProviderModel {
+                    daybreak: Vec::new(),
                     id: UpstreamModelId::new(model.clone())
                         .map_err(|_| provider_error(ProviderAdminErrorKind::Internal))?,
                     name: model.clone(),
