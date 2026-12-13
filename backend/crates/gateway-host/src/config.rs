@@ -179,10 +179,14 @@ fn default_request_dump_retention_days() -> f64 {
 }
 
 impl LoggingConfig {
+    pub(crate) fn has_file_output(&self) -> bool {
+        self.file.enabled || self.oauth_recovery || self.request_dump
+    }
+
     fn resolve_and_validate(&mut self, source_dir: &Path) -> Result<(), ConfigError> {
         EnvFilter::try_new(&self.level)
             .map_err(|_| ConfigError::InvalidField("host.logging.level"))?;
-        if !self.stdout && !self.file.enabled && !self.oauth_recovery && !self.request_dump {
+        if !self.stdout && !self.has_file_output() {
             return Err(ConfigError::InvalidField("host.logging"));
         }
         if self.file.directory.as_os_str().is_empty() {

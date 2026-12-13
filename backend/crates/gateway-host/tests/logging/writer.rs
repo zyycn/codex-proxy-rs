@@ -1,9 +1,75 @@
-//! 验证日志压缩、轮转，以及重启后的自然日与小数天数保留窗口
+//! 验证日志压缩、轮转、进程隔离和重启后的保留窗口
 
 use super::*;
 use std::time::SystemTime;
 
 const ROTATION_RECORDS: usize = 3;
+
+#[tokio::test]
+async fn command_line_rotation_preserves_other_processes_active_logs() {
+    const NAME: &str =
+        "logging::writer::command_line_rotation_preserves_other_processes_active_logs";
+    let run = |directory: &Path, role: &str| {
+        let output = Command::new(env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture"])
+            .env(CHILD_PROCESS_ENV, role)
+            .env(LOG_DIRECTORY_ENV, directory)
+            .env("RUST_LOG", "off")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    let Ok(role) = env::var(CHILD_PROCESS_ENV) else {
+        let directory = tempfile::tempdir().unwrap();
+        run(directory.path(), "gateway");
+        run(directory.path(), "next");
+        for (relative, role) in [
+            ("", "gateway"),
+            ("cli/0", "first"),
+            ("cli/1", "second"),
+            ("cli/0", "next"),
+        ] {
+            let body = read_log_file_set(
+                &directory.path().join(relative),
+                REQUEST_DUMP_LOG_FILE_PREFIX,
+            );
+            for phase in ["before", "after"] {
+                let marker = format!("{phase}-{role}");
+                assert_eq!(body.matches(&marker).count(), 1, "{marker}");
+            }
+        }
+        return;
+    };
+
+    let directory = PathBuf::from(env::var_os(LOG_DIRECTORY_ENV).unwrap());
+    let mut config = logging_config(directory.clone(), true);
+    config.logging.file.enabled = false;
+    config.logging.oauth_recovery = false;
+    config.logging.file.async_compression = true;
+    let host = if role == "gateway" {
+        gateway_host::initialize(config).await.unwrap()
+    } else {
+        gateway_host::initialize_command_line(config).await.unwrap()
+    };
+    // 保持外层进程的分片打开，最内层命令完成轮转和归档后再追加记录
+    tracing::info!(target: REQUEST_DUMP_LOG_TARGET, "before-{role}");
+    match role.as_str() {
+        "gateway" => run(&directory, "first"),
+        "first" => run(&directory, "second"),
+        "second" => {
+            let payload = "x".repeat(1024 * 1024);
+            tracing::info!(target: REQUEST_DUMP_LOG_TARGET, payload, "rotate");
+        }
+        "next" => (),
+        _ => panic!("unknown role: {role}"),
+    }
+    tracing::info!(target: REQUEST_DUMP_LOG_TARGET, "after-{role}");
+    drop(host);
+}
 
 #[cfg(unix)]
 #[test]

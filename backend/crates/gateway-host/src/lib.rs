@@ -73,7 +73,8 @@ pub struct HostBundle {
     system: Arc<ProcessSystemOperations>,
     client_distribution: Arc<RgAdguardClientDistribution>,
     official_plugins: Arc<official_plugins::FileOfficialPluginRelease>,
-    command_signal: Option<command_line::SignalGuard>,
+    // 按字段顺序在 log_guard 排空写入和归档之后释放命令的日志目录锁
+    command: Option<command_line::Guard>,
 }
 
 /// 在启动其他包之前初始化进程级能力
@@ -104,15 +105,16 @@ pub async fn initialize(config: HostConfig) -> Result<HostBundle, HostError> {
         system,
         client_distribution,
         official_plugins,
-        command_signal: None,
+        command: None,
     })
 }
 
 /// CLI 的 stdout/stderr 属于命令结果；宿主诊断只保留已配置的文件日志
 pub async fn initialize_command_line(mut config: HostConfig) -> Result<HostBundle, HostError> {
-    config.logging.stdout = false;
+    let log_lock =
+        command_line::prepare_logging(&mut config.logging).map_err(logging::LogError::Io)?;
     let mut host = initialize(config).await?;
-    host.command_signal = Some(command_line::SignalGuard::start(host.cancellation()));
+    host.command = Some(command_line::Guard::start(host.cancellation(), log_lock));
     Ok(host)
 }
 
