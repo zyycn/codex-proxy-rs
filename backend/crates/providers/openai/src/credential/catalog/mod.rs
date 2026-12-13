@@ -32,6 +32,7 @@ use tokio::sync::Notify;
 use uuid::Uuid;
 
 use self::cookies::CatalogWrite;
+use super::CodexSelectionModel;
 use super::repository::{CodexCredentialRepository, CredentialRepositoryError};
 use crate::profile::CodexWireProfileState;
 use crate::transport::{
@@ -419,10 +420,15 @@ impl CodexCredentialCatalogService {
             } else {
                 continue;
             }
-            // 同一目录的账号可能绑定不同的适配器，不能让一个代表账号决定整组的档位
-            if has_upstream_adapters
-                && content.generation_protocol == protocol
+            // 同一目录下的账号可能绑定不同适配器，SIWC 与 API Key 也可能共用正文
+            if content.generation_protocol == protocol
                 && !content.daybreak.is_empty()
+                && (has_upstream_adapters
+                    || content
+                        .daybreak
+                        .values()
+                        .flatten()
+                        .any(|id| CodexSelectionModel::Requested(id).requires_api_key()))
             {
                 candidates.extend(members.iter().filter(|id| scope.allows(id)).cloned());
                 continue;
@@ -476,7 +482,8 @@ impl CodexCredentialCatalogService {
                 continue;
             }
             for (position, model) in entry.content.models.iter().enumerate() {
-                if !scope.allows_model(account.id(), model.request_model().as_str()) {
+                let target = model.request_model().as_str();
+                if !scope.allows_model(account.id(), target) {
                     continue;
                 }
                 let order = (
@@ -493,7 +500,9 @@ impl CodexCredentialCatalogService {
                     (slot.0, slot.1) = (order, model);
                 }
                 for (tier, ids) in daybreak {
-                    if ids.contains(model.request_model().as_str()) {
+                    if ids.contains(target)
+                        && CodexSelectionModel::Requested(target).allows_account(account)
+                    {
                         slot.2
                             .entry(gateway_core::operation::Feature::Daybreak(*tier))
                             .or_insert_with(Vec::new)
