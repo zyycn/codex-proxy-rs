@@ -37,6 +37,9 @@ async fn seed_cyber_account(
         }, {
             "slug":"gpt-other", "display_name":"other",
             "available_access_programs":{"cyber":[other]}
+        }, {
+            "slug":"grok-4.7", "display_name":"Grok",
+            "available_access_programs":{"cyber":["daybreak_blue"]}
         }]}),
     )
     .await;
@@ -110,6 +113,14 @@ async fn daybreak_catalog_retains_distinct_accounts_for_the_same_model_and_ident
         .await
         .unwrap()
         .unwrap();
+    let grok = models
+        .iter()
+        .find(|m| m.model.as_str() == "grok-4.7")
+        .unwrap();
+    assert!(
+        grok.feature_sources.is_empty(),
+        "OAuth 账号无法原生执行 Grok"
+    );
     let target = models
         .iter()
         .find(|m| m.model.as_str() == "gpt-5.4")

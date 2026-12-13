@@ -44,6 +44,17 @@ impl<'a> CodexSelectionModel<'a> {
         }
     }
 
+    // 兼容上游可以提供 Grok，ChatGPT OAuth 和 SIWC 不能因共用 Provider 被选中
+    pub(super) fn requires_api_key(self) -> bool {
+        self.model().is_some_and(|model| {
+            let model = model.rsplit('/').next().unwrap_or(model);
+            model.eq_ignore_ascii_case("grok")
+                || model
+                    .get(..5)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("grok-"))
+        })
+    }
+
     pub(crate) fn allows_account(self, account: &ProviderAccount) -> bool {
         if account.authentication_kind() == super::SIWC && !matches!(self, Self::Requested(_)) {
             return false;
@@ -54,15 +65,7 @@ impl<'a> CodexSelectionModel<'a> {
             // Live 绑定 ChatGPT OAuth 身份；API Key 不套用 ChatGPT 套餐资格
             return !matches!(self, Self::Live(_));
         }
-        // API Key 兼容上游可以提供 Grok；ChatGPT OAuth 不能因共用 Provider 被选中
-        // 使用路由映射后的模型，不限制未知别名或尚未被目录收录的 OpenAI 模型
-        if self.model().is_some_and(|model| {
-            let model = model.rsplit('/').next().unwrap_or(model);
-            model.eq_ignore_ascii_case("grok")
-                || model
-                    .get(..5)
-                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("grok-"))
-        }) {
+        if self.requires_api_key() {
             return false;
         }
         // Images 与 Live 只排除明确的 Free，不把未知套餐推断为 Free

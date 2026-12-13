@@ -3,6 +3,7 @@ import type { Account } from '@/api'
 
 import { ZIconButton, ZPopover } from '@codex-proxy/ui'
 import { Moon, Sun } from '@lucide/vue'
+import { useMediaQuery } from '@vueuse/core'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -32,6 +33,7 @@ const props = withDefaults(
 )
 
 const { t } = useI18n({ useScope: 'global' })
+const canHover = useMediaQuery('(hover: hover)')
 const dutyLabel = computed(() => {
   switch (props.scheduleDuty) {
     case 'onDuty': return t('accounts.schedule.duty.onDuty')
@@ -77,9 +79,9 @@ const avatarToneClass = computed(() => {
 </script>
 
 <template>
-  <div class="relative flex min-w-0 items-center gap-3" :class="{ 'max-sm:pb-6': daybreak?.length }">
+  <div class="flex min-w-0 items-center gap-3 @max-md/table:gap-1.5">
     <div
-      class="relative inline-flex shrink-0 items-center justify-center rounded-lg font-extrabold"
+      class="relative inline-flex shrink-0 items-center justify-center rounded-lg font-extrabold @max-md/table:size-6"
       :class="[avatarSizeClass, avatarToneClass]"
     >
       {{ initial }}
@@ -101,8 +103,8 @@ const avatarToneClass = computed(() => {
         </span>
         <ZPopover
           v-if="daybreak?.length"
-          class="-mx-1 -my-1 shrink-0 max-sm:absolute! max-sm:bottom-0 max-sm:left-0 max-sm:mx-0 max-sm:w-9 max-sm:justify-center"
-          trigger="hover-click"
+          class="-mx-1 -my-1 shrink-0"
+          :trigger="canHover ? 'hover-click' : 'click'"
           role="tooltip"
           placement="top"
           :hover-delay="240"
