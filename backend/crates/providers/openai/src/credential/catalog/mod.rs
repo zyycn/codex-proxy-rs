@@ -1,6 +1,7 @@
 //! OpenAI 账号模型目录的聚合、缓存与调度资格
 
 mod cookies;
+mod daybreak;
 mod refresh;
 
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
@@ -10,6 +11,7 @@ use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
 use futures::{StreamExt, stream};
+use gateway_admin::model::accounts::AccountDaybreakModels;
 use gateway_core::account::AccountCatalogObservation;
 use gateway_core::account::{
     CredentialRevision, CredentialState, OpaqueProviderData, ProviderAccount, ProviderAccountId,
@@ -128,6 +130,7 @@ impl CodexAccountCatalog {
 }
 
 pub(super) struct CatalogContent {
+    daybreak: AccountDaybreakModels,
     generation_protocol: &'static str,
     models: Vec<CodexCatalogModel>,
     ids: Vec<String>,
@@ -144,6 +147,7 @@ impl CatalogContent {
     fn new(snapshot: CodexModelCatalogSnapshot) -> Self {
         use sha2::Digest;
         Self {
+            daybreak: snapshot.daybreak,
             generation_protocol: snapshot.generation_protocol,
             digest: sha2::Sha256::digest(&snapshot.document).into(),
             ids: model_ids(&snapshot.models),
@@ -460,24 +464,29 @@ impl CodexCredentialCatalogService {
                     account.id(),
                     position,
                 );
+                let daybreak = &entry.content.daybreak;
                 let slot = selected
                     .entry(model.request_model())
-                    .or_insert((order, model));
+                    .or_insert_with(|| (order, model, daybreak, BTreeSet::new()));
                 if order < slot.0 {
-                    *slot = (order, model);
+                    (slot.0, slot.1, slot.2) = (order, model, daybreak);
                 }
+                slot.3.extend(daybreak.iter().filter_map(|(tier, ids)| {
+                    ids.contains(model.request_model().as_str())
+                        .then_some(*tier)
+                }));
             }
         }
         if !available {
             return Err(CodexCredentialCatalogError::NoEligibleCredential);
         }
         let mut models: Vec<_> = selected.into_values().collect();
-        models.sort_unstable_by_key(|(order, _)| *order);
-        Ok(models
+        models.sort_unstable_by_key(|(order, ..)| *order);
+        models
             .into_iter()
-            .map(|(_, model)| {
+            .map(|(_, model, source, tiers)| {
                 let id = model.request_model().as_str();
-                ProviderModelDescriptor {
+                Ok(ProviderModelDescriptor {
                     model: model.request_model().clone(),
                     content: if protocol == gateway_protocol::anthropic::ANTHROPIC_PROTOCOL {
                         ProviderModelContent::Adapted(ModelPresentation::new(
@@ -485,7 +494,9 @@ impl CodexCredentialCatalogService {
                             None,
                         ))
                     } else if model.document().protocol() == "codex" {
-                        ProviderModelContent::Native(model.document().clone())
+                        ProviderModelContent::Native(daybreak::client_document(
+                            model, source, &tiers,
+                        )?)
                     } else {
                         ProviderModelContent::Adapted(
                             ModelPresentation::new(Some(id.to_owned()), None)
@@ -493,9 +504,9 @@ impl CodexCredentialCatalogService {
                                 .with_hidden(is_specialized_api_model(id)),
                         )
                     },
-                }
+                })
             })
-            .collect())
+            .collect()
     }
 
     #[must_use]

@@ -33,6 +33,7 @@ use gateway_core::provider_ports::{
     ProviderStoreError,
 };
 use gateway_core::routing::{ProviderKind, UpstreamModelId};
+use gateway_protocol::request::Daybreak;
 use secrecy::ExposeSecret;
 use thiserror::Error;
 use url::Url;
@@ -112,7 +113,16 @@ pub(crate) struct SelectCodexProviderEndpointCredential<'a> {
     pub model: CodexSelectionModel<'a>,
 }
 
+pub(crate) struct GenerationConstraints<'a> {
+    pub cyber_policy_session_key: Option<&'a ProviderSessionAffinityKey>,
+    pub session_affinity: Option<&'a CodexSessionAffinity>,
+    pub requires_websocket: bool,
+    pub guardian: bool,
+    pub daybreak: Option<Daybreak>,
+}
+
 struct CredentialSelectionInput<'a> {
+    daybreak: Option<Daybreak>,
     native_protocol: NativeProtocol,
     managed_upstream: bool,
     requires_websocket: bool,
@@ -482,6 +492,7 @@ impl CodexCredentialSelector {
         request: &SelectCodexCredential<'_>,
     ) -> Result<CodexCredentialLease, CredentialSelectionError> {
         let input = CredentialSelectionInput {
+            daybreak: None,
             managed_upstream: false,
             native_protocol: NativeProtocol::for_source(request.protocol),
             requires_websocket: false,
@@ -534,27 +545,25 @@ impl CodexCredentialSelector {
         (quota, signal.concurrency_limit)
     }
 
-    pub(crate) async fn select_with_cyber_policy(
+    pub(crate) async fn select_generation(
         &self,
         request: &SelectCodexCredential<'_>,
-        cyber_policy_session_key: Option<&ProviderSessionAffinityKey>,
-        session_affinity_observation: Option<&CodexSessionAffinity>,
-        requires_websocket: bool,
-        guardian: bool,
+        constraints: GenerationConstraints<'_>,
     ) -> Result<CodexCredentialLease, CredentialSelectionError> {
         let input = CredentialSelectionInput {
+            daybreak: constraints.daybreak,
             managed_upstream: true,
             native_protocol: NativeProtocol::for_source(request.protocol),
-            requires_websocket,
+            requires_websocket: constraints.requires_websocket,
             request_url: request.request_url,
             attempt: request.attempt,
             session_affinity_key: request.session_affinity_key,
-            session_affinity_observation,
-            guardian,
+            session_affinity_observation: constraints.session_affinity,
+            guardian: constraints.guardian,
         };
         self.select_inner(
             &input,
-            cyber_policy_session_key,
+            constraints.cyber_policy_session_key,
             CodexSelectionModel::Requested(request.upstream_model),
         )
         .await
@@ -618,6 +627,7 @@ impl CodexCredentialSelector {
         request: &SelectCodexProviderEndpointCredential<'_>,
     ) -> Result<CodexCredentialLease, CredentialSelectionError> {
         let input = CredentialSelectionInput {
+            daybreak: None,
             native_protocol: NativeProtocol::Fixed(ApiKeyProtocol::Responses),
             managed_upstream: false,
             requires_websocket: false,
@@ -970,6 +980,7 @@ impl CodexCredentialSelector {
                         client_key: request.attempt.client_api_key_ref().clone(),
                         scope: Arc::clone(scope),
                         model: model.to_owned(),
+                        daybreak: request.daybreak,
                         native_protocol: request.native_protocol,
                         policy: request.attempt.account_selection_policy(),
                         requires_websocket: request.requires_websocket,
@@ -1116,16 +1127,27 @@ impl CodexCredentialSelector {
                 }) {
                     continue;
                 }
+                // 白名单只能放行目录外模型，不能授予 Daybreak 或借用其他账号的档位
+                if let Some(tier) = request.daybreak
+                    && (adapter.is_some()
+                        || !catalog_snapshot.as_ref().zip(model.model()).is_some_and(
+                            |(snapshot, id)| snapshot.supports_daybreak(&account, id, tier),
+                        ))
+                {
+                    catalog_rejected += 1;
+                    continue;
+                }
                 // 受管适配器拥有其上游模型合同，不套用原生目录与拒绝反馈
                 if adapter.is_none() {
-                    if catalog
-                        .as_ref()
-                        .is_some_and(|(snapshot, model, scope, now)| {
-                            snapshot.excludes(&account, model, *now)
-                                && scope.directory().account(account.id()).is_none_or(|a| {
-                                    a.model_access().mode() != AccountModelAccessMode::Allowlist
-                                })
-                        })
+                    if request.daybreak.is_none()
+                        && catalog
+                            .as_ref()
+                            .is_some_and(|(snapshot, model, scope, now)| {
+                                snapshot.excludes(&account, model, *now)
+                                    && scope.directory().account(account.id()).is_none_or(|a| {
+                                        a.model_access().mode() != AccountModelAccessMode::Allowlist
+                                    })
+                            })
                     {
                         catalog_rejected += 1;
                         continue;
