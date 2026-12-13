@@ -21,7 +21,20 @@ pub(crate) fn validate(body: &Map<String, Value>) -> Result<(), ProviderError> {
     Ok(())
 }
 
-pub(crate) fn prepare(body: &mut Map<String, Value>) {
+pub(crate) fn prepare(body: &mut Map<String, Value>, reasoning_effort_override: Option<&Value>) {
+    // 订阅共享拒绝 configuration_update，只接受请求级推理强度
+    if let Some(Value::Array(input)) = body.get_mut("input") {
+        input.retain(|item| {
+            item.get("type").and_then(Value::as_str) != Some("configuration_update")
+        });
+    }
+    if let Some(effort) = reasoning_effort_override {
+        let reasoning = body.entry("reasoning").or_insert(Value::Null);
+        if reasoning.is_null() || reasoning.is_object() {
+            reasoning["effort"] = effort.clone();
+        }
+    }
+
     // 只收敛已知不支持的生成参数，工具等语义由上游明确接受或拒绝
     for key in [
         "background",

@@ -634,6 +634,9 @@ WS 握手的轮次元数据头只随首次请求转发，后续帧在正文中�
 
 顶层和 `input` 中每条 `configuration_update` 的 `reasoning.effort` 显式为 `"none"` 时，仅当所选账号的上游模型目录列出 `low` 且未列出 `none` 时，网关才将该值改为 `"low"`。其他情况保留原值
 
+选中 [SIWC](#sign-in-with-chatgpt-siwc) 账号时，网关将最后一条 `configuration_update` 指定的推理强度写入顶层 `reasoning.effort`，并从 `input` 移除所有这类更新，保留其他消息、工具历史和推理参数。
+在原 WebSocket 连接上用 `previous_response_id` 续接时，未发送新更新则沿用上一响应的更新值，发送空更新则恢复请求顶层档位
+
 发往 Codex/OAuth 的 Responses 请求另按下表处理；API Key 上游保留这些字段。规则只匹配表中列出的位置
 
 | 请求字段 | Codex/OAuth 出站行为 |
@@ -3582,7 +3585,7 @@ Antigravity 的展示名取自请求时已观测到的 Google 套餐描述，快
 
 OpenAI 推理强度 `reasoningEffort` 优先取 `input` 中最后一条 `type: "configuration_update"` 项的 `reasoning.effort`，
 原生续接未再次更新时沿用已关联响应的配置，否则取请求顶层 `reasoning.effort`。
-该字段是请求观测，不改写上游请求；网关未持有的续接历史无法用于推断档位
+网关未持有的续接历史无法用于推断档位
 
 管理端和 Key 用量日志优先展示 Codex 主线程的 `reasoningPreset`，子代理和无预设的请求展示 `reasoningEffort`。
 预设取自 `x-codex-turn-metadata` 的 `reasoning_effort`，识别 `ultra` 和 `persistent`，WebSocket 优先取当前帧。

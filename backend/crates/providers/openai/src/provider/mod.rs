@@ -583,7 +583,9 @@ impl Provider for CodexProvider {
             .provider_session_state(PROVIDER_NAME)
             .filter(|state| state.extension_owner().is_none())
             .and_then(|_| decode_openai_session_state(request))
-            .and_then(|state| state.reasoning_effort_override);
+            .and_then(|state| state.reasoning_effort_override)
+            .as_ref()
+            .and_then(gateway_protocol::openai::codex::reasoning_effort_text);
         let previous_response_id = encoded.previous_response_id();
         let continuation = ContinuationRequestObservation {
             affinity_hash: derive_codex_session_affinity(&encoded, client_api_key_id)
@@ -1249,6 +1251,23 @@ impl CodexProvider {
         } else {
             selected_transport(&upstream_request, guardian_role)
         };
+        // SIWC 出站会移除配置更新，原生续接仍需保存本轮生效的覆盖值
+        let reasoning_effort_override = gateway_protocol::openai::codex::reasoning_effort_override(
+            upstream_request.body(),
+            previous_session
+                .as_ref()
+                .and_then(|state| state.reasoning_effort_override.as_ref()),
+        )
+        .cloned();
+        crate::compat::normalize_responses_options(upstream_request.body_mut(), siwc);
+        if siwc {
+            crate::transport::siwc::prepare(
+                upstream_request.body_mut(),
+                reasoning_effort_override.as_ref(),
+            );
+            // SIWC 不发送业务头，不能用这些头拒绝握手或拆分同一上游连接
+            middleware_headers.clear();
+        }
         if context.account_eligibility()
             == gateway_core::account::AccountEligibilityPolicy::FreezeRecovery
             && let Some(effort) = lease.lowest_reasoning_effort(&upstream_model)
@@ -1257,12 +1276,6 @@ impl CodexProvider {
                 "reasoning".to_owned(),
                 serde_json::json!({"effort": effort}),
             );
-        }
-        crate::compat::normalize_responses_options(upstream_request.body_mut(), siwc);
-        if siwc {
-            crate::transport::siwc::prepare(upstream_request.body_mut());
-            // SIWC 不发送业务头，不能用这些头拒绝握手或拆分同一上游连接
-            middleware_headers.clear();
         }
         let requirement = transport_requirement(&upstream_request);
         // SIWC 不持久化响应，只有连接池能证明原连接仍持有该响应
@@ -1336,13 +1349,7 @@ impl CodexProvider {
                 )
                 .then_some(lease.account().revision().get()),
                 conversation_id: upstream_request.local_conversation_id.clone(),
-                reasoning_effort_override: upstream_request
-                    .semantics(
-                        previous_session
-                            .as_ref()
-                            .and_then(|state| state.reasoning_effort_override.as_deref()),
-                    )
-                    .reasoning_effort_override,
+                reasoning_effort_override,
                 response_store,
                 oversized_http: false,
                 continuation_scope: None,
