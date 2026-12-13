@@ -409,6 +409,7 @@
       "testFailed": "(test failed)",
       "notTested": "(not tested)",
       "outboundTunnel": "Outbound tunnel",
+      "boundAccounts": "{count} linked account | {count} linked accounts",
       "testExit": "Test egress",
       "selectToTest": "Select an egress route to test",
       "disabledUsesDefault": "Proxy disabled; the test uses the deployment default",

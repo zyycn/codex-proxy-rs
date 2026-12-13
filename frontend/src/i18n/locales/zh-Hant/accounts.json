@@ -409,6 +409,7 @@
       "testFailed": "（測試失敗）",
       "notTested": "（未測試）",
       "outboundTunnel": "出站隧道",
+      "boundAccounts": "已綁 {count} 個賬號",
       "testExit": "測試出口",
       "selectToTest": "選擇出口後可測試連線",
       "disabledUsesDefault": "代理已停用，將測試部署預設出口",

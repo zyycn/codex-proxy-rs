@@ -3,7 +3,7 @@ import type { ProxyTargetTestRow, TargetTestProxy } from '../composables/useProx
 import { ZTag } from '@codex-proxy/ui'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { countryName, proxyExitLocation } from '../utils/location'
+import { countryName, proxyExitLocation } from '@/utils/proxyLocation'
 
 const props = defineProps<{ proxy: TargetTestProxy, row?: ProxyTargetTestRow, batchRunning: boolean }>()
 const { t } = useI18n({ useScope: 'global' })

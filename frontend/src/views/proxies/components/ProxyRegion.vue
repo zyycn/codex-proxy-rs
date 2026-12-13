@@ -4,7 +4,7 @@ import type { OutboundProxyRecord } from '@/api'
 import { Globe } from '@lucide/vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { countryFlagUrl, countryName, proxyExitLocation } from '../utils/location'
+import { countryFlagUrl, countryName, proxyExitLocation } from '@/utils/proxyLocation'
 
 const props = defineProps<{ proxy: OutboundProxyRecord }>()
 

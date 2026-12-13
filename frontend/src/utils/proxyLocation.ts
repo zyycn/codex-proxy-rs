@@ -1,5 +1,5 @@
 import type { OutboundProxyRecord } from '@/api'
-import { numberLocale } from '@/utils/format'
+import { numberLocale } from './format'
 
 const flags = import.meta.glob<string>('/node_modules/circle-flags/flags/??.svg', { eager: true, import: 'default', query: '?url&no-inline' })
 

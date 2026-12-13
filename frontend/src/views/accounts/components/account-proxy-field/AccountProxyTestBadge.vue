@@ -17,7 +17,7 @@ const { t } = useI18n({ useScope: 'global' })
         <Wifi class="size-3.5" aria-hidden="true" />
         {{ result.latencyMs }} ms
       </span>
-      <ZButton v-else type="success" variant="link" size="small" class="gap-1! px-0! no-underline! tabular-nums" :aria-label="t('accounts.proxy.connected', { latencyMs: result.latencyMs })" :aria-expanded="open" :aria-controls="open ? id : undefined">
+      <ZButton v-else type="success" variant="link" size="small" class="gap-1! px-0! no-underline! tabular-nums @max-xs:h-5!" :aria-label="t('accounts.proxy.connected', { latencyMs: result.latencyMs })" :aria-expanded="open" :aria-controls="open ? id : undefined">
         <template #icon>
           <Wifi class="size-3.5" aria-hidden="true" />
         </template>
