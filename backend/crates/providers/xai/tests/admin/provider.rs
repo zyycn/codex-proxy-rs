@@ -36,7 +36,9 @@ async fn account_unavailable_clears_real_selector_cooldowns_only_for_deleted_acc
         ports.account_feedback(),
         Arc::new(crate::support::TestSessionAffinity::default()),
     );
-    let bundle = provider_xai::initialize(ports).await.unwrap();
+    let bundle = provider_xai::initialize(ports, Default::default())
+        .await
+        .unwrap();
     let models = ["grok-4.5", "grok-4.6"].map(|id| UpstreamModelId::new(id).unwrap());
     for suffix in ["deleted-cooldown", "retained-cooldown"] {
         let input = create_input(suffix, &format!("subject-{suffix}"));
@@ -96,7 +98,7 @@ async fn account_unavailable_clears_real_selector_cooldowns_only_for_deleted_acc
 
 #[tokio::test]
 async fn xai_bundle_exposes_core_admin_and_drains_worker_contributions_once() {
-    let mut bundle = provider_xai::initialize(provider_ports())
+    let mut bundle = provider_xai::initialize(provider_ports(), Default::default())
         .await
         .expect("xAI bundle");
 
@@ -119,7 +121,7 @@ async fn xai_bundle_exposes_core_admin_and_drains_worker_contributions_once() {
 
 #[tokio::test]
 async fn xai_quota_catalog_worker_treats_empty_account_pool_as_idle() {
-    let mut bundle = provider_xai::initialize(provider_ports())
+    let mut bundle = provider_xai::initialize(provider_ports(), Default::default())
         .await
         .expect("xAI bundle");
 
@@ -132,10 +134,10 @@ async fn xai_quota_catalog_worker_treats_empty_account_pool_as_idle() {
 async fn xai_quota_catalog_worker_preserves_store_failures() {
     let store = Arc::new(MemoryProviderAccountStore::default());
     store.fail_provider_listing();
-    let mut bundle = provider_xai::initialize(provider_ports_with(
-        store,
-        Arc::new(TestOAuthPending::default()),
-    ))
+    let mut bundle = provider_xai::initialize(
+        provider_ports_with(store, Arc::new(TestOAuthPending::default())),
+        Default::default(),
+    )
     .await
     .expect("xAI bundle");
 
@@ -172,10 +174,10 @@ async fn xai_quota_catalog_worker_retains_both_failure_stages_and_finishes_the_b
                     .unwrap();
             }
         }
-        let mut bundle = provider_xai::initialize(provider_ports_with(
-            store,
-            Arc::new(TestOAuthPending::default()),
-        ))
+        let mut bundle = provider_xai::initialize(
+            provider_ports_with(store, Arc::new(TestOAuthPending::default())),
+            Default::default(),
+        )
         .await
         .unwrap();
 
@@ -206,7 +208,7 @@ async fn xai_quota_catalog_worker_retains_both_failure_stages_and_finishes_the_b
 
 #[tokio::test]
 async fn xai_admin_provider_validates_known_billing_breakdown() {
-    let bundle = provider_xai::initialize(provider_ports())
+    let bundle = provider_xai::initialize(provider_ports(), Default::default())
         .await
         .expect("xAI bundle");
     let admin = bundle.admin.clone();
@@ -262,7 +264,7 @@ async fn xai_admin_provider_validates_known_billing_breakdown() {
 
 #[tokio::test]
 async fn xai_billing_reconstruction_does_not_infer_long_context_flag() {
-    let bundle = provider_xai::initialize(provider_ports())
+    let bundle = provider_xai::initialize(provider_ports(), Default::default())
         .await
         .expect("xAI bundle");
     let billing = bundle
@@ -290,10 +292,13 @@ async fn xai_billing_reconstruction_does_not_infer_long_context_flag() {
 #[tokio::test]
 async fn xai_admin_provider_restores_full_pending_envelope_and_binds_owner() {
     let pending = Arc::new(TestOAuthPending::default());
-    let bundle = provider_xai::initialize(provider_ports_with(
-        Arc::new(MemoryProviderAccountStore::default()),
-        Arc::clone(&pending),
-    ))
+    let bundle = provider_xai::initialize(
+        provider_ports_with(
+            Arc::new(MemoryProviderAccountStore::default()),
+            Arc::clone(&pending),
+        ),
+        Default::default(),
+    )
     .await
     .expect("xAI bundle");
     let owner = MutationContext {
@@ -386,11 +391,14 @@ async fn xai_admin_provider_projects_cached_quota_models_and_canonical_export() 
     record.outbound_proxy = Some(proxy.clone());
     let catalog_cache = Arc::new(TestCatalogCache::default());
     catalog_cache.seed("plan:standard", ["grok-4.5"]);
-    let bundle = provider_xai::initialize(provider_ports_with_catalog(
-        Arc::clone(&store),
-        Arc::new(TestOAuthPending::default()),
-        catalog_cache,
-    ))
+    let bundle = provider_xai::initialize(
+        provider_ports_with_catalog(
+            Arc::clone(&store),
+            Arc::new(TestOAuthPending::default()),
+            catalog_cache,
+        ),
+        Default::default(),
+    )
     .await
     .expect("xAI bundle");
     let admin = bundle.admin.clone();
@@ -540,10 +548,10 @@ async fn xai_admin_provider_rejects_unprepared_mutations_before_store_commit() {
     seed_input(&store, &input).await.expect("create account");
     let account = store.account(&input.account_id).expect("stored account");
     let record = account_record(&account);
-    let bundle = provider_xai::initialize(provider_ports_with(
-        store,
-        Arc::new(TestOAuthPending::default()),
-    ))
+    let bundle = provider_xai::initialize(
+        provider_ports_with(store, Arc::new(TestOAuthPending::default())),
+        Default::default(),
+    )
     .await
     .expect("xAI bundle");
     let admin = bundle.admin.clone();
@@ -576,7 +584,9 @@ async fn xai_admin_provider_rejects_unprepared_mutations_before_store_commit() {
 #[tokio::test]
 async fn client_profile_preview_and_dashboard_use_saved_configuration() {
     use provider_xai::profile::selection::{GrokClientProfileSelection, VersionMode};
-    let bundle = provider_xai::initialize(provider_ports()).await.unwrap();
+    let bundle = provider_xai::initialize(provider_ports(), Default::default())
+        .await
+        .unwrap();
     let admin = bundle.admin.clone();
     let options = admin.client_profile_options().unwrap();
     assert_eq!(
@@ -611,7 +621,9 @@ async fn client_profile_preview_and_dashboard_use_saved_configuration() {
 async fn usage_quote_reuses_native_priority_prices() {
     use gateway_admin::ports::provider::ProviderUsagePricingInput;
     use gateway_core::metering::Usage;
-    let bundle = provider_xai::initialize(provider_ports()).await.unwrap();
+    let bundle = provider_xai::initialize(provider_ports(), Default::default())
+        .await
+        .unwrap();
     let admin = bundle.admin.clone();
     let input = ProviderUsagePricingInput {
         upstream_model_id: "grok-4.5".into(),

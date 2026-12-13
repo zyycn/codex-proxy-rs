@@ -11,6 +11,7 @@ use futures::FutureExt;
 use crate::concurrency::{CapacityWait, ConcurrencyQueuePolicy, QueueRejection};
 use crate::identity::ProviderKind;
 
+use super::duty::ShiftUsage;
 use super::{
     AccountConcurrency, AccountStatus, ProviderAccount, ProviderAccountId, QuotaResetConfig,
     SmartSchedulingConfig,
@@ -261,7 +262,7 @@ pub struct AccountRuntimeSignals {
     pub recent_requests: u64,
     pub last_started_at: Option<SystemTime>,
     pub quota_reset_at: Option<SystemTime>,
-    pub weekly_used_percent: Option<u8>,
+    pub shift_usage: Option<ShiftUsage>,
     pub quota_reset_windows: Option<Arc<[AccountQuotaResetWindow]>>,
     /// Provider 归一化的剩余额度基点：0 耗尽，10_000 全部可用
     pub quota_remaining_rank: Option<u64>,
@@ -550,7 +551,7 @@ impl AccountRuntimeSignals {
     pub fn with_provider_quota(mut self, quota: Option<AccountQuotaSignals>) -> Self {
         if let Some(quota) = quota {
             self.quota_reset_at = quota.reset_at;
-            self.weekly_used_percent = quota.weekly_used_percent();
+            self.shift_usage = quota.shift_usage();
             self.quota_reset_windows = quota.reset_windows;
             self.quota_remaining_rank = quota.remaining_rank;
         }
@@ -587,7 +588,7 @@ pub struct AccountQuotaResetWindow {
 /// Provider 从私有 quota JSON 投影出的中立调度事实
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountQuotaSignals {
-    weekly_used_percent: Option<u8>,
+    shift_usage: Option<ShiftUsage>,
     reset_windows: Option<Arc<[AccountQuotaResetWindow]>>,
     reset_at: Option<SystemTime>,
     remaining_rank: Option<u64>,
@@ -600,19 +601,19 @@ impl AccountQuotaSignals {
         Self {
             reset_at,
             remaining_rank,
-            weekly_used_percent: None,
+            shift_usage: None,
             reset_windows: None,
         }
     }
 
     #[must_use]
-    pub const fn weekly_used_percent(&self) -> Option<u8> {
-        self.weekly_used_percent
+    pub const fn shift_usage(&self) -> Option<ShiftUsage> {
+        self.shift_usage
     }
 
     #[must_use]
-    pub const fn with_weekly_used_percent(mut self, percent: Option<u8>) -> Self {
-        self.weekly_used_percent = percent;
+    pub const fn with_shift_usage(mut self, usage: Option<ShiftUsage>) -> Self {
+        self.shift_usage = usage;
         self
     }
 
@@ -752,7 +753,7 @@ impl AccountSelectionContext {
                 id,
                 directory.account(id)?,
                 self.now,
-                candidate.signals.weekly_used_percent,
+                candidate.signals.shift_usage,
             )
             .filter(|duty| *duty != super::duty::ScheduleDuty::OnDuty)
             .map(|_| schedules.policy.off_shift_session)

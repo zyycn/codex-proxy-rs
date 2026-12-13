@@ -1325,6 +1325,7 @@ fn provider_and_quota_with_runtime_ports(
         base_url.clone(),
         cooldowns.clone(),
         policy,
+        Default::default(),
     ));
     let account_feedback = Arc::new(AccountFeedbackStats::default());
     let selector = Arc::new(CodexCredentialSelector::new(
@@ -3954,7 +3955,7 @@ async fn capacity_selection_error_preserves_classification_and_retry_after() {
                     recent_requests: 0,
                     last_started_at: None,
                     quota_reset_at: None,
-                    weekly_used_percent: None,
+                    shift_usage: None,
                     quota_reset_windows: None,
                     quota_remaining_rank: None,
                     cooldown: None,

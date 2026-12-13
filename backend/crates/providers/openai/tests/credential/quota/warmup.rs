@@ -240,6 +240,7 @@ async fn warmup_uses_global_profile_account_identity_and_lowest_reasoning_effort
         server.uri(),
         Arc::new(crate::support::MemoryCooldownPort::new()),
         policy.clone(),
+        Default::default(),
     );
 
     let summary = service.execute_warmup("test-model").await.expect("warmup");

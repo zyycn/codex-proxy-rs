@@ -83,7 +83,10 @@ pub use transport::{
 };
 
 /// 构造 xAI 数据面、管理面准备器与 Provider-owned 后台任务
-pub async fn initialize(ports: ProviderStorePorts) -> Result<ProviderBundle, XaiInitializeError> {
+pub async fn initialize(
+    ports: ProviderStorePorts,
+    timezone: gateway_core::time::DeploymentTimeZone,
+) -> Result<ProviderBundle, XaiInitializeError> {
     let profile = XaiWireProfileState::new(XaiWireProfile::default());
     let oauth_config = GrokOAuthConfig::official().map_err(XaiInitializeError::Config)?;
     let cli_release = Arc::new(GrokCliReleaseService::new(
@@ -134,6 +137,7 @@ pub async fn initialize(ports: ProviderStorePorts) -> Result<ProviderBundle, Xai
         billing_transport,
         profile.clone(),
         Arc::clone(&runtime_policy),
+        timezone,
     ));
     let selector: Arc<dyn GrokSessionSelector> = Arc::new(GrokAccountSessionSelector::new(
         provider_kind.clone(),

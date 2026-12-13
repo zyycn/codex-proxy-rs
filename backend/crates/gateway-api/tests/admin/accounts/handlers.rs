@@ -502,7 +502,7 @@ async fn account_quota_refresh_time_uses_server_clock_and_deployment_timezone() 
             ),
         ] {
             *fixture.provider_quota.lock().unwrap() = Some(ProviderQuota {
-                weekly_used_percent: None,
+                shift_usage: None,
                 paused_windows: Vec::new(),
                 upstream: None,
                 plan_type: None,

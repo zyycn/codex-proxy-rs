@@ -2286,7 +2286,7 @@ async fn accounts_list_should_degrade_quota_failure_to_empty_window_without_drop
     let events = events();
     let openai = FakeProviderAdmin::new("openai", events.clone());
     openai.set_quota(ProviderQuota {
-        weekly_used_percent: None,
+        shift_usage: None,
         paused_windows: Vec::new(),
         upstream: None,
         credits: None,
@@ -3249,7 +3249,7 @@ async fn accounts_list_should_attach_local_usage_to_quota_windows() {
     let provider = FakeProviderAdmin::new("openai", events());
     let reset_at = Utc::now() + TimeDelta::hours(1);
     provider.set_quota(ProviderQuota {
-        weekly_used_percent: None,
+        shift_usage: None,
         paused_windows: Vec::new(),
         upstream: None,
         credits: None,
@@ -3416,7 +3416,7 @@ async fn account_windows_attach_only_the_usage_allowed_by_the_provider() {
     let provider = FakeProviderAdmin::new("openai", events());
     let reset_at = Utc::now() + TimeDelta::days(7);
     let mut quota = ProviderQuota {
-        weekly_used_percent: None,
+        shift_usage: None,
         paused_windows: Vec::new(),
         upstream: None,
         credits: None,
@@ -3730,7 +3730,7 @@ pub(super) fn document() -> ProviderDocument {
 
 fn empty_quota() -> ProviderQuota {
     ProviderQuota {
-        weekly_used_percent: None,
+        shift_usage: None,
         paused_windows: Vec::new(),
         upstream: None,
         credits: None,

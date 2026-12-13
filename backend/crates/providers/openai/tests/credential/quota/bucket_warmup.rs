@@ -505,8 +505,9 @@ async fn reset_credit_consume_skips_warmup_when_new_cycle_already_has_usage() {
         quota
             .scheduling_signals(&account)
             .unwrap()
-            .weekly_used_percent(),
-        Some(80)
+            .shift_usage()
+            .map(|usage| usage.used_percent),
+        Some(0)
     );
     assert_eq!(
         quota
@@ -520,7 +521,8 @@ async fn reset_credit_consume_skips_warmup_when_new_cycle_already_has_usage() {
         quota
             .scheduling_signals(&account)
             .unwrap()
-            .weekly_used_percent(),
+            .shift_usage()
+            .map(|usage| usage.used_percent),
         Some(1)
     );
 }

@@ -10,7 +10,7 @@ use gateway_core::account::{
     AccountStateChange, CredentialCasOutcome, CredentialCasUpdate, CredentialRevision,
     CredentialState, LoadedCredential, NewProviderAccount, OpaqueProviderData, PlaintextCredential,
     ProviderAccount, ProviderAccountId, ProviderAccountStore, ProviderAccountUpdate,
-    QuotaAccessChange, QuotaObservation, QuotaState, QuotaWriteOutcome,
+    QuotaAccessChange, QuotaMergeBase, QuotaObservation, QuotaState, QuotaWriteOutcome,
 };
 use gateway_core::error::StoreErrorKind;
 use gateway_core::routing::ProviderKind;
@@ -573,11 +573,11 @@ impl GrokCredentialRepository {
         document: serde_json::Map<String, Value>,
         observed_at: SystemTime,
         state: QuotaState,
-    ) -> Result<(), GrokCredentialRepositoryError> {
-        let outcome = self
-            .store
+        base: QuotaMergeBase,
+    ) -> Result<QuotaWriteOutcome, GrokCredentialRepositoryError> {
+        self.store
             .compare_and_swap_quota(QuotaObservation {
-                merge_base: None,
+                merge_base: Some(base),
                 quota_pause: None,
                 expected_connection: None,
                 plan_type: None,
@@ -588,13 +588,7 @@ impl GrokCredentialRepository {
                 state,
             })
             .await
-            .map_err(map_store_error)?;
-        match outcome {
-            QuotaWriteOutcome::Updated => Ok(()),
-            QuotaWriteOutcome::Conflict => {
-                Err(GrokCredentialRepositoryError::StaleCredentialRevision(None))
-            }
-        }
+            .map_err(map_store_error)
     }
 
     pub(crate) async fn update_quota_access(

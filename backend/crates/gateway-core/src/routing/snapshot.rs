@@ -903,13 +903,13 @@ impl RuntimeSnapshot {
         &self,
         id: &ProviderAccountId,
         now: std::time::SystemTime,
-        weekly_used_percent: Option<u8>,
+        shift_usage: Option<crate::account::duty::ShiftUsage>,
     ) -> Option<crate::account::duty::ScheduleDuty> {
         self.account_directory.schedules.duty(
             id,
             self.account_directory.account(id)?,
             now,
-            weekly_used_percent,
+            shift_usage,
         )
     }
 

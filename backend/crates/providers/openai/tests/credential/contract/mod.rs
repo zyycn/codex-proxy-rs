@@ -358,6 +358,7 @@ fn selector_with_runtime(
         OFFICIAL_CODEX_BASE_URL.to_owned(),
         cooldowns.clone(),
         crate::support::runtime_policy(),
+        Default::default(),
     ));
     CodexCredentialSelector::new(
         ProviderKind::new("openai").expect("provider"),

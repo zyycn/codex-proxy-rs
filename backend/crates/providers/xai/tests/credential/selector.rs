@@ -142,7 +142,7 @@ impl SelectorFixture {
                     recent_requests: 0,
                     last_started_at: None,
                     quota_reset_at: None,
-                    weekly_used_percent: None,
+                    shift_usage: None,
                     quota_reset_windows: None,
                     quota_remaining_rank: None,
                     cooldown: None,

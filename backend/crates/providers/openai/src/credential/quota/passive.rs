@@ -40,7 +40,7 @@ impl CodexCredentialQuotaService {
             };
             // 每条事实按采集时间过滤，后来的具名桶事件不能替旧的通用额度续期
             // 冲突重读也重新筛选，流结束和落库重试都不产生新的上游观测
-            let fresh: Vec<_> = observations
+            let mut fresh: Vec<_> = observations
                 .iter()
                 .filter(|observation| {
                     merge_base
@@ -48,13 +48,11 @@ impl CodexCredentialQuotaService {
                         .is_none_or(|at| observation.observed_at > at)
                 })
                 .collect();
-            let Some(observed_at) = fresh
-                .iter()
-                .map(|observation| observation.observed_at)
-                .max()
-            else {
+            fresh.sort_by_key(|observation| observation.observed_at);
+            let Some(latest) = fresh.last() else {
                 return Ok(false);
             };
+            let observed_at = latest.observed_at;
             let has_quota_facts = fresh.iter().any(|observation| {
                 observation
                     .rate_limits
@@ -68,11 +66,16 @@ impl CodexCredentialQuotaService {
                     !plan.trim().is_empty() && !plan.trim().eq_ignore_ascii_case("unknown")
                 })
             });
-            let previous = if account.quota_settings().is_empty() {
-                None
-            } else {
-                existing.as_ref().and_then(quota_snapshot_from_observation)
-            };
+            let previous = existing
+                .as_ref()
+                .filter(|obs| {
+                    !account.quota_settings().is_empty()
+                        || !obs
+                            .quota
+                            .expose_to_provider()
+                            .contains_key(WEEKLY_PROGRESS_FIELD)
+                })
+                .and_then(quota_snapshot_from_observation);
             let existing_state = existing.as_ref().map(|observation| observation.state);
             let existing = existing
                 .map(|observation| observation.quota.into_inner())
@@ -82,21 +85,35 @@ impl CodexCredentialQuotaService {
                 return Ok(false);
             }
             let prior = existing_state.unwrap_or_else(|| account.quota());
-            let (mut quota, updated_default) = merge_passive_quota(
-                existing,
-                fresh.iter().map(|observation| {
-                    (
-                        &observation.rate_limits,
-                        request_used_quota.then_some(observation.observed_at),
-                    )
-                }),
-            );
-            let mut snapshot = parse_account_quota_snapshot(
-                account.id().clone(),
-                account.revision(),
-                observed_at,
-                &Value::Object(quota.clone()),
-            )?;
+            // 同一条流可能跨越午夜，逐条按采集时间记账，只把最终快照写回一次
+            let mut quota = existing;
+            let mut updated_default = false;
+            let mut snapshot = None;
+            for (index, observation) in fresh.iter().enumerate() {
+                let updated;
+                (quota, updated) = merge_passive_quota(
+                    quota,
+                    &observation.rate_limits,
+                    request_used_quota.then_some(observation.observed_at),
+                );
+                if !updated && index + 1 != fresh.len() {
+                    continue;
+                }
+                let mut current = parse_account_quota_snapshot(
+                    account.id().clone(),
+                    account.revision(),
+                    observation.observed_at,
+                    &Value::Object(quota.clone()),
+                )?;
+                if updated {
+                    updated_default = true;
+                    current.record_weekly_usage(previous.as_ref(), self.timezone, &mut quota);
+                }
+                snapshot = Some(current);
+            }
+            let Some(mut snapshot) = snapshot else {
+                return Ok(false);
+            };
             snapshot.retain_limit_evidence(account.quota_settings(), previous.as_ref(), &mut quota);
             let credit_access = prior.evidence() == Some(QuotaEvidence::CreditsAvailable);
             let fresh_credits = fresh
@@ -171,65 +188,63 @@ pub(crate) fn observed_quota_window(
     key: &str,
 ) -> Option<CodexQuotaWindow> {
     // 只解释本次响应，不借用当前快照补全旧观测或把具名桶镜像当作账号额度
-    let (quota, _) = merge_passive_quota(Map::new(), std::iter::once((parsed, None)));
+    let (quota, _) = merge_passive_quota(Map::new(), parsed, None);
     snapshot::quota_windows(&quota)
         .ok()?
         .into_iter()
         .find(|window| window.key() == key)
 }
 
-fn merge_passive_quota<'a>(
+fn merge_passive_quota(
     mut quota: Map<String, Value>,
-    observations: impl IntoIterator<Item = (&'a ParsedRateLimits, Option<SystemTime>)>,
+    rate_limits: &ParsedRateLimits,
+    used_at: Option<SystemTime>,
 ) -> (Map<String, Value>, bool) {
     let mut updated_default = false;
     let mut snapshots = RateLimitSnapshotsByLimitId::take_from_document(&mut quota);
-    for (rate_limits, used_at) in observations {
-        let default_is_named_alias = default_limit_is_named_alias(rate_limits);
-        let mut resolved_limit_ids = BTreeMap::new();
-        for (wire_limit_id, details) in &rate_limits.limits {
-            // HTTP 与 WebSocket 都可能把活动具名桶镜像为默认 `codex` 窗口
-            // 同一 wire 观察里存在相同具名事实时丢弃镜像，不触碰 core 桶
-            if wire_limit_id == DEFAULT_CODEX_LIMIT_ID && default_is_named_alias {
-                continue;
-            }
-            let Some(limit_id) = snapshots.resolve_limit_id(details) else {
-                continue;
-            };
-            let Some(rate_limit) = passive_rate_limit_snapshot(details) else {
-                continue;
-            };
-            updated_default |= limit_id == DEFAULT_CODEX_LIMIT_ID;
-            snapshots.upsert(&limit_id, details, rate_limit);
-            resolved_limit_ids.insert(wire_limit_id.as_str(), limit_id);
+    let default_is_named_alias = default_limit_is_named_alias(rate_limits);
+    let mut resolved_limit_ids = BTreeMap::new();
+    for (wire_limit_id, details) in &rate_limits.limits {
+        // HTTP 与 WebSocket 都可能把活动具名桶镜像为默认 `codex` 窗口
+        // 同一 wire 观察里存在相同具名事实时丢弃镜像，不触碰 core 桶
+        if wire_limit_id == DEFAULT_CODEX_LIMIT_ID && default_is_named_alias {
+            continue;
         }
-
-        let active_limit = rate_limits
-            .active_limit
-            .as_deref()
-            .and_then(|wire_limit_id| {
-                resolved_limit_ids.get(wire_limit_id).cloned().or_else(|| {
-                    (!rate_limits.limits.contains_key(wire_limit_id))
-                        .then(|| wire_limit_id.to_owned())
-                })
-            })
-            .or_else(|| resolved_limit_ids.get(DEFAULT_CODEX_LIMIT_ID).cloned());
-        if let Some(active_limit) = active_limit {
-            if let Some(used_at) = used_at {
-                let usage = quota
-                    .entry(super::BUCKET_USAGE_FIELD)
-                    .or_insert_with(|| serde_json::json!({}));
-                if let Some(usage) = usage.as_object_mut() {
-                    usage.insert(
-                        active_limit.clone(),
-                        serde_json::json!(chrono::DateTime::<chrono::Utc>::from(used_at)),
-                    );
-                }
-            }
-            quota.insert("active_limit".to_owned(), Value::String(active_limit));
-        }
-        merge_passive_metadata(&mut quota, rate_limits);
+        let Some(limit_id) = snapshots.resolve_limit_id(details) else {
+            continue;
+        };
+        let Some(rate_limit) = passive_rate_limit_snapshot(details) else {
+            continue;
+        };
+        updated_default |= limit_id == DEFAULT_CODEX_LIMIT_ID;
+        snapshots.upsert(&limit_id, details, rate_limit);
+        resolved_limit_ids.insert(wire_limit_id.as_str(), limit_id);
     }
+
+    let active_limit = rate_limits
+        .active_limit
+        .as_deref()
+        .and_then(|wire_limit_id| {
+            resolved_limit_ids.get(wire_limit_id).cloned().or_else(|| {
+                (!rate_limits.limits.contains_key(wire_limit_id)).then(|| wire_limit_id.to_owned())
+            })
+        })
+        .or_else(|| resolved_limit_ids.get(DEFAULT_CODEX_LIMIT_ID).cloned());
+    if let Some(active_limit) = active_limit {
+        if let Some(used_at) = used_at {
+            let usage = quota
+                .entry(super::BUCKET_USAGE_FIELD)
+                .or_insert_with(|| serde_json::json!({}));
+            if let Some(usage) = usage.as_object_mut() {
+                usage.insert(
+                    active_limit.clone(),
+                    serde_json::json!(chrono::DateTime::<chrono::Utc>::from(used_at)),
+                );
+            }
+        }
+        quota.insert("active_limit".to_owned(), Value::String(active_limit));
+    }
+    merge_passive_metadata(&mut quota, rate_limits);
     snapshots.write_to_document(&mut quota);
     (quota, updated_default)
 }

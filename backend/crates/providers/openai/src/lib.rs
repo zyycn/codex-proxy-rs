@@ -153,6 +153,7 @@ pub async fn initialize(
         config.base_url().to_owned(),
         ports.cooldowns(),
         Arc::clone(&runtime_policy),
+        config.timezone,
     ));
     let profile_statistics = Arc::new(CodexCredentialProfileService::new(
         repository.clone(),

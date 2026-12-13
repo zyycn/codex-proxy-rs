@@ -76,10 +76,10 @@ async fn fixture() -> (
     gateway_admin::ports::provider::ProviderBundle,
 ) {
     let store = MemoryProviderAccountStore::shared();
-    let bundle = provider_xai::initialize(provider_ports_with(
-        store.clone(),
-        Arc::new(TestOAuthPending::default()),
-    ))
+    let bundle = provider_xai::initialize(
+        provider_ports_with(store.clone(), Arc::new(TestOAuthPending::default())),
+        Default::default(),
+    )
     .await
     .unwrap();
     (store, bundle)

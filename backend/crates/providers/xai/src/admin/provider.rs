@@ -824,7 +824,7 @@ impl ProviderAdmin for XaiAdminProvider {
                 return Err(provider_error(ProviderAdminErrorKind::Unsupported));
             }
             return Ok(ProviderQuota {
-                weekly_used_percent: None,
+                shift_usage: None,
                 paused_windows: Vec::new(),
                 upstream: None,
                 plan_type: None,

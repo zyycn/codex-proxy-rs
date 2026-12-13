@@ -33,6 +33,7 @@ fn cookie_services(
         base_url.clone(),
         cooldowns.clone(),
         crate::support::runtime_policy(),
+        Default::default(),
     ));
     let feedback = Arc::new(AccountFeedbackStats::default());
     let selector = Arc::new(CodexCredentialSelector::new(

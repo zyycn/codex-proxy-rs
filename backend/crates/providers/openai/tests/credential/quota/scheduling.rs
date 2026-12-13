@@ -11,7 +11,10 @@ use gateway_core::account::{
     OpaqueProviderData, ProviderAccount, ProviderAccountStore as _, QuotaAccessState,
     QuotaEvidence, QuotaObservation, QuotaState, RotationStrategy,
 };
+use gateway_core::time::DeploymentTimeZone;
 use serde_json::{Value, json};
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::{MemoryAccountStore, create_account, quota_service};
 
@@ -55,7 +58,7 @@ async fn only_account_wide_weekly_quota_supplies_shift_threshold() {
     let now = SystemTime::now();
     let future = timestamp(now + Duration::from_secs(3600));
     for (id, seconds, reset, expected) in [
-        ("acct_weekly", 604_800, future, Some(79)),
+        ("acct_weekly", 604_800, future, Some(0)),
         ("acct_short", 18_000, future, None),
         ("acct_daily", 86_400, future, None),
         ("acct_monthly", 2_592_000, future, None),
@@ -78,58 +81,112 @@ async fn only_account_wide_weekly_quota_supplies_shift_threshold() {
             .await;
         let percent = service
             .scheduling_signals(&account)
-            .and_then(|signals| signals.weekly_used_percent());
+            .and_then(|signals| signals.shift_usage().map(|usage| usage.used_percent));
         assert_eq!(percent, expected, "{id}");
     }
 }
 
 #[tokio::test]
-async fn weekly_cutoff_waits_for_a_new_reading_without_ranking_an_expired_window() {
+async fn weekly_share_survives_restart_and_streams_across_midnight() {
     let store = Arc::new(MemoryAccountStore::default());
-    let now = SystemTime::now();
+    let id = "acct_weekly_share";
+    let midnight = DeploymentTimeZone::default()
+        .day_start(chrono::Utc::now())
+        .unwrap();
+    let reset = (midnight + chrono::Duration::days(4)).timestamp();
+    // 升级前只有原始周额度，昨天最后一条读数来自同一条跨日流
     let account = persist_snapshot(
         &store,
-        "acct_weekly_reset",
-        now - Duration::from_secs(3600),
+        id,
+        (midnight - chrono::Duration::hours(1)).into(),
         json!({"secondary_window": {
-            "used_percent": 90, "limit_window_seconds": 604_800, "reset_at": timestamp(now) - 60
+            "used_percent": 0, "limit_window_seconds": 604_800, "reset_at": reset
         }}),
     )
     .await;
+    let observations = [(-1, 25), (0, 35)]
+        .into_iter()
+        .flat_map(|(second, used)| {
+            let headers = [
+                ("x-codex-active-limit".into(), "codex".into()),
+                ("x-codex-secondary-window-minutes".into(), "10080".into()),
+                ("x-codex-secondary-used-percent".into(), used.to_string()),
+                ("x-codex-secondary-reset-at".into(), reset.to_string()),
+            ];
+            crate::support::quota_header_observations(
+                &headers,
+                (midnight + chrono::Duration::seconds(second)).into(),
+            )
+        })
+        .collect::<Vec<_>>();
+    quota_service(&store)
+        .synchronize_passive_rate_limits(&account, &observations)
+        .await
+        .unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("GET")).and(path("/api/codex/usage"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "rate_limit":{"secondary_window":{"used_percent":50,"limit_window_seconds":604800,"reset_at":reset}}
+        }))).mount(&server).await;
+    let restarted = super::quota_service_with_base_url(
+        &store,
+        reqwest::Client::builder().no_proxy().build().unwrap(),
+        server.uri(),
+    );
+    restarted
+        .prepare_scheduling(std::slice::from_ref(&account))
+        .await;
+    let signals = restarted.scheduling_signals(&account).unwrap();
+    assert_eq!(signals.shift_usage().unwrap().used_percent, 10);
+    assert_eq!(signals.remaining_rank(), Some(6500));
+    store.set_quota_settings(
+        id,
+        serde_json::from_value(json!({"codex:604800s":{"limitPercent":45}})).unwrap(),
+    );
+    restarted.refresh_account(account.id()).await.unwrap();
+    let account = store.account(id).unwrap();
+    assert!(account.quota_paused());
+    let service = quota_service(&store);
+    service.read_account(account.id()).await.unwrap();
+    let signals = service.scheduling_signals(&account).unwrap();
+    assert_eq!(signals.shift_usage().unwrap().used_percent, 25);
+    assert_eq!(signals.remaining_rank(), Some(5000));
+}
+
+#[tokio::test]
+async fn expired_weekly_reading_retains_daily_progress_but_drops_ranking() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let now = SystemTime::now();
+    let reset = timestamp(now) - 60;
+    let account = persist_snapshot(
+        &store,
+        "acct_weekly_reset",
+        now - Duration::from_secs(7200),
+        json!({"secondary_window": {
+            "used_percent": 65, "limit_window_seconds": 604_800, "reset_at": reset
+        }}),
+    )
+    .await;
+    let headers = [
+        ("x-codex-active-limit".into(), "codex".into()),
+        ("x-codex-secondary-window-minutes".into(), "10080".into()),
+        ("x-codex-secondary-used-percent".into(), "90".into()),
+        ("x-codex-secondary-reset-at".into(), reset.to_string()),
+    ];
+    quota_service(&store)
+        .synchronize_passive_rate_limits(
+            &account,
+            &crate::support::quota_header_observations(&headers, now - Duration::from_secs(3600)),
+        )
+        .await
+        .unwrap();
     let service = quota_service(&store);
     service
         .prepare_scheduling(std::slice::from_ref(&account))
         .await;
     let signals = service.scheduling_signals(&account).unwrap();
-    assert_eq!(signals.weekly_used_percent(), Some(90));
+    assert_eq!(signals.shift_usage().unwrap().used_percent, 25);
     assert_eq!((signals.reset_at(), signals.remaining_rank()), (None, None));
-
-    let headers = vec![
-        ("x-codex-active-limit".to_owned(), "codex".to_owned()),
-        (
-            "x-codex-secondary-window-minutes".to_owned(),
-            "10080".to_owned(),
-        ),
-        ("x-codex-secondary-used-percent".to_owned(), "0".to_owned()),
-        (
-            "x-codex-secondary-reset-at".to_owned(),
-            (timestamp(now) + 604_800).to_string(),
-        ),
-    ];
-    service
-        .synchronize_passive_rate_limits(
-            &account,
-            &crate::support::quota_header_observations(&headers, now),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        service
-            .scheduling_signals(&account)
-            .unwrap()
-            .weekly_used_percent(),
-        Some(0)
-    );
 }
 
 #[tokio::test]
@@ -172,7 +229,7 @@ async fn old_weekly_quota_should_outweigh_one_in_flight_title_request() {
                 recent_requests: 0,
                 last_started_at: None,
                 quota_reset_at: None,
-                weekly_used_percent: None,
+                shift_usage: None,
                 quota_reset_windows: None,
                 quota_remaining_rank: None,
                 cooldown: None,
@@ -236,7 +293,10 @@ async fn old_quota_should_drop_reset_short_window_and_keep_weekly_window() {
         .await
         .expect("read quota");
     let signals = service.scheduling_signals(&account).expect("weekly quota");
-    assert_eq!(signals.weekly_used_percent(), Some(74));
+    assert_eq!(
+        signals.shift_usage().map(|usage| usage.used_percent),
+        Some(0)
+    );
     assert_eq!(
         (signals.remaining_rank(), signals.reset_at().map(timestamp)),
         (Some(2600), Some(timestamp(weekly_reset)))
@@ -245,42 +305,56 @@ async fn old_quota_should_drop_reset_short_window_and_keep_weekly_window() {
 
 #[tokio::test]
 async fn undated_quota_should_expire_independently_of_dated_weekly_quota() {
-    for (age_minutes, seconds, expected_remaining, expected_weekly) in [
-        (1, None, 100, 74),
-        (41, None, 2600, 74),
-        (1, Some(18_000), 100, 74),
-        (1, Some(604_800), 100, 99),
-        (41, Some(604_800), 2600, 74),
+    for (age_minutes, minutes, expected_remaining, expected_share) in [
+        (1, None, 100, 14),
+        (41, None, 2600, 14),
+        (1, Some(300), 100, 14),
+        (1, Some(10080), 100, 29),
+        (41, Some(10080), 2600, 14),
     ] {
-        let mut primary = json!({"used_percent": 99});
-        if let Some(seconds) = seconds {
-            primary["limit_window_seconds"] = json!(seconds);
-        }
         let store = Arc::new(MemoryAccountStore::default());
+        let id = "acct_undated_window";
+        create_account(&store, id).await;
+        let account = store.account(id).unwrap();
         let now = SystemTime::now();
-        let account = persist_snapshot(
-            &store,
-            "acct_undated_window",
-            now - Duration::from_secs(age_minutes * 60),
-            json!({
-                "primary_window": primary,
-                "secondary_window": {
-                    "used_percent": 74,
-                    "reset_at": timestamp(now + Duration::from_secs(6 * 3600)),
-                    "limit_window_seconds": 604_800
-                }
-            }),
-        )
-        .await;
+        let at = now - Duration::from_secs(age_minutes * 60);
+        let reset = timestamp(now + Duration::from_secs(6 * 3600));
+        let quota = quota_service(&store);
+        for (observed_at, primary, secondary) in
+            [(at - Duration::from_secs(1), 70, 60), (at, 99, 74)]
+        {
+            let mut headers = vec![
+                ("x-codex-primary-used-percent".into(), primary.to_string()),
+                (
+                    "x-codex-secondary-used-percent".into(),
+                    secondary.to_string(),
+                ),
+                ("x-codex-secondary-window-minutes".into(), "10080".into()),
+                ("x-codex-secondary-reset-at".into(), reset.to_string()),
+            ];
+            if let Some(minutes) = minutes {
+                headers.push(("x-codex-primary-window-minutes".into(), minutes.to_string()));
+            }
+            quota
+                .synchronize_passive_rate_limits(
+                    &account,
+                    &crate::support::quota_header_observations(&headers, observed_at),
+                )
+                .await
+                .unwrap();
+        }
         let service = quota_service(&store);
         service
             .prepare_scheduling(std::slice::from_ref(&account))
             .await;
         let signals = service.scheduling_signals(&account).unwrap();
         assert_eq!(
-            (signals.remaining_rank(), signals.weekly_used_percent()),
-            (Some(expected_remaining), Some(expected_weekly)),
-            "observation age: {age_minutes} minutes, primary duration: {seconds:?}"
+            (
+                signals.remaining_rank(),
+                signals.shift_usage().map(|usage| usage.used_percent)
+            ),
+            (Some(expected_remaining), Some(expected_share)),
+            "observation age: {age_minutes} minutes, primary minutes: {minutes:?}"
         );
     }
 }
@@ -407,7 +481,7 @@ async fn weekly_window_prefers_the_first_weekly_reset_independently_of_short_res
                 recent_requests: 0,
                 last_started_at: None,
                 quota_reset_at: None,
-                weekly_used_percent: None,
+                shift_usage: None,
                 quota_reset_windows: None,
                 quota_remaining_rank: None,
                 cooldown: None,

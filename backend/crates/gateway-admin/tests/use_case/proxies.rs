@@ -342,7 +342,7 @@ async fn linked_accounts_share_plan_resolution_and_only_read_cached_quota() {
     ] {
         let provider = FakeProviderAdmin::new(kind, events());
         provider.set_quota(ProviderQuota {
-            weekly_used_percent: None,
+            shift_usage: None,
             paused_windows: Vec::new(),
             upstream: None,
             credits: None,

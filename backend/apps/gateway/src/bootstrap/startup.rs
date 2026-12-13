@@ -91,7 +91,7 @@ impl Providers {
         environment
             .host
             .report_startup_ready("Antigravity Provider");
-        let xai = provider_xai::initialize(ports).await?;
+        let xai = provider_xai::initialize(ports, environment.timezone).await?;
         environment.host.report_startup_ready("xAI Provider");
         let bundles = [openai, xai, antigravity];
         let core = ProviderRegistry::new(bundles.iter().map(|bundle| bundle.core.clone()))?;

@@ -4,7 +4,7 @@
       "duty": {
         "onDuty": "Schedule · On duty",
         "offDuty": "Schedule · Off duty",
-        "quotaReached": "Schedule · Off duty, weekly quota threshold reached"
+        "quotaReached": "Schedule · Off duty, daily share of weekly quota reached"
       },
       "entry": "Account schedules",
       "title": "Account schedules",
@@ -16,10 +16,10 @@
       "keepUsage": "When a session keeps its account, it continues using that account’s quota",
       "rebind": "Reassign",
       "keep": "Keep account",
-      "earlyFinish": "Weekly quota cutoff",
+      "earlyFinish": "Daily share of weekly quota",
       "quotaHelp": "About early finish",
-      "quotaEffect": "New sessions pause at this percentage of weekly quota used and resume when usage falls below it. Accounts without a weekly quota follow their shifts",
-      "threshold": "Weekly quota used",
+      "quotaEffect": "New sessions pause once the account uses its daily share of weekly quota. Unused quota does not carry over to the next day",
+      "threshold": "Daily share of weekly quota",
       "cutoffOn": "On",
       "cutoffOff": "Off",
       "accountsUnit": "accounts",
@@ -99,8 +99,8 @@
           "description": "When no personal or group shift is active, new sessions pause. On their next request, existing sessions are reassigned or keep their account according to policy"
         },
         "quota": {
-          "title": "Weekly quota cutoff",
-          "description": "Scheduled accounts stop taking new sessions at the weekly threshold. They resume when reported usage falls below it, even if the day has changed. Accounts without a weekly quota are unaffected"
+          "title": "Daily share of weekly quota",
+          "description": "The daily count resets at midnight in the deployment time zone. With a 25% share and 10% used by yesterday, new sessions pause at 35% today. Accounts without weekly readings follow their shifts"
         },
         "disabled": {
           "title": "Scheduling turned off",
