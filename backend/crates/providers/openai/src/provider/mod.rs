@@ -618,11 +618,15 @@ impl Provider for CodexProvider {
                 provider_error(ProviderErrorKind::Unavailable, UpstreamSendState::NotSent)
             })?;
         let mut accounts = snapshot.model_catalog_accounts();
+        let mut daybreak = snapshot.daybreak_tiers();
         Ok(snapshot
             .models()
             .iter()
             .map(|model| {
-                compile_model_capabilities(model).with_catalog_accounts(
+                let tiers = daybreak
+                    .remove(model.request_model().as_str())
+                    .unwrap_or_default();
+                compile_model_capabilities(model, tiers).with_catalog_accounts(
                     accounts
                         .remove(model.request_model().as_str())
                         .unwrap_or_default(),
@@ -638,6 +642,7 @@ impl Provider for CodexProvider {
         protocol: &str,
         _client_version: &str,
         _peer_route: Option<&reqwest::header::HeaderValue>,
+        has_upstream_adapters: bool,
     ) -> Result<
         Option<Vec<gateway_core::routing::ProviderModelDescriptor>>,
         gateway_core::routing::ProviderCatalogUnavailable,
@@ -650,7 +655,7 @@ impl Provider for CodexProvider {
             return Ok(None);
         }
         self.catalog
-            .client_model_catalog(scope, protocol)
+            .client_model_catalog(scope, protocol, has_upstream_adapters)
             .await
             .map(Some)
             .map_err(|_| gateway_core::routing::ProviderCatalogUnavailable)
@@ -807,7 +812,7 @@ impl Provider for CodexProvider {
         let selection_started_at = Instant::now();
         let selection = async {
             self.selector
-                .select_with_cyber_policy(
+                .select_generation(
                     &SelectCodexCredential {
                         protocol: generate.protocol_payload().protocol(),
                         upstream_model: upstream_model.as_str(),
@@ -815,10 +820,13 @@ impl Provider for CodexProvider {
                         attempt: &context,
                         session_affinity_key: account_affinity.map(CodexSessionAffinity::key),
                     },
-                    selection_cyber_policy_key.as_ref(),
-                    account_affinity,
-                    websocket_requirement,
-                    guardian,
+                    crate::credential::GenerationConstraints {
+                        cyber_policy_session_key: selection_cyber_policy_key.as_ref(),
+                        session_affinity: account_affinity,
+                        websocket_requirement,
+                        guardian,
+                        daybreak: generate.daybreak(),
+                    },
                 )
                 .await
                 .map_err(|error| {

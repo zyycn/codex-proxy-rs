@@ -1472,12 +1472,19 @@ fn planned_request_with_presentation(
         )]))),
         ClientRoutingScope::all_accounts(),
     ));
-    let mut catalog_model = ProviderModel::new(
-        provider.clone(),
-        upstream_model,
-        ModelCapabilities::new(BTreeSet::from([operation.kind()]), Some(32_000))
-            .with_upstream_feature_validation(),
-    );
+    let mut capabilities = ModelCapabilities::new(BTreeSet::from([operation.kind()]), Some(32_000))
+        .with_upstream_feature_validation();
+    if let Operation::Generate(request) = &operation
+        && let Some(tier) = request.daybreak()
+    {
+        capabilities = capabilities
+            .with_generation_protocol(gateway_protocol::openai::OPENAI_PROTOCOL)
+            .with_feature(
+                gateway_core::operation::Feature::Daybreak(tier),
+                gateway_core::routing::SupportLevel::Native,
+            );
+    }
+    let mut catalog_model = ProviderModel::new(provider.clone(), upstream_model, capabilities);
     if let Some(presentation) = presentation {
         catalog_model = catalog_model.with_presentation(presentation);
     }
@@ -11343,6 +11350,7 @@ async fn provider_compiles_catalog_presentation_for_codex_models() {
             "openai",
             "0.154.0",
             None,
+            false,
         )
         .await
         .expect("native catalog")
@@ -12275,6 +12283,7 @@ async fn api_key_default_http_uses_own_prefix_plain_json_and_only_own_authentica
                 "openai",
                 "1.0.0",
                 None,
+                false,
             )
             .await
             .unwrap()

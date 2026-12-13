@@ -644,6 +644,8 @@ WS 握手的轮次元数据头只随首次请求转发，后续帧在正文中�
 
 Cyber 默认值在选号后按实际上游模型解析，不使用其他账号或客户端别名的能力。此行为对齐 Codex 未开启 Daybreak 时的 OAuth 默认请求，无需额外客户端设置；API Key 上游不补入，网关不会自动选择 `daybreak_blue` 或 `daybreak_red`
 
+显式指定 `access_programs.cyber` 为 `daybreak_blue` 或 `daybreak_red` 时，HTTP 和 WebSocket 只选择在映射后的上游模型上声明对应档位的 OpenAI 账号。选号、排队重查和重试均使用[账号目录缓存](#模型目录查询与导出)。目录未知、只有普通模型 ID 或只声明另一档的账号不能承接请求。无匹配账号时请求失败，不降档或转发给其他平台
+
 选定 Codex/OAuth 上游后，HTTP 和 WebSocket 按相同规则处理 `input` 中的回放条目，适用于所有 User-Agent。API Key 上游保留这些历史字段
 
 - 显式 `message` 带有普通消息角色和完整文本正文（非空字符串或仅含 `input_text`、`output_text` 的非空数组），且未携带顶层 `encrypted_content` 时，省略未被本次请求的 `item_reference` 引用的 `item_…` ID。消息正文和顺序保持不变
@@ -832,7 +834,9 @@ Codex 目录按当前 Key 的 Responses 执行能力筛选。只绑定内置 Gen
 
 OpenAI 聚合当前 Key 范围内合格账号的目录。每个账号只贡献其模型政策允许的条目；
 同名模型优先采用 OAuth 原生对象，其次采用 API Key 的完整 Codex 对象，再使用普通模型 ID。
-同类来源按账号 ID 排序，保留各来源的上游条目顺序，不跨账号拼接字段
+同类来源按账号 ID 排序，保留各来源的上游条目顺序。其他字段沿用首选来源
+
+Daybreak 档位取当前 Key 获准的同名模型来源的并集，仅公布路由快照已支持的档位。按公开模型名排除由适配器接管的账号，原名与别名的结果可能不同。存在可用档位时，`available_access_programs.daybreak_availability` 为 `available`
 
 后台刷新失败或超时保留该账号最后成功的结果。当前范围没有任何可用的已知目录时返回 `503 model_catalog_unavailable`。
 成功读取但全部条目被账号政策过滤时返回空列表。
@@ -1455,7 +1459,7 @@ config 返回 `{ name, plaintextKey }`，仅读取服务端会话绑定的当前
 
 互联和 OAuth 额度窗口的查询区间为 `[resetAt - windowSeconds, resetAt)`，以实际重置时间为准。刷新后重置时间提前时按新边界聚合。账号请求小时图独立展示最近 24 个 UTC 小时桶
 
-账号列表展示额度桶时，Token 取自使用率对应窗口的 `localUsage`。使用率均未知时取第一个窗口。缺少统计时显示 `—`，Token 用量为零时隐藏该值
+账号列表展示额度桶时，Token 取自使用率对应窗口的 `localUsage`。使用率均未知时取第一个窗口。账号列表只在 Token 用量大于零时显示数值和单位
 
 金额保留完整精度。USD 展示值小于 1 美元时最多保留四位小数，其余最多保留两位。额度百分比最多保留一位小数，零值显示 `0%`。两者均不补尾零
 
@@ -1475,6 +1479,12 @@ config 返回 `{ name, plaintextKey }`，仅读取服务端会话绑定的当前
 账号并发明细接受[管理鉴权](#管理接口)，账号不存在返回 404；`page` 从 1 开始，`pageSize` 为 1–100，偏移不能超过 `u32` 范围。结果是查询时的实时快照，按租约有效期排列，续期和请求完成可能改变跨页位置；接口禁止缓存，不提供历史记录
 
 #### 模型目录查询与导出
+
+账号列表和详情的 `daybreak` 仅汇总账号已确认的档位，例如 `["blue","red"]`。账号名旁的小旗表示至少有一个模型支持该档位
+
+查询和刷新账号模型目录时，`models[].daybreak` 只列出对应模型的档位。未确认档位时省略该字段。管理端在上游目录的模型名旁显示对应旗子，勾选白名单或黑名单不改变上游资格
+
+资格取自账号最近成功同步的原生目录中每个模型的 `available_access_programs.cyber`。Blue 和 Red 独立判断，`daybreak_availability`、套餐名和模型白名单均不能授予档位。列表和推理不额外查询上游，可通过 `POST /api/admin/accounts/models/refresh` 刷新指定账号的目录
 
 模型目录导出保留上游原生模型对象和能力字段，不包含账号凭据；不支持 Codex 原生目录的账号不能导出。
 响应中的 `catalog` 可直接保存为 JSON 文件，用于 Codex 的 `model_catalog_json` 配置。
@@ -1636,7 +1646,7 @@ Key 预算及其访问状态随互联默认公开，不要求开启 `shareQuota`
 Pro 使用 `all` 时也能参与 luna 调度。套餐名称不自动生成或修改规则
 
 原生 OpenAI Responses 按账号当前凭据和套餐最近一次成功同步的目录选号。目录未列出的模型在刷新期间或刷新失败后仍被排除。
-账号白名单精确包含映射后的上游 ID 时，允许该账号尝试目录外模型；当前凭据和套餐没有目录时，也可在账号模型政策允许的范围内交由上游验证。
+普通请求的账号白名单精确包含映射后的上游 ID 时，允许该账号尝试目录外模型。当前凭据和套餐没有目录时，普通请求也可在账号模型政策允许的范围内交由上游验证。显式 Daybreak 请求始终需要[该账号对应模型的档位声明](#模型目录查询与导出)。
 账号禁用、Key 分组、认证类型、黑名单和模型冷却仍参与选号。xAI 按账号模型政策与有效的套餐目录筛选
 
 原生 OpenAI Responses 上游返回 `error.code=model_not_found`，且状态为 400／403／404 或流内错误未提供状态时，
@@ -1896,7 +1906,7 @@ Responses 使用 Bearer 认证，Messages 使用 `x-api-key` 与 `anthropic-vers
 OpenAI Responses 账号使用服务端 Codex 画像的 `client_version` 请求目录，级联 CPR 因此能保留上游声明的思考档位。
 普通 `data` 列表同样可用；上游返回 400 或 422 且明确以 `unknown_parameter` 或 `unsupported_parameter`
 拒绝 `client_version` 时，不带该参数重试一次。
-OpenAI API Key 目录用于模型发现，不作为能力白名单，未列出的模型仍交由上游判断。
+OpenAI API Key 目录用于模型发现。显式 Daybreak 选档需要原生目录声明，其他请求按[账号模型限制](#账号模型限制)判断。
 API Key 每次导入创建独立账号；更新已有账号使用 `/api/admin/accounts/update` 的 `connection` 字段。
 导出保留协议和传输设置，并显式包含密钥，沿用敏感导出的确认合同
 

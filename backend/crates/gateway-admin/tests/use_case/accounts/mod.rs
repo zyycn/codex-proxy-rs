@@ -611,6 +611,7 @@ impl ProviderAdmin for FakeProviderAdmin {
                     |model| gateway_admin::model::provider_credentials::ProviderModel {
                         id: gateway_core::routing::UpstreamModelId::new(model).unwrap(),
                         name: model.to_owned(),
+                        daybreak: Vec::new(),
                     },
                 )
                 .into(),

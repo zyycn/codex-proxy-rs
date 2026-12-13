@@ -81,7 +81,9 @@ pub use selector::{
     CodexAccountFailure, CodexCredentialLease, CodexCredentialSelector, CredentialSelectionError,
     SelectCodexCredential,
 };
-pub(crate) use selector::{CodexCyberPolicyScope, SelectCodexProviderEndpointCredential};
+pub(crate) use selector::{
+    CodexCyberPolicyScope, GenerationConstraints, SelectCodexProviderEndpointCredential,
+};
 pub use siwc::SiwcCredential;
 pub use transport::ResponsesTransport;
 pub use types::{

@@ -250,6 +250,14 @@ pub trait ProviderAdmin: Send + Sync {
         Ok(None)
     }
 
+    /// 汇总当前凭据与套餐的已知档位，列表查询不触发上游发现
+    fn cached_daybreak_tiers(
+        &self,
+        _account: &crate::model::accounts::AccountRecord,
+    ) -> Vec<gateway_protocol::request::Daybreak> {
+        Vec::new()
+    }
+
     /// 只读取原生 Provider 能力及账号类型，不执行网络或数据库查询
     fn account_capabilities(
         &self,

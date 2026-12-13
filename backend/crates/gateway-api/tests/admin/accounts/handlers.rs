@@ -159,6 +159,7 @@ async fn account_model_reads_and_refreshes_preserve_provider_observation_time() 
         account::{AccountStatusFacts, CredentialState, QuotaState},
         routing::UpstreamModelId,
     };
+    use gateway_protocol::request::Daybreak;
     use serde_json::json;
 
     let fixture = AdminTestFixture::new().await;
@@ -181,10 +182,18 @@ async fn account_model_reads_and_refreshes_preserve_provider_observation_time() 
     let router = admin::accounts::router::<AdminTestState>().with_state(fixture.state());
     for observed_at in [Some(observed_at), None] {
         *fixture.provider_models.lock().unwrap() = Some(ProviderModels {
-            models: vec![ProviderModel {
-                id: UpstreamModelId::new("model-a").unwrap(),
-                name: "Model A".to_owned(),
-            }],
+            models: vec![
+                ProviderModel {
+                    id: UpstreamModelId::new("model-a").unwrap(),
+                    name: "Model A".to_owned(),
+                    daybreak: vec![Daybreak::Blue, Daybreak::Red],
+                },
+                ProviderModel {
+                    id: UpstreamModelId::new("model-b").unwrap(),
+                    name: "Model B".to_owned(),
+                    daybreak: Vec::new(),
+                },
+            ],
             observed_at,
         });
         for (method, uri, body) in [
@@ -218,7 +227,7 @@ async fn account_model_reads_and_refreshes_preserve_provider_observation_time() 
             let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(
                 value["data"]["models"],
-                json!([{ "id": "model-a", "label": "model-a" }])
+                json!([{ "id": "model-a", "label": "model-a", "daybreak":["blue","red"] },{ "id": "model-b", "label": "model-b" }])
             );
             assert_eq!(
                 value["data"]["observedAt"],

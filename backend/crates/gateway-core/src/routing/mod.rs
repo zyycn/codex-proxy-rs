@@ -615,6 +615,13 @@ impl ModelCapabilities {
             return None;
         }
 
+        // 其他能力可以交给上游验证，Daybreak 不能回退到未声明资格的平台
+        if requirements.features().iter().any(|feature| {
+            matches!(feature, Feature::Daybreak(_))
+                && self.features.get(feature) != Some(&SupportLevel::Native)
+        }) {
+            return None;
+        }
         if self.upstream_validates_features {
             return Some(BTreeSet::new());
         }

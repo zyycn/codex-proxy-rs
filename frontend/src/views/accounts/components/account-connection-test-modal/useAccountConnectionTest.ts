@@ -428,6 +428,7 @@ export function useAccountConnectionTest(onComplete: () => void) {
         return
       applyConnectionTestModels(result.models, account, refresh)
       if (refresh) {
+        onComplete()
         ZNotification.success({
           message: t('accounts.connectionTest.modelsRefreshed', { count: result.models.length }),
         })

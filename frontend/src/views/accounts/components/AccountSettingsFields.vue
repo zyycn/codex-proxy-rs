@@ -28,6 +28,7 @@ withDefaults(defineProps<{
   notesPlaceholder?: string
 }>(), { preserveProxy: true, showScheduling: true })
 
+const emit = defineEmits<{ catalogRefreshed: [] }>()
 const { t } = useI18n({ useScope: 'global' })
 
 const name = defineModel<string>('name')
@@ -102,7 +103,7 @@ const schedulingMode = computed({
       </ZFormItem>
     </div>
 
-    <AccountModelAccessField v-model="modelAccess" class="sm:col-span-2" form-prop="modelAccess" :account-id="modelAccount?.id ?? accountId" :provider="modelAccount?.provider ?? provider" :image-model-presets="providerAccounts(provider)?.imageModelPresets" :disabled="disabled" :allow-preserve="preserveModelAccess" />
+    <AccountModelAccessField v-model="modelAccess" class="sm:col-span-2" form-prop="modelAccess" :account-id="modelAccount?.id ?? accountId" :provider="modelAccount?.provider ?? provider" :image-model-presets="providerAccounts(provider)?.imageModelPresets" :disabled="disabled" :allow-preserve="preserveModelAccess" @refreshed="emit('catalogRefreshed')" />
 
     <ZFormItem class="sm:col-span-2" :label="t('accounts.scheduling.groupLabel')">
       <AccountGroupCheckboxGrid

@@ -243,7 +243,7 @@ const {
             </template>
 
             <template #identity="{ row }">
-              <AccountIdentityCell :account="row" :schedule-duty="row.scheduleDuty" show-notes />
+              <AccountIdentityCell :account="row" :schedule-duty="row.scheduleDuty" :daybreak="row.daybreak" show-notes />
             </template>
 
             <template #provider="{ row }">
@@ -368,6 +368,7 @@ const {
       :account="editingAccount"
       :groups="groups"
       :groups-loading="groupsLoading"
+      @catalog-refreshed="refreshAccountsSilently"
       @saved="reloadAccountsAndGroups"
       @closed="editingAccount = undefined"
     />
@@ -377,6 +378,7 @@ const {
       :accounts="batchAccounts"
       :groups="groups"
       :groups-loading="groupsLoading"
+      @catalog-refreshed="refreshAccountsSilently"
       @saved="finishBatchEdit"
       @failed="loadAccounts()"
       @closed="batchAccounts = undefined"

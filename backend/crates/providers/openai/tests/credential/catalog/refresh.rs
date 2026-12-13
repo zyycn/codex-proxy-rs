@@ -215,7 +215,7 @@ async fn api_key_background_catalog_preserves_negotiated_reasoning_levels_and_en
         ["z-unknown-reasoning", "vendor/model"]
     );
     let models = service
-        .client_model_catalog(&client_scope(&[account]), OPENAI_PROTOCOL)
+        .client_model_catalog(&client_scope(&[account]), OPENAI_PROTOCOL, false)
         .await
         .unwrap();
     assert_eq!(

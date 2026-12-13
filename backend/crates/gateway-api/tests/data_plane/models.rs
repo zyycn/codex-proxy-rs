@@ -441,6 +441,60 @@ async fn model_query_middleware_short_circuit_sets_json_content_type_without_cal
 }
 
 #[tokio::test]
+async fn native_catalog_projects_only_authorized_programs_per_alias_and_preserves_unknown_fields() {
+    use gateway_core::operation::Feature;
+    use gateway_protocol::request::Daybreak;
+    use serde_json::json;
+    let original = json!({
+        "slug":"gpt-native",
+        "available_access_programs":{"cyber":["standard","future","daybreak_red"],"daybreak_availability":"available","extra":true},
+    });
+    let entries = [
+        ("both", vec![Daybreak::Blue, Daybreak::Red]),
+        ("blue", vec![Daybreak::Blue]),
+        ("none", vec![]),
+    ]
+    .into_iter()
+    .map(|(name, tiers)| PublicModelDescriptor::Native {
+        model: PublicModelId::new(name).unwrap(),
+        payload: gateway_core::operation::RawJsonPayload::new(
+            "codex",
+            serde_json::to_vec(&original).unwrap().into(),
+        )
+        .unwrap(),
+        features: tiers.into_iter().map(Feature::Daybreak).collect(),
+    })
+    .collect();
+    let response = api_router(Arc::new(ModelsExecution {
+        client: authenticated_client("sk_models_test"),
+        presentation: None,
+        native: Some(Ok(entries)),
+        requested_versions: Mutex::default(),
+        middleware: None,
+    }))
+    .await
+    .oneshot(authorized_request("/v1/models?client_version=0.154.0"))
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let models = &value["models"];
+    assert_eq!(
+        models[0]["available_access_programs"]["cyber"],
+        json!(["standard", "future", "daybreak_red", "daybreak_blue"])
+    );
+    assert_eq!(
+        models[1]["available_access_programs"],
+        json!({"cyber":["standard","future","daybreak_blue"],"daybreak_availability":"available","extra":true})
+    );
+    assert_eq!(
+        models[2]["available_access_programs"],
+        json!({"cyber":["standard","future"],"extra":true})
+    );
+}
+
+#[tokio::test]
 async fn native_catalog_preserves_upstream_fields_except_alias_and_group_subagent_policy() {
     let original = serde_json::json!({
         "slug": "gpt-native", "display_name": "Official name", "priority": 47,
@@ -453,6 +507,7 @@ async fn native_catalog_preserves_upstream_fields_except_alias_and_group_subagen
         "future_field": {"nested": [1, null, "value"]}, "explicit_null": null
     });
     let entry = |model: &str| PublicModelDescriptor::Native {
+        features: Default::default(),
         model: PublicModelId::new(model).expect("model"),
         payload: gateway_core::operation::RawJsonPayload::new(
             "codex",
