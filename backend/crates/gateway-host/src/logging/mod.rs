@@ -236,6 +236,7 @@ fn create_file_writer(
     thread_name: &'static str,
     health: Arc<LogHealth>,
 ) -> Result<(FileLogSink, FileLogGuard), LogError> {
+    let (queue_capacity, queue_bytes) = config.file.queue_limits()?;
     let maximum_bytes = config
         .file
         .max_file_size_mb
@@ -248,8 +249,15 @@ fn create_file_writer(
         retention,
         Arc::clone(&health),
         timezone,
+        config.file.async_compression,
     )?;
-    Ok(FileLogSink::spawn(writer, thread_name, health)?)
+    Ok(FileLogSink::spawn(
+        writer,
+        thread_name,
+        health,
+        queue_capacity,
+        queue_bytes,
+    )?)
 }
 
 #[derive(Clone, Copy)]

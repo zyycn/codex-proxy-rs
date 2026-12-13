@@ -40,7 +40,7 @@ fn sigterm_cancels_command_line_without_http_serve() {
                 .await
                 .unwrap();
             let command = host.cancellation().child_token();
-            // SignalGuard 必须先 poll，父进程才可发送信号，避免测试命中默认 SIGTERM 行为
+            // 等信号监听任务首次运行后再通知父进程，避免触发默认 SIGTERM 行为
             tokio::task::yield_now().await;
             println!("{READY}");
             std::io::stdout().flush().unwrap();
