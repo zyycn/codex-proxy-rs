@@ -1083,6 +1083,8 @@ fn detached_early_failure_resumes_cancelled_store_write_and_settles_once_for_all
                 assert_eq!(admissions.releases.load(Ordering::SeqCst), 0);
                 assert!(admissions.active.load(Ordering::SeqCst));
 
+                let mut shutdown = std::pin::pin!(service.shutdown_executions());
+                assert!(futures::poll!(shutdown.as_mut()).is_pending());
                 let mut detached = started.session.detach_finalize();
                 assert!(futures::poll!(detached.as_mut()).is_pending());
                 assert_eq!(store.creates.load(Ordering::SeqCst), 1);
@@ -1091,6 +1093,7 @@ fn detached_early_failure_resumes_cancelled_store_write_and_settles_once_for_all
                     usize::from(!suspend_create)
                 );
                 // receiver 已从 Store 替身取走；只有延续原 future 才能继续接收此信号
+                assert!(futures::poll!(shutdown.as_mut()).is_pending());
                 complete_write
                     .send(())
                     .expect("detached cleanup retains the original store write");
@@ -1101,6 +1104,7 @@ fn detached_early_failure_resumes_cancelled_store_write_and_settles_once_for_all
                 assert_eq!(admissions.releases.load(Ordering::SeqCst), 0);
                 assert!(admissions.active.load(Ordering::SeqCst));
 
+                assert!(futures::poll!(shutdown.as_mut()).is_pending());
                 complete_settlement.send(()).expect("original settlement");
                 assert!(futures::poll!(detached.as_mut()).is_pending());
                 assert_eq!(budget.settlements.load(Ordering::SeqCst), 1);
@@ -1111,10 +1115,12 @@ fn detached_early_failure_resumes_cancelled_store_write_and_settles_once_for_all
                 }
                 assert_eq!(admissions.releases.load(Ordering::SeqCst), 1);
                 assert!(admissions.active.load(Ordering::SeqCst));
+                assert!(futures::poll!(shutdown.as_mut()).is_pending());
                 complete_release
                     .send(())
                     .expect("original admission release");
                 detached.await;
+                assert!(futures::poll!(shutdown.as_mut()).is_ready());
                 assert_early_failure_recorded(&store, &started.request_id, transport);
                 assert_zero_cleanup_completed(&admissions, &budget, &store, &started.request_id);
             }
@@ -3216,6 +3222,35 @@ fn assert_cleanup_completed(admissions: &Admissions, budget: &Budget, request_id
 }
 
 #[test]
+fn shutdown_cancels_charged_execution_and_rejects_new_admission() {
+    block_on(async {
+        let admissions = Arc::new(Admissions::default());
+        let budget = Arc::new(Budget {
+            active: admissions.active.clone(),
+            ..Default::default()
+        });
+        let service = charged_service(admissions.clone(), Some(budget.clone()), false);
+        let transport = ClientTransport::HttpSse;
+        let mut started = service.start(request(&service, transport)).await.unwrap();
+        consume_charged_prefix(started.session.as_mut()).await;
+
+        let mut shutdown = std::pin::pin!(service.shutdown_executions());
+        assert!(futures::poll!(shutdown.as_mut()).is_pending());
+        let late = service.start(request(&service, transport)).await;
+        assert!(matches!(late, Err(error) if error.kind() == GatewayErrorKind::Cancelled));
+        assert_eq!(admissions.limits.lock().unwrap().len(), 1);
+        assert!(matches!(
+            started.session.next_event().await,
+            Err(EngineError::Cancelled)
+        ));
+        assert_cleanup_completed(&admissions, &budget, &started.request_id);
+        drop(started);
+        assert!(futures::poll!(shutdown.as_mut()).is_ready());
+        assert!(futures::poll!(std::pin::pin!(service.shutdown_executions())).is_ready());
+    });
+}
+
+#[test]
 fn normal_completion_settles_known_charge_once_for_all_transports() {
     block_on(async {
         for transport in [
@@ -5311,6 +5346,30 @@ fn disabled_key_queue_reports_the_concurrency_limit() {
         assert_eq!(rejected.kind(), GatewayErrorKind::KeyConcurrencyLimited);
         assert_eq!(admissions.granted.load(Ordering::SeqCst), 1);
         drop(running);
+    });
+}
+
+#[test]
+fn shutdown_waits_for_both_pending_admission_and_running_execution() {
+    block_on(async {
+        let (service, admissions) = queue_service(2, 0, Duration::from_secs(1));
+        let running = service
+            .start(request(&service, ClientTransport::HttpJson))
+            .await
+            .unwrap();
+        admissions.hold_acquisition.store(true, Ordering::SeqCst);
+        let mut pending = service.start(request(&service, ClientTransport::HttpSse));
+        assert!(futures::poll!(pending.as_mut()).is_pending());
+        assert_eq!(admissions.active.lock().unwrap().len(), 2);
+
+        let mut shutdown = std::pin::pin!(service.shutdown_executions());
+        assert!(futures::poll!(shutdown.as_mut()).is_pending());
+        assert!(matches!(pending.await, Err(error) if error.kind() == GatewayErrorKind::Cancelled));
+        assert_eq!(admissions.active.lock().unwrap().len(), 1);
+        assert!(futures::poll!(shutdown.as_mut()).is_pending());
+        drop(running);
+        assert!(futures::poll!(shutdown.as_mut()).is_ready());
+        assert!(admissions.active.lock().unwrap().is_empty());
     });
 }
 

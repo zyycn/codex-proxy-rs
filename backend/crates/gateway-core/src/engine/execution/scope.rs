@@ -84,6 +84,7 @@ pub(super) struct PreparedExecutionStart {
     pub(super) extensions: CoordinationExtensions,
     pub(super) authorization: AuthorizedExecution,
     pub(super) guard: ExecutionStartGuard,
+    pub(super) drain_guard: super::drain::ExecutionGuard,
 }
 
 pub(super) struct NestedExecutionFacts {

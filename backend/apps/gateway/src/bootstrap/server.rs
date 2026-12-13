@@ -176,7 +176,7 @@ pub async fn run() -> Result<(), BootstrapError> {
         host.start_workers(plan, store.worker_leader_lease(), store.diagnostics())
     );
     host.report_startup_ready("Workers");
-    let served = host.serve(api.router()).await;
+    let served = host.serve(api.router(), core.shutdown_executions()).await;
     plugin_runtime.shutdown().await;
     Ok(served?)
 }

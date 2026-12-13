@@ -17,6 +17,7 @@ pub mod system_update;
 pub mod workers;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use gateway_admin::ports::{
@@ -88,8 +89,7 @@ pub async fn initialize(config: HostConfig) -> Result<HostBundle, HostError> {
     let log_guard = initialize_logging(&config.logging, config.timezone)?;
     let cancellation = CancellationToken::new();
     let connections = Arc::new(ConnectionTracker::new(cancellation.clone()));
-    // 关闭请求先排空 HTTP/WS，写泵仍需接收在途请求的最后写入
-    // Worker 使用独立信号，只由 drain 结束后的 shutdown 或析构触发
+    // 在途执行收到取消后仍需写入终态，Worker 使用独立信号延后关闭
     let workers = WorkerSupervisor::new(CancellationToken::new());
     let system = Arc::new(ProcessSystemOperations::new(
         cancellation.clone(),
@@ -200,8 +200,12 @@ impl HostBundle {
         Ok(())
     }
 
-    /// 进程唯一阻塞点；停止 HTTP 监听后完成 worker join
-    pub async fn serve(self, router: Router) -> Result<(), HostError> {
+    /// 停止监听后先让被取消的执行交接写入，再关闭并等待 Worker
+    pub async fn serve(
+        self,
+        router: Router,
+        shutdown_executions: impl Future<Output = ()>,
+    ) -> Result<(), HostError> {
         let result = serve_router(
             router,
             &self.config.listen.host,
@@ -211,8 +215,18 @@ impl HostBundle {
         )
         .await;
         self.cancellation.cancel();
+        let budget = self.config.worker_shutdown_timeout();
+        let started = tokio::time::Instant::now();
+        // 下游阻塞或执行清理卡住时，至少保留一半预算给队列落盘和租约清理
+        let handoff = (budget / 2).min(Duration::from_secs(2));
+        if tokio::time::timeout(handoff, shutdown_executions)
+            .await
+            .is_err()
+        {
+            tracing::warn!(target: "gateway_shutdown", "请求收尾超时，继续关闭后台任务");
+        }
         self.workers
-            .shutdown(self.config.worker_shutdown_timeout())
+            .shutdown(budget.saturating_sub(started.elapsed()))
             .await;
         match &result {
             Ok(()) => {

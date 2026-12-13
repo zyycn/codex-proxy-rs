@@ -9,6 +9,7 @@ use super::contract::{
     PreparedRootExecution, StartExecution, StartProviderExecution, StartedExecution, duration_ms,
     new_request_id,
 };
+use super::drain::ExecutionDrain;
 use super::probe_store::{ProbeObservation, TransientExecutionStore};
 use super::scope::{
     ActiveRequestAuthority, ActiveRequestLease, ActiveRequestRegistry, AuthorizedExecution,
@@ -96,6 +97,7 @@ pub struct DefaultExecutionService {
     account_error_protection: Option<Arc<dyn crate::provider_ports::ProviderCooldownPort>>,
     snapshot_refresh: Option<Arc<RuntimeSnapshotPublisher>>,
     active_requests: ActiveRequestRegistry,
+    drain: Arc<ExecutionDrain>,
 }
 
 impl DefaultExecutionService {
@@ -128,7 +130,13 @@ impl DefaultExecutionService {
             account_error_protection: None,
             snapshot_refresh: None,
             active_requests: Arc::default(),
+            drain: Arc::default(),
         }
+    }
+
+    /// 停止新执行并取消在途请求，等待包括异步收尾在内的会话释放
+    pub async fn shutdown_executions(&self) {
+        self.drain.shutdown().await;
     }
 
     #[must_use]
@@ -412,6 +420,12 @@ impl DefaultExecutionService {
         request_id: Option<ModelRequestId>,
     ) -> Result<StartedExecution, GatewayError> {
         let request_id = request_id.map_or_else(new_request_id, Ok)?;
+        // 路由或准入失败也要写入拒绝记录，执行启动后由会话接管登记
+        let mut drain_guard = Some(
+            self.drain
+                .register(&request_id, &authorization.cancellation)
+                .ok_or_else(|| gateway_error_from_engine(&EngineError::Cancelled))?,
+        );
         let account_group_ids = authorization
             .account_scope
             .routing_snapshot()
@@ -476,7 +490,6 @@ impl DefaultExecutionService {
             ))
         });
         let budget_key_id = request.client.policy.key_id().clone();
-        let mut entered_execution = false;
         let result = async {
             crate::engine::group_permissions::check_group_permissions(
                 &authorization.account_scope,
@@ -726,7 +739,6 @@ impl DefaultExecutionService {
                         request.metadata.transport,
                     )
                     .with_extension_scope(authorization.extension_scope.clone());
-            entered_execution = true;
             self.start_without_continuation(
                 request,
                 PreparedExecutionStart {
@@ -738,12 +750,15 @@ impl DefaultExecutionService {
                     guard: start_guard
                         .take()
                         .expect("execution start guard was prepared"),
+                    drain_guard: drain_guard.take().expect("execution is registered"),
                 },
             )
             .await
         }
         .await;
-        if !entered_execution && let Err(error) = &result {
+        if drain_guard.is_some()
+            && let Err(error) = &result
+        {
             tracing::warn!(
                 request_id = request_id.as_str(),
                 key_id = budget_key_id.as_str(),
@@ -856,6 +871,7 @@ impl DefaultExecutionService {
             extensions,
             authorization,
             guard: start_guard,
+            drain_guard,
         } = prepared;
         let PendingStartExecution {
             client,
@@ -1002,6 +1018,7 @@ impl DefaultExecutionService {
                 core,
                 admission,
                 active_request,
+                drain_guard,
                 Arc::clone(&self.continuation),
                 self.budget.clone(),
                 self.diagnostics.clone(),
