@@ -1127,7 +1127,7 @@ pub(in crate::transport) async fn http_json_upstream_error(
 
 pub(in crate::transport) fn websocket_upstream_request(
     request: &CodexResponsesRequest,
-    start_ms: &str,
+    start_ms: Option<&str>,
 ) -> CodexResponsesRequest {
     let mut request = request.clone();
     // 上游通过流式事件执行，下游仍按客户端原来的偏好返回响应
@@ -1136,7 +1136,9 @@ pub(in crate::transport) fn websocket_upstream_request(
             .body_mut()
             .insert("stream".to_owned(), Value::Bool(true));
     }
-    project_websocket_client_metadata(&mut request, start_ms);
+    if let Some(start_ms) = start_ms {
+        project_websocket_client_metadata(&mut request, start_ms);
+    }
     request
 }
 

@@ -60,6 +60,28 @@ use super::backend::{
 };
 
 impl CodexBackendClient {
+    fn apply_response_context(
+        &self,
+        profile: &crate::profile::CodexWireProfile,
+        request: &CodexResponsesRequest,
+        context: CodexRequestContext<'_>,
+        body: &mut serde_json::Value,
+        headers: &mut HeaderMap,
+    ) {
+        if self.protocol == OpenAiUpstreamProtocol::Siwc {
+            return;
+        }
+        profile.apply_context_versions(body);
+        super::super::correlation::scope_request(
+            body,
+            headers,
+            CorrelationScope::for_request(context.client_api_key_id, context.installation_id),
+            (self.protocol == OpenAiUpstreamProtocol::Codex)
+                .then_some(request.guardian_role)
+                .flatten(),
+        );
+    }
+
     /// 发送 Responses SSE 请求并返回 live SSE 流（HTTP SSE fallback）
     pub(crate) async fn create_response_stream_http_sse(
         &self,
@@ -96,17 +118,13 @@ impl CodexBackendClient {
         if compress {
             headers.insert(CONTENT_ENCODING, HeaderValue::from_static("zstd"));
         }
-        if self.protocol != OpenAiUpstreamProtocol::Siwc {
-            profile.apply_context_versions(&mut upstream_body);
-            super::super::correlation::scope_request(
-                &mut upstream_body,
-                &mut headers,
-                CorrelationScope::for_request(context.client_api_key_id, context.installation_id),
-                (self.protocol == OpenAiUpstreamProtocol::Codex)
-                    .then_some(upstream_request.guardian_role)
-                    .flatten(),
-            );
-        }
+        self.apply_response_context(
+            &profile,
+            upstream_request,
+            context,
+            &mut upstream_body,
+            &mut headers,
+        );
         self.apply_privacy(&mut upstream_body, &mut headers)?;
         let body =
             serde_json::to_vec(&upstream_body).map_err(CodexClientError::RequestBodyEncode)?;
@@ -286,8 +304,10 @@ impl CodexBackendClient {
             });
         }
 
-        let initial_start_ms = now_unix_timestamp_millis().to_string();
-        let mut websocket_request = websocket_upstream_request(request, &initial_start_ms);
+        let initial_start_ms = (self.protocol != OpenAiUpstreamProtocol::Siwc)
+            .then(|| now_unix_timestamp_millis().to_string());
+        let mut websocket_request =
+            websocket_upstream_request(request, initial_start_ms.as_deref());
         let profile = self.profile.snapshot();
         let mut headers =
             self.request_headers_for_websocket_response(&profile, &websocket_request, context)?;
@@ -298,15 +318,7 @@ impl CodexBackendClient {
             );
         }
         let mut body = serde_json::Value::Object(std::mem::take(websocket_request.body_mut()));
-        profile.apply_context_versions(&mut body);
-        super::super::correlation::scope_request(
-            &mut body,
-            &mut headers,
-            CorrelationScope::for_request(context.client_api_key_id, context.installation_id),
-            (self.protocol == OpenAiUpstreamProtocol::Codex)
-                .then_some(request.guardian_role)
-                .flatten(),
-        );
+        self.apply_response_context(&profile, request, context, &mut body, &mut headers);
         let original_headers = self.privacy.as_ref().map(|_| headers.clone());
         self.apply_privacy(&mut body, &mut headers)?;
         // 正文已归当前请求所有，移回对象避免再次复制完整对话
@@ -445,7 +457,10 @@ impl CodexBackendClient {
             && !request.websocket_frame
             && request.downstream_websocket_connection_id.is_none();
         if let Ok(WebSocketFastPath::Ready(socket)) = &mut prepared {
-            socket.prepare_http_history(can_reduce_history.then_some(&mut websocket_request));
+            socket.prepare_continuation(
+                can_reduce_history.then_some(&mut websocket_request),
+                self.protocol == OpenAiUpstreamProtocol::Siwc,
+            );
         }
         // 审计未启用时跳过 artifact 构造：payload 快照会深拷贝整个请求 body，
         // 且位于首字节前的关键路径上
@@ -524,7 +539,9 @@ impl CodexBackendClient {
                     .and_then(|metadata| {
                         metadata.get_mut(X_CODEX_WS_STREAM_REQUEST_START_MS_CLIENT_METADATA_KEY)
                     })
-                    && stamp.as_str() == Some(initial_start_ms.as_str())
+                    && initial_start_ms
+                        .as_deref()
+                        .is_some_and(|initial| stamp.as_str() == Some(initial))
                 {
                     *stamp = serde_json::Value::String(now_unix_timestamp_millis().to_string());
                 }

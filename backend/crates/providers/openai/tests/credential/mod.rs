@@ -1,5 +1,7 @@
 //! OpenAI 凭据管理、授权、目录与额度的测试入口
 
+use transport::ResponsesTransport;
+
 mod admin;
 mod catalog;
 mod contract;
@@ -10,6 +12,8 @@ mod quota;
 mod refresh;
 mod siwc;
 mod token_client;
+#[path = "../../src/credential/transport.rs"]
+mod transport;
 mod types;
 
 fn grouped_scope(

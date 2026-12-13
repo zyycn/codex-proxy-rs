@@ -1133,3 +1133,89 @@ async fn credential_rotation_and_redis_state_loss_reject_old_protection_feedback
     );
     assert!(repository.read(&id).await.unwrap().is_none());
 }
+
+#[tokio::test]
+async fn model_quota_requires_a_matching_probe_and_preserves_other_cooldowns() {
+    use gateway_admin::ports::store::AccountRuntimeStore as _;
+    use gateway_core::provider_ports::ModelQuotaProbe;
+    let Some((repository, connection, namespace)) = repository().await else {
+        return;
+    };
+    let runtime = runtime_store(&repository, connection, &namespace);
+    let id = ProviderAccountId::new("acct_model_probe").unwrap();
+    let revision = CredentialRevision::new(1).unwrap();
+    let scope = |model| {
+        ProviderCooldownScope::upstream_model(
+            gateway_core::routing::UpstreamModelId::new(model).unwrap(),
+        )
+    };
+    let overdue = SystemTime::now() - std::time::Duration::from_secs(3600);
+    for name in ["model-a", "model-b"] {
+        let pending =
+            ProviderScopedCooldown::new(id.clone(), revision, scope(name), SystemTime::UNIX_EPOCH)
+                .with_quota_probe(Some(ModelQuotaProbe::schedule(overdue, 0, None)));
+        assert!(repository.put_scoped_if_later(pending).await.unwrap());
+    }
+    let snapshot = runtime
+        .account_rate_limits(&[id.as_str().to_owned()])
+        .await
+        .unwrap();
+    assert_eq!(
+        snapshot.active_model_revisions(SystemTime::now()).count(),
+        2
+    );
+    assert!(snapshot.cooldown.is_empty());
+    let pending = runtime.pending_model_probes().await.unwrap();
+    assert_eq!(pending.len(), 2);
+    let first = &pending[0];
+    let second = &pending[1];
+    let retry = ModelQuotaProbe::schedule(SystemTime::now(), 1, None);
+    assert!(
+        runtime
+            .finish_model_probe(first, Some(retry))
+            .await
+            .unwrap()
+    );
+    assert!(!runtime.finish_model_probe(first, None).await.unwrap());
+    let current = repository
+        .read_scoped(&id, first.scope())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(current.quota_probe().unwrap().generation, retry.generation);
+    let until: SystemTime = millisecond_precision(Utc::now() + Duration::seconds(90)).into();
+    let ordinary = ProviderScopedCooldown::new(id.clone(), revision, first.scope().clone(), until)
+        .with_rate_limited_until(Some(until));
+    assert!(
+        repository
+            .put_scoped_if_later(ordinary.clone())
+            .await
+            .unwrap()
+    );
+    assert!(runtime.finish_model_probe(&current, None).await.unwrap());
+    assert_eq!(
+        repository.read_scoped(&id, first.scope()).await.unwrap(),
+        Some(ordinary)
+    );
+    assert_eq!(
+        runtime.pending_model_probes().await.unwrap(),
+        vec![second.clone()]
+    );
+    let newer = ProviderScopedCooldown::new(
+        id.clone(),
+        CredentialRevision::new(2).unwrap(),
+        second.scope().clone(),
+        until,
+    );
+    assert!(repository.put_scoped_if_later(newer.clone()).await.unwrap());
+    assert!(!runtime.finish_model_probe(second, None).await.unwrap());
+    assert_eq!(
+        repository.read_scoped(&id, second.scope()).await.unwrap(),
+        Some(newer)
+    );
+    assert!(runtime.pending_model_probes().await.unwrap().is_empty());
+    repository
+        .delete_account_cooldowns(id.as_str())
+        .await
+        .unwrap();
+}

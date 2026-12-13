@@ -99,8 +99,10 @@ pub(super) fn account_view(
     quota.model_rate_limits = model_cooldowns
         .into_iter()
         .map(|cooldown| {
-            let until: DateTime<Utc> = cooldown.until().into();
+            let probe = cooldown.quota_probe();
+            let until: DateTime<Utc> = probe.map_or(cooldown.until(), |probe| probe.at).into();
             AccountModelRateLimitView {
+                recovery_probe_required: probe.is_some(),
                 model: cooldown.scope().value().to_owned(),
                 until: time.rfc3339(&until),
                 until_display: time.datetime(&until),

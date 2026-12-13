@@ -25,8 +25,8 @@ mod credential;
 pub use credential::{ProviderCredentialState, ProviderCredentialStatePort};
 mod cooldown;
 pub use cooldown::{
-    AccountProtectionGuard, ProviderCooldown, ProviderCooldownKind, ProviderCooldownPort,
-    ProviderCooldownScope, ProviderScopedCooldown,
+    AccountProtectionGuard, ModelQuotaProbe, ProviderCooldown, ProviderCooldownKind,
+    ProviderCooldownPort, ProviderCooldownScope, ProviderScopedCooldown,
 };
 mod refresh;
 pub use refresh::{ProviderRefreshPolicy, provider_refresh_backoff_at, provider_refresh_retry_at};

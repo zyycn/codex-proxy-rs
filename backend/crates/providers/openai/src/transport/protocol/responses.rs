@@ -216,30 +216,55 @@ impl TransportRequirement {
     }
 }
 
-/// 将已完成 history preparation 的请求规范化为唯一 transport requirement
-pub fn transport_requirement(request: &CodexResponsesRequest) -> TransportRequirement {
-    if !request.generate() && !request.store() {
-        return TransportRequirement::ExplicitWebSocketWarmup;
+/// 选号时尚未确定响应能否持久化，按候选账号实际支持的存储方式判断
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WebSocketRequirement {
+    Optional,
+    WithoutStorage,
+    Required,
+}
+
+impl WebSocketRequirement {
+    pub(crate) fn for_request(request: &CodexResponsesRequest) -> Self {
+        if transport_requirement(request).requires_websocket() {
+            Self::Required
+        } else if request.store() && requirement_with_storage(request, false).requires_websocket() {
+            Self::WithoutStorage
+        } else {
+            Self::Optional
+        }
     }
-    if request.force_http_sse {
+}
+
+/// 以出站请求实际使用的存储方式确定传输要求
+pub fn transport_requirement(request: &CodexResponsesRequest) -> TransportRequirement {
+    requirement_with_storage(request, request.store())
+}
+
+fn requirement_with_storage(request: &CodexResponsesRequest, store: bool) -> TransportRequirement {
+    let warmup = !request.generate() && !store;
+    if request.force_http_sse && !warmup {
         return TransportRequirement::HttpRequired;
     }
-    match request.previous_response_id() {
-        Some(_) => match request.previous_response_scope {
-            Some(PreviousResponseScope::Persisted) => TransportRequirement::PersistedContinuation,
-            Some(PreviousResponseScope::ConnectionLocal) => {
-                TransportRequirement::ExactWebSocketContinuation
-            }
-            Some(PreviousResponseScope::ExternalUnknown) | None => {
-                TransportRequirement::ExternalUnknown
-            }
-        },
+    match (
+        request.previous_response_id(),
+        request.previous_response_scope,
+    ) {
+        // 预热同样会使用已有历史，原连接约束优先于普通预热
+        (Some(_), Some(PreviousResponseScope::ConnectionLocal)) => {
+            TransportRequirement::ExactWebSocketContinuation
+        }
+        _ if warmup => TransportRequirement::ExplicitWebSocketWarmup,
+        (Some(_), Some(PreviousResponseScope::Persisted)) => {
+            TransportRequirement::PersistedContinuation
+        }
+        (Some(_), _) => TransportRequirement::ExternalUnknown,
         // HTTP store=false 的成功响应无法在池化 WebSocket 上续接，默认不走 HTTP 快路径；
         // Provider 的 OAuth 大新链预检例外通过客户端完整重放恢复后续请求
-        None if request.downstream_websocket_connection_id.is_some() && !request.store() => {
+        (None, _) if request.downstream_websocket_connection_id.is_some() && !store => {
             TransportRequirement::WebSocketNewChain
         }
-        None => TransportRequirement::NewChain,
+        (None, _) => TransportRequirement::NewChain,
     }
 }
 

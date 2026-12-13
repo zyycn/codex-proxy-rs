@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 pub(super) use crate::CODEX_AUTHENTICATION_KIND_API_KEY;
 
-use super::types::ResponsesTransport;
+use super::ResponsesTransport;
 
 /// API Key 账号采用的上游推理协议
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

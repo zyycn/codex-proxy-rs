@@ -196,10 +196,15 @@ impl CodexBackendClient {
         request: &CodexResponsesRequest,
         context: CodexRequestContext<'_>,
     ) -> CodexClientResult<HeaderMap> {
-        let mut headers = self.response_headers(profile, request, context)?;
-        // WebSocket 逐帧回传轮次状态，握手不能把某一轮的 token 绑定到整条连接
-        headers.remove("x-codex-turn-state");
-        self.append_middleware_headers(&mut headers)?;
+        let mut headers = if self.protocol == OpenAiUpstreamProtocol::Siwc {
+            self.model_request_headers(profile, context)?
+        } else {
+            let mut headers = self.response_headers(profile, request, context)?;
+            // WebSocket 逐帧回传轮次状态，握手不能把某一轮的 token 绑定到整条连接
+            headers.remove("x-codex-turn-state");
+            self.append_middleware_headers(&mut headers)?;
+            headers
+        };
         headers.insert(
             HeaderName::from_static("openai-beta"),
             HeaderValue::from_static("responses_websockets=2026-02-06"),

@@ -1067,7 +1067,7 @@ pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
                             ),
                             &error,
                         );
-                        Err(map_stream_error(error))
+                        Err(map_stream_error(error, Some(&active_account)))
                     }
                     None => Ok(None),
                 },
@@ -1182,6 +1182,7 @@ pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
                 (
                     map_canonical_error(
                         error,
+                        &active_account,
                         &failure_diagnostics,
                         &failure_rate_limit_headers,
                         ReplayBoundary::from_semantic_output(
@@ -1318,6 +1319,7 @@ pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
             (
                 map_canonical_error(
                     error,
+                    &active_account,
                     &failure_diagnostics,
                     &failure_rate_limit_headers,
                     ReplayBoundary::from_semantic_output(

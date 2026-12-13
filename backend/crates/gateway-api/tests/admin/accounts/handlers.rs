@@ -359,6 +359,20 @@ async fn account_cooldown_returns_an_instant_and_server_formatted_recovery() {
                 ),
                 model_until.into(),
             )];
+            let probe =
+                gateway_core::provider_ports::ModelQuotaProbe::schedule(now.into(), 0, None);
+            let probe_at: DateTime<Utc> = probe.at.into();
+            item.model_cooldowns.push(
+                gateway_core::provider_ports::ProviderScopedCooldown::new(
+                    item.model_cooldowns[0].account_id().clone(),
+                    item.model_cooldowns[0].credential_revision(),
+                    gateway_core::provider_ports::ProviderCooldownScope::upstream_model(
+                        gateway_core::routing::UpstreamModelId::new("gpt-6-astra").unwrap(),
+                    ),
+                    std::time::SystemTime::UNIX_EPOCH,
+                )
+                .with_quota_probe(Some(probe)),
+            );
             if kind.is_error_protection() {
                 item.protection_rules = vec![gateway_core::account::AccountProtectionMatch {
                     id: "removed-rule".to_owned(),
@@ -386,8 +400,14 @@ async fn account_cooldown_returns_an_instant_and_server_formatted_recovery() {
                 quota["modelRateLimits"],
                 serde_json::json!([{
                     "model": "gpt-5.4",
-                "until": zone.local(model_until).to_rfc3339(),
+                    "recoveryProbeRequired": false,
+                    "until": zone.local(model_until).to_rfc3339(),
                     "untilDisplay": zone.local(model_until).format("%Y-%m-%d %H:%M:%S").to_string(),
+                }, {
+                    "model": "gpt-6-astra",
+                    "recoveryProbeRequired": true,
+                    "until": zone.local(probe_at).to_rfc3339(),
+                    "untilDisplay": zone.local(probe_at).format("%Y-%m-%d %H:%M:%S").to_string(),
                 }])
             );
             if kind.is_error_protection() {

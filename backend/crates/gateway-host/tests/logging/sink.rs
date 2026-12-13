@@ -5,6 +5,56 @@ use gateway_core::health::HealthState;
 use std::time::Duration;
 
 #[test]
+fn file_queue_byte_limit_rejects_oversized_records_but_preserves_warnings() {
+    if env::var_os(CHILD_PROCESS_ENV).is_some() {
+        let mut config = logging_config(
+            PathBuf::from(env::var_os(LOG_DIRECTORY_ENV).unwrap()),
+            false,
+        );
+        config.logging.file.queue_size_mb = 1;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let bundle = runtime.block_on(gateway_host::initialize(config)).unwrap();
+        let health = bundle.logging_health_probe();
+        let payload = "x".repeat(1024 * 1024);
+        tracing::info!(target: APPLICATION_LOG_TARGET, payload, "oversized info");
+        tracing::warn!(target: APPLICATION_LOG_TARGET, payload, "reserved warning");
+        tracing::info!(target: APPLICATION_LOG_TARGET, "small info");
+        drop(bundle);
+        let HealthState::Unhealthy(message) = runtime.block_on(health.check()) else {
+            panic!("oversized log must register a rejection");
+        };
+        assert!(
+            message.contains("1 rejected records (0 warnings/errors)"),
+            "{message}"
+        );
+        return;
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let output = Command::new(env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "logging::sink::file_queue_byte_limit_rejects_oversized_records_but_preserves_warnings",
+            "--nocapture",
+        ])
+        .env(CHILD_PROCESS_ENV, "1")
+        .env(LOG_DIRECTORY_ENV, directory.path())
+        .env("RUST_LOG", "off,logging_test_application=info")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let body = read_log_file_set(directory.path(), APPLICATION_LOG_FILE_PREFIX);
+    assert!(!body.contains("oversized info"));
+    assert!(body.contains("reserved warning") && body.contains("small info"));
+}
+
+#[test]
 fn file_queue_drains_every_record_before_normal_shutdown() {
     if env::var_os(CHILD_PROCESS_ENV).is_some() {
         with_file_logging(
@@ -124,6 +174,7 @@ fn blocked_file_output_keeps_http_and_streaming_responsive_and_reserves_errors()
         let mut config = logging_config(directory.clone(), false);
         config.logging.oauth_recovery = false;
         config.logging.file.max_file_size_mb = 8;
+        config.logging.file.queue_capacity = 8;
         let bundle = runtime.block_on(gateway_host::initialize(config)).unwrap();
         let health = bundle.logging_health_probe();
         let date = gateway_core::time::DeploymentTimeZone::default()
@@ -215,6 +266,9 @@ fn blocked_file_output_keeps_http_and_streaming_responsive_and_reserves_errors()
         release.send(()).unwrap();
         drop(bundle);
         let body = reader.join().unwrap();
+        let regular = body.matches("congested regular log").count();
+        // 触发轮转的记录仍占额度，上个分片的末条记录可能也在同一批内
+        assert!((6..=7).contains(&regular), "{regular}");
         assert_eq!(
             body.lines()
                 .filter(|line| line.contains("critical_after_congestion"))

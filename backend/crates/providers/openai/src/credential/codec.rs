@@ -241,12 +241,16 @@ impl CodexCredentialCodec {
 }
 
 impl CodexCredentialData {
-    pub(super) fn into_runtime(self) -> CodexRuntimeCredential {
-        let transport = match &self {
+    pub(crate) fn transport(&self) -> super::ResponsesTransport {
+        match self {
             CodexCredentialData::OAuth(data) => data.transport,
             CodexCredentialData::ApiKey(data) => data.transport,
-            CodexCredentialData::Siwc(_) => super::ResponsesTransport::Http,
-        };
+            CodexCredentialData::Siwc(data) => data.transport,
+        }
+    }
+
+    pub(super) fn into_runtime(self) -> CodexRuntimeCredential {
+        let transport = self.transport();
         let (authentication, principal, installation_id, cookies) = match self {
             CodexCredentialData::Siwc(data) => (
                 CodexRuntimeAuthentication::Siwc(SecretString::from(data.access_token)),

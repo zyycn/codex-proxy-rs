@@ -34,7 +34,7 @@ interface AccountStatusPresentation {
   errorText: string | null
   times: { key: string, label: string, value: string }[]
   protectionRules: AccountProtectionRule[]
-  modelRateLimits: { model: string, remaining: string, untilDisplay: string }[]
+  modelRateLimits: { model: string, reason: string, timing: string, untilDisplay: string }[]
   triggerLabel: string
 }
 
@@ -147,10 +147,19 @@ export function resolveAccountStatusPresentation(
     const seconds = Math.max(0, Math.ceil((Date.parse(limit.until) - input.now) / 1000))
     return {
       model: limit.model,
-      remaining: seconds > 0
-        ? t('accounts.status.modelCooldownRemaining', { seconds })
-        : t('accounts.status.modelCooldownEnded'),
-      untilDisplay: limit.untilDisplay,
+      reason: limit.recoveryProbeRequired
+        ? t('accounts.status.modelQuotaReached')
+        : t('accounts.status.modelRateLimited'),
+      timing: limit.recoveryProbeRequired
+        ? seconds > 0
+          ? t('accounts.status.nextModelProbe')
+          : t('accounts.status.modelProbePending')
+        : seconds > 0
+          ? t('accounts.status.modelCooldownRemaining', { seconds })
+          : t('accounts.status.modelCooldownEnded'),
+      untilDisplay: seconds > 0
+        ? limit.untilDisplay
+        : '',
     }
   })
   const pausedWindows = status === 'quota_paused' && quota
@@ -179,7 +188,9 @@ export function resolveAccountStatusPresentation(
       : t('accounts.status.recoveryHelp')
   }
   else if (status === 'rate_limited' && modelRateLimits.length && !quota?.rateLimitedUntil) {
-    description = ''
+    description = t('accounts.status.modelLimitScope')
+    if (quota?.modelRateLimits.some(limit => limit.recoveryProbeRequired))
+      recoveryHint = t('accounts.status.modelProbeHelp')
   }
   else if (status === 'error' && input.errorReason) {
     title = errorReasonLabels.value[input.errorReason]
@@ -233,7 +244,10 @@ export function resolveAccountStatusPresentation(
     title: title === label
       ? label
       : `${label} · ${title}`,
-    description: description || modelRateLimits.map(limit => limit.model).join(' / '),
+    description: [
+      description,
+      ...modelRateLimits.map(limit => limit.model),
+    ].filter(Boolean).join(' · '),
     retry,
   })
 
