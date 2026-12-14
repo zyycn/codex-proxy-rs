@@ -41,6 +41,7 @@ export function useSettingsFormRules(form: () => SettingsForm) {
       message: t('settings.form.requiredSettings'),
     },
     'maxAccountRotations': integer(settingsLimits.maxAccountRotations, t('settings.form.invalidSwitchLimit')),
+    'maxSameAccountRetries': integer(settingsLimits.maxSameAccountRetries, t('settings.form.invalidSameAccountRetries')),
     'sessionAffinityTtlHours': integer(settingsLimits.sessionAffinityTtlHours, t('settings.form.invalidAffinityDuration')),
     'maxWaitingPerKey': integer(settingsLimits.queueCapacity, t('settings.form.invalidQueueSettings')),
     'maxWaitingPerAccount': integer(settingsLimits.queueCapacity, t('settings.form.invalidQueueSettings')),

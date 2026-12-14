@@ -214,7 +214,7 @@ impl PeerInfoService {
             }
         }
         ProviderQuota {
-            daily_used_percent: None,
+            shift_usage: None,
             paused_windows: Vec::new(),
             upstream: Some(info),
             plan_type: None,

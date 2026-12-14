@@ -3,6 +3,21 @@
 use gateway_core::engine::connection::ConnectionBudget;
 
 #[test]
+fn connection_backoff_doubles_from_200ms_with_ten_percent_jitter() {
+    use std::time::Duration;
+
+    let request = ConnectionBudget::default();
+    for (retry, base_ms) in [(0, 200), (1, 400), (2, 800)] {
+        request.begin().unwrap();
+        let delay = request.retry_delay(retry, "req_connect").unwrap();
+        let range =
+            Duration::from_millis(base_ms * 9 / 10)..Duration::from_millis(base_ms * 11 / 10);
+        assert!(range.contains(&delay), "retry {retry}: {delay:?}");
+    }
+    assert!(request.retry_delay(3, "req_connect").is_none());
+}
+
+#[test]
 fn elapsed_recovery_window_is_shared_without_waiting_for_real_time() {
     use std::{
         cell::Cell,
@@ -20,7 +35,9 @@ fn elapsed_recovery_window_is_shared_without_waiting_for_real_time() {
     NOW.set(now() + Duration::from_secs(29));
     assert_eq!(fallback.begin().unwrap(), Some(Duration::from_secs(1)));
     assert_eq!(request.startup_remaining(), Some(Duration::from_secs(1)));
-    NOW.set(now() + Duration::from_secs(1));
+    NOW.set(now() + Duration::from_millis(900));
+    assert!(request.retry_delay(0, "req_connect").is_none());
+    NOW.set(now() + Duration::from_millis(100));
     assert!(request.exhausted());
     assert!(fallback.begin().is_err());
     assert!(request.remaining().is_none());

@@ -238,7 +238,8 @@ impl ChatStreamEncoder {
         }
         let mut frames = Vec::new();
         match event_type {
-            Some("response.created") => {
+            // 上游也可能从 in_progress 开始，两种起始事件共用一个角色帧
+            Some("response.created" | "response.in_progress") => {
                 self.require_open()?;
                 if !self.role_sent {
                     frames.push(self.delta(json!({"role": "assistant"}))?);

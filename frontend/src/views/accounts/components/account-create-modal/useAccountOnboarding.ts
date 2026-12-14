@@ -51,20 +51,18 @@ export function useAccountOnboarding(options: {
   }
 
   async function handleCreate(document?: Record<string, unknown>) {
-    if (createForm.value.mode === 'oauth') {
+    const form = createForm.value
+    const { mode } = form
+    if (mode === 'oauth') {
       await authorization.complete()
       return
     }
     let submitted = 0
     await creatingAccountAction.run(async () => {
-      const form = createForm.value
       const settings = accountImportSettings(form)
       const outboundProxyId = form.proxyMode === 'proxy'
         ? form.proxyId.trim()
         : undefined
-      const mode = form.mode
-      if (mode === 'oauth')
-        return
       const provider = accountCreateProvider(form)
       if (mode === 'api_key') {
         const id = requireImportProvider(provider)
@@ -128,7 +126,7 @@ export function useAccountOnboarding(options: {
       const canAuthorize = account
         ? account.capabilities.reauthorize
         : providerAccounts(provider)?.modes.includes('oauth')
-      if (!provider || !canAuthorize)
+      if (!provider || form.mode !== 'oauth' || !canAuthorize)
         throw new Error(t('accounts.onboarding.accountPlatformIsNotSupported'))
       await authorization.start({
         start: {
@@ -181,13 +179,13 @@ export function useAccountOnboarding(options: {
   }
 
   watch(() => accountCreateSourceKey(createForm.value), () => {
+    if (reauthorizingAccount.value)
+      return
     createForm.value = {
       ...createForm.value,
-      mode: reauthorizingAccount.value
-        ? 'oauth'
-        : createForm.value.source?.kind === 'bundle'
-          ? 'json'
-          : providerAccounts(accountCreateProvider(createForm.value))?.modes[0] ?? 'json',
+      mode: createForm.value.source?.kind === 'bundle'
+        ? 'json'
+        : providerAccounts(accountCreateProvider(createForm.value))?.modes[0] ?? 'json',
       importTexts: { access_token: '', refresh_token: '', json: '' },
     }
   }, { flush: 'sync' })

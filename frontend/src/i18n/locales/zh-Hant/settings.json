@@ -248,7 +248,9 @@
       "durationHours": "親和時長（小時）",
       "hours": "小時",
       "maxAccountSwitches": "最大換號次數",
-      "switchLimitHelp": "單請求最多換號次數，0 表示不換號"
+      "switchLimitTitle": "最大換號次數說明",
+      "switchLimitExceptions": "每個請求單獨計數。額度耗盡或帳號不支援目標模型時，仍可安全換號，且不計入次數",
+      "switchLimitHelp": "0 表示故障時不換號"
     },
     "warmup": {
       "title": "定時預熱",
@@ -336,16 +338,23 @@
         "description": "每個帳號的額外名額，0 共用普通併發",
         "helpTitle": "自動審批獨立併發說明"
       },
+      "sameAccountRetries": {
+        "label": "同帳號重試次數",
+        "help": "不含首次請求，0 表示不重試",
+        "helpTitle": "同帳號重試次數說明",
+        "scope": "上游過載、容量不足和普通 503 服務錯誤共用此上限，每個帳號預設重試 3 次",
+        "exhausted": "重試耗盡後，過載或容量不足可嘗試換號，普通 503 服務錯誤直接返回"
+      },
       "retryAfter": {
         "label": "上游重試等待上限",
-        "help": "超限時嘗試換號",
+        "help": "超限時跳過本次等待",
         "helpTitle": "上游重試等待說明",
         "waitLimit": "預設 240 秒，僅限制單次 Retry-After 等待，不限制請求總時長",
         "zeroLimit": "設為 0 時，任何大於 0 秒的等待都算超限",
-        "switchConditions": "超限後，僅在請求可重試且未達到最大換號次數時嘗試換號，無可用賬號則返回錯誤"
+        "switchConditions": "超限後，允許換號的請求可嘗試其他帳號，否則返回錯誤"
       },
       "retryTitle": "重試與換號",
-      "retryDescription": "限制失敗請求的等待和換號次數"
+      "retryDescription": "限制每個請求的重試次數、等待時間和換號次數"
     },
     "modelMapping": "模型映射",
     "routing": {
@@ -671,7 +680,10 @@
         "deleteStep": "刪除步驟 {value}：{field}"
       },
       "presets": {
-        "workspaceMetadata": "工作區附加信息",
+        "clearGitMetadata": "清理 Git 中繼資料",
+        "gitChanges": "Git 變更狀態",
+        "gitSnapshotFields": "Git 快照全部欄位",
+        "turnMetadata": "輪次與工作區資訊",
         "desktopGitInformation": "Desktop Git 信息",
         "automaticEnvironmentContext": "自動環境上下文",
         "specifyRequestFields": "指定請求字段",
@@ -683,6 +695,10 @@
         "customFieldPath": "自定義字段路徑",
         "gitRemoteAddress": "Git 遠端地址",
         "workspacePathKey": "工作區路徑鍵",
+        "workspaceKind": "工作區類型",
+        "predictionSourceThreadId": "預測來源執行緒 ID",
+        "predictionSourceTurnId": "預測來源輪次 ID",
+        "wsClientSession": "WS 客戶端工作階段",
         "gitCommitId": "Git 提交 ID",
         "gitRemoteCollection": "Git 遠端集合",
         "workspaceFingerprint": "工作區指紋",
@@ -702,7 +718,8 @@
       "requiredSettings": "請完整填寫併發、隊列、憑據刷新參數和調度策略",
       "invalidRefreshSettings": "憑據刷新提前量和併發數須為非負整數",
       "invalidAffinityDuration": "親和時長應爲 1～720 小時的整數",
-      "invalidSwitchLimit": "最大換號次數應爲 0～31 的整數，0 表示不換號",
+      "invalidSameAccountRetries": "同帳號重試次數應為 0～31 的整數",
+      "invalidSwitchLimit": "最大換號次數應為 0～31 的整數",
       "invalidConcurrency": "默認賬號併發上限應爲 0～4294967295 的整數，0 表示不限制",
       "invalidReviewConcurrency": "自動審批獨立併發應爲 0～4294967295 的整數，0 表示共用普通併發",
       "invalidBodyLimit": "請求體大小上限應為正整數（MiB）",

@@ -4,7 +4,7 @@ import type { AccountConnectionUpdate } from '@/api'
 import ApiKeyConnectionEditor from '@/components/api-key-account/ApiKeyConnectionEditor.vue'
 import ApiKeyImportForm from '@/components/api-key-account/ApiKeyImportForm.vue'
 import { t } from '@/i18n'
-import { isBuiltinProvider } from './catalog'
+import { formatAuthenticationLabel, isBuiltinProvider } from './catalog'
 import { splitDocument, tokenDocuments } from './openai/accounts/import'
 import OpenAiAccountConnectionEditor from './openai/accounts/OpenAiAccountConnectionEditor.vue'
 import OpenAiApiKeyImportForm from './openai/accounts/OpenAiApiKeyImportForm.vue'
@@ -104,8 +104,8 @@ export function oauthCallback(provider?: string) {
 
 export function importModeOptions(provider?: string) {
   const labels: Record<AccountImportMode, string> = {
-    oauth: 'OAuth',
-    api_key: t('common.fields.apiKey'),
+    oauth: formatAuthenticationLabel('oauth'),
+    api_key: formatAuthenticationLabel('api_key'),
     access_token: 'AT',
     refresh_token: 'RT',
     json: t('accounts.onboarding.accountFile'),

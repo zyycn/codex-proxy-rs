@@ -331,6 +331,7 @@ async fn authorization_code_exchange_should_require_bounded_oidc_token_set_and_p
             "access_token": "header.access.signature",
             "refresh_token": "refresh-token",
             "id_token": "header.id.signature",
+            "scope": "openid  email",
             "token_type": "Bearer",
             "expires_in": 3600
         })))
@@ -353,6 +354,7 @@ async fn authorization_code_exchange_should_require_bounded_oidc_token_set_and_p
         "header.access.signature"
     );
     assert_eq!(tokens.id_token.expose_secret(), "header.id.signature");
+    assert_eq!(tokens.scopes.unwrap(), ["openid", "email"]);
     assert!(body.contains("grant_type=authorization_code"));
     assert!(body.contains("client_id=test-public-client"));
     assert!(body.contains("code=authorization+code"));

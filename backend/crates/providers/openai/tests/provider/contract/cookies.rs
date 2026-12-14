@@ -33,6 +33,7 @@ fn cookie_services(
         base_url.clone(),
         cooldowns.clone(),
         crate::support::runtime_policy(),
+        Default::default(),
     ));
     let feedback = Arc::new(AccountFeedbackStats::default());
     let selector = Arc::new(CodexCredentialSelector::new(
@@ -404,7 +405,7 @@ async fn cookie_capture_and_recovery_keep_confirmed_fast_without_refetching() {
     let scope = contract_account_scope();
     catalog.refresh_catalogs().await.unwrap();
     let before = catalog
-        .client_model_catalog(&scope, "openai")
+        .client_model_catalog(&scope, "openai", false)
         .await
         .unwrap();
     let original = store.account(id).unwrap();
@@ -431,7 +432,7 @@ async fn cookie_capture_and_recovery_keep_confirmed_fast_without_refetching() {
         let invalidate = catalog.invalidate_accounts(std::slice::from_ref(original.id()));
         tokio::pin!(invalidate);
         assert!(futures::poll!(&mut invalidate).is_pending());
-        let read = catalog.client_model_catalog(&scope, "openai");
+        let read = catalog.client_model_catalog(&scope, "openai", false);
         tokio::pin!(read);
         assert!(futures::poll!(&mut read).is_pending());
         let next_request = send_fast(&provider, "req_racing_cookie");
@@ -455,7 +456,7 @@ async fn cookie_capture_and_recovery_keep_confirmed_fast_without_refetching() {
         );
         assert_eq!(
             catalog
-                .client_model_catalog(&scope, "openai")
+                .client_model_catalog(&scope, "openai", false)
                 .await
                 .unwrap(),
             before
@@ -483,7 +484,7 @@ async fn cookie_capture_and_recovery_keep_confirmed_fast_without_refetching() {
     restarted.restore().await.unwrap();
     assert_eq!(
         restarted
-            .client_model_catalog(&scope, "openai")
+            .client_model_catalog(&scope, "openai", false)
             .await
             .unwrap(),
         before

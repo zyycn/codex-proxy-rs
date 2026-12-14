@@ -1215,14 +1215,17 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
                 status: Some(AccountStatus::RateLimited),
                 sort: None,
             },
-            AccountRuntimeSnapshot {
-                model_cooldowns: BTreeMap::new(),
-                protection_rules: std::collections::BTreeMap::new(),
-                cooldown: BTreeMap::from([(
-                    "acct_alpha".to_owned(),
-                    SystemTime::from(now + TimeDelta::minutes(5)).into(),
-                )]),
-                in_flight: None,
+            gateway_admin::ports::store::AccountListContext {
+                runtime: AccountRuntimeSnapshot {
+                    model_cooldowns: BTreeMap::new(),
+                    protection_rules: std::collections::BTreeMap::new(),
+                    cooldown: BTreeMap::from([(
+                        "acct_alpha".to_owned(),
+                        SystemTime::from(now + TimeDelta::minutes(5)).into(),
+                    )]),
+                    in_flight: None,
+                },
+                ..Default::default()
             },
         )
         .await

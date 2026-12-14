@@ -32,6 +32,11 @@ host:
       directory: '../.runtime/logs'
       retention_days: 7
       max_file_size_mb: 20
+      # 每个文件通道的普通队列上限，按记录数和 MiB 分别计量
+      queue_capacity: 4096
+      queue_size_mb: 64
+      # 独立线程压缩已关闭分片，需为待压缩的原文件预留磁盘空间
+      async_compression: false
   # 二进制部署需要管理端自重启时，取消以下注释；可选路径改为实际程序绝对路径。
   # Compose 已通过环境变量开启，保持本段注释即可；详情见 deploy/README.md。
   # system_update:

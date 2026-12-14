@@ -2,7 +2,7 @@
 
 use super::{CallbackScope, MiddlewareCallback, denied, http::middleware, model};
 use gateway_core::lifecycle::CancellationToken;
-use gateway_host::outbound::HttpBody;
+use gateway_host::outbound::{HttpBody, HttpClient};
 use gateway_plugin_sdk::{CallContext, ErrorCode, PluginFault, client::CallDeadline};
 use std::{
     collections::BTreeMap,
@@ -136,6 +136,10 @@ impl CallResources {
     }
 
     pub(super) fn observe_dispatch(&self) -> Result<(), PluginFault> {
+        self.check_dispatch(true)
+    }
+
+    pub(super) fn check_dispatch(&self, observe_effect: bool) -> Result<(), PluginFault> {
         let state = self
             .state
             .lock()
@@ -143,7 +147,9 @@ impl CallResources {
         if state.closed {
             return Err(denied());
         }
-        self.scope.observe_dispatch();
+        if observe_effect {
+            self.scope.observe_dispatch();
+        }
         Ok(())
     }
 
@@ -159,6 +165,12 @@ impl CallResources {
         middleware
             .and_then(|middleware| middleware.request_settings())
             .or_else(|| self.scope.settings.clone())
+    }
+
+    /// 长任务的剩余期限可以超过单次网络操作上限
+    pub(super) fn network_timeout(&self) -> Result<Duration, PluginFault> {
+        self.timeout()
+            .map(|remaining| remaining.min(HttpClient::MAX_TIMEOUT))
     }
 
     /// 建立受管流后，网络操作各自计时；连接空闲时间不消耗后续操作的预算

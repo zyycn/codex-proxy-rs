@@ -4,7 +4,9 @@ use super::*;
 
 #[tokio::test]
 async fn account_capabilities_advertise_only_xai_oauth_quota_operations() {
-    let bundle = provider_xai::initialize(provider_ports()).await.unwrap();
+    let bundle = provider_xai::initialize(provider_ports(), Default::default())
+        .await
+        .unwrap();
     let provider = bundle.admin.clone();
     let id = ProviderAccountId::new("acct_capabilities").unwrap();
     let oauth = provider.account_capabilities(&id, "oauth");

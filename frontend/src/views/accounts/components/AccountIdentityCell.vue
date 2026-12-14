@@ -3,10 +3,12 @@ import type { Account } from '@/api'
 
 import { ZIconButton, ZPopover } from '@codex-proxy/ui'
 import { Moon, Sun } from '@lucide/vue'
+import { useMediaQuery } from '@vueuse/core'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import AccountPlanBadge from '@/components/account-plan-badge/index.vue'
+import DaybreakFlags from '@/components/daybreak-flags/index.vue'
 import { accountIdentityLabel } from '@/utils/accountIdentity'
 import { stablePresetVisualToneClass } from '@/utils/color'
 import AccountSecondaryText from './AccountSecondaryText.vue'
@@ -19,6 +21,7 @@ const props = withDefaults(
     account: AccountIdentity
     size?: 'md' | 'lg'
     scheduleDuty?: Account['scheduleDuty']
+    daybreak?: Account['daybreak']
     showPlan?: boolean
     showNotes?: boolean
   }>(),
@@ -30,6 +33,7 @@ const props = withDefaults(
 )
 
 const { t } = useI18n({ useScope: 'global' })
+const canHover = useMediaQuery('(hover: hover)')
 const dutyLabel = computed(() => {
   switch (props.scheduleDuty) {
     case 'onDuty': return t('accounts.schedule.duty.onDuty')
@@ -75,9 +79,9 @@ const avatarToneClass = computed(() => {
 </script>
 
 <template>
-  <div class="flex min-w-0 items-center gap-3">
+  <div class="flex min-w-0 items-center gap-3 @max-md/table:gap-1.5">
     <div
-      class="relative inline-flex shrink-0 items-center justify-center rounded-lg font-extrabold"
+      class="relative inline-flex shrink-0 items-center justify-center rounded-lg font-extrabold @max-md/table:size-6"
       :class="[avatarSizeClass, avatarToneClass]"
     >
       {{ initial }}
@@ -97,6 +101,21 @@ const avatarToneClass = computed(() => {
         <span class="min-w-0 truncate text-z font-heavy text-z-text">
           {{ displayTitle }}
         </span>
+        <ZPopover
+          v-if="daybreak?.length"
+          class="-mx-1 -my-1 shrink-0"
+          :trigger="canHover ? 'hover-click' : 'click'"
+          role="tooltip"
+          placement="top"
+          :hover-delay="240"
+        >
+          <template #reference="{ id, open }">
+            <ZIconButton size="small" variant="link" class="h-6! w-auto! min-w-6 px-1!" :aria-expanded="open" :aria-describedby="open ? id : undefined">
+              <DaybreakFlags :tiers="daybreak" />
+            </ZIconButton>
+          </template>
+          <DaybreakFlags :tiers="daybreak" explain class="px-3 py-2" />
+        </ZPopover>
         <AccountPlanBadge v-if="showPlan" class="shrink-0" :upstream="account.upstream" :authentication-kind="account.authenticationKind" :plan-type="account.planType" :plan-type-display="account.planTypeDisplay" size="sm" />
       </div>
       <AccountSecondaryText

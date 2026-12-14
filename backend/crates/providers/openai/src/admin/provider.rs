@@ -21,8 +21,7 @@ use crate::credential::{
     CodexCredentialAdmin, CodexCredentialAdminService, CodexCredentialCatalogService,
     CodexCredentialCodec, CodexCredentialProfileService, CodexCredentialQuotaService,
     CodexOAuthAdmin, CompleteCodexOAuthAuthorization, CompletedCodexOAuthCredential,
-    ExportManagedCodexCredential, StartCodexOAuthAuthorization, oauth_owner_ref,
-    parse_access_token_expiration,
+    StartCodexOAuthAuthorization, oauth_owner_ref, parse_access_token_expiration,
 };
 use crate::profile::{CodexDesktopReleaseStatus, CodexWireProfileState};
 use crate::transport::CodexWebSocketPool;
@@ -183,6 +182,21 @@ impl ProviderAdmin for OpenAiAdminProvider {
         crate::transport::privacy::preview(request)
     }
 
+    fn cached_daybreak_tiers(
+        &self,
+        account: &AccountRecord,
+    ) -> Vec<gateway_protocol::request::Daybreak> {
+        let (Ok(Some(snapshot)), Ok(account)) =
+            (self.catalog.cached(), account_from_record(account))
+        else {
+            return Vec::new();
+        };
+        snapshot
+            .daybreak_models(&account)
+            .map(|tiers| tiers.keys().copied().collect())
+            .unwrap_or_default()
+    }
+
     fn account_capabilities(
         &self,
         _account_id: &ProviderAccountId,
@@ -270,6 +284,14 @@ impl ProviderAdmin for OpenAiAdminProvider {
     ) -> Result<Option<gateway_core::account::OpaqueProviderData>, ProviderAdminError> {
         crate::profile::identity::merge_batch_key_profile(current, update, installation_seed)
             .map_err(map_client_profile_error)
+    }
+
+    fn quota_plan_fields(&self) -> Option<gateway_admin::ports::provider::QuotaPlanFields> {
+        Some(gateway_admin::ports::provider::QuotaPlanFields {
+            authentication: crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH,
+            plan: &["plan_type"],
+            display: None,
+        })
     }
 
     fn provider_kind(&self) -> &ProviderKind {
@@ -977,7 +999,11 @@ impl ProviderAdmin for OpenAiAdminProvider {
             .map(|model| {
                 let id = UpstreamModelId::new(model.clone())
                     .map_err(|_| provider_admin_error(ProviderAdminErrorKind::Internal))?;
-                Ok(ProviderModel { id, name: model })
+                Ok(ProviderModel {
+                    daybreak: catalog.daybreak(&model),
+                    id,
+                    name: model,
+                })
             })
             .collect::<Result<Vec<_>, ProviderAdminError>>()?;
         Ok(ProviderModels {
@@ -1035,11 +1061,7 @@ impl ProviderAdmin for OpenAiAdminProvider {
                 ),
             };
             account_ids.push(current.account.id().clone());
-            items.push(ExportManagedCodexCredential {
-                current,
-                created_at: input.account.created_at,
-                updated_at: input.account.updated_at,
-            });
+            items.push(current);
         }
         let document = CodexCredentialAdmin
             .format_cpr_export(items)

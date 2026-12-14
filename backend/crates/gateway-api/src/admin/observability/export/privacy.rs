@@ -72,7 +72,7 @@ fn normalized(key: &str) -> String {
 }
 
 // OAuth 字段来自 Provider credential schema 与官方 Codex TokenData；API Key 来自
-// CodexCprApiKeyExportAccount / AuthDotJson；密码来自管理登录合同，头部来自传输身份合同
+// CPR 账号文件与 AuthDotJson；密码来自管理登录合同，头部来自传输身份合同
 // 不用 token、secret、credential 等泛称推断敏感性，避免删除业务错误上下文
 fn secret(key: &str) -> bool {
     matches!(
@@ -187,7 +187,7 @@ impl Redactor {
                         break;
                     }
                     let normalized = normalized(&key);
-                    if secret(&normalized) {
+                    if secret(&normalized) || (normalized == "cookies" && item.is_array()) {
                         item = json!(REDACTED);
                         self.report.credential_fields += 1;
                     } else if matches!(

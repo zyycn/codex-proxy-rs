@@ -11,8 +11,6 @@ use tracing_subscriber::fmt::MakeWriter;
 
 use super::writer::RotatingLogWriter;
 
-const QUEUE_CAPACITY: usize = 4_096;
-const QUEUE_BYTES: usize = 64 * 1024 * 1024;
 const ERROR_CAPACITY: usize = 512;
 const ERROR_BYTES: usize = 8 * 1024 * 1024;
 const WRITE_BATCH: usize = 64;
@@ -154,6 +152,8 @@ impl FileLogSink {
         mut writer: RotatingLogWriter,
         name: &'static str,
         health: Arc<LogHealth>,
+        queue_capacity: usize,
+        queue_bytes: usize,
     ) -> io::Result<(Self, FileLogGuard)> {
         let (sender, receiver) = mpsc::channel();
         let worker_health = Arc::clone(&health);
@@ -193,7 +193,7 @@ impl FileLogSink {
         Ok((
             Self {
                 sender: sender.clone(),
-                regular: Budget::new(QUEUE_CAPACITY, QUEUE_BYTES),
+                regular: Budget::new(queue_capacity, queue_bytes),
                 errors: Budget::new(ERROR_CAPACITY, ERROR_BYTES),
                 important: false,
                 health: Arc::clone(&health),

@@ -2,9 +2,11 @@
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, TimeZone as _, Utc};
+use gateway_admin::model::client_keys::{
+    ClientKeyCursorValue, ClientKeySort, ClientKeySortField, SortDirection,
+};
 use gateway_api::admin::client_keys::{
-    self, ClientKeyCursorData, ClientKeyCursorValue, ClientKeyListData, ClientKeyMutationRequest,
-    ClientKeySort, ClientKeySortDirection, ClientKeySortField, ClientKeyView,
+    self, ClientKeyCursorData, ClientKeyListData, ClientKeyMutationRequest, ClientKeyView,
     CreateClientKeyRequest, CreatedClientKeyData, ListClientKeysQuery, MutatedClientKeyData,
     RevealedClientKeyData, UpdateClientKeyRequest, decode_client_key_cursor,
     encode_client_key_cursor,
@@ -348,10 +350,7 @@ fn client_key_queries_should_reject_unknown_zero_and_oversized_fields() {
     .expect("deserialize valid sort")
     .into_command()
     .expect("validate sort");
-    assert_eq!(
-        sorted.sort.field,
-        gateway_admin::model::client_keys::ClientKeySortField::LastUsedAt,
-    );
+    assert_eq!(sorted.sort.field, ClientKeySortField::LastUsedAt,);
     assert_eq!(
         sorted.sort.direction,
         gateway_admin::model::client_keys::SortDirection::Asc,
@@ -469,7 +468,7 @@ fn client_key_cursor_should_round_trip_and_reject_noncanonical_input() {
     let cursor = ClientKeyCursorData {
         sort: ClientKeySort {
             field: ClientKeySortField::CreatedAt,
-            direction: ClientKeySortDirection::Desc,
+            direction: SortDirection::Desc,
         },
         value: ClientKeyCursorValue::CreatedAt(created_at),
         id: "key_cursor".to_owned(),
@@ -489,13 +488,35 @@ fn client_key_cursor_should_round_trip_and_reject_noncanonical_input() {
         wire
     );
     assert!(!encoded.contains("key_cursor"));
+    for (field, value) in [
+        (
+            ClientKeySortField::Name,
+            ClientKeyCursorValue::Name("  ".to_owned()),
+        ),
+        (
+            ClientKeySortField::Name,
+            ClientKeyCursorValue::Enabled(true),
+        ),
+    ] {
+        let mut invalid = cursor.clone();
+        invalid.sort.field = field;
+        invalid.value = value;
+        assert_eq!(
+            encode_client_key_cursor(&invalid).unwrap_err().field(),
+            "cursor"
+        );
+        let encoded = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&invalid).unwrap());
+        assert_eq!(
+            decode_client_key_cursor(&encoded).unwrap_err().field(),
+            "cursor"
+        );
+    }
     for invalid in ["", "not-base64!", "e30"] {
         assert!(decode_client_key_cursor(invalid).is_err());
     }
     for (field, value) in [
         ("unknownField", json!(true)),
         ("id", json!(" ")),
-        ("value", json!({ "kind": "enabled", "value": true })),
         (
             "sort",
             json!({ "field": "createdAt", "direction": "desc", "unknownField": true }),
@@ -654,7 +675,7 @@ async fn client_key_options_require_admin_and_only_return_selection_fields() {
     let wrong_sort = encode_client_key_cursor(&ClientKeyCursorData {
         sort: ClientKeySort {
             field: ClientKeySortField::Name,
-            direction: ClientKeySortDirection::Asc,
+            direction: SortDirection::Asc,
         },
         value: ClientKeyCursorValue::Name("example".to_owned()),
         id: "key-42".to_owned(),

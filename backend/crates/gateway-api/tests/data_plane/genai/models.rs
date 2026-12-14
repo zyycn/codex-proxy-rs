@@ -306,6 +306,7 @@ async fn native_catalog_preserves_metadata_and_aliases_for_every_client() {
             ["model-a", "model-b", "model-c", "alias-a"]
                 .into_iter()
                 .map(|id| PublicModelDescriptor::Native {
+                    features: Default::default(),
                     model: PublicModelId::new(id).unwrap(),
                     payload: payload.clone(),
                 })

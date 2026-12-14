@@ -115,6 +115,7 @@ impl AuthorizationCodeExchanger for Exchanger {
                 id_token: None,
             },
             id_token: SecretString::from(self.id_token.clone()),
+            scopes: Some(vec!["openid".into(), "profile".into()]),
         })
     }
 }
@@ -567,7 +568,8 @@ async fn reauthorization_binds_the_selected_slot_to_the_new_oauth_account() {
         CodexCredentialAdmin,
         profile(),
         crate::support::runtime_policy(),
-    );
+    )
+    .with_oauth_client_id("test-reauth-client");
     let started = service
         .start_authorization(StartCodexOAuthAuthorization {
             mutation: reauthorization_mutation(account_id.clone(), "reauth-request"),
@@ -605,6 +607,9 @@ async fn reauthorization_binds_the_selected_slot_to_the_new_oauth_account() {
     assert_eq!(rotation.profile.plan_type.as_deref(), Some("plus"));
     let credential = rotation.credential.into_parts();
     assert!(!credential.preserve_profile);
+    let stored = credential.credential.expose_to_provider();
+    assert_eq!(stored["client_id"], "test-reauth-client");
+    assert_eq!(stored["scopes"], serde_json::json!(["openid", "profile"]));
     let runtime = CodexCredentialCodec::decode(&credential.credential).unwrap();
     assert!(runtime.principal.is_none());
     assert_eq!(
@@ -647,6 +652,9 @@ async fn first_exchange_persists_the_installation_id_without_reusing_it_as_the_s
     };
     let runtime = CodexCredentialCodec::decode(&account.credential).expect("stored credential");
 
+    let stored = account.credential.expose_to_provider();
+    assert!(stored["client_id"].is_string());
+    assert_eq!(stored["scopes"], serde_json::json!(["openid", "profile"]));
     assert_eq!(runtime.installation_id, pending_installation_id);
     assert_ne!(runtime.installation_id, surface_stable_id);
 }

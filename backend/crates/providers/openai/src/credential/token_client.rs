@@ -323,6 +323,7 @@ impl fmt::Debug for AuthorizationCodeGrant {
 pub struct AuthorizationTokenSet {
     pub secret: crate::credential::CodexOAuthSecret,
     pub id_token: SecretString,
+    pub scopes: Option<Vec<String>>,
 }
 
 impl fmt::Debug for AuthorizationTokenSet {
@@ -404,13 +405,7 @@ impl OpenAiTokenClient {
         let Some(proxy) = proxy else {
             return Ok(self.clone());
         };
-        let builder = gateway_egress::http_client(Some(proxy))
-            .map_err(|_| TokenClientBuildError)?
-            .redirect(Policy::none())
-            .connect_timeout(TOKEN_CONNECT_TIMEOUT)
-            .timeout(TOKEN_REQUEST_TIMEOUT);
-        let client =
-            build_reqwest_client_with_custom_ca(builder).map_err(|_| TokenClientBuildError)?;
+        let client = token_http_client(Some(proxy))?;
         Ok(Self {
             client,
             ..self.clone()
@@ -514,13 +509,7 @@ pub fn openai_token_client(
     profile: CodexWireProfileState,
     runtime_policy: Arc<dyn ProviderRuntimePolicyPort>,
 ) -> Result<OpenAiTokenClient, TokenClientBuildError> {
-    ensure_rustls_provider();
-    let builder = gateway_egress::http_client(None)
-        .map_err(|_| TokenClientBuildError)?
-        .redirect(Policy::none())
-        .connect_timeout(TOKEN_CONNECT_TIMEOUT)
-        .timeout(TOKEN_REQUEST_TIMEOUT);
-    let client = build_reqwest_client_with_custom_ca(builder).map_err(|_| TokenClientBuildError)?;
+    let client = token_http_client(None)?;
     Ok(OpenAiTokenClient::new(
         client,
         config,
@@ -592,6 +581,7 @@ impl RefreshErrorResponse {
 
 #[derive(Deserialize)]
 struct AuthorizationCodeResponse {
+    scope: Option<String>,
     access_token: String,
     refresh_token: String,
     id_token: String,
@@ -727,8 +717,24 @@ impl AuthorizationCodeExchanger for OpenAiTokenClient {
                 id_token: None,
             },
             id_token,
+            // 仅记录上游确认的范围，不能把请求范围当成授权结果
+            scopes: tokens
+                .scope
+                .map(|scope| scope.split_ascii_whitespace().map(str::to_owned).collect()),
         })
     }
+}
+
+fn token_http_client(
+    proxy: Option<&gateway_core::account::OutboundProxy>,
+) -> Result<Client, TokenClientBuildError> {
+    ensure_rustls_provider();
+    let builder = gateway_egress::http_client(proxy)
+        .map_err(|_| TokenClientBuildError)?
+        .redirect(Policy::none())
+        .connect_timeout(TOKEN_CONNECT_TIMEOUT)
+        .timeout(TOKEN_REQUEST_TIMEOUT);
+    build_reqwest_client_with_custom_ca(builder).map_err(|_| TokenClientBuildError)
 }
 
 async fn read_bounded_response(

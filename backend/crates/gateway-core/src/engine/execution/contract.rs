@@ -336,6 +336,8 @@ pub trait ExecutionSession: Send {
     fn response_status_code(&self) -> Option<u16> {
         None
     }
+    /// 响应正文交由插件处理后，首个实际交付的批次关闭重放窗口
+    fn disable_prelude_replay(&mut self) {}
     fn discard_pending_delivery(&mut self) -> Result<(), EngineError> {
         Err(EngineError::InvalidDeliveryState)
     }

@@ -35,6 +35,7 @@ const ID_FIELDS: &[&str] = &[
     "context_window_id",
     "parent_thread_id",
     "guardian_classifier_source_thread_id",
+    "prediction_source_thread_id",
     "forked_from_thread_id",
     "conversation_id",
     "x-codex-window-id",

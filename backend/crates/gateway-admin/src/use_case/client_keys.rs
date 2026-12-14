@@ -17,10 +17,10 @@ use crate::{
         client_keys::{
             BatchUpdateClientKeys, BudgetReferenceAccountPage, ClientKeyBudgetMutationOrigin,
             ClientKeyBudgetWindow, ClientKeyBudgetWindowPeriod, ClientKeyCursor,
-            ClientKeyCursorValue, ClientKeyListQuery, ClientKeyMutation, ClientKeyOptionsPage,
-            ClientKeyOptionsQuery, ClientKeyPage, ClientKeyRecord, ClientKeySecret, ClientKeySort,
-            ClientKeySortField, CreateClientKey, CreatedClientKey, DeleteClientKey, NewClientKey,
-            ResetClientKeyBudget, SetClientKeyBudgetWindow, SetClientKeyEnabled, UpdateClientKey,
+            ClientKeyListQuery, ClientKeyMutation, ClientKeyOptionsPage, ClientKeyOptionsQuery,
+            ClientKeyPage, ClientKeyRecord, ClientKeySecret, ClientKeySort, CreateClientKey,
+            CreatedClientKey, DeleteClientKey, NewClientKey, ResetClientKeyBudget,
+            SetClientKeyBudgetWindow, SetClientKeyEnabled, UpdateClientKey,
             UpdateClientKeyBudgetLimits,
         },
         settings::validate_request_profiles,
@@ -502,27 +502,10 @@ fn validate_cursor(
     if cursor.sort != sort {
         return Err(AdminError::invalid("分页游标与排序条件不一致"));
     }
-    let matches = matches!(
-        (cursor.sort.field, &cursor.value),
-        (ClientKeySortField::Name, ClientKeyCursorValue::Name(value)) if !value.trim().is_empty()
-    ) || matches!(
-        (cursor.sort.field, &cursor.value),
-        (
-            ClientKeySortField::Enabled,
-            ClientKeyCursorValue::Enabled(_)
-        ) | (
-            ClientKeySortField::CreatedAt,
-            ClientKeyCursorValue::CreatedAt(_)
-        ) | (
-            ClientKeySortField::LastUsedAt,
-            ClientKeyCursorValue::LastUsedAt(_)
-        )
-    );
-    if matches {
-        Ok(())
-    } else {
-        Err(AdminError::invalid("API Key 分页游标不合法"))
-    }
+    cursor
+        .value
+        .validate_for(sort.field)
+        .map_err(|_| AdminError::invalid("API Key 分页游标不合法"))
 }
 
 // 原生与插件创建共用相同的密钥生成规则

@@ -69,12 +69,13 @@ export function useAccountsQuery() {
     const since = lastVisibleCheck - 10 * 60_000
     const now = Date.now()
     lastVisibleCheck = now
-    const shouldRefresh = query.items.value.some(account => account.scheduleDuty || account.quota.windows.some((window) => {
-      if (!window.resetAt || (!window.limitReached && (window.usedPercent ?? 0) <= 0))
-        return false
-      const reset = Date.parse(window.resetAt)
-      return reset > since && reset <= now
-    }))
+    const shouldRefresh = query.items.value.some(account => account.scheduleDuty
+      || account.quota.windows.some((window) => {
+        if (!window.resetAt || (!window.limitReached && (window.usedPercent ?? 0) <= 0))
+          return false
+        const reset = Date.parse(window.resetAt)
+        return reset > since && reset <= now
+      }))
     if (shouldRefresh)
       void query.execute({ background: true, silent: true })
   }

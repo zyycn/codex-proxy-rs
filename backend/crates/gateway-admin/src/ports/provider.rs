@@ -30,6 +30,28 @@ use crate::model::{
     quota_forecast::QuotaForecastObservation,
 };
 
+/// 分页前只读已保存的套餐字段，避免为排序展开全部账号的额度窗口
+#[derive(serde::Serialize)]
+pub struct QuotaPlanFields {
+    pub authentication: &'static str,
+    pub plan: &'static [&'static str],
+    pub display: Option<&'static [&'static str]>,
+}
+
+/// 仅投影已保存的套餐信息，不在分页事务中调用上游或另取连接
+pub trait AccountPlanSort: Send + Sync {
+    fn quota_fields(&self) -> BTreeMap<String, QuotaPlanFields>;
+    fn label(&self, plan: AccountPlan) -> String;
+}
+
+pub struct AccountPlan {
+    pub provider: String,
+    pub authentication: String,
+    pub plan_type: Option<String>,
+    pub observed_type: Option<String>,
+    pub observed_display: Option<String>,
+}
+
 /// 按原生 Token 口径计算的报价输入，额外费用由调用方处理
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderUsagePricingInput {
@@ -250,6 +272,14 @@ pub trait ProviderAdmin: Send + Sync {
         Ok(None)
     }
 
+    /// 汇总当前凭据与套餐的已知档位，列表查询不触发上游发现
+    fn cached_daybreak_tiers(
+        &self,
+        _account: &crate::model::accounts::AccountRecord,
+    ) -> Vec<gateway_protocol::request::Daybreak> {
+        Vec::new()
+    }
+
     /// 只读取原生 Provider 能力及账号类型，不执行网络或数据库查询
     fn account_capabilities(
         &self,
@@ -304,6 +334,10 @@ pub trait ProviderAdmin: Send + Sync {
     /// 仅根据 ID 能确定的展示名称；依赖上游描述的 Provider 返回空值
     fn plan_type_display(&self, plan_type: &str) -> Option<String> {
         Some(default_plan_type_display(plan_type))
+    }
+
+    fn quota_plan_fields(&self) -> Option<QuotaPlanFields> {
+        None
     }
 
     /// 账号已经由控制面提交为不可调度状态，释放 Provider 持有的账号级运行时资源
@@ -529,6 +563,30 @@ pub struct ProviderBundle {
 #[derive(Clone)]
 pub struct ProviderAdminRegistry {
     providers: Arc<BTreeMap<ProviderKind, Arc<dyn ProviderAdmin>>>,
+}
+
+impl AccountPlanSort for ProviderAdminRegistry {
+    fn quota_fields(&self) -> BTreeMap<String, QuotaPlanFields> {
+        self.providers
+            .iter()
+            .filter_map(|(kind, provider)| Some((kind.to_string(), provider.quota_plan_fields()?)))
+            .collect()
+    }
+
+    fn label(&self, mut plan: AccountPlan) -> String {
+        if plan.authentication == "api_key" {
+            return "API".to_owned();
+        }
+        let quota = ProviderQuota {
+            plan_type: plan.observed_type,
+            plan_type_display: plan
+                .observed_display
+                .filter(|label| !label.trim().is_empty()),
+            ..Default::default()
+        };
+        self.resolve_account_plan(&plan.provider, &mut plan.plan_type, Some(&quota))
+            .unwrap_or_else(|| "未知套餐".to_owned())
+    }
 }
 
 impl ProviderAdminRegistry {

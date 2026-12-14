@@ -2,6 +2,7 @@
 
 use super::{CredentialService, oauth::error};
 use chrono::Utc;
+use gateway_admin::model::credential_file::CREDENTIAL_SCHEMA_VERSION;
 use gateway_admin::{
     model::{
         Revision,
@@ -29,23 +30,19 @@ pub(crate) struct ApiKeyMaterial {
     pub(crate) api_key: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ApiKeyDocument {
-    authentication_kind: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    name: String,
-    base_url: String,
-    api_key: String,
-    #[serde(default, rename = "createdAt", skip_serializing_if = "Option::is_none")]
-    created_at: Option<chrono::DateTime<Utc>>,
-    #[serde(default, rename = "updatedAt", skip_serializing_if = "Option::is_none")]
-    updated_at: Option<chrono::DateTime<Utc>>,
+    pub(super) authentication_kind: String,
+    #[serde(default)]
+    pub(super) name: String,
+    pub(super) base_url: String,
+    pub(super) api_key: String,
 }
 
 impl ApiKeyMaterial {
     fn validate(&self) -> Result<(), ProviderAdminError> {
-        if self.schema_version != 1
+        if self.schema_version != CREDENTIAL_SCHEMA_VERSION
             || !matches!(self.base_url.scheme(), "http" | "https")
             || self.base_url.host_str().is_none()
             || !self.base_url.username().is_empty()
@@ -96,20 +93,6 @@ impl ApiKeyMaterial {
         };
         Ok(ProviderDocument::new(OpaqueProviderData::new(value)))
     }
-
-    pub(super) fn export(
-        self,
-        account: gateway_admin::model::accounts::AccountRecord,
-    ) -> ApiKeyDocument {
-        ApiKeyDocument {
-            authentication_kind: API_KEY.into(),
-            name: account.name,
-            base_url: self.base_url.into(),
-            api_key: self.api_key,
-            created_at: Some(account.created_at),
-            updated_at: Some(account.updated_at),
-        }
-    }
 }
 
 impl ApiKeyDocument {
@@ -121,7 +104,7 @@ impl ApiKeyDocument {
             return Err(error(Kind::Invalid));
         }
         ApiKeyMaterial {
-            schema_version: 1,
+            schema_version: CREDENTIAL_SCHEMA_VERSION,
             base_url: Url::parse(&self.base_url).map_err(|_| error(Kind::Invalid))?,
             api_key: self.api_key.clone(),
         }
@@ -142,7 +125,7 @@ impl CredentialService {
     ) -> Result<PreparedCredentialCreate, ProviderAdminError> {
         input.validate()?;
         let material = ApiKeyMaterial {
-            schema_version: 1,
+            schema_version: CREDENTIAL_SCHEMA_VERSION,
             base_url: Url::parse(&input.base_url).map_err(|_| error(Kind::Invalid))?,
             api_key: input.api_key,
         };

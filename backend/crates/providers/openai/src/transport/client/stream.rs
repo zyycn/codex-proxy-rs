@@ -3,6 +3,7 @@
 use gateway_core::diagnostics::{StreamCapture, StreamFormat, TraceContext, diagnostic_json};
 
 use std::{
+    io::Write,
     sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
@@ -59,6 +60,25 @@ use super::backend::{
 };
 
 impl CodexBackendClient {
+    fn apply_response_context(
+        &self,
+        profile: &crate::profile::CodexWireProfile,
+        request: &CodexResponsesRequest,
+        context: CodexRequestContext<'_>,
+        body: &mut serde_json::Value,
+        headers: &mut HeaderMap,
+    ) {
+        profile.apply_context_versions(body);
+        super::super::correlation::scope_request(
+            body,
+            headers,
+            CorrelationScope::for_request(context.client_api_key_id, context.installation_id),
+            (self.protocol == OpenAiUpstreamProtocol::Codex)
+                .then_some(request.guardian_role)
+                .flatten(),
+        );
+    }
+
     /// 发送 Responses SSE 请求并返回 live SSE 流（HTTP SSE fallback）
     pub(crate) async fn create_response_stream_http_sse(
         &self,
@@ -95,14 +115,12 @@ impl CodexBackendClient {
         if compress {
             headers.insert(CONTENT_ENCODING, HeaderValue::from_static("zstd"));
         }
-        profile.apply_context_versions(&mut upstream_body);
-        super::super::correlation::scope_request(
+        self.apply_response_context(
+            &profile,
+            upstream_request,
+            context,
             &mut upstream_body,
             &mut headers,
-            CorrelationScope::for_request(context.client_api_key_id, context.installation_id),
-            (self.protocol == OpenAiUpstreamProtocol::Codex)
-                .then_some(upstream_request.guardian_role)
-                .flatten(),
         );
         self.apply_privacy(&mut upstream_body, &mut headers)?;
         let body =
@@ -295,15 +313,7 @@ impl CodexBackendClient {
             );
         }
         let mut body = serde_json::Value::Object(std::mem::take(websocket_request.body_mut()));
-        profile.apply_context_versions(&mut body);
-        super::super::correlation::scope_request(
-            &mut body,
-            &mut headers,
-            CorrelationScope::for_request(context.client_api_key_id, context.installation_id),
-            (self.protocol == OpenAiUpstreamProtocol::Codex)
-                .then_some(request.guardian_role)
-                .flatten(),
-        );
+        self.apply_response_context(&profile, request, context, &mut body, &mut headers);
         let original_headers = self.privacy.as_ref().map(|_| headers.clone());
         self.apply_privacy(&mut body, &mut headers)?;
         // 正文已归当前请求所有，移回对象避免再次复制完整对话
@@ -932,7 +942,10 @@ async fn compress_request_body(body: Vec<u8>) -> std::io::Result<Vec<u8>> {
     let permit = workers.acquire().await.map_err(std::io::Error::other)?;
     tokio_util::task::AbortOnDropHandle::new(tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        zstd::stream::encode_all(std::io::Cursor::new(body), 3)
+        // Codex 的流式帧不声明原始长度，encode_all 会为短请求写入该字段
+        let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 3)?;
+        encoder.write_all(&body)?;
+        encoder.finish()
     }))
     .await
     .map_err(std::io::Error::other)?

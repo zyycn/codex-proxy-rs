@@ -13,7 +13,7 @@ pub(crate) use compatibility::{
     warning as compatibility_warning,
 };
 pub use inspection::PackageInspector;
-pub(crate) use inspection::inspection_error;
+pub(crate) use inspection::{configuration_validator, inspection_error};
 pub(crate) use state_schema::{
     configuration as state_configuration, validators as state_validators,
 };

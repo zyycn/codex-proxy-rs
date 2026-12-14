@@ -158,7 +158,7 @@ async fn catalog(
     let mut models = Vec::new();
     for entry in entries {
         let (model, mut object) = match entry {
-            PublicModelDescriptor::Native { model, payload } => {
+            PublicModelDescriptor::Native { model, payload, .. } => {
                 if payload.protocol() != GENAI_PROTOCOL {
                     return Err(());
                 }

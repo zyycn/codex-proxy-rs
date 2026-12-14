@@ -43,6 +43,7 @@ export const settingsLimits = {
   maxConcurrentPerAccount: { min: 0, max: 4_294_967_295 },
   openaiGuardianReservedConcurrency: { min: 0, max: 4_294_967_295 },
   maxAccountRotations: { min: 0, max: 31 },
+  maxSameAccountRetries: { min: 0, max: 31 },
   sessionAffinityTtlHours: { min: 1, max: 720 },
   queueCapacity: { min: 0, max: 1000 },
   queueTimeoutSeconds: { min: 1, max: 120 },

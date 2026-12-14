@@ -4,7 +4,8 @@ import type { Account } from '@/api'
 import { useTableColumns, ZCard, ZCheckbox, ZConfirmDialog, ZIconButton, ZPageHeader, ZPagination, ZPopover, ZTable, ZTableColumnSettings } from '@codex-proxy/ui'
 
 import { CalendarClock, ChevronDown } from '@lucide/vue'
-import { shallowRef, useTemplateRef } from 'vue'
+import { useElementSize } from '@vueuse/core'
+import { computed, shallowRef, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AccountPlanBadge from '@/components/account-plan-badge/index.vue'
 import AccountGroupMarks from '@/components/AccountGroupMarks.vue'
@@ -48,6 +49,28 @@ const connectionTest = useTemplateRef('connectionTest')
 const editingAccount = shallowRef<Account>()
 const batchAccounts = shallowRef<Account[]>()
 const { visibleColumns, columnOptions, setColumnVisible, setColumnOrder, resetColumns } = useTableColumns(accountColumns, 'accounts')
+const { width: tableWidth } = useElementSize(useTemplateRef<HTMLElement>('tableArea'))
+const tableColumns = computed(() => {
+  const columns = visibleColumns.value
+  if (!tableWidth.value)
+    return columns
+
+  // 账号列按两侧固定列之间的空间截断，避免操作按钮盖住账号名和旗子
+  const widths: Record<string, number> = tableWidth.value < 448
+    ? { expander: 32, selection: 32, actions: 104 }
+    : {}
+  let available = tableWidth.value
+  for (const column of columns) {
+    if (column.sticky)
+      available -= widths[column.key] ?? column.basisWidth
+  }
+  const identity = columns.find(column => column.key === 'identity')
+  if (identity && available < identity.basisWidth)
+    widths.identity = Math.max(108, available)
+  return columns.map(column => widths[column.key]
+    ? { ...column, width: widths[column.key] }
+    : column)
+})
 const {
   loading,
   accounts,
@@ -198,10 +221,10 @@ const {
       </template>
 
       <template #body>
-        <div class="flex min-h-0 flex-col xl:h-full">
+        <div ref="tableArea" class="flex min-h-0 flex-col max-[22.5rem]:-mx-4 xl:h-full">
           <ZTable
             class="h-100! min-h-100 flex-none [--z-table-row-height:72px] xl:h-auto! xl:min-h-0 xl:flex-1"
-            :columns="visibleColumns"
+            :columns="tableColumns"
             :data="accounts"
             :loading="loading"
             :selected-row-keys="selectedRowKeys"
@@ -243,11 +266,12 @@ const {
             </template>
 
             <template #identity="{ row }">
-              <AccountIdentityCell :account="row" :schedule-duty="row.scheduleDuty" show-notes />
+              <AccountIdentityCell :account="row" :schedule-duty="row.scheduleDuty" :daybreak="row.daybreak" show-notes />
             </template>
 
             <template #provider="{ row }">
               <ProviderIconGroup
+                icon-hints
                 :platform-icon="row.platformIcon" :provider="row.provider"
                 :authentication-kind="row.authenticationKind"
               />
@@ -367,6 +391,7 @@ const {
       :account="editingAccount"
       :groups="groups"
       :groups-loading="groupsLoading"
+      @catalog-refreshed="refreshAccountsSilently"
       @saved="reloadAccountsAndGroups"
       @closed="editingAccount = undefined"
     />
@@ -376,6 +401,7 @@ const {
       :accounts="batchAccounts"
       :groups="groups"
       :groups-loading="groupsLoading"
+      @catalog-refreshed="refreshAccountsSilently"
       @saved="finishBatchEdit"
       @failed="loadAccounts()"
       @closed="batchAccounts = undefined"

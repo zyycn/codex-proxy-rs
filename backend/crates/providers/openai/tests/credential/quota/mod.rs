@@ -72,6 +72,7 @@ async fn quota_background_operations_use_current_global_identity_and_recover_fro
         server.uri(),
         Arc::new(crate::support::MemoryCooldownPort::new()),
         policy.clone(),
+        Default::default(),
     )
     .with_initial_sync_delays(Arc::new(|| Duration::ZERO));
     assert!(matches!(
@@ -157,6 +158,7 @@ pub(super) fn quota_service_with_initial_delays(
         base_url,
         Arc::new(crate::support::MemoryCooldownPort::new()),
         crate::support::runtime_policy(),
+        Default::default(),
     )
     .with_initial_sync_delays(delays)
 }
@@ -451,7 +453,7 @@ async fn websocket_additional_rate_limit_resolves_by_name_without_touching_core(
             "allowed": true,
             "limit_reached": false,
             "primary": {
-                "used_percent": 2,
+                "used_percent": 96,
                 "window_minutes": 10080,
                 "reset_at": 1900000100
             },
@@ -462,7 +464,7 @@ async fn websocket_additional_rate_limit_resolves_by_name_without_touching_core(
                 "allowed": true,
                 "limit_reached": false,
                 "primary": {
-                    "used_percent": 2,
+                    "used_percent": 96,
                     "window_minutes": 10080,
                     "reset_at": 1900000100
                 },
@@ -490,7 +492,15 @@ async fn websocket_additional_rate_limit_resolves_by_name_without_touching_core(
     );
     assert_eq!(
         by_limit_id["codex_bengalfox"]["primary_window"]["used_percent"],
-        json!(2.0)
+        json!(96.0)
+    );
+    assert_eq!(
+        service
+            .scheduling_signals(&account)
+            .unwrap()
+            .shift_usage()
+            .map(|usage| usage.used_percent),
+        Some(0)
     );
     assert_eq!(persisted["active_limit"], json!("codex_bengalfox"));
     assert_eq!(by_limit_id.len(), 2);

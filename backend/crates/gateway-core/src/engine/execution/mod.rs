@@ -3,6 +3,7 @@
 mod admission;
 mod contract;
 mod delivery;
+mod drain;
 pub use delivery::ResponseCommit;
 mod failure;
 pub use contract::{

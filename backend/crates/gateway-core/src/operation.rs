@@ -10,7 +10,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use gateway_protocol::request::{RequestFacts, request_facts};
+use gateway_protocol::request::{Daybreak, RequestFacts, request_facts};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -60,6 +60,8 @@ pub enum Feature {
     JsonSchema,
     /// Provider 原生延续
     NativeContinuation,
+    /// 只能由声明对应原生档位的 Provider 执行
+    Daybreak(Daybreak),
 }
 
 /// 从 operation 推导出的请求能力约束
@@ -518,7 +520,12 @@ impl GenerateRequest {
 
     #[must_use]
     pub fn requires_native_protocol(&self) -> bool {
-        self.payload.requires_native_protocol
+        self.payload.requires_native_protocol || self.daybreak().is_some()
+    }
+
+    #[must_use]
+    pub fn daybreak(&self) -> Option<Daybreak> {
+        self.payload.wire_facts.daybreak
     }
 
     #[must_use]
@@ -602,6 +609,9 @@ impl GenerateRequest {
         let facts = self.payload.wire_facts;
         let mut requirements = CapabilityRequirements::new(OperationKind::Generate)
             .with_requested_output_tokens(facts.max_output_tokens);
+        if let Some(tier) = facts.daybreak {
+            requirements = requirements.require(Feature::Daybreak(tier));
+        }
         for (requested, feature) in [
             (facts.tools, Feature::Tools),
             (facts.vision, Feature::Vision),

@@ -325,7 +325,7 @@ async fn invalid_token_lifetime_is_rejected_before_store_write() {
 }
 
 #[tokio::test]
-async fn unknown_refresh_token_expiry_is_valid_and_not_invented_in_secret_json() {
+async fn unknown_refresh_token_expiry_remains_null() {
     let (store, _) = repository();
     let mut input = create_input("unknown-rt-expiry", "subject-unknown-rt-expiry");
     input.account.refresh_token_expires_at = None;
@@ -333,8 +333,8 @@ async fn unknown_refresh_token_expiry_is_valid_and_not_invented_in_secret_json()
     seed_input(&store, &input).await.expect("create account");
     let credential = store.credential(&input.account_id).expect("credential");
     assert!(
-        !credential_object(&credential).contains_key("refresh_token_expires_at"),
-        "unknown Provider fact must remain absent"
+        credential_object(&credential)["refresh_token_expires_at"].is_null(),
+        "unknown refresh token expiry must remain unknown"
     );
 }
 
@@ -359,9 +359,8 @@ async fn oauth_bundle_export_is_provider_owned_canonical_and_debug_redacted() {
     )
     .expect("policy");
     loaded.account = loaded.account.with_model_access(policy.clone());
-    let exported_at = Utc::now();
     let export = GrokCredentialAdmin
-        .export_oauth_bundle(&[loaded], exported_at)
+        .export_accounts(&[loaded])
         .expect("export");
     let debug = format!("{export:?}");
     assert!(debug.contains("REDACTED"));
@@ -369,13 +368,14 @@ async fn oauth_bundle_export_is_provider_owned_canonical_and_debug_redacted() {
         assert!(!debug.contains(secret));
     }
     let value = export.into_value();
-    assert_eq!(value["version"], 1);
-    assert_eq!(value["type"], "oauth-account-bundle");
-    assert_eq!(value["exportedAt"], exported_at.to_rfc3339());
-    assert_eq!(value["accounts"][0]["platform"], "grok");
-    assert_eq!(value["accounts"][0]["type"], "oauth");
+    assert_eq!(value["accounts"][0]["authenticationKind"], "oauth");
+    assert_eq!(value["accounts"][0]["credentials"]["schemaVersion"], 2);
     assert_eq!(
-        value["accounts"][0]["credentials"]["baseUrl"],
+        value["accounts"][0]["credentials"]["refreshTokenExpiresAt"],
+        serde_json::json!(input.account.refresh_token_expires_at)
+    );
+    assert_eq!(
+        value["accounts"][0]["connection"]["baseUrl"],
         provider_xai::GROK_CLI_BASE_URL
     );
     assert_eq!(
@@ -408,7 +408,7 @@ async fn oauth_bundle_export_is_provider_owned_canonical_and_debug_redacted() {
             "api:access"
         ])
     );
-    assert_eq!(value["proxies"], serde_json::json!([]));
+    assert!(value.get("proxies").is_none());
     let imported = provider_xai::GrokOAuthImportDocument::parse_json(
         &serde_json::to_vec(&value).expect("JSON"),
     )

@@ -519,7 +519,7 @@ impl AccountStore for UnavailableStore {
     async fn list_accounts(
         &self,
         _: AccountListQuery,
-        _: AccountRuntimeSnapshot,
+        _: gateway_admin::ports::store::AccountListContext<'_>,
     ) -> AdminStoreResult<AccountPage> {
         Err(unavailable("accounts"))
     }

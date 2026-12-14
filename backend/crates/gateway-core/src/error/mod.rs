@@ -146,8 +146,6 @@ pub enum PreDeliveryRetry {
     AccountRotation,
     /// 上游明确拒绝后的同账号退避；耗尽动作由 Provider 显式选择
     SameAccountTransientRetry {
-        /// 每个账号在本请求中的重试上限，同时受总路由预算约束
-        max_retries: NonZeroU32,
         /// 指数退避的起始间隔
         initial_delay: Duration,
         /// 本地指数退避的基准上限，不含附加抖动，也不缩短上游 Retry-After
@@ -548,6 +546,7 @@ pub struct ProviderError {
 
 #[derive(Clone, Default)]
 struct ProviderErrorUpstreamValues {
+    account_model_unsupported: bool,
     failure_fields: Option<crate::upstream::UpstreamFailureFields>,
     code: Option<OpaqueUpstreamValue>,
     request_id: Option<OpaqueUpstreamValue>,
@@ -762,6 +761,25 @@ impl ProviderError {
         self
     }
 
+    /// 上游明确指出当前账号无权使用目标模型，该事实本身不允许重放
+    #[must_use]
+    pub fn with_account_model_unsupported(mut self) -> Self {
+        self.upstream_values_mut().account_model_unsupported = true;
+        self
+    }
+
+    /// 额度耗尽或账号不支持模型时重选，不占用故障换号次数
+    pub(crate) fn account_rotation_exempt(&self) -> bool {
+        !self.retry_is_prohibited()
+            && (matches!(
+                self.kind(),
+                ProviderErrorKind::QuotaExhausted | ProviderErrorKind::AccountPoolQuotaExhausted
+            ) || self
+                .upstream_values
+                .as_ref()
+                .is_some_and(|values| values.account_model_unsupported))
+    }
+
     /// 标记必须交付客户端的终止拒绝，即使 payload 未发送也不自动重试
     #[must_use]
     pub const fn with_retry_prohibited(mut self) -> Self {
@@ -872,14 +890,12 @@ impl ProviderError {
     #[must_use]
     pub fn with_transient_retry(
         mut self,
-        max_retries: NonZeroU32,
         initial_delay: Duration,
         max_delay: Duration,
         jitter: Duration,
         policy: TransientRetryPolicy,
     ) -> Self {
         self.pre_delivery_retry = Some(Box::new(PreDeliveryRetry::SameAccountTransientRetry {
-            max_retries,
             initial_delay,
             max_delay,
             jitter,

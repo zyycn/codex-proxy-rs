@@ -86,6 +86,22 @@ pub enum ClientKeyCursorValue {
     LastUsedAt(Option<DateTime<Utc>>),
 }
 
+impl ClientKeyCursorValue {
+    /// 校验游标自身的排序字段和值，查询入口另行核对请求的排序方向
+    pub fn validate_for(&self, field: ClientKeySortField) -> Result<(), &'static str> {
+        match (field, self) {
+            (ClientKeySortField::Name, Self::Name(name)) if name.trim().is_empty() => {
+                Err("cursor name must not be empty")
+            }
+            (ClientKeySortField::Name, Self::Name(_))
+            | (ClientKeySortField::Enabled, Self::Enabled(_))
+            | (ClientKeySortField::CreatedAt, Self::CreatedAt(_))
+            | (ClientKeySortField::LastUsedAt, Self::LastUsedAt(_)) => Ok(()),
+            _ => Err("cursor value does not match its sort field"),
+        }
+    }
+}
+
 /// Client Key 的稳定键集游标
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientKeyCursor {

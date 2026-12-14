@@ -6,7 +6,7 @@ use futures::future::BoxFuture;
 
 use crate::account::ProviderAccountId;
 use crate::identity::ProviderKind;
-use crate::operation::RawJsonPayload;
+use crate::operation::{Feature, RawJsonPayload};
 
 use super::{
     ModelCapabilities, ModelPresentation, PublicModelId, PublicModelProfile, UpstreamModelId,
@@ -84,6 +84,8 @@ impl ContributedModel {
 pub struct ProviderModelDescriptor {
     pub model: UpstreamModelId,
     pub content: ProviderModelContent,
+    /// 需要在完成公开模型映射后复核的原生能力及其授权来源
+    pub feature_sources: BTreeMap<Feature, Vec<ProviderAccountId>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,6 +100,7 @@ pub enum PublicModelDescriptor {
     Native {
         model: PublicModelId,
         payload: RawJsonPayload,
+        features: BTreeSet<Feature>,
     },
     Adapted(PublicModelProfile),
 }
@@ -112,18 +115,26 @@ impl PublicModelDescriptor {
     }
 }
 
-impl ProviderModelContent {
+impl ProviderModelDescriptor {
     pub(crate) fn for_public_model(
         &self,
         model: PublicModelId,
         contributed: &BTreeMap<&PublicModelId, &ModelPresentation>,
+        eligible: impl Fn(Feature, &[ProviderAccountId]) -> bool,
     ) -> PublicModelDescriptor {
-        match self {
-            Self::Native(payload) => PublicModelDescriptor::Native {
+        match &self.content {
+            ProviderModelContent::Native(payload) => PublicModelDescriptor::Native {
                 model,
                 payload: payload.clone(),
+                features: self
+                    .feature_sources
+                    .iter()
+                    .filter_map(|(feature, accounts)| {
+                        eligible(*feature, accounts).then_some(*feature)
+                    })
+                    .collect(),
             },
-            Self::Adapted(presentation) => {
+            ProviderModelContent::Adapted(presentation) => {
                 let presentation = contributed.get(&model).copied().unwrap_or(presentation);
                 PublicModelDescriptor::Adapted(PublicModelProfile::new(model, presentation.clone()))
             }

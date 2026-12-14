@@ -77,6 +77,28 @@ fn flex_capacity_rejection_should_be_terminal_even_before_payload_send() {
 }
 
 #[test]
+fn rate_limit_replay_requires_an_unambiguous_send() {
+    for (phase, safe) in [
+        (CodexUpstreamSendPhase::BeforePayload, true),
+        (CodexUpstreamSendPhase::AfterPayload, true),
+        (CodexUpstreamSendPhase::Ambiguous, false),
+    ] {
+        let failure = CodexUpstreamFailure::from_response(
+            reqwest::StatusCode::TOO_MANY_REQUESTS,
+            r#"{"error":{"code":"rate_limit_exceeded","type":"rate_limit_error"}}"#,
+            Some(53),
+            &CodexUpstreamDiagnostics::default(),
+            None,
+            &[],
+            &[],
+            phase,
+        );
+        assert_eq!(failure.category(), CodexFailureCategory::RateLimited);
+        assert_eq!(failure.replay_is_safe(), safe);
+    }
+}
+
+#[test]
 fn turn_rate_limit_does_not_grant_proxy_replay_or_account_cooldown() {
     for phase in [
         CodexUpstreamSendPhase::BeforePayload,

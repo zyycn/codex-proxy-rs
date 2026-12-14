@@ -247,6 +247,8 @@ pub struct AccountSummaryView {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountView {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub daybreak: Vec<gateway_protocol::request::Daybreak>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub schedule_duty: Option<gateway_core::account::duty::ScheduleDuty>,
     pub platform_icon: Option<String>,
@@ -750,6 +752,8 @@ impl AccountTestQuery {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AccountModelView {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub daybreak: Vec<gateway_protocol::request::Daybreak>,
     pub id: String,
     pub label: String,
 }
@@ -758,6 +762,7 @@ impl From<UpstreamModelId> for AccountModelView {
     fn from(model: UpstreamModelId) -> Self {
         let id = model.to_string();
         Self {
+            daybreak: Vec::new(),
             label: id.clone(),
             id,
         }
@@ -1082,16 +1087,8 @@ impl From<(ProviderResetCreditResult, crate::time::TimePresenter)>
 #[serde(transparent)]
 pub struct AccountExportData(Value);
 
-impl AccountExportData {
-    #[must_use]
-    pub const fn new(value: Value) -> Self {
-        Self(value)
-    }
-
-    pub(super) fn from_result(
-        bundle: AccountExportBundle,
-        time: crate::time::TimePresenter,
-    ) -> Self {
+impl From<(AccountExportBundle, crate::time::TimePresenter)> for AccountExportData {
+    fn from((bundle, time): (AccountExportBundle, crate::time::TimePresenter)) -> Self {
         let filename = format!(
             "cpr-accounts-{}.json",
             time.label(bundle.exported_at, "%Y-%m-%d")
@@ -1100,13 +1097,21 @@ impl AccountExportData {
             .documents
             .into_iter()
             .map(|document| {
-                serde_json::json!({
-                    "provider": document.provider_kind.to_string(),
-                    "document": provider_document_value(document.document),
-                })
+                let provider = document.provider_kind.to_string();
+                let mut data = provider_document_value(document.document);
+                // 仅展开标准账号列表，其他 Provider 文档保持原样
+                if let Some(object) = data.as_object_mut()
+                    && object.len() == 1
+                    && object.get("accounts").is_some_and(Value::is_array)
+                {
+                    object.insert("provider".into(), Value::String(provider));
+                    return data;
+                }
+                serde_json::json!({"provider": provider, "document": data})
             })
             .collect::<Vec<_>>();
-        Self::new(serde_json::json!({
+        Self(serde_json::json!({
+            "version": 1,
             "exportedAt": bundle.exported_at.to_rfc3339(),
             "fileName": filename,
             "documents": documents,

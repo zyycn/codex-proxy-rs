@@ -3400,13 +3400,16 @@ async fn dashboard_shares_bounded_account_reads_for_status_and_capacity() {
                 status: Some(AccountStatus::RateLimited),
                 sort: None,
             },
-            runtime
-                .redis
-                .as_ref()
-                .unwrap()
-                .active_rate_limits()
-                .await
-                .unwrap(),
+            gateway_admin::ports::store::AccountListContext {
+                runtime: runtime
+                    .redis
+                    .as_ref()
+                    .unwrap()
+                    .active_rate_limits()
+                    .await
+                    .unwrap(),
+                ..Default::default()
+            },
         )
         .await
         .unwrap();

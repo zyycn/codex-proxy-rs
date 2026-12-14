@@ -11,7 +11,7 @@ pub mod responses;
 pub use error::ChatError;
 pub use request::{custom_tool_schema, parse_request, validate_request};
 pub(crate) use request::{request_effort, request_facts};
-pub use response::{ChatAccumulator, ChatIdentity, completion_chunks};
+pub use response::{ChatAccumulator, ChatIdentity, completion_chunks, is_assistant_role_chunk};
 
 /// Chat Completions 线协议标识
 pub const CHAT_PROTOCOL: &str = "chat_completions";

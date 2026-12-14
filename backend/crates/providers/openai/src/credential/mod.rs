@@ -17,6 +17,7 @@ mod repository;
 mod scheduling_projection;
 mod selector;
 pub mod token_client;
+mod transport;
 mod types;
 
 pub(crate) use affinity::{
@@ -39,9 +40,8 @@ pub use api_key::{
 
 pub use admin::{
     CodexCprExportDocument, CodexCredentialAdmin, CodexCredentialAdminError,
-    CodexCredentialAdminService, ExportManagedCodexCredential, ImportCodexOAuthCredential,
-    PreparedCodexAccountImport, PreparedCodexCredentialRotation,
-    PreparedCodexCredentialRotationGuard,
+    CodexCredentialAdminService, ImportCodexOAuthCredential, PreparedCodexAccountImport,
+    PreparedCodexCredentialRotation, PreparedCodexCredentialRotationGuard,
 };
 pub use catalog::{
     CodexAccountCatalog, CodexCatalogScope, CodexCredentialCatalogError,
@@ -79,11 +79,14 @@ pub use selector::{
     CodexAccountFailure, CodexCredentialLease, CodexCredentialSelector, CredentialSelectionError,
     SelectCodexCredential,
 };
-pub(crate) use selector::{CodexCyberPolicyScope, SelectCodexProviderEndpointCredential};
+pub(crate) use selector::{
+    CodexCyberPolicyScope, GenerationConstraints, SelectCodexProviderEndpointCredential,
+};
+pub use transport::ResponsesTransport;
 pub use types::{
     CODEX_AUTHENTICATION_KIND_OAUTH, CodexAccountProfile, CodexCookie, CodexCookieCaptureOutcome,
     CodexCredentialData, CodexCredentialPrincipal, CodexOAuthCredentialData, CodexOAuthSecret,
-    ResponsesTransport, RuntimeCodexCookie, UpsertCodexCookie,
+    RuntimeCodexCookie, UpsertCodexCookie,
 };
 
 mod diagnostics;

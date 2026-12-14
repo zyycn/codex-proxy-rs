@@ -55,9 +55,24 @@ export function mixedImportDocuments(text: string): AccountImportDocument[] {
   const value = parseJson(text)
   if (!isRecord(value) || !Array.isArray(value.documents))
     throw new Error(t('accounts.import.batchImportFileMustBeCprMulti'))
+  if (value.version !== 1)
+    throw new Error(t('accounts.import.jsonFormatIsIncorrect'))
   const documents = value.documents.flatMap((entry): AccountImportDocument[] => {
-    if (!isRecord(entry) || typeof entry.provider !== 'string' || !entry.provider.trim() || !isRecord(entry.document))
+    if (!isRecord(entry) || typeof entry.provider !== 'string' || !entry.provider.trim())
       throw new Error(t('accounts.import.invalidProvider'))
+    if (Array.isArray(entry.accounts) && entry.accounts.length && !('document' in entry)) {
+      if (isBuiltinProvider(entry.provider) && !entry.accounts.every(item =>
+        isRecord(item) && typeof item.authenticationKind === 'string' && isRecord(item.credentials),
+      )) {
+        throw new Error(t('accounts.import.jsonFormatIsIncorrect'))
+      }
+      return splitAccountDocuments({
+        provider: entry.provider,
+        document: { accounts: entry.accounts },
+      })
+    }
+    if (isBuiltinProvider(entry.provider) || !isRecord(entry.document) || 'accounts' in entry)
+      throw new Error(t('accounts.import.jsonFormatIsIncorrect'))
     return splitAccountDocuments({ provider: entry.provider, document: entry.document })
   })
   if (!documents.length)

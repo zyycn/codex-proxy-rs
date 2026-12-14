@@ -150,7 +150,9 @@ export function resolveAccountStatusPresentation(
       remaining: seconds > 0
         ? t('accounts.status.modelCooldownRemaining', { seconds })
         : t('accounts.status.modelCooldownEnded'),
-      untilDisplay: limit.untilDisplay,
+      untilDisplay: seconds > 0
+        ? limit.untilDisplay
+        : '',
     }
   })
   const pausedWindows = status === 'quota_paused' && quota
@@ -179,7 +181,7 @@ export function resolveAccountStatusPresentation(
       : t('accounts.status.recoveryHelp')
   }
   else if (status === 'rate_limited' && modelRateLimits.length && !quota?.rateLimitedUntil) {
-    description = ''
+    description = t('accounts.status.modelLimitScope')
   }
   else if (status === 'error' && input.errorReason) {
     title = errorReasonLabels.value[input.errorReason]
@@ -233,7 +235,10 @@ export function resolveAccountStatusPresentation(
     title: title === label
       ? label
       : `${label} · ${title}`,
-    description: description || modelRateLimits.map(limit => limit.model).join(' / '),
+    description: [
+      description,
+      ...modelRateLimits.map(limit => limit.model),
+    ].filter(Boolean).join(' · '),
     retry,
   })
 

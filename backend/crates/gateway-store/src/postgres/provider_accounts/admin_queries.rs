@@ -1,6 +1,7 @@
 //! 管理账号目录的数据库分页 read model
 
 use super::*;
+use gateway_admin::ports::provider::{AccountPlan, AccountPlanSort};
 
 pub(crate) struct AdminAccountPageRows {
     pub(crate) config_revision: AdminRevision,
@@ -10,10 +11,10 @@ pub(crate) struct AdminAccountPageRows {
     pub(crate) summary: AccountSummary,
 }
 
-// 目录筛选同时用于普通分页和用量排序的候选账号，分页前按相同条件确定集合
+// 目录筛选同时用于普通分页和需要额外事实的排序，分页前按相同条件确定集合
 const DIRECTORY_CTES: &str = "
 with account_statuses as (
-  select a.id, a.provider_kind, a.name, a.email, a.upstream_account_id, a.plan_type, a.access_token_expires_at,
+  select a.id, a.provider_kind, a.name, a.email, a.upstream_account_id, a.created_at, a.access_token_expires_at,
          case
            when not a.enabled then 'disabled'
            when a.credential_state <> 'ready'
@@ -51,10 +52,25 @@ filtered as (
           )))
 )";
 
+// 按 Provider 声明的路径读取两个标量，不把候选账号的额度正文带出数据库
+const PLAN_CANDIDATES: &str = "
+, fields as (
+    select p.key as provider_kind, f.*
+    from jsonb_each($10::jsonb) p
+    cross join lateral jsonb_to_record(p.value) f(authentication text, plan text[], display text[])
+)
+select a.id, a.provider_kind, a.authentication_kind, a.plan_type,
+       a.provider_quota_json #>> f.plan as observed_type,
+       a.provider_quota_json #>> f.display as observed_display
+  from filtered join provider_accounts a using (id)
+  left join fields f on f.provider_kind = a.provider_kind
+       and f.authentication = a.authentication_kind and a.quota_observed_at is not null";
+
 pub(crate) async fn load_admin_account_page(
     pool: &PgPool,
     budget: &crate::postgres::ObservabilityQueryBudget,
     query: &AdminAccountListQuery,
+    plans: Option<&dyn AccountPlanSort>,
     now: DateTime<Utc>,
     active_rate_limited_ids: Vec<String>,
     active_model_revisions: Vec<(String, i64)>,
@@ -80,17 +96,20 @@ pub(crate) async fn load_admin_account_page(
     let page_size = i64::from(query.page_size.get());
     let offset = i64::from(query.page - 1).saturating_mul(page_size);
     let order_by = admin_account_order(query.sort);
-    let needs_usage = query
-        .sort
-        .is_some_and(|sort| sort.field.uses_retained_usage());
-    let candidates = if needs_usage {
-        "usage_values"
-    } else {
-        "filtered"
+    let sort_field = query.sort.map(|sort| sort.field);
+    let needs_usage = sort_field.is_some_and(AdminAccountSortField::uses_retained_usage);
+    let candidates = match sort_field {
+        Some(AdminAccountSortField::PlanType) => "plan_values",
+        _ if needs_usage => "usage_values",
+        _ => "filtered",
     };
     let page_sql = format!(
         ", usage_values as (
            select * from unnest($12::text[],$13::bigint[],$14::timestamptz[]) as usage(id,total_tokens,last_used_at)
+         ),
+         plan_values as (
+           select id, created_at, label from filtered
+             join unnest($12::text[], $15::text[]) as plans(id, label) using (id)
          ),
          global_summary as (
            select count(*)::bigint as summary_total,
@@ -164,7 +183,8 @@ pub(crate) async fn load_admin_account_page(
                         .bind(&model_account_ids)
                         .bind(&model_revisions)
                 };
-                let (usage_ids, usage_tokens, usage_latest) = if needs_usage {
+                let mut labels = Vec::new();
+                let (sort_ids, usage_tokens, usage_latest) = if needs_usage {
                     let ids: Vec<String> = directory(" select id from filtered")
                         .try_map(|row| row.try_get("id"))
                         .fetch_all(&mut *snapshot.tx)
@@ -180,15 +200,38 @@ pub(crate) async fn load_admin_account_page(
                         )
                         .await?;
                     (ids, tokens, latest)
+                } else if sort_field == Some(AdminAccountSortField::PlanType) {
+                    let plans = plans.ok_or_else(|| invalid("missing account plan resolver"))?;
+                    let candidates = directory(PLAN_CANDIDATES)
+                        .bind(sqlx::types::Json(plans.quota_fields()))
+                        .fetch_all(&mut *snapshot.tx)
+                        .await
+                        .map_err(|error| {
+                            postgres_unavailable("read account plan sort candidates", error)
+                        })?;
+                    let mut ids = Vec::with_capacity(candidates.len());
+                    labels.reserve(candidates.len());
+                    for row in candidates {
+                        ids.push(get::<String>(&row, "id")?);
+                        labels.push(plans.label(AccountPlan {
+                            provider: get(&row, "provider_kind")?,
+                            authentication: get(&row, "authentication_kind")?,
+                            plan_type: get(&row, "plan_type")?,
+                            observed_type: get(&row, "observed_type")?,
+                            observed_display: get(&row, "observed_display")?,
+                        }));
+                    }
+                    (ids, Vec::new(), Vec::new())
                 } else {
                     (Vec::new(), Vec::new(), Vec::new())
                 };
                 let rows = directory(&page_sql)
                     .bind(page_size)
                     .bind(offset)
-                    .bind(usage_ids)
+                    .bind(sort_ids)
                     .bind(usage_tokens)
                     .bind(usage_latest)
+                    .bind(labels)
                     .fetch_all(&mut *snapshot.tx)
                     .await
                     .map_err(|source| postgres_unavailable("load admin account page", source))?;
@@ -274,7 +317,7 @@ async fn validate_group_filter(
 
 fn admin_account_order(sort: Option<AdminAccountSort>) -> String {
     let Some(sort) = sort else {
-        return "a.id asc".to_owned();
+        return "a.created_at asc, a.id asc".to_owned();
     };
     let expression = match sort.field {
         AdminAccountSortField::Name => {
@@ -283,7 +326,12 @@ fn admin_account_order(sort: Option<AdminAccountSort>) -> String {
         AdminAccountSortField::Status => {
             "case a.admin_status when 'normal' then 0 when 'rate_limited' then 1 when 'quota_exhausted' then 2 when 'quota_paused' then 3 when 'error' then 4 else 5 end"
         }
-        AdminAccountSortField::PlanType => "a.plan_type",
+        AdminAccountSortField::PlanType => {
+            return match sort.direction {
+                AdminSortDirection::Asc => "a.label asc, a.created_at asc, a.id asc".to_owned(),
+                AdminSortDirection::Desc => "a.label desc, a.created_at desc, a.id desc".to_owned(),
+            };
+        }
         AdminAccountSortField::Usage => "a.total_tokens",
         AdminAccountSortField::LastUsedAt => "a.last_used_at",
         AdminAccountSortField::ExpiresAt => "a.access_token_expires_at",

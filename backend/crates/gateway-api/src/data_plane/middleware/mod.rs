@@ -8,5 +8,7 @@ pub(crate) use http::{
     ExpectedBody, SSE_KEEPALIVE_FRAME, SSE_KEEPALIVE_INTERVAL, buffered_response, error_response,
     into_http_response,
 };
+pub(super) use request::wrap_response_body;
 pub(crate) use request::{RequestInput, invoke_request, query_response, request_parts};
 pub(crate) use session::{PendingExecution, finalize_session, pending_execution_response};
+pub(super) use session::{StreamDelivery, cancel_and_detach_session};

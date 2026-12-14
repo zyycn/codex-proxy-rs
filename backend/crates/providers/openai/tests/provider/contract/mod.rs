@@ -1325,6 +1325,7 @@ fn provider_and_quota_with_runtime_ports(
         base_url.clone(),
         cooldowns.clone(),
         policy,
+        Default::default(),
     ));
     let account_feedback = Arc::new(AccountFeedbackStats::default());
     let selector = Arc::new(CodexCredentialSelector::new(
@@ -1472,12 +1473,19 @@ fn planned_request_with_presentation(
         )]))),
         ClientRoutingScope::all_accounts(),
     ));
-    let mut catalog_model = ProviderModel::new(
-        provider.clone(),
-        upstream_model,
-        ModelCapabilities::new(BTreeSet::from([operation.kind()]), Some(32_000))
-            .with_upstream_feature_validation(),
-    );
+    let mut capabilities = ModelCapabilities::new(BTreeSet::from([operation.kind()]), Some(32_000))
+        .with_upstream_feature_validation();
+    if let Operation::Generate(request) = &operation
+        && let Some(tier) = request.daybreak()
+    {
+        capabilities = capabilities
+            .with_generation_protocol(gateway_protocol::openai::OPENAI_PROTOCOL)
+            .with_feature(
+                gateway_core::operation::Feature::Daybreak(tier),
+                gateway_core::routing::SupportLevel::Native,
+            );
+    }
+    let mut catalog_model = ProviderModel::new(provider.clone(), upstream_model, capabilities);
     if let Some(presentation) = presentation {
         catalog_model = catalog_model.with_presentation(presentation);
     }
@@ -3947,7 +3955,7 @@ async fn capacity_selection_error_preserves_classification_and_retry_after() {
                     recent_requests: 0,
                     last_started_at: None,
                     quota_reset_at: None,
-                    daily_used_percent: None,
+                    shift_usage: None,
                     quota_reset_windows: None,
                     quota_remaining_rank: None,
                     cooldown: None,
@@ -9410,13 +9418,11 @@ async fn capacity_http_and_websocket_opening_rejections_use_bounded_business_ret
             assert_eq!(error.retry_after(), Some(Duration::from_secs(129600)));
             assert!(
                 matches!(error.pre_delivery_retry(), Some(PreDeliveryRetry::SameAccountTransientRetry {
-                    max_retries,
                     initial_delay,
                     max_delay,
                     jitter,
                     policy: gateway_core::error::TransientRetryPolicy::RetryThenRotateAccount,
-                }) if max_retries.get() == 3
-                    && initial_delay == Duration::from_millis(500)
+                }) if initial_delay == Duration::from_millis(500)
                     && max_delay == Duration::from_secs(8)
                     && jitter.is_zero())
             );
@@ -11365,6 +11371,7 @@ async fn provider_compiles_catalog_presentation_for_codex_models() {
             "openai",
             "0.154.0",
             None,
+            false,
         )
         .await
         .expect("native catalog")
@@ -12297,6 +12304,7 @@ async fn api_key_default_http_uses_own_prefix_plain_json_and_only_own_authentica
                 "openai",
                 "1.0.0",
                 None,
+                false,
             )
             .await
             .unwrap()

@@ -1,6 +1,6 @@
 //! 验证导入与首次授权提交之后的原生额度刷新顺序及失败隔离
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use gateway_admin::{
     model::provider_credentials::{
@@ -11,7 +11,8 @@ use gateway_admin::{
 use gateway_core::{account::ProviderAccountId, routing::ProviderKind};
 
 use super::super::accounts::{
-    FakeAccountStore, FakeProviderAdmin, context, document, events, import_settings, recorded,
+    FakeAccountStore, FakeProviderAdmin, RecordingAccountPublication, context, document, events,
+    import_settings, recorded,
 };
 use super::service;
 
@@ -126,7 +127,12 @@ async fn first_authorization_commits_before_refreshing_quota_and_survives_refres
             provider.fail_next_quota(failure);
         }
         let store = FakeAccountStore::new(kind, events.clone());
-        let services = service(provider.clone(), store.clone()).await;
+        let services = super::AdminHarness::new()
+            .provider(provider.clone())
+            .accounts(store.clone())
+            .snapshot(Arc::new(RecordingAccountPublication(events.clone())))
+            .build()
+            .await;
         let provider_kind = ProviderKind::new(kind).unwrap();
         let started = services
             .credentials()
@@ -140,21 +146,31 @@ async fn first_authorization_commits_before_refreshing_quota_and_survives_refres
             })
             .await
             .expect("start authorization");
+        let command = CompleteAuthorization {
+            settings: settings.clone(),
+            context: context("oauth-create"),
+            flow_id: started.flow_id,
+            callback_url: "http://localhost/callback?code=test&state=test".to_owned(),
+        };
         let result = services
             .credentials()
-            .complete_authorization(
-                &provider_kind,
-                CompleteAuthorization {
-                    settings: settings.clone(),
-                    context: context("oauth-create"),
-                    flow_id: started.flow_id,
-                    callback_url: "http://localhost/callback?code=test&state=test".to_owned(),
-                },
-            )
+            .complete_authorization(&provider_kind, command.clone())
             .await
             .expect("quota observation must not fail authorization");
 
         provider.wait_for_quota_requests(1).await;
+        let replay = services
+            .credentials()
+            .complete_authorization(
+                &provider_kind,
+                CompleteAuthorization {
+                    context: context("oauth-retry"),
+                    ..command
+                },
+            )
+            .await
+            .expect("return committed authorization");
+        assert_eq!(replay, result);
         assert_eq!(
             recorded(&events),
             [
@@ -162,8 +178,10 @@ async fn first_authorization_commits_before_refreshing_quota_and_survives_refres
                 "provider.complete_authorization",
                 "store.commit_authorization",
                 "provider.account_facts_changed",
+                "snapshot.publish_committed",
                 "store.load_account_record",
                 "provider.quota",
+                "snapshot.publish_committed",
             ],
             "{kind}/{quota_failure:?}"
         );

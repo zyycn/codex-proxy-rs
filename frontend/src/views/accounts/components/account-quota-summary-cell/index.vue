@@ -56,16 +56,13 @@ const tokenDisplay = computed(() => {
   const window = currentUsageWindow.value ?? windows.value[0]
   if (window && !localUsageOnly.value) {
     const tokens = quotaWindowTokens(window)
-    return tokens?.total === 0
-      ? null
-      : tokens?.display ?? '—'
+    return tokens && tokens.total > 0
+      ? tokens.display
+      : null
   }
 
   const usage = props.account.usage
-  if (usage.totalTokens === 0)
-    return null
-
-  return localUsageOnly.value || (usage.totalTokens ?? 0) > 0
+  return (usage.totalTokens ?? 0) > 0
     ? usage.totalTokensDisplay
     : null
 })

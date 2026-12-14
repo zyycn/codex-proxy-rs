@@ -3,77 +3,188 @@
 use super::*;
 
 fn operation(model: &str) -> Operation {
-    let payload = ProtocolPayload::json_object(
-        "openai",
-        Map::from_iter([
-            ("model".to_owned(), json!(model)),
-            ("input".to_owned(), json!("hello")),
-        ]),
-    )
-    .unwrap()
-    .with_context(Map::from_iter([("use_websocket".to_owned(), json!(false))]));
+    cyber_operation(model, None)
+}
+
+fn cyber_operation(model: &str, program: Option<&str>) -> Operation {
+    let mut body = Map::from_iter([
+        ("model".to_owned(), json!(model)),
+        ("input".to_owned(), json!("hello")),
+    ]);
+    if let Some(program) = program {
+        body.insert("access_programs".to_owned(), json!({"cyber":program}));
+    }
+    let payload = ProtocolPayload::json_object("openai", body)
+        .unwrap()
+        .with_context(Map::from_iter([("use_websocket".to_owned(), json!(false))]));
     Operation::Generate(GenerateRequest::from_protocol_payload(payload))
 }
 
-#[tokio::test]
-async fn default_cyber_uses_the_selected_accounts_catalog_after_rotation() {
-    let server = MockServer::start().await;
+async fn seed_cyber_account(
+    store: &Arc<MemoryAccountStore>,
+    id: &str,
+    programs: serde_json::Value,
+    other: &str,
+) {
+    create_account(store, id).await;
+    seed_account_catalog(
+        store,
+        id,
+        0,
+        json!({"models":[{
+            "slug":"gpt-5.4", "display_name":"target",
+            "available_access_programs":{"cyber":programs}
+        }, {
+            "slug":"gpt-other", "display_name":"other",
+            "available_access_programs":{"cyber":[other]}
+        }, {
+            "slug":"grok-4.7", "display_name":"Grok",
+            "available_access_programs":{"cyber":["daybreak_blue"]}
+        }]}),
+    )
+    .await;
+}
+
+async fn cyber_accounts() -> Arc<MemoryAccountStore> {
     let store = Arc::new(MemoryAccountStore::default());
-    for (id, programs) in [
-        ("acct_provider_contract", json!(["standard"])),
-        ("acct_scope_new", json!(["daybreak_blue"])),
+    for (id, programs, other) in [
+        (
+            "acct_provider_contract",
+            json!(["standard", "daybreak_red"]),
+            "daybreak_blue",
+        ),
+        ("acct_scope_new", json!(["daybreak_blue"]), "daybreak_red"),
     ] {
-        create_account(&store, id).await;
-        seed_account_catalog(
-            &store,
-            id,
-            0,
-            json!({"models":[{
-                "slug":"gpt-5.4", "display_name":"target",
-                "available_access_programs":{"cyber":programs}
-            }]}),
-        )
-        .await;
+        seed_cyber_account(&store, id, programs, other).await;
     }
     store.set_scheduling(
         "acct_provider_contract",
         None,
         AccountWeight::new(100).unwrap(),
     );
+    store
+}
+
+fn cyber_attempt(exclude_first: bool) -> AttemptContext {
+    let excluded = exclude_first
+        .then(|| ProviderAccountId::new("acct_provider_contract").unwrap())
+        .into_iter()
+        .collect();
+    AttemptContext::new(
+        RequestAttemptContext::new(
+            ModelRequestId::new("req_cyber_rotation").unwrap(),
+            ClientApiKeyId::new("key_openai_contract").unwrap(),
+        ),
+        NonZeroU32::MIN,
+        SystemTime::now() + Duration::from_secs(30),
+        account_policy(),
+        AccountAttemptContext::new(excluded, None, None)
+            .with_account_scope(contract_account_scope()),
+        None,
+        CancellationToken::new(),
+    )
+}
+
+#[tokio::test]
+async fn daybreak_catalog_retains_distinct_accounts_for_the_same_model_and_identical_documents() {
+    use gateway_core::operation::Feature;
+    use gateway_protocol::request::Daybreak;
+
+    let store = cyber_accounts().await;
+    seed_cyber_account(
+        &store,
+        "acct_scope_same",
+        json!(["daybreak_blue"]),
+        "daybreak_red",
+    )
+    .await;
+    let server = MockServer::start().await;
+    let provider = provider_with_catalog_and_base_url(&store, server.uri()).await;
+    let scope = contract_account_scope();
+    let models = provider
+        .query_client_model_catalog(
+            &ClientApiKeyId::new("key_openai_contract").unwrap(),
+            &scope,
+            "openai",
+            "0.154.0",
+            None,
+            true,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let grok = models
+        .iter()
+        .find(|m| m.model.as_str() == "grok-4.7")
+        .unwrap();
+    assert!(
+        grok.feature_sources.is_empty(),
+        "OAuth 账号无法原生执行 Grok"
+    );
+    let target = models
+        .iter()
+        .find(|m| m.model.as_str() == "gpt-5.4")
+        .unwrap();
+    let sources = |tier| {
+        target.feature_sources[&Feature::Daybreak(tier)]
+            .iter()
+            .map(|id| id.as_str())
+            .collect::<BTreeSet<_>>()
+    };
+    assert_eq!(
+        sources(Daybreak::Red),
+        BTreeSet::from(["acct_provider_contract"])
+    );
+    assert_eq!(
+        sources(Daybreak::Blue),
+        BTreeSet::from(["acct_scope_new", "acct_scope_same"])
+    );
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn cyber_selection_and_defaults_follow_each_accounts_target_model() {
+    let server = MockServer::start().await;
+    let store = cyber_accounts().await;
     Mock::given(method("POST"))
         .and(path("/codex/responses"))
         .respond_with(
             ResponseTemplate::new(200).set_body_raw(CAPTURE_COMPLETED_SSE, "text/event-stream"),
         )
-        .expect(2)
+        .expect(5)
         .mount(&server)
         .await;
     let provider = provider_with_catalog_and_base_url(&store, server.uri()).await;
-    for (excluded, expected) in [
-        (BTreeSet::new(), "acct_provider_contract"),
-        (
-            BTreeSet::from([ProviderAccountId::new("acct_provider_contract").unwrap()]),
-            "acct_scope_new",
-        ),
+    let first = Some("acct_provider_contract");
+    let second = Some("acct_scope_new");
+    let blue = Some("daybreak_blue");
+    let red = Some("daybreak_red");
+    for (model, program, exclude_first, expected) in [
+        ("gpt-5.4", None, false, first),
+        ("gpt-5.4", None, true, second),
+        ("gpt-5.4", blue, false, second),
+        ("gpt-5.4", red, false, first),
+        ("gpt-other", red, false, second),
+        ("gpt-5.4", red, true, None),
+        ("gpt-unknown", blue, false, None),
     ] {
-        let attempt = AttemptContext::new(
-            RequestAttemptContext::new(
-                ModelRequestId::new("req_cyber_rotation").unwrap(),
-                ClientApiKeyId::new("key_openai_contract").unwrap(),
-            ),
-            NonZeroU32::MIN,
-            SystemTime::now() + Duration::from_secs(30),
-            account_policy(),
-            AccountAttemptContext::new(excluded, None, None)
-                .with_account_scope(contract_account_scope()),
-            None,
-            CancellationToken::new(),
-        );
-        let mut stream = provider
+        let operation = cyber_operation("client-alias", program);
+        let attempt = cyber_attempt(exclude_first);
+        let result = provider
             .clone()
-            .execute(planned_request("openai", operation("gpt-5.4")), attempt)
-            .await
-            .unwrap();
+            .execute(
+                planned_request_for_model("openai", operation, model),
+                attempt,
+            )
+            .await;
+        let Some(expected) = expected else {
+            assert_eq!(
+                ProviderErrorKind::NoEligibleAccount,
+                result.err().expect("没有匹配档位时禁止发送").kind()
+            );
+            continue;
+        };
+        let mut stream = result.unwrap();
         assert_eq!(stream.metadata().provider_account_id().as_str(), expected);
         while let Some(event) = stream.next().await {
             event.unwrap();

@@ -6,7 +6,7 @@ use super::*;
 use gateway_core::engine::provider::NativeResponseTranslator;
 use gateway_protocol::{
     anthropic::ANTHROPIC_PROTOCOL,
-    chat_completions::{CHAT_PROTOCOL, ChatError},
+    chat_completions::{CHAT_PROTOCOL, ChatError, is_assistant_role_chunk},
 };
 use serde_json::Map;
 
@@ -72,6 +72,12 @@ impl NativeResponseTranslator for ChatResponseTranslator {
 
     fn target_protocol(&self) -> &str {
         CHAT_PROTOCOL
+    }
+
+    fn preserves_replayable_prelude(&self, translated: &ProtocolWireEvent) -> bool {
+        self.streaming
+            && matches!(self.encoder, Encoder::Responses(_))
+            && is_assistant_role_chunk(translated.data())
     }
 
     fn translate(

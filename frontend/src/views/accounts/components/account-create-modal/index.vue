@@ -82,15 +82,6 @@ const mode = computed({
       form.value.mode = value as AccountImportMode
   },
 })
-const importText = computed({
-  get: () => form.value.mode === 'oauth' || form.value.mode === 'api_key'
-    ? ''
-    : form.value.importTexts[form.value.mode],
-  set: (value: string) => {
-    if (form.value.mode !== 'oauth' && form.value.mode !== 'api_key')
-      form.value.importTexts[form.value.mode] = value
-  },
-})
 
 watch([
   open,
@@ -171,11 +162,9 @@ async function continueToImport() {
         <AccountOAuthFields
           v-if="mode === 'oauth'"
           v-model="callback"
-          :auth-url="authorization.flow?.authorizationUrl ?? ''"
           :authorization="authorization"
-          :panel-title="`${view.label} ${account ? t('accounts.actions.reauthorize') : t('accounts.onboarding.authorize')}`"
+          :panel-title="view.oauth.title"
           :panel-description="view.oauth.description"
-          :loading="authorization.status === 'starting'"
           :callback-label="view.oauth.callbackLabel"
           :callback-placeholder="view.oauth.callbackPlaceholder"
           :disabled="busy || !view.provider"
@@ -184,7 +173,7 @@ async function continueToImport() {
         <AccountImportFields
           v-else-if="mode !== 'api_key'"
           :key="mode"
-          v-model="importText"
+          v-model="form.importTexts[mode]"
           :label="view.importInput.label"
           :placeholder="view.importInput.placeholder"
           :uploadable="view.importInput.uploadable"

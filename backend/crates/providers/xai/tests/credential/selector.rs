@@ -142,7 +142,7 @@ impl SelectorFixture {
                     recent_requests: 0,
                     last_started_at: None,
                     quota_reset_at: None,
-                    daily_used_percent: None,
+                    shift_usage: None,
                     quota_reset_windows: None,
                     quota_remaining_rank: None,
                     cooldown: None,
@@ -622,6 +622,59 @@ async fn model_access_feedback_reports_model_cooldown_without_blocking_the_accou
             retry_after: Some(_)
         })
     ));
+}
+
+#[tokio::test]
+async fn model_capacity_only_spares_other_models_for_multi_agent_requests() {
+    for (model, model_scoped) in [("grok-4.5", false), ("grok-4.5-multi-agent", true)] {
+        let fixture = SelectorFixture::new(&["capacity"]).await;
+        let account = fixture.store.account(&account_id("capacity")).unwrap();
+        fixture
+            .cache
+            .replace(GrokPlanCatalog::new(
+                GrokCatalogScope::for_account(&account).unwrap(),
+                Utc::now(),
+                GrokCredentialCatalogSeed::new([model, "grok-4.6"], None).unwrap(),
+            ))
+            .await
+            .unwrap();
+        let session = fixture
+            .selector
+            .select(fixture.request_for_model(model, None))
+            .await
+            .unwrap();
+        fixture
+            .selector
+            .record_failure(
+                &session,
+                GrokCredentialFailure::ModelCapacity {
+                    upstream_model: UpstreamModelId::new(model).unwrap(),
+                },
+            )
+            .await;
+        let blocked = fixture
+            .selector
+            .select(fixture.request_for_model(model, None))
+            .await;
+        let other = fixture
+            .selector
+            .select(fixture.request_for_model("grok-4.6", None))
+            .await;
+        if model_scoped {
+            assert!(matches!(
+                blocked,
+                Err(GrokSessionSelectorError::ModelCoolingDown { .. })
+            ));
+            assert_eq!(other.unwrap().account_id(), account.id());
+        } else {
+            for result in [blocked, other] {
+                assert!(matches!(
+                    result,
+                    Err(GrokSessionSelectorError::AccountCoolingDown { .. })
+                ));
+            }
+        }
+    }
 }
 
 #[tokio::test]

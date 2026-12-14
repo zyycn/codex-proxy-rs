@@ -342,6 +342,13 @@ async fn in_flight_quota_query_keeps_newer_rejections_until_a_later_query() {
     assert!(f.quota.read(account.id()).await.unwrap().limit_reached);
     f.quota.refresh(account.id()).await.unwrap();
     assert!(!f.quota.read(account.id()).await.unwrap().limit_reached);
+    // 更新的全量观测已覆盖迟到的拒绝，反馈端也不应再回退到单模型冷却
+    assert!(
+        f.quota
+            .record_group_rejection(&account, "neon-low", at, until)
+            .await
+            .unwrap()
+    );
     assert!(
         !f.quota
             .scheduling(std::slice::from_ref(&account), "neon-low")

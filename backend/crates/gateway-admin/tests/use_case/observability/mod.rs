@@ -354,6 +354,7 @@ impl SettingsStore for FixtureSettingsStore {
                 key_queue_timeout_seconds: 30,
                 account_queue_timeout_seconds: 30,
                 switch_account_on_queue_failure: false,
+                max_same_account_retries: 3,
                 max_retry_after_seconds: 240,
                 openai_guardian_reserved_concurrency: 0,
                 account_affinity: gateway_core::account::AccountAffinity::Relaxed,

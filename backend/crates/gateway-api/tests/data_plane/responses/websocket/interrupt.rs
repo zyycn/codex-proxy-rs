@@ -64,7 +64,7 @@ impl Provider for RetryBudgetProvider {
         context: AttemptContext,
     ) -> Result<ProviderStream, ProviderError> {
         let number = self.0.fetch_add(1, Ordering::SeqCst) + 1;
-        if number <= 7 || matches!(number, 9 | 10) {
+        if number <= 5 || matches!(number, 7 | 8) {
             let error = ProviderError::new(ProviderErrorKind::Unavailable, UpstreamSendState::Sent)
                 .with_status(503)
                 .with_replay_safe()
@@ -73,7 +73,6 @@ impl Provider for RetryBudgetProvider {
                     Bytes::from_static(br#"{"error":{"code":"server_error","message":"synthetic unavailable"}}"#),
                 ))
                 .with_transient_retry(
-                    std::num::NonZeroU32::new(5).unwrap(),
                     Duration::ZERO,
                     Duration::ZERO,
                     Duration::ZERO,
@@ -136,7 +135,7 @@ async fn client_retry_budget_should_flow_through_http_and_live_websocket() {
             socket = Some(connect_async(request).await.unwrap().0);
             body["type"] = json!("response.create");
         }
-        for (expected_attempts, success) in [(6, false), (7, false), (8, true), (11, true)] {
+        for (expected_attempts, success) in [(4, false), (5, false), (6, true), (9, true)] {
             if let Some(socket) = &mut socket {
                 send(socket, body.clone()).await;
                 loop {

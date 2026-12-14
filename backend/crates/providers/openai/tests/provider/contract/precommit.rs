@@ -218,6 +218,79 @@ async fn large_preludes_are_forwarded_before_failure_on_http_and_websocket() {
 }
 
 #[tokio::test]
+async fn chat_role_is_immediate_and_keeps_only_safe_responses_preludes_replayable() {
+    for (kind, empty) in [
+        ("response.created", true),
+        ("response.in_progress", true),
+        ("response.created", false),
+    ] {
+        let store = Arc::new(MemoryAccountStore::default());
+        create_account(&store, "acct_provider_contract").await;
+        let mut created = structural_event(kind, 512);
+        if !empty {
+            created["response"]["output"] = json!([{"type":"message","id":"msg_1"}]);
+        }
+        let mut failure = overload();
+        failure["error"]["headers"] = json!({"retry-after":"308"});
+        let (base_url, release, _, server) =
+            paused_chunked_sse_server(sse(&created), sse(&failure)).await;
+        let body = json!({
+            "model":"gpt-5.4","stream":true,"stream_options":{"include_usage":true},
+            "messages":[{"role":"user","content":"hello"}]
+        });
+        let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
+            ProtocolPayload::json_object("chat_completions", body.as_object().unwrap().clone())
+                .unwrap()
+                .with_context(Map::from_iter([("use_websocket".into(), json!(false))])),
+        ));
+        let request = RequestAttemptContext::new(
+            ModelRequestId::new("req_chat_precommit").unwrap(),
+            ClientApiKeyId::new("key_openai_contract").unwrap(),
+        )
+        .with_lease_metadata(Arc::new(
+            gateway_core::provider_ports::ProviderLeaseMetadata {
+                request_id: "req_chat_precommit".into(),
+                client_key_id: ClientApiKeyId::new("key_openai_contract").unwrap(),
+                client_key_name: None,
+                model: Some("gpt-5.4".into()),
+                client_ip: None,
+                started_at: SystemTime::UNIX_EPOCH + Duration::from_secs(100),
+            },
+        ))
+        .with_middleware(
+            None,
+            Arc::from([]),
+            "/v1/chat/completions".into(),
+            ClientTransport::HttpSse,
+        );
+        let mut stream = provider_with_base_url(&store, base_url)
+            .execute(
+                planned_request("openai", operation),
+                context_for_request(request, CancellationToken::new()),
+            )
+            .await
+            .unwrap();
+        let first = timeout(Duration::from_secs(3), next_client_event(&mut stream))
+            .await
+            .unwrap();
+        assert_eq!(first.is_replayable_prelude(), empty);
+        let translated = stream.translate_native_response(first, false).unwrap();
+        assert_eq!(translated.len(), 1);
+        let role = &translated[0];
+        let chunk = role.wire_event().unwrap().data();
+        assert_eq!(chunk["id"], "chatcmpl-req_chat_precommit");
+        assert_eq!(chunk["created"], 100);
+        assert_eq!(chunk["choices"][0]["delta"], json!({"role":"assistant"}));
+        assert_eq!(role.is_replayable_prelude(), empty);
+        release.send(()).unwrap();
+        let (_, error) = stream_failure(&mut stream).await;
+        assert_eq!(error.retry_after(), Some(Duration::from_secs(308)));
+        assert_eq!(error.replay_is_safe(), empty);
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn immediate_delivery_preserves_wire_through_output_terminal_and_eof() {
     let semantic = json!({"type": "response.output_text.delta", "output_index": 0, "content_index": 0, "delta": "hello"});
     let terminal = json!({"type": "response.completed", "response": {"id": "resp_precommit", "model": "gpt-5.4", "status": "completed", "output": []}});

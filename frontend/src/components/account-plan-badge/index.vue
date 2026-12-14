@@ -77,6 +77,7 @@ const appearanceClasses = computed(() => {
 
 <template>
   <AccountUpstreamBadge v-if="upstreamPeer || upstream?.discovered" :size="size" :show-hint="upstreamHint" />
+  <span v-else-if="!displayText" class="text-z-text-quaternary">—</span>
   <span
     v-else-if="wrap"
     class="line-clamp-3 max-w-full text-center text-balance wrap-anywhere whitespace-normal"

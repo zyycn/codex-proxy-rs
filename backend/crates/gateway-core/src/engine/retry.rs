@@ -1,13 +1,120 @@
-//! 单次流失败的恢复判定，不推进会话状态或执行等待
+//! 准备失败和流失败的恢复判定，不推进会话状态或执行等待
 
 use std::time::Duration;
 
 use super::{
-    AttemptTransport, ClientReplayTrigger, ContinuationAttempt, UpstreamSendState,
+    AttemptTransport, ClientReplayTrigger, ContinuationAttempt, ProviderAccountId,
+    UpstreamSendState,
     error::{
-        ContinuationRecoveryDisposition, PreDeliveryRetry, ProviderError, TransientRetryPolicy,
+        ContinuationRecoveryDisposition, PreDeliveryRetry, ProviderError, ProviderErrorKind,
+        TransientRetryPolicy,
     },
 };
+
+pub(super) struct RoutingBudget {
+    pub(super) attempts_left: u32,
+    pub(super) can_rotate_account: bool,
+}
+
+pub(super) struct PrepareFailure<'a> {
+    pub(super) request_send: UpstreamSendState,
+    pub(super) delivery_allows_replay: bool,
+    pub(super) required_account: bool,
+    pub(super) continuation: ContinuationAttempt,
+    pub(super) session_owner: Option<&'a ProviderAccountId>,
+    pub(super) connection_rotation: bool,
+    pub(super) unreachable_proxy: bool,
+    pub(super) connection_exhausted: bool,
+    pub(super) next_candidate: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PrepareRetry<'a> {
+    ConnectionFallback,
+    Continuation {
+        next: ContinuationAttempt,
+        exclude: &'a ProviderAccountId,
+    },
+    NextCandidate(usize),
+}
+
+pub(super) struct PreparePlan<'a> {
+    pub(super) retry: Option<PrepareRetry<'a>>,
+    pub(super) selection_failed: bool,
+    pub(super) report_provider_failure: bool,
+}
+
+impl<'a> PrepareFailure<'a> {
+    pub(super) fn plan(&self, error: &ProviderError, budget: &RoutingBudget) -> PreparePlan<'a> {
+        use ProviderErrorKind::{
+            AccountCapacityUnavailable, AccountPoolQuotaExhausted, ConcurrencyQueueFull,
+            ConcurrencyQueueTimeout, NoEligibleAccount, ProviderInfrastructureUnavailable,
+            QuotaExhausted, SessionPolicyRestricted,
+        };
+
+        let kind = error.kind();
+        let owner_unavailable = matches!(
+            kind,
+            NoEligibleAccount
+                | AccountCapacityUnavailable
+                | QuotaExhausted
+                | AccountPoolQuotaExhausted
+        );
+        let account_unavailable =
+            owner_unavailable || matches!(kind, ConcurrencyQueueFull | ConcurrencyQueueTimeout);
+        let selection_failed = account_unavailable || kind == SessionPolicyRestricted;
+        let infrastructure_unavailable = kind == ProviderInfrastructureUnavailable;
+        let not_sent = error.send_state() == UpstreamSendState::NotSent;
+
+        // 准备失败不新占路由次数，跨 Provider 仍受请求发送水位和换号预算约束
+        let retry = if error.retry_is_prohibited() {
+            None
+        } else if self.connection_rotation
+            && !self.unreachable_proxy
+            && !self.connection_exhausted
+            && not_sent
+            && account_unavailable
+        {
+            Some(PrepareRetry::ConnectionFallback)
+        } else if self.request_send != UpstreamSendState::NotSent || !budget.can_rotate_account {
+            None
+        } else if self.continuation == ContinuationAttempt::Native
+            && !self.required_account
+            && self.delivery_allows_replay
+            && let Some(exclude) = self.session_owner
+        {
+            // 排队超时只尝试迁移绑定，替代账号不得接收原生增量
+            let next = if kind == ConcurrencyQueueTimeout
+                && not_sent
+                && error.continuation_recovery_disposition()
+                    == Some(ContinuationRecoveryDisposition::ClientReplayRequired)
+            {
+                Some(ContinuationAttempt::RotateForClientReplay(
+                    ClientReplayTrigger::AccountQueueTimeout,
+                ))
+            } else {
+                owner_unavailable.then_some(ContinuationAttempt::ReplayAny)
+            };
+            next.map(|next| PrepareRetry::Continuation { next, exclude })
+        } else if not_sent
+            && (account_unavailable || infrastructure_unavailable)
+            && matches!(
+                self.continuation,
+                ContinuationAttempt::None | ContinuationAttempt::ReplayAny
+            )
+        {
+            self.next_candidate.map(PrepareRetry::NextCandidate)
+        } else {
+            None
+        };
+        PreparePlan {
+            retry,
+            selection_failed,
+            report_provider_failure: !(not_sent
+                && (selection_failed || infrastructure_unavailable)),
+        }
+    }
+}
 
 pub(super) struct StreamFailure {
     pub(super) attempt_send: UpstreamSendState,
@@ -21,9 +128,9 @@ pub(super) struct StreamFailure {
 }
 
 pub(super) struct RetryBudget {
-    pub(super) routing_attempts_left: u32,
-    pub(super) can_rotate_account: bool,
+    pub(super) routing: RoutingBudget,
     pub(super) credential_recovery_attempted: bool,
+    pub(super) max_same_account_retries: u32,
     pub(super) transient_retries: u32,
     pub(super) client_retry_failed: bool,
     pub(super) max_retry_after: Duration,
@@ -107,11 +214,12 @@ impl StreamFailure {
         let can_repeat = self.delivery_allows_replay && !self.external_effect;
         let can_route = can_repeat
             && self.attempt_send != UpstreamSendState::Ambiguous
-            && budget.routing_attempts_left > 0;
+            && budget.routing.attempts_left > 0;
+        let can_rotate_account = budget.routing.can_rotate_account;
         let unpinned = !self.required_account && self.continuation == ContinuationAttempt::None;
         let continuation =
             if can_route && replay_safe && !self.required_account && self.has_session_state {
-                self.continuation_retry(error, retry_after_exceeded, budget.can_rotate_account)
+                self.continuation_retry(error, retry_after_exceeded, can_rotate_account)
             } else {
                 None
             };
@@ -122,8 +230,8 @@ impl StreamFailure {
             && error.allows_connection_rotation();
         let can_rotate_connection = connection_requested
             && !self.required_account
-            && budget.routing_attempts_left > 0
-            && budget.can_rotate_account;
+            && budget.routing.attempts_left > 0
+            && can_rotate_account;
         let reserve_rotation = can_rotate_connection
             && !self.connection_rotation_reserved
             && budget.remaining_openings >= 2;
@@ -168,7 +276,6 @@ impl StreamFailure {
         let suppress_transient = return_error && budget.client_retry_failed;
         let transient_delay = match retry {
             Some(PreDeliveryRetry::SameAccountTransientRetry {
-                max_retries,
                 initial_delay,
                 max_delay,
                 jitter,
@@ -177,7 +284,7 @@ impl StreamFailure {
                 && same_account_allowed
                 && !suppress_transient
                 && !retry_after_exceeded
-                && budget.transient_retries < max_retries.get() =>
+                && budget.transient_retries < budget.max_same_account_retries =>
             {
                 // 服务器建议优先，不截断或追加抖动
                 Some(error.retry_after().unwrap_or_else(|| {
@@ -204,7 +311,7 @@ impl StreamFailure {
             && !return_error
             && transport.is_none()
             && (ordinary || explicit_rotation)
-            && budget.can_rotate_account;
+            && can_rotate_account;
         RetryPlan {
             continuation,
             same_account,

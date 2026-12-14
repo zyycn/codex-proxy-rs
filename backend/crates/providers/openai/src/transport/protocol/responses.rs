@@ -216,30 +216,32 @@ impl TransportRequirement {
     }
 }
 
-/// 将已完成 history preparation 的请求规范化为唯一 transport requirement
+/// 以出站请求实际使用的存储方式确定传输要求
 pub fn transport_requirement(request: &CodexResponsesRequest) -> TransportRequirement {
-    if !request.generate() && !request.store() {
-        return TransportRequirement::ExplicitWebSocketWarmup;
-    }
-    if request.force_http_sse {
+    let store = request.store();
+    let warmup = !request.generate() && !store;
+    if request.force_http_sse && !warmup {
         return TransportRequirement::HttpRequired;
     }
-    match request.previous_response_id() {
-        Some(_) => match request.previous_response_scope {
-            Some(PreviousResponseScope::Persisted) => TransportRequirement::PersistedContinuation,
-            Some(PreviousResponseScope::ConnectionLocal) => {
-                TransportRequirement::ExactWebSocketContinuation
-            }
-            Some(PreviousResponseScope::ExternalUnknown) | None => {
-                TransportRequirement::ExternalUnknown
-            }
-        },
+    match (
+        request.previous_response_id(),
+        request.previous_response_scope,
+    ) {
+        // 预热同样会使用已有历史，原连接约束优先于普通预热
+        (Some(_), Some(PreviousResponseScope::ConnectionLocal)) => {
+            TransportRequirement::ExactWebSocketContinuation
+        }
+        _ if warmup => TransportRequirement::ExplicitWebSocketWarmup,
+        (Some(_), Some(PreviousResponseScope::Persisted)) => {
+            TransportRequirement::PersistedContinuation
+        }
+        (Some(_), _) => TransportRequirement::ExternalUnknown,
         // HTTP store=false 的成功响应无法在池化 WebSocket 上续接，默认不走 HTTP 快路径；
         // Provider 的 OAuth 大新链预检例外通过客户端完整重放恢复后续请求
-        None if request.downstream_websocket_connection_id.is_some() && !request.store() => {
+        (None, _) if request.downstream_websocket_connection_id.is_some() && !store => {
             TransportRequirement::WebSocketNewChain
         }
-        None => TransportRequirement::NewChain,
+        (None, _) => TransportRequirement::NewChain,
     }
 }
 

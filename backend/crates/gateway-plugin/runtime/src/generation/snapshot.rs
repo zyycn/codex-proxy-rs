@@ -208,25 +208,6 @@ impl PluginRuntime {
                     );
                 }
                 Err(InstancePreparationError::Failed(error)) => {
-                    // 目录没有拒绝请求用的 binding，不能在恢复失败时悄悄撤销仍启用的别名
-                    // 不复制其他候选的注册结果；让发布事务保留调用方持有的旧有效快照
-                    let has_retained_catalog = self
-                        .prepared
-                        .lock()
-                        .await
-                        .values()
-                        .filter_map(Weak::upgrade)
-                        .any(|set| {
-                            set.model_aliases
-                                .iter()
-                                .any(|alias| alias.owner == instance.id)
-                                || set.models.iter().any(|model| model.owner == instance.id)
-                        });
-                    if has_retained_catalog {
-                        return Err(AdminError::unavailable(
-                            "已启用的模型目录插件未就绪，请修复或停用后重试",
-                        ));
-                    }
                     // 恢复失败只隔离该实例；绑定的拒绝策略仍保留，不能绕过认证或必需处理
                     contributions
                         .policy_entries

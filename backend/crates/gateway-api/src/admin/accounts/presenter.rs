@@ -53,7 +53,10 @@ pub(super) fn account_models_data(
         models: result
             .models
             .into_iter()
-            .map(|model| AccountModelView::from(model.id))
+            .map(|model| AccountModelView {
+                daybreak: model.daybreak,
+                ..AccountModelView::from(model.id)
+            })
             .collect(),
         observed_at: observed_at.map(|value| time.rfc3339(&value)),
         observed_at_display: observed_at
@@ -67,6 +70,7 @@ pub(super) fn account_view(
     time: crate::time::TimePresenter,
 ) -> AccountView {
     let AccountDirectoryItem {
+        daybreak,
         schedule_duty,
         model_cooldowns,
         platform_icon,
@@ -107,6 +111,7 @@ pub(super) fn account_view(
         })
         .collect();
     AccountView {
+        daybreak,
         schedule_duty,
         platform_icon,
         quota_settings: account.quota_settings,

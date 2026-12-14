@@ -1,8 +1,10 @@
-//! 凭据变更共享的绑定校验、事务结算、失效与提交后观察
+//! 凭据变更共享的绑定校验、事务结算与提交后额度观测
+
+use std::sync::Arc;
 
 use crate::{
     model::{
-        AdminError, MutationContext,
+        AdminError, MutationContext, Revision,
         accounts::DeleteAccounts,
         provider_credentials::{
             AuthorizationMutationTarget, CredentialDeletion, CredentialDeletionResult,
@@ -13,34 +15,40 @@ use crate::{
         },
     },
     ports::{
+        peer::PeerUpstreamService,
         provider::{AccountFactsChange, ProviderAdmin},
         store::AccountStore,
     },
 };
 use gateway_core::{account::ProviderAccountId, routing::ProviderKind, runtime::SnapshotControl};
 
-use super::{map_store_error, publish_committed};
+use super::{map_store_error, notify_account_unavailable, publish_account_changes};
 
 pub(super) async fn publish_credentials_and_observe_quota(
-    peer: Option<&std::sync::Arc<dyn crate::ports::peer::PeerUpstreamService>>,
-    provider: &std::sync::Arc<dyn crate::ports::provider::ProviderAdmin>,
-    accounts: &std::sync::Arc<dyn AccountStore>,
+    peer: Option<&Arc<dyn PeerUpstreamService>>,
+    provider: &Arc<dyn ProviderAdmin>,
+    accounts: &Arc<dyn AccountStore>,
     snapshot: &dyn SnapshotControl,
-    revision: crate::model::Revision,
+    revision: Revision,
     change: AccountFactsChange<'_>,
     request_id: &str,
 ) -> Result<(), AdminError> {
-    notify_account_facts_changed(peer.map(AsRef::as_ref), provider.as_ref(), change).await;
-    publish_committed(snapshot, revision).await?;
-
+    publish_account_changes(
+        peer.map(AsRef::as_ref),
+        provider.as_ref(),
+        snapshot,
+        revision,
+        change,
+    )
+    .await?;
     observe_account_quotas(peer, provider, accounts, change, request_id);
     Ok(())
 }
 
 pub(super) fn observe_account_quotas(
-    peer: Option<&std::sync::Arc<dyn crate::ports::peer::PeerUpstreamService>>,
-    provider: &std::sync::Arc<dyn ProviderAdmin>,
-    accounts: &std::sync::Arc<dyn AccountStore>,
+    peer: Option<&Arc<dyn PeerUpstreamService>>,
+    provider: &Arc<dyn ProviderAdmin>,
+    accounts: &Arc<dyn AccountStore>,
     change: AccountFactsChange<'_>,
     request_id: &str,
 ) {
@@ -390,9 +398,10 @@ pub(super) async fn commit_credential_refresh(
 }
 
 pub(super) async fn delete_credentials(
-    peer: Option<&dyn crate::ports::peer::PeerUpstreamService>,
+    peer: Option<&dyn PeerUpstreamService>,
     accounts: &dyn AccountStore,
     provider: &dyn ProviderAdmin,
+    snapshot: &dyn SnapshotControl,
     command: CredentialDeletion,
     resource: &'static str,
 ) -> Result<CredentialDeletionResult, AdminError> {
@@ -415,35 +424,16 @@ pub(super) async fn delete_credentials(
     for account_id in &account_ids {
         notify_account_unavailable(peer, provider, account_id).await;
     }
-    notify_account_facts_changed(peer, provider, AccountFactsChange::updated(&account_ids)).await;
+    publish_account_changes(
+        peer,
+        provider,
+        snapshot,
+        revision,
+        AccountFactsChange::updated(&account_ids),
+    )
+    .await?;
     Ok(CredentialDeletionResult {
         config_revision: revision,
         account_ids,
     })
-}
-
-pub(super) async fn notify_account_facts_changed(
-    peer: Option<&dyn crate::ports::peer::PeerUpstreamService>,
-    provider: &dyn ProviderAdmin,
-    change: AccountFactsChange<'_>,
-) {
-    provider.account_facts_changed(change).await;
-    if let Some(peer) = peer {
-        for id in change.ids {
-            if let Err(error) = peer.account_changed(id).await {
-                tracing::warn!(account_id = %id, error = %error, "upstream information cache invalidation failed");
-            }
-        }
-    }
-}
-
-pub(super) async fn notify_account_unavailable(
-    peer: Option<&dyn crate::ports::peer::PeerUpstreamService>,
-    provider: &dyn ProviderAdmin,
-    id: &ProviderAccountId,
-) {
-    if let Some(peer) = peer {
-        peer.forget(id);
-    }
-    provider.account_unavailable(id).await;
 }

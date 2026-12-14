@@ -118,6 +118,13 @@ pub type BatchClientKeyProfileMerger = Box<
         + Sync,
 >;
 
+/// 目录查询在同一快照内筛选、解析订阅名称并分页
+#[derive(Default)]
+pub struct AccountListContext<'a> {
+    pub runtime: AccountRuntimeSnapshot,
+    pub plan_sort: Option<&'a dyn super::provider::AccountPlanSort>,
+}
+
 /// 账号目录与公共账号写操作
 #[async_trait]
 pub trait AccountStore:
@@ -132,7 +139,7 @@ pub trait AccountStore:
     async fn list_accounts(
         &self,
         query: AccountListQuery,
-        runtime: AccountRuntimeSnapshot,
+        context: AccountListContext<'_>,
     ) -> AdminStoreResult<AccountPage>;
 
     async fn load_account(

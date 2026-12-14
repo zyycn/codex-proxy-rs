@@ -358,6 +358,7 @@ fn selector_with_runtime(
         OFFICIAL_CODEX_BASE_URL.to_owned(),
         cooldowns.clone(),
         crate::support::runtime_policy(),
+        Default::default(),
     ));
     CodexCredentialSelector::new(
         ProviderKind::new("openai").expect("provider"),
@@ -429,59 +430,68 @@ fn codec_persists_tokens_as_plaintext_provider_json() {
             .and_then(serde_json::Value::as_str),
         Some("rt-literal-access-token")
     );
-    let mut keys = encoded
-        .expose_to_provider()
-        .keys()
-        .map(String::as_str)
-        .collect::<Vec<_>>();
-    keys.sort_unstable();
+    let stored = encoded.expose_to_provider();
+    assert_eq!(stored["schema_version"], 2);
+    let decoded = CodexCredentialCodec::decode_complete(&encoded).unwrap();
+    let oauth = decoded.oauth().unwrap();
     assert_eq!(
-        keys,
-        [
-            "access_token",
-            "cookies",
-            "installation_id",
-            "principal",
-            "refresh_token",
-            "schema_version",
-        ]
+        oauth.transport,
+        provider_openai::credential::ResponsesTransport::PreferWebsocket
     );
+    assert!(oauth.client_id.is_none());
+    assert!(oauth.scopes.is_none());
+    assert_eq!(stored["cookies"], json!([]));
 }
 
 #[test]
-fn api_key_codec_normalizes_persisted_discovery_flags_and_rejects_unknown_fields() {
+fn scope_array_overhead_does_not_consume_the_oauth_payload_budget() {
     use gateway_core::account::PlaintextCredential;
+    use provider_openai::credential::CodexCredentialDataError;
 
+    let mut input = json!({
+        "schema_version": 2,
+        "installation_id": "00000000-0000-4000-8000-000000000001",
+        "access_token": "a".repeat(256 * 1024 - 1024),
+        "refresh_token": "fixture-rt",
+        "scopes": (0..200).map(|n| n.to_string()).collect::<Vec<_>>(),
+        "cookies": []
+    });
+    assert!(serde_json::to_vec(&input).unwrap().len() > 256 * 1024);
+    let credential = PlaintextCredential::new(input.as_object().unwrap().clone());
+    let decoded = CodexCredentialCodec::decode_complete(&credential).unwrap();
+    assert_eq!(
+        CodexCredentialCodec::encode_complete(decoded).unwrap(),
+        credential
+    );
+
+    input["access_token"] = json!("a".repeat(256 * 1024));
+    let too_large = PlaintextCredential::new(input.as_object().unwrap().clone());
+    assert!(matches!(
+        CodexCredentialCodec::decode_complete(&too_large),
+        Err(CodexCredentialDataError::TooLarge)
+    ));
+}
+
+#[test]
+fn api_key_codec_validates_schema_and_fields() {
+    use gateway_core::account::PlaintextCredential;
     let value = json!({
-        "schema_version": 1,
+        "schema_version": 2,
         "installation_id": "00000000-0000-4000-8000-000000000001",
         "base_url": "https://relay.example/v1",
         "api_key": "sk-test-only",
         "transport": "http",
     });
     let baseline = PlaintextCredential::new(value.as_object().unwrap().clone());
-    let decoded = CodexCredentialCodec::decode_complete(&baseline).unwrap();
-    let canonical = CodexCredentialCodec::encode_complete(decoded).unwrap();
     assert!(matches!(
         CodexCredentialCodec::decode(&baseline)
             .unwrap()
             .authentication,
         CodexRuntimeAuthentication::ApiKey(_)
     ));
-    for enabled in [false, true] {
-        let mut persisted = baseline.expose_to_provider().clone();
-        persisted.insert("upstream_info_enabled".into(), json!(enabled));
-        let credential = PlaintextCredential::new(persisted);
-        assert!(matches!(
-            CodexCredentialCodec::decode(&credential)
-                .unwrap()
-                .authentication,
-            CodexRuntimeAuthentication::ApiKey(_)
-        ));
-        let decoded = CodexCredentialCodec::decode_complete(&credential).unwrap();
-        let encoded = CodexCredentialCodec::encode_complete(decoded).unwrap();
-        assert_eq!(encoded.expose_to_provider(), canonical.expose_to_provider());
-    }
+    let mut invalid_version = baseline.expose_to_provider().clone();
+    invalid_version.insert("schema_version".into(), json!(99));
+    assert!(CodexCredentialCodec::decode(&PlaintextCredential::new(invalid_version)).is_err());
 
     let mut invalid = baseline.expose_to_provider().clone();
     invalid.insert("unknown_field".into(), json!(true));
@@ -3013,7 +3023,7 @@ fn model_access_queue_waits_for_allowed_account_without_using_free_forbidden_acc
 }
 
 #[test]
-fn legacy_oauth_defaults_to_websocket_and_reimport_preserves_http() {
+fn oauth_defaults_to_websocket_and_reimport_preserves_http() {
     use gateway_core::account::PlaintextCredential;
     use provider_openai::credential::ResponsesTransport;
     let incoming = CodexCredentialCodec::encode_new(
@@ -3022,12 +3032,11 @@ fn legacy_oauth_defaults_to_websocket_and_reimport_preserves_http() {
         Vec::new(),
     )
     .unwrap();
-    let mut legacy = incoming.expose_to_provider().clone();
-    legacy.remove("transport");
-    let runtime = CodexCredentialCodec::decode(&PlaintextCredential::new(legacy.clone())).unwrap();
+    let runtime = CodexCredentialCodec::decode(&incoming).unwrap();
     assert_eq!(runtime.transport, ResponsesTransport::PreferWebsocket);
-    legacy.insert("transport".to_owned(), json!("http"));
-    let existing = PlaintextCredential::new(legacy);
+    let mut existing = incoming.expose_to_provider().clone();
+    existing.insert("transport".to_owned(), json!("http"));
+    let existing = PlaintextCredential::new(existing);
     let preserved = CodexCredentialCodec::preserve_installation_id(&incoming, &existing).unwrap();
     assert_eq!(
         CodexCredentialCodec::decode(&preserved).unwrap().transport,

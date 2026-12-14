@@ -6,7 +6,6 @@ mod response;
 use super::*;
 use crate::credential::{ApiKeyProtocol, CodexRuntimeAuthentication};
 use gateway_protocol::chat_completions::{ChatIdentity, messages, responses};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 impl CodexProvider {
     pub(super) async fn execute_selected_chat(
@@ -24,18 +23,14 @@ impl CodexProvider {
             return Err(request_error());
         }
         let original = generate.protocol_payload().body();
-        let identity = ChatIdentity {
-            id: format!("chatcmpl-{}", context.request_id().as_str()),
-            created: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs(),
-            model: original
+        let identity = ChatIdentity::from_request(
+            context.request_id().as_str(),
+            context.request_started_at(),
+            original
                 .get("model")
                 .and_then(Value::as_str)
-                .unwrap_or(model.as_str())
-                .to_owned(),
-        };
+                .unwrap_or(model.as_str()),
+        );
         let mut source_context = generate.protocol_payload().context().clone();
         let target = selected.lease.authentication().api_protocol();
         let mut translator = response::ChatResponseTranslator::new(target, identity, original);

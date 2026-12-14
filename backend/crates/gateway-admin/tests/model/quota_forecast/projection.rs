@@ -59,7 +59,7 @@ fn window(key: &str, days: u64) -> ProviderQuotaWindow {
 
 fn quota(windows: Vec<ProviderQuotaWindow>) -> ProviderQuota {
     ProviderQuota {
-        daily_used_percent: None,
+        shift_usage: None,
         paused_windows: Vec::new(),
         upstream: None,
         credits: None,

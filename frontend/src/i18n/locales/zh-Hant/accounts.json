@@ -4,7 +4,7 @@
       "duty": {
         "onDuty": "排班 · 在班",
         "offDuty": "排班 · 休息中",
-        "quotaReached": "排班 · 日額度達到門檻，提前下班"
+        "quotaReached": "排班 · 今日週額度用量已達上限，提前下班"
       },
       "entry": "號池排班",
       "title": "號池排班表",
@@ -16,10 +16,10 @@
       "keepUsage": "選擇繼續使用原賬號時，舊會話仍計入其額度",
       "rebind": "換綁可用賬號",
       "keep": "沿用原賬號",
-      "earlyFinish": "按日額度提前下班",
+      "earlyFinish": "依當天消耗的週額度提前下班",
       "quotaHelp": "提前下班規則說明",
-      "quotaEffect": "每日額度已用比例達到設定值後，當天停接新會話，無日額度的賬號照常調度",
-      "threshold": "每日額度已用比例",
+      "quotaEffect": "當天消耗的週額度達到設定比例後停接新會話，每天零點重新計算，未用完的部分不累計至次日",
+      "threshold": "每天可消耗的週額度比例",
       "cutoffOn": "啟用",
       "cutoffOff": "停用",
       "accountsUnit": "個賬號",
@@ -99,8 +99,8 @@
           "description": "個人和分組都沒有有效班次時，賬號暫停接新會話，舊會話從下一次請求起依排班策略重新綁定或沿用原賬號"
         },
         "quota": {
-          "title": "依每日額度提前下班",
-          "description": "啟用後，有每日額度的排班賬號達到設定比例就會在當天停接新會話，沒有每日額度的賬號繼續依班次調度"
+          "title": "依當天消耗的週額度提前下班",
+          "description": "依部署時區每天零點重新計算。設為 25% 時，昨天週額度已用 10%，今天用到 35% 就停接新會話。無週額度讀數的賬號仍依班次調度"
         },
         "disabled": {
           "title": "停用排班",
@@ -332,7 +332,7 @@
       "transportLabel": "上游傳輸方式",
       "loadError": "上游設置讀取失敗",
       "notesHelp": "最多 500 字，留空可清除備註",
-      "oauthUnavailable": "該賬號沒有 OAuth 上游設置",
+      "transportUnavailable": "該賬號的上游傳輸設置不可用",
       "apiKeyUnavailable": "該賬號沒有 API密鑰上游設置",
       "saved": "賬號已更新"
     },
@@ -350,6 +350,10 @@
       "importAccount": "導入賬號",
       "editSelected": "編輯 ({count})"
     },
+    "daybreak": {
+      "blue": "藍隊 · Daybreak Blue",
+      "red": "紅隊 · Daybreak Red"
+    },
     "modelAccess": {
       "reserve": "保留",
       "allowlist": "白名單",
@@ -358,7 +362,7 @@
       "modelRestrictionMode": "模型限制",
       "catalogHelpTitle": "模型目錄說明",
       "catalogObservedAtHelp": "時間表示最近一次成功取得上游目錄的時間",
-      "catalogDescription": "目錄僅提供模型 ID，端點能力請透過實際請求確認，連線測試僅驗證測試所用端點",
+      "catalogDescription": "目錄顯示模型 ID 與上游宣告的級別，連線測試僅驗證測試所用端點",
       "searchOrAddModels": "搜索或添加模型",
       "searchOrEnterId": "搜索模型或輸入完整 ID",
       "addModel": "添加模型",
@@ -404,6 +408,7 @@
       "testFailed": "（測試失敗）",
       "notTested": "（未測試）",
       "outboundTunnel": "出站隧道",
+      "boundAccounts": "已綁 {count} 個賬號",
       "testExit": "測試出口",
       "selectToTest": "選擇出口後可測試連線",
       "disabledUsesDefault": "代理已停用，將測試部署預設出口",
@@ -498,7 +503,8 @@
       "copyAccount": "複製賬號",
       "accountCopied": "賬號已複製",
       "howToAddAccount": "賬號添加方式",
-      "authorize": "授權",
+      "authorize": "{label} 授權",
+      "reauthorize": "{label} 重新授權",
       "continueImporting": "繼續",
       "jsonDescription": "粘貼或上傳賬號 JSON，匹配已有賬號時更新憑據",
       "packageDescription": "粘貼或上傳 CPR 賬號包，一次導入多個平臺賬號",
@@ -739,6 +745,7 @@
       "retestHelp": "重新測試連接以獲取最新狀態",
       "rateLimitedHelp": "上游暫時限制了請求頻率，系統正在冷卻該賬號",
       "limitedModels": "受限模型 · 預計恢復",
+      "modelLimitScope": "僅下列模型受限，其他模型仍可排程",
       "modelCooldownRemaining": "剩餘 {seconds} 秒",
       "modelCooldownEnded": "冷卻已結束",
       "cooldownHelp": "冷卻結束後，系統會自動恢復調度",

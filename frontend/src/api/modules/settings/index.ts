@@ -104,6 +104,7 @@ export interface RuntimeSettings {
   openaiGuardianReservedConcurrency: number
   accountAffinity: AccountAffinity
   maxAccountRotations: number
+  maxSameAccountRetries: number
   sessionAffinityTtlHours: number
   maxWaitingPerKey: number
   maxWaitingPerAccount: number

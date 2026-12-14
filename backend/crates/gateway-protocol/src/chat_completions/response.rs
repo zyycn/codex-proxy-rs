@@ -4,6 +4,7 @@ use super::ChatError;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// 响应身份由请求执行边界提供，转换器不创建执行状态
 #[derive(Debug, Clone, Serialize)]
@@ -11,6 +12,20 @@ pub struct ChatIdentity {
     pub id: String,
     pub created: u64,
     pub model: String,
+}
+
+impl ChatIdentity {
+    /// 同一次请求可能由多个账号或不同 Provider 接力，响应身份只取入口事实
+    pub fn from_request(request_id: &str, started_at: SystemTime, model: &str) -> Self {
+        Self {
+            id: format!("chatcmpl-{request_id}"),
+            created: started_at
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+            model: model.to_owned(),
+        }
+    }
 }
 
 pub(super) fn completion(
@@ -41,6 +56,33 @@ pub(super) fn chunk(
 
 pub(super) fn usage_chunk(identity: &ChatIdentity, usage: Value) -> Value {
     json!({"id":identity.id,"object":"chat.completion.chunk","created":identity.created,"model":identity.model,"choices":[],"usage":usage})
+}
+
+/// 识别网关生成的独立角色帧，部分转换器还会附带空正文和空拒答占位
+pub fn is_assistant_role_chunk(chunk: &Value) -> bool {
+    let Some([choice]) = chunk
+        .get("choices")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+    else {
+        return false;
+    };
+    let Some(delta) = choice.get("delta").and_then(Value::as_object) else {
+        return false;
+    };
+    delta.get("role").is_some_and(|role| role == "assistant")
+        && delta.iter().all(|(key, value)| match key.as_str() {
+            "role" => true,
+            "content" => value == "",
+            "refusal" => value.is_null(),
+            _ => false,
+        })
+        && choice["index"] == 0
+        && choice["finish_reason"].is_null()
+        && choice["logprobs"].is_null()
+        && chunk["object"] == "chat.completion.chunk"
+        && chunk["usage"].is_null()
+        && chunk.get("error").is_none()
 }
 
 /// 完整 Chat 结果直接交付为 Chat chunk，不借用其他协议的事件生命周期

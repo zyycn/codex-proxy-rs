@@ -4,10 +4,78 @@ use gateway_admin::model::Revision;
 use gateway_admin::model::plugins::instances::PluginInstanceRuntimeStatus;
 use gateway_admin::ports::plugins::PluginPreparation;
 use gateway_core::routing::ConfigRevision;
-use gateway_core::routing::extensions::ExtensionPreparationPort;
+use gateway_core::routing::extensions::{ExtensionPreparationPort, ExtensionSetReference};
 use gateway_plugin_sdk::Capability;
 use gateway_plugin_sdk::Contributions;
 use gateway_plugin_sdk::Stage;
+
+// 故障时同名原生模型不能接管流量，停用插件后才解除保留
+fn assert_catalog_isolated(
+    active: &ExtensionSetReference,
+    failed: ExtensionSetReference,
+    disabled: &ExtensionSetReference,
+    names: &[&str],
+) {
+    use gateway_core::{
+        routing::{
+            ModelCapabilities, ProviderKind, ProviderModel, PublicModelId, RuntimeSnapshot,
+            UpstreamModelId,
+        },
+        runtime::RuntimeSnapshotHandle,
+        settings::SettingsValues,
+    };
+    let provider = ProviderKind::new("openai").unwrap();
+    let snapshot = |revision, set| {
+        let models = names
+            .iter()
+            .copied()
+            .chain(["other"])
+            .map(|name| {
+                ProviderModel::new(
+                    provider.clone(),
+                    UpstreamModelId::new(name).unwrap(),
+                    ModelCapabilities::new(Default::default(), None),
+                )
+            })
+            .collect();
+        RuntimeSnapshot::new(
+            ConfigRevision::new(revision).unwrap(),
+            SettingsValues::new(1, "smart", Default::default(), None, None),
+            vec![provider.clone()],
+            models,
+            vec![],
+        )
+        .unwrap()
+        .with_extensions(Some(set))
+    };
+    let published = RuntimeSnapshotHandle::new(snapshot(1, active.clone()));
+    let other = PublicModelId::new("other").unwrap();
+    for revision in [2, 3] {
+        published.publish(snapshot(revision, failed.clone()));
+        let current = published.acquire().unwrap();
+        assert_eq!(
+            current.public_models_for_provider(&provider),
+            std::slice::from_ref(&other)
+        );
+        for name in names {
+            assert!(!current.contains_public_model_for_provider(
+                &PublicModelId::new(*name).unwrap(),
+                &provider
+            ));
+        }
+    }
+    published.publish(snapshot(4, disabled.clone()));
+    assert_eq!(
+        published.acquire().unwrap().public_models().len(),
+        names.len() + 1
+    );
+    // 在途请求仍持有 active，已停用的旧目录不能再影响后来的发布
+    published.publish(snapshot(5, failed));
+    assert_eq!(
+        published.acquire().unwrap().public_models().len(),
+        names.len() + 1
+    );
+}
 
 #[tokio::test]
 async fn adapted_catalog_freezes_adapter_accounts_and_preserves_the_active_generation() {
@@ -176,15 +244,24 @@ async fn adapted_catalog_freezes_adapter_accounts_and_preserves_the_active_gener
     snapshot.instances[0].configuration = serde_json::json!({"startup":"fail"});
     *store.snapshot.lock().unwrap() = snapshot.clone();
     assert!(
-        ExtensionPreparationPort::prepare(&runtime, ConfigRevision::new(2).unwrap())
+        PluginPreparation::prepare(&runtime, snapshot.clone())
             .await
             .is_err()
     );
+    let failed = ExtensionPreparationPort::prepare(&runtime, ConfigRevision::new(2).unwrap())
+        .await
+        .unwrap();
     snapshot.instances[0].enabled = false;
     *store.snapshot.lock().unwrap() = snapshot;
     let disabled = ExtensionPreparationPort::prepare(&runtime, ConfigRevision::new(2).unwrap())
         .await
         .unwrap();
+    assert_catalog_isolated(
+        &active,
+        failed,
+        &disabled,
+        &["native-alias", "shared-model"],
+    );
     assert!(disabled.models().is_empty());
     assert_eq!(active.models().len(), 1);
     drop(disabled);
@@ -294,12 +371,9 @@ async fn model_catalog_is_frozen_without_entering_the_request_chain() {
         snapshot.instances[0].revision = Revision::new(2).unwrap();
         snapshot.instances[0].configuration = serde_json::json!({"startup":"fail"});
     }
-    assert!(
-        ExtensionPreparationPort::prepare(&runtime, ConfigRevision::new(2).unwrap())
-            .await
-            .is_err(),
-        "failed recovery must not publish a catalog with silently removed aliases"
-    );
+    let failed = ExtensionPreparationPort::prepare(&runtime, ConfigRevision::new(2).unwrap())
+        .await
+        .unwrap();
     assert!(generation.is_ready());
     assert_eq!(generation.model_aliases()[0].id.as_str(), "my-model");
     {
@@ -310,6 +384,7 @@ async fn model_catalog_is_frozen_without_entering_the_request_chain() {
     let disabled = ExtensionPreparationPort::prepare(&runtime, ConfigRevision::new(2).unwrap())
         .await
         .unwrap();
+    assert_catalog_isolated(&generation, failed, &disabled, &["my-model"]);
     assert!(disabled.model_aliases().is_empty());
     assert_eq!(generation.model_aliases().len(), 1);
     drop(disabled);

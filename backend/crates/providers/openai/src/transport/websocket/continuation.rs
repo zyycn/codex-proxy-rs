@@ -106,8 +106,8 @@ impl WebSocketContinuationState {
                 _ => {}
             }
         }
-        if let Some(id) = websocket_response_completed_id(value) {
-            self.latest_response_id = Some(id);
+        if matches!(event, Some("response.completed" | "response.incomplete")) {
+            self.latest_response_id = websocket_response_completed_id(value);
         }
     }
 }

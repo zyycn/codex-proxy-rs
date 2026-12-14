@@ -1,6 +1,7 @@
 //! API Key 的导入、连接更新及导出合同
 
 use chrono::Utc;
+use gateway_admin::model::credential_file::{CREDENTIAL_SCHEMA_VERSION, FileAccount};
 use gateway_admin::{
     model::{
         Revision,
@@ -34,12 +35,41 @@ struct ImportDocument {
     outbound_proxy: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct KeyCredentials {
+    schema_version: u32,
+    api_key: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct KeyConnection {
+    base_url: String,
+}
+
 pub(super) fn prepare_import(
     value: Value,
     default_proxy: Option<&OutboundProxy>,
 ) -> Result<PreparedCredentialCreate, ProviderAdminError> {
-    let input: ImportDocument = serde_json::from_value(value)
-        .map_err(|_| provider_error(ProviderAdminErrorKind::Invalid))?;
+    let invalid = || provider_error(ProviderAdminErrorKind::Invalid);
+    let input: ImportDocument = if value.get("authenticationKind").is_some() {
+        let file = FileAccount::<KeyCredentials, KeyConnection>::deserialize(value)
+            .map_err(|_| invalid())?;
+        if file.credentials.schema_version != CREDENTIAL_SCHEMA_VERSION {
+            return Err(invalid());
+        }
+        ImportDocument {
+            authentication_kind: file.authentication_kind,
+            name: file.label,
+            base_url: file.connection.ok_or_else(invalid)?.base_url,
+            api_key: file.credentials.api_key,
+            model_access: file.model_access,
+            outbound_proxy: file.outbound_proxy_url,
+        }
+    } else {
+        serde_json::from_value(value).map_err(|_| invalid())?
+    };
     if input.authentication_kind != XAI_AUTHENTICATION_KIND_API_KEY
         || input.name.len() > 512
         || input.name.chars().any(char::is_control)
@@ -137,17 +167,4 @@ pub(super) fn prepare_rotation(
         },
         Box::new(CommitGuard),
     ))
-}
-
-/// 账号数组的 API Key 条目只接受本 Provider 导出的版本化容器
-pub(super) fn validate_bundle(
-    document: &serde_json::Map<String, Value>,
-) -> Result<(), ProviderAdminError> {
-    if document.get("version").and_then(Value::as_u64) != Some(1)
-        || document.get("provider").and_then(Value::as_str) != Some("xai")
-        || document.get("type").and_then(Value::as_str) != Some("oauth-account-bundle")
-    {
-        return Err(provider_error(ProviderAdminErrorKind::Invalid));
-    }
-    Ok(())
 }

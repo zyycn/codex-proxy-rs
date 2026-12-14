@@ -283,7 +283,8 @@ async fn credential_schemas_are_redacted_without_guessing_business_field_names()
     });
     error.error_details = Some(json!({
         "business": business,
-        "account": {"accessToken": "fixture-access", "refreshToken": "fixture-refresh", "idToken": "fixture-id"},
+        "account": {"credentials": {"accessToken": "fixture-access", "refreshToken": "fixture-refresh", "idToken": "fixture-id",
+            "cookies": [{"name":"oai-did","value":"fixture-cookie-value"}]}},
         "auth": {"OPENAI_API_KEY": "fixture-key", "personal_access_token": "fixture-pat", "tokens": {
             "access_token": "fixture-official-access", "refresh_token": "fixture-official-refresh",
             "id_token": "fixture-official-id", "account_id": "account-correlation",

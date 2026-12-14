@@ -55,7 +55,9 @@ export function useAccountAuthorization(onComplete: () => Promise<void>) {
   }
 
   async function start(request: AuthorizationRequest) {
-    reset()
+    // 重新生成时保留表单占位，旧回调和提交上下文立即失效
+    cancel()
+    callback.value = ''
     const current = new AbortController()
     controller = current
     status.value = 'starting'
@@ -83,7 +85,7 @@ export function useAccountAuthorization(onComplete: () => Promise<void>) {
     }
     catch (cause) {
       if (!current.signal.aborted) {
-        status.value = 'idle'
+        reset()
         if (!(cause instanceof ApiError)) {
           ZNotification.error({
             message: errorMessage(cause, t('accounts.onboarding.linkFailed')),

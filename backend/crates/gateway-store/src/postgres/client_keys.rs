@@ -17,15 +17,13 @@ use gateway_admin::{
         account_groups::AccountGroupRef as AdminAccountGroupRef,
         client_keys::{
             BatchUpdateClientKeys, BudgetReferenceAccountPage,
-            ClientKeyCursor as AdminClientKeyCursor,
-            ClientKeyCursorValue as AdminClientKeyCursorValue,
+            ClientKeyCursor as AdminClientKeyCursor, ClientKeyCursorValue,
             ClientKeyListQuery as AdminClientKeyListQuery, ClientKeyOption, ClientKeyOptionsPage,
             ClientKeyOptionsQuery, ClientKeyPage as AdminClientKeyPage,
             ClientKeyRecord as AdminClientKeyRecord, ClientKeySecret as AdminClientKeySecret,
-            ClientKeySort as AdminClientKeySort, ClientKeySortField as AdminClientKeySortField,
-            DeleteClientKey, NewClientKey, ProviderRequestProfileOverrides, ResetClientKeyBudget,
-            SetClientKeyEnabled, SortDirection as AdminSortDirection,
-            UpdateClientKey as AdminUpdateClientKey,
+            ClientKeySort, ClientKeySortField, DeleteClientKey, NewClientKey,
+            ProviderRequestProfileOverrides, ResetClientKeyBudget, SetClientKeyEnabled,
+            SortDirection, UpdateClientKey as AdminUpdateClientKey,
         },
         settings::{validate_request_profile_count, validate_request_profiles},
     },
@@ -156,47 +154,17 @@ pub struct ClientApiKeyGroupRecord {
     pub enabled: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum ClientApiKeySortField {
-    Name,
-    Enabled,
-    #[default]
-    CreatedAt,
-    LastUsedAt,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum ClientApiKeySortDirection {
-    Asc,
-    #[default]
-    Desc,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ClientApiKeySort {
-    pub field: ClientApiKeySortField,
-    pub direction: ClientApiKeySortDirection,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ClientApiKeyCursorValue {
-    Name(String),
-    Enabled(bool),
-    CreatedAt(DateTime<Utc>),
-    LastUsedAt(Option<DateTime<Utc>>),
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientApiKeyCursor {
-    pub sort: ClientApiKeySort,
-    pub value: ClientApiKeyCursorValue,
+    pub sort: ClientKeySort,
+    pub value: ClientKeyCursorValue,
     pub id: String,
 }
 
 impl ClientApiKeyCursor {
     pub fn new(
-        sort: ClientApiKeySort,
-        value: ClientApiKeyCursorValue,
+        sort: ClientKeySort,
+        value: ClientKeyCursorValue,
         id: impl Into<String>,
     ) -> StoreResult<Self> {
         let cursor = Self {
@@ -208,16 +176,12 @@ impl ClientApiKeyCursor {
         Ok(cursor)
     }
 
-    fn from_record(sort: ClientApiKeySort, record: &ClientApiKeyRecord) -> Self {
+    fn from_record(sort: ClientKeySort, record: &ClientApiKeyRecord) -> Self {
         let value = match sort.field {
-            ClientApiKeySortField::Name => ClientApiKeyCursorValue::Name(record.name.clone()),
-            ClientApiKeySortField::Enabled => ClientApiKeyCursorValue::Enabled(record.enabled),
-            ClientApiKeySortField::CreatedAt => {
-                ClientApiKeyCursorValue::CreatedAt(record.created_at)
-            }
-            ClientApiKeySortField::LastUsedAt => {
-                ClientApiKeyCursorValue::LastUsedAt(record.last_used_at)
-            }
+            ClientKeySortField::Name => ClientKeyCursorValue::Name(record.name.clone()),
+            ClientKeySortField::Enabled => ClientKeyCursorValue::Enabled(record.enabled),
+            ClientKeySortField::CreatedAt => ClientKeyCursorValue::CreatedAt(record.created_at),
+            ClientKeySortField::LastUsedAt => ClientKeyCursorValue::LastUsedAt(record.last_used_at),
         };
         Self {
             sort,
@@ -228,29 +192,7 @@ impl ClientApiKeyCursor {
 
     fn validate(&self) -> StoreResult<()> {
         require_nonempty(ENTITY, "cursor id", &self.id)?;
-        let matches_sort = matches!(
-            (self.sort.field, &self.value),
-            (
-                ClientApiKeySortField::Name,
-                ClientApiKeyCursorValue::Name(_)
-            ) | (
-                ClientApiKeySortField::Enabled,
-                ClientApiKeyCursorValue::Enabled(_)
-            ) | (
-                ClientApiKeySortField::CreatedAt,
-                ClientApiKeyCursorValue::CreatedAt(_)
-            ) | (
-                ClientApiKeySortField::LastUsedAt,
-                ClientApiKeyCursorValue::LastUsedAt(_)
-            )
-        );
-        if !matches_sort {
-            return Err(invalid("cursor value does not match its sort field"));
-        }
-        if let ClientApiKeyCursorValue::Name(name) = &self.value {
-            require_nonempty(ENTITY, "cursor name", name)?;
-        }
-        Ok(())
+        self.value.validate_for(self.sort.field).map_err(invalid)
     }
 }
 
@@ -259,7 +201,7 @@ pub struct ClientApiKeyListQuery {
     pub cursor: Option<ClientApiKeyCursor>,
     pub page_size: u16,
     pub search: Option<String>,
-    pub sort: ClientApiKeySort,
+    pub sort: ClientKeySort,
 }
 
 impl ClientApiKeyListQuery {
@@ -957,7 +899,7 @@ impl ClientKeyStore for PgAdminClientKeyStore {
             statement.push(" and exists (select 1 from client_api_key_groups g where g.client_api_key_id = k.id and g.account_group_id = ");
             statement.push_bind(group_id.as_str()).push(")");
         }
-        let sort = store_client_key_sort(ClientKeyOptionsQuery::SORT);
+        let sort = ClientKeyOptionsQuery::SORT;
         if let Some(cursor) = query.cursor {
             push_client_key_cursor(&mut statement, &store_client_key_cursor(cursor, sort)?);
         }
@@ -981,7 +923,7 @@ impl ClientKeyStore for PgAdminClientKeyStore {
             if let Some((id, _, _, _, created_at)) = rows.last() {
                 next_cursor = Some(AdminClientKeyCursor {
                     sort: ClientKeyOptionsQuery::SORT,
-                    value: AdminClientKeyCursorValue::CreatedAt(*created_at),
+                    value: ClientKeyCursorValue::CreatedAt(*created_at),
                     id: admin_client_key_id(id.clone())?,
                 });
             }
@@ -1199,7 +1141,7 @@ impl ClientKeyStore for PgAdminClientKeyStore {
 fn store_client_key_query(
     query: AdminClientKeyListQuery,
 ) -> AdminStoreResult<ClientApiKeyListQuery> {
-    let sort = store_client_key_sort(query.sort);
+    let sort = query.sort;
     Ok(ClientApiKeyListQuery {
         cursor: query
             .cursor
@@ -1211,57 +1153,18 @@ fn store_client_key_query(
     })
 }
 
-fn store_client_key_sort(sort: AdminClientKeySort) -> ClientApiKeySort {
-    ClientApiKeySort {
-        field: match sort.field {
-            AdminClientKeySortField::Name => ClientApiKeySortField::Name,
-            AdminClientKeySortField::Enabled => ClientApiKeySortField::Enabled,
-            AdminClientKeySortField::CreatedAt => ClientApiKeySortField::CreatedAt,
-            AdminClientKeySortField::LastUsedAt => ClientApiKeySortField::LastUsedAt,
-        },
-        direction: match sort.direction {
-            AdminSortDirection::Asc => ClientApiKeySortDirection::Asc,
-            AdminSortDirection::Desc => ClientApiKeySortDirection::Desc,
-        },
-    }
-}
-
 fn store_client_key_cursor(
     cursor: AdminClientKeyCursor,
-    sort: ClientApiKeySort,
+    sort: ClientKeySort,
 ) -> AdminStoreResult<ClientApiKeyCursor> {
-    let value = match cursor.value {
-        AdminClientKeyCursorValue::Name(value) => ClientApiKeyCursorValue::Name(value),
-        AdminClientKeyCursorValue::Enabled(value) => ClientApiKeyCursorValue::Enabled(value),
-        AdminClientKeyCursorValue::CreatedAt(value) => ClientApiKeyCursorValue::CreatedAt(value),
-        AdminClientKeyCursorValue::LastUsedAt(value) => ClientApiKeyCursorValue::LastUsedAt(value),
-    };
-    ClientApiKeyCursor::new(sort, value, cursor.id.as_str().to_owned())
+    ClientApiKeyCursor::new(sort, cursor.value, cursor.id.to_string())
         .map_err(|error| admin_store_error(ENTITY, error))
 }
 
 fn admin_client_key_cursor(cursor: ClientApiKeyCursor) -> AdminStoreResult<AdminClientKeyCursor> {
-    let sort = AdminClientKeySort {
-        field: match cursor.sort.field {
-            ClientApiKeySortField::Name => AdminClientKeySortField::Name,
-            ClientApiKeySortField::Enabled => AdminClientKeySortField::Enabled,
-            ClientApiKeySortField::CreatedAt => AdminClientKeySortField::CreatedAt,
-            ClientApiKeySortField::LastUsedAt => AdminClientKeySortField::LastUsedAt,
-        },
-        direction: match cursor.sort.direction {
-            ClientApiKeySortDirection::Asc => AdminSortDirection::Asc,
-            ClientApiKeySortDirection::Desc => AdminSortDirection::Desc,
-        },
-    };
-    let value = match cursor.value {
-        ClientApiKeyCursorValue::Name(value) => AdminClientKeyCursorValue::Name(value),
-        ClientApiKeyCursorValue::Enabled(value) => AdminClientKeyCursorValue::Enabled(value),
-        ClientApiKeyCursorValue::CreatedAt(value) => AdminClientKeyCursorValue::CreatedAt(value),
-        ClientApiKeyCursorValue::LastUsedAt(value) => AdminClientKeyCursorValue::LastUsedAt(value),
-    };
     Ok(AdminClientKeyCursor {
-        sort,
-        value,
+        sort: cursor.sort,
+        value: cursor.value,
         id: admin_client_key_id(cursor.id)?,
     })
 }
@@ -1967,11 +1870,11 @@ async fn load_client_key_memberships(
 
 fn push_client_key_cursor(statement: &mut QueryBuilder<Postgres>, cursor: &ClientApiKeyCursor) {
     let comparison = match cursor.sort.direction {
-        ClientApiKeySortDirection::Asc => " > ",
-        ClientApiKeySortDirection::Desc => " < ",
+        SortDirection::Asc => " > ",
+        SortDirection::Desc => " < ",
     };
     match &cursor.value {
-        ClientApiKeyCursorValue::Name(name) => {
+        ClientKeyCursorValue::Name(name) => {
             statement.push(" and (lower(name), id)");
             statement.push(comparison);
             statement.push("(");
@@ -1980,7 +1883,7 @@ fn push_client_key_cursor(statement: &mut QueryBuilder<Postgres>, cursor: &Clien
             statement.push_bind(cursor.id.clone());
             statement.push(")");
         }
-        ClientApiKeyCursorValue::Enabled(enabled) => {
+        ClientKeyCursorValue::Enabled(enabled) => {
             statement.push(" and (enabled, id)");
             statement.push(comparison);
             statement.push("(");
@@ -1989,7 +1892,7 @@ fn push_client_key_cursor(statement: &mut QueryBuilder<Postgres>, cursor: &Clien
             statement.push_bind(cursor.id.clone());
             statement.push(")");
         }
-        ClientApiKeyCursorValue::CreatedAt(created_at) => {
+        ClientKeyCursorValue::CreatedAt(created_at) => {
             statement.push(" and (created_at, id)");
             statement.push(comparison);
             statement.push("(");
@@ -1998,7 +1901,7 @@ fn push_client_key_cursor(statement: &mut QueryBuilder<Postgres>, cursor: &Clien
             statement.push_bind(cursor.id.clone());
             statement.push(")");
         }
-        ClientApiKeyCursorValue::LastUsedAt(Some(last_used_at)) => {
+        ClientKeyCursorValue::LastUsedAt(Some(last_used_at)) => {
             statement.push(" and (last_used_at is null or (last_used_at, id)");
             statement.push(comparison);
             statement.push("(");
@@ -2007,7 +1910,7 @@ fn push_client_key_cursor(statement: &mut QueryBuilder<Postgres>, cursor: &Clien
             statement.push_bind(cursor.id.clone());
             statement.push("))");
         }
-        ClientApiKeyCursorValue::LastUsedAt(None) => {
+        ClientKeyCursorValue::LastUsedAt(None) => {
             statement.push(" and last_used_at is null and id");
             statement.push(comparison);
             statement.push_bind(cursor.id.clone());
@@ -2015,19 +1918,19 @@ fn push_client_key_cursor(statement: &mut QueryBuilder<Postgres>, cursor: &Clien
     }
 }
 
-fn push_client_key_order(statement: &mut QueryBuilder<Postgres>, sort: ClientApiKeySort) {
+fn push_client_key_order(statement: &mut QueryBuilder<Postgres>, sort: ClientKeySort) {
     let direction = match sort.direction {
-        ClientApiKeySortDirection::Asc => " asc",
-        ClientApiKeySortDirection::Desc => " desc",
+        SortDirection::Asc => " asc",
+        SortDirection::Desc => " desc",
     };
     match sort.field {
-        ClientApiKeySortField::Name => statement.push(" order by lower(name)"),
-        ClientApiKeySortField::Enabled => statement.push(" order by enabled"),
-        ClientApiKeySortField::CreatedAt => statement.push(" order by created_at"),
-        ClientApiKeySortField::LastUsedAt => statement.push(" order by last_used_at"),
+        ClientKeySortField::Name => statement.push(" order by lower(name)"),
+        ClientKeySortField::Enabled => statement.push(" order by enabled"),
+        ClientKeySortField::CreatedAt => statement.push(" order by created_at"),
+        ClientKeySortField::LastUsedAt => statement.push(" order by last_used_at"),
     };
     statement.push(direction);
-    if sort.field == ClientApiKeySortField::LastUsedAt {
+    if sort.field == ClientKeySortField::LastUsedAt {
         statement.push(" nulls last");
     }
     statement.push(", id");

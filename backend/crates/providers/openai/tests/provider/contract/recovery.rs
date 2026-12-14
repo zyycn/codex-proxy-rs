@@ -122,13 +122,11 @@ async fn server_error_503_stream_recovery_requires_replayable_events() {
                 assert!(!error.retry_is_prohibited());
                 assert!(
                     matches!(error.pre_delivery_retry(), Some(PreDeliveryRetry::SameAccountTransientRetry {
-                        max_retries,
                         initial_delay,
                         max_delay,
                         jitter,
                         policy: TransientRetryPolicy::RetryThenReturnError,
-                    }) if max_retries.get() == 5
-                        && initial_delay == Duration::from_millis(500)
+                    }) if initial_delay == Duration::from_millis(500)
                         && max_delay == Duration::from_secs(2)
                         && jitter >= Duration::from_millis(50)
                         && jitter < Duration::from_millis(250))
@@ -379,7 +377,13 @@ mod native_tls {
         error
     }
 
-    async fn rejected_handshake(alert: bool) -> gateway_core::error::ProviderError {
+    enum HandshakeFailure {
+        Eof,
+        Reset,
+        Alert,
+    }
+
+    async fn rejected_handshake(failure: HandshakeFailure) -> gateway_core::error::ProviderError {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!(
             "https://localhost:{}",
@@ -392,10 +396,15 @@ mod native_tls {
             assert_eq!(header[0], 22);
             let mut hello = vec![0; usize::from(u16::from_be_bytes([header[3], header[4]]))];
             socket.read_exact(&mut hello).await.unwrap();
-            if alert {
-                socket.write_all(&[21, 3, 3, 0, 2, 2, 40]).await.unwrap();
+            // 读完 ClientHello 再断开，确保故障发生在 TLS 握手期间
+            match failure {
+                HandshakeFailure::Eof => socket.shutdown().await.unwrap(),
+                HandshakeFailure::Reset => socket.set_zero_linger().unwrap(),
+                HandshakeFailure::Alert => {
+                    socket.write_all(&[21, 3, 3, 0, 2, 2, 40]).await.unwrap();
+                    socket.shutdown().await.unwrap();
+                }
             }
-            socket.shutdown().await.unwrap();
         });
         let error = failure_at(base).await;
         server.await.unwrap();
@@ -407,8 +416,23 @@ mod native_tls {
         if run_isolated_default_tls() {
             return;
         }
-        let error = rejected_handshake(false).await;
+        let error = rejected_handshake(HandshakeFailure::Eof).await;
         assert!(error.error_details().unwrap().contains("unexpected EOF"));
+        assert_eq!(
+            error.pre_delivery_retry(),
+            Some(PreDeliveryRetry::SameAccountConnectionRetry {
+                transport: AttemptTransport::Fallback
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn handshake_reset_requests_bounded_same_account_connection_recovery() {
+        if run_isolated_default_tls() {
+            return;
+        }
+        let error = rejected_handshake(HandshakeFailure::Reset).await;
+        assert_eq!(error.diagnostic().unwrap().code(), Some("tcp_reset"));
         assert_eq!(
             error.pre_delivery_retry(),
             Some(PreDeliveryRetry::SameAccountConnectionRetry {
@@ -422,7 +446,7 @@ mod native_tls {
         if run_isolated_default_tls() {
             return;
         }
-        let error = rejected_handshake(true).await;
+        let error = rejected_handshake(HandshakeFailure::Alert).await;
         assert!(error.error_details().unwrap().contains("handshake failure"));
         assert!(error.pre_delivery_retry().is_none());
     }

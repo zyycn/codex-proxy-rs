@@ -1283,15 +1283,18 @@ async fn openai_admin_provider_projects_cached_quota_models_and_canonical_export
         .expect("canonical export");
     assert_eq!(exported.account_ids, vec![account_id]);
     let document = exported.document.expose_to_provider().expose_to_provider();
-    assert_eq!(
-        document.get("sourceFormat").and_then(Value::as_str),
-        Some("cpr")
-    );
+    assert_eq!(document.len(), 1);
     let exported_account = document
         .get("accounts")
         .and_then(Value::as_array)
         .and_then(|accounts| accounts.first())
         .expect("exported OAuth account");
+    assert_eq!(exported_account["authenticationKind"], "oauth");
+    assert_eq!(exported_account["credentials"]["schemaVersion"], 2);
+    assert!(exported_account["credentials"]["installationId"].is_string());
+    assert!(exported_account["credentials"]["principal"]["oauthSubject"].is_string());
+    assert_eq!(exported_account["credentials"]["cookies"], json!([]));
+    let exported_account = &exported_account["credentials"];
     assert_eq!(
         exported_account.get("accessToken").and_then(Value::as_str),
         Some("admin-projection-access")
@@ -1301,6 +1304,117 @@ async fn openai_admin_provider_projects_cached_quota_models_and_canonical_export
         Some("header.id-token.signature")
     );
     assert!(exported_account.get("token").is_none());
+}
+
+#[tokio::test]
+async fn oauth_and_api_key_files_round_trip_credentials_without_importing_cookies() {
+    let store = Arc::new(MemoryAccountStore::default());
+    store
+        .seed_oauth_credential(ImportCodexOAuthCredential {
+            account_id: "acct_oauth".to_owned(),
+            name: "oauth".to_owned(),
+            secret: secret("test-oauth-access"),
+            verified_account: profile("chatgpt-oauth"),
+            next_refresh_at: None,
+            enabled: true,
+        })
+        .await;
+    store
+        .seed_api_key(
+            "acct_key",
+            "https://example.org/v1".into(),
+            provider_openai::credential::ResponsesTransport::Http,
+        )
+        .await;
+    let config = valid_config();
+    let admin = provider_openai::initialize(
+        config.config.clone(),
+        provider_ports_with(store.clone(), Arc::new(TestOAuthPending::default())),
+        Arc::new(gateway_core::account::UpstreamInfoReader::default()),
+    )
+    .await
+    .unwrap()
+    .admin
+    .clone();
+    let mut inputs = Vec::new();
+    for account in [
+        &store.account("acct_oauth").unwrap(),
+        &store.account("acct_key").unwrap(),
+    ] {
+        let record = account_record(account);
+        let mut material = store
+            .load_current_credential(account.id())
+            .await
+            .unwrap()
+            .credential
+            .into_inner();
+        if account.authentication_kind() == "oauth" {
+            material.insert("client_id".into(), json!("test-client"));
+            material.insert("scopes".into(), json!(["profile", "offline_access"]));
+            material.insert("transport".into(), json!("http"));
+            material.insert("cookies".into(),json!([{
+                "name":"oai-did", "value":"fixture-cookie-value", "domain":"chatgpt.com", "path":"/",
+                "secure":true, "host_only":true, "expires_at":null
+            }]));
+        }
+        inputs.push(ProviderExportCredentialInput {
+            account: record,
+            provider_material: ProviderDocument::new(OpaqueProviderData::new(material)),
+        });
+    }
+    for selected in [&inputs[..1], &inputs[..]] {
+        let exported = admin.export_credentials(selected.to_vec()).await.unwrap();
+        assert_eq!(exported.account_ids.len(), selected.len());
+        assert!(!format!("{exported:?}").contains("opaque-test-"));
+        assert!(!format!("{exported:?}").contains("fixture-cookie-value"));
+        let items = &exported.document.expose_to_provider().expose_to_provider()["accounts"];
+        assert_eq!(items[0]["credentials"].get("idToken"), Some(&Value::Null));
+        assert_eq!(items[0]["credentials"]["cookies"][0]["hostOnly"], true);
+        assert_eq!(
+            items[0]["credentials"]["cookies"][0]["value"],
+            "fixture-cookie-value"
+        );
+        let imported = admin
+            .prepare_import(PrepareCredentialImport {
+                default_outbound_proxy: None,
+                document: exported.document.clone(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(imported.credentials.len(), selected.len());
+        for (original, restored) in selected.iter().zip(&imported.credentials) {
+            assert_eq!(
+                restored.authentication_kind,
+                original.account.authentication_kind
+            );
+            let source = original
+                .provider_material
+                .expose_to_provider()
+                .expose_to_provider();
+            let stored = restored
+                .provider_material
+                .expose_to_provider()
+                .expose_to_provider();
+            assert_eq!(source["installation_id"], stored["installation_id"]);
+            if restored.authentication_kind == "oauth" {
+                for field in [
+                    "access_token",
+                    "refresh_token",
+                    "client_id",
+                    "scopes",
+                    "transport",
+                ] {
+                    assert_eq!(stored[field], source[field]);
+                }
+                assert_eq!(stored.get("id_token"), source.get("id_token"));
+                assert_eq!(stored["cookies"], json!([]));
+                assert!(!stored.contains_key("principal"));
+            } else {
+                assert_eq!(stored["api_key"], source["api_key"]);
+                assert_eq!(stored["base_url"], source["base_url"]);
+            }
+        }
+    }
 }
 
 #[tokio::test]

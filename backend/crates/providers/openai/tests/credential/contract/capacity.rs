@@ -21,7 +21,7 @@ fn busy_signal(in_flight: u32) -> AccountRuntimeSignals {
         recent_requests: 0,
         last_started_at: None,
         quota_reset_at: None,
-        daily_used_percent: None,
+        shift_usage: None,
         quota_reset_windows: None,
         quota_remaining_rank: None,
         cooldown: None,
@@ -640,14 +640,30 @@ async fn all_filtered_is_terminal_before_queue_or_lease_even_for_native_pins() {
     }
 }
 
-// 只记录已完成的显式释放，区分等待释放后重选和依赖 Drop 异步回收
-#[derive(Clone, Default)]
-struct ClaimLeases(Arc<std::sync::Mutex<Vec<&'static str>>>);
+struct ClaimLeases {
+    slots: Arc<tokio::sync::Semaphore>,
+    events: Arc<std::sync::Mutex<Vec<&'static str>>>,
+}
 
-impl ProviderLeaseGuard for ClaimLeases {
+impl ClaimLeases {
+    fn new(capacity: usize) -> Self {
+        Self {
+            slots: Arc::new(tokio::sync::Semaphore::new(capacity)),
+            events: Arc::default(),
+        }
+    }
+}
+
+struct ClaimGuard {
+    _permit: tokio::sync::OwnedSemaphorePermit,
+    events: Arc<std::sync::Mutex<Vec<&'static str>>>,
+}
+
+impl ProviderLeaseGuard for ClaimGuard {
     fn release(self: Box<Self>) -> BoxFuture<'static, Result<(), ProviderStoreError>> {
         Box::pin(async move {
-            self.0.lock().unwrap().push("release");
+            // 只记录显式释放，验证认领冲突后先释放再重选
+            self.events.lock().unwrap().push("release");
             Ok(())
         })
     }
@@ -662,7 +678,7 @@ impl ProviderLeasePort for ClaimLeases {
         _: ProviderConcurrencyPool,
     ) -> BoxFuture<'a, Result<ProviderSchedulingState, ProviderStoreError>> {
         Box::pin(async move {
-            self.0.lock().unwrap().push("read");
+            self.events.lock().unwrap().push("read");
             Ok(ProviderSchedulingState::new(BTreeMap::new(), 0))
         })
     }
@@ -672,8 +688,14 @@ impl ProviderLeasePort for ClaimLeases {
         _: ProviderLeaseRequest,
     ) -> BoxFuture<'_, Result<ProviderLeaseAcquisition, ProviderStoreError>> {
         Box::pin(async move {
-            self.0.lock().unwrap().push("acquire");
-            Ok(ProviderLeaseAcquisition::Acquired(Box::new(self.clone())))
+            let Ok(permit) = self.slots.clone().try_acquire_owned() else {
+                return Ok(ProviderLeaseAcquisition::Busy { retry_after: None });
+            };
+            self.events.lock().unwrap().push("acquire");
+            Ok(ProviderLeaseAcquisition::Acquired(Box::new(ClaimGuard {
+                _permit: permit,
+                events: self.events.clone(),
+            })))
         })
     }
 }
@@ -683,7 +705,7 @@ async fn round_robin_counts_concurrent_first_requests_as_one_session() {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_first", "test-first");
     create_account(&store, "acct_second", "test-second");
-    let leases = Arc::new(ClaimLeases::default());
+    let leases = Arc::new(ClaimLeases::new(2));
     let affinity = Arc::new(MemorySessionAffinity::with_initial_claim_barrier(2));
     let selector = selector_with_affinity(&store, leases.clone(), affinity.clone());
     let url = Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap();
@@ -695,16 +717,64 @@ async fn round_robin_counts_concurrent_first_requests_as_one_session() {
         );
         assert_eq!(a, b);
         assert_eq!(
-            *leases.0.lock().unwrap(),
+            *leases.events.lock().unwrap(),
             [
                 "read", "acquire", "read", "acquire", "release", "read", "acquire"
             ]
         );
-        leases.0.lock().unwrap().clear();
+        leases.events.lock().unwrap().clear();
         winners.push(a);
     }
     assert_eq!(affinity.binding_count(), 2);
     assert_ne!(winners[0], winners[1]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelled_or_timed_out_session_claim_returns_the_only_lease() {
+    for cancel in [true, false] {
+        let store = Arc::new(MemoryAccountStore::default());
+        create_account(&store, "acct_first", "test-first");
+        let leases = Arc::new(ClaimLeases::new(1));
+        let affinity = Arc::new(MemorySessionAffinity::with_initial_claim_barrier(2));
+        let selector = selector_with_affinity(&store, leases.clone(), affinity.clone());
+        let url = Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap();
+        let key = ProviderSessionAffinityKey::try_new("pending-claim").unwrap();
+        let context = round_robin_attempt();
+        let request = SelectCodexCredential {
+            protocol: gateway_protocol::openai::OPENAI_PROTOCOL,
+            upstream_model: "gpt-5.4",
+            request_url: &url,
+            attempt: &context,
+            session_affinity_key: Some(&key),
+        };
+        let mut pending = Box::pin(selector.select(&request));
+        assert!(pending.as_mut().now_or_never().is_none());
+        assert_eq!(leases.slots.available_permits(), 0);
+        if cancel {
+            context.cancellation().cancel();
+            assert!(matches!(
+                pending.await,
+                Err(CredentialSelectionError::Cancelled)
+            ));
+        } else {
+            assert!(matches!(
+                pending.await,
+                Err(CredentialSelectionError::SessionBound(error))
+                    if matches!(*error, CredentialSelectionError::Store(_))
+            ));
+        }
+        assert_eq!(affinity.binding_count(), 0);
+        let next = round_robin_attempt();
+        let selected = selector
+            .select(&SelectCodexCredential {
+                attempt: &next,
+                session_affinity_key: None,
+                ..request
+            })
+            .await
+            .expect("capacity returned after the failed claim");
+        assert_eq!(selected.account_id().as_str(), "acct_first");
+    }
 }
 
 #[tokio::test]

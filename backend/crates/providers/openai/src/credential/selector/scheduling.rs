@@ -1,101 +1,55 @@
-//! AttemptContext 驱动的 Codex 账号选择与 Redis lease port
+//! OpenAI 账号候选读取、亲和排队与调度租约准入
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
-
-use super::api_key::ApiKeyProtocol;
-use gateway_core::account::CredentialRevision;
-use gateway_core::error::ErrorSource;
 
 use gateway_core::account::{
     AccountAffinity, AccountCandidate, AccountCapacitySnapshot, AccountCooldown,
-    AccountCooldownKind, AccountErrorReason, AccountFeedbackStats, AccountModelAccessMode,
-    AccountQuotaSignals, AccountRuntimeSignals, AccountSchedulingBlocker, AccountSelection,
-    AccountSelectionContext, AccountSelectionPolicy, AccountSelector, AccountStatus,
-    CredentialState, PreferredAccountSelection, ProviderAccount, ProviderAccountId, QuotaEvidence,
-    QuotaState, RotationStrategy,
+    AccountCooldownKind, AccountQuotaSignals, AccountRuntimeSignals, AccountSchedulingBlocker,
+    AccountSelection, AccountSelectionContext, AccountSelectionPolicy, AccountSelector,
+    AccountStatus, CredentialState, PreferredAccountSelection, ProviderAccount, ProviderAccountId,
+    RotationStrategy,
 };
 use gateway_core::concurrency::{
-    CapacityWait, ConcurrencyQueuePolicy, ConcurrencyWaitQueue, QueueRejection, WaitPriority,
+    CapacityWait, ConcurrencyQueuePolicy, QueueRejection, WaitPriority,
 };
 use gateway_core::engine::{
     AttemptContext, ClientReplayTrigger, ContinuationAttempt,
     policy::{AccountPolicyError, AccountScheduleOwnership},
 };
+use gateway_core::error::ErrorSource;
 use gateway_core::provider_ports::{
-    ProviderAccountAdmission, ProviderConcurrencyPool, ProviderCooldownPort, ProviderCooldownScope,
-    ProviderLeaseAcquisition, ProviderLeaseGuard, ProviderLeasePort, ProviderLeaseRequest,
-    ProviderRefreshLeaseRequest, ProviderSchedulingLeaseRequest, ProviderScopedCooldown,
-    ProviderSessionAffinityKey, ProviderSessionAffinityPort, ProviderSessionBinding,
-    ProviderSessionClaim, ProviderSessionExclusionPort, ProviderSessionExclusions,
-    ProviderStoreError,
+    ProviderAccountAdmission, ProviderConcurrencyPool, ProviderCooldownScope,
+    ProviderLeaseAcquisition, ProviderLeaseGuard, ProviderLeaseRequest,
+    ProviderSchedulingLeaseRequest, ProviderSessionAffinityKey, ProviderSessionBinding,
+    ProviderSessionClaim, ProviderSessionExclusions, ProviderStoreError,
 };
 use gateway_core::routing::{ProviderKind, UpstreamModelId};
-use secrecy::ExposeSecret;
-use thiserror::Error;
+use gateway_protocol::request::Daybreak;
 use url::Url;
 
-use super::affinity::CodexSessionAffinity;
-use super::catalog::{CatalogContent, CodexCredentialCatalogService};
-use super::codec::{CodexRuntimeAuthentication, CodexRuntimeCredential};
-use super::cookie::CodexCookiePolicy;
-use super::eligibility::{CodexSelectionModel, NativeProtocol};
-use super::quota::CodexCredentialQuotaService;
-use super::recovery_feedback::RecoveryFeedback;
-use super::refresh::refresh_recovery_deadline;
-use super::repository::{CodexCredentialRepository, CookieDataUpdate, CredentialRepositoryError};
-use super::scheduling_projection::{SchedulingProjectionCache, SchedulingProjectionKey};
-use super::types::{
-    CODEX_AUTHENTICATION_KIND_OAUTH, CodexCookie, CodexCookieCaptureOutcome, RuntimeCodexCookie,
+use super::{
+    CYBER_POLICY_TIMEOUT, CodexCredentialSelector, CodexCyberPolicyScope, CredentialSelectionError,
+    MAX_ACCOUNT_SNAPSHOT_RETRIES,
 };
+use crate::credential::affinity::CodexSessionAffinity;
+use crate::credential::api_key::ApiKeyProtocol;
+use crate::credential::catalog::CatalogContent;
+use crate::credential::codec::{CodexRuntimeAuthentication, CodexRuntimeCredential};
+use crate::credential::eligibility::{
+    CandidateRequirements, CandidateRoute, CodexSelectionModel, NativeProtocol,
+    uses_model_allowlist,
+};
+use crate::credential::repository::CredentialRepositoryError;
+use crate::credential::scheduling_projection::SchedulingProjectionKey;
+use crate::credential::types::{CODEX_AUTHENTICATION_KIND_OAUTH, RuntimeCodexCookie};
+use crate::credential::{CODEX_AUTHENTICATION_KIND_API_KEY, ResponsesTransport};
 
 // 绑定失败会阻止发送，预算容纳短暂调度抖动；可丢失的策略排除记录保持独立预算
 const SESSION_AFFINITY_TIMEOUT: Duration = Duration::from_millis(500);
-const CYBER_POLICY_TIMEOUT: Duration = Duration::from_millis(100);
-const CYBER_POLICY_SESSION_TTL: Duration = Duration::from_secs(60 * 60);
 const PLANNED_RESET_LOOKUP_TIMEOUT: Duration = Duration::from_millis(50);
-const MAX_ACCOUNT_SNAPSHOT_RETRIES: u32 = 3;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CodexAccountFailure {
-    /// Access token 已被上游明确判定为过期或失效
-    CredentialExpired,
-    /// 账号需要完成身份验证后才能继续使用
-    IdentityVerificationRequired,
-    /// 账号、workspace 或 organization 已被封禁或停用
-    Banned,
-    /// 账号信用额度已耗尽
-    QuotaExhausted,
-    /// 当前凭据被上游支出上限拒绝，其他凭据的归属未知
-    SpendLimitExceeded,
-    /// 当前用量窗口已耗尽；到重置时间后可自动恢复
-    UsageLimitExhausted {
-        /// 上游返回的窗口绝对重置时刻
-        reset_at: Option<SystemTime>,
-        /// 上游明确指出的通用窗口时长
-        window_minutes: Option<u16>,
-    },
-    /// 账号触发临时用量限制
-    RateLimited {
-        /// 上游明确返回的最短冷却时长
-        retry_after: Option<Duration>,
-    },
-    /// Cloudflare challenge 要求账号进入递增冷却
-    CloudflareChallenge {
-        /// 上游明确返回的最短冷却时长
-        retry_after: Option<Duration>,
-    },
-    /// Cloudflare 对当前上游路径返回空 404
-    CloudflarePathBlocked,
-}
-
-#[derive(Debug, Clone, Copy)]
-enum CookieRecovery {
-    ExpireAt(SystemTime),
-    Clear,
-}
 
 pub struct SelectCodexCredential<'a> {
     pub protocol: &'a str,
@@ -112,7 +66,16 @@ pub(crate) struct SelectCodexProviderEndpointCredential<'a> {
     pub model: CodexSelectionModel<'a>,
 }
 
+pub(crate) struct GenerationConstraints<'a> {
+    pub cyber_policy_session_key: Option<&'a ProviderSessionAffinityKey>,
+    pub session_affinity: Option<&'a CodexSessionAffinity>,
+    pub requires_websocket: bool,
+    pub guardian: bool,
+    pub daybreak: Option<Daybreak>,
+}
+
 struct CredentialSelectionInput<'a> {
+    daybreak: Option<Daybreak>,
     native_protocol: NativeProtocol,
     managed_upstream: bool,
     requires_websocket: bool,
@@ -122,32 +85,6 @@ struct CredentialSelectionInput<'a> {
     session_affinity_observation: Option<&'a CodexSessionAffinity>,
     /// Codex Guardian 自动审批请求；仅在配置独立额度时使用审批容量池
     guardian: bool,
-}
-
-#[derive(Clone)]
-pub(crate) struct CodexCyberPolicyScope {
-    key: ProviderSessionAffinityKey,
-    state: Option<ProviderSessionExclusions>,
-}
-
-pub struct CodexCredentialSelector {
-    waiting: ConcurrencyWaitQueue<ProviderAccountId>,
-    reserved_waiting: ConcurrencyWaitQueue<ProviderAccountId>,
-    provider_kind: ProviderKind,
-    repository: CodexCredentialRepository,
-    leases: Arc<dyn ProviderLeasePort>,
-    session_affinity: Arc<dyn ProviderSessionAffinityPort>,
-    session_exclusions: Arc<dyn ProviderSessionExclusionPort>,
-    quota: Arc<CodexCredentialQuotaService>,
-    catalog: Arc<CodexCredentialCatalogService>,
-    cooldowns: Arc<dyn ProviderCooldownPort>,
-    upstream_info: Arc<dyn gateway_core::account::UpstreamInfoSource>,
-    cookie_policy: CodexCookiePolicy,
-    recovery_feedback: Mutex<RecoveryFeedback>,
-    account_feedback: Arc<AccountFeedbackStats>,
-    scheduling_projection: SchedulingProjectionCache,
-    endpoint_protocols:
-        Mutex<lru::LruCache<ProviderAccountId, (CredentialRevision, ApiKeyProtocol)>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -439,49 +376,12 @@ impl<'a> AccountConstraints<'a> {
 }
 
 impl CodexCredentialSelector {
-    #[must_use]
-    // 选择器显式持有各能力边界，避免把 Provider 私有服务重新包装成通用容器
-    #[expect(clippy::too_many_arguments)]
-    pub fn new(
-        provider_kind: ProviderKind,
-        repository: CodexCredentialRepository,
-        leases: Arc<dyn ProviderLeasePort>,
-        session_affinity: Arc<dyn ProviderSessionAffinityPort>,
-        session_exclusions: Arc<dyn ProviderSessionExclusionPort>,
-        quota: Arc<CodexCredentialQuotaService>,
-        catalog: Arc<CodexCredentialCatalogService>,
-        cooldowns: Arc<dyn ProviderCooldownPort>,
-        account_feedback: Arc<AccountFeedbackStats>,
-        cookie_policy: CodexCookiePolicy,
-        upstream_info: Arc<dyn gateway_core::account::UpstreamInfoSource>,
-    ) -> Self {
-        Self {
-            provider_kind,
-            repository,
-            leases,
-            session_affinity,
-            session_exclusions,
-            quota,
-            catalog,
-            cooldowns,
-            upstream_info,
-            cookie_policy,
-            recovery_feedback: Mutex::default(),
-            waiting: ConcurrencyWaitQueue::default(),
-            reserved_waiting: ConcurrencyWaitQueue::default(),
-            account_feedback,
-            scheduling_projection: SchedulingProjectionCache::default(),
-            endpoint_protocols: Mutex::new(lru::LruCache::new(
-                std::num::NonZeroUsize::new(8192).expect("positive capacity"),
-            )),
-        }
-    }
-
     pub async fn select(
         &self,
         request: &SelectCodexCredential<'_>,
     ) -> Result<CodexCredentialLease, CredentialSelectionError> {
         let input = CredentialSelectionInput {
+            daybreak: None,
             managed_upstream: false,
             native_protocol: NativeProtocol::for_source(request.protocol),
             requires_websocket: false,
@@ -534,27 +434,25 @@ impl CodexCredentialSelector {
         (quota, signal.concurrency_limit)
     }
 
-    pub(crate) async fn select_with_cyber_policy(
+    pub(crate) async fn select_generation(
         &self,
         request: &SelectCodexCredential<'_>,
-        cyber_policy_session_key: Option<&ProviderSessionAffinityKey>,
-        session_affinity_observation: Option<&CodexSessionAffinity>,
-        requires_websocket: bool,
-        guardian: bool,
+        constraints: GenerationConstraints<'_>,
     ) -> Result<CodexCredentialLease, CredentialSelectionError> {
         let input = CredentialSelectionInput {
+            daybreak: constraints.daybreak,
             managed_upstream: true,
             native_protocol: NativeProtocol::for_source(request.protocol),
-            requires_websocket,
+            requires_websocket: constraints.requires_websocket,
             request_url: request.request_url,
             attempt: request.attempt,
             session_affinity_key: request.session_affinity_key,
-            session_affinity_observation,
-            guardian,
+            session_affinity_observation: constraints.session_affinity,
+            guardian: constraints.guardian,
         };
         self.select_inner(
             &input,
-            cyber_policy_session_key,
+            constraints.cyber_policy_session_key,
             CodexSelectionModel::Requested(request.upstream_model),
         )
         .await
@@ -618,6 +516,7 @@ impl CodexCredentialSelector {
         request: &SelectCodexProviderEndpointCredential<'_>,
     ) -> Result<CodexCredentialLease, CredentialSelectionError> {
         let input = CredentialSelectionInput {
+            daybreak: None,
             native_protocol: NativeProtocol::Fixed(ApiKeyProtocol::Responses),
             managed_upstream: false,
             requires_websocket: false,
@@ -757,14 +656,17 @@ impl CodexCredentialSelector {
         let omissions = match (model, attempt.account_scope()) {
             (CodexSelectionModel::Requested(model), Some(scope)) => {
                 self.catalog.omissions(model, &account_ids, |id| {
-                    scope.directory().account(id).is_some_and(|account| {
-                        account.model_access().mode() == AccountModelAccessMode::Allowlist
-                    }) || adapter_model.is_some_and(|model| {
-                        !matches!(
-                            attempt.upstream_adapter_for_account(&self.provider_kind, model, id),
-                            Ok(None)
-                        )
-                    })
+                    uses_model_allowlist(scope, id)
+                        || adapter_model.is_some_and(|model| {
+                            !matches!(
+                                attempt.upstream_adapter_for_account(
+                                    &self.provider_kind,
+                                    model,
+                                    id
+                                ),
+                                Ok(None)
+                            )
+                        })
                 })
             }
             _ => None,
@@ -938,6 +840,14 @@ impl CodexCredentialSelector {
         };
         let constraints = AccountConstraints::resolve(request.attempt, &self.provider_kind)?;
         let pinned_account = constraints.pinned_account();
+        let requirements = CandidateRequirements {
+            scope: request.attempt.account_scope().map(Arc::as_ref),
+            model,
+            diagnostic,
+            daybreak: request.daybreak,
+            native_protocol: request.native_protocol,
+            requires_websocket: request.requires_websocket,
+        };
         let mut waiting = CapacityWait::new(
             if prioritized {
                 &self.reserved_waiting
@@ -970,6 +880,7 @@ impl CodexCredentialSelector {
                         client_key: request.attempt.client_api_key_ref().clone(),
                         scope: Arc::clone(scope),
                         model: model.to_owned(),
+                        daybreak: request.daybreak,
                         native_protocol: request.native_protocol,
                         policy: request.attempt.account_selection_policy(),
                         requires_websocket: request.requires_websocket,
@@ -1051,29 +962,8 @@ impl CodexCredentialSelector {
                 })
                 .map(ProviderSessionBinding::account_id)
                 .filter(|id| accounts.iter().any(|account| account.id() == *id));
-            let mut model_access_rejected = 0_usize;
-            let accounts = accounts
-                .into_iter()
-                .filter(|account| {
-                    account.provider() == &self.provider_kind
-                        && (diagnostic
-                            || request
-                                .attempt
-                                .account_scope()
-                                .is_some_and(|scope| scope.allows(account.id())))
-                        && model.allows_account(account)
-                        && (diagnostic || {
-                            let allowed = request
-                                .attempt
-                                .account_scope()
-                                .is_some_and(|scope| model.allows(scope, account.id()));
-                            if !allowed {
-                                model_access_rejected += 1;
-                            }
-                            allowed
-                        })
-                })
-                .collect::<Vec<_>>();
+            let (accounts, model_access_rejected) =
+                requirements.authorized_accounts(&self.provider_kind, accounts);
             let mut eligible = Vec::with_capacity(accounts.len());
             let catalog_snapshot = self
                 .catalog
@@ -1081,14 +971,7 @@ impl CodexCredentialSelector {
                 .await
                 .ok()
                 .flatten();
-            let catalog = match (model, request.attempt.account_scope()) {
-                (CodexSelectionModel::Requested(model), Some(scope)) if !diagnostic => {
-                    catalog_snapshot
-                        .as_ref()
-                        .map(|snapshot| (snapshot, model, scope, SystemTime::now()))
-                }
-                _ => None,
-            };
+            let catalog_time = SystemTime::now();
             let mut catalog_rejected = 0_usize;
             let mut websocket_rejected = false;
             let mut native_accounts = BTreeSet::new();
@@ -1106,48 +989,32 @@ impl CodexCredentialSelector {
                 } else {
                     None
                 };
-                if adapter.as_ref().is_some_and(|adapter| {
-                    !adapter.supports_authentication(account.authentication_kind())
-                }) {
-                    continue;
-                }
-                // 受管适配器拥有其上游模型合同，不套用原生目录与拒绝反馈
-                if adapter.is_none() {
-                    if catalog
-                        .as_ref()
-                        .is_some_and(|(snapshot, model, scope, now)| {
-                            snapshot.excludes(&account, model, *now)
-                                && scope.directory().account(account.id()).is_none_or(|a| {
-                                    a.model_access().mode() != AccountModelAccessMode::Allowlist
-                                })
-                        })
-                    {
+                let (required_protocol, check_ws) = match requirements.route(
+                    &account,
+                    adapter.as_deref(),
+                    catalog_snapshot.as_deref(),
+                    catalog_time,
+                    pinned_account,
+                ) {
+                    CandidateRoute::Rejected => continue,
+                    CandidateRoute::CatalogRejected => {
                         catalog_rejected += 1;
                         continue;
                     }
-                    native_accounts.insert(account.id().clone());
-                }
-                if adapter.is_none()
-                    && matches!(request.native_protocol, NativeProtocol::Unsupported)
-                {
-                    continue;
-                }
-                let required_protocol = match request.native_protocol {
-                    NativeProtocol::Fixed(protocol) => Some(protocol),
-                    NativeProtocol::Chat | NativeProtocol::Unsupported => None,
+                    CandidateRoute::Adapter => {
+                        eligible.push(account);
+                        continue;
+                    }
+                    CandidateRoute::Native {
+                        protocol,
+                        check_websocket,
+                    } => (protocol, check_websocket),
                 };
+                native_accounts.insert(account.id().clone());
                 // OAuth 的原生协议固定，只有 API Key 需要读取与 revision 绑定的协议配置
-                if adapter.is_none()
-                    && account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
-                    && required_protocol == Some(ApiKeyProtocol::Messages)
-                {
-                    continue;
-                }
                 let check_protocol = required_protocol.is_some()
-                    && account.authentication_kind() == super::CODEX_AUTHENTICATION_KIND_API_KEY;
-                let check_ws = request.requires_websocket
-                    && pinned_account.is_none_or(|id| id == account.id());
-                if adapter.is_none() && (check_protocol || check_ws) {
+                    && account.authentication_kind() == CODEX_AUTHENTICATION_KIND_API_KEY;
+                if check_protocol || check_ws {
                     // 只复用同 revision 的协议类型；选中后仍以完整账号快照重读凭据
                     if check_protocol && !check_ws {
                         let cached = self
@@ -1200,9 +1067,7 @@ impl CodexCredentialSelector {
                     {
                         continue;
                     }
-                    if request.requires_websocket
-                        && runtime.transport == super::ResponsesTransport::Http
-                    {
+                    if request.requires_websocket && runtime.transport == ResponsesTransport::Http {
                         // 仅记录基础状态正常的 HTTP 账号，失效或已耗尽账号不能掩盖真实额度失败
                         websocket_rejected |= (diagnostic
                             || account.status_projection(SystemTime::now(), None).status
@@ -1333,7 +1198,7 @@ impl CodexCredentialSelector {
                             recent_requests: 0,
                             last_started_at: None,
                             quota_reset_at: None,
-                            daily_used_percent: None,
+                            shift_usage: None,
                             quota_reset_windows: None,
                             quota_remaining_rank: None,
                             cooldown: None,
@@ -1775,14 +1640,6 @@ impl CodexCredentialSelector {
         }
     }
 
-    pub(crate) async fn record_model_cooldown(
-        &self,
-        cooldown: ProviderScopedCooldown,
-    ) -> Result<(), ProviderStoreError> {
-        self.cooldowns.put_scoped_if_later(cooldown).await?;
-        Ok(())
-    }
-
     pub(crate) async fn remember_turn(
         &self,
         turn: &ProviderSessionAffinityKey,
@@ -1983,528 +1840,6 @@ impl CodexCredentialSelector {
         };
         Some(CodexCyberPolicyScope { key, state })
     }
-
-    pub(crate) async fn record_cyber_policy_failure(
-        &self,
-        scope: Option<&CodexCyberPolicyScope>,
-        account: &ProviderAccount,
-    ) {
-        let Some(scope) = scope else {
-            return;
-        };
-        match tokio::time::timeout(
-            CYBER_POLICY_TIMEOUT,
-            self.session_exclusions.record_failure(
-                &self.provider_kind,
-                &scope.key,
-                account.id(),
-                CYBER_POLICY_SESSION_TTL,
-            ),
-        )
-        .await
-        {
-            Ok(Ok(_)) => {}
-            Ok(Err(error)) => {
-                tracing::warn!(
-                    account_id = %account.id(),
-                    error = %error,
-                    "OpenAI cyber policy exclusion write failed open"
-                );
-            }
-            Err(_) => {
-                tracing::warn!(
-                    account_id = %account.id(),
-                    timeout_ms = CYBER_POLICY_TIMEOUT.as_millis(),
-                    "OpenAI cyber policy exclusion write timed out"
-                );
-            }
-        }
-    }
-
-    pub(crate) async fn observe_cyber_policy_success(&self, scope: Option<&CodexCyberPolicyScope>) {
-        let Some(scope) = scope.filter(|scope| scope.state.is_some()) else {
-            return;
-        };
-        let Some(state) = scope.state.as_ref() else {
-            return;
-        };
-        match tokio::time::timeout(
-            CYBER_POLICY_TIMEOUT,
-            self.session_exclusions
-                .clear(&self.provider_kind, &scope.key, state.revision()),
-        )
-        .await
-        {
-            Ok(Ok(_)) => {}
-            Ok(Err(error)) => {
-                tracing::warn!(error = %error, "OpenAI cyber policy exclusion clear failed open");
-            }
-            Err(_) => {
-                tracing::warn!(
-                    timeout_ms = CYBER_POLICY_TIMEOUT.as_millis(),
-                    "OpenAI cyber policy exclusion clear timed out"
-                );
-            }
-        }
-    }
-
-    pub async fn record_failure(
-        &self,
-        account: &ProviderAccount,
-        authentication: &CodexRuntimeAuthentication,
-        failure: CodexAccountFailure,
-        message: Option<String>,
-    ) -> Result<(), CredentialSelectionError> {
-        let now = SystemTime::now();
-        let message = message.filter(|value| !value.trim().is_empty());
-        match failure {
-            CodexAccountFailure::CredentialExpired => {
-                self.record_credential_expiry(account, authentication, now, message)
-                    .await
-            }
-            CodexAccountFailure::IdentityVerificationRequired => {
-                self.apply_credential_state(
-                    account,
-                    CredentialState::Invalid,
-                    AccountErrorReason::AccountUnverified,
-                    now,
-                    message,
-                )
-                .await
-            }
-            CodexAccountFailure::Banned => {
-                self.apply_credential_state(
-                    account,
-                    CredentialState::Banned,
-                    AccountErrorReason::AccountBanned,
-                    now,
-                    message,
-                )
-                .await
-            }
-            CodexAccountFailure::QuotaExhausted => self
-                .quota
-                .record_confirmed_exhaustion(
-                    account,
-                    QuotaState::exhausted(QuotaEvidence::PaymentRequired, now, None),
-                )
-                .await
-                .map_err(|source| CredentialSelectionError::Store(ErrorSource::new(source))),
-            CodexAccountFailure::SpendLimitExceeded => self
-                .quota
-                .record_confirmed_exhaustion(
-                    account,
-                    QuotaState::exhausted(QuotaEvidence::ProviderDenied, now, None),
-                )
-                .await
-                .map_err(|source| CredentialSelectionError::Store(ErrorSource::new(source))),
-            CodexAccountFailure::UsageLimitExhausted {
-                reset_at,
-                window_minutes,
-            } => self
-                .quota
-                .record_confirmed_exhaustion(
-                    account,
-                    QuotaState::exhausted(QuotaEvidence::UsageLimitReached, now, reset_at)
-                        .with_limit_window_minutes(window_minutes),
-                )
-                .await
-                .map_err(|source| CredentialSelectionError::Store(ErrorSource::new(source))),
-            // 429：临时限流只写运行时冷却，不改变凭据或额度事实
-            CodexAccountFailure::RateLimited { retry_after } => {
-                self.quota
-                    .apply_rate_limit_429(account, retry_after, now)
-                    .await
-                    .map_err(|source| CredentialSelectionError::Store(ErrorSource::new(source)))?;
-                Ok(())
-            }
-            // Cloudflare 挑战：内存退避表（记录风险计数），不写账号事实
-            CodexAccountFailure::CloudflareChallenge { retry_after } => {
-                let delay = self
-                    .feedback()
-                    .challenge_delay(account.id(), now, retry_after);
-                let recovery = now
-                    .checked_add(delay)
-                    .map_or(CookieRecovery::Clear, CookieRecovery::ExpireAt);
-                self.apply_cookie_recovery(account, recovery).await?;
-                Ok(())
-            }
-            // Cloudflare 路径被封：连续超阈值才置 Invalid；否则内存退避
-            CodexAccountFailure::CloudflarePathBlocked => {
-                if self.feedback().path_block_reached_limit(account.id(), now) {
-                    self.apply_credential_state(
-                        account,
-                        CredentialState::Invalid,
-                        AccountErrorReason::CredentialInvalid,
-                        now,
-                        message,
-                    )
-                    .await?;
-                }
-                self.apply_cookie_recovery(account, CookieRecovery::Clear)
-                    .await?;
-                Ok(())
-            }
-        }
-    }
-
-    async fn record_credential_expiry(
-        &self,
-        sent: &ProviderAccount,
-        authentication: &CodexRuntimeAuthentication,
-        now: SystemTime,
-        message: Option<String>,
-    ) -> Result<(), CredentialSelectionError> {
-        // 空闲时保持到期写入与恢复标记先于 RT exchange；租约忙也不能丢弃 401
-        let _guard = if sent.has_refresh_token() && authentication.oauth().is_some() {
-            self.credential_mutation_guard(sent).await?
-        } else {
-            None
-        };
-        let mut account = std::borrow::Cow::Borrowed(sent);
-        for _ in 0..=MAX_ACCOUNT_SNAPSHOT_RETRIES {
-            match self
-                .apply_credential_expiry(&account, now, message.clone())
-                .await
-            {
-                Ok(true) => return Ok(()),
-                Ok(false) | Err(CredentialSelectionError::RevisionConflict(_)) => (),
-                Err(error) => return Err(error),
-            }
-            // Cookie CAS 保留到期时间；若它先推进版本，只对仍是出站 AT 的新快照重试
-            let Some(latest) = self
-                .current_account_for_token(sent.id(), authentication)
-                .await?
-            else {
-                return Ok(());
-            };
-            if latest.revision() == account.revision() {
-                return Ok(());
-            }
-            account = std::borrow::Cow::Owned(latest);
-        }
-        Err(CredentialRepositoryError::RevisionConflict(None).into())
-    }
-
-    async fn apply_credential_expiry(
-        &self,
-        account: &ProviderAccount,
-        now: SystemTime,
-        message: Option<String>,
-    ) -> Result<bool, CredentialSelectionError> {
-        let expires_at = account.access_token_expires_at().filter(|_| {
-            account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
-                && account.has_refresh_token()
-        });
-        let pending_refresh =
-            expires_at.and_then(|_| self.feedback().pending_refresh(account.id(), now));
-        if expires_at.is_some_and(|expiry| expiry > now)
-            && pending_refresh.is_none_or(|rejected| rejected >= account.revision())
-        {
-            // 资源服务拒绝未到期的访问令牌不能证明 refresh token 失效
-            // 让访问令牌到期并交给 OAuth 续期，条件写入不影响已轮换的凭据
-            let expired = self
-                .repository
-                .store()
-                .expire_access_token(account, now)
-                .await
-                .map_err(|source| CredentialSelectionError::Store(ErrorSource::new(source)))?;
-            if !expired {
-                return Ok(false);
-            }
-            self.feedback()
-                .record_rejection(account.id(), account.revision(), now);
-            tracing::info!(
-                account_id = %account.id(),
-                "OpenAI access token rejected before expiry; deferring to OAuth refresh"
-            );
-            return Ok(true);
-        }
-        let state = if expires_at.is_some_and(|expiry| expiry <= now)
-            && refresh_recovery_deadline(expires_at).is_some_and(|deadline| deadline > now)
-        {
-            tracing::info!(
-                account_id = %account.id(),
-                access_token_expires_at = ?expires_at
-                    .map(chrono::DateTime::<chrono::Utc>::from),
-                recovery_deadline = ?refresh_recovery_deadline(expires_at)
-                    .map(chrono::DateTime::<chrono::Utc>::from),
-                "OpenAI access token expired; retaining account for bounded OAuth refresh recovery"
-            );
-            CredentialState::Ready
-        } else {
-            CredentialState::Expired
-        };
-        self.apply_credential_state(
-            account,
-            state,
-            AccountErrorReason::AccessTokenExpired,
-            now,
-            message,
-        )
-        .await?;
-        if let Some(rejected) = pending_refresh {
-            self.feedback()
-                .record_rejection(account.id(), rejected, now);
-        }
-        Ok(true)
-    }
-
-    async fn apply_credential_state(
-        &self,
-        account: &ProviderAccount,
-        credential_state: CredentialState,
-        error_reason: AccountErrorReason,
-        observed_at: SystemTime,
-        message: Option<String>,
-    ) -> Result<(), CredentialSelectionError> {
-        self.repository
-            .apply_state_with_reason(
-                account,
-                credential_state,
-                observed_at,
-                Some(error_reason),
-                message,
-            )
-            .await?;
-        Ok(())
-    }
-
-    pub async fn record_success(
-        &self,
-        account: &ProviderAccount,
-        sent_revision: CredentialRevision,
-        authentication: &CodexRuntimeAuthentication,
-    ) {
-        let boundary = self
-            .feedback()
-            .success_boundary(account.id(), SystemTime::now());
-        let Ok(current) = self.current_account(account.id()).await else {
-            return;
-        };
-        if current.provider() != &self.provider_kind || !current.enabled() {
-            return;
-        }
-        let same_revision = current.revision() == account.revision();
-        if same_revision {
-            self.restore_recoverable_account_state(&current).await;
-        }
-        let Some(through) = boundary else {
-            return;
-        };
-        // Cookie 也会推进版本；版本不同时，只有出站 AT 仍在使用才承认这次成功
-        if !same_revision
-            && !matches!(
-                self.current_account_for_token(account.id(), authentication)
-                    .await,
-                Ok(Some(_))
-            )
-        {
-            return;
-        }
-        self.feedback()
-            .confirm_success(account.id(), through, sent_revision);
-    }
-
-    async fn current_account_for_token(
-        &self,
-        account_id: &ProviderAccountId,
-        authentication: &CodexRuntimeAuthentication,
-    ) -> Result<Option<ProviderAccount>, CredentialSelectionError> {
-        let Some(sent) = authentication.oauth() else {
-            return Ok(None);
-        };
-        let loaded = self
-            .repository
-            .store()
-            .load_current_credential(account_id)
-            .await
-            .map_err(|error| CredentialSelectionError::Store(ErrorSource::new(error)))?;
-        let runtime = self.repository.decode_runtime_credential(&loaded)?;
-        Ok((loaded.account.enabled()
-            && runtime.authentication.oauth().is_some_and(|oauth| {
-                oauth.access_token.expose_secret() == sent.access_token.expose_secret()
-            }))
-        .then_some(loaded.account))
-    }
-
-    async fn restore_recoverable_account_state(&self, current: &ProviderAccount) {
-        let observed_at = SystemTime::now();
-        if current.credential_state() != CredentialState::Ready
-            && let Err(error) = self
-                .repository
-                .apply_state(current, CredentialState::Ready, observed_at)
-                .await
-        {
-            tracing::warn!(
-                account_id = %current.id(),
-                error = %error,
-                "OpenAI credential recovery after successful upstream response failed"
-            );
-        }
-        if let Err(error) = self
-            .quota
-            .record_successful_inference(current, observed_at)
-            .await
-        {
-            tracing::warn!(
-                account_id = %current.id(),
-                error = %error,
-                "OpenAI quota recovery after successful upstream response failed"
-            );
-        }
-    }
-
-    pub async fn current_account(
-        &self,
-        account_id: &ProviderAccountId,
-    ) -> Result<ProviderAccount, CredentialSelectionError> {
-        self.repository
-            .store()
-            .get_account(account_id)
-            .await
-            .map_err(|source| CredentialSelectionError::Store(ErrorSource::new(source)))?
-            .ok_or(CredentialSelectionError::InvalidCredential(None))
-    }
-
-    pub async fn capture_response_cookies(
-        &self,
-        account: &ProviderAccount,
-        response_origin: &Url,
-        headers: &[String],
-    ) -> Result<CodexCookieCaptureOutcome, CredentialSelectionError> {
-        if account.authentication_kind() != CODEX_AUTHENTICATION_KIND_OAUTH {
-            return Ok(CodexCookieCaptureOutcome {
-                credential_revision: None,
-                rejected: headers.len(),
-            });
-        }
-        let parsed = self.cookie_policy.parse_response_headers(
-            account.id().as_str(),
-            account.revision().get(),
-            response_origin,
-            headers,
-            chrono::Utc::now(),
-        );
-        if parsed.inputs.is_empty() {
-            return Ok(CodexCookieCaptureOutcome {
-                credential_revision: None,
-                rejected: parsed.rejected,
-            });
-        }
-        let Some(_guard) = self.credential_mutation_guard(account).await? else {
-            // 刷新正在交换或提交 token，跳过可由后续响应再次捕获的 Cookie
-            return Ok(CodexCookieCaptureOutcome {
-                credential_revision: None,
-                rejected: parsed.rejected,
-            });
-        };
-        let mut data = self.repository.cookie_data(account).await?;
-        let Some(cookies) = data.cookies_mut() else {
-            return Ok(CodexCookieCaptureOutcome {
-                credential_revision: None,
-                rejected: headers.len(),
-            });
-        };
-        for input in parsed.inputs {
-            let scope = self.cookie_policy.validate_capture(
-                &input.response_origin,
-                input.domain_attribute.as_deref(),
-                &input.name,
-                &input.path,
-            )?;
-            cookies.retain(|cookie| {
-                !(cookie.name == input.name
-                    && cookie.domain == scope.domain
-                    && cookie.path == input.path)
-            });
-            if !input.delete {
-                cookies.push(CodexCookie {
-                    name: input.name,
-                    value: input.value.expose_secret().to_owned(),
-                    domain: scope.domain,
-                    path: input.path,
-                    host_only: scope.host_only,
-                    secure: input.secure,
-                    expires_at: input.expires_at,
-                });
-            }
-        }
-        let revision = self.persist_cookie_data(data).await?;
-        Ok(CodexCookieCaptureOutcome {
-            credential_revision: Some(revision.get()),
-            rejected: parsed.rejected,
-        })
-    }
-
-    async fn persist_cookie_data(
-        &self,
-        data: CookieDataUpdate<'_>,
-    ) -> Result<CredentialRevision, CredentialSelectionError> {
-        let publication = self
-            .catalog
-            .begin_cookie_update(data.account())
-            .map_err(|e| CredentialSelectionError::Store(ErrorSource::new(e)))?;
-        let outcome = self.repository.compare_and_swap_cookie_data(data).await?;
-        publication.committed(outcome);
-        Ok(outcome.revision)
-    }
-
-    fn feedback(&self) -> std::sync::MutexGuard<'_, RecoveryFeedback> {
-        self.recovery_feedback
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// Cookie 写回不能推进正在交换 RT 的凭据版本
-    async fn credential_mutation_guard(
-        &self,
-        account: &ProviderAccount,
-    ) -> Result<Option<Box<dyn ProviderLeaseGuard>>, CredentialSelectionError> {
-        match self
-            .leases
-            .try_acquire(ProviderLeaseRequest::Refresh(
-                ProviderRefreshLeaseRequest::new(account.id().clone(), account.revision()),
-            ))
-            .await
-            .map_err(|source| CredentialSelectionError::Store(ErrorSource::new(source)))?
-        {
-            ProviderLeaseAcquisition::Acquired(guard) => Ok(Some(guard)),
-            ProviderLeaseAcquisition::Busy { .. } => Ok(None),
-        }
-    }
-
-    async fn apply_cookie_recovery(
-        &self,
-        account: &ProviderAccount,
-        recovery: CookieRecovery,
-    ) -> Result<(), CredentialSelectionError> {
-        let Some(_guard) = self.credential_mutation_guard(account).await? else {
-            return Ok(());
-        };
-        let mut data = self.repository.cookie_data(account).await?;
-        let Some(cookies) = data.cookies_mut() else {
-            return Ok(());
-        };
-        if cookies.is_empty() {
-            return Ok(());
-        }
-        match recovery {
-            CookieRecovery::ExpireAt(expires_at) => {
-                let expires_at = chrono::DateTime::<chrono::Utc>::from(expires_at);
-                for cookie in cookies {
-                    cookie.expires_at = Some(
-                        cookie
-                            .expires_at
-                            .map_or(expires_at, |current| current.min(expires_at)),
-                    );
-                }
-            }
-            CookieRecovery::Clear => cookies.clear(),
-        }
-        self.persist_cookie_data(data).await?;
-        Ok(())
-    }
 }
 
 fn binding_store_error(
@@ -2515,21 +1850,9 @@ fn binding_store_error(
     )))
 }
 
-impl fmt::Debug for CodexCredentialSelector {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("CodexCredentialSelector")
-            .field("repository", &"ProviderAccountStore")
-            .field("leases", &"ProviderLeasePort")
-            .field("quota", &"CodexCredentialQuotaService")
-            .field("cookie_policy", &self.cookie_policy)
-            .finish()
-    }
-}
-
 pub struct CodexCredentialLease {
     catalog: Option<Arc<CatalogContent>>,
-    transport: super::ResponsesTransport,
+    transport: ResponsesTransport,
     account: ProviderAccount,
     authentication: CodexRuntimeAuthentication,
     cookies: Vec<RuntimeCodexCookie>,
@@ -2590,7 +1913,7 @@ impl CodexCredentialLease {
         Ok(self.guard.release().await?)
     }
 
-    pub(crate) const fn transport(&self) -> super::ResponsesTransport {
+    pub(crate) const fn transport(&self) -> ResponsesTransport {
         self.transport
     }
 
@@ -2755,76 +2078,6 @@ fn retry_account_snapshot(
         Ok(())
     } else {
         Err(CredentialSelectionError::AccountSnapshotChanged)
-    }
-}
-
-#[derive(Debug, Error)]
-pub enum CredentialSelectionError {
-    #[error("request was cancelled")]
-    Cancelled,
-    #[error("session account changed during native continuation")]
-    ContinuationOwnerChanged,
-    #[error("session account binding cannot be bypassed: {0}")]
-    SessionBound(#[source] Box<CredentialSelectionError>),
-    #[error(transparent)]
-    QueueRejected(#[from] QueueRejection),
-    #[error("{0} Timed out waiting for the session to switch accounts.")]
-    IneligibleSessionAccountTimeout(&'static str),
-    #[error("no eligible Codex account")]
-    NoEligibleCredential,
-    #[error(
-        "no available WebSocket account; compatible account quota exhausted: {quota_exhausted}"
-    )]
-    WebSocketUnavailable { quota_exhausted: bool },
-    #[error("upstream safety policy temporarily excludes accounts for this session")]
-    SessionPolicyRestricted,
-    #[error("all eligible Codex accounts have exhausted their quota")]
-    QuotaExhausted,
-    #[error("Codex account capacity is unavailable")]
-    CapacityUnavailable { retry_after: Option<Duration> },
-    #[error("Codex account data is invalid")]
-    InvalidCredential(#[source] Option<ErrorSource>),
-    #[error("Codex account changed repeatedly during selection")]
-    AccountSnapshotChanged,
-    #[error("Codex credential revision conflict")]
-    RevisionConflict(#[source] ErrorSource),
-    #[error("Codex account store is unavailable")]
-    Store(#[source] ErrorSource),
-    #[error("Codex account lease runtime is unavailable")]
-    Coordinator(#[source] ProviderStoreError),
-    #[error("Codex Cookie policy rejected the value")]
-    CookiePolicy(#[source] super::cookie::CookiePolicyError),
-    #[error("account scheduling policy left no selectable account")]
-    PolicyFiltered,
-    #[error("account scheduling policy rejected the request")]
-    PolicyRejected,
-    #[error("account scheduling policy is unavailable")]
-    PolicyUnavailable,
-}
-
-impl From<CredentialRepositoryError> for CredentialSelectionError {
-    fn from(error: CredentialRepositoryError) -> Self {
-        match &error {
-            CredentialRepositoryError::InvalidCredentialData(_) => {
-                Self::InvalidCredential(Some(ErrorSource::new(error)))
-            }
-            CredentialRepositoryError::RevisionConflict(_) => {
-                Self::RevisionConflict(ErrorSource::new(error))
-            }
-            CredentialRepositoryError::Store(_) => Self::Store(ErrorSource::new(error)),
-        }
-    }
-}
-
-impl From<ProviderStoreError> for CredentialSelectionError {
-    fn from(error: ProviderStoreError) -> Self {
-        Self::Coordinator(error)
-    }
-}
-
-impl From<super::cookie::CookiePolicyError> for CredentialSelectionError {
-    fn from(error: super::cookie::CookiePolicyError) -> Self {
-        Self::CookiePolicy(error)
     }
 }
 

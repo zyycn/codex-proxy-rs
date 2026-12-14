@@ -97,6 +97,7 @@ fn update_body() -> Value {
         "keyQueueTimeoutSeconds": 30,
         "accountQueueTimeoutSeconds": 30,
         "switchAccountOnQueueFailure": false,
+        "maxSameAccountRetries": 3,
         "maxRetryAfterSeconds": 240,
         "responsesMaxDecompressedBodyBytes": 67108864,
         "rotationStrategy": "round_robin",
@@ -1739,11 +1740,16 @@ async fn guardian_reservation_round_trips_and_rejects_invalid_values() {
 }
 
 #[tokio::test]
-async fn account_affinity_and_rotation_budget_round_trip_and_reject_invalid_values() {
+async fn account_affinity_and_retry_limits_round_trip_and_reject_invalid_values() {
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
     let mut body = update_body();
-    for (mode, rotations, ttl) in [("relaxed", 0, 1), ("preferred", 3, 24), ("strict", 31, 720)] {
+    for (mode, rotations, retries, ttl) in [
+        ("relaxed", 0, 31, 1),
+        ("preferred", 3, 2, 24),
+        ("strict", 31, 0, 720),
+    ] {
+        body["maxSameAccountRetries"] = json!(retries);
         body["accountAffinity"] = json!(mode);
         body["maxAccountRotations"] = json!(rotations);
         body["sessionAffinityTtlHours"] = json!(ttl);
@@ -1758,6 +1764,7 @@ async fn account_affinity_and_rotation_budget_round_trip_and_reject_invalid_valu
         assert_eq!(response.status(), StatusCode::OK);
         let response = response_json(response).await;
         assert_eq!(response["data"]["accountAffinity"], mode);
+        assert_eq!(response["data"]["maxSameAccountRetries"], retries);
         assert_eq!(response["data"]["maxAccountRotations"], rotations);
         assert_eq!(response["data"]["sessionAffinityTtlHours"], ttl);
         body["configRevision"] = response["data"]["configRevision"].clone();
@@ -1773,6 +1780,17 @@ async fn account_affinity_and_rotation_budget_round_trip_and_reject_invalid_valu
         (
             "maxAccountRotations",
             json!(-1),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        ("maxSameAccountRetries", json!(32), StatusCode::BAD_REQUEST),
+        (
+            "maxSameAccountRetries",
+            json!(-1),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            "maxSameAccountRetries",
+            json!(1.5),
             StatusCode::UNPROCESSABLE_ENTITY,
         ),
         ("maxAccountRotations", json!(32), StatusCode::BAD_REQUEST),

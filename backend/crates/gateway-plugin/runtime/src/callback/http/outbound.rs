@@ -96,7 +96,7 @@ impl HttpCallbacks<'_> {
         if request.body.len() > request.maximum_body_bytes {
             return Err(crate::callback::request_limits::too_large());
         }
-        let timeout = call.timeout()?;
+        let timeout = call.network_timeout()?;
         let attempt = call.start_upstream(upstream_purpose)?;
         let response = client.open(request, proxy, network, timeout).await;
         attempt.finish_http(

@@ -54,6 +54,9 @@ const forecastOpen = shallowRef(false)
 const hasPlanBadge = computed(() => Boolean(props.account.planType) || props.account.authenticationKind === 'api_key')
 const hasPersonalInfo = computed(() => props.account.capabilities.profile || props.account.capabilities.subscription)
 const needsPeerDiscovery = computed(() => props.account.upstream?.discovered === false)
+const emptyQuotaTitle = computed(() => props.account.capabilities.quota || props.account.upstream?.discovered
+  ? t('accounts.quota.unobserved')
+  : t('accounts.quota.queryUnsupported'))
 const hasActions = computed(() => {
   const { quotaForecast, quotaRefresh, quotaSettingsSupported, resetCredits, quotaCredits } = props.account.capabilities
   return hasPersonalInfo.value || quotaForecast || quotaRefresh || quotaSettingsSupported || resetCredits || quotaCredits
@@ -152,10 +155,7 @@ watch(() => props.account.capabilities.quotaForecast, (available) => {
     </div>
 
     <div v-if="quotaEntries.length === 0 && !hasUpstreamPool" class="grid flex-1 place-items-center">
-      <ZEmpty
-        :title="!account.capabilities.quota && !account.upstream?.discovered ? t('accounts.quota.queryUnsupported') : t('accounts.quota.unobserved')"
-        surface="none"
-      />
+      <ZEmpty :title="emptyQuotaTitle" surface="none" />
     </div>
     <div v-else class="flex min-h-0 flex-1 flex-col gap-3">
       <ZScrollbar v-if="quotaEntries.length" height="100%" class="-mr-3 [--z-scrollbar-track-inset-block-start:0px]">

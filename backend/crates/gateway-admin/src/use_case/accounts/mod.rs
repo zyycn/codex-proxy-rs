@@ -2,7 +2,6 @@
 
 mod reset_credit_automation;
 
-use crate::ports::provider::AccountFactsChange;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -12,7 +11,7 @@ use async_trait::async_trait;
 use chrono::Utc;
 use futures::StreamExt as _;
 use gateway_core::{
-    account::ProviderAccountId,
+    account::{ProviderAccountId, duty::ScheduleDuty},
     engine::probe::{AccountProbe, AccountProbeRequest, AccountProbeTarget},
     routing::{ProviderKind, UpstreamModelId},
     runtime::SnapshotControl,
@@ -20,7 +19,7 @@ use gateway_core::{
 
 use crate::{
     model::{
-        AdminError, MutationContext,
+        AdminError, MutationContext, Revision,
         account_groups::AccountGroupRef,
         accounts::{
             AccountConnectionTestEvent, AccountConnectionTestEventStream, AccountListQuery,
@@ -43,14 +42,15 @@ use crate::{
         quota_forecast::{QuotaForecastPoint, select_forecast_sample},
     },
     ports::{
-        provider::ProviderAdminRegistry,
-        store::{AccountRuntimeStore, AccountStore},
+        provider::{AccountFactsChange, ProviderAdmin, ProviderAdminRegistry},
+        store::{AccountListContext, AccountRuntimeStore, AccountStore},
     },
 };
 
 use super::{
     commit_credential_refresh, map_provider_error, map_store_error,
-    peer_link::upstream::account_capabilities, publish_committed, validate_prepared_rotation,
+    peer_link::upstream::account_capabilities, publish_account_changes, publish_committed,
+    validate_prepared_rotation,
 };
 
 const CONNECTION_TEST_INPUT: &str = "Reply with exactly OK.";
@@ -349,13 +349,7 @@ impl DefaultAccountsService {
     async fn provider_for_account(
         &self,
         account_id: &ProviderAccountId,
-    ) -> Result<
-        (
-            AccountPageItem,
-            std::sync::Arc<dyn crate::ports::provider::ProviderAdmin>,
-        ),
-        AdminError,
-    > {
+    ) -> Result<(AccountPageItem, Arc<dyn ProviderAdmin>), AdminError> {
         let item = self.load_account(account_id).await?;
         let provider = self
             .providers
@@ -412,7 +406,7 @@ impl DefaultAccountsService {
     ) -> Result<BTreeMap<String, SelectedUsage>, AdminError> {
         let now = Utc::now();
         let mut usage = BTreeMap::new();
-        // 互联账号复用已聚合的最长 Key 窗口，普通 API Key 保留累计口径
+        // 互联账号复用上游最长 Key 窗口，普通 API Key 从账号创建时累计
         let windows = accounts
             .iter()
             .zip(quotas)
@@ -452,6 +446,26 @@ impl DefaultAccountsService {
             }
         }
         Ok(usage)
+    }
+
+    async fn publish_and_reload_account(
+        &self,
+        provider: &dyn ProviderAdmin,
+        account_id: &ProviderAccountId,
+        config_revision: Revision,
+    ) -> Result<AccountRefreshResult, AdminError> {
+        publish_account_changes(
+            self.upstream_info.as_deref(),
+            provider,
+            self.snapshot.as_ref(),
+            config_revision,
+            AccountFactsChange::updated(std::slice::from_ref(account_id)),
+        )
+        .await?;
+        Ok(AccountRefreshResult {
+            config_revision,
+            account: self.load_directory_item(account_id, false).await?,
+        })
     }
 
     async fn load_directory_item(
@@ -507,7 +521,7 @@ impl DefaultAccountsService {
             }
             Err(error) => return Err(map_provider_error(error, "provider quota")),
         };
-        let mut stored = if refresh_quota {
+        let stored = if refresh_quota {
             self.load_account(account_id).await?
         } else {
             stored
@@ -521,19 +535,53 @@ impl DefaultAccountsService {
             .load_api_key_usage(std::slice::from_ref(&stored), std::slice::from_ref(&quota))
             .await?
             .remove(&stored.account.id);
-        let (usage, usage_period) =
-            resolve_account_usage(&quota, rolling_usage, api_key_usage, lookback);
-        Ok(AccountDirectoryItem {
-            schedule_duty: self
-                .published
-                .snapshot_for_diagnostics()
-                .and_then(|snapshot| {
-                    snapshot.account_schedule_duty(
+        let usage = resolve_account_usage(&quota, rolling_usage, api_key_usage, lookback);
+        let schedule_duty = self
+            .published
+            .snapshot_for_diagnostics()
+            .and_then(|snapshot| {
+                snapshot.account_schedule_duty(
+                    account_id,
+                    std::time::SystemTime::now(),
+                    quota.shift_usage,
+                )
+            });
+        Ok(self.directory_item(
+            account_id,
+            stored,
+            Some(provider.as_ref()),
+            quota,
+            usage,
+            schedule_duty,
+        ))
+    }
+
+    fn directory_item(
+        &self,
+        account_id: &ProviderAccountId,
+        mut stored: AccountPageItem,
+        provider: Option<&dyn ProviderAdmin>,
+        quota: ProviderQuota,
+        (usage, usage_period): SelectedUsage,
+        schedule_duty: Option<ScheduleDuty>,
+    ) -> AccountDirectoryItem {
+        let (capabilities, daybreak) = provider
+            .map(|provider| {
+                (
+                    account_capabilities(
+                        self.upstream_info.as_deref(),
+                        provider,
                         account_id,
-                        std::time::SystemTime::now(),
-                        quota.daily_used_percent,
-                    )
-                }),
+                        &stored.account,
+                    ),
+                    provider.cached_daybreak_tiers(&stored.account),
+                )
+            })
+            .unwrap_or_default();
+        AccountDirectoryItem {
+            capabilities,
+            daybreak,
+            schedule_duty,
             model_cooldowns: stored.model_cooldowns,
             platform_icon: stored.platform_icon,
             protection_rules: stored.protection_rules,
@@ -541,12 +589,6 @@ impl DefaultAccountsService {
                 &stored.account,
                 stored.capacity,
                 &quota,
-            ),
-            capabilities: account_capabilities(
-                self.upstream_info.as_deref(),
-                provider.as_ref(),
-                account_id,
-                &stored.account,
             ),
             plan_type_display: self.providers.resolve_account_plan(
                 stored.account.provider_kind.as_str(),
@@ -558,7 +600,7 @@ impl DefaultAccountsService {
             usage_period,
             account: stored.account,
             quota,
-        })
+        }
     }
 }
 
@@ -598,7 +640,13 @@ impl AccountsService for DefaultAccountsService {
             .map_err(|error| map_store_error(error, "account runtime"))?;
         let page = self
             .accounts
-            .list_accounts(query, runtime)
+            .list_accounts(
+                query,
+                AccountListContext {
+                    runtime,
+                    plan_sort: Some(providers),
+                },
+            )
             .await
             .map_err(|error| map_store_error(error, "account directory"))?;
         let now = Utc::now();
@@ -651,64 +699,36 @@ impl AccountsService for DefaultAccountsService {
             .await?;
         let mut api_key_usage = self.load_api_key_usage(&page.items, &quotas).await?;
         let published = self.published.snapshot_for_diagnostics();
-        let items = page
-            .items
-            .into_iter()
-            .zip(quotas)
-            .map(|(mut item, quota)| {
-                let id = ProviderAccountId::new(item.account.id.clone())
-                    .map_err(|_| AdminError::invalid("服务商账号 ID 不合法"))?;
-                let (capabilities, lookback) = providers
-                    .require(&item.account.provider_kind)
-                    .map(|provider| {
-                        (
-                            account_capabilities(
-                                self.upstream_info.as_deref(),
-                                provider.as_ref(),
-                                &id,
-                                &item.account,
-                            ),
-                            provider.account_usage_lookback(),
-                        )
-                    })
-                    .unwrap_or_default();
-                let (usage, usage_period) = resolve_account_usage(
-                    &quota,
-                    rolling_usage.remove(&item.account.id),
-                    api_key_usage.remove(&item.account.id),
-                    lookback,
-                );
-                Ok(AccountDirectoryItem {
-                    schedule_duty: published.as_ref().and_then(|snapshot| {
-                        snapshot.account_schedule_duty(&id, now.into(), quota.daily_used_percent)
-                    }),
-                    model_cooldowns: item.model_cooldowns,
-                    platform_icon: item.platform_icon,
-                    protection_rules: item.protection_rules,
-                    capacity: crate::model::accounts::AccountCapacity {
-                        used_slots: in_flight
-                            .as_ref()
-                            .map(|counts| counts.get(&item.account.id).copied().unwrap_or(0)),
-                        ..super::peer_link::upstream::account_capacity(
-                            &item.account,
-                            item.capacity,
-                            &quota,
-                        )
-                    },
-                    capabilities,
-                    plan_type_display: providers.resolve_account_plan(
-                        item.account.provider_kind.as_str(),
-                        &mut item.account.plan_type,
-                        Some(&quota),
-                    ),
-                    usage,
-                    usage_period,
-                    account: item.account,
-                    projection: item.projection,
-                    quota,
-                })
-            })
-            .collect::<Result<Vec<_>, AdminError>>()?;
+        let mut items = Vec::with_capacity(page.items.len());
+        for (mut item, quota) in page.items.into_iter().zip(quotas) {
+            let id = ProviderAccountId::new(item.account.id.clone())
+                .map_err(|_| AdminError::invalid("服务商账号 ID 不合法"))?;
+            let provider = providers.require(&item.account.provider_kind).ok();
+            let lookback = provider
+                .as_deref()
+                .map(ProviderAdmin::account_usage_lookback)
+                .unwrap_or_default();
+            let usage = resolve_account_usage(
+                &quota,
+                rolling_usage.remove(&item.account.id),
+                api_key_usage.remove(&item.account.id),
+                lookback,
+            );
+            let schedule_duty = published.as_ref().and_then(|snapshot| {
+                snapshot.account_schedule_duty(&id, now.into(), quota.shift_usage)
+            });
+            item.capacity.used_slots = in_flight
+                .as_ref()
+                .map(|counts| counts.get(&item.account.id).copied().unwrap_or(0));
+            items.push(self.directory_item(
+                &id,
+                item,
+                provider.as_deref(),
+                quota,
+                usage,
+                schedule_duty,
+            ));
+        }
         Ok(AccountDirectoryPage {
             config_revision: page.config_revision,
             items,
@@ -799,18 +819,12 @@ impl AccountsService for DefaultAccountsService {
             "provider credential refresh",
         )
         .await?;
-        super::notify_account_facts_changed(
-            self.upstream_info.as_deref(),
+        self.publish_and_reload_account(
             provider.as_ref(),
-            AccountFactsChange::updated(std::slice::from_ref(&result.account_id)),
+            &result.account_id,
+            result.config_revision,
         )
-        .await;
-        publish_committed(self.snapshot.as_ref(), result.config_revision).await?;
-        let account = self.load_directory_item(&result.account_id, false).await?;
-        Ok(AccountRefreshResult {
-            config_revision: result.config_revision,
-            account,
-        })
+        .await
     }
 
     async fn recover(
@@ -847,18 +861,8 @@ impl AccountsService for DefaultAccountsService {
                 .map_err(|error| map_store_error(error, "enable provider account"))?
                 .config_revision
         };
-        super::notify_account_facts_changed(
-            self.upstream_info.as_deref(),
-            provider.as_ref(),
-            AccountFactsChange::updated(std::slice::from_ref(&account_id)),
-        )
-        .await;
-        publish_committed(self.snapshot.as_ref(), config_revision).await?;
-        let account = self.load_directory_item(&account_id, false).await?;
-        Ok(AccountRefreshResult {
-            config_revision,
-            account,
-        })
+        self.publish_and_reload_account(provider.as_ref(), &account_id, config_revision)
+            .await
     }
 
     async fn update(
@@ -883,13 +887,14 @@ impl AccountsService for DefaultAccountsService {
             )
             .await;
         }
-        super::notify_account_facts_changed(
+        publish_account_changes(
             self.upstream_info.as_deref(),
             provider.as_ref(),
+            self.snapshot.as_ref(),
+            result.config_revision,
             AccountFactsChange::updated(std::slice::from_ref(&account_id)),
         )
-        .await;
-        publish_committed(self.snapshot.as_ref(), result.config_revision).await?;
+        .await?;
         Ok(result)
     }
 
@@ -909,7 +914,7 @@ impl AccountsService for DefaultAccountsService {
         let mut providers = BTreeMap::<
             ProviderKind,
             (
-                std::sync::Arc<dyn crate::ports::provider::ProviderAdmin>,
+                Arc<dyn ProviderAdmin>,
                 Vec<ProviderAccountId>,
                 Vec<ProviderAccountId>,
             ),

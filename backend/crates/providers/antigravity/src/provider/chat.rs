@@ -14,7 +14,6 @@ use gateway_protocol::{
     genai::GENAI_PROTOCOL,
 };
 use serde_json::{Map, Value};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(super) fn prepare(
     operation: Operation,
@@ -43,18 +42,14 @@ pub(super) fn prepare(
             .and_then(|options| options.get("include_usage"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
-    let identity = ChatIdentity {
-        id: format!("chatcmpl-{}", context.request_id().as_str()),
-        created: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs(),
-        model: original
+    let identity = ChatIdentity::from_request(
+        context.request_id().as_str(),
+        context.request_started_at(),
+        original
             .get("model")
             .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-    };
+            .unwrap_or_default(),
+    );
     let mut body = genai::convert_request(original).map_err(|error| {
         ProviderError::invalid_request(error.safe_message())
             .with_request_details(error.code(), error.parameter())

@@ -514,7 +514,7 @@ async fn default_cyber_follows_the_oauth_models_catalog_on_both_transports() {
 #[tokio::test]
 async fn explicit_cyber_programs_are_preserved_on_both_transports() {
     let catalog = json!({"models":[{"slug":"gpt-5.4", "display_name":"target",
-        "available_access_programs":{"cyber":["standard"]}}]});
+        "available_access_programs":{"cyber":["standard","daybreak_blue","daybreak_red"]}}]});
     for programs in [
         Value::Null,
         json!({}),

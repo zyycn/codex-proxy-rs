@@ -107,6 +107,8 @@ async fn read_statistics(
 
 `EvaluatePricing` 将上游模型、Token 用量、服务档位及当前或指定价格交给对应 Provider 的单请求公式。每项独立返回 `estimated` 或 `not_estimable`，试算不会写入请求记录。
 
+在 `request` 中间件中调用 `EvaluatePricing` 时，若冻结计划没有挂载 `service` 中间件，试算本身不会阻止后续换号重试。要保留流式前导交付后的重试资格，计划只能挂载 `request` 中间件，并须直接透传未读取的响应正文。
+
 - OpenAI、xAI 的文本试算要求明确提供输入、输出、缓存读取和缓存写入 Token。图像输入、图像输出都必须是已知的 `"0"`，缺失或非零时无法按文本公式试算
 - Antigravity 按模型价带计算，要求已知输入和输出 Token。有图像价带时还需提供图像输出 Token。图文输入单价不同时，须提供图像输入 Token，缓存用量也须能按模态唯一拆分
 

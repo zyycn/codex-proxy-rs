@@ -190,7 +190,7 @@ impl MemoryAccountStore {
         let credential = provider_openai::credential::CodexCredentialCodec::encode_complete(
             provider_openai::credential::CodexCredentialData::ApiKey(
                 provider_openai::credential::ApiKeyCredentialData {
-                    schema_version: 1,
+                    schema_version: 2,
                     installation_id: uuid::Uuid::new_v4().to_string(),
                     base_url,
                     protocol,
@@ -1170,7 +1170,7 @@ impl ProviderLeasePort for TestLeaseCoordinator {
                                 recent_requests: 0,
                                 last_started_at: None,
                                 quota_reset_at: None,
-                                daily_used_percent: None,
+                                shift_usage: None,
                                 quota_reset_windows: None,
                                 quota_remaining_rank: None,
                                 cooldown: None,
