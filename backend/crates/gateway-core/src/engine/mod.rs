@@ -822,6 +822,15 @@ impl AttemptContext {
         self.request.request_id()
     }
 
+    /// 使用入口记录的请求时间，避免跨尝试重建响应身份时发生漂移
+    #[must_use]
+    pub fn request_started_at(&self) -> SystemTime {
+        self.request
+            .lease_metadata
+            .as_ref()
+            .map_or_else(SystemTime::now, |metadata| metadata.started_at)
+    }
+
     /// 返回隔离 Provider 会话与缓存身份的下游租户引用
     #[must_use]
     pub const fn client_api_key_ref(&self) -> &ClientApiKeyId {

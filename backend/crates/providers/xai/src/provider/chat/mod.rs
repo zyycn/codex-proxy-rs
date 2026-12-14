@@ -36,18 +36,14 @@ impl GrokBuildProvider {
         )
         .map_err(map_request_error)?;
         let original = generate.protocol_payload().body();
-        let identity = ChatIdentity {
-            id: format!("chatcmpl-{}", context.request_id().as_str()),
-            created: SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs(),
-            model: original
+        let identity = ChatIdentity::from_request(
+            context.request_id().as_str(),
+            context.request_started_at(),
+            original
                 .get("model")
                 .and_then(Value::as_str)
-                .unwrap_or(upstream_model.as_str())
-                .to_owned(),
-        };
+                .unwrap_or(upstream_model.as_str()),
+        );
         let translator = response::Translator::new(identity, original);
         let metadata =
             provider_call_metadata(&upstream_model, &selected, account_selection_wait_ms)?;

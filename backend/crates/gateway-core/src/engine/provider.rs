@@ -246,6 +246,12 @@ pub trait NativeResponseTranslator: Send + 'static {
         &mut self,
         event: &crate::event::ProtocolWireEvent,
     ) -> Result<Vec<crate::event::ProtocolWireEvent>, ProviderError>;
+
+    /// 仅在原事件可重放且一对一转换时调用，目标协议须明确确认仍是可替换前导
+    fn preserves_replayable_prelude(&self, _translated: &crate::event::ProtocolWireEvent) -> bool {
+        false
+    }
+
     /// 上游以 EOF 而非原生终态帧结束时，在终结事实交付前刷新协议终态
     fn finish(&mut self) -> Result<Vec<crate::event::ProtocolWireEvent>, ProviderError> {
         Ok(Vec::new())
@@ -521,6 +527,10 @@ impl ProviderStream {
                 .into_iter()
                 .collect());
         };
+        let replayable = event.is_replayable_prelude()
+            && !terminal
+            && translated.is_empty()
+            && translator.preserves_replayable_prelude(&last);
         // 一对多时把 canonical/observation/session 信封放到最后一个 wire；这样
         // `Completed` 不会在同一源事件的前置输出交付前提前终结 Coordinator
         let mut events = translated
@@ -534,6 +544,9 @@ impl ProviderStream {
             })
             .collect::<Vec<_>>();
         event.replace_wire(Some(last));
+        if replayable {
+            event = event.with_replayable_prelude();
+        }
         events.push(event);
         Ok(events)
     }
