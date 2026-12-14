@@ -15,7 +15,7 @@ description: 草拟、创建、补充或回复 GitHub Issue，包括缺陷、功
 
 ## 按动作读取与核实
 
-- 新建 Issue 时，读取本仓库的[提交 Issue](../../../CONTRIBUTING.md#提交-issue)及本次匹配的一张表单：[接口问题](../../../.github/ISSUE_TEMPLATE/api-bug-report.yml)、[常规问题](../../../.github/ISSUE_TEMPLATE/general-bug-report.yml)或[功能建议](../../../.github/ISSUE_TEMPLATE/feature-request.yml)；协作规则提案可用普通 Issue
+- 草拟或新建时，按[提交 Issue](../../../CONTRIBUTING.md#提交-issue)只读匹配的表单。协作规则提案可用普通 Issue
 - 补充或回复时先读原帖和讨论，按 [GitHub 回复口吻](../../../CONTRIBUTING.md#github-回复口吻)决定答复内容和是否追问
 - 其他仓库读取它自己的相关规则与实际模板，长文档先定位标题再截取，不预读全部模板或 CONTRIBUTING
 - 新建或判断重复时查找同场景的 open/closed Issues 和相关 PR，按实际场景核对。已有相同反馈且无新证据时返回原链接，用户仍要求新建则按其要求处理。答复修复状态时核对发布记录，区分已合入和已发布
@@ -34,19 +34,11 @@ YAML 表单按 `attributes.label` 和字段顺序组织正文，手工核对必�
 
 labels 和 assignees 仅按模板或用户要求设置，并确认实际存在
 
-Issue 可记录复现、排查和变更经过；涉及常规文档修改时执行[文档检查](../cpr-dev-guide/references/documentation.md)
-
 ## 发布与收尾
 
 日志和附件只含定位所需的脱敏片段，不公开凭据、完整配置或请求转储，不擅自修改代理、TUN、证书环境取证。附件须获授权且可访问，本机路径不算附件
 
-使用可用连接器或 `gh`，不为提交反馈安装工具、修改仓库配置或启用服务
-
-多行正文通过结构化字段或 UTF-8 文件传递，以下变量须先从已确认的目标与正文赋值：
-
-```bash
-gh issue create --repo "$issue_repo" --title "$issue_title" --body-file "$issue_body_file"
-```
+使用可用连接器或 `gh`，不为反馈安装工具、修改仓库配置或启用服务。使用 `gh` 时显式指定 `--repo`，多行正文通过结构化字段或 UTF-8 文件配合 `--body-file` 传递
 
 发布前核对目标和脱敏内容，新建时确认必填项，更新时保留无关原文；不擅自评论、重开或关闭重复 Issue
 

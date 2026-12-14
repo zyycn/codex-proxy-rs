@@ -41,44 +41,10 @@
 
 ## 构建与打包
 
-先运行目标工程已有的测试和构建入口。Rust 检查示意如下，路径、工具链和 target 按实际工程替换：
-
-```bash
-cargo fmt --manifest-path /path/to/plugin/Cargo.toml -- --check
-cargo clippy --manifest-path /path/to/plugin/Cargo.toml --all-targets --all-features --locked -- -D warnings
-cargo test --manifest-path /path/to/plugin/Cargo.toml --locked
-cargo build --manifest-path /path/to/plugin/Cargo.toml --release --locked --target x86_64-unknown-linux-gnu
-```
-
-新工程尚无锁文件时先生成并检查锁文件；不要把缺少锁文件的 `--locked` 失败当作源码问题。
-有页面时另跑该前端项目的检查与生产构建，确认产物路径、资源清单和 MIME 类型相符；无页面的插件无需 Node 项目。
-
-先检查实际调用的 `cpr-plugin` 路径与构建来源。已有工具只有在支持目标作者清单时才复用；
-遇到派生字段被要求手写或支持能力不符时，对照目标 SDK 和 CLI 合同，不通过改写清单迁就过期工具。
-需要从目标宿主源码构建工具时，在主仓根目录运行以下命令，把 `--help` 换成实际参数即可，不必全局安装：
-
-```bash
-cargo +1.99.1 run --manifest-path backend/Cargo.toml -p codex-proxy-plugin-cli --locked -- package --help
-```
-
-直接打包的示意命令：
-
-```bash
-cpr-plugin package \
-  --manifest /path/to/plugin/plugin.json \
-  --binary /path/to/plugin/target/x86_64-unknown-linux-gnu/release/plugin \
-  --target x86_64-unknown-linux-gnu \
-  --resource-map web=frontend/dist \
-  --output-dir /path/to/plugin/dist
-```
-
-没有 `web` 资源时去掉 `--resource-map`。映射源相对于作者清单目录，而非命令执行目录；资源必须留在插件工程内。
-目标平台指运行宿主的服务器／容器，不是访问管理端的浏览器所在电脑；平台与二进制必须匹配，不能只改 target 参数伪装交叉编译。支持平台以 [CLI 文档](../../../../backend/apps/plugin-cli/README.md)及实际 `--help` 为准。
-
-输出为 `.tar.gz` 与 `.sha256`，不是源码 zip、npm 包或页面目录。归档根目录应有生成后的 `plugin.json`、可执行文件和声明资源。
-安装时以本次输出的包摘要为准，核对包内版本、平台、能力和 `engines` 与实际运行宿主匹配；
-源码已更新不代表 `dist` 中旧包已重建。版本要求未满足时使用兼容宿主或确有依据的兼容声明，不跳过宿主检查。
-本地同版本反复试验与对外发布区分处理；发布新内容使用明确的新版本，不覆盖已发布版本。
+- 从源码构建时，按目标工程的工具链执行格式、静态检查、测试和目标平台构建。先核对锁文件，新工程尚无锁文件时先生成并检查。有页面时另做前端检查与生产构建，确认资源清单、产物路径和 MIME 类型
+- 核对 `cpr-plugin` 路径与构建来源。已有 CLI 不支持目标清单时，按 [CLI 开发入口](../../../../backend/apps/plugin-cli/README.md#开发)从目标宿主源码运行，不改写清单迁就过期工具
+- 按 [CLI 打包与资源映射](../../../../backend/apps/plugin-cli/README.md#打包)和实际 `--help` 核对参数、平台和包内路径。目标平台取运行宿主的服务器或容器，核实二进制实际架构。资源映射源相对于作者清单目录
+- 按[产物与验证](../../../../backend/apps/plugin-cli/README.md#产物与验证)检查归档和摘要，核对本次输出的版本、平台、能力和 `engines`，避免误用旧包。版本不匹配时核实兼容范围，不跳过宿主检查。对外发布新内容使用新版本
 
 ## 发布与安装来源
 
@@ -111,6 +77,3 @@ cpr-plugin package \
 真实请求按用户选择的客户端、模型和测试预算执行；没有这些能力或授权时列为缺口，不模拟成功。
 外部示例测试若依赖未提供的仓库或制品，应记录为未执行；当前示例可用于实际能力联调，但不能把被忽略的测试计为通过。
 临时账号、Key 或配置只在明确的测试范围内创建，记录并清理自己创建的对象，不输出密钥、原始请求或插件 secret。
-
-交付简述：源码与产物位置、兼容范围、所需能力与绑定、执行过的命令及结果、尚未验证的场景
-只有确实生成了产物才报告“已打包”，只有目标环境业务验证成功才报告“已生效”；提交、推送与发布按用户授权另行执行。
