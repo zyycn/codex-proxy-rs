@@ -259,6 +259,34 @@ fn icon_content_must_fully_decode_match_its_type_and_fit_dimensions() {
     );
 }
 
+#[tokio::test]
+async fn package_inspection_checks_the_schema_without_requiring_an_empty_configuration() {
+    let worker = b"worker";
+    let package = ValidatedPackage::read(
+        crate::support::package(worker),
+        None,
+        PackageLimits::default(),
+    )
+    .unwrap();
+    let inspector = PackageInspector::new(PackageLimits::default(), "1.0.0".parse().unwrap());
+    let mut manifest = serde_json::to_value(package.manifest()).unwrap();
+    for (schema, valid) in [
+        (serde_json::json!({"type":"object","minProperties":1}), true),
+        (serde_json::json!({"type":"not-a-type"}), false),
+        (
+            serde_json::json!({"$ref":"https://example.invalid/config.json"}),
+            false,
+        ),
+    ] {
+        manifest["configurationSchema"] = schema;
+        let archive = crate::support::archive(BTreeMap::from([
+            ("plugin.json".into(), serde_json::to_vec(&manifest).unwrap()),
+            ("bin/worker".into(), worker.to_vec()),
+        ]));
+        assert_eq!(inspector.inspect(archive, None).await.is_ok(), valid);
+    }
+}
+
 #[test]
 fn manifest_rejects_unknown_fields_and_duplicate_declarations_before_map_overwrite() {
     let worker = b"worker";
