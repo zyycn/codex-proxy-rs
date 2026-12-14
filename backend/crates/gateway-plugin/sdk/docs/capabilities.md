@@ -603,6 +603,7 @@ let plugin = PluginBuilder::from_json(include_bytes!("../plugin.json"))?
 
 有效目录、路由和目标能力随同一个不可变快照发布，`/v1/models`、详情、原生目录和 `host.models.list` 共用该事实及现有 Key／账号模型范围。
 目标存在时，别名复用目标的可公开对象；禁用后新请求不再使用该别名，在途请求持有旧代次。
+已启用的目录实例恢复失败时，宿主暂时隐藏并拒绝本进程上次发布时归属该实例的模型名和别名，直到实例恢复或停用。
 别名仅表达直接映射，动态选择可组合 `model_router`；实际路由仍须通过宿主的权限和能力校验，不提供多目标虚拟模型注册合同
 
 `models` 的每条 `AdaptedModel { id, adapter_id, features, max_output_tokens, presentation }`
