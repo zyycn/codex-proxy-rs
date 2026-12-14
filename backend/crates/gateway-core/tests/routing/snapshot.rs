@@ -1140,6 +1140,59 @@ fn compile_aliases(
 }
 
 #[test]
+fn failed_alias_cannot_fall_through_to_static_mapping_or_block_unrelated_models() {
+    use gateway_core::{runtime::RuntimeSnapshotHandle, validation::RoutingError};
+    struct Failed;
+    impl ExtensionSetLease for Failed {
+        fn is_ready(&self) -> bool {
+            true
+        }
+        fn failed_owners(&self) -> std::collections::BTreeSet<&str> {
+            ["test-plugin"].into()
+        }
+    }
+    let configured = PublicModelId::new("configured").unwrap();
+    let native = PublicModelId::new("upstream-model").unwrap();
+    let initial = compile_aliases(vec![alias("configured", "other-target")]).unwrap();
+    let snapshots = RuntimeSnapshotHandle::new(initial);
+    let base = compile_aliases(vec![]).unwrap();
+    snapshots.publish(
+        base.clone()
+            .with_extensions(Some(ExtensionSetReference::new(
+                ExtensionSetId::new("failed".into()).unwrap(),
+                Arc::new(Failed),
+            ))),
+    );
+    let current = snapshots.acquire().unwrap();
+    let plan = |model| {
+        current.plan(
+            model,
+            &super::operation(),
+            current.all_account_scope(),
+            &Default::default(),
+        )
+    };
+    assert!(matches!(
+        plan(&configured),
+        Err(RoutingError::NoCapableProvider { .. })
+    ));
+    assert!(plan(&native).is_ok());
+    snapshots.publish(base);
+    let recovered = snapshots.acquire().unwrap();
+    assert!(
+        recovered
+            .plan(
+                &configured,
+                &super::operation(),
+                recovered.all_account_scope(),
+                &Default::default()
+            )
+            .is_ok()
+    );
+    assert!(plan(&configured).is_err());
+}
+
+#[test]
 fn contributed_alias_uses_the_same_target_for_listing_profiles_and_routing() {
     let mut shadowed = alias("plugin-model", "unrelated-model");
     shadowed.provider = ProviderKind::new("other").unwrap();

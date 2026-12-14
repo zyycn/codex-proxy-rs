@@ -321,7 +321,6 @@
       "modelConcurrencyLimit": "模型請求已達併發上限",
       "duplicateModelRequest": "模型請求序號重複",
       "modelTimeout": "模型請求超過 10 分鐘",
-      "unsupportedModelContentType": "模型接口返回了不受支持的內容類型",
       "modelRequestFailed": "模型請求失敗",
       "invalidPullId": "模型響應拉取序號無效",
       "concurrentPull": "模型響應拉取發生重入",

@@ -149,6 +149,10 @@ impl ExecutionSession for DefaultExecutionSession {
         self.core.response_status_code()
     }
 
+    fn disable_prelude_replay(&mut self) {
+        self.core.disable_prelude_replay();
+    }
+
     fn discard_pending_delivery(&mut self) -> Result<(), EngineError> {
         self.core.discard_pending_delivery()
     }

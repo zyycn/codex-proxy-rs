@@ -93,6 +93,10 @@ impl ExtensionSetLease for PreparedSet {
         &self.models
     }
 
+    fn failed_owners(&self) -> std::collections::BTreeSet<&str> {
+        self.failures.keys().map(String::as_str).collect()
+    }
+
     fn can_serve(&self) -> bool {
         // 发布的是可用能力和故障绑定组成的完整计划；单个进程退出不能使原生转发失效
         !self.shutting_down.is_cancelled()

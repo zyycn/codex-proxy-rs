@@ -115,6 +115,7 @@ Core 仍复核续接归属、外部副作用、交付与重试预算；这不保
 `UpstreamAdapterEvent.observation` 接收 `ResponseObservation` 原始观测：HTTP 版本、状态、请求 ID、回显模型、
 服务档位、字节响应头、Provider JSON 元数据及 `ResponseTimings`。`transport` 与注册传输类型一致；
 已提供字段覆盖同次执行的旧值，缺失字段或空 headers 保留已有观测，允许独立的观测事件及失败事件携带观测。
+`provider_metadata` 应为不超过 32 KiB 的 JSON 对象文本。格式无效或过大时，宿主忽略该字段并保留上次有效值，继续处理同一事件中的响应和用量。
 `ExecutionEvent.host` 是宿主结果的只读快照，不能用于回写费用、发送状态或续接
 
 `first_*_ms` 相对 Core 请求计时起点，包含本次请求的排队和重试等待。

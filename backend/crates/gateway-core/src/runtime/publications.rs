@@ -52,8 +52,15 @@ impl RuntimeSnapshotHandle {
         }
     }
 
-    pub fn publish(&self, snapshot: RuntimeSnapshot) {
-        *write_unpoisoned(&self.current) = Some(Arc::new(snapshot));
+    pub fn publish(&self, mut snapshot: RuntimeSnapshot) {
+        let mut current = write_unpoisoned(&self.current);
+        if let Some(previous) = current.as_deref() {
+            snapshot.isolate_failed_catalogs(previous);
+        }
+        let previous = current.replace(Arc::new(snapshot));
+        drop(current);
+        // 释放最后一个代次引用可能启动资源回收，不能占用快照写锁
+        drop(previous);
         self.notify_publication();
     }
 

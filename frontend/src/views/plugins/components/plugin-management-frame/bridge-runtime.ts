@@ -178,14 +178,20 @@ export default function installPluginBridge(initial: PluginBridgeInitial) {
     const form = submitter.form
     if (!form)
       return
-    event.preventDefault()
-    queueMicrotask(() => {
-      if (!form.isConnected || !submitter.isConnected)
+    // 等插件已有的点击监听器先处理。沙箱禁止原生提交，只派发页内事件
+    const submit = (click: MouseEvent) => {
+      if (click !== event || click.defaultPrevented)
+        return
+      click.preventDefault()
+      if (!form.isConnected || submitter.form !== form || submitter.disabled)
         return
       if (!form.noValidate && !submitter.formNoValidate && !form.reportValidity())
         return
       form.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true, submitter }))
-    })
+    }
+    window.addEventListener('click', submit)
+    // 即使插件中途停止冒泡，也要清理本次监听器
+    setTimeout(() => window.removeEventListener('click', submit))
   })
 
   window.addEventListener('message', (event) => {

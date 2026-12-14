@@ -1387,6 +1387,7 @@ async fn version_plan_keeps_explicit_values_adds_defaults_and_remaps_bindings_wi
             "type":"object", "default":{"fromRoot":42}, "properties": {
                 "label":{"type":"string","default":"default"},
                 "nested":{"type":"object","properties":{"added":{"default":true},"kept":{"default":100}}},
+                "proxy":{"type":"object","required":["url"],"properties":{"timeout":{"default":30}}},
                 "token":{"type":"string","default":"never-copy-secret"}
             }
         });

@@ -328,7 +328,7 @@ where
             observation: ResponseObservation::new(timing_started_at),
             request_observation,
             costs: AttemptCosts::default(),
-            delivery: DeliveryState::new(trace.clone()),
+            delivery: DeliveryState::new(trace.clone(), middleware.as_ref()),
             trace,
             deadline,
             deadline_timer: deadline.wait().fuse(),
@@ -568,6 +568,7 @@ pub struct ResponseExecutionSession<S: ?Sized> {
 struct DeliveryState {
     transport: super::execution::ResponseCommit,
     progress: DeliveryProgress,
+    allow_prelude: bool,
     client_status_code: Option<u16>,
 }
 
@@ -580,9 +581,14 @@ enum DeliveryProgress {
 }
 
 impl DeliveryState {
-    fn new(trace: TraceContext) -> Self {
+    fn new(
+        trace: TraceContext,
+        middleware: Option<&super::middleware::FrozenMiddlewarePlan>,
+    ) -> Self {
         Self {
             transport: super::execution::ResponseCommit::new(trace),
+            allow_prelude: middleware
+                .is_none_or(super::middleware::FrozenMiddlewarePlan::allows_replayable_prelude),
             progress: DeliveryProgress::Ready,
             client_status_code: None,
         }
@@ -695,7 +701,7 @@ where
         loop {
             match self.pull().await? {
                 PullOutcome::Events(events) => {
-                    let replayable = self.middleware.is_none()
+                    let replayable = self.delivery.allow_prelude
                         && events.iter().all(ProviderEvent::is_replayable_prelude);
                     let requirement = self.delivery.stage(replayable);
                     return CoordinatedEvent::try_batch(events, requirement).map(Some);
@@ -762,6 +768,14 @@ where
                     return Ok(events);
                 }
             }
+        }
+    }
+
+    pub(super) fn disable_prelude_replay(&mut self) {
+        // 协议层可能已经预读首批事件，插件接管后该批及后续批次都不再可替换
+        self.delivery.allow_prelude = false;
+        if let DeliveryProgress::Pending { replayable } = &mut self.delivery.progress {
+            *replayable = false;
         }
     }
 

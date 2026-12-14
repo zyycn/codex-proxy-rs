@@ -411,6 +411,9 @@ impl fmt::Debug for MiddlewareFrameEnvelope {
 pub trait MiddlewareBody: Send {
     fn next_frame(&mut self) -> BoxFuture<'_, Result<Option<MiddlewareFrame>, MiddlewareError>>;
 
+    /// 插件首次读取来源正文时通知持有执行会话的流，直接透传不触发
+    fn disable_prelude_replay(&mut self) {}
+
     /// 在最外层输出准备完成后提交原有 Core delivery barrier
     /// 中间件实现只能向内委托
     fn commit_downstream(

@@ -18,6 +18,16 @@ use gateway_admin::{
 
 use super::{PackageError, PackageLimits, ValidatedPackage};
 
+pub(crate) fn configuration_validator(
+    schema: &serde_json::Value,
+) -> Result<jsonschema::Validator, AdminError> {
+    jsonschema::options()
+        .offline()
+        .with_pattern_options(jsonschema::PatternOptions::fancy_regex().backtrack_limit(20_000))
+        .build(schema)
+        .map_err(|_| AdminError::invalid("插件配置 schema 无效或引用外部资源"))
+}
+
 pub struct PackageInspector {
     limits: PackageLimits,
     host_version: semver::Version,
@@ -52,6 +62,8 @@ impl PackageInspector {
             let target = manifest
                 .package_for_platform(std::env::consts::OS, std::env::consts::ARCH)
                 .map_err(|_| AdminError::invalid("插件不支持当前运行平台"))?;
+            // 只校验声明本身，实例配置在实际创建或切换时验证
+            configuration_validator(&manifest.configuration_schema)?;
             let metadata = PluginArtifactMetadata {
                 plugin_id: manifest
                     .plugin_id()

@@ -731,7 +731,7 @@ async fn adapter_preserves_observation_updates_and_measures_only_real_output() {
             "timings":{"upstream_response_ms":1000,"upstream_api_overhead_ms":1.25,"upstream_engine_ms":998.75}}},
         {"event":{"facts":[{"type":"usage","usage":{"input_tokens":7,"output_tokens":2}},
             {"type":"completed","id":"response-one","model":"native-model","reason":"stop"}]},
-         "observation":{"transport":"http_sse","timings":{"first_token_ms":41}}}
+         "observation":{"transport":"http_sse","provider_metadata":"not-json","timings":{"first_token_ms":41}}}
     ]);
     let (cache, _, runtime) = setup(config).await;
     let generation = ExtensionPreparationPort::prepare(&runtime, ConfigRevision::new(1).unwrap())

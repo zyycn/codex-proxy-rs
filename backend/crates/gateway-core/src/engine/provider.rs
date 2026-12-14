@@ -600,6 +600,7 @@ const MAX_ATTEMPT_HEADER_TOTAL_BYTES: usize = 64 * 1024;
 
 fn provider_middleware_next(
     operation: Operation,
+    original_body: Bytes,
     transport: ClientTransport,
     terminal: ProviderMiddlewareTerminal,
     prepared: oneshot::Sender<ProviderCallMetadata>,
@@ -614,9 +615,15 @@ fn provider_middleware_next(
             }
             let (protocol, headers, body) = request.into_parts();
             validate_attempt_headers(&headers)?;
-            let operation = operation
-                .replace_middleware_wire(protocol, body)
-                .map_err(|_| MiddlewareError::InvalidState)?;
+            // 只改请求头时沿用原操作，避免重新解析正文和扫描能力
+            let operation = if protocol == fallback_protocol && body == original_body {
+                operation
+            } else {
+                operation
+                    .replace_middleware_wire(protocol, body)
+                    .map_err(|_| MiddlewareError::InvalidState)?
+            };
+            drop(original_body);
             let stream = terminal(operation, headers)
                 .await
                 .map_err(MiddlewareError::Provider)?;
@@ -853,16 +860,13 @@ pub async fn execute_attempt_middleware(
     transport: ClientTransport,
     terminal: ProviderMiddlewareTerminal,
 ) -> Result<ProviderStream, ProviderError> {
-    let Some(plan) = plan else {
+    let Some(plan) = plan.filter(|plan| plan.matches_request(&context)) else {
         return terminal(operation, Vec::new()).await;
     };
-    let request = MiddlewareRequest::new(
-        operation.protocol(),
-        Vec::<MiddlewareHeader>::new(),
-        operation
-            .middleware_body()
-            .map_err(|_| middleware_protocol_error(UpstreamSendState::NotSent))?,
-    );
+    let body = operation
+        .middleware_body()
+        .map_err(|_| middleware_protocol_error(UpstreamSendState::NotSent))?;
+    let request = MiddlewareRequest::new(operation.protocol(), Vec::new(), body.clone());
     let (prepared, metadata) = oneshot::channel();
     let (activate, activation) = oneshot::channel();
     let observation = Arc::new(Mutex::new(MiddlewareSendObservation {
@@ -874,6 +878,7 @@ pub async fn execute_attempt_middleware(
         request,
         provider_middleware_next(
             operation,
+            body,
             transport,
             terminal,
             prepared,

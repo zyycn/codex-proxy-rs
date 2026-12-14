@@ -33,16 +33,8 @@ impl ConfigurationSchemas {
         {
             return Ok(validator);
         }
-        // 编译不占缓存锁；schema 只能引用同一 JSON 文档，不读取网络或文件
-        let validator = Arc::new(
-            jsonschema::options()
-                .offline()
-                .with_pattern_options(
-                    jsonschema::PatternOptions::fancy_regex().backtrack_limit(20_000),
-                )
-                .build(schema)
-                .map_err(|_| AdminError::invalid("插件配置 schema 无效或引用外部资源"))?,
-        );
+        // 编译不占缓存锁，沿用安装时的离线校验规则
+        let validator = Arc::new(crate::package::configuration_validator(schema)?);
         let mut validators = self
             .validators
             .lock()

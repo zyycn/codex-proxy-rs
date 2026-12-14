@@ -684,6 +684,7 @@ pub struct RuntimeSnapshot {
     settings: Arc<CompiledSettings>,
     privacy_compiler: Option<Arc<dyn crate::settings::privacy::PrivacyPolicyCompiler>>,
     extensions: Option<crate::routing::extensions::ExtensionSetReference>,
+    unavailable_models: Arc<BTreeMap<PublicModelId, BTreeSet<String>>>,
     revision: ConfigRevision,
     providers: Arc<BTreeSet<ProviderKind>>,
     provider_models: Arc<BTreeMap<ProviderKind, BTreeMap<UpstreamModelId, ModelCapabilities>>>,
@@ -736,7 +737,46 @@ impl RuntimeSnapshot {
         extensions: Option<crate::routing::extensions::ExtensionSetReference>,
     ) -> Self {
         self.extensions = extensions;
+        self.unavailable_models = Arc::default();
         self
+    }
+
+    /// 只沿用已发布的名称归属，不能沿用旧目标、账号或权限，也不能被排空中的旧代次影响
+    pub(crate) fn isolate_failed_catalogs(&mut self, previous: &Self) {
+        let (Some(next), Some(last)) = (&self.extensions, &previous.extensions) else {
+            return;
+        };
+        if next.id() == last.id() {
+            self.unavailable_models = Arc::clone(&previous.unavailable_models);
+            return;
+        }
+        let failed = next.failed_owners();
+        if failed.is_empty() {
+            return;
+        }
+        let mut unavailable = BTreeMap::<PublicModelId, BTreeSet<String>>::new();
+        let mut reserve = |id: &PublicModelId, owner: &str| {
+            if failed.contains(owner) {
+                unavailable
+                    .entry(id.clone())
+                    .or_default()
+                    .insert(owner.to_owned());
+            }
+        };
+        for (id, owners) in previous.unavailable_models.iter() {
+            for owner in owners {
+                reserve(id, owner);
+            }
+        }
+        for alias in last.effective_model_aliases() {
+            if !previous.unavailable_models.contains_key(&alias.id) {
+                reserve(&alias.id, &alias.owner);
+            }
+        }
+        for model in last.models() {
+            reserve(&model.id, &model.owner);
+        }
+        self.unavailable_models = Arc::new(unavailable);
     }
 
     #[must_use]
@@ -753,6 +793,9 @@ impl RuntimeSnapshot {
         model: &super::ContributedModel,
         scope: &FrozenAccountScope,
     ) -> bool {
+        if self.unavailable_models.contains_key(&model.id) {
+            return false;
+        }
         let target = self.mapped_model(model.id.as_str());
         Self::authorized_source_accounts(&model.provider, &target, &model.accounts, scope)
             .next()
@@ -876,6 +919,7 @@ impl RuntimeSnapshot {
         Ok(Self {
             settings: Arc::new(settings),
             privacy_compiler,
+            unavailable_models: Arc::default(),
             extensions: None,
             revision,
             providers: Arc::new(provider_set),
@@ -985,6 +1029,9 @@ impl RuntimeSnapshot {
                     models.remove(&alias.id);
                 }
             }
+        }
+        if !self.unavailable_models.is_empty() {
+            models.retain(|model| !self.unavailable_models.contains_key(model));
         }
         models.into_iter().collect()
     }
@@ -1280,7 +1327,8 @@ impl RuntimeSnapshot {
         public_model: &PublicModelId,
         provider: &ProviderKind,
     ) -> bool {
-        if !self.providers.contains(provider) {
+        if !self.providers.contains(provider) || self.unavailable_models.contains_key(public_model)
+        {
             return false;
         }
         if self
@@ -1380,6 +1428,9 @@ impl RuntimeSnapshot {
         public_model: &PublicModelId,
         scope: &FrozenAccountScope,
     ) -> bool {
+        if self.unavailable_models.contains_key(public_model) {
+            return false;
+        }
         self.native_catalog_model_allowed_for_scope(provider, public_model, scope)
             || self.contributed_models().iter().any(|model| {
                 &model.provider == provider
@@ -1645,6 +1696,11 @@ impl RuntimeSnapshot {
         }
 
         let requested_model = public_model.as_str();
+        if self.unavailable_models.contains_key(public_model) {
+            return Err(RoutingError::NoCapableProvider {
+                model: requested_model.to_owned(),
+            });
+        }
         let explicitly_mapped = self
             .settings
             .values

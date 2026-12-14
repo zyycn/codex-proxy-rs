@@ -119,6 +119,9 @@ pub struct HttpClient {
 }
 
 impl HttpClient {
+    /// 单次受管连接允许的最长等待时间
+    pub const MAX_TIMEOUT: Duration = Duration::from_secs(120);
+
     pub fn new() -> Result<Self, HttpError> {
         Self::with_root_certificates(vec![])
     }
@@ -199,7 +202,7 @@ impl HttpClient {
         if request.body.len() > request.maximum_body_bytes
             || request.headers.len() > 128
             || timeout.is_zero()
-            || timeout > Duration::from_secs(120)
+            || timeout > Self::MAX_TIMEOUT
             || scope.is_some_and(|scope| {
                 scope.is_empty() || scope.len() > 256 || scope.chars().any(char::is_control)
             })

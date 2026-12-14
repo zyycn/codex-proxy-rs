@@ -23,6 +23,7 @@ interface ModelRequest {
 export function createPluginModelStreams(options: {
   target: PluginManagementView['target']
   requestIds: ReadonlySet<number>
+  handleStale: (error: unknown) => boolean
   post: (source: Window, type: PluginModelMessageType, id: number, payload?: unknown, error?: string, transfer?: Transferable[]) => void
 }) {
   const requests = new Map<number, ModelRequest>()
@@ -52,15 +53,6 @@ export function createPluginModelStreams(options: {
     if (!isRecord(parsed))
       throw new Error(t('plugins.frame.modelObjectRequired'))
     return { clientKeyId, body }
-  }
-
-  function supportedModelResponse(response: Response) {
-    if (!response.body)
-      return true
-    const contentType = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase()
-    return contentType === 'application/json'
-      || contentType === 'text/event-stream'
-      || Boolean(contentType?.endsWith('+json'))
   }
 
   function detachModelRequest(request: ModelRequest) {
@@ -159,8 +151,6 @@ export function createPluginModelStreams(options: {
       )
       if (requests.get(request.id) !== request)
         return
-      if (!supportedModelResponse(response))
-        throw new Error(t('plugins.frame.unsupportedModelContentType'))
 
       const hasBody = response.body !== null
       if (response.body)
@@ -181,7 +171,7 @@ export function createPluginModelStreams(options: {
       armModelIdleTimeout(request)
     }
     catch (error) {
-      if (requests.get(request.id) === request)
+      if (requests.get(request.id) === request && !options.handleStale(error))
         terminateModelRequest(request, errorMessage(error, t('plugins.frame.modelRequestFailed')))
     }
   }
