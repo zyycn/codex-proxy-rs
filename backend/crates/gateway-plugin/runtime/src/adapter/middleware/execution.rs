@@ -21,6 +21,12 @@ type Invoke<Context, Input, Output, Error> = fn(
 ) -> BoxFuture<'static, Result<Output, Error>>;
 
 impl PluginMiddlewarePlan {
+    fn has_matching_entry(&self, mount: MiddlewareMount, context: &MiddlewareContext) -> bool {
+        self.middleware
+            .get(&mount)
+            .is_some_and(|entries| entries.iter().any(|entry| matches_context(entry, context)))
+    }
+
     fn chain<Context, Input, Output, Error>(
         &self,
         mount: MiddlewareMount,
@@ -81,10 +87,12 @@ impl MiddlewarePlan for PluginMiddlewarePlan {
         self.middleware.len() == 1 && self.middleware.contains_key(&MiddlewareMount::Request)
     }
 
+    fn matches_request(&self, context: &MiddlewareContext) -> bool {
+        self.has_matching_entry(context.mount(), context)
+    }
+
     fn has_outbound(&self, context: &MiddlewareContext) -> bool {
-        self.middleware
-            .get(&MiddlewareMount::Outbound)
-            .is_some_and(|entries| entries.iter().any(|entry| matches_context(entry, context)))
+        self.has_matching_entry(MiddlewareMount::Outbound, context)
     }
 
     fn handle_outbound(

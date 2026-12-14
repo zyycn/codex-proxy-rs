@@ -235,7 +235,7 @@ async fn handle(
     });
     let request_id = context.request_id.clone();
     let call_id = context.call_id.clone();
-    let result = match plan {
+    let result = match plan.filter(FrozenMiddlewarePlan::has_http) {
         Some(plan) => plan.handle_http(context, request, next).await,
         None => next.run(request).await,
     };

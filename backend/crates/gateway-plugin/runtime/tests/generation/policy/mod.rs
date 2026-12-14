@@ -2034,9 +2034,12 @@ async fn a_failed_middleware_preserves_scope_and_the_configured_failure_policy()
             .middleware(&generation)
             .unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
+        let context = middleware_context(ClientTransport::HttpJson);
+        assert_eq!(plan.matches_request(&context), model == "public-a");
+        assert!(!plan.matches_request(&attempt_middleware_context(Arc::default())));
         let response = plan
             .handle(
-                middleware_context(ClientTransport::HttpJson),
+                context,
                 MiddlewareRequest::new(
                     "openai",
                     middleware_headers(),

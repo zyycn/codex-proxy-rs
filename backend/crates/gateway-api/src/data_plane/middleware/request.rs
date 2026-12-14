@@ -127,6 +127,7 @@ pub(crate) async fn invoke_request(
         },
         prepared.extension_scope(),
     );
+    let plan = plan.filter(|plan| plan.matches_request(&context));
     let mut request = MiddlewareRequest::new(input.protocol, input.headers, input.body);
     if plan.is_some() {
         request = request.with_settings(prepared.request_settings());

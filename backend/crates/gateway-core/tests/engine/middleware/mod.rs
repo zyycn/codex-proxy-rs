@@ -643,9 +643,20 @@ fn attempt_sse_encoding_keeps_opaque_metadata_from_creating_extra_frames() {
 fn attempt_middleware_preserves_multi_value_and_authentication_headers() {
     futures::executor::block_on(async {
         let allowed_calls = Arc::new(AtomicUsize::new(0));
+        let original = operation();
+        let expected = original.clone();
         let allowed_terminal: ProviderMiddlewareTerminal = {
             let allowed_calls = Arc::clone(&allowed_calls);
-            Box::new(move |_operation, headers| {
+            Box::new(move |operation, headers| {
+                let (Operation::Generate(actual), Operation::Generate(expected)) =
+                    (operation, expected)
+                else {
+                    panic!("expected generation request")
+                };
+                assert!(std::ptr::eq(
+                    actual.protocol_payload(),
+                    expected.protocol_payload()
+                ));
                 allowed_calls.fetch_add(1, Ordering::SeqCst);
                 Box::pin(async move {
                     assert_eq!(headers.len(), 2);
@@ -671,7 +682,7 @@ fn attempt_middleware_preserves_multi_value_and_authentication_headers() {
         execute_attempt_middleware(
             Some(&allowed),
             context(),
-            operation(),
+            original,
             ClientTransport::HttpJson,
             allowed_terminal,
         )
