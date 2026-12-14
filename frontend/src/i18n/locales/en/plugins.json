@@ -321,7 +321,6 @@
       "modelConcurrencyLimit": "Model request concurrency limit reached",
       "duplicateModelRequest": "Duplicate model request ID",
       "modelTimeout": "Model request exceeded 10 minutes",
-      "unsupportedModelContentType": "Model endpoint returned an unsupported content type",
       "modelRequestFailed": "Model request failed",
       "invalidPullId": "Invalid model response pull ID",
       "concurrentPull": "A model response pull is already in progress",

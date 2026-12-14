@@ -747,6 +747,8 @@ keep、replace 或 delete；全部完成后宿主才原子提交新配置与状�
 Promise 成功只表示宿主已接受确认请求，不代表链接已打开；无用户操作、地址无效或已有链接待确认时，请求会被拒绝。
 切换页面会关闭确认框。插件需要适配缺少此方法的宿主时，先检查 `typeof window.codexProxyPlugin.openExternal === 'function'`
 
+沙箱禁止原生表单提交。点击提交按钮后，宿主在表单校验通过时派发页内 `submit` 事件。插件在点击处理器中调用 `preventDefault()` 可取消这次提交。
+
 普通模型请求使用标准 `Response` 接口：
 
 ```ts
@@ -788,7 +790,8 @@ for await (const chunk of response.body!) {
 observer 也按常规计划执行；它不是插件执行期间的嵌套 `host.model` 回调。正文最多 8 MiB，每页最多 4 个并发模型
 请求，总时限 10 分钟；响应以不超过 64 KiB 的单块 pull/ack 传输。页面 30 秒不继续消费响应、调用
 `AbortController.abort()` / `ReadableStream.cancel()`，或页面被切换、停用、换版时，宿主都会取消请求。桥不接受
-任意 URL、header 或 Key 原文；转交响应状态、浏览器 `Headers` 可读取的完整响应头以及原生 JSON / SSE 正文。
+任意 URL、header 或 Key 原文。模型响应按原状态、浏览器 `Headers` 可读取的响应头和正文字节交付，不限制内容类型。
+插件按 `response.ok` 判断成功与否，包括自行处理模型返回的 409。宿主发现页面版本过期时会关闭旧会话，请求不会自动重放。
 这些页面辅助方法不限制插件进程在统一 HTTP 中间件中读取、改写请求，或通过 `dispatch_http` 调用其他宿主接口
 
 ### 命令行
