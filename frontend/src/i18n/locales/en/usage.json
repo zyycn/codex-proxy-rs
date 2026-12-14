@@ -194,7 +194,7 @@
       "requestHealthTimeline": "Request health",
       "updated": "Updated {asOfDisplay}",
       "description": "View usage, performance trends, and request errors",
-      "dateRangeLabel": "Statistics date range, limited to the last 31 days",
+      "dateRangeLabel": "Statistics date range, up to 366 days per selection",
       "requestDetails": "Request log",
       "recordsDescription": "Successful and failed request records",
       "noRequestsMatchTheseFilters": "No requests match these filters",
