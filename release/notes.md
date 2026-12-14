@@ -1,21 +1,20 @@
-# v3.66.0-rc.1
-
-## 新增功能
-
-- 系统设置的「重试与换号」新增「同账号重试次数」，每个请求在每个账号上默认可额外重试 3 次，可设为 0～31 次，设为 0 可关闭这类重试
-- OpenAI 上游过载、模型容量不足和普通 `503 server_error` 共用该上限，耗尽后前两类可按设置尝试换号，普通 `503 server_error` 直接返回错误
+# v3.66.0-rc.2
 
 ## 优化改进
 
-- 账号、模型或模型组额度耗尽，或上游明确指出当前账号不支持目标模型时，只要请求可安全重放且有其他符合条件的账号，即使「最大换号次数」为 0 也可重选，且不扣换号次数
-- 缩短浅色柔光主题的卡片投影，减轻多排卡片之间的阴影叠加
+- 账号列表默认按创建时间从早到晚排列，按套餐排序时将展示名相同的账号排在一起
+- 插件管理页可读取任意内容类型的模型响应，包括错误响应
 
 ## 问题修复
 
-- 修复 SIWC 请求未应用 Codex 最新推理强度的问题，在原 WebSocket 连接上续接时沿用已有调整，收到空更新后恢复请求原有档位
+- 修复 OpenAI Responses 转为 Chat Completions 流时，仅发送 `assistant` 角色帧就无法重试的问题，重试时保留响应 ID 且不重复发送角色帧
+- 仅启用请求阶段中间件且原样透传未读取的响应正文时，收到无输出的 `response.created` 或 `response.in_progress` 后仍可按规则重试或换号
+- 修复单个模型目录插件恢复失败导致其他模型目录无法更新的问题
+- 修复插件子字段的默认值意外启用可选配置组的问题
 
 ## 升级须知
 
-- 升级时自动执行迁移 `0058`，保留原有换号和等待设置，普通 `503 server_error` 的同账号重试上限由 5 次变为默认 3 次
-- 通过管理 API 更新运行设置时须传入 `maxSameAccountRetries`，使用插件 SDK 更新时须提供 `max_same_account_retries`
-- 读取插件错误详情时，`same_account_transient_retry` 不再返回 `max_retries`，请从运行设置读取重试上限
+- 移除 OpenAI SIWC 支持。升级前请备份数据库，升级后原 SIWC 账号、分组关系和排班将归档到 `retired_openai_siwc_accounts`。归档和备份均含凭据，请按生产库权限保护
+- 原分组及 Key 绑定保留。如需继续使用原 SIWC 账号，请通过 Codex OAuth 重新授权并加入对应分组，按需重新设置排班
+- 调用 `/api/admin/accounts/oauth/start` 时请移除 `authenticationKind` 和 `agentName`
+- 读取账号模型限流信息时，请勿依赖已移除的 `quota.modelRateLimits[].recoveryProbeRequired` 字段
