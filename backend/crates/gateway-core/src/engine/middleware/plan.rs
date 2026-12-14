@@ -19,6 +19,13 @@ pub trait MiddlewarePlan: Send + Sync + fmt::Debug {
         false
     }
 
+    /// Returns whether this plan registers middleware that intercepts upstream
+    /// attempts or transforms outbound/response streams (`attempt`/`outbound`).
+    /// Defaults to `true` to preserve conservative replay semantics.
+    fn has_attempt_or_outbound(&self) -> bool {
+        true
+    }
+
     fn has_outbound(&self, _context: &MiddlewareContext) -> bool {
         false
     }
@@ -106,6 +113,11 @@ impl FrozenMiddlewarePlan {
         target: &crate::routing::UpstreamModelId,
     ) -> bool {
         self.plan.preserves_model_bindings(route, provider, target)
+    }
+
+    #[must_use]
+    pub fn has_attempt_or_outbound(&self) -> bool {
+        self.plan.has_attempt_or_outbound()
     }
 
     #[must_use]

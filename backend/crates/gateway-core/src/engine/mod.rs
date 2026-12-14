@@ -716,7 +716,10 @@ impl AttemptContext {
     /// 原生响应可交付可替换前导事件；中间件可能改变其输出语义
     #[must_use]
     pub fn allows_replayable_prelude(&self) -> bool {
-        self.request.middleware.is_none()
+        self.request
+            .middleware
+            .as_ref()
+            .is_none_or(|plan| !plan.has_attempt_or_outbound())
     }
 
     #[must_use]

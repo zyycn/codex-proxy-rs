@@ -695,7 +695,10 @@ where
         loop {
             match self.pull().await? {
                 PullOutcome::Events(events) => {
-                    let replayable = self.middleware.is_none()
+                    let replayable = self
+                        .middleware
+                        .as_ref()
+                        .is_none_or(|plan| !plan.has_attempt_or_outbound())
                         && events.iter().all(ProviderEvent::is_replayable_prelude);
                     let requirement = self.delivery.stage(replayable);
                     return CoordinatedEvent::try_batch(events, requirement).map(Some);

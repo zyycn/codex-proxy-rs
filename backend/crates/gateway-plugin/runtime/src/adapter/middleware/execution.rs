@@ -76,6 +76,11 @@ impl MiddlewarePlan for PluginMiddlewarePlan {
             })
     }
 
+    fn has_attempt_or_outbound(&self) -> bool {
+        self.middleware.contains_key(&MiddlewareMount::Attempt)
+            || self.middleware.contains_key(&MiddlewareMount::Outbound)
+    }
+
     fn has_outbound(&self, context: &MiddlewareContext) -> bool {
         self.middleware
             .get(&MiddlewareMount::Outbound)
