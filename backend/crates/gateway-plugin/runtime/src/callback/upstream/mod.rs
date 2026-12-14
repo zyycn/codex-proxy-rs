@@ -2,12 +2,9 @@
 
 mod sessions;
 
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicU8, Ordering},
-    },
-    time::Duration,
+use std::sync::{
+    Arc,
+    atomic::{AtomicU8, Ordering},
 };
 
 use gateway_core::{
@@ -190,10 +187,6 @@ pub(super) async fn dispatch(
         ..
     } = *http;
     let managed = scope.upstream.as_ref().ok_or_else(denied)?;
-    let timeout = || {
-        call.timeout()
-            .map(|remaining| remaining.min(Duration::from_secs(120)))
-    };
     match method {
         adapter::HTTP_DO | adapter::HTTP_DO_STREAM => {
             let request = serde_json::from_value(params).map_err(|_| invalid())?;
@@ -264,7 +257,7 @@ pub(super) async fn dispatch(
                     request,
                     managed.account.outbound_proxy(),
                     network,
-                    timeout()?,
+                    call.network_timeout()?,
                 )
                 .await;
             // 握手也已向上游发送账号身份；失败不能伪装成未出站或跳过账号反馈
@@ -316,7 +309,7 @@ pub(super) async fn dispatch(
             };
             let socket = managed.connection().await?;
             let attempt = scope.start_upstream(Some(UpstreamPathPurpose::Inference));
-            let result = socket.send(message, timeout()?).await;
+            let result = socket.send(message, call.network_timeout()?).await;
             attempt.finish(
                 result
                     .as_ref()
@@ -334,7 +327,7 @@ pub(super) async fn dispatch(
                 return Err(invalid());
             }
             let connection = managed.connection().await?;
-            let result = connection.read(timeout()?).await;
+            let result = connection.read(call.network_timeout()?).await;
             managed.remove_closed_connection(&connection).await;
             let result = result.map_err(super::http::http_error)?;
             let (kind, payload) = match result {
