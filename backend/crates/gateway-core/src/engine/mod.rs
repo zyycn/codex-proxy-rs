@@ -719,7 +719,7 @@ impl AttemptContext {
         self.request
             .middleware
             .as_ref()
-            .is_none_or(|plan| !plan.has_attempt_or_outbound())
+            .is_none_or(middleware::FrozenMiddlewarePlan::allows_replayable_prelude)
     }
 
     #[must_use]

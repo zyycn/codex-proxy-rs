@@ -946,14 +946,16 @@ OpenAI 原生链路的 `turn_rate_limit_exceeded` 按账号与上游模型记录
 `response.error.headers`，供客户端读取；错误对象已有有效重试头时优先保留
 
 Responses 的 HTTP/SSE 与 WebSocket 按顺序即时交付正常事件，不暂存前导等待后续输出。
-未启用中间件链时，无输出的 `response.created`、`response.in_progress`
+未启用中间件，或仅挂载 `request` 中间件且原样透传未读取的响应正文时，
+无输出的 `response.created`、`response.in_progress`
 及 `codex.response.metadata`、`codex.rate_limits` 元数据交付后仍可按已有安全条件重试，
 客户端可能收到下一次尝试的新 `response.created`。
 其他事件也立即交付，但会关闭透明重试窗口，后续前导事件不再恢复重试资格。
-中间件链不启用可替换前导例外；错误事件先按既有重试规则处理，无法重试时交付错误
+插件读取正文后，即使逐帧返回原文，首批交付也会关闭透明重试窗口。
+错误事件先按既有重试规则处理，无法重试时交付错误
 
 OpenAI Responses 转为 `/v1/chat/completions` 流时，网关收到首个无输出的 `response.created` 或 `response.in_progress` 就发送
-`role: assistant`。未启用中间件链且符合上述安全条件时，单独的角色帧保留重试和换号资格。
+`role: assistant`。符合上述条件时，单独的角色帧保留重试和换号资格。
 重试沿用同一 Chat 响应 ID 和创建时间，角色帧只发送一次。正文、推理或工具调用等实际输出交付后不再透明重试
 
 等待沿用[请求期限](#请求期限)与传输超时配置。

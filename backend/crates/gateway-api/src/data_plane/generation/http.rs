@@ -821,6 +821,12 @@ impl StreamingExecutionBody {
 }
 
 impl MiddlewareBody for StreamingExecutionBody {
+    fn disable_prelude_replay(&mut self) {
+        if let Some(session) = self.session.as_deref_mut() {
+            session.disable_prelude_replay();
+        }
+    }
+
     fn next_frame(&mut self) -> BoxFuture<'_, Result<Option<MiddlewareFrame>, MiddlewareError>> {
         Box::pin(async move {
             if let Some(frame) = self.pending.pop_front() {

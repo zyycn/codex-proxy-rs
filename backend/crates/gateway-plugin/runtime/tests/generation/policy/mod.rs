@@ -783,22 +783,34 @@ fn middleware_context(transport: ClientTransport) -> MiddlewareContext {
     )
 }
 
+fn request_target(
+    request_id: ModelRequestId,
+    transport: ClientTransport,
+    model: &str,
+) -> MiddlewareTarget {
+    MiddlewareTarget {
+        request_id,
+        mount: MiddlewareMount::Request,
+        attempt_index: None,
+        operation: Some(OperationKind::Generate),
+        endpoint: "/v1/responses".into(),
+        transport,
+        provider: None,
+        model: Some(model.into()),
+        account_id: None,
+    }
+}
+
 fn middleware_context_with_deadline(
     transport: ClientTransport,
     deadline: gateway_core::lifecycle::Deadline,
 ) -> MiddlewareContext {
     MiddlewareContext::new(
-        MiddlewareTarget {
-            request_id: ModelRequestId::new("req_middleware").unwrap(),
-            mount: MiddlewareMount::Request,
-            attempt_index: None,
-            operation: Some(OperationKind::Generate),
-            endpoint: "/v1/responses".into(),
+        request_target(
+            ModelRequestId::new("req_middleware").unwrap(),
             transport,
-            provider: None,
-            model: Some("public-a".into()),
-            account_id: None,
-        },
+            "public-a",
+        ),
         MiddlewareAuthority {
             client_key_id: ClientApiKeyId::new("key-middleware").unwrap(),
             account_group_ids: Arc::<[AccountGroupId]>::from([]),

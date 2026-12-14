@@ -76,9 +76,9 @@ impl MiddlewarePlan for PluginMiddlewarePlan {
             })
     }
 
-    fn has_attempt_or_outbound(&self) -> bool {
-        self.middleware.contains_key(&MiddlewareMount::Attempt)
-            || self.middleware.contains_key(&MiddlewareMount::Outbound)
+    fn allows_replayable_prelude(&self) -> bool {
+        // 只有请求层能在直接交还原正文与插件接管流之间作出明确区分
+        self.middleware.len() == 1 && self.middleware.contains_key(&MiddlewareMount::Request)
     }
 
     fn has_outbound(&self, context: &MiddlewareContext) -> bool {

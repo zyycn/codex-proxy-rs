@@ -721,11 +721,6 @@ impl DefaultExecutionService {
                 .graph
                 .as_ref()
                 .map(|graph| Arc::clone(&graph.effects));
-            let execution_effects_baseline = execution_effects
-                .as_ref()
-                .map_or(authorization.execution_effects_baseline, |effects| {
-                    effects.epoch()
-                });
             let extensions =
                 CoordinationExtensions::new(continuation, request_observation.clone())
                     .with_response_control(authorization.response_control.clone())
@@ -733,7 +728,7 @@ impl DefaultExecutionService {
                     .with_upstream_adapters(upstream_adapters)
                     .with_execution_effects(
                         execution_effects,
-                        execution_effects_baseline,
+                        authorization.execution_effects_baseline,
                     )
                     .with_middleware(
                         middleware,

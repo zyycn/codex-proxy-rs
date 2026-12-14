@@ -188,8 +188,12 @@ impl BodyResource {
             drop(state);
             released.await;
         };
-        state.read_started = true;
+        // 首次读取后不能再通过 take_unread 交还原正文，映射器可能改写或展开任一帧
+        let first_read = !std::mem::replace(&mut state.read_started, true);
         let body = state.body.as_mut().ok_or_else(resource_unavailable)?;
+        if first_read {
+            body.disable_prelude_replay();
+        }
         let frame = match body.next_frame().await {
             Ok(frame) => frame,
             Err(error) => {

@@ -136,6 +136,10 @@ impl CallResources {
     }
 
     pub(super) fn observe_dispatch(&self) -> Result<(), PluginFault> {
+        self.check_dispatch(true)
+    }
+
+    pub(super) fn check_dispatch(&self, observe_effect: bool) -> Result<(), PluginFault> {
         let state = self
             .state
             .lock()
@@ -143,7 +147,9 @@ impl CallResources {
         if state.closed {
             return Err(denied());
         }
-        self.scope.observe_dispatch();
+        if observe_effect {
+            self.scope.observe_dispatch();
+        }
         Ok(())
     }
 

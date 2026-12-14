@@ -641,6 +641,12 @@ impl WebSocketExecutionBody {
 }
 
 impl MiddlewareBody for WebSocketExecutionBody {
+    fn disable_prelude_replay(&mut self) {
+        if let Some(session) = self.execution.session_mut() {
+            session.disable_prelude_replay();
+        }
+    }
+
     fn next_frame(&mut self) -> BoxFuture<'_, Result<Option<MiddlewareFrame>, MiddlewareError>> {
         Box::pin(async move {
             if let Some(frame) = self.pending.pop_front() {

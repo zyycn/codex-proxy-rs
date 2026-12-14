@@ -1055,6 +1055,17 @@ impl Peer {
                         "body":String::from_utf8_lossy(&payload),
                     }),
                 );
+                if let Some(request) = self.configuration.get("middleware_service_request") {
+                    let (result, _) = self
+                        .callback(
+                            id,
+                            gateway_plugin_sdk::call::services::CALL_METHOD,
+                            request.clone(),
+                        )
+                        .await
+                        .unwrap();
+                    assert!(result.get("Ok").is_some(), "middleware service failed");
+                }
                 if let Some(url) = self.configuration["middleware_http_url"].as_str() {
                     self.callback(id, "host.http.do", json!({"method":"GET", "url":url}))
                         .await

@@ -19,11 +19,9 @@ pub trait MiddlewarePlan: Send + Sync + fmt::Debug {
         false
     }
 
-    /// Returns whether this plan registers middleware that intercepts upstream
-    /// attempts or transforms outbound/response streams (`attempt`/`outbound`).
-    /// Defaults to `true` to preserve conservative replay semantics.
-    fn has_attempt_or_outbound(&self) -> bool {
-        true
+    /// 仅当计划保证在插件接管响应正文时撤销前导重放资格，才能启用此例外
+    fn allows_replayable_prelude(&self) -> bool {
+        false
     }
 
     fn has_outbound(&self, _context: &MiddlewareContext) -> bool {
@@ -116,8 +114,8 @@ impl FrozenMiddlewarePlan {
     }
 
     #[must_use]
-    pub fn has_attempt_or_outbound(&self) -> bool {
-        self.plan.has_attempt_or_outbound()
+    pub(in crate::engine) fn allows_replayable_prelude(&self) -> bool {
+        self.plan.allows_replayable_prelude()
     }
 
     #[must_use]

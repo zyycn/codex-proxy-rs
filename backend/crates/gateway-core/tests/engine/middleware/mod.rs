@@ -790,6 +790,7 @@ fn attempt_middleware_cannot_add_a_group_denied_feature() {
             None,
             CancellationToken::new(),
         );
+        assert!(!attempt.allows_replayable_prelude());
         let calls = Arc::new(AtomicUsize::new(0));
         let count = calls.clone();
         let result = futures::executor::block_on(attempt.execute_middleware(
@@ -835,81 +836,4 @@ fn attempt_middleware_cannot_add_a_group_denied_feature() {
             assert!(error.retry_is_prohibited());
         }
     }
-}
-
-#[derive(Debug)]
-struct RequestOnlyPassthroughPlan;
-
-impl MiddlewarePlan for RequestOnlyPassthroughPlan {
-    fn has_attempt_or_outbound(&self) -> bool {
-        false
-    }
-
-    fn handle(
-        &self,
-        _context: MiddlewareContext,
-        request: MiddlewareRequest,
-        next: MiddlewareNext,
-    ) -> BoxFuture<'static, Result<MiddlewareResponse, MiddlewareError>> {
-        next.run(request)
-    }
-}
-
-#[derive(Debug)]
-struct DefaultConservativePlan;
-
-impl MiddlewarePlan for DefaultConservativePlan {
-    fn handle(
-        &self,
-        _context: MiddlewareContext,
-        request: MiddlewareRequest,
-        next: MiddlewareNext,
-    ) -> BoxFuture<'static, Result<MiddlewareResponse, MiddlewareError>> {
-        next.run(request)
-    }
-}
-
-#[test]
-fn request_only_middleware_allows_replayable_prelude_while_attempt_or_outbound_blocks_it() {
-    use gateway_core::account::{AccountSelectionPolicy, RotationStrategy};
-    use gateway_core::engine::{AccountAttemptContext, AttemptContext, RequestAttemptContext};
-
-    let make_attempt = |plan: Option<FrozenMiddlewarePlan>| {
-        let request = RequestAttemptContext::new(
-            ModelRequestId::new("req_prelude_middleware").unwrap(),
-            ClientApiKeyId::new("key_prelude_middleware").unwrap(),
-        )
-        .with_middleware(
-            plan,
-            Arc::from([]),
-            "/v1/responses".into(),
-            ClientTransport::HttpSse,
-        );
-        AttemptContext::new(
-            request,
-            NonZeroU32::new(1).unwrap(),
-            SystemTime::now() + Duration::from_secs(5),
-            AccountSelectionPolicy::new(RotationStrategy::Smart, NonZeroU32::new(1).unwrap()),
-            AccountAttemptContext::new(Default::default(), None, None),
-            None,
-            CancellationToken::new(),
-        )
-    };
-
-    let generation = ExtensionSetReference::new(
-        ExtensionSetId::new("prelude-replay-test".to_owned()).unwrap(),
-        Arc::new(ReadyGeneration),
-    );
-    let request_only = FrozenMiddlewarePlan::new(
-        Arc::new(RequestOnlyPassthroughPlan),
-        generation.clone(),
-    );
-    let conservative = FrozenMiddlewarePlan::new(
-        Arc::new(DefaultConservativePlan),
-        generation,
-    );
-
-    assert!(make_attempt(None).allows_replayable_prelude());
-    assert!(make_attempt(Some(request_only)).allows_replayable_prelude());
-    assert!(!make_attempt(Some(conservative)).allows_replayable_prelude());
 }
