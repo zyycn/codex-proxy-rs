@@ -184,14 +184,11 @@ pub(crate) fn normalize_codex_request_body(
             }
         }
     }
-}
 
-/// 选号后按上游能力过滤顶层参数，SIWC 的 HTTP 和 WS 都支持标准输出上限
-pub(crate) fn normalize_responses_options(body: &mut Map<String, Value>, siwc: bool) {
-    if !siwc {
-        body.shift_remove("max_output_tokens");
-    }
+    // Responses 上游统一忽略客户端输出上限，避免请求因上限低于模型下限被拒
+    // Codex 也不接受显式采样温度和缓存保留时长
     for field in [
+        "max_output_tokens",
         "max_completion_tokens",
         "max_tokens",
         "temperature",

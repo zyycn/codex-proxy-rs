@@ -15,7 +15,7 @@ pub(crate) use chat::{
     normalize_translated_tool_names, shorten_translated_call_ids,
 };
 pub(crate) use headers::is_non_codex_request_header;
-pub(crate) use request::{normalize_codex_request_body, normalize_responses_options};
+pub(crate) use request::normalize_codex_request_body;
 pub(crate) use search_tools::declares_hosted_search;
 
 /// 选定 Codex/OAuth 上游后处理客户端正文兼容

@@ -267,6 +267,28 @@ async fn direct_import_persists_opaque_tokens_without_profile_or_token_validatio
 }
 
 #[tokio::test]
+async fn direct_import_rejects_unknown_authentication_even_with_oauth_tokens() {
+    let service = CodexCredentialAdminService::new(
+        Arc::new(UnusedRefresher),
+        Arc::new(TestLeaseCoordinator::default()),
+        runtime_policy(),
+        Arc::new(crate::RecordingDiagnostics::default()),
+    );
+    for field in ["authentication_kind", "authenticationKind"] {
+        let value = serde_json::json!({
+            (field): "unknown",
+            "access_token": "synthetic-access-token",
+        });
+        assert!(
+            service
+                .prepare_import_document_with_proxy(value, None)
+                .await
+                .is_err()
+        );
+    }
+}
+
+#[tokio::test]
 async fn direct_import_accepts_snake_case_oauth_token_aliases() {
     let service = CodexCredentialAdminService::new(
         Arc::new(UnusedRefresher),

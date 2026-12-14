@@ -69,7 +69,7 @@ flowchart TB
 | `gateway-host` | 配置加载、日志、HTTP 生命周期、Worker 监督与历史保留任务、系统更新、互联 HTTP 与外部价格源适配 |
 | `gateway-plugin/sdk`（包名 `gateway-plugin-sdk`） | 公开插件清单与线协议，独立于网关领域；异步收发通过可选 `io` feature 提供 |
 | `gateway-plugin/runtime`（包名 `gateway-plugin-runtime`） | 插件包校验、能力适配、双向 RPC 与发布集合；通过 Host 管理子进程和受管 HTTP |
-| `providers/openai` | OpenAI Codex OAuth、SIWC、API Key 凭据、账号选择、目录、额度和 Responses/Messages/Images/Search transport |
+| `providers/openai` | OpenAI Codex OAuth、API Key 凭据、账号选择、目录、额度和 Responses/Messages/Images/Search transport |
 | `providers/xai` | xAI OAuth session、API Key、账号选择、目录、额度和原生 Responses 传输 |
 | `providers/antigravity` | 个人账号 OAuth、GenAI API Key 与凭据文件、项目与模型目录、套餐和模型分组额度、原生生成与人工计费，以及 Desktop／CLI 发布资料和请求身份 |
 | `frontend` | Vue 管理端与 Key 用量页，仅通过各自身份允许的控制面 API 访问状态 |
@@ -453,7 +453,7 @@ Provider 在选定账号后验证认证方式、套餐、协议和传输资格�
 
 | 执行路径 | 平台负责的边界 |
 | --- | --- |
-| OpenAI Responses | [SIWC](api.md#sign-in-with-chatgpt-siwc) 与 Codex OAuth 共用调度规则和互联直连资格，使用固定的 OpenAI API 地址和独立的授权头。SIWC、Codex OAuth 与支持 Responses 的 API Key 复用 HTTP/SSE 和 WebSocket 传输，SIWC 只在原上游连接续接。Provider 在出站副本上应用兼容、安装身份、关联标识和隐私规则。本地选号与诊断保留原身份。SSE/WS 保留原始事件，API 负责非流式响应聚合。原生续接在所属账号和连接执行 |
+| OpenAI Responses | Codex OAuth 与支持 Responses 的 API Key 复用 HTTP/SSE 和 WebSocket 传输。Provider 在出站副本上应用兼容、安装身份、关联标识和隐私规则。本地选号与诊断保留原身份。SSE/WS 保留原始事件，API 负责非流式响应聚合。原生续接在所属账号和连接执行 |
 | OpenAI Messages | 使用所选 API Key 的认证与 Anthropic 协议头，原生 SSE 透传并旁路采集用量和终态。输入计数由 Provider 选择原生计数或本地 tokenizer，本地路径不产生上游发送或生成费用。见 [Messages 输入计数](api.md#messages-输入计数) |
 | OpenAI 平台端点 | Images、standalone Search 与 Live 由约定该平台的入口发起。图片模型从图片请求取值，按账号模型政策检查，attempt 改写后再校验。模型无需出现在文本目录中。Live 将通话关联到固定账号。见 [Provider 自有操作](api.md#provider-自有操作) |
 | xAI Responses | HTTP/SSE 保留原始响应，由 Provider 旁路提取用量、费用及时间。Chat 从原始事件直接转换。认证、会话、TLS 与出站协议由 xAI transport 处理，原生续接见[原生续接与会话亲和](#原生续接与会话亲和) |
@@ -683,7 +683,7 @@ Provider 发布模型、协议、操作与来源账号。Core 从当前快照取
 
 | 判断 | 使用的事实 |
 | --- | --- |
-| 目录可见性 | Provider 声明来源时，至少一个来源账号须获准使用该模型。原生列表保留完整上游条目，Core 选择授权来源并映射公开名，API 负责输出。原生目录读取失败时保留失败结果，只有未提供该协议原生目录的 Provider 才从通用画像转换 |
+| 目录可见性 | Provider 声明来源时，至少一个来源账号须获准使用该模型。Provider 按来源提供原生条目，Core 选择授权来源并映射公开名，API 负责输出。原生目录读取失败时保留失败结果，只有未提供该协议原生目录的 Provider 才从通用画像转换 |
 | 操作资格 | Provider 显式按账号声明操作时，目录和路由都取支持该操作与当前获准账号的交集。只提供目录来源不自动限制推理。受管适配器按自己的协议、操作与账号范围贡献候选。实际选号仍由 Provider 复核 |
 
 | Provider | 目录的来源、版本与执行边界 |
@@ -702,7 +702,7 @@ OpenAI 解析或恢复原生目录时按档位缓存 Daybreak 模型集合，随
 
 | Provider | 上游事实与写入约束 |
 | --- | --- |
-| OpenAI | SIWC 独立保存动态客户端注册，按 OpenAI 公钥校验身份，按令牌响应安排轮换。Codex OAuth 从受信身份声明、PAT 从官方身份查询取得实际主体。令牌交换与提交持有同一账号刷新租约，迟到的 401 只作用于仍相符的令牌。额度接口、真实响应头和流内事件共用窗口合并规则，按凭据版本与原观测时间拒绝过期更新。具名额度、通用额度、点数放行及管理员设定的用量上限各有依据 |
+| OpenAI | Codex OAuth 从受信身份声明、PAT 从官方身份查询取得实际主体。令牌交换与提交持有同一账号刷新租约，迟到的 401 只作用于仍相符的令牌。额度接口、真实响应头和流内事件共用窗口合并规则，按凭据版本与原观测时间拒绝过期更新。具名额度、通用额度、点数放行及管理员设定的用量上限各有依据 |
 | xAI | OAuth 查询官方额度与订阅，缺失的套餐观测保持未知。API Key 不使用 OAuth 身份、续期或官方额度操作。普通续期保留当前账号资料与额度，显式凭据轮换按事务失效约定处理 |
 | Antigravity | Google OAuth 重新核验权限与主体，API Key 按配置的 GenAI 地址工作。模型、分组及成员的额度观测绑定凭据版本。真实配额拒绝优先作用于可确认的额度组，归属不清时仅限制目标模型。全部相关额度耗尽才限制整号。明确的停用或验证要求独立于普通权限拒绝，正常续期不能清除较新的拒绝 |
 
@@ -848,7 +848,7 @@ Worker 由各 Bundle 贡献、由 Host 统一监督：
 - Host：历史保留任务，持有调度、单轮行数/批数/时长预算、取消和日志；Admin 校验[保留窗口](api.md#历史保留)，Store 执行有界批量删除
 - Core：`runtime` owner 的 RuntimeSnapshot 周期对账和 Redis change 订阅
 - Admin：S3/R2 备份 daemon，负责调度、执行、删除收敛与保留清理；
-  以及账号错误保护与模型额度恢复 worker、重置卡自动使用和公共 CPR 互联同步
+  以及账号错误保护 worker、重置卡自动使用和公共 CPR 互联同步
 - Provider：credential refresh、quota/catalog 健康、账号预热和官方版本/etag 检查
 
 官方身份资料由各 Provider 验证来源和制品，并将版本、平台、架构及对应制品信息作为一组发布。缓存续期保留原核验时间，更新失败保留已核实身份。后台同步不修改用户的身份选择。互联同步的排程、失效和观测提交见 [CPR 互联观测](#cpr-互联观测)
@@ -877,9 +877,6 @@ Redis 按账号、凭据与策略代次隔离计数，原子完成递增、有�
 Admin worker 复用固定账号连接测试并指定恢复用途。Provider 持有账号租约，只读取账号状态，避免响应 Cookie 等反馈推进凭据版本。
 Worker 按探测结果、凭据版本及冻结代次解除或顺延保护；旧探测不能覆盖新冻结或管理员操作。
 关闭保护或探测后，已有冻结在当前截止时间后解除；普通成功不解除已有保护。匹配与资源限制见[错误保护 API](api.md#账号错误保护)
-
-模型额度恢复与账号错误保护共用周期任务，各自判断是否到期。Provider 识别模型额度拒绝，Redis 将待探测状态与普通模型冷却分别保存。
-Admin 固定原账号和模型进行探测，按凭据版本及探测代次提交结果。其他模型或普通请求成功不解除限制。调度与退避见[容量拒绝与重试](api.md#容量拒绝与重试)
 
 周期任务的 Redis lease 只保证单周期互斥，不构成多副本 leader 选举。备份 daemon 依赖单副本部署边界，
 自更新也只替换处理请求的当前进程，因此整个应用必须保持单副本

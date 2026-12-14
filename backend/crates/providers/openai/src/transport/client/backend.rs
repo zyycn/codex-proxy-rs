@@ -677,7 +677,6 @@ pub struct CodexBackendJsonResponse {
 pub(in crate::transport) enum OpenAiUpstreamProtocol {
     Codex,
     ResponsesApi,
-    Siwc,
     MessagesApi,
 }
 
@@ -685,7 +684,7 @@ impl OpenAiUpstreamProtocol {
     pub(in crate::transport) const fn responses_path(self) -> &'static str {
         match self {
             Self::Codex => super::super::endpoints::CODEX_RESPONSES_PATH,
-            Self::ResponsesApi | Self::Siwc => "/responses",
+            Self::ResponsesApi => "/responses",
             Self::MessagesApi => "/messages",
         }
     }
@@ -893,12 +892,6 @@ impl CodexBackendClient {
             self.egress_key
         );
         self
-    }
-
-    pub(crate) fn with_siwc(self) -> Self {
-        let mut client = self.with_responses_api_base_url(crate::SIWC_RESOURCE);
-        client.protocol = OpenAiUpstreamProtocol::Siwc;
-        client
     }
 
     pub(crate) fn with_messages_api_base_url(self, base_url: &str) -> Self {
@@ -1127,7 +1120,7 @@ pub(in crate::transport) async fn http_json_upstream_error(
 
 pub(in crate::transport) fn websocket_upstream_request(
     request: &CodexResponsesRequest,
-    start_ms: Option<&str>,
+    start_ms: &str,
 ) -> CodexResponsesRequest {
     let mut request = request.clone();
     // 上游通过流式事件执行，下游仍按客户端原来的偏好返回响应
@@ -1136,9 +1129,7 @@ pub(in crate::transport) fn websocket_upstream_request(
             .body_mut()
             .insert("stream".to_owned(), Value::Bool(true));
     }
-    if let Some(start_ms) = start_ms {
-        project_websocket_client_metadata(&mut request, start_ms);
-    }
+    project_websocket_client_metadata(&mut request, start_ms);
     request
 }
 

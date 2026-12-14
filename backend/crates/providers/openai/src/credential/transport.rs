@@ -1,4 +1,4 @@
-//! Responses 连接偏好，API Key 默认 HTTP，OAuth 与 SIWC 默认优先 WebSocket
+//! Responses 连接偏好，API Key 默认 HTTP，OAuth 默认优先 WebSocket
 
 use serde::{Deserialize, Serialize};
 

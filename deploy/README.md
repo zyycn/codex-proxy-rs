@@ -806,6 +806,8 @@ OAuth 恢复开关为 `host.logging.oauth_recovery`，默认关闭，与普通�
 2. 从目标 Release 下载部署附件并校验摘要。对照同版 `config.example.yaml` 将所需配置合入现有 `config.yaml`，保留凭据和 Compose 自定义项
 3. Compose 使用同一 Release 的 `compose.yaml`，其中固定了镜像版本。使用二进制归档时，将 `api.asset_directory` 指向归档内的 `../web/dist`。如果设置了 `host.system_update.web_dist_dir`，应指向同一静态资源目录
 
+若库中有 OpenAI SIWC 账号，升级时会将账号、分组关系和账号排班移入 `retired_openai_siwc_accounts`。归档和备份含凭据，须按生产库权限保护。分组及 Key 绑定保留。若需继续使用，请重新授权 Codex OAuth 账号并加入对应分组
+
 ### 更新镜像
 
 更新部署文件后，从安装目录拉取目标版本镜像并重建应用容器：

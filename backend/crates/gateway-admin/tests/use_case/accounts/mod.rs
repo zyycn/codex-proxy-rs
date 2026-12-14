@@ -606,15 +606,7 @@ impl ProviderAdmin for FakeProviderAdmin {
         _: bool,
     ) -> Result<ProviderModels, ProviderAdminError> {
         Ok(ProviderModels {
-            models: ["other-model", "snapshot-model"]
-                .map(
-                    |model| gateway_admin::model::provider_credentials::ProviderModel {
-                        id: gateway_core::routing::UpstreamModelId::new(model).unwrap(),
-                        name: model.to_owned(),
-                        daybreak: Vec::new(),
-                    },
-                )
-                .into(),
+            models: Vec::new(),
             observed_at: None,
         })
     }
@@ -864,7 +856,7 @@ impl AccountStore for FakeAccountStore {
     async fn load_account(
         &self,
         account_id: &str,
-        runtime: AccountRuntimeSnapshot,
+        _: AccountRuntimeSnapshot,
     ) -> AdminStoreResult<Option<AccountPageItem>> {
         self.record("store.load_account");
         // probe 后的账号状态覆盖只对同一 id 生效；其余按账号列表查询
@@ -882,13 +874,7 @@ impl AccountStore for FakeAccountStore {
                     .find(|account| account.id == account_id)
                     .cloned()
             });
-        Ok(account.map(|account| {
-            let status = account.display_status(&runtime, std::time::SystemTime::now());
-            let mut item = Self::page_item(account);
-            item.model_cooldowns = status.model_cooldowns;
-            item.projection = status.projection;
-            item
-        }))
+        Ok(account.map(Self::page_item))
     }
 
     async fn load_account_usage(
@@ -3101,54 +3087,52 @@ async fn peer_account_usage_should_follow_budget_windows_without_borrowing_pool_
 }
 
 #[tokio::test]
-async fn api_key_and_siwc_list_and_detail_accumulate_usage_since_creation() {
-    for kind in ["api_key", "siwc"] {
-        let provider = FakeProviderAdmin::new("openai", events());
-        let mut account = account_record("openai");
-        account.authentication_kind = kind.to_owned();
-        account.created_at = Utc::now() - TimeDelta::days(60);
-        let added_at = account.created_at;
-        let store = FakeAccountStore::with_account(account, events());
-        *store.rolling_usage.lock().unwrap() = vec![quota_local_usage("acct_test", 17)];
-        store.set_quota_window_usage(vec![AccountUsageWindowResult {
-            account_id: "acct_test".to_owned(),
-            key: "account-lifetime".to_owned(),
-            usage: quota_local_usage("acct_test", 4_330_000),
-        }]);
-        let services = accounts_service(provider, store.clone()).await;
-        let page = services
-            .accounts()
-            .list(AccountListQuery {
-                page: 1,
-                page_size: gateway_admin::model::PageSize::new(20).unwrap(),
-                provider_kind: None,
-                group_filter: None,
-                search: None,
-                status: None,
-                sort: None,
-            })
-            .await
-            .unwrap();
-        assert!(page.items[0].quota.windows.is_empty());
-        assert_eq!(page.items[0].usage_period, AccountUsagePeriod::General);
-        assert_eq!(
-            page.items[0].usage.as_ref().unwrap().total_tokens,
-            Some(4_330_000)
-        );
-        let queries = store.quota_window_queries();
-        assert_eq!(queries.len(), 1);
-        assert_eq!(queries[0].range.start, added_at);
-        assert!(queries[0].range.end > added_at + TimeDelta::days(59));
-        let detail = services
-            .accounts()
-            .quota(&ProviderAccountId::new("acct_test").unwrap(), false)
-            .await
-            .unwrap();
-        assert_eq!(detail.usage, page.items[0].usage);
-        assert_eq!(detail.usage_period, AccountUsagePeriod::General);
-        assert!(detail.quota.windows.is_empty());
-        assert_eq!(store.quota_window_queries()[0].range.start, added_at);
-    }
+async fn api_key_list_and_detail_accumulate_usage_since_creation() {
+    let provider = FakeProviderAdmin::new("openai", events());
+    let mut account = account_record("openai");
+    account.authentication_kind = "api_key".to_owned();
+    account.created_at = Utc::now() - TimeDelta::days(60);
+    let added_at = account.created_at;
+    let store = FakeAccountStore::with_account(account, events());
+    *store.rolling_usage.lock().unwrap() = vec![quota_local_usage("acct_test", 17)];
+    store.set_quota_window_usage(vec![AccountUsageWindowResult {
+        account_id: "acct_test".to_owned(),
+        key: "account-lifetime".to_owned(),
+        usage: quota_local_usage("acct_test", 4_330_000),
+    }]);
+    let services = accounts_service(provider, store.clone()).await;
+    let page = services
+        .accounts()
+        .list(AccountListQuery {
+            page: 1,
+            page_size: gateway_admin::model::PageSize::new(20).unwrap(),
+            provider_kind: None,
+            group_filter: None,
+            search: None,
+            status: None,
+            sort: None,
+        })
+        .await
+        .unwrap();
+    assert!(page.items[0].quota.windows.is_empty());
+    assert_eq!(page.items[0].usage_period, AccountUsagePeriod::General);
+    assert_eq!(
+        page.items[0].usage.as_ref().unwrap().total_tokens,
+        Some(4_330_000)
+    );
+    let queries = store.quota_window_queries();
+    assert_eq!(queries.len(), 1);
+    assert_eq!(queries[0].range.start, added_at);
+    assert!(queries[0].range.end > added_at + TimeDelta::days(59));
+    let detail = services
+        .accounts()
+        .quota(&ProviderAccountId::new("acct_test").unwrap(), false)
+        .await
+        .unwrap();
+    assert_eq!(detail.usage, page.items[0].usage);
+    assert_eq!(detail.usage_period, AccountUsagePeriod::General);
+    assert!(detail.quota.windows.is_empty());
+    assert_eq!(store.quota_window_queries()[0].range.start, added_at);
 }
 
 #[tokio::test]

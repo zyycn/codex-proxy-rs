@@ -11,7 +11,6 @@ use super::history::{HistoryItem, fingerprint};
 #[derive(Default)]
 pub(super) struct WebSocketContinuationState {
     latest_response_id: Option<String>,
-    pub(super) resume_after_output_limit: bool,
     history: Option<HttpHistory>,
 }
 
@@ -63,7 +62,6 @@ impl WebSocketContinuationState {
             request.set_previous_response_id(Some(id));
         }
         Self {
-            resume_after_output_limit: false,
             latest_response_id: None,
             history: Some(HttpHistory {
                 input,
@@ -108,15 +106,8 @@ impl WebSocketContinuationState {
                 _ => {}
             }
         }
-        if !matches!(event, Some("response.completed" | "response.incomplete")) {
-            return;
-        }
-        if let Some(id) = websocket_response_completed_id(value) {
-            self.latest_response_id = Some(id);
-        } else if self.resume_after_output_limit
-            && let Some(id) = crate::transport::siwc::output_limit_id(value)
-        {
-            self.latest_response_id = Some(id.to_owned());
+        if matches!(event, Some("response.completed" | "response.incomplete")) {
+            self.latest_response_id = websocket_response_completed_id(value);
         }
     }
 }

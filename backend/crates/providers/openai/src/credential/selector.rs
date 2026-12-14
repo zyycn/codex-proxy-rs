@@ -6,7 +6,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use super::api_key::ApiKeyProtocol;
-use crate::transport::protocol::responses::WebSocketRequirement;
 use gateway_core::account::CredentialRevision;
 use gateway_core::error::ErrorSource;
 
@@ -117,7 +116,7 @@ pub(crate) struct SelectCodexProviderEndpointCredential<'a> {
 pub(crate) struct GenerationConstraints<'a> {
     pub cyber_policy_session_key: Option<&'a ProviderSessionAffinityKey>,
     pub session_affinity: Option<&'a CodexSessionAffinity>,
-    pub websocket_requirement: WebSocketRequirement,
+    pub requires_websocket: bool,
     pub guardian: bool,
     pub daybreak: Option<Daybreak>,
 }
@@ -126,7 +125,7 @@ struct CredentialSelectionInput<'a> {
     daybreak: Option<Daybreak>,
     native_protocol: NativeProtocol,
     managed_upstream: bool,
-    websocket_requirement: WebSocketRequirement,
+    requires_websocket: bool,
     request_url: &'a Url,
     attempt: &'a AttemptContext,
     session_affinity_key: Option<&'a ProviderSessionAffinityKey>,
@@ -496,7 +495,7 @@ impl CodexCredentialSelector {
             daybreak: None,
             managed_upstream: false,
             native_protocol: NativeProtocol::for_source(request.protocol),
-            websocket_requirement: WebSocketRequirement::Optional,
+            requires_websocket: false,
             request_url: request.request_url,
             attempt: request.attempt,
             session_affinity_key: request.session_affinity_key,
@@ -555,7 +554,7 @@ impl CodexCredentialSelector {
             daybreak: constraints.daybreak,
             managed_upstream: true,
             native_protocol: NativeProtocol::for_source(request.protocol),
-            websocket_requirement: constraints.websocket_requirement,
+            requires_websocket: constraints.requires_websocket,
             request_url: request.request_url,
             attempt: request.attempt,
             session_affinity_key: request.session_affinity_key,
@@ -631,7 +630,7 @@ impl CodexCredentialSelector {
             daybreak: None,
             native_protocol: NativeProtocol::Fixed(ApiKeyProtocol::Responses),
             managed_upstream: false,
-            websocket_requirement: WebSocketRequirement::Optional,
+            requires_websocket: false,
             request_url: request.request_url,
             attempt: request.attempt,
             session_affinity_key: request.session_affinity.map(CodexSessionAffinity::key),
@@ -842,18 +841,8 @@ impl CodexCredentialSelector {
         for (account, cooldown) in native.zip(model_cooldowns) {
             if let Some(cooldown) = cooldown.ok().flatten().filter(|cooldown| {
                 cooldown.credential_revision() == account.revision()
-                    && (cooldown.quota_probe().is_some() || cooldown.until() > SystemTime::now())
+                    && cooldown.until() > SystemTime::now()
             }) {
-                if let Some(probe) = cooldown.quota_probe() {
-                    active.insert(
-                        account.id().clone(),
-                        AccountCooldown {
-                            kind: AccountCooldownKind::ModelQuotaProbe,
-                            until: probe.at,
-                        },
-                    );
-                    continue;
-                }
                 if cooldown.rate_limited_until() == Some(cooldown.until()) {
                     model_rate_limited_accounts.insert(account.id().clone());
                 }
@@ -994,7 +983,7 @@ impl CodexCredentialSelector {
                         daybreak: request.daybreak,
                         native_protocol: request.native_protocol,
                         policy: request.attempt.account_selection_policy(),
-                        websocket_requirement: request.websocket_requirement,
+                        requires_websocket: request.requires_websocket,
                         concurrency_pool,
                     }),
             _ => None,
@@ -1128,11 +1117,6 @@ impl CodexCredentialSelector {
                 } else {
                     None
                 };
-                if account.authentication_kind() == super::SIWC
-                    && (adapter.is_some() || request.guardian)
-                {
-                    continue;
-                }
                 if adapter.as_ref().is_some_and(|adapter| {
                     !adapter.supports_authentication(account.authentication_kind())
                 }) {
@@ -1176,21 +1160,15 @@ impl CodexCredentialSelector {
                 };
                 // OAuth 的原生协议固定，只有 API Key 需要读取与 revision 绑定的协议配置
                 if adapter.is_none()
-                    && account.authentication_kind() != super::CODEX_AUTHENTICATION_KIND_API_KEY
+                    && account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
                     && required_protocol == Some(ApiKeyProtocol::Messages)
                 {
                     continue;
                 }
                 let check_protocol = required_protocol.is_some()
                     && account.authentication_kind() == super::CODEX_AUTHENTICATION_KIND_API_KEY;
-                let check_ws = pinned_account.is_none_or(|id| id == account.id())
-                    && match request.websocket_requirement {
-                        WebSocketRequirement::Optional => false,
-                        WebSocketRequirement::WithoutStorage => {
-                            account.authentication_kind() == super::SIWC
-                        }
-                        WebSocketRequirement::Required => true,
-                    };
+                let check_ws = request.requires_websocket
+                    && pinned_account.is_none_or(|id| id == account.id());
                 if adapter.is_none() && (check_protocol || check_ws) {
                     // 只复用同 revision 的协议类型；选中后仍以完整账号快照重读凭据
                     if check_protocol && !check_ws {
@@ -1244,7 +1222,9 @@ impl CodexCredentialSelector {
                     {
                         continue;
                     }
-                    if check_ws && runtime.transport == super::ResponsesTransport::Http {
+                    if request.requires_websocket
+                        && runtime.transport == super::ResponsesTransport::Http
+                    {
                         // 仅记录基础状态正常的 HTTP 账号，失效或已耗尽账号不能掩盖真实额度失败
                         websocket_rejected |= (diagnostic
                             || account.status_projection(SystemTime::now(), None).status
@@ -2198,7 +2178,7 @@ impl CodexCredentialSelector {
         message: Option<String>,
     ) -> Result<(), CredentialSelectionError> {
         // 空闲时保持到期写入与恢复标记先于 RT exchange；租约忙也不能丢弃 401
-        let _guard = if sent.has_refresh_token() && authentication.access_token().is_some() {
+        let _guard = if sent.has_refresh_token() && authentication.oauth().is_some() {
             self.credential_mutation_guard(sent).await?
         } else {
             None
@@ -2235,10 +2215,8 @@ impl CodexCredentialSelector {
         message: Option<String>,
     ) -> Result<bool, CredentialSelectionError> {
         let expires_at = account.access_token_expires_at().filter(|_| {
-            matches!(
-                account.authentication_kind(),
-                CODEX_AUTHENTICATION_KIND_OAUTH | super::SIWC
-            ) && account.has_refresh_token()
+            account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
+                && account.has_refresh_token()
         });
         let pending_refresh =
             expires_at.and_then(|_| self.feedback().pending_refresh(account.id(), now));
@@ -2355,7 +2333,7 @@ impl CodexCredentialSelector {
         account_id: &ProviderAccountId,
         authentication: &CodexRuntimeAuthentication,
     ) -> Result<Option<ProviderAccount>, CredentialSelectionError> {
-        let Some(sent) = authentication.access_token() else {
+        let Some(sent) = authentication.oauth() else {
             return Ok(None);
         };
         let loaded = self
@@ -2366,10 +2344,9 @@ impl CodexCredentialSelector {
             .map_err(|error| CredentialSelectionError::Store(ErrorSource::new(error)))?;
         let runtime = self.repository.decode_runtime_credential(&loaded)?;
         Ok((loaded.account.enabled()
-            && runtime
-                .authentication
-                .access_token()
-                .is_some_and(|token| token.expose_secret() == sent.expose_secret()))
+            && runtime.authentication.oauth().is_some_and(|oauth| {
+                oauth.access_token.expose_secret() == sent.access_token.expose_secret()
+            }))
         .then_some(loaded.account))
     }
 
@@ -2609,35 +2586,6 @@ impl CodexCredentialLease {
             })
     }
 
-    pub(crate) fn lowest_reasoning_effort(&self, model: &UpstreamModelId) -> Option<&'static str> {
-        let entry = self
-            .catalog
-            .as_ref()
-            .and_then(|catalog| catalog.model(model));
-        // SIWC 的标准模型列表可能只有 ID。主动探测显式请求关闭推理，不能依赖模型默认档
-        let Some(entry) = entry.filter(|entry| {
-            entry.capabilities().reasoning()
-                != crate::transport::CodexCatalogCapabilityEvidence::Unknown
-        }) else {
-            return Some("none");
-        };
-        // 目录顺序不代表推理成本，明确不支持推理的模型不发送该参数
-        let levels = entry.capabilities().reasoning_efforts();
-        [
-            "none",
-            "minimal",
-            "low",
-            "medium",
-            "high",
-            "xhigh",
-            "max",
-            "ultra",
-            "persistent",
-        ]
-        .into_iter()
-        .find(|effort| levels.iter().any(|level| level == effort))
-    }
-
     pub(crate) fn should_replace_none_with_low(&self, model: &UpstreamModelId) -> bool {
         self.catalog
             .as_ref()
@@ -2781,18 +2729,10 @@ fn no_candidate_error(
     }
     // 空池和策略排除不能判成额度耗尽
     let mut statuses = remaining.map(|candidate| {
-        let cooldown = candidate.signals.cooldown;
-        let status = candidate
+        candidate
             .account
-            .status_projection(context.now, cooldown)
-            .status;
-        if status == AccountStatus::RateLimited
-            && cooldown.is_some_and(|state| state.kind == AccountCooldownKind::ModelQuotaProbe)
-        {
-            AccountStatus::QuotaExhausted
-        } else {
-            status
-        }
+            .status_projection(context.now, candidate.signals.cooldown)
+            .status
     });
     let quota_exhausted = !context.eligibility.bypasses_local_eligibility()
         && statuses.next() == Some(AccountStatus::QuotaExhausted)

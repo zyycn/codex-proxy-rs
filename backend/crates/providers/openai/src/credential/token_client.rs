@@ -725,7 +725,7 @@ impl AuthorizationCodeExchanger for OpenAiTokenClient {
     }
 }
 
-pub(super) fn token_http_client(
+fn token_http_client(
     proxy: Option<&gateway_core::account::OutboundProxy>,
 ) -> Result<Client, TokenClientBuildError> {
     ensure_rustls_provider();
@@ -737,7 +737,7 @@ pub(super) fn token_http_client(
     build_reqwest_client_with_custom_ca(builder).map_err(|_| TokenClientBuildError)
 }
 
-pub(super) async fn read_bounded_response(
+async fn read_bounded_response(
     mut response: reqwest::Response,
 ) -> Result<(StatusCode, Vec<u8>), RefreshFailure> {
     let status = response.status();

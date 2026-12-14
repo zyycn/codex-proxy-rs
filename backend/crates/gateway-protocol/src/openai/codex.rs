@@ -132,6 +132,8 @@ fn codex_identity_field(
 pub struct CodexResponsesRequestSemantics {
     /// 按最新配置更新与请求基线解析的推理强度
     pub reasoning_effort: Option<String>,
+    /// 对话内持续生效的推理强度更新，供原生续接继承
+    pub reasoning_effort_override: Option<String>,
     /// Codex turn metadata 中的请求类型
     pub request_kind: Option<String>,
     /// Codex turn metadata 中的子代理类型
@@ -162,10 +164,20 @@ pub fn codex_responses_request_semantics_with_turn_metadata(
     turn_metadata: Option<&str>,
     previous_reasoning_effort_override: Option<&str>,
 ) -> CodexResponsesRequestSemantics {
-    let previous = previous_reasoning_effort_override.map(Value::from);
-    let reasoning_effort = reasoning_effort_override(body, previous.as_ref())
-        .or_else(|| body.get("reasoning")?.get("effort"))
-        .and_then(reasoning_effort_text);
+    // 配置更新不改变顶层基线，只有 previous_response_id 续接才继承上一响应的更新
+    let reasoning_effort_override = input_items(body)
+        .iter()
+        .rev()
+        .find(|item| item.get("type").and_then(Value::as_str) == Some("configuration_update"))
+        .map(|item| reasoning_effort(item.get("reasoning")))
+        .unwrap_or_else(|| {
+            previous_reasoning_effort_override
+                .filter(|_| non_empty_string(body.get("previous_response_id")).is_some())
+                .map(ToOwned::to_owned)
+        });
+    let reasoning_effort = reasoning_effort_override
+        .clone()
+        .or_else(|| reasoning_effort(body.get("reasoning")));
     let parsed_turn_metadata = parsed_turn_metadata(body, turn_metadata);
     let turn_field = |key: &str| non_empty_string(parsed_turn_metadata.as_ref()?.get(key));
     let mut request_kind = turn_field("request_kind").map(ToOwned::to_owned);
@@ -189,6 +201,7 @@ pub fn codex_responses_request_semantics_with_turn_metadata(
 
     CodexResponsesRequestSemantics {
         reasoning_effort,
+        reasoning_effort_override,
         request_kind,
         subagent_kind,
         reasoning_preset,
@@ -196,31 +209,8 @@ pub fn codex_responses_request_semantics_with_turn_metadata(
     }
 }
 
-/// 配置更新不改变顶层基线，只有原生续接才继承上一响应的更新
-/// 出站适配与续接保留原始值，避免把数字档位转成字符串
-#[must_use]
-pub fn reasoning_effort_override<'a>(
-    body: &'a Map<String, Value>,
-    previous: Option<&'a Value>,
-) -> Option<&'a Value> {
-    // 最后一条更新即使没有档位，也会结束之前的覆盖，恢复请求基线
-    let update = input_items(body)
-        .iter()
-        .rev()
-        .find(|item| item.get("type").and_then(Value::as_str) == Some("configuration_update"));
-    let effort = match update {
-        Some(item) => item.get("reasoning")?.get("effort")?,
-        None => {
-            non_empty_string(body.get("previous_response_id"))?;
-            previous?
-        }
-    };
-    (effort.is_u64() || non_empty_string(Some(effort)).is_some()).then_some(effort)
-}
-
-/// 请求观测统一用文本表示档位
-#[must_use]
-pub fn reasoning_effort_text(effort: &Value) -> Option<String> {
+fn reasoning_effort(reasoning: Option<&Value>) -> Option<String> {
+    let effort = reasoning?.get("effort")?;
     non_empty_string(Some(effort))
         .map(ToOwned::to_owned)
         .or_else(|| effort.as_u64().map(|value| value.to_string()))

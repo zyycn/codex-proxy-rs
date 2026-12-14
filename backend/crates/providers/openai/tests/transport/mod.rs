@@ -64,7 +64,6 @@ mod protocol;
 mod proxy_capacity;
 mod request;
 mod reset_credits;
-mod siwc;
 mod subscription;
 mod tls;
 mod usage;

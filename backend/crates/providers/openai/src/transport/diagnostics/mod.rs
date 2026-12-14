@@ -225,20 +225,9 @@ impl CodexUpstreamFailure {
                 ))
     }
 
-    pub(crate) fn subscription_sharing_limited(&self) -> bool {
-        self.code
-            .as_deref()
-            .is_some_and(is_subscription_sharing_limit)
-    }
-
     pub(crate) fn upstream_code(&self) -> Option<&str> {
         self.code.as_deref().or(self.identity_error_code.as_deref())
     }
-}
-
-fn is_subscription_sharing_limit(code: &str) -> bool {
-    code.trim()
-        .eq_ignore_ascii_case("subscription_sharing_usage_limit_exceeded")
 }
 
 struct ParsedUpstreamError {
@@ -464,10 +453,6 @@ fn classify_upstream_failure(
 
     if code == "flex_unavailable" {
         return CodexFailureCategory::FlexUnavailable;
-    }
-    // 应用限额也会返回此码，具体作用域由知道账号身份的 Provider 判定
-    if is_subscription_sharing_limit(&code) {
-        return CodexFailureCategory::RateLimited;
     }
     if code == "turn_rate_limit_exceeded" {
         return CodexFailureCategory::TurnRateLimited;

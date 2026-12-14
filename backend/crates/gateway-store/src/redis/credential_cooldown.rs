@@ -6,8 +6,8 @@ use gateway_admin::model::accounts::AccountRuntimeSnapshot;
 use gateway_core::{
     account::{CredentialRevision, ProviderAccountId},
     provider_ports::{
-        ModelQuotaProbe, ProviderCooldown, ProviderCooldownKind, ProviderCooldownPort,
-        ProviderCooldownScope, ProviderScopedCooldown, ProviderStoreError, ProviderStoreErrorKind,
+        ProviderCooldown, ProviderCooldownKind, ProviderCooldownPort, ProviderCooldownScope,
+        ProviderScopedCooldown, ProviderStoreError, ProviderStoreErrorKind,
     },
 };
 use redis::{Script, aio::ConnectionManager};
@@ -55,58 +55,31 @@ static WRITE_ACCOUNT: LazyLock<Script> = LazyLock::new(|| {
     )
 });
 
-// 普通期限和待探测额度独立保存。待探测项用 +inf 保留索引，只有同代结果能改期或解除
+// 模型事实与目录索引同次写入；普通成功只清整账号冷却，不触碰这里的期限
 const WRITE_SCOPED: &str = r#"
-local revision, until_ms, limited_ms, generation = unpack(redis.call('HMGET', KEYS[1],
-  'revision', 'until_ms', 'rate_limited_until_ms', 'probe_generation'))
-local current = tonumber(revision or '0')
+local current = tonumber(redis.call('HGET', KEYS[1], 'revision') or '0')
 local incoming = tonumber(ARGV[1])
-local model, account, expected = ARGV[3], ARGV[5], ARGV[9]
+local until_ms = tonumber(ARGV[2])
+local limited_ms = tonumber(ARGV[4])
 local clock = redis.call('TIME')
 local now_ms = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
-if current > incoming then return 0 end
-if expected ~= '' and (current ~= incoming or generation ~= expected) then return 0 end
-if expected == '' and ARGV[6] == '' and tonumber(ARGV[2]) <= now_ms then return 0 end
-if current < incoming then
-  redis.call('DEL', KEYS[1])
-  until_ms, limited_ms, generation = 0, 0, false
+if current > incoming or until_ms <= now_ms then return 0 end
+if current == incoming then
+  local previous = tonumber(redis.call('HGET', KEYS[1], 'until_ms') or '0')
+  local limited = tonumber(redis.call('HGET', KEYS[1], 'rate_limited_until_ms') or '0')
+  if previous >= until_ms and limited >= limited_ms then return 0 end
+  until_ms = math.max(previous, until_ms)
+  limited_ms = math.max(limited, limited_ms)
 end
-until_ms, limited_ms = tonumber(until_ms or '0'), tonumber(limited_ms or '0')
-if ARGV[6] ~= '' then
-  local at, step = tonumber(ARGV[7]), tonumber(ARGV[8])
-  if expected == '' and generation then
-    at = math.max(at, tonumber(redis.call('HGET', KEYS[1], 'probe_at_ms')))
-    step = math.max(step, tonumber(redis.call('HGET', KEYS[1], 'probe_step')))
-  end
-  generation = ARGV[6]
-  redis.call('HSET', KEYS[1], 'probe_generation', generation, 'probe_at_ms', at, 'probe_step', step)
-elseif expected ~= '' then
-  redis.call('HDEL', KEYS[1], 'probe_generation', 'probe_at_ms', 'probe_step')
-  generation = false
+redis.call('HSET', KEYS[1], 'revision', incoming, 'until_ms', until_ms, 'rate_limited_until_ms', limited_ms)
+redis.call('PEXPIREAT', KEYS[1], until_ms + 60000)
+if limited_ms > now_ms then
+  redis.call('ZADD', KEYS[2], limited_ms, ARGV[3])
+  local latest = redis.call('ZRANGE', KEYS[2], -1, -1, 'WITHSCORES')
+  redis.call('PEXPIREAT', KEYS[2], tonumber(latest[2]) + 60000)
+  redis.call('ZADD', KEYS[3], 'GT', latest[2], ARGV[5])
 else
-  local deadline, limited = tonumber(ARGV[2]), tonumber(ARGV[4])
-  if until_ms >= deadline and limited_ms >= limited then return 0 end
-  until_ms, limited_ms = math.max(until_ms, deadline), math.max(limited_ms, limited)
-end
-if generation or until_ms > now_ms then
-  redis.call('HSET', KEYS[1], 'revision', incoming, 'until_ms', until_ms, 'rate_limited_until_ms', limited_ms)
-  if generation then redis.call('PERSIST', KEYS[1])
-  else redis.call('PEXPIREAT', KEYS[1], until_ms + 60000) end
-else
-  redis.call('DEL', KEYS[1])
-end
-if generation or limited_ms > now_ms then
-  redis.call('ZADD', KEYS[2], generation and '+inf' or limited_ms, model)
-else
-  redis.call('ZREM', KEYS[2], model)
-end
-local latest = redis.call('ZRANGE', KEYS[2], -1, -1, 'WITHSCORES')
-if latest[2] then
-  if latest[2] == 'inf' then redis.call('PERSIST', KEYS[2])
-  else redis.call('PEXPIREAT', KEYS[2], tonumber(latest[2]) + 60000) end
-  redis.call('ZADD', KEYS[3], latest[2], account)
-else
-  redis.call('ZREM', KEYS[3], account)
+  redis.call('ZREM', KEYS[2], ARGV[3])
 end
 return 1
 "#;
@@ -123,27 +96,18 @@ local revision = redis.call('HGET', KEYS[1], 'revision')
 local until_ms = redis.call('HGET', KEYS[1], 'until_ms')
 local clock = redis.call('TIME')
 local now_ms = (tonumber(clock[1]) * 1000) + math.floor(tonumber(clock[2]) / 1000)
-local generation = redis.call('HGET', KEYS[1], 'probe_generation')
-if not revision or not until_ms or (not generation and tonumber(until_ms) <= now_ms) then
+if not revision or not until_ms or tonumber(until_ms) <= now_ms then
   redis.call('DEL', KEYS[1])
-  return {0, '0', '0', '0', '', '0', '0'}
+  return {0, '0', '0', '0'}
 end
-return {1, revision, until_ms, redis.call('HGET', KEYS[1], 'rate_limited_until_ms') or '0',
-  generation or '', redis.call('HGET', KEYS[1], 'probe_at_ms') or '0', redis.call('HGET', KEYS[1], 'probe_step') or '0'}
+return {1, revision, until_ms, redis.call('HGET', KEYS[1], 'rate_limited_until_ms') or '0'}
 "#;
 
 const INVALIDATE_SCRIPT: &str = r#"
 local current = tonumber(redis.call('HGET', KEYS[1], 'revision') or '0')
 if current > tonumber(ARGV[1]) then return 0 end
 redis.call('DEL', KEYS[1])
-redis.call('ZREM', KEYS[2], ARGV[2])
-if #KEYS == 3 then
-  local latest = redis.call('ZRANGE', KEYS[2], -1, -1, 'WITHSCORES')
-  if latest[2] then
-    redis.call('ZADD', KEYS[3], latest[2], ARGV[3])
-    if latest[2] ~= 'inf' then redis.call('PEXPIREAT', KEYS[2], tonumber(latest[2]) + 60000) end
-  else redis.call('ZREM', KEYS[3], ARGV[3]) end
-end
+if #KEYS > 1 then redis.call('ZREM', KEYS[2], ARGV[2]) end
 return 1
 "#;
 
@@ -251,74 +215,24 @@ impl RedisCredentialCooldownRepository {
             {
                 let value = redis::from_redis_value(value?)
                     .map_err(|source| redis_unavailable("decode model cooldown", source))?;
-                if let Some(cooldown) = parse_scoped_cooldown(value, &account, scope)? {
-                    if cooldown.quota_probe().is_some() {
-                        cooldowns.push(cooldown);
-                    } else if let Some(until) = cooldown
+                if let Some(cooldown) = parse_scoped_cooldown(value, &account, scope)?
+                    && let Some(until) = cooldown
                         .rate_limited_until()
                         .filter(|until| *until > SystemTime::now())
-                    {
-                        cooldowns.push(
-                            ProviderScopedCooldown::new(
-                                account.clone(),
-                                cooldown.credential_revision(),
-                                scope.clone(),
-                                until,
-                            )
-                            .with_rate_limited_until(Some(until)),
-                        );
-                    }
+                {
+                    cooldowns.push(
+                        ProviderScopedCooldown::new(
+                            account.clone(),
+                            cooldown.credential_revision(),
+                            scope.clone(),
+                            until,
+                        )
+                        .with_rate_limited_until(Some(until)),
+                    );
                 }
             }
         }
         Ok(cooldowns)
-    }
-
-    pub(crate) async fn pending_model_probes(&self) -> StoreResult<Vec<ProviderScopedCooldown>> {
-        let accounts: Vec<String> = redis::cmd("ZRANGEBYSCORE")
-            .arg(self.active_model_index_key())
-            .arg("+inf")
-            .arg("+inf")
-            .query_async(&mut self.connection.clone())
-            .await
-            .map_err(|source| redis_unavailable("list pending model probes", source))?;
-        let mut pending = Vec::new();
-        for account in accounts {
-            pending.extend(
-                self.read_model_cooldowns(&account)
-                    .await?
-                    .into_iter()
-                    .filter(|model| model.quota_probe().is_some()),
-            );
-        }
-        Ok(pending)
-    }
-
-    pub(crate) async fn write_model_cooldown(
-        &self,
-        cooldown: &ProviderScopedCooldown,
-        probe: Option<ModelQuotaProbe>,
-        expected: Option<uuid::Uuid>,
-    ) -> StoreResult<bool> {
-        let account = cooldown.account_id().as_str();
-        let millis = |time| DateTime::<Utc>::from(time).timestamp_millis();
-        let written: i64 = Script::new(WRITE_SCOPED)
-            .key(self.scoped_key(account, cooldown.scope())?)
-            .key(self.model_index_key(account)?)
-            .key(self.active_model_index_key())
-            .arg(cooldown.credential_revision().get())
-            .arg(millis(cooldown.until()))
-            .arg(cooldown.scope().value())
-            .arg(cooldown.rate_limited_until().map_or(0, millis))
-            .arg(account)
-            .arg(probe.map(|p| p.generation.to_string()).unwrap_or_default())
-            .arg(probe.map_or(0, |p| millis(p.at)))
-            .arg(probe.map_or(0, |p| p.step))
-            .arg(expected.map(|id| id.to_string()).unwrap_or_default())
-            .invoke_async(&mut self.connection.clone())
-            .await
-            .map_err(|source| redis_unavailable("write model cooldown", source))?;
-        Ok(written == 1)
     }
 
     fn capacity_failures_key(&self, provider_account_id: &str) -> StoreResult<String> {
@@ -463,19 +377,13 @@ impl RedisCredentialCooldownRepository {
         through_revision: Revision,
         index_key: String,
         index_member: &str,
-        model_account: Option<&str>,
     ) -> StoreResult<bool> {
         let mut connection = self.connection.clone();
-        let script = Script::new(INVALIDATE_SCRIPT);
-        let mut command = script.key(key);
-        command
+        let removed = Script::new(INVALIDATE_SCRIPT)
+            .key(key)
             .key(index_key)
             .arg(through_revision.get())
-            .arg(index_member);
-        if let Some(account) = model_account {
-            command.key(self.active_model_index_key()).arg(account);
-        }
-        let removed = command
+            .arg(index_member)
             .invoke_async::<i64>(&mut connection)
             .await
             .map_err(|source| redis_unavailable("invalidate credential cooldown", source))?;
@@ -666,7 +574,6 @@ impl CredentialCooldownRepository for RedisCredentialCooldownRepository {
                 through_revision,
                 self.active_index_key(),
                 provider_account_id,
-                None,
             )
             .await?;
         Ok(protection_cleared || cooldown_cleared)
@@ -872,11 +779,39 @@ impl ProviderCooldownPort for RedisCredentialCooldownRepository {
         cooldown: ProviderScopedCooldown,
     ) -> futures::future::BoxFuture<'_, Result<bool, ProviderStoreError>> {
         Box::pin(async move {
-            self.write_model_cooldown(&cooldown, cooldown.quota_probe(), None)
+            let revision = Revision::new(cooldown.credential_revision().get())
+                .map_err(|_| provider_invalid("encode scoped credential cooldown"))?;
+            let account = cooldown.account_id().as_str();
+            let key = self
+                .scoped_key(account, cooldown.scope())
+                .map_err(|_| provider_invalid("encode scoped credential cooldown"))?;
+            let index = self
+                .model_index_key(account)
+                .map_err(|_| provider_invalid("encode model cooldown index"))?;
+            let until: DateTime<Utc> = cooldown.until().into();
+            let written: i64 = Script::new(WRITE_SCOPED)
+                .key(key)
+                .key(index)
+                .key(self.active_model_index_key())
+                .arg(revision.get())
+                .arg(until.timestamp_millis())
+                .arg(cooldown.scope().value())
+                .arg(
+                    cooldown
+                        .rate_limited_until()
+                        .map(DateTime::<Utc>::from)
+                        .map_or(0, |time| time.timestamp_millis()),
+                )
+                .arg(account)
+                .invoke_async(&mut self.connection.clone())
                 .await
                 .map_err(|source| {
-                    crate::provider_unavailable("cache scoped credential cooldown", source)
-                })
+                    crate::provider_unavailable(
+                        "cache scoped credential cooldown",
+                        redis_unavailable("write model cooldown", source),
+                    )
+                })?;
+            Ok(written == 1)
         })
     }
 
@@ -959,7 +894,6 @@ impl ProviderCooldownPort for RedisCredentialCooldownRepository {
                 self.model_index_key(account_id.as_str())
                     .map_err(|_| provider_invalid("encode model cooldown index"))?,
                 scope.value(),
-                Some(account_id.as_str()),
             )
             .await
             .map_err(|source| {
@@ -1022,10 +956,10 @@ pub(super) fn invalid(message: &str) -> StoreError {
     }
 }
 
-type ScopedCooldownReply = (i64, String, i64, i64, String, i64, u8);
+type ScopedCooldownReply = (i64, String, i64, i64);
 
 fn parse_scoped_cooldown(
-    (present, revision, until_ms, limited_ms, generation, at_ms, step): ScopedCooldownReply,
+    (present, revision, until_ms, limited_ms): ScopedCooldownReply,
     account: &ProviderAccountId,
     scope: &ProviderCooldownScope,
 ) -> StoreResult<Option<ProviderScopedCooldown>> {
@@ -1042,17 +976,6 @@ fn parse_scoped_cooldown(
             .map(SystemTime::from)
             .ok_or_else(|| invalid("cached cooldown expiry is invalid"))
     };
-    let probe = if generation.is_empty() {
-        None
-    } else {
-        Some(ModelQuotaProbe {
-            generation: generation
-                .parse()
-                .map_err(|_| invalid("invalid probe generation"))?,
-            at: deadline(at_ms)?,
-            step,
-        })
-    };
     Ok(Some(
         ProviderScopedCooldown::new(
             account.clone(),
@@ -1060,8 +983,7 @@ fn parse_scoped_cooldown(
             scope.clone(),
             deadline(until_ms)?,
         )
-        .with_rate_limited_until((limited_ms > 0).then(|| deadline(limited_ms)).transpose()?)
-        .with_quota_probe(probe),
+        .with_rate_limited_until((limited_ms > 0).then(|| deadline(limited_ms)).transpose()?),
     ))
 }
 

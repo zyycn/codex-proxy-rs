@@ -210,8 +210,6 @@ pub enum AuthorizationMutationTarget {
 /// 必须完整进入 Provider opaque pending payload、并在 complete 后原样恢复的事务信封
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingAuthorizationMutation {
-    agent_name: Option<String>,
-    authentication_kind: Option<String>,
     provider_kind: ProviderKind,
     target: AuthorizationMutationTarget,
     owner_binding: AuthorizationOwnerBinding,
@@ -228,8 +226,6 @@ impl PendingAuthorizationMutation {
     ) -> Self {
         Self {
             provider_kind,
-            authentication_kind: None,
-            agent_name: None,
             target,
             owner_binding,
             outbound_proxy: None,
@@ -240,28 +236,6 @@ impl PendingAuthorizationMutation {
     #[must_use]
     pub const fn provider_kind(&self) -> &ProviderKind {
         &self.provider_kind
-    }
-
-    #[must_use]
-    pub fn with_agent_name(mut self, name: Option<String>) -> Self {
-        self.agent_name = name;
-        self
-    }
-
-    #[must_use]
-    pub fn agent_name(&self) -> Option<&str> {
-        self.agent_name.as_deref()
-    }
-
-    #[must_use]
-    pub fn with_authentication_kind(mut self, kind: Option<String>) -> Self {
-        self.authentication_kind = kind;
-        self
-    }
-
-    #[must_use]
-    pub fn authentication_kind(&self) -> Option<&str> {
-        self.authentication_kind.as_deref()
     }
 
     #[must_use]
@@ -329,15 +303,6 @@ impl PendingAuthorizationMutation {
                 Value::String(self.owner_binding.started_request_id().to_owned()),
             ),
         ]);
-        if let Some(name) = &self.agent_name {
-            document.insert("agent_name".to_owned(), Value::String(name.clone()));
-        }
-        if let Some(kind) = &self.authentication_kind {
-            document.insert(
-                "authentication_kind".to_owned(),
-                Value::String(kind.clone()),
-            );
-        }
         if let Some(proxy) = &self.outbound_proxy {
             document.insert(
                 "outbound_proxy_url".to_owned(),
@@ -403,8 +368,6 @@ impl PendingAuthorizationMutation {
             },
         )
         .with_outbound_proxy(proxy)
-        .with_authentication_kind(document.authentication_kind)
-        .with_agent_name(document.agent_name)
         .with_outbound_proxy_id(document.outbound_proxy_id))
     }
 }
@@ -412,8 +375,6 @@ impl PendingAuthorizationMutation {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StoredAuthorizationMutationV1 {
-    agent_name: Option<String>,
-    authentication_kind: Option<String>,
     provider_kind: String,
     target: StoredAuthorizationTargetV1,
     owner: StoredAuthorizationOwnerV1,
@@ -444,8 +405,6 @@ enum StoredAuthorizationOwnerV1 {
 /// Provider 授权请求
 #[derive(Debug, Clone, PartialEq)]
 pub struct StartAuthorization {
-    pub agent_name: Option<String>,
-    pub authentication_kind: Option<String>,
     pub context: MutationContext,
     pub name: String,
     pub reauthorization: Option<ProviderAccountId>,

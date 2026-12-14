@@ -684,8 +684,6 @@ pub enum AccountCooldownKind {
     /// 上游 429 临时限流；默认类别，兼容升级前未标记的存量 key
     #[default]
     RateLimit,
-    /// 仅作用于本次选号的目标模型，到期后仍须探测成功
-    ModelQuotaProbe,
     /// 容量类错误高频触发后由熔断策略写入的自动冻结
     CapacityFreeze,
     /// 到期后仍阻止调度，必须由恢复探测成功或管理员恢复解除
@@ -701,7 +699,6 @@ impl AccountCooldownKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::RateLimit => "rate_limit",
-            Self::ModelQuotaProbe => "model_quota_probe",
             Self::CapacityFreeze => "capacity_freeze",
             Self::CapacityFreezeProbe => "capacity_freeze_probe",
             Self::ErrorProtection => "error_protection",
@@ -722,17 +719,13 @@ impl AccountCooldownKind {
 
     #[must_use]
     pub const fn requires_probe(self) -> bool {
-        matches!(
-            self,
-            Self::CapacityFreezeProbe | Self::ErrorProtectionProbe | Self::ModelQuotaProbe
-        )
+        matches!(self, Self::CapacityFreezeProbe | Self::ErrorProtectionProbe)
     }
 
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "rate_limit" => Some(Self::RateLimit),
-            "model_quota_probe" => Some(Self::ModelQuotaProbe),
             "capacity_freeze" => Some(Self::CapacityFreeze),
             "capacity_freeze_probe" => Some(Self::CapacityFreezeProbe),
             "error_protection" => Some(Self::ErrorProtection),

@@ -8,7 +8,7 @@ import { useI18n } from 'vue-i18n'
 import AccountPlanBadge from '@/components/account-plan-badge/index.vue'
 import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
 import { useCopyText } from '@/composables/useCopyText'
-import { isAuthorizationMode, providerAccounts } from '@/providers/accounts'
+import { providerAccounts } from '@/providers/accounts'
 import { providerIcon } from '@/providers/catalog'
 import { useAccountSettingsFormRules } from '../../composables/useAccountSettingsFormRules'
 import AccountIdentityCell from '../AccountIdentityCell.vue'
@@ -33,7 +33,6 @@ const {
   showCreateModal: open,
   reauthorizingAccount: account,
   creatingAccount: saving,
-  agentName,
   authorization,
   authorizationCallback: callback,
   createForm: form,
@@ -81,15 +80,6 @@ const mode = computed({
   set: (value: string) => {
     if (!account.value && view.value.modeOptions.some(option => option.value === value))
       form.value.mode = value as AccountImportMode
-  },
-})
-const importText = computed({
-  get: () => isAuthorizationMode(form.value.mode) || form.value.mode === 'api_key'
-    ? ''
-    : form.value.importTexts[form.value.mode],
-  set: (value: string) => {
-    if (!isAuthorizationMode(form.value.mode) && form.value.mode !== 'api_key')
-      form.value.importTexts[form.value.mode] = value
   },
 })
 
@@ -170,9 +160,8 @@ async function continueToImport() {
           class="w-full"
         />
         <AccountOAuthFields
-          v-if="view.authorizing"
+          v-if="mode === 'oauth'"
           v-model="callback"
-          v-model:agent-name="agentName"
           :authorization="authorization"
           :panel-title="view.oauth.title"
           :panel-description="view.oauth.description"
@@ -184,7 +173,7 @@ async function continueToImport() {
         <AccountImportFields
           v-else-if="mode !== 'api_key'"
           :key="mode"
-          v-model="importText"
+          v-model="form.importTexts[mode]"
           :label="view.importInput.label"
           :placeholder="view.importInput.placeholder"
           :uploadable="view.importInput.uploadable"

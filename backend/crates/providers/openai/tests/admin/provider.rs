@@ -47,7 +47,7 @@ async fn plan_display_uses_pro_short_names_and_codex_status_labels_for_other_kno
 }
 
 #[tokio::test]
-async fn account_capabilities_distinguish_oauth_siwc_api_key_and_unknown_credentials() {
+async fn account_capabilities_distinguish_oauth_from_api_key_and_unknown_credentials() {
     let config = valid_config();
     let bundle = provider_openai::initialize(
         config.config.clone(),
@@ -57,16 +57,6 @@ async fn account_capabilities_distinguish_oauth_siwc_api_key_and_unknown_credent
     .await
     .unwrap();
     let provider = bundle.admin.clone();
-    for (kind, direct) in [
-        ("oauth", true),
-        ("siwc", true),
-        ("api_key", false),
-        ("unknown", false),
-    ] {
-        assert_eq!(bundle.core.is_direct_account(kind), direct);
-        assert_eq!(provider.is_direct_account(kind), direct);
-    }
-    assert!(!provider.supports_peer_connection("siwc"));
     let id = ProviderAccountId::new("acct_capabilities").unwrap();
     let oauth = provider.account_capabilities(&id, "oauth");
     assert!(
@@ -85,9 +75,6 @@ async fn account_capabilities_distinguish_oauth_siwc_api_key_and_unknown_credent
             && oauth.credential_export
             && oauth.model_catalog_download
     );
-    let siwc = provider.account_capabilities(&id, "siwc");
-    assert!(siwc.credential_refresh && siwc.reauthorize && siwc.credential_export);
-    assert!(!siwc.quota && !siwc.quota_refresh);
     assert_eq!(
         provider.account_capabilities(&id, "api_key"),
         gateway_admin::model::accounts::ProviderAccountCapabilities {
@@ -1320,9 +1307,8 @@ async fn openai_admin_provider_projects_cached_quota_models_and_canonical_export
 }
 
 #[tokio::test]
-async fn siwc_export_restores_registration_and_refresh_schedule_alone_and_in_mixed_files() {
+async fn oauth_and_api_key_files_round_trip_credentials_without_importing_cookies() {
     let store = Arc::new(MemoryAccountStore::default());
-    let siwc = store.seed_siwc("acct_siwc").await;
     store
         .seed_oauth_credential(ImportCodexOAuthCredential {
             account_id: "acct_oauth".to_owned(),
@@ -1350,26 +1336,19 @@ async fn siwc_export_restores_registration_and_refresh_schedule_alone_and_in_mix
     .unwrap()
     .admin
     .clone();
-    let earliest = Utc::now() + chrono::Duration::minutes(30);
     let mut inputs = Vec::new();
     for account in [
-        &siwc,
         &store.account("acct_oauth").unwrap(),
         &store.account("acct_key").unwrap(),
     ] {
-        let mut record = account_record(account);
+        let record = account_record(account);
         let mut material = store
             .load_current_credential(account.id())
             .await
             .unwrap()
             .credential
             .into_inner();
-        if account.id() == siwc.id() {
-            record.next_refresh_at = Some(earliest);
-            record.email = Some("siwc@example.org".to_owned());
-            material.insert("earliest_refresh_at".into(), json!(earliest));
-            material.insert("transport".into(), json!("http"));
-        } else if account.authentication_kind() == "oauth" {
+        if account.authentication_kind() == "oauth" {
             material.insert("client_id".into(), json!("test-client"));
             material.insert("scopes".into(), json!(["profile", "offline_access"]));
             material.insert("transport".into(), json!("http"));
@@ -1389,16 +1368,12 @@ async fn siwc_export_restores_registration_and_refresh_schedule_alone_and_in_mix
         assert!(!format!("{exported:?}").contains("opaque-test-"));
         assert!(!format!("{exported:?}").contains("fixture-cookie-value"));
         let items = &exported.document.expose_to_provider().expose_to_provider()["accounts"];
-        assert_eq!(items[0]["credentials"]["idToken"], "test-identity");
-        assert_eq!(items[0]["connection"], json!({"transport":"http"}));
-        if selected.len() > 1 {
-            assert_eq!(items[1]["credentials"].get("idToken"), Some(&Value::Null));
-            assert_eq!(items[1]["credentials"]["cookies"][0]["hostOnly"], true);
-            assert_eq!(
-                items[1]["credentials"]["cookies"][0]["value"],
-                "fixture-cookie-value"
-            );
-        }
+        assert_eq!(items[0]["credentials"].get("idToken"), Some(&Value::Null));
+        assert_eq!(items[0]["credentials"]["cookies"][0]["hostOnly"], true);
+        assert_eq!(
+            items[0]["credentials"]["cookies"][0]["value"],
+            "fixture-cookie-value"
+        );
         let imported = admin
             .prepare_import(PrepareCredentialImport {
                 default_outbound_proxy: None,
@@ -1434,72 +1409,11 @@ async fn siwc_export_restores_registration_and_refresh_schedule_alone_and_in_mix
                 assert_eq!(stored.get("id_token"), source.get("id_token"));
                 assert_eq!(stored["cookies"], json!([]));
                 assert!(!stored.contains_key("principal"));
+            } else {
+                assert_eq!(stored["api_key"], source["api_key"]);
+                assert_eq!(stored["base_url"], source["base_url"]);
             }
         }
-        let restored = &imported.credentials[0];
-        assert_eq!(restored.provider_material, selected[0].provider_material);
-        assert_eq!(
-            restored.upstream_user_id,
-            selected[0].account.upstream_user_id
-        );
-        assert_eq!(restored.email, selected[0].account.email);
-        assert_eq!(
-            restored.access_token_expires_at,
-            selected[0].account.access_token_expires_at
-        );
-        assert_eq!(restored.next_refresh_at, Some(earliest));
-        assert!(restored.has_refresh_token);
-    }
-    let exported = admin
-        .export_credentials(vec![inputs.remove(0)])
-        .await
-        .unwrap();
-    let data = exported.document.expose_to_provider().expose_to_provider();
-    let mut legacy = data["accounts"][0].clone();
-    legacy.as_object_mut().unwrap().remove("connection");
-    let imported = admin
-        .prepare_import(PrepareCredentialImport {
-            default_outbound_proxy: None,
-            document: ProviderDocument::new(OpaqueProviderData::new(
-                legacy.as_object().unwrap().clone(),
-            )),
-        })
-        .await
-        .unwrap();
-    assert!(
-        !imported.credentials[0]
-            .provider_material
-            .expose_to_provider()
-            .expose_to_provider()
-            .contains_key("transport")
-    );
-    for (field, invalid) in [
-        (
-            "/connection",
-            json!({"transport":"http","baseUrl":"https://other.example"}),
-        ),
-        ("/connection/transport", json!("invalid")),
-        ("/authenticationKind", json!("oauth")),
-        ("/credentials/schemaVersion", json!(10)),
-        ("/userId", json!("wrong-subject")),
-        ("/credentials/clientId", json!("dynamic_agent_client")),
-        ("/credentials/refreshToken", Value::Null),
-        ("/credentials/scopes", json!(["openid", "profile"])),
-        ("/credentials/accessTokenExpiresAt", Value::Null),
-    ] {
-        let mut item = data["accounts"][0].clone();
-        *item.pointer_mut(field).unwrap() = invalid;
-        let err = admin
-            .prepare_import(PrepareCredentialImport {
-                default_outbound_proxy: None,
-                document: ProviderDocument::new(OpaqueProviderData::new(
-                    item.as_object().unwrap().clone(),
-                )),
-            })
-            .await
-            .unwrap_err();
-        assert_eq!(err.kind(), ProviderAdminErrorKind::Invalid);
-        assert!(!format!("{err:?}").contains("opaque-test-"));
     }
 }
 
@@ -2328,7 +2242,7 @@ async fn oauth_transport_settings_preserve_tokens_refresh_schedule_and_health() 
         })
         .await;
     let account = store.account("acct_oauth_transport").unwrap();
-    let siwc = store.seed_siwc("acct_siwc_transport").await;
+    let current = store.load_current_credential(account.id()).await.unwrap();
     let config = valid_config();
     let bundle = provider_openai::initialize(
         config.config.clone(),
@@ -2338,67 +2252,64 @@ async fn oauth_transport_settings_preserve_tokens_refresh_schedule_and_health() 
     .await
     .unwrap();
     let admin = bundle.admin.clone();
-    for account in [&account, &siwc] {
-        let current = store.load_current_credential(account.id()).await.unwrap();
-        let configuration = admin
-            .account_configuration(account.id())
+    let configuration = admin
+        .account_configuration(account.id())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        configuration.expose_to_provider().expose_to_provider(),
+        json!({"transport":"prefer_websocket"}).as_object().unwrap()
+    );
+    for transport in ["http", "prefer_websocket"] {
+        let prepared = admin
+            .prepare_rotation(PrepareCredentialRotation {
+                account: account_record(&account),
+                provider_material: ProviderDocument::new(OpaqueProviderData::new(
+                    json!({"transport":transport}).as_object().unwrap().clone(),
+                )),
+            })
             .await
-            .unwrap()
             .unwrap();
+        let facts = prepared.facts();
+        let mut expected = current.credential.expose_to_provider().clone();
+        if transport == "http" {
+            expected.insert("transport".to_owned(), json!(transport));
+        }
         assert_eq!(
-            configuration.expose_to_provider().expose_to_provider(),
-            json!({"transport":"prefer_websocket"}).as_object().unwrap()
+            facts
+                .provider_material
+                .expose_to_provider()
+                .expose_to_provider(),
+            &expected
         );
-        for transport in ["http", "prefer_websocket"] {
-            let prepared = admin
-                .prepare_rotation(PrepareCredentialRotation {
-                    account: account_record(account),
-                    provider_material: ProviderDocument::new(OpaqueProviderData::new(
-                        json!({"transport":transport}).as_object().unwrap().clone(),
-                    )),
-                })
-                .await
-                .unwrap();
-            let facts = prepared.facts();
-            let mut expected = current.credential.expose_to_provider().clone();
-            if transport == "http" {
-                expected.insert("transport".to_owned(), json!(transport));
-            }
-            assert_eq!(
-                facts
-                    .provider_material
-                    .expose_to_provider()
-                    .expose_to_provider(),
-                &expected
-            );
-            assert_eq!(
-                facts.next_refresh_at,
-                account.next_refresh_at().map(DateTime::<Utc>::from)
-            );
-            assert_eq!(
-                facts.access_token_expires_at,
-                account.access_token_expires_at().map(DateTime::<Utc>::from)
-            );
-            assert_eq!(facts.has_refresh_token, account.has_refresh_token());
-            assert!(facts.preserve_profile && facts.preserve_credential_state);
-            assert!(facts.preserve_access_token_expiry);
-        }
-        for invalid in [
-            json!({"transport":"invalid"}),
-            json!({"transport":"http", "base_url":"https://other.example"}),
-            json!({"transport":"http", "api_key":"test-key"}),
-        ] {
-            let error = admin
-                .prepare_rotation(PrepareCredentialRotation {
-                    account: account_record(account),
-                    provider_material: ProviderDocument::new(OpaqueProviderData::new(
-                        invalid.as_object().unwrap().clone(),
-                    )),
-                })
-                .await
-                .unwrap_err();
-            assert_eq!(error.kind(), ProviderAdminErrorKind::Invalid);
-        }
+        assert_eq!(
+            facts.next_refresh_at,
+            account.next_refresh_at().map(DateTime::<Utc>::from)
+        );
+        assert_eq!(
+            facts.access_token_expires_at,
+            account.access_token_expires_at().map(DateTime::<Utc>::from)
+        );
+        assert_eq!(facts.has_refresh_token, account.has_refresh_token());
+        assert!(facts.preserve_profile && facts.preserve_credential_state);
+        assert!(facts.preserve_access_token_expiry);
+    }
+    for invalid in [
+        json!({"transport":"invalid"}),
+        json!({"transport":"http", "base_url":"https://other.example"}),
+        json!({"transport":"http", "api_key":"test-key"}),
+    ] {
+        let error = admin
+            .prepare_rotation(PrepareCredentialRotation {
+                account: account_record(&account),
+                provider_material: ProviderDocument::new(OpaqueProviderData::new(
+                    invalid.as_object().unwrap().clone(),
+                )),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), ProviderAdminErrorKind::Invalid);
     }
     store.set_oauth_transport(
         "acct_oauth_transport",

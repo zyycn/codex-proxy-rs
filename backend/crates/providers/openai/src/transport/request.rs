@@ -108,7 +108,6 @@ pub fn encode_generate_request(
     location: Option<&CodexRequestLocation>,
 ) -> Result<CodexResponsesRequest, CodexRequestEncodeError> {
     let mut encoded = encode_generate_payload(request, upstream_model, || false)?;
-    crate::compat::normalize_responses_options(encoded.body_mut(), false);
     apply_codex_request_country(
         encoded.body_mut(),
         location,

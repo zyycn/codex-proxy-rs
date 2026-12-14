@@ -68,9 +68,6 @@ impl CodexBackendClient {
         body: &mut serde_json::Value,
         headers: &mut HeaderMap,
     ) {
-        if self.protocol == OpenAiUpstreamProtocol::Siwc {
-            return;
-        }
         profile.apply_context_versions(body);
         super::super::correlation::scope_request(
             body,
@@ -304,10 +301,8 @@ impl CodexBackendClient {
             });
         }
 
-        let initial_start_ms = (self.protocol != OpenAiUpstreamProtocol::Siwc)
-            .then(|| now_unix_timestamp_millis().to_string());
-        let mut websocket_request =
-            websocket_upstream_request(request, initial_start_ms.as_deref());
+        let initial_start_ms = now_unix_timestamp_millis().to_string();
+        let mut websocket_request = websocket_upstream_request(request, &initial_start_ms);
         let profile = self.profile.snapshot();
         let mut headers =
             self.request_headers_for_websocket_response(&profile, &websocket_request, context)?;
@@ -457,10 +452,7 @@ impl CodexBackendClient {
             && !request.websocket_frame
             && request.downstream_websocket_connection_id.is_none();
         if let Ok(WebSocketFastPath::Ready(socket)) = &mut prepared {
-            socket.prepare_continuation(
-                can_reduce_history.then_some(&mut websocket_request),
-                self.protocol == OpenAiUpstreamProtocol::Siwc,
-            );
+            socket.prepare_http_history(can_reduce_history.then_some(&mut websocket_request));
         }
         // 审计未启用时跳过 artifact 构造：payload 快照会深拷贝整个请求 body，
         // 且位于首字节前的关键路径上
@@ -539,9 +531,7 @@ impl CodexBackendClient {
                     .and_then(|metadata| {
                         metadata.get_mut(X_CODEX_WS_STREAM_REQUEST_START_MS_CLIENT_METADATA_KEY)
                     })
-                    && initial_start_ms
-                        .as_deref()
-                        .is_some_and(|initial| stamp.as_str() == Some(initial))
+                    && stamp.as_str() == Some(initial_start_ms.as_str())
                 {
                     *stamp = serde_json::Value::String(now_unix_timestamp_millis().to_string());
                 }

@@ -403,11 +403,6 @@ pub trait ProviderAdmin: Send + Sync {
         command: PrepareCredentialImport,
     ) -> Result<PreparedCredentialImport, ProviderAdminError>;
 
-    /// 默认授权方式无需显式选择，其他方式由各 Provider 声明
-    fn authorization_kinds(&self) -> &[&str] {
-        &[]
-    }
-
     async fn start_authorization(
         &self,
         pending: crate::model::provider_credentials::PendingAuthorizationMutation,
@@ -579,13 +574,8 @@ impl AccountPlanSort for ProviderAdminRegistry {
     }
 
     fn label(&self, mut plan: AccountPlan) -> String {
-        // 账号表的订阅列也用认证方式标识没有上游套餐的账号
-        match plan.authentication.as_str() {
-            "api_key" => return "API".to_owned(),
-            "siwc" if explicit_plan_type(plan.plan_type.as_deref()).is_none() => {
-                return "Agent".to_owned();
-            }
-            _ => {}
+        if plan.authentication == "api_key" {
+            return "API".to_owned();
         }
         let quota = ProviderQuota {
             plan_type: plan.observed_type,

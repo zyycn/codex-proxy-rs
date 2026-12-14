@@ -6,9 +6,9 @@ import { useRequestState } from '@/composables/useRequestState'
 import { t } from '@/i18n'
 import { notification as ZNotification } from '@/plugins/notification'
 import { errorMessage } from '@/utils/operation'
-import { connectionKind, emptyApiKeyAccountForm, parseApiKeyConfiguration } from './connection'
+import { emptyApiKeyAccountForm, parseApiKeyConfiguration } from './connection'
 
-export function useConnectionEditor(account: () => Account | null, open: () => boolean) {
+export function useConnectionEditor(account: () => Account, open: () => boolean) {
   const apiKey = ref(emptyApiKeyAccountForm())
   const configurationRequest = useRequestState(cause => ZNotification.error({
     message: errorMessage(cause, t('accounts.editor.loadError')),
@@ -24,7 +24,7 @@ export function useConnectionEditor(account: () => Account | null, open: () => b
       const detail = await getAccountDetail({ accountId }, { signal: configurationRequest.signal, silent: true })
       if (!configurationRequest.isCurrent(requestId))
         return
-      if (connectionKind(detail.account) === 'transport') {
+      if (detail.account.authenticationKind === 'oauth') {
         const transport = detail.credentialConfiguration?.transport
         if (transport !== 'http' && transport !== 'prefer_websocket')
           throw new Error(t('accounts.editor.transportUnavailable'))
@@ -49,10 +49,10 @@ export function useConnectionEditor(account: () => Account | null, open: () => b
     }
   }
 
-  const kind = computed(() => connectionKind(account()))
+  const kind = computed(() => account().authenticationKind)
   const canSave = computed(() => kind.value !== 'api_key' || (configurationReady.value && !!parseApiKeyConfiguration(apiKey.value)))
   const change = computed<AccountConnectionUpdate | undefined>(() => {
-    if (kind.value === 'transport' && savedTransport.value && selectedTransport.value && selectedTransport.value !== savedTransport.value)
+    if (kind.value === 'oauth' && savedTransport.value && selectedTransport.value && selectedTransport.value !== savedTransport.value)
       return { transport: selectedTransport.value }
 
     const saved = savedConfiguration.value
@@ -81,7 +81,7 @@ export function useConnectionEditor(account: () => Account | null, open: () => b
     savedConfiguration.value = undefined
     selectedTransport.value = ''
     savedTransport.value = undefined
-    if (visible && selected && kind.value)
+    if (visible)
       void loadConfiguration(selected.id)
   }, { immediate: true })
 

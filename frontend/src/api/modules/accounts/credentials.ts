@@ -72,8 +72,6 @@ interface CreateAccountImportTaskParam {
 interface AccountOAuthStartParam {
   outboundProxyId?: string
   provider: string
-  authenticationKind?: 'siwc'
-  agentName?: string
   name: string
   accountId?: string
 }

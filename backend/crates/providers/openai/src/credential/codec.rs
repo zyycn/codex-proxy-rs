@@ -57,7 +57,6 @@ impl std::fmt::Debug for CodexRuntimeCredential {
 
 pub enum CodexRuntimeAuthentication {
     OAuth(CodexOAuthSecret),
-    Siwc(SecretString),
     ApiKey(ApiKeyAuthentication),
 }
 
@@ -65,7 +64,7 @@ impl CodexRuntimeAuthentication {
     pub(crate) const fn api_protocol(&self) -> super::ApiKeyProtocol {
         match self {
             Self::ApiKey(auth) => auth.configuration.protocol,
-            Self::OAuth(_) | Self::Siwc(_) => super::ApiKeyProtocol::Responses,
+            Self::OAuth(_) => super::ApiKeyProtocol::Responses,
         }
     }
 
@@ -77,26 +76,13 @@ impl CodexRuntimeAuthentication {
     ) -> CodexClientResult<CodexBackendClient> {
         let client = client.for_account(account)?;
         Ok(match self {
-            Self::Siwc(_) => client.with_siwc(),
             Self::ApiKey(auth) => client.with_responses_api_base_url(&auth.configuration.base_url),
             Self::OAuth(secret) => client.with_fedramp_routing(secret.has_fedramp_routing_claim()),
         })
     }
 
-    pub(super) fn access_token(&self) -> Option<&SecretString> {
-        match self {
-            Self::OAuth(secret) => Some(&secret.access_token),
-            Self::Siwc(token) => Some(token),
-            Self::ApiKey(_) => None,
-        }
-    }
-
     pub fn authorization_header(&self) -> Result<SecretString, CodexCredentialDataError> {
         match self {
-            Self::Siwc(token) => Ok(SecretString::from(format!(
-                "Bearer {}",
-                token.expose_secret()
-            ))),
             Self::ApiKey(auth) => Ok(SecretString::from(format!(
                 "Bearer {}",
                 auth.secret.expose_secret()
@@ -112,7 +98,7 @@ impl CodexRuntimeAuthentication {
     pub const fn oauth(&self) -> Option<&CodexOAuthSecret> {
         match self {
             Self::OAuth(secret) => Some(secret),
-            Self::ApiKey(_) | Self::Siwc(_) => None,
+            Self::ApiKey(_) => None,
         }
     }
 }
@@ -122,7 +108,6 @@ impl std::fmt::Debug for CodexRuntimeAuthentication {
         match self {
             Self::OAuth(secret) => secret.fmt(formatter),
             Self::ApiKey(auth) => auth.fmt(formatter),
-            Self::Siwc(_) => formatter.write_str("Siwc([REDACTED])"),
         }
     }
 }
@@ -241,23 +226,12 @@ impl CodexCredentialCodec {
 }
 
 impl CodexCredentialData {
-    pub(crate) fn transport(&self) -> super::ResponsesTransport {
-        match self {
+    pub(super) fn into_runtime(self) -> CodexRuntimeCredential {
+        let transport = match &self {
             CodexCredentialData::OAuth(data) => data.transport,
             CodexCredentialData::ApiKey(data) => data.transport,
-            CodexCredentialData::Siwc(data) => data.transport,
-        }
-    }
-
-    pub(super) fn into_runtime(self) -> CodexRuntimeCredential {
-        let transport = self.transport();
+        };
         let (authentication, principal, installation_id, cookies) = match self {
-            CodexCredentialData::Siwc(data) => (
-                CodexRuntimeAuthentication::Siwc(SecretString::from(data.access_token)),
-                None,
-                data.installation_id,
-                Vec::new(),
-            ),
             CodexCredentialData::ApiKey(data) => (
                 CodexRuntimeAuthentication::ApiKey(ApiKeyAuthentication {
                     configuration: data.configuration(),
@@ -303,10 +277,9 @@ fn validate_size(
     data: &CodexCredentialData,
     object: &serde_json::Map<String, Value>,
 ) -> Result<(), CodexCredentialDataError> {
-    // 紧凑 JSON 中每项权限多一对引号，SIWC 还需容纳新增的版本字段
+    // 紧凑 JSON 中每项权限多一对引号
     let overhead = match data {
         CodexCredentialData::OAuth(oauth) => 2 * oauth.scopes.as_ref().map_or(0, Vec::len),
-        CodexCredentialData::Siwc(siwc) => 2 * siwc.scopes.len() + r#""schema_version":2,"#.len(),
         CodexCredentialData::ApiKey(_) => 0,
     };
     let size = serde_json::to_vec(object)
@@ -320,11 +293,6 @@ fn validate_size(
 
 fn validate(data: &CodexCredentialData) -> Result<(), CodexCredentialDataError> {
     let (installation_id, cookies) = match data {
-        CodexCredentialData::Siwc(data) => {
-            return (data.valid() && valid_installation_id(&data.installation_id))
-                .then_some(())
-                .ok_or(CodexCredentialDataError::Invalid);
-        }
         CodexCredentialData::ApiKey(data) => {
             return (data.validate() && valid_installation_id(&data.installation_id))
                 .then_some(())

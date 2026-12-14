@@ -1,20 +1,9 @@
-import type { Account, AccountConnectionUpdate } from '@/api'
+import type { AccountConnectionUpdate } from '@/api'
 
 export interface ApiKeyConfiguration {
   base_url: string
   protocol: NonNullable<AccountConnectionUpdate['protocol']>
   transport: NonNullable<AccountConnectionUpdate['transport']>
-}
-
-export const transportOnlyKinds: readonly string[] = ['oauth', 'siwc']
-
-export function connectionKind(account: Account | null) {
-  if (account?.provider !== 'openai')
-    return
-  if (account.authenticationKind === 'api_key')
-    return 'api_key'
-  if (transportOnlyKinds.includes(account.authenticationKind))
-    return 'transport'
 }
 
 export interface ApiKeyAccountForm extends Omit<ApiKeyConfiguration, 'transport'> {

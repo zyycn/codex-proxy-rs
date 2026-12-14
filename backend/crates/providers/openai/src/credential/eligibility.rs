@@ -44,8 +44,8 @@ impl<'a> CodexSelectionModel<'a> {
         }
     }
 
-    // 兼容上游可以提供 Grok，ChatGPT OAuth 和 SIWC 不能因共用 Provider 被选中
-    pub(super) fn requires_api_key(self) -> bool {
+    // 兼容上游可以提供 Grok，ChatGPT OAuth 不能因共用 Provider 被选中
+    fn requires_api_key(self) -> bool {
         self.model().is_some_and(|model| {
             let model = model.rsplit('/').next().unwrap_or(model);
             model.eq_ignore_ascii_case("grok")
@@ -56,12 +56,7 @@ impl<'a> CodexSelectionModel<'a> {
     }
 
     pub(crate) fn allows_account(self, account: &ProviderAccount) -> bool {
-        if account.authentication_kind() == super::SIWC && !matches!(self, Self::Requested(_)) {
-            return false;
-        }
-        if account.authentication_kind() != CODEX_AUTHENTICATION_KIND_OAUTH
-            && account.authentication_kind() != super::SIWC
-        {
+        if account.authentication_kind() != CODEX_AUTHENTICATION_KIND_OAUTH {
             // Live 绑定 ChatGPT OAuth 身份；API Key 不套用 ChatGPT 套餐资格
             return !matches!(self, Self::Live(_));
         }

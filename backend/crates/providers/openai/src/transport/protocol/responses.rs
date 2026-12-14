@@ -216,32 +216,9 @@ impl TransportRequirement {
     }
 }
 
-/// 选号时尚未确定响应能否持久化，按候选账号实际支持的存储方式判断
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WebSocketRequirement {
-    Optional,
-    WithoutStorage,
-    Required,
-}
-
-impl WebSocketRequirement {
-    pub(crate) fn for_request(request: &CodexResponsesRequest) -> Self {
-        if transport_requirement(request).requires_websocket() {
-            Self::Required
-        } else if request.store() && requirement_with_storage(request, false).requires_websocket() {
-            Self::WithoutStorage
-        } else {
-            Self::Optional
-        }
-    }
-}
-
 /// 以出站请求实际使用的存储方式确定传输要求
 pub fn transport_requirement(request: &CodexResponsesRequest) -> TransportRequirement {
-    requirement_with_storage(request, request.store())
-}
-
-fn requirement_with_storage(request: &CodexResponsesRequest, store: bool) -> TransportRequirement {
+    let store = request.store();
     let warmup = !request.generate() && !store;
     if request.force_http_sse && !warmup {
         return TransportRequirement::HttpRequired;

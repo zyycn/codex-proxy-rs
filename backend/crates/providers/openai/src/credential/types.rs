@@ -367,7 +367,6 @@ impl fmt::Debug for CodexOAuthCredentialData {
 #[serde(untagged)]
 pub enum CodexCredentialData {
     OAuth(CodexOAuthCredentialData),
-    Siwc(super::SiwcCredential),
     ApiKey(super::api_key::ApiKeyCredentialData),
 }
 
@@ -376,7 +375,6 @@ impl CodexCredentialData {
     pub const fn authentication_kind(&self) -> &'static str {
         match self {
             Self::OAuth(_) => CODEX_AUTHENTICATION_KIND_OAUTH,
-            Self::Siwc(_) => super::SIWC,
             Self::ApiKey(_) => super::api_key::CODEX_AUTHENTICATION_KIND_API_KEY,
         }
     }
@@ -385,7 +383,6 @@ impl CodexCredentialData {
     pub fn installation_id(&self) -> &str {
         match self {
             Self::OAuth(data) => &data.installation_id,
-            Self::Siwc(data) => &data.installation_id,
             Self::ApiKey(data) => &data.installation_id,
         }
     }
@@ -394,14 +391,14 @@ impl CodexCredentialData {
     pub fn cookies(&self) -> &[CodexCookie] {
         match self {
             Self::OAuth(data) => &data.cookies,
-            Self::ApiKey(_) | Self::Siwc(_) => &[],
+            Self::ApiKey(_) => &[],
         }
     }
 
     pub fn cookies_mut(&mut self) -> Option<&mut Vec<CodexCookie>> {
         match self {
             Self::OAuth(data) => Some(&mut data.cookies),
-            Self::ApiKey(_) | Self::Siwc(_) => None,
+            Self::ApiKey(_) => None,
         }
     }
 
@@ -409,23 +406,21 @@ impl CodexCredentialData {
     pub fn oauth(&self) -> Option<&CodexOAuthCredentialData> {
         match self {
             Self::OAuth(data) => Some(data),
-            Self::ApiKey(_) | Self::Siwc(_) => None,
+            Self::ApiKey(_) => None,
         }
     }
 
     pub fn oauth_mut(&mut self) -> Option<&mut CodexOAuthCredentialData> {
         match self {
             Self::OAuth(data) => Some(data),
-            Self::ApiKey(_) | Self::Siwc(_) => None,
+            Self::ApiKey(_) => None,
         }
     }
 
     #[must_use]
     pub fn has_refresh_token(&self) -> bool {
-        matches!(self, Self::Siwc(_))
-            || self
-                .oauth()
-                .is_some_and(|data| data.refresh_token.is_some())
+        self.oauth()
+            .is_some_and(|data| data.refresh_token.is_some())
     }
 }
 
@@ -434,7 +429,6 @@ impl fmt::Debug for CodexCredentialData {
         match self {
             Self::OAuth(data) => data.fmt(formatter),
             Self::ApiKey(data) => data.fmt(formatter),
-            Self::Siwc(_) => formatter.write_str("Siwc([REDACTED])"),
         }
     }
 }

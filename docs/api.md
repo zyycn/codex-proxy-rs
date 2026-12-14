@@ -241,7 +241,7 @@ WebSocket message 和 frame 不设置网关私有长度上限；请求字段与�
 | `GET` | `/v1/usage` | 查询当前 Client Key 的[日与周额度](#api-key-额度查询)，仅使用网关已结算的 USD 账本 |
 | `GET` | `/v1/cpr/link` | 按 [CPR 互联协议](#cpr-互联只读协议)返回当前 Key 获准公开的预算及直连账号池观测 |
 
-OpenAI Provider 的 Codex OAuth 和 [SIWC](#sign-in-with-chatgpt-siwc) 账号使用 Responses 上游，API Key 账号通过 `protocol` 选择 Responses 或 Messages。xAI 使用 Responses，Antigravity 使用 GenAI
+OpenAI Provider 的 Codex OAuth 账号使用 Responses 上游，API Key 账号通过 `protocol` 选择 Responses 或 Messages。xAI 使用 Responses，Antigravity 使用 GenAI
 
 | 内置入站协议 | Responses 上游 | Messages 上游 | GenAI 上游 |
 | --- | --- | --- | --- |
@@ -547,8 +547,6 @@ Codex 的 review 等子代理请求仍使用 `/v1/responses`，并通过 `x-open
 
 #### 请求头与身份
 
-[SIWC](#sign-in-with-chatgpt-siwc) 只向固定的 OpenAI API 发送授权和 HTTP 或 WebSocket 协议头，不附加 Codex 画像、账号身份、安装头、Cookie 或下游业务头。以下规则适用于 Codex OAuth 和 API Key
-
 Responses 不透传下游的逐跳头、反代元数据（如 `cf-*`、`x-forwarded-*`、`forwarded`、`via`、
 `cdn-loop`）以及 `Accept-Encoding` / `Content-Encoding`。链路元数据和编解码能力
 由各段传输层独立管理；其余业务扩展头继续透传，不使用固定业务头白名单。
@@ -633,9 +631,6 @@ WS 握手的轮次元数据头只随首次请求转发，后续帧在正文中�
 `prompt_cache_key` 不用于补造会话或线程请求头；客户端未提供缓存键、会话或线程身份时保持缺省
 
 顶层和 `input` 中每条 `configuration_update` 的 `reasoning.effort` 显式为 `"none"` 时，仅当所选账号的上游模型目录列出 `low` 且未列出 `none` 时，网关才将该值改为 `"low"`。其他情况保留原值
-
-选中 [SIWC](#sign-in-with-chatgpt-siwc) 账号时，网关将最后一条 `configuration_update` 指定的推理强度写入顶层 `reasoning.effort`，并从 `input` 移除所有这类更新，保留其他消息、工具历史和推理参数。
-在原 WebSocket 连接上用 `previous_response_id` 续接时，未发送新更新则沿用上一响应的更新值，发送空更新则恢复请求顶层档位
 
 发往 Codex/OAuth 的 Responses 请求另按下表处理；API Key 上游保留这些字段。规则只匹配表中列出的位置
 
@@ -747,7 +742,7 @@ HTTP/SSE 与 WS 入站共用此判断；新链在发送前重新建连，依赖�
 
 ##### 上游传输选择
 
-Codex OAuth 与 [SIWC](#sign-in-with-chatgpt-siwc) 账号默认选中 WS（`prefer_websocket`），客户端使用 HTTP/SSE 时仍可能选择上游 WebSocket。
+Codex OAuth 账号默认选中 WS（`prefer_websocket`），客户端使用 HTTP/SSE 时仍可能选择上游 WebSocket。
 在账号编辑页选择 SSE（`http`）可固定使用上游 HTTP/SSE。Responses API Key 账号默认使用 HTTP/SSE，
 也可配置 `prefer_websocket`。Messages API Key 账号只支持 `http`。
 OpenAI 的协议预热、依赖 WS 的非持久化新链和连接内续接要求账号支持上游 WS。
@@ -766,8 +761,8 @@ WS 入站的压缩沿用常规传输策略。
 
 OpenAI Responses 上游 WS 按握手响应头 `x-codex-websocket-max-message-bytes` 声明的上限，
 检查最终 `response.create` 文本的 UTF-8 字节数。允许发送的文本超过 1 MiB 时，每 1 MiB 分一帧，接收方仍收到一条消息。
-超过握手声明的消息上限时，Codex OAuth、SIWC 和 Responses API Key 的新链可在上传正文前改用 HTTP/SSE，等于上限仍可发送。
-Codex OAuth 和 Responses API Key 的持久化续接及未知外部 previous ID 也可回退。SIWC 只接受原连接持有的响应 ID，续接不能回退到 HTTP/SSE。
+超过握手声明的消息上限时，Codex OAuth 和 Responses API Key 的新链可在上传正文前改用 HTTP/SSE，等于上限仍可发送。
+Codex OAuth 和 Responses API Key 的持久化续接及未知外部 previous ID 也可回退。
 该上限只属于当前上游连接；响应头缺失或无效时不预判超限。显式 warmup 保持 WS 合同，超限时
 返回 `websocket_message_too_large`，不重复发送或改用 HTTP
 
@@ -819,9 +814,9 @@ WebSocket 在交付业务事件前合成的错误保留已确认的失败状态�
 未携带 `anthropic-version` 时，`GET /v1/models` 返回 OpenAI 兼容列表 `{"object": "list", "data": [...]}`。`Authorization` 和 `x-api-key` 仅用于鉴权，不选择目录协议。混合分组得到当前 Key 可见的各平台模型并集，同名 ID 只出现一次。
 携带非空 `client_version` 查询参数时，返回 Codex 专用目录 `{"models": [...]}`
 
-OpenAI Provider 使用后台按账号发现的目录，客户端版本只选择输出格式。目录完整保留每个原生模型 JSON 对象，包括
-`base_instructions`、`model_messages`、`service_tiers`、工具与能力字段，以及未知嵌套字段、显式 `null`
-和字段缺失的区别。
+OpenAI Provider 使用后台按账号发现的目录，客户端版本只选择输出格式。同名模型优先使用当前 Key 可见的 Codex OAuth 条目。
+除别名外，原生模型保留 `base_instructions`、`model_messages`、`service_tiers` 等上游字段、未知嵌套值以及显式 `null` 和字段缺失的区别
+
 API Key 上游返回完整 Codex `models` 目录时沿用该合同；仅返回普通 `data` 模型列表时使用通用画像，
 未提供的推理能力保持未知，不补充推理档位。已知的专用生图、Live／Realtime 和语音合成模型以 `visibility: "hide"`
 保留在 Codex 目录中，且不出现在默认选模列表。其他 ID 保持可见；此规则不影响普通模型列表或直接调用。
@@ -941,13 +936,6 @@ OpenAI 原生链路的 `turn_rate_limit_exceeded` 按账号与上游模型记录
 新请求选号避开受限组合，其他模型和已在输出的请求不受影响；并发请求的成功反馈不会提前清除此冷却。
 已有会话沿用亲和、固定归属与排队策略：允许重选时可换号，后代线程跟随主会话等待，固定账号的普通冷却请求返回剩余等待时间。
 本次错误保留原始错误和 `Retry-After`，不因记录冷却而透明重放，由客户端按自身重试预算等待
-
-SIWC 返回 `subscription_sharing_usage_limit_exceeded` 时，网关暂停该账号在当前凭据版本下的目标上游模型。
-其他模型的可用性独立判断，不从错误推断套餐窗口或共享额度。当前请求仍受重放边界和续接归属约束，可重选时仅换账号，不替换模型
-
-- 优先采用上游的重试或重置时间。未提供时，首次等待 5 分钟，探测仍命中额度限制时依次等待 15、30、60 分钟，之后每次等待 60 分钟。网络等临时故障顺延 1 分钟，不增加额度退避档位
-- 到期后后台在原账号上用原模型执行连接测试。探测成功或管理员用该模型测试连接成功，才解除对应限制。账号停用、受整号保护或模型已不允许使用时不发起探测
-- OpenAI 自动恢复探测按所选模型目录使用最低推理强度。仅有模型 ID 时请求 `none`，明确不支持推理时省略该参数。手动测试与正常请求的推理强度不受影响
 
 ##### 流式交付与重试边界
 
@@ -1221,7 +1209,7 @@ CPR 默认路径为 `/v1/cpr/link`，使用同一数据面入口认证，不接�
 
 套餐分布使用账号页的套餐展示名。账号已有套餐 ID 但缺少展示名时，也会读取已保存的额度快照。例如 Antigravity 使用 Google 返回的套餐描述。启用共享后，公开套餐构成只需 `sharePool` 和 `sharePlans`，无需公开额度明细。套餐未知的账号只计入总数
 
-账号池和额度明细仅导出当前 Key 获准共享的本地直连账号。OpenAI 支持 Codex OAuth 和 [SIWC](#sign-in-with-chatgpt-siwc)，Antigravity 支持 OAuth，xAI 支持 OAuth 和 API Key；查询不会递归读取其他节点。互联 Key 推理仍可使用授权分组中有相应模型能力的账号。
+账号池和额度明细仅导出当前 Key 获准共享的本地直连账号。OpenAI 支持 Codex OAuth，Antigravity 支持 OAuth，xAI 支持 OAuth 和 API Key；查询不会递归读取其他节点。互联 Key 推理仍可使用授权分组中有相应模型能力的账号。
 某个模型还有未纳入观测的候选账号时，其覆盖为 `partial`，不能据此断定该模型已耗尽。
 这些开关和账号组织方式属于 CPR 内置实现；第三方通过自身授权规则生成协议数据
 
@@ -1397,7 +1385,7 @@ config 返回 `{ name, plaintextKey }`，仅读取服务端会话绑定的当前
 | `POST` | `/api/admin/accounts/import-tasks/stop` | `{ taskId }` | 跳过未开始的条目，已开始的条目继续完成 |
 | `POST` | `/api/admin/accounts/refresh` | `{ accountId }` | 手工刷新 OAuth credential（`idToken` / `accessToken` / `refreshToken`），不刷新额度 |
 | `POST` | `/api/admin/accounts/recover` | `{ accountId }` | 停用账号只启用调度；已启用账号强制清除本地错误/额度/cooldown 事实，不访问上游 |
-| `POST` | `/api/admin/accounts/update` | `{ accountId, enabled, concurrencyLimit, weight, groupIds, name?, notes?, modelAccess?, outboundProxyId?, connection? }` | 一次更新账号设置；`connection` 支持 Codex OAuth、SIWC 的传输方式及 API Key 连接配置，见下文 |
+| `POST` | `/api/admin/accounts/update` | `{ accountId, enabled, concurrencyLimit, weight, groupIds, name?, notes?, modelAccess?, outboundProxyId?, connection? }` | 一次更新账号设置；`connection` 支持 Codex OAuth 的传输方式及 API Key 连接配置，见下文 |
 | `POST` | `/api/admin/accounts/batch-update` | `{ accountIds, enabled?, concurrencyLimit?, weight?, groupIds?, modelAccess?, outboundProxyId? }` | 一次事务更新所选账号；仅修改提供的字段，至少提供一项修改 |
 | `POST` | `/api/admin/accounts/delete` | `{ provider, accountIds }` | 批量删除 1–200 个账号 |
 | `GET` | `/api/admin/accounts/quota` | `accountId` | 读取当前额度，不强制访问上游；Provider 未提供额度能力时返回空额度投影 |
@@ -1413,7 +1401,7 @@ config 返回 `{ name, plaintextKey }`，仅读取服务端会话绑定的当前
 | `GET` | `/api/admin/accounts/models/catalog` | `accountId` | 读取指定账号的完整 Codex 原生模型目录，返回 `{ modelCount, observedAt, catalog }` |
 | `POST` | `/api/admin/accounts/models/refresh` | `{ accountId }` | 强制拉取最新模型并覆盖缓存，响应结构与模型目录查询相同 |
 | `GET` | `/api/admin/accounts/connection-test` | `accountId`、`modelId` | 通过 SSE 返回实时连接测试事件，不作为业务 Responses 用量记录 |
-| `POST` | `/api/admin/accounts/oauth/start` | `{ provider, name, authenticationKind?, accountId?, outboundProxyId? }` | 为支持登录的 Provider 创建 flow；`accountId` 表示重新授权 |
+| `POST` | `/api/admin/accounts/oauth/start` | `{ provider, name, accountId?, outboundProxyId? }` | 为支持登录的 Provider 创建 flow；`accountId` 表示重新授权 |
 | `POST` | `/api/admin/accounts/oauth/complete` | `{ provider, flowId, callbackUrl, settings? }` | 消费 OAuth callback；首次授权可附带账号设置，重新授权保留原设置 |
 
 ### 每日排班
@@ -1455,7 +1443,7 @@ config 返回 `{ name, plaintextKey }`，仅读取服务端会话绑定的当前
 列表先排序再分页。未指定排序时按账号在本地的创建时间（`addedAt`）从早到晚排列，时间相同时按本地 ID 升序排列
 
 `sortBy=planType` 按[套餐展示名](#名称备注与套餐)排序，相同名称的账号按创建时间、再按本地 ID 排列，均遵循 `sortDirection`。
-API Key 账号按 `API` 归组，没有套餐的 SIWC 账号按 `Agent` 归组
+API Key 账号按 `API` 归组
 
 `sortBy=usage` 按用量保留期内的累计 Token 排序，`lastUsedAt` 按同一范围内的最近使用时间排序。列表显示的用量按各账号的[用量窗口](#账号用量窗口)统计，显示值可能与排序顺序不同
 
@@ -1465,7 +1453,7 @@ API Key 账号按 `API` 归组，没有套餐的 SIWC 账号按 `Agent` 归组
 
 | 账号 | `usage.windowKind` | 统计范围 |
 | --- | --- | --- |
-| OpenAI SIWC、未识别为 CPR 互联的 API Key | `general` | 账号创建后仍保留的本地请求。清理请求记录会影响累计范围，这个值不代表上游余额 |
+| 未识别为 CPR 互联的 OpenAI API Key | `general` | 账号创建后仍保留的本地请求。清理请求记录会影响累计范围，这个值不代表上游余额 |
 | CPR 互联 | `daily`、`weekly` 或 `quota`（其他周期） | 上游 Key 提供的最长消费窗口。窗口未开启或缺少重置边界时显示无数据，不使用累计用量或池内其他账号的周期 |
 | 有整号额度窗口的 OAuth | `weekly` 或 `monthly` | 优先使用周窗口，其次为月窗口。模型分组额度不代表整号额度 |
 | 无整号额度窗口的 OAuth | Antigravity 为 `recent_week`，其他 Provider 默认为 `daily` | Antigravity 按部署时区汇总今天及前 6 天，其他 Provider 默认统计过去 24 小时。缺少上游额度快照时仍可展示本地统计 |
@@ -1516,10 +1504,9 @@ API Key 账号按 `API` 归组，没有套餐的 SIWC 账号按 `Agent` 归组
 未要求探测时，该字段表示冷却结束时间。`protectionRules` 返回触发时的规则快照 `[{ id, name }]`，
 没有保护原因时为空数组，修改或删除当前规则不改写此快照。错误保护与上游限流独立恢复，解除保护不保证其他限制已经解除
 
-每项 `quota.modelRateLimits` 包含上游 `model`、RFC 3339 格式的 `until`、部署时区下的 `untilDisplay` 和 `recoveryProbeRequired`。
-需要探测时，`until` 表示最早探测时间，到点后仍保留该项。普通限流的 `until` 表示冷却结束时间。
+每项 `quota.modelRateLimits` 包含上游 `model`、冷却结束时间 `until`（RFC 3339）和部署时区下的 `untilDisplay`。
 存在模型限流时，账号列表、状态筛选和统计归入 `rate_limited`，停用、凭据错误和额度耗尽仍优先显示；仅模型受限时整账号的 `rateLimitedUntil` 与 `rateLimitReason` 保持 `null`。
-悬浮或点击管理端「限流中」可查看受限模型、原因和下次探测时间或冷却剩余秒数。模型不受支持时不显示限流；该汇总状态不阻断其他模型
+悬浮或点击管理端「限流中」可查看受限模型、原因和冷却剩余秒数。模型不受支持时不显示限流；该汇总状态不阻断其他模型
 
 #### 额度桶与预热
 
@@ -1875,7 +1862,7 @@ OAuth 等待回调期间允许修改代理。提交时若代理已删除、停�
 导入的 `data` 必须是 JSON object，Admin API 请求上限为 64 MiB；Provider 可以收紧限制，
 当前 xAI 导入上限为 16 MiB。内部 schema 由目标 Provider 独占解释：
 
-- OpenAI 接受单账号 OAuth、[SIWC](#sign-in-with-chatgpt-siwc) 或 API Key 文档、`accounts` 数组（最多 200 项）、[CPR 账号文件](#cpr-账号文件) 和含代理引用的 sub2api 导出
+- OpenAI 接受单账号 OAuth 或 API Key 文档、`accounts` 数组（最多 200 项）、[CPR 账号文件](#cpr-账号文件) 和含代理引用的 sub2api 导出
 - OpenAI OAuth token 字段接受 `accessToken`、`refreshToken`、`idToken`，以及官方
   `auth.json` 中的 `access_token`、`refresh_token`、`id_token`，可以嵌套在 `tokens` 等账号 object 内；
   每项至少包含 AT 或 RT。仅含 `OPENAI_API_KEY` 的客户端代理配置不是 OAuth 账号导入材料；
@@ -2015,12 +2002,11 @@ API Key 账号未指定名称时默认使用「密钥账号」
 
 - 账号文件要求 `version: 1` 和非空 `documents`。调用导入接口时按平台拆成 `{ provider, data: { accounts: [...] } }`，每组至少一个账号。扩展平台的自定义文档以 `{ provider, document }` 保存，导入时将 `document` 传给 `data`
 - `label` 是本地名称，`userId`、`accountId` 是上游标识。文件不包含本地账号 ID、状态、分组、调度设置或使用记录。有代理时包含 `outboundProxyUrl`，有连接参数时包含 `connection`
-- `credentials.schemaVersion` 为 2。OAuth 和 SIWC 共用 `accessToken`、`refreshToken`、`accessTokenExpiresAt`、`nextRefreshAt`、`scopes`。权限用字符串数组，时间用 RFC 3339，未知的可选凭据字段用 `null`。导出读取当前快照，不触发刷新
+- `credentials.schemaVersion` 为 2。OAuth 使用 `accessToken`、`refreshToken`、`accessTokenExpiresAt`、`nextRefreshAt`、`scopes`。权限用字符串数组，时间用 RFC 3339，未知的可选凭据字段用 `null`。导出读取当前快照，不触发刷新
 
 | 平台与认证类型 | 其他凭据字段 | 连接参数 |
 | --- | --- | --- |
 | OpenAI `oauth`（含 PAT） | `installationId`、`clientId`、`idToken`、`principal`、`cookies` | `transport` |
-| OpenAI `siwc` | `installationId`、`clientId`、`idToken`、`subject`、`earliestRefreshAt` | `transport`，导入时缺省为 `prefer_websocket` |
 | xAI `oauth` | `clientId`、`tokenType`、`idToken`、`refreshTokenExpiresAt` | `baseUrl` |
 | Antigravity `oauth` | `registration`（注册指纹）、`subject` | 无 |
 | OpenAI `api_key` | `apiKey`、`installationId` | `baseUrl`、`protocol`、`transport` |
@@ -2059,11 +2045,11 @@ OpenAI 的 `connection.transport` 支持 `http`、`prefer_websocket`，Messages 
 xAI 和 Antigravity 的 API Key 连接只接受 `{ baseUrl, apiKey? }`，不提交 `protocol` 或 `transport`。
 省略 `connection` 时只更新账号设置；
 省略 `connection.apiKey` 保留当前密钥，空字符串无效。
-Codex OAuth 与 SIWC 账号只接受 `connection: { transport }`，不接受 `protocol`、`baseUrl`、`apiKey` 或 OAuth token。
+Codex OAuth 账号只接受 `connection: { transport }`，不接受 `protocol`、`baseUrl`、`apiKey` 或 OAuth token。
 连接设置不能修改账号 ID、Provider 或认证类型，也不接受通用凭据文档。
 凭据与设置在同一事务中保存，任一校验或持久化失败均不落库。
 `GET /api/admin/accounts/detail` 对 OpenAI API Key 账号额外返回 `credentialConfiguration: { base_url, protocol, transport }`，
-对 xAI 和 Antigravity API Key 账号返回 `{ base_url }`，对 Codex OAuth 与 SIWC 账号返回 `{ transport }`。响应不回显密钥或 token；不适用的账号省略该字段。
+对 xAI 和 Antigravity API Key 账号返回 `{ base_url }`，对 Codex OAuth 账号返回 `{ transport }`。响应不回显密钥或 token；不适用的账号省略该字段。
 更新会推进凭据 revision 并失效目录与连接；使用原凭据的会话不能静默续接到新上游
 
 #### OAuth 授权与重新授权
@@ -2078,27 +2064,11 @@ OAuth start 使用：
 }
 ```
 
-OpenAI 首次授权省略 `authenticationKind` 或传 `oauth` 时使用 Codex OAuth，传 `siwc` 时使用 [Sign in with ChatGPT](#sign-in-with-chatgpt-siwc)。重新授权沿用原账号类型，显式指定时必须与原账号一致。其他 Provider 省略此字段
-
 `start` 成功返回 HTTP 201，`data` 为 `{ flowId, authorizationUrl, expiresAt }`。打开 `authorizationUrl` 完成登录，将同一 `provider`、原样的 `flowId` 和完整 `callbackUrl` 提交到 `complete`。完成后也返回 HTTP 201，`data` 为 `{ accountId }`。未完成且已过期时重新发起授权
 
 `name` 必填，可传空字符串使用上游邮箱展示；非空名称按[账号名称规则](#查询与账号字段)校验。重新授权时只在 `start` 中指定目标 `accountId`，无需传凭据版本或旧令牌。仅发起流程的管理员可完成授权。首次授权可提交[导入设置](#账号能力导入与-oauth)，重新授权保留原设置
 
 账号保存后的 24 小时内，同一管理员用同一 `provider` 和 `flowId` 重试 `complete` 会收到已保存的账号结果。重试须通过请求格式校验，新的回调地址和设置不会再次生效
-
-#### Sign in with ChatGPT (SIWC)
-
-在账号页选择 OpenAI → SIWC，输入智能体名称后生成授权链接，用 ChatGPT 账号授权套餐使用权限。授权范围见 [OpenAI 使用条款](https://openai.com/policies/sign-in-with-chatgpt-terms/)。将浏览器中的完整 `http://127.0.0.1:1455/auth/callback?…` 地址粘贴回账号页。CPR 不监听该端口，页面提示无法连接时仍可复制地址。首次回调须包含 OpenAI 签发的 `client_id`，重新授权复用该注册并校验原账号身份
-
-- 首次授权在 `start` 中填写智能体名称 `agentName`（必填，最多 512 字节），网关去除首尾空白后作为 `agent_name_hint` 发送给 OpenAI。请按[官方注册说明](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)填写应用的真实名称。本地账号名称 `name` 与此字段独立，重新授权时省略 `agentName`
-- SIWC 和 Codex OAuth 共用[账号调度](#智能调度)和[冷却与重试规则](#容量拒绝与重试)，受 Client Key 的分组和模型权限约束。互联共享范围见 [CPR 内置共享规则](#cpr-内置共享规则)
-- 模型目录来自 `GET https://api.openai.com/v1/models`。生成支持 `wss://api.openai.com/v1/responses` 和 `POST https://api.openai.com/v1/responses`，上游始终使用 `store: false`。默认优先 WS，可切换到 [SSE](#上游传输选择)
-- 上游 WS 支持 `generate: false` 预热。原连接仍持有最近一次响应时，客户端可用 `previous_response_id` 预热、发送增量输入或工具结果。下游可以在 WS 与 SSE 间[切换](#历史匹配与连接续接)。上游走 HTTP/SSE、原连接失效或更换账号时，须去掉旧 ID 并发送完整历史
-- 两种传输都转发 `max_output_tokens`。上游 WS 因达到该上限返回 `response.incomplete` 并提供响应 ID 时，可在原连接继续生成
-- 不支持后台生成、托管的 `conversation` 或 `prompt` 引用及独立 Images、Search、Live 接口。模型与工具可用性取决于账号授权和上游响应
-- 账号类型为 `siwc`，支持自动和手工刷新。刷新遵守上游最早刷新时间并保存替换后的刷新令牌。套餐用量与应用授权在 [ChatGPT 设置](https://chatgpt.com/settings/usage) 中管理，网关不查询 Codex 额度。模型限流与探测见[容量拒绝与重试](#容量拒绝与重试)。删除本地账号不会撤销 ChatGPT 侧的授权
-- 可单独导出，也可与 OAuth、API Key 账号一起导出。通过「账号文件」导入可信的 CPR 文件，保留原注册和刷新计划。文件包含明文令牌，迁移时避免两端同时刷新同一份凭据
-- [CPR 账号文件](#cpr-账号文件)中 `userId` 与 `credentials.subject` 必须一致。导入时校验注册与凭据字段，不换发令牌。下次刷新不早于 `earliestRefreshAt`，未保存的 `idToken` 为 `null`
 
 #### Antigravity OAuth
 

@@ -1,4 +1,4 @@
-//! 账号错误保护与模型额度的到期探测和按快照恢复
+//! 账号错误保护的到期探测与按冻结快照恢复
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -88,39 +88,6 @@ impl FreezeRecoveryTask {
     }
 
     async fn run_cycle_inner(&self) {
-        // 模型额度是上游明确拒绝，独立于管理员配置的账号错误保护
-        tokio::join!(self.recover_model_quotas(), self.recover_account_freezes());
-    }
-
-    async fn recover_model_quotas(&self) {
-        let models = match self.deps.runtime.pending_model_probes().await {
-            Ok(models) => models,
-            Err(error) => {
-                warn!(error = %error, "读取模型额度探测计划失败");
-                return;
-            }
-        };
-        for model in models {
-            let Some(probe) = model
-                .quota_probe()
-                .filter(|probe| probe.at <= SystemTime::now())
-            else {
-                continue;
-            };
-            let next = match self.deps.accounts.probe_model_quota(&model).await {
-                Ok(next) => next,
-                Err(error) => {
-                    tracing::debug!(error = %error, "模型额度探测发起失败");
-                    Some(probe.postponed(SystemTime::now()))
-                }
-            };
-            if let Err(error) = self.deps.runtime.finish_model_probe(&model, next).await {
-                warn!(error = %error, "更新模型额度探测结果失败");
-            }
-        }
-    }
-
-    async fn recover_account_freezes(&self) {
         let Some(policy) = self.freeze_policy().await else {
             return;
         };

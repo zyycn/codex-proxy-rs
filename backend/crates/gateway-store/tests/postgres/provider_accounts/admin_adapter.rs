@@ -674,7 +674,7 @@ async fn directory_orders_by_creation_and_groups_displayed_plans_before_paging()
     // ID 与入库时间顺序相反，最后两个账号模拟同一批导入
     for (id, seconds, auth, plan, observed) in [
         ("z", 1, "oauth", None, "free"),
-        ("y", 2, "siwc", None, "free"),
+        ("y", 2, "api_key", None, "free"),
         ("x", 3, "oauth", Some("free"), "plus"),
         ("b", 4, "oauth", Some("unknown"), "free"),
         ("a", 4, "oauth", Some("plus"), "free"),

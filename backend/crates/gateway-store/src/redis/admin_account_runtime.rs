@@ -8,7 +8,6 @@ use gateway_admin::{
     model::accounts::AccountRuntimeSnapshot,
     ports::store::{AccountRuntimeStore, AdminStoreResult},
 };
-use gateway_core::provider_ports::{ModelQuotaProbe, ProviderScopedCooldown};
 
 use super::{
     CredentialLeaseRepository as _, RedisCredentialCooldownRepository,
@@ -80,27 +79,6 @@ impl AccountRuntimeStore for RedisAdminAccountRuntimeStore {
             .account_cooldowns(account_ids)
             .await
             .map_err(|error| crate::admin_store_error("account runtime", error))
-    }
-
-    async fn pending_model_probes(&self) -> AdminStoreResult<Vec<ProviderScopedCooldown>> {
-        self.cooldowns
-            .pending_model_probes()
-            .await
-            .map_err(|error| crate::admin_store_error("model quota probes", error))
-    }
-
-    async fn finish_model_probe(
-        &self,
-        expected: &ProviderScopedCooldown,
-        next: Option<ModelQuotaProbe>,
-    ) -> AdminStoreResult<bool> {
-        let Some(probe) = expected.quota_probe() else {
-            return Ok(false);
-        };
-        self.cooldowns
-            .write_model_cooldown(expected, next, Some(probe.generation))
-            .await
-            .map_err(|error| crate::admin_store_error("model quota probe", error))
     }
 
     async fn active_freezes(

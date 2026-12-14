@@ -33,7 +33,6 @@ use super::token_client::{
     AuthorizationTokenSet, OFFICIAL_CODEX_OAUTH_CLIENT_ID, OFFICIAL_CODEX_REDIRECT_URI,
 };
 use super::types::{parse_access_token_expiration, parse_chatgpt_jwt_claims};
-use super::{CODEX_AUTHENTICATION_KIND_OAUTH, CodexCredentialData, SIWC, siwc};
 use crate::profile::{CodexWireProfile, CodexWireProfileState};
 
 const AUTHORIZATION_ENDPOINT: &str = "https://auth.openai.com/oauth/authorize";
@@ -331,8 +330,6 @@ pub enum CodexOAuthAdminError {
     FlowExpired,
     #[error("Codex OAuth callback was rejected")]
     CallbackRejected,
-    #[error("ChatGPT token sharing was not granted")]
-    SharingDisabled,
     #[error("Codex OAuth token exchange was rejected")]
     TokenRejected,
     #[error("Codex OAuth token exchange failed")]
@@ -343,17 +340,6 @@ pub enum CodexOAuthAdminError {
     Profile(#[source] gateway_core::error::ErrorSource),
     #[error("Codex OAuth account mutation failed")]
     Credential,
-}
-
-impl From<siwc::Error> for CodexOAuthAdminError {
-    fn from(error: siwc::Error) -> Self {
-        match error {
-            siwc::Error::Unavailable => Self::Exchange(AuthorizationCodeExchangeError::Unavailable),
-            siwc::Error::Rejected => Self::TokenRejected,
-            siwc::Error::SharingDisabled => Self::SharingDisabled,
-            siwc::Error::Callback => Self::CallbackRejected,
-        }
-    }
 }
 
 #[async_trait]
@@ -375,7 +361,6 @@ pub struct CodexOAuthAdminService {
     store: Arc<dyn ProviderAccountStore>,
     credentials: CodexCredentialAdmin,
     oauth_client_id: String,
-    siwc_host_id: Uuid,
     profile: CodexWireProfileState,
     runtime_policy: Arc<dyn ProviderRuntimePolicyPort>,
 }
@@ -434,16 +419,9 @@ impl CodexOAuthAdminService {
             store,
             credentials,
             oauth_client_id: OFFICIAL_CODEX_OAUTH_CLIENT_ID.to_owned(),
-            siwc_host_id: Uuid::new_v4(),
             profile,
             runtime_policy,
         }
-    }
-
-    #[must_use]
-    pub fn with_siwc_host_id(mut self, host_id: Uuid) -> Self {
-        self.siwc_host_id = host_id;
-        self
     }
 
     #[must_use]
@@ -459,28 +437,7 @@ impl CodexOAuthAdmin for CodexOAuthAdminService {
         &self,
         command: StartCodexOAuthAuthorization,
     ) -> Result<CodexOAuthAuthorizationStarted, CodexOAuthAdminError> {
-        let mut mutation = command.mutation;
-        let mut registered = None;
-        if !matches!(
-            mutation.authentication_kind(),
-            None | Some(SIWC | CODEX_AUTHENTICATION_KIND_OAUTH)
-        ) {
-            return Err(CodexOAuthAdminError::InvalidInput);
-        }
-        // 智能体名称仅用于首次动态注册，不能把本地账号备注作为名称发给上游
-        let registering = mutation.authentication_kind() == Some(SIWC)
-            && matches!(
-                mutation.target(),
-                AuthorizationMutationTarget::Create { .. }
-            );
-        if registering != mutation.agent_name().is_some()
-            || mutation
-                .agent_name()
-                .is_some_and(|name| !valid_text(name) || name.trim().is_empty())
-        {
-            return Err(CodexOAuthAdminError::InvalidInput);
-        }
-        let (name, reauthorization, installation_id) = match mutation.target() {
+        let (name, reauthorization, installation_id) = match command.mutation.target() {
             AuthorizationMutationTarget::Create { name } => {
                 (name.clone(), None, Uuid::new_v4().to_string())
             }
@@ -495,14 +452,7 @@ impl CodexOAuthAdmin for CodexOAuthAdminService {
                 {
                     return Err(CodexOAuthAdminError::NotFound);
                 }
-                let (installation_id, client_id, _) = registration(&current)?;
-                registered = client_id;
-                if mutation
-                    .authentication_kind()
-                    .is_some_and(|kind| kind != current.account.authentication_kind())
-                {
-                    return Err(CodexOAuthAdminError::Conflict);
-                }
+                let installation_id = current_installation_id(&current)?;
                 (
                     current.account.name().to_owned(),
                     Some(account_id.clone()),
@@ -510,10 +460,7 @@ impl CodexOAuthAdmin for CodexOAuthAdminService {
                 )
             }
         };
-        if registered.is_some() {
-            mutation = mutation.with_authentication_kind(Some(SIWC.to_owned()));
-        }
-        self.start_pending(mutation, name, reauthorization, installation_id, registered)
+        self.start_pending(command.mutation, name, reauthorization, installation_id)
             .await
     }
 
@@ -559,20 +506,13 @@ impl CodexOAuthAdminService {
         callback_url: &str,
     ) -> Result<(PendingAuthorizationMutation, CompletedCodexOAuthCredential), CodexOAuthAdminError>
     {
-        let mut transport = super::ResponsesTransport::oauth_default();
-        let mut registered = None;
         let current = if let Some(target) = pending.reauthorization() {
             let current = self
                 .store
                 .load_current_credential(target)
                 .await
                 .map_err(map_store_error)?;
-            let (installation_id, client_id, saved_transport) = registration(&current)?;
-            registered = client_id;
-            transport = saved_transport;
-            if installation_id != pending.installation_id()
-                || registered.is_some() != (pending.mutation.authentication_kind() == Some(SIWC))
-            {
+            if current_installation_id(&current)? != pending.installation_id() {
                 return Err(CodexOAuthAdminError::Conflict);
             }
             Some(current)
@@ -584,36 +524,12 @@ impl CodexOAuthAdminService {
             .map_or(pending.mutation.outbound_proxy(), |current| {
                 current.account.outbound_proxy()
             });
-        let url = Url::parse(callback_url).map_err(|_| CodexOAuthAdminError::CallbackRejected)?;
-        let (code, callback_state) = callback_parts(&url)?;
+        let (code, callback_state) = callback_parts(callback_url)?;
         if !constant_time_equal(
             pending.state.expose_secret().as_bytes(),
             callback_state.expose_secret().as_bytes(),
         ) {
             return Err(CodexOAuthAdminError::CallbackRejected);
-        }
-        if pending.mutation.authentication_kind() == Some(SIWC) {
-            let client_id = siwc::callback_client_id(&url, registered.as_deref())?;
-            let mut grant = siwc::exchange(
-                pending.installation_id(),
-                pending.nonce().expose_secret(),
-                pending.code_verifier().expose_secret(),
-                client_id,
-                code.expose_secret(),
-                proxy,
-            )
-            .await?;
-            let credential = if let Some(current) = current {
-                grant.data.transport = transport;
-                CompletedCodexOAuthCredential::Reauthorize(Box::new(
-                    grant.rotation(&current.account).map_err(map_admin_error)?,
-                ))
-            } else {
-                let mut account = grant.create(pending.name).map_err(map_admin_error)?;
-                account.account = account.account.with_outbound_proxy(proxy.cloned());
-                CompletedCodexOAuthCredential::Create(Box::new(account))
-            };
-            return Ok((pending.mutation, credential));
         }
         let AuthorizationTokenSet {
             mut secret,
@@ -683,7 +599,6 @@ impl CodexOAuthAdminService {
         name: String,
         reauthorization: Option<ProviderAccountId>,
         installation_id: String,
-        registered: Option<String>,
     ) -> Result<CodexOAuthAuthorizationStarted, CodexOAuthAdminError> {
         if !(valid_text(&name) || name.is_empty()) {
             return Err(CodexOAuthAdminError::InvalidInput);
@@ -707,26 +622,12 @@ impl CodexOAuthAdminService {
             mutation,
         })
         .map_err(map_pending_error)?;
-        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(
-            pending.code_verifier.expose_secret().as_bytes(),
-        ));
-        let authorization_url = if pending.mutation.authentication_kind() == Some(SIWC) {
-            siwc::authorization_url(
-                pending.state().expose_secret(),
-                pending.nonce().expose_secret(),
-                registered.as_deref(),
-                pending.mutation.agent_name(),
-                self.siwc_host_id,
-                &challenge,
-            )?
-        } else {
-            let profile = self
-                .profile
-                .resolve_global_request_profile(self.runtime_policy.as_ref())
-                .await
-                .map_err(CodexOAuthAdminError::Profile)?;
-            authorization_url(&pending, &self.oauth_client_id, &profile, &challenge)?
-        };
+        let profile = self
+            .profile
+            .resolve_global_request_profile(self.runtime_policy.as_ref())
+            .await
+            .map_err(CodexOAuthAdminError::Profile)?;
+        let authorization_url = authorization_url(&pending, &self.oauth_client_id, &profile)?;
         self.pending
             .create(&pending)
             .await
@@ -824,21 +725,13 @@ impl CodexOAuthAdminService {
     }
 }
 
-fn registration(
-    current: &LoadedCredential,
-) -> Result<(String, Option<String>, super::ResponsesTransport), CodexOAuthAdminError> {
-    let data = CodexCredentialCodec::decode_complete(&current.credential)
+fn current_installation_id(current: &LoadedCredential) -> Result<String, CodexOAuthAdminError> {
+    let runtime = CodexCredentialCodec::decode(&current.credential)
         .map_err(|_| CodexOAuthAdminError::Credential)?;
-    if data.authentication_kind() != current.account.authentication_kind() {
+    if runtime.authentication.oauth().is_none() {
         return Err(CodexOAuthAdminError::Credential);
     }
-    match data {
-        CodexCredentialData::OAuth(data) => Ok((data.installation_id, None, data.transport)),
-        CodexCredentialData::Siwc(data) => {
-            Ok((data.installation_id, Some(data.client_id), data.transport))
-        }
-        CodexCredentialData::ApiKey(_) => Err(CodexOAuthAdminError::Credential),
-    }
+    Ok(runtime.installation_id)
 }
 
 fn derive_surface_stable_id(installation_id: &str) -> Result<String, CodexOAuthAdminError> {
@@ -859,10 +752,12 @@ fn authorization_url(
     pending: &CodexPendingAuthorization,
     oauth_client_id: &str,
     profile: &CodexWireProfile,
-    challenge: &str,
 ) -> Result<String, CodexOAuthAdminError> {
     let mut inner =
         Url::parse(AUTHORIZATION_ENDPOINT).map_err(|_| CodexOAuthAdminError::InvalidInput)?;
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(
+        pending.code_verifier.expose_secret().as_bytes(),
+    ));
     let stable_id = derive_surface_stable_id(pending.installation_id())?;
     {
         let mut query = inner.query_pairs_mut();
@@ -870,7 +765,7 @@ fn authorization_url(
             .append_pair("response_type", "code")
             .append_pair("client_id", oauth_client_id)
             .append_pair("redirect_uri", OFFICIAL_CODEX_REDIRECT_URI)
-            .append_pair("code_challenge", challenge)
+            .append_pair("code_challenge", challenge.as_str())
             .append_pair("code_challenge_method", "S256")
             .append_pair("state", pending.state.expose_secret())
             .append_pair("scope", AUTHORIZATION_SCOPE)
@@ -896,7 +791,8 @@ fn authorization_url(
     Ok(outer.into())
 }
 
-fn callback_parts(url: &Url) -> Result<(SecretString, SecretString), CodexOAuthAdminError> {
+fn callback_parts(value: &str) -> Result<(SecretString, SecretString), CodexOAuthAdminError> {
+    let url = Url::parse(value).map_err(|_| CodexOAuthAdminError::CallbackRejected)?;
     let mut code = None;
     let mut state = None;
     for (key, value) in url.query_pairs() {

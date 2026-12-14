@@ -92,18 +92,13 @@ impl PoolBinding {
 
 impl PreparedWebSocket {
     /// 只有获得物理连接的独占租约后，才能使用其上一轮前缀
-    pub(crate) fn prepare_continuation(
-        &mut self,
-        request: Option<&mut CodexResponsesRequest>,
-        resume_after_output_limit: bool,
-    ) {
+    pub(crate) fn prepare_http_history(&mut self, request: Option<&mut CodexResponsesRequest>) {
         let previous = std::mem::take(&mut self.connection.continuation);
         if let Some(request) = request
             && matches!(self.binding, PoolBinding::Pooled { .. })
         {
             self.connection.continuation = previous.begin_http_request(request);
         }
-        self.connection.continuation.resume_after_output_limit = resume_after_output_limit;
     }
 
     pub(crate) fn max_message_bytes(&self) -> Option<usize> {
