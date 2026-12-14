@@ -1999,34 +1999,66 @@ async fn rate_limit_wording_on_http_400_stays_request_scoped() {
 }
 
 #[tokio::test]
-async fn model_capacity_on_http_400_cools_scope_and_allows_replay() {
-    let selector = StubSelector::success();
-    let transport = StubInferenceTransport::error(
-        GrokInferenceTransportError::new(
-            GrokInferenceTransportErrorKind::RateLimited,
-            UpstreamSendState::Sent,
-        )
-        .with_status(400)
-        .with_upstream_code(OpaqueUpstreamValue::new("model_capacity")),
+async fn capacity_and_empty_output_on_http_400_keep_distinct_feedback_and_allow_replay() {
+    let capacity = GrokInferenceTransportError::new(
+        GrokInferenceTransportErrorKind::RateLimited,
+        UpstreamSendState::Sent,
+    )
+    .with_upstream_code(OpaqueUpstreamValue::new("model_capacity"));
+    let empty = GrokInferenceTransportError::new(
+        GrokInferenceTransportErrorKind::Unavailable,
+        UpstreamSendState::Sent,
+    )
+    .with_diagnostic(
+        gateway_core::error::ProviderDiagnostic::new("上游未返回模型响应")
+            .with_classification("upstream", "empty_upstream"),
     );
-    let provider = provider(selector.clone(), transport).await;
-    let mut stream = provider
-        .execute(
-            provider_request("xai"),
-            context(CancellationToken::new(), None),
-        )
-        .await
-        .expect("stream");
-    let error = next_provider_error(&mut stream).await;
+    let empty_message = GrokInferenceTransportError::new(
+        GrokInferenceTransportErrorKind::Unavailable,
+        UpstreamSendState::Sent,
+    )
+    .with_client_visible_upstream_error(ClientVisibleUpstreamError::new(
+        "Empty model output",
+        None,
+        None,
+    ));
+    for (failure, kind, feedback) in [
+        (
+            capacity,
+            ProviderErrorKind::RateLimited,
+            GrokCredentialFailure::ModelCapacity {
+                upstream_model: UpstreamModelId::new(MODEL).unwrap(),
+            },
+        ),
+        (
+            empty,
+            ProviderErrorKind::Unavailable,
+            GrokCredentialFailure::EmptyUpstream,
+        ),
+        (
+            empty_message,
+            ProviderErrorKind::Unavailable,
+            GrokCredentialFailure::EmptyUpstream,
+        ),
+    ] {
+        let selector = StubSelector::success();
+        let transport = StubInferenceTransport::error(failure.with_status(400));
+        let provider = provider(selector.clone(), transport.clone()).await;
+        let mut stream = provider
+            .execute(
+                provider_request("xai"),
+                context(CancellationToken::new(), None),
+            )
+            .await
+            .expect("stream");
+        let error = next_provider_error(&mut stream).await;
 
-    assert_eq!(error.kind(), ProviderErrorKind::RateLimited);
-    assert!(error.replay_is_safe());
-    assert_eq!(
-        selector.feedback.lock().expect("feedback").as_slice(),
-        &[GrokCredentialFailure::ModelCapacity {
-            upstream_model: UpstreamModelId::new("grok-4.5").expect("model"),
-        }]
-    );
+        assert_eq!(error.kind(), kind);
+        assert!(error.replay_is_safe());
+        assert_eq!(selector.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(transport.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(selector.feedback.lock().unwrap().as_slice(), &[feedback]);
+    }
 }
 
 #[tokio::test]

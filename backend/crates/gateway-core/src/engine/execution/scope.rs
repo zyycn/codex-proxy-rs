@@ -1,9 +1,9 @@
 //! 请求嵌套图、活动权限与作用域 guard
 
-use super::admission::{AdmissionLease, settle_budget};
+use super::admission::{AdmissionLease, settle_unstarted};
 use super::contract::{AuthenticatedClient, ExecutionRequestMetadata};
 use super::{MAX_CONCURRENT_NESTED_EXECUTIONS, MAX_NESTED_EXECUTIONS};
-use crate::engine::budget::{ClientBudgetCharge, ClientBudgetPort};
+use crate::engine::budget::ClientBudgetPort;
 use crate::{
     engine::{
         ModelRequestId, ProviderAccountId, coordinator::CoordinationExtensions,
@@ -212,25 +212,13 @@ impl ExecutionStartGuard {
         self,
         budget: Option<&dyn ClientBudgetPort>,
         request_id: ModelRequestId,
-        key_id: ClientApiKeyId,
+        key_id: &ClientApiKeyId,
         diagnostics: &dyn crate::diagnostics::OperationalDiagnostics,
     ) {
         if let Some(active_request) = self.active_request {
             active_request.release();
         }
-        if let Some(budget) = budget {
-            settle_budget(
-                budget,
-                ClientBudgetCharge {
-                    key_id,
-                    request_id,
-                    amount_usd: crate::metering::Decimal::ZERO,
-                    completed_at: SystemTime::now(),
-                },
-                diagnostics,
-            )
-            .await;
-        }
+        settle_unstarted(budget, request_id, key_id, diagnostics).await;
         self.admission.release().await;
     }
 }

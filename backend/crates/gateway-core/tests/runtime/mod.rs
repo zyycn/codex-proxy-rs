@@ -91,7 +91,7 @@ impl SnapshotStorePort for TestSnapshotStore {
 struct TestSnapshotSubscriptions {
     published: Mutex<Vec<ConfigRevision>>,
     stream: Mutex<Option<SnapshotRevisionStream>>,
-    next_publish: Mutex<Option<oneshot::Receiver<()>>>,
+    next_publish: Mutex<Option<oneshot::Receiver<Result<(), SnapshotSubscriptionError>>>>,
 }
 
 impl SnapshotSubscriptionPort for TestSnapshotSubscriptions {
@@ -102,7 +102,7 @@ impl SnapshotSubscriptionPort for TestSnapshotSubscriptions {
         Box::pin(async move {
             let gate = self.next_publish.lock().expect("publish gate lock").take();
             if let Some(gate) = gate {
-                gate.await.expect("release notification");
+                gate.await.expect("release notification")?;
             }
             self.published
                 .lock()
@@ -731,6 +731,35 @@ fn dropping_inflight_refresh_should_release_publication_for_next_refresh() {
 }
 
 #[test]
+fn notification_failure_keeps_the_committed_snapshot_and_allows_the_next_publish() {
+    let (release, gate) = oneshot::channel();
+    let store = Arc::new(TestSnapshotStore::new(Ok(facts(2, 2))));
+    let handle = RuntimeSnapshotHandle::new(empty_snapshot(1));
+    let subscriptions = Arc::new(TestSnapshotSubscriptions {
+        next_publish: Mutex::new(Some(gate)),
+        ..TestSnapshotSubscriptions::default()
+    });
+    let publisher = RuntimeSnapshotPublisher::new(
+        Arc::new(compiler(store.clone())),
+        handle.clone(),
+        subscriptions.clone(),
+    );
+    release
+        .send(Err(SnapshotSubscriptionError::unavailable()))
+        .expect("fail the first notification");
+    block_on(publisher.publish_committed(revision(2)));
+    assert_eq!(handle.revision(), Some(revision(2)));
+
+    *store.facts.lock().expect("facts lock") = Ok(facts(3, 3));
+    block_on(publisher.publish_committed(revision(3)));
+    assert_eq!(handle.revision(), Some(revision(3)));
+    assert_eq!(
+        *subscriptions.published.lock().expect("published lock"),
+        vec![revision(3)],
+    );
+}
+
+#[test]
 fn pending_notification_should_not_block_next_local_refresh() {
     block_on(async {
         let (release, gate) = oneshot::channel();
@@ -754,7 +783,7 @@ fn pending_notification_should_not_block_next_local_refresh() {
             futures::poll!(next.as_mut()),
             std::task::Poll::Ready(Ok(revision(11))),
         );
-        release.send(()).expect("release notification");
+        release.send(Ok(())).expect("release notification");
         committed.await;
         assert_eq!(handle.revision(), Some(revision(11)));
     });

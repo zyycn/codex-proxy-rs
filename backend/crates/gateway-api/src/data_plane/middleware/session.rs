@@ -1,11 +1,64 @@
-//! 非流式响应在洋葱链返回后才提交；既有执行守卫保管唯一终结责任
+//! 执行会话的交付守卫与流式批次提交，终结与结算仍由 Core 驱动
 
 use futures::future::BoxFuture;
-use gateway_core::engine::middleware::{
-    MiddlewareBody, MiddlewareError, MiddlewareFrame, MiddlewareHeader, MiddlewareResponse,
+use gateway_core::engine::{
+    CommitRequirement, CoordinatedEvent,
+    execution::ExecutionSession,
+    middleware::{
+        MiddlewareBody, MiddlewareError, MiddlewareFrame, MiddlewareHeader, MiddlewareResponse,
+    },
 };
 
-use gateway_core::engine::execution::ExecutionSession;
+/// SSE 与 WebSocket 共用的业务提交进度，传输心跳不改变批次状态
+pub(in crate::data_plane) enum StreamDelivery {
+    Ready,
+    Pending,
+    Committed,
+}
+
+impl StreamDelivery {
+    pub(in crate::data_plane) fn is_committed(&self) -> bool {
+        matches!(self, Self::Committed)
+    }
+
+    /// 仅在耗尽非终态批次后读取下一批，终态的 EOF 由各协议单独确认
+    pub(in crate::data_plane) async fn next_batch(
+        &mut self,
+        session: &mut dyn ExecutionSession,
+    ) -> Result<Option<CoordinatedEvent>, MiddlewareError> {
+        if matches!(self, Self::Pending) {
+            // 中间件过滤了整批输出，释放待提交状态，不把过滤记作交付
+            session.discard_pending_delivery()?;
+            *self = Self::Ready;
+        }
+        let Some(batch) = session.next_event().await? else {
+            return Ok(None);
+        };
+        match (&*self, batch.commit_requirement()) {
+            (Self::Ready, CommitRequirement::CommitBeforeDelivery) => *self = Self::Pending,
+            (Self::Committed, CommitRequirement::AlreadyCommitted) => {}
+            _ => return Err(MiddlewareError::InvalidState),
+        }
+        Ok(Some(batch))
+    }
+
+    /// 只有首次提交成功时才触发协议的提交后处理
+    pub(in crate::data_plane) async fn commit_downstream(
+        &mut self,
+        session: Option<&mut (dyn ExecutionSession + 'static)>,
+        status: Option<u16>,
+    ) -> Result<bool, MiddlewareError> {
+        if self.is_committed() {
+            return Ok(false);
+        }
+        session
+            .ok_or(MiddlewareError::InvalidState)?
+            .commit_downstream(status)
+            .await?;
+        *self = Self::Committed;
+        Ok(true)
+    }
+}
 
 pub(crate) fn pending_execution_response(
     protocol: String,
@@ -97,6 +150,15 @@ pub(crate) async fn finalize_session(session: Box<dyn ExecutionSession>) {
     session.detach_finalize().await;
 }
 
+/// Drop 无法等待异步终结，先同步取消并移交唯一的结算责任
+pub(in crate::data_plane) fn cancel_and_detach_session(session: Box<dyn ExecutionSession>) {
+    session.cancel();
+    let finalize = session.detach_finalize();
+    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        drop(runtime.spawn(finalize));
+    }
+}
+
 pub(crate) struct PendingExecution {
     session: Option<Box<dyn ExecutionSession>>,
 }
@@ -150,10 +212,6 @@ impl Drop for PendingExecution {
             "downstream.cancelled",
             serde_json::json!({"reason": "response_guard_dropped"}),
         );
-        session.cancel();
-        let finalize = session.detach_finalize();
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            drop(runtime.spawn(finalize));
-        }
+        cancel_and_detach_session(session);
     }
 }

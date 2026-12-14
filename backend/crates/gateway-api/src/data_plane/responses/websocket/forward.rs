@@ -7,7 +7,6 @@ use std::sync::{Arc, Mutex};
 use axum::{extract::ws::Utf8Bytes, http::StatusCode};
 use bytes::Bytes;
 use futures::future::BoxFuture;
-use gateway_core::engine::CommitRequirement;
 use gateway_core::engine::execution::{ExecutionSession, StartedExecution};
 use gateway_core::engine::middleware::{
     MiddlewareBody, MiddlewareError, MiddlewareFrame, MiddlewareFraming, MiddlewareHeader,
@@ -20,7 +19,7 @@ use gateway_core::operation::ProviderSessionState;
 use gateway_protocol::openai::OPENAI_PROTOCOL;
 
 use crate::data_plane::error::{gateway_error_contract, gateway_error_from_engine};
-use crate::data_plane::middleware::{PendingExecution, pending_execution_response};
+use crate::data_plane::middleware::{PendingExecution, StreamDelivery, pending_execution_response};
 use crate::data_plane::responses::validation::{
     ResponseValidationFacts, ResponsesDeliveryValidator, response_error_code,
     websocket_control_error_code,
@@ -476,10 +475,9 @@ struct WebSocketExecutionBody {
     pending_replay: ReplayCapture,
     request_id: Arc<str>,
     capture: ReplayCaptureHandle,
-    batch_pending: bool,
+    delivery: StreamDelivery,
     transformed_pending: bool,
     awaiting_terminal_eof: bool,
-    committed: bool,
     finished: bool,
 }
 
@@ -498,10 +496,9 @@ impl WebSocketExecutionBody {
             pending_replay: ReplayCapture::default(),
             request_id,
             capture,
-            batch_pending: false,
+            delivery: StreamDelivery::Ready,
             transformed_pending: false,
             awaiting_terminal_eof: false,
-            committed: false,
             finished: false,
         }
     }
@@ -523,7 +520,7 @@ impl WebSocketExecutionBody {
     async fn fill_pending(&mut self) -> Result<(), MiddlewareError> {
         while self.pending.is_empty() && !self.finished {
             if self.awaiting_terminal_eof {
-                if !self.committed {
+                if !self.delivery.is_committed() {
                     return Err(MiddlewareError::InvalidState);
                 }
                 let result = self
@@ -555,42 +552,22 @@ impl WebSocketExecutionBody {
                     Err(error) => return Err(MiddlewareError::Engine(error)),
                 }
             }
-            if self.batch_pending {
-                if !self.committed {
-                    self.execution
-                        .session_mut()
-                        .ok_or(MiddlewareError::InvalidState)?
-                        .discard_pending_delivery()
-                        .map_err(MiddlewareError::Engine)?;
-                }
-                self.batch_pending = false;
-            }
-            let result = self
+            let session = self
                 .execution
                 .session_mut()
-                .ok_or(MiddlewareError::InvalidState)?
-                .next_event()
-                .await;
-            let delivery = match result {
+                .ok_or(MiddlewareError::InvalidState)?;
+            let delivery = match self.delivery.next_batch(session).await {
                 Ok(Some(delivery)) => delivery,
                 Ok(None) => return Err(MiddlewareError::InvalidState),
-                Err(error) if self.committed => {
+                Err(MiddlewareError::Engine(error)) if self.delivery.is_committed() => {
                     self.push_gateway_error(
                         gateway_error_from_engine(&error),
                         crate::data_plane::error::upstream_retry_headers(&error),
                     );
                     continue;
                 }
-                Err(error) => return Err(MiddlewareError::Engine(error)),
+                Err(error) => return Err(error),
             };
-            let expected = if self.committed {
-                CommitRequirement::AlreadyCommitted
-            } else {
-                CommitRequirement::CommitBeforeDelivery
-            };
-            if delivery.commit_requirement() != expected {
-                return Err(MiddlewareError::InvalidState);
-            }
             let mut messages = Vec::new();
             for mut event in delivery.into_provider_events() {
                 self.validation.observe_event(&event);
@@ -627,7 +604,6 @@ impl WebSocketExecutionBody {
                 },
             ));
             self.awaiting_terminal_eof = terminal;
-            self.batch_pending = !self.committed;
             if self.pending.is_empty() {
                 if terminal {
                     return Err(MiddlewareError::InvalidState);
@@ -683,17 +659,9 @@ impl MiddlewareBody for WebSocketExecutionBody {
         status: Option<u16>,
     ) -> BoxFuture<'_, Result<(), MiddlewareError>> {
         Box::pin(async move {
-            if self.committed {
-                return Ok(());
-            }
-            self.execution
-                .session_mut()
-                .ok_or(MiddlewareError::InvalidState)?
-                .commit_downstream(status)
-                .await
-                .map_err(MiddlewareError::Engine)?;
-            self.committed = true;
-            self.batch_pending = false;
+            self.delivery
+                .commit_downstream(self.execution.session_mut(), status)
+                .await?;
             Ok(())
         })
     }

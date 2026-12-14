@@ -10,7 +10,7 @@ use crate::{
     lifecycle::LeaseGuard,
     policy::ClientApiKeyId,
 };
-use std::sync::Arc;
+use std::{sync::Arc, time::SystemTime};
 
 pub(super) struct AdmissionLease {
     pub(super) renewal: Option<Box<dyn LeaseGuard>>,
@@ -19,6 +19,28 @@ pub(super) struct AdmissionLease {
     pub(super) diagnostics: Arc<dyn crate::diagnostics::OperationalDiagnostics>,
     pub(super) client_api_key_id: ClientApiKeyId,
     pub(super) model_request_id: ModelRequestId,
+}
+
+// 预算已准入但未交给执行会话时，按本次请求登记零费用
+pub(super) async fn settle_unstarted(
+    budget: Option<&dyn ClientBudgetPort>,
+    request_id: ModelRequestId,
+    key_id: &ClientApiKeyId,
+    diagnostics: &dyn crate::diagnostics::OperationalDiagnostics,
+) {
+    if let Some(port) = budget {
+        settle_budget(
+            port,
+            ClientBudgetCharge {
+                key_id: key_id.clone(),
+                request_id,
+                amount_usd: crate::metering::Decimal::ZERO,
+                completed_at: SystemTime::now(),
+            },
+            diagnostics,
+        )
+        .await;
+    }
 }
 
 pub(super) async fn settle_budget(

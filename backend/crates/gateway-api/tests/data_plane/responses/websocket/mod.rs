@@ -264,6 +264,7 @@ struct AtomicFailureTrace {
     prepared_request_id: Mutex<Option<String>>,
     starts: AtomicUsize,
     next_calls: AtomicUsize,
+    discards: Option<AtomicUsize>,
     committed: AtomicBool,
     finalized: AtomicBool,
     downstream_websocket_connection_ids: Mutex<Vec<String>>,
@@ -327,6 +328,16 @@ impl ExecutionSession for AtomicFailureSession {
 
     fn response_headers(&self) -> &[ProviderResponseHeader] {
         &self.response_headers
+    }
+
+    fn discard_pending_delivery(&mut self) -> Result<(), EngineError> {
+        let discards = self
+            .trace
+            .discards
+            .as_ref()
+            .ok_or(EngineError::InvalidDeliveryState)?;
+        discards.fetch_add(1, Ordering::AcqRel);
+        Ok(())
     }
 
     fn commit_downstream(&mut self, _: Option<u16>) -> BoxFuture<'_, Result<(), EngineError>> {

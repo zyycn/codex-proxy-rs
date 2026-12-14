@@ -1,4 +1,4 @@
-//! OpenAI 上游失败分类、恢复决策与稳定错误投影
+//! OpenAI 选号、请求与上游失败的分类、恢复决策与错误映射
 
 use super::*;
 use crate::transport::protocol::responses::is_replaceable_response_prelude;
@@ -818,6 +818,164 @@ fn continuation_replay_response(
         Bytes::from(body.to_string()),
     )
     .with_headers(headers)
+}
+
+pub(super) fn map_request_error(error: CodexRequestEncodeError) -> ProviderError {
+    let kind = match error {
+        CodexRequestEncodeError::InvalidProtocolPayload => ProviderErrorKind::InvalidRequest,
+    };
+    provider_error(kind, UpstreamSendState::NotSent)
+}
+
+pub(super) fn map_selection_error(error: CredentialSelectionError) -> ProviderError {
+    selection_failure(&error).with_source(error)
+}
+
+fn selection_failure(error: &CredentialSelectionError) -> ProviderError {
+    let diagnostic_code = match error {
+        CredentialSelectionError::InvalidCredential(_) => Some("account_credential_invalid"),
+        CredentialSelectionError::RevisionConflict(_) => {
+            Some("account_credential_revision_conflict")
+        }
+        CredentialSelectionError::Store(_) => Some("account_store_unavailable"),
+        CredentialSelectionError::Coordinator(_) => Some("account_coordinator_unavailable"),
+        CredentialSelectionError::CookiePolicy(_) => Some("account_cookie_policy_rejected"),
+        CredentialSelectionError::PolicyUnavailable => Some("account_policy_unavailable"),
+        CredentialSelectionError::PolicyFiltered => Some("account_policy_filtered"),
+        _ => None,
+    };
+    // 这些变体只含固定文案，不格式化可能承载外部正文的其他错误
+    let diagnostic = diagnostic_code.map(|code| {
+        ProviderDiagnostic::new(error.to_string()).with_classification("account_selection", code)
+    });
+    let mapped = match error {
+        CredentialSelectionError::Cancelled => {
+            provider_error(ProviderErrorKind::Cancelled, UpstreamSendState::NotSent)
+                .with_retry_prohibited()
+        }
+        CredentialSelectionError::ContinuationOwnerChanged => {
+            continuation_replay_required_error("scope_unavailable")
+        }
+        CredentialSelectionError::SessionBound(error) => {
+            selection_failure(error).with_retry_prohibited()
+        }
+        CredentialSelectionError::QueueRejected(error) => {
+            provider_error(error.provider_kind(), UpstreamSendState::NotSent)
+        }
+        CredentialSelectionError::IneligibleSessionAccountTimeout(_) => provider_error(
+            ProviderErrorKind::ConcurrencyQueueTimeout,
+            UpstreamSendState::NotSent,
+        )
+        .with_client_visible_upstream_error(ClientVisibleUpstreamError::new(
+            error.to_string(),
+            None,
+            None,
+        )),
+        CredentialSelectionError::CapacityUnavailable { retry_after } => {
+            let error = provider_error(
+                ProviderErrorKind::AccountCapacityUnavailable,
+                UpstreamSendState::NotSent,
+            );
+            match retry_after {
+                Some(retry) => error.with_retry_after(*retry),
+                None => error,
+            }
+        }
+        CredentialSelectionError::SessionPolicyRestricted => provider_error(
+            ProviderErrorKind::SessionPolicyRestricted,
+            UpstreamSendState::NotSent,
+        )
+        .with_retry_prohibited()
+        .with_client_visible_upstream_error(ClientVisibleUpstreamError::new(
+            "The gateway found no eligible account for this session after an upstream cyber policy rejection.",
+            Some("cyber_policy".to_owned()),
+            Some("invalid_request_error".to_owned()),
+        )),
+        CredentialSelectionError::NoEligibleCredential => provider_error(
+            ProviderErrorKind::NoEligibleAccount,
+            UpstreamSendState::NotSent,
+        ),
+        CredentialSelectionError::WebSocketUnavailable { quota_exhausted } => provider_error(
+            ProviderErrorKind::NoEligibleAccount,
+            UpstreamSendState::NotSent,
+        )
+        .with_diagnostic(
+            ProviderDiagnostic::new(if *quota_exhausted {
+                "WebSocket 账号额度耗尽，HTTP/SSE 账号不符合本次传输要求"
+            } else {
+                "请求需要上游 WebSocket，HTTP/SSE 账号不符合本次传输要求"
+            })
+            .with_classification("account_selection", "websocket_account_unavailable"),
+        )
+        .with_client_visible_upstream_error(ClientVisibleUpstreamError::new(
+            if *quota_exhausted {
+                "WebSocket-compatible accounts have exhausted their quota; HTTP/SSE-only accounts cannot serve this request. Enable WebSocket on an available account or use HTTP/SSE in the client."
+            } else {
+                "This request requires an upstream WebSocket, but no compatible account is available. Enable WebSocket on an available account or use HTTP/SSE in the client."
+            },
+            Some("websocket_account_unavailable".to_owned()),
+            None,
+        )),
+        CredentialSelectionError::QuotaExhausted => provider_error(
+            ProviderErrorKind::AccountPoolQuotaExhausted,
+            UpstreamSendState::NotSent,
+        )
+        .with_diagnostic(ProviderDiagnostic::new("网关可选账号的额度均已用完")),
+        CredentialSelectionError::AccountSnapshotChanged => provider_error(
+            ProviderErrorKind::ProviderInfrastructureUnavailable,
+            UpstreamSendState::NotSent,
+        )
+        .with_diagnostic(
+            ProviderDiagnostic::new("OpenAI account changed repeatedly during selection")
+                .with_classification("account_selection", "account_snapshot_conflict"),
+        ),
+        CredentialSelectionError::InvalidCredential(_)
+        | CredentialSelectionError::RevisionConflict(_)
+        | CredentialSelectionError::Store(_)
+        | CredentialSelectionError::Coordinator(_)
+        | CredentialSelectionError::CookiePolicy(_) => provider_error(
+            ProviderErrorKind::ProviderInfrastructureUnavailable,
+            UpstreamSendState::NotSent,
+        ),
+        CredentialSelectionError::PolicyRejected | CredentialSelectionError::PolicyFiltered => {
+            provider_error(
+                ProviderErrorKind::RequestPolicyDenied,
+                UpstreamSendState::NotSent,
+            )
+        }
+        CredentialSelectionError::PolicyUnavailable => {
+            provider_error(ProviderErrorKind::Unavailable, UpstreamSendState::NotSent)
+        }
+    };
+    match diagnostic {
+        Some(diagnostic) => mapped.with_diagnostic(diagnostic),
+        None => mapped,
+    }
+}
+
+pub(super) enum CodexHandshakeAttemptError {
+    Client(CodexClientError),
+    Cancelled,
+    Timeout,
+}
+
+pub(super) fn map_handshake_attempt_error(
+    error: CodexHandshakeAttemptError,
+    account: &ProviderAccount,
+) -> MappedProviderFailure {
+    match error {
+        CodexHandshakeAttemptError::Client(error) => {
+            map_client_error(error, UpstreamSendState::Ambiguous, Some(account))
+        }
+        CodexHandshakeAttemptError::Cancelled => MappedProviderFailure::plain(provider_error(
+            ProviderErrorKind::Cancelled,
+            UpstreamSendState::Ambiguous,
+        )),
+        CodexHandshakeAttemptError::Timeout => MappedProviderFailure::plain(provider_error(
+            ProviderErrorKind::Timeout,
+            UpstreamSendState::Ambiguous,
+        )),
+    }
 }
 
 pub(super) fn map_stream_error(error: CodexClientError) -> MappedProviderFailure {

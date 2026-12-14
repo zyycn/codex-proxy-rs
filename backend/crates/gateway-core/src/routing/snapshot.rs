@@ -1,4 +1,4 @@
-//! RuntimeSnapshot 事实、编译、原子发布与版本收敛规则
+//! 编译运行快照，按冻结的账号范围生成可见目录与执行计划
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -748,6 +748,17 @@ impl RuntimeSnapshot {
         self.extensions.as_ref().map_or(&[], |set| set.models())
     }
 
+    fn contributed_model_allowed(
+        &self,
+        model: &super::ContributedModel,
+        scope: &FrozenAccountScope,
+    ) -> bool {
+        let target = self.mapped_model(model.id.as_str());
+        Self::authorized_source_accounts(&model.provider, &target, &model.accounts, scope)
+            .next()
+            .is_some()
+    }
+
     pub(crate) fn contributed_models_for_scope(
         &self,
         provider: &ProviderKind,
@@ -757,10 +768,7 @@ impl RuntimeSnapshot {
         self.contributed_models().iter().filter(move |model| {
             &model.provider == provider
                 && protocol.is_none_or(|protocol| model.protocol == protocol)
-                && model.accounts.iter().any(|account| {
-                    scope.account_provider(account) == Some(provider)
-                        && scope.allows_model(account, &self.mapped_model(model.id.as_str()))
-                })
+                && self.contributed_model_allowed(model, scope)
         })
     }
 
@@ -1117,9 +1125,13 @@ impl RuntimeSnapshot {
                         };
                         let accounts = member.operation_accounts(operation.kind());
                         member.match_operation(operation, &requirements).is_some()
-                            && Self::variant_accounts(provider, variant, scope).any(|account| {
-                                accounts.is_none_or(|allowed| allowed.contains(account))
-                            })
+                            && Self::authorized_source_accounts(
+                                provider,
+                                variant.model.as_str(),
+                                &variant.accounts,
+                                scope,
+                            )
+                            .any(|account| accounts.is_none_or(|allowed| allowed.contains(account)))
                     })
                 })
             })
@@ -1290,11 +1302,7 @@ impl RuntimeSnapshot {
                 .iter()
                 .any(|model| &model.provider == provider && &model.id == public_model)
             || (!self.exhaustive_provider_catalogs.contains(provider)
-                && !self
-                    .contributed_models()
-                    .iter()
-                    .any(|model| &model.id == public_model)
-                && !self.is_known_upstream_model(&upstream_model))
+                && !self.is_known_model(public_model, &upstream_model))
     }
 
     /// 通用模型候选资格，不以原生目录来源限制推理，也不替代操作能力与实时选号检查
@@ -1341,14 +1349,17 @@ impl RuntimeSnapshot {
             })
     }
 
-    fn is_known_upstream_model(&self, upstream_model: &UpstreamModelId) -> bool {
+    fn is_known_model(
+        &self,
+        public_model: &PublicModelId,
+        upstream_model: &UpstreamModelId,
+    ) -> bool {
         self.provider_models
             .values()
             .any(|models| models.contains_key(upstream_model))
-            || self
-                .contributed_models()
-                .iter()
-                .any(|model| model.id.as_str() == upstream_model.as_str())
+            || self.contributed_models().iter().any(|model| {
+                &model.id == public_model || model.id.as_str() == upstream_model.as_str()
+            })
     }
 
     #[must_use]
@@ -1373,11 +1384,7 @@ impl RuntimeSnapshot {
             || self.contributed_models().iter().any(|model| {
                 &model.provider == provider
                     && &model.id == public_model
-                    && model.accounts.iter().any(|account| {
-                        scope.account_provider(account) == Some(provider)
-                            && scope
-                                .allows_model(account, &self.mapped_model(public_model.as_str()))
-                    })
+                    && self.contributed_model_allowed(model, scope)
             })
     }
 
@@ -1407,19 +1414,20 @@ impl RuntimeSnapshot {
         variant: &super::ReasoningModelVariant,
         scope: &FrozenAccountScope,
     ) -> bool {
-        Self::variant_accounts(provider, variant, scope)
+        Self::authorized_source_accounts(provider, variant.model.as_str(), &variant.accounts, scope)
             .next()
             .is_some()
     }
 
-    fn variant_accounts<'a>(
+    // 只核对声明来源的账号归属和目标型号授权，操作能力由目录或执行入口另行判断
+    fn authorized_source_accounts<'a>(
         provider: &'a ProviderKind,
-        variant: &'a super::ReasoningModelVariant,
+        target: &'a str,
+        accounts: &'a BTreeSet<ProviderAccountId>,
         scope: &'a FrozenAccountScope,
     ) -> impl Iterator<Item = &'a ProviderAccountId> {
-        variant.accounts.iter().filter(move |account| {
-            scope.account_provider(account) == Some(provider)
-                && scope.allows_model(account, variant.model.as_str())
+        accounts.iter().filter(move |account| {
+            scope.account_provider(account) == Some(provider) && scope.allows_model(account, target)
         })
     }
 
@@ -1441,10 +1449,11 @@ impl RuntimeSnapshot {
             .get(provider)
             .and_then(|models| models.get(&upstream_model))
         {
-            Some(accounts) => accounts.iter().any(|account| {
-                scope.account_provider(account) == Some(provider)
-                    && scope.allows_model(account, &upstream_model)
-            }),
+            Some(accounts) => {
+                Self::authorized_source_accounts(provider, &upstream_model, accounts, scope)
+                    .next()
+                    .is_some()
+            }
             None => {
                 // 只有插件声明的模型不能借非完整原生目录扩大到其他账号
                 let native = self.provider_models.get(provider).is_some_and(|models| {
@@ -1678,11 +1687,7 @@ impl RuntimeSnapshot {
             return Err(RoutingError::GroupModelDenied);
         }
         // 归属先于账号范围、能力与路由约束判定，原 Provider 被排除不能变成跨平台透传
-        let known_model = self.is_known_upstream_model(&upstream_model)
-            || self
-                .contributed_models()
-                .iter()
-                .any(|model| &model.id == public_model);
+        let known_model = self.is_known_model(public_model, &upstream_model);
 
         let providers = context.required_provider.as_ref().map_or_else(
             || account_scope.provider_kinds().clone(),
@@ -1847,10 +1852,13 @@ impl RuntimeSnapshot {
                                     .match_operation(operation, &requirements)
                                     .is_some()
                         })
-                        .flat_map(|model| model.accounts.iter())
-                        .filter(|account| {
-                            candidate_scope.account_provider(account) == Some(provider)
-                                && candidate_scope.allows_model(account, upstream_model.as_str())
+                        .flat_map(|model| {
+                            Self::authorized_source_accounts(
+                                provider,
+                                upstream_model.as_str(),
+                                &model.accounts,
+                                &candidate_scope,
+                            )
                         })
                         .cloned()
                         .collect();

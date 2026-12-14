@@ -1,10 +1,123 @@
-//! OpenAI 请求的账号认证、套餐与模型权限资格
+//! OpenAI 候选的授权范围、模型目录与原生传输资格
+
+use std::time::SystemTime;
 
 use gateway_core::account::scope::FrozenAccountScope;
-use gateway_core::account::{ProviderAccount, ProviderAccountId};
+use gateway_core::account::{AccountModelAccessMode, ProviderAccount, ProviderAccountId};
+use gateway_core::engine::upstream_adapter::UpstreamAdapter;
+use gateway_core::routing::ProviderKind;
+use gateway_protocol::request::Daybreak;
 
 use super::api_key::ApiKeyProtocol;
+use super::catalog::CodexCredentialCatalogSnapshot;
 use super::types::CODEX_AUTHENTICATION_KIND_OAUTH;
+
+/// 冻结请求条件与每轮重读的账号、目录分开，等待和重选不扩大授权范围
+pub(super) struct CandidateRequirements<'a> {
+    pub(super) scope: Option<&'a FrozenAccountScope>,
+    pub(super) model: CodexSelectionModel<'a>,
+    pub(super) diagnostic: bool,
+    pub(super) daybreak: Option<Daybreak>,
+    pub(super) native_protocol: NativeProtocol,
+    pub(super) requires_websocket: bool,
+}
+
+pub(super) enum CandidateRoute {
+    Rejected,
+    CatalogRejected,
+    Adapter,
+    Native {
+        protocol: Option<ApiKeyProtocol>,
+        check_websocket: bool,
+    },
+}
+
+impl CandidateRequirements<'_> {
+    pub(super) fn authorized_accounts(
+        &self,
+        provider: &ProviderKind,
+        mut accounts: Vec<ProviderAccount>,
+    ) -> (Vec<ProviderAccount>, usize) {
+        let mut model_rejections = 0;
+        accounts.retain(|account| {
+            if account.provider() != provider
+                || (!self.diagnostic && !self.scope.is_some_and(|scope| scope.allows(account.id())))
+                || !self.model.allows_account(account)
+            {
+                return false;
+            }
+            if self.diagnostic
+                || self
+                    .scope
+                    .is_some_and(|scope| self.model.allows(scope, account.id()))
+            {
+                return true;
+            }
+            model_rejections += 1;
+            false
+        });
+        (accounts, model_rejections)
+    }
+
+    pub(super) fn route(
+        &self,
+        account: &ProviderAccount,
+        adapter: Option<&dyn UpstreamAdapter>,
+        catalog: Option<&CodexCredentialCatalogSnapshot>,
+        now: SystemTime,
+        pinned_account: Option<&ProviderAccountId>,
+    ) -> CandidateRoute {
+        if adapter
+            .is_some_and(|adapter| !adapter.supports_authentication(account.authentication_kind()))
+        {
+            return CandidateRoute::Rejected;
+        }
+        // 白名单只能放行目录外模型，不能授予 Daybreak 或借用其他账号的档位
+        if let Some(tier) = self.daybreak
+            && (adapter.is_some()
+                || !catalog
+                    .zip(self.model.model())
+                    .is_some_and(|(snapshot, id)| snapshot.supports_daybreak(account, id, tier)))
+        {
+            return CandidateRoute::CatalogRejected;
+        }
+        // 受管适配器拥有其上游模型合同，不套用原生目录、传输和模型冷却
+        if adapter.is_some() {
+            return CandidateRoute::Adapter;
+        }
+        if self.daybreak.is_none()
+            && !self.diagnostic
+            && let (CodexSelectionModel::Requested(model), Some(scope), Some(snapshot)) =
+                (self.model, self.scope, catalog)
+            && snapshot.excludes(account, model, now)
+            && !uses_model_allowlist(scope, account.id())
+        {
+            return CandidateRoute::CatalogRejected;
+        }
+        let protocol = match self.native_protocol {
+            NativeProtocol::Unsupported => return CandidateRoute::Rejected,
+            NativeProtocol::Fixed(protocol) => Some(protocol),
+            NativeProtocol::Chat => None,
+        };
+        if account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
+            && protocol == Some(ApiKeyProtocol::Messages)
+        {
+            return CandidateRoute::Rejected;
+        }
+        CandidateRoute::Native {
+            protocol,
+            check_websocket: self.requires_websocket
+                && pinned_account.is_none_or(|id| id == account.id()),
+        }
+    }
+}
+
+pub(super) fn uses_model_allowlist(scope: &FrozenAccountScope, id: &ProviderAccountId) -> bool {
+    scope
+        .directory()
+        .account(id)
+        .is_some_and(|account| account.model_access().mode() == AccountModelAccessMode::Allowlist)
+}
 
 // 原生资格在账号边界检查，显式插件适配拥有自己的输入协议
 #[derive(Clone, Copy, PartialEq, Eq)]

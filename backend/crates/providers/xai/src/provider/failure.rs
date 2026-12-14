@@ -193,7 +193,7 @@ pub(super) fn transport_credential_failure(
         GrokInferenceTransportErrorKind::PermissionDenied => {
             Some(GrokCredentialFailure::AccessDenied)
         }
-        GrokInferenceTransportErrorKind::RateLimited if model_capacity_failure(error) => {
+        GrokInferenceTransportErrorKind::RateLimited if error.indicates_model_capacity() => {
             Some(GrokCredentialFailure::ModelCapacity {
                 upstream_model: upstream_model.clone(),
             })
@@ -224,7 +224,7 @@ pub(super) fn transport_credential_failure(
                 retry_after: error.retry_after(),
             })
         }
-        GrokInferenceTransportErrorKind::Unavailable if empty_upstream_failure(error) => {
+        GrokInferenceTransportErrorKind::Unavailable if error.indicates_empty_upstream() => {
             Some(GrokCredentialFailure::EmptyUpstream)
         }
         GrokInferenceTransportErrorKind::Unavailable => {
@@ -232,56 +232,6 @@ pub(super) fn transport_credential_failure(
         }
         _ => None,
     }
-}
-
-pub(super) fn model_capacity_failure(error: &GrokInferenceTransportError) -> bool {
-    transport_error_contains_any(
-        error,
-        &[
-            "model_capacity",
-            "capacity",
-            "overloaded",
-            "server_busy",
-            "too many concurrent",
-            "engine_overloaded",
-        ],
-    )
-}
-
-pub(super) fn empty_upstream_failure(error: &GrokInferenceTransportError) -> bool {
-    transport_error_contains_any(
-        error,
-        &[
-            "empty_upstream",
-            "empty model output",
-            "no content/tool_calls",
-            "no client-visible content",
-            "empty upstream",
-        ],
-    )
-}
-
-pub(super) fn transport_error_contains_any(
-    error: &GrokInferenceTransportError,
-    signals: &[&str],
-) -> bool {
-    let code = error
-        .upstream_code()
-        .map(|code| code.as_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let classification = error
-        .diagnostic()
-        .and_then(ProviderDiagnostic::code)
-        .unwrap_or_default();
-    let message = error
-        .client_visible_upstream_error()
-        .map(ClientVisibleUpstreamError::message)
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    signals.iter().any(|signal| {
-        classification.contains(signal) || code.contains(signal) || message.contains(signal)
-    })
 }
 
 pub(super) async fn map_and_record_stream_transport_failure(
@@ -599,7 +549,7 @@ pub(super) fn explicit_rejection_is_replay_safe(
                 | GrokInferenceTransportErrorKind::PaymentRequired
                 | GrokInferenceTransportErrorKind::Unavailable
         ) || (kind == GrokInferenceTransportErrorKind::RateLimited
-            && model_capacity_failure(error)))
+            && error.indicates_model_capacity()))
 }
 
 pub(super) fn provider_error(

@@ -7364,16 +7364,25 @@ fn provider_candidate_advance_stops_at_the_account_rotation_budget() {
 }
 
 #[test]
-fn prepare_failure_can_forbid_provider_fallback_without_affecting_ordinary_empty_selection() {
-    for (kind, prohibited, fallback) in [
-        (ProviderErrorKind::NoEligibleAccount, false, true),
-        (ProviderErrorKind::NoEligibleAccount, true, false),
-        (ProviderErrorKind::SessionPolicyRestricted, false, false),
-        (ProviderErrorKind::SessionPolicyRestricted, true, false),
+fn prepare_fallback_requires_an_unsent_request_and_a_permitted_failure() {
+    use ProviderErrorKind::{
+        NoEligibleAccount, ProviderInfrastructureUnavailable, SessionPolicyRestricted,
+    };
+    use UpstreamSendState::{Ambiguous, NotSent, Sent};
+
+    for (kind, send, prohibited, fallback) in [
+        (NoEligibleAccount, NotSent, false, true),
+        (NoEligibleAccount, NotSent, true, false),
+        (NoEligibleAccount, Sent, false, false),
+        (NoEligibleAccount, Ambiguous, false, false),
+        (ProviderInfrastructureUnavailable, NotSent, false, true),
+        (ProviderInfrastructureUnavailable, Ambiguous, false, false),
+        (SessionPolicyRestricted, NotSent, false, false),
+        (SessionPolicyRestricted, NotSent, true, false),
     ] {
         let operation = generate_operation();
         let route_plan = dual_provider_plan(&operation);
-        let mut error = ProviderError::new(kind, UpstreamSendState::NotSent);
+        let mut error = ProviderError::new(kind, send);
         if prohibited {
             error = error.with_retry_prohibited();
         }
@@ -7401,7 +7410,15 @@ fn prepare_failure_can_forbid_provider_fallback_without_affecting_ordinary_empty
             CancellationToken::new(),
         ))
         .unwrap();
-        assert_eq!(block_on(session.collect_uncommitted()).is_err(), !fallback);
+        let result = block_on(session.collect_uncommitted());
+        if fallback {
+            result.expect("next provider succeeds");
+            block_on(session.commit_downstream(Some(200))).unwrap();
+        } else {
+            assert!(matches!(result, Err(EngineError::Provider(error))
+                if error.kind() == kind && error.send_state() == send));
+        }
+        assert_eq!(openai.contexts.lock().unwrap().len(), 1);
         assert_eq!(xai.contexts.lock().unwrap().len(), usize::from(fallback));
     }
 }

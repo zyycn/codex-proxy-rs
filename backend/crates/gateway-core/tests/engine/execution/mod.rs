@@ -1678,6 +1678,7 @@ fn completed_parent_rejects_new_nested_execution_and_cancels_an_active_child() {
         let _owner = policy_index
             .register(generation.id().clone(), Arc::new(NestedRoutingPolicy))
             .unwrap();
+        let admissions = Arc::new(Admissions::default());
         let service = DefaultExecutionService::new(
             RuntimeSnapshotHandle::new(request_policy_snapshot(
                 generation,
@@ -1688,7 +1689,7 @@ fn completed_parent_rejects_new_nested_execution_and_cancels_an_active_child() {
             )),
             Arc::new(TrackingExecutionStore::default()),
             provider_index.clone(),
-            Arc::new(Admissions::default()),
+            admissions.clone(),
             Arc::new(UnusedContinuation),
             Arc::new(RecordingClientApiKeyUsage::default()),
             Arc::new(crate::RecordingDiagnostics::default()),
@@ -1751,6 +1752,8 @@ fn completed_parent_rejects_new_nested_execution_and_cancels_an_active_child() {
         );
         child.session.detach_finalize().await;
         parent.session.detach_finalize().await;
+        assert_eq!(admissions.limits.lock().unwrap().len(), 1);
+        assert_eq!(admissions.releases.load(Ordering::SeqCst), 1);
     });
 }
 
@@ -2348,6 +2351,11 @@ fn model_routing_reject_stops_before_provider_execution() {
         let _owner = policy_index
             .register(generation.id().clone(), policy)
             .unwrap();
+        let admissions = Arc::new(Admissions::default());
+        let budget = Arc::new(Budget {
+            active: admissions.active.clone(),
+            ..Default::default()
+        });
         let service = DefaultExecutionService::new(
             RuntimeSnapshotHandle::new(request_policy_snapshot(
                 generation,
@@ -2355,17 +2363,23 @@ fn model_routing_reject_stops_before_provider_execution() {
             )),
             Arc::new(TrackingExecutionStore::default()),
             provider_index.clone(),
-            Arc::new(Admissions::default()),
+            admissions.clone(),
             Arc::new(UnusedContinuation),
             Arc::new(RecordingClientApiKeyUsage::default()),
             Arc::new(crate::RecordingDiagnostics::default()),
         )
-        .with_request_policies(policy_index);
+        .with_request_policies(policy_index)
+        .with_budget(budget.clone());
         assert!(matches!(
             service.start(request(&service, ClientTransport::HttpJson)).await,
             Err(error) if error.kind() == GatewayErrorKind::PolicyDenied
         ));
         assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(admissions.limits.lock().unwrap().len(), 1);
+        assert_eq!(admissions.releases.load(Ordering::SeqCst), 1);
+        let charges = budget.charges.lock().unwrap();
+        assert_eq!(charges.len(), 1);
+        assert_eq!(charges[0].amount_usd, Decimal::ZERO);
     });
 }
 

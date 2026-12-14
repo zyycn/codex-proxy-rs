@@ -352,6 +352,9 @@ Client Key 鉴权完成后，API adapter 从有界请求头识别客户端，Cor
 
 每个进入执行会话的逻辑请求使用一个模型执行 ID。一次 attempt 只绑定一个账号并返回冷流，Core 先确认元数据、登记尝试，再允许读取或发送。各次尝试的费用随逻辑请求累计。请求观测的持久性见[请求记录与交付](#请求记录与交付)
 
+Core 的 [retry](../backend/crates/gateway-core/src/engine/retry.rs) 分别判定准备失败和流失败可用的恢复方式。
+[coordinator](../backend/crates/gateway-core/src/engine/coordinator.rs) 提供发送、交付和剩余预算等事实，负责推进候选、执行等待和记录结果
+
 | 恢复时需核对的事实 | 谁提供，谁裁决 |
 | --- | --- |
 | 发送与副作用 | Provider 单向推进 `not_sent`、`sent` 或 `ambiguous`，插件外部副作用并入同一请求。结果不明不能推定为未发送 |
@@ -398,11 +401,16 @@ Core 独占路由、重试、交付事实与结算，只理解 `Operation`、能
 | `credential/` | 凭据与账号级 `catalog`、`quota` 服务 |
 | `profile/` | 请求身份、版本选择与官方发行资料 |
 | `provider/` | 推理执行和 worker 装配 |
-| `transport/` | 出站协议与上游响应采集 |
+| `transport/` | 出站协议、上游响应采集与传输错误分类 |
+
+OpenAI 将[候选资格](../backend/crates/providers/openai/src/credential/eligibility.rs)、[排队与租约准入](../backend/crates/providers/openai/src/credential/selector/scheduling.rs)和[账号反馈](../backend/crates/providers/openai/src/credential/selector/feedback.rs)分开。资格判断只读取请求与账号事实，等待后由调度路径复核账号，反馈路径按凭据版本处理迟到的响应
+
+xAI 的 [transport](../backend/crates/providers/xai/src/transport/upstream_error.rs) 统一识别模型容量不足、空响应等上游信号。[失败处理](../backend/crates/providers/xai/src/provider/failure.rs)根据这些信号生成账号反馈和重试建议，选择器复核凭据版本后更新冷却状态
 
 数据面入口位于 `gateway-api/src/data_plane`，按协议、客户端扩展和平台专属端点划分职责：
 
 - `responses`、`chat_completions`、`messages`、`genai` 拥有各自协议入口，生成与计数共用 `generation` 的执行交付、取消传播和连接生命周期
+- SSE 与 Responses WebSocket 共用 [StreamDelivery](../backend/crates/gateway-api/src/data_plane/middleware/session.rs) 跟踪待提交批次。中间件过滤整批输出后，读取下一批前先通知 Core 放弃待交付状态。各协议独立校验结束事件和流结束信号
 - `codex` 拥有客户端模型目录投影、Guardian、子代理与轮次身份解析，Responses 入口组合这些扩展；Responses 同时服务 OpenAI 与 xAI，不绑定某个 Provider
 - `antigravity` 识别桌面端和 CLI 的模型发现请求，按上游声明筛选聊天和生图模型并排序；Core 提供权限范围内的目录来源，GenAI 入口保留原生模型对象并分页
 - `openai` 聚合当前绑定 OpenAI Provider 的 Images、独立 Search 与 Live 入口，通过 Core 端口调用上游能力；账号认证和上游传输仍由 Provider 拥有
@@ -606,6 +614,10 @@ HTTP validation
 插件、代理等资源使用各自的 `revision` / `expectedRevision`，不能与全局版本混用
 
 Admin 定义账号的分组、启停、权重、并发、代理与模型政策，Provider 解释凭据。账号编辑、导入与首次授权可在同一事务提交账号设置和凭据。未指定的设置在重新授权或后台刷新时保留。单改模型政策推进配置版本，凭据版本保持独立。分组展示查询失败不阻止已提交版本发布
+
+账号变更提交后，Admin 的 [publication](../backend/crates/gateway-admin/src/use_case/publication.rs) 协调平台与互联缓存失效及快照发布。跨平台批量设置先逐平台处理失效，再统一发布一次。凭据用例按需发起额度观测，观测失败不回滚已提交的变更
+
+Client Key 的分页游标由 API 编解码。[Admin 模型](../backend/crates/gateway-admin/src/model/client_keys.rs)校验排序字段与游标值的组合，用例核对查询排序。Store 复用同一组类型和校验规则，负责数据库排序、同值时的 ID 顺序与空值位置
 
 人工备份创建与删除不推进配置 revision，Store 在同一事务提交任务状态与审计，Worker 只接手已提交任务
 
