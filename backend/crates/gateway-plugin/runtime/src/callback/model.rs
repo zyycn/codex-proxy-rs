@@ -351,14 +351,12 @@ fn decode_operation(
     body: Vec<u8>,
     previous_response_id: Option<&str>,
 ) -> Result<Operation, PluginFault> {
-    if serde_json::from_slice::<serde_json::Value>(&body).is_err() {
-        return Err(invalid());
-    }
+    let decoded = serde_json::from_slice(&body).map_err(|_| invalid())?;
     match operation {
         ModelOperation::Generate => {
-            let mut body =
-                serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&body)
-                    .map_err(|_| invalid())?;
+            let serde_json::Value::Object(mut body) = decoded else {
+                return Err(invalid());
+            };
             if let Some(previous) = previous_response_id {
                 match body.get("previous_response_id") {
                     Some(value) if value.as_str() != Some(previous) => return Err(invalid()),

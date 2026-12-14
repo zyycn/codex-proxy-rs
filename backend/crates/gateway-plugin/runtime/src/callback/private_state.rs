@@ -117,11 +117,9 @@ impl PluginPrivateState {
             wire::STATE_PUT => {
                 let request: StatePutRequest =
                     serde_json::from_value(params).map_err(|_| invalid_fault())?;
-                self.authorize(&request.namespace)?;
-                self.validators
-                    .get(&request.namespace)
-                    .filter(|validator| validator.is_valid(&request.value))
-                    .ok_or_else(invalid_fault)?;
+                if !self.authorize(&request.namespace)?.is_valid(&request.value) {
+                    return Err(invalid_fault());
+                }
                 let write = self
                     .store
                     .put(
@@ -166,11 +164,8 @@ impl PluginPrivateState {
         })
     }
 
-    fn authorize(&self, namespace: &str) -> Result<(), PluginFault> {
-        if !self.validators.contains_key(namespace) {
-            return Err(denied_fault());
-        }
-        Ok(())
+    fn authorize(&self, namespace: &str) -> Result<&jsonschema::Validator, PluginFault> {
+        self.validators.get(namespace).ok_or_else(denied_fault)
     }
 }
 
