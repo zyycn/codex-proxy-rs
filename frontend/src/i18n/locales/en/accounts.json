@@ -337,7 +337,7 @@
       "saved": "Account updated"
     },
     "filters": {
-      "allGroups": "All",
+      "allGroups": "All groups",
       "ungroupedAccounts": "Ungrouped",
       "disabled": "{name} (disabled)",
       "label": "Account filters and actions",
@@ -390,14 +390,14 @@
       "email": "Account email"
     },
     "overview": {
-      "totalAccounts": "Total accounts",
-      "accountPoolSize": "Account pool size",
-      "availableAccounts": "Available accounts",
-      "availableHelp": "Available for scheduling",
+      "totalAccounts": "Total",
+      "accountPoolSize": "Accounts in pool",
+      "availableAccounts": "Available",
+      "availableHelp": "Ready for requests",
       "quotaLimited": "Quota limited",
-      "waitingForQuota": "Waiting for quota reset",
+      "waitingForQuota": "Awaiting recovery",
       "pending": "Pending",
-      "disabledError": "Disabled / error"
+      "disabledError": "Disabled or in error"
     },
     "proxy": {
       "keepCurrent": "Keep current",
@@ -781,8 +781,8 @@
       "count": "Accounts"
     },
     "page": {
-      "description": "Manage the account pool and monitor availability, quota, and usage",
-      "noAccountDataYet": "No account data yet",
+      "description": "Account availability, quota, and usage",
+      "noAccountDataYet": "No accounts found",
       "collapseStatistics": "Collapse statistics",
       "expandStatistics": "Expand statistics",
       "selectAccountOnCurrentPage": "Select the account on the current page",

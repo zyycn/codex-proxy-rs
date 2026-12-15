@@ -272,8 +272,8 @@
       "regenerate": "Regenerate",
       "generate": "Generate",
       "notGenerated": "Not generated",
-      "enabledDescription": "The full key can only be copied when generated",
-      "disabledDescription": "External systems cannot currently access the admin API with an API key",
+      "enabledDescription": "Full key shown only at creation",
+      "disabledDescription": "No key for external access",
       "generatedNotice": "Copy and save the full key before closing this dialog",
       "generated": "Admin API key generated",
       "adminApiKeyDeleted": "Admin API key deleted"
@@ -312,27 +312,27 @@
     },
     "concurrency": {
       "title": "Concurrency and queues",
-      "description": "Limit account concurrency and request queues",
+      "description": "Account and queue limits",
       "accountLimit": {
-        "label": "Default account concurrency",
-        "help": "Used unless overridden, 0 means unlimited"
+        "label": "Default concurrency",
+        "help": "Per account, 0 for unlimited"
       },
-      "keyQueueCapacity": "API key queue capacity",
-      "keyQueueHelp": "Per API key, 0 disables queuing",
-      "accountQueueCapacity": "Account queue capacity",
+      "keyQueueCapacity": "API key queue size",
+      "keyQueueHelp": "Per key, 0 disables queuing",
+      "accountQueueCapacity": "Account queue size",
       "accountQueueHelp": "Per account, 0 disables queuing",
       "keyTimeout": "API key queue timeout",
-      "keyTimeoutHelp": "Returns an error on timeout",
+      "keyTimeoutHelp": "Timeout returns an error",
       "accountTimeout": "Account queue timeout",
-      "accountTimeoutHelp": "Starts on first queue entry, no reset on retry",
-      "queueFailure": "When the account queue is full or times out",
-      "queueFailureDescription": "Choose how to handle queue failures",
+      "accountTimeoutHelp": "From first queue entry, no reset on retry",
+      "queueFailure": "Account queue failure",
+      "queueFailureDescription": "If the queue is full or times out",
       "queueFailureHelp": "Try another account with capacity or return the queue error if switching is unavailable",
       "queueFailureHelpTitle": "Account switching rules",
       "queueFailureAttempt": "Try switching once without queuing again",
       "queueFailureRestrictions": "Requests pinned to an account, native continuations and requests bound to a parent session cannot switch on their own",
       "returnError": "Return error",
-      "trySwitch": "Try another account",
+      "trySwitch": "Try switching",
       "autoReview": {
         "label": "Reserved auto review slots",
         "description": "Extra slots per account, 0 shares regular concurrency",
@@ -340,13 +340,13 @@
       },
       "sameAccountRetries": {
         "label": "Retries per account",
-        "help": "Excludes the first attempt. Set to 0 to skip retries",
+        "help": "Excludes first attempt, 0 for no retries",
         "helpTitle": "About retries per account",
         "scope": "Overload, capacity errors and 503 server errors share this limit. Each account gets 3 retries per request by default",
         "exhausted": "After the last retry, overload and capacity errors may trigger a switch. Other 503 server errors are returned to the client"
       },
       "retryAfter": {
-        "label": "Upstream retry wait limit",
+        "label": "Max Retry-After wait",
         "help": "Skip waits above the limit",
         "helpTitle": "About upstream retry waits",
         "waitLimit": "The default 240-second limit applies to each Retry-After wait rather than the total request time",
@@ -354,7 +354,7 @@
         "switchConditions": "Above the limit, eligible requests can switch accounts. Other requests return an error"
       },
       "retryTitle": "Retries and account switching",
-      "retryDescription": "Limit retries, wait times and account switches per request"
+      "retryDescription": "Per-request limits on retries, waits, and switches"
     },
     "modelMapping": "Model mapping",
     "routing": {
@@ -425,17 +425,17 @@
     },
     "rotation": {
       "title": "Scheduling",
-      "description": "Choose how to pick available accounts",
+      "description": "How accounts are selected",
       "customized": "Custom",
       "smartSchedulingSettings": "Smart scheduling settings",
       "smartLabel": "Smart",
-      "smartDescription": "Adjustable weights for load, remaining quota, health, and latency",
-      "quotaResetLabel": "Quota scheduling",
-      "quotaResetDescription": "Use remaining quota on accounts closest to reset",
+      "smartDescription": "Weigh load, remaining quota, health, and latency",
+      "quotaResetLabel": "Soonest reset",
+      "quotaResetDescription": "Prefer accounts closest to reset",
       "roundRobinLabel": "Round robin",
-      "roundRobinDescription": "Cycle through available accounts in order",
+      "roundRobinDescription": "Cycle through available accounts",
       "stickyLabel": "Sticky",
-      "stickyDescription": "Reuse the most recent account until unavailable",
+      "stickyDescription": "Keep the last account until unavailable",
       "quotaResetPrioritySettings": "Quota scheduling settings"
     },
     "access": {
@@ -743,7 +743,7 @@
         "pricing": "Pricing",
         "backups": "Backups"
       },
-      "description": "Manage scheduling, upstreams, pricing, security, retention and backups",
+      "description": "Scheduling, upstreams, pricing, security, retention, and backups",
       "sectionsLabel": "Settings sections",
       "undoAllBasicSettingsChanges": "Undo all basic settings changes",
       "unsavedChanges": {
@@ -752,7 +752,7 @@
         "leave": "Discard and leave",
         "stay": "Keep editing"
       },
-      "saveChanges": "Save all changes",
+      "saveChanges": "Save all",
       "basicSettings": "Basic settings",
       "providerLabel": "Select provider"
     },
@@ -769,9 +769,9 @@
       "cooldownTime": "Cooldown duration",
       "cooldownHelp": "A failed probe starts another cooldown",
       "cooldownTimeInSeconds": "Cooldown duration in seconds",
-      "recoveryProbeModel": "Recovery probe model",
-      "probeModelHelp": "Leave blank to use the first available model",
-      "requireSuccessfulProbe": "Require a successful probe",
+      "recoveryProbeModel": "Probe model",
+      "probeModelHelp": "Leave blank for the first available model",
+      "requireSuccessfulProbe": "Require success",
       "modelPlaceholder": "Select automatically",
       "rules": "Matching rules",
       "anyRule": "Count failures matching any rule",

@@ -144,7 +144,7 @@ const trendMetrics = computed(() => ({
     colorToken: 'color-green-solid',
   },
   requests: {
-    label: t('dashboard.metrics.totalRequests'),
+    label: t('dashboard.metrics.requests'),
     tone: 'info',
     colorToken: 'color-blue-solid',
   },

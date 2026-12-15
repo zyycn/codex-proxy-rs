@@ -99,7 +99,7 @@ function removeRule(id: string) {
         @update:model-value="update({ enabled: $event })"
       />
     </template>
-    <div class="grid min-w-0 gap-4.5 @xl:grid-cols-2 @xl:items-end @3xl:grid-cols-4">
+    <div class="grid min-w-0 gap-4.5 @xl:grid-cols-2 @xl:items-end @5xl:grid-cols-4">
       <ZFormItem ref="rulesItem" prop="accountErrorProtection.rules" class="col-span-full">
         <section class="grid min-w-0 gap-3" :aria-label="t('settings.errorProtection.rules')">
           <div class="flex flex-wrap items-center justify-between gap-2">
