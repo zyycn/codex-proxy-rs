@@ -85,6 +85,10 @@ pub struct PromptRewritePreviewResult {
     pub matched: bool,
     pub output: String,
 }
+const fn default_chat_completions_incremental_min_bytes() -> u64 {
+    1_048_576
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OpenAiWebSocketPoolSettings {
@@ -93,6 +97,10 @@ pub struct OpenAiWebSocketPoolSettings {
     pub fast_path_budget_ms: u64,
     pub idle_timeout_ms: u64,
     pub stream_idle_timeout_ms: u64,
+    #[serde(default)]
+    pub chat_completions_incremental_enabled: bool,
+    #[serde(default = "default_chat_completions_incremental_min_bytes")]
+    pub chat_completions_incremental_min_bytes: u64,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

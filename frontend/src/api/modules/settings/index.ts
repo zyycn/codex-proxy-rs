@@ -54,6 +54,8 @@ export interface OpenAiWebSocketPoolSettings {
   fastPathBudgetMs: number
   idleTimeoutMs: number
   streamIdleTimeoutMs: number
+  chatCompletionsIncrementalEnabled: boolean
+  chatCompletionsIncrementalMinBytes: number
 }
 
 export interface PromptRewriteRule {

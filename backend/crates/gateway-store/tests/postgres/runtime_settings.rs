@@ -1446,6 +1446,8 @@ async fn websocket_pool_settings_round_trip_into_runtime_snapshot() {
         fast_path_budget_ms: 1_500,
         idle_timeout_ms: 1_000,
         stream_idle_timeout_ms: 0,
+        chat_completions_incremental_enabled: true,
+        chat_completions_incremental_min_bytes: 2_097_152,
     };
     let mut update = settings_with_margin(300);
     update.values.openai_websocket_pool = expected;

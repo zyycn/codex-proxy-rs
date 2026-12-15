@@ -31,6 +31,7 @@ export function useSettingsFormRules(form: () => SettingsForm) {
     'openaiWebsocketPool.fastPathBudgetMs': integer(settingsLimits.openaiWebsocketPool.fastPathBudgetMs, t('settings.websocketPool.invalidBudget')),
     'openaiWebsocketPool.idleTimeoutMs': integer(settingsLimits.openaiWebsocketPool.idleTimeoutMs, t('settings.websocketPool.invalidPositive')),
     'openaiWebsocketPool.streamIdleTimeoutMs': integer(settingsLimits.openaiWebsocketPool.streamIdleTimeoutMs, t('settings.websocketPool.invalidTimeout')),
+    'openaiWebsocketPool.chatCompletionsIncrementalMinBytes': integer(settingsLimits.openaiWebsocketPool.chatCompletionsIncrementalMinBytes, t('settings.websocketPool.invalidMinBytes')),
     'refreshMarginSeconds': integer(settingsLimits.refreshMarginSeconds, t('settings.form.invalidRefreshSettings')),
     'refreshConcurrency': integer(settingsLimits.refreshConcurrency, t('settings.form.invalidRefreshSettings')),
     'maxConcurrentPerAccount': integer(settingsLimits.maxConcurrentPerAccount, t('settings.form.invalidConcurrency')),

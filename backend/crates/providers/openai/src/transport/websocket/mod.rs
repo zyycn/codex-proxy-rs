@@ -41,6 +41,7 @@ pub use self::{
     pump::WebSocketConnectionObservation,
 };
 pub(crate) use self::{
+    continuation::ChatCompletionsIncrementalPolicy,
     coordinator::{
         PreparedWebSocket, WebSocketFastPath, execute_prepared_response_create_request_stream,
         post_send_ambiguous, prepare_response_create_request_with_pool,

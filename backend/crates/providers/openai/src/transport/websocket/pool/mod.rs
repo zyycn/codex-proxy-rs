@@ -77,6 +77,10 @@ pub struct CodexWebSocketPoolConfig {
     pub idle_timeout: Duration,
     /// 等待下一条上游消息的空闲超时；`None` 或零值使用默认 300 秒
     pub stream_idle_timeout: Option<Duration>,
+    /// 是否对 `/v1/chat/completions` 大请求体启用 WebSocket 增量续传
+    pub chat_completions_incremental_enabled: bool,
+    /// `/v1/chat/completions` 启用 WebSocket 增量续传的最小请求体字节数
+    pub chat_completions_incremental_min_bytes: u64,
 }
 
 impl Default for CodexWebSocketPoolConfig {
@@ -94,6 +98,8 @@ impl From<gateway_core::settings::OpenAiWebSocketPoolSettings> for CodexWebSocke
             idle_timeout: Duration::from_millis(settings.idle_timeout_ms),
             stream_idle_timeout: (settings.stream_idle_timeout_ms != 0)
                 .then(|| Duration::from_millis(settings.stream_idle_timeout_ms)),
+            chat_completions_incremental_enabled: settings.chat_completions_incremental_enabled,
+            chat_completions_incremental_min_bytes: settings.chat_completions_incremental_min_bytes,
             maintenance_interval: Some(DEFAULT_MAINTENANCE_INTERVAL),
         }
     }
@@ -146,6 +152,15 @@ impl CodexWebSocketPool {
     /// 等待下一条上游消息的空闲超时；`None` 或零值使用默认 300 秒
     pub(crate) fn stream_idle_timeout(&self) -> Option<Duration> {
         self.config.stream_idle_timeout
+    }
+
+    pub(crate) fn chat_completions_incremental_policy(
+        &self,
+    ) -> super::continuation::ChatCompletionsIncrementalPolicy {
+        super::continuation::ChatCompletionsIncrementalPolicy {
+            enabled: self.config.chat_completions_incremental_enabled,
+            min_bytes: self.config.chat_completions_incremental_min_bytes,
+        }
     }
 
     /// 注册由连接池生命周期托管的 opening 任务

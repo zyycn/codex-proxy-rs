@@ -32,6 +32,7 @@ export const settingsLimits = {
     fastPathBudgetMs: { min: 1, max: 15_000 },
     idleTimeoutMs: { min: 1, max: Number.MAX_SAFE_INTEGER },
     streamIdleTimeoutMs: { min: 0, max: Number.MAX_SAFE_INTEGER },
+    chatCompletionsIncrementalMinBytes: { min: 1, max: 536_870_912 },
   },
   accountErrorProtection: {
     threshold: { min: 2, max: 1000 },

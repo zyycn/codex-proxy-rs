@@ -121,6 +121,10 @@ pub struct CodexResponsesRequest {
     pub parent_thread_id: Option<String>,
     /// 已知 previous response 的持久化范围，仅用于本地 transport 校验
     pub previous_response_scope: Option<PreviousResponseScope>,
+    /// 该请求是否由 `/v1/chat/completions` 协议翻译而来（仅用于本地传输与增量续传策略）
+    pub chat_completions_translated: bool,
+    /// 客户端原始请求体字节数（用于按体积阈值决定是否启用 Chat Completions WS 增量续传）
+    pub client_body_bytes: Option<usize>,
 }
 
 impl fmt::Debug for CodexResponsesRequest {
@@ -715,6 +719,8 @@ impl CodexResponsesRequest {
             downstream_websocket_connection_id: None,
             parent_thread_id: None,
             previous_response_scope: None,
+            chat_completions_translated: false,
+            client_body_bytes: None,
         }
     }
 

@@ -867,7 +867,12 @@
       "streamIdleTimeoutMsHelp": "Maximum wait for the next upstream business message, default 300000 ms (5 minutes), 0 also uses this default\n\nBusiness messages reset the timer, Ping/Pong does not, a timeout aborts the upstream response and closes the connection\n\nNew requests and the next WebSocket turn use the new value, active turns keep the previous value",
       "invalidPositive": "Enter a positive integer",
       "invalidBudget": "Enter an integer from 1 to 15000",
-      "invalidTimeout": "Enter a non-negative integer"
+      "invalidTimeout": "Enter a non-negative integer",
+      "chatCompletionsIncrementalEnabled": "Chat Completions WS incremental continuation",
+      "chatCompletionsIncrementalEnabledHelp": "When enabled, large multi-turn requests translated from /v1/chat/completions reuse the pooled WebSocket connection by strictly matching the history prefix and rewriting to previous_response_id incremental input\n\nOnly applies when the request body meets the minimum byte threshold; any prefix mismatch or disconnect safely falls back to full replay. Disabled by default",
+      "chatCompletionsIncrementalMinBytes": "Incremental min request size",
+      "chatCompletionsIncrementalMinBytesHelp": "Minimum client request body size in bytes to enable /v1/chat/completions WebSocket incremental continuation, default 1048576 bytes (1 MiB), range 1–536870912\n\nSmaller requests continue sending full history without tracking prefix state",
+      "invalidMinBytes": "Enter an integer from 1 to 536870912"
     }
   }
 }

@@ -451,8 +451,15 @@ impl CodexBackendClient {
             && request.stream()
             && !request.websocket_frame
             && request.downstream_websocket_connection_id.is_none();
+        let chat_policy = self.websocket_pool.as_deref().map_or_else(
+            crate::transport::websocket::ChatCompletionsIncrementalPolicy::default,
+            CodexWebSocketPool::chat_completions_incremental_policy,
+        );
         if let Ok(WebSocketFastPath::Ready(socket)) = &mut prepared {
-            socket.prepare_http_history(can_reduce_history.then_some(&mut websocket_request));
+            socket.prepare_http_history(
+                can_reduce_history.then_some(&mut websocket_request),
+                chat_policy,
+            );
         }
         // 审计未启用时跳过 artifact 构造：payload 快照会深拷贝整个请求 body，
         // 且位于首字节前的关键路径上

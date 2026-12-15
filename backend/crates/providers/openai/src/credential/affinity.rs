@@ -288,6 +288,12 @@ pub(crate) fn derive_codex_transport_key(
     let (source, anchor) = non_empty(request.client_thread_id.as_deref())
         .map(|thread| ("thread-transport", thread.to_owned()))
         .or_else(|| derive_conversation_anchor(request))?;
+    // 隔离 /v1/chat/completions 与原生 /v1/responses 的 WS 连接池命名空间，避免互相挤占或串链
+    let source = if request.chat_completions_translated {
+        "chat-completions-transport"
+    } else {
+        source
+    };
     session_affinity(source, &anchor, None, client_api_key_id).map(CodexSessionAffinity::into_key)
 }
 

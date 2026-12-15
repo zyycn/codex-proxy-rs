@@ -867,7 +867,12 @@
       "streamIdleTimeoutMsHelp": "等待下一條上游業務訊息的最長時間，預設 300000 毫秒（5 分鐘），填 0 仍使用此預設值\n\n收到業務訊息後重新計時，Ping/Pong 不會重設計時，逾時會中止目前上游回應並關閉連線\n\n新請求及 WebSocket 下一輪使用新值，正在執行的輪次保持原值",
       "invalidPositive": "請輸入大於零的整數",
       "invalidBudget": "請輸入 1–15000 之間的整數",
-      "invalidTimeout": "請輸入大於或等於零的整數"
+      "invalidTimeout": "請輸入大於或等於零的整數",
+      "chatCompletionsIncrementalEnabled": "Chat Completions 大包 WS 增量續傳",
+      "chatCompletionsIncrementalEnabledHelp": "開啟後，透過 /v1/chat/completions 轉換而來的大體積多輪對話在重用同一條 WebSocket 連線時，會嚴格校驗歷史前綴並自動改寫為 previous_response_id 增量續傳\n\n僅對請求體達到最小門檻的請求生效，任何前綴變更或斷線都會自動退回全量傳送，預設關閉",
+      "chatCompletionsIncrementalMinBytes": "增量續傳最小請求體",
+      "chatCompletionsIncrementalMinBytesHelp": "觸發 /v1/chat/completions WebSocket 增量續傳的最小用戶端請求體位元組數，預設 1048576 位元組（1 MiB），範圍 1–536870912\n\n小於此門檻的一般小請求仍按全量傳送，不記錄歷史前綴狀態",
+      "invalidMinBytes": "請輸入 1–536870912 之間的整數"
     }
   }
 }

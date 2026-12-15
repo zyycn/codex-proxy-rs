@@ -835,6 +835,9 @@ fn settings_validation_error(field: &'static str) -> WireValidationError {
         "openai_websocket_pool.max_connecting" => "openaiWebsocketPool.maxConnecting",
         "openai_websocket_pool.fast_path_budget_ms" => "openaiWebsocketPool.fastPathBudgetMs",
         "openai_websocket_pool.idle_timeout_ms" => "openaiWebsocketPool.idleTimeoutMs",
+        "openai_websocket_pool.chat_completions_incremental_min_bytes" => {
+            "openaiWebsocketPool.chatCompletionsIncrementalMinBytes"
+        }
         "openai_request_settings.request_country" => "openaiRequestSettings.requestCountry",
         "openai_request_settings.residency" => "openaiRequestSettings.residency",
         "openai_request_settings.account_routing_override" => {

@@ -41,6 +41,8 @@ export function useSettingsForm() {
       fastPathBudgetMs: null as number | null,
       idleTimeoutMs: null as number | null,
       streamIdleTimeoutMs: null as number | null,
+      chatCompletionsIncrementalEnabled: false,
+      chatCompletionsIncrementalMinBytes: 1_048_576 as number | null,
     },
     openaiRequestSettings: {
       requestCountry: { mode: 'default' } as OpenAiRequestCountry,
@@ -303,6 +305,8 @@ export function useSettingsForm() {
           fastPathBudgetMs: form.openaiWebsocketPool.fastPathBudgetMs ?? 0,
           idleTimeoutMs: form.openaiWebsocketPool.idleTimeoutMs ?? 0,
           streamIdleTimeoutMs: form.openaiWebsocketPool.streamIdleTimeoutMs ?? 0,
+          chatCompletionsIncrementalEnabled: form.openaiWebsocketPool.chatCompletionsIncrementalEnabled,
+          chatCompletionsIncrementalMinBytes: form.openaiWebsocketPool.chatCompletionsIncrementalMinBytes ?? 1_048_576,
         },
         openaiRequestSettings: {
           oauthGuardianReviewModel: form.openaiRequestSettings.oauthGuardianReviewModel,

@@ -14,7 +14,7 @@ use super::{
     breaker::{
         WebSocketOriginBreaker, WebSocketOriginBreakerDecision, WebSocketOriginBreakerPermit,
     },
-    continuation::WebSocketContinuationState,
+    continuation::{ChatCompletionsIncrementalPolicy, WebSocketContinuationState},
     error::CodexWebSocketExchangeError,
     exchange::{
         CodexWebSocketStreamingExchange, WebSocketStreamPoolReturn, stream_websocket_response,
@@ -92,12 +92,16 @@ impl PoolBinding {
 
 impl PreparedWebSocket {
     /// 只有获得物理连接的独占租约后，才能使用其上一轮前缀
-    pub(crate) fn prepare_http_history(&mut self, request: Option<&mut CodexResponsesRequest>) {
+    pub(crate) fn prepare_http_history(
+        &mut self,
+        request: Option<&mut CodexResponsesRequest>,
+        chat_policy: ChatCompletionsIncrementalPolicy,
+    ) {
         let previous = std::mem::take(&mut self.connection.continuation);
         if let Some(request) = request
             && matches!(self.binding, PoolBinding::Pooled { .. })
         {
-            self.connection.continuation = previous.begin_http_request(request);
+            self.connection.continuation = previous.begin_http_request(request, chat_policy);
         }
     }
 
