@@ -17,6 +17,7 @@ impl CodexProvider {
         upstream_model: UpstreamModelId,
         context: AttemptContext,
         selected: SelectedGenerate,
+        history_protocol: HistoryProtocol,
     ) -> Result<ProviderStream, ProviderError> {
         let SelectedGenerate {
             mut lease,
@@ -49,6 +50,7 @@ impl CodexProvider {
             lease.should_replace_none_with_low(&upstream_model)
         })
         .map_err(map_request_error)?;
+        upstream.history_protocol = history_protocol;
         upstream.client_account_follow_only = crate::request_identity::follows_session_with_headers(
             generate.protocol_payload().body(),
             generate.protocol_payload().context(),

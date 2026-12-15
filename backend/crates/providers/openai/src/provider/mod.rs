@@ -79,8 +79,8 @@ use crate::transport::diagnostics::{
     CodexFailureCategory, CodexUpstreamFailure, CodexUpstreamSendPhase,
 };
 use crate::transport::protocol::responses::{
-    CodexResponsesRequest, PreviousResponseScope, ResponseEventSignals, TransportRequirement,
-    fast_policy_tier, transport_requirement,
+    CodexResponsesRequest, HistoryProtocol, PreviousResponseScope, ResponseEventSignals,
+    TransportRequirement, fast_policy_tier, transport_requirement,
 };
 use crate::transport::request::{
     CodexRequestEncodeError, RequestAccountScope, align_structured_location_fields,
@@ -1058,8 +1058,15 @@ impl CodexProvider {
                     .await
             }
             (OPENAI_PROTOCOL, crate::credential::ApiKeyProtocol::Responses) => {
-                self.execute_selected_generate(operation, headers, model, context, selected)
-                    .await
+                self.execute_selected_generate(
+                    operation,
+                    headers,
+                    model,
+                    context,
+                    selected,
+                    HistoryProtocol::Responses,
+                )
+                .await
             }
             (
                 gateway_protocol::anthropic::ANTHROPIC_PROTOCOL,

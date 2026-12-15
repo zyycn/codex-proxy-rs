@@ -55,6 +55,13 @@ pub(crate) fn fast_policy_tier(
     (current != Some(target)).then_some(target)
 }
 
+/// 连接内历史按实际负责回填的协议匹配，中间件自行转换的请求沿用原生协议
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum HistoryProtocol {
+    Responses,
+    Chat,
+}
+
 /// Codex Responses 上游请求体
 ///
 /// 发往上游的 Responses 请求
@@ -97,6 +104,7 @@ pub struct CodexResponsesRequest {
     pub client_user_agent: Option<String>,
     /// 已鉴权 Client Key 的稳定 ID，用于约束连接内的历史续接
     pub client_api_key_id: Option<String>,
+    pub(crate) history_protocol: HistoryProtocol,
     /// 是否偏好 WebSocket 传输
     pub use_websocket: bool,
     /// 是否强制 HTTP SSE
@@ -703,6 +711,7 @@ impl CodexResponsesRequest {
             client_ip: None,
             client_user_agent: None,
             client_api_key_id: None,
+            history_protocol: HistoryProtocol::Responses,
             use_websocket: false,
             force_http_sse: false,
             turn_state: None,
