@@ -410,11 +410,11 @@ pub fn parse_rate_limit_headers(headers: &[(String, String)]) -> Option<ParsedRa
     })
 }
 
-/// Images 端点有时仅用 active-limit 标明通用窗口属于哪个图片计量项
+/// Images 端点可能用通用头传递图片窗口，只有图片专属标识才能改变窗口归属
 pub fn parse_image_rate_limit_headers(headers: &[(String, String)]) -> Option<ParsedRateLimits> {
     let mut parsed = parse_rate_limit_headers(headers)?;
     if let Some(active) = &parsed.active_limit
-        && active != "codex"
+        && matches!(active.as_str(), "image_gen" | "imagegen_premium")
         && !parsed.limits.contains_key(active)
         && let Some(mut details) = parsed.limits.remove("codex")
     {
