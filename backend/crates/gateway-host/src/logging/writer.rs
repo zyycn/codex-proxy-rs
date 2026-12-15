@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 use chrono::{NaiveDate, Utc};
 use flate2::{Compression, write::GzEncoder};
 
+use super::channel::FileChannel;
 use super::sink::LogHealth;
 use crate::config::FileLoggingConfig;
 
@@ -34,6 +35,7 @@ pub(super) struct RotatingLogWriter {
     file: BufWriter<File>,
     health: Arc<LogHealth>,
     archive: Option<ArchiveWorker>,
+    channel: Arc<FileChannel>,
 }
 
 // 归档扫描与写线程共享排除集合，活动卷、待同步卷和同步失败卷都不能压缩或清理
@@ -76,11 +78,12 @@ impl ArchiveWorker {
             let pending = Arc::clone(&protected);
             let notify = wake.clone();
             let state = Arc::clone(&health);
+            let channel = Arc::clone(&writer.channel);
             let thread = thread::Builder::new()
                 .name(format!("{prefix}-sync"))
                 .spawn(move || {
                     for (file, path) in jobs {
-                        if let Err(error) = file.sync_all() {
+                        if let Err(error) = channel.sync(&file) {
                             // 保留原卷，后续改回同步轮转，避免故障期间排除集合无限增长
                             error_flag.store(true, Ordering::Release);
                             state.write_failed(error.kind());
@@ -141,6 +144,7 @@ impl RotatingLogWriter {
         retention: LogRetention,
         health: Arc<LogHealth>,
         timezone: gateway_core::time::DeploymentTimeZone,
+        channel: Arc<FileChannel>,
     ) -> io::Result<Self> {
         let directory = config.directory.clone();
         fs::create_dir_all(&directory)?;
@@ -181,6 +185,7 @@ impl RotatingLogWriter {
             file: BufWriter::with_capacity(64 * 1024, file),
             health,
             archive: None,
+            channel,
         };
         // 重启后恢复未完成归档，正在写入的文件不参与压缩
         if config.async_compression {
@@ -207,6 +212,13 @@ impl RotatingLogWriter {
         if !day_changed && !size_exceeded && !age_exceeded {
             return Ok(());
         }
+        let start = Instant::now();
+        let result = self.rotate(date);
+        self.channel.rotated(start.elapsed());
+        result
+    }
+
+    fn rotate(&mut self, date: NaiveDate) -> io::Result<()> {
         // 交接的文件句柄必须已排空用户态缓冲，磁盘同步可由独立线程完成
         self.file.flush()?;
         let deferred = self
@@ -215,9 +227,9 @@ impl RotatingLogWriter {
             .and_then(|worker| worker.sync.as_ref())
             .filter(|sync| !sync.failed.load(Ordering::Acquire));
         if deferred.is_none() {
-            self.file.get_ref().sync_all()?;
+            self.channel.sync(self.file.get_ref())?;
         }
-        let segment = if day_changed {
+        let segment = if date != self.date {
             managed_log_files(&self.directory, self.prefix)?
                 .into_iter()
                 .filter(|entry| entry.date == date)
@@ -259,7 +271,7 @@ impl RotatingLogWriter {
                     sync.failed.store(true, Ordering::Release);
                     self.health.write_failed(io::ErrorKind::BrokenPipe);
                     // 新卷仍可写，未能交接的旧卷保留到重启恢复
-                    if let Err(error) = file.sync_all() {
+                    if let Err(error) = self.channel.sync(&file) {
                         self.health.write_failed(error.kind());
                     }
                 }
@@ -293,7 +305,7 @@ impl RotatingLogWriter {
 
     pub(super) fn sync(&mut self) -> io::Result<()> {
         self.file.flush()?;
-        self.file.get_ref().sync_all()
+        self.channel.sync(self.file.get_ref())
     }
 }
 

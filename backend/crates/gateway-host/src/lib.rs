@@ -91,10 +91,9 @@ pub async fn initialize(config: HostConfig) -> Result<HostBundle, HostError> {
     let connections = Arc::new(ConnectionTracker::new(cancellation.clone()));
     // 在途执行收到取消后仍需写入终态，Worker 使用独立信号延后关闭
     let workers = WorkerSupervisor::new(CancellationToken::new());
-    let system = Arc::new(ProcessSystemOperations::new(
-        cancellation.clone(),
-        config.system_update.clone(),
-    ));
+    let mut system =
+        ProcessSystemOperations::new(cancellation.clone(), config.system_update.clone());
+    system.log_metrics = log_guard.metrics_source();
     let client_distribution = Arc::new(RgAdguardClientDistribution::new());
     Ok(HostBundle {
         config,
@@ -102,7 +101,7 @@ pub async fn initialize(config: HostConfig) -> Result<HostBundle, HostError> {
         cancellation,
         connections,
         workers,
-        system,
+        system: Arc::new(system),
         client_distribution,
         official_plugins,
         command: None,

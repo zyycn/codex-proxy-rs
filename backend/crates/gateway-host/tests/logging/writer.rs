@@ -124,7 +124,18 @@ fn async_compression_keeps_writing_while_archive_output_is_blocked() {
             .write(true)
             .open(&fifo)
             .unwrap();
+        let system = bundle.system_operations();
         drop(bundle);
+        let metrics = system.file_log_metrics();
+        let [dump] = &metrics[..] else {
+            panic!("expected only request dumps")
+        };
+        assert_eq!(dump.channel, "request-dump");
+        assert_eq!(dump.rotation.count, 4);
+        // 四次轮转和退出时的活动卷各同步一次，压缩文件不重复计数
+        assert_eq!((dump.sync.count, dump.sync_failures), (5, 0));
+        assert!(dump.sync.max_micros >= dump.sync.last_micros);
+        assert!(dump.rotation.max_micros >= dump.rotation.last_micros);
         fs::remove_dir(archive).unwrap();
         assert!(progressed, "new segment waited for compression");
         assert!(matches!(
@@ -321,7 +332,9 @@ fn failed_background_sync_keeps_original_and_writes_the_next_segment() {
         tracing::info!(target: APPLICATION_LOG_TARGET, payload);
         tracing::info!(target: APPLICATION_LOG_TARGET, payload, "after rotation");
         tracing::info!(target: APPLICATION_LOG_TARGET, "still writing");
+        let system = bundle.system_operations();
         drop(bundle);
+        assert_eq!(system.file_log_metrics()[0].sync_failures, 1);
         assert!(matches!(
             runtime.block_on(health.check()),
             gateway_core::health::HealthState::Unhealthy(_)
@@ -454,30 +467,33 @@ fn request_dump_retention_uses_elapsed_time_across_compression_and_restart() {
     }
 }
 
-#[test]
-fn request_dump_rotates_small_files_when_the_time_window_elapses() {
+#[tokio::test]
+async fn request_dump_rotates_small_files_when_the_time_window_elapses() {
     if env::var_os(CHILD_PROCESS_ENV).is_some() {
         let directory = PathBuf::from(env::var_os(LOG_DIRECTORY_ENV).unwrap());
         let mut config = logging_config(directory.clone(), true);
         let retention = std::time::Duration::from_millis(100);
         config.logging.request_dump_retention_days = retention.as_secs_f64() / 86_400.0;
-        with_logging(config, || {
-            tracing::info!(target: REQUEST_DUMP_LOG_TARGET, "before retention window");
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            loop {
-                let body = read_log_file_set(&directory, REQUEST_DUMP_LOG_FILE_PREFIX);
-                if body.contains("before retention window") {
-                    break;
-                }
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "first record was not flushed"
-                );
-                std::thread::sleep(std::time::Duration::from_millis(10));
+        config.logging.file.enabled = false;
+        config.logging.oauth_recovery = false;
+        let bundle = gateway_host::initialize(config).await.unwrap();
+        let system = bundle.system_operations();
+        tracing::info!(target: REQUEST_DUMP_LOG_TARGET, "before retention window");
+        // 首次调度也可能触发空卷轮转，等写入归还额度后再读取，避免与归档和清理竞争
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while system.file_log_metrics()[0].regular.items != 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
-            std::thread::sleep(retention + std::time::Duration::from_millis(10));
-            tracing::info!(target: REQUEST_DUMP_LOG_TARGET, "after retention window");
-        });
+        })
+        .await
+        .expect("first record was not flushed");
+        assert!(
+            read_log_file_set(&directory, REQUEST_DUMP_LOG_FILE_PREFIX)
+                .contains("before retention window")
+        );
+        tokio::time::sleep(retention + std::time::Duration::from_millis(10)).await;
+        tracing::info!(target: REQUEST_DUMP_LOG_TARGET, "after retention window");
+        drop(bundle);
         return;
     }
     let directory = tempfile::tempdir().unwrap();
@@ -485,6 +501,7 @@ fn request_dump_rotates_small_files_when_the_time_window_elapses() {
         .args([
             "--exact",
             "logging::writer::request_dump_rotates_small_files_when_the_time_window_elapses",
+            "--nocapture",
         ])
         .env(CHILD_PROCESS_ENV, "1")
         .env(LOG_DIRECTORY_ENV, directory.path())

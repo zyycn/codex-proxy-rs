@@ -3,6 +3,42 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+/// 单个文件通道的进程内快照，分开统计普通额度和高严重度预留
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileLogMetrics {
+    pub channel: &'static str,
+    pub regular: LogQueueMetrics,
+    pub reserve: LogQueueMetrics,
+    pub rejected_items: u64,
+    pub rejected_bytes: u64,
+    pub rejected_closed: u64,
+    pub rotation: LogTiming,
+    pub sync: LogTiming,
+    pub sync_failures: u64,
+}
+
+/// 已预留但尚未完成批量刷新的记录，包含正在写入的批次
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogQueueMetrics {
+    pub items: usize,
+    pub bytes: usize,
+    pub peak_items: usize,
+    pub peak_bytes: usize,
+    pub limit_items: usize,
+    pub limit_bytes: usize,
+}
+
+/// 原始日志轮转或同步的实际执行时间，单位为微秒
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogTiming {
+    pub count: u64,
+    pub last_micros: u64,
+    pub max_micros: u64,
+}
+
 /// 摘要只读取发布索引，完整详情可按请求刷新
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SystemUpdateCheck {

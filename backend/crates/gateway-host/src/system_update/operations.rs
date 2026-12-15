@@ -4,8 +4,9 @@ use std::{fs, path::Path, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use gateway_admin::model::system::{
-    SystemOperationAccepted, SystemOperationKind, SystemUpdateChannel as UpdateChannel,
-    SystemUpdateCheck, SystemUpdateDetail, SystemUpdateStatus, SystemVersion,
+    FileLogMetrics, SystemOperationAccepted, SystemOperationKind,
+    SystemUpdateChannel as UpdateChannel, SystemUpdateCheck, SystemUpdateDetail,
+    SystemUpdateStatus, SystemVersion,
 };
 use gateway_admin::ports::system::{
     SystemOperationErrorKind, SystemOperations, SystemRestartPreflight, SystemUpdateCandidate,
@@ -37,6 +38,7 @@ const MAX_OFFICIAL_PLUGIN_MANIFEST_SIZE: u64 = 256 * 1024;
 #[derive(Clone)]
 pub struct ProcessSystemOperations {
     instance_id: String,
+    pub(crate) log_metrics: Arc<dyn Fn() -> Vec<FileLogMetrics> + Send + Sync>,
     cancellation: CancellationToken,
     events: Arc<UpdateEvents>,
     config: Arc<SystemUpdateConfig>,
@@ -63,6 +65,7 @@ impl ProcessSystemOperations {
         }));
         Self {
             instance_id: uuid::Uuid::new_v4().to_string(),
+            log_metrics: Arc::new(Vec::new),
             cancellation,
             events: Arc::new(UpdateEvents::default()),
             config: Arc::new(config),
@@ -347,6 +350,10 @@ impl ProcessSystemOperations {
 
 #[async_trait]
 impl SystemOperations for ProcessSystemOperations {
+    fn file_log_metrics(&self) -> Vec<FileLogMetrics> {
+        (self.log_metrics)()
+    }
+
     async fn version(&self) -> Result<SystemVersion, OperationError> {
         let detail = self
             .release_cache

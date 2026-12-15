@@ -8,8 +8,8 @@ use futures::Stream;
 
 use crate::model::Revision;
 use crate::model::system::{
-    SystemOperationAccepted, SystemUpdateChannel, SystemUpdateCheck, SystemUpdateDetail,
-    SystemUpdateEvent, SystemUpdateStatus, SystemVersion,
+    FileLogMetrics, SystemOperationAccepted, SystemUpdateChannel, SystemUpdateCheck,
+    SystemUpdateDetail, SystemUpdateEvent, SystemUpdateStatus, SystemVersion,
 };
 
 /// Host 已校验并解包的同一更新候选；字节只含发行清单，不含运行配置或凭据
@@ -145,6 +145,11 @@ pub trait SystemRestartPreflight: Send + Sync {
 /// 版本、自更新、回滚和重启能力；实现唯一归 gateway-host
 #[async_trait]
 pub trait SystemOperations: Send + Sync {
+    /// 未启用文件日志的宿主没有可报告的通道
+    fn file_log_metrics(&self) -> Vec<FileLogMetrics> {
+        Vec::new()
+    }
+
     async fn version(&self) -> Result<SystemVersion, SystemOperationError>;
 
     async fn update_detail(
