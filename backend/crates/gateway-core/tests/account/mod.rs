@@ -59,6 +59,7 @@ fn candidate(id: &str, in_flight: u32, remaining: Option<u64>) -> AccountCandida
         account: account(id),
         signals: AccountRuntimeSignals {
             in_flight,
+            client_key_in_flight: 0,
             recent_requests: 0,
             last_started_at: None,
             quota_reset_at: None,
@@ -236,6 +237,7 @@ fn diagnostic_selection_bypasses_all_local_account_eligibility() {
         ),
         signals: AccountRuntimeSignals {
             in_flight: 0,
+            client_key_in_flight: 0,
             recent_requests: 0,
             last_started_at: None,
             quota_reset_at: None,
@@ -259,6 +261,7 @@ fn diagnostic_selection_bypasses_all_local_account_eligibility() {
         ),
         signals: AccountRuntimeSignals {
             in_flight: 0,
+            client_key_in_flight: 0,
             recent_requests: 0,
             last_started_at: None,
             quota_reset_at: None,
@@ -642,6 +645,7 @@ fn provider_quota_overlay_should_preserve_store_concurrency_facts() {
     let last_started_at = SystemTime::now();
     let signals = AccountRuntimeSignals {
         in_flight: 2,
+        client_key_in_flight: 0,
         recent_requests: 0,
         last_started_at: Some(last_started_at),
         quota_reset_at: None,
@@ -785,6 +789,61 @@ fn selector_should_reject_account_at_concurrency_limit() {
         .expect("candidate available");
 
     assert_eq!(selected.candidate().account.id().as_str(), "acct_available");
+}
+
+#[test]
+fn selector_should_skip_account_at_per_key_concurrency_limit() {
+    let mut primary = candidate("acct_key_full", 1, Some(10_000));
+    primary.account = primary
+        .account
+        .with_per_key_concurrency_limit(AccountConcurrencyLimit::new(1));
+    primary.signals.client_key_in_flight = 1;
+    let fallback = candidate("acct_fallback", 1, Some(1_000));
+    let candidates = vec![primary.clone(), fallback.clone()];
+
+    // 同一 Key 在主账号已达单 Key 上限时自动溢出到空闲账号
+    let selected = AccountSelector
+        .select(&candidates, &context(RotationStrategy::Smart))
+        .expect("fallback candidate available");
+    assert_eq!(selected.candidate().account.id().as_str(), "acct_fallback");
+    // 仅有该主账号时返回 None 且纳入并发等待候选（保证严格亲和排队不跨号）
+    let single = [primary.clone()];
+    let smart = context(RotationStrategy::Smart);
+    assert!(AccountSelector.select(&single, &smart).is_none());
+    assert_eq!(
+        AccountSelector.wait_candidates(&single, &smart).len(),
+        1
+    );
+
+    // 另一 Key 的 client_key_in_flight 为 0 时仍可共用主账号剩余总并发
+    let mut other_key_primary = primary;
+    other_key_primary.signals.client_key_in_flight = 0;
+    let other_candidates = [other_key_primary, fallback];
+    let selected_other = AccountSelector
+        .select(&other_candidates, &context(RotationStrategy::Smart))
+        .expect("primary available for another key");
+    assert_eq!(
+        selected_other.candidate().account.id().as_str(),
+        "acct_key_full"
+    );
+}
+
+#[test]
+fn reserved_pool_should_ignore_per_key_concurrency_limit() {
+    let mut primary = candidate("acct_guardian", 0, Some(100));
+    primary.account = primary
+        .account
+        .with_per_key_concurrency_limit(AccountConcurrencyLimit::new(1));
+    primary.signals.client_key_in_flight = 1;
+
+    let mut reserved_context = context(RotationStrategy::Smart);
+    reserved_context.reserved_concurrency = 1;
+    assert_eq!(reserved_context.per_key_concurrency_limit(&primary), None);
+    let candidates = [primary];
+    let selected = AccountSelector
+        .select(&candidates, &reserved_context)
+        .expect("reserved pool ignores per-key limit");
+    assert_eq!(selected.candidate().account.id().as_str(), "acct_guardian");
 }
 
 #[test]

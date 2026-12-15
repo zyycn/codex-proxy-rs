@@ -125,7 +125,7 @@ impl PgProviderAccountRepository {
         let mut query = sqlx::QueryBuilder::<Postgres>::new(
             "select coalesce(proxy_enabled, true) as outbound_proxy_enabled, coalesce(max_websocket_connections, 0) as outbound_proxy_max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone, outbound_proxy_id, outbound_proxy_url, id, provider_kind, name, notes, email, upstream_user_id,
                     upstream_account_id, plan_type, authentication_kind, credential_revision, has_refresh_token,
-                    access_token_expires_at, next_refresh_at, enabled, quota_settings, quota_paused, auto_use_quota_credits, concurrency_limit, weight, model_access_json, credential_state,
+                    access_token_expires_at, next_refresh_at, enabled, quota_settings, quota_paused, auto_use_quota_credits, concurrency_limit, per_key_concurrency_limit, weight, model_access_json, credential_state,
                     credential_observed_at, quota_access_state, quota_evidence,
                     quota_access_observed_at, quota_reset_at, quota_exhaustion_deadline, quota_limit_window_minutes,
                     quota_observed_at, last_error_reason, last_error_message, created_at, updated_at
@@ -223,7 +223,7 @@ impl ProviderAccountRepository for PgProviderAccountRepository {
         let rows = sqlx::query(
             "select coalesce(proxy_enabled, true) as outbound_proxy_enabled, coalesce(max_websocket_connections, 0) as outbound_proxy_max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone, outbound_proxy_id, outbound_proxy_url, id, provider_kind, name, notes, email, upstream_user_id,
                     upstream_account_id, plan_type, authentication_kind, credential_revision, has_refresh_token,
-                    access_token_expires_at, next_refresh_at, enabled, quota_settings, quota_paused, auto_use_quota_credits, concurrency_limit, weight, model_access_json, credential_state,
+                    access_token_expires_at, next_refresh_at, enabled, quota_settings, quota_paused, auto_use_quota_credits, concurrency_limit, per_key_concurrency_limit, weight, model_access_json, credential_state,
                     credential_observed_at, quota_access_state, quota_evidence,
                     quota_access_observed_at, quota_reset_at, quota_exhaustion_deadline, quota_limit_window_minutes,
                     quota_observed_at, last_error_reason, last_error_message, created_at, updated_at
@@ -274,11 +274,11 @@ impl ProviderAccountRepository for PgProviderAccountRepository {
                outbound_proxy_url, outbound_proxy_id, id, provider_kind, name, email, upstream_user_id,
                upstream_account_id, plan_type, authentication_kind, provider_credentials_json, credential_revision,
                has_refresh_token, access_token_expires_at, next_refresh_at, enabled,
-               concurrency_limit, weight, model_access_json, credential_state, provider_quota_json,
+               concurrency_limit, per_key_concurrency_limit, weight, model_access_json, credential_state, provider_quota_json,
                credential_observed_at, quota_access_observed_at, quota_observed_at, created_at, updated_at
              ) values (
                $18, $19, $1, $2, $3, $4, $5, $6, $7, $8, $9, 1, $10, $11, $12, $13,
-               $14, $15, coalesce($20, '{\"mode\":\"all\",\"models\":[]}'::jsonb), $16, null, $17, null, null, now(), greatest(now(), $17)
+               $14, $21, $15, coalesce($20, '{\"mode\":\"all\",\"models\":[]}'::jsonb), $16, null, $17, null, null, now(), greatest(now(), $17)
              )",
         )
         .bind(account.id)
@@ -301,6 +301,7 @@ impl ProviderAccountRepository for PgProviderAccountRepository {
         .bind(account.outbound_proxy.as_ref().map(|proxy| proxy.expose_url()))
         .bind(proxy_id)
         .bind(account.model_access.as_ref().map(sqlx::types::Json))
+        .bind(account.per_key_concurrency_limit.map(|limit| i64::from(limit.get())))
         .execute(&mut *transaction)
         .await
         .map_err(|source| postgres_unavailable("insert provider account", source))?;
@@ -554,6 +555,7 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
                 &command.account_ids,
                 command.enabled,
                 command.concurrency_limit,
+                command.per_key_concurrency_limit,
                 command.weight,
                 command.model_access.as_ref(),
                 command.outbound_proxy.as_ref(),
@@ -796,11 +798,11 @@ pub(crate) async fn upsert_provider_account_in_transaction(
            outbound_proxy_url, outbound_proxy_id, id, provider_kind, name, email, upstream_user_id,
            upstream_account_id, plan_type, authentication_kind, provider_credentials_json, credential_revision,
            has_refresh_token, access_token_expires_at, next_refresh_at, enabled,
-           concurrency_limit, weight, model_access_json, credential_state, provider_quota_json,
+           concurrency_limit, per_key_concurrency_limit, weight, model_access_json, credential_state, provider_quota_json,
            credential_observed_at, quota_access_observed_at, quota_observed_at, created_at, updated_at
          ) values (
            $18, $19, $1, $2, $3, $4, $5, $6, $7, $8, $9, 1, $10, $11, $12, $13,
-           $14, $15, coalesce($20, '{\"mode\":\"all\",\"models\":[]}'::jsonb), $16, null, $17, null, null, now(), greatest(now(), $17)
+           $14, $22, $15, coalesce($20, '{\"mode\":\"all\",\"models\":[]}'::jsonb), $16, null, $17, null, null, now(), greatest(now(), $17)
          )
          on conflict (
            provider_kind,
@@ -855,6 +857,7 @@ pub(crate) async fn upsert_provider_account_in_transaction(
     .bind(proxy_id)
     .bind(account.model_access.as_ref().map(sqlx::types::Json))
     .bind(account.preserve_catalog_etag.is_some())
+    .bind(account.per_key_concurrency_limit.map(|limit| i64::from(limit.get())))
     .fetch_optional(&mut **transaction)
     .await
     .map_err(|error| {
@@ -1027,6 +1030,7 @@ pub(crate) async fn update_provider_accounts_scheduling_in_transaction(
     account_ids: &[String],
     enabled: Option<bool>,
     concurrency_limit: Option<Option<AccountConcurrencyLimit>>,
+    per_key_concurrency_limit: Option<Option<AccountConcurrencyLimit>>,
     weight: Option<AccountWeight>,
     model_access: Option<&gateway_core::account::AccountModelAccess>,
     outbound_proxy: Option<&gateway_admin::model::proxies::AccountProxySelection>,
@@ -1040,7 +1044,7 @@ pub(crate) async fn update_provider_accounts_scheduling_in_transaction(
     // 只把发生变化的列名交给审计，代理地址在数据库内比较
     let (updated, changed) = sqlx::query_as::<_, (i64, Vec<String>)>(
         "with saved as (update provider_accounts
-         set enabled = coalesce($2, enabled), concurrency_limit = case when $9 then $3 else concurrency_limit end, weight = coalesce($4, weight), updated_at = greatest(now(), updated_at),
+         set enabled = coalesce($2, enabled), concurrency_limit = case when $9 then $3 else concurrency_limit end, per_key_concurrency_limit = case when $11 then $10 else per_key_concurrency_limit end, weight = coalesce($4, weight), updated_at = greatest(now(), updated_at),
              (provider_quota_json, quota_observed_at) = (
                  select provider_quota_json, quota_observed_at
                  where quota_paused or not $5 or outbound_proxy_url is not distinct from $6
@@ -1049,10 +1053,11 @@ pub(crate) async fn update_provider_accounts_scheduling_in_transaction(
              outbound_proxy_id = case when $5 then $7 else outbound_proxy_id end,
              model_access_json = coalesce($8, model_access_json)
          where id = any($1::text[])
-         returning id, enabled, concurrency_limit, weight, model_access_json, outbound_proxy_id, outbound_proxy_url)
+         returning id, enabled, concurrency_limit, per_key_concurrency_limit, weight, model_access_json, outbound_proxy_id, outbound_proxy_url)
          select count(*), array_remove(array[
              case when bool_or(a.enabled is distinct from s.enabled) then 'enabled' end,
              case when bool_or(a.concurrency_limit is distinct from s.concurrency_limit) then 'concurrency_limit' end,
+             case when bool_or(a.per_key_concurrency_limit is distinct from s.per_key_concurrency_limit) then 'per_key_concurrency_limit' end,
              case when bool_or(a.weight is distinct from s.weight) then 'weight' end,
              case when bool_or(a.model_access_json is distinct from s.model_access_json) then 'model_access' end,
              case when bool_or(a.outbound_proxy_id is distinct from s.outbound_proxy_id
@@ -1069,6 +1074,8 @@ pub(crate) async fn update_provider_accounts_scheduling_in_transaction(
     .bind(proxy_id)
     .bind(model_access.map(sqlx::types::Json))
     .bind(concurrency_limit.is_some())
+    .bind(per_key_concurrency_limit.flatten().map(|limit| i64::from(limit.get())))
+    .bind(per_key_concurrency_limit.is_some())
     .fetch_one(&mut **transaction)
     .await
     .map_err(|source| postgres_unavailable("set provider accounts state in admin transaction", source))?;
@@ -1241,6 +1248,7 @@ pub(super) async fn import_provider_accounts_in_transaction(
             &unique_ids,
             Some(settings.enabled),
             Some(settings.concurrency_limit),
+            Some(settings.per_key_concurrency_limit),
             Some(settings.weight),
             settings.model_access.as_ref(),
             None,
@@ -1318,6 +1326,7 @@ pub(super) async fn rotate_provider_account_admin_in_transaction(
             ids,
             Some(settings.enabled),
             Some(settings.concurrency_limit),
+            Some(settings.per_key_concurrency_limit),
             Some(settings.weight),
             settings.model_access.as_ref(),
             settings.outbound_proxy.as_ref(),
@@ -1356,7 +1365,7 @@ impl PgProviderAccountRepository {
         let rows = sqlx::query(
             "select coalesce(proxy_enabled, true) as outbound_proxy_enabled, coalesce(max_websocket_connections, 0) as outbound_proxy_max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone, outbound_proxy_id, outbound_proxy_url, id, provider_kind, name, notes, email, upstream_user_id,
                     upstream_account_id, plan_type, authentication_kind, credential_revision, has_refresh_token,
-                    access_token_expires_at, next_refresh_at, enabled, quota_settings, quota_paused, auto_use_quota_credits, concurrency_limit, weight, model_access_json, credential_state,
+                    access_token_expires_at, next_refresh_at, enabled, quota_settings, quota_paused, auto_use_quota_credits, concurrency_limit, per_key_concurrency_limit, weight, model_access_json, credential_state,
                     credential_observed_at, quota_access_state, quota_evidence,
                     quota_access_observed_at, quota_reset_at, quota_exhaustion_deadline, quota_limit_window_minutes,
                     quota_observed_at, last_error_reason, last_error_message, created_at, updated_at

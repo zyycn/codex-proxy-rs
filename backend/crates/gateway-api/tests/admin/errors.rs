@@ -594,6 +594,7 @@ mod provider {
                 next_refresh_at: None,
                 enabled: facts.enabled,
                 concurrency_limit: None,
+                per_key_concurrency_limit: None,
                 weight: AccountWeight::default(),
                 outbound_proxy: None,
                 credential_state: facts.credential_state,

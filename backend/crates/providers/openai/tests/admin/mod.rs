@@ -254,6 +254,7 @@ fn account_record(account: &ProviderAccount) -> AccountRecord {
         next_refresh_at: account.next_refresh_at().map(DateTime::<Utc>::from),
         enabled: account.enabled(),
         concurrency_limit: account.concurrency_limit(),
+        per_key_concurrency_limit: account.per_key_concurrency_limit(),
         weight: account.weight(),
         credential_state: account.credential_state(),
         credential_observed_at: now,

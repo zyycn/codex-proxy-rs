@@ -67,6 +67,7 @@ const name = computed({
       v-model:platform-icon="form.platformIcon"
       v-model:enabled="form.enabled"
       v-model:concurrency-limit="form.concurrencyLimit"
+      v-model:per-key-concurrency-limit="form.perKeyConcurrencyLimit"
       v-model:weight="form.weight"
       v-model:model-access="form.modelAccess"
       v-model:selected-group-ids="form.groupIds"

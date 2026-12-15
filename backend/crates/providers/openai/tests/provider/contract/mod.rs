@@ -3952,6 +3952,7 @@ async fn capacity_selection_error_preserves_classification_and_retry_after() {
                 ProviderAccountId::new("acct_capacity_busy").unwrap(),
                 gateway_core::account::AccountRuntimeSignals {
                     in_flight: u32::MAX,
+                    client_key_in_flight: 0,
                     recent_requests: 0,
                     last_started_at: None,
                     quota_reset_at: None,

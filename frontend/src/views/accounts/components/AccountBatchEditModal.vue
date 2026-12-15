@@ -32,20 +32,23 @@ const provider = props.accounts.every(account => account.provider === catalogAcc
   : undefined
 const enabled = shallowRef<boolean>()
 const concurrencyLimit = shallowRef(sharedConcurrencyLimit(props.accounts))
+const perKeyConcurrencyLimit = shallowRef(sharedPerKeyConcurrencyLimit(props.accounts))
 const weight = shallowRef(sharedWeight(props.accounts))
 const modelAccess = ref<AccountModelAccess>()
 const proxyMode = shallowRef('preserve')
 const proxyId = shallowRef('')
 const selectedGroupIds = ref(sharedGroupIds(props.accounts))
 // 初始共同值只用于展示，批量保存仅覆盖用户改过的字段
-const editedFields = new Set<'concurrencyLimit' | 'weight' | 'groupIds'>()
+const editedFields = new Set<'concurrencyLimit' | 'perKeyConcurrencyLimit' | 'weight' | 'groupIds'>()
 watch(concurrencyLimit, () => editedFields.add('concurrencyLimit'), { flush: 'sync' })
+watch(perKeyConcurrencyLimit, () => editedFields.add('perKeyConcurrencyLimit'), { flush: 'sync' })
 watch(weight, () => editedFields.add('weight'), { flush: 'sync' })
 watch(selectedGroupIds, () => editedFields.add('groupIds'), { flush: 'sync' })
 
 const formRef = useTemplateRef<InstanceType<typeof ZForm>>('formElement')
 const form = computed(() => ({
   concurrencyLimit: concurrencyLimit.value,
+  perKeyConcurrencyLimit: perKeyConcurrencyLimit.value,
   weight: weight.value,
   modelAccess: modelAccess.value,
   proxyMode: proxyMode.value,
@@ -61,7 +64,11 @@ async function requestSave() {
     open.value = false
     return
   }
-  const scheduling = accountSchedulingValues(concurrencyLimit.value, weight.value)
+  const scheduling = accountSchedulingValues(
+    concurrencyLimit.value,
+    perKeyConcurrencyLimit.value,
+    weight.value,
+  )
 
   await run(async () => {
     const accountIds = props.accounts.map(account => account.id)
@@ -76,6 +83,9 @@ async function requestSave() {
       enabled: enabled.value,
       concurrencyLimit: editedFields.has('concurrencyLimit')
         ? scheduling.concurrencyLimit
+        : undefined,
+      perKeyConcurrencyLimit: editedFields.has('perKeyConcurrencyLimit')
+        ? scheduling.perKeyConcurrencyLimit
         : undefined,
       weight: editedFields.has('weight')
         ? scheduling.weight
@@ -128,6 +138,13 @@ function sharedConcurrencyLimit(accounts: Account[]) {
     : ''
 }
 
+function sharedPerKeyConcurrencyLimit(accounts: Account[]) {
+  const first = accounts[0]?.perKeyConcurrencyLimit ?? null
+  return accounts.every(account => account.perKeyConcurrencyLimit === first)
+    ? concurrencyLimitInput(first)
+    : ''
+}
+
 function sharedWeight(accounts: Account[]) {
   const first = accounts[0]?.weight ?? 1
   return accounts.every(account => account.weight === first)
@@ -165,6 +182,7 @@ function sharedGroupIds(accounts: Account[]) {
     <ZForm ref="formElement" :model="form" :rules="rules" :validate-on-rule-change="false" scroll-to-error focus-on-error novalidate @submit="requestSave">
       <AccountSettingsFields
         v-model:concurrency-limit="concurrencyLimit"
+        v-model:per-key-concurrency-limit="perKeyConcurrencyLimit"
         v-model:weight="weight"
         v-model:model-access="modelAccess"
         v-model:selected-group-ids="selectedGroupIds"

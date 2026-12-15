@@ -143,6 +143,7 @@ pub(super) fn account_view(
         error_message: projection.error_message,
         enabled: account.enabled,
         concurrency_limit: account.concurrency_limit.map(|limit| limit.get()),
+        per_key_concurrency_limit: account.per_key_concurrency_limit.map(|limit| limit.get()),
         capacity: AccountCapacityView {
             used_slots: capacity.used_slots,
             total_slots: capacity.total_slots,

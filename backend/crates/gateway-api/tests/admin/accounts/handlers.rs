@@ -558,6 +558,7 @@ fn account_page_item(
             next_refresh_at: None,
             enabled: facts.enabled,
             concurrency_limit: None,
+            per_key_concurrency_limit: None,
             weight: Default::default(),
             model_access: Default::default(),
             outbound_proxy: None,

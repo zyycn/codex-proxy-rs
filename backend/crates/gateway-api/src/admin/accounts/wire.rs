@@ -44,6 +44,8 @@ pub struct BatchUpdateAccountsRequest {
     pub enabled: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_optional_nullable_limit")]
     pub concurrency_limit: Option<Option<u64>>,
+    #[serde(default, deserialize_with = "deserialize_optional_nullable_limit")]
+    pub per_key_concurrency_limit: Option<Option<u64>>,
     pub weight: Option<u64>,
     pub model_access: Option<gateway_core::account::AccountModelAccess>,
     pub group_ids: Option<Vec<String>>,
@@ -93,11 +95,15 @@ impl BatchUpdateAccountsRequest {
         self.concurrency_limit
             .map(parse_concurrency_limit)
             .transpose()?;
+        self.per_key_concurrency_limit
+            .map(super::credentials::parse_per_key_concurrency_limit)
+            .transpose()?;
         self.weight.map(parse_account_weight).transpose()?;
         if self.quota_settings.is_none()
             && self.auto_use_quota_credits.is_none()
             && self.enabled.is_none()
             && self.concurrency_limit.is_none()
+            && self.per_key_concurrency_limit.is_none()
             && self.weight.is_none()
             && self.group_ids.is_none()
             && self.model_access.is_none()
@@ -119,6 +125,10 @@ impl BatchUpdateAccountsRequest {
             concurrency_limit: self
                 .concurrency_limit
                 .map(parse_concurrency_limit)
+                .transpose()?,
+            per_key_concurrency_limit: self
+                .per_key_concurrency_limit
+                .map(super::credentials::parse_per_key_concurrency_limit)
                 .transpose()?,
             weight: self.weight.map(parse_account_weight).transpose()?,
             model_access: self.model_access,
@@ -280,6 +290,7 @@ pub struct AccountView {
     pub error_message: Option<String>,
     pub enabled: bool,
     pub concurrency_limit: Option<u32>,
+    pub per_key_concurrency_limit: Option<u32>,
     pub capacity: AccountCapacityView,
     pub weight: u16,
     pub model_access: gateway_core::account::AccountModelAccess,

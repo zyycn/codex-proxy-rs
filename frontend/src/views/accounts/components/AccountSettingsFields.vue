@@ -37,6 +37,7 @@ const platformIcon = defineModel<string>('platformIcon')
 const modelAccess = defineModel<AccountModelAccess | undefined>('modelAccess', { required: true })
 const enabled = defineModel<boolean>('enabled')
 const concurrencyLimit = defineModel<string>('concurrencyLimit', { required: true })
+const perKeyConcurrencyLimit = defineModel<string>('perKeyConcurrencyLimit', { required: true })
 const weight = defineModel<string>('weight', { required: true })
 const proxyMode = defineModel<string>('proxyMode', { required: true })
 const proxyId = defineModel<string>('proxyId', { required: true })
@@ -73,7 +74,7 @@ const schedulingMode = computed({
     <!-- 凭据字段占整行，只有带末组连接选项的编辑器与并发、权重共用一行 -->
     <slot name="connection" />
 
-    <div class="grid gap-4.5" :class="[connectionSharesSchedulingRow ? 'sm:col-span-2 md:col-span-1' : 'sm:col-span-2', (showScheduling || $slots.scheduling) ? 'sm:grid-cols-3' : 'sm:grid-cols-2']">
+    <div class="grid gap-4.5" :class="[connectionSharesSchedulingRow ? 'sm:col-span-2 md:col-span-1' : 'sm:col-span-2', (showScheduling || $slots.scheduling) ? 'sm:grid-cols-2' : 'sm:grid-cols-3']">
       <slot name="scheduling">
         <ZFormItem v-if="showScheduling" :label="t('accounts.scheduling.scheduling')">
           <ZSegmented v-model="schedulingMode" class="w-full" :aria-label="t('accounts.scheduling.switchAccountSchedule')" :options="schedulingOptions" :disabled="disabled" />
@@ -87,6 +88,17 @@ const schedulingMode = computed({
           min="1"
           max="4294967295"
           :placeholder="t('accounts.scheduling.defaultHint')"
+          :disabled="disabled"
+        />
+      </ZFormItem>
+      <ZFormItem prop="perKeyConcurrencyLimit" :label="t('accounts.scheduling.perKeyConcurrencyLimit')">
+        <ZInput
+          v-model="perKeyConcurrencyLimit"
+          :aria-label="t('accounts.scheduling.accountPerKeyConcurrencyLimit')"
+          type="number"
+          min="1"
+          max="4294967295"
+          :placeholder="t('accounts.scheduling.perKeyDefaultHint')"
           :disabled="disabled"
         />
       </ZFormItem>

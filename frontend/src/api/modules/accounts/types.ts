@@ -176,6 +176,7 @@ export interface Account {
   errorMessage: string | null
   enabled: boolean
   concurrencyLimit: number | null
+  perKeyConcurrencyLimit: number | null
   capacity: {
     usedSlots: number | null
     totalSlots: number | null

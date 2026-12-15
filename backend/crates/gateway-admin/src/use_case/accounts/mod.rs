@@ -849,6 +849,7 @@ impl AccountsService for DefaultAccountsService {
                         account_ids: vec![account_id.to_string()],
                         enabled: Some(true),
                         concurrency_limit: None,
+                        per_key_concurrency_limit: None,
                         weight: None,
                         model_access: None,
                         group_ids: None,

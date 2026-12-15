@@ -48,6 +48,8 @@ pub struct AccountImportSettingsRequest {
     pub enabled: bool,
     #[serde(deserialize_with = "deserialize_required_nullable")]
     pub concurrency_limit: Option<u64>,
+    #[serde(default)]
+    pub per_key_concurrency_limit: Option<u64>,
     pub weight: u64,
     pub model_access: Option<gateway_core::account::AccountModelAccess>,
     pub group_ids: Vec<String>,
@@ -60,6 +62,7 @@ impl AccountImportSettingsRequest {
         }
         validate_account_notes(self.notes.as_deref())?;
         parse_concurrency_limit(self.concurrency_limit)?;
+        parse_per_key_concurrency_limit(self.per_key_concurrency_limit)?;
         parse_account_weight(self.weight)?;
         validate_wire_group_ids(&self.group_ids)?;
         Ok(())
@@ -77,6 +80,9 @@ impl AccountImportSettingsRequest {
             notes: self.notes,
             enabled: self.enabled,
             concurrency_limit: parse_concurrency_limit(self.concurrency_limit)?,
+            per_key_concurrency_limit: parse_per_key_concurrency_limit(
+                self.per_key_concurrency_limit,
+            )?,
             weight: parse_account_weight(self.weight)?,
             model_access: self.model_access,
             group_ids: validate_wire_group_ids(&self.group_ids)?,
@@ -226,6 +232,8 @@ pub struct UpdateAccountRequest {
     pub enabled: bool,
     #[serde(deserialize_with = "deserialize_required_nullable")]
     pub concurrency_limit: Option<u64>,
+    #[serde(default)]
+    pub per_key_concurrency_limit: Option<u64>,
     pub weight: u64,
     pub model_access: Option<gateway_core::account::AccountModelAccess>,
     pub group_ids: Vec<String>,
@@ -242,6 +250,7 @@ impl UpdateAccountRequest {
         }
         validate_account_notes(self.notes.as_deref())?;
         parse_concurrency_limit(self.concurrency_limit)?;
+        parse_per_key_concurrency_limit(self.per_key_concurrency_limit)?;
         parse_account_weight(self.weight)?;
         validate_wire_group_ids(&self.group_ids)?;
         Ok(())
@@ -262,6 +271,9 @@ impl UpdateAccountRequest {
             notes: self.notes,
             enabled: self.enabled,
             concurrency_limit: parse_concurrency_limit(self.concurrency_limit)?,
+            per_key_concurrency_limit: parse_per_key_concurrency_limit(
+                self.per_key_concurrency_limit,
+            )?,
             weight: parse_account_weight(self.weight)?,
             model_access: self.model_access,
             group_ids: validate_wire_group_ids(&self.group_ids)?,
@@ -478,12 +490,25 @@ pub(super) fn require_account_id(
 pub(super) fn parse_concurrency_limit(
     value: Option<u64>,
 ) -> Result<Option<AccountConcurrencyLimit>, WireValidationError> {
+    parse_concurrency_limit_field(value, "concurrencyLimit")
+}
+
+pub(super) fn parse_per_key_concurrency_limit(
+    value: Option<u64>,
+) -> Result<Option<AccountConcurrencyLimit>, WireValidationError> {
+    parse_concurrency_limit_field(value, "perKeyConcurrencyLimit")
+}
+
+fn parse_concurrency_limit_field(
+    value: Option<u64>,
+    field: &'static str,
+) -> Result<Option<AccountConcurrencyLimit>, WireValidationError> {
     value
         .map(|value| {
             u32::try_from(value)
                 .ok()
                 .and_then(AccountConcurrencyLimit::new)
-                .ok_or_else(|| WireValidationError::new("concurrencyLimit"))
+                .ok_or_else(|| WireValidationError::new(field))
         })
         .transpose()
 }

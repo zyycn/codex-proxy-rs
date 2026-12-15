@@ -192,6 +192,7 @@ async fn guardian_and_normal_requests_use_independent_capacity_and_observations(
     );
     let signals = |in_flight| AccountRuntimeSignals {
         in_flight,
+        client_key_in_flight: 0,
         recent_requests: 0,
         last_started_at: None,
         quota_reset_at: None,
@@ -327,6 +328,7 @@ async fn a_full_capacity_pool_does_not_block_the_other_pools_queue() {
             account.clone(),
             AccountRuntimeSignals {
                 in_flight: if guardian_waits { 1 } else { 2 },
+                client_key_in_flight: 0,
                 recent_requests: 0,
                 last_started_at: None,
                 quota_reset_at: None,

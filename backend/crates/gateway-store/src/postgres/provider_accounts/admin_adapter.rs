@@ -718,6 +718,7 @@ impl AccountStore for PgAdminAccountStore {
                 notes: command.notes,
                 enabled: Some(command.enabled),
                 concurrency_limit: Some(command.concurrency_limit),
+                per_key_concurrency_limit: Some(command.per_key_concurrency_limit),
                 weight: Some(command.weight),
                 model_access: command.model_access,
                 group_ids: Some(command.group_ids),
@@ -808,6 +809,7 @@ impl AccountStore for PgAdminAccountStore {
                 notes: None,
                 enabled: command.enabled,
                 concurrency_limit: command.concurrency_limit,
+                per_key_concurrency_limit: command.per_key_concurrency_limit,
                 weight: command.weight,
                 model_access: command.model_access,
                 group_ids: command.group_ids,
@@ -945,7 +947,16 @@ pub(super) fn prepare_import(
     }
     if let Some(settings) = &settings {
         changed_fields
-            .extend(["enabled", "concurrency_limit", "weight", "group_ids"].map(str::to_owned));
+            .extend(
+                [
+                    "enabled",
+                    "concurrency_limit",
+                    "per_key_concurrency_limit",
+                    "weight",
+                    "group_ids",
+                ]
+                .map(str::to_owned),
+            );
         if settings.platform_icon.is_some() {
             changed_fields.push("platform_icon".to_owned());
         }
@@ -1043,7 +1054,16 @@ pub(super) fn prepare_rotation(
     let mut changed_fields = vec!["credentials".to_owned()];
     if let Some(settings) = &settings {
         changed_fields
-            .extend(["enabled", "concurrency_limit", "weight", "groups"].map(str::to_owned));
+            .extend(
+                [
+                    "enabled",
+                    "concurrency_limit",
+                    "per_key_concurrency_limit",
+                    "weight",
+                    "groups",
+                ]
+                .map(str::to_owned),
+            );
         if settings.model_access.is_some() {
             changed_fields.push("model_access".to_owned());
         }

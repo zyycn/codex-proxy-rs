@@ -190,6 +190,7 @@ fn account_record(account: &ProviderAccount) -> AccountRecord {
         next_refresh_at: account.next_refresh_at().map(DateTime::<Utc>::from),
         enabled: account.enabled(),
         concurrency_limit: account.concurrency_limit(),
+        per_key_concurrency_limit: account.per_key_concurrency_limit(),
         weight: account.weight(),
         credential_state: account.credential_state(),
         credential_observed_at: now,
@@ -223,6 +224,7 @@ impl ProviderLeasePort for TestLeases {
                         account,
                         AccountRuntimeSignals {
                             in_flight: 0,
+                            client_key_in_flight: 0,
                             recent_requests: 0,
                             last_started_at: None,
                             quota_reset_at: None,

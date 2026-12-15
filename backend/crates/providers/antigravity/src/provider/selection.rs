@@ -218,6 +218,7 @@ impl AntigravityProvider {
                     ctx.deadline(),
                 )
                 .with_metadata(ctx.lease_metadata())
+                .with_per_key_max_concurrent(selection.per_key_concurrency_limit(candidate))
                 .with_cancellation(ctx.cancellation().clone());
                 match self
                     .leases

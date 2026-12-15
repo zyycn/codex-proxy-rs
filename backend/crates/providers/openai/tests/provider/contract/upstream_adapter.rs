@@ -1188,6 +1188,7 @@ async fn guardian_reservation_survives_upstream_adapters_and_metadata_precedence
             ProviderAccountId::new("acct_provider_contract").unwrap(),
             AccountRuntimeSignals {
                 in_flight: 2,
+                client_key_in_flight: 0,
                 recent_requests: 0,
                 last_started_at: None,
                 quota_reset_at: None,

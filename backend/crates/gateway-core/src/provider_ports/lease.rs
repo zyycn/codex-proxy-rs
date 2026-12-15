@@ -2,7 +2,10 @@
 
 use super::ProviderStoreError;
 use crate::{
-    account::{AccountConcurrency, AccountRuntimeSignals, CredentialRevision, ProviderAccountId},
+    account::{
+        AccountConcurrency, AccountConcurrencyLimit, AccountRuntimeSignals, CredentialRevision,
+        ProviderAccountId,
+    },
     identity::ProviderKind,
     policy::ClientApiKeyId,
 };
@@ -66,6 +69,7 @@ pub struct ProviderSchedulingLeaseRequest {
     account_id: ProviderAccountId,
     credential_revision: CredentialRevision,
     max_concurrent: AccountConcurrency,
+    per_key_max_concurrent: Option<AccountConcurrencyLimit>,
     concurrency_pool: ProviderConcurrencyPool,
     deadline: crate::lifecycle::Deadline,
     cancellation: crate::lifecycle::CancellationToken,
@@ -86,6 +90,7 @@ impl ProviderSchedulingLeaseRequest {
             account_id,
             credential_revision,
             max_concurrent: max_concurrent.into(),
+            per_key_max_concurrent: None,
             concurrency_pool: ProviderConcurrencyPool::Shared,
             deadline: deadline.into(),
             cancellation: crate::lifecycle::CancellationToken::new(),
@@ -116,6 +121,20 @@ impl ProviderSchedulingLeaseRequest {
     pub const fn with_concurrency_pool(mut self, pool: ProviderConcurrencyPool) -> Self {
         self.concurrency_pool = pool;
         self
+    }
+
+    #[must_use]
+    pub const fn with_per_key_max_concurrent(
+        mut self,
+        limit: Option<AccountConcurrencyLimit>,
+    ) -> Self {
+        self.per_key_max_concurrent = limit;
+        self
+    }
+
+    #[must_use]
+    pub const fn per_key_max_concurrent(&self) -> Option<AccountConcurrencyLimit> {
+        self.per_key_max_concurrent
     }
 
     #[must_use]

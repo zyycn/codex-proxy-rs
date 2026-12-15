@@ -422,11 +422,15 @@
       "concurrencyLimit": "Concurrency limit",
       "accountConcurrencyLimit": "Account concurrency limit",
       "defaultHint": "Blank uses the default",
+      "perKeyConcurrencyLimit": "Per-key concurrency limit",
+      "accountPerKeyConcurrencyLimit": "Account per-key concurrency limit",
+      "perKeyDefaultHint": "Blank for no per-key limit",
       "weight": "Weight",
       "accountSchedulingWeight": "Account scheduling weight",
       "weightHelp": "Higher values get priority, up to 100",
       "groupLabel": "Group",
       "invalidConcurrency": "Leave the concurrency limit blank or enter an integer from 1 to {value}",
+      "invalidPerKeyConcurrency": "Leave the per-key concurrency limit blank or enter an integer from 1 to {value}",
       "weightMustBeIntegerFromTo": "Weight must be an integer from 1 to 100"
     },
     "actions": {

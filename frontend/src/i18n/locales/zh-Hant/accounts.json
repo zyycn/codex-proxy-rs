@@ -422,11 +422,15 @@
       "concurrencyLimit": "併發限制",
       "accountConcurrencyLimit": "賬號併發限制",
       "defaultHint": "留空使用默認值",
+      "perKeyConcurrencyLimit": "單 Key 併發限制",
+      "accountPerKeyConcurrencyLimit": "賬號單 Key 併發限制",
+      "perKeyDefaultHint": "留空不單獨限制",
       "weight": "權重",
       "accountSchedulingWeight": "賬號調度權重",
       "weightHelp": "數值越高越優先，最高 100",
       "groupLabel": "所屬分組",
       "invalidConcurrency": "併發限制必須留空，或爲 1 到 {value} 的整數",
+      "invalidPerKeyConcurrency": "單 Key 併發限制必須留空，或爲 1 到 {value} 的整數",
       "weightMustBeIntegerFromTo": "權重必須是 1 到 100 的整數"
     },
     "actions": {

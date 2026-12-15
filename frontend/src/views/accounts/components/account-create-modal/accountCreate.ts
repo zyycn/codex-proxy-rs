@@ -12,6 +12,7 @@ export interface AccountCreateForm {
   platformIcon?: string
   enabled: boolean
   concurrencyLimit: string
+  perKeyConcurrencyLimit: string
   weight: string
   modelAccess?: AccountModelAccess
   groupIds: string[]
@@ -29,6 +30,7 @@ export function emptyAccountCreateForm(): AccountCreateForm {
     notes: '',
     enabled: true,
     concurrencyLimit: '',
+    perKeyConcurrencyLimit: '',
     weight: '1',
     groupIds: [],
     step: 'settings',
@@ -52,7 +54,11 @@ export function accountCreateSourceKey(form: AccountCreateForm) {
 }
 
 export function accountImportSettings(form: AccountCreateForm) {
-  const scheduling = accountSchedulingValues(form.concurrencyLimit, form.weight)
+  const scheduling = accountSchedulingValues(
+    form.concurrencyLimit,
+    form.perKeyConcurrencyLimit,
+    form.weight,
+  )
   return {
     name: form.source?.kind === 'provider'
       ? form.name.trim() || undefined

@@ -37,6 +37,7 @@ const draft = reactive({
   platformIcon: props.account.platformIcon ?? undefined,
   enabled: props.account.enabled,
   concurrencyLimit: concurrencyLimitInput(props.account.concurrencyLimit),
+  perKeyConcurrencyLimit: concurrencyLimitInput(props.account.perKeyConcurrencyLimit),
   weight: String(props.account.weight),
   modelAccess: {
     ...props.account.modelAccess,
@@ -65,7 +66,11 @@ async function requestSave() {
     return
 
   const { account } = props
-  const scheduling = accountSchedulingValues(draft.concurrencyLimit, draft.weight)
+  const scheduling = accountSchedulingValues(
+    draft.concurrencyLimit,
+    draft.perKeyConcurrencyLimit,
+    draft.weight,
+  )
   await run(async () => {
     await updateAccount({
       connection: connection.value?.change,
@@ -82,6 +87,7 @@ async function requestSave() {
           : draft.proxyId.trim(),
       enabled: draft.enabled,
       concurrencyLimit: scheduling.concurrencyLimit,
+      perKeyConcurrencyLimit: scheduling.perKeyConcurrencyLimit,
       weight: scheduling.weight,
       modelAccess: draft.modelAccess,
       groupIds: [
@@ -131,6 +137,7 @@ async function requestSave() {
         v-model:platform-icon="draft.platformIcon"
         v-model:enabled="draft.enabled"
         v-model:concurrency-limit="draft.concurrencyLimit"
+        v-model:per-key-concurrency-limit="draft.perKeyConcurrencyLimit"
         v-model:weight="draft.weight"
         v-model:model-access="draft.modelAccess"
         v-model:selected-group-ids="draft.selectedGroupIds"

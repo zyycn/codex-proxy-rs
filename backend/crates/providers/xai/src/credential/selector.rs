@@ -354,6 +354,7 @@ impl GrokAccountSessionSelector {
                             request.deadline(),
                         )
                         .with_metadata(request.lease_metadata.clone())
+                        .with_per_key_max_concurrent(context.per_key_concurrency_limit(selected))
                         .with_cancellation(request.cancellation().clone()),
                     ))
                     .await

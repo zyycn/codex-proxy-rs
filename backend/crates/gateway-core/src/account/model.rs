@@ -878,6 +878,7 @@ pub struct ProviderAccount {
     revision: CredentialRevision,
     enabled: bool,
     concurrency_limit: Option<AccountConcurrencyLimit>,
+    per_key_concurrency_limit: Option<AccountConcurrencyLimit>,
     weight: AccountWeight,
     quota_settings: super::AccountQuotaSettings,
     quota_paused: bool,
@@ -919,6 +920,7 @@ impl ProviderAccount {
             revision,
             enabled: true,
             concurrency_limit: None,
+            per_key_concurrency_limit: None,
             weight: AccountWeight::DEFAULT,
             quota_settings: super::AccountQuotaSettings::disabled(),
             quota_paused: false,
@@ -1057,6 +1059,15 @@ impl ProviderAccount {
         self
     }
 
+    #[must_use]
+    pub const fn with_per_key_concurrency_limit(
+        mut self,
+        per_key_concurrency_limit: Option<AccountConcurrencyLimit>,
+    ) -> Self {
+        self.per_key_concurrency_limit = per_key_concurrency_limit;
+        self
+    }
+
     /// 设置 RT 存在性与失败后的最早重试时刻
     ///
     /// 正常 OAuth 预刷新由 worker 使用 AT 原始过期时间与当前运行时策略动态判断，
@@ -1145,6 +1156,11 @@ impl ProviderAccount {
     #[must_use]
     pub const fn concurrency_limit(&self) -> Option<AccountConcurrencyLimit> {
         self.concurrency_limit
+    }
+
+    #[must_use]
+    pub const fn per_key_concurrency_limit(&self) -> Option<AccountConcurrencyLimit> {
+        self.per_key_concurrency_limit
     }
 
     #[must_use]

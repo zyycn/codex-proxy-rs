@@ -18,6 +18,7 @@ use super::*;
 fn busy_signal(in_flight: u32) -> AccountRuntimeSignals {
     AccountRuntimeSignals {
         in_flight,
+        client_key_in_flight: 0,
         recent_requests: 0,
         last_started_at: None,
         quota_reset_at: None,

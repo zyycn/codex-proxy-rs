@@ -48,6 +48,21 @@ if max_concurrent > 0 and in_flight >= max_concurrent then
   end
 end
 
+local has_per_key = #KEYS >= 5
+local per_key_max = tonumber(ARGV[7]) or 0
+if has_per_key then
+  redis.call('ZREMRANGEBYSCORE', KEYS[5], '-inf', now_ms)
+  if per_key_max > 0 then
+    local key_in_flight = redis.call('ZCARD', KEYS[5])
+    if key_in_flight >= per_key_max then
+      local earliest = redis.call('ZRANGE', KEYS[5], 0, 0, 'WITHSCORES')
+      if #earliest == 2 then
+        retry_ms = math.max(retry_ms, math.ceil(tonumber(earliest[2]) - now_ms))
+      end
+    end
+  end
+end
+
 if retry_ms > 0 then
   return {0, '0', '0', tostring(math.max(1, retry_ms))}
 end
@@ -66,6 +81,13 @@ redis.call('ZADD', KEYS[1], expires_at, member)
 local active_ttl = redis.call('PTTL', KEYS[1])
 if active_ttl < tonumber(ARGV[3]) then
   redis.call('PEXPIRE', KEYS[1], ARGV[3])
+end
+if has_per_key then
+  redis.call('ZADD', KEYS[5], expires_at, member)
+  local key_ttl = redis.call('PTTL', KEYS[5])
+  if key_ttl < tonumber(ARGV[3]) then
+    redis.call('PEXPIRE', KEYS[5], ARGV[3])
+  end
 end
 redis.call('SET', KEYS[3], tostring(now_ms), 'PX', ARGV[5])
 local fence_ttl = redis.call('PTTL', KEYS[2])
@@ -95,6 +117,14 @@ local active_ttl = redis.call('PTTL', KEYS[1])
 if active_ttl < tonumber(ARGV[2]) then
   redis.call('PEXPIRE', KEYS[1], ARGV[2])
 end
+if #KEYS >= 3 then
+  redis.call('ZREMRANGEBYSCORE', KEYS[3], '-inf', now_ms)
+  redis.call('ZADD', KEYS[3], expires_at, ARGV[1])
+  local key_ttl = redis.call('PTTL', KEYS[3])
+  if key_ttl < tonumber(ARGV[2]) then
+    redis.call('PEXPIRE', KEYS[3], ARGV[2])
+  end
+end
 redis.call('PEXPIRE', KEYS[2], ARGV[2])
 return {1, tostring(expires_at)}
 "#;
@@ -104,6 +134,12 @@ local removed = redis.call('ZREM', KEYS[1], ARGV[1])
 if removed == 1 then redis.call('DEL', KEYS[2]) end
 if redis.call('ZCARD', KEYS[1]) == 0 then
   redis.call('DEL', KEYS[1])
+end
+if #KEYS >= 3 then
+  redis.call('ZREM', KEYS[3], ARGV[1])
+  if redis.call('ZCARD', KEYS[3]) == 0 then
+    redis.call('DEL', KEYS[3])
+  end
 end
 return removed
 "#;
@@ -117,6 +153,21 @@ for i = 1, #KEYS, 2 do
   local in_flight = redis.call('ZCARD', KEYS[i])
   local last_started = redis.call('GET', KEYS[i + 1]) or '0'
   signals[#signals + 1] = {tostring(in_flight), tostring(last_started)}
+end
+return signals
+"#;
+
+const SIGNAL_WITH_KEY_SCRIPT: &str = r#"
+local clock = redis.call('TIME')
+local now_ms = (tonumber(clock[1]) * 1000) + math.floor(tonumber(clock[2]) / 1000)
+local signals = {}
+for i = 1, #KEYS, 3 do
+  redis.call('ZREMRANGEBYSCORE', KEYS[i], '-inf', now_ms)
+  redis.call('ZREMRANGEBYSCORE', KEYS[i + 2], '-inf', now_ms)
+  local in_flight = redis.call('ZCARD', KEYS[i])
+  local last_started = redis.call('GET', KEYS[i + 1]) or '0'
+  local key_in_flight = redis.call('ZCARD', KEYS[i + 2])
+  signals[#signals + 1] = {tostring(in_flight), tostring(last_started), tostring(key_in_flight)}
 end
 return signals
 "#;
@@ -222,6 +273,7 @@ pub struct CredentialLeaseGrant {
 pub struct CredentialRuntimeSignal {
     pub resource_id: String,
     pub in_flight: u32,
+    pub client_key_in_flight: u32,
     pub last_started_at: Option<DateTime<Utc>>,
 }
 
@@ -246,6 +298,7 @@ impl fmt::Debug for CredentialBoundedLeaseAcquisition {
 pub struct CredentialLeaseGuard {
     repository: RedisCredentialLeaseRepository,
     request: CredentialLeaseRequest,
+    per_key_active_key: Option<String>,
     grant: Option<CredentialLeaseGrant>,
 }
 
@@ -283,6 +336,7 @@ impl CredentialLeaseGuard {
     ) -> StoreResult<crate::lease_renewal::LeaseRenewal> {
         let repository = self.repository.clone();
         let lease_request = self.request.clone();
+        let per_key_active_key = self.per_key_active_key.clone();
         let grant = self
             .grant
             .clone()
@@ -301,10 +355,15 @@ impl CredentialLeaseGuard {
                 let repository = repository.clone();
                 let mut lease_request = lease_request.clone();
                 lease_request.ttl = ttl;
+                let per_key_active_key = per_key_active_key.clone();
                 let grant = grant.clone();
                 Box::pin(async move {
                     repository
-                        .renew_credential_lease(&lease_request, &grant)
+                        .renew_credential_lease_inner(
+                            &lease_request,
+                            &grant,
+                            per_key_active_key.as_deref(),
+                        )
                         .await
                         .map(|grant| grant.is_some())
                 })
@@ -322,7 +381,11 @@ impl CredentialLeaseGuard {
             return Ok(false);
         };
         self.repository
-            .release_credential_lease(&self.request, &grant)
+            .release_credential_lease_inner(
+                &self.request,
+                &grant,
+                self.per_key_active_key.as_deref(),
+            )
             .await
     }
 }
@@ -362,9 +425,12 @@ impl Drop for CredentialLeaseGuard {
         };
         let repository = self.repository.clone();
         let request = self.request.clone();
+        let per_key_active_key = self.per_key_active_key.take();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             drop(runtime.spawn(async move {
-                let _ = repository.release_credential_lease(&request, &grant).await;
+                let _ = repository
+                    .release_credential_lease_inner(&request, &grant, per_key_active_key.as_deref())
+                    .await;
             }));
         }
     }
@@ -409,16 +475,40 @@ impl RedisCredentialLeaseRepository {
         request: &CredentialBoundedLeaseRequest,
         metadata: Option<&gateway_core::provider_ports::ProviderLeaseMetadata>,
     ) -> StoreResult<CredentialBoundedLeaseAcquisition> {
+        self.try_acquire_bounded_lease_with_per_key_limit(request, None, metadata)
+            .await
+    }
+
+    pub(crate) async fn try_acquire_bounded_lease_with_per_key_limit(
+        &self,
+        request: &CredentialBoundedLeaseRequest,
+        per_key_max_concurrent: Option<u32>,
+        metadata: Option<&gateway_core::provider_ports::ProviderLeaseMetadata>,
+    ) -> StoreResult<CredentialBoundedLeaseAcquisition> {
         request.validate()?;
         let lease_request = request.lease_request();
+        let per_key_active_key = if lease_request.scope == CredentialLeaseScope::ProviderAccount {
+            metadata
+                .map(|item| self.per_key_active_key(&lease_request, &item.client_key_id))
+                .transpose()?
+        } else {
+            None
+        };
         let attempt = self
-            .acquire_with_limits(&lease_request, request.max_concurrent, metadata)
+            .acquire_with_limits(
+                &lease_request,
+                request.max_concurrent,
+                per_key_active_key.as_deref(),
+                per_key_max_concurrent.unwrap_or(0),
+                metadata,
+            )
             .await?;
         match attempt.grant {
             Some(grant) => Ok(CredentialBoundedLeaseAcquisition::Acquired(
                 CredentialLeaseGuard {
                     repository: self.clone(),
                     request: lease_request,
+                    per_key_active_key,
                     grant: Some(grant),
                 },
             )),
@@ -444,6 +534,7 @@ impl RedisCredentialLeaseRepository {
         Ok(grant.map(|grant| CredentialLeaseGuard {
             repository: self.clone(),
             request,
+            per_key_active_key: None,
             grant: Some(grant),
         }))
     }
@@ -490,6 +581,20 @@ impl RedisCredentialLeaseRepository {
         ])
     }
 
+    fn per_key_active_key(
+        &self,
+        request: &CredentialLeaseRequest,
+        client_key_id: &ClientApiKeyId,
+    ) -> StoreResult<String> {
+        let fingerprint = resource_fingerprint("credential lease", &request.resource_id)?;
+        let key_fingerprint = resource_fingerprint("client api key", client_key_id.as_str())?;
+        Ok(format!(
+            "{}:lease:{}:{{{fingerprint}}}:key:{key_fingerprint}:active",
+            self.namespace,
+            request.scope.as_str()
+        ))
+    }
+
     fn lease_member(
         request: &CredentialLeaseRequest,
         grant: &CredentialLeaseGrant,
@@ -506,6 +611,8 @@ impl RedisCredentialLeaseRepository {
         &self,
         request: &CredentialLeaseRequest,
         max_concurrent: u32,
+        per_key_active_key: Option<&str>,
+        per_key_max_concurrent: u32,
         metadata: Option<&gateway_core::provider_ports::ProviderLeaseMetadata>,
     ) -> StoreResult<LeaseAttempt> {
         request.validate()?;
@@ -519,21 +626,27 @@ impl RedisCredentialLeaseRepository {
         let signal_ttl = SIGNAL_TTL_MILLIS.max(ttl_millis);
         let detail = details::encode(metadata)?;
         let mut connection = self.connection.clone();
-        let (acquired, fence, expires_at, retry_after): (i64, String, String, String) =
-            Script::new(ACQUIRE_SCRIPT)
-                .key(&keys[0])
-                .key(&keys[1])
-                .key(&keys[2])
-                .key(details::detail_key(&keys[0], &lease_id))
-                .arg(owner)
-                .arg(&lease_id)
-                .arg(ttl_millis)
-                .arg(max_concurrent)
-                .arg(signal_ttl)
-                .arg(detail)
-                .invoke_async(&mut connection)
-                .await
-                .map_err(|source| redis_unavailable("acquire credential lease", source))?;
+        let script = Script::new(ACQUIRE_SCRIPT);
+        let mut invocation = script.prepare_invoke();
+        invocation
+            .key(&keys[0])
+            .key(&keys[1])
+            .key(&keys[2])
+            .key(details::detail_key(&keys[0], &lease_id));
+        if let Some(per_key_active_key) = per_key_active_key {
+            invocation.key(per_key_active_key);
+        }
+        let (acquired, fence, expires_at, retry_after): (i64, String, String, String) = invocation
+            .arg(owner)
+            .arg(&lease_id)
+            .arg(ttl_millis)
+            .arg(max_concurrent)
+            .arg(signal_ttl)
+            .arg(detail)
+            .arg(per_key_max_concurrent)
+            .invoke_async(&mut connection)
+            .await
+            .map_err(|source| redis_unavailable("acquire credential lease", source))?;
         if acquired == 0 {
             return Ok(LeaseAttempt {
                 grant: None,
@@ -550,13 +663,14 @@ impl RedisCredentialLeaseRepository {
         &self,
         resource_ids: &[String],
         pool: ProviderConcurrencyPool,
+        client_key_id: Option<&ClientApiKeyId>,
     ) -> StoreResult<Vec<CredentialRuntimeSignal>> {
         for resource_id in resource_ids {
             require_nonempty("credential runtime signal", "resource_id", resource_id)?;
         }
         let mut signals = Vec::with_capacity(resource_ids.len());
         for ids in resource_ids.chunks(RUNTIME_SIGNAL_BATCH_SIZE) {
-            signals.extend(self.load_signals(ids, pool).await?);
+            signals.extend(self.load_signals(ids, pool, client_key_id).await?);
         }
         Ok(signals)
     }
@@ -565,7 +679,58 @@ impl RedisCredentialLeaseRepository {
         &self,
         resource_ids: &[String],
         pool: ProviderConcurrencyPool,
+        client_key_id: Option<&ClientApiKeyId>,
     ) -> StoreResult<Vec<CredentialRuntimeSignal>> {
+        let per_key_client = (pool == ProviderConcurrencyPool::Shared)
+            .then_some(client_key_id)
+            .flatten();
+        if let Some(client_key_id) = per_key_client {
+            let script = Script::new(SIGNAL_WITH_KEY_SCRIPT);
+            let mut invocation = script.prepare_invoke();
+            for resource_id in resource_ids {
+                let request = CredentialLeaseRequest {
+                    scope: CredentialLeaseScope::scheduling(pool),
+                    resource_id: resource_id.clone(),
+                    owner_id: "signal-reader".to_owned(),
+                    ttl: Duration::from_secs(1),
+                };
+                let keys = self.keys(&request)?;
+                let per_key = self.per_key_active_key(&request, client_key_id)?;
+                invocation.key(&keys[0]).key(&keys[2]).key(per_key);
+            }
+            let mut connection = self.connection.clone();
+            let signals: Vec<(String, String, String)> = invocation
+                .invoke_async(&mut connection)
+                .await
+                .map_err(|source| redis_unavailable("load credential runtime signals", source))?;
+            if signals.len() != resource_ids.len() {
+                return Err(invalid("Redis returned an invalid runtime signal count"));
+            }
+            return resource_ids
+                .iter()
+                .zip(signals)
+                .map(|(resource_id, (in_flight, last_started, key_in_flight))| {
+                    let in_flight = in_flight.parse::<u32>().map_err(|source| {
+                        invalid("Redis returned an invalid in-flight count").with_source(source)
+                    })?;
+                    let client_key_in_flight = key_in_flight.parse::<u32>().map_err(|source| {
+                        invalid("Redis returned an invalid per-key in-flight count")
+                            .with_source(source)
+                    })?;
+                    let last_started_at = if last_started == "0" {
+                        None
+                    } else {
+                        Some(timestamp(&last_started)?)
+                    };
+                    Ok(CredentialRuntimeSignal {
+                        resource_id: resource_id.clone(),
+                        in_flight,
+                        client_key_in_flight,
+                        last_started_at,
+                    })
+                })
+                .collect();
+        }
         let script = Script::new(SIGNAL_SCRIPT);
         let mut invocation = script.prepare_invoke();
         for resource_id in resource_ids {
@@ -601,10 +766,71 @@ impl RedisCredentialLeaseRepository {
                 Ok(CredentialRuntimeSignal {
                     resource_id: resource_id.clone(),
                     in_flight,
+                    client_key_in_flight: 0,
                     last_started_at,
                 })
             })
             .collect()
+    }
+
+    async fn renew_credential_lease_inner(
+        &self,
+        request: &CredentialLeaseRequest,
+        grant: &CredentialLeaseGrant,
+        per_key_active_key: Option<&str>,
+    ) -> StoreResult<Option<CredentialLeaseGrant>> {
+        request.validate()?;
+        let keys = self.keys(request)?;
+        let member = Self::lease_member(request, grant)?;
+        let mut connection = self.connection.clone();
+        let script = Script::new(RENEW_SCRIPT);
+        let mut invocation = script.prepare_invoke();
+        invocation
+            .key(&keys[0])
+            .key(details::detail_key(&keys[0], &grant.lease_id));
+        if let Some(per_key_active_key) = per_key_active_key {
+            invocation.key(per_key_active_key);
+        }
+        let (renewed, expires_at): (i64, String) = invocation
+            .arg(member)
+            .arg(duration_millis(request.ttl)?)
+            .invoke_async(&mut connection)
+            .await
+            .map_err(|source| redis_unavailable("renew credential lease", source))?;
+        if renewed == 0 {
+            return Ok(None);
+        }
+        Ok(Some(CredentialLeaseGrant {
+            lease_id: grant.lease_id.clone(),
+            fencing_token: grant.fencing_token,
+            expires_at: timestamp(&expires_at)?,
+        }))
+    }
+
+    async fn release_credential_lease_inner(
+        &self,
+        request: &CredentialLeaseRequest,
+        grant: &CredentialLeaseGrant,
+        per_key_active_key: Option<&str>,
+    ) -> StoreResult<bool> {
+        request.validate()?;
+        let keys = self.keys(request)?;
+        let member = Self::lease_member(request, grant)?;
+        let mut connection = self.connection.clone();
+        let script = Script::new(RELEASE_SCRIPT);
+        let mut invocation = script.prepare_invoke();
+        invocation
+            .key(&keys[0])
+            .key(details::detail_key(&keys[0], &grant.lease_id));
+        if let Some(per_key_active_key) = per_key_active_key {
+            invocation.key(per_key_active_key);
+        }
+        let released = invocation
+            .arg(member)
+            .invoke_async::<i64>(&mut connection)
+            .await
+            .map_err(|source| redis_unavailable("release credential lease", source))?;
+        Ok(released == 1)
     }
 }
 
@@ -651,6 +877,7 @@ impl RedisProviderLeaseCoordinator {
         &self,
         accounts: &[ProviderAccountId],
         pool: ProviderConcurrencyPool,
+        client_api_key_id: Option<&ClientApiKeyId>,
     ) -> Result<BTreeMap<ProviderAccountId, AccountRuntimeSignals>, ProviderStoreError> {
         let ids = accounts
             .iter()
@@ -658,7 +885,7 @@ impl RedisProviderLeaseCoordinator {
             .collect::<Vec<_>>();
         let signals = self
             .repository
-            .runtime_signals(&ids, pool)
+            .runtime_signals(&ids, pool, client_api_key_id)
             .await
             .map_err(|source| crate::provider_unavailable("load scheduling signals", source))?;
         signals
@@ -674,6 +901,7 @@ impl RedisProviderLeaseCoordinator {
                     account,
                     AccountRuntimeSignals {
                         in_flight: signal.in_flight,
+                        client_key_in_flight: signal.client_key_in_flight,
                         recent_requests: 0,
                         last_started_at: signal.last_started_at.map(Into::into),
                         quota_reset_at: None,
@@ -708,7 +936,7 @@ impl RedisProviderLeaseCoordinator {
         }
         let acquisition = self
             .repository
-            .try_acquire_bounded_lease_with_metadata(
+            .try_acquire_bounded_lease_with_per_key_limit(
                 &CredentialBoundedLeaseRequest {
                     scope: CredentialLeaseScope::scheduling(request.concurrency_pool()),
                     resource_id: request.account_id().as_str().to_owned(),
@@ -716,6 +944,9 @@ impl RedisProviderLeaseCoordinator {
                     max_concurrent: request.max_concurrent().get(),
                     ttl,
                 },
+                request
+                    .per_key_max_concurrent()
+                    .map(|limit| limit.get()),
                 request.metadata(),
             )
             .await
@@ -776,7 +1007,9 @@ impl ProviderLeasePort for RedisProviderLeaseCoordinator {
         pool: ProviderConcurrencyPool,
     ) -> futures::future::BoxFuture<'a, Result<ProviderSchedulingState, ProviderStoreError>> {
         Box::pin(async move {
-            let signals = self.load_signals(accounts, pool).await?;
+            let signals = self
+                .load_signals(accounts, pool, Some(client_api_key_id))
+                .await?;
             let round_robin_cursor = self
                 .next_scheduling_cursor(client_api_key_id, provider_kind)
                 .await?;
@@ -857,7 +1090,7 @@ impl CredentialLeaseRepository for RedisCredentialLeaseRepository {
         &self,
         request: &CredentialLeaseRequest,
     ) -> StoreResult<Option<CredentialLeaseGrant>> {
-        self.acquire_with_limits(request, 1, None)
+        self.acquire_with_limits(request, 1, None, 0, None)
             .await
             .map(|attempt| attempt.grant)
     }
@@ -867,26 +1100,8 @@ impl CredentialLeaseRepository for RedisCredentialLeaseRepository {
         request: &CredentialLeaseRequest,
         grant: &CredentialLeaseGrant,
     ) -> StoreResult<Option<CredentialLeaseGrant>> {
-        request.validate()?;
-        let keys = self.keys(request)?;
-        let member = Self::lease_member(request, grant)?;
-        let mut connection = self.connection.clone();
-        let (renewed, expires_at): (i64, String) = Script::new(RENEW_SCRIPT)
-            .key(&keys[0])
-            .key(details::detail_key(&keys[0], &grant.lease_id))
-            .arg(member)
-            .arg(duration_millis(request.ttl)?)
-            .invoke_async(&mut connection)
+        self.renew_credential_lease_inner(request, grant, None)
             .await
-            .map_err(|source| redis_unavailable("renew credential lease", source))?;
-        if renewed == 0 {
-            return Ok(None);
-        }
-        Ok(Some(CredentialLeaseGrant {
-            lease_id: grant.lease_id.clone(),
-            fencing_token: grant.fencing_token,
-            expires_at: timestamp(&expires_at)?,
-        }))
     }
 
     async fn release_credential_lease(
@@ -894,25 +1109,15 @@ impl CredentialLeaseRepository for RedisCredentialLeaseRepository {
         request: &CredentialLeaseRequest,
         grant: &CredentialLeaseGrant,
     ) -> StoreResult<bool> {
-        request.validate()?;
-        let keys = self.keys(request)?;
-        let member = Self::lease_member(request, grant)?;
-        let mut connection = self.connection.clone();
-        let released = Script::new(RELEASE_SCRIPT)
-            .key(&keys[0])
-            .key(details::detail_key(&keys[0], &grant.lease_id))
-            .arg(member)
-            .invoke_async::<i64>(&mut connection)
+        self.release_credential_lease_inner(request, grant, None)
             .await
-            .map_err(|source| redis_unavailable("release credential lease", source))?;
-        Ok(released == 1)
     }
 
     async fn credential_runtime_signals(
         &self,
         resource_ids: &[String],
     ) -> StoreResult<Vec<CredentialRuntimeSignal>> {
-        self.runtime_signals(resource_ids, ProviderConcurrencyPool::Shared)
+        self.runtime_signals(resource_ids, ProviderConcurrencyPool::Shared, None)
             .await
     }
 

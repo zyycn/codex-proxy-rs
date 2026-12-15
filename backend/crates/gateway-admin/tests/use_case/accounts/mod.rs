@@ -2048,6 +2048,7 @@ async fn accounts_update_should_commit_then_release_disabled_account_and_publish
                 account_id: "acct_test".to_owned(),
                 enabled: false,
                 concurrency_limit: None,
+                per_key_concurrency_limit: None,
                 weight: gateway_core::account::AccountWeight::DEFAULT,
                 group_ids: Vec::new(),
             },
@@ -2089,6 +2090,7 @@ async fn accounts_update_should_not_notify_provider_when_store_commit_fails() {
                 account_id: "acct_test".to_owned(),
                 enabled: false,
                 concurrency_limit: None,
+                per_key_concurrency_limit: None,
                 weight: gateway_core::account::AccountWeight::DEFAULT,
                 group_ids: Vec::new(),
             },
@@ -2135,6 +2137,7 @@ async fn accounts_batch_update_should_commit_once_and_notify_each_provider() {
                 account_ids: vec!["acct_openai".to_owned(), "acct_xai".to_owned()],
                 enabled: Some(false),
                 concurrency_limit: Some(None),
+                per_key_concurrency_limit: None,
                 weight: Some(gateway_core::account::AccountWeight::DEFAULT),
                 group_ids: Some(Vec::new()),
             },
@@ -3812,6 +3815,7 @@ pub(super) fn account_record(kind: &str) -> AccountRecord {
         next_refresh_at: Some(now + TimeDelta::minutes(30)),
         enabled: true,
         concurrency_limit: None,
+        per_key_concurrency_limit: None,
         weight: gateway_core::account::AccountWeight::DEFAULT,
         credential_state: CredentialState::Ready,
         credential_observed_at: now,
@@ -4162,6 +4166,7 @@ pub(super) fn import_settings() -> gateway_admin::model::accounts::AccountImport
         concurrency_limit: Some(
             gateway_core::account::AccountConcurrencyLimit::new(3).expect("concurrency"),
         ),
+        per_key_concurrency_limit: None,
         weight: gateway_core::account::AccountWeight::new(7).expect("weight"),
         group_ids: vec![
             gateway_core::routing::AccountGroupId::new("grp_00000000000000000000000000000091")

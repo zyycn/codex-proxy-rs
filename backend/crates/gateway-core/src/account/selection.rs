@@ -255,6 +255,8 @@ impl AccountSelectionPolicy {
 pub struct AccountRuntimeSignals {
     /// 本次调度容量池的在途数，不合并其他独立池
     pub in_flight: u32,
+    /// 当前请求所属 Client Key 在该账号普通池上的在途数
+    pub client_key_in_flight: u32,
     /// 同模型最近一分钟已确认发送的请求数，按秒滚动
     pub recent_requests: u64,
     pub last_started_at: Option<SystemTime>,
@@ -796,6 +798,19 @@ impl AccountSelectionContext {
             candidate.account.effective_concurrency(default)
         }
     }
+
+    /// 本请求在该账号上适用的单 Key 并发上限；仅普通账号池生效，独立预留池不受约束
+    #[must_use]
+    pub fn per_key_concurrency_limit(
+        &self,
+        candidate: &AccountCandidate,
+    ) -> Option<super::AccountConcurrencyLimit> {
+        if self.reserved_concurrency > 0 {
+            None
+        } else {
+            candidate.account.per_key_concurrency_limit()
+        }
+    }
 }
 
 /// 选择账号时是否执行本地调度资格投影
@@ -1123,6 +1138,12 @@ impl AccountSelector {
             .concurrency_limit(candidate)
             .limit()
             .is_some_and(|limit| candidate.signals.in_flight >= limit.get())
+        {
+            return Some(AccountSchedulingBlocker::ConcurrencyLimit);
+        }
+        if context
+            .per_key_concurrency_limit(candidate)
+            .is_some_and(|limit| candidate.signals.client_key_in_flight >= limit.get())
         {
             return Some(AccountSchedulingBlocker::ConcurrencyLimit);
         }

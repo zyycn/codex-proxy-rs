@@ -408,7 +408,25 @@ mod batch_update {
         .expect("clear concurrency override");
         cleared.validate().expect("valid clear");
         assert_eq!(cleared.concurrency_limit, Some(None));
+        assert!(cleared.per_key_concurrency_limit.is_none());
         assert!(cleared.weight.is_none());
+
+        for invalid_per_key in [json!(0), json!(4294967296_u64)] {
+            let request: BatchUpdateAccountsRequest = serde_json::from_value(json!({
+                "accountIds": ["acct_test"], "perKeyConcurrencyLimit": invalid_per_key,
+            }))
+            .expect("deserialize per-key bounds");
+            assert_eq!(
+                request.validate().expect_err("reject per-key bounds").field(),
+                "perKeyConcurrencyLimit"
+            );
+        }
+        let cleared_per_key: BatchUpdateAccountsRequest = serde_json::from_value(json!({
+            "accountIds": ["acct_test"], "perKeyConcurrencyLimit": null
+        }))
+        .expect("clear per-key concurrency override");
+        cleared_per_key.validate().expect("valid per-key clear");
+        assert_eq!(cleared_per_key.per_key_concurrency_limit, Some(None));
     }
 
     #[test]

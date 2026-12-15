@@ -1195,6 +1195,7 @@ impl CodexCredentialSelector {
                         .cloned()
                         .unwrap_or(AccountRuntimeSignals {
                             in_flight: 0,
+                            client_key_in_flight: 0,
                             recent_requests: 0,
                             last_started_at: None,
                             quota_reset_at: None,
@@ -1503,6 +1504,7 @@ impl CodexCredentialSelector {
                         )
                         .with_metadata(request.attempt.lease_metadata())
                         .with_concurrency_pool(concurrency_pool)
+                        .with_per_key_max_concurrent(context.per_key_concurrency_limit(selected))
                         .with_cancellation(request.attempt.cancellation().clone()),
                     ))
                     .await?
