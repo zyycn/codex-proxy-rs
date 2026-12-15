@@ -56,6 +56,7 @@ pub fn configuration(directory: &Path) -> HostConfig {
                 queue_capacity: 4096,
                 queue_size_mb: 64,
                 async_compression: false,
+                async_rotation: false,
             },
             oauth_recovery: false,
             request_dump: false,

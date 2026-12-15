@@ -209,6 +209,11 @@ impl LoggingConfig {
                 "host.logging.file.max_file_size_mb",
             ));
         }
+        if self.file.async_rotation && !self.file.async_compression {
+            return Err(ConfigError::InvalidField(
+                "host.logging.file.async_rotation",
+            ));
+        }
         self.file.queue_limits()?;
         self.request_dump_retention()?;
         resolve_relative_path(source_dir, &mut self.file.directory);
@@ -242,6 +247,9 @@ pub struct FileLoggingConfig {
     /// 由独立线程压缩已关闭的分片并清理过期文件
     #[serde(default)]
     pub async_compression: bool,
+    /// 在归档前由独立线程按顺序同步已关闭的原始分片
+    #[serde(default)]
+    pub async_rotation: bool,
 }
 
 impl FileLoggingConfig {

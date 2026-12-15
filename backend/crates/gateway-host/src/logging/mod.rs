@@ -255,13 +255,12 @@ fn create_file_writer(
         .checked_mul(1024 * 1024)
         .ok_or(LogError::SizeOverflow)?;
     let writer = RotatingLogWriter::open(
-        config.file.directory.clone(),
+        &config.file,
         prefix,
         maximum_bytes,
         retention,
         Arc::clone(&health),
         timezone,
-        config.file.async_compression,
     )?;
     Ok(FileLogSink::spawn(
         writer,

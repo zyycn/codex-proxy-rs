@@ -80,6 +80,7 @@ fn async_compression_keeps_writing_while_archive_output_is_blocked() {
         config.logging.file.enabled = false;
         config.logging.oauth_recovery = false;
         config.logging.file.async_compression = true;
+        config.logging.file.async_rotation = env::var(CHILD_PROCESS_ENV).unwrap() == "deferred";
         let date = config.timezone.local(chrono::Utc::now()).date_naive();
         let first = directory.join(format!("{REQUEST_DUMP_LOG_FILE_PREFIX}{date}.log"));
         let last = directory.join(format!("{REQUEST_DUMP_LOG_FILE_PREFIX}{date}.4.log"));
@@ -142,27 +143,29 @@ fn async_compression_keeps_writing_while_archive_output_is_blocked() {
         }
         return;
     }
-    let directory = tempfile::tempdir().unwrap();
-    let output = Command::new(env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "logging::writer::async_compression_keeps_writing_while_archive_output_is_blocked",
-            "--nocapture",
-        ])
-        .env(CHILD_PROCESS_ENV, "1")
-        .env(LOG_DIRECTORY_ENV, directory.path())
-        .env("RUST_LOG", "off")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let body = read_log_file_set(directory.path(), REQUEST_DUMP_LOG_FILE_PREFIX);
-    assert_eq!(body.matches("first segment").count(), 1);
-    assert_eq!(body.matches("middle segment").count(), 3);
-    assert_eq!(body.matches("last segment").count(), 1);
+    for mode in ["inline", "deferred"] {
+        let directory = tempfile::tempdir().unwrap();
+        let output = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "logging::writer::async_compression_keeps_writing_while_archive_output_is_blocked",
+                "--nocapture",
+            ])
+            .env(CHILD_PROCESS_ENV, mode)
+            .env(LOG_DIRECTORY_ENV, directory.path())
+            .env("RUST_LOG", "off")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let body = read_log_file_set(directory.path(), REQUEST_DUMP_LOG_FILE_PREFIX);
+        assert_eq!(body.matches("first segment").count(), 1);
+        assert_eq!(body.matches("middle segment").count(), 3);
+        assert_eq!(body.matches("last segment").count(), 1);
+    }
 }
 
 #[test]
@@ -295,6 +298,59 @@ fn retention_preserves_complete_dates_across_compression_rotation_and_restart() 
     }
 }
 
+// Linux 对 /dev/null 的写入成功而 fsync 返回 EINVAL，可单独触发交接后的同步失败
+#[cfg(target_os = "linux")]
+#[test]
+fn failed_background_sync_keeps_original_and_writes_the_next_segment() {
+    if env::var_os(CHILD_PROCESS_ENV).is_some() {
+        let directory = PathBuf::from(env::var_os(LOG_DIRECTORY_ENV).unwrap());
+        let mut config = logging_config(directory.clone(), false);
+        config.logging.oauth_recovery = false;
+        config.logging.file.async_compression = true;
+        config.logging.file.async_rotation = true;
+        let date = config.timezone.local(chrono::Utc::now()).date_naive();
+        let first = directory.join(format!("{APPLICATION_LOG_FILE_PREFIX}{date}.log"));
+        std::os::unix::fs::symlink("/dev/null", &first).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let bundle = runtime.block_on(gateway_host::initialize(config)).unwrap();
+        let health = bundle.logging_health_probe();
+        let payload = "x".repeat(1024 * 1024);
+        tracing::info!(target: APPLICATION_LOG_TARGET, payload);
+        tracing::info!(target: APPLICATION_LOG_TARGET, payload, "after rotation");
+        tracing::info!(target: APPLICATION_LOG_TARGET, "still writing");
+        drop(bundle);
+        assert!(matches!(
+            runtime.block_on(health.check()),
+            gateway_core::health::HealthState::Unhealthy(_)
+        ));
+        assert!(first.is_symlink());
+        assert!(!first.with_extension("log.gz").exists());
+        let body = read_log_file_set(&directory, APPLICATION_LOG_FILE_PREFIX);
+        assert!(body.contains("after rotation") && body.contains("still writing"));
+        return;
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let output = Command::new(env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "logging::writer::failed_background_sync_keeps_original_and_writes_the_next_segment",
+            "--nocapture",
+        ])
+        .env(CHILD_PROCESS_ENV, "1")
+        .env(LOG_DIRECTORY_ENV, directory.path())
+        .env("RUST_LOG", "info")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 #[test]
 fn request_dump_retention_uses_elapsed_time_across_compression_and_restart() {
     const RETENTION_ENV: &str = "CPR_LOGGING_TEST_RETENTION_DAYS";
@@ -305,6 +361,7 @@ fn request_dump_retention_uses_elapsed_time_across_compression_and_restart() {
         config.logging.request_dump_retention_days =
             env::var(RETENTION_ENV).unwrap().parse().unwrap();
         config.logging.file.async_compression = env::var(ASYNC_ENV).unwrap() == "true";
+        config.logging.file.async_rotation = config.logging.file.async_compression;
         with_logging(config, || {
             let payload = "x".repeat(1024 * 1024);
             for sequence in 0..ROTATION_RECORDS {
