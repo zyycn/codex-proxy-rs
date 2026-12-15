@@ -232,3 +232,54 @@ pub(super) fn fingerprint(value: impl Hash) -> [u8; 32] {
     value.hash(&mut hasher);
     hasher.0.finalize().into()
 }
+
+// Chat 回填时重建消息 ID，函数调用只保留 call_id、名称和原始参数
+// 只接受能逐项核对的完整输出，不跳过 reasoning 或拼接多条消息
+#[derive(Hash)]
+pub(super) enum ChatItem<'a> {
+    Text(&'a str),
+    Function {
+        call_id: &'a str,
+        name: &'a str,
+        arguments: &'a str,
+    },
+    Input(&'a Value),
+}
+
+impl<'a> ChatItem<'a> {
+    pub(super) fn replay(item: &'a Value) -> Option<Self> {
+        if !item["encrypted_content"].is_null()
+            || !(item["status"].is_null() || item["status"] == "completed")
+        {
+            return None;
+        }
+        match item["type"].as_str()? {
+            "message" if item["role"] == "assistant" => {
+                let [part] = item["content"].as_array()?.as_slice() else {
+                    return None;
+                };
+                if part["type"] != "output_text"
+                    || !(item["phase"].is_null() || item["phase"] == "final_answer")
+                    || ["annotations", "logprobs"].iter().any(|key| {
+                        !part[*key].is_null() && !part[*key].as_array().is_some_and(Vec::is_empty)
+                    })
+                {
+                    return None;
+                }
+                Some(Self::Text(
+                    part["text"].as_str().filter(|text| !text.is_empty())?,
+                ))
+            }
+            "function_call"
+                if item["namespace"].is_null() && item["encrypted_function_args"].is_null() =>
+            {
+                Some(Self::Function {
+                    call_id: item["call_id"].as_str().filter(|id| !id.is_empty())?,
+                    name: item["name"].as_str().filter(|name| !name.is_empty())?,
+                    arguments: item["arguments"].as_str()?,
+                })
+            }
+            _ => None,
+        }
+    }
+}

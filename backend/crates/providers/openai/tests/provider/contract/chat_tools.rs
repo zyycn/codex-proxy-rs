@@ -1,6 +1,7 @@
-//! 验证 Chat 工具别名经实际出站、流式与 JSON 响应保持名称和调用关联
+//! 验证 Chat 工具别名、调用关联和多轮历史在实际出站与回填时保持一致
 
 use super::*;
+use gateway_core::engine::provider::ProviderStream;
 use gateway_core::event::{ProtocolWireEvent, ProviderEvent};
 use gateway_protocol::chat_completions::ChatAccumulator;
 use sha2::{Digest as _, Sha256};
@@ -81,27 +82,14 @@ async fn chat_tool_aliases_preserve_pairing_names_and_account_boundaries() {
                     .unwrap()
                     .with_context(Map::from_iter([("use_websocket".into(), json!(false))])),
             ));
-            let mut stream = provider_with_base_url(&store, server.uri())
+            let stream = provider_with_base_url(&store, server.uri())
                 .execute(
                     planned_request("openai", operation),
                     context("req_chat_tools", CancellationToken::new()),
                 )
                 .await
                 .unwrap();
-            let mut accumulator = ChatAccumulator::default();
-            while let Some(event) = stream.next().await {
-                let event = event.unwrap();
-                let terminal = event
-                    .canonical_facts()
-                    .iter()
-                    .any(|fact| matches!(fact, GatewayEvent::Completed(_)));
-                for event in stream.translate_native_response(event, terminal).unwrap() {
-                    if let Some(wire) = event.wire_event() {
-                        accumulator.push(wire.data()).unwrap();
-                    }
-                }
-            }
-            let result = accumulator.finish().unwrap();
+            let result = collect_chat(stream).await;
             assert_eq!(
                 result["choices"][0]["message"]["tool_calls"][0]["function"]["name"],
                 "mcp.server/tool"
@@ -205,4 +193,140 @@ async fn complete_json_restores_oauth_tool_names_for_each_chat_delivery() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn chat_history_requires_an_exact_prefix_and_one_replayable_output() {
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_provider_contract").await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let provider =
+        provider_with_base_url(&store, format!("http://{}", listener.local_addr().unwrap()));
+    let text = json!({"type":"message","role":"assistant","id":"msg_a","status":"completed","phase":"final_answer",
+        "content":[{"type":"output_text","text":"answer","annotations":[],"logprobs":[]}]});
+    let outputs = [
+        json!([text]),
+        json!([{"type":"function_call","id":"fc","status":"completed","name":"server_lookup","call_id":"a","arguments":"{}"}]),
+        json!([text]),
+        json!([text]),
+        json!([text]),
+        json!([{"type":"reasoning","id":"rs","summary":[],"encrypted_content":"opaque"},text]),
+        json!([{"type":"message","role":"assistant","id":"msg_b","content":[{"type":"output_text","text":"first"}]},text]),
+        json!([{"type":"message","role":"assistant","id":"msg_reply","content":[{"type":"refusal","refusal":"declined"}]}]),
+        json!([text]),
+        json!([text]),
+    ];
+    let turns = outputs.len();
+    let (frames, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut ws = accept_codex_test_websocket(socket).await;
+        for (turn, mut output) in outputs.into_iter().enumerate() {
+            let frame = ws.next().await.unwrap().unwrap().into_text().unwrap();
+            frames
+                .send(serde_json::from_str::<Value>(&frame).unwrap())
+                .unwrap();
+            if turn == 0 || turn == 5 {
+                // 覆盖只提供逐项完成事件的上游
+                for (index, item) in output.as_array().unwrap().iter().enumerate() {
+                    for kind in ["response.output_item.added", "response.output_item.done"] {
+                        let event = json!({"type":kind,"output_index":index,"item":item});
+                        ws.send(Message::Text(event.to_string().into()))
+                            .await
+                            .unwrap();
+                    }
+                }
+                output = json!([]);
+            }
+            let completed = json!({"type":"response.completed","response":{
+                "id":format!("resp_{turn}"),"model":"gpt-5.4","status":"completed","output":output,
+                "usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}
+            }});
+            ws.send(Message::Text(completed.to_string().into()))
+                .await
+                .unwrap();
+        }
+    });
+
+    let state = ProviderSessionState::new("openai", json!({
+        "account_id":"acct_provider_contract","conversation_id":"chat","continuation_scope":"persisted"
+    }).as_object().unwrap().clone()).unwrap();
+    let mut messages = vec![
+        json!({"role":"user","content":[{"type":"text","text":"start","prompt_cache_breakpoint":{"type":"auto"}}]}),
+    ];
+    for turn in 0..turns {
+        match turn {
+            3 => messages[0]["content"][0]["prompt_cache_breakpoint"]["type"] = json!("edited"),
+            4 => messages[3]["tool_calls"][0]["function"]["arguments"] = json!(r#"{"x":1}"#),
+            5 => messages[4]["content"] = json!("edited result"),
+            _ => {}
+        }
+        let body = json!({"model":"gpt-5.4","stream":turn % 2 == 0,"messages":messages,
+            "tools":[{"type":"function","function":{"name":"server.lookup"}}]});
+        let payload =
+            ProtocolPayload::json_object("chat_completions", body.as_object().unwrap().clone())
+                .unwrap();
+        let operation = Operation::Generate(
+            GenerateRequest::from_protocol_payload(payload)
+                .with_provider_session_state(state.clone()),
+        );
+        let stream = provider
+            .clone()
+            .execute(
+                planned_request("openai", operation),
+                context("req_chat_history", CancellationToken::new()),
+            )
+            .await
+            .unwrap();
+        let reply = collect_chat(stream).await["choices"][0]["message"].take();
+        let sent = seen.recv().await.unwrap();
+        if matches!(turn, 1 | 2 | 9) {
+            assert_eq!(
+                sent["previous_response_id"],
+                format!("resp_{}", turn - 1),
+                "turn {turn}"
+            );
+            let delta = if turn == 2 {
+                json!({"type":"function_call_output","call_id":"a","output":"first"})
+            } else {
+                json!({"type":"message","role":"user","content":[{"type":"input_text","text":"next"}]})
+            };
+            assert_eq!(sent["input"], json!([delta]));
+        } else {
+            assert!(sent.get("previous_response_id").is_none(), "turn {turn}");
+            assert_eq!(
+                sent["input"].as_array().unwrap().len(),
+                messages.len(),
+                "turn {turn}"
+            );
+        }
+        messages.push(reply);
+        if turn == 1 {
+            assert_eq!(
+                messages[3]["tool_calls"][0]["function"]["name"],
+                "server.lookup"
+            );
+            messages.push(json!({"role":"tool","tool_call_id":"a","content":"first"}));
+        } else {
+            messages.push(json!({"role":"user","content":"next"}));
+        }
+    }
+    server.await.unwrap();
+}
+
+async fn collect_chat(mut stream: ProviderStream) -> Value {
+    let mut accumulator = ChatAccumulator::default();
+    while let Some(event) = stream.next().await {
+        let event = event.unwrap();
+        let terminal = event
+            .canonical_facts()
+            .iter()
+            .any(|fact| matches!(fact, GatewayEvent::Completed(_)));
+        for event in stream.translate_native_response(event, terminal).unwrap() {
+            if let Some(wire) = event.wire_event() {
+                accumulator.push(wire.data()).unwrap();
+            }
+        }
+    }
+    accumulator.finish().unwrap()
 }

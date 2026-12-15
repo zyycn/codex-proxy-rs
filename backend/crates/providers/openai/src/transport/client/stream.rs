@@ -27,8 +27,8 @@ use crate::transport::{
     headers::websocket_header_pairs,
     protocol::{
         responses::{
-            CodexResponsesRequest, TransportRequirement, is_replaceable_response_prelude,
-            transport_requirement,
+            CodexResponsesRequest, HistoryProtocol, TransportRequirement,
+            is_replaceable_response_prelude, transport_requirement,
         },
         websocket::{
             websocket_audit_artifact_from_attempt, websocket_connection_limit_failure,
@@ -448,7 +448,7 @@ impl CodexBackendClient {
         let can_reduce_history = self.protocol == OpenAiUpstreamProtocol::Codex
             && plugin_payload.is_none()
             && requirement == TransportRequirement::NewChain
-            && request.stream()
+            && (request.stream() || request.history_protocol == HistoryProtocol::Chat)
             && !request.websocket_frame
             && request.downstream_websocket_connection_id.is_none();
         if let Ok(WebSocketFastPath::Ready(socket)) = &mut prepared {
