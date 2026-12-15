@@ -39,6 +39,7 @@ const sourceOptions = computed(() => [
       label: t(`usage.error.origin.${value}`),
     })),
 ])
+const { width: pageWidth } = useElementSize(useTemplateRef<HTMLElement>('usagePage'))
 const { width } = useElementSize(useTemplateRef<HTMLElement>('tableArea'))
 const columns = useUsageRecordColumns(recordView, width)
 watch(recordView, () => {
@@ -91,10 +92,10 @@ watch(timeRange, () => {
 </script>
 
 <template>
-  <div class="@container/page w-full">
+  <div ref="usagePage" class="@container/page w-full">
     <ZPageHeader class="justify-end" :title="t('navigation.usage')" :description="t('usage.page.description')">
       <template #actions>
-        <div class="flex w-[100cqw] max-w-[100cqw] flex-wrap items-center justify-end gap-2 @min-[21rem]:flex-nowrap @md:w-auto">
+        <div class="flex w-[100cqw] items-center justify-end gap-2 @md/page:w-auto">
           <ZDatePicker
             v-model="timeRange"
             type="daterange"
@@ -103,13 +104,14 @@ watch(timeRange, () => {
             :disabled-date="disabledDate"
             single-panel
             :aria-label="t('usage.page.dateRangeLabel')"
-            class="min-w-0 flex-1 basis-full @min-[21rem]:basis-auto @md:w-60 @md:flex-none @max-md:[&>div]:gap-1.5 @max-md:[&>div]:px-2"
+            class="min-w-0 flex-1 @md/page:w-60 @md/page:flex-none @max-xs/page:[&>div]:gap-1 @max-xs/page:[&>div]:px-2"
             @calendar-change="handleCalendarChange"
             @visible-change="handlePickerVisibility"
           />
           <ProviderFilter
             v-model="providerQuery"
             :disabled="refreshingList"
+            :compact="pageWidth < 400"
             class="shrink-0"
           />
         </div>
