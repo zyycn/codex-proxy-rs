@@ -43,7 +43,7 @@ Vue 组件通过 CSS Variables 和 Tailwind CSS 4 使用主题，无需 Ant Desi
 | 场景 | 参考入口 | 关注点 |
 | --- | --- | --- |
 | 页面头部 | `@codex-proxy/ui` 的 `ZPageHeader`、[系统概览](../frontend/src/views/dashboard/components/DashboardOverview.vue) | 简短标题、必要的统计范围或状态、就近操作 |
-| 内容与指标 | `@codex-proxy/ui` 的 `ZCard`、[用量概览卡片](../frontend/src/views/usage/components/UsageSummaryCards.vue) | 可选说明、紧凑摘要、数值与辅助信息的主次 |
+| 内容与指标 | `@codex-proxy/ui` 的 `ZCard`、[指标卡](../frontend/src/components/SummaryCard.vue)、[指标网格](../frontend/src/styles/index.css) | 概览、账号管理和分析统计共用 `metric-grid`，按 `@container/page` 的可用宽度切换一列、两列或四列 |
 | 表单帮助 | [API Key 账号字段](../frontend/src/providers/openai/accounts/ApiKeyFields.vue) | 直接命名字段，在对应位置提供短提示和示例 |
 | 详细规则 | [自动审批并发帮助](../frontend/src/views/settings/components/GuardianReviewCard.vue) | 标签旁帮助图标打开 Popover，页面保留短提示，浮层补充规则和示例 |
 | 账号与用量展示 | [账号额度窗口](../frontend/src/components/account-usage-window/index.vue)、[共用用量表格](../frontend/src/components/usage-records-table/index.vue) | 复用后端展示字段和共享 presenter，管理端与 Key 页保持同一展示口径 |

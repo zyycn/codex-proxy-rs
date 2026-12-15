@@ -153,7 +153,7 @@ const runtimeEnvironment = computed(() => {
               : 'sm:grid-rows-[auto_minmax(0,1fr)_auto]'
           "
         >
-          <div class="flex min-w-0 items-center justify-between gap-3">
+          <div class="flex min-w-0 flex-wrap items-center justify-between gap-3">
             <div class="flex min-w-0 items-center gap-2 text-z-text">
               <span class="inline-flex size-7 shrink-0 items-center justify-center rounded-lg bg-z-fill-tertiary">
                 <Box class="size-3.75 text-z-text-secondary" />

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { getUsageRecordInsightsDiagnostics } from '@/api'
-import { defineTableColumns, ZCard, ZEmpty, ZSegmented, ZTable } from '@codex-proxy/ui'
+import { defineTableColumns, ZCard, ZEmpty, ZSegmented, ZSelect, ZTable } from '@codex-proxy/ui'
 import { CornerDownRight } from '@lucide/vue'
 
 import { computed } from 'vue'
@@ -155,7 +155,7 @@ function diagnosticNameDisplay(item: Diagnostics['items'][number]) {
     as="article"
     :header="t('usage.diagnostics.title')"
     :description="t('usage.diagnostics.groupBy', { resultDimensionLabel })"
-    class="max-h-105 min-w-0 w-full xl:h-full"
+    class="@container/diagnostics max-h-105 min-w-0 w-full wide-page:h-full"
   >
     <template #actions>
       <div class="flex justify-end">
@@ -163,6 +163,13 @@ function diagnosticNameDisplay(item: Diagnostics['items'][number]) {
           v-model="dimension"
           :aria-label="t('usage.diagnostics.diagnosticDimension')"
           :options="dimensionOptions"
+          class="@max-[19rem]/diagnostics:hidden @max-md/diagnostics:[&>button]:px-1"
+        />
+        <ZSelect
+          v-model="dimension"
+          :aria-label="t('usage.diagnostics.diagnosticDimension')"
+          :options="dimensionOptions"
+          class="w-full @min-[19rem]/diagnostics:hidden"
         />
       </div>
     </template>
@@ -171,7 +178,7 @@ function diagnosticNameDisplay(item: Diagnostics['items'][number]) {
       <ZTable
         v-if="hasData"
         :key="resultDimension"
-        class="min-h-0 max-h-80 w-full xl:max-h-none xl:contain-[size]"
+        class="min-h-0 max-h-80 w-full wide-page:max-h-none wide-page:contain-[size]"
         :columns="diagnosticColumns"
         :data="displayItems"
         size="small"

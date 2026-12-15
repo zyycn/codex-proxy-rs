@@ -191,7 +191,7 @@ function formatTooltip(params: unknown) {
     as="article"
     :header="t('usage.cost.costEfficiency')"
     :description="t('usage.cost.description')"
-    class="@container/cost min-h-90 xl:h-full"
+    class="@container/cost min-h-90 wide-page:h-full"
   >
     <template #actions>
       <div class="flex justify-end">

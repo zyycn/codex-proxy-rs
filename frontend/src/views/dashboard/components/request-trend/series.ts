@@ -1,5 +1,5 @@
-import type { MetricTone } from '../../constants'
 import type { DashboardTrendMetric, DashboardTrendPoint, DashboardTrendResponse } from '@/api'
+import type { MetricTone } from '@/utils/metric'
 import { computed } from 'vue'
 import { t } from '@/i18n'
 import { formatCompactNumber } from '@/utils/format'

@@ -6,6 +6,17 @@
   height: var(--page-height);
 }
 
+/* 四项指标保持成对换行，60rem 可容纳四张 14.25rem 的卡片和三道间距。 */
+@custom-variant wide-page {
+  @container page (width >= 60rem) {
+    @slot;
+  }
+}
+
+@utility metric-grid {
+  @apply mt-4 grid shrink-0 grid-cols-1 gap-4 @lg/page:grid-cols-2 wide-page:grid-cols-4;
+}
+
 /* 浏览器移交标签页时不会重新挂载应用，标题栏留白直接跟随当前窗口模式 */
 @media (display-mode: standalone), (display-mode: window-controls-overlay) {
   .supports-titlebar-overlay {

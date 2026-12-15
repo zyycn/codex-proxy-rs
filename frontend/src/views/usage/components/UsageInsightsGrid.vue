@@ -22,7 +22,7 @@ const costMetric = defineModel<UsageCostMetric>('costMetric', { required: true }
 
 <template>
   <section
-    class="mt-5 grid grid-cols-1 gap-3 xl:auto-rows-[minmax(24.25rem,auto)] xl:grid-cols-2"
+    class="mt-4 grid grid-cols-1 gap-4 wide-page:auto-rows-[minmax(24.25rem,auto)] wide-page:grid-cols-2"
     :aria-label="t('usage.insights.useStatisticalObservations')"
   >
     <UsageHealthCard

@@ -91,7 +91,7 @@ watch(timeRange, () => {
 </script>
 
 <template>
-  <div class="@container w-full">
+  <div class="@container/page w-full">
     <ZPageHeader class="justify-end" :title="t('navigation.usage')" :description="t('usage.page.description')">
       <template #actions>
         <div class="flex w-[100cqw] max-w-[100cqw] flex-wrap items-center justify-end gap-2 @min-[21rem]:flex-nowrap @md:w-auto">
@@ -128,7 +128,7 @@ watch(timeRange, () => {
     />
 
     <ZCard
-      class="mt-5 flex flex-col"
+      class="mt-4 flex flex-col"
     >
       <template #header>
         <div>

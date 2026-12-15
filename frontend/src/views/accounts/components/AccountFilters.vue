@@ -54,18 +54,18 @@ const groupOptions = computed(() => [
 
 <template>
   <div
-    class="flex w-full flex-col gap-3 xl:flex-row xl:flex-wrap xl:items-center"
+    class="flex w-full flex-col gap-3 wide-page:flex-row wide-page:flex-wrap wide-page:items-center"
     role="group"
     :aria-label="t('accounts.filters.label')"
   >
     <div
-      class="grid w-full min-w-0 grid-cols-2 items-center gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_7.75rem] xl:flex xl:w-auto xl:flex-none xl:flex-wrap xl:gap-3"
+      class="grid w-full min-w-0 grid-cols-2 items-center gap-2 @xl/page:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_10.25rem] wide-page:flex wide-page:max-w-210 wide-page:flex-[1_1_42.5rem] wide-page:gap-3"
     >
       <ZInput
         v-model="search"
         :aria-label="t('accounts.filters.searchLabel')"
         :placeholder="t('accounts.filters.searchLabel')"
-        class="col-span-2 min-w-0 sm:col-span-3 xl:w-80 xl:flex-none"
+        class="col-span-2 min-w-0 @xl/page:col-span-3 wide-page:flex-1"
       >
         <template #prefix>
           <Search class="size-4.5 text-z-text-tertiary" />
@@ -76,7 +76,7 @@ const groupOptions = computed(() => [
         v-model="status"
         :options="accountStatusFilterOptions"
         :aria-label="t('accounts.filters.statusLabel')"
-        class="w-full min-w-0 xl:w-40 xl:shrink-0"
+        class="w-full min-w-0 wide-page:w-40 wide-page:shrink-0"
       />
 
       <ZSelect
@@ -84,17 +84,17 @@ const groupOptions = computed(() => [
         :options="groupOptions"
         :disabled="groupsLoading"
         :aria-label="t('accounts.filters.groupLabel')"
-        class="w-full min-w-0 xl:w-40 xl:shrink-0"
+        class="w-full min-w-0 wide-page:w-40 wide-page:shrink-0"
       />
 
       <ProviderFilter
         v-model="provider"
-        class="col-span-2 w-full sm:col-span-1 xl:w-auto xl:shrink-0"
+        class="col-span-2 w-full @xl/page:col-span-1 wide-page:w-auto wide-page:shrink-0"
       />
     </div>
 
     <div
-      class="flex w-full min-w-0 flex-wrap items-center justify-end gap-2 xl:ml-auto xl:w-auto xl:shrink-0 xl:self-end"
+      class="flex w-full min-w-0 flex-wrap items-center justify-end gap-2 wide-page:ml-auto wide-page:w-auto wide-page:shrink-0 wide-page:self-end"
     >
       <ZPopover v-if="selectedCount > 0" placement="bottom-end">
         <template #reference="{ open }">

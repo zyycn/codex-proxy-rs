@@ -11,10 +11,7 @@ const metrics = computed(() => metricCards(props.cards, props.points))
 </script>
 
 <template>
-  <section
-    class="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2 2xl:grid-cols-4 2xl:gap-6"
-    :aria-label="t('dashboard.metrics.title')"
-  >
+  <section class="metric-grid" :aria-label="t('dashboard.metrics.title')">
     <MetricCard v-for="metric in metrics" :key="metric.title" :metric="metric" />
   </section>
 </template>

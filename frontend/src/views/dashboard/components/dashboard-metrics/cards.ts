@@ -1,6 +1,6 @@
 import type { Component } from 'vue'
-import type { MetricTone } from '../../constants'
 import type { DashboardCards, DashboardTrendPoint } from '@/api'
+import type { MetricTone } from '@/utils/metric'
 import { Activity, FileText, Timer, Users } from '@lucide/vue'
 import { t } from '@/i18n'
 import { formatCompactNumber, formatInteger } from '@/utils/format'
