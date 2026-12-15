@@ -311,7 +311,6 @@ async fn disabled_proxy_projects_direct_while_preserving_bindings_and_credential
                         now + Duration::from_secs(300),
                         now - Duration::from_secs(7200),
                         now,
-                        vec![],
                         NonZeroU32::new(10).unwrap(),
                     ))
                     .await

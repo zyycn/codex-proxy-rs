@@ -124,9 +124,6 @@ export function useAccountsQuery() {
   })
 
   return {
-    page: query.page,
-    pageSize: query.pageSize,
-    totalAccounts: query.total,
     loading: query.loading,
     accounts: query.items,
     loadAccounts: query.execute,

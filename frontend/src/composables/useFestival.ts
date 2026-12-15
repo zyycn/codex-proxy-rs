@@ -21,7 +21,7 @@ const springFestivalDays = [
   [49, 38, 27, 46, 36, 25, 43, 32, 21, 40], // 2091–2100
 ].flat()
 
-export function festivalOn(date: Date): Festival | undefined {
+function festivalOn(date: Date): Festival | undefined {
   if (date.getMonth() === 11 && date.getDate() >= 20 && date.getDate() <= 26)
     return 'christmas'
 

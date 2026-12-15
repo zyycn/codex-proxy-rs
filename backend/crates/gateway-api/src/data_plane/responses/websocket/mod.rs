@@ -201,7 +201,7 @@ async fn serve_responses_websocket(socket: Socket, session: ResponsesWebSocketSe
         let payload = match event {
             ConnectionEvent::Text(payload) => payload,
             ConnectionEvent::Binary => {
-                connection.close_policy(TEXT_FRAMES_ONLY, None).await;
+                connection.close_policy(TEXT_FRAMES_ONLY).await;
                 break;
             }
             ConnectionEvent::Expired => {

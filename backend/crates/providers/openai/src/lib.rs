@@ -47,7 +47,7 @@ pub use provider::{
 pub mod credential;
 pub mod transport;
 
-pub use transport::endpoints::{OFFICIAL_CODEX_BASE_PATH, OFFICIAL_CODEX_BASE_URL};
+pub use transport::endpoints::OFFICIAL_CODEX_BASE_URL;
 pub use transport::tls::{build_reqwest_client_with_custom_ca, ensure_rustls_provider};
 pub use transport::{
     CodexCanonicalDecoder, CodexCanonicalError, CodexRequestEncodeError, encode_generate_request,
@@ -284,10 +284,6 @@ pub enum OpenAiInitializeError {
     CookiePolicy,
     #[error("OpenAI token client could not initialize")]
     TokenClient,
-    #[error("OpenAI credential administration could not initialize")]
-    CredentialAdmin,
-    #[error("OpenAI credential refresh could not initialize")]
-    Refresh,
     #[error("OpenAI Desktop release service could not initialize")]
     DesktopRelease,
     #[error("OpenAI worker plan is invalid")]

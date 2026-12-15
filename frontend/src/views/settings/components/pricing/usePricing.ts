@@ -124,7 +124,6 @@ export function usePricing() {
     selected,
     error,
     rows,
-    filtered,
     visible,
     pagination,
     loading: loadAction.loading,

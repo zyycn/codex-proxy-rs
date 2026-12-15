@@ -134,7 +134,6 @@ return tostring(cursor - 1)
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CredentialLeaseScope {
-    Provider,
     ProviderAccount,
     ProviderAccountReserved,
     OAuthRefreshCapacity,
@@ -145,7 +144,6 @@ pub enum CredentialLeaseScope {
 impl CredentialLeaseScope {
     const fn as_str(self) -> &'static str {
         match self {
-            Self::Provider => "provider",
             Self::ProviderAccount => "account",
             Self::ProviderAccountReserved => "account-reserved",
             Self::OAuthRefreshCapacity => "refresh-capacity",

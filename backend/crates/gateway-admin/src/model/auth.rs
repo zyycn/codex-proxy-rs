@@ -186,7 +186,6 @@ pub enum AuditActorKind {
     AdminSession,
     AdminApiKey,
     System,
-    Anonymous,
 }
 
 /// 管理写操作留下的最小审计事实

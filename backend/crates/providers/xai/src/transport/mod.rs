@@ -25,8 +25,7 @@ pub use catalog::{
     parse_grok_billing, parse_grok_model_catalog,
 };
 pub use config::{
-    GROK_CLI_BASE_URL, GROK_RESPONSES_URL, GrokProviderConfigError, GrokProviderTransport,
-    XAI_PROVIDER_NAME,
+    GROK_CLI_BASE_URL, GROK_RESPONSES_URL, GrokProviderConfigError, XAI_PROVIDER_NAME,
 };
 pub use headers::{GrokClientIdentity, GrokHeader, GrokHeaderValue, build_grok_headers};
 pub use inference::{

@@ -199,17 +199,11 @@ impl ProviderAccountStore for PgProviderAccountRepository {
         &self,
         query: CoreProviderRefreshQuery,
     ) -> Result<Vec<LoadedCredential>, CoreStoreError> {
-        let excluded_account_ids = query
-            .excluded_account_ids()
-            .iter()
-            .map(|account_id| account_id.as_str())
-            .collect::<Vec<_>>();
         let rows = sqlx::query(REFRESH_CANDIDATES_SELECT)
             .bind(query.provider().as_str())
             .bind(DateTime::<Utc>::from(query.refresh_due_before()))
             .bind(DateTime::<Utc>::from(query.force_due_before()))
             .bind(DateTime::<Utc>::from(query.observed_at()))
-            .bind(excluded_account_ids)
             .bind(i64::from(query.limit().get()))
             .fetch_all(&self.pool)
             .await

@@ -218,14 +218,10 @@ impl TraceContext {
     /// 原文仅在现有 request_dump 开关打开时写入其独立文件
     pub fn capture(&self, stage: &'static str, bytes: &[u8]) {
         self.dump(stage, bytes);
-        self.capture_event(stage, bytes);
-    }
-
-    /// StreamCapture 已转储原始 chunk 时，只提取完整事件的安全摘要
-    pub fn capture_event(&self, stage: &'static str, bytes: &[u8]) {
         self.capture_named_event(stage, bytes, None);
     }
 
+    /// 已转储原始数据时，只提取完整事件的安全摘要
     pub fn capture_named_event(&self, stage: &'static str, bytes: &[u8], name: Option<&str>) {
         if self.state.is_none() {
             return;

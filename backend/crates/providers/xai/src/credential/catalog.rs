@@ -350,8 +350,6 @@ pub enum GrokCatalogCacheError {
 pub enum GrokCredentialCatalogError {
     #[error("Grok model catalog has no eligible OAuth account")]
     NoEligibleCredential,
-    #[error("Grok model catalog credential snapshot is stale")]
-    StaleCredentialSnapshot,
     #[error("Grok model catalog credential data is invalid")]
     InvalidCredentialData,
     #[error("Grok model catalog upstream snapshot failed")]

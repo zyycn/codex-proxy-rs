@@ -18,13 +18,12 @@ interface PageRequest {
 export function useStablePagedQuery<Result extends PageResult>(options: {
   initialPageSize: number
   load: (pagination: PageRequest, options: RequestOptions) => Promise<Result>
-  onError?: (error: unknown) => void
 }) {
   const currentPage = shallowRef(1)
   const pageSize = shallowRef(options.initialPageSize)
   const total = shallowRef(0)
   const items = shallowRef<Result['items'][number][]>([])
-  const request = useRequestState(options.onError)
+  const request = useRequestState()
   const { loading, error } = request
   // 翻页时立即选中目标页，失败或取消时回到当前列表对应的页码
   let confirmedPage = currentPage.value

@@ -212,7 +212,6 @@ pub(crate) fn admin_calculated_usage_billing_fact(
             .billing_snapshot_json
             .as_ref()
             .and_then(super::super::pricing::decode_billing_snapshot),
-        bucket_start: fact.bucket_start,
         provider_kind: fact.provider_kind,
         upstream_model_id: fact.upstream_model_id,
         service_tier: fact.service_tier,
@@ -617,7 +616,6 @@ pub(crate) fn calculated_usage_billing_fact_from_row(
 ) -> StoreResult<CalculatedUsageBillingFact> {
     Ok(CalculatedUsageBillingFact {
         billing_snapshot_json: get(row, "billing_snapshot_json")?,
-        bucket_start: get(row, "bucket_start")?,
         provider_kind: get(row, "provider_kind")?,
         upstream_model_id: get(row, "upstream_model_id")?,
         service_tier: get(row, "service_tier")?,

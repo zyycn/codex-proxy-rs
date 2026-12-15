@@ -56,7 +56,6 @@ impl CredentialService {
             now.checked_add(policy.margin()).unwrap_or(now),
             SystemTime::UNIX_EPOCH,
             now,
-            Vec::new(),
             NonZeroU32::new(64).unwrap_or(NonZeroU32::MIN),
         );
         let candidates = self

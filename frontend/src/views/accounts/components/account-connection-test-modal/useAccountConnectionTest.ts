@@ -39,11 +39,6 @@ interface ConnectionTestRequestEvent {
   payload?: ConnectionTestRequestPayload
 }
 
-interface ConnectionTestStatusEvent {
-  type: 'status'
-  text?: string
-}
-
 interface ConnectionTestContentEvent {
   type: 'content'
   text?: string
@@ -51,8 +46,7 @@ interface ConnectionTestContentEvent {
 
 interface ConnectionTestCompleteEvent {
   type: 'test_complete'
-  success: boolean
-  error?: string
+  success: true
 }
 
 type ConnectionTestFailureSource = 'gateway' | 'provider' | 'upstream'
@@ -77,7 +71,6 @@ interface ConnectionTestTimestamp { occurredAtDisplay: string, timeDisplay: stri
 type ConnectionTestEvent = ConnectionTestTimestamp & (
   | ConnectionTestStartEvent
   | ConnectionTestRequestEvent
-  | ConnectionTestStatusEvent
   | ConnectionTestContentEvent
   | ConnectionTestCompleteEvent
   | ConnectionTestFailureEvent
@@ -86,7 +79,6 @@ type ConnectionTestEvent = ConnectionTestTimestamp & (
 const CONNECTION_TEST_EVENT_TYPES = new Set<ConnectionTestEvent['type']>([
   'test_start',
   'request',
-  'status',
   'content',
   'test_complete',
   'error',
@@ -120,6 +112,8 @@ function parseConnectionTestEvent(raw: string): ConnectionTestEvent | null {
     throw new TypeError('invalid connection-test event')
   if (!CONNECTION_TEST_EVENT_TYPES.has(value.type as ConnectionTestEvent['type']))
     return null
+  if (value.type === 'test_complete' && (!('success' in value) || value.success !== true))
+    throw new TypeError('invalid connection-test completion')
   return value as ConnectionTestEvent
 }
 
@@ -369,32 +363,17 @@ export function useAccountConnectionTest(onComplete: () => void) {
       setConnectionTestLog('request', t('accounts.connectionTest.events.request'), 'info', connectionTestRequestText(event.payload), event)
       return
     }
-    if (event.type === 'status' && event.text) {
-      appendConnectionTestLog(event.text, 'info', undefined, event)
-      return
-    }
     if (event.type === 'content' && event.text) {
       connectionTestContent.value += event.text
       setConnectionTestLog('response', t('accounts.connectionTest.events.response'), 'success', connectionTestContent.value, event)
       return
     }
     if (event.type === 'test_complete') {
-      if (event.success) {
-        if (!connectionTestContent.value) {
-          setConnectionTestLog('response', t('accounts.connectionTest.events.completed'), 'success', t('accounts.connectionTest.emptyResponse'), event)
-        }
-        appendConnectionTestLog(t('accounts.connectionTest.testCompleted'), 'success', undefined, event)
-        finishConnectionTest('success', event)
+      if (!connectionTestContent.value) {
+        setConnectionTestLog('response', t('accounts.connectionTest.events.completed'), 'success', t('accounts.connectionTest.emptyResponse'), event)
       }
-      else {
-        recordConnectionTestFailure(
-          'test-complete-failure',
-          t('accounts.connectionTest.failed'),
-          t('accounts.connectionTest.errors.failed'),
-          { error: event.error ?? null },
-          event,
-        )
-      }
+      appendConnectionTestLog(t('accounts.connectionTest.testCompleted'), 'success', undefined, event)
+      finishConnectionTest('success', event)
       closeConnectionTestEventSource()
       onComplete()
       return

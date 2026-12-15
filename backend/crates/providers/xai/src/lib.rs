@@ -72,14 +72,14 @@ pub use transport::{
     GrokModelCatalogRequest, GrokModelCatalogSession, GrokModelCatalogSessionError,
     GrokModelCatalogSnapshot, GrokModelCatalogTransport, GrokModelCatalogTransportError,
     GrokModelCatalogTransportErrorKind, GrokModelCatalogTransportFuture,
-    GrokModelCatalogTransportResponse, GrokProviderConfigError, GrokProviderTransport,
-    GrokRequestEncodeError, GrokReqwestTransportBuildError, GrokResponseDecoder,
-    GrokResponsesRequest, GrokSessionAffinityKey, GrokSessionBinding, GrokSessionDataError,
-    GrokSessionLeaseGuard, GrokSessionSelection, GrokSessionSelector, GrokSessionSelectorError,
-    GrokSessionSelectorFuture, MAX_GROK_BILLING_BYTES, MAX_GROK_MODEL_CATALOG_BYTES,
-    OfficialGrokEndpointPolicy, ReqwestGrokInferenceTransport, ReqwestGrokModelCatalogTransport,
-    ReqwestOAuthTransport, SelectedGrokSession, XAI_PROVIDER_NAME, build_grok_headers,
-    parse_grok_billing, parse_grok_model_catalog,
+    GrokModelCatalogTransportResponse, GrokProviderConfigError, GrokRequestEncodeError,
+    GrokReqwestTransportBuildError, GrokResponseDecoder, GrokResponsesRequest,
+    GrokSessionAffinityKey, GrokSessionBinding, GrokSessionDataError, GrokSessionLeaseGuard,
+    GrokSessionSelection, GrokSessionSelector, GrokSessionSelectorError, GrokSessionSelectorFuture,
+    MAX_GROK_BILLING_BYTES, MAX_GROK_MODEL_CATALOG_BYTES, OfficialGrokEndpointPolicy,
+    ReqwestGrokInferenceTransport, ReqwestGrokModelCatalogTransport, ReqwestOAuthTransport,
+    SelectedGrokSession, XAI_PROVIDER_NAME, build_grok_headers, parse_grok_billing,
+    parse_grok_model_catalog,
 };
 
 /// 构造 xAI 数据面、管理面准备器与 Provider-owned 后台任务
@@ -236,8 +236,6 @@ pub enum XaiInitializeError {
     Transport,
     #[error("xAI model catalog could not initialize")]
     Catalog,
-    #[error("xAI credential refresh could not initialize")]
-    Refresh,
     #[error("xAI worker plan is invalid")]
     Worker,
 }

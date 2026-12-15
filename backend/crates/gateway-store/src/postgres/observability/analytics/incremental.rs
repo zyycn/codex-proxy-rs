@@ -412,7 +412,7 @@ async fn rebuild_groups(
                 ));
             }
             query.push(")");
-            aggregate::push_fact_aggregation(&mut query, false, true);
+            aggregate::push_fact_aggregation(&mut query);
             let rows = query.build().fetch_all(&mut **tx).await.map_err(|error| {
                 postgres_unavailable("rebuild changed analytics extrema", error)
             })?;

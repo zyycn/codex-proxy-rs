@@ -25,13 +25,12 @@ export function usePagedQuery<Result extends PageResult>(options: {
   initialPageSize: number
   load: (pagination: { page: number, pageSize: number }, options: RequestOptions) => Promise<Result>
   onSuccess?: (result: Result) => void
-  onError?: (error: unknown) => void
 }) {
   const page = shallowRef(1)
   const pageSize = shallowRef(options.initialPageSize)
   const total = shallowRef(0)
   const items = shallowRef<Result['items'][number][]>([])
-  const request = useRequestState(options.onError)
+  const request = useRequestState()
   const { loading, error } = request
   let confirmedPagination = { page: page.value, pageSize: pageSize.value }
 

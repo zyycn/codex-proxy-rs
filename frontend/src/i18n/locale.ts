@@ -8,7 +8,7 @@ export const localeOptions = [
 
 const storageKey = 'codex-proxy-rs-locale'
 
-export function isLocale(value: unknown): value is Locale {
+function isLocale(value: unknown): value is Locale {
   return localeOptions.some(option => option.value === value)
 }
 

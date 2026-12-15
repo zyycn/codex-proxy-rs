@@ -1,6 +1,5 @@
 //! Codex AT/RT 刷新状态机；Redis lease + ProviderAccountStore CAS，无 SQL
 
-use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -229,25 +228,9 @@ impl CodexCredentialRefreshService {
         &self,
         cancellation: &CancellationToken,
     ) -> Result<Vec<CodexCredentialRefreshOutcome>, CodexCredentialRefreshError> {
-        self.refresh_batch(&BTreeSet::new(), cancellation).await
-    }
-
-    pub async fn refresh_due_excluding(
-        &self,
-        excluded: &BTreeSet<ProviderAccountId>,
-    ) -> Result<Vec<CodexCredentialRefreshOutcome>, CodexCredentialRefreshError> {
-        self.refresh_batch(excluded, &CancellationToken::new())
-            .await
-    }
-
-    async fn refresh_batch(
-        &self,
-        excluded: &BTreeSet<ProviderAccountId>,
-        cancellation: &CancellationToken,
-    ) -> Result<Vec<CodexCredentialRefreshOutcome>, CodexCredentialRefreshError> {
         let load_candidates = async {
             let policy = self.runtime_policy.load_refresh_policy().await?;
-            let (due, outcomes) = self.list_due_refresh(excluded, policy).await?;
+            let (due, outcomes) = self.list_due_refresh(policy).await?;
             Ok::<_, CodexCredentialRefreshError>((policy, due, outcomes))
         };
         let Some(batch) = cancellation.run_until_cancelled(load_candidates).await else {
@@ -462,7 +445,6 @@ impl CodexCredentialRefreshService {
 
     async fn list_due_refresh(
         &self,
-        excluded: &BTreeSet<ProviderAccountId>,
         policy: ProviderRefreshPolicy,
     ) -> Result<
         (Vec<DueCodexCredential>, Vec<CodexCredentialRefreshOutcome>),
@@ -483,7 +465,6 @@ impl CodexCredentialRefreshService {
             now.checked_sub(REFRESH_RECOVERY_WINDOW)
                 .unwrap_or(SystemTime::UNIX_EPOCH),
             now,
-            excluded.iter().cloned().collect(),
             limit,
         );
         let candidates = self.repository.list_refresh_candidates(query).await?;

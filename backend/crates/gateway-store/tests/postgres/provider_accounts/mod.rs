@@ -137,7 +137,6 @@ async fn refresh_candidates_should_filter_order_and_bound_in_one_query() {
             .checked_sub(Duration::from_secs(2 * 60 * 60))
             .expect("force boundary"),
         observed_at,
-        Vec::new(),
         NonZeroU32::new(2).expect("positive limit"),
     );
     let candidates = repository

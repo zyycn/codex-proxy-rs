@@ -43,7 +43,7 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
       ...tableParams,
     }, requestOptions),
   })
-  const { currentPage, pageSize, loading, error, items: records, total: totalRecords } = table
+  const { currentPage, pageSize, loading, items: records, total: totalRecords } = table
   const refreshingList = shallowRef(false)
   const scopedParams = () => ({
     ...options.timeRangeParams.value,
@@ -143,14 +143,11 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
   })
 
   return {
-    currentPage,
-    pageSize,
     filterField,
     filterValue,
     providerQuery,
     usagePagination,
     loading,
-    error,
     records,
     ...insights,
     refreshingList,

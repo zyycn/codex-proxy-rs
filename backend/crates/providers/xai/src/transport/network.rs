@@ -1,6 +1,6 @@
 //! xAI 显式账号出口传输，禁用自动重定向与业务重试
 
-use gateway_core::diagnostics::{StreamCapture, StreamFormat, TraceContext};
+use gateway_core::diagnostics::{StreamCapture, TraceContext};
 use std::fmt;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -499,7 +499,7 @@ impl GrokInferenceTransport for ReqwestGrokInferenceTransport {
                 });
             let body = async_stream::stream! {
                 let mut body = Box::pin(body);
-                let mut capture = StreamCapture::new(trace.clone(), StreamFormat::Sse);
+                let mut capture = StreamCapture::new(trace.clone());
                 while let Some(chunk) = body.next().await {
                     match &chunk {
                         Ok(bytes) => capture.push(bytes),

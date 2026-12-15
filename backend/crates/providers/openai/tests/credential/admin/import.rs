@@ -277,7 +277,6 @@ async fn pat_import_verifies_identity_and_becomes_schedulable_without_oauth_refr
         now + Duration::from_secs(86_400),
         now + Duration::from_secs(86_400),
         now,
-        Vec::new(),
         NonZeroU32::new(1).expect("nonzero limit"),
     );
     assert!(!refresh_query.contains(account));

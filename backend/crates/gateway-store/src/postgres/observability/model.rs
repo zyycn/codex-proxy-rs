@@ -211,7 +211,6 @@ pub struct RequestMetricPoint {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CalculatedUsageBillingFact {
     pub billing_snapshot_json: Option<serde_json::Value>,
-    pub bucket_start: DateTime<Utc>,
     pub provider_kind: String,
     pub upstream_model_id: String,
     pub service_tier: Option<String>,

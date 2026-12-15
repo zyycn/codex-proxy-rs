@@ -403,7 +403,6 @@ pub struct ProviderBillingInput {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageCalculatedBillingFact {
     pub breakdown: Option<CalculatedBillingBreakdown>,
-    pub bucket_start: DateTime<Utc>,
     pub provider_kind: String,
     pub upstream_model_id: String,
     pub service_tier: Option<String>,

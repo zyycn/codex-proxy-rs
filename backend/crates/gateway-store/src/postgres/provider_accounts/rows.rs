@@ -380,9 +380,8 @@ pub(crate) const REFRESH_CANDIDATES_SELECT: &str = "select coalesce(proxy_enable
            and (next_refresh_at is null or next_refresh_at <= $4)
          )
        )
-       and not (id = any($5::text[]))
      order by access_token_expires_at, id
-     limit $6";
+     limit $5";
 
 pub(crate) fn account_record_from_row(
     row: sqlx::postgres::PgRow,

@@ -44,7 +44,6 @@ function aggregateUsageTrend(points: DashboardTrendPoint[]) {
       sum(group, point => point.cachedInputTokensValue),
     )
     const uncachedInputTokensValue = inputTokensValue - cachedInputTokensValue
-    const effectiveTokensValue = uncachedInputTokensValue + outputTokensValue
     const cacheHitRateValue = inputTokensValue
       ? cachedInputTokensValue / inputTokensValue
       : 0
@@ -62,12 +61,7 @@ function aggregateUsageTrend(points: DashboardTrendPoint[]) {
       outputTokensValue,
       cachedInputTokens: formatCompactNumber(cachedInputTokensValue),
       cachedInputTokensValue,
-      uncachedInputTokens: formatCompactNumber(uncachedInputTokensValue),
       uncachedInputTokensValue,
-      effectiveTokens: formatCompactNumber(effectiveTokensValue),
-      effectiveTokensValue: effectiveTokensValue > 0
-        ? effectiveTokensValue
-        : null,
       cacheHitRate: formatDashboardRate(cacheHitRateValue),
       cacheHitRateValue,
       tokensValue: inputTokensValue + outputTokensValue,

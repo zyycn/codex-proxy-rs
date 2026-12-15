@@ -1216,7 +1216,6 @@ pub struct ProviderRefreshQuery {
     refresh_due_before: SystemTime,
     force_due_before: SystemTime,
     observed_at: SystemTime,
-    excluded_account_ids: Vec<ProviderAccountId>,
     limit: NonZeroU32,
 }
 
@@ -1227,7 +1226,6 @@ impl ProviderRefreshQuery {
         refresh_due_before: SystemTime,
         force_due_before: SystemTime,
         observed_at: SystemTime,
-        excluded_account_ids: Vec<ProviderAccountId>,
         limit: NonZeroU32,
     ) -> Self {
         Self {
@@ -1235,7 +1233,6 @@ impl ProviderRefreshQuery {
             refresh_due_before,
             force_due_before,
             observed_at,
-            excluded_account_ids,
             limit,
         }
     }
@@ -1261,11 +1258,6 @@ impl ProviderRefreshQuery {
     }
 
     #[must_use]
-    pub fn excluded_account_ids(&self) -> &[ProviderAccountId] {
-        &self.excluded_account_ids
-    }
-
-    #[must_use]
     pub const fn limit(&self) -> NonZeroU32 {
         self.limit
     }
@@ -1279,7 +1271,6 @@ impl ProviderRefreshQuery {
                 account.credential_state(),
                 CredentialState::Unknown | CredentialState::Ready
             )
-            && !self.excluded_account_ids.contains(account.id())
             && account.access_token_expires_at().is_some_and(|expires_at| {
                 expires_at <= self.force_due_before
                     || (expires_at <= self.refresh_due_before

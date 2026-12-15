@@ -107,7 +107,7 @@ impl WebSocketOriginBreaker {
         let Some(state) = circuits.get_mut(origin_key) else {
             return;
         };
-        if !permit_still_owns_state(Some(state), generation) {
+        if !permit_still_owns_state(state, generation) {
             return;
         }
         match state {
@@ -129,7 +129,7 @@ impl WebSocketOriginBreaker {
         let Some(state) = circuits.get_mut(origin_key) else {
             return;
         };
-        if !permit_still_owns_state(Some(state), generation) {
+        if !permit_still_owns_state(state, generation) {
             return;
         }
         match state {
@@ -251,14 +251,12 @@ fn retain_window(timeouts: &mut VecDeque<Instant>, now: Instant, window: Duratio
     }
 }
 
-fn permit_still_owns_state(state: Option<&CircuitState>, generation: Uuid) -> bool {
+fn permit_still_owns_state(state: &CircuitState, generation: Uuid) -> bool {
     match state {
-        Some(
-            CircuitState::Closed {
-                generation: active, ..
-            }
-            | CircuitState::HalfOpen { generation: active },
-        ) => *active == generation,
-        _ => false,
+        CircuitState::Closed {
+            generation: active, ..
+        }
+        | CircuitState::HalfOpen { generation: active } => *active == generation,
+        CircuitState::Open { .. } => false,
     }
 }
