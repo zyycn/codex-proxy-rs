@@ -1205,8 +1205,83 @@ pub struct UsageAttempt {
 pub struct UsageDetail {
     pub trace: Option<serde_json::Value>,
     pub related_requests: Vec<serde_json::Value>,
+    pub replay: Option<ReplayEvidence>,
     pub request: UsageRecord,
     pub attempts: Vec<UsageAttempt>,
+}
+
+/// 续接失败及已找到的重放证据，详情只投影比较结果
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReplayEvidence {
+    pub failure: ReplaySample,
+    pub reason: Option<String>,
+    pub recovery: Option<ReplaySample>,
+    pub before: Option<ReplaySample>,
+    pub first: Option<ReplaySample>,
+    pub next: Option<ReplaySample>,
+    pub comparison: ReplayComparison,
+}
+
+/// Provider 只返回可公开的比较结论，未采集或无法核实时两项分别为空
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReplayComparison {
+    pub cache_key_equal: Option<bool>,
+    pub history: Option<ReplayHistory>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplayHistory {
+    Equal,
+    Instructions,
+    Tools,
+    Message,
+    ToolResult,
+    Input,
+}
+
+/// 单条逻辑请求的用量及最终尝试的出站摘要
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReplaySample {
+    pub id: String,
+    pub outcome: String,
+    pub account: Option<String>,
+    pub input_tokens: Option<u64>,
+    pub cached_input_tokens: Option<u64>,
+    pub sent_attempt: Option<ReplayAttempt>,
+}
+
+/// 比较只读取已确认发送的最终尝试，Provider 按自己的阶段名提取证据
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReplayAttempt {
+    pub provider_kind: gateway_core::routing::ProviderKind,
+    index: u32,
+    trace: serde_json::Value,
+}
+
+impl ReplayAttempt {
+    #[must_use]
+    pub fn new(
+        provider_kind: gateway_core::routing::ProviderKind,
+        index: u32,
+        trace: serde_json::Value,
+    ) -> Self {
+        Self {
+            provider_kind,
+            index,
+            trace,
+        }
+    }
+
+    /// 同次尝试有多个同阶段事件时，无法确定哪条对应实际发送
+    #[must_use]
+    pub fn unique_event(&self, stage: &str) -> Option<&serde_json::Value> {
+        let mut events = self.trace["events"]
+            .as_array()?
+            .iter()
+            .filter(|event| event["attemptIndex"] == self.index && event["stage"] == stage);
+        let data = events.next()?.get("data")?;
+        events.next().is_none().then_some(data)
+    }
 }
 
 /// 一个 Provider 的聚合用量

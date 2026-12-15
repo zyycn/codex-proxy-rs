@@ -367,18 +367,121 @@ async fn dashboard_summary_should_default_to_current_deployment_day() {
     );
 }
 
-#[tokio::test]
-async fn usage_detail_should_keep_attempt_snapshot_contract() {
+async fn request_detail(fixture: &crate::admin::AdminTestFixture) -> serde_json::Value {
+    use crate::admin::AdminTestState;
     use axum::{
         body::{Body, to_bytes},
         http::{Request, StatusCode, header},
     };
-    use chrono::Utc;
-    use gateway_admin::model::observability::{UsageAttempt, UsageDetail};
     use gateway_api::admin::observability;
     use tower::ServiceExt as _;
 
-    use crate::admin::{AdminTestFixture, AdminTestState};
+    let response = observability::router::<AdminTestState>()
+        .with_state(fixture.state())
+        .oneshot(
+            Request::builder()
+                .uri("/api/admin/usage/records/detail?id=req_detail")
+                .header(header::COOKIE, "cpr_session=valid-session")
+                .header("x-request-id", "req_usage_detail_snapshot")
+                .body(Body::empty())
+                .expect("usage detail request"),
+        )
+        .await
+        .expect("usage detail response");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .expect("usage detail body");
+    serde_json::from_slice(&body).expect("usage detail JSON")
+}
+
+#[tokio::test]
+async fn replay_detail_and_export_only_compare_attempts_from_one_registered_provider() {
+    use crate::admin::AdminTestFixture;
+    use gateway_admin::model::observability::{
+        ReplayAttempt, ReplayEvidence, ReplaySample, UsageDetail,
+    };
+
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    let sent_attempt = |provider: &str| {
+        ReplayAttempt::new(
+            gateway_core::routing::ProviderKind::new(provider).unwrap(),
+            1,
+            json!({"events":[{"attemptIndex":1,"stage":"test.evidence","data":"hidden-key"}]}),
+        )
+    };
+    let sample = |id: &str, outcome: &str, sent_attempt| ReplaySample {
+        id: id.to_owned(),
+        outcome: outcome.to_owned(),
+        account: Some("hidden-account".to_owned()),
+        input_tokens: Some(100),
+        cached_input_tokens: Some(0),
+        sent_attempt,
+    };
+    for (before, first, comparable) in [
+        ("openai", "openai", true),
+        ("openai", "xai", false),
+        ("unregistered", "unregistered", false),
+    ] {
+        let mut record = usage_record_with_account(
+            "req_detail",
+            "acct_snap_a",
+            "Snapshot Alpha",
+            "alpha@example.invalid",
+            "oauth",
+            chrono::Utc::now(),
+        );
+        record.outcome = gateway_admin::model::observability::RequestOutcome::Failed;
+        record.error_kind = Some("continuation_recovery_required".into());
+        record.continuation_unavailable_reason = Some("reused_connection_lost".into());
+        fixture.usage_detail.lock().unwrap().replace(UsageDetail {
+            replay: Some(ReplayEvidence {
+                comparison: Default::default(),
+                failure: sample("req_detail", "failed", None),
+                reason: record.continuation_unavailable_reason.clone(),
+                before: Some(sample(
+                    "req_before",
+                    "succeeded",
+                    Some(sent_attempt(before)),
+                )),
+                first: Some(sample(
+                    "req_recovery",
+                    "succeeded",
+                    Some(sent_attempt(first)),
+                )),
+                recovery: Some(sample("req_recovery", "succeeded", None)),
+                next: None,
+            }),
+            trace: None,
+            related_requests: Vec::new(),
+            request: record,
+            attempts: Vec::new(),
+        });
+        let value = request_detail(&fixture).await;
+        let replay = &value["data"]["replay"];
+        assert_eq!(replay["recovery"]["id"], "req_recovery");
+        assert_eq!(replay["first"]["uncachedInputTokens"], 100);
+        assert_eq!(replay["cacheKeyEqual"], json!(comparable.then_some(true)));
+        assert_eq!(
+            replay["history"],
+            json!(comparable.then_some("tool_result"))
+        );
+        assert!(replay["next"].is_null());
+        assert!(!value.to_string().contains("hidden-"));
+        let (status, _, file) =
+            super::export::export(&fixture, "?requestId=req_detail", true).await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert_eq!(&file["requests"][0]["evidence"]["detail"]["replay"], replay);
+        assert!(!file.to_string().contains("hidden-key"));
+    }
+}
+
+#[tokio::test]
+async fn usage_detail_should_keep_attempt_snapshot_contract() {
+    use crate::admin::AdminTestFixture;
+    use chrono::Utc;
+    use gateway_admin::model::observability::{UsageAttempt, UsageDetail};
 
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
@@ -415,6 +518,7 @@ async fn usage_detail_should_keep_attempt_snapshot_contract() {
         .lock()
         .expect("usage detail")
         .replace(UsageDetail {
+            replay: None,
             trace: None,
             related_requests: Vec::new(),
             request: record,
@@ -453,23 +557,7 @@ async fn usage_detail_should_keep_attempt_snapshot_contract() {
                 occurred_at: now,
             }],
         });
-    let response = observability::router::<AdminTestState>()
-        .with_state(fixture.state())
-        .oneshot(
-            Request::builder()
-                .uri("/api/admin/usage/records/detail?id=req_detail")
-                .header(header::COOKIE, "cpr_session=valid-session")
-                .header("x-request-id", "req_usage_detail_snapshot")
-                .body(Body::empty())
-                .expect("usage detail request"),
-        )
-        .await
-        .expect("usage detail response");
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = to_bytes(response.into_body(), 1024 * 1024)
-        .await
-        .expect("usage detail body");
-    let value: serde_json::Value = serde_json::from_slice(&body).expect("usage detail JSON");
+    let value = request_detail(&fixture).await;
     assert_eq!(value["data"]["errorOrigin"], "upstream");
     assert!(value["data"]["attempts"][0]["downstreamCommitted"].is_null());
     assert_eq!(value["data"]["errorKind"], "continuation_recovery_required");
@@ -580,6 +668,7 @@ async fn zero_attempt_failure_detail_omits_trace_and_keeps_missing_upstream_fact
         ]
     });
     fixture.usage_detail.lock().unwrap().replace(UsageDetail {
+        replay: None,
         request: record,
         attempts: Vec::new(),
         trace: Some(trace.clone()),

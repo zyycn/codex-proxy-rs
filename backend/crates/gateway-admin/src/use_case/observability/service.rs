@@ -14,7 +14,7 @@ use crate::model::observability::{
 };
 use crate::model::provider_credentials::ProviderQuotaRequest;
 use crate::ports::provider::ProviderAdminRegistry;
-use crate::ports::store::{AccountStore, ObservabilityStore, SettingsStore};
+use crate::ports::store::{AccountStore, AdminStoreResult, ObservabilityStore, SettingsStore};
 use crate::use_case::map_store_error;
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
@@ -108,6 +108,14 @@ impl DefaultObservabilityService {
             system,
             upstream_info,
         }
+    }
+
+    pub(super) async fn load_usage_detail(&self, id: &str) -> AdminStoreResult<UsageDetail> {
+        let mut detail = self.store.usage_record_detail(id).await?;
+        if let Some(replay) = &mut detail.replay {
+            replay.compare_sent_attempts(&self.providers);
+        }
+        Ok(detail)
     }
 
     async fn load_dashboard_summary(
@@ -261,8 +269,7 @@ impl ObservabilityService for DefaultObservabilityService {
             return Err(AdminError::invalid("用量记录 ID 不能为空"));
         }
         let mut detail = self
-            .store
-            .usage_record_detail(request_id)
+            .load_usage_detail(request_id)
             .await
             .map_err(|error| map_store_error(error, "usage record"))?;
         self.enrich_detail_billing(std::slice::from_mut(&mut detail.request));

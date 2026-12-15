@@ -32,7 +32,7 @@ use gateway_admin::model::accounts::AccountRecord;
 use gateway_admin::model::observability::{
     CalculatedBillingBreakdown, CurrencyCost, DashboardDesktopRelease, DashboardWireAttribute,
     DashboardWireProfile, DashboardWireTarget, DecimalAmount, DesktopReleaseStatus,
-    ProviderBillingInput,
+    ProviderBillingInput, ReplayAttempt, ReplayComparison,
 };
 use gateway_admin::model::provider_credentials::{
     AuthorizationMutationTarget, AuthorizationOwnerBinding, AuthorizationStarted,
@@ -152,6 +152,10 @@ impl OpenAiAdminProvider {
 
 #[async_trait]
 impl ProviderAdmin for OpenAiAdminProvider {
+    fn compare_replay(&self, before: &ReplayAttempt, first: &ReplayAttempt) -> ReplayComparison {
+        super::replay::compare(before, first)
+    }
+
     fn is_direct_account(&self, authentication_kind: &str) -> bool {
         crate::credential::is_direct_account_kind(authentication_kind)
     }

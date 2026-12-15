@@ -1797,6 +1797,23 @@ impl UnusedProvider {
 
 #[async_trait]
 impl ProviderAdmin for UnusedProvider {
+    fn compare_replay(
+        &self,
+        before: &gateway_admin::model::observability::ReplayAttempt,
+        first: &gateway_admin::model::observability::ReplayAttempt,
+    ) -> gateway_admin::model::observability::ReplayComparison {
+        use gateway_admin::model::observability::{ReplayComparison, ReplayHistory};
+        assert_eq!(before.provider_kind, self.kind);
+        assert_eq!(first.provider_kind, self.kind);
+        ReplayComparison {
+            cache_key_equal: Some(
+                before.unique_event("test.evidence").unwrap()
+                    == first.unique_event("test.evidence").unwrap(),
+            ),
+            history: Some(ReplayHistory::ToolResult),
+        }
+    }
+
     fn plan_type_display(&self, plan_type: &str) -> Option<String> {
         if self.kind.as_str() == "antigravity" {
             return None;

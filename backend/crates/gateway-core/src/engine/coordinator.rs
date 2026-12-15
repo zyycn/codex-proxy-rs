@@ -289,7 +289,8 @@ where
                     .position(|candidate| candidate.provider() == pin.provider())
                     .ok_or(EngineError::ContinuationPinMismatch)
             })?;
-        let trace = TraceContext::new(request_id.as_str());
+        let trace =
+            TraceContext::for_turn(request_id.as_str(), request.continuation.turn_hash.clone());
         trace.record(
             "request.routed",
             json!({

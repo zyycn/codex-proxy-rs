@@ -1184,6 +1184,7 @@ pub struct ProviderRequestObservation {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ContinuationRequestObservation {
     pub affinity_hash: Option<String>,
+    pub turn_hash: Option<String>,
     pub previous_response_id_hash: Option<String>,
     pub requested: bool,
 }

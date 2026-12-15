@@ -14,7 +14,8 @@ use gateway_core::{
 use heck::ToUpperCamelCase;
 
 use crate::model::observability::{
-    CalculatedBillingBreakdown, DashboardWireProfile, ProviderBillingInput,
+    CalculatedBillingBreakdown, DashboardWireProfile, ProviderBillingInput, ReplayAttempt,
+    ReplayComparison,
 };
 use crate::model::provider_credentials::{
     AuthorizationStarted, CompleteAuthorization, ConsumeProviderResetCredit,
@@ -389,6 +390,11 @@ pub trait ProviderAdmin: Send + Sync {
         _configuration: &gateway_core::account::OpaqueProviderData,
     ) -> Option<DashboardWireProfile> {
         self.dashboard_wire_profile()
+    }
+
+    /// 解释本平台已采集的出站证据，缺少比较能力时保留未知状态
+    fn compare_replay(&self, _before: &ReplayAttempt, _first: &ReplayAttempt) -> ReplayComparison {
+        ReplayComparison::default()
     }
 
     /// 使用 Provider-owned 价格规则恢复持久请求的逐项费用

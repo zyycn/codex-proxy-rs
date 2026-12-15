@@ -7352,6 +7352,7 @@ async fn missing_affinity_full_request_should_preserve_client_turn_state() {
     let outbound = evidence("provider.request.outbound");
     assert_eq!(before["input"], outbound["input"]);
     assert_eq!(before["input"]["omittedItems"], 8);
+    assert_eq!(outbound["input"]["itemKinds"][0], "message");
     for field in ["instructions", "tools"] {
         assert_eq!(before["fields"][field], outbound["fields"][field]);
     }

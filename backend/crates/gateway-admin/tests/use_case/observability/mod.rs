@@ -35,6 +35,7 @@ use gateway_admin::{
 };
 
 mod errors;
+mod replay;
 
 struct FixtureObservabilityStore {
     yesterday: Mutex<RequestMetrics>,

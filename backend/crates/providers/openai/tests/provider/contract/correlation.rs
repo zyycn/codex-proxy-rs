@@ -86,6 +86,26 @@ fn payload(websocket: bool, window_number: u64) -> ProtocolPayload {
     ]))
 }
 
+#[test]
+fn replay_turn_matches_across_transports_only_within_the_same_client_key() {
+    let provider = provider_with_base_url(
+        &Arc::new(MemoryAccountStore::default()),
+        "http://127.0.0.1:1".to_owned(),
+    );
+    let turn = |ws, client| {
+        let op = Operation::Generate(GenerateRequest::from_protocol_payload(payload(ws, 0)));
+        provider
+            .request_observation(&op, &ClientApiKeyId::new(client).unwrap())
+            .continuation
+            .turn_hash
+            .unwrap()
+    };
+    let source = turn(true, "key_a");
+    assert_eq!(source, turn(false, "key_a"));
+    assert_ne!(source, turn(true, "key_b"));
+    assert!(!source.contains("source-turn"));
+}
+
 #[tokio::test]
 async fn client_key_correlation_survives_account_switches_across_transports() {
     let stores = [

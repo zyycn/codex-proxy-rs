@@ -925,6 +925,7 @@ fn new_request_bytes(request: &NewModelRequest) -> usize {
         request.request_kind.as_deref(),
         request.subagent_kind.as_deref(),
         request.continuation.affinity_hash.as_deref(),
+        request.continuation.turn_hash.as_deref(),
         request.continuation.previous_response_id_hash.as_deref(),
     ]))
 }

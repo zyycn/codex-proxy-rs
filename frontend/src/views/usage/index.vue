@@ -10,13 +10,11 @@ import IconHintPopover from '@/components/IconHintPopover.vue'
 import ProviderFilter from '@/components/ProviderFilter.vue'
 import UsageRecordsTable from '@/components/usage-records-table/index.vue'
 import UsageRecordStatusFilter from '@/components/UsageRecordStatusFilter.vue'
-import UsageErrorDetailModal from './components/UsageErrorDetailModal.vue'
+import UsageDetailModal from './components/UsageDetailModal.vue'
 import UsageFilters from './components/UsageFilters.vue'
 import UsageInsightsGrid from './components/UsageInsightsGrid.vue'
-import UsageRecordDetailModal from './components/UsageRecordDetailModal.vue'
 import UsageSummaryCards from './components/UsageSummaryCards.vue'
 import { useUsageRecordColumns } from './composables/useUsageRecordColumns'
-import { useUsageRecordDetail } from './composables/useUsageRecordDetail'
 import { useUsageRecordsTable } from './composables/useUsageRecordsTable'
 import { useUsageTimeRange } from './composables/useUsageTimeRange'
 import { isErrorUsageRecord } from './utils/detail'
@@ -84,10 +82,7 @@ const {
   errorOrigin,
 })
 
-const { showDetailModal, selectedUsageRecord, detailIsError, detailLoading, detailError, handleViewDetail, reloadDetail, cancelDetail } = useUsageRecordDetail()
-const detailComponent = computed(() => detailIsError.value
-  ? UsageErrorDetailModal
-  : UsageRecordDetailModal)
+const detailModal = useTemplateRef('detailModal')
 
 watch(timeRange, () => {
   refreshTimeRangeEnd()
@@ -192,7 +187,7 @@ watch(timeRange, () => {
                       <ZIconButton
                         size="small"
                         :aria-label="label"
-                        @click="handleViewDetail(row)"
+                        @click="detailModal?.open(row)"
                       >
                         <Eye class="size-3.5" />
                       </ZIconButton>
@@ -212,6 +207,6 @@ watch(timeRange, () => {
       </template>
     </ZCard>
 
-    <component :is="detailComponent" v-model="showDetailModal" :record="selectedUsageRecord" :loading="detailLoading" :error="detailError" @retry="reloadDetail" @close="cancelDetail" />
+    <UsageDetailModal ref="detailModal" />
   </div>
 </template>

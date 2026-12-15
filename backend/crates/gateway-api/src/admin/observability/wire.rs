@@ -298,10 +298,37 @@ pub struct UsageAttemptView {
     pub completed_at: Option<DateTime<Utc>>,
 }
 
+/// 仅投影比较结果，禁止将出站指纹和会话关联键传给普通详情
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplayView {
+    pub failure: ReplaySampleView,
+    pub reason: Option<String>,
+    pub recovery: Option<ReplaySampleView>,
+    pub verified: bool,
+    pub before: Option<ReplaySampleView>,
+    pub first: Option<ReplaySampleView>,
+    pub next: Option<ReplaySampleView>,
+    pub account_changed: Option<bool>,
+    pub cache_key_equal: Option<bool>,
+    pub history: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplaySampleView {
+    pub id: String,
+    pub logical_outcome: String,
+    pub input_tokens: Option<u64>,
+    pub cached_input_tokens: Option<u64>,
+    pub uncached_input_tokens: Option<u64>,
+}
+
 /// 逻辑请求详情与其尝试列表
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageRecordDetailView {
+    pub replay: Option<ReplayView>,
     #[serde(flatten)]
     pub request: UsageRecordView,
     pub attempts: Vec<UsageAttemptView>,

@@ -2,6 +2,7 @@
 
 mod peer_info;
 mod provider;
+mod replay;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;

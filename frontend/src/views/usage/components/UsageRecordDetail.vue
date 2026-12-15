@@ -2,7 +2,7 @@
 import type { EChartsOption } from 'echarts'
 
 import type { UsageAttempt, UsageRecordDetail } from '@/api'
-import { defineTableColumns, ZButton, ZDialog, ZTable } from '@codex-proxy/ui'
+import { defineTableColumns, ZTable } from '@codex-proxy/ui'
 
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -23,52 +23,30 @@ import UsageAccountCell from '@/components/usage-records-table/UsageAccountCell.
 import { useChartPalette } from '@/composables/useChartPalette'
 
 import { formatDuration, formatInteger } from '@/utils/format'
-import { attemptOutcomeClass, attemptOutcomeText, displayValue, fieldLabelClass, fieldValueBaseClass, visibleRequestText, visibleResponseText } from '../utils/detail'
-import DiagnosticsDownloadButton from './DiagnosticsDownloadButton.vue'
+import { attemptOutcomeClass, attemptOutcomeText, displayValue, fieldLabelClass, fieldValueBaseClass } from '../utils/detail'
 import UsageDetailCodePanel from './UsageDetailCodePanel.vue'
 import UsageDetailFieldGrid from './UsageDetailFieldGrid.vue'
-import UsageDetailState from './UsageDetailState.vue'
 import UsageStatusCodeBadge from './UsageStatusCodeBadge.vue'
 
-const props = defineProps<{
-  record: UsageRecordDetail | null
-  loading?: boolean
-  error?: string
-}>()
-
-const emit = defineEmits<{ retry: [], close: [] }>()
+const props = defineProps<{ record: UsageRecordDetail }>()
 
 const { t } = useI18n({ useScope: 'global' })
 
-const open = defineModel<boolean>({ default: false })
-
 const { palette } = useChartPalette()
 
-const requestText = computed(() => props.record
-  ? visibleRequestText(props.record)
-  : '')
-const responseText = computed(() => props.record
-  ? visibleResponseText(props.record)
-  : '')
-const modelDisplay = computed(() => props.record
-  ? usageModelDisplay(props.record)
-  : { primary: '—', secondary: '' })
-const tokenDetails = computed(() => props.record?.tokenDetails ?? null)
-const billing = computed(() => props.record ? props.record.billing : null)
-const latencyDetails = computed(() => props.record
-  ? usageLatencyDetails(props.record)
-  : null)
+const modelDisplay = computed(() => usageModelDisplay(props.record))
+const tokenDetails = computed(() => props.record.tokenDetails)
+const billing = computed(() => props.record.billing)
+const latencyDetails = computed(() => usageLatencyDetails(props.record))
 
 const panelClass = 'min-w-0 rounded-z-card bg-z-fill-quaternary px-4 py-3.5'
 const panelTitleClass = 'm-0 text-z-sm leading-none font-heavy text-z-text-secondary'
 
-const accountDisplay = computed(() => props.record
-  ? usageAccountText(props.record)
-  : '—')
+const accountDisplay = computed(() => usageAccountText(props.record))
 const finalAttemptIndex = computed(() => {
-  const attempts = props.record?.attempts ?? []
+  const attempts = props.record.attempts
   const last = attempts[attempts.length - 1]
-  return last?.attemptIndex ?? props.record?.attemptCount
+  return last?.attemptIndex ?? props.record.attemptCount
 })
 const requestItems = computed(() => [
   {
@@ -80,38 +58,38 @@ const requestItems = computed(() => [
   },
   {
     label: t('usage.request.statusCode'),
-    value: props.record?.statusCode,
+    value: props.record.statusCode,
     mono: true,
   },
   {
     label: t('usage.request.message'),
-    value: props.record?.message,
+    value: props.record.message,
   },
   {
     label: t('usage.fields.time'),
-    value: props.record?.createdAtDisplay,
+    value: props.record.createdAtDisplay,
     mono: true,
   },
   {
     label: t('usage.fields.endpoint'),
-    value: props.record?.route,
+    value: props.record.route,
     mono: true,
   },
 ])
 const overviewItems = computed(() => [
   {
     label: t('usage.error.clientTransfer'),
-    value: usageTransportType(props.record?.clientTransport),
+    value: usageTransportType(props.record.clientTransport),
     mono: true,
   },
   {
     label: t('usage.error.upstreamTransport'),
-    value: usageTransportType(props.record?.upstreamTransport),
+    value: usageTransportType(props.record.upstreamTransport),
     mono: true,
   },
   {
     label: t('usage.latency.totalLatency'),
-    value: props.record?.latencyMsDisplay,
+    value: props.record.latencyMsDisplay,
     mono: true,
   },
   {
@@ -134,14 +112,12 @@ const overviewItems = computed(() => [
 const modelRouteItems = computed(() => [
   {
     label: t('usage.fields.endpoint'),
-    value: props.record?.route,
+    value: props.record.route,
     mono: true,
   },
   {
     label: t('usage.fields.reasoningEffort'),
-    value: props.record
-      ? usageReasoningEffort(props.record)
-      : '—',
+    value: usageReasoningEffort(props.record),
   },
   {
     label: t('usage.error.requestModel'),
@@ -150,12 +126,12 @@ const modelRouteItems = computed(() => [
   },
   {
     label: t('usage.error.upstreamModel'),
-    value: modelDisplay.value.secondary || props.record?.upstreamModel,
+    value: modelDisplay.value.secondary || props.record.upstreamModel,
     mono: true,
   },
   {
     label: t('usage.request.storageModel'),
-    value: props.record?.model,
+    value: props.record.model,
     mono: true,
   },
 ])
@@ -163,23 +139,21 @@ const modelRouteItems = computed(() => [
 const clientUpstreamItems = computed(() => [
   {
     label: t('usage.request.clientIp'),
-    value: props.record
-      ? usageClientIp(props.record)
-      : '—',
+    value: usageClientIp(props.record),
     mono: true,
   },
-  ...(props.record?.serviceTier
+  ...(props.record.serviceTier
     ? [
         {
           label: t('usage.billing.serviceLevel'),
-          value: props.record?.serviceTier,
+          value: props.record.serviceTier,
           mono: true,
         },
       ]
     : []),
   {
     label: t('usage.request.eventType'),
-    value: props.record?.kind,
+    value: props.record.kind,
     mono: true,
   },
   {
@@ -188,9 +162,7 @@ const clientUpstreamItems = computed(() => [
   },
   {
     label: 'User-Agent',
-    value: props.record
-      ? usageUserAgent(props.record)
-      : '',
+    value: usageUserAgent(props.record),
     mono: true,
     fullWidth: true,
   },
@@ -199,22 +171,22 @@ const clientUpstreamItems = computed(() => [
 const identifierItems = computed(() => [
   {
     label: t('usage.error.requestId'),
-    value: props.record?.requestId,
+    value: props.record.requestId,
     mono: true,
     wrap: true,
     fullWidth: true,
   },
   {
     label: t('usage.error.responseId'),
-    value: props.record?.responseId,
+    value: props.record.responseId,
     mono: true,
     wrap: true,
   },
-  ...(props.record?.upstreamRequestId
+  ...(props.record.upstreamRequestId
     ? [
         {
           label: t('usage.error.upstreamRequestId'),
-          value: props.record?.upstreamRequestId,
+          value: props.record.upstreamRequestId,
           mono: true,
           wrap: true,
         },
@@ -222,13 +194,13 @@ const identifierItems = computed(() => [
     : []),
   {
     label: t('usage.request.accountId'),
-    value: props.record?.accountId,
+    value: props.record.accountId,
     mono: true,
     wrap: true,
   },
   {
     label: t('usage.error.clientKeyId'),
-    value: props.record?.clientApiKeyId,
+    value: props.record.clientApiKeyId,
     mono: true,
     wrap: true,
   },
@@ -297,7 +269,7 @@ const attemptColumns = computed(() => (defineTableColumns<AttemptRow>([
 ])))
 
 const attemptRows = computed<AttemptRow[]>(() =>
-  (props.record?.attempts ?? []).map(attempt => ({
+  props.record.attempts.map(attempt => ({
     id: attempt.id,
     attemptIndex: attempt.attemptIndex,
     outcome: usageDisplayOutcome(attempt.outcome, attempt.providerErrorCode, attempt.failureClass),
@@ -316,9 +288,7 @@ const billingItems = computed(() => {
     return [
       {
         label: t('usage.billing.totalCost'),
-        value: props.record
-          ? usageBillingText(props.record)
-          : '—',
+        value: usageBillingText(props.record),
         mono: true,
       },
     ]
@@ -560,171 +530,140 @@ const tokenDonutOption = computed<EChartsOption>(() => {
 </script>
 
 <template>
-  <ZDialog
-    v-model="open"
-    destroy-on-close
-    :title="t('usage.request.usageRecordDetails')"
-    :description="t('usage.request.description')"
-    type="info"
-    width="64rem"
-    @close="emit('close')"
-  >
-    <UsageDetailState v-if="loading || error" :loading="!!loading" :error="error" @retry="emit('retry')" />
-    <div v-else-if="record" class="grid min-w-0 gap-3">
-      <section class="grid min-w-0 gap-3 lg:grid-cols-2">
-        <section :class="panelClass">
-          <h3 :class="panelTitleClass">
-            {{ t('usage.request.requestInformation') }}
-          </h3>
-          <UsageDetailFieldGrid :items="requestItems" />
-        </section>
-        <section :class="panelClass">
-          <h3 :class="panelTitleClass">
-            {{ t('usage.request.transportAndUsage') }}
-          </h3>
-          <UsageDetailFieldGrid :items="overviewItems" />
-        </section>
+  <div class="grid min-w-0 gap-3">
+    <section class="grid min-w-0 gap-3 lg:grid-cols-2">
+      <section :class="panelClass">
+        <h3 :class="panelTitleClass">
+          {{ t('usage.request.requestInformation') }}
+        </h3>
+        <UsageDetailFieldGrid :items="requestItems" />
       </section>
+      <section :class="panelClass">
+        <h3 :class="panelTitleClass">
+          {{ t('usage.request.transportAndUsage') }}
+        </h3>
+        <UsageDetailFieldGrid :items="overviewItems" />
+      </section>
+    </section>
 
-      <section class="grid min-w-0 gap-3 lg:grid-cols-2">
-        <section :class="panelClass">
-          <h3 :class="panelTitleClass">
-            {{ t('usage.request.modelsAndRouting') }}
-          </h3>
-          <UsageDetailFieldGrid :items="modelRouteItems" />
-        </section>
-
-        <section :class="panelClass">
-          <h3 :class="panelTitleClass">
-            {{ t('usage.request.clientAndUpstream') }}
-          </h3>
-          <UsageDetailFieldGrid :items="clientUpstreamItems" />
-        </section>
+    <section class="grid min-w-0 gap-3 lg:grid-cols-2">
+      <section :class="panelClass">
+        <h3 :class="panelTitleClass">
+          {{ t('usage.request.modelsAndRouting') }}
+        </h3>
+        <UsageDetailFieldGrid :items="modelRouteItems" />
       </section>
 
       <section :class="panelClass">
         <h3 :class="panelTitleClass">
-          {{ t('usage.request.requestId') }}
+          {{ t('usage.request.clientAndUpstream') }}
         </h3>
-        <UsageDetailFieldGrid :items="identifierItems" />
+        <UsageDetailFieldGrid :items="clientUpstreamItems" />
       </section>
+    </section>
 
-      <section class="grid min-w-0 gap-3 lg:grid-cols-2">
-        <section class="flex min-h-0 flex-col" :class="panelClass">
-          <div class="flex items-center justify-between gap-2">
-            <h3 :class="panelTitleClass">
-              {{ t('common.units.tokens') }}
-            </h3>
-            <span v-if="!tokenChartComplete" class="text-z-xs text-z-text-tertiary">{{ t('usage.request.incompleteDetails') }}</span>
-          </div>
-          <div
-            class="mt-3 grid min-h-38 min-w-0 flex-1 grid-cols-1 content-center items-center gap-3 sm:grid-cols-[150px_minmax(0,1fr)]"
-          >
-            <div class="relative mx-auto w-38 sm:mx-0">
-              <BaseChart :option="tokenDonutOption" :height="152" />
-              <div class="pointer-events-none absolute inset-0 flex items-center justify-center">
-                <div class="grid text-center">
-                  <span class="text-z-xs leading-none font-bold text-z-text-quaternary">
-                    {{ t('usage.request.total') }}
-                  </span>
-                  <strong
-                    class="mt-1 font-mono text-[16px] leading-none font-extrabold tabular-nums text-z-text"
-                  >
-                    {{ tokenDetails?.totalTokensDisplay ?? '—' }}
-                  </strong>
-                </div>
+    <section :class="panelClass">
+      <h3 :class="panelTitleClass">
+        {{ t('usage.request.requestId') }}
+      </h3>
+      <UsageDetailFieldGrid :items="identifierItems" />
+    </section>
+
+    <section class="grid min-w-0 gap-3 lg:grid-cols-2">
+      <section class="flex min-h-0 flex-col" :class="panelClass">
+        <div class="flex items-center justify-between gap-2">
+          <h3 :class="panelTitleClass">
+            {{ t('common.units.tokens') }}
+          </h3>
+          <span v-if="!tokenChartComplete" class="text-z-xs text-z-text-tertiary">{{ t('usage.request.incompleteDetails') }}</span>
+        </div>
+        <div
+          class="mt-3 grid min-h-38 min-w-0 flex-1 grid-cols-1 content-center items-center gap-3 sm:grid-cols-[150px_minmax(0,1fr)]"
+        >
+          <div class="relative mx-auto w-38 sm:mx-0">
+            <BaseChart :option="tokenDonutOption" :height="152" />
+            <div class="pointer-events-none absolute inset-0 flex items-center justify-center">
+              <div class="grid text-center">
+                <span class="text-z-xs leading-none font-bold text-z-text-quaternary">
+                  {{ t('usage.request.total') }}
+                </span>
+                <strong
+                  class="mt-1 font-mono text-[16px] leading-none font-extrabold tabular-nums text-z-text"
+                >
+                  {{ tokenDetails?.totalTokensDisplay ?? '—' }}
+                </strong>
               </div>
             </div>
-
-            <dl class="grid min-w-0 grid-cols-2 gap-x-4 gap-y-3">
-              <div v-for="item in tokenDetailItems" :key="item.label" class="min-w-0">
-                <dt class="flex min-w-0 items-center gap-1.5" :class="fieldLabelClass">
-                  <i
-                    v-if="item.color"
-                    class="size-1.75 shrink-0 rounded-full"
-                    :style="{ backgroundColor: item.color }"
-                  />
-                  <span class="truncate">{{ item.label }}</span>
-                </dt>
-                <dd
-                  class="font-mono tabular-nums" :class="[fieldValueBaseClass]"
-                >
-                  {{ displayValue(item.display) }}
-                </dd>
-              </div>
-            </dl>
           </div>
-        </section>
 
-        <section :class="panelClass">
-          <h3 :class="panelTitleClass">
-            {{ t('usage.fields.cost') }}
-          </h3>
-          <UsageDetailFieldGrid :items="billingItems" />
-        </section>
+          <dl class="grid min-w-0 grid-cols-2 gap-x-4 gap-y-3">
+            <div v-for="item in tokenDetailItems" :key="item.label" class="min-w-0">
+              <dt class="flex min-w-0 items-center gap-1.5" :class="fieldLabelClass">
+                <i
+                  v-if="item.color"
+                  class="size-1.75 shrink-0 rounded-full"
+                  :style="{ backgroundColor: item.color }"
+                />
+                <span class="truncate">{{ item.label }}</span>
+              </dt>
+              <dd
+                class="font-mono tabular-nums" :class="[fieldValueBaseClass]"
+              >
+                {{ displayValue(item.display) }}
+              </dd>
+            </div>
+          </dl>
+        </div>
       </section>
 
-      <section v-if="attemptRows.length" :class="panelClass">
+      <section :class="panelClass">
         <h3 :class="panelTitleClass">
-          {{ t('usage.error.attempts') }}
+          {{ t('usage.fields.cost') }}
         </h3>
-        <ZTable
-          class="attempt-table mt-2.5 h-auto! min-w-0 font-mono tabular-nums"
-          :columns="attemptColumns"
-          :data="attemptRows"
-          size="small"
-          row-key="id"
-        >
-          <template #outcome="{ row }">
-            <span :class="attemptOutcomeClass(row.outcome)">
-              {{ attemptOutcomeText(row.outcome) }}
-            </span>
-          </template>
-          <template #statusCode="{ row }">
-            <UsageStatusCodeBadge
-              :status-code="typeof row.statusCode === 'number' ? row.statusCode : null"
-            />
-          </template>
-          <template #account="{ row }">
-            <UsageAccountCell :record="row.account" />
-          </template>
-          <template #latencyMs="{ row }">
-            <span class="font-mono font-bold tabular-nums text-z-text">
-              {{ formatDuration(row.latencyMs) }}
-            </span>
-          </template>
-        </ZTable>
+        <UsageDetailFieldGrid :items="billingItems" />
       </section>
+    </section>
 
-      <section
-        v-if="requestText || responseText"
-        class="grid min-h-0 grid-cols-1 gap-3 lg:grid-cols-2"
+    <section v-if="attemptRows.length" :class="panelClass">
+      <h3 :class="panelTitleClass">
+        {{ t('usage.error.attempts') }}
+      </h3>
+      <ZTable
+        class="attempt-table mt-2.5 h-auto! min-w-0 font-mono tabular-nums"
+        :columns="attemptColumns"
+        :data="attemptRows"
+        size="small"
+        row-key="id"
       >
-        <div v-if="requestText" class="min-h-0" :class="[panelClass]">
-          <UsageDetailCodePanel :title="t('usage.request.requestContent')" max-height="180px" :content="requestText" />
-        </div>
+        <template #outcome="{ row }">
+          <span :class="attemptOutcomeClass(row.outcome)">
+            {{ attemptOutcomeText(row.outcome) }}
+          </span>
+        </template>
+        <template #statusCode="{ row }">
+          <UsageStatusCodeBadge
+            :status-code="typeof row.statusCode === 'number' ? row.statusCode : null"
+          />
+        </template>
+        <template #account="{ row }">
+          <UsageAccountCell :record="row.account" />
+        </template>
+        <template #latencyMs="{ row }">
+          <span class="font-mono font-bold tabular-nums text-z-text">
+            {{ formatDuration(row.latencyMs) }}
+          </span>
+        </template>
+      </ZTable>
+    </section>
 
-        <div v-if="responseText" class="min-h-0" :class="[panelClass]">
-          <UsageDetailCodePanel :title="t('usage.error.responseContent')" max-height="180px" :content="responseText" />
-        </div>
-      </section>
-
-      <section v-if="record.metadata" class="min-h-0" :class="[panelClass]">
-        <UsageDetailCodePanel
-          :title="t('usage.error.metadata')"
-          max-height="min(32dvh, 340px)"
-          :content="JSON.stringify(record.metadata, null, 2)"
-        />
-      </section>
-    </div>
-
-    <template #footer>
-      <DiagnosticsDownloadButton :request-id="record?.requestId" :active="open && !loading" />
-      <ZButton type="primary" @click="open = false">
-        {{ t('common.actions.close') }}
-      </ZButton>
-    </template>
-  </ZDialog>
+    <section v-if="record.metadata" class="min-h-0" :class="[panelClass]">
+      <UsageDetailCodePanel
+        :title="t('usage.error.metadata')"
+        max-height="min(32dvh, 340px)"
+        :content="JSON.stringify(record.metadata, null, 2)"
+      />
+    </section>
+  </div>
 </template>
 
 <style scoped>

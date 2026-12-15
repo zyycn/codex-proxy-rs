@@ -64,8 +64,7 @@ use crate::credential::{
     SelectCodexCredential, SelectCodexProviderEndpointCredential, derive_cache_preference,
     derive_codex_cyber_policy_session_key, derive_codex_endpoint_session_affinity,
     derive_codex_session_affinity, derive_codex_transport_key,
-    derive_endpoint_affinity_with_headers, derive_live_session_affinity,
-    derive_previous_response_id_hash, derive_turn_alias,
+    derive_endpoint_affinity_with_headers, derive_live_session_affinity, derive_turn_alias,
 };
 use crate::profile::{APPCAST_POLL_INTERVAL, CodexDesktopReleaseService, CodexWireProfileState};
 use crate::request_identity::{account_session_with_headers, turn_id_with_headers};
@@ -646,8 +645,17 @@ impl Provider for CodexProvider {
         let continuation = ContinuationRequestObservation {
             affinity_hash: derive_codex_session_affinity(&encoded, client_api_key_id)
                 .map(|affinity| affinity.persistence_hash().to_owned()),
+            turn_hash: gateway_protocol::openai::codex_turn_id(
+                request.protocol_payload().body(),
+                request.protocol_payload().context(),
+            )
+            .and_then(|turn| derive_turn_alias(&turn, client_api_key_id))
+            .map(|key| key.expose_to_store().to_owned()),
             previous_response_id_hash: previous_response_id.map(|response_id| {
-                derive_previous_response_id_hash(response_id, client_api_key_id)
+                gateway_core::diagnostics::response_id_hash(
+                    response_id.as_bytes(),
+                    client_api_key_id.as_str(),
+                )
             }),
             requested: previous_response_id.is_some(),
         };

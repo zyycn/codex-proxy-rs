@@ -107,6 +107,7 @@ impl NewModelRequest {
 fn validate_continuation(value: &ContinuationRequestObservation) -> StoreResult<()> {
     for hash in [
         value.affinity_hash.as_deref(),
+        value.turn_hash.as_deref(),
         value.previous_response_id_hash.as_deref(),
     ]
     .into_iter()
@@ -617,7 +618,7 @@ impl ModelRequestRepository for PgExecutionStore {
                        continuation_requested, provider_kind, outcome, started_at, completed_at,
                        started_at - make_interval(secs => $32) as recovery_since
            ), continuation_target as (
-             select prior.id
+             select min(prior.id) as id
              from model_requests prior
              cross join finalized current
              where not current.continuation_requested
@@ -626,12 +627,13 @@ impl ModelRequestRepository for PgExecutionStore {
                and prior.client_api_key_ref = current.client_api_key_ref
                and prior.continuation_affinity_hash = current.continuation_affinity_hash
                and prior.continuation_requested
+               and (prior.diagnostic_trace_json ->> 'turnHash')
+                    is not distinct from ($29::jsonb ->> 'turnHash')
                and prior.outcome in ('failed', 'incomplete')
                and prior.error_kind = 'continuation_recovery_required'
                and prior.recovered_at is null
                and prior.completed_at between current.recovery_since and current.started_at
-             order by prior.completed_at desc, prior.id desc
-             limit 1
+             having count(*) = 1
            ), recovery_target as (
              select id from continuation_target
              union all

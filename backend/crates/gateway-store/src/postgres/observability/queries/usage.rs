@@ -650,7 +650,9 @@ pub(crate) async fn usage_record_detail(
          where current.id = $1 order by related.started_at limit 20"
     ).bind(request_id).fetch_all(&mut *connection).await
         .map_err(|source| postgres_unavailable("load related recovery requests", source))?;
+    let replay = super::replay::replay_evidence(connection, &request, &related_requests).await?;
     Ok(UsageRecordDetail {
+        replay,
         request,
         attempts,
         trace,

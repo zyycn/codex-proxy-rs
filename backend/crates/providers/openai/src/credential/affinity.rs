@@ -120,20 +120,6 @@ impl CodexSessionAffinity {
     }
 }
 
-/// 将原始 response ID 投影为客户端作用域的不可逆关联值
-#[must_use]
-pub(crate) fn derive_previous_response_id_hash(
-    previous_response_id: &str,
-    client_api_key_id: &ClientApiKeyId,
-) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(b"codex-previous-response-observation-v1\0");
-    hasher.update(client_api_key_id.as_str().as_bytes());
-    hasher.update(b"\0");
-    hasher.update(previous_response_id.as_bytes());
-    hex::encode(hasher.finalize())
-}
-
 pub(crate) fn derive_codex_session_affinity(
     request: &CodexResponsesRequest,
     client_api_key_id: &ClientApiKeyId,

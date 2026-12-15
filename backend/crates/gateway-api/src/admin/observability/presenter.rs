@@ -550,11 +550,40 @@ pub(crate) fn usage_attempt_view(attempt: domain::UsageAttempt) -> UsageAttemptV
     }
 }
 
+fn replay_sample(sample: domain::ReplaySample) -> ReplaySampleView {
+    ReplaySampleView {
+        uncached_input_tokens: sample.uncached_input_tokens(),
+        id: sample.id,
+        logical_outcome: sample.outcome,
+        input_tokens: sample.input_tokens,
+        cached_input_tokens: sample.cached_input_tokens,
+    }
+}
+
 pub(crate) fn usage_detail_view(
     detail: domain::UsageDetail,
     time: crate::time::TimePresenter,
 ) -> UsageRecordDetailView {
     UsageRecordDetailView {
+        replay: detail.replay.map(|evidence| ReplayView {
+            account_changed: evidence.account_changed(),
+            cache_key_equal: evidence.comparison.cache_key_equal,
+            history: evidence.comparison.history.map(|history| match history {
+                domain::ReplayHistory::Equal => "equal",
+                domain::ReplayHistory::Instructions => "instructions",
+                domain::ReplayHistory::Tools => "tools",
+                domain::ReplayHistory::Message => "message",
+                domain::ReplayHistory::ToolResult => "tool_result",
+                domain::ReplayHistory::Input => "input",
+            }),
+            verified: evidence.first.is_some(),
+            failure: replay_sample(evidence.failure),
+            reason: evidence.reason,
+            recovery: evidence.recovery.map(replay_sample),
+            before: evidence.before.map(replay_sample),
+            first: evidence.first.map(replay_sample),
+            next: evidence.next.map(replay_sample),
+        }),
         request: usage_record_view(detail.request, time),
         attempts: detail
             .attempts
