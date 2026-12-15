@@ -16,7 +16,7 @@
     "build:source": "vue-tsc -p tsconfig.source.json --noEmit && vite build --mode source"
   },
   "dependencies": {
-    "@codex-proxy/ui": "github:zyycn/codex-proxy-ui#e010644435ad9b15f700f72b333e20a727667e11",
+    "@codex-proxy/ui": "github:zyycn/codex-proxy-ui#8cf0e8de808bce961ec6afa655cf3f66962b4997",
     "@fontsource-variable/inter": "^5.3.2",
     "@fontsource-variable/jetbrains-mono": "^5.3.1",
     "@lobehub/icons-vue": "1.3.0",
