@@ -7,6 +7,7 @@ import { CircleHelp, Download, Play, RefreshCw, Trash2 } from '@lucide/vue'
 
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { actionColumn } from '@/utils/table'
 
 import BackupStatusBadge from './BackupStatusBadge.vue'
 
@@ -76,11 +77,7 @@ const columns = computed(() => (defineTableColumns<BackupRecord>([
     label: t('settings.backup.startTime'),
     kind: 'datetime',
   },
-  {
-    key: 'actions',
-    label: t('common.fields.actions'),
-    kind: 'actions',
-  },
+  actionColumn(2),
 ])))
 
 function triggerLabel(value: string): string {
@@ -225,8 +222,9 @@ function canDelete(record: BackupRecord): boolean {
         </template>
 
         <template #actions="{ row }">
-          <div class="flex items-center justify-start gap-1">
+          <div class="table-actions">
             <ZIconButton
+              size="small"
               :disabled="!canDownload(row)"
               :loading="Boolean(downloadStates[row.id])"
               :aria-label="t('settings.backup.downloadBackup')"
@@ -235,6 +233,7 @@ function canDelete(record: BackupRecord): boolean {
               <Download class="size-4" />
             </ZIconButton>
             <ZIconButton
+              size="small"
               :disabled="!canDelete(row)"
               :aria-label="t('settings.backup.deleteBackup')"
               @click="emit('requestDelete', row)"

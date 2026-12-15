@@ -81,7 +81,7 @@ const avatarToneClass = computed(() => {
 <template>
   <div class="flex min-w-0 items-center gap-3 @max-md/table:gap-1.5">
     <div
-      class="relative inline-flex shrink-0 items-center justify-center rounded-lg font-extrabold @max-md/table:size-6"
+      class="relative inline-flex shrink-0 items-center justify-center rounded-lg font-extrabold"
       :class="[avatarSizeClass, avatarToneClass]"
     >
       {{ initial }}

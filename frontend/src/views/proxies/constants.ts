@@ -2,6 +2,7 @@ import type { OutboundProxyRecord } from '@/api'
 import { defineTableColumns } from '@codex-proxy/ui'
 import { computed } from 'vue'
 import { t } from '@/i18n'
+import { actionColumn } from '@/utils/table'
 
 export const proxyColumns = computed(() => (defineTableColumns<OutboundProxyRecord>([
   { key: 'selection', kind: 'selection' },
@@ -52,11 +53,5 @@ export const proxyColumns = computed(() => (defineTableColumns<OutboundProxyReco
     kind: 'datetime',
     fixedWidth: true,
   },
-  {
-    key: 'actions',
-    label: t('common.fields.actions'),
-    kind: 'actions',
-    size: 'lg',
-    fixedWidth: true,
-  },
+  actionColumn(3),
 ])))

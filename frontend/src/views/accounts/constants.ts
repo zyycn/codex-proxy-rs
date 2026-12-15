@@ -4,6 +4,7 @@ import { computed } from 'vue'
 import { quotaLimitLabel } from '@/components/account-usage-window/presenter'
 import { t } from '@/i18n'
 import { formatProviderLabel } from '@/providers/catalog'
+import { actionColumn } from '@/utils/table'
 
 export interface AccountQuotaWindowEntry {
   key: string
@@ -91,10 +92,7 @@ export const accountColumns = computed(() => (defineTableColumns<Account>([
     emptyText: '',
   },
   {
-    key: 'actions',
-    label: t('common.fields.actions'),
-    kind: 'actions',
-    size: 'lg',
+    ...actionColumn(3),
     hideable: false,
   },
 ])))

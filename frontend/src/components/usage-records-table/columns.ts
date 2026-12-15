@@ -4,6 +4,7 @@ import { defineTableColumns } from '@codex-proxy/ui'
 import { computed } from 'vue'
 import { t } from '@/i18n'
 import { formatProviderLabel } from '@/providers/catalog'
+import { actionColumn } from '@/utils/table'
 
 export const usageDataColumns = computed(() => ([
   {
@@ -108,10 +109,7 @@ export const usageRecordColumns = computed(() => (defineTableColumns<UsageListRe
   },
   ...usageDataColumns.value,
   {
-    key: 'actions',
-    label: t('common.fields.actions'),
-    kind: 'actions',
-    size: 'sm',
+    ...actionColumn(1),
     hideable: false,
   },
 ])))

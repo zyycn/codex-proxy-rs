@@ -3,6 +3,7 @@ import { defineTableColumns } from '@codex-proxy/ui'
 import { computed } from 'vue'
 
 import { t } from '@/i18n'
+import { actionColumn } from '@/utils/table'
 
 export const apiKeyColumns = computed(() => (defineTableColumns<ApiKey>([
   { key: 'selection', kind: 'selection' },
@@ -57,10 +58,5 @@ export const apiKeyColumns = computed(() => (defineTableColumns<ApiKey>([
     sortable: true,
     emptyText: '',
   },
-  {
-    key: 'actions',
-    label: t('common.fields.actions'),
-    kind: 'actions',
-    size: 'lg',
-  },
+  actionColumn(3),
 ])))

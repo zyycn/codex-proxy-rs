@@ -6,6 +6,7 @@ import { clamp, partition } from 'es-toolkit'
 import { computed } from 'vue'
 import { usageRecordColumns } from '@/components/usage-records-table/columns'
 import { t } from '@/i18n'
+import { actionColumnWidth } from '@/utils/table'
 
 type ColumnLayout = Record<string, Pick<TableColumn, 'width' | 'fixedWidth' | 'hideable'>>
 
@@ -16,12 +17,11 @@ const requestLayout: ColumnLayout = {
   reasoningEffort: { fixedWidth: true },
 }
 
-const errorActionWidth = 72
+const errorActionWidth = actionColumnWidth(1)
 const maxErrorWidth = 370
 const errorLayout: ColumnLayout = {
   ...requestLayout,
   transport: { width: 112 },
-  actions: { width: errorActionWidth },
 }
 
 function columnsWithLayout(layout: ColumnLayout) {

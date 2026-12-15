@@ -183,7 +183,7 @@ watch(timeRange, () => {
               :empty-text="t('usage.page.noRequestsMatchTheseFilters')"
             >
               <template #actions="{ row }">
-                <div class="flex items-center justify-start">
+                <div class="table-actions">
                   <IconHintPopover :label="isErrorUsageRecord(row) ? t('usage.page.viewErrorDetails') : t('usage.page.viewUsageRecordDetails')">
                     <template #reference="{ label }">
                       <ZIconButton

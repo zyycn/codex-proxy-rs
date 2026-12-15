@@ -7,6 +7,7 @@ import { useEventListener, useResizeObserver, useTimeoutFn } from '@vueuse/core'
 import { computed, onUpdated, shallowRef, useTemplateRef } from 'vue'
 import AccountPlanBadge from '@/components/account-plan-badge/index.vue'
 import { t } from '@/i18n'
+import { actionColumnWidth } from '@/utils/table'
 import { DAY, duration, hm, intervalLabel, mod, occurrences } from './intervals'
 
 defineOptions({ inheritAttrs: false })
@@ -28,7 +29,7 @@ const coverageColors = [
 ]
 const accountWidth = 176
 const timelineMinWidth = 620
-const operationsWidth = 64
+const operationsWidth = actionColumnWidth(1)
 const columns = defineTableColumns<ScheduleRow>([
   {
     key: 'account',
@@ -48,7 +49,7 @@ const columns = defineTableColumns<ScheduleRow>([
     key: 'operations',
     label: t('accounts.schedule.operations'),
     kind: 'actions',
-    align: 'center',
+    align: 'left',
     width: operationsWidth,
     emptyText: '',
   },

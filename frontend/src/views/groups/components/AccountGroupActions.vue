@@ -22,7 +22,7 @@ const { t } = useI18n({ useScope: 'global' })
 </script>
 
 <template>
-  <div class="flex items-center gap-1">
+  <div class="table-actions">
     <ZIconButton
       size="small"
       :aria-label="t('groups.actions.editGroup')"

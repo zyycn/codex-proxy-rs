@@ -5,6 +5,7 @@ import { defineTableColumns, ZButton, ZCard, ZEmpty, ZIconButton, ZInput, ZPagin
 import { LayoutGrid, List, Puzzle, Search, Settings2 } from '@lucide/vue'
 import { computed, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { actionColumn } from '@/utils/table'
 import { PLUGIN_STATUS_LABELS } from '../constants'
 import { currentPluginInstance, pluginStatus, pluginStatusType } from '../utils/catalog'
 import PluginCapabilityTags from './PluginCapabilityTags.vue'
@@ -99,12 +100,7 @@ const columns = computed(() => (defineTableColumns<(typeof rows.value)[number]>(
     kind: 'custom',
     size: 'lg',
   },
-  {
-    key: 'actions',
-    label: t('common.fields.actions'),
-    kind: 'actions',
-    size: 'sm',
-  },
+  actionColumn(1),
 ])))
 </script>
 

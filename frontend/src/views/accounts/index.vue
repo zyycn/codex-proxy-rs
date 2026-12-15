@@ -56,9 +56,14 @@ const tableColumns = computed(() => {
     return columns
 
   // 账号列按两侧固定列之间的空间截断，避免操作按钮盖住账号名和旗子
+  const controlWidth = tableWidth.value < 320
+    ? 28
+    : 32
   const widths: Record<string, number> = tableWidth.value < 448
-    ? { expander: 32, selection: 32, actions: 104 }
+    ? { expander: controlWidth, selection: controlWidth }
     : {}
+  if (tableWidth.value < 352)
+    widths.actions = 116
   let available = tableWidth.value
   for (const column of columns) {
     if (column.sticky)
@@ -66,7 +71,7 @@ const tableColumns = computed(() => {
   }
   const identity = columns.find(column => column.key === 'identity')
   if (identity && available < identity.basisWidth)
-    widths.identity = Math.max(108, available)
+    widths.identity = Math.max(104, available)
   return columns.map(column => widths[column.key]
     ? { ...column, width: widths[column.key] }
     : column)

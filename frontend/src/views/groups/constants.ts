@@ -2,6 +2,7 @@ import type { AccountGroup } from '@/api'
 import { defineTableColumns } from '@codex-proxy/ui'
 import { computed } from 'vue'
 import { t } from '@/i18n'
+import { actionColumn } from '@/utils/table'
 
 export const DEFAULT_ACCOUNT_GROUP_COLOR = '#60A5FA80'
 
@@ -55,10 +56,5 @@ export const accountGroupColumns = computed(() => (defineTableColumns<AccountGro
     label: t('common.fields.updatedAt'),
     kind: 'datetime',
   },
-  {
-    key: 'actions',
-    label: t('common.fields.actions'),
-    kind: 'actions',
-    size: 'lg',
-  },
+  actionColumn(3),
 ])))

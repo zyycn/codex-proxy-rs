@@ -26,7 +26,7 @@ const { t } = useI18n({ useScope: 'global' })
 </script>
 
 <template>
-  <div class="flex items-center gap-0.5">
+  <div class="table-actions">
     <ZIconButton size="small" :aria-label="t('proxies.actions.test')" :loading="testing && !batchTesting && !dialogActive" :disabled="batchTesting || testing || updating" @click="emit('test', proxy)">
       <Wifi class="size-3.5 text-z-link" />
     </ZIconButton>
