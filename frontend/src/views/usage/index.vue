@@ -47,8 +47,15 @@ watch(recordView, () => {
   errorOrigin.value = 'all'
 }, { flush: 'sync' })
 
-const { timeRange, timeRangeParams, disabledDate, refreshTimeRangeEnd, latestTimeRangeParams }
-  = useUsageTimeRange()
+const {
+  timeRange,
+  timeRangeParams,
+  disabledDate,
+  handleCalendarChange,
+  handlePickerVisibility,
+  refreshTimeRangeEnd,
+  latestTimeRangeParams,
+} = useUsageTimeRange()
 
 const {
   filterField,
@@ -102,6 +109,8 @@ watch(timeRange, () => {
             single-panel
             :aria-label="t('usage.page.dateRangeLabel')"
             class="min-w-0 flex-1 basis-full @min-[21rem]:basis-auto @md:w-60 @md:flex-none @max-md:[&>div]:gap-1.5 @max-md:[&>div]:px-2"
+            @calendar-change="handleCalendarChange"
+            @visible-change="handlePickerVisibility"
           />
           <ProviderFilter
             v-model="providerQuery"

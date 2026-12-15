@@ -1,6 +1,8 @@
 import type { DatePickerValue } from '@codex-proxy/ui'
 import { computed, shallowRef } from 'vue'
 
+const maxRangeMs = 366 * 24 * 60 * 60 * 1000
+
 export interface UsageTimeRangeParams {
   startTime: string
   endTime: string
@@ -12,6 +14,7 @@ function dateStart(date: Date, offset = 0) {
 
 export function useUsageTimeRange() {
   const now = new Date()
+  const pendingDate = shallowRef<Date | null>(null)
   const selectedDates = shallowRef<[Date, Date]>([
     dateStart(now),
     dateStart(now),
@@ -22,17 +25,35 @@ export function useUsageTimeRange() {
       if (!Array.isArray(value) || value.length !== 2)
         return
       const [start, end] = value
-      if (start instanceof Date && end instanceof Date && !disabledDate(start) && !disabledDate(end) && start <= end)
+      if (start instanceof Date && end instanceof Date && canSelectRange(start, end))
         selectedDates.value = [start, end]
     },
   })
   const rangeEnd = shallowRef(now.getTime())
   const timeRangeParams = computed(() => rangeParams(rangeEnd.value))
 
-  function disabledDate(date: Date) {
+  function handlePickerVisibility(visible: boolean) {
+    if (!visible)
+      pendingDate.value = null
+  }
+
+  function handleCalendarChange([start, end]: [Date | null, Date | null]) {
+    pendingDate.value = end ? null : start
+  }
+
+  function canSelectRange(start: Date, end: Date) {
     const today = dateStart(new Date())
-    const value = dateStart(date).getTime()
-    return !Number.isFinite(value) || value < dateStart(today, -30).getTime() || value > today.getTime()
+    if (start > end || end > today)
+      return false
+    // 接口按实际时长校验，预留完整结束日，避免当天稍后刷新时超限
+    return dateStart(end, 1).getTime() - start.getTime() <= maxRangeMs
+  }
+
+  function disabledDate(date: Date) {
+    const first = pendingDate.value ?? date
+    return date < first
+      ? !canSelectRange(date, first)
+      : !canSelectRange(first, date)
   }
 
   function rangeParams(asOf: number): UsageTimeRangeParams {
@@ -56,6 +77,8 @@ export function useUsageTimeRange() {
     timeRange,
     timeRangeParams,
     disabledDate,
+    handleCalendarChange,
+    handlePickerVisibility,
     refreshTimeRangeEnd,
     latestTimeRangeParams,
   }

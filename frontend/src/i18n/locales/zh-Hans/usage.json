@@ -194,7 +194,7 @@
       "requestHealthTimeline": "请求健康时间线",
       "updated": "更新于 {asOfDisplay}",
       "description": "查看请求用量、性能趋势与调用错误记录",
-      "dateRangeLabel": "统计日期范围，仅可选择最近 31 天",
+      "dateRangeLabel": "统计日期范围，单次最多选择 366 天",
       "requestDetails": "请求记录",
       "recordsDescription": "成功请求与失败请求记录",
       "noRequestsMatchTheseFilters": "所选条件下暂无请求记录",

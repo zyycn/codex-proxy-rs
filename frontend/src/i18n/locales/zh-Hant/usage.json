@@ -194,7 +194,7 @@
       "requestHealthTimeline": "請求健康時間線",
       "updated": "更新於 {asOfDisplay}",
       "description": "查看請求用量、性能趨勢與調用錯誤記錄",
-      "dateRangeLabel": "統計日期範圍，僅可選擇最近 31 天",
+      "dateRangeLabel": "統計日期範圍，單次最多選擇 366 天",
       "requestDetails": "請求記錄",
       "recordsDescription": "成功請求與失敗請求記錄",
       "noRequestsMatchTheseFilters": "所選條件下暫無請求記錄",
