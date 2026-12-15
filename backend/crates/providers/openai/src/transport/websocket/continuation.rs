@@ -465,7 +465,8 @@ mod tests {
             json!([{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hi"}]}]),
             2_000_000,
         );
-        let mut state = WebSocketContinuationState::default().begin_http_request(&mut turn1, policy_off);
+        let mut state =
+            WebSocketContinuationState::default().begin_http_request(&mut turn1, policy_off);
         state.observe(
             Some("response.completed"),
             &json!({
@@ -496,7 +497,8 @@ mod tests {
             json!([{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hi"}]}]),
             82_000,
         );
-        let mut state = WebSocketContinuationState::default().begin_http_request(&mut small_turn1, policy_on);
+        let mut state =
+            WebSocketContinuationState::default().begin_http_request(&mut small_turn1, policy_on);
         state.observe(
             Some("response.completed"),
             &json!({
@@ -533,7 +535,8 @@ mod tests {
             ]),
             1_200_000,
         );
-        let mut state = WebSocketContinuationState::default().begin_http_request(&mut turn1, policy);
+        let mut state =
+            WebSocketContinuationState::default().begin_http_request(&mut turn1, policy);
         assert_eq!(turn1.previous_response_id(), None);
 
         state.observe(
@@ -579,7 +582,8 @@ mod tests {
             json!([{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hi"}]}]),
             1_200_000,
         );
-        let mut state = WebSocketContinuationState::default().begin_http_request(&mut turn1, policy);
+        let mut state =
+            WebSocketContinuationState::default().begin_http_request(&mut turn1, policy);
         state.observe(
             Some("response.completed"),
             &json!({
@@ -615,7 +619,8 @@ mod tests {
             json!([{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "search"}]}]),
             1_200_000,
         );
-        let mut state = WebSocketContinuationState::default().begin_http_request(&mut turn1, policy);
+        let mut state =
+            WebSocketContinuationState::default().begin_http_request(&mut turn1, policy);
         state.observe(
             Some("response.completed"),
             &json!({
