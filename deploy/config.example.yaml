@@ -24,6 +24,8 @@ host:
     oauth_recovery: false
     # 将完整请求与响应头、正文写入独立文件；包含凭据，仅排障时开启。
     request_dump: false
+    # 随总开关捕获 HTTP 入口原始报文，关闭后保留模型和上游转储
+    request_dump_ingress: true
     # 按实际时长保留，支持正小数天数，例如 0.5 为 12 小时
     request_dump_retention_days: 1
     file:

@@ -51,6 +51,7 @@ fn logging_requires_at_least_one_sink() {
             },
             oauth_recovery: false,
             request_dump: false,
+            request_dump_ingress: true,
             request_dump_retention_days: 1.0,
         },
         system_update: SystemUpdateConfig::default(),
@@ -155,6 +156,46 @@ fn sensitive_file_logging_is_separate_and_overrides_global_log_level() {
     ));
     let application_log = read_log_file_set(disabled_directory.path(), APPLICATION_LOG_FILE_PREFIX);
     assert!(!application_log.contains(REQUEST_DUMP_SECRET));
+}
+
+#[test]
+fn ingress_capture_can_be_disabled_without_filtering_model_dumps() {
+    const INGRESS_ENV: &str = "CPR_TEST_INGRESS";
+    if let Ok(value) = env::var(INGRESS_ENV) {
+        let mut config =
+            logging_config(PathBuf::from(env::var_os(LOG_DIRECTORY_ENV).unwrap()), true);
+        config.logging.request_dump_ingress = value == "true";
+        with_logging(config, || {
+            if tracing::enabled!(target: "request_dump::ingress", tracing::Level::INFO) {
+                tracing::info!(target: REQUEST_DUMP_LOG_TARGET, stage="ingress.request.body");
+            }
+            tracing::info!(target: REQUEST_DUMP_LOG_TARGET, stage="client.request.body");
+            tracing::info!(target: REQUEST_DUMP_LOG_TARGET, stage="upstream.request.body");
+        });
+        return;
+    }
+    for enabled in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let output = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "logging::ingress_capture_can_be_disabled_without_filtering_model_dumps",
+                "--nocapture",
+            ])
+            .env(INGRESS_ENV, enabled.to_string())
+            .env(LOG_DIRECTORY_ENV, directory.path())
+            .env("RUST_LOG", "info,request_dump::ingress=trace")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let body = read_log_file_set(directory.path(), REQUEST_DUMP_LOG_FILE_PREFIX);
+        assert_eq!(body.contains("ingress.request.body"), enabled);
+        assert!(body.contains("client.request.body") && body.contains("upstream.request.body"));
+    }
 }
 
 #[test]
@@ -382,6 +423,7 @@ fn logging_config(directory: PathBuf, request_dump: bool) -> HostConfig {
             },
             oauth_recovery: true,
             request_dump,
+            request_dump_ingress: true,
             request_dump_retention_days: 1.0,
         },
         system_update: SystemUpdateConfig::default(),

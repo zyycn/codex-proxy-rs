@@ -142,6 +142,7 @@ fn logging_defaults_to_synchronous_compression_and_bounded_queues() {
         "file": { "enabled": true, "directory": "logs", "max_file_size_mb": 20 }
     });
     let config: LoggingConfig = serde_json::from_value(value).unwrap();
+    assert!(config.request_dump_ingress);
     assert_eq!(config.request_dump_retention_days, 1.0);
     assert_eq!(config.file.retention_days, 7);
     assert!(!config.file.async_compression);
@@ -281,6 +282,7 @@ fn valid_config() -> HostConfig {
             },
             oauth_recovery: false,
             request_dump: false,
+            request_dump_ingress: true,
             request_dump_retention_days: 1.0,
         },
         system_update,

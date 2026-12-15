@@ -26,6 +26,8 @@ const OAUTH_RECOVERY_LOG_FILE_PREFIX: &str = "codex-proxy-rs-oauth-recovery";
 
 /// 请求转储含完整凭据与正文，只允许在显式开启时写入独立文件
 const REQUEST_DUMP_LOG_TARGET: &str = "request_dump";
+// 仅供 HTTP 中间件在包装正文之前探测，实际记录仍统一使用 request_dump
+const INGRESS_TARGET: &str = "request_dump::ingress";
 const REQUEST_DUMP_LOG_FILE_PREFIX: &str = "codex-proxy-rs-request-dump";
 
 /// 文件日志在正常退出时排空队列并等待落盘；控制台日志单独持有守卫
@@ -57,7 +59,7 @@ pub fn initialize_logging(
     let directive = env::var("RUST_LOG").unwrap_or_else(|_| config.level.clone());
     let file_filter = application_file_filter(&directive)?;
     let recovery_file_filter = oauth_recovery_file_filter();
-    let request_dump_file_filter = request_dump_file_filter();
+    let request_dump_file_filter = request_dump_file_filter(config.request_dump_ingress);
     let stdout_filter =
         EnvFilter::try_new(stdout_filter_directive(&directive, config.file.enabled))
             .map_err(|_| LogError::InvalidFilter)?;
@@ -196,9 +198,16 @@ fn application_file_filter(directive: &str) -> Result<EnvFilter, LogError> {
     let request_dump_directive = format!("{REQUEST_DUMP_LOG_TARGET}=off")
         .parse()
         .expect("static request dump log directive is valid");
+    let ingress_directive = format!("{INGRESS_TARGET}=off")
+        .parse()
+        .expect("static ingress directive is valid");
     EnvFilter::try_new(directive)
         .map(|filter| filter.add_directive(recovery_directive))
-        .map(|filter| filter.add_directive(request_dump_directive))
+        .map(|filter| {
+            filter
+                .add_directive(request_dump_directive)
+                .add_directive(ingress_directive)
+        })
         .map_err(|_| LogError::InvalidFilter)
 }
 
@@ -208,15 +217,18 @@ fn oauth_recovery_file_filter() -> EnvFilter {
         .expect("static OAuth recovery log filter is valid")
 }
 
-fn request_dump_file_filter() -> EnvFilter {
-    format!("off,{REQUEST_DUMP_LOG_TARGET}=info")
+fn request_dump_file_filter(ingress: bool) -> EnvFilter {
+    let level = if ingress { "info" } else { "off" };
+    format!("off,{REQUEST_DUMP_LOG_TARGET}=info,{INGRESS_TARGET}={level}")
         .parse()
         .expect("static request dump log filter is valid")
 }
 
 fn stdout_filter_directive(directive: &str, persistent_log_enabled: bool) -> String {
     if !persistent_log_enabled {
-        format!("{directive},{OAUTH_RECOVERY_LOG_TARGET}=off,{REQUEST_DUMP_LOG_TARGET}=off")
+        format!(
+            "{directive},{OAUTH_RECOVERY_LOG_TARGET}=off,{REQUEST_DUMP_LOG_TARGET}=off,{INGRESS_TARGET}=off"
+        )
     } else {
         "off,gateway_startup=info,gateway_shutdown=info".to_owned()
     }

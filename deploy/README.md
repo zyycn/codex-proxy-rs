@@ -738,6 +738,11 @@ Provider schema 以明文 JSON 保存于 PostgreSQL。Redis 只保存可重建�
 缓冲拒收或写入失败可能造成缺块，需结合 `file_logging` 健康状态判断完整性。
 数据库请求诊断仍是有界摘要，不能用摘要事件数代替全量报文完整性
 
+`host.logging.request_dump_ingress` 默认开启，仅在 `request_dump` 开启时生效。
+设为 `false` 可跳过 `ingress.*` 的原始 HTTP 请求、响应及正文完成标记，减少重复编码和写盘。
+模型请求和上游报文仍按原规则转储，入口拒绝的运维事件仍保留。
+排查解码前失败、未消费的正文或入口与转发内容差异时需要开启入口转储。修改后重启生效
+
 OAuth 恢复开关为 `host.logging.oauth_recovery`，默认关闭，与普通文件日志开关分别控制：
 
 - 开启后，OpenAI 每次成功取得 AT 和可用 RT 时，在资料补全及数据库写入前写入独立的 `oauth-recovery` 文件集
