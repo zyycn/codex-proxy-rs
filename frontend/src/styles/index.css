@@ -11,6 +11,7 @@
   .supports-titlebar-overlay {
     --app-height: var(--settled-app-height, calc(100dvh - env(titlebar-area-y, 0px) - env(titlebar-area-height, 0px)));
     --app-titlebar-inset: max(0px, 100dvh - var(--app-height));
+    --z-modal-inset-top: var(--app-titlebar-inset);
   }
 
   .supports-titlebar-overlay,
