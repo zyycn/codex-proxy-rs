@@ -8,8 +8,8 @@ body:
   - type: textarea
     id: description
     attributes:
-      label: 问题描述
-      description: 实际发生了什么？你期望得到什么结果？
+      label: 使用场景与问题
+      description: 你当时想通过接口完成什么任务？期望得到什么结果，实际发生了什么？
     validations:
       required: true
 
