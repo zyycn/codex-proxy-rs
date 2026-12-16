@@ -367,14 +367,13 @@ fn failed_background_sync_keeps_original_and_writes_the_next_segment() {
 #[test]
 fn request_dump_retention_uses_elapsed_time_across_compression_and_restart() {
     const RETENTION_ENV: &str = "CPR_LOGGING_TEST_RETENTION_DAYS";
-    const ASYNC_ENV: &str = "CPR_LOGGING_TEST_ASYNC_COMPRESSION";
-    if env::var_os(CHILD_PROCESS_ENV).is_some() {
+    if let Ok(mode) = env::var(CHILD_PROCESS_ENV) {
         let mut config =
             logging_config(PathBuf::from(env::var_os(LOG_DIRECTORY_ENV).unwrap()), true);
         config.logging.request_dump_retention_days =
             env::var(RETENTION_ENV).unwrap().parse().unwrap();
-        config.logging.file.async_compression = env::var(ASYNC_ENV).unwrap() == "true";
-        config.logging.file.async_rotation = config.logging.file.async_compression;
+        config.logging.file.async_compression = mode != "sync";
+        config.logging.file.async_rotation = mode == "async_rotation";
         with_logging(config, || {
             let payload = "x".repeat(1024 * 1024);
             for sequence in 0..ROTATION_RECORDS {
@@ -431,11 +430,13 @@ fn request_dump_retention_uses_elapsed_time_across_compression_and_restart() {
         let unrelated = directory.path().join("unmanaged.log");
         fs::write(&unrelated, "unmanaged\n").unwrap();
 
-        for run in 1..=2 {
+        for (index, mode) in ["sync", "async_compression", "async_rotation"]
+            .into_iter()
+            .enumerate()
+        {
             let output = Command::new(env::current_exe().unwrap())
                 .args(["--exact", "logging::writer::request_dump_retention_uses_elapsed_time_across_compression_and_restart"])
-                .env(ASYNC_ENV, (run == 2).to_string())
-                .env(CHILD_PROCESS_ENV, "1")
+                .env(CHILD_PROCESS_ENV, mode)
                 .env(LOG_DIRECTORY_ENV, directory.path())
                 .env(LOG_TIMEZONE_ENV, "America/New_York")
                 .env(RETENTION_ENV, days.to_string())
@@ -461,7 +462,7 @@ fn request_dump_retention_uses_elapsed_time_across_compression_and_restart() {
             assert!(body.contains("seed-1\n") && body.contains("seed-2\n"));
             assert_eq!(
                 body.matches("elapsed retention record").count(),
-                run * ROTATION_RECORDS
+                (index + 1) * ROTATION_RECORDS
             );
         }
     }
