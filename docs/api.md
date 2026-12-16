@@ -1464,7 +1464,7 @@ config 返回 `{ name, plaintextKey }`，仅读取服务端会话绑定的当前
 - `provider`: `openai`、`xai` 或 `antigravity`，省略或空值表示不过滤
 - `groupId`: 分组 ID、`ungrouped`，或省略以不过滤
 - `status`: `normal`、`quota_paused`、`quota_exhausted`、`rate_limited`、`disabled`、`error`
-- `sortBy`: `name`（显示名称，缺失时依次使用邮箱、上游账号 ID、本地 ID）、`status`、`planType`、`usage`、`lastUsedAt`、`expiresAt`
+- `sortBy`: `name`（显示名称，缺失时依次使用邮箱、上游账号 ID、本地 ID）、`status`、`planType`、`usage`、`groups`、`lastUsedAt`、`expiresAt`
 - `sortDirection`: `asc`、`desc`
 
 账号列表的 `search` 仅按字面量包含匹配名称和邮箱，不区分大小写；`%`、`_` 和 `\` 按普通字符处理
@@ -1473,6 +1473,8 @@ config 返回 `{ name, plaintextKey }`，仅读取服务端会话绑定的当前
 
 `sortBy=planType` 按[套餐展示名](#名称备注与套餐)排序，相同名称的账号按创建时间、再按本地 ID 排列，均遵循 `sortDirection`。
 API Key 账号按 `API` 归组
+
+`sortBy=groups` 忽略大小写，先将每个账号的分组名称按升序排列，再逐项比较。未分组账号在升序时排最前，降序时排最后。分组相同的账号按创建时间、再按本地 ID 排列，均遵循 `sortDirection`
 
 `sortBy=usage` 按用量保留期内的累计 Token 排序，`lastUsedAt` 按同一范围内的最近使用时间排序。列表显示的用量按各账号的[用量窗口](#账号用量窗口)统计，显示值可能与排序顺序不同
 

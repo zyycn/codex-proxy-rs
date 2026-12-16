@@ -61,6 +61,7 @@ pub enum AccountSortField {
     Status,
     PlanType,
     Usage,
+    Groups,
     LastUsedAt,
     ExpiresAt,
 }

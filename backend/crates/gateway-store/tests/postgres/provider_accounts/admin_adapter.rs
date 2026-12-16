@@ -640,7 +640,7 @@ async fn account_search_matches_only_name_and_email_literal_substrings() {
 }
 
 #[tokio::test]
-async fn directory_orders_by_creation_and_groups_displayed_plans_before_paging() {
+async fn directory_orders_by_creation_plan_and_group_names_before_paging() {
     use gateway_admin::ports::{
         provider::{AccountPlan, AccountPlanSort, ProviderAdminRegistry, QuotaPlanFields},
         store::AccountListContext,
@@ -696,10 +696,44 @@ async fn directory_orders_by_creation_and_groups_displayed_plans_before_paging()
         .await
         .unwrap();
     }
-    for (direction, expected) in [
+    // 分组 ID 与名称顺序相反，最早入库的 z 同时属于两个分组，b 未分组
+    let alpha = format!("grp_{}", "2".repeat(32));
+    let beta = format!("grp_{}", "1".repeat(32));
+    sqlx::query(
+        "insert into account_groups (id, name, color, enabled, created_at, updated_at)
+         values ($1, 'alpha', '#2563EBFF', true, now(), now()),
+                ($2, 'Beta', '#16A34AFF', false, now(), now())",
+    )
+    .bind(&alpha)
+    .bind(&beta)
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into account_group_accounts (account_group_id, provider_account_id, created_at)
+         values ($1, 'z', now()), ($2, 'z', now()), ($1, 'y', now()),
+                ($1, 'x', now()), ($2, 'a', now())",
+    )
+    .bind(&alpha)
+    .bind(&beta)
+    .execute(&database.pool)
+    .await
+    .unwrap();
+
+    let plan = AccountSortField::PlanType;
+    let groups = AccountSortField::Groups;
+    for (sort, expected) in [
         (None, ["z", "y", "x", "a", "b"]),
-        (Some(SortDirection::Asc), ["y", "z", "x", "b", "a"]),
-        (Some(SortDirection::Desc), ["a", "b", "x", "z", "y"]),
+        (Some((plan, SortDirection::Asc)), ["y", "z", "x", "b", "a"]),
+        (Some((plan, SortDirection::Desc)), ["a", "b", "x", "z", "y"]),
+        (
+            Some((groups, SortDirection::Asc)),
+            ["b", "y", "x", "z", "a"],
+        ),
+        (
+            Some((groups, SortDirection::Desc)),
+            ["a", "z", "x", "y", "b"],
+        ),
     ] {
         let mut actual = Vec::new();
         for page in 1..=3 {
@@ -712,10 +746,7 @@ async fn directory_orders_by_creation_and_groups_displayed_plans_before_paging()
                         group_filter: None,
                         search: None,
                         status: None,
-                        sort: direction.map(|direction| AccountSort {
-                            field: AccountSortField::PlanType,
-                            direction,
-                        }),
+                        sort: sort.map(|(field, direction)| AccountSort { field, direction }),
                     },
                     AccountListContext {
                         plan_sort: Some(&plans),
@@ -727,7 +758,7 @@ async fn directory_orders_by_creation_and_groups_displayed_plans_before_paging()
             assert_eq!(result.total, 5);
             actual.extend(result.items.into_iter().map(|item| item.account.id));
         }
-        assert_eq!(actual, expected, "{direction:?}");
+        assert_eq!(actual, expected, "{sort:?}");
     }
     database.close().await;
 }

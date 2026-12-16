@@ -207,6 +207,7 @@ fn parse_sort_field(value: &str) -> Option<AccountSortField> {
         "status" => Some(AccountSortField::Status),
         "planType" => Some(AccountSortField::PlanType),
         "usage" => Some(AccountSortField::Usage),
+        "groups" => Some(AccountSortField::Groups),
         "lastUsedAt" => Some(AccountSortField::LastUsedAt),
         "expiresAt" => Some(AccountSortField::ExpiresAt),
         _ => None,

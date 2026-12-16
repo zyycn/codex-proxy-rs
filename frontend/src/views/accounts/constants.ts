@@ -73,6 +73,7 @@ export const accountColumns = computed(() => (defineTableColumns<Account>([
     label: t('accounts.fields.accountGrouping'),
     kind: 'status',
     size: 'sm',
+    sortable: true,
   },
   {
     key: 'lastUsedAt',

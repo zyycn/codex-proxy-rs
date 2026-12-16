@@ -100,6 +100,7 @@ pub(crate) async fn load_admin_account_page(
     let needs_usage = sort_field.is_some_and(AdminAccountSortField::uses_retained_usage);
     let candidates = match sort_field {
         Some(AdminAccountSortField::PlanType) => "plan_values",
+        Some(AdminAccountSortField::Groups) => "group_values",
         _ if needs_usage => "usage_values",
         _ => "filtered",
     };
@@ -110,6 +111,14 @@ pub(crate) async fn load_admin_account_page(
          plan_values as (
            select id, created_at, label from filtered
              join unnest($12::text[], $15::text[]) as plans(id, label) using (id)
+         ),
+         group_values as (
+           select a.id, a.created_at,
+                  array_agg(lower(g.name) order by lower(g.name)) filter (where g.id is not null) as label
+             from filtered a
+             left join account_group_accounts m on m.provider_account_id = a.id
+             left join account_groups g on g.id = m.account_group_id
+            group by a.id, a.created_at
          ),
          global_summary as (
            select count(*)::bigint as summary_total,
@@ -326,10 +335,14 @@ fn admin_account_order(sort: Option<AdminAccountSort>) -> String {
         AdminAccountSortField::Status => {
             "case a.admin_status when 'normal' then 0 when 'rate_limited' then 1 when 'quota_exhausted' then 2 when 'quota_paused' then 3 when 'error' then 4 else 5 end"
         }
-        AdminAccountSortField::PlanType => {
+        AdminAccountSortField::PlanType | AdminAccountSortField::Groups => {
             return match sort.direction {
-                AdminSortDirection::Asc => "a.label asc, a.created_at asc, a.id asc".to_owned(),
-                AdminSortDirection::Desc => "a.label desc, a.created_at desc, a.id desc".to_owned(),
+                AdminSortDirection::Asc => {
+                    "a.label asc nulls first, a.created_at asc, a.id asc".to_owned()
+                }
+                AdminSortDirection::Desc => {
+                    "a.label desc nulls last, a.created_at desc, a.id desc".to_owned()
+                }
             };
         }
         AdminAccountSortField::Usage => "a.total_tokens",
