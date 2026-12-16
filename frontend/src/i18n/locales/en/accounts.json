@@ -765,6 +765,7 @@
     },
     "fields": {
       "platformType": "Provider",
+      "proxy": "Proxy",
       "accountGrouping": "Groups",
       "usageSort": "Sort by total tokens in the retention period",
       "lastUsed": "Last used",

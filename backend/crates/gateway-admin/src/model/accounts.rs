@@ -320,6 +320,7 @@ pub struct AccountPage {
 pub struct AccountPageItem {
     pub model_cooldowns: Vec<ProviderScopedCooldown>,
     pub platform_icon: Option<String>,
+    pub outbound_proxy_summary: Option<super::proxies::AccountProxySummary>,
     pub protection_rules: Vec<gateway_core::account::AccountProtectionMatch>,
     pub account: AccountRecord,
     pub projection: AccountStatusProjection,

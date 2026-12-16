@@ -1,5 +1,7 @@
+import type { RequestLocationDetection } from '../../types/location'
 import type { RelativeTimeView } from '../../types/time'
 import type { AccountGroupRef } from '../groups'
+import type { DetectedProxyLocation } from '../proxies'
 
 export type AccountStatus
   = 'normal' | 'quota_paused' | 'quota_exhausted' | 'rate_limited' | 'disabled' | 'error'
@@ -148,6 +150,16 @@ export interface AccountQuotaBucketSettings {
 
 export type DaybreakTier = 'blue' | 'red'
 
+export interface AccountProxySummary {
+  name: string
+  enabled: boolean
+  detectedLocation: DetectedProxyLocation | null
+  lastTestSuccess: boolean | null
+  exitIpv4: string | null
+  exitIpv6: string | null
+  locationStatus: RequestLocationDetection['status']
+}
+
 export interface Account {
   daybreak?: DaybreakTier[]
   scheduleDuty?: 'onDuty' | 'offDuty' | 'quotaReached'
@@ -158,6 +170,7 @@ export interface Account {
   capabilities: AccountCapabilities
   outboundProxyId: string | null
   outboundProxyEndpoint: string | null
+  outboundProxySummary: AccountProxySummary | null
   id: string
   name: string
   notes: string | null

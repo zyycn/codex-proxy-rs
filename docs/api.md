@@ -1603,7 +1603,14 @@ OpenAI 主动额度刷新和正常响应携带的明确套餐会同步到账号�
 `outboundProxyId` 绑定已保存的代理，无需出口测试成功。
 编辑时省略或 `null` 表示保持原配置，空字符串表示清除绑定并使用部署默认出口。列表和详情返回绑定的
 `outboundProxyId`（未绑定时为 `null`，禁用代理仍保留 ID）和不含认证信息的 `outboundProxyEndpoint`
-（未配置时为 `null`）；只有显式敏感导出包含完整 URL。
+（未配置时为 `null`）。只有显式敏感导出包含完整 URL
+
+`outboundProxySummary` 为绑定代理的摘要，未绑定受管代理时为 `null`。摘要包含名称 `name`、启用状态
+`enabled`、最近一次测试的 `lastTestSuccess`（未测试时为 `null`）、`exitIpv4`、`exitIpv6`、
+位置解析状态 `locationStatus` 以及保存的 `detectedLocation`，位置字段见[代理位置](#代理位置)。
+仅当测试成功、解析状态不是 `failed` 或 `conflict`，且两种出口 IP 均与检测记录一致时，才可将检测位置作为该次测试的出口位置。
+禁用代理保留摘要，关联账号的新请求使用部署默认出口
+
 指定代理后，推理、OAuth 服务端交换/刷新及账号辅助请求使用同一出口；代理失败不会退回直连。
 浏览器打开的第三方 OAuth 授权页仍使用浏览器自身网络。
 账号出口与连接隔离见 [架构说明](architecture.md#账号出站代理)

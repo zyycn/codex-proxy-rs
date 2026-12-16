@@ -765,6 +765,7 @@
     },
     "fields": {
       "platformType": "平台",
+      "proxy": "代理",
       "accountGrouping": "分组",
       "usageSort": "按保留期内的累计 Token 排序",
       "lastUsed": "最后使用",

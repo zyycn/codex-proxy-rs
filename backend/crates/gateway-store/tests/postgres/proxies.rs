@@ -1335,6 +1335,27 @@ async fn automatic_proxy_location_projects_to_accounts_and_guards_refresh_result
         .unwrap();
     assert_eq!(single.request_location(), Some(&detected));
     let original_detection = saved.detected_location.clone();
+    let admin = admin_account_store(&database.pool);
+    let page = admin
+        .list_accounts(
+            gateway_admin::model::accounts::AccountListQuery {
+                page: 1,
+                page_size: PageSize::new(20).unwrap(),
+                provider_kind: None,
+                group_filter: None,
+                search: None,
+                status: None,
+                sort: None,
+            },
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    let summary = page.items[0].outbound_proxy_summary.as_ref().unwrap();
+    assert_eq!(summary.name, saved.name);
+    assert_eq!(summary.detected_location, original_detection);
+    assert_eq!(summary.location_status, "detected");
+    assert_eq!(summary.exit_ipv4.as_deref(), Some("203.0.113.5"));
     let failed = ProxyTestResult {
         location: ProxyLocationDetection::Failed {
             message: "查询失败".to_owned(),
@@ -1347,6 +1368,14 @@ async fn automatic_proxy_location_projects_to_accounts_and_guards_refresh_result
         .unwrap()
         .record;
     assert_eq!(saved.detected_location, original_detection);
+    let detail = admin
+        .load_account("acct_auto_a", Default::default())
+        .await
+        .unwrap()
+        .unwrap();
+    let summary = detail.outbound_proxy_summary.unwrap();
+    assert_eq!(summary.detected_location, original_detection);
+    assert_eq!(summary.location_status, "failed");
     let stale = saved.revision;
     let changed_ip = ProxyTestResult {
         exit_ip: Some("203.0.113.77".parse().unwrap()),

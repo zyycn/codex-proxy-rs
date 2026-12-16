@@ -12,6 +12,19 @@ pub enum AccountProxySelection {
     Saved(String),
 }
 
+/// 账号目录展示代理所需的绑定与出口测试信息
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountProxySummary {
+    pub name: String,
+    pub enabled: bool,
+    pub detected_location: Option<DetectedProxyLocation>,
+    pub last_test_success: Option<bool>,
+    pub exit_ipv4: Option<String>,
+    pub exit_ipv6: Option<String>,
+    pub location_status: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportProxyBinding {
     pub id: String,

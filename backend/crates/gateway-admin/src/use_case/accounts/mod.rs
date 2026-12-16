@@ -584,6 +584,7 @@ impl DefaultAccountsService {
             schedule_duty,
             model_cooldowns: stored.model_cooldowns,
             platform_icon: stored.platform_icon,
+            outbound_proxy_summary: stored.outbound_proxy_summary,
             protection_rules: stored.protection_rules,
             capacity: super::peer_link::upstream::account_capacity(
                 &stored.account,
