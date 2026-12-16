@@ -423,8 +423,9 @@
       "unsupportedVersionHelp": "配置與數據保留，請安裝可加載的插件版本",
       "restartHelp": "啓用配置保留，可在插件詳情中重新啓動",
       "upgradeHelp": "請更新插件，或聯繫作者升級接口",
-      "unknown": "運行狀態未知",
+      "unknown": "狀態未知",
       "unknownDescription": "暫時無法讀取運行狀態，啟用配置保持不變",
+      "incompatible": "版本不相容",
       "incompatibleNotStarted": "未啟動：版本不相容"
     },
     "updates": {
@@ -522,7 +523,7 @@
       "retryDecision": "重試決策",
       "toBeConfigured": "待配置",
       "deactivated": "已停用",
-      "waitingForItToTakeEffect": "等待生效"
+      "waitingForItToTakeEffect": "待生效"
     },
     "validation": {
       "suppliedWithVersion": "隨版本提供",
