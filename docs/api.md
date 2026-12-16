@@ -740,18 +740,20 @@ HTTP/SSE 与 WS 入站共用此判断；新链在发送前重新建连，依赖�
 
 ##### 消息转发与中断
 
-除 `response.create` 外的文本消息发送到当前执行绑定的上游 WebSocket，未知类型、模式和扩展字段由上游校验。
-`response.interrupt` 的 `discard_partial_items` 模式若指向当前逻辑请求已交付的响应 ID，
-网关会保留中断意图；重试交付新的 `response.created` 后，以新 ID 转发中断，避免换号空档丢失控制消息。
-跨账号缺少原连接上下文时，仍通过恢复错误要求客户端完整重放
+除 `response.create` 外的文本消息默认发送到当前执行绑定的上游 WebSocket，未知类型、模式和扩展字段由上游校验。
+控制消息不重新选号、不创建推理 attempt。响应结束后原连接仍可接收控制消息并返回上游事件，下一轮使用新绑定
 
-控制帧不重新选号、不创建推理 attempt。响应结束后原连接仍可接收控制帧并返回上游事件；
-下一轮执行使用新绑定的控制入口。没有绑定上游控制通道时（包括实际走 HTTP），有效的
-`response.interrupt` / `discard_partial_items` 请求返回带原 `response_id` 的
-`response.interrupt.failed`，当前模型响应继续交付真实事件与终态，客户端可收完后再续接。
-该事件只表示网关无法转发中断，不表示上游已停止生成或丢弃部分输出。
-未知控制消息、未知模式或无效响应 ID 字段在无控制通道时仍返回 `400`。
-除上述重试期间保留中断的情况外，已绑定的原连接失效或发送失败仍返回 `400`，不能通过控制帧新建上游连接
+生成期间，`response.interrupt` 的 `discard_partial_items` 模式若指向当前逻辑请求已交付的响应 ID，
+网关根据本轮上游处理。重试交付新的 `response.created` 后，尚未明确拒绝的中断按新连接的策略处理，转发时使用新 ID
+
+- OpenAI API Key 连接官方 `api.openai.com/v1/responses` 时，网关在发送前拒绝该中断，所有模型适用。
+  这可避免上游因 `unsupported_native_inflight_message` 关闭连接。Codex OAuth 和第三方地址仍转发中断
+- 没有绑定上游控制通道时（包括实际走 HTTP），网关也会拒绝有效的中断请求。未知控制消息、未知模式或无效响应 ID 字段仍返回 `400`
+
+网关拒绝中断时返回带原 `response_id` 的 `response.interrupt.failed`，当前响应继续交付真实事件与终态。
+客户端可收完后再续接。该事件不表示上游已停止生成或丢弃部分输出。
+除上述重试期间保留中断的情况外，已绑定的原连接失效或发送失败仍返回 `400`，不能通过控制消息新建上游连接。
+跨账号缺少原连接上下文时，仍通过恢复错误要求客户端完整重放
 
 中断后继续转发上游事件与终态；只有 `response.incomplete` 的 `incomplete_details.reason` 为
 `interrupted` 时，才按官方中断语义保留原连接续接能力。部分输出是否被丢弃以上游终态为准。

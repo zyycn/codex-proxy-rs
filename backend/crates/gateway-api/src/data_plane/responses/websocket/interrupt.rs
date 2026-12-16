@@ -1,8 +1,10 @@
-//! 当前逻辑响应的中断意图、无控制通道时的拒绝与跨重试转发
+//! 当前逻辑响应的中断意图、发送前拒绝与跨重试转发
 
 use std::{borrow::Cow, collections::BTreeSet};
 
-use gateway_core::engine::response_control::{ResponseControl, ResponseControlBinding};
+use gateway_core::engine::response_control::{
+    InFlightInterruptPolicy, ResponseControl, ResponseControlBinding,
+};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -69,35 +71,45 @@ impl ResponseInterrupt {
 
     /// 中断失败不代表模型响应失败，客户端仍可收完真实终态后续接
     pub(super) fn unavailable_event(payload: &str) -> Option<String> {
-        let event = interrupt_request(payload)?;
-        Some(
-            serde_json::json!({
-                "type": "response.interrupt.failed",
-                "response_id": event["response_id"],
-            })
-            .to_string(),
-        )
+        interrupt_request(payload).map(|event| failed_event(&event))
     }
 
-    pub(super) async fn forward_pending(&mut self, control: &ResponseControl) {
+    /// 仅在发送前明确拒绝时返回本地回执，发送结果未知时保留重试意图
+    pub(super) async fn forward_pending(&mut self, control: &ResponseControl) -> Option<String> {
         if self.sent {
-            return;
+            return None;
         }
-        let (Some(payload), Some((id, binding))) = (&mut self.pending, &self.current) else {
-            return;
-        };
+        let payload = self.pending.as_mut()?;
+        let (id, binding) = self.current.as_ref()?;
         // 换号已绑定、created 尚未交付时等待新 ID；连接快照保证 await 期间也不会串号
         if !control
             .binding()
             .is_some_and(|current| binding.same_binding(&current))
         {
-            return;
+            return None;
         }
-        payload["response_id"] = Value::String(id.clone());
-        if binding.send(&payload.to_string()).await.is_ok() {
+        if binding.interrupt_policy == InFlightInterruptPolicy::Reject {
+            let reply = failed_event(payload);
+            self.pending = None;
+            return Some(reply);
+        }
+        // 只有出站消息使用本次尝试的 ID，后续换号拒绝时仍需回显客户端原 ID
+        let original_id = std::mem::replace(&mut payload["response_id"], Value::String(id.clone()));
+        let message = payload.to_string();
+        payload["response_id"] = original_id;
+        if binding.send(&message).await.is_ok() {
             self.sent = true;
         }
+        None
     }
+}
+
+fn failed_event(event: &Value) -> String {
+    serde_json::json!({
+        "type": "response.interrupt.failed",
+        "response_id": event["response_id"],
+    })
+    .to_string()
 }
 
 fn interrupt_request(payload: &str) -> Option<Value> {

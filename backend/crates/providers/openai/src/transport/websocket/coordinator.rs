@@ -5,6 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use gateway_core::engine::response_control::{InFlightInterruptPolicy, ResponseControl};
 use tokio::{
     sync::oneshot,
     time::{Instant as TokioInstant, timeout_at},
@@ -626,7 +627,7 @@ pub(crate) async fn execute_prepared_response_create_request_stream(
     request: &CodexWebSocketRequest,
     generate: bool,
     prepared: PreparedWebSocket,
-    response_control: Option<gateway_core::engine::response_control::ResponseControl>,
+    response_control: Option<(&ResponseControl, InFlightInterruptPolicy)>,
     trace: gateway_core::diagnostics::TraceContext,
 ) -> Result<CodexWebSocketStreamingExchange, CodexWebSocketExchangeError> {
     let PreparedWebSocket {

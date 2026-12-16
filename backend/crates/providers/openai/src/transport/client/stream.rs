@@ -1,6 +1,7 @@
 //! Codex Responses 流式传输编排、HTTP SSE 解码与 WebSocket 连接复用
 
 use gateway_core::diagnostics::{StreamCapture, TraceContext, diagnostic_json};
+use gateway_core::engine::response_control::InFlightInterruptPolicy;
 
 use std::{
     io::Write,
@@ -666,11 +667,22 @@ impl CodexBackendClient {
                     request: websocket_request,
                     prepared,
                 } = *route;
+                let control = context.response_control.map(|control| {
+                    let policy = match self.protocol {
+                        OpenAiUpstreamProtocol::ResponsesApi => {
+                            crate::compat::responses_api_interrupt_policy(
+                                websocket_request.connection().endpoint(),
+                            )
+                        }
+                        _ => InFlightInterruptPolicy::Forward,
+                    };
+                    (control, policy)
+                });
                 let exchange = execute_prepared_response_create_request_stream(
                     &websocket_request,
                     request.generate(),
                     prepared,
-                    context.response_control.cloned(),
+                    control,
                     context
                         .trace
                         .cloned()

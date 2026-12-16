@@ -3,7 +3,9 @@
 //! 业务消息通过有界队列交付，Ping/Pong 由 pump 消费，不刷新生成期间的消息等待超时
 //! 入站背压暂停读取，仍可接收关闭命令；已观察到的终止先释放 socket，再等待终止消息交付
 
-use gateway_core::engine::response_control::{ResponseControl, ResponseControlTransport};
+use gateway_core::engine::response_control::{
+    InFlightInterruptPolicy, ResponseControl, ResponseControlTransport,
+};
 
 use std::sync::{
     Arc, Mutex,
@@ -366,16 +368,19 @@ impl PumpedWebSocket {
     }
 
     /// 每轮发送后替换控制 owner，旧执行的弱引用不能控制下一轮连接
-    pub(crate) fn bind_control(&mut self, control: Option<&ResponseControl>) {
+    pub(crate) fn bind_control(
+        &mut self,
+        control: Option<(&ResponseControl, InFlightInterruptPolicy)>,
+    ) {
         self.revoke_control();
-        self.control = control.map(|control| {
+        self.control = control.map(|(control, policy)| {
             let transport = Arc::new(PumpControl {
                 tx_command: self.tx_command.clone(),
                 rx_message: Arc::clone(&self.rx_message),
                 cancellation: tokio_util::sync::CancellationToken::new(),
             });
             let target: Arc<dyn ResponseControlTransport> = transport.clone();
-            control.bind(&target);
+            control.bind(&target, policy);
             transport
         });
     }

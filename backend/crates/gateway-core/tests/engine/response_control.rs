@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use futures::{FutureExt, executor::block_on};
 use gateway_core::engine::response_control::{
-    ResponseControl, ResponseControlTransport, ResponseControlUnavailable,
+    InFlightInterruptPolicy, ResponseControl, ResponseControlTransport, ResponseControlUnavailable,
 };
 
 #[derive(Default)]
@@ -33,7 +33,7 @@ fn control_requires_a_live_connection_owner_and_preserves_unknown_payloads() {
         assert!(control.receive().now_or_never().is_none());
         let transport = Arc::new(Transport::default());
         let owner: Arc<dyn ResponseControlTransport> = transport.clone();
-        control.bind(&owner);
+        control.bind(&owner, InFlightInterruptPolicy::Forward);
         let payload = "{ \"type\": \"future.control\", \"extension\": [1, 2] }";
         control.send(payload).await.unwrap();
         control.send(payload).await.unwrap();
@@ -59,8 +59,8 @@ fn replacing_or_clearing_a_binding_does_not_share_control_between_executions() {
         let old: Arc<dyn ResponseControlTransport> = Arc::new(Transport::default());
         let current = Arc::new(Transport::default());
         let owner: Arc<dyn ResponseControlTransport> = current.clone();
-        first.bind(&old);
-        second.bind(&owner);
+        first.bind(&old, InFlightInterruptPolicy::Forward);
+        second.bind(&owner, InFlightInterruptPolicy::Forward);
         drop(old);
         assert_eq!(first.send("old").await, Err(ResponseControlUnavailable));
         assert_eq!(
@@ -85,12 +85,18 @@ fn captured_binding_never_redirects_old_control_to_a_replacement() {
         let control = ResponseControl::default();
         let old = Arc::new(Transport::default());
         let old_owner: Arc<dyn ResponseControlTransport> = old.clone();
-        control.bind(&old_owner);
+        control.bind(&old_owner, InFlightInterruptPolicy::Forward);
         let binding = control.binding().unwrap();
         let new = Arc::new(Transport::default());
         let new_owner: Arc<dyn ResponseControlTransport> = new.clone();
-        control.bind(&new_owner);
-        assert!(!binding.same_binding(&control.binding().unwrap()));
+        control.bind(&new_owner, InFlightInterruptPolicy::Reject);
+        let replacement = control.binding().unwrap();
+        assert!(!binding.same_binding(&replacement));
+        assert_eq!(binding.interrupt_policy, InFlightInterruptPolicy::Forward);
+        assert_eq!(
+            replacement.interrupt_policy,
+            InFlightInterruptPolicy::Reject
+        );
         binding.send("old ID").await.unwrap();
         assert_eq!(*old.0.lock().unwrap(), ["old ID"]);
         assert!(new.0.lock().unwrap().is_empty());

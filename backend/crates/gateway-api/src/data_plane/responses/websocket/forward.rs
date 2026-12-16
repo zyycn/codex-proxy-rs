@@ -307,12 +307,12 @@ pub(super) async fn forward_response(
             first_frame_written = true;
             if let Some(id) = created_id {
                 interrupt.observe_created(id, response_control);
-                tokio::select! {
-                    _ = connection.wait_for_exit() => {
-                        detach_body(body);
-                        return ForwardOutcome::Disconnect;
-                    }
-                    () = interrupt.forward_pending(response_control) => {}
+                if forward_interrupt(connection, &mut interrupt, response_control, &request_id)
+                    .await
+                    == ForwardOutcome::Disconnect
+                {
+                    detach_body(body);
+                    return ForwardOutcome::Disconnect;
                 }
             }
         }
@@ -371,9 +371,8 @@ async fn next_body_input(
                             continue;
                         }
                         if !terminal_seen && interrupt.retain(payload) {
-                            tokio::select! {
-                                _ = connection.wait_for_exit() => return BodyInput::Disconnect,
-                                () = interrupt.forward_pending(response_control) => {}
+                            if forward_interrupt(connection, interrupt, response_control, request_id).await == ForwardOutcome::Disconnect {
+                                return BodyInput::Disconnect;
                             }
                             continue;
                         }
@@ -787,6 +786,38 @@ async fn send_metadata(
         .is_ok()
 }
 
+async fn forward_interrupt(
+    connection: &mut ResponsesWebSocketConnection,
+    interrupt: &mut super::interrupt::ResponseInterrupt,
+    control: &ResponseControl,
+    request_id: &Arc<str>,
+) -> ForwardOutcome {
+    let reply = tokio::select! {
+        _ = connection.wait_for_exit() => return ForwardOutcome::Disconnect,
+        reply = interrupt.forward_pending(control) => reply,
+    };
+    match reply {
+        Some(message) => send_interrupt_failure(connection, message, request_id).await,
+        None => ForwardOutcome::Continue,
+    }
+}
+
+async fn send_interrupt_failure(
+    connection: &mut ResponsesWebSocketConnection,
+    message: String,
+    request_id: &Arc<str>,
+) -> ForwardOutcome {
+    if connection
+        .send_text(message, WriteContext::request(request_id, FramePhase::Data))
+        .await
+        .is_ok()
+    {
+        ForwardOutcome::Continue
+    } else {
+        ForwardOutcome::Disconnect
+    }
+}
+
 pub(super) async fn send_control(
     connection: &mut ResponsesWebSocketConnection,
     control: &ResponseControl,
@@ -798,15 +829,7 @@ pub(super) async fn send_control(
     if control.binding().is_none()
         && let Some(message) = super::interrupt::ResponseInterrupt::unavailable_event(payload)
     {
-        return if connection
-            .send_text(message, WriteContext::request(request_id, FramePhase::Data))
-            .await
-            .is_ok()
-        {
-            ForwardOutcome::Continue
-        } else {
-            ForwardOutcome::Disconnect
-        };
+        return send_interrupt_failure(connection, message, request_id).await;
     }
     let result = tokio::select! {
         _ = connection.wait_for_exit() => return ForwardOutcome::Disconnect,
