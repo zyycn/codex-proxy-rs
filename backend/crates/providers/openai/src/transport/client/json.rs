@@ -1,4 +1,4 @@
-//! Codex 非流式 JSON 上游透明传输
+//! Images 与独立搜索的 JSON 请求及原生响应传输
 
 use std::time::Instant;
 
@@ -6,8 +6,9 @@ use bytes::Bytes;
 use reqwest::header::{CONTENT_TYPE, HeaderValue};
 
 use super::backend::{
-    CodexBackendClient, CodexBackendJsonResponse, CodexClientError, CodexClientResult,
-    CodexRequestContext, CodexTransportMetrics, elapsed_duration_millis, http_version_name,
+    CodexBackendClient, CodexClientError, CodexClientResult, CodexRequestContext,
+    CodexTransportMetrics, EndpointBody, EndpointResponse, elapsed_duration_millis,
+    http_version_name,
 };
 
 use super::super::{
@@ -23,8 +24,9 @@ impl CodexBackendClient {
         body: Bytes,
         passthrough_headers: &reqwest::header::HeaderMap,
         image_turn_id: Option<&str>,
+        stream: bool,
         context: CodexRequestContext<'_>,
-    ) -> CodexClientResult<CodexBackendJsonResponse> {
+    ) -> CodexClientResult<EndpointResponse> {
         let body = if endpoint_path == super::super::endpoints::CODEX_ALPHA_SEARCH_PATH {
             super::super::correlation::scope_search_body(
                 body,
@@ -77,17 +79,18 @@ impl CodexBackendClient {
             body
         };
 
+        let transport = if stream { "http_sse" } else { "http_json" };
         let trace = context
             .trace
             .cloned()
             .unwrap_or_default()
-            .exchange("http_json");
+            .exchange(transport);
         let outbound = self
             .prepare_http_request(endpoint_url(&self.base_url, endpoint_path), headers, body)
             .await?;
         trace.headers(
             "upstream.request.headers",
-            serde_json::json!({"method": outbound.method().as_str(), "transport": "http_json"}),
+            serde_json::json!({"method": outbound.method().as_str(), "transport": transport}),
             outbound
                 .headers()
                 .iter()
@@ -141,9 +144,20 @@ impl CodexBackendClient {
         let rate_limit_headers = response_meta::rate_limit_headers(response.headers());
         let response_metadata = response_meta::response_metadata(response.headers());
 
-        let body = response.bytes().await.map_err(CodexClientError::HttpJson)?;
-        trace.capture("upstream.response.body", &body);
-        Ok(CodexBackendJsonResponse {
+        let body = if stream
+            && response
+                .headers()
+                .get(CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(gateway_protocol::http::is_event_stream)
+        {
+            EndpointBody::Sse(super::stream::http_sse_stream(response, trace))
+        } else {
+            let bytes = response.bytes().await.map_err(CodexClientError::HttpJson)?;
+            trace.capture("upstream.response.body", &bytes);
+            EndpointBody::Json(bytes)
+        };
+        Ok(EndpointResponse {
             body,
             set_cookie_headers,
             rate_limit_headers,

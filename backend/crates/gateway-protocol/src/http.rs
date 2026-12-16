@@ -17,6 +17,15 @@ pub fn preferred_response_request_id<'a>(
         .find_map(|name| header(name).filter(|value| !value.trim().is_empty()))
 }
 
+/// 按媒体类型识别 SSE，忽略大小写和 charset 等参数
+#[must_use]
+pub fn is_event_stream(content_type: &str) -> bool {
+    content_type
+        .split(';')
+        .next()
+        .is_some_and(|media| media.trim().eq_ignore_ascii_case("text/event-stream"))
+}
+
 /// 上游可交给客户端的秒级与毫秒级重试等待头
 pub const RETRY_AFTER_HEADERS: [&str; 2] = ["retry-after", "retry-after-ms"];
 

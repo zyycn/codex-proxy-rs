@@ -32,11 +32,10 @@ pub use self::{
     },
     client::CodexLiveCallResponse,
     client::{
-        CodexAccountSelectionTelemetry, CodexBackendClient, CodexBackendJsonResponse,
-        CodexBackendSseStream, CodexBackendStreamingResponse, CodexBackendTransport,
-        CodexClientError, CodexClientResult, CodexRateLimitUpdates, CodexRequestContext,
-        CodexResponseMetadataUpdates, CodexTransportDecision, CodexTransportMetrics,
-        build_reqwest_client,
+        CodexAccountSelectionTelemetry, CodexBackendClient, CodexBackendSseStream,
+        CodexBackendStreamingResponse, CodexBackendTransport, CodexClientError, CodexClientResult,
+        CodexRateLimitUpdates, CodexRequestContext, CodexResponseMetadataUpdates,
+        CodexTransportDecision, CodexTransportMetrics, build_reqwest_client,
     },
     diagnostics::{CodexUpstreamDiagnostics, CodexUpstreamSendPhase},
     endpoints::{

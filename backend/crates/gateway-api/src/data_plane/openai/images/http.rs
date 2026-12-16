@@ -1,4 +1,4 @@
-//! Codex Images 非流式 HTTP adapter
+//! Codex Images 的 JSON 请求与流式响应协商
 
 use crate::request_context::request_client_context;
 use std::net::SocketAddr;
@@ -82,6 +82,7 @@ async fn handle_image_request(
         &headers,
         connect_info.map(|Extension(ConnectInfo(address))| address),
     );
+    let transport = image_transport(kind, &body);
     provider_endpoint_response(
         service.clone(),
         client,
@@ -89,23 +90,40 @@ async fn handle_image_request(
             endpoint: endpoint.to_owned(),
             protocol: OPENAI_PROTOCOL.to_owned(),
             operation: Some(OperationKind::GenerateImage),
-            transport: ClientTransport::HttpJson,
+            transport,
             model_hint: None,
             headers: encode_headers(&headers),
             body,
         },
         client_ip,
         user_agent,
-        move |body, headers| image_operation(body, headers, kind),
+        move |body, headers| image_operation(body, headers, kind, transport),
     )
     .await
+}
+
+fn image_transport(kind: ImageRequestKind, body: &[u8]) -> ClientTransport {
+    if kind == ImageRequestKind::Generation
+        && gateway_protocol::openai::image_generation_stream(body)
+    {
+        ClientTransport::HttpSse
+    } else {
+        ClientTransport::HttpJson
+    }
 }
 
 async fn image_operation(
     body: Bytes,
     mut headers: HeaderMap,
     kind: ImageRequestKind,
+    transport: ClientTransport,
 ) -> Result<Operation, GatewayError> {
+    if image_transport(kind, &body) != transport {
+        return Err(GatewayError::new(
+            GatewayErrorKind::InvalidRequest,
+            "Image generation middleware cannot change the stream mode.",
+        ));
+    }
     let body = if kind == ImageRequestKind::Edit {
         super::request::normalize_edit_body(body, &mut headers).await?
     } else {

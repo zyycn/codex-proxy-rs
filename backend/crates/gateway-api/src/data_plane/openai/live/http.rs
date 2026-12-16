@@ -10,7 +10,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use bytes::{BytesMut, buf::BufMut};
-use gateway_core::engine::execution::StartedExecution;
+use gateway_core::engine::execution::{ClientTransport, StartedExecution};
 use gateway_core::event::ProviderEvent;
 use gateway_core::live::LiveHangupRequest;
 use gateway_core::operation::Operation;
@@ -81,7 +81,7 @@ pub(crate) async fn live_call(
         Ok(operation) => operation,
         Err(response) => return *response,
     };
-    let (client_ip, user_agent) = request_client_context(
+    let origin = request_client_context(
         &headers,
         connect_info.map(|Extension(ConnectInfo(address))| address),
     );
@@ -95,9 +95,9 @@ pub(crate) async fn live_call(
             prepared,
             Operation::ProviderHttp(operation),
             Some(upstream_model_id),
-            client_ip,
-            user_agent,
+            origin,
             uri.path().to_owned(),
+            ClientTransport::HttpJson,
         )
         .await
     {

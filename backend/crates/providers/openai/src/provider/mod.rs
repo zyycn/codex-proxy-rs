@@ -93,16 +93,17 @@ use crate::transport::websocket::{
 use crate::transport::{
     CODEX_ALPHA_SEARCH_PATH, CODEX_IMAGE_EDITS_PATH, CODEX_IMAGE_GENERATIONS_PATH,
     CODEX_REALTIME_CALLS_PATH, CODEX_RESPONSES_PATH, CodexAccountSelectionTelemetry,
-    CodexBackendClient, CodexBackendJsonResponse, CodexBackendStreamingResponse,
-    CodexBackendTransport, CodexClientError, CodexRateLimitUpdates, CodexRequestContext,
-    CodexResponseMetadata, CodexResponseMetadataUpdates, CodexTransportMetrics,
-    CodexUpstreamDiagnostics, CodexWebSocketPool, endpoint_url,
+    CodexBackendClient, CodexBackendStreamingResponse, CodexBackendTransport, CodexClientError,
+    CodexRateLimitUpdates, CodexRequestContext, CodexResponseMetadata,
+    CodexResponseMetadataUpdates, CodexTransportMetrics, CodexUpstreamDiagnostics,
+    CodexWebSocketPool, endpoint_url,
 };
 
 mod chat;
 mod execution;
 mod failure;
 mod guardian;
+mod images;
 mod live;
 mod messages;
 mod observation;
