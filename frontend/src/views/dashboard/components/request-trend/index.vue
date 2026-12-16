@@ -56,7 +56,10 @@ function selectKind(value: string) {
 
     <template #body>
       <div class="grid gap-3.5">
-        <div class="grid min-h-14.25 min-w-0 gap-1.5 rounded-xl bg-z-fill-quaternary/45 p-1.5 @sm/trend:grid-cols-3">
+        <!-- 摘要未返回时，窄卡预留三行数值，宽卡预留一行标签和一行数值。 -->
+        <div
+          class="grid min-h-[calc(3*var(--z-font-size-xl)+4.5rem)] min-w-0 gap-1.5 rounded-xl bg-z-fill-quaternary/45 p-1.5 @sm/trend:min-h-[calc(var(--z-font-size-xl)+10px+2.125rem)] @sm/trend:grid-cols-3"
+        >
           <button
             v-for="item in series.summary"
             :key="item.metric"

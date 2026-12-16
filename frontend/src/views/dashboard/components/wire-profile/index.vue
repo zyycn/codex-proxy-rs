@@ -124,7 +124,7 @@ const runtimeEnvironment = computed(() => {
 </script>
 
 <template>
-  <ZCard as="article" class="flex min-h-95 w-full flex-col">
+  <ZCard as="article" class="@container/profile flex min-h-95 w-full flex-col">
     <template #header>
       <div class="flex min-w-0 flex-wrap items-start justify-between gap-3">
         <h2 class="m-0 pt-0.5 text-xl leading-[1.15] font-heavy text-z-text text-balance">
@@ -141,12 +141,12 @@ const runtimeEnvironment = computed(() => {
     </template>
 
     <template #body>
-      <ZEmpty v-if="!profile" :title="t('dashboard.clientIdentity.empty')" surface="inset" class="min-h-71.75 flex-1 place-content-center" />
-
-      <div v-else-if="identity" class="flex flex-1">
+      <div class="flex flex-1 max-sm:min-h-76 @max-[18rem]/profile:min-h-95">
+        <ZEmpty v-if="!profile" :title="t('dashboard.clientIdentity.empty')" surface="inset" class="flex-1 place-content-center" />
         <section
+          v-else-if="identity"
           :aria-label="t('dashboard.clientIdentity.attributes')"
-          class="grid min-w-0 flex-1 content-between gap-6 rounded-z-lg bg-z-fill-alter/70 px-5 py-5.5 sm:px-6 sm:py-5"
+          class="grid min-w-0 flex-1 content-between gap-4 rounded-z-lg bg-z-fill-alter/70 p-4 @sm/profile:gap-5 @sm/profile:px-6 @sm/profile:py-5"
           :class="
             verifiedLabel || checkedLabel
               ? 'sm:grid-rows-[auto_minmax(0,1fr)_auto_auto]'
@@ -191,7 +191,7 @@ const runtimeEnvironment = computed(() => {
             </div>
           </div>
 
-          <dl class="m-0 flex min-w-0 flex-wrap gap-x-7 gap-y-5">
+          <dl class="m-0 flex min-w-0 flex-wrap gap-4 @sm/profile:gap-y-5 @md/profile:gap-x-7">
             <div v-if="identity.authProtocol" class="min-w-0 flex-auto">
               <dt class="flex items-center gap-1.5 text-[10px] leading-none font-bold text-z-text-quaternary">
                 <ShieldCheck class="size-3.25 text-z-text-tertiary" />
@@ -202,7 +202,7 @@ const runtimeEnvironment = computed(() => {
               </dd>
             </div>
 
-            <div class="min-w-0 flex-auto">
+            <div class="min-w-0 flex-auto @max-sm/profile:basis-36">
               <dt class="flex items-center gap-1.5 text-[10px] leading-none font-bold text-z-text-quaternary">
                 <Monitor class="size-3.25 text-z-text-tertiary" />
                 {{ identity.environmentLabel }}
@@ -215,7 +215,7 @@ const runtimeEnvironment = computed(() => {
               </dd>
             </div>
 
-            <div v-for="(attribute, index) in identity.attributes" :key="index" class="min-w-0 max-w-full">
+            <div v-for="(attribute, index) in identity.attributes" :key="index" class="min-w-0 max-w-full @max-sm/profile:basis-full">
               <dt class="flex items-center gap-1.5 text-[10px] leading-none font-bold text-z-text-quaternary">
                 <Terminal class="size-3.25 text-z-text-tertiary" />
                 {{ attribute.label }}
