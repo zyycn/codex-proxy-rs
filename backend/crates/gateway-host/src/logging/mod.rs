@@ -7,8 +7,12 @@ use std::sync::Arc;
 use gateway_admin::model::system::FileLogMetrics;
 use gateway_core::health::HealthProbe;
 use tracing_appender::non_blocking::{NonBlockingBuilder, WorkerGuard};
-use tracing_subscriber::EnvFilter;
-use tracing_subscriber::{Layer as _, layer::SubscriberExt as _, util::SubscriberInitExt as _};
+use tracing_subscriber::{
+    EnvFilter, Layer as _,
+    filter::{FilterExt as _, filter_fn},
+    layer::SubscriberExt as _,
+    util::SubscriberInitExt as _,
+};
 
 use crate::config::LoggingConfig;
 
@@ -60,12 +64,19 @@ pub fn initialize_logging(
     timezone: gateway_core::time::DeploymentTimeZone,
 ) -> Result<LogGuard, LogError> {
     let directive = env::var("RUST_LOG").unwrap_or_else(|_| config.level.clone());
-    let file_filter = application_file_filter(&directive)?;
+    // span 动态规则可覆盖静态 off，普通输出必须独立排除专用 target 及其子项
+    let application_targets = filter_fn(|meta| {
+        !meta.target().starts_with(REQUEST_DUMP_LOG_TARGET)
+            && !meta.target().starts_with(OAUTH_RECOVERY_LOG_TARGET)
+    });
+    let file_filter = EnvFilter::try_new(directive).map_err(|_| LogError::InvalidFilter)?;
+    let stdout_filter = if config.file.enabled {
+        EnvFilter::new("off,gateway_startup=info,gateway_shutdown=info")
+    } else {
+        file_filter.clone()
+    };
     let recovery_file_filter = oauth_recovery_file_filter();
     let request_dump_file_filter = request_dump_file_filter(config.request_dump_ingress);
-    let stdout_filter =
-        EnvFilter::try_new(stdout_filter_directive(&directive, config.file.enabled))
-            .map_err(|_| LogError::InvalidFilter)?;
     let mut guards = Vec::new();
     let mut file_guards = Vec::new();
     let health = Arc::new(LogHealth::default());
@@ -127,7 +138,7 @@ pub fn initialize_logging(
             .with_writer(writer)
             .with_target(false)
             .with_ansi(false)
-            .with_filter(stdout_filter)
+            .with_filter(application_targets.clone().and(stdout_filter))
     });
     let file_layer = file_writer.map(|writer| {
         tracing_subscriber::fmt::layer()
@@ -141,7 +152,7 @@ pub fn initialize_logging(
             .with_thread_names(true)
             .with_current_span(true)
             .with_span_list(true)
-            .with_filter(file_filter)
+            .with_filter(application_targets.and(file_filter))
     });
     let recovery_file_layer = recovery_file_writer.map(|writer| {
         tracing_subscriber::fmt::layer()
@@ -194,26 +205,6 @@ pub fn initialize_logging(
     })
 }
 
-fn application_file_filter(directive: &str) -> Result<EnvFilter, LogError> {
-    let recovery_directive = format!("{OAUTH_RECOVERY_LOG_TARGET}=off")
-        .parse()
-        .expect("static OAuth recovery log directive is valid");
-    let request_dump_directive = format!("{REQUEST_DUMP_LOG_TARGET}=off")
-        .parse()
-        .expect("static request dump log directive is valid");
-    let ingress_directive = format!("{INGRESS_TARGET}=off")
-        .parse()
-        .expect("static ingress directive is valid");
-    EnvFilter::try_new(directive)
-        .map(|filter| filter.add_directive(recovery_directive))
-        .map(|filter| {
-            filter
-                .add_directive(request_dump_directive)
-                .add_directive(ingress_directive)
-        })
-        .map_err(|_| LogError::InvalidFilter)
-}
-
 fn oauth_recovery_file_filter() -> EnvFilter {
     format!("off,{OAUTH_RECOVERY_LOG_TARGET}=info")
         .parse()
@@ -225,16 +216,6 @@ fn request_dump_file_filter(ingress: bool) -> EnvFilter {
     format!("off,{REQUEST_DUMP_LOG_TARGET}=info,{INGRESS_TARGET}={level}")
         .parse()
         .expect("static request dump log filter is valid")
-}
-
-fn stdout_filter_directive(directive: &str, persistent_log_enabled: bool) -> String {
-    if !persistent_log_enabled {
-        format!(
-            "{directive},{OAUTH_RECOVERY_LOG_TARGET}=off,{REQUEST_DUMP_LOG_TARGET}=off,{INGRESS_TARGET}=off"
-        )
-    } else {
-        "off,gateway_startup=info,gateway_shutdown=info".to_owned()
-    }
 }
 
 impl LogGuard {
