@@ -37,7 +37,6 @@ experimental_bearer_token = ${JSON.stringify(apiKey)}
 [model_providers.OpenAI.capabilities]
 # V2 远程压缩
 remote_compaction = "v2"
-cyber_access_programs = true
 
 [model_providers.OpenAI.http_headers]
 # 服务端托管认证

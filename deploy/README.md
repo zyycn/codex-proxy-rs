@@ -330,7 +330,7 @@ Caddy 与应用同在容器网络时，将回源地址改为 `codex-proxy-rs:808
 
 直接发送 HTTP 请求时，参见 [Messages 示例](../docs/api.md#messages-请求)和 [GenAI 接口与鉴权](../docs/api.md#antigravity-客户端原生生成)
 
-在密钥列表点「使用密钥」，或在密钥用量页点「配置」，按平台切换 Codex（OpenAI）、Grok Build（xAI）和 Antigravity，再选择操作系统复制配置。Codex 和 Grok Build 模板使用固定模型，可在复制后改为密钥可用的型号
+在密钥列表点「使用密钥」，或在密钥用量页点「配置」，选择 Codex（OpenAI）、Grok Build（xAI）或 Antigravity 后复制配置。Codex 和 Grok Build 模板使用固定模型，可在复制后改为密钥可用的型号
 
 [Antigravity](#antigravity) · [CC Switch](#导入-cc-switch) · [Codex 配置](#configtoml) · [生图与 WebSocket](#生图和-websocket) · [语音](#语音通话)
 
@@ -360,7 +360,7 @@ Antigravity 导入为 CC Switch 的 CLI 供应商卡片，模型使用显示名 
 
 ### config.toml
 
-使用 Codex 时，按操作系统复制 `config.toml`。
+选择 OpenAI 后复制 `config.toml`。
 已有配置先备份，合并后完全退出并重启 Codex。代理密钥由 Provider 配置提供，
 不需要另写 `auth.json`，已有官方登录文件可以保留
 
@@ -392,7 +392,6 @@ experimental_bearer_token = "<client-api-key>"
 [model_providers.OpenAI.capabilities]
 # V2 远程压缩
 remote_compaction = "v2"
-cyber_access_programs = true
 
 [model_providers.OpenAI.http_headers]
 # 服务端托管认证
@@ -415,7 +414,7 @@ goals = true
 V2 远程压缩通过 Responses 接口发送 `compaction_trigger`，网关和上游需支持该协议。
 若 Provider ID 改为 `custom`，相应能力配置也要改到 `[model_providers.custom.capabilities]`
 
-`cyber_access_programs = true` 声明代理支持转发 Daybreak 选档。支持该能力的 Codex CLI 可用 `/daybreak` 切换，具体档位由客户端根据模型目录选择。该设置不授予账号权限
+需要在 Codex CLI 中切换 Daybreak 时，请按 [Daybreak 命令认证指南](https://github.com/zyycn/codex-proxy-rs/wiki/Codex-CLI-切换-Daybreak) 调整配置
 
 需要指定完整模型目录时，在账号的模型列表中导出所选 Codex 模型，并在 `config.toml` 顶层设置
 `model_catalog_json = "/absolute/path/to/cpr-model-catalog.json"`。导出文件不含账号凭据；
