@@ -54,9 +54,9 @@ use super::backend::{
     PreparedWebSocketRoute, UPSTREAM_STREAM_IDLE_TIMEOUT, WebSocketPoolLogContext,
     X_CODEX_WS_STREAM_REQUEST_START_MS_CLIENT_METADATA_KEY, elapsed_duration_millis,
     http_version_name, local_http_fallback_decision, log_websocket_pool_decision,
-    merge_preparation_metrics, now_unix_timestamp_millis, read_error_response_body,
-    retry_after_seconds, websocket_exchange_error_to_client_error, websocket_origin_key,
-    websocket_success_decision, websocket_upstream_request,
+    merge_preparation_metrics, now_unix_timestamp_millis, project_websocket_request,
+    read_error_response_body, retry_after_seconds, websocket_exchange_error_to_client_error,
+    websocket_origin_key, websocket_success_decision,
 };
 
 impl CodexBackendClient {
@@ -264,14 +264,14 @@ impl CodexBackendClient {
 
     pub async fn create_response_stream_with_pool_account(
         &self,
-        request: &CodexResponsesRequest,
+        request: &mut CodexResponsesRequest,
         context: CodexRequestContext<'_>,
         pool_account_id: Option<&str>,
     ) -> CodexClientResult<CodexBackendStreamingResponse> {
         let prepared = self
             .prepare_response_transport_with_pool_account(request, context, pool_account_id)
             .await?;
-        self.create_response_stream_with_prepared(request, context, prepared)
+        self.create_response_stream_with_prepared(request, context.with_request(request), prepared)
             .await
     }
 
@@ -279,7 +279,7 @@ impl CodexBackendClient {
     #[doc(hidden)]
     pub(crate) async fn prepare_response_transport_with_pool_account(
         &self,
-        request: &CodexResponsesRequest,
+        request: &mut CodexResponsesRequest,
         context: CodexRequestContext<'_>,
         pool_account_id: Option<&str>,
     ) -> CodexClientResult<PreparedResponseTransport> {
@@ -302,10 +302,15 @@ impl CodexBackendClient {
         }
 
         let initial_start_ms = now_unix_timestamp_millis().to_string();
-        let mut websocket_request = websocket_upstream_request(request, &initial_start_ms);
+        let mut projection =
+            super::projection::WebSocketProjection::new(request, self.privacy.is_some());
+        let request = &*projection.original;
+        let context = context.with_request(request);
+        let websocket_request = &mut projection.frame;
+        project_websocket_request(websocket_request, &initial_start_ms);
         let profile = self.profile.snapshot();
         let mut headers =
-            self.request_headers_for_websocket_response(&profile, &websocket_request, context)?;
+            self.request_headers_for_websocket_response(&profile, websocket_request, context)?;
         if let Some(affinity) = &self.routing_affinity {
             affinity.apply(
                 &endpoint_url(&self.base_url, self.protocol.responses_path()),
@@ -337,19 +342,19 @@ impl CodexBackendClient {
             );
         };
         if self.outbound_middleware.is_some() {
-            record_body("provider.request.native", &websocket_request);
+            record_body("provider.request.native", websocket_request);
         }
         let mut opening = CodexWebSocketConnection::response_create_opening_for_path(
             &self.base_url,
             self.protocol.responses_path(),
             &generate_key(),
             websocket_header_pairs(&headers),
-            &websocket_request,
+            websocket_request,
         );
         opening.connection.outbound_proxy = self.outbound_proxy.clone();
         opening.connection.connection_budget = self.connection_budget.clone();
         let (plugin_payload, outbound_profile) = self
-            .prepare_websocket_request(&mut opening.connection, &websocket_request)
+            .prepare_websocket_request(&mut opening.connection, websocket_request)
             .await?;
         context.trace.cloned().unwrap_or_default().headers(
             "upstream.request.headers",
@@ -452,7 +457,10 @@ impl CodexBackendClient {
             && !request.websocket_frame
             && request.downstream_websocket_connection_id.is_none();
         if let Ok(WebSocketFastPath::Ready(socket)) = &mut prepared {
-            socket.prepare_http_history(can_reduce_history.then_some(&mut websocket_request));
+            socket.prepare_http_history(
+                can_reduce_history.then_some(websocket_request),
+                &mut projection.prefix,
+            );
         }
         // 审计未启用时跳过 artifact 构造：payload 快照会深拷贝整个请求 body，
         // 且位于首字节前的关键路径上
@@ -463,7 +471,7 @@ impl CodexBackendClient {
                 // 插件准备后只由受控 wire capture 记录实际正文，不把原生 JSON 冒充最终帧
                 self.outbound_middleware
                     .is_none()
-                    .then(|| websocket_payload_audit_snapshot(&websocket_request)),
+                    .then(|| websocket_payload_audit_snapshot(websocket_request)),
             );
             if let Err(error) =
                 write_websocket_audit_artifact_from_env(&artifact, self.timezone).await
@@ -535,8 +543,8 @@ impl CodexBackendClient {
                 {
                     *stamp = serde_json::Value::String(now_unix_timestamp_millis().to_string());
                 }
-                record_body("provider.request.outbound", &websocket_request);
-                match websocket_response_create_payload_text(&websocket_request) {
+                record_body("provider.request.outbound", websocket_request);
+                match websocket_response_create_payload_text(websocket_request) {
                     Ok(payload) => payload,
                     Err(error) => {
                         prepared.discard().await;

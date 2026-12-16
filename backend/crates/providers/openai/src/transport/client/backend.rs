@@ -20,7 +20,7 @@ use reqwest::{
     Client, Response as ReqwestResponse, StatusCode,
     header::{HeaderMap, RETRY_AFTER},
 };
-use serde_json::{Value, map::Map};
+use serde_json::Value;
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -524,6 +524,25 @@ impl<'a> CodexRequestContext<'a> {
             thread_id: None,
             client_request_id: None,
             account_selection: CodexAccountSelectionTelemetry::NONE,
+        }
+    }
+
+    /// 仅在读取请求头的阶段借用会话字段，组帧时可独占请求正文
+    pub(super) fn with_request(self, request: &'a CodexResponsesRequest) -> Self {
+        Self {
+            turn_state: self.turn_state.or(request.turn_state.as_deref()),
+            turn_metadata: self.turn_metadata.or(request.turn_metadata.as_deref()),
+            version: self.version.or(request.version.as_deref()),
+            codex_window_id: self.codex_window_id.or(request.codex_window_id.as_deref()),
+            parent_thread_id: self
+                .parent_thread_id
+                .or(request.parent_thread_id.as_deref()),
+            session_id: self.session_id.or(request.client_session_id.as_deref()),
+            thread_id: self.thread_id.or(request.client_thread_id.as_deref()),
+            client_request_id: self
+                .client_request_id
+                .or(request.client_request_id.as_deref()),
+            ..self
         }
     }
 
@@ -1118,33 +1137,30 @@ pub(in crate::transport) async fn http_json_upstream_error(
 // 请求辅助函数
 // ---------------------------------------------------------------------------
 
-pub(in crate::transport) fn websocket_upstream_request(
-    request: &CodexResponsesRequest,
+pub(in crate::transport) fn project_websocket_request(
+    request: &mut CodexResponsesRequest,
     start_ms: &str,
-) -> CodexResponsesRequest {
-    let mut request = request.clone();
+) {
     // 上游通过流式事件执行，下游仍按客户端原来的偏好返回响应
     if !request.stream() {
         request
             .body_mut()
             .insert("stream".to_owned(), Value::Bool(true));
     }
-    project_websocket_client_metadata(&mut request, start_ms);
-    request
-}
-
-fn project_websocket_client_metadata(request: &mut CodexResponsesRequest, start_ms: &str) {
-    let mut metadata = match request.client_metadata() {
-        Some(Value::Object(metadata)) => metadata.clone(),
-        None => Map::new(),
-        Some(_) => return,
+    let responses_lite = request.responses_lite.clone();
+    let turn_state = request.turn_state.clone();
+    let Value::Object(metadata) = request
+        .body_mut()
+        .entry("client_metadata")
+        .or_insert_with(|| Value::Object(Default::default()))
+    else {
+        return;
     };
-    if let Some(responses_lite) = request.responses_lite.clone() {
+    if let Some(responses_lite) = responses_lite {
         metadata
             .entry(WS_REQUEST_HEADER_RESPONSES_LITE_CLIENT_METADATA_KEY.to_owned())
             .or_insert(Value::String(responses_lite));
     }
-    let turn_state = request.turn_state.clone();
     match turn_state {
         Some(turn_state) => {
             metadata.insert(
@@ -1160,7 +1176,6 @@ fn project_websocket_client_metadata(request: &mut CodexResponsesRequest, start_
         X_CODEX_WS_STREAM_REQUEST_START_MS_CLIENT_METADATA_KEY.to_string(),
         Value::String(start_ms.to_owned()),
     );
-    request.set_client_metadata(Some(Value::Object(metadata)));
 }
 
 pub(in crate::transport) fn now_unix_timestamp_millis() -> u128 {

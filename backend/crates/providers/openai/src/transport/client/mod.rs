@@ -5,6 +5,7 @@ mod catalog;
 mod json;
 mod live;
 mod messages;
+mod projection;
 mod stream;
 
 pub use backend::{

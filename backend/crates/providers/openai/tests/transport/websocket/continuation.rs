@@ -121,8 +121,18 @@ async fn http_history_follows_completed_output_on_its_own_connection() {
         let mut request = CodexResponsesRequest::from_body(body);
         request.client_api_key_id = Some(if turn < 5 { "key-a" } else { "key-b" }.into());
         request.local_conversation_id = Some(if turn < 6 { "session" } else { "other" }.into());
-        backend
-            .create_response(&request, request_context("req", Some("acct")))
+        let original = serde_json::to_vec(request.body()).unwrap();
+        let response = backend
+            .create_response_stream_with_pool_account(
+                &mut request,
+                request_context("req", Some("acct")),
+                None,
+            )
+            .await
+            .unwrap();
+        // 即使池化续接已省略前缀，后续 HTTP 回退仍持有完整、顺序不变的输入和工具
+        assert_eq!(serde_json::to_vec(request.body()).unwrap(), original);
+        collect_backend_response(response, Instant::now())
             .await
             .unwrap();
         let sent = seen.recv().await.unwrap();

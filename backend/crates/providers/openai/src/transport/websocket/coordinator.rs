@@ -92,12 +92,16 @@ impl PoolBinding {
 
 impl PreparedWebSocket {
     /// 只有获得物理连接的独占租约后，才能使用其上一轮前缀
-    pub(crate) fn prepare_http_history(&mut self, request: Option<&mut CodexResponsesRequest>) {
+    pub(crate) fn prepare_http_history(
+        &mut self,
+        request: Option<&mut CodexResponsesRequest>,
+        prefix: &mut Vec<serde_json::Value>,
+    ) {
         let previous = std::mem::take(&mut self.connection.continuation);
         if let Some(request) = request
             && matches!(self.binding, PoolBinding::Pooled { .. })
         {
-            self.connection.continuation = previous.begin_http_request(request);
+            self.connection.continuation = previous.begin_http_request(request, prefix);
         }
     }
 

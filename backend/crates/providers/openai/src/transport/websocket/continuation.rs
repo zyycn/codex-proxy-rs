@@ -22,7 +22,11 @@ impl WebSocketContinuationState {
         self.latest_response_id.as_deref()
     }
 
-    pub(super) fn begin_http_request(self, request: &mut CodexResponsesRequest) -> Self {
+    pub(super) fn begin_http_request(
+        self,
+        request: &mut CodexResponsesRequest,
+        prefix: &mut Vec<Value>,
+    ) -> Self {
         let body = request.body();
         let Some(owner) = request.client_api_key_id.as_deref() else {
             return Self::default();
@@ -62,7 +66,9 @@ impl WebSocketContinuationState {
         let reuse = self.history.is_some_and(|last| last.total == input);
         input.extend_input(&items[cut..], protocol);
         if reuse && let Some(id) = self.latest_response_id.filter(|id| !id.is_empty()) {
-            items.drain(..cut);
+            // WS 只发送尾部，前缀交还给本次请求以备 HTTP 回退
+            let tail = items.split_off(cut);
+            *prefix = std::mem::replace(items, tail);
             request.set_previous_response_id(Some(id));
         }
         Self {

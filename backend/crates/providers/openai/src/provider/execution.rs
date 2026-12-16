@@ -1033,7 +1033,6 @@ const fn accepts_backend_transport(
 }
 
 fn codex_request_context<'a>(
-    request: &'a CodexResponsesRequest,
     context: &'a AttemptContext,
     account: &'a ProviderAccount,
     installation_id: &'a str,
@@ -1042,23 +1041,15 @@ fn codex_request_context<'a>(
     account_selection: CodexAccountSelectionTelemetry<'a>,
 ) -> CodexRequestContext<'a> {
     CodexRequestContext {
-        response_control: None,
-        trace: None,
-        authorization: authorization.expose_secret(),
-        account_id: account.upstream_account_id(),
-        request_id: context.request_id().as_str(),
         client_api_key_id: Some(context.client_api_key_ref()),
-        turn_state: request.turn_state.as_deref(),
-        turn_metadata: request.turn_metadata.as_deref(),
-        version: request.version.as_deref(),
-        codex_window_id: request.codex_window_id.as_deref(),
-        parent_thread_id: request.parent_thread_id.as_deref(),
         cookie_header: cookie_header.map(ExposeSecret::expose_secret),
-        installation_id: Some(installation_id),
-        session_id: request.client_session_id.as_deref(),
-        thread_id: request.client_thread_id.as_deref(),
-        client_request_id: request.client_request_id.as_deref(),
         account_selection,
+        ..CodexRequestContext::auxiliary(
+            authorization.expose_secret(),
+            account.upstream_account_id(),
+            context.request_id().as_str(),
+            Some(installation_id),
+        )
     }
 }
 
@@ -1124,7 +1115,7 @@ fn valid_cookie_name(name: &str) -> bool {
 
 async fn create_response_attempt(
     client: &CodexBackendClient,
-    request: &CodexResponsesRequest,
+    request: &mut CodexResponsesRequest,
     request_context: CodexRequestContext<'_>,
     account_id: &str,
     deadline: gateway_core::lifecycle::Deadline,
@@ -1342,7 +1333,7 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
         client,
         installation_id,
         response_origin,
-        request,
+        mut request,
         upstream_model,
         transport_policy,
         context,
@@ -1394,9 +1385,8 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
         let trace = context.trace();
         let response = create_response_attempt(
             &client,
-            &request,
+            &mut request,
             codex_request_context(
-                &request,
                 &context,
                 &active_account,
                 &installation_id,
