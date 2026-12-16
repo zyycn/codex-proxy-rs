@@ -1,4 +1,4 @@
-import type { RequestProfilePreview } from '@/api'
+import type { RequestProfileOptions, RequestProfilePreview } from '@/api'
 
 export interface ProfileSelection {
   versionMode: 'latest' | 'fixed'
@@ -13,7 +13,6 @@ export interface ProfilePreview extends RequestProfilePreview, Omit<ProfileSelec
   configuration: ProfileSelection
 }
 
-export interface ProfileOptions {
+export interface ProfileOptions extends RequestProfileOptions<ProfileSelection> {
   defaults: ProfileSelection
-  globalConfiguration: ProfileSelection
 }

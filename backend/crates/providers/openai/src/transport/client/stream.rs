@@ -827,9 +827,11 @@ fn websocket_connection_profile(
     .map(|name| {
         // 空字符串也是显式配置，必须与未发送的请求头区分
         headers
-            .get(name)
+            .get_all(name)
+            .iter()
             .map(|value| format!("{name}:{}", hex::encode(value.as_bytes())))
-            .unwrap_or_default()
+            .collect::<Vec<_>>()
+            .join("\0")
     })
     .join("\0");
     if !middleware_headers.is_empty() {

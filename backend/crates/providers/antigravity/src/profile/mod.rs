@@ -10,15 +10,28 @@ mod view;
 use gateway_admin::ports::provider::ProviderAdminError;
 use gateway_core::account::OpaqueProviderData;
 pub(crate) use release::{ReleaseService, ReleaseTask};
-pub(crate) use selection::{ClientKind, ClientProfile, Platform, Selection, VersionMode, object};
+pub(crate) use selection::{
+    ClientKind, ClientProfile, Platform, RequestProfileSelection, Selection, VersionMode, object,
+};
 pub(crate) use view::{dashboard, options, preview};
 
 pub(crate) fn resolve(
     configuration: &OpaqueProviderData,
     releases: &ReleaseService,
 ) -> Result<ClientProfile, ProviderAdminError> {
-    let selection = Selection::parse(configuration)?;
-    Ok(releases.snapshot(selection.target()).profile(&selection))
+    match RequestProfileSelection::parse(configuration)? {
+        RequestProfileSelection::Preset(selection) => {
+            Ok(releases.snapshot(selection.target()).profile(&selection))
+        }
+        RequestProfileSelection::Passthrough { system_prompt } => {
+            let mut profile = default_profile(releases);
+            profile.passthrough = true;
+            if let Some(prompt) = system_prompt {
+                profile.system_prompt = prompt;
+            }
+            Ok(profile)
+        }
+    }
 }
 pub(crate) fn default_profile(releases: &ReleaseService) -> ClientProfile {
     let selection = Selection::default();

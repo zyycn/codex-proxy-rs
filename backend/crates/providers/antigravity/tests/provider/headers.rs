@@ -145,3 +145,85 @@ async fn native_and_translated_requests_forward_business_headers_with_account_id
         }
     }
 }
+
+#[tokio::test]
+async fn passthrough_forwards_only_supplied_client_headers_and_keeps_account_credentials() {
+    for api_key in [false, true] {
+        let server = MockServer::start().await;
+        let fixture = Fixture::new(&server.uri());
+        let options = crate::profile::options();
+        let mut pass = options.expose_to_provider()["passthroughConfiguration"].clone();
+        pass["systemPrompt"] = json!("Retain prompt");
+        let profile = fixture
+            .provider
+            .resolve_request_profile(&crate::profile::object(pass.clone()))
+            .unwrap();
+        pass["client"] = json!("cli");
+        assert!(
+            fixture
+                .provider
+                .resolve_request_profile(&crate::profile::object(pass))
+                .is_err()
+        );
+        let reply = json!({"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]});
+        let (route, body) = if api_key {
+            fixture
+                .store
+                .use_api_key(&format!("{}/v1beta/", server.uri()));
+            ("/v1beta/models/fixture-model:generateContent", reply)
+        } else {
+            ("/v1internal:generateContent", json!({"response":reply}))
+        };
+        Mock::given(path(route))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .expect(2)
+            .mount(&server)
+            .await;
+        for headers in [
+            json!([
+                ["user-agent", STANDARD.encode("downstream/2.1")],
+                ["x-goog-api-client", STANDARD.encode("test-sdk/2")],
+                ["x-goog-user-project", STANDARD.encode("other-project")],
+                ["authorization", STANDARD.encode("Bearer other-access")],
+            ]),
+            json!([]),
+        ] {
+            let input = super::affinity::session_request(
+                gateway_protocol::genai::GENAI_PROTOCOL,
+                json!({"contents":[]}),
+                json!({"opaque_request_headers":headers}),
+            );
+            fixture
+                .provider
+                .clone()
+                .execute(
+                    input,
+                    context(
+                        profile.clone(),
+                        gateway_core::lifecycle::CancellationToken::new(),
+                    ),
+                )
+                .await
+                .unwrap()
+                .try_collect::<Vec<_>>()
+                .await
+                .unwrap();
+        }
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests[0].headers["user-agent"], "downstream/2.1");
+        assert_eq!(requests[0].headers["x-goog-api-client"], "test-sdk/2");
+        assert!(!requests[1].headers.contains_key("user-agent"));
+        assert!(!requests[1].headers.contains_key("x-goog-api-client"));
+        for req in requests {
+            assert!(!req.headers.contains_key("x-goog-user-project"));
+            if api_key {
+                assert_eq!(req.headers["x-goog-api-key"], "fixture-key");
+                assert!(!req.headers.contains_key("authorization"));
+            } else {
+                assert_eq!(req.headers["authorization"], "Bearer fixture-access");
+            }
+            let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+            assert_eq!(body.to_string().contains("Retain prompt"), !api_key);
+        }
+    }
+}

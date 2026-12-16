@@ -113,6 +113,7 @@ fn wire_profile() -> CodexWireProfileState {
         os_version: "6.8".to_owned(),
         arch: "x86_64".to_owned(),
         terminal: "quota-contract".to_owned(),
+        passthrough: false,
         exact_user_agent: None,
         installation_seed: None,
         residency: None,

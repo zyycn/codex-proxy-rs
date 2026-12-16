@@ -13,6 +13,9 @@ use std::sync::{Arc, RwLock};
 /// 官方制品核验只更新独立的基线与预设资料，不改写已冻结的请求身份
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CodexWireProfile {
+    /// 仅模型请求可沿用入站客户端标识，后台操作仍使用平台默认画像
+    #[serde(default)]
+    pub passthrough: bool,
     pub client_kind: ClientKind,
     /// `originator` 请求头及 User-Agent 产品名
     pub originator: String,
@@ -49,6 +52,7 @@ impl Default for CodexWireProfile {
         let release = baseline::MACOS_RELEASE;
         let environment = baseline::MACOS_ENVIRONMENT;
         Self {
+            passthrough: false,
             client_kind: ClientKind::Desktop,
             originator: baseline::DESKTOP_ORIGINATOR.to_owned(),
             codex_version: release.core.version.to_owned(),

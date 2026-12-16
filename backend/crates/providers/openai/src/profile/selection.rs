@@ -275,6 +275,7 @@ impl ClientProfileSelection {
                 .terminal
                 .clone()
                 .unwrap_or_else(|| baseline::TERMINAL.to_owned()),
+            passthrough: false,
             exact_user_agent: None,
             installation_seed: None,
             residency: deployment.residency,
@@ -379,6 +380,7 @@ impl CodexWireProfileState {
         }
         object(&json!({
             "presets": presets,
+            "passthroughConfiguration": {"mode":"passthrough"},
             "maxVersionLag": MAX_VERSION_LAG,
             "recognizedUserAgentPrefixes": super::identity::USER_AGENT_PRODUCTS.map(|product| format!("{product}/")),
         }))

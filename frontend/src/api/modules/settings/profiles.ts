@@ -13,6 +13,23 @@ export interface RequestProfilePreview {
   versionLag?: number | null
 }
 
+export interface PassthroughConfiguration {
+  mode: 'passthrough'
+}
+
+export type ProfileChoice<Selection> = Selection | PassthroughConfiguration
+
+export interface RequestProfileOptions<Selection> {
+  globalConfiguration: ProfileChoice<Selection>
+  passthroughConfiguration?: PassthroughConfiguration
+}
+
+export interface PassthroughProfilePreview {
+  source: 'global' | 'override'
+  versionSource: 'passthrough'
+  userAgent: null
+}
+
 export function getRequestProfileOptions<Options>(provider: string, options?: RequestOptions) {
   return request<Options>({
     url: `/api/admin/settings/client-profiles/${encodeURIComponent(provider)}`,

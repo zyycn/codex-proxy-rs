@@ -60,26 +60,16 @@ impl AntigravityProvider {
             u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             selected.capacity,
         );
-        let resource = match &selected.material {
-            crate::credential::Authentication::OAuth(_) => {
-                let profile = ctx
-                    .request_profile()
-                    .map(crate::profile::ClientProfile::from_frozen)
-                    .transpose()
-                    .map_err(|e| unsent(Kind::ProviderInfrastructureUnavailable).with_source(e))?
-                    .unwrap_or_else(|| crate::profile::default_profile(&self.release));
-                Resource::CloudCode(self.clients.client(
-                    &self.origin,
-                    &selected.account,
-                    &profile,
-                )?)
-            }
-            crate::credential::Authentication::ApiKey(material) => Resource::GenAi(
-                self.clients
-                    .genai(material.base_url.clone(), &selected.account)?,
-            ),
-        };
-        let native_api = matches!(resource, Resource::GenAi(_));
+        let native_api = matches!(
+            selected.material,
+            crate::credential::Authentication::ApiKey(_)
+        );
+        let profile = ctx
+            .request_profile()
+            .map(crate::profile::ClientProfile::from_frozen)
+            .transpose()
+            .map_err(|e| unsent(Kind::ProviderInfrastructureUnavailable).with_source(e))?
+            .unwrap_or_else(|| crate::profile::default_profile(&self.release));
         let metadata = ProviderCallMetadata::new(
             self.kind.clone(),
             model.clone(),
@@ -129,7 +119,15 @@ impl AntigravityProvider {
                     let (operation, translator) = super::chat::prepare(operation, &terminal_context, session, replay)?;
                     (operation, translator, None)
                 };
-                let headers = crate::transport::request_headers(&operation, headers, selected.account_switch);
+                let headers = crate::transport::request_headers(&operation, headers, selected.account_switch, profile.passthrough);
+                let resource = match &selected.material {
+                    crate::credential::Authentication::OAuth(_) => {
+                        Resource::CloudCode(feedback.clients.client(&feedback.origin, &selected.account, &profile, &headers)?)
+                    }
+                    crate::credential::Authentication::ApiKey(material) => Resource::GenAi(
+                        feedback.clients.genai(material.base_url.clone(), &selected.account, &headers)?,
+                    ),
+                };
                 if operation.protocol() != GENAI_PROTOCOL {
                     return Err(unsent(Kind::Unsupported));
                 }

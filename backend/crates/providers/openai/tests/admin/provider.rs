@@ -171,6 +171,30 @@ async fn installation_seed_is_optional_and_validated_only_for_key_profiles() {
         preview["configuration"]["installationSeed"],
         id.to_lowercase()
     );
+    let options = provider.client_profile_options().unwrap();
+    let pass = doc(options.expose_to_provider()["passthroughConfiguration"].clone());
+    let preview = provider
+        .preview_key_client_profile(&key, Some(&pass))
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        preview["configuration"],
+        json!({"mode":"passthrough","installationSeed":id.to_lowercase()})
+    );
+    assert_eq!(preview["versionSource"], "passthrough");
+    assert_eq!(preview.get("userAgent"), Some(&serde_json::Value::Null));
+    assert!(
+        provider
+            .configured_wire_profile(&pass)
+            .unwrap()
+            .release
+            .is_none()
+    );
+    assert!(
+        provider
+            .preview_client_profile(&doc(json!({"mode":"passthrough","userAgent":"other"})))
+            .is_err()
+    );
     assert!(provider.preview_client_profile(&key).is_err());
     assert!(
         provider

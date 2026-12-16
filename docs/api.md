@@ -279,7 +279,7 @@ OAuth 普通生成从上游 JSON 的 `response` 中取出原生正文，流式�
 
 上游结构化拒绝保留 HTTP 状态、`ErrorInfo.reason` 和重试时间；HTTP 200 中的 RPC 错误按同一规则处理。已开始交付的原生流通过 SSE 错误帧结束，不重放已输出内容。账号验证链接及其他错误 metadata 仅保留在受控诊断中，不发送给模型客户端
 
-CPR 在 AGY 的原生与转换入口透传未被过滤的 HTTP 扩展头，保留同名多值的原始字节。下游鉴权、Cookie、账号身份、客户端画像和 HTTP 传输头不透传；OAuth 的认证、项目和 UA 由所选账号与冻结画像生成；API Key 仅使用所选账号的 `x-goog-api-key`，不附带 Google 项目或 AGY 画像。`X-Goog-Api-Client` 与 Gateway 的 `X-Goog-Ext-525006001-Bin` 不进入 Cloud Code 请求。`X-Goog-User-Project` 属于调用方指定的计费项目，不能覆盖所选账号的项目，见 [Google 系统参数](https://docs.cloud.google.com/apis/docs/system-parameters)
+CPR 在 AGY 的原生与转换入口透传未被过滤的 HTTP 扩展头，保留同名多值的原始字节。下游鉴权、Cookie、账号身份、HTTP 传输头和 Gateway 的 `X-Goog-Ext-525006001-Bin` 不透传。OAuth 的认证与项目取自所选账号。API Key 仅使用所选账号的 `x-goog-api-key`，不附带 Google 项目。默认由 OAuth 画像生成 UA 并过滤 `X-Goog-Api-Client`。选择[客户端身份透传](#provider-客户端身份)时，两种认证方式都保留入站 UA 和 `X-Goog-Api-Client`。`X-Goog-User-Project` 属于调用方指定的计费项目，不能覆盖所选账号的项目，见 [Google 系统参数](https://docs.cloud.google.com/apis/docs/system-parameters)
 
 以下提示词、工具 ID 和签名处理只适用于 OAuth Cloud Code 上游，API Key 保留调用方原生正文。
 
@@ -560,7 +560,7 @@ Responses 不透传下游的逐跳头、反代元数据（如 `cf-*`、`x-forwar
 `cdn-loop`）以及 `Accept-Encoding` / `Content-Encoding`。链路元数据和编解码能力
 由各段传输层独立管理；其余业务扩展头继续透传，不使用固定业务头白名单。
 此规则同时适用于上游 HTTP 和 WebSocket，不影响上游响应的 `cf-ray` 等诊断信息。
-Responses API Key 与 OAuth 共用模拟客户端画像（`User-Agent`、`originator`、`version`）和业务头透传规则，
+Responses API Key 与 OAuth 共用[客户端身份设置](#provider-客户端身份)（`User-Agent`、`originator`、`version`）和业务头透传规则，
 包括会话、线程、Lite 和其他业务扩展头。
 上游认证只来自选中的账号；API Key 不携带 OAuth Cookie、ChatGPT 账号身份或下游的
 `X-OpenAI-Actor-Authorization` 托管认证声明。
@@ -913,7 +913,7 @@ Images 排除已知为 Free 套餐的 OAuth 账号；套餐缺失或未知时不
 `/v1/alpha/search` 使用相同的 OpenAI Provider 原生端点边界：模型不映射，正文除会话 `id` 的账号归一及显式请求策略外原样转发，
 Provider 旁路读取请求中的 `model`，按[账号模型限制](#账号模型限制)选号。
 `x-codex-turn-metadata` 在移除客户端账号身份并按选中账号重写 installation ID 后转发；上游账号
-Authorization、Cookie、account ID、originator 和 User-Agent 均由代理安全重建。
+Authorization、Cookie 和 account ID 由代理管理，客户端标识与版本遵循[客户端身份设置](#provider-客户端身份)。
 Images 与 Search 保留通过现有过滤规则的普通业务请求头及多值字节；Responses 原连接的 turn state
 不随独立端点转发，turn metadata 仍由所属端点按当前账号处理。
 模型名按[模型映射](#模型映射)解析。分组限制可用账号与模型，不改写请求的模型名
@@ -929,7 +929,7 @@ xAI Provider 通过 OAuth CLI 代理的 HTTP/SSE 接口使用原生 Responses wi
 `input`、`instructions` 和 `store` 按本次请求转发；原生续接固定原账号。
 续接失效时返回 `previous_response_not_found`，要求客户端携带完整历史重发；网关不拼装或自动重放历史
 
-下游使用 CPR API Key，上游由所选 OAuth 账号生成鉴权、账号身份与客户端画像。
+下游使用 CPR API Key，上游鉴权和账号身份取自所选 OAuth 账号，客户端标识与版本遵循[客户端身份设置](#provider-客户端身份)。
 上下文压缩控制、轮次等业务扩展头保留原始多值字节，HTTP 传输头由 transport 管理。
 显式 `prompt_cache_key` 优先，其次读取 `x-grok-session-id`、`x-grok-conv-id`；会话与 `x-grok-conv-group-id` 均按 Client Key 隔离后发往上游。
 已知切号时清理 `traceparent`、`tracestate`、`sentry-trace`、`baggage`，其余业务扩展头继续透传
@@ -2507,11 +2507,11 @@ HTTP 返回 `403` 和 `image_generation_disabled`，WebSocket 每个 `response.c
 
 `providerRequestProfileOverrides` 按 Provider ID 保存身份选择，列表返回同名对象。创建时各项为完整配置对象，
 未提供的 Provider 跟随通用设置。更新时省略某项保留原值，设为 `null` 清除该项覆盖。单次提交和每个 Key 合并后的配置均最多 256 项，每项最多 64 KiB。
-独立配置整体覆盖通用设置，不逐字段继承；切换全局配置不会影响独立 Key。目录与选择规则见 [Provider 客户端身份](#provider-客户端身份)
+独立配置整体覆盖通用设置，不逐字段继承。单个或批量编辑 Key 时，可将某个平台设为 `{"mode":"passthrough"}`。全局设置变更不会影响此选择。目录与选择规则见 [Provider 客户端身份](#provider-客户端身份)
 
 OpenAI Key 的 `installationSeed` 接受带连字符的 UUID，保存时规范化为小写；通用设置不接受此字段。
 在 `providerRequestProfileOverrides.openai` 中，继承全局 UA 时使用
-`{"inherit":{"installationSeed":"3b11bc82-c666-417d-b9ff-2a34fd040385"}}`；独立预设或自定义 UA 将它与画像字段并列
+`{"inherit":{"installationSeed":"3b11bc82-c666-417d-b9ff-2a34fd040385"}}`；独立预设、自定义 UA 和透传都将它与画像字段并列
 
 - 省略、空字符串或 `null`：使用选中账号的安装身份
 - 填写种子：按种子、Key 记录 ID 和账号记录 ID 派生安装 UUID；重启、UA 变化或凭据更新不改变结果，换 Key、换账号或修改种子会改变身份
@@ -3115,17 +3115,25 @@ Chat 和 Responses 优先取显式 `instructions`。否则只检查 `messages[0]
 配置内容由对应 Provider 校验，不包含账号凭据。Key 可通过 `providerRequestProfileOverrides` 整体覆盖所属 Provider 的选择
 
 OpenAI、xAI、Antigravity 的模型请求均按 Key 覆盖优先、其次全局的顺序选择身份。
-OAuth、令牌续期、额度刷新、订阅和模型目录查询等账号后台操作使用所属平台的全局身份，
-不读取单个 Key 的覆盖；修改全局配置后，下次执行采用新选择
+三个平台的通用配置与 Key 覆盖均支持 `{"mode":"passthrough"}`。选择透传后，网关保留请求中已有的下列字段，缺失时不补发
 
-各 Provider 的选项响应均包含 `globalConfiguration`。OpenAI 返回六个 `presets`、`maxVersionLag` 和
+| Provider | 透传的客户端身份头 |
+| --- | --- |
+| `openai` | `User-Agent`、`originator`、`version` |
+| `xai` | `User-Agent`、`x-grok-client-identifier`、`x-grok-client-version`、`x-grok-client-mode` |
+| `antigravity` | `User-Agent`、`X-Goog-Api-Client` |
+
+透传不改变鉴权、Cookie、账号、安装身份、会话隔离、隐私规则和显式中间件的处理。预览返回 `versionSource: "passthrough"` 和 `userAgent: null`。
+OAuth、令牌续期、额度刷新、订阅和模型目录查询等后台操作不读取 Key 的覆盖。全局选择透传时，这些操作没有入站客户端，使用平台默认身份。其他情况下使用所属平台的全局身份
+
+各 Provider 的选项响应均包含 `globalConfiguration`。支持透传的平台在 `passthroughConfiguration` 返回可直接使用的配置对象。OpenAI 返回六个 `presets`、`maxVersionLag` 和
 `recognizedUserAgentPrefixes`。匹配前缀时，OpenAI 从 UA 派生 originator 与 Core 版本，其他自定义 UA 需要提供这两个字段。
 xAI 返回 `defaults`，Antigravity 返回 `defaults` 与 `presets`
 
 ### OpenAI 上游客户端身份
 
 OpenAI 通用身份默认使用 `MacOS · Desktop · 自动最新`。
-模型请求覆盖 HTTP/SSE、WebSocket、Images 和 Search。后台全局身份还作用于授权链接的客户端参数、
+模型请求覆盖 HTTP/SSE、WebSocket、Images、Search 和 Live。后台全局身份还作用于授权链接的客户端参数、
 PAT 验证、额度重置卡、资料、头像和定时预热；各端点保留各自的请求头格式。
 该配置不覆盖浏览器授权页的 UA，不保证上游登录通知中的设备标签与之相同，也不改变入站客户端版本门禁
 
@@ -3177,7 +3185,7 @@ macOS 的默认系统版本为 `27.2.1`。选择 macOS CLI 预设时，配置包
 Desktop 的应用版本、Core 和构建号来自同一平台、架构的官方制品：macOS ZIP、Windows MSIX、Linux DEB。
 Windows/Linux 通过 ETag 检查更新，未变化时复用已核验版本；CLI 依据官方 npm 稳定标签和对应平台依赖
 
-预览返回 `configuration`、`source`（`global` / `override`）、`userAgent`、解析后的环境和版本字段，
+指定身份时，预览返回 `configuration`、`source`（`global` / `override`）、`userAgent`、解析后的环境和版本字段，
 以及 `versionSource`（`official` / `custom`）、`versionLag`、`verifiedAt`、`checkedAt`、`error`。
 自定义预览中的 `recognized` 表示是否识别出配套请求头。
 `verifiedAt` 只表示版本资料核验，不能代表自定义运行环境或 TLS 已核验；固定版本返回 `null`。
@@ -3187,7 +3195,7 @@ WebSocket 使用 rustls；配置自定义 CA 时 HTTP 也使用 rustls。TLS 指
 版本未变化时只更新 `checkedAt`，保留 `verifiedAt`；缓存续期不改写核验时间。
 未完成本次启动检查时 `checkedAt` 为 `null`。非法或当前不可用的选择返回 `400`，保存失败不提交其他修改
 
-Responses 的自动 Desktop Git 上下文与请求头使用同一画像快照：已有 `appServerVersion` 同步为 Core 版本，
+透传时，Responses 保留自动 Desktop Git 上下文中的 `appServerVersion` 和 `appVersion`。指定身份时，已有 `appServerVersion` 同步为 Core 版本，
 `appVersion` 同步为 Desktop 版本；CLI 或自定义 UA 未提供 Desktop 版本时使用 `null`。
 只处理完整、可解析的自动上下文，保留 Git 状态、会话字段和普通对话，不补充缺少的版本字段。
 该同步不依赖隐私策略开关；显式隐私规则在其后执行，仍可覆盖最终字段
@@ -3197,7 +3205,7 @@ WebSocket 精确续写沿用所属连接；安装身份配置与变更限制见 
 
 ### xAI 上游客户端身份
 
-Grok CLI 通用身份默认使用 `grok-shell / headless / linux / x86_64`，版本自动更新
+Grok CLI 通用身份默认使用 `grok-shell / headless / linux / x86_64`，版本自动更新。下表仅适用于指定身份，选择透传时省略这些字段。
 
 | 字段 | 取值与语义 |
 | --- | --- |
@@ -3210,13 +3218,13 @@ Grok CLI 通用身份默认使用 `grok-shell / headless / linux / x86_64`，版
 ```
 
 配置作用于 Client Key 的 xAI 模型请求，影响 `x-grok-client-version`、`x-grok-client-identifier`、
-`x-grok-client-mode` 与 User-Agent。OAuth、后台目录和额度查询使用 xAI 的全局客户端身份。
-User-Agent 使用 `grok-shell/<版本> (<系统>; <架构>)`，其中 `arm64` 按官方规则展示为 `aarch64`。
+`x-grok-client-mode` 与 User-Agent。
+指定身份时，User-Agent 使用 `grok-shell/<版本> (<系统>; <架构>)`，其中 `arm64` 按官方规则展示为 `aarch64`。
 `clientIdentifier` 只控制对应请求头，不替换 User-Agent 中的 `grok-shell` 产品名。
 每个请求开始时解析并冻结身份，重试和换号沿用该身份；保存后新请求生效，密钥独立配置优先于通用设置
 
 自动版本通过官方 npm 检查稳定版本，周期 24 小时；检查失败保留当前进程最近有效版本，重启以内置基线开始。
-固定版本不受后台更新影响。预览返回配置、来源、最终身份字段、`userAgent`、`versionSource`、`verifiedAt`、
+固定版本不受后台更新影响。指定身份时，预览返回配置、来源、最终身份字段、`userAgent`、`versionSource`、`verifiedAt`、
 `checkedAt` 和 `error`；固定版本不附带官方核验时间。Dashboard 展示已保存的通用身份
 
 ### Antigravity 上游客户端身份
@@ -3231,7 +3239,7 @@ User-Agent 使用 `grok-shell/<版本> (<系统>; <架构>)`，其中 `arm64` �
 - `versionMode: "latest"` 使用已核验发布包的版本与 CL。同版本发布新构建时重新核验安装包，成功后切换，失败沿用上次已核验的画像。启动时恢复缓存，无可用画像时先使用内置版本并省略 CL。`"fixed"` 要求 `clientVersion` 为三段数字版本，有对应制品的核验结果时附带 CL。[Google 官方下载](https://antigravity.google/download)
 - `systemPrompt` 最长 16 KiB。省略、`null` 或空白时使用默认提示词，选项响应通过 `defaultSystemPrompt` 和 `systemPromptSource` 返回默认模板及其来源（AGY CLI 1.5.23）。原生 OAuth 生成和计数在客户端系统指令前加入该提示词，普通 Chat 使用[提示词改写规则](#提示词改写)
 
-OAuth 模型请求按选中的画像重建 User-Agent，同一请求的重试沿用首次画像。Desktop 使用 `hub`，CLI 使用 `cli` 并携带 `auth_method=consumer`；不会继承入站 UA 或 ACP 的 `host_path`。个人 OAuth 画像省略 `datacollection_opt_in`，不修改 Google 账号的遥测设置。授权码交换、导入和续期各自固定当轮的全局画像
+透传可同时设置 `systemPrompt`，Cloud Code 请求封装保持不变。指定身份时，OAuth 模型请求按选中的画像重建 User-Agent，同一请求的重试沿用首次画像。Desktop 使用 `hub`，CLI 使用 `cli` 并携带 `auth_method=consumer`；不会继承入站 UA 或 ACP 的 `host_path`。个人 OAuth 画像省略 `datacollection_opt_in`，不修改 Google 账号的遥测设置。授权码交换、导入和续期各自固定当轮的全局画像
 
 OAuth 生成和计数移除入站顶层 `hasFingerprintSet`、`has_fingerprint_set`，保留工具参数及 schema 内的同名字段。Cloud Code 使用 HTTP/1.1 和 `Accept-Encoding: gzip`，响应上限作用于解压后的内容。预览展示应用层身份，TLS 握手和请求头顺序可能与官方客户端不同。GenAI API Key 上游使用公开模型路径，不应用个人 OAuth 画像
 
@@ -3447,7 +3455,7 @@ Dashboard 的当前账号摘要包含 `upstream`，结构与账号列表一致�
 - `client_identifier`：上游客户端标识
 - `client_mode`：客户端运行模式
 - `token_auth`：认证协议
-- `version_policy`：版本选择策略，值为 `fixed` 或 `latest`
+- `version_policy`：版本选择策略，值为 `fixed`、`latest` 或 `passthrough`。透传时没有固定的 UA、版本或发布资料
 
 页面按 `key` 取值；状态判断使用原始值，不依赖界面译文
 

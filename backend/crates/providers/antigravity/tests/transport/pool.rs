@@ -141,7 +141,7 @@ async fn generate(
     project: &str,
     token: &str,
 ) {
-    let client = pool.client(origin, account, profile).unwrap();
+    let client = pool.client(origin, account, profile, &[]).unwrap();
     tokio::time::timeout(Duration::from_secs(3), async {
         client
             .generate(
@@ -281,7 +281,7 @@ async fn rejected_proxy_handshake_never_falls_back_to_the_origin() {
     let account = account("acct_one", 1).with_outbound_proxy(Some(proxy));
     let profile = Selection::default().resolve("2.34.0", None);
     let client = ClientPool::default()
-        .client(&direct.origin, &account, &profile)
+        .client(&direct.origin, &account, &profile, &[])
         .unwrap();
     let ((), result) = tokio::time::timeout(Duration::from_secs(3), async {
         tokio::join!(

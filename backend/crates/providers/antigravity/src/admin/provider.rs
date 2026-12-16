@@ -161,10 +161,15 @@ impl ProviderAdmin for AntigravityAdmin {
         &self,
         configuration: &OpaqueProviderData,
     ) -> Option<DashboardWireProfile> {
-        Some(crate::profile::dashboard(
-            &crate::profile::Selection::parse(configuration).ok()?,
-            &self.release,
-        ))
+        use crate::profile::RequestProfileSelection;
+        Some(match RequestProfileSelection::parse(configuration).ok()? {
+            RequestProfileSelection::Preset(selection) => {
+                crate::profile::dashboard(&selection, &self.release)
+            }
+            RequestProfileSelection::Passthrough { .. } => {
+                DashboardWireProfile::passthrough("antigravity")
+            }
+        })
     }
     fn default_client_profile(&self) -> Option<OpaqueProviderData> {
         Some(crate::profile::Selection::default().configuration())

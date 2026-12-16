@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { BuiltinProvider } from '@/providers/catalog'
-import { ZButton, ZCard, ZConfirmDialog, ZForm, ZIconButton, ZPageHeader, ZSegmented } from '@codex-proxy/ui'
+import { ZButton, ZConfirmDialog, ZForm, ZIconButton, ZPageHeader, ZSegmented } from '@codex-proxy/ui'
 
 import { Save, Undo2 } from '@lucide/vue'
 
@@ -283,14 +283,13 @@ watch(() => !loading.value && route.hash === '#reset-credits', async (ready) => 
               class="grid min-w-0 gap-5"
               :class="providerId === 'antigravity' ? '@3xl/settings:grid-cols-2' : '@6xl/settings:grid-cols-2'"
             >
-              <ZCard class="col-span-full" :header="t('settings.clientProfile.clientIdentity')" :description="t('settings.clientProfile.identityDescription')">
-                <ProviderRequestProfilesEditor
-                  v-model="form.providerRequestProfiles"
-                  :provider="providerId"
-                  :active="section === 'upstream' && provider === providerId"
-                  :disabled="disabled"
-                />
-              </ZCard>
+              <ProviderRequestProfilesEditor
+                v-model="form.providerRequestProfiles"
+                class="col-span-full"
+                :provider="providerId"
+                :active="section === 'upstream' && provider === providerId"
+                :disabled="disabled"
+              />
               <AntigravityQueryCard
                 v-if="providerId === 'antigravity'"
                 v-model="form.antigravityBackgroundRefresh"

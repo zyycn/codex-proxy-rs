@@ -548,7 +548,7 @@ async fn live_post_only_accepts_declared_methods() {
 }
 
 #[tokio::test]
-async fn live_should_preserve_business_headers_without_downstream_identity_or_transport() {
+async fn live_should_preserve_client_profile_but_strip_account_and_transport_headers() {
     let capture = LiveCapture::new();
     api_router(Arc::clone(&capture) as Arc<dyn ExecutionService>)
         .await
@@ -576,13 +576,18 @@ async fn live_should_preserve_business_headers_without_downstream_identity_or_tr
     let (Operation::ProviderHttp(request), _) = capture.operation().unwrap() else {
         panic!("operation");
     };
+    assert!(
+        request
+            .headers()
+            .iter()
+            .any(|h| h.name() == "originator" && h.value().as_ref() == b"downstream-client")
+    );
     let leaked: Vec<_> = request
         .headers()
         .iter()
         .map(|h| h.name())
         .filter(|h| {
             [
-                "originator",
                 "openai-organization",
                 "openai-project",
                 "x-oai-attestation",

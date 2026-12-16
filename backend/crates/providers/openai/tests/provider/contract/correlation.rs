@@ -77,6 +77,8 @@ fn payload(websocket: bool, window_number: u64) -> ProtocolPayload {
         ("codex_window_id".into(), json!(format!("{THREAD_ID}:{window_number}"))),
         ("opaque_request_headers".into(), json!([
             ["x-client-turn-id",STANDARD.encode("source-turn")],
+            ["user-agent", STANDARD.encode("my-client/4.5")],
+            ["originator", STANDARD.encode("my-origin")],
             ["traceparent",STANDARD.encode("00-11111111111111111111111111111111-2222222222222222-01")],
             ["tracestate",STANDARD.encode("vendor=source")],
             ["Sentry-Trace",STANDARD.encode("source-trace")],
@@ -116,12 +118,12 @@ async fn client_key_correlation_survives_account_switches_across_transports() {
     create_account(&stores[1], "acct_scope_new").await;
     let mut captures = Vec::new();
     let mut installations = Vec::new();
-    for (account, key) in [
-        (0, "key_a"),
-        (0, "key_a"),
-        (1, "key_a"),
-        (0, "key_b"),
-        (0, "key_a"),
+    for (account, key, passthrough) in [
+        (0, "key_a", false),
+        (0, "key_a", true),
+        (1, "key_a", false),
+        (0, "key_b", false),
+        (0, "key_a", false),
     ] {
         for (window_number, websocket) in [(0, false), (0, true), (1, false), (1, true)] {
             let (base_url, capture): (
@@ -169,7 +171,15 @@ async fn client_key_correlation_survives_account_switches_across_transports() {
                     }),
                 )
             };
-            let mut stream = provider_with_base_url(&stores[account], base_url)
+            let provider = provider_with_base_url(&stores[account], base_url);
+            let profile = passthrough.then(|| {
+                provider
+                    .resolve_request_profile(&OpaqueProviderData::new(
+                        json!({"mode":"passthrough"}).as_object().unwrap().clone(),
+                    ))
+                    .unwrap()
+            });
+            let mut stream = provider
                 .execute(
                     planned_request(
                         "openai",
@@ -183,6 +193,7 @@ async fn client_key_correlation_survives_account_switches_across_transports() {
                             ModelRequestId::new("req_correlation").unwrap(),
                             ClientApiKeyId::new(key).unwrap(),
                         )
+                        .with_request_profile(profile)
                         .with_request_location(Some(global_request_location())),
                         CancellationToken::new(),
                     ),
@@ -199,6 +210,15 @@ async fn client_key_correlation_survives_account_switches_across_transports() {
                 headers["chatgpt-account-id"],
                 format!("chatgpt-{account_id}")
             );
+            if passthrough {
+                assert_eq!(headers["user-agent"], "my-client/4.5");
+                assert_eq!(headers["originator"], "my-origin");
+                assert!(!headers.contains_key("version"));
+            } else {
+                assert_ne!(headers["user-agent"], "my-client/4.5");
+                assert_ne!(headers["originator"], "my-origin");
+                assert!(headers.contains_key("version"));
+            }
             installations.push(headers["x-codex-installation-id"].clone());
             assert_eq!(
                 headers["traceparent"],
@@ -333,11 +353,16 @@ async fn client_key_correlation_survives_account_switches_across_transports() {
                 assert_eq!(git[desktop], flat[wire]);
             }
             assert_eq!(git["path"], "/workspace/project");
-            assert_eq!(
-                git["appServerVersion"],
-                wire_profile().snapshot().codex_version
-            );
-            assert_eq!(git["appVersion"], wire_profile().snapshot().desktop_version);
+            if passthrough {
+                assert_eq!(git["appServerVersion"], "previous");
+                assert_eq!(git["appVersion"], "previous");
+            } else {
+                assert_eq!(
+                    git["appServerVersion"],
+                    wire_profile().snapshot().codex_version
+                );
+                assert_eq!(git["appVersion"], wire_profile().snapshot().desktop_version);
+            }
             assert_eq!(git["branch"], "main");
             assert_eq!(git["headCommitSha"], "a".repeat(40));
             assert_eq!(git["detached"], false);

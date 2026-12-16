@@ -643,6 +643,12 @@ fn decoder_should_preserve_ordinary_request_headers_as_opaque_multivalues() {
     for name in ["x-openai-account-routing-override", "x-openai-fedramp"] {
         assert_eq!(values(name), vec![b"first".to_vec(), b"second".to_vec()]);
     }
+    assert_eq!(
+        values("version"),
+        vec![b"future-v1".to_vec(), b"future-\x80".to_vec()]
+    );
+    assert_eq!(values("user-agent"), vec![b"Codex future-client".to_vec()]);
+    assert_eq!(values("originator"), vec![b"future-codex".to_vec()]);
     for preserved in [
         "accept",
         "content-type",
@@ -662,10 +668,6 @@ fn decoder_should_preserve_ordinary_request_headers_as_opaque_multivalues() {
         "cookie",
         "chatgpt-account-id",
         "chatgpt-project-id",
-        // 上游指纹由运行时画像统一生成，客户端不得覆盖
-        "user-agent",
-        "originator",
-        "version",
         "x-oai-attestation",
         "x-oai-is",
         "x-oai-is-update",

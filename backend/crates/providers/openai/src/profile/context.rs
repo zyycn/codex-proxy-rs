@@ -7,6 +7,9 @@ use crate::automatic_context::{locate_contexts, rewrite_git_context};
 
 impl CodexWireProfile {
     pub(crate) fn apply_context_versions(&self, body: &mut Value) {
+        if self.passthrough {
+            return;
+        }
         // 与隐私规则共享承载识别；不扫描普通对话、工具输出或嵌入的引用片段
         let Ok(targets) = locate_contexts(body, true, || Ok(())) else {
             return;

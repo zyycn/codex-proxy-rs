@@ -110,7 +110,7 @@ pub async fn initialize(
         .initialize_request_profile(&provider_kind, initial_profile)
         .await
         .map_err(|_| XaiInitializeError::RuntimePolicy)?;
-    profile::selection::GrokClientProfileSelection::parse(&configured_profile)
+    profile::selection::RequestProfileSelection::parse(&configured_profile)
         .map_err(|_| XaiInitializeError::RuntimePolicy)?;
     let repository = GrokCredentialRepository::new(Arc::clone(&accounts));
     let endpoint_policy: Arc<dyn GrokEndpointPolicy> = Arc::new(OfficialGrokEndpointPolicy);

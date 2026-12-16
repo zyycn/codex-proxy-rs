@@ -50,7 +50,7 @@ pub(crate) fn passthrough_headers(headers: &HeaderMap) -> Vec<Value> {
         .collect()
 }
 
-/// HTTP 与 Live 入站共用的身份、传输边界；保留业务头原始多值字节
+/// HTTP 与 Live 保留客户端画像头，由所选 Provider 按本次请求的配置决定是否透传
 pub(crate) fn passthrough_request_headers(
     headers: &HeaderMap,
 ) -> impl Iterator<Item = (&HeaderName, &HeaderValue)> {
@@ -92,11 +92,6 @@ fn passthrough_header_name(name: &str, connection_headers: &[String]) -> bool {
             | "chatgpt-project-id"
             | "openai-organization"
             | "openai-project"
-            // 上游指纹必须由运行时画像统一生成，客户端 originator/User-Agent/version
-            // 不能作为不透明头透传覆盖，避免不同下游客户端暴露不一致的设备指纹
-            | "originator"
-            | "user-agent"
-            | "version"
             // 设备 attestation/integrity 头只能由官方客户端或网关自身生成，
             // 客户端注入的 x-oai-attestation / X-OAI-IS 不得透传上游
             | "x-oai-attestation"

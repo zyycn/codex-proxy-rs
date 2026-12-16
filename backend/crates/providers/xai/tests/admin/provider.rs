@@ -593,6 +593,28 @@ async fn client_profile_preview_and_dashboard_use_saved_configuration() {
         options.expose_to_provider()["defaults"]["versionMode"],
         "latest"
     );
+    let pass = gateway_core::account::OpaqueProviderData::new(
+        options.expose_to_provider()["passthroughConfiguration"]
+            .as_object()
+            .unwrap()
+            .clone(),
+    );
+    let preview = admin.preview_client_profile(&pass).unwrap();
+    assert_eq!(preview.expose_to_provider()["versionSource"], "passthrough");
+    assert!(
+        admin
+            .configured_wire_profile(&pass)
+            .unwrap()
+            .release
+            .is_none()
+    );
+    let mut mixed = pass.into_inner();
+    mixed.insert("clientVersion".into(), serde_json::json!("9.8.7"));
+    assert!(
+        admin
+            .preview_client_profile(&gateway_core::account::OpaqueProviderData::new(mixed))
+            .is_err()
+    );
     let selection = GrokClientProfileSelection {
         version_mode: VersionMode::Fixed,
         client_version: Some("8.7.6".to_owned()),

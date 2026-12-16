@@ -36,6 +36,7 @@ const profile = computed(
   () => props.profiles.find(item => item.provider === activeProvider.value),
 )
 
+const passthrough = computed(() => profile.value?.attributes.some(item => item.key === 'version_policy' && item.value === 'passthrough'))
 const identity = computed(() => profile.value && describeWireProfile(profile.value))
 
 const versionParts = computed(() => {
@@ -143,6 +144,12 @@ const runtimeEnvironment = computed(() => {
     <template #body>
       <div class="flex flex-1 max-sm:min-h-76 @max-[18rem]/profile:min-h-95">
         <ZEmpty v-if="!profile" :title="t('dashboard.clientIdentity.empty')" surface="inset" class="flex-1 place-content-center" />
+        <section v-else-if="passthrough" class="grid min-w-0 flex-1 content-center gap-2 rounded-z-lg bg-z-fill-alter/70 p-6">
+          <strong class="text-xl text-z-text">{{ t('settings.clientProfile.passthrough') }}</strong>
+          <p class="m-0 text-z-sm text-z-text-secondary">
+            {{ t('settings.clientProfile.passthroughHelp') }}
+          </p>
+        </section>
         <section
           v-else-if="identity"
           :aria-label="t('dashboard.clientIdentity.attributes')"

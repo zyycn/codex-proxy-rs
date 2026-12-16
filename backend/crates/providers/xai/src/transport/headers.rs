@@ -37,8 +37,14 @@ pub(crate) fn request_headers(request: &GenerateRequest) -> Vec<MiddlewareHeader
 }
 
 /// 只过滤客户端原始透传头，受信中间件的显式改写由调用方按合同另行合并
-pub(crate) fn managed_header(name: &str) -> bool {
+pub(crate) fn managed_header(name: &str, passthrough: bool) -> bool {
     let name = name.to_ascii_lowercase();
+    if matches!(
+        name.as_str(),
+        "user-agent" | "x-grok-client-version" | "x-grok-client-mode" | "x-grok-client-identifier"
+    ) {
+        return !passthrough;
+    }
     is_transport_managed_request_header(&name)
         || is_downstream_environment_request_header(&name)
         // Grok 的认证、账号和画像由所选 OAuth 会话生成，业务扩展与正文不在此处理
@@ -51,7 +57,6 @@ pub(crate) fn managed_header(name: &str) -> bool {
                 | "x-goog-api-key"
                 | "content-type"
                 | "accept"
-                | "user-agent"
                 | "originator"
                 | "version"
                 | "chatgpt-account-id"
@@ -68,9 +73,6 @@ pub(crate) fn managed_header(name: &str) -> bool {
                 | "x-grok-user-id"
                 | "x-userid"
                 | "x-email"
-                | "x-grok-client-version"
-                | "x-grok-client-mode"
-                | "x-grok-client-identifier"
                 | "x-grok-agent-id"
                 | "x-grok-conv-id"
                 | "x-grok-session-id"
@@ -211,10 +213,16 @@ pub fn build_grok_headers(
         ),
         GrokHeader::public("X-XAI-Token-Auth", "xai-grok-cli"),
         GrokHeader::public("x-authenticateresponse", "authenticate-response"),
-        GrokHeader::public("x-grok-client-version", profile.client_version()),
-        GrokHeader::public("x-grok-client-mode", profile.client_mode()),
-        GrokHeader::public("x-grok-client-identifier", profile.client_identifier()),
-        GrokHeader::public("user-agent", profile.user_agent()),
+    ];
+    if !profile.passthrough() {
+        headers.extend([
+            GrokHeader::public("x-grok-client-version", profile.client_version()),
+            GrokHeader::public("x-grok-client-mode", profile.client_mode()),
+            GrokHeader::public("x-grok-client-identifier", profile.client_identifier()),
+            GrokHeader::public("user-agent", profile.user_agent()),
+        ]);
+    }
+    headers.extend([
         GrokHeader::public("content-type", "application/json"),
         GrokHeader::public("accept", "text/event-stream"),
         GrokHeader::sensitive("x-grok-req-id", SecretValue::new(upstream_request_id)),
@@ -225,7 +233,7 @@ pub fn build_grok_headers(
         GrokHeader::public("traceparent", traceparent),
         GrokHeader::public("x-grok-model-override", model.as_str()),
         GrokHeader::sensitive("x-grok-agent-id", client_identity.value().clone()),
-    ];
+    ]);
     if let Some(user_id) = session.user_id() {
         headers.push(GrokHeader::sensitive("x-grok-user-id", user_id.clone()));
     }

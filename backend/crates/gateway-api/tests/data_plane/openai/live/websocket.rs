@@ -108,14 +108,14 @@ impl LiveGateway for Gateway {
                     .collect::<Vec<_>>(),
                 [b"first".as_slice(), b"second".as_slice()]
             );
+            assert!(
+                request
+                    .protocol_headers
+                    .iter()
+                    .any(|h| h.name() == "originator" && h.value().as_ref() == b"foreign-client")
+            );
             assert!(request.protocol_headers.iter().all(|header| {
-                ![
-                    "authorization",
-                    "originator",
-                    "connection",
-                    "sec-websocket-key",
-                ]
-                .contains(&header.name())
+                !["authorization", "connection", "sec-websocket-key"].contains(&header.name())
             }));
             assert!(
                 request.account_scope.allows(

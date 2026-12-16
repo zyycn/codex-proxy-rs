@@ -64,10 +64,11 @@ impl GrokInferenceRequest {
         incoming: Vec<MiddlewareHeader>,
         middleware: Vec<MiddlewareHeader>,
         account_switch: bool,
+        passthrough: bool,
     ) -> Self {
         let incoming = incoming
             .into_iter()
-            .filter(|header| !super::headers::managed_header(header.name()))
+            .filter(|header| !super::headers::managed_header(header.name(), passthrough))
             .collect::<Vec<_>>();
         for headers in [incoming, middleware] {
             let mut replaced = std::collections::HashSet::new();

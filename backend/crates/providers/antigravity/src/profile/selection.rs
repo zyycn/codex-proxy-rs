@@ -81,6 +81,36 @@ pub(crate) enum VersionMode {
     Fixed,
 }
 
+pub(crate) enum RequestProfileSelection {
+    Passthrough { system_prompt: Option<String> },
+    Preset(Selection),
+}
+
+impl RequestProfileSelection {
+    pub(crate) fn parse(value: &OpaqueProviderData) -> Result<Self, ProviderAdminError> {
+        let fields = value.expose_to_provider();
+        if !fields.contains_key("mode") {
+            return Selection::parse(value).map(Self::Preset);
+        }
+        if fields["mode"] != "passthrough"
+            || fields
+                .keys()
+                .any(|key| !matches!(key.as_str(), "mode" | "systemPrompt"))
+        {
+            return Err(invalid());
+        }
+        let system_prompt = match fields.get("systemPrompt") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(text)) => {
+                validate_system_prompt(text)?;
+                (!text.trim().is_empty()).then(|| text.clone())
+            }
+            _ => return Err(invalid()),
+        };
+        Ok(Self::Passthrough { system_prompt })
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Selection {
@@ -133,6 +163,7 @@ impl Selection {
     pub(crate) fn resolve(&self, latest: &str, changelist: Option<u64>) -> ClientProfile {
         let version = self.client_version.as_deref().unwrap_or(latest);
         ClientProfile {
+            passthrough: false,
             client: self.client,
             platform: self.platform,
             arch: self.target().arch,
@@ -158,6 +189,8 @@ pub(crate) struct ReleaseTarget {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ClientProfile {
+    #[serde(default)]
+    pub(crate) passthrough: bool,
     pub(crate) client: ClientKind,
     pub(crate) platform: Platform,
     pub(crate) arch: Architecture,
