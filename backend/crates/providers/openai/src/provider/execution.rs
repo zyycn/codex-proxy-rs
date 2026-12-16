@@ -1,6 +1,6 @@
 //! OpenAI attempt 的选择、发送与响应流执行
 
-use gateway_core::metering::{CalculatedCost, Usage};
+use crate::transport::client::{EndpointBody, EndpointResponse};
 
 use super::*;
 use crate::credential::CodexSelectionModel;
@@ -744,12 +744,17 @@ impl CodexProvider {
             endpoint_requested_model(payload).map(|model| model.as_str().to_owned()),
             lease.account_id().clone(),
         );
+        let stream = request.endpoint_path == CODEX_IMAGE_GENERATIONS_PATH
+            && gateway_protocol::openai::image_generation_stream(&request.body);
         let metadata = ProviderCallMetadata::for_provider_endpoint(
             provider_kind,
             lease.account_id().clone(),
-            UpstreamTransport::new(HTTP_JSON_TRANSPORT).map_err(|_| {
-                provider_error(ProviderErrorKind::Protocol, UpstreamSendState::NotSent)
-            })?,
+            UpstreamTransport::new(if stream {
+                HTTP_SSE_TRANSPORT
+            } else {
+                HTTP_JSON_TRANSPORT
+            })
+            .map_err(|_| provider_error(ProviderErrorKind::Protocol, UpstreamSendState::NotSent))?,
         )
         .with_credential_revision(lease.account().revision())
         .with_account_snapshot(Some(
@@ -796,6 +801,7 @@ impl CodexProvider {
                 ),
             response_origin: request.response_origin,
             endpoint_path: request.endpoint_path,
+            stream,
             body: request.body,
             passthrough_headers,
             image_turn_id: request.image_turn_id,
@@ -848,6 +854,7 @@ struct ColdResponse {
 }
 
 struct ColdJsonResponse {
+    stream: bool,
     client: CodexBackendClient,
     installation_id: String,
     response_origin: Url,
@@ -1142,7 +1149,7 @@ async fn create_json_attempt(
     authorization: &SecretString,
     cookie_header: Option<&SecretString>,
     account_selection: CodexAccountSelectionTelemetry<'_>,
-) -> Result<CodexBackendJsonResponse, CodexHandshakeAttemptError> {
+) -> Result<EndpointResponse, CodexHandshakeAttemptError> {
     if request.context.deadline().is_elapsed() {
         return Err(CodexHandshakeAttemptError::Timeout);
     };
@@ -1168,6 +1175,7 @@ async fn create_json_attempt(
             request.body.clone(),
             &request.passthrough_headers,
             request.image_turn_id.as_deref(),
+            request.stream,
             request_context,
         ) => response.map_err(CodexHandshakeAttemptError::Client),
     }
@@ -1231,23 +1239,30 @@ fn cold_json_response_stream(request: ColdJsonResponse) -> EventStream {
             }
         };
 
-        let mut metrics = response.transport_metrics.clone();
-        metrics.first_event_ms = Some(
+        let elapsed_ms = || {
             i64::try_from(request.context.timing_started_at().elapsed().as_millis())
-                .unwrap_or(i64::MAX),
-        );
-        if let Some(observation) = codex_response_observation(
-            CodexBackendTransport::HttpJson,
+                .unwrap_or(i64::MAX)
+        };
+        let mut metrics = response.transport_metrics;
+        let transport = match &response.body {
+            EndpointBody::Json(_) => CodexBackendTransport::HttpJson,
+            EndpointBody::Sse(_) => CodexBackendTransport::HttpSse,
+        };
+        let observation = |metrics: &CodexTransportMetrics| codex_response_observation(
+            transport,
             &response.diagnostics,
             &response.response_metadata,
-            &metrics,
+            metrics,
             None,
-            openai_response_timings(&metrics, &response.response_metadata),
-        ) {
-            yield ProviderEvent::observation(observation);
+            openai_response_timings(metrics, &response.response_metadata),
+        );
+        if transport == CodexBackendTransport::HttpJson {
+            metrics.first_event_ms = Some(elapsed_ms());
+        }
+        if let Some(snapshot) = observation(&metrics) {
+            yield ProviderEvent::observation(snapshot);
         }
         if allows_account_state_mutation {
-            request.selector.record_success(&active_account, request.lease.account().revision(), request.lease.authentication()).await;
             synchronize_passive_quota_headers(
                 &request.quota,
                 &active_account,
@@ -1278,54 +1293,42 @@ fn cold_json_response_stream(request: ColdJsonResponse) -> EventStream {
         let response_meta =
             ResponseMeta::for_provider_endpoint(request.context.request_id().as_str());
         yield ProviderEvent::canonical(GatewayEvent::Started(response_meta.clone()));
-        if image_endpoint
-            && let Some((usage, cost)) = image_response_metering(&request.body, &response.body, request.context.pricing())
-        {
-            yield ProviderEvent::canonical(GatewayEvent::Usage(usage));
-            if let Some(cost) = cost {
-                yield ProviderEvent::canonical(GatewayEvent::CalculatedCost(cost));
+        match response.body {
+            EndpointBody::Json(body) => {
+                if image_endpoint
+                    && let Some((usage, cost)) = images::json_metering(&request.body, &body, request.context.pricing())
+                {
+                    yield ProviderEvent::canonical(GatewayEvent::Usage(usage));
+                    if let Some(cost) = cost {
+                        yield ProviderEvent::canonical(GatewayEvent::CalculatedCost(cost));
+                    }
+                }
+                let wire = ProtocolWireEvent::raw_json(OPENAI_PROTOCOL, body).map_err(|_| {
+                    provider_error(ProviderErrorKind::Protocol, UpstreamSendState::Sent)
+                })?;
+                yield ProviderEvent::wire(wire);
+            }
+            EndpointBody::Sse(body) => {
+                let mut events = images::stream(body, &request.body, &request.context);
+                while let Some(event) = events.next().await {
+                    let event = event?;
+                    if metrics.first_event_ms.is_none() {
+                        metrics.first_event_ms = Some(elapsed_ms());
+                        if let Some(snapshot) = observation(&metrics) {
+                            yield ProviderEvent::observation(snapshot);
+                        }
+                    }
+                    yield event;
+                }
             }
         }
-        let wire = ProtocolWireEvent::raw_json(OPENAI_PROTOCOL, response.body).map_err(|_| {
-            provider_error(ProviderErrorKind::Protocol, UpstreamSendState::Sent)
-        })?;
-        yield ProviderEvent::wire(wire);
+        if allows_account_state_mutation {
+            request.selector.record_success(&active_account, request.lease.account().revision(), request.lease.authentication()).await;
+        }
         yield ProviderEvent::canonical(GatewayEvent::Completed(
             response_meta.with_finish_reason(FinishReason::Stop),
         ));
     })
-}
-
-fn image_response_metering(
-    request_body: &[u8],
-    body: &[u8],
-    prices: &gateway_core::metering::PricingOverrides,
-) -> Option<(Usage, Option<CalculatedCost>)> {
-    // 只保留 usage，跳过通常很大的 base64 图片；原始响应仍按字节透传
-    #[derive(Deserialize)]
-    struct ImageUsageEnvelope {
-        usage: Option<Value>,
-    }
-
-    let raw = serde_json::from_slice::<ImageUsageEnvelope>(body)
-        .ok()?
-        .usage?;
-    let mut usage = Usage::new();
-    usage.input_tokens = raw.get("input_tokens").and_then(Value::as_u64);
-    usage.output_tokens = raw.get("output_tokens").and_then(Value::as_u64);
-    usage.cached_input_tokens = raw
-        .pointer("/input_tokens_details/cached_tokens")
-        .and_then(Value::as_u64);
-    usage.image_input_tokens = raw
-        .pointer("/input_tokens_details/image_tokens")
-        .and_then(Value::as_u64);
-    usage.image_output_tokens = raw
-        .pointer("/output_tokens_details/image_tokens")
-        .and_then(Value::as_u64);
-    // 总量是上游独立报告的事实；图片明细是总输入/输出的子集，不能再次相加
-    usage.total_tokens = raw.get("total_tokens").and_then(Value::as_u64);
-    let cost = crate::billing::image_calculated_cost(request_body, &raw, prices);
-    (usage != Usage::default()).then_some((usage, cost))
 }
 
 fn cold_response_stream(response: ColdResponse) -> EventStream {

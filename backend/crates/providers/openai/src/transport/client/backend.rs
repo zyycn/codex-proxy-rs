@@ -672,10 +672,14 @@ pub struct CodexBackendStreamingResponse {
     pub connection_local_continuation: bool,
 }
 
-/// Codex 上游非流式 JSON 响应
-pub struct CodexBackendJsonResponse {
-    /// 未经解析或重编码的完整响应正文
-    pub body: Bytes,
+/// 独立端点以实际响应类型区分完整 JSON 和原始 SSE 流
+pub(crate) enum EndpointBody {
+    Json(Bytes),
+    Sse(CodexBackendSseStream),
+}
+
+pub(crate) struct EndpointResponse {
+    pub body: EndpointBody,
     /// 上游透传的 `set-cookie` 列表
     pub set_cookie_headers: Vec<String>,
     /// 上游透传的限流头

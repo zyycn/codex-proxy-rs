@@ -242,7 +242,10 @@ impl CodexBackendClient {
         let rate_limit_updates = Arc::new(tokio::sync::Mutex::new(Vec::new()));
         Ok(CodexBackendStreamingResponse {
             routing_affinity: None,
-            body: http_sse_stream(response, Arc::clone(&rate_limit_updates), trace),
+            body: observe_http_sse_rate_limits(
+                http_sse_stream(response, trace),
+                Arc::clone(&rate_limit_updates),
+            ),
             transport: CodexBackendTransport::HttpSse,
             websocket_connection_id: None,
             turn_state,
@@ -877,9 +880,8 @@ fn websocket_connection_profile(
     profile
 }
 
-fn http_sse_stream(
+pub(super) fn http_sse_stream(
     response: ReqwestResponse,
-    rate_limit_updates: CodexRateLimitUpdates,
     trace: TraceContext,
 ) -> CodexBackendSseStream {
     let stream: CodexBackendSseStream =
@@ -898,7 +900,7 @@ fn http_sse_stream(
                 )),
             }
         }));
-    let stream = Box::pin(async_stream::stream! {
+    Box::pin(async_stream::stream! {
         let mut stream = stream;
         let mut capture = StreamCapture::new(trace.clone());
         while let Some(chunk) = stream.next().await {
@@ -911,8 +913,7 @@ fn http_sse_stream(
             if failed { return; }
         }
         capture.finish();
-    });
-    observe_http_sse_rate_limits(stream, rate_limit_updates)
+    })
 }
 
 fn observe_http_sse_rate_limits(

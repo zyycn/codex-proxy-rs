@@ -232,7 +232,7 @@ WebSocket message 和 frame 不设置网关私有长度上限；请求字段与�
 | `POST` | `/v1/messages` | [Anthropic Messages](#messages-请求) JSON；`stream=true` 返回 SSE，否则返回完整 JSON |
 | `POST` | `/v1/messages/count_tokens` | 返回 Messages 请求的输入 Token 数；见[原生计数与本地估算](#messages-输入计数) |
 | `POST` | `/v1/alpha/search` | Codex standalone web search；JSON 请求与响应正文原样转发 |
-| `POST` | `/v1/images/generations` | 通过 OpenAI Provider 发起[图像生成](#images-请求)；JSON 请求与响应正文原样转发 |
+| `POST` | `/v1/images/generations` | 通过 OpenAI Provider 发起[图像生成](#images-请求)，支持 JSON 和 SSE 响应 |
 | `POST` | `/v1/images/edits` | 通过 OpenAI Provider 发起[图像编辑](#images-请求)；JSON 原样转发，multipart 上传转为原生 Images JSON |
 | `GET` | `/v1/models` | 返回当前 Client Key 可见的模型；OpenAI、Codex 和 Messages 三种响应格式见[模型目录](#模型目录) |
 | `GET` | `/v1/models/{model_id}` | 返回当前 Client Key 可见的单个模型，支持 OpenAI 和 Messages 格式 |
@@ -474,8 +474,15 @@ Messages 费用按管理员显式配置的模型价格计算，未配置时保�
 
 ### Images 请求
 
-Images 使用原生非流式 JSON 端点，JSON 请求与响应正文原样转发。
-`/v1/images/edits` 还接受 `multipart/form-data`，将上传转换为原生 Images JSON 请求
+Images 原样转发 JSON 请求。调用 `/v1/images/generations` 时，省略 `stream` 或设为 `false` 会返回完整 JSON。
+设为 `true` 时，请按响应的 `Content-Type` 读取结果
+
+- `text/event-stream` 按上游发送顺序交付事件。`image_generation.partial_image` 是预览图，`image_generation.completed` 包含最终图片和上游提供的用量。客户端无需等待 `[DONE]`
+- `application/json` 表示上游直接返回完整结果，网关原样转发
+
+`partial_images` 可设为 0 到 3，默认 0 表示只请求最终图片。即使请求了预览图，上游也可能直接返回完成事件。流在完成前中断时，请先核对请求记录，重新发起生图可能产生额外费用
+
+`/v1/images/edits` 返回完整 JSON，也接受 `multipart/form-data`，将上传转换为原生 Images JSON 请求
 
 Key 允许生图时，已绑定分组的 Key 只使用允许该图片模型的启用分组成员。账号自身的模型黑白名单进一步收窄可选范围。
 采用严格或优先亲和时优先使用会话主账号。主账号在授权池内但模型权限、套餐或上游协议不支持本次生图时，可以临时借用合格账号，后续聊天仍沿用原绑定

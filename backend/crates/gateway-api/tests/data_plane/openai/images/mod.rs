@@ -1,6 +1,7 @@
 //! 图像生成与编辑 HTTP 接口的请求传递和响应交付测试
 
 mod request;
+mod stream;
 
 use std::sync::{
     Arc, Mutex,
@@ -19,7 +20,7 @@ use gateway_core::engine::execution::{
     AuthenticatedClient, ClientAuthenticationError, ClientTransport, ExecutionService,
     ExecutionSession, StartExecution, StartProviderExecution, StartedExecution,
 };
-use gateway_core::engine::{CoordinatedEvent, EngineError, ModelRequestId};
+use gateway_core::engine::{CommitRequirement, CoordinatedEvent, EngineError, ModelRequestId};
 use gateway_core::error::{
     ClientVisibleUpstreamResponse, GatewayError, GatewayErrorKind, ProviderError, ProviderErrorKind,
 };
@@ -46,6 +47,7 @@ struct CapturedImageRequest {
 }
 
 struct ImageExecution {
+    stream_frames: Vec<Bytes>,
     client: AuthenticatedClient,
     captured: Arc<Mutex<Vec<CapturedImageRequest>>>,
     committed_statuses: Arc<Mutex<Vec<u16>>>,
@@ -63,6 +65,7 @@ impl ImageExecution {
             error_statuses: Arc::new(Mutex::new(Vec::new())),
             fail_with_upstream_response: false,
             middleware: None,
+            stream_frames: Vec::new(),
         })
     }
 
@@ -74,6 +77,7 @@ impl ImageExecution {
             error_statuses: Arc::new(Mutex::new(Vec::new())),
             fail_with_upstream_response: true,
             middleware: None,
+            stream_frames: Vec::new(),
         })
     }
 
@@ -149,8 +153,10 @@ impl ExecutionService for ImageExecution {
             Ok(StartedExecution {
                 request_id: ModelRequestId::new("req_images_test").expect("request ID"),
                 created_at: SystemTime::now(),
-                stream: false,
+                stream: request.metadata.stream,
                 session: Box::new(ImageSession {
+                    streaming: request.metadata.stream,
+                    frames: self.stream_frames.clone().into_iter(),
                     response: Some(Bytes::from_static(IMAGE_RESPONSE)),
                     response_headers: vec![ProviderResponseHeader::new(
                         "x-image-rate-limit",
@@ -167,6 +173,8 @@ impl ExecutionService for ImageExecution {
 }
 
 struct ImageSession {
+    streaming: bool,
+    frames: std::vec::IntoIter<Bytes>,
     response: Option<Bytes>,
     response_headers: Vec<ProviderResponseHeader>,
     committed_statuses: Arc<Mutex<Vec<u16>>>,
@@ -177,7 +185,36 @@ struct ImageSession {
 
 impl ExecutionSession for ImageSession {
     fn next_event(&mut self) -> BoxFuture<'_, Result<Option<CoordinatedEvent>, EngineError>> {
-        Box::pin(async { unreachable!("buffered image delivery does not stream") })
+        Box::pin(async move {
+            assert!(self.streaming);
+            let committed = !self.committed_statuses.lock().unwrap().is_empty();
+            let wire = if let Some(bytes) = self.frames.next() {
+                assert!(
+                    self.response.take().is_some() || committed,
+                    "preview must be committed before polling the next frame"
+                );
+                ProtocolWireEvent::raw_sse("openai", bytes).unwrap()
+            } else if self.response.is_some() {
+                let event = self.collect_uncommitted().await?.pop().unwrap();
+                return Ok(Some(CoordinatedEvent::single(
+                    event,
+                    CommitRequirement::CommitBeforeDelivery,
+                )));
+            } else {
+                assert!(committed);
+                self.finalized.store(true, Ordering::Release);
+                return Ok(None);
+            };
+            let requirement = if committed {
+                CommitRequirement::AlreadyCommitted
+            } else {
+                CommitRequirement::CommitBeforeDelivery
+            };
+            Ok(Some(CoordinatedEvent::single(
+                ProviderEvent::wire(wire),
+                requirement,
+            )))
+        })
     }
 
     fn collect_uncommitted(&mut self) -> BoxFuture<'_, Result<Vec<ProviderEvent>, EngineError>> {
@@ -231,7 +268,9 @@ impl ExecutionSession for ImageSession {
                 .lock()
                 .expect("committed status lock")
                 .push(client_status_code.expect("image response status"));
-            self.finalized.store(true, Ordering::Release);
+            if !self.streaming {
+                self.finalized.store(true, Ordering::Release);
+            }
             Ok(())
         })
     }

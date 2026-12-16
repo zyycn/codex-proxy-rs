@@ -562,10 +562,13 @@ fn attempt_passthrough_preserves_parsed_wire_for_every_client_transport() {
 }
 
 #[test]
-fn attempt_sse_encoding_keeps_opaque_metadata_from_creating_extra_frames() {
+fn attempt_sse_preserves_raw_json_and_keeps_opaque_metadata_from_creating_extra_frames() {
+    use gateway_core::engine::middleware::MiddlewareFraming;
+
     #[derive(Debug)]
     struct InspectingPlan {
         expected: &'static str,
+        framing: MiddlewareFraming,
     }
 
     impl MiddlewarePlan for InspectingPlan {
@@ -576,10 +579,12 @@ fn attempt_sse_encoding_keeps_opaque_metadata_from_creating_extra_frames() {
             next: MiddlewareNext,
         ) -> BoxFuture<'static, Result<MiddlewareResponse, MiddlewareError>> {
             let expected = self.expected;
+            let framing = self.framing;
             Box::pin(async move {
                 let (protocol, status, headers, mut body, envelope) =
                     next.run(request).await?.into_parts();
                 let frame = body.next_frame().await?.expect("provider event");
+                assert_eq!(frame.framing(), framing);
                 assert_eq!(frame.bytes().as_ref(), expected.as_bytes());
                 Ok(MiddlewareResponse::new(protocol, status, headers, body)
                     .with_envelope(envelope.expect("provider metadata")))
@@ -588,7 +593,7 @@ fn attempt_sse_encoding_keeps_opaque_metadata_from_creating_extra_frames() {
     }
 
     futures::executor::block_on(async {
-        for (event_type, id, expected) in [
+        let events = [
             (
                 "future.event",
                 "event-1",
@@ -600,14 +605,8 @@ fn attempt_sse_encoding_keeps_opaque_metadata_from_creating_extra_frames() {
                 "retry: 10\ndata: {\"value\":1}\n\n",
             ),
             ("", "event\0id", "retry: 10\ndata: {\"value\":1}\n\n"),
-        ] {
-            let plan = FrozenMiddlewarePlan::new(
-                Arc::new(InspectingPlan { expected }),
-                ExtensionSetReference::new(
-                    ExtensionSetId::new("sse-metadata".to_owned()).unwrap(),
-                    Arc::new(ReadyGeneration),
-                ),
-            );
+        ]
+        .map(|(event_type, id, expected)| {
             let wire = ProtocolWireEvent::json_with_sse_metadata(
                 "openai",
                 Some(event_type.to_owned()),
@@ -616,6 +615,23 @@ fn attempt_sse_encoding_keeps_opaque_metadata_from_creating_extra_frames() {
                 Some(10),
             )
             .unwrap();
+            (wire, expected, MiddlewareFraming::SseEvent)
+        });
+        let json = r#"{ "data":[] }"#;
+        let fallback =
+            ProtocolWireEvent::raw_json("openai", Bytes::from_static(json.as_bytes())).unwrap();
+        for (wire, expected, framing) in
+            events
+                .into_iter()
+                .chain([(fallback, json, MiddlewareFraming::JsonDocument)])
+        {
+            let plan = FrozenMiddlewarePlan::new(
+                Arc::new(InspectingPlan { expected, framing }),
+                ExtensionSetReference::new(
+                    ExtensionSetId::new("sse-metadata".to_owned()).unwrap(),
+                    Arc::new(ReadyGeneration),
+                ),
+            );
             let terminal: ProviderMiddlewareTerminal = Box::new(move |_, _| {
                 Box::pin(async move {
                     Ok(ProviderStream::new(

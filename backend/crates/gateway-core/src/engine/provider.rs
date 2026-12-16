@@ -784,12 +784,16 @@ fn provider_event_to_middleware_frame(
         ));
     };
     let (bytes, framing) = match transport {
-        ClientTransport::HttpSse => (
-            wire.raw_sse_frame()
-                .cloned()
-                .map_or_else(|| encode_sse_wire_event(wire), Ok)?,
-            MiddlewareFraming::SseEvent,
-        ),
+        // 请求流式传输的上游也可能返回完整 JSON，attempt 按实际正文交给中间件
+        ClientTransport::HttpSse => match wire.raw_json_body() {
+            Some(json) => (json.clone(), MiddlewareFraming::JsonDocument),
+            None => (
+                wire.raw_sse_frame()
+                    .cloned()
+                    .map_or_else(|| encode_sse_wire_event(wire), Ok)?,
+                MiddlewareFraming::SseEvent,
+            ),
+        },
         ClientTransport::HttpJson => (
             wire.raw_json_body()
                 .or_else(|| wire.raw_http_body_bytes())

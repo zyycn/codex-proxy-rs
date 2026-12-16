@@ -11,6 +11,7 @@ mod correlation;
 mod error_details;
 mod guardian_model;
 mod image_model_access;
+mod images;
 mod messages;
 mod model_account_eligibility;
 mod outbound;

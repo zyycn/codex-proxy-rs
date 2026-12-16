@@ -3,6 +3,16 @@
 /// OpenAI 线协议载荷与事件的协议标识
 pub const OPENAI_PROTOCOL: &str = "openai";
 
+/// 只读取原生图像生成的流式开关，其他字段和校验仍交给上游
+#[must_use]
+pub fn image_generation_stream(body: &[u8]) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Options {
+        stream: bool,
+    }
+    serde_json::from_slice::<Options>(body).is_ok_and(|options| options.stream)
+}
+
 /// 原生 Responses 客户端入口
 pub const RESPONSES_PATH: &str = "/v1/responses";
 
