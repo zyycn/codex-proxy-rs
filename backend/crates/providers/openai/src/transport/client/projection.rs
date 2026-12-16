@@ -10,6 +10,7 @@ pub(super) struct WebSocketProjection<'a> {
     pub(super) original: &'a mut CodexResponsesRequest,
     pub(super) frame: CodexResponsesRequest,
     pub(super) prefix: Vec<Value>,
+    pub(super) original_items: Option<Vec<(usize, Value)>>,
     moved: &'static [&'static str],
 }
 
@@ -44,6 +45,7 @@ impl<'a> WebSocketProjection<'a> {
             original,
             frame,
             prefix: Vec::new(),
+            original_items: moved.contains(&"input").then(Vec::new),
             moved,
         }
     }
@@ -56,11 +58,18 @@ impl Drop for WebSocketProjection<'_> {
                 && let Some(slot) = self.original.body_mut().get_mut(key)
             {
                 if key == "input"
-                    && !self.prefix.is_empty()
                     && let Value::Array(tail) = value
                 {
-                    self.prefix.append(tail);
-                    std::mem::swap(tail, &mut self.prefix);
+                    // 改写时的下标属于发送部分，先恢复再拼回历史前缀
+                    if let Some(items) = self.original_items.take() {
+                        for (index, item) in items {
+                            tail[index] = item;
+                        }
+                    }
+                    if !self.prefix.is_empty() {
+                        self.prefix.append(tail);
+                        std::mem::swap(tail, &mut self.prefix);
+                    }
                 }
                 *slot = value.take();
             }

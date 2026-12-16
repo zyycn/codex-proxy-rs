@@ -113,7 +113,13 @@ async fn http_history_follows_completed_output_on_its_own_connection() {
             history[0]["content"] = json!("edited");
         }
         let instructions = if turn < 4 { "original" } else { "changed" };
-        let mut body = codex_request_body("model", instructions, history.clone());
+        // 重放时保留旧断点，在全量帧和增量帧上验证出站改写不会污染回退正文
+        let mut input = history.clone();
+        input[0]["prompt_cache_breakpoint"] = json!({"type":"auto"});
+        if turn >= 1 {
+            input[3]["prompt_cache_breakpoint"] = json!({"type":"auto"});
+        }
+        let mut body = codex_request_body("model", instructions, input);
         body.insert("client_extension".into(), json!(turn));
         if turn >= 14 {
             body.insert("tools".into(), json!([{"type":"function","name":"other"}]));

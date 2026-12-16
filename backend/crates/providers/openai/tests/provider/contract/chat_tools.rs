@@ -280,6 +280,11 @@ async fn chat_history_requires_an_exact_prefix_and_one_replayable_output() {
             .unwrap();
         let reply = collect_chat(stream).await["choices"][0]["message"].take();
         let sent = seen.recv().await.unwrap();
+        // 断点只参与本地历史比较，修改旧断点后仍应发送完整输入
+        assert!(
+            sent.pointer("/input/0/content/0/prompt_cache_breakpoint")
+                .is_none()
+        );
         if matches!(turn, 1 | 2 | 9) {
             assert_eq!(
                 sent["previous_response_id"],
@@ -307,6 +312,9 @@ async fn chat_history_requires_an_exact_prefix_and_one_replayable_output() {
                 "server.lookup"
             );
             messages.push(json!({"role":"tool","tool_call_id":"a","content":"first"}));
+        } else if turn == 0 {
+            // 仅新增消息带有新断点时，上一轮前缀仍然可以续接
+            messages.push(json!({"role":"user","content":[{"type":"text","text":"next","prompt_cache_breakpoint":{"type":"auto"}}]}));
         } else {
             messages.push(json!({"role":"user","content":"next"}));
         }

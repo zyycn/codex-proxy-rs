@@ -124,6 +124,11 @@ impl CodexBackendClient {
             &mut headers,
         );
         self.apply_privacy(&mut upstream_body, &mut headers)?;
+        if self.protocol == OpenAiUpstreamProtocol::Codex
+            && let Some(body) = upstream_body.as_object_mut()
+        {
+            crate::compat::normalize_codex_outbound_input(body, None);
+        }
         let body =
             serde_json::to_vec(&upstream_body).map_err(CodexClientError::RequestBodyEncode)?;
         let trace = context
@@ -345,7 +350,17 @@ impl CodexBackendClient {
                 Some(&headers),
             );
         };
+        // 出站插件接管完整帧，原生帧则在连接内历史匹配后再改写
+        let mut prepare_input = |frame: &mut CodexResponsesRequest| {
+            if self.protocol == OpenAiUpstreamProtocol::Codex {
+                crate::compat::normalize_codex_outbound_input(
+                    frame.body_mut(),
+                    projection.original_items.as_mut(),
+                );
+            }
+        };
         if self.outbound_middleware.is_some() {
+            prepare_input(websocket_request);
             record_body("provider.request.native", websocket_request);
         }
         let mut opening = CodexWebSocketConnection::response_create_opening_for_path(
@@ -465,6 +480,9 @@ impl CodexBackendClient {
                 can_reduce_history.then_some(websocket_request),
                 &mut projection.prefix,
             );
+        }
+        if plugin_payload.is_none() {
+            prepare_input(websocket_request);
         }
         // 审计未启用时跳过 artifact 构造：payload 快照会深拷贝整个请求 body，
         // 且位于首字节前的关键路径上
