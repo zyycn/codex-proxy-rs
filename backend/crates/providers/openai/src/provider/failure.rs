@@ -73,6 +73,8 @@ impl ModelCooldown {
 pub(super) struct MappedProviderFailure {
     pub(super) error: ProviderError,
     pub(super) websocket_transport_retryable: bool,
+    /// 仅限制后续请求重新使用 WS 的时间，不改变本轮连接寿命拒绝的重试语义
+    websocket_cooldown_hint: Option<Duration>,
     pub(super) account_failure: Option<CodexAccountFailure>,
     /// 原始上游错误描述，仅在凭据错误状态下持久化
     pub(super) error_message: Option<String>,
@@ -91,6 +93,7 @@ impl MappedProviderFailure {
         Self {
             error,
             websocket_transport_retryable: false,
+            websocket_cooldown_hint: None,
             account_failure: None,
             error_message: None,
             cyber_policy_failure: false,
@@ -621,9 +624,24 @@ pub(super) fn apply_websocket_recovery_policy(
     // close 1009 只拒绝当前请求，不代表会话的 WS 传输不可用
     let session_budget_exhausted = failure.error.kind() != ProviderErrorKind::MessageTooBig
         && context.session_transport_key.is_some_and(|key| {
-            context
-                .session_transport_recovery
-                .record_websocket_failure(key, context.max_retries)
+            if context.policy == WebSocketFailurePolicy::ImmediateFallback {
+                context.session_transport_recovery.disable_websocket(key);
+                return true;
+            }
+            // 当前执行的重试预算和跨请求的连续失败预算，先耗尽的一方触发冷却
+            let max_retries = if context.retry_count >= context.max_retries {
+                0
+            } else {
+                context.max_retries
+            };
+            context.session_transport_recovery.record_websocket_failure(
+                key,
+                max_retries,
+                failure
+                    .error
+                    .retry_after()
+                    .max(failure.websocket_cooldown_hint),
+            )
         });
     // 已交付响应只影响后续请求的会话传输选择，不能重放当前请求
     if matches!(context.replay_boundary, ReplayBoundary::AfterSemanticOutput) {
@@ -688,9 +706,6 @@ pub(super) fn apply_websocket_recovery_policy(
     }
 
     failure.error.set_pre_delivery_transport_fallback();
-    if let Some(key) = context.session_transport_key {
-        context.session_transport_recovery.disable_websocket(key);
-    }
     tracing::warn!(
         request_id = context.request_id,
         attempt_index = context.attempt_index,
@@ -1199,6 +1214,8 @@ pub(super) fn map_client_error(
                 error.classified()
             {
                 failure.error = failure.error.with_replay_safe();
+                failure.websocket_cooldown_hint =
+                    upstream.retry_after_seconds.map(Duration::from_secs);
                 if let Some(code) = upstream.upstream_code.as_ref() {
                     failure.error = failure
                         .error
@@ -1819,6 +1836,7 @@ pub(super) fn map_upstream_failure(
     MappedProviderFailure {
         error,
         websocket_transport_retryable: false,
+        websocket_cooldown_hint: None,
         account_failure: account_failure(&failure),
         error_message: failure.client_message,
         cyber_policy_failure,

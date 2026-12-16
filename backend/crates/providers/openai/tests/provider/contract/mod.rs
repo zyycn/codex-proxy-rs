@@ -5204,6 +5204,31 @@ async fn repeated_websocket_failures_exhaust_budget_then_use_http_and_report_htt
             ));
         }
     }
+    // 持续请求只刷新空闲时间，不能推迟临时降级的恢复期限
+    tokio::time::pause();
+    for (elapsed, transport, expected) in [
+        (240, AttemptTransport::Default, "http_sse"),
+        (60, AttemptTransport::Fallback, "http_sse"),
+        (0, AttemptTransport::Retry(NonZeroU32::MIN), "http_sse"),
+        (0, AttemptTransport::Default, "websocket"),
+    ] {
+        tokio::time::advance(Duration::from_secs(elapsed)).await;
+        let operation = Operation::Generate(generate_with_persisted_session_context(
+            "acct_websocket_close",
+            "conversation-repeated-close",
+            "repeated-close",
+            "turn",
+        ));
+        let stream = Arc::clone(&provider)
+            .execute(
+                planned_request("openai", operation),
+                context("req_retry_after_cooldown", CancellationToken::new())
+                    .with_transport(transport),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stream.metadata().transport().as_str(), expected);
+    }
     server.await.expect("server");
 }
 
@@ -11945,7 +11970,7 @@ async fn connection_limit_payload_survives_exhausted_retry_budget() {
     create_account(&store, "acct_provider_contract").await;
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
     let base_url = format!("http://{}", listener.local_addr().expect("address"));
-    let raw = r#"{ "type":"error", "status":400, "headers":{"x-request-id":"req-limit-final"}, "error":{"code":"websocket_connection_limit_reached","type":"invalid_request_error","message":"synthetic expired connection"}, "retry_after_seconds":99, "future":9007199254740993 }"#;
+    let raw = r#"{ "type":"error", "status":400, "headers":{"x-request-id":"req-limit-final","retry-after":"600"}, "error":{"code":"websocket_connection_limit_reached","type":"invalid_request_error","message":"synthetic expired connection"}, "retry_after_seconds":99, "future":9007199254740993 }"#;
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("accept WS");
         let mut ws = accept_codex_test_websocket(stream).await;
@@ -11961,9 +11986,11 @@ async fn connection_limit_payload_survives_exhausted_retry_budget() {
         );
     });
     let provider = provider_with_base_url_and_retry_budget(&store, base_url, 0);
-    let mut stream = provider
+    let operation =
+        || Operation::Generate(generate_with_session_context("session-limit", None, None));
+    let mut stream = Arc::clone(&provider)
         .execute(
-            planned_request("openai", generate_operation()),
+            planned_request("openai", operation()),
             context("req_limit_final", CancellationToken::new()),
         )
         .await
@@ -12022,6 +12049,19 @@ async fn connection_limit_payload_survives_exhausted_retry_budget() {
         observation.request_id().map(|id| id.as_str()),
         Some("req-limit-final")
     );
+    drop(stream);
+    tokio::time::pause();
+    for expected in ["http_sse", "websocket"] {
+        tokio::time::advance(Duration::from_mins(5)).await;
+        let stream = Arc::clone(&provider)
+            .execute(
+                planned_request("openai", operation()),
+                context("req_limit_later", CancellationToken::new()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stream.metadata().transport().as_str(), expected);
+    }
 }
 
 #[tokio::test]

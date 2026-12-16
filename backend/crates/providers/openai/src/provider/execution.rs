@@ -288,10 +288,15 @@ impl CodexProvider {
         } else {
             selected_transport(&upstream_request, guardian_role)
         };
-        let session_http_fallback = requirement.allows_pre_send_http_fallback()
-            && session_transport_key
-                .as_ref()
-                .is_some_and(|key| self.session_transport_recovery.uses_http(key));
+        let session_http_fallback = requested_transport == CodexProviderTransport::PreferWebSocket
+            && requirement.allows_pre_send_http_fallback()
+            && session_transport_key.as_ref().is_some_and(|key| {
+                self.session_transport_recovery.uses_http(
+                    key,
+                    context.attempt_index().get() == 1
+                        && context.transport() == AttemptTransport::Default,
+                )
+            });
         let transport = if requirement.requires_websocket() {
             CodexProviderTransport::PreferWebSocket
         } else if context.transport() == AttemptTransport::Fallback || session_http_fallback {
