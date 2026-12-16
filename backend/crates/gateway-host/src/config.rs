@@ -157,9 +157,16 @@ pub struct LoggingConfig {
     /// 请求报文的留存窗口由 request_dump_retention_days 独立控制
     #[serde(default)]
     pub request_dump: bool,
+    /// 入口原始 HTTP 镜像从属于请求转储，默认随总开关开启
+    #[serde(default = "default_request_dump_ingress")]
+    pub request_dump_ingress: bool,
     /// 完整报文的最少保留天数；支持小数，每天按 24 小时换算，默认 1 天
     #[serde(default = "default_request_dump_retention_days")]
     pub request_dump_retention_days: f64,
+}
+
+fn default_request_dump_ingress() -> bool {
+    true
 }
 
 fn default_file_retention_days() -> usize {
@@ -202,6 +209,11 @@ impl LoggingConfig {
                 "host.logging.file.max_file_size_mb",
             ));
         }
+        if self.file.async_rotation && !self.file.async_compression {
+            return Err(ConfigError::InvalidField(
+                "host.logging.file.async_rotation",
+            ));
+        }
         self.file.queue_limits()?;
         self.request_dump_retention()?;
         resolve_relative_path(source_dir, &mut self.file.directory);
@@ -235,6 +247,9 @@ pub struct FileLoggingConfig {
     /// 由独立线程压缩已关闭的分片并清理过期文件
     #[serde(default)]
     pub async_compression: bool,
+    /// 在归档前由独立线程按顺序同步已关闭的原始分片
+    #[serde(default)]
+    pub async_rotation: bool,
 }
 
 impl FileLoggingConfig {

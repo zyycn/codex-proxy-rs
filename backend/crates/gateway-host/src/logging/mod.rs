@@ -4,16 +4,23 @@ use std::env;
 use std::io;
 use std::sync::Arc;
 
+use gateway_admin::model::system::FileLogMetrics;
 use gateway_core::health::HealthProbe;
 use tracing_appender::non_blocking::{NonBlockingBuilder, WorkerGuard};
-use tracing_subscriber::EnvFilter;
-use tracing_subscriber::{Layer as _, layer::SubscriberExt as _, util::SubscriberInitExt as _};
+use tracing_subscriber::{
+    EnvFilter, Layer as _,
+    filter::{FilterExt as _, filter_fn},
+    layer::SubscriberExt as _,
+    util::SubscriberInitExt as _,
+};
 
 use crate::config::LoggingConfig;
 
+mod channel;
 mod sink;
 mod writer;
 
+use channel::FileChannel;
 use sink::{FileLogGuard, FileLogSink, LogHealth};
 use writer::{LogRetention, RotatingLogWriter};
 
@@ -26,12 +33,14 @@ const OAUTH_RECOVERY_LOG_FILE_PREFIX: &str = "codex-proxy-rs-oauth-recovery";
 
 /// 请求转储含完整凭据与正文，只允许在显式开启时写入独立文件
 const REQUEST_DUMP_LOG_TARGET: &str = "request_dump";
+// 仅供 HTTP 中间件在包装正文之前探测，实际记录仍统一使用 request_dump
+const INGRESS_TARGET: &str = "request_dump::ingress";
 const REQUEST_DUMP_LOG_FILE_PREFIX: &str = "codex-proxy-rs-request-dump";
 
 /// 文件日志在正常退出时排空队列并等待落盘；控制台日志单独持有守卫
 pub struct LogGuard {
     _stdout: Vec<WorkerGuard>,
-    _files: Vec<FileLogGuard>,
+    files: Vec<FileLogGuard>,
     health: Arc<LogHealth>,
 }
 
@@ -55,12 +64,19 @@ pub fn initialize_logging(
     timezone: gateway_core::time::DeploymentTimeZone,
 ) -> Result<LogGuard, LogError> {
     let directive = env::var("RUST_LOG").unwrap_or_else(|_| config.level.clone());
-    let file_filter = application_file_filter(&directive)?;
+    // span 动态规则可覆盖静态 off，普通输出必须独立排除专用 target 及其子项
+    let application_targets = filter_fn(|meta| {
+        !meta.target().starts_with(REQUEST_DUMP_LOG_TARGET)
+            && !meta.target().starts_with(OAUTH_RECOVERY_LOG_TARGET)
+    });
+    let file_filter = EnvFilter::try_new(directive).map_err(|_| LogError::InvalidFilter)?;
+    let stdout_filter = if config.file.enabled {
+        EnvFilter::new("off,gateway_startup=info,gateway_shutdown=info")
+    } else {
+        file_filter.clone()
+    };
     let recovery_file_filter = oauth_recovery_file_filter();
-    let request_dump_file_filter = request_dump_file_filter();
-    let stdout_filter =
-        EnvFilter::try_new(stdout_filter_directive(&directive, config.file.enabled))
-            .map_err(|_| LogError::InvalidFilter)?;
+    let request_dump_file_filter = request_dump_file_filter(config.request_dump_ingress);
     let mut guards = Vec::new();
     let mut file_guards = Vec::new();
     let health = Arc::new(LogHealth::default());
@@ -122,7 +138,7 @@ pub fn initialize_logging(
             .with_writer(writer)
             .with_target(false)
             .with_ansi(false)
-            .with_filter(stdout_filter)
+            .with_filter(application_targets.clone().and(stdout_filter))
     });
     let file_layer = file_writer.map(|writer| {
         tracing_subscriber::fmt::layer()
@@ -136,7 +152,7 @@ pub fn initialize_logging(
             .with_thread_names(true)
             .with_current_span(true)
             .with_span_list(true)
-            .with_filter(file_filter)
+            .with_filter(application_targets.and(file_filter))
     });
     let recovery_file_layer = recovery_file_writer.map(|writer| {
         tracing_subscriber::fmt::layer()
@@ -184,22 +200,9 @@ pub fn initialize_logging(
         .map_err(|_| LogError::AlreadyInitialized)?;
     Ok(LogGuard {
         _stdout: guards,
-        _files: file_guards,
+        files: file_guards,
         health,
     })
-}
-
-fn application_file_filter(directive: &str) -> Result<EnvFilter, LogError> {
-    let recovery_directive = format!("{OAUTH_RECOVERY_LOG_TARGET}=off")
-        .parse()
-        .expect("static OAuth recovery log directive is valid");
-    let request_dump_directive = format!("{REQUEST_DUMP_LOG_TARGET}=off")
-        .parse()
-        .expect("static request dump log directive is valid");
-    EnvFilter::try_new(directive)
-        .map(|filter| filter.add_directive(recovery_directive))
-        .map(|filter| filter.add_directive(request_dump_directive))
-        .map_err(|_| LogError::InvalidFilter)
 }
 
 fn oauth_recovery_file_filter() -> EnvFilter {
@@ -208,21 +211,24 @@ fn oauth_recovery_file_filter() -> EnvFilter {
         .expect("static OAuth recovery log filter is valid")
 }
 
-fn request_dump_file_filter() -> EnvFilter {
-    format!("off,{REQUEST_DUMP_LOG_TARGET}=info")
+fn request_dump_file_filter(ingress: bool) -> EnvFilter {
+    let level = if ingress { "info" } else { "off" };
+    format!("off,{REQUEST_DUMP_LOG_TARGET}=info,{INGRESS_TARGET}={level}")
         .parse()
         .expect("static request dump log filter is valid")
 }
 
-fn stdout_filter_directive(directive: &str, persistent_log_enabled: bool) -> String {
-    if !persistent_log_enabled {
-        format!("{directive},{OAUTH_RECOVERY_LOG_TARGET}=off,{REQUEST_DUMP_LOG_TARGET}=off")
-    } else {
-        "off,gateway_startup=info,gateway_shutdown=info".to_owned()
-    }
-}
-
 impl LogGuard {
+    // 管理端只持有计数器，不持有队列发送端或写线程守卫
+    pub(crate) fn metrics_source(&self) -> Arc<dyn Fn() -> Vec<FileLogMetrics> + Send + Sync> {
+        let channels: Vec<_> = self
+            .files
+            .iter()
+            .map(|guard| Arc::clone(&guard.channel))
+            .collect();
+        Arc::new(move || channels.iter().map(|channel| channel.snapshot()).collect())
+    }
+
     pub(crate) fn health_probe(&self) -> Arc<dyn HealthProbe> {
         self.health.clone()
     }
@@ -242,22 +248,17 @@ fn create_file_writer(
         .max_file_size_mb
         .checked_mul(1024 * 1024)
         .ok_or(LogError::SizeOverflow)?;
+    let channel = Arc::new(FileChannel::new(prefix, queue_capacity, queue_bytes));
     let writer = RotatingLogWriter::open(
-        config.file.directory.clone(),
+        &config.file,
         prefix,
         maximum_bytes,
         retention,
         Arc::clone(&health),
         timezone,
-        config.file.async_compression,
+        Arc::clone(&channel),
     )?;
-    Ok(FileLogSink::spawn(
-        writer,
-        thread_name,
-        health,
-        queue_capacity,
-        queue_bytes,
-    )?)
+    Ok(FileLogSink::spawn(writer, thread_name, health, channel)?)
 }
 
 #[derive(Clone, Copy)]

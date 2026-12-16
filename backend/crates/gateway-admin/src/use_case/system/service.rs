@@ -9,8 +9,8 @@ use crate::{
     model::{
         AdminError, AdminErrorKind,
         system::{
-            SystemOperationAccepted, SystemRestartPlan, SystemUpdateChannel, SystemUpdateCheck,
-            SystemUpdateDetail, SystemUpdateStatus, SystemVersion,
+            FileLogMetrics, SystemOperationAccepted, SystemRestartPlan, SystemUpdateChannel,
+            SystemUpdateCheck, SystemUpdateDetail, SystemUpdateStatus, SystemVersion,
         },
     },
     ports::system::{
@@ -21,6 +21,7 @@ use crate::{
 /// API 消费的系统管理服务
 #[async_trait]
 pub trait SystemService: Send + Sync {
+    fn file_log_metrics(&self) -> Vec<FileLogMetrics>;
     async fn version(&self) -> Result<SystemVersion, AdminError>;
     async fn update_detail(
         &self,
@@ -63,6 +64,10 @@ impl DefaultSystemService {
 
 #[async_trait]
 impl SystemService for DefaultSystemService {
+    fn file_log_metrics(&self) -> Vec<FileLogMetrics> {
+        self.operations.file_log_metrics()
+    }
+
     async fn version(&self) -> Result<SystemVersion, AdminError> {
         self.operations.version().await.map_err(map_system_error)
     }

@@ -3804,6 +3804,7 @@ Provider metadata 分别保留 `requestedServiceTier` 与 `upstreamServiceTier` 
 | 方法 | 路由 | 主要 query/body | 说明 |
 | --- | --- | --- | --- |
 | `GET` | `/api/admin/system/version` | 无 | 当前构建、部署模式及进程内的运行通道摘要 |
+| `GET` | `/api/admin/system/logging` | 无 | 当前实例的文件日志队列与写盘指标 |
 | `GET` | `/api/admin/system/update/detail` | `refresh?`、`summaryOnly?`、`channel?` | 按临时通道读取或刷新 Release 详情 |
 | `GET` | `/api/admin/system/update/events` | 无 | SSE 更新事件流 |
 | `POST` | `/api/admin/system/update` | `{ targetVersion, channel? }` | 受理后台在线更新，返回 `202` |
@@ -3815,6 +3816,19 @@ Provider metadata 分别保留 `requestedServiceTier` 与 `upstreamServiceTier` 
 版本接口只读本地构建和通道摘要，缓存未就绪时返回 `updateCached=false`、`latestVersion=null`。`updateChannel` 按运行版本推导，为 `stable`、`alpha`、`beta`、`rc`、`exp` 或 `unknown`
 
 `restartSupported` 表示部署是否启用在线重启，与是否安装更新无关。`instanceId` 是当前宿主实例的随机标识，在该实例生命周期内保持不变，每次启动重新生成。重启前读取该标识，重启后须同时确认标识已变化且运行版本符合目标，不能仅凭版本号判断同版本重启完成
+
+### 文件日志指标
+
+管理员读取 `GET /api/admin/system/logging`。响应 `data` 数组每项对应一个启用的文件通道，无文件输出时为空。
+仅返回当前进程的即时采样和启动以来的累计值，重启后重新计数。各计数器独立采样，并发写入期间可能有瞬时差异
+
+| 字段 | 含义 |
+| --- | --- |
+| `channel` | `application`、`oauth-recovery` 或 `request-dump` |
+| `regular`、`reserve` | 普通额度和 WARN / ERROR 预留。各含当前 `items`、`bytes`，峰值 `peakItems`、`peakBytes`，上限 `limitItems`、`limitBytes`。额度包含写入中的记录和队列命令开销 |
+| `rejectedItems`、`rejectedBytes`、`rejectedClosed` | 分别因条数上限、字节上限和接收端关闭而拒收的**记录条数**。预留接收成功不计拒收，预留也不足时按最后一次失败原因计一次 |
+| `rotation`、`sync` | 写线程轮转与原始分片磁盘同步的调用次数 `count`、最近耗时 `lastMicros` 和最大耗时 `maxMicros`，单位微秒。包含失败的调用。轮转计入写线程等待时间，同步包含正常退出时的活动卷，排除 gzip 文件同步 |
+| `syncFailures` | 原始分片磁盘同步失败次数 |
 
 ### 更新通道与版本检查
 
