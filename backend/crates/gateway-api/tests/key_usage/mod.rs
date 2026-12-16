@@ -327,6 +327,9 @@ async fn records_keep_pagination_and_hide_admin_and_upstream_data() {
                 &[
                     "upstreamResponseMs",
                     "upstreamEngineMs",
+                    "upstreamModelTtftMs",
+                    "upstreamModelGenerationMs",
+                    "upstreamPreVisibleInferenceMs",
                     "firstEventMs",
                     "firstReasoningMs",
                     "firstTextMs",
@@ -335,6 +338,12 @@ async fn records_keep_pagination_and_hide_admin_and_upstream_data() {
             assert_eq!(record["latencyDetails"]["firstEventMs"], 100);
             assert_eq!(record["latencyDetails"]["upstreamResponseMs"], 1000);
             assert_eq!(record["latencyDetails"]["upstreamEngineMs"], 2.450638);
+            assert_eq!(record["latencyDetails"]["upstreamModelTtftMs"], 0.0);
+            assert_eq!(record["latencyDetails"]["upstreamModelGenerationMs"], 1.75);
+            assert_eq!(
+                record["latencyDetails"]["upstreamPreVisibleInferenceMs"],
+                1.25
+            );
             assert!(record["statusCode"].is_null());
         } else {
             assert_eq!(record["statusCode"], 502);

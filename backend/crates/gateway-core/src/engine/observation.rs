@@ -823,6 +823,9 @@ impl ResponseObservation {
         self.timings.upstream_response_ms = None;
         self.timings.upstream_api_overhead_ms = None;
         self.timings.upstream_engine_ms = None;
+        self.timings.upstream_model_ttft_ms = None;
+        self.timings.upstream_model_generation_ms = None;
+        self.timings.upstream_pre_visible_inference_ms = None;
     }
 
     pub(super) fn observe_response(&mut self, observation: &ProviderResponseObservation) {
@@ -859,6 +862,15 @@ impl ResponseObservation {
         }
         if let Some(value) = observed.upstream_engine_ms {
             self.timings.upstream_engine_ms = Some(value);
+        }
+        if let Some(value) = observed.upstream_model_ttft_ms {
+            self.timings.upstream_model_ttft_ms = Some(value);
+        }
+        if let Some(value) = observed.upstream_model_generation_ms {
+            self.timings.upstream_model_generation_ms = Some(value);
+        }
+        if let Some(value) = observed.upstream_pre_visible_inference_ms {
+            self.timings.upstream_pre_visible_inference_ms = Some(value);
         }
     }
 }

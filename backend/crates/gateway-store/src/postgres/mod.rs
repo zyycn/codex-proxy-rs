@@ -21,6 +21,7 @@ mod query_pattern;
 mod retention;
 mod runtime_settings;
 mod snapshot;
+mod timing_extensions;
 mod usage_data;
 mod usage_facts;
 

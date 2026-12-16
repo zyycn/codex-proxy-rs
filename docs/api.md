@@ -3658,18 +3658,26 @@ OpenAI 仅使用同一条 `response.completed` 中的 `created_at` 与 `complete
 
 `latencyDetails` 还可包含以下上游性能指标，单位为毫秒，保留上游返回的小数。
 OpenAI 从当前响应的 `responsesapi.websocket_timing.timing_metrics` 读取，
-WebSocket 握手不主动添加专项计时请求头，客户端显式提供的开关保留原值。
+客户端可在 WebSocket 握手时发送 `x-responsesapi-include-timing-metrics: true`。
+网关保留客户端的开关值，默认不主动添加该请求头。
 各字段独立可选；响应开始前、终态后的计时和明确属于其他响应的事件不写入当前请求，重试时清空
 
-`critical_path` 仅采集 `scope=response`、`coverage=complete` 且边界为
-`actionable_output_item_done` 的响应级指标：引擎耗时取 `engine_wall_ms`，API 开销为
-`responses_pre_inference_ms` 与 `responses_other_ms` 之和，缺失分项不按零补齐。
-外层 `logical_turn` 累计时间不进入请求指标，也不用于补齐引擎 TTFT 或 Token 间隔
+计算 API 开销和引擎耗时时，`critical_path` 须满足 `scope=response`、`coverage=complete` 和
+`boundary_type=actionable_output_item_done`。API 开销为 `responses_pre_inference_ms` 与
+`responses_other_ms` 之和，缺失分项不按零补齐。外层 `logical_turn` 累计时间不进入请求指标
+
+模型首字、模型生成和首个可见输出前的推理时间要求 `timing_metrics.response_id` 匹配当前已完成的响应。
+模型首字和生成要求单个 `response.created` 及响应级 `critical_path` 中的单次引擎调用，
+即使缺少可操作输出边界也可采集。首个可见输出前的推理时间独立取自版本 1 的完整
+`pre_visible_inference`，边界为 `first_output_text_or_refusal`。重复上报的同一组指标或非法时间不展示
 
 | 字段 | 上游口径 |
 | --- | --- |
 | `upstreamApiOverheadMs` | API 排除引擎与客户端工具时间后的耗时 |
 | `upstreamEngineMs` | 响应级引擎耗时，取完整 critical path 的墙钟时间或直接返回的 Engine Service 时间 |
+| `upstreamModelTtftMs` | 模型首字耗时，取 `engine_iapi_total_ms` 减去 `sampling_and_stream_total_ms` |
+| `upstreamModelGenerationMs` | 模型生成耗时，取 `sampling_and_stream_total_ms` |
+| `upstreamPreVisibleInferenceMs` | 首段可见文本或拒绝前的推理耗时，取 `engine_service_ttft_ms` 与 `engine_service_sampling_ms` 之和 |
 
 以上指标按上游内部口径展示，不相加重建总耗时，不替换请求级 `firstTokenLatencyMs`。
 它们仅补充性能诊断，不改变列表与聚合统计的速率分母

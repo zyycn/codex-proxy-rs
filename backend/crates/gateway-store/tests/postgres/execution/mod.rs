@@ -2501,6 +2501,7 @@ async fn shared_core_usage_and_timings_preserve_fields_and_reject_invalid_phases
     seed_running_request(&database.pool, id).await.unwrap();
     let store = PgExecutionStore::new(database.pool.clone());
     let mut finalization = successful_core_finalization(id);
+    finalization.downstream_committed_at = Some(finalization.completed_at);
     finalization.usage = Usage {
         input_tokens: Some(101),
         output_tokens: Some(22),
@@ -2523,6 +2524,9 @@ async fn shared_core_usage_and_timings_preserve_fields_and_reject_invalid_phases
         upstream_response_ms: Some(1_000),
         upstream_api_overhead_ms: Some(120.25),
         upstream_engine_ms: Some(6400.0),
+        upstream_model_ttft_ms: Some(0.0),
+        upstream_model_generation_ms: Some(1.75),
+        upstream_pre_visible_inference_ms: Some(1.25),
         latency_ms: Some(9),
     };
     ExecutionStore::finalize_model_request(&store, finalization)
@@ -2553,6 +2557,37 @@ async fn shared_core_usage_and_timings_preserve_fields_and_reject_invalid_phases
     }
     assert_eq!(persisted["upstream_api_overhead_ms"].as_f64(), Some(120.25));
     assert_eq!(persisted["upstream_engine_ms"].as_f64(), Some(6400.0));
+    let repository = observability_repository(&database.pool);
+    let detail = repository.usage_record_detail(id).await.unwrap().request;
+    assert_eq!(detail.upstream_model_ttft_ms, Some(0.0));
+    assert_eq!(detail.upstream_model_generation_ms, Some(1.75));
+    assert_eq!(detail.upstream_pre_visible_inference_ms, Some(1.25));
+    let page = repository
+        .list_usage_records(UsageRecordQuery {
+            status: Default::default(),
+            range: ObservabilityRange::new(
+                detail.started_at - Duration::seconds(1),
+                detail.started_at + Duration::seconds(1),
+            )
+            .unwrap(),
+            filter: UsageRecordFilter::default(),
+            current_page: 1,
+            page_size: ObservabilityPageSize::new(1).unwrap(),
+        })
+        .await
+        .unwrap();
+    let [item] = page.items.as_slice() else {
+        panic!("expected the finalized request");
+    };
+    assert_eq!(item.upstream_model_ttft_ms, detail.upstream_model_ttft_ms);
+    assert_eq!(
+        item.upstream_model_generation_ms,
+        detail.upstream_model_generation_ms
+    );
+    assert_eq!(
+        item.upstream_pre_visible_inference_ms,
+        detail.upstream_pre_visible_inference_ms
+    );
     let invalid_id = "req_invalid_phase";
     seed_running_request(&database.pool, invalid_id)
         .await
@@ -2567,13 +2602,24 @@ async fn shared_core_usage_and_timings_preserve_fields_and_reject_invalid_phases
     assert_eq!(error.kind(), StoreErrorKind::InvalidData);
     assert_eq!(stored_row(&database.pool, invalid_id).await, before);
     for invalid_ms in [-1.0, f64::NAN, f64::INFINITY, i64::MAX as f64] {
-        let mut invalid = successful_core_finalization(invalid_id);
-        invalid.timings.upstream_engine_ms = Some(invalid_ms);
-        let error = ExecutionStore::finalize_model_request(&store, invalid)
-            .await
-            .expect_err("invalid official timing must not silently become missing");
-        assert_eq!(error.kind(), StoreErrorKind::InvalidData);
-        assert_eq!(stored_row(&database.pool, invalid_id).await, before);
+        for timings in [
+            CoreModelRequestTimings {
+                upstream_engine_ms: Some(invalid_ms),
+                ..Default::default()
+            },
+            CoreModelRequestTimings {
+                upstream_model_ttft_ms: Some(invalid_ms),
+                ..Default::default()
+            },
+        ] {
+            let mut invalid = successful_core_finalization(invalid_id);
+            invalid.timings = timings;
+            let error = ExecutionStore::finalize_model_request(&store, invalid)
+                .await
+                .expect_err("invalid official timing must not silently become missing");
+            assert_eq!(error.kind(), StoreErrorKind::InvalidData);
+            assert_eq!(stored_row(&database.pool, invalid_id).await, before);
+        }
     }
     database.close().await;
 }

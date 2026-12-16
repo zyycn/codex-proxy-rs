@@ -498,6 +498,9 @@ async fn usage_detail_should_keep_attempt_snapshot_contract() {
     record.upstream_response_ms = Some(1_000);
     record.upstream_api_overhead_ms = Some(120.25);
     record.upstream_engine_ms = Some(6400.0);
+    record.upstream_model_ttft_ms = Some(0.0);
+    record.upstream_model_generation_ms = Some(1.75);
+    record.upstream_pre_visible_inference_ms = Some(1.25);
     record.outcome = gateway_admin::model::observability::RequestOutcome::Failed;
     record.error_kind = Some("continuation_recovery_required".to_owned());
     record.provider_error_code = Some("previous_response_not_found".to_owned());
@@ -594,6 +597,18 @@ async fn usage_detail_should_keep_attempt_snapshot_contract() {
     assert_eq!(
         value["data"]["latencyDetails"]["upstreamEngineMs"],
         json!(6400.0)
+    );
+    assert_eq!(
+        value["data"]["latencyDetails"]["upstreamModelTtftMs"],
+        json!(0.0)
+    );
+    assert_eq!(
+        value["data"]["latencyDetails"]["upstreamModelGenerationMs"],
+        json!(1.75)
+    );
+    assert_eq!(
+        value["data"]["latencyDetails"]["upstreamPreVisibleInferenceMs"],
+        json!(1.25)
     );
     assert_eq!(
         serde_json::json!({
@@ -999,6 +1014,9 @@ pub(super) fn usage_record_with_account(
         upstream_response_ms: None,
         upstream_api_overhead_ms: None,
         upstream_engine_ms: None,
+        upstream_model_ttft_ms: None,
+        upstream_model_generation_ms: None,
+        upstream_pre_visible_inference_ms: None,
         latency_ms: None,
         admission_decision_ms: None,
         account_selection_wait_ms: None,
@@ -1157,6 +1175,9 @@ async fn usage_route_projects_request_facts_and_billing() {
             upstream_response_ms: Some(2_000),
             upstream_api_overhead_ms: None,
             upstream_engine_ms: None,
+            upstream_model_ttft_ms: None,
+            upstream_model_generation_ms: None,
+            upstream_pre_visible_inference_ms: None,
             latency_ms: Some(31),
             admission_decision_ms: Some(1),
             account_selection_wait_ms: Some(2),

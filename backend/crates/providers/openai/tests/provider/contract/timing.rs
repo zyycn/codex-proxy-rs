@@ -468,3 +468,90 @@ async fn created_response_starts_ttft_before_output_on_http_and_websocket() {
         }
     }
 }
+
+fn model_timing_event() -> Value {
+    json!({"type":"responsesapi.websocket_timing","timing_metrics":{
+        "response_id":"resp_critical_path",
+        "critical_path":{"scope":"response","coverage":"missing_harness_boundary",
+            "num_engine_calls":1,"engine_iapi_total_ms":80.75,"sampling_and_stream_total_ms":60.5},
+        "pre_visible_inference":{"version":1,"complete":true,"num_engine_calls":2,
+            "boundary":"first_output_text_or_refusal","engine_service_ttft_ms":11.25,
+            "engine_service_sampling_ms":8.5}
+    }})
+}
+
+#[tokio::test]
+async fn model_timings_are_independent_of_harness_and_transport() {
+    for websocket in [true, false] {
+        let events = critical_path_response_events(model_timing_event());
+        let timings = observe_timing_events(websocket, events).await;
+        assert_eq!(timings.upstream_model_ttft_ms, Some(20.25));
+        assert_eq!(timings.upstream_model_generation_ms, Some(60.5));
+        assert_eq!(timings.upstream_pre_visible_inference_ms, Some(19.75));
+        assert_eq!(timings.upstream_engine_ms, None);
+    }
+}
+
+#[tokio::test]
+async fn model_timings_reject_ambiguous_or_incomplete_scopes_independently() {
+    for (key, value) in [
+        ("num_engine_calls", json!(2)),
+        ("scope", json!("logical_turn")),
+        ("engine_iapi_total_ms", json!(1e99)),
+        ("sampling_and_stream_total_ms", json!(81)),
+        ("sampling_and_stream_total_ms", json!(-1)),
+        ("sampling_and_stream_total_ms", Value::Null),
+    ] {
+        let mut event = model_timing_event();
+        event["timing_metrics"]["critical_path"][key] = value;
+        let t = observe_timing_events(false, critical_path_response_events(event)).await;
+        assert_eq!(t.upstream_model_ttft_ms, None);
+        assert_eq!(t.upstream_model_generation_ms, None);
+        assert_eq!(t.upstream_pre_visible_inference_ms, Some(19.75));
+    }
+    for (key, value) in [
+        ("version", json!(2)),
+        ("complete", json!(false)),
+        ("boundary", json!("response_end")),
+        ("num_engine_calls", json!(0)),
+        ("engine_service_ttft_ms", json!(-1)),
+        ("engine_service_sampling_ms", Value::Null),
+    ] {
+        let mut event = model_timing_event();
+        let metrics = &mut event["timing_metrics"];
+        metrics["pre_visible_inference"][key] = value;
+        metrics["critical_path"]["sampling_and_stream_total_ms"] = json!(0);
+        let t = observe_timing_events(false, critical_path_response_events(event)).await;
+        assert_eq!(t.upstream_model_generation_ms, Some(0.0));
+        assert_eq!(t.upstream_pre_visible_inference_ms, None);
+    }
+    let mut events = critical_path_response_events(model_timing_event());
+    let mut duplicate = model_timing_event();
+    duplicate["timing_metrics"]["pre_visible_inference"] = Value::Null;
+    events.insert(2, duplicate);
+    let t = observe_timing_events(true, events).await;
+    assert_eq!(t.upstream_model_ttft_ms, None);
+    assert_eq!(t.upstream_pre_visible_inference_ms, Some(19.75));
+}
+
+#[tokio::test]
+async fn model_timings_require_an_identified_successful_response() {
+    for index in 0..4 {
+        let mut events = critical_path_response_events(model_timing_event());
+        match index {
+            0 => {
+                events[1]["timing_metrics"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("response_id");
+            }
+            1 => events[1]["timing_metrics"]["response_id"] = json!("resp_other"),
+            2 => events[2]["type"] = json!("response.incomplete"),
+            _ => events[2]["response"]["id"] = json!("resp_other"),
+        }
+        let t = observe_timing_events(false, events).await;
+        assert_eq!(t.upstream_model_ttft_ms, None);
+        assert_eq!(t.upstream_model_generation_ms, None);
+        assert_eq!(t.upstream_pre_visible_inference_ms, None);
+    }
+}

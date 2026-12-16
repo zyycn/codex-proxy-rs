@@ -200,6 +200,9 @@ impl OpenAiResponseObservationState {
         if metrics.upstream_engine_ms.is_some() {
             self.timings.upstream_engine_ms = metrics.upstream_engine_ms;
         }
+        self.timings.upstream_model_ttft_ms = metrics.upstream_model_ttft_ms;
+        self.timings.upstream_model_generation_ms = metrics.upstream_model_generation_ms;
+        self.timings.upstream_pre_visible_inference_ms = metrics.upstream_pre_visible_inference_ms;
         self.timings != previous
     }
 

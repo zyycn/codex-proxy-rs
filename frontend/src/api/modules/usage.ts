@@ -60,6 +60,9 @@ export interface UsageLatencyDetails {
   upstreamResponseMs?: number
   upstreamApiOverheadMs?: number
   upstreamEngineMs?: number
+  upstreamModelTtftMs?: number
+  upstreamModelGenerationMs?: number
+  upstreamPreVisibleInferenceMs?: number
   admissionDecisionMs?: number
   accountSelectionWaitMs?: number
   capacityUsedSlots?: number

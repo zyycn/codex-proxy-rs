@@ -24,6 +24,7 @@ use super::protocol::responses::{
     ResponseEventSignals, ResponseTimingMetrics, ResponsesSseFailure, response_duration_ms,
     response_event_signals,
 };
+use super::protocol::timing::ModelTimingTracker;
 use crate::billing::{
     OpenAiBillingUsage, WebSearchPricing, normalize_service_tier, web_search_pricing,
 };
@@ -57,6 +58,7 @@ pub struct CodexCanonicalDecoder {
     response_service_tier: Option<String>,
     upstream_response_ms: Option<u64>,
     upstream_timing_metrics: ResponseTimingMetrics,
+    model_timing: ModelTimingTracker,
     web_search_pricing: Option<WebSearchPricing>,
     timing_signals: ResponseEventSignals,
     raw_sse_passthrough: bool,
@@ -167,6 +169,7 @@ impl CodexCanonicalDecoder {
             response_service_tier: None,
             upstream_response_ms: None,
             upstream_timing_metrics: ResponseTimingMetrics::default(),
+            model_timing: ModelTimingTracker::default(),
             web_search_pricing: None,
             pricing: None,
             timing_signals: ResponseEventSignals::default(),
@@ -391,6 +394,7 @@ impl CodexCanonicalDecoder {
                 id.as_str()
                     .is_some_and(|id| Some(id) == self.response_id.as_deref())
             }) {
+                self.model_timing.observe(&value["timing_metrics"]);
                 self.upstream_timing_metrics
                     .merge(ResponseTimingMetrics::from_event(&value));
             }
@@ -526,6 +530,9 @@ impl CodexCanonicalDecoder {
             return Ok(());
         }
 
+        if event_type == "response.created" {
+            self.model_timing.created();
+        }
         match event_type {
             "response.created" | "response.in_progress" => self.start(value, output),
             "response.output_item.added" => self.output_item_added(value, output),
@@ -968,6 +975,8 @@ impl CodexCanonicalDecoder {
         }
         if event_type == "response.completed" {
             self.upstream_response_ms = response_duration_ms(value);
+            self.model_timing
+                .complete(&mut self.upstream_timing_metrics);
         }
         if let Some(items) = response.get("output").and_then(Value::as_array) {
             for (output_index, item) in items.iter().enumerate() {

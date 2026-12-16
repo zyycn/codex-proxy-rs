@@ -85,6 +85,7 @@ pub(super) fn merge(
             .upstream_api_overhead_ms
             .or(previous.upstream_api_overhead_ms),
         upstream_engine_ms: update.upstream_engine_ms.or(previous.upstream_engine_ms),
+        ..previous
     };
     Ok(current.with_timings(timings))
 }

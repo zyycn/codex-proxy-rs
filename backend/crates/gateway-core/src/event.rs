@@ -538,6 +538,9 @@ pub struct ProviderResponseTimings {
     pub upstream_api_overhead_ms: Option<f64>,
     /// 上游响应级引擎耗时，保留毫秒小数
     pub upstream_engine_ms: Option<f64>,
+    pub upstream_model_ttft_ms: Option<f64>,
+    pub upstream_model_generation_ms: Option<f64>,
+    pub upstream_pre_visible_inference_ms: Option<f64>,
 }
 
 /// Provider 已筛选的响应观测 JSON

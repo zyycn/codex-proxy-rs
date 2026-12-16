@@ -503,6 +503,9 @@ struct FinalState {
     upstream_response_ms: Option<u64>,
     upstream_api_overhead_ms: Option<f64>,
     upstream_engine_ms: Option<f64>,
+    upstream_model_ttft_ms: Option<f64>,
+    upstream_model_generation_ms: Option<f64>,
+    upstream_pre_visible_inference_ms: Option<f64>,
     provider_metadata_json: Option<String>,
     cost_source: CostSource,
     cost_ticks: Option<u128>,
@@ -693,6 +696,11 @@ impl ExecutionStore for FakeStore {
                 upstream_response_ms: finalization.timings.upstream_response_ms,
                 upstream_api_overhead_ms: finalization.timings.upstream_api_overhead_ms,
                 upstream_engine_ms: finalization.timings.upstream_engine_ms,
+                upstream_model_ttft_ms: finalization.timings.upstream_model_ttft_ms,
+                upstream_model_generation_ms: finalization.timings.upstream_model_generation_ms,
+                upstream_pre_visible_inference_ms: finalization
+                    .timings
+                    .upstream_pre_visible_inference_ms,
                 provider_metadata_json: finalization.provider_metadata_json,
                 cost_source: finalization.cost.source(),
                 cost_ticks: finalization
@@ -2113,6 +2121,9 @@ fn discarded_attempt_observation_does_not_leak_into_retry_result() {
         upstream_response_ms: Some(7_000),
         upstream_api_overhead_ms: Some(120.25),
         upstream_engine_ms: Some(6400.0),
+        upstream_model_ttft_ms: Some(0.0),
+        upstream_model_generation_ms: Some(1.75),
+        upstream_pre_visible_inference_ms: Some(1.25),
         ..ProviderResponseTimings::default()
     });
     let second_observation = ProviderResponseObservation::new(
@@ -2205,6 +2216,9 @@ fn discarded_attempt_observation_does_not_leak_into_retry_result() {
     assert_eq!(finalization.upstream_response_ms, None);
     assert_eq!(finalization.upstream_api_overhead_ms, None);
     assert_eq!(finalization.upstream_engine_ms, None);
+    assert_eq!(finalization.upstream_model_ttft_ms, None);
+    assert_eq!(finalization.upstream_model_generation_ms, None);
+    assert_eq!(finalization.upstream_pre_visible_inference_ms, None);
     let contexts = provider.contexts.lock().unwrap();
     assert_eq!(contexts.len(), 2);
     assert_eq!(

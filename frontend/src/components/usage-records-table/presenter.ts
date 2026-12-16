@@ -246,6 +246,18 @@ export function usageLatencyDetails(record: UsageLatencyRecord) {
       label: t('usage.status.engineTime'),
       value: durationValue(latencyDetails?.upstreamEngineMs),
     },
+    {
+      label: t('usage.status.modelTtft'),
+      value: durationValue(latencyDetails?.upstreamModelTtftMs),
+    },
+    {
+      label: t('usage.status.modelGeneration'),
+      value: durationValue(latencyDetails?.upstreamModelGenerationMs),
+    },
+    {
+      label: t('usage.status.preVisibleInference'),
+      value: durationValue(latencyDetails?.upstreamPreVisibleInferenceMs),
+    },
   ]
   for (const item of performanceItems) {
     if (item.value !== null) {

@@ -811,8 +811,12 @@ Usage 详情中的 attempt 因此是 best-effort，并通过
 计时、调度、传输、响应和恢复耗时存入受类型与完整性约束的 `request_observation_json`，不另存同义列。
 Store 按生命周期原子更新所属分组，保留其他阶段的事实；查询通过 `model_request_observations`
 集中提取类型化字段，Admin 与 API 不依赖数据库 JSON 路径。官方计时与本地计时分别归入
-`timings.upstream` 和 `timings.local`，缺失保持未知；原始错误、Provider metadata、费用快照及
+`timings.upstream` 和 `timings.local`，缺失保持未知。原始错误、Provider metadata、费用快照及
 诊断轨迹仍按各自合同独立保存
+
+仅用于展示的上游耗时可存入 `timings.upstream.extensions`。数据库限制对象大小、字段数量、键名和毫秒范围，
+Store 用同一类型写入和读取已支持的指标，列表和详情共用子对象查询。新增同类指标无需修改视图或逐项登记数据库字段。
+筛选、排序与聚合仍使用独立的类型化字段
 
 `model_requests.deadline_at` 是异常回收租约的到期时间，运行会话持续刷新，且不超过显式执行截止。
 进程退出后停止刷新，Worker 按过期租约收敛遗留的 running 记录；该观测续期失败不取消客户端执行
