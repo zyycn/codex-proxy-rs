@@ -89,9 +89,8 @@ async fn video(
         client_ip,
         user_agent,
         async move |body, headers| {
-            // 仅保留会话事实，上游认证、上传目标和 MCP 会话均由 Provider 决定
+            // 入站凭据已过滤，画像、业务扩展头和会话隔离由 Provider 按端点处理
             let mut context = session_context(&headers);
-            context.remove("opaque_request_headers");
             if let Some(id) = file_id {
                 context.insert("file_id".into(), id.into());
             }

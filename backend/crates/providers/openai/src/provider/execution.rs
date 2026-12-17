@@ -1,6 +1,6 @@
 //! OpenAI attempt 的选择、发送与响应流执行
 
-use crate::transport::client::{EndpointBody, EndpointResponse};
+use crate::transport::client::{EndpointBody, EndpointResponse, JsonEndpoint};
 
 use super::*;
 use crate::credential::CodexSelectionModel;
@@ -1224,19 +1224,20 @@ async fn create_json_attempt(
         _ = request.context.cancellation().cancelled() => Err(CodexHandshakeAttemptError::Cancelled),
         _ = request.context.deadline().wait() => Err(CodexHandshakeAttemptError::Timeout),
         response = async {
-            let path = match &request.target {
-                JsonTarget::Native(path) => *path,
+            let endpoint = match &request.target {
+                JsonTarget::Native(path) => JsonEndpoint::Native(path),
                 JsonTarget::Video(video) => {
                     // 上传签名、工具参数和视频内容不进入上游正文诊断
                     request_context.trace = None;
                     if video.is_call() {
-                        return request.client.call_video_tool(request.response_origin.as_str(), request.body.clone(), request_context).await;
+                        JsonEndpoint::VideoTool(&video.path)
+                    } else {
+                        JsonEndpoint::VideoFile(&video.path)
                     }
-                    &video.path
                 }
             };
             request.client.post_raw_json(
-                path, request.body.clone(), &request.passthrough_headers,
+                endpoint, request.body.clone(), &request.passthrough_headers,
                 request.image_turn_id.as_deref(), request.stream, request_context,
             ).await
         } => response.map_err(CodexHandshakeAttemptError::Client),

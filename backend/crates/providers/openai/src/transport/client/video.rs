@@ -11,20 +11,62 @@ use gateway_protocol::openai::VIDEO_MCP_VERSION;
 use gateway_protocol::openai::sse::{MAX_SSE_EVENT_BUFFER_BYTES, SseEventDecoder};
 use reqwest::{
     Response,
-    header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderValue},
+    header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderValue, USER_AGENT},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::backend::{
-    CodexBackendClient, CodexClientError, CodexClientResult, CodexRequestContext,
-    CodexTransportMetrics, EndpointBody, EndpointResponse, elapsed_duration_millis,
-    http_json_upstream_error, http_version_name, read_capped_response_body,
+    CodexBackendClient, CodexClientError, CodexClientResult, CodexTransportMetrics, EndpointBody,
+    EndpointResponse, elapsed_duration_millis, http_json_upstream_error, http_version_name,
+    read_capped_response_body,
 };
+use crate::profile::CodexWireProfile;
 use crate::transport::{endpoint_url, response_meta};
 
 const SESSION: &str = "mcp-session-id";
 const VERSION: &str = "mcp-protocol-version";
+const PRODUCT: &str = "x-openai-product-sku";
+const MCP_CLIENT: &str = "codex-mcp-client";
+
+pub(super) fn mcp_user_agent(profile: &CodexWireProfile) -> CodexClientResult<HeaderValue> {
+    Ok(HeaderValue::from_str(&format!(
+        "{MCP_CLIENT}/{}",
+        profile.codex_version
+    ))?)
+}
+
+fn mcp_client_version<'a>(headers: &'a HeaderMap, profile: &'a CodexWireProfile) -> &'a str {
+    if !profile.passthrough {
+        return &profile.codex_version;
+    }
+    // 官方 MCP 请求只在 UA 中携带版本，三方客户端可另带 version
+    headers
+        .get(USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|ua| ua.strip_prefix(MCP_CLIENT)?.strip_prefix('/'))
+        .filter(|version| !version.is_empty())
+        .or_else(|| {
+            headers
+                .get("version")
+                .and_then(|v| v.to_str().ok())
+                .filter(|v| !v.is_empty())
+        })
+        .unwrap_or(&profile.codex_version)
+}
+
+// 上游会话与进度游标只能来自本次握手，不能复用调用方的连接
+pub(super) fn clear_video_transport_headers(headers: &mut HeaderMap) {
+    for name in [
+        SESSION,
+        VERSION,
+        "last-event-id",
+        PRODUCT,
+        gateway_protocol::peer::ROUTE_HEADER,
+    ] {
+        headers.remove(name);
+    }
+}
 
 fn protocol_error() -> CodexClientError {
     CodexClientError::Outbound(Box::new(
@@ -36,42 +78,60 @@ fn protocol_error() -> CodexClientError {
 #[derive(Deserialize)]
 struct Envelope {
     id: Option<Value>,
-}
-
-// SSE 可能先返回进度通知，得到本次请求的响应就结束，不等待长连接断开
-async fn rpc_body(mut response: Response, id: &Value) -> CodexClientResult<Bytes> {
-    let matches = |raw: &[u8]| {
-        serde_json::from_slice::<Envelope>(raw).is_ok_and(|message| message.id.as_ref() == Some(id))
-    };
-    if response
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(gateway_protocol::http::is_event_stream)
-    {
-        let mut decoder = SseEventDecoder::default();
-        while let Some(chunk) = response.chunk().await.map_err(CodexClientError::HttpJson)? {
-            for event in decoder.push(&chunk)? {
-                if matches(event.data.as_bytes()) {
-                    return Ok(Bytes::from(event.data));
-                }
-            }
-        }
-    } else {
-        let body = read_capped_response_body(response, MAX_SSE_EVENT_BUFFER_BYTES)
-            .await
-            .map_err(CodexClientError::HttpJson)?;
-        if !body.limit_exceeded() {
-            let text = body.into_string();
-            if matches(text.as_bytes()) {
-                return Ok(Bytes::from(text));
-            }
-        }
-    }
-    Err(protocol_error())
+    method: Option<String>,
 }
 
 impl CodexBackendClient {
+    async fn rpc_body(
+        &self,
+        url: &str,
+        headers: &HeaderMap,
+        mut response: Response,
+        id: &Value,
+    ) -> CodexClientResult<Bytes> {
+        if response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(gateway_protocol::http::is_event_stream)
+        {
+            let mut decoder = SseEventDecoder::default();
+            while let Some(chunk) = response.chunk().await.map_err(CodexClientError::HttpJson)? {
+                for event in decoder.push(&chunk)? {
+                    let Ok(message) = serde_json::from_str::<Envelope>(&event.data) else {
+                        continue;
+                    };
+                    let Some(remote_id) = message.id else {
+                        continue;
+                    };
+                    match message.method.as_deref() {
+                        None if remote_id == *id => return Ok(Bytes::from(event.data)),
+                        Some("elicitation/create") => {
+                            // 网关没有交互窗口，不代用户提交表单或确认授权
+                            let cancel = json!({"jsonrpc":"2.0","id":remote_id,"result":{"action":"cancel"}});
+                            self.video_rpc_post(url, headers, Bytes::from(cancel.to_string()))
+                                .await?;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        } else {
+            let body = read_capped_response_body(response, MAX_SSE_EVENT_BUFFER_BYTES)
+                .await
+                .map_err(CodexClientError::HttpJson)?;
+            if !body.limit_exceeded() {
+                let text = body.into_string();
+                if serde_json::from_str::<Envelope>(&text).is_ok_and(|message| {
+                    message.method.is_none() && message.id.as_ref() == Some(id)
+                }) {
+                    return Ok(Bytes::from(text));
+                }
+            }
+        }
+        Err(protocol_error())
+    }
+
     pub(crate) fn video_url(&self, path: &str) -> Result<url::Url, url::ParseError> {
         url::Url::parse(&endpoint_url(&self.base_url, path))
     }
@@ -104,27 +164,24 @@ impl CodexBackendClient {
         Ok((response, metrics))
     }
 
-    pub(crate) async fn call_video_tool(
+    pub(super) async fn call_video_tool(
         &self,
         url: &str,
         body: Bytes,
-        context: CodexRequestContext<'_>,
+        mut headers: HeaderMap,
+        profile: &CodexWireProfile,
     ) -> CodexClientResult<EndpointResponse> {
-        let profile = self.profile.snapshot();
-        let mut headers = self.model_request_headers(&profile, context)?;
-        self.append_middleware_headers(&mut headers)?;
-        headers.remove(SESSION);
-        headers.remove(VERSION);
         headers.insert(
             ACCEPT,
             HeaderValue::from_static("application/json, text/event-stream"),
         );
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-        headers.insert("x-openai-product-sku", HeaderValue::from_static("codex"));
+        headers.insert(PRODUCT, HeaderValue::from_static("codex"));
+        let version = mcp_client_version(&headers, profile);
         let init = json!({
             "jsonrpc":"2.0","id":0,"method":"initialize",
-            "params":{"protocolVersion":VIDEO_MCP_VERSION,"capabilities":{},
-                "clientInfo":{"name":"codex-mcp-client","title":"Codex","version":profile.codex_version}}
+            "params":{"protocolVersion":VIDEO_MCP_VERSION,"capabilities":{"elicitation":{"form":{},"url":{}}},
+                "clientInfo":{"name":MCP_CLIENT,"title":"Codex","version":version}}
         });
         let (response, _) = self
             .video_rpc_post(url, &headers, Bytes::from(init.to_string()))
@@ -133,7 +190,7 @@ impl CodexBackendClient {
             headers.insert(SESSION, value.clone());
         }
         let result = async {
-            let init = rpc_body(response, &json!(0)).await?;
+            let init = self.rpc_body(url, &headers, response, &json!(0)).await?;
             let value: Value = serde_json::from_slice(&init).map_err(|_| protocol_error())?;
             let version = value["result"]["protocolVersion"]
                 .as_str()
@@ -159,7 +216,7 @@ impl CodexBackendClient {
             response_headers.remove(VERSION);
             response_headers.remove(CONTENT_TYPE);
             Ok(EndpointResponse {
-                body: EndpointBody::Json(rpc_body(response, &id).await?),
+                body: EndpointBody::Json(self.rpc_body(url, &headers, response, &id).await?),
                 set_cookie_headers: response_meta::set_cookie_headers(&response_headers),
                 rate_limit_headers: response_meta::rate_limit_headers(&response_headers),
                 response_metadata: response_meta::response_metadata(&response_headers),

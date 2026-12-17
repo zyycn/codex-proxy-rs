@@ -2,10 +2,11 @@
 
 use std::sync::Arc;
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use bytes::Bytes;
 use futures::StreamExt;
 use gateway_core::{
-    account::{ProviderAccountId, ProviderAccountStore as _},
+    account::{OpaqueProviderData, ProviderAccountId, ProviderAccountStore as _},
     engine::{
         AttemptContext, ModelRequestId, RequestAttemptContext,
         provider::{Provider as _, ProviderRequest},
@@ -44,12 +45,85 @@ fn attempt(key: &str, cancel: CancellationToken) -> AttemptContext {
     )
 }
 
+fn profiled_attempt(provider: &CodexProvider, config: Value) -> AttemptContext {
+    let config = OpaqueProviderData::new(config.as_object().unwrap().clone());
+    let profile = provider.resolve_request_profile(&config).unwrap();
+    context_for_request(
+        RequestAttemptContext::new(
+            ModelRequestId::new("req_profile").unwrap(),
+            ClientApiKeyId::new(KEY).unwrap(),
+        )
+        .with_request_profile(Some(profile)),
+        CancellationToken::new(),
+    )
+}
+
+const INCOMING: &[(&str, &str)] = &[
+    ("user-agent", "codex-mcp-client/0.174.0"),
+    ("originator", "external"),
+    ("version", "0.176.0"),
+    ("x-client-extension", "one"),
+    ("x-client-extension", "two"),
+    ("authorization", "Bearer downstream"),
+    ("cookie", "downstream=1"),
+    ("chatgpt-account-id", "other"),
+    ("x-codex-installation-id", "foreign"),
+    ("mcp-session-id", "foreign"),
+    ("mcp-protocol-version", "foreign"),
+    ("last-event-id", "foreign"),
+    ("x-openai-product-sku", "foreign"),
+    ("x-codex-turn-state", "foreign"),
+    ("x-cpr-route", "foreign"),
+    ("thread-id", "client-thread"),
+];
+
+fn check_forwarded_headers(req: &wiremock::Request) {
+    let headers = &req.headers;
+    assert_eq!(headers["authorization"], format!("Bearer at-{FIRST}"));
+    assert_eq!(headers["chatgpt-account-id"], format!("chatgpt-{FIRST}"));
+    for name in [
+        "cookie",
+        "x-codex-installation-id",
+        "mcp-session-id",
+        "last-event-id",
+        "x-codex-turn-state",
+        "x-cpr-route",
+    ] {
+        assert!(!headers.contains_key(name), "{name}");
+    }
+    assert_ne!(headers["thread-id"], "client-thread");
+    assert_eq!(
+        headers
+            .get_all("x-client-extension")
+            .iter()
+            .collect::<Vec<_>>(),
+        ["one", "two"]
+    );
+}
+
 fn request(endpoint: &str, body: Value) -> ProviderRequest {
     raw_request(endpoint, Bytes::from(body.to_string()))
 }
 
 fn raw_request(endpoint: &str, body: Bytes) -> ProviderRequest {
+    raw_request_with_headers(endpoint, body, &[])
+}
+
+fn raw_request_with_headers(
+    endpoint: &str,
+    body: Bytes,
+    headers: &[(&str, &str)],
+) -> ProviderRequest {
     let mut context = serde_json::Map::new();
+    if !headers.is_empty() {
+        context.insert(
+            "opaque_request_headers".into(),
+            headers
+                .iter()
+                .map(|(name, value)| json!([name, STANDARD.encode(value)]))
+                .collect(),
+        );
+    }
     if endpoint == "video-uploaded" {
         context.insert("file_id".to_owned(), json!(FILE));
     }
@@ -111,10 +185,15 @@ async fn send(
     request: ProviderRequest,
     key: &str,
 ) -> Result<Value, ProviderError> {
-    let mut stream = provider
-        .clone()
-        .execute(request, attempt(key, CancellationToken::new()))
-        .await?;
+    send_with_context(provider, request, attempt(key, CancellationToken::new())).await
+}
+
+async fn send_with_context(
+    provider: &Arc<CodexProvider>,
+    request: ProviderRequest,
+    context: AttemptContext,
+) -> Result<Value, ProviderError> {
+    let mut stream = provider.clone().execute(request, context).await?;
     let mut response = None;
     while let Some(event) = stream.next().await {
         if let Some(bytes) = event?
@@ -243,8 +322,20 @@ async fn confirmed_file_follows_one_account_and_limits_mcp_to_its_owner() {
     });
     let sse = concat!(
         "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n",
+        // 服务端请求与客户端请求可使用相同的 ID
+        "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"elicitation/create\",\"params\":{\"mode\":\"url\",\"message\":\"Confirm\",\"url\":\"https://example.test/confirm\",\"elicitationId\":\"confirm\"}}\n\n",
         "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[]}}\n\n"
     );
+    Mock::given(method("POST"))
+        .and(path("/ps/mcp"))
+        .and(header("mcp-session-id", "session-a"))
+        .and(body_partial_json(
+            json!({"jsonrpc":"2.0","id":7,"result":{"action":"cancel"}}),
+        ))
+        .respond_with(ResponseTemplate::new(202))
+        .expect(1)
+        .mount(&upstream)
+        .await;
     Mock::given(method("POST"))
         .and(path("/ps/mcp"))
         .and(header("mcp-session-id", "session-a"))
@@ -261,15 +352,39 @@ async fn confirmed_file_follows_one_account_and_limits_mcp_to_its_owner() {
         .expect(1)
         .mount(&upstream)
         .await;
-    assert_eq!(send(&provider, view(), KEY).await.unwrap()["id"], 7);
+    assert_eq!(
+        send(&provider, view(), KEY).await.unwrap(),
+        json!({"jsonrpc":"2.0","id":7,"result":{"content":[]}})
+    );
     store
         .set_enabled(&ProviderAccountId::new(FIRST).unwrap(), false)
         .await
         .unwrap();
     assert!(send(&provider, view(), KEY).await.is_err());
     let calls = upstream.received_requests().await.unwrap();
-    assert_eq!(calls.len(), 7);
+    assert_eq!(calls.len(), 8);
+    let init = calls[3].body_json::<Value>().unwrap();
+    let info = &init["params"]["clientInfo"];
+    assert_eq!(info["name"], "codex-mcp-client");
+    assert_eq!(info["title"], "Codex");
+    assert_eq!(
+        init["params"]["capabilities"],
+        json!({"elicitation":{"form":{},"url":{}}})
+    );
     for req in calls {
+        assert!(!req.headers.contains_key("version"));
+        assert!(!req.headers.contains_key("x-codex-installation-id"));
+        if req.url.path() == "/ps/mcp" {
+            assert_eq!(
+                req.headers["user-agent"],
+                format!("codex-mcp-client/{}", info["version"].as_str().unwrap())
+            );
+            assert_eq!(req.headers["x-openai-product-sku"], "codex");
+            assert!(req.headers.contains_key("originator"));
+        } else {
+            assert!(!req.headers.contains_key("user-agent"));
+            assert!(!req.headers.contains_key("originator"));
+        }
         assert_eq!(req.headers["authorization"], format!("Bearer at-{FIRST}"));
         assert_eq!(
             req.headers["chatgpt-account-id"],
@@ -531,10 +646,10 @@ async fn file_endpoints_preserve_business_fields_and_enforce_connector_scope() {
             .mount(&upstream)
             .await;
         assert_eq!(
-            send(
+            send_with_context(
                 &provider,
-                raw_request(endpoint, Bytes::from_static(wire)),
-                KEY
+                raw_request_with_headers(endpoint, Bytes::from_static(wire), INCOMING),
+                profiled_attempt(&provider, json!({"mode":"passthrough"}))
             )
             .await
             .unwrap(),
@@ -544,6 +659,14 @@ async fn file_endpoints_preserve_business_fields_and_enforce_connector_scope() {
     let calls = upstream.received_requests().await.unwrap();
     assert_eq!(calls[0].body, create);
     assert_eq!(calls[1].body, confirm);
+    for req in calls {
+        check_forwarded_headers(&req);
+        assert!(!req.headers.contains_key("mcp-protocol-version"));
+        assert!(!req.headers.contains_key("x-openai-product-sku"));
+        assert_eq!(req.headers["user-agent"], "codex-mcp-client/0.174.0");
+        assert_eq!(req.headers["originator"], "external");
+        assert_eq!(req.headers["version"], "0.176.0");
+    }
 }
 
 #[tokio::test]
@@ -601,11 +724,48 @@ async fn video_tools_preserve_extensions_without_trusting_client_routing() {
             .kind(),
         ProviderErrorKind::InvalidRequest
     );
-    for (tool, wire) in [("get_metadata", metadata), ("video_view", view)] {
-        let request = raw_request("video-mcp", Bytes::from_static(wire.as_bytes()));
-        let reply = send(&provider, request, KEY).await.unwrap();
+    for (tool, wire, config, version, originator) in [
+        (
+            "get_metadata",
+            metadata,
+            json!({"mode":"custom","userAgent":"custom-agent","originator":"custom","codexVersion":"0.177.0"}),
+            "0.177.0",
+            "custom",
+        ),
+        (
+            "video_view",
+            view,
+            json!({"mode":"passthrough"}),
+            "0.174.0",
+            "external",
+        ),
+    ] {
+        let passthrough = config["mode"] == "passthrough";
+        let request =
+            raw_request_with_headers("video-mcp", Bytes::from_static(wire.as_bytes()), INCOMING);
+        let reply = send_with_context(&provider, request, profiled_attempt(&provider, config))
+            .await
+            .unwrap();
         assert_eq!(reply["result"]["extension"], "kept");
         let calls = upstream.received_requests().await.unwrap();
+        let rpc = &calls[calls.len() - 3..];
+        let init = rpc[0].body_json::<Value>().unwrap();
+        assert_eq!(init["params"]["clientInfo"]["version"], version);
+        assert!(!rpc[0].headers.contains_key("mcp-protocol-version"));
+        assert_eq!(rpc[2].headers["mcp-protocol-version"], "2025-06-18");
+        for req in rpc {
+            check_forwarded_headers(req);
+            assert_eq!(
+                req.headers["user-agent"],
+                format!("codex-mcp-client/{version}")
+            );
+            assert_eq!(req.headers["originator"], originator);
+            assert_eq!(req.headers["x-openai-product-sku"], "codex");
+            assert_eq!(
+                req.headers.get("version").map(|v| v.to_str().unwrap()),
+                passthrough.then_some("0.176.0")
+            );
+        }
         let raw = std::str::from_utf8(&calls.last().unwrap().body).unwrap();
         let actual: Value = serde_json::from_str(raw).unwrap();
         let meta = &actual["params"]["_meta"];

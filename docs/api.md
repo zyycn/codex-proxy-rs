@@ -1312,6 +1312,9 @@ CPR 默认路径为 `/v1/cpr/link`，使用同一数据面入口认证，不接�
 
 创建文件、确认上传和调用工具时，网关保留上游业务参数及扩展字段。网关按 Client Key 隔离线程和会话标识，管理上游 MCP 会话并生成 `params._meta._codex_apps`。客户端无需填写这个字段。
 
+文件接口默认不添加 `User-Agent`、`originator` 和 `version`。MCP 默认使用画像的 `originator` 和 `codex-mcp-client/<Core 版本>`，握手沿用该版本，不另加 `version` 头。
+选择[透传模式](#provider-客户端身份)时，三个接口都保留客户端已有的身份头。上游要求填写表单或打开链接确认时，网关回复 `cancel`。
+
 创建文件时按[账号亲和与换号](#账号亲和与换号)选号。确认上传和调用工具时重新检查创建 Key、原账号权限和 OAuth 身份。
 归属写入 Redis，共享同一命名空间的网关实例都能处理后续请求。每次准入按 `sessionAffinityTtlHours` 续期。归属过期或丢失后需重新上传。
 网关只保存下载地址的 SHA-256 摘要，不保存签名地址或视频。

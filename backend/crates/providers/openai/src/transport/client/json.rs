@@ -1,9 +1,9 @@
-//! Images、视频文件与独立搜索的 JSON 请求及原生响应传输
+//! Images、视频和独立搜索的 JSON 请求及原生响应传输
 
 use std::time::Instant;
 
 use bytes::Bytes;
-use reqwest::header::{CONTENT_TYPE, HeaderValue};
+use reqwest::header::{CONTENT_TYPE, HeaderValue, USER_AGENT};
 
 use super::backend::{
     CodexBackendClient, CodexClientError, CodexClientResult, CodexRequestContext,
@@ -16,17 +16,43 @@ use super::super::{
     headers::insert_optional_protocol_header, response_meta,
 };
 
+#[derive(Clone, Copy)]
+pub(crate) enum JsonEndpoint<'a> {
+    Native(&'a str),
+    VideoFile(&'a str),
+    VideoTool(&'a str),
+}
+
 impl CodexBackendClient {
     /// 向固定 Provider 端点发送 JSON，仅启用隐私规则时解码请求正文
     pub(crate) async fn post_raw_json(
         &self,
-        endpoint_path: &str,
+        endpoint: JsonEndpoint<'_>,
         body: Bytes,
         passthrough_headers: &reqwest::header::HeaderMap,
         image_turn_id: Option<&str>,
         stream: bool,
         context: CodexRequestContext<'_>,
     ) -> CodexClientResult<EndpointResponse> {
+        let profile = self.profile.snapshot();
+        let mut headers = self.model_request_headers(&profile, context)?;
+        // 先按端点选用官方身份，再合并透传头和插件的显式改写
+        let endpoint_path = match endpoint {
+            JsonEndpoint::Native(path) => path,
+            JsonEndpoint::VideoFile(path) => {
+                for name in ["version", "user-agent", "originator"] {
+                    headers.remove(name);
+                }
+                path
+            }
+            JsonEndpoint::VideoTool(path) => {
+                headers.remove("version");
+                if !profile.passthrough {
+                    headers.insert(USER_AGENT, super::video::mcp_user_agent(&profile)?);
+                }
+                path
+            }
+        };
         let body = if endpoint_path == super::super::endpoints::CODEX_ALPHA_SEARCH_PATH {
             super::super::correlation::scope_search_body(
                 body,
@@ -44,8 +70,6 @@ impl CodexBackendClient {
         } else {
             endpoint_path
         };
-        let profile = self.profile.snapshot();
-        let mut headers = self.model_request_headers(&profile, context)?;
         super::super::headers::append_passthrough_headers(
             &mut headers,
             passthrough_headers,
@@ -67,6 +91,13 @@ impl CodexBackendClient {
             &mut headers,
             CorrelationScope::for_request(context.client_api_key_id, context.installation_id),
         );
+        let url = endpoint_url(&self.base_url, endpoint_path);
+        if !matches!(endpoint, JsonEndpoint::Native(_)) {
+            super::video::clear_video_transport_headers(&mut headers);
+            if matches!(endpoint, JsonEndpoint::VideoTool(_)) {
+                return self.call_video_tool(&url, body, headers, &profile).await;
+            }
+        }
         let body = if self.privacy.is_some() {
             let mut value: serde_json::Value =
                 serde_json::from_slice(&body).map_err(CodexClientError::RequestBodyEncode)?;
@@ -89,9 +120,7 @@ impl CodexBackendClient {
             .cloned()
             .unwrap_or_default()
             .exchange(transport);
-        let outbound = self
-            .prepare_http_request(endpoint_url(&self.base_url, endpoint_path), headers, body)
-            .await?;
+        let outbound = self.prepare_http_request(url, headers, body).await?;
         trace.headers(
             "upstream.request.headers",
             serde_json::json!({"method": outbound.method().as_str(), "transport": transport}),
