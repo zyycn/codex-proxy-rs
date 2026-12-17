@@ -833,6 +833,9 @@ pub(crate) fn decode_passthrough_headers(context: &Map<String, Value>) -> Header
         if is_transport_managed_request_header(name.as_str())
             || is_managed_identity_header(name.as_str())
             || is_non_codex_request_header(name.as_str())
+            // 非 Live 的 Responses/Chat 入口已将 x-session-id / x-conversation-id 提取为标准 session-id；
+            // Live 通道不经过此处，仍原样保留 x-session-id 实时通话引用
+            || matches!(name.as_str(), "x-session-id" | "x-conversation-id")
         {
             continue;
         }
