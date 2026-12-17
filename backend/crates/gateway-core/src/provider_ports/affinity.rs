@@ -111,8 +111,63 @@ impl<'a> ProviderAccountAdmission<'a> {
     }
 }
 
+/// 固定归属与普通会话分开保存，Provider 解释不透明的带版本记录
+pub trait ProviderResourceStore: Send + Sync {
+    fn load_resource<'a>(
+        &'a self,
+        provider: &'a ProviderKind,
+        key: &'a ProviderSessionAffinityKey,
+    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, ProviderStoreError>>;
+
+    /// 仅在原记录和占用令牌匹配时修改，已失效的记录不能被迟到的请求复活
+    fn update_resource<'a>(
+        &'a self,
+        provider: &'a ProviderKind,
+        key: &'a ProviderSessionAffinityKey,
+        update: ResourceUpdate<'a>,
+    ) -> BoxFuture<'a, Result<bool, ProviderStoreError>>;
+}
+
+pub enum ResourceUpdate<'a> {
+    Create {
+        value: &'a [u8],
+        ttl: Duration,
+    },
+    Touch {
+        expected: &'a [u8],
+        ttl: Duration,
+    },
+    /// 回写响应派生的事实，保留准入时设置的过期时间
+    Replace {
+        expected: &'a [u8],
+        value: &'a [u8],
+    },
+    Remove {
+        expected: &'a [u8],
+    },
+    Claim {
+        expected: &'a [u8],
+        token: &'a str,
+        lease: Duration,
+        ttl: Duration,
+    },
+    Renew {
+        expected: &'a [u8],
+        token: &'a str,
+        lease: Duration,
+        ttl: Duration,
+    },
+    Release {
+        expected: &'a [u8],
+        token: &'a str,
+        ttl: Duration,
+    },
+}
+
 /// 客户端作用域内的会话账号绑定，原始会话身份由 Provider 哈希后传入
 pub trait ProviderSessionAffinityPort: Send + Sync {
+    fn resources(&self) -> &dyn ProviderResourceStore;
+
     fn load<'a>(
         &'a self,
         provider_kind: &'a ProviderKind,

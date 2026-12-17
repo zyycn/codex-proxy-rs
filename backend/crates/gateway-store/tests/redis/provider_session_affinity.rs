@@ -496,3 +496,314 @@ async fn binding_and_turn_alias_can_renew_beyond_one_day_and_shorten_without_sca
     }
     assert_eq!(repo.load(&provider, &session).await.unwrap(), binding);
 }
+
+#[tokio::test]
+async fn resource_confirmation_preserves_admission_ttl_and_cannot_revive_old_state() {
+    use gateway_core::provider_ports::ResourceUpdate::*;
+    let Some((repo, mut connection, namespace)) = affinity_repository().await else {
+        return;
+    };
+    let provider = ProviderKind::new("openai").unwrap();
+    let key = ProviderSessionAffinityKey::try_new("private-file-ref").unwrap();
+    let peer = RedisProviderSessionAffinityRepository::new(connection.clone(), &namespace).unwrap();
+    let before = b"unconfirmed";
+    let after = b"confirmed";
+    let ttl = Duration::from_hours(2);
+    assert!(
+        repo.resources()
+            .update_resource(&provider, &key, Create { value: before, ttl })
+            .await
+            .unwrap()
+    );
+    let remote = peer.resources();
+    assert_eq!(
+        remote
+            .load_resource(&provider, &key)
+            .await
+            .unwrap()
+            .unwrap(),
+        before
+    );
+    assert!(
+        !remote
+            .update_resource(
+                &provider,
+                &key,
+                Create {
+                    value: b"unrelated",
+                    ttl
+                }
+            )
+            .await
+            .unwrap()
+    );
+    let keys: Vec<String> = redis::cmd("KEYS")
+        .arg(format!("{namespace}:*"))
+        .query_async(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(keys.len(), 1);
+    assert!(!keys[0].contains("private-file-ref"));
+    let changed = Duration::from_hours(9);
+    assert!(
+        remote
+            .update_resource(
+                &provider,
+                &key,
+                Touch {
+                    expected: before,
+                    ttl: changed
+                }
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        remote
+            .update_resource(
+                &provider,
+                &key,
+                Replace {
+                    expected: before,
+                    value: after
+                }
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        !remote
+            .update_resource(
+                &provider,
+                &key,
+                Touch {
+                    expected: before,
+                    ttl
+                }
+            )
+            .await
+            .unwrap()
+    );
+    let ms: u64 = redis::cmd("PTTL")
+        .arg(&keys[0])
+        .query_async(&mut connection)
+        .await
+        .unwrap();
+    assert!((32_390_000..=32_400_000).contains(&ms));
+    assert_eq!(
+        repo.resources()
+            .load_resource(&provider, &key)
+            .await
+            .unwrap()
+            .unwrap(),
+        after
+    );
+    redis::cmd("PEXPIRE")
+        .arg(&keys[0])
+        .arg(0)
+        .query_async::<()>(&mut connection)
+        .await
+        .unwrap();
+    assert!(
+        !remote
+            .update_resource(
+                &provider,
+                &key,
+                Replace {
+                    expected: after,
+                    value: before
+                }
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        remote
+            .load_resource(&provider, &key)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn resource_lease_is_exclusive_across_instances_and_fences_stale_releases() {
+    use gateway_core::provider_ports::ResourceUpdate::*;
+    let Some((repo, mut connection, namespace)) = affinity_repository().await else {
+        return;
+    };
+    let provider = ProviderKind::new("openai").unwrap();
+    let key = ProviderSessionAffinityKey::try_new("live-call-ref").unwrap();
+    let peer = RedisProviderSessionAffinityRepository::new(connection.clone(), &namespace).unwrap();
+    let (a, b) = (repo.resources(), peer.resources());
+    let expected = b"session-v1";
+    let ttl = Duration::from_hours(6);
+    let lease = Duration::from_secs(30);
+    assert!(
+        a.update_resource(
+            &provider,
+            &key,
+            Create {
+                value: expected,
+                ttl
+            }
+        )
+        .await
+        .unwrap()
+    );
+    let (first, second) = tokio::join!(
+        a.update_resource(
+            &provider,
+            &key,
+            Claim {
+                expected,
+                token: "a",
+                ttl,
+                lease
+            }
+        ),
+        b.update_resource(
+            &provider,
+            &key,
+            Claim {
+                expected,
+                token: "b",
+                ttl,
+                lease
+            }
+        )
+    );
+    let won = first.unwrap();
+    assert_ne!(won, second.unwrap());
+    let token = if won { "a" } else { "b" };
+    assert!(
+        a.update_resource(
+            &provider,
+            &key,
+            Renew {
+                expected,
+                token,
+                ttl,
+                lease
+            }
+        )
+        .await
+        .unwrap()
+    );
+    let keys: Vec<String> = redis::cmd("KEYS")
+        .arg(format!("{namespace}:*:lease"))
+        .query_async(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(keys.len(), 1);
+    redis::cmd("PEXPIRE")
+        .arg(&keys[0])
+        .arg(0)
+        .query_async::<()>(&mut connection)
+        .await
+        .unwrap();
+    assert!(
+        b.update_resource(
+            &provider,
+            &key,
+            Claim {
+                expected,
+                token: "reconnected",
+                ttl,
+                lease
+            }
+        )
+        .await
+        .unwrap()
+    );
+    assert!(
+        !a.update_resource(
+            &provider,
+            &key,
+            Release {
+                expected,
+                token,
+                ttl
+            }
+        )
+        .await
+        .unwrap()
+    );
+    assert!(
+        !a.update_resource(
+            &provider,
+            &key,
+            Renew {
+                expected,
+                token,
+                ttl,
+                lease
+            }
+        )
+        .await
+        .unwrap()
+    );
+    assert!(
+        b.update_resource(
+            &provider,
+            &key,
+            Release {
+                expected,
+                token: "reconnected",
+                ttl
+            }
+        )
+        .await
+        .unwrap()
+    );
+    assert!(
+        a.update_resource(
+            &provider,
+            &key,
+            Claim {
+                expected,
+                token: "active",
+                ttl,
+                lease
+            }
+        )
+        .await
+        .unwrap()
+    );
+    assert!(
+        b.update_resource(&provider, &key, Remove { expected })
+            .await
+            .unwrap()
+    );
+    assert!(
+        !a.update_resource(
+            &provider,
+            &key,
+            Renew {
+                expected,
+                token: "active",
+                ttl,
+                lease
+            }
+        )
+        .await
+        .unwrap()
+    );
+    assert!(
+        b.update_resource(
+            &provider,
+            &key,
+            Create {
+                value: b"session-v2",
+                ttl
+            }
+        )
+        .await
+        .unwrap()
+    );
+    assert!(
+        !a.update_resource(&provider, &key, Remove { expected })
+            .await
+            .unwrap()
+    );
+}

@@ -50,6 +50,7 @@ pub struct LiveSidebandRequest<'a> {
     pub client_api_key_id: &'a ClientApiKeyId,
     /// 本次认证冻结的账号范围与模型政策，重连也必须重新校验
     pub account_scope: &'a FrozenAccountScope,
+    pub session_affinity_ttl: std::time::Duration,
     pub style: LiveSidebandStyle,
     pub protocol_headers: Vec<ProviderHttpHeader>,
     /// 客户端 offer 的 `Sec-WebSocket-Protocol`，原样透传给上游。
@@ -86,8 +87,13 @@ pub struct LiveRelay {
     guard: Option<Box<dyn LiveRelayGuard>>,
 }
 
-/// 随 [`LiveRelay`] 存活的会话占用标记；丢弃时由实现方归还资源。
-pub trait LiveRelayGuard: Send {}
+/// 正常关闭时等待归还占用，取消或升级失败时由实现方在丢弃后继续清理
+pub trait LiveRelayGuard: Send {
+    /// 远端占用失效时终止仍在等待帧的中继
+    fn cancellation(&self) -> crate::lifecycle::CancellationToken;
+
+    fn release(self: Box<Self>) -> BoxFuture<'static, ()>;
+}
 
 impl LiveRelay {
     /// 由 Provider 实现装配；Core 不感知底层 WebSocket 栈。
@@ -110,6 +116,11 @@ impl LiveRelay {
         self.guard = Some(guard);
     }
 
+    #[must_use]
+    pub fn guard_cancellation(&self) -> Option<crate::lifecycle::CancellationToken> {
+        self.guard.as_ref().map(|guard| guard.cancellation())
+    }
+
     /// 读取上游下一帧；返回 `None` 表示上游已关闭。
     pub fn next_frame(&mut self) -> BoxFuture<'_, Option<LiveFrame>> {
         self.receiver.next_frame()
@@ -120,9 +131,14 @@ impl LiveRelay {
         self.sender.send_frame(frame)
     }
 
-    /// 主动关闭上游半边。
-    pub fn close(&mut self, close: Option<LiveClose>) -> BoxFuture<'_, ()> {
-        self.sender.close(close)
+    /// 关闭传输并等待本次占用释放，允许调用方随后重连同一通话
+    pub async fn close(mut self, close: Option<LiveClose>) {
+        self.sender.close(close).await;
+        let guard = self.guard.take();
+        drop(self);
+        if let Some(guard) = guard {
+            guard.release().await;
+        }
     }
 }
 
@@ -264,8 +280,7 @@ impl std::error::Error for LiveGatewayError {}
 pub trait LiveGateway: Send + Sync {
     /// 为已建立的 call 建立账号级上游 sideband 中继。
     ///
-    /// 返回的 [`LiveRelay`] 携带本次占用的 guard；中继结束即释放占用，
-    /// 协议 adapter 无需另行通知会话结束。
+    /// 中继正常结束时调用 [`LiveRelay::close`] 等待释放，直接丢弃则异步释放
     fn open_sideband<'a>(
         &'a self,
         request: LiveSidebandRequest<'a>,

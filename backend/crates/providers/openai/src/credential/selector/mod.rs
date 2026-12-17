@@ -60,6 +60,10 @@ pub struct CodexCredentialSelector {
 }
 
 impl CodexCredentialSelector {
+    pub(crate) fn affinity_store(&self) -> (ProviderKind, Arc<dyn ProviderSessionAffinityPort>) {
+        (self.provider_kind.clone(), self.session_affinity.clone())
+    }
+
     #[must_use]
     // 选择器显式持有各能力边界，避免把 Provider 私有服务重新包装成通用容器
     #[expect(clippy::too_many_arguments)]

@@ -704,6 +704,14 @@ impl RuntimeSnapshot {
         &self.settings.values
     }
 
+    /// 已鉴权的长连接重连复用本次快照的会话保留时长
+    #[must_use]
+    pub fn session_affinity_ttl(&self) -> std::time::Duration {
+        self.settings
+            .account_selection_policy
+            .session_affinity_ttl()
+    }
+
     pub(crate) fn resolve_settings(
         self: &Arc<Self>,
         values: &SettingsValues,

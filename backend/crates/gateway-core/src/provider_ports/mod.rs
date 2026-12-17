@@ -11,9 +11,9 @@ pub use lease::{
 mod affinity;
 mod session_affinity;
 pub use affinity::{
-    ProviderAccountAdmission, ProviderSessionAffinityKey, ProviderSessionAffinityPort,
-    ProviderSessionAlias, ProviderSessionBinding, ProviderSessionClaim,
-    ProviderSessionExclusionPort, ProviderSessionExclusions,
+    ProviderAccountAdmission, ProviderResourceStore, ProviderSessionAffinityKey,
+    ProviderSessionAffinityPort, ProviderSessionAlias, ProviderSessionBinding,
+    ProviderSessionClaim, ProviderSessionExclusionPort, ProviderSessionExclusions, ResourceUpdate,
 };
 pub use session_affinity::ProviderSessionAffinityState;
 mod catalog;

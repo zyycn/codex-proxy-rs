@@ -1,5 +1,7 @@
 //! 逻辑会话账号绑定与线程传输隔离键的单向派生
 
+use std::time::Duration;
+
 use gateway_core::operation::{ProtocolPayload, RawJsonPayload};
 use gateway_core::policy::ClientApiKeyId;
 use gateway_core::provider_ports::{ProviderSessionAffinityKey, ProviderSessionAlias};
@@ -9,6 +11,9 @@ use sha2::{Digest, Sha256};
 use crate::request_identity::{account_session_with_headers, follows_session_with_headers};
 use crate::transport::protocol::responses::CodexResponsesRequest;
 use crate::transport::request::{derive_conversation_anchor, message_text_parts};
+
+// 绑定失败会阻止发送，预算容纳短暂调度抖动；可丢失的策略排除记录保持独立预算
+pub(crate) const SESSION_AFFINITY_TIMEOUT: Duration = Duration::from_millis(500);
 
 const CLIENT_CACHE_PREFERENCE: &str = "client-cache-preference";
 const CONTENT_PREFERENCE: &str = "content-preference";
@@ -325,7 +330,7 @@ fn short_key_hash(key: &ProviderSessionAffinityKey) -> String {
         .collect()
 }
 
-fn opaque_affinity_key(domain: &str, value: &str) -> Option<ProviderSessionAffinityKey> {
+pub(crate) fn opaque_affinity_key(domain: &str, value: &str) -> Option<ProviderSessionAffinityKey> {
     let mut hasher = Sha256::new();
     hasher.update(b"codex-session-affinity-v1\0");
     hasher.update(domain.as_bytes());

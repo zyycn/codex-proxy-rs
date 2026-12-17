@@ -45,10 +45,10 @@ use crate::credential::eligibility::{
 use crate::credential::repository::CredentialRepositoryError;
 use crate::credential::scheduling_projection::SchedulingProjectionKey;
 use crate::credential::types::{CODEX_AUTHENTICATION_KIND_OAUTH, RuntimeCodexCookie};
-use crate::credential::{CODEX_AUTHENTICATION_KIND_API_KEY, ResponsesTransport};
+use crate::credential::{
+    CODEX_AUTHENTICATION_KIND_API_KEY, ResponsesTransport, SESSION_AFFINITY_TIMEOUT,
+};
 
-// 绑定失败会阻止发送，预算容纳短暂调度抖动；可丢失的策略排除记录保持独立预算
-const SESSION_AFFINITY_TIMEOUT: Duration = Duration::from_millis(500);
 const PLANNED_RESET_LOOKUP_TIMEOUT: Duration = Duration::from_millis(50);
 
 pub struct SelectCodexCredential<'a> {
