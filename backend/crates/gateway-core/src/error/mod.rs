@@ -150,8 +150,10 @@ pub enum PreDeliveryRetry {
         initial_delay: Duration,
         /// 本地指数退避的基准上限，不含附加抖动，也不缩短上游 Retry-After
         max_delay: Duration,
-        /// Provider 为本次失败采样的附加等待，仅在没有 Retry-After 时使用
+        /// Provider 为本次失败采样的附加等待，仅在没有 Retry-After 或回退本地退避时使用
         jitter: Duration,
+        /// 上游 Retry-After 超过 max_retry_after_seconds 时是否回退到本地退避继续同账号重试
+        fallback_to_local_backoff_on_retry_after_exceeded: bool,
         /// 同账号恢复策略，不提供额外安全重放资格
         policy: TransientRetryPolicy,
     },
@@ -899,8 +901,23 @@ impl ProviderError {
             initial_delay,
             max_delay,
             jitter,
+            fallback_to_local_backoff_on_retry_after_exceeded: false,
             policy,
         }));
+        self
+    }
+
+    /// 允许同账号瞬态退避在 Retry-After 超过上限时回退为本地退避
+    /// 保留真实上游 retry_after 供诊断与最终错误透传
+    #[must_use]
+    pub fn with_transient_retry_local_backoff_on_retry_after_exceeded(mut self) -> Self {
+        if let Some(PreDeliveryRetry::SameAccountTransientRetry {
+            fallback_to_local_backoff_on_retry_after_exceeded,
+            ..
+        }) = self.pre_delivery_retry.as_deref_mut()
+        {
+            *fallback_to_local_backoff_on_retry_after_exceeded = true;
+        }
         self
     }
 

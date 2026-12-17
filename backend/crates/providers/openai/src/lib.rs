@@ -34,10 +34,11 @@ use crate::profile::{
 };
 use crate::transport::{CodexWebSocketPool, build_reqwest_client};
 
-pub use config::{OpenAiConfig, OpenAiConfigError};
+pub use config::{CodexCapacityRetrySettings, OpenAiConfig, OpenAiConfigError};
 #[doc(hidden)]
 pub use jitter::{
-    catalog_refresh_jitter, quota_failure_refresh_delay, server_error_retry_jitter, uniform_delay,
+    capacity_retry_jitter, catalog_refresh_jitter, quota_failure_refresh_delay,
+    server_error_retry_jitter, uniform_delay,
 };
 pub use provider::{
     CodexProvider, CodexProviderConfigError, CodexProviderTransport,
@@ -187,6 +188,7 @@ pub async fn initialize(
         .map_err(OpenAiInitializeError::Provider)?
         .with_session_identity(session_identity)
         .with_timezone(config.timezone)
+        .with_capacity_retry(config.capacity_retry())
         .with_live_support(repository.clone()),
     );
     let token_client = Arc::new(

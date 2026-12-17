@@ -9514,6 +9514,7 @@ async fn capacity_http_and_websocket_opening_rejections_use_bounded_business_ret
                     initial_delay,
                     max_delay,
                     jitter,
+                    fallback_to_local_backoff_on_retry_after_exceeded: false,
                     policy: gateway_core::error::TransientRetryPolicy::RetryThenRotateAccount,
                 }) if initial_delay == Duration::from_millis(500)
                     && max_delay == Duration::from_secs(8)

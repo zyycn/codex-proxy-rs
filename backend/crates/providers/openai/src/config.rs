@@ -19,9 +19,23 @@ use crate::{
 pub const DEFAULT_STREAM_MAX_RETRIES: u64 = 5;
 /// 防止错误配置产生无界隐藏重放；与官方 Codex 的硬上限一致
 pub const MAX_STREAM_MAX_RETRIES: u64 = 100;
+/// 容量拒绝回退本地退避的默认起始等待秒数
+pub const DEFAULT_CAPACITY_RETRY_INITIAL_DELAY_SECONDS: u64 = 3;
+/// 容量拒绝回退本地退避的默认单次基准上限秒数
+pub const DEFAULT_CAPACITY_RETRY_MAX_DELAY_SECONDS: u64 = 12;
+/// 防止错误配置产生过长单次本地等待的硬上限秒数
+pub const MAX_CAPACITY_RETRY_DELAY_SECONDS: u64 = 60;
 
 const fn default_stream_max_retries() -> u64 {
     DEFAULT_STREAM_MAX_RETRIES
+}
+
+const fn default_capacity_retry_initial_delay_seconds() -> u64 {
+    DEFAULT_CAPACITY_RETRY_INITIAL_DELAY_SECONDS
+}
+
+const fn default_capacity_retry_max_delay_seconds() -> u64 {
+    DEFAULT_CAPACITY_RETRY_MAX_DELAY_SECONDS
 }
 
 /// OpenAI Provider 唯一启动配置
@@ -35,6 +49,8 @@ pub struct OpenAiConfig {
     pub quota: CodexQuotaSettings,
     #[serde(default)]
     pub auth: CodexAuthSettings,
+    #[serde(default)]
+    pub capacity_retry: CodexCapacityRetrySettings,
     #[serde(default = "default_stream_max_retries")]
     pub stream_max_retries: u64,
     #[serde(skip)]
@@ -56,6 +72,7 @@ impl OpenAiConfig {
         self.api.validate()?;
         self.quota.validate()?;
         self.auth.validate()?;
+        self.capacity_retry.validate()?;
         self.identity_secret_path = runtime_data_dir.join("identity_hmac_secret");
         Ok(())
     }
@@ -95,6 +112,11 @@ impl OpenAiConfig {
             .unwrap_or(MAX_STREAM_MAX_RETRIES as u32)
     }
 
+    #[must_use]
+    pub const fn capacity_retry(&self) -> CodexCapacityRetrySettings {
+        self.capacity_retry
+    }
+
     pub(crate) fn session_identity(
         &self,
     ) -> Result<CodexSessionIdentity, CodexSessionIdentityError> {
@@ -109,6 +131,7 @@ impl Default for OpenAiConfig {
             api: CodexApiConfig::default(),
             quota: CodexQuotaSettings::default(),
             auth: CodexAuthSettings::default(),
+            capacity_retry: CodexCapacityRetrySettings::default(),
             stream_max_retries: DEFAULT_STREAM_MAX_RETRIES,
             identity_secret_path: PathBuf::new(),
         }
@@ -208,6 +231,63 @@ impl CodexAuthSettings {
             return Err(OpenAiConfigError::InvalidField("openai.auth"));
         }
         Ok(())
+    }
+}
+
+/// 上游容量拒绝超过 `max_retry_after_seconds` 时的同账号本地退避策略
+///
+/// 默认关闭，保持严格遵守上游 Retry-After 的官方语义
+/// 启用后仅在未收到 `NO_MORE_RETRY` 时按本地指数退避重试原账号
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct CodexCapacityRetrySettings {
+    /// 上游容量拒绝的 Retry-After 超限时，是否回退为本地退避继续同账号重试
+    pub fallback_to_local_backoff: bool,
+    /// 回退本地指数退避的起始间隔秒数
+    #[serde(default = "default_capacity_retry_initial_delay_seconds")]
+    pub initial_delay_seconds: u64,
+    /// 回退本地指数退避的单次基准上限秒数，不含附加抖动
+    #[serde(default = "default_capacity_retry_max_delay_seconds")]
+    pub max_delay_seconds: u64,
+}
+
+impl Default for CodexCapacityRetrySettings {
+    fn default() -> Self {
+        Self {
+            fallback_to_local_backoff: false,
+            initial_delay_seconds: DEFAULT_CAPACITY_RETRY_INITIAL_DELAY_SECONDS,
+            max_delay_seconds: DEFAULT_CAPACITY_RETRY_MAX_DELAY_SECONDS,
+        }
+    }
+}
+
+impl CodexCapacityRetrySettings {
+    fn validate(&self) -> Result<(), OpenAiConfigError> {
+        if self.initial_delay_seconds == 0
+            || self.initial_delay_seconds > MAX_CAPACITY_RETRY_DELAY_SECONDS
+        {
+            return Err(OpenAiConfigError::InvalidField(
+                "openai.capacity_retry.initial_delay_seconds",
+            ));
+        }
+        if self.max_delay_seconds < self.initial_delay_seconds
+            || self.max_delay_seconds > MAX_CAPACITY_RETRY_DELAY_SECONDS
+        {
+            return Err(OpenAiConfigError::InvalidField(
+                "openai.capacity_retry.max_delay_seconds",
+            ));
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub const fn initial_delay(self) -> Duration {
+        Duration::from_secs(self.initial_delay_seconds)
+    }
+
+    #[must_use]
+    pub const fn max_delay(self) -> Duration {
+        Duration::from_secs(self.max_delay_seconds)
     }
 }
 

@@ -279,15 +279,15 @@ impl StreamFailure {
                 initial_delay,
                 max_delay,
                 jitter,
+                fallback_to_local_backoff_on_retry_after_exceeded,
                 ..
             }) if ordinary
                 && same_account_allowed
                 && !suppress_transient
-                && !retry_after_exceeded
+                && (!retry_after_exceeded || fallback_to_local_backoff_on_retry_after_exceeded)
                 && budget.transient_retries < budget.max_same_account_retries =>
             {
-                // 服务器建议优先，不截断或追加抖动
-                Some(error.retry_after().unwrap_or_else(|| {
+                let local_backoff = || {
                     let multiplier = 1_u32
                         .checked_shl(budget.transient_retries)
                         .unwrap_or(u32::MAX);
@@ -295,7 +295,14 @@ impl StreamFailure {
                         .saturating_mul(multiplier)
                         .min(max_delay)
                         .saturating_add(jitter)
-                }))
+                };
+                if retry_after_exceeded {
+                    // 仅在 Provider 显式启用超限回退时改用本地退避，不修改原始 retry_after 观测
+                    Some(local_backoff())
+                } else {
+                    // 服务器建议优先，不截断或追加抖动
+                    Some(error.retry_after().unwrap_or_else(local_backoff))
+                }
             }
             _ => None,
         };

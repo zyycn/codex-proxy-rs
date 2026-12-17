@@ -155,6 +155,7 @@ pub struct CodexProvider {
     session_transport_recovery: CodexSessionTransportRecovery,
     guardian_routing: guardian::GuardianRouting,
     stream_max_retries: u32,
+    capacity_retry: crate::config::CodexCapacityRetrySettings,
     resources: ResourceBindings,
     live_gateway: Option<Arc<CodexLiveGateway>>,
 }
@@ -370,6 +371,7 @@ impl CodexProvider {
             session_transport_recovery: CodexSessionTransportRecovery::default(),
             guardian_routing: guardian::GuardianRouting::default(),
             stream_max_retries,
+            capacity_retry: crate::config::CodexCapacityRetrySettings::default(),
             live_gateway: None,
         })
     }
@@ -380,6 +382,15 @@ impl CodexProvider {
         timezone: gateway_core::time::DeploymentTimeZone,
     ) -> Self {
         self.client = self.client.with_timezone(timezone);
+        self
+    }
+
+    #[must_use]
+    pub const fn with_capacity_retry(
+        mut self,
+        capacity_retry: crate::config::CodexCapacityRetrySettings,
+    ) -> Self {
+        self.capacity_retry = capacity_retry;
         self
     }
 

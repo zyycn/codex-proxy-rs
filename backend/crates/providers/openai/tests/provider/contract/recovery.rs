@@ -125,6 +125,7 @@ async fn server_error_503_stream_recovery_requires_replayable_events() {
                         initial_delay,
                         max_delay,
                         jitter,
+                        fallback_to_local_backoff_on_retry_after_exceeded: false,
                         policy: TransientRetryPolicy::RetryThenReturnError,
                     }) if initial_delay == Duration::from_millis(500)
                         && max_delay == Duration::from_secs(2)
@@ -611,4 +612,242 @@ async fn upstream_no_more_retry_blocks_same_account_recovery_for_a_short_retry_a
         );
         server.verify().await;
     }
+}
+
+#[tokio::test]
+async fn capacity_retry_local_backoff_config_marks_overload_without_losing_retry_after_or_no_more_retry()
+ {
+    let settings = provider_openai::CodexCapacityRetrySettings {
+        fallback_to_local_backoff: true,
+        initial_delay_seconds: 3,
+        max_delay_seconds: 12,
+    };
+    for (name, websocket, status, body, content_type, blocked, expect_fallback) in [
+        (
+            "sse-capacity",
+            false,
+            200,
+            format!(
+                "event: error\ndata: {}\n\n",
+                json!({
+                    "type": "error",
+                    "error": {
+                        "type": "service_unavailable_error",
+                        "code": "server_is_overloaded",
+                        "message": "Our servers are currently overloaded. Please try again later.",
+                        "headers": {"retry-after": "358", "retry-after-ms": "358000"}
+                    }
+                })
+            ),
+            "text/event-stream",
+            false,
+            true,
+        ),
+        (
+            "sse-capacity-no-more-retry",
+            false,
+            200,
+            format!(
+                "event: error\ndata: {}\n\n",
+                json!({
+                    "type": "error",
+                    "error": {
+                        "type": "service_unavailable_error",
+                        "code": "server_is_overloaded",
+                        "message": "Our servers are currently overloaded. Please try again later.",
+                        "headers": {"retry-after": "358", "x-retry-metadata": "NO_MORE_RETRY"}
+                    }
+                })
+            ),
+            "text/event-stream",
+            true,
+            true,
+        ),
+        (
+            "http-503-capacity",
+            false,
+            503,
+            json!({
+                "error": {
+                    "type": "service_unavailable_error",
+                    "code": "server_is_overloaded",
+                    "message": "Our servers are currently overloaded. Please try again later."
+                }
+            })
+            .to_string(),
+            "application/json",
+            false,
+            true,
+        ),
+        (
+            "websocket-capacity",
+            true,
+            503,
+            json!({
+                "error": {
+                    "type": "server_error",
+                    "code": "server_is_overloaded",
+                    "message": "Selected model is at capacity. Please try a different model."
+                }
+            })
+            .to_string(),
+            "application/json",
+            false,
+            true,
+        ),
+        (
+            "http-503-server-error-not-capacity",
+            false,
+            503,
+            json!({
+                "error": {
+                    "type": "server_error",
+                    "code": "server_error",
+                    "message": "retry later"
+                }
+            })
+            .to_string(),
+            "application/json",
+            false,
+            false,
+        ),
+    ] {
+        let store = Arc::new(MemoryAccountStore::default());
+        create_account(&store, "acct_provider_contract").await;
+        let server = MockServer::start().await;
+        let mut response =
+            ResponseTemplate::new(status).insert_header("content-type", content_type);
+        if status != 200 {
+            response = response.insert_header("retry-after", "358");
+        }
+        Mock::given(method(if websocket { "GET" } else { "POST" }))
+            .and(path("/codex/responses"))
+            .respond_with(response.set_body_string(body))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let operation = if websocket {
+            capacity_websocket_operation()
+        } else {
+            http_generate_operation()
+        };
+        let provider = Arc::new(
+            Arc::try_unwrap(provider_with_base_url(&store, server.uri()))
+                .unwrap_or_else(|_| panic!("unique test provider"))
+                .with_capacity_retry(settings),
+        );
+        let mut stream = provider
+            .execute(
+                planned_request("openai", operation),
+                context("req_capacity_local_backoff", CancellationToken::new()),
+            )
+            .await
+            .unwrap();
+        let (_, error) = stream_failure(&mut stream).await;
+        assert_eq!(error.same_account_retry_blocked(), blocked, "{name}");
+        assert_eq!(
+            error.retry_after(),
+            Some(Duration::from_secs(358)),
+            "{name}"
+        );
+        if expect_fallback {
+            assert_eq!(
+                error.kind(),
+                ProviderErrorKind::UpstreamCapacityUnavailable,
+                "{name}"
+            );
+            assert!(
+                matches!(
+                    error.pre_delivery_retry(),
+                    Some(PreDeliveryRetry::SameAccountTransientRetry {
+                        initial_delay,
+                        max_delay,
+                        jitter,
+                        fallback_to_local_backoff_on_retry_after_exceeded: true,
+                        policy: TransientRetryPolicy::RetryThenRotateAccount,
+                    }) if initial_delay == Duration::from_secs(3)
+                        && max_delay == Duration::from_secs(12)
+                        && jitter >= Duration::from_millis(100)
+                        && jitter < Duration::from_millis(1000)
+                ),
+                "{name}: {:?}",
+                error.pre_delivery_retry()
+            );
+        } else {
+            assert_eq!(error.kind(), ProviderErrorKind::Unavailable, "{name}");
+            assert!(
+                matches!(
+                    error.pre_delivery_retry(),
+                    Some(PreDeliveryRetry::SameAccountTransientRetry {
+                        fallback_to_local_backoff_on_retry_after_exceeded: false,
+                        policy: TransientRetryPolicy::RetryThenReturnError,
+                        ..
+                    })
+                ),
+                "{name}: {:?}",
+                error.pre_delivery_retry()
+            );
+        }
+        server.verify().await;
+    }
+
+    // 同时覆盖 WebSocket 已建连后的流内 server_is_overloaded 错误帧
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_provider_contract").await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut socket = accept_codex_test_websocket(socket).await;
+        socket.next().await.unwrap().unwrap();
+        socket
+            .send(Message::Text(
+                json!({
+                    "type": "error",
+                    "error": {
+                        "type": "service_unavailable_error",
+                        "code": "server_is_overloaded",
+                        "message": "Our servers are currently overloaded. Please try again later.",
+                        "headers": {"retry-after": "358", "retry-after-ms": "358000"}
+                    }
+                })
+                .to_string()
+                .into(),
+            ))
+            .await
+            .unwrap();
+    });
+    let provider = Arc::new(
+        Arc::try_unwrap(provider_with_base_url(&store, base))
+            .unwrap_or_else(|_| panic!("unique test provider"))
+            .with_capacity_retry(settings),
+    );
+    let mut stream = provider
+        .execute(
+            planned_request("openai", capacity_websocket_operation()),
+            context(
+                "req_ws_stream_capacity_local_backoff",
+                CancellationToken::new(),
+            ),
+        )
+        .await
+        .unwrap();
+    let (_, error) = stream_failure(&mut stream).await;
+    assert_eq!(error.kind(), ProviderErrorKind::UpstreamCapacityUnavailable);
+    assert!(!error.same_account_retry_blocked());
+    assert_eq!(error.retry_after(), Some(Duration::from_secs(358)));
+    assert!(matches!(
+        error.pre_delivery_retry(),
+        Some(PreDeliveryRetry::SameAccountTransientRetry {
+            initial_delay,
+            max_delay,
+            jitter,
+            fallback_to_local_backoff_on_retry_after_exceeded: true,
+            policy: TransientRetryPolicy::RetryThenRotateAccount,
+        }) if initial_delay == Duration::from_secs(3)
+            && max_delay == Duration::from_secs(12)
+            && jitter >= Duration::from_millis(100)
+            && jitter < Duration::from_millis(1000)
+    ));
+    server.await.unwrap();
 }

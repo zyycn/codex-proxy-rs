@@ -408,6 +408,7 @@ impl CodexProvider {
             guardian_routing: self.guardian_routing.clone(),
             websocket_retry_count,
             stream_max_retries: self.stream_max_retries,
+            capacity_retry: self.capacity_retry,
             session_capture,
         });
         let stream = ProviderStream::new(metadata, events, lease);
@@ -859,6 +860,7 @@ impl CodexProvider {
             selector: Arc::clone(&self.selector),
             quota: Arc::clone(&self.quota),
             lease: Arc::clone(&lease),
+            capacity_retry: self.capacity_retry,
         });
         let stream = ProviderStream::new(metadata, events, lease);
         Ok(if allows_account_state_mutation {
@@ -903,6 +905,7 @@ struct ColdResponse {
     guardian_routing: guardian::GuardianRouting,
     websocket_retry_count: u32,
     stream_max_retries: u32,
+    capacity_retry: crate::config::CodexCapacityRetrySettings,
     session_capture: Option<OpenAiSessionCapture>,
 }
 
@@ -920,6 +923,7 @@ struct ColdJsonResponse {
     selector: Arc<CodexCredentialSelector>,
     quota: Arc<CodexCredentialQuotaService>,
     lease: Arc<CodexCredentialLease>,
+    capacity_retry: crate::config::CodexCapacityRetrySettings,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -1303,7 +1307,9 @@ fn cold_json_response_stream(mut request: ColdJsonResponse) -> EventStream {
                 error,
             );
         }
-        let response = match response.map_err(|error| map_handshake_attempt_error(error, &active_account)) {
+        let response = match response.map_err(|error| {
+            map_handshake_attempt_error(error, &active_account, request.capacity_retry)
+        }) {
             Ok(response) => response,
             Err(mut failure) => {
                 if let Some(observation) = failure.observation.take() {
@@ -1434,6 +1440,7 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
         guardian_routing,
         websocket_retry_count,
         stream_max_retries,
+        capacity_retry,
         mut session_capture,
     } = response;
     Box::pin(async_stream::try_stream! {
@@ -1500,7 +1507,8 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
                 error,
             );
         }
-        let response = response.map_err(|error| map_handshake_attempt_error(error, &active_account));
+        let response = response
+            .map_err(|error| map_handshake_attempt_error(error, &active_account, capacity_retry));
         let response = match response {
             Ok(response) => response,
             Err(mut failure) => {
@@ -1672,7 +1680,7 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
                             ),
                             &error,
                         );
-                        Err(map_stream_error(error))
+                        Err(map_stream_error(error, capacity_retry))
                     }
                     None => Ok(None),
                 },
@@ -1792,6 +1800,7 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
                         ReplayBoundary::from_semantic_output(
                             semantic_output_seen || client_events.replay_closed(),
                         ),
+                        capacity_retry,
                     ),
                     atomic_upstream_failure,
                 )
@@ -1928,6 +1937,7 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
                     ReplayBoundary::from_semantic_output(
                         semantic_output_seen || client_events.replay_closed(),
                     ),
+                    capacity_retry,
                 ),
                 atomic_upstream_failure,
             )

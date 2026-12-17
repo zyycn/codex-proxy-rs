@@ -88,6 +88,16 @@ api:
   request_timeout_seconds: null
   request_id_header: 'x-request-id'
 
+# 可选：OpenAI Provider 专项行为配置
+# openai:
+#   # 上游 server_is_overloaded 返回的 Retry-After 超过 max_retry_after_seconds 时，
+#   # 默认严格遵守上游建议并跳过同账号退避；开启后改用本地指数退避（含 100ms–1000ms 抖动）
+#   # 仍受 max_same_account_retries 约束，收到 NO_MORE_RETRY 时立即停止同账号重试
+#   capacity_retry:
+#     fallback_to_local_backoff: false
+#     initial_delay_seconds: 3
+#     max_delay_seconds: 12
+
 # Compose 启动桥接区；密码仍只维护在 store 中。
 services:
   app-runtime:

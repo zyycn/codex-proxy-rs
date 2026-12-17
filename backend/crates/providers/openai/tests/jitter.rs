@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use provider_openai::{
-    catalog_refresh_jitter, quota_failure_refresh_delay, server_error_retry_jitter, uniform_delay,
+    capacity_retry_jitter, catalog_refresh_jitter, quota_failure_refresh_delay,
+    server_error_retry_jitter, uniform_delay,
 };
 
 #[test]
@@ -25,6 +26,25 @@ fn server_error_retry_jitter_only_adds_a_small_bounded_delay() {
         let jitter = server_error_retry_jitter(Some(sample));
         assert!(jitter >= Duration::from_millis(50));
         assert!(jitter < Duration::from_millis(250));
+    }
+}
+
+#[test]
+fn capacity_retry_jitter_stays_within_bounded_window() {
+    assert_eq!(capacity_retry_jitter(None), Duration::from_millis(500));
+    assert_eq!(capacity_retry_jitter(Some(0)), Duration::from_millis(100));
+    assert_eq!(
+        capacity_retry_jitter(Some(899_999_999)),
+        Duration::from_nanos(999_999_999)
+    );
+    assert_eq!(
+        capacity_retry_jitter(Some(900_000_000)),
+        Duration::from_millis(100)
+    );
+    for sample in [1, 1_000, u64::MAX / 3, u64::MAX / 2, u64::MAX - 1, u64::MAX] {
+        let jitter = capacity_retry_jitter(Some(sample));
+        assert!(jitter >= Duration::from_millis(100));
+        assert!(jitter < Duration::from_millis(1_000));
     }
 }
 
