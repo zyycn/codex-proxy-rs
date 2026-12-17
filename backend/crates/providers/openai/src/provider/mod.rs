@@ -109,6 +109,7 @@ mod messages;
 mod observation;
 mod resources;
 mod upstream_adapter;
+mod video;
 pub(crate) mod workers;
 pub(crate) use live::CodexLiveGateway;
 use resources::ResourceBindings;
@@ -764,6 +765,12 @@ impl Provider for CodexProvider {
             return self.execute_count_tokens(count, candidate, context).await;
         }
         if let Operation::ProviderHttp(request) = request.operation() {
+            if matches!(
+                request.endpoint(),
+                "video-files" | "video-uploaded" | "video-mcp"
+            ) {
+                return self.execute_video(request, context).await;
+            }
             return self
                 .execute_live_call(request.clone(), candidate.upstream_model(), context)
                 .await;

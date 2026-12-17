@@ -278,12 +278,14 @@ struct AffinityTelemetry {
 struct AccountConstraints<'a> {
     attempt: &'a AttemptContext,
     continuation_account: Option<&'a ProviderAccountId>,
+    file_account: Option<&'a ProviderAccountId>,
 }
 
 impl<'a> AccountConstraints<'a> {
     fn resolve(
         attempt: &'a AttemptContext,
         provider: &ProviderKind,
+        model: CodexSelectionModel<'a>,
     ) -> Result<Self, CredentialSelectionError> {
         let continuation_account = match attempt.continuation_attempt() {
             ContinuationAttempt::Native => attempt
@@ -298,9 +300,14 @@ impl<'a> AccountConstraints<'a> {
             | ContinuationAttempt::ReplayAny
             | ContinuationAttempt::RotateForClientReplay(_) => None,
         };
+        // 已直传的文件只能由创建账号访问，账号满载和重试均沿用固定归属
+        let file_account = match model {
+            CodexSelectionModel::Video(_, owner) => owner,
+            _ => None,
+        };
         if attempt
             .required_account()
-            .zip(continuation_account)
+            .zip(continuation_account.or(file_account))
             .is_some_and(|(required, owner)| required != owner)
         {
             return Err(CredentialSelectionError::NoEligibleCredential);
@@ -308,6 +315,7 @@ impl<'a> AccountConstraints<'a> {
         Ok(Self {
             attempt,
             continuation_account,
+            file_account,
         })
     }
 
@@ -315,6 +323,7 @@ impl<'a> AccountConstraints<'a> {
         self.attempt
             .required_account()
             .or(self.continuation_account)
+            .or(self.file_account)
     }
 
     fn validate_binding(
@@ -838,7 +847,7 @@ impl CodexCredentialSelector {
         } else {
             ProviderConcurrencyPool::Shared
         };
-        let constraints = AccountConstraints::resolve(request.attempt, &self.provider_kind)?;
+        let constraints = AccountConstraints::resolve(request.attempt, &self.provider_kind, model)?;
         let pinned_account = constraints.pinned_account();
         let requirements = CandidateRequirements {
             scope: request.attempt.account_scope().map(Arc::as_ref),

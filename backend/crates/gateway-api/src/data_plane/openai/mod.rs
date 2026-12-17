@@ -1,9 +1,10 @@
-//! 绑定 OpenAI Provider 的 Images、独立搜索与 Live 客户端入口
+//! 绑定 OpenAI Provider 的 Images、独立搜索、视频与 Live 客户端入口
 
 mod endpoints;
 mod images;
 mod live;
 mod search;
+mod video;
 
 use axum::{Router, routing::post};
 
@@ -17,4 +18,5 @@ pub(crate) fn router() -> Router<crate::ApiState> {
         .route(IMAGE_EDITS_PATH, post(images::image_edits))
         .route(SEARCH_PATH, post(search::standalone_search))
         .merge(live::router())
+        .merge(video::router())
 }

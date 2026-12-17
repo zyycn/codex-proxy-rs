@@ -1,4 +1,4 @@
-//! Images 与独立搜索的 JSON 请求及原生响应传输
+//! Images、视频文件与独立搜索的 JSON 请求及原生响应传输
 
 use std::time::Instant;
 
@@ -20,7 +20,7 @@ impl CodexBackendClient {
     /// 向固定 Provider 端点发送 JSON，仅启用隐私规则时解码请求正文
     pub(crate) async fn post_raw_json(
         &self,
-        endpoint_path: &'static str,
+        endpoint_path: &str,
         body: Bytes,
         passthrough_headers: &reqwest::header::HeaderMap,
         image_turn_id: Option<&str>,

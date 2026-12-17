@@ -6,7 +6,7 @@
 | --- | --- |
 | 选择凭据与处理响应 | [Client Key 鉴权](#数据面客户端接口) · [管理鉴权](#管理接口) · [错误码](#管理响应与错误码) · [浏览器会话](#统一登录与会话) · [Key 自助页](#key-用量与客户端配置) |
 | 选择模型与协议 | [路由与上游支持矩阵](#3-模型数据面与模型目录) · [模型目录](#模型目录) · [Provider 自有操作](#provider-自有操作) |
-| 发送模型请求 | [Responses](#responses-请求与传输) · [Chat Completions](#chat-completions-请求) · [Messages](#messages-请求) · [GenAI](#antigravity-客户端原生生成) · [Images](#images-请求) · [Live](#codex-live-语音通话) |
+| 发送模型请求 | [Responses](#responses-请求与传输) · [Chat Completions](#chat-completions-请求) · [Messages](#messages-请求) · [GenAI](#antigravity-客户端原生生成) · [Images](#images-请求) · [视频直传与读取](#视频直传与读取) · [Live](#codex-live-语音通话) |
 | 处理断线与失败 | [请求 ID 与错误头](#响应标识与错误头) · [WebSocket 与续接](#websocket-与上游传输) · [透传与重试](#透传与错误恢复) · [额度耗尽](#额度耗尽与续写) |
 | 管理账号与授权 | [账号](#5-账号) · [导入与 OAuth](#账号能力导入与-oauth) · [代理](#独立代理管理--managed-proxies) · [分组](#6-账号分组) · [Client Key](#7-client-key) |
 | 查询额度与用量 | [Key 额度](#api-key-额度查询) · [CPR 互联](#cpr-互联只读协议) · [统计与诊断](#10-dashboard用量与错误) · [费用与服务档位](#费用与服务档位) |
@@ -232,6 +232,9 @@ WebSocket message 和 frame 不设置网关私有长度上限；请求字段与�
 | `POST` | `/v1/messages` | [Anthropic Messages](#messages-请求) JSON；`stream=true` 返回 SSE，否则返回完整 JSON |
 | `POST` | `/v1/messages/count_tokens` | 返回 Messages 请求的输入 Token 数；见[原生计数与本地估算](#messages-输入计数) |
 | `POST` | `/v1/alpha/search` | Codex standalone web search；JSON 请求与响应正文原样转发 |
+| `POST` | `/v1/openai/backend-api/files` | [视频直传与读取](#视频直传与读取)，创建文件并获取上传地址 |
+| `POST` | `/v1/openai/backend-api/files/{file_id}/uploaded` | 直传完成后向创建账号确认文件 |
+| `POST` | `/v1/openai/backend-api/ps/mcp` | 发现并调用视频元数据、画面和音频工具 |
 | `POST` | `/v1/images/generations` | 通过 OpenAI Provider 发起[图像生成](#images-请求)，支持 JSON 和 SSE 响应 |
 | `POST` | `/v1/images/edits` | 通过 OpenAI Provider 发起[图像编辑](#images-请求)；JSON 原样转发，multipart 上传转为原生 Images JSON |
 | `GET` | `/v1/models` | 返回当前 Client Key 可见的模型；OpenAI、Codex 和 Messages 三种响应格式见[模型目录](#模型目录) |
@@ -567,7 +570,7 @@ Responses API Key 与 OAuth 共用[客户端身份设置](#provider-客户端身
 Responses 正文的 `client_metadata["x-codex-installation-id"]` 与 turn metadata 中已有的安装 ID 使用同一身份。
 Key 配置种子时，网关按种子、Key ID 和选中账号 ID 稳定派生安装 ID；其余请求使用账号持久化的安装 ID。
 所有 Core 画像向配置的上游发送已认证的普通 Responses 请求时，HTTP 请求头和 WebSocket 握手头都携带同值的 `x-codex-installation-id`。
-Guardian 的 classifier 和 housekeeper 走专用采样路径，只改写已有的正文安装字段。Images、Search、Live、模型目录和账号接口均不主动添加独立安装头。下游同名头由网关过滤。
+Guardian 的 classifier 和 housekeeper 走专用采样路径，只改写已有的正文安装字段。Images、Search、视频、Live、模型目录和账号接口均不主动添加独立安装头。下游同名头由网关过滤。
 
 `x-openai-internal-codex-residency` 和 `x-openai-account-routing-override` 由运行设置
 [`openaiRequestSettings`](#数据驻留与路由) 控制，覆盖客户端同名头
@@ -1258,6 +1261,62 @@ CPR 默认路径为 `/v1/cpr/link`，使用同一数据面入口认证，不接�
 每个进程对每个认证 Key 独立限制为每分钟 30 次，涉及账号池、额度或模型聚合的查询最多同时执行 8 个。
 满额时返回 `429 peer_query_rate_limited` 和 `Retry-After`，聚合槽位满时等待秒数为 `1`；仅查询 Key 预算不占用聚合槽位。
 上述限制均不消耗推理请求配额
+
+### 视频直传与读取
+
+第三方客户端用同一把 `Authorization: Bearer <Client Key>` 调用以下三个 JSON 入口。
+网关只选择该 Key 有权使用的 OpenAI OAuth 账号，视频权限由上游判定。客户端自行组织工具调用，按需把工具结果交给模型。
+这些接口不改变原版 Codex 的登录和工具发现逻辑，也不改变 `/v1/responses` 的输入格式。
+
+1. 向 `/v1/openai/backend-api/files` 发起 POST，传入文件名、字节数和用途。文件大小限制由上游决定。
+   常用可选字段有 `codex_model`、`codex_thread_id`、`codex_connector_id`（仅 `connector_openai_video_tool`）和
+   `codex_action_name`（`get_metadata` 或 `video_view`）。有模型访问限制时请提供 `codex_model`。
+
+   ```json
+   {"file_name":"clip.mp4","file_size":95737,"use_case":"codex"}
+   ```
+
+2. 保存返回的 `file_id`，将原始文件直接 PUT 到 `upload_url`。带上上游返回的 `upload_headers`、
+   `x-ms-blob-type: BlockBlob` 和准确的 `Content-Length`。不要向存储服务发送 Client Key、OAuth 凭据或 Cookie。
+   上传和下载地址含临时授权，避免写入日志。
+3. 向 `/v1/openai/backend-api/files/{file_id}/uploaded` POST 确认参数，通常传 `{}`。收到 `status: "retry"` 时稍后再确认。
+   成功后保存最新的 `download_url` 供元数据查询使用。
+4. 向 `/v1/openai/backend-api/ps/mcp` POST JSON-RPC 2.0 请求。可直接调用工具，也可先发
+   `initialize`、`notifications/initialized` 和 `tools/list`。网关本地处理这些消息和 `ping`，
+   使用无状态 HTTP 模式。工具调用按文件归属完成上游握手，返回与请求 ID 匹配的 JSON 结果。
+
+查询元数据时，替换示例中的文件 ID 和下载地址。返回值含 `source_ref`、时长、尺寸和音轨信息。
+
+```json
+{
+  "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+  "params": {
+    "name": "video_understanding.get_metadata",
+    "arguments": {"path": {"file_id": "file_example", "download_url": "<download_url>"}}
+  }
+}
+```
+
+也可以直接用已确认文件的 `sediment://{file_id}` 提取前两秒的画面和音频。
+从 `result.content` 读取文本、图片和音频块。指定 `modalities` 可只取其中一种媒体。
+
+```json
+{
+  "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+  "params": {
+    "name": "video_understanding.video_view",
+    "arguments": {"source_ref": "sediment://file_example", "start": 0, "end": 2, "fps": 1, "modalities": ["frames", "audio"]}
+  }
+}
+```
+
+创建文件、确认上传和调用工具时，网关保留上游业务参数及扩展字段。网关按 Client Key 隔离线程和会话标识，管理上游 MCP 会话并生成 `params._meta._codex_apps`。客户端无需填写这个字段。
+
+创建文件时按[账号亲和与换号](#账号亲和与换号)选号。确认上传和调用工具时重新检查创建 Key、原账号权限和 OAuth 身份。
+归属写入 Redis，共享同一命名空间的网关实例都能处理后续请求。每次准入按 `sessionAffinityTtlHours` 续期。归属过期或丢失后需重新上传。
+网关只保存下载地址的 SHA-256 摘要，不保存签名地址或视频。
+归属无效、文件尚未确认或下载地址不匹配返回 `400 video_file_unavailable`。
+指定其他连接器、未开放的工具或缺少必要的文件引用时返回 `400 invalid_video_request`。其他业务参数由上游校验。
 
 ### Codex Live 语音通话
 
@@ -2595,7 +2654,7 @@ OpenAI Key 的 `installationSeed` 接受带连字符的 UUID，保存时规范�
 
 严格亲和下的后代线程始终启用账号排队，沿用 `accountQueueTimeoutSeconds` 和请求截止时间；
 `maxWaitingPerAccount` 为 0 时使用每队列 1,000 人上限，否则沿用配置的上限。
-可识别来源的 Search、Images、Live 创建请求共用会话绑定。主账号缺少本次生图资格时，后代可按 [Images 请求](#images-请求)规则借号。身份与轮次关联见[会话绑定](architecture.md#6-路由账号范围与-continuation)。
+可识别来源的 Search、Images、视频文件创建和 Live 创建请求共用会话绑定。主账号缺少本次生图资格时，后代可按 [Images 请求](#images-请求)规则借号。身份与轮次关联见[会话绑定](architecture.md#6-路由账号范围与-continuation)。
 插件显式选号须通过账号资格与租约检查，见[调度合同](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#路由调度与观察)。普通请求关闭账号排队且没有可用容量时返回 `503` / `account_capacity_unavailable`，
 与无候选账号的 `no_available_provider` 区分；排队不绕过账号范围、模型权限、RPM 或金额限额
 
@@ -2940,7 +2999,8 @@ OpenAI 在上述模式下还保留以下协议规则，包括带明确 Claude Co
   原生续接仍固定其状态归属账号
 - `strict`（严格）：同一会话共用账号，后代请求等待当前账号并跟随根请求换号；[原生 Images](#images-请求) 可按生图资格临时借号
 
-插件显式选号及原生续写的状态归属约束在三种模式下仍然生效
+插件显式选号及原生续写的状态归属约束在三种模式下仍然生效。
+[视频文件](#视频直传与读取)和 [Live 通话](#codex-live-语音通话)创建后固定在原 OAuth 账号，即使会话后来换号，已有文件和通话也不会迁移。Redis 读取失败时拒绝请求，避免将资源交给其他账号。
 
 Chat Completions 使用原生 OpenAI Provider 时，选号会读取 `x-codex-turn-metadata` 中的会话与线程身份，也支持显式会话头 `session-id` 或 `session_id`。严格模式下，根请求可在绑定账号受模型限制时迁移，后代线程跟随根请求的账号。
 Chat Completions 和 Responses 通过原生 OpenAI Provider 选号时，缺少显式会话 ID 的请求会在同一 Client Key 下匹配账号亲和。
@@ -3148,7 +3208,7 @@ xAI 返回 `defaults`，Antigravity 返回 `defaults` 与 `presets`
 ### OpenAI 上游客户端身份
 
 OpenAI 通用身份默认使用 `MacOS · Desktop · 自动最新`。
-模型请求覆盖 HTTP/SSE、WebSocket、Images、Search 和 Live。后台全局身份还作用于授权链接的客户端参数、
+模型请求覆盖 HTTP/SSE、WebSocket、Images、Search、视频和 Live。后台全局身份还作用于授权链接的客户端参数、
 PAT 验证、额度重置卡、资料、头像和定时预热；各端点保留各自的请求头格式。
 该配置不覆盖浏览器授权页的 UA，不保证上游登录通知中的设备标签与之相同，也不改变入站客户端版本门禁
 
@@ -4162,7 +4222,7 @@ GitHub 的 `location` 使用 `kind: "github"`、`repository: "owner/repo"`、`ta
 
 `upstream_adapter` 每实例最多绑定一次，阶段为 `upstream`，失败策略为 `reject`。`providerIds` 可为空，显式指定时只接受 `openai` 和 `xai`。每个账号按发布顺序使用首个匹配的适配器；命中但不可用时，该账号不能改走原生上游。提供目录模型的适配器须声明可公开的账号范围，见 [SDK 适配器绑定](../backend/crates/gateway-plugin/sdk/docs/upstream-adapters.md#声明与绑定)
 
-`outbound` 准备原生 Provider 交给 transport 的请求，覆盖 OpenAI Provider 的 Responses HTTP / WS、Messages 生成与原生输入计数、Images、Search、Live 创建，以及 xAI 原生生成。
+`outbound` 准备原生 Provider 交给 transport 的请求，覆盖 OpenAI Provider 的 Responses HTTP / WS、Messages 生成与原生输入计数、Images、Search、视频文件与工具调用、Live 创建，以及 xAI 原生生成。
 它使用最终上游模型匹配范围，下一层返回准备后的请求，不执行发送；字节、headers、HTTP 方法和目标的合同见 [SDK 出站请求准备](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#上游出站准备)。
 该阶段不包括 OAuth、额度刷新等后台请求，也不包括由 `upstream_adapter` 自行执行的发送
 

@@ -1566,7 +1566,10 @@ fn planned_request_with_presentation(
     ProviderRequest::new(operation, plan.candidates()[0].clone())
 }
 
-fn planned_provider_endpoint_request(provider_name: &str, operation: Operation) -> ProviderRequest {
+pub(super) fn planned_provider_endpoint_request(
+    provider_name: &str,
+    operation: Operation,
+) -> ProviderRequest {
     let provider = ProviderKind::new(provider_name).expect("provider");
     let account_scope = Arc::new(FrozenAccountScope::new(
         Arc::new(RuntimeAccountDirectory::new(BTreeMap::from([(
@@ -1829,7 +1832,7 @@ fn context_with_pricing(
     )
 }
 
-fn context_for_request(
+pub(super) fn context_for_request(
     request: RequestAttemptContext,
     cancellation: CancellationToken,
 ) -> AttemptContext {

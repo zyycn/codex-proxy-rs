@@ -69,7 +69,7 @@ flowchart TB
 | `gateway-host` | 配置加载、日志、HTTP 生命周期、Worker 监督与历史保留任务、系统更新、互联 HTTP 与外部价格源适配 |
 | `gateway-plugin/sdk`（包名 `gateway-plugin-sdk`） | 公开插件清单与线协议，独立于网关领域；异步收发通过可选 `io` feature 提供 |
 | `gateway-plugin/runtime`（包名 `gateway-plugin-runtime`） | 插件包校验、能力适配、双向 RPC 与发布集合；通过 Host 管理子进程和受管 HTTP |
-| `providers/openai` | OpenAI Codex OAuth、API Key 凭据、账号选择、目录、额度和 Responses/Messages/Images/Search transport |
+| `providers/openai` | OpenAI Codex OAuth、API Key 凭据、账号选择、目录、额度和 Responses/Messages/Images/Search、视频和 Live 传输 |
 | `providers/xai` | xAI OAuth session、API Key、账号选择、目录、额度和原生 Responses 传输 |
 | `providers/antigravity` | 个人账号 OAuth、GenAI API Key 与凭据文件、项目与模型目录、套餐和模型分组额度、原生生成与人工计费，以及 Desktop／CLI 发布资料和请求身份 |
 | `frontend` | Vue 管理端与 Key 用量页，仅通过各自身份允许的控制面 API 访问状态 |
@@ -417,7 +417,7 @@ xAI 的 [transport](../backend/crates/providers/xai/src/transport/upstream_error
 - SSE 与 Responses WebSocket 共用 [StreamDelivery](../backend/crates/gateway-api/src/data_plane/middleware/session.rs) 跟踪待提交批次。中间件过滤整批输出后，读取下一批前先通知 Core 放弃待交付状态。各协议独立校验结束事件和流结束信号
 - `codex` 拥有客户端模型目录投影、Guardian、子代理与轮次身份解析，Responses 入口组合这些扩展；Responses 同时服务 OpenAI 与 xAI，不绑定某个 Provider
 - `antigravity` 识别桌面端和 CLI 的模型发现请求，按上游声明筛选聊天和生图模型并排序；Core 提供权限范围内的目录来源，GenAI 入口保留原生模型对象并分页
-- `openai` 聚合当前绑定 OpenAI Provider 的 Images、独立 Search 与 Live 入口，通过 Core 端口调用上游能力；账号认证和上游传输仍由 Provider 拥有
+- `openai` 聚合当前绑定 OpenAI Provider 的 Images、独立 Search、视频与 Live 入口，通过 Core 端口调用上游能力；账号认证和上游传输仍由 Provider 拥有
 - `headers` 拥有数据面入站业务头与响应头边界，各协议直接使用公共头处理；跨协议 HTTP 规则和重试时间解析归 `gateway-protocol/http`，OpenAI/Codex 私有响应头分类归 `gateway-protocol/openai/headers`，API 出口组合两者
 
 ### 生成协议与转换
@@ -468,7 +468,7 @@ Provider 在选定账号后验证认证方式、套餐、协议和传输资格�
 | --- | --- |
 | OpenAI Responses | Codex OAuth 与支持 Responses 的 API Key 复用 HTTP/SSE 和 WebSocket 传输。Provider 在出站副本上应用兼容、安装身份、关联标识和隐私规则。本地选号与诊断保留原身份。SSE/WS 保留原始事件，API 负责非流式响应聚合。原生续接在所属账号和连接执行 |
 | OpenAI Messages | 使用所选 API Key 的认证与 Anthropic 协议头，原生 SSE 透传并旁路采集用量和终态。输入计数由 Provider 选择原生计数或本地 tokenizer，本地路径不产生上游发送或生成费用。见 [Messages 输入计数](api.md#messages-输入计数) |
-| OpenAI 平台端点 | Images、standalone Search 与 Live 由约定该平台的入口发起。图片模型从图片请求取值，按账号模型政策检查，attempt 改写后再校验。模型无需出现在文本目录中。Live 通话的归属由 Provider 通过[会话亲和存储](#原生续接与会话亲和)共享。见 [Provider 自有操作](api.md#provider-自有操作) |
+| OpenAI 平台端点 | Images、standalone Search、视频与 Live 由约定该平台的入口发起。图片模型从图片请求取值，按账号模型政策检查，attempt 改写后再校验。模型无需出现在文本目录中。[视频直传与读取](api.md#视频直传与读取)由客户端直传文件。视频文件和 Live 通话的归属由 Provider 通过[会话亲和存储](#原生续接与会话亲和)共享。见 [Provider 自有操作](api.md#provider-自有操作) |
 | xAI Responses | HTTP/SSE 保留原始响应，由 Provider 旁路提取用量、费用及时间。Chat 从原始事件直接转换。认证、会话、TLS 与出站协议由 xAI transport 处理，原生续接见[原生续接与会话亲和](#原生续接与会话亲和) |
 
 API 与 `gateway-protocol/http` 分别持有入站业务头和通用 HTTP 规则，Provider 解释上游身份、下游环境及兼容条件。OpenAI 的 `compat` 模块处理有依据的客户端适配和上游缺陷补偿，不持有连接或会话。临时补偿须注明依据、范围和移除条件
@@ -520,7 +520,7 @@ Provider 提供有时效的额度窗口及健康反馈，Core 综合当前并发
 - **原生续接**。OpenAI 核对响应 ID、原连接及其消息大小限制。可证明上一轮前缀相同的完整历史可由独占连接发送增量，只保存响应 ID、项数与绑定请求属性的摘要。前缀无法证明时仍有完整输入可作安全回退。xAI 的续接保存账号与上游 session ID，不持有历史正文
 - **完整重放**。连接内状态丢失、帧超限或需要脱离当前归属时，Provider 按恢复合同交回客户端，由客户端提交完整历史。允许为重放迁移绑定时，Provider 通过原选号器取得并释放替代租约，不能发送本轮增量。不可确认发送结果时仍须遵守[数据面请求生命周期](#4-数据面请求生命周期)的重放屏障
 - **绑定提交**。Core 冻结保留时长、偏好及严格等待策略。Provider 从协议事实提取隔离后的会话键，Store 按 Provider 和不透明键版本化保存。取得租约后、发送前原子认领或迁移，冲突先释放租约再重读。已准入旧请求完成不能改回绑定
-- **Live 通话**。OpenAI 引导通话时按亲和策略选号，再将创建 Key 标识、账号和 OAuth 身份摘要绑定到通话。Redis 按通话 ID 的摘要隔离记录，续期与更新校验原版本。Live 事件连接使用独立短租约，续租和释放均校验占用令牌，旧连接不能释放新连接
+- **文件与通话**。OpenAI 创建资源时按亲和策略选号，再将创建 Key 标识、账号和 OAuth 身份摘要绑定到资源。Redis 按资源类型和 ID 的摘要隔离记录，续期与更新校验原版本。文件确认只更新下载地址摘要，保留准入时的到期时间。Live 事件连接使用独立短租约，续租和释放均校验占用令牌，旧连接不能释放新连接
 - **轮询与分流**。使用分配游标的内置轮询按 Key 和 Provider 隔离，成功准入才推进。需要认领会话时与绑定原子提交。固定账号、亲和命中和保留主绑定的临时分流不消耗新的轮询位置
 
 OpenAI 解释根线程、后代及 Images 轮次关系。严格亲和下后代跟随主账号，繁忙时可等待。若主账号缺少原生 Images 资格，可从授权池借用合格账号并按版本续期原绑定。轮次记录只保存不透明会话键与调度权限，未知轮次不推测归属。Messages 的显式会话身份使用独立命名空间。对话内容派生的亲和不建立原生续接归属。绑定读取失败是否可按普通调度继续，依亲和来源和严格模式而定

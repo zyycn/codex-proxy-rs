@@ -7,6 +7,7 @@ mod live;
 mod messages;
 mod projection;
 mod stream;
+mod video;
 
 pub use backend::{
     CodexAccountSelectionTelemetry, CodexBackendClient, CodexBackendSseStream,

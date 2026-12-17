@@ -456,8 +456,7 @@ impl CodexProvider {
             RawJsonEndpointRequest {
                 operation: Operation::GenerateImage(image.clone()),
                 response_origin,
-                endpoint_path,
-                body: image.payload().body().clone(),
+                target: JsonTarget::Native(endpoint_path),
                 image_turn_id,
                 session_affinity,
             },
@@ -545,8 +544,34 @@ impl CodexProvider {
             RawJsonEndpointRequest {
                 operation: Operation::Search(search.clone()),
                 response_origin,
-                endpoint_path: CODEX_ALPHA_SEARCH_PATH,
-                body: search.payload().body().clone(),
+                target: JsonTarget::Native(CODEX_ALPHA_SEARCH_PATH),
+                image_turn_id: None,
+                session_affinity,
+            },
+        )
+        .await
+    }
+
+    pub(super) async fn execute_video(
+        self: Arc<Self>,
+        request: &gateway_core::operation::ProviderHttpRequest,
+        context: AttemptContext,
+    ) -> Result<ProviderStream, ProviderError> {
+        let video = self
+            .resources
+            .prepare_video(request, context.client_api_key_ref())
+            .await?;
+        let session_affinity = video.affinity(request, &[], context.client_api_key_ref());
+        let response_origin = self
+            .client
+            .video_url(&video.path)
+            .map_err(|_| provider_error(ProviderErrorKind::Protocol, UpstreamSendState::NotSent))?;
+        self.execute_raw_json_endpoint(
+            context,
+            RawJsonEndpointRequest {
+                operation: Operation::ProviderHttp(request.clone()),
+                response_origin,
+                target: JsonTarget::Video(Box::new(video)),
                 image_turn_id: None,
                 session_affinity,
             },
@@ -564,7 +589,9 @@ impl CodexProvider {
             Operation::Search(search) => endpoint_requested_model(search.payload()),
             _ => None,
         };
-        let model = if matches!(&request.operation, Operation::GenerateImage(_)) {
+        let model = if let JsonTarget::Video(video) = &request.target {
+            video.selection()
+        } else if matches!(&request.operation, Operation::GenerateImage(_)) {
             CodexSelectionModel::Image(requested_model.as_ref().map(|model| model.as_str()))
         } else {
             CodexSelectionModel::Search(requested_model.as_ref().map(|model| model.as_str()))
@@ -608,7 +635,7 @@ impl CodexProvider {
             .execute_middleware(
                 operation,
                 provider_kind,
-                requested_model.map(|model| model.as_str().to_owned()),
+                model.model().map(str::to_owned),
                 account_id,
                 Box::new(move |operation, middleware_headers| {
                     Box::pin(async move {
@@ -637,49 +664,7 @@ impl CodexProvider {
         mut lease: CodexCredentialLease,
         account_selection_wait_ms: u64,
     ) -> Result<ProviderStream, ProviderError> {
-        let affinity = match &operation {
-            Operation::GenerateImage(image) => {
-                let model = endpoint_requested_model(image.payload());
-                let selection =
-                    CodexSelectionModel::Image(model.as_ref().map(|model| model.as_str()));
-                // 中间件可改写正文，最终图片模型必须仍被当前租约账号允许
-                // 校验先于亲和变更和发送，不能在持有租约时重新选号
-                if !selection.allows_account(lease.account())
-                    || (!context.is_diagnostic_required_account()
-                        && !context
-                            .account_scope()
-                            .is_some_and(|scope| selection.allows(scope, lease.account_id())))
-                {
-                    return Err(provider_error(
-                        ProviderErrorKind::NoEligibleAccount,
-                        UpstreamSendState::NotSent,
-                    )
-                    .with_retry_prohibited());
-                }
-                self.image_session_affinity(image.payload(), &middleware_headers, &context)
-                    .await?
-            }
-            Operation::Search(search) => derive_endpoint_affinity_with_headers(
-                search.payload(),
-                context.client_api_key_ref(),
-                "id",
-                &middleware_headers,
-            ),
-            _ => None,
-        };
-        if !context.is_diagnostic_required_account() {
-            self.selector
-                .validate_selected_affinity(
-                    &mut lease,
-                    affinity.as_ref(),
-                    None,
-                    context.account_selection_policy(),
-                )
-                .await
-                .map_err(map_selection_error)?;
-        }
-        let lease = Arc::new(lease);
-        let payload = match &operation {
+        let (affinity, body, payload_context, model) = match &operation {
             Operation::GenerateImage(image) => {
                 let Operation::GenerateImage(original) = &request.operation else {
                     return Err(provider_error(
@@ -700,7 +685,32 @@ impl CodexProvider {
                     .get("image_turn_id")
                     .and_then(Value::as_str)
                     .map(str::to_owned);
-                image.payload()
+                let model = endpoint_requested_model(image.payload());
+                let selection =
+                    CodexSelectionModel::Image(model.as_ref().map(|model| model.as_str()));
+                // 中间件可改写正文，最终图片模型必须仍被当前租约账号允许
+                // 校验先于亲和变更和发送，不能在持有租约时重新选号
+                if !selection.allows_account(lease.account())
+                    || (!context.is_diagnostic_required_account()
+                        && !context
+                            .account_scope()
+                            .is_some_and(|scope| selection.allows(scope, lease.account_id())))
+                {
+                    return Err(provider_error(
+                        ProviderErrorKind::NoEligibleAccount,
+                        UpstreamSendState::NotSent,
+                    )
+                    .with_retry_prohibited());
+                }
+                let affinity = self
+                    .image_session_affinity(image.payload(), &middleware_headers, &context)
+                    .await?;
+                (
+                    affinity,
+                    image.payload().body().clone(),
+                    image.payload().context(),
+                    model,
+                )
             }
             Operation::Search(search) => {
                 if !matches!(&request.operation, Operation::Search(_))
@@ -711,7 +721,34 @@ impl CodexProvider {
                         UpstreamSendState::NotSent,
                     ));
                 }
-                search.payload()
+                (
+                    derive_endpoint_affinity_with_headers(
+                        search.payload(),
+                        context.client_api_key_ref(),
+                        "id",
+                        &middleware_headers,
+                    ),
+                    search.payload().body().clone(),
+                    search.payload().context(),
+                    endpoint_requested_model(search.payload()),
+                )
+            }
+            Operation::ProviderHttp(http) => {
+                let JsonTarget::Video(video) = &request.target else {
+                    return Err(ProviderError::invalid_request("Invalid video operation."));
+                };
+                // 文件和工具参数决定授权范围，attempt 不得在选号后替换这些参数
+                if operation != request.operation {
+                    return Err(ProviderError::invalid_request(
+                        "The video operation changed after account selection.",
+                    ));
+                }
+                (
+                    video.affinity(http, &middleware_headers, context.client_api_key_ref()),
+                    video.body.clone(),
+                    http.payload().context(),
+                    video.model.clone(),
+                )
             }
             _ => {
                 return Err(provider_error(
@@ -720,9 +757,20 @@ impl CodexProvider {
                 ));
             }
         };
-        request.body = payload.body().clone();
+        if !context.is_diagnostic_required_account() {
+            self.selector
+                .validate_selected_affinity(
+                    &mut lease,
+                    affinity.as_ref(),
+                    None,
+                    context.account_selection_policy(),
+                )
+                .await
+                .map_err(map_selection_error)?;
+        }
+        let lease = Arc::new(lease);
         let passthrough_headers =
-            crate::transport::request::decode_passthrough_headers(payload.context());
+            crate::transport::request::decode_passthrough_headers(payload_context);
         if !context.is_diagnostic_required_account()
             && let Some(affinity) = affinity.as_ref()
             && let Some(turn) = affinity.turn_alias()
@@ -741,11 +789,13 @@ impl CodexProvider {
             .map_err(|_| provider_error(ProviderErrorKind::Protocol, UpstreamSendState::NotSent))?;
         let outbound_middleware = context.outbound_middleware(
             provider_kind.clone(),
-            endpoint_requested_model(payload).map(|model| model.as_str().to_owned()),
+            model.map(|model| model.as_str().to_owned()),
             lease.account_id().clone(),
         );
-        let stream = request.endpoint_path == CODEX_IMAGE_GENERATIONS_PATH
-            && gateway_protocol::openai::image_generation_stream(&request.body);
+        let stream = matches!(
+            request.target,
+            JsonTarget::Native(CODEX_IMAGE_GENERATIONS_PATH)
+        ) && gateway_protocol::openai::image_generation_stream(&body);
         let metadata = ProviderCallMetadata::for_provider_endpoint(
             provider_kind,
             lease.account_id().clone(),
@@ -772,8 +822,7 @@ impl CodexProvider {
             lease.account_id(),
             lease.installation_id(),
         );
-        let turn_metadata = payload
-            .context()
+        let turn_metadata = payload_context
             .get("turn_metadata")
             .and_then(Value::as_str)
             .and_then(|metadata| {
@@ -800,9 +849,9 @@ impl CodexProvider {
                         .map(|affinity| affinity.persistence_hash()),
                 ),
             response_origin: request.response_origin,
-            endpoint_path: request.endpoint_path,
+            target: request.target,
             stream,
-            body: request.body,
+            body,
             passthrough_headers,
             image_turn_id: request.image_turn_id,
             turn_metadata,
@@ -823,11 +872,15 @@ impl CodexProvider {
     }
 }
 
+enum JsonTarget {
+    Native(&'static str),
+    Video(Box<video::VideoRequest>),
+}
+
 struct RawJsonEndpointRequest {
     operation: Operation,
     response_origin: Url,
-    endpoint_path: &'static str,
-    body: Bytes,
+    target: JsonTarget,
     image_turn_id: Option<String>,
     session_affinity: Option<CodexSessionAffinity>,
 }
@@ -858,7 +911,7 @@ struct ColdJsonResponse {
     client: CodexBackendClient,
     installation_id: String,
     response_origin: Url,
-    endpoint_path: &'static str,
+    target: JsonTarget,
     body: Bytes,
     passthrough_headers: reqwest::header::HeaderMap,
     image_turn_id: Option<String>,
@@ -1170,21 +1223,30 @@ async fn create_json_attempt(
         biased;
         _ = request.context.cancellation().cancelled() => Err(CodexHandshakeAttemptError::Cancelled),
         _ = request.context.deadline().wait() => Err(CodexHandshakeAttemptError::Timeout),
-        response = request.client.post_raw_json(
-            request.endpoint_path,
-            request.body.clone(),
-            &request.passthrough_headers,
-            request.image_turn_id.as_deref(),
-            request.stream,
-            request_context,
-        ) => response.map_err(CodexHandshakeAttemptError::Client),
+        response = async {
+            let path = match &request.target {
+                JsonTarget::Native(path) => *path,
+                JsonTarget::Video(video) => {
+                    // 上传签名、工具参数和视频内容不进入上游正文诊断
+                    request_context.trace = None;
+                    if video.is_call() {
+                        return request.client.call_video_tool(request.response_origin.as_str(), request.body.clone(), request_context).await;
+                    }
+                    &video.path
+                }
+            };
+            request.client.post_raw_json(
+                path, request.body.clone(), &request.passthrough_headers,
+                request.image_turn_id.as_deref(), request.stream, request_context,
+            ).await
+        } => response.map_err(CodexHandshakeAttemptError::Client),
     }
 }
 
-fn cold_json_response_stream(request: ColdJsonResponse) -> EventStream {
+fn cold_json_response_stream(mut request: ColdJsonResponse) -> EventStream {
     Box::pin(async_stream::try_stream! {
         let allows_account_state_mutation = request.lease.allows_account_state_mutation();
-        let image_endpoint = matches!(request.endpoint_path, CODEX_IMAGE_GENERATIONS_PATH | CODEX_IMAGE_EDITS_PATH);
+        let image_endpoint = matches!(request.target, JsonTarget::Native(CODEX_IMAGE_GENERATIONS_PATH | CODEX_IMAGE_EDITS_PATH));
         let failure_context = OpenAiFailureContext {
             authentication: request.lease.authentication(),
             client: &request.client,
@@ -1213,6 +1275,19 @@ fn cold_json_response_stream(request: ColdJsonResponse) -> EventStream {
             request.lease.escape_reason(),
             request.lease.account_switch(),
         );
+        if let JsonTarget::Video(video) = &request.target {
+            let ttl = request.context.account_selection_policy().session_affinity_ttl();
+            tokio::select! {
+                biased;
+                _ = request.context.cancellation().cancelled() => Err(provider_error(
+                    ProviderErrorKind::Cancelled, UpstreamSendState::NotSent,
+                )),
+                _ = request.context.deadline().wait() => Err(provider_error(
+                    ProviderErrorKind::Timeout, UpstreamSendState::NotSent,
+                )),
+                result = video.admit(&active_account, ttl) => result,
+            }?;
+        }
         let response = create_json_attempt(
             &request,
             &active_account,
@@ -1258,6 +1333,14 @@ fn cold_json_response_stream(request: ColdJsonResponse) -> EventStream {
         );
         if transport == CodexBackendTransport::HttpJson {
             metrics.first_event_ms = Some(elapsed_ms());
+        }
+        if let (JsonTarget::Video(video), EndpointBody::Json(body)) = (&mut request.target, &response.body) {
+            video.observe(
+                &active_account,
+                request.context.client_api_key_ref(),
+                request.context.account_selection_policy().session_affinity_ttl(),
+                body,
+            ).await?;
         }
         if let Some(snapshot) = observation(&metrics) {
             yield ProviderEvent::observation(snapshot);

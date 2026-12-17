@@ -147,13 +147,14 @@ pub(crate) enum CodexSelectionModel<'a> {
     Requested(&'a str),
     Image(Option<&'a str>),
     Live(&'a str),
+    Video(Option<&'a str>, Option<&'a ProviderAccountId>),
 }
 
 impl<'a> CodexSelectionModel<'a> {
     pub(crate) const fn model(self) -> Option<&'a str> {
         match self {
             Self::Requested(model) | Self::Live(model) => Some(model),
-            Self::Image(model) | Self::Search(model) => model,
+            Self::Image(model) | Self::Search(model) | Self::Video(model, _) => model,
         }
     }
 
@@ -170,8 +171,8 @@ impl<'a> CodexSelectionModel<'a> {
 
     pub(crate) fn allows_account(self, account: &ProviderAccount) -> bool {
         if account.authentication_kind() != CODEX_AUTHENTICATION_KIND_OAUTH {
-            // Live 绑定 ChatGPT OAuth 身份；API Key 不套用 ChatGPT 套餐资格
-            return !matches!(self, Self::Live(_));
+            // Live 和视频绑定 ChatGPT OAuth 身份；API Key 不套用 ChatGPT 套餐资格
+            return !matches!(self, Self::Live(_) | Self::Video(..));
         }
         if self.requires_api_key() {
             return false;
@@ -190,9 +191,12 @@ impl<'a> CodexSelectionModel<'a> {
             Self::Requested(model)
             | Self::Live(model)
             | Self::Image(Some(model))
+            | Self::Video(Some(model), _)
             | Self::Search(Some(model)) => scope.allows_model(account, model),
             // 缺失、重复或不可解析的模型不能绕过黑白名单；不猜上游默认值
-            Self::Image(None) | Self::Search(None) => scope.allows_unidentified_model(account),
+            Self::Image(None) | Self::Search(None) | Self::Video(None, _) => {
+                scope.allows_unidentified_model(account)
+            }
         }
     }
 }
