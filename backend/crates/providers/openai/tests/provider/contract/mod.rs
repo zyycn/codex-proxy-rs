@@ -792,7 +792,9 @@ async fn cache_breakpoints_are_omitted_only_at_codex_oauth_input_boundaries() {
             ]},
             {"type":"function_call","call_id":"call_1","name":"echo","arguments":"{\"prompt_cache_breakpoint\":true}"},
             {"type":"function_call_output","call_id":"call_1","output":[
-                {"type":"input_text","text":"result","prompt_cache_breakpoint":marker}
+                {"type":"input_text","text":"{\"ok\":true}","prompt_cache_breakpoint":marker},
+                {"type":"input_image","image_url":"data:image/png;base64,AA=="},
+                {"type":"input_text","text":"result","extension":{"keep":true}}
             ]},
             {"type":"message","role":"user","content":"literal","prompt_cache_breakpoint":marker},
             {"type":"future_item","output":{"prompt_cache_breakpoint":marker},"content":[null,"literal"]},

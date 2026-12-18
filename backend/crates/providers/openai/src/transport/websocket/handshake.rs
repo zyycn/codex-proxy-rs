@@ -110,7 +110,7 @@ impl CodexWebSocketConnection {
             business_headers,
             request,
         )
-        .with_payload(websocket_response_create_payload_text(request)?))
+        .with_payload(websocket_response_create_payload_text(request)?.into()))
     }
 
     pub(crate) fn response_create_opening_for_path(

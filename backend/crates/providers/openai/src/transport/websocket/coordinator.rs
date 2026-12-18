@@ -630,7 +630,7 @@ fn continuation_unavailable(
 }
 
 pub(crate) async fn execute_prepared_response_create_request_stream(
-    request: &CodexWebSocketRequest,
+    request: CodexWebSocketRequest,
     generate: bool,
     prepared: PreparedWebSocket,
     response_control: Option<(&ResponseControl, InFlightInterruptPolicy)>,
@@ -659,10 +659,8 @@ pub(crate) async fn execute_prepared_response_create_request_stream(
         "headers": gateway_core::diagnostics::diagnostic_headers(metadata.diagnostics.trace_headers.iter().map(|(name, value)| (name.as_str(), value.as_str()))),
     }));
     trace.capture("upstream.request.body", request.payload_text().as_bytes());
-    match websocket
-        .upload(request.payload_text().to_owned().into())
-        .await
-    {
+    let permits_fresh_connection = request.continuation().permits_fresh_connection();
+    match websocket.upload(request.payload_text).await {
         Ok(super::control::UploadOutcome::Flushed) => {
             trace.record("upstream.payload.sent", serde_json::json!({}));
         }
@@ -690,7 +688,7 @@ pub(crate) async fn execute_prepared_response_create_request_stream(
             }));
             discard_connection(websocket, lease, observation.clone()).await;
             let error = if not_started {
-                if request.continuation().permits_fresh_connection() {
+                if permits_fresh_connection {
                     error
                 } else {
                     continuation_unavailable(

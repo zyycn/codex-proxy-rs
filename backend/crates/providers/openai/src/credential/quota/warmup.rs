@@ -270,7 +270,7 @@ impl CodexCredentialQuotaService {
         // HTTP 200 只确认响应头；必须消费 SSE 直到终态才能确认预热结果和额度事件
         let attempt = tokio::time::timeout(WARMUP_REQUEST_TIMEOUT, async {
             let mut response = client_for_account
-                .create_response_stream_http_sse(&upstream_request, context)
+                .create_response_stream_http_sse(&mut upstream_request, context)
                 .await
                 .map_err(|_| "request_rejected")?;
             let terminal = consume_warmup_sse(&mut response).await;

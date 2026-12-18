@@ -62,6 +62,7 @@ use super::backend::{
     read_error_response_body, retry_after_seconds, websocket_exchange_error_to_client_error,
     websocket_origin_key, websocket_success_decision,
 };
+use super::projection::{BodyProjection, WebSocketProjection};
 
 impl CodexBackendClient {
     fn apply_response_context(
@@ -87,7 +88,7 @@ impl CodexBackendClient {
     /// 发送 Responses SSE 请求并返回 live SSE 流（HTTP SSE fallback）
     pub(crate) async fn create_response_stream_http_sse(
         &self,
-        upstream_request: &CodexResponsesRequest,
+        upstream_request: &mut CodexResponsesRequest,
         context: CodexRequestContext<'_>,
     ) -> CodexClientResult<CodexBackendStreamingResponse> {
         if let (Some(pool), Some(connection_id)) = (
@@ -99,19 +100,15 @@ impl CodexBackendClient {
             pool.release_downstream_connections(connection_id).await;
         }
         let profile = self.profile.snapshot();
-        let mut headers =
-            self.request_headers_for_http_response(&profile, upstream_request, context)?;
+        let mut headers = self.request_headers_for_http_response(
+            &profile,
+            upstream_request,
+            context.with_request(upstream_request),
+        )?;
         let endpoint = endpoint_url(&self.base_url, self.protocol.responses_path());
         if let Some(affinity) = &self.routing_affinity {
             affinity.apply(&endpoint, &mut headers);
         }
-        // Codex 上游只交付 SSE；即使下游请求 `stream: false`，也要上游流式执行，
-        // 再由 API 层收集 canonical events 并返回完整 JSON
-        // 不能把下游的传输偏好
-        // 直接透传给 Codex，否则上游会以 400 拒绝非流式请求
-        let mut upstream_body = upstream_request.body().clone();
-        upstream_body.insert("stream".to_owned(), serde_json::Value::Bool(true));
-        let mut upstream_body = serde_json::Value::Object(upstream_body);
         // Guardian 专用 HTTP 客户端使用默认 ResponsesOptions，普通 OAuth 及主审流使用 zstd
         let compress = self.protocol == OpenAiUpstreamProtocol::Codex
             && !upstream_request
@@ -120,39 +117,49 @@ impl CodexBackendClient {
         if compress {
             headers.insert(CONTENT_ENCODING, HeaderValue::from_static("zstd"));
         }
-        self.apply_response_context(
-            &profile,
-            upstream_request,
-            context,
-            &mut upstream_body,
-            &mut headers,
-        );
-        self.apply_privacy(&mut upstream_body, &mut headers)?;
-        if self.protocol == OpenAiUpstreamProtocol::Codex
-            && let Some(body) = upstream_body.as_object_mut()
-        {
-            crate::compat::normalize_codex_outbound_input(body, None);
-        }
-        let body =
-            serde_json::to_vec(&upstream_body).map_err(CodexClientError::RequestBodyEncode)?;
-        let trace = context
-            .trace
-            .cloned()
-            .unwrap_or_default()
-            .exchange("http_sse");
-        if let Some(body) = upstream_body.as_object() {
-            super::super::diagnostics::evidence::record_request(
-                &trace,
-                if self.outbound_middleware.is_some() {
-                    "provider.request.native"
-                } else {
-                    "provider.request.outbound"
-                },
-                body,
-                "http_sse",
-                Some(&headers),
+        // 在异步压缩与发送前归还借用字段，重试只读取原始请求
+        let (body, trace) = {
+            let mut projection = BodyProjection::new(upstream_request, self.privacy.is_some());
+            // 下游非流式响应由 API 层收集，Codex 上游始终要求 SSE
+            projection.body["stream"] = serde_json::Value::Bool(true);
+            self.apply_response_context(
+                &profile,
+                projection.original,
+                context,
+                &mut projection.body,
+                &mut headers,
             );
-        }
+            self.apply_privacy(&mut projection.body, &mut headers)?;
+            if self.protocol == OpenAiUpstreamProtocol::Codex
+                && let Some(body) = projection.body.as_object_mut()
+            {
+                crate::compat::normalize_codex_outbound_input(
+                    body,
+                    projection.original_items.as_mut(),
+                );
+            }
+            let encoded = serde_json::to_vec(&projection.body)
+                .map_err(CodexClientError::RequestBodyEncode)?;
+            let trace = context
+                .trace
+                .cloned()
+                .unwrap_or_default()
+                .exchange("http_sse");
+            if let Some(body) = projection.body.as_object() {
+                super::super::diagnostics::evidence::record_request(
+                    &trace,
+                    if self.outbound_middleware.is_some() {
+                        "provider.request.native"
+                    } else {
+                        "provider.request.outbound"
+                    },
+                    body,
+                    "http_sse",
+                    Some(&headers),
+                );
+            }
+            (encoded, trace)
+        };
         let body = if compress {
             compress_request_body(body)
                 .await
@@ -290,7 +297,7 @@ impl CodexBackendClient {
         let prepared = self
             .prepare_response_transport_with_pool_account(request, context, pool_account_id)
             .await?;
-        self.create_response_stream_with_prepared(request, context.with_request(request), prepared)
+        self.create_response_stream_with_prepared(request, context, prepared)
             .await
     }
 
@@ -321,11 +328,12 @@ impl CodexBackendClient {
         }
 
         let initial_start_ms = now_unix_timestamp_millis().to_string();
-        let mut projection =
-            super::projection::WebSocketProjection::new(request, self.privacy.is_some());
+        let WebSocketProjection {
+            projection,
+            frame: websocket_request,
+        } = &mut WebSocketProjection::new(request, self.privacy.is_some());
         let request = &*projection.original;
         let context = context.with_request(request);
-        let websocket_request = &mut projection.frame;
         project_websocket_request(websocket_request, &initial_start_ms);
         let profile = self.profile.snapshot();
         let mut headers =
@@ -580,7 +588,7 @@ impl CodexBackendClient {
                 }
                 record_body("provider.request.outbound", websocket_request);
                 match websocket_response_create_payload_text(websocket_request) {
-                    Ok(payload) => payload,
+                    Ok(payload) => payload.into(),
                     Err(error) => {
                         prepared.discard().await;
                         return Err(CodexClientError::WebSocketEncode(error));
@@ -658,7 +666,7 @@ impl CodexBackendClient {
 
     async fn http_stream_with_metrics(
         &self,
-        request: &CodexResponsesRequest,
+        request: &mut CodexResponsesRequest,
         context: CodexRequestContext<'_>,
         metrics: CodexTransportMetrics,
     ) -> CodexClientResult<CodexBackendStreamingResponse> {
@@ -672,7 +680,7 @@ impl CodexBackendClient {
     #[doc(hidden)]
     pub(crate) async fn create_response_stream_with_prepared(
         &self,
-        request: &CodexResponsesRequest,
+        request: &mut CodexResponsesRequest,
         context: CodexRequestContext<'_>,
         prepared: PreparedResponseTransport,
     ) -> CodexClientResult<CodexBackendStreamingResponse> {
@@ -709,8 +717,9 @@ impl CodexBackendClient {
                     };
                     (control, policy)
                 });
+                let payload_bytes = websocket_request.payload_text().len();
                 let exchange = execute_prepared_response_create_request_stream(
-                    &websocket_request,
+                    websocket_request,
                     request.generate(),
                     prepared,
                     control,
@@ -731,7 +740,7 @@ impl CodexBackendClient {
                         context.trace.cloned().unwrap_or_default().record(
                             "transport.fallback", serde_json::json!({
                                 "to": "http_sse", "reason": "websocket_message_too_large", "closeCode": 1009,
-                                "requirement": requirement.as_str(), "payloadBytes": websocket_request.payload_text().len(),
+                                "requirement": requirement.as_str(), "payloadBytes": payload_bytes,
                             }),
                         );
                         let mut metrics = metrics;
