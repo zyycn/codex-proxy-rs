@@ -2,9 +2,7 @@
 
 use crate::data_plane::body::decompress_request_body;
 use crate::data_plane::codex::CodexRequestHeaders;
-use crate::data_plane::headers::{
-    conversation_id_header, header_string, passthrough_headers, session_id_header,
-};
+use crate::data_plane::headers::{header_string, passthrough_headers};
 
 use axum::http::HeaderMap;
 use bytes::Bytes;
@@ -49,8 +47,10 @@ impl OpenAiRequestHeaders {
         Self {
             codex: CodexRequestHeaders::from_headers(headers),
             downstream_websocket_connection_id: None,
-            conversation_id: conversation_id_header(headers),
-            session_id: session_id_header(headers),
+            conversation_id: header_string(headers, "conversation-id")
+                .or_else(|| header_string(headers, "conversation_id")),
+            session_id: header_string(headers, "session-id")
+                .or_else(|| header_string(headers, "session_id")),
             thread_id: header_string(headers, "thread-id"),
             client_request_id: header_string(headers, "x-client-request-id"),
             passthrough_headers: passthrough_headers(headers),

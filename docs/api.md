@@ -3005,11 +3005,14 @@ OpenAI 在上述模式下还保留以下协议规则，包括带明确 Claude Co
 插件显式选号及原生续写的状态归属约束在三种模式下仍然生效。
 [视频文件](#视频直传与读取)和 [Live 通话](#codex-live-语音通话)创建后固定在原 OAuth 账号，即使会话后来换号，已有文件和通话也不会迁移。Redis 读取失败时拒绝请求，避免将资源交给其他账号。
 
-Chat Completions 使用原生 OpenAI Provider 时，选号会读取 `x-codex-turn-metadata` 中的会话与线程身份，也支持显式会话头 `session-id` 或 `session_id`。严格模式下，根请求可在绑定账号受模型限制时迁移，后代线程跟随根请求的账号。
-Chat Completions 和 Responses 通过原生 OpenAI Provider 选号时，缺少显式会话 ID 的请求会在同一 Client Key 下匹配账号亲和。
-网关先匹配客户端传入的 `prompt_cache_key`，否则按上游模型、开头的指令和首条用户消息的文本匹配。
-后续消息及工具列表不参与匹配。优先模式允许临时分流；严格模式沿用根请求的等待与迁移规则，启用账号排队时等待繁忙的绑定账号，关闭排队或账号失效时允许重新选号并迁移绑定。
-宽松模式、没有缓存键又缺少对话开头文本的请求，仍按普通调度选号。内容亲和只用于选号，不建立会话身份或续接归属
+Chat Completions 和 Responses 通过原生 OpenAI Provider 选号时，优先使用已有的 Codex 会话身份。Chat Completions 支持 `x-codex-turn-metadata` 中的会话与线程身份，以及 `session-id` 或 `session_id` 请求头。严格模式下，根请求可在绑定账号受模型限制时迁移，后代线程跟随根请求的账号
+
+普通生成请求缺少有效 Codex 会话身份时，`preferred` 和 `strict` 模式按顺序使用第一个有效的选号提示
+
+1. Chat Completions 和 Responses 先读取 `X-Session-ID`，再读取 `X-Conversation-ID`，跳过空值和纯空白值。同一 Client Key 下，两个接口按相同的头名和值共享绑定。头名不同则分别绑定
+2. 仅 Responses 继续匹配客户端显式提供的 `prompt_cache_key`，缺少缓存键时按上游模型、开头的指令和首条用户消息的文本匹配。后续消息和工具列表不参与匹配
+
+这些提示只用于选号，沿用当前模式的等待、分流和迁移规则。两个扩展头按业务头透传，网关不会用它们生成 `session-id`、`prompt_cache_key` 或原生续接身份。没有可用提示或使用 `relaxed` 模式时按普通调度选号
 
 `sessionAffinityTtlHours` 是账号绑定及其会话关联的滑动保留时长，单位小时，默认 24，取值 1～720。
 各类请求统一在发送前成功准入时按请求冻结值续期。

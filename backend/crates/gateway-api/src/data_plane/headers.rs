@@ -107,28 +107,14 @@ pub(crate) fn header_string(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
-fn non_empty_header_string(headers: &HeaderMap, name: &str) -> Option<String> {
-    header_string(headers, name).filter(|value| !value.trim().is_empty())
-}
-
-pub(crate) fn conversation_id_header(headers: &HeaderMap) -> Option<String> {
-    non_empty_header_string(headers, "conversation-id")
-        .or_else(|| non_empty_header_string(headers, "conversation_id"))
-        .or_else(|| non_empty_header_string(headers, "x-conversation-id"))
-}
-
-pub(crate) fn session_id_header(headers: &HeaderMap) -> Option<String> {
-    non_empty_header_string(headers, "session-id")
-        .or_else(|| non_empty_header_string(headers, "session_id"))
-        .or_else(|| non_empty_header_string(headers, "x-session-id"))
-        .or_else(|| non_empty_header_string(headers, "x-conversation-id"))
-}
-
 /// 共享会话头与不透明业务头，不继承 Responses 的续接和连接状态
 pub(crate) fn session_context(headers: &HeaderMap) -> Map<String, Value> {
     let mut context = Map::new();
     for (key, value) in [
-        ("session_id", session_id_header(headers)),
+        (
+            "session_id",
+            header_string(headers, "session-id").or_else(|| header_string(headers, "session_id")),
+        ),
         ("thread_id", header_string(headers, "thread-id")),
         (
             "turn_metadata",

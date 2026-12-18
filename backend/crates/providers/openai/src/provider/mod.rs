@@ -796,7 +796,7 @@ impl Provider for CodexProvider {
         {
             return Err(continuation_replay_required_error("scope_unavailable"));
         }
-        // 跨协议转换必须在选号后执行；选号前只按各自协议读取明确会话身份
+        // 跨协议转换必须在选号后执行，选号前只读取入站协议的会话身份和选号提示
         let upstream = (generate.protocol_payload().protocol() == OPENAI_PROTOCOL)
             .then(|| encode_generate_payload(generate, upstream_model.as_str(), || false))
             .transpose()
@@ -820,15 +820,16 @@ impl Provider for CodexProvider {
         if let Some(prepared) = preselection.as_ref() {
             prepared.checked_native_continuation_scope(&context, direct_model)?;
         }
+        let allow_preference = context.account_selection_policy().account_affinity()
+            != AccountAffinity::Relaxed
+            && context.continuation_attempt() == ContinuationAttempt::None
+            && !guardian;
         let cache_preference = preselection
             .as_ref()
             .filter(|prepared| {
-                prepared.session_affinity.is_none()
+                allow_preference
+                    && prepared.session_affinity.is_none()
                     && prepared.previous_session.is_none()
-                    && context.account_selection_policy().account_affinity()
-                        != AccountAffinity::Relaxed
-                    && context.continuation_attempt() == ContinuationAttempt::None
-                    && !guardian
             })
             .and_then(|prepared| {
                 derive_cache_preference(&prepared.upstream, context.client_api_key_ref())
@@ -862,15 +863,13 @@ impl Provider for CodexProvider {
             ));
         }
         let payload = generate.protocol_payload();
-        // Chat 转换保留入站会话头，正文中的 Responses 专用字段不会进入转换结果
         let protocol_affinity = if !adapted
             && payload.protocol() == gateway_protocol::chat_completions::CHAT_PROTOCOL
         {
-            crate::credential::session_affinity_with_headers(
-                &Map::new(),
+            crate::credential::derive_chat_session_affinity(
                 payload.context(),
-                &[],
                 context.client_api_key_ref(),
+                allow_preference,
             )
         } else {
             crate::credential::derive_messages_session_affinity(

@@ -556,30 +556,3 @@ async fn early_middleware_failure_is_recorded_at_ingress_without_a_reserved_mode
         Some("ingress-short-circuit")
     );
 }
-
-#[tokio::test]
-async fn chat_request_extracts_x_conversation_id_and_x_session_id_as_session_fallback() {
-    let fixture = Fixture::new(Session::new(vec![created(), completed("ok")])).await;
-    let mut req = request(chat_request(false));
-    req.headers_mut()
-        .insert("x-conversation-id", "chat-conv-1".parse().unwrap());
-    let response = fixture.router.clone().oneshot(req).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        fixture.captured().context.get("session_id"),
-        Some(&json!("chat-conv-1"))
-    );
-
-    let fixture = Fixture::new(Session::new(vec![created(), completed("ok")])).await;
-    let mut req = request(chat_request(false));
-    req.headers_mut()
-        .insert("x-session-id", "chat-x-session".parse().unwrap());
-    req.headers_mut()
-        .insert("x-conversation-id", "chat-conv-ignored".parse().unwrap());
-    let response = fixture.router.clone().oneshot(req).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        fixture.captured().context.get("session_id"),
-        Some(&json!("chat-x-session"))
-    );
-}
