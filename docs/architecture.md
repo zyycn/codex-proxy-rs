@@ -252,7 +252,7 @@ Provider 执行按 continuation、stream、failure、observation 和 worker 等�
 | `api/modules/` | 页面 HTTP 合同，模块名对应 `views/` 一级目录；复杂模块在同名目录内按功能拆分，业务类型由所属模块定义 |
 | `api/types/` | 跨业务模块共享的接口类型，如时间展示与请求位置；不依赖请求实现或业务模块 |
 | `api/request/` | 请求入口与插件链；负责会话恢复、重试、错误提示、错误归一化和原始／流式响应处理，页面不重复解释响应信封 |
-| `providers/` | 内置 Provider 的标识与图标，以及 `providers/<id>/` 内各 Provider 专属的账号导入格式与身份编辑器；跨 Provider 的编辑协调归共享组件 |
+| `providers/` | 注册内置 Provider 的标识、图标与账号能力。`providers/<id>/` 负责平台专属的账号导入格式、身份编辑器和连接测试上游错误解释。共享组件负责跨平台编辑协调和通用错误提示 |
 | `stores/modules/`、`router/`、`plugins/` | 应用级登录与界面状态、路由和初始化；服务端数据的权威仍在后端 |
 | `views/<页面>/index.vue`、`views/<页面>/components/` | 页面入口与页面内组件；多文件组件通过自己的 `index.vue` 提供界面，私有实现放在组件目录内 |
 | `views/<页面>/composables/`、`views/<页面>/utils/` | 页面查询、协调及多个组件共享的流程；页面内共享的纯函数 |

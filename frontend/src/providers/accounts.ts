@@ -4,6 +4,7 @@ import type { AccountConnectionUpdate } from '@/api'
 import ApiKeyConnectionEditor from '@/components/api-key-account/ApiKeyConnectionEditor.vue'
 import ApiKeyImportForm from '@/components/api-key-account/ApiKeyImportForm.vue'
 import { t } from '@/i18n'
+import { upstreamTestFailure } from './antigravity/accounts'
 import { formatAuthenticationLabel, isBuiltinProvider } from './catalog'
 import { splitDocument, tokenDocuments } from './openai/accounts/import'
 import OpenAiAccountConnectionEditor from './openai/accounts/OpenAiAccountConnectionEditor.vue'
@@ -21,6 +22,7 @@ export interface AccountConnectionForm {
 interface ProviderAccounts {
   modes: readonly AccountImportMode[]
   imageModelPresets?: readonly string[]
+  upstreamTestFailure?: (status?: number | null, providerErrorCode?: string | null) => string | undefined
   callback: () => { callbackLabel: string, callbackPlaceholder: string, description: string }
   apiKeyImportForm?: Component
   apiKeyFormProps?: { baseUrlPlaceholder: string }
@@ -79,6 +81,7 @@ const providers: Record<BuiltinProvider, ProviderAccounts> = {
   },
   antigravity: {
     modes: ['oauth', 'api_key', 'json'],
+    upstreamTestFailure,
     apiKeyImportForm: ApiKeyImportForm,
     apiKeyFormProps: { baseUrlPlaceholder: 'https://relay.example/antigravity/v1beta' },
     connectionEditor: {

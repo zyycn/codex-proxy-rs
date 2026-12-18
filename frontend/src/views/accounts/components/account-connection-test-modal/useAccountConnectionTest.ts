@@ -10,6 +10,7 @@ import { API_BASE_URL } from '@/api/constants'
 import { useRequestState } from '@/composables/useRequestState'
 import { t } from '@/i18n'
 import { notification as ZNotification } from '@/plugins/notification'
+import { providerAccounts } from '@/providers/accounts'
 import { errorMessage } from '@/utils/operation'
 
 type ConnectionTestStatus = 'idle' | 'running' | 'success' | 'error'
@@ -118,14 +119,10 @@ function parseConnectionTestEvent(raw: string): ConnectionTestEvent | null {
 }
 
 function connectionTestFailureText(event: ConnectionTestFailureEvent, provider?: string) {
-  if (provider === 'antigravity' && event.source === 'upstream') {
-    if (event.upstreamStatus === 401)
-      return t('accounts.connectionTest.errors.googleCredentials')
-    if (event.upstreamStatus === 403) {
-      return event.providerErrorCode === 'VALIDATION_REQUIRED'
-        ? t('accounts.connectionTest.errors.googleVerification')
-        : t('accounts.connectionTest.errors.googleAccessDenied')
-    }
+  if (event.source === 'upstream') {
+    const message = providerAccounts(provider)?.upstreamTestFailure?.(event.upstreamStatus, event.providerErrorCode)
+    if (message)
+      return message
   }
   if (event.source === 'provider' && event.sendState === 'not_sent') {
     switch (event.proxyHint) {
