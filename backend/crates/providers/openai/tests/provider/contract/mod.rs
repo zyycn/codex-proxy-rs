@@ -7371,7 +7371,11 @@ async fn missing_affinity_continuation_should_require_client_replay_without_an_u
 #[tokio::test]
 async fn missing_affinity_full_request_should_preserve_client_turn_state() {
     let trace = gateway_core::diagnostics::TraceContext::new("req_unknown_turn_state");
-    let input = json!((0..520).map(|index| json!({"role":"user", "content":format!("{index}:{}", "private-transcript".repeat(60))})).collect::<Vec<_>>());
+    let mut input = json!((0..520).map(|index| json!({"role":"user", "content":format!("{index}:{}", "private-transcript".repeat(60))})).collect::<Vec<_>>());
+    // 两项分别落在单项采样和分块采样范围外
+    for index in [65, 518] {
+        input[index] = json!({"type":"reasoning","summary":[],"encrypted_content":format!("private-cipher-{index}")});
+    }
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_unknown_turn_state").await;
     let server = MockServer::start().await;
@@ -7446,6 +7450,8 @@ async fn missing_affinity_full_request_should_preserve_client_turn_state() {
     assert_eq!(before["input"], outbound["input"]);
     assert_eq!(before["input"]["omittedItems"], 8);
     assert_eq!(outbound["input"]["itemKinds"][0], "message");
+    assert_eq!(outbound["input"]["reasoningItems"], 2);
+    assert_eq!(outbound["input"]["firstReasoningIndex"], 65);
     for field in ["instructions", "tools"] {
         assert_eq!(before["fields"][field], outbound["fields"][field]);
     }
@@ -7455,6 +7461,7 @@ async fn missing_affinity_full_request_should_preserve_client_turn_state() {
     assert_eq!(scope["before"]["turnState"], scope["after"]["turnState"]);
     for private in [
         "private-transcript",
+        "private-cipher",
         "private-instructions",
         "private_tool",
         "unowned-turn-state",

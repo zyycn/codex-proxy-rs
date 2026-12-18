@@ -3861,10 +3861,21 @@ OpenAI Responses 的 `provider.request.input` 与 `provider.request.outbound` �
 出站关联头仅保存指纹，`provider.request.account_scope` 保存账号归属依据及状态处理前后的指纹。
 这些观测不重组转发正文，准备发送不等同于确认发送，指纹也不证明上游缓存仍存在
 
+各阶段的 `input.reasoningItems` 统计当前整个输入数组中 `type=reasoning` 的项数，
+`input.firstReasoningIndex` 是首个推理项从 0 开始的下标，无匹配时为 `null`。输入缺失或不是数组时两者均为 `null`。
+核对原生出站时看 `provider.request.outbound`。使用 `previous_response_id` 续接时，计数为 0 只说明本次增量没有推理项，
+无法据此判断完整历史。出站插件接管时，`provider.request.native` 只反映插件改写前的正文
+
 `provider.response.usage` 从已解析的上游终态单独提取已知数值字段，区分缺失、无效和明确的零，
 同时保存共享 parser 的解析结果；`request.usage` 保存最终提交持久化前的网关归集值。
 `provider.response.parse_gap` 标记 JSON 或 canonical 投影失败，原始 wire 继续透传。
 上述关键事实随请求终态保存；未采集的事实无法由导出补回
+
+`provider.response.usage` 的 `inputTransformations.state` 描述上游终态的 `response.input_transformations`。
+`missing` 表示未提供，`invalid` 表示值不是数组（含 `null`），`empty` 和 `non_empty` 分别表示空数组和非空数组。
+仅数组提供 `reasoningRemoved` 和 `byReason`，分别统计 `type=reasoning` 且 `action=removed` 的总数和各原因次数。
+原因只保留 `organization_mismatch`、`end_user_mismatch`、`model_mismatch`、`prefix_mismatch` 和 `turn_boundary`，
+其余及缺失原因归入 `other`。非空数组也可能没有推理项移除记录。移除报告本身无法确定缓存未命中的原因
 
 #### 脱敏与导出限制
 

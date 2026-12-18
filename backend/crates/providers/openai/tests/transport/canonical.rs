@@ -66,6 +66,84 @@ fn diagnostic_usage_survives_large_terminal_events_without_changing_wire() {
 }
 
 #[test]
+fn terminal_diagnostics_count_only_reported_reasoning_removals_without_exposing_items() {
+    let mixed = json!([
+        {"type":"reasoning","action":"removed","reason":"organization_mismatch","id":"private-id"},
+        {"type":"reasoning","action":"removed","reason":"organization_mismatch"},
+        {"type":"reasoning","action":"removed","reason":"end_user_mismatch"},
+        {"type":"reasoning","action":"removed","reason":"model_mismatch"},
+        {"type":"reasoning","action":"removed","reason":"prefix_mismatch"},
+        {"type":"reasoning","action":"removed","reason":"turn_boundary"},
+        {"type":"reasoning","action":"removed","reason":"private-unknown-reason"},
+        {"type":"reasoning","action":"removed"},
+        {"type":"reasoning","action":"removed","reason":{"detail":"private-detail"}},
+        {"type":"message","action":"removed","reason":"model_mismatch"},
+        {"type":"reasoning","action":"retained","reason":"prefix_mismatch"},
+        null
+    ]);
+    for (transformations, expected) in [
+        (None, json!({"state":"missing"})),
+        (Some(json!(null)), json!({"state":"invalid"})),
+        (Some(json!("private-invalid")), json!({"state":"invalid"})),
+        (
+            Some(json!([])),
+            json!({"state":"empty","reasoningRemoved":0,"byReason":{}}),
+        ),
+        (
+            Some(json!([{"type":"message","action":"removed"}])),
+            json!({"state":"non_empty","reasoningRemoved":0,"byReason":{}}),
+        ),
+        (
+            Some(mixed),
+            json!({"state":"non_empty","reasoningRemoved":9,"byReason":{
+                "organization_mismatch":2, "end_user_mismatch":1, "model_mismatch":1,
+                "prefix_mismatch":1, "turn_boundary":1, "other":3
+            }}),
+        ),
+    ] {
+        let mut event = json!({"type":"response.completed","response":{
+            "id":"resp_replay","model":"gpt-5.4","status":"completed","output":[]
+        }});
+        if let Some(value) = transformations {
+            event["response"]["input_transformations"] = value;
+        }
+        for websocket in [false, true] {
+            let trace = gateway_core::diagnostics::TraceContext::new("req_replay");
+            let mut decoder = CodexCanonicalDecoder::new("gpt-5.4")
+                .with_trace(trace.clone())
+                .with_raw_sse_passthrough();
+            let raw = if websocket {
+                event.to_string()
+            } else {
+                format!("data: {event}\n\n")
+            };
+            let events = if websocket {
+                decoder.push_websocket(&raw)
+            } else {
+                decoder.push(raw.as_bytes())
+            }
+            .expect("optional diagnostics must not reject a response");
+            let wire = events.iter().find_map(ProviderEvent::wire_event).unwrap();
+            let delivered = if websocket {
+                wire.raw_websocket_message().map(str::as_bytes)
+            } else {
+                wire.raw_sse_frame().map(AsRef::as_ref)
+            };
+            assert_eq!(delivered, Some(raw.as_bytes()));
+            let snapshot = trace.snapshot().unwrap();
+            let usage = &snapshot["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|event| event["stage"] == "provider.response.usage")
+                .unwrap()["data"];
+            assert_eq!(usage["inputTransformations"], expected);
+            assert!(!snapshot.to_string().contains("private-"));
+        }
+    }
+}
+
+#[test]
 fn diagnostic_parse_failure_keeps_raw_passthrough_without_persisting_plaintext() {
     let trace = gateway_core::diagnostics::TraceContext::new("req_parse_evidence");
     let mut decoder = CodexCanonicalDecoder::new("model")

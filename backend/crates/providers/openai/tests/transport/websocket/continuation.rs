@@ -128,10 +128,11 @@ async fn http_history_follows_completed_output_on_its_own_connection() {
         request.client_api_key_id = Some(if turn < 5 { "key-a" } else { "key-b" }.into());
         request.local_conversation_id = Some(if turn < 6 { "session" } else { "other" }.into());
         let original = serde_json::to_vec(request.body()).unwrap();
+        let trace = gateway_core::diagnostics::TraceContext::new("req");
         let response = backend
             .create_response_stream_with_pool_account(
                 &mut request,
-                request_context("req", Some("acct")),
+                request_context("req", Some("acct")).with_trace(&trace),
                 None,
             )
             .await
@@ -142,6 +143,13 @@ async fn http_history_follows_completed_output_on_its_own_connection() {
             .await
             .unwrap();
         let sent = seen.recv().await.unwrap();
+        let snapshot = trace.snapshot().unwrap();
+        let outbound = &snapshot["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|event| event["stage"] == "provider.request.outbound")
+            .unwrap()["data"];
         if matches!(turn, 1 | 2 | 4 | 8 | 9 | 10 | 12 | 15) {
             assert_eq!(sent["previous_response_id"], format!("resp_{}", turn - 1));
             let delta = if turn == 12 {
@@ -150,9 +158,19 @@ async fn http_history_follows_completed_output_on_its_own_connection() {
                 json!([history.last().unwrap()])
             };
             assert_eq!(sent["input"], delta, "turn {turn}");
+            assert!(outbound["fields"]["previous_response_id"].is_object());
+            assert_eq!(outbound["input"]["reasoningItems"], 0);
+            assert_eq!(
+                outbound["input"].get("firstReasoningIndex"),
+                Some(&Value::Null)
+            );
         } else {
             assert!(sent.get("previous_response_id").is_none(), "turn {turn}");
             assert_eq!(sent["input"], json!(history));
+            if turn > 0 {
+                assert_eq!(outbound["input"]["reasoningItems"], 1);
+                assert_eq!(outbound["input"]["firstReasoningIndex"], 1);
+            }
         }
     }
     server.await.unwrap();
