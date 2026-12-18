@@ -190,7 +190,7 @@ impl CodexBackendClient {
                 .and_then(|value| value.to_str().ok())
                 .is_some_and(gateway_protocol::http::is_event_stream)
         {
-            EndpointBody::Sse(super::stream::http_sse_stream(response, trace))
+            EndpointBody::Sse(super::stream::http_sse_stream(response, trace, None))
         } else {
             let bytes = response.bytes().await.map_err(CodexClientError::HttpJson)?;
             trace.capture("upstream.response.body", &bytes);

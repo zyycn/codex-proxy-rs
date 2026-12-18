@@ -5,7 +5,10 @@ use gateway_core::engine::response_control::InFlightInterruptPolicy;
 
 use std::{
     io::Write,
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -17,7 +20,7 @@ use gateway_protocol::openai::{
 };
 use reqwest::{
     Response as ReqwestResponse,
-    header::{CONTENT_ENCODING, CONTENT_TYPE, HeaderMap, HeaderValue},
+    header::{CONTENT_ENCODING, CONTENT_TYPE, HeaderMap, HeaderValue, TRANSFER_ENCODING},
 };
 use tokio_tungstenite::tungstenite::handshake::client::generate_key;
 
@@ -246,12 +249,18 @@ impl CodexBackendClient {
         }
 
         let rate_limit_updates = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let final_chunk = response
+            .headers()
+            .get(TRANSFER_ENCODING)
+            .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"chunked"))
+            .then(HttpFinalChunk::default);
         Ok(CodexBackendStreamingResponse {
             routing_affinity: None,
             body: observe_http_sse_rate_limits(
-                http_sse_stream(response, trace),
+                http_sse_stream(response, trace, final_chunk.clone()),
                 Arc::clone(&rate_limit_updates),
             ),
+            final_chunk,
             transport: CodexBackendTransport::HttpSse,
             websocket_connection_id: None,
             turn_state,
@@ -750,6 +759,7 @@ impl CodexBackendClient {
                     }));
                 }
                 Ok(CodexBackendStreamingResponse {
+                    final_chunk: None,
                     routing_affinity: (self.protocol == OpenAiUpstreamProtocol::Codex)
                         .then_some(exchange.routing_affinity)
                         .flatten(),
@@ -915,30 +925,70 @@ fn websocket_connection_profile(
     profile
 }
 
+/// 收到成功终态后才允许补读，取消和失败仍直接丢弃响应体
+#[derive(Clone, Default)]
+pub(crate) struct HttpFinalChunk(Arc<AtomicBool>);
+
+impl HttpFinalChunk {
+    // 完成事件可能早于 HTTP 结束块，交付事件前就要交还响应体，以免依赖下游继续轮询
+    pub(crate) fn finish(&self, body: &mut CodexBackendSseStream) {
+        self.0.store(true, Ordering::Relaxed);
+        *body = Box::pin(futures::stream::empty());
+    }
+}
+
+struct HttpSseBody {
+    stream: CodexBackendSseStream,
+    final_chunk: Option<HttpFinalChunk>,
+}
+
+impl Drop for HttpSseBody {
+    fn drop(&mut self) {
+        if !self
+            .final_chunk
+            .as_ref()
+            .is_some_and(|signal| signal.0.load(Ordering::Relaxed))
+        {
+            return;
+        }
+        // 只补读原始响应体，不把迟到的数据送入事件解析、额度更新和诊断采集
+        let mut stream = std::mem::replace(&mut self.stream, Box::pin(futures::stream::empty()));
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(100);
+        tokio::spawn(async move {
+            let _ = tokio::time::timeout_at(deadline, async {
+                // Codex 允许结束块前再出现一个 [DONE]，分片共享同一份字节预算
+                let mut remaining = b"data: [DONE]\r\n\r\n".len();
+                while let Some(Ok(bytes)) = stream.next().await {
+                    if bytes.is_empty() || bytes.len() > remaining {
+                        break;
+                    }
+                    remaining -= bytes.len();
+                }
+            })
+            .await;
+        });
+    }
+}
+
 pub(super) fn http_sse_stream(
     response: ReqwestResponse,
     trace: TraceContext,
+    final_chunk: Option<HttpFinalChunk>,
 ) -> CodexBackendSseStream {
-    let stream: CodexBackendSseStream =
-        Box::pin(response.bytes_stream().map_err(CodexClientError::Http));
-    let stream: CodexBackendSseStream =
-        Box::pin(futures::stream::unfold(Some(stream), |stream| async move {
-            let mut stream = stream?;
-            match tokio::time::timeout(UPSTREAM_STREAM_IDLE_TIMEOUT, stream.next()).await {
-                Ok(Some(chunk)) => Some((chunk, Some(stream))),
-                Ok(None) => None,
-                Err(_) => Some((
-                    Err(CodexClientError::StreamIdleTimeout {
-                        timeout: UPSTREAM_STREAM_IDLE_TIMEOUT,
-                    }),
-                    None,
-                )),
-            }
-        }));
     Box::pin(async_stream::stream! {
-        let mut stream = stream;
+        let mut body = HttpSseBody {
+            stream: Box::pin(response.bytes_stream().map_err(CodexClientError::Http)),
+            final_chunk,
+        };
         let mut capture = StreamCapture::new(trace.clone());
-        while let Some(chunk) = stream.next().await {
+        loop {
+            let chunk = match tokio::time::timeout(UPSTREAM_STREAM_IDLE_TIMEOUT, body.stream.next()).await {
+                Ok(Some(chunk)) => chunk,
+                Ok(None) => break,
+                Err(_) => Err(CodexClientError::StreamIdleTimeout {
+                    timeout: UPSTREAM_STREAM_IDLE_TIMEOUT,
+                }),
+            };
             match &chunk {
                 Ok(bytes) => capture.push(bytes),
                 Err(error) => trace.record("upstream.read.failed", diagnostic_json(&serde_json::json!({"error": error.to_string()}))),

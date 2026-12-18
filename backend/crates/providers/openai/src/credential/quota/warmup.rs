@@ -102,6 +102,11 @@ async fn consume_warmup_sse(
         }
         let events = decoder.push(&chunk).map_err(|_| "invalid_sse")?;
         observe_warmup_events(events, &mut terminal);
+        if terminal == WarmupTerminal::Completed
+            && let Some(final_chunk) = &response.final_chunk
+        {
+            final_chunk.finish(&mut response.body);
+        }
         if terminal != WarmupTerminal::Missing {
             break;
         }

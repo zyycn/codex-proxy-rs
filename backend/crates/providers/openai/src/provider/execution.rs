@@ -1818,6 +1818,11 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
                 .any(|event| matches!(event, GatewayEvent::Completed(_)));
             let terminal_changed = completed
                 && observation_state.mark_completed(terminal_response_is_incomplete(&events));
+            if completed && terminal_failure.is_none()
+                && let Some(final_chunk) = &response.final_chunk
+            {
+                final_chunk.finish(&mut body);
+            }
             if response_transport == CodexBackendTransport::WebSocket
                 && completed && terminal_failure.is_none()
                 && let Some(key) = session_transport_key.as_ref()

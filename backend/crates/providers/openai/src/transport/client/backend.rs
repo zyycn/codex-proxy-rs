@@ -644,6 +644,7 @@ pub type CodexResponseMetadataUpdates = CodexWebSocketResponseMetadataUpdates;
 /// Codex Responses 上游流式响应
 pub struct CodexBackendStreamingResponse {
     pub(crate) routing_affinity: Option<super::super::routing_affinity::ChatGptRoutingAffinity>,
+    pub(crate) final_chunk: Option<super::stream::HttpFinalChunk>,
     /// HTTP 为 SSE 字节块，WebSocket 为完整 UTF-8 文本消息
     pub body: CodexBackendSseStream,
     /// 实际使用的上游传输
