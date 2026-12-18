@@ -9515,7 +9515,7 @@ async fn capacity_http_and_websocket_opening_rejections_use_bounded_business_ret
                     max_delay,
                     jitter,
                     policy: gateway_core::error::TransientRetryPolicy::RetryThenRotateAccount,
-                    on_limit: gateway_core::error::RetryAfterLimitPolicy::UseConfiguredBackoff,
+                    on_limit: gateway_core::error::RetryAfterLimitPolicy::UseOverloadAction,
                 }) if initial_delay == Duration::from_millis(500)
                     && max_delay == Duration::from_secs(8)
                     && jitter.is_zero())

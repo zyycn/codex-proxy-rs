@@ -9,6 +9,7 @@ use gateway_core::{
     account::ProviderAccountId,
     engine::{AttemptTransport, ClientReplayTrigger, ContinuationAttempt},
     error::{self, ProviderError, ProviderErrorKind, RetryAfterLimitPolicy, TransientRetryPolicy},
+    settings::OverloadWaitAction,
     upstream::UpstreamSendState,
 };
 use implementation::{
@@ -39,6 +40,7 @@ fn budget() -> RetryBudget {
         transient_retries: 0,
         client_retry_failed: false,
         max_retry_after: Duration::from_secs(5),
+        overload_wait_action: OverloadWaitAction::SwitchAccount,
         configured_backoff: None,
         connection_exhausted: false,
         remaining_openings: 2,
@@ -168,9 +170,10 @@ fn retry_after_limit_and_account_budget_apply_to_different_actions() {
 }
 
 #[test]
-fn manual_delays_require_explicit_provider_opt_in_independent_of_error_kind() {
+fn overload_actions_require_explicit_provider_opt_in_independent_of_error_kind() {
     let mut failure = failure(UpstreamSendState::Sent);
     let mut budget = budget();
+    budget.overload_wait_action = OverloadWaitAction::RetrySameAccount;
     budget.configured_backoff = Some(Duration::from_secs(2));
     let rejection = |kind, policy, on_limit| {
         ProviderError::new(kind, UpstreamSendState::Sent)
@@ -187,7 +190,7 @@ fn manual_delays_require_explicit_provider_opt_in_independent_of_error_kind() {
         rejection(
             ProviderErrorKind::UpstreamCapacityUnavailable,
             TransientRetryPolicy::RetryThenRotateAccount,
-            RetryAfterLimitPolicy::UseConfiguredBackoff,
+            RetryAfterLimitPolicy::UseOverloadAction,
         )
     };
     let overload = || capacity().with_retry_after(Duration::from_secs(350));
@@ -224,10 +227,36 @@ fn manual_delays_require_explicit_provider_opt_in_independent_of_error_kind() {
         failure.plan(&no_opt_in, &budget).action(),
         Some(StreamRetry::ExcludeAccount)
     );
+    budget.overload_wait_action = OverloadWaitAction::ReturnError;
+    assert_eq!(failure.plan(&overload(), &budget).action(), None);
+    assert_eq!(
+        failure
+            .plan(&overload().with_same_account_retry_blocked(), &budget)
+            .action(),
+        None
+    );
+    assert_eq!(
+        failure.plan(&no_opt_in, &budget).action(),
+        Some(StreamRetry::ExcludeAccount)
+    );
+    assert_eq!(
+        failure.plan(&capacity(), &budget).action(),
+        Some(StreamRetry::Transient(Duration::from_millis(500)))
+    );
+    assert_eq!(
+        failure
+            .plan(
+                &capacity().with_retry_after(budget.max_retry_after),
+                &budget
+            )
+            .action(),
+        Some(StreamRetry::Transient(budget.max_retry_after))
+    );
+    budget.overload_wait_action = OverloadWaitAction::RetrySameAccount;
     let opted_in = rejection(
         ProviderErrorKind::Unavailable,
         TransientRetryPolicy::RetryThenReturnError,
-        RetryAfterLimitPolicy::UseConfiguredBackoff,
+        RetryAfterLimitPolicy::UseOverloadAction,
     )
     .with_retry_after(Duration::from_secs(350));
     assert_eq!(

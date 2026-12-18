@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use super::{
-    AttemptTransport, ClientReplayTrigger, ContinuationAttempt, ProviderAccountId,
-    UpstreamSendState,
+    AttemptTransport, ClientReplayTrigger, ContinuationAttempt, OverloadWaitAction,
+    ProviderAccountId, UpstreamSendState,
     error::{
         ContinuationRecoveryDisposition, PreDeliveryRetry, ProviderError, ProviderErrorKind,
         RetryAfterLimitPolicy, TransientRetryPolicy,
@@ -134,6 +134,7 @@ pub(super) struct RetryBudget {
     pub(super) transient_retries: u32,
     pub(super) client_retry_failed: bool,
     pub(super) max_retry_after: Duration,
+    pub(super) overload_wait_action: OverloadWaitAction,
     pub(super) configured_backoff: Option<Duration>,
     pub(super) connection_exhausted: bool,
     pub(super) remaining_openings: u32,
@@ -214,11 +215,7 @@ pub(super) fn retry_after_limit_policy(
         return None;
     }
     Some(match error.pre_delivery_retry() {
-        Some(PreDeliveryRetry::SameAccountTransientRetry { on_limit, .. })
-            if !error.retry_is_prohibited() && !error.same_account_retry_blocked() =>
-        {
-            on_limit
-        }
+        Some(PreDeliveryRetry::SameAccountTransientRetry { on_limit, .. }) => on_limit,
         _ => RetryAfterLimitPolicy::Exhaust,
     })
 }
@@ -231,7 +228,11 @@ impl StreamFailure {
         let on_limit = retry_after_limit_policy(error, budget.max_retry_after);
         let retry_after_exceeded = on_limit.is_some();
         let can_repeat = self.delivery_allows_replay && !self.external_effect;
+        // 直接返回也要阻止原生续接为客户端重放迁移账号绑定
+        let return_overload_error = on_limit == Some(RetryAfterLimitPolicy::UseOverloadAction)
+            && budget.overload_wait_action == OverloadWaitAction::ReturnError;
         let can_route = can_repeat
+            && !return_overload_error
             && self.attempt_send != UpstreamSendState::Ambiguous
             && budget.routing.attempts_left > 0;
         let can_rotate_account = budget.routing.can_rotate_account;
@@ -316,9 +317,7 @@ impl StreamFailure {
             {
                 match error.retry_after() {
                     Some(delay) => match on_limit {
-                        Some(RetryAfterLimitPolicy::UseConfiguredBackoff) => {
-                            budget.configured_backoff
-                        }
+                        Some(RetryAfterLimitPolicy::UseOverloadAction) => budget.configured_backoff,
                         Some(RetryAfterLimitPolicy::Exhaust) => None,
                         None => Some(delay),
                     },

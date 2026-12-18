@@ -245,7 +245,7 @@ watch(() => !loading.value && route.hash === '#reset-credits', async (ready) => 
             />
             <RetryPolicyCard
               v-model:max-retry-after-seconds="maxRetryAfterSecondsValue"
-              v-model:retry-overload-on-same-account="form.retryOverloadOnSameAccount"
+              v-model:overload-wait-action="form.overloadWaitAction"
               v-model:overload-retry-delays-seconds="form.overloadRetryDelaysSeconds"
               v-model:max-account-rotations="maxAccountRotationsValue"
               v-model:max-same-account-retries="maxSameAccountRetriesValue"

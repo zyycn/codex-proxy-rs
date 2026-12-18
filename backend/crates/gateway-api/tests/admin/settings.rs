@@ -99,7 +99,7 @@ fn update_body() -> Value {
         "switchAccountOnQueueFailure": false,
         "maxSameAccountRetries": 3,
         "maxRetryAfterSeconds": 240,
-        "retryOverloadOnSameAccount": false,
+        "overloadWaitAction": "switch_account",
         "overloadRetryDelaysSeconds": [30, 60, 120],
         "responsesMaxDecompressedBodyBytes": 67108864,
         "rotationStrategy": "round_robin",
@@ -1746,13 +1746,20 @@ async fn account_affinity_and_retry_limits_round_trip_and_reject_invalid_values(
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
     let mut body = update_body();
-    for (mode, rotations, retries, ttl, delays) in [
-        ("relaxed", 0, 31, 1, vec![231; 40]),
-        ("preferred", 3, 2, 24, vec![0, 121, 121, 2121, u32::MAX]),
-        ("strict", 31, 0, 720, vec![]),
+    for (mode, rotations, retries, ttl, action, delays) in [
+        ("relaxed", 0, 31, 1, "return_error", vec![231; 40]),
+        (
+            "preferred",
+            3,
+            2,
+            24,
+            "retry_same_account",
+            vec![0, 121, 121, 2121, u32::MAX],
+        ),
+        ("strict", 31, 0, 720, "switch_account", vec![]),
     ] {
         body["maxSameAccountRetries"] = json!(retries);
-        body["retryOverloadOnSameAccount"] = json!(retries > 0);
+        body["overloadWaitAction"] = json!(action);
         body["overloadRetryDelaysSeconds"] = json!(delays);
         body["accountAffinity"] = json!(mode);
         body["maxAccountRotations"] = json!(rotations);
@@ -1769,7 +1776,7 @@ async fn account_affinity_and_retry_limits_round_trip_and_reject_invalid_values(
         let response = response_json(response).await;
         assert_eq!(response["data"]["accountAffinity"], mode);
         assert_eq!(response["data"]["maxSameAccountRetries"], retries);
-        assert_eq!(response["data"]["retryOverloadOnSameAccount"], retries > 0);
+        assert_eq!(response["data"]["overloadWaitAction"], action);
         assert_eq!(
             response["data"]["overloadRetryDelaysSeconds"],
             json!(delays)
@@ -1792,6 +1799,11 @@ async fn account_affinity_and_retry_limits_round_trip_and_reject_invalid_values(
             StatusCode::UNPROCESSABLE_ENTITY,
         ),
         ("maxSameAccountRetries", json!(32), StatusCode::BAD_REQUEST),
+        (
+            "overloadWaitAction",
+            json!("unknown"),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
         (
             "overloadRetryDelaysSeconds",
             json!([-1]),

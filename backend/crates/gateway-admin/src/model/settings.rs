@@ -92,7 +92,7 @@ pub struct RuntimeSettingsValues {
     pub switch_account_on_queue_failure: bool,
     pub max_same_account_retries: u32,
     pub max_retry_after_seconds: u32,
-    pub retry_overload_on_same_account: bool,
+    pub overload_wait_action: gateway_core::settings::OverloadWaitAction,
     pub overload_retry_delays_seconds: Vec<u32>,
     pub openai_guardian_reserved_concurrency: u32,
     pub account_affinity: gateway_core::account::AccountAffinity,

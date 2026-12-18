@@ -138,13 +138,13 @@ pub enum TransientRetryPolicy {
     RetryThenReturnError,
 }
 
-/// Provider 对单次 Retry-After 超限时允许采用的退避方式
+/// Provider 对单次 Retry-After 超限时允许采用的处理方式
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RetryAfterLimitPolicy {
     /// 跳过同账号等待，执行已选的耗尽动作
     Exhaust,
-    /// 允许使用管理员配置的退避间隔，未启用或无间隔时仍执行耗尽动作
-    UseConfiguredBackoff,
+    /// 按通用过载设置处理，重试和换号仍须遵守原有安全边界
+    UseOverloadAction,
 }
 
 /// Provider 在下游尚未提交事件时请求的隐藏恢复方式
@@ -163,7 +163,7 @@ pub enum PreDeliveryRetry {
         jitter: Duration,
         /// 同账号恢复策略，不提供额外安全重放资格
         policy: TransientRetryPolicy,
-        /// 超限退避资格与耗尽后是否换号相互独立
+        /// 仅显式接入的场景使用通用过载设置
         on_limit: RetryAfterLimitPolicy,
     },
     /// 按 Provider 给出的序号重试当前传输

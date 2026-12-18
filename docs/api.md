@@ -1024,7 +1024,10 @@ WebSocket 已连接、尚未交付有效输出时断线或超时，可按 `strea
 
 通用设置中的以下两项仅对 Provider 明确支持的场景生效。当前 OpenAI 在上游明确过载或容量不足、建议等待超限且允许安全重试时使用这套策略。普通 `503`、本地排队失败和传输恢复沿用各自的规则。
 
-- `retryOverloadOnSameAccount` 默认 `false`。选择「同账号重试」后，网关先按手动间隔重试当前账号，次数用完再执行耗尽动作。
+- `overloadWaitAction` 指定过载等待超限后的处理方式，支持以下三个值。
+  - `return_error`（返回错误）直接返回上游错误和原始等待建议，网关不等待、不重试、不换号。
+  - `switch_account`（尝试换号，默认）跳过同账号等待，允许换号时尝试其他账号，无法换号时返回错误。
+  - `retry_same_account`（同账号重试）由网关在当前请求内按手动间隔重试，次数用完或上游禁止同账号重试时执行耗尽动作。重试成功时只返回成功结果，不附加先前失败的等待建议。
 - `overloadRetryDelaysSeconds` 默认 `[30, 60, 120]`。按顺序填写非负整数秒，允许重复，标签数量不受重试次数限制。`0` 表示立即重试，空列表表示跳过同账号退避并执行耗尽动作。按当前账号已用的重试次数取值，超出列表时沿用最后一项。若允许重试 3 次且填写 `[2, 5]`，三次分别等 2、5、5 秒。多填的间隔不会增加次数。
 
 等待仍受取消、请求截止时间和总尝试次数限制。设置保存后对新请求生效。最终失败时保留上游原始等待建议。
@@ -1033,8 +1036,8 @@ WebSocket 已连接、尚未交付有效输出时断线或超时，可按 `strea
 需要换号时，网关按换号预算排除原账号并迁移绑定，再返回 `previous_response_not_found`，由客户端携带完整历史在替代账号开启新链。
 
 上游错误对象 headers 中的 `x-retry-metadata: NO_MORE_RETRY` 表示拒绝继续重试当前账号。
-此时无论 `Retry-After` 长短，都跳过同账号退避和同账号传输恢复，并立即执行上表的耗尽动作：
-允许换号的容量拒绝按调度换号，`server_error` 直接返回该次上游错误。
+此时无论 `Retry-After` 长短，都跳过同账号退避和同账号传输恢复。
+过载建议超限且选择「返回错误」时直接返回错误，其余情况按上表的耗尽动作处理。
 没有其他可重试账号、换号预算或安全重放条件时，同样返回该次上游错误。
 
 已发送的容量失败计入[智能调度健康分](architecture.md#智能调度)，可用账号的会话亲和优先。
@@ -2750,7 +2753,7 @@ HTTP 返回 `429`，`error.code` 为 `key_daily_budget_exceeded` 或 `key_weekly
 | [模型映射](#模型映射) | `modelMappings` |
 | 凭据刷新 | `refreshMarginSeconds`、`refreshConcurrency` |
 | [并发与排队](#并发与排队) | `maxConcurrentPerAccount`、`maxWaitingPerKey`、`maxWaitingPerAccount`、`openaiGuardianReservedConcurrency`、`keyQueueTimeoutSeconds`、`accountQueueTimeoutSeconds`、`switchAccountOnQueueFailure` |
-| [同账号重试与等待](#容量拒绝与重试) | `maxSameAccountRetries`、`maxRetryAfterSeconds`、`retryOverloadOnSameAccount`、`overloadRetryDelaysSeconds` |
+| [同账号重试与等待](#容量拒绝与重试) | `maxSameAccountRetries`、`maxRetryAfterSeconds`、`overloadWaitAction`、`overloadRetryDelaysSeconds` |
 | [亲和与换号](#账号亲和与换号) | `accountAffinity`、`sessionAffinityTtlHours`、`maxAccountRotations` |
 | [调度策略](#智能调度) | `rotationStrategy`、`smartScheduling`、`quotaResetWindowWeights` |
 | [请求解压](#请求解压上限) | `responsesMaxDecompressedBodyBytes` |

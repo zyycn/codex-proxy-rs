@@ -38,8 +38,8 @@ use gateway_core::error::{
 };
 use gateway_core::event::{
     ContentItem, ContentKind, GatewayEvent, ProtocolWireEvent, ProviderEvent,
-    ProviderResponseObservation, ProviderResponseTimings, ResponseMeta, ToolCallDelta,
-    UpstreamHttpVersion, WebSocketPoolKind,
+    ProviderResponseHeader, ProviderResponseObservation, ProviderResponseTimings, ResponseMeta,
+    ToolCallDelta, UpstreamHttpVersion, WebSocketPoolKind,
 };
 use gateway_core::lifecycle::CancellationToken;
 use gateway_core::metering::{CalculatedCost, CostSource, ProviderReportedCost, Usage};
@@ -52,6 +52,7 @@ use gateway_core::routing::{
     ProviderModelCapabilities, PublicModelId, RoutingContext, RoutingPlan, RuntimeAccount,
     RuntimeAccountDirectory, RuntimeSnapshot, UpstreamModelId,
 };
+use gateway_core::settings::OverloadWaitAction;
 use gateway_core::upstream::{UpstreamSendState, UpstreamTransport};
 use serde_json::{Map, Value, json};
 
@@ -2486,12 +2487,15 @@ fn native_continuation_uses_provider_defined_owner_then_cross_account_recovery()
 
 #[test]
 fn native_capacity_above_wait_limit_rotates_before_requesting_client_replay() {
-    for (seconds, replacement, rotations, committed_prelude, expected_attempts) in [
-        (309, true, 1, false, 2),
-        (317, true, 1, true, 2),
-        (309, false, 1, false, 2),
-        (240, true, 1, false, 1),
-        (309, true, 0, false, 1),
+    use OverloadWaitAction::{ReturnError, SwitchAccount};
+    for (seconds, replacement, rotations, committed_prelude, action, expected_attempts) in [
+        (309, true, 1, false, SwitchAccount, 2),
+        (317, true, 1, true, SwitchAccount, 2),
+        (309, false, 1, false, SwitchAccount, 2),
+        (240, true, 1, false, SwitchAccount, 1),
+        (309, true, 0, false, SwitchAccount, 1),
+        (309, true, 1, false, ReturnError, 1),
+        (317, true, 1, true, ReturnError, 1),
     ] {
         let Operation::Generate(generate) = generate_operation() else {
             unreachable!()
@@ -2507,7 +2511,7 @@ fn native_capacity_above_wait_limit_rotates_before_requesting_client_replay() {
             Default::default(),
             FastMode::Default,
             BTreeMap::new(),
-            |settings| settings,
+            |settings| settings.with_overload_retry(action, vec![0]),
         );
         let original_body = json!({"error": {
             "code": "server_is_overloaded",
@@ -2598,6 +2602,22 @@ fn native_capacity_above_wait_limit_rotates_before_requesting_client_replay() {
         if committed_prelude {
             block_on(session.next_event()).unwrap().unwrap();
             block_on(session.commit_downstream(Some(200))).unwrap();
+        }
+        if committed_prelude && action == ReturnError {
+            // 响应头已提交时，直接交付上游原始失败事件
+            let batch = block_on(session.next_event()).unwrap().unwrap();
+            assert_eq!(
+                batch.commit_requirement(),
+                CommitRequirement::AlreadyCommitted
+            );
+            let events = batch.into_provider_events();
+            assert_eq!(events.len(), 1);
+            let failed = events[0].wire_event().unwrap();
+            assert_eq!(failed.event_type(), Some("response.failed"));
+            assert_eq!(
+                failed.data()["response"]["error"]["headers"]["Retry-After"],
+                seconds.to_string()
+            );
         }
         let mut next = Box::pin(session.next_event());
         let std::task::Poll::Ready(Err(EngineError::Provider(error))) =
@@ -4315,7 +4335,7 @@ fn transient_rejection() -> ProviderError {
         Duration::ZERO,
         Duration::ZERO,
         TransientRetryPolicy::RetryThenRotateAccount,
-        RetryAfterLimitPolicy::UseConfiguredBackoff,
+        RetryAfterLimitPolicy::UseOverloadAction,
     )
 }
 
@@ -4423,7 +4443,7 @@ fn native_overload_retry_spends_the_same_account_budget_on_the_exact_connection(
         |settings| {
             settings
                 .with_max_same_account_retries(1)
-                .with_overload_retry(true, vec![1, 2])
+                .with_overload_retry(OverloadWaitAction::RetrySameAccount, vec![1, 2])
         },
     );
     let continuation = NativeContinuationPin::new(
@@ -4485,6 +4505,77 @@ fn native_overload_retry_spends_the_same_account_budget_on_the_exact_connection(
 }
 
 #[test]
+fn successful_same_account_retry_does_not_forward_overload_headers_or_events() {
+    let operation = generate_operation();
+    let route_plan = plan_with_settings(
+        &operation,
+        AccountSelectionPolicy::new(RotationStrategy::Smart, NonZeroU32::MIN),
+        Default::default(),
+        FastMode::Default,
+        BTreeMap::new(),
+        |settings| settings.with_overload_retry(OverloadWaitAction::RetrySameAccount, vec![0]),
+    );
+    let observation = |headers| {
+        ProviderEvent::observation(
+            ProviderResponseObservation::new(UpstreamTransport::new("http_sse").unwrap())
+                .with_client_headers(headers),
+        )
+    };
+    let rejected = transient_rejection()
+        .with_retry_after(Duration::from_secs(350))
+        .with_atomic_client_events(vec![ProviderEvent::wire(
+            ProtocolWireEvent::json("openai", Some("response.failed".to_owned()),
+                json!({"type":"response.failed","response":{"error":{"headers":{"retry-after":"350"}}}})).unwrap(),
+        )]);
+    let mut success = vec![Ok(observation(vec![ProviderResponseHeader::new(
+        "x-request-id",
+        Bytes::from_static(b"success"),
+    )]))];
+    success.extend(
+        complete_stream(None)
+            .into_iter()
+            .map(canonical_provider_event),
+    );
+    let (coordinator, _, provider) = coordinator(vec![
+        Script::ObservedStream {
+            account_id: "acct_first",
+            items: vec![
+                Ok(observation(vec![
+                    ProviderResponseHeader::new("retry-after", Bytes::from_static(b"350")),
+                    ProviderResponseHeader::new("retry-after-ms", Bytes::from_static(b"350000")),
+                ])),
+                Err(rejected),
+            ],
+        },
+        Script::ObservedStream {
+            account_id: "acct_first",
+            items: success,
+        },
+    ]);
+    let mut session = block_on(coordinator.start(
+        model_request(&operation, SystemTime::now() + Duration::from_secs(30)),
+        operation,
+        route_plan,
+        None,
+        None,
+        CancellationToken::new(),
+    ))
+    .unwrap();
+    let events = block_on(session.collect_uncommitted()).unwrap();
+    assert_eq!(provider.contexts.lock().unwrap().len(), 2);
+    assert!(!events.is_empty());
+    assert!(events.iter().all(|event| {
+        event
+            .wire_event()
+            .is_none_or(|wire| wire.event_type() != Some("response.failed"))
+    }));
+    let headers = session.response_headers();
+    assert_eq!(headers.len(), 1);
+    assert_eq!(headers[0].name(), "x-request-id");
+    assert_eq!(headers[0].value().as_ref(), b"success");
+}
+
+#[test]
 fn overload_retry_uses_ordered_delays_and_keeps_the_original_advice_on_exhaustion() {
     let operation = generate_operation();
     let route_plan = plan_with_settings(
@@ -4494,7 +4585,7 @@ fn overload_retry_uses_ordered_delays_and_keeps_the_original_advice_on_exhaustio
         Default::default(),
         FastMode::Default,
         BTreeMap::new(),
-        |settings| settings.with_overload_retry(true, vec![1, 2]),
+        |settings| settings.with_overload_retry(OverloadWaitAction::RetrySameAccount, vec![1, 2]),
     );
     let advised = Duration::from_secs(350);
     let scripts = (0..4)
@@ -4707,8 +4798,10 @@ fn no_more_retry_skips_same_account_wait_even_when_retry_after_is_short() {
 
 #[test]
 fn excessive_retry_after_preserves_the_error_when_rotation_is_unavailable_or_disallowed() {
-    for (rejection, rotation_allowed) in [
-        (transient_rejection(), true),
+    use OverloadWaitAction::{ReturnError, SwitchAccount};
+    for (rejection, action, rotation_allowed) in [
+        (transient_rejection(), SwitchAccount, true),
+        (transient_rejection(), ReturnError, false),
         (
             transient_rejection().with_transient_retry(
                 Duration::ZERO,
@@ -4716,16 +4809,26 @@ fn excessive_retry_after_preserves_the_error_when_rotation_is_unavailable_or_dis
                 Duration::ZERO,
                 TransientRetryPolicy::RetryThenReturnError,
             ),
+            SwitchAccount,
             false,
         ),
         (
             ProviderError::new(ProviderErrorKind::Transport, UpstreamSendState::Ambiguous)
                 .with_pre_delivery_transport_retry(NonZeroU32::MIN, Duration::from_secs(308)),
+            SwitchAccount,
             false,
         ),
     ] {
         let operation = generate_operation();
-        let route_plan = plan(&operation);
+        let route_plan = plan_with_settings(
+            &operation,
+            AccountSelectionPolicy::new(RotationStrategy::Smart, NonZeroU32::MIN)
+                .with_max_account_rotations(1),
+            Default::default(),
+            FastMode::Default,
+            BTreeMap::new(),
+            |settings| settings.with_overload_retry(action, vec![0]),
+        );
         let original = Bytes::from_static(
             br#"{"error":{"code":"server_is_overloaded","headers":{"retry-after":"308"}}}"#,
         );

@@ -1311,7 +1311,7 @@ impl SettingsStore for StaticSettingsStore {
                 switch_account_on_queue_failure: false,
                 max_same_account_retries: 3,
                 max_retry_after_seconds: 240,
-                retry_overload_on_same_account: false,
+                overload_wait_action: gateway_core::settings::OverloadWaitAction::SwitchAccount,
                 overload_retry_delays_seconds: vec![30, 60, 120],
                 openai_guardian_reserved_concurrency: 0,
                 account_affinity: gateway_core::account::AccountAffinity::Relaxed,

@@ -1817,6 +1817,7 @@ where
                 .credential_recovery_attempted_accounts
                 .contains(account),
             transient_retries,
+            overload_wait_action: self.plan.overload_wait_action,
             configured_backoff: self.plan.overload_retry_delay(transient_retries),
             client_retry_failed: self
                 .client_retry

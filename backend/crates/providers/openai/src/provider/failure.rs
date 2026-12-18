@@ -1719,7 +1719,7 @@ fn apply_transient_retry_policy(
             Duration::from_secs(8),
             Duration::ZERO,
             TransientRetryPolicy::RetryThenRotateAccount,
-            RetryAfterLimitPolicy::UseConfiguredBackoff,
+            RetryAfterLimitPolicy::UseOverloadAction,
         )
     } else if failure.is_retryable_server_error() {
         // 普通 503 只在原账号内恢复，超限直接返回错误

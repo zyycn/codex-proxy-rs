@@ -54,6 +54,7 @@ use crate::operation::OperationKind;
 use crate::operation::ProviderSessionState;
 use crate::policy::ClientApiKeyId;
 use crate::routing::{ConfigRevision, PublicModelId, UpstreamModelId};
+use crate::settings::OverloadWaitAction;
 use crate::upstream::UpstreamSendState;
 use crate::validation::{IdentifierError, validate_text};
 
@@ -831,8 +832,10 @@ impl AttemptContext {
     #[must_use]
     pub fn allows_continuation_backoff(&self, error: &ProviderError) -> bool {
         self.continuation_retry_after_limit.is_some_and(|limit| {
-            retry::retry_after_limit_policy(error, limit)
-                == Some(error::RetryAfterLimitPolicy::UseConfiguredBackoff)
+            !error.same_account_retry_blocked()
+                && !error.retry_is_prohibited()
+                && retry::retry_after_limit_policy(error, limit)
+                    == Some(error::RetryAfterLimitPolicy::UseOverloadAction)
         })
     }
 
