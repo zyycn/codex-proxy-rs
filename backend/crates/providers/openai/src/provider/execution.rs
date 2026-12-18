@@ -1466,8 +1466,7 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
         );
         let request_transport_requirement = transport_requirement(&request);
         request.defer_failed_continuation = context.continuation_backoff_enabled()
-            && context.continuation().and_then(ContinuationBinding::pinned)
-                .is_some_and(|pin| pin.scope() == NativeContinuationScope::ConnectionLocal);
+            && request_transport_requirement == TransportRequirement::ExactWebSocketContinuation;
         let trace = context.trace();
         let response = create_response_attempt(
             &client,
