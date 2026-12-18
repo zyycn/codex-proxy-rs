@@ -3242,7 +3242,7 @@ UA 须为 1 至 4096 字节的单行可见 ASCII 文本，首尾不能含空白�
 ```
 
 TUI 默认标识为 `codex-tui`，Exec 为 `codex_exec`，入口后缀使用同一次解析的 Core 版本。
-`originator` 覆盖只更改产品名前缀和配套头，后缀仍表示所选入口。省略 `osType` 使用平台名称；
+覆盖 `originator` 会更改 UA 产品名前缀和配套头，后缀仍表示所选入口。省略 `osType` 时使用平台名称。
 自定义运行环境在自动更新时保持不变。未指定 `cliEntry` 时使用 `codex_cli_rs` 默认值且不添加入口后缀
 
 macOS 的默认系统版本为 `27.2.1`。选择 macOS CLI 预设时，配置包含 `cliEntry: "tui"` 和
@@ -3276,10 +3276,13 @@ WebSocket 使用 rustls；配置自定义 CA 时 HTTP 也使用 rustls。TLS 指
 版本未变化时只更新 `checkedAt`，保留 `verifiedAt`；缓存续期不改写核验时间。
 未完成本次启动检查时 `checkedAt` 为 `null`。非法或当前不可用的选择返回 `400`，保存失败不提交其他修改
 
+指定身份时，Responses 将 HTTP 正文和 WebSocket 帧中已有的字符串 `client_metadata.originator` 同步为本次请求的 `originator`。
+预热和精确续接遵循同一规则。透传时保留原值，字段缺失或值不是字符串时不改写
+
 透传时，Responses 保留自动 Desktop Git 上下文中的 `appServerVersion` 和 `appVersion`。指定身份时，已有 `appServerVersion` 同步为 Core 版本，
 `appVersion` 同步为 Desktop 版本；CLI 或自定义 UA 未提供 Desktop 版本时使用 `null`。
 只处理完整、可解析的自动上下文，保留 Git 状态、会话字段和普通对话，不补充缺少的版本字段。
-该同步不依赖隐私策略开关；显式隐私规则在其后执行，仍可覆盖最终字段
+上述身份同步不依赖隐私策略开关。显式隐私规则在同步后执行，仍可覆盖最终字段
 
 配置在请求开始时冻结，Provider 首次解析的版本用于该请求的全部重试与换号。
 WebSocket 精确续写沿用所属连接；安装身份配置与变更限制见 [Key 客户端身份](#key-客户端身份)

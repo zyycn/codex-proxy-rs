@@ -69,7 +69,7 @@ impl CodexBackendClient {
         body: &mut serde_json::Value,
         headers: &mut HeaderMap,
     ) {
-        profile.apply_context_versions(body);
+        profile.apply_response_identity(body);
         super::super::correlation::scope_request(
             body,
             headers,
