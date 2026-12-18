@@ -816,6 +816,15 @@ async fn websocket_should_keep_an_exact_chain_while_new_connections_adopt_the_la
 
 #[tokio::test]
 async fn custom_core_version_change_reconnects_new_chains_and_keeps_exact_continuations() {
+    assert_custom_profile_rotation("custom-agent", "1.2.4").await;
+}
+
+#[tokio::test]
+async fn exact_websocket_continuation_uses_the_current_request_originator() {
+    assert_custom_profile_rotation("another-agent", "1.2.3").await;
+}
+
+async fn assert_custom_profile_rotation(originator: &'static str, version: &'static str) {
     use gateway_core::account::OpaqueProviderData;
     use provider_openai::profile::identity::RequestProfileSelection;
 
@@ -830,12 +839,17 @@ async fn custom_core_version_change_reconnects_new_chains_and_keeps_exact_contin
             assert_eq!(request.headers()["version"], "1.2.3");
         })
         .await;
-        for response_id in ["resp_custom_first", "resp_custom_continued"] {
-            timeout(Duration::from_secs(2), first.next())
+        for (response_id, expected) in [
+            ("resp_custom_first", "custom-agent"),
+            ("resp_custom_continued", originator),
+        ] {
+            let frame = timeout(Duration::from_secs(2), first.next())
                 .await
                 .expect("exact continuation uses the original connection")
                 .unwrap()
                 .unwrap();
+            let body: serde_json::Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+            assert_eq!(body["client_metadata"]["originator"], expected);
             first
                 .send(Message::Text(
                     completed_websocket_response(response_id, 1, 1).into(),
@@ -845,15 +859,17 @@ async fn custom_core_version_change_reconnects_new_chains_and_keeps_exact_contin
         }
         let (stream, _) = timeout(Duration::from_secs(2), listener.accept())
             .await
-            .expect("a Core version change requires a new connection for a new chain")
+            .expect("a profile change requires a new connection for a new chain")
             .unwrap();
         let mut second = accept_codex_test_websocket_with(stream, |request, _response| {
             assert_eq!(request.headers()["user-agent"], USER_AGENT);
-            assert_eq!(request.headers()["originator"], "custom-agent");
-            assert_eq!(request.headers()["version"], "1.2.4");
+            assert_eq!(request.headers()["originator"], originator);
+            assert_eq!(request.headers()["version"], version);
         })
         .await;
-        second.next().await.unwrap().unwrap();
+        let frame = second.next().await.unwrap().unwrap();
+        let body: serde_json::Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+        assert_eq!(body["client_metadata"]["originator"], originator);
         second
             .send(Message::Text(
                 completed_websocket_response("resp_custom_second", 1, 1).into(),
@@ -869,11 +885,11 @@ async fn custom_core_version_change_reconnects_new_chains_and_keeps_exact_contin
         state.clone(),
     )
     .with_websocket_pool(Arc::new(CodexWebSocketPool::new(Duration::from_mins(1))));
-    let with_version = |version| {
+    let with_profile = |originator: &str, version: &str| {
         let configuration = json!({
             "mode": "custom",
             "userAgent": USER_AGENT,
-            "originator": "custom-agent",
+            "originator": originator,
             "codexVersion": version,
         });
         let profile = RequestProfileSelection::parse(&OpaqueProviderData::new(
@@ -886,13 +902,14 @@ async fn custom_core_version_change_reconnects_new_chains_and_keeps_exact_contin
     };
     let mut request = codex_request("gpt-test", "", Vec::new());
     request.use_websocket = true;
+    request.set_client_metadata(Some(json!({"originator":"codex_exec"})));
     request.local_conversation_id = Some("custom-profile-rotation".to_owned());
     let context = request_context("req_custom_profile", Some("acct-custom-profile"));
-    with_version("1.2.3")
+    with_profile("custom-agent", "1.2.3")
         .create_response(&request, context)
         .await
         .unwrap();
-    let updated = with_version("1.2.4");
+    let updated = with_profile(originator, version);
     let mut continuation = request.clone();
     continuation.set_previous_response_id(Some("resp_custom_first".to_owned()));
     continuation.previous_response_scope = Some(PreviousResponseScope::ConnectionLocal);

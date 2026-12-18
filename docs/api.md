@@ -166,7 +166,8 @@ HTTPS 来源以及缺失、`null` 或非法来源保留 `Secure`。`HttpOnly`、
 | `50202` | 无法确认令牌轮换结果，包括 xAI 返回无效的新凭据 | 先核对账号状态，不要自动重发可能已轮换的一次性令牌 |
 | `50301` | 刷新服务或依赖暂不可用 | 检查出站连接与依赖服务后重试 |
 
-OpenAI 上游 `401` 按 `50201` 返回，不代表管理员会话失效，也不要求管理端重新登录。
+手动刷新 OpenAI 令牌时，上游 `401` 若明确指出[刷新令牌失效](#openai-codex-oauth-错误)，返回 `40001`，其余 `401` 返回 `50201`。
+两种情况都无需重新登录管理端。
 Codex PAT 验证服务不可用和身份响应无效分别返回 `50301`、`50201` 及对应的安全提示
 
 ### 页面时间合同
@@ -1282,8 +1283,16 @@ CPR 默认路径为 `/v1/cpr/link`，使用同一数据面入口认证，不接�
 3. 向 `/v1/openai/backend-api/files/{file_id}/uploaded` POST 确认参数，通常传 `{}`。收到 `status: "retry"` 时稍后再确认。
    成功后保存最新的 `download_url` 供元数据查询使用。
 4. 向 `/v1/openai/backend-api/ps/mcp` POST JSON-RPC 2.0 请求。可直接调用工具，也可先发
-   `initialize`、`notifications/initialized` 和 `tools/list`。网关本地处理这些消息和 `ping`，
-   使用无状态 HTTP 模式。工具调用按文件归属完成上游握手，返回与请求 ID 匹配的 JSON 结果。
+   `initialize`、`notifications/initialized` 和 `tools/list`。下游使用无状态 HTTP，网关本地处理
+   `notifications/initialized` 和 `ping`。
+
+   `initialize` 和 `tools/list` 各自需要一个当前 Client Key 可用的 OpenAI OAuth 账号。
+   网关从本次上游握手读取 `serverInfo` 和协议版本，从工具列表中仅返回上游提供的
+   `video_understanding.get_metadata` 和 `video_understanding.video_view`，保留其参数定义。
+   工具发现不会绑定文件。实际调用始终使用文件所属账号。
+
+   网关以 `2025-06-18` 发起上游握手，接受 SDK 已知且仍使用 `initialize` 的协议版本。
+   同一上游会话内的后续请求使用协商版本，网关按下游请求 ID 返回 JSON 结果或错误。
 
 查询元数据时，替换示例中的文件 ID 和下载地址。返回值含 `source_ref`、时长、尺寸和音轨信息。
 
@@ -2192,6 +2201,11 @@ Antigravity 的 `planType` 取自 `paidTier.id`，没有 `paidTier` 时使用 `c
 
 #### OpenAI Codex OAuth 错误
 
+令牌刷新接口返回 `refresh_token_expired`、`refresh_token_reused` 或 `refresh_token_invalidated` 时，需重新授权。
+手动刷新和仅用 refresh token 的同步导入返回 `40001`，保留已有凭据。
+后台续期遇到这三个错误码会将当前凭据标记为过期，停止自动重试。
+遇到其他 `401` 时，后台按退避策略重试，恢复期限为访问令牌到期后两小时
+
 OpenAI 授权码交换与令牌刷新请求的连接超时为 30 秒，单次上游请求总超时为 60 秒
 
 - 授权码交换未能建立连接时返回 `50301`，提示区分连接超时与其他连接失败
@@ -3005,11 +3019,14 @@ OpenAI 在上述模式下还保留以下协议规则，包括带明确 Claude Co
 插件显式选号及原生续写的状态归属约束在三种模式下仍然生效。
 [视频文件](#视频直传与读取)和 [Live 通话](#codex-live-语音通话)创建后固定在原 OAuth 账号，即使会话后来换号，已有文件和通话也不会迁移。Redis 读取失败时拒绝请求，避免将资源交给其他账号。
 
-Chat Completions 使用原生 OpenAI Provider 时，选号会读取 `x-codex-turn-metadata` 中的会话与线程身份，也支持显式会话头 `session-id` 或 `session_id`。严格模式下，根请求可在绑定账号受模型限制时迁移，后代线程跟随根请求的账号。
-Chat Completions 和 Responses 通过原生 OpenAI Provider 选号时，缺少显式会话 ID 的请求会在同一 Client Key 下匹配账号亲和。
-网关先匹配客户端传入的 `prompt_cache_key`，否则按上游模型、开头的指令和首条用户消息的文本匹配。
-后续消息及工具列表不参与匹配。优先模式允许临时分流；严格模式沿用根请求的等待与迁移规则，启用账号排队时等待繁忙的绑定账号，关闭排队或账号失效时允许重新选号并迁移绑定。
-宽松模式、没有缓存键又缺少对话开头文本的请求，仍按普通调度选号。内容亲和只用于选号，不建立会话身份或续接归属
+Chat Completions 和 Responses 通过原生 OpenAI Provider 选号时，优先使用已有的 Codex 会话身份。Chat Completions 支持 `x-codex-turn-metadata` 中的会话与线程身份，以及 `session-id` 或 `session_id` 请求头。严格模式下，根请求可在绑定账号受模型限制时迁移，后代线程跟随根请求的账号
+
+普通生成请求缺少有效 Codex 会话身份时，`preferred` 和 `strict` 模式按顺序使用第一个有效的选号提示
+
+1. Chat Completions 和 Responses 先读取 `X-Session-ID`，再读取 `X-Conversation-ID`，跳过空值和纯空白值。同一 Client Key 下，两个接口按相同的头名和值共享绑定。头名不同则分别绑定
+2. 仅 Responses 继续匹配客户端显式提供的 `prompt_cache_key`，缺少缓存键时按上游模型、开头的指令和首条用户消息的文本匹配。后续消息和工具列表不参与匹配
+
+这些提示只用于选号，沿用当前模式的等待、分流和迁移规则。两个扩展头按业务头透传，网关不会用它们生成 `session-id`、`prompt_cache_key` 或原生续接身份。没有可用提示或使用 `relaxed` 模式时按普通调度选号
 
 `sessionAffinityTtlHours` 是账号绑定及其会话关联的滑动保留时长，单位小时，默认 24，取值 1～720。
 各类请求统一在发送前成功准入时按请求冻结值续期。
@@ -3239,7 +3256,7 @@ UA 须为 1 至 4096 字节的单行可见 ASCII 文本，首尾不能含空白�
 ```
 
 TUI 默认标识为 `codex-tui`，Exec 为 `codex_exec`，入口后缀使用同一次解析的 Core 版本。
-`originator` 覆盖只更改产品名前缀和配套头，后缀仍表示所选入口。省略 `osType` 使用平台名称；
+覆盖 `originator` 会更改 UA 产品名前缀和配套头，后缀仍表示所选入口。省略 `osType` 时使用平台名称。
 自定义运行环境在自动更新时保持不变。未指定 `cliEntry` 时使用 `codex_cli_rs` 默认值且不添加入口后缀
 
 macOS 的默认系统版本为 `27.2.1`。选择 macOS CLI 预设时，配置包含 `cliEntry: "tui"` 和
@@ -3273,10 +3290,13 @@ WebSocket 使用 rustls；配置自定义 CA 时 HTTP 也使用 rustls。TLS 指
 版本未变化时只更新 `checkedAt`，保留 `verifiedAt`；缓存续期不改写核验时间。
 未完成本次启动检查时 `checkedAt` 为 `null`。非法或当前不可用的选择返回 `400`，保存失败不提交其他修改
 
+指定身份时，Responses 将 HTTP 正文和 WebSocket 帧中已有的字符串 `client_metadata.originator` 同步为本次请求的 `originator`。
+预热和精确续接遵循同一规则。透传时保留原值，字段缺失或值不是字符串时不改写
+
 透传时，Responses 保留自动 Desktop Git 上下文中的 `appServerVersion` 和 `appVersion`。指定身份时，已有 `appServerVersion` 同步为 Core 版本，
 `appVersion` 同步为 Desktop 版本；CLI 或自定义 UA 未提供 Desktop 版本时使用 `null`。
 只处理完整、可解析的自动上下文，保留 Git 状态、会话字段和普通对话，不补充缺少的版本字段。
-该同步不依赖隐私策略开关；显式隐私规则在其后执行，仍可覆盖最终字段
+上述身份同步不依赖隐私策略开关。显式隐私规则在同步后执行，仍可覆盖最终字段
 
 配置在请求开始时冻结，Provider 首次解析的版本用于该请求的全部重试与换号。
 WebSocket 精确续写沿用所属连接；安装身份配置与变更限制见 [Key 客户端身份](#key-客户端身份)

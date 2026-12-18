@@ -26,6 +26,13 @@ async fn video_requests_keep_client_identity_for_provider_selection_without_cred
         ("/v1/openai/backend-api/files/file_demo/uploaded", json!({})),
         (
             MCP,
+            json!({"jsonrpc":"2.0","id":"init","method":"initialize","params":{
+                "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"client","version":"1"}
+            }}),
+        ),
+        (MCP, json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})),
+        (
+            MCP,
             json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"video_understanding.video_view","arguments":{"source_ref":"sediment://file_demo"}}}),
         ),
     ] {
@@ -43,6 +50,13 @@ async fn video_requests_keep_client_identity_for_provider_selection_without_cred
         let (Operation::ProviderHttp(http), _) = capture.operation().unwrap() else {
             panic!("expected provider endpoint");
         };
+        if path == MCP {
+            assert_eq!(http.endpoint(), "video-mcp");
+            assert_eq!(
+                serde_json::from_slice::<Value>(http.payload().body()).unwrap(),
+                body
+            );
+        }
         let headers = http.payload().context()["opaque_request_headers"]
             .as_array()
             .unwrap();
@@ -84,14 +98,9 @@ async fn video_routes_require_a_bearer_key_before_discovery_or_upload() {
 }
 
 #[tokio::test]
-async fn video_control_messages_only_advertise_the_two_local_tools() {
+async fn video_notifications_and_ping_are_stateless_after_authentication() {
     let router = api_router(ModelsExecution::new()).await;
-    for method in [
-        "initialize",
-        "notifications/initialized",
-        "ping",
-        "tools/list",
-    ] {
+    for method in ["notifications/initialized", "ping"] {
         let mut msg = json!({"jsonrpc":"2.0","method":method});
         let notification = method == "notifications/initialized";
         if !notification {
@@ -112,23 +121,6 @@ async fn video_control_messages_only_advertise_the_two_local_tools() {
         let body: Value =
             serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.unwrap()).unwrap();
         assert_eq!(body["id"], "call-a");
-        let result = &body["result"];
-        match method {
-            "initialize" => assert_eq!(result["protocolVersion"], "2025-06-18"),
-            "tools/list" => {
-                let tools = result["tools"].as_array().unwrap();
-                assert_eq!(tools.len(), 2);
-                assert_eq!(tools[0]["name"], "video_understanding.get_metadata");
-                assert_eq!(tools[1]["name"], "video_understanding.video_view");
-                for schema in [
-                    &tools[0]["inputSchema"],
-                    &tools[0]["inputSchema"]["properties"]["path"],
-                    &tools[1]["inputSchema"],
-                ] {
-                    assert_ne!(schema["additionalProperties"], false);
-                }
-            }
-            _ => assert_eq!(result, &json!({})),
-        }
+        assert_eq!(body["result"], json!({}));
     }
 }

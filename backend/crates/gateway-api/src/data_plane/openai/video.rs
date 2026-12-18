@@ -17,10 +17,7 @@ use gateway_core::{
         Operation, OperationKind, ProviderHttpMethod, ProviderHttpRequest, RawHttpPayload,
     },
 };
-use gateway_protocol::openai::{
-    OPENAI_PROTOCOL, VIDEO_MCP_VERSION, VIDEO_METADATA_TOOL, VIDEO_VIEW_TOOL,
-};
-use serde_json::{Value, json};
+use gateway_protocol::openai::{OPENAI_PROTOCOL, mcp};
 
 use crate::{
     ApiState,
@@ -60,9 +57,12 @@ async fn video(
         Err(error) => return client_access_error_response(error),
     };
     if path.as_str() == MCP
-        && let Some(response) = control_response(&body)
+        && let Some(response) = mcp::control_response(&body)
     {
-        return response;
+        return match response {
+            mcp::ControlResponse::Accepted => StatusCode::ACCEPTED.into_response(),
+            mcp::ControlResponse::Reply(body) => Json(body).into_response(),
+        };
     }
     let (client_ip, user_agent) = request_client_context(
         &headers,
@@ -109,68 +109,4 @@ async fn video(
         },
     )
     .await
-}
-
-// 下游无状态，握手与工具发现不占用上游账号，也不公开该账号的其他连接器
-fn control_response(body: &[u8]) -> Option<Response> {
-    #[derive(serde::Deserialize)]
-    struct Message<'a> {
-        jsonrpc: &'a str,
-        method: &'a str,
-        id: Option<Value>,
-    }
-    let message: Message<'_> = serde_json::from_slice(body).ok()?;
-    if message.jsonrpc != "2.0" {
-        return None;
-    }
-    if message.method == "notifications/initialized" && message.id.is_none() {
-        return Some(StatusCode::ACCEPTED.into_response());
-    }
-    let id = message
-        .id
-        .filter(|id| id.is_string() || id.is_i64() || id.is_u64())?;
-    let result = match message.method {
-        "initialize" => json!({
-            "protocolVersion":VIDEO_MCP_VERSION,
-            "capabilities":{"tools":{}},
-            "serverInfo":{"name":"codex-proxy-rs","version":env!("CARGO_PKG_VERSION")}
-        }),
-        "ping" => json!({}),
-        "tools/list" => video_tools(),
-        _ => return None,
-    };
-    Some(Json(json!({"jsonrpc":"2.0","id":id,"result":result})).into_response())
-}
-
-fn video_tools() -> Value {
-    json!({"tools":[
-        {
-            "name": VIDEO_METADATA_TOOL,
-            "description": "Read metadata for a confirmed CPR video upload.",
-            "inputSchema": {
-                "type":"object","required":["path"],
-                "properties":{"path":{
-                    "type":"object","required":["file_id","download_url"],
-                    "properties":{
-                        "file_id":{"type":"string"},"download_url":{"type":"string"},
-                        "file_name":{"type":"string"},"mime_type":{"type":"string"},"sha256":{"type":"string"}
-                    }
-                }}
-            }
-        },
-        {
-            "name": VIDEO_VIEW_TOOL,
-            "description": "Read frames or audio from a confirmed sediment:// file reference.",
-            "inputSchema": {
-                "type":"object","required":["source_ref"],
-                "properties":{
-                    "source_ref":{"type":"string"},"start":{"type":"number"},"end":{"type":"number"},
-                    "fps":{"type":"number"},"cursor":{"type":"string"},
-                    "resolution":{"oneOf":[{"type":"integer"},{"type":"object","required":["width","height"],
-                        "properties":{"width":{"type":"integer"},"height":{"type":"integer"}}}]},
-                    "modalities":{"type":"array","items":{"enum":["frames","audio"]}}
-                }
-            }
-        }
-    ]})
 }

@@ -60,6 +60,7 @@ fn payload(websocket: bool, window_number: u64) -> ProtocolPayload {
     ProtocolPayload::json_object("openai", json!({
         "model":"gpt-5.4", "input":input,
         "prompt_cache_key":SESSION_ID, "client_metadata":{
+            "originator":"codex_exec",
             "session_id":SESSION_ID, "thread_id":THREAD_ID, "turn_id":"source-turn",
             "x-client-turn-id":"source-turn",
             "x-codex-window-id":format!("{THREAD_ID}:{window_number}"), "x-codex-parent-thread-id":SESSION_ID,
@@ -86,6 +87,36 @@ fn payload(websocket: bool, window_number: u64) -> ProtocolPayload {
             ["baggage",STANDARD.encode("sentry-release=synthetic")]
         ])),
     ]))
+}
+
+#[tokio::test]
+async fn responses_sync_only_existing_string_originators_including_websocket_warmup() {
+    let originator = wire_profile().snapshot().originator;
+    for api_key in [false, true] {
+        for (websocket, warmup) in [(false, false), (true, false), (true, true)] {
+            let mut body = json!({"model":"gpt-5.4", "input":[], "client_metadata":{
+                "originator":"codex_exec", "extension":{"originator":"nested"}
+            }});
+            if warmup {
+                body["generate"] = json!(false);
+            }
+            let sent = capture_downstream_request(body, api_key, websocket, false).await;
+            assert_eq!(sent["client_metadata"]["originator"], originator);
+            assert_eq!(sent["client_metadata"]["extension"]["originator"], "nested");
+        }
+    }
+    for metadata in [
+        json!({}),
+        json!({"originator":null}),
+        json!({"originator":42}),
+    ] {
+        let body = json!({"model":"gpt-5.4", "input":[], "client_metadata":metadata});
+        let sent = capture_downstream_request(body, false, true, false).await;
+        assert_eq!(
+            sent["client_metadata"].get("originator"),
+            metadata.get("originator")
+        );
+    }
 }
 
 #[test]
@@ -213,10 +244,15 @@ async fn client_key_correlation_survives_account_switches_across_transports() {
             if passthrough {
                 assert_eq!(headers["user-agent"], "my-client/4.5");
                 assert_eq!(headers["originator"], "my-origin");
+                assert_eq!(body["client_metadata"]["originator"], "codex_exec");
                 assert!(!headers.contains_key("version"));
             } else {
                 assert_ne!(headers["user-agent"], "my-client/4.5");
                 assert_ne!(headers["originator"], "my-origin");
+                assert_eq!(
+                    body["client_metadata"]["originator"],
+                    headers["originator"].to_str().unwrap()
+                );
                 assert!(headers.contains_key("version"));
             }
             installations.push(headers["x-codex-installation-id"].clone());

@@ -3,5 +3,6 @@
 mod codex;
 mod events;
 mod headers;
+mod mcp;
 mod sse;
 mod web_search;
