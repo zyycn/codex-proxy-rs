@@ -6,7 +6,7 @@ use gateway_core::{
     provider_ports::ResourceUpdate,
     routing::PublicModelId,
 };
-use gateway_protocol::openai::{VIDEO_METADATA_TOOL, VIDEO_VIEW_TOOL};
+use gateway_protocol::openai::{VIDEO_METADATA_TOOL, VIDEO_VIEW_TOOL, mcp};
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 
@@ -15,6 +15,7 @@ use super::*;
 use crate::credential::{
     CodexSelectionModel, root_session_affinity, session_affinity_with_headers,
 };
+use crate::transport::client::{JsonEndpoint, VideoMcp};
 
 const FILE_DOMAIN: &str = "video-file";
 const CONNECTOR: &str = "connector_openai_video_tool";
@@ -27,15 +28,6 @@ struct FileContext<'a> {
     codex_model: Option<String>,
     #[serde(borrow)]
     codex_thread_id: Option<&'a RawValue>,
-}
-
-#[derive(Deserialize)]
-struct ToolCall<'a> {
-    jsonrpc: String,
-    method: String,
-    id: Value,
-    #[serde(borrow)]
-    params: &'a RawValue,
 }
 
 #[derive(Deserialize)]
@@ -89,7 +81,8 @@ type FileOwner = Binding<FileState>;
 enum Action {
     Create { thread: Option<String> },
     Confirm(FileOwner),
-    Call(FileOwner),
+    Discover(mcp::Discovery),
+    Call { owner: FileOwner, id: Value },
 }
 
 pub(super) struct VideoRequest {
@@ -202,9 +195,17 @@ impl ResourceBindings {
                 )
             }
             "video-mcp" => {
-                let (owner, wire) = self.tool_call(body, key).await?;
-                let model = owner.record.data.model()?;
-                (Action::Call(owner), "/ps/mcp".to_owned(), model, wire)
+                let (action, model, wire) = match mcp::client_request(body).ok_or_else(invalid)? {
+                    mcp::ClientRequest::Discover(request) => {
+                        (Action::Discover(request), None, body.clone())
+                    }
+                    mcp::ClientRequest::Call { id, params } => {
+                        let (owner, wire) = self.tool_call(body, params, key).await?;
+                        let model = owner.record.data.model()?;
+                        (Action::Call { owner, id }, model, wire)
+                    }
+                };
+                (action, "/ps/mcp".to_owned(), model, wire)
             }
             _ => return Err(invalid()),
         };
@@ -220,16 +221,9 @@ impl ResourceBindings {
     async fn tool_call(
         &self,
         body: &Bytes,
+        params: &str,
         key: &ClientApiKeyId,
     ) -> Result<(FileOwner, Bytes), ProviderError> {
-        let call: ToolCall<'_> = serde_json::from_slice(body).map_err(|_| invalid())?;
-        if call.jsonrpc != "2.0"
-            || call.method != "tools/call"
-            || !(call.id.is_string() || call.id.is_i64() || call.id.is_u64())
-        {
-            return Err(invalid());
-        }
-        let params = call.params.get();
         let tool: ToolParams<'_> = serde_json::from_str(params).map_err(|_| invalid())?;
         let args = tool.arguments.get();
         let (name, id, expected_hash) = match tool.name.as_str() {
@@ -284,8 +278,8 @@ impl VideoRequest {
         CodexSelectionModel::Video(
             self.model.as_ref().map(PublicModelId::as_str),
             match &self.action {
-                Action::Create { .. } => None,
-                Action::Confirm(owner) | Action::Call(owner) => Some(&owner.account),
+                Action::Create { .. } | Action::Discover(_) => None,
+                Action::Confirm(owner) | Action::Call { owner, .. } => Some(&owner.account),
             },
         )
     }
@@ -316,7 +310,7 @@ impl VideoRequest {
         if account.authentication_kind() != crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH {
             return Err(unavailable());
         }
-        let (Action::Confirm(owner) | Action::Call(owner)) = &self.action else {
+        let (Action::Confirm(owner) | Action::Call { owner, .. }) = &self.action else {
             return Ok(());
         };
         if !owner.matches(account) {
@@ -337,8 +331,14 @@ impl VideoRequest {
         Ok(())
     }
 
-    pub(super) fn is_call(&self) -> bool {
-        matches!(self.action, Action::Call(_))
+    pub(super) fn endpoint(&self) -> JsonEndpoint<'_> {
+        match &self.action {
+            Action::Discover(request) => {
+                JsonEndpoint::VideoMcp(&self.path, VideoMcp::Discover(request))
+            }
+            Action::Call { id, .. } => JsonEndpoint::VideoMcp(&self.path, VideoMcp::Call(id)),
+            Action::Create { .. } | Action::Confirm(_) => JsonEndpoint::VideoFile(&self.path),
+        }
     }
 
     pub(super) async fn observe(
@@ -393,7 +393,7 @@ impl VideoRequest {
                     }
                 }
             }
-            Action::Call(_) => {}
+            Action::Call { .. } | Action::Discover(_) => {}
         }
         Ok(())
     }

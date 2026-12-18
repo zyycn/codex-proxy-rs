@@ -193,6 +193,15 @@ async fn send_with_context(
     request: ProviderRequest,
     context: AttemptContext,
 ) -> Result<Value, ProviderError> {
+    let bytes = send_raw(provider, request, context).await?;
+    Ok(serde_json::from_slice(&bytes).unwrap())
+}
+
+async fn send_raw(
+    provider: &Arc<CodexProvider>,
+    request: ProviderRequest,
+    context: AttemptContext,
+) -> Result<Bytes, ProviderError> {
     let mut stream = provider.clone().execute(request, context).await?;
     let mut response = None;
     while let Some(event) = stream.next().await {
@@ -201,7 +210,7 @@ async fn send_with_context(
             .1
             .and_then(|wire| wire.into_raw_json_body())
         {
-            response = Some(serde_json::from_slice(&bytes).unwrap());
+            response = Some(bytes);
         }
     }
     Ok(response.expect("JSON response"))
@@ -294,7 +303,7 @@ async fn confirmed_file_follows_one_account_and_limits_mcp_to_its_owner() {
             ResponseTemplate::new(200)
                 .insert_header("mcp-session-id", "session-a")
                 .set_body_json(
-                    json!({"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-06-18"}}),
+                    json!({"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-11-25"}}),
                 ),
         )
         .expect(1)
@@ -339,7 +348,7 @@ async fn confirmed_file_follows_one_account_and_limits_mcp_to_its_owner() {
     Mock::given(method("POST"))
         .and(path("/ps/mcp"))
         .and(header("mcp-session-id", "session-a"))
-        .and(header("mcp-protocol-version", "2025-06-18"))
+        .and(header("mcp-protocol-version", "2025-11-25"))
         .and(body_partial_json(tool))
         .respond_with(ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream"))
         .expect(1)
@@ -364,6 +373,20 @@ async fn confirmed_file_follows_one_account_and_limits_mcp_to_its_owner() {
     let calls = upstream.received_requests().await.unwrap();
     assert_eq!(calls.len(), 8);
     let init = calls[3].body_json::<Value>().unwrap();
+    assert_eq!(init["jsonrpc"], "2.0");
+    assert_eq!(init["id"], 0);
+    assert_eq!(init["params"]["protocolVersion"], "2025-06-18");
+    assert_eq!(
+        calls[4].body_json::<Value>().unwrap(),
+        json!({
+            "jsonrpc":"2.0","method":"notifications/initialized"
+        })
+    );
+    // 选定版本沿用到 initialized、工具、交互回复和会话释放
+    assert!(!calls[3].headers.contains_key("mcp-protocol-version"));
+    for req in &calls[4..] {
+        assert_eq!(req.headers["mcp-protocol-version"], "2025-11-25");
+    }
     let info = &init["params"]["clientInfo"];
     assert_eq!(info["name"], "codex-mcp-client");
     assert_eq!(info["title"], "Codex");
@@ -481,7 +504,116 @@ async fn video_creation_observes_session_binding_and_scopes_thread_identity() {
 }
 
 #[tokio::test]
-async fn api_key_accounts_cannot_create_video_files() {
+async fn video_discovery_is_scoped_to_the_lease_and_keeps_upstream_schemas() {
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, FIRST).await;
+    let upstream = MockServer::start().await;
+    let provider = provider_with_base_url(&store, upstream.uri());
+    let info = json!({"name":"test-runtime","version":"1.2.3"});
+    let schema = json!({"type":"object","additionalProperties":false,
+        "properties":{"source_ref":{"type":"string"},"fps":{"type":"number","maximum":30},
+            "extension":{"$ref":"#/$defs/Bounds"}},
+        "$defs":{"Bounds":{"type":"integer","minimum":1}},"required":["source_ref"]
+    });
+    let metadata =
+        json!({"name":"video_understanding.get_metadata","inputSchema":{"type":"object"}});
+    Mock::given(method("POST"))
+        .and(path("/ps/mcp"))
+        .and(body_partial_json(json!({"method":"initialize","id":0})))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("mcp-session-id", "scoped")
+                .set_body_json(json!({"jsonrpc":"2.0","id":0,"result":{
+                    "serverInfo":info,"protocolVersion":"2025-11-25","capabilities":{"tools":{}}
+                }})),
+        )
+        .expect(2)
+        .mount(&upstream)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/ps/mcp"))
+        .and(body_partial_json(
+            json!({"method":"notifications/initialized"}),
+        ))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(2)
+        .mount(&upstream)
+        .await;
+    for (id, page) in [
+        (
+            1,
+            json!({"tools":[metadata,{"name":"other.tool","inputSchema":{"type":"object"}}],
+            "nextCursor":"private-page","_meta":{"private":true}}),
+        ),
+        (
+            2,
+            json!({"tools":[metadata,{"name":"video_understanding.video_view",
+            "inputSchema":schema,"_meta":{"private":true}}]}),
+        ),
+    ] {
+        Mock::given(method("POST"))
+            .and(path("/ps/mcp"))
+            .and(body_partial_json(json!({"method":"tools/list","id":id})))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"jsonrpc":"2.0","id":id,"result":page})),
+            )
+            .expect(1)
+            .mount(&upstream)
+            .await;
+    }
+    Mock::given(method("DELETE"))
+        .and(path("/ps/mcp"))
+        .and(header("mcp-session-id", "scoped"))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(2)
+        .mount(&upstream)
+        .await;
+    let init = send(&provider, request("video-mcp",json!({"jsonrpc":"2.0","method":"initialize","id":"client",
+        "params":{"clientInfo":{"name":"caller","version":"1"},"protocolVersion":"2025-06-18","capabilities":{}}})), KEY).await.unwrap();
+    assert_eq!(init["id"], "client");
+    assert_eq!(init["result"]["serverInfo"], info);
+    assert_eq!(init["result"]["protocolVersion"], "2025-11-25");
+    let list = send(
+        &provider,
+        request(
+            "video-mcp",
+            json!({"jsonrpc":"2.0","method":"tools/list","id":u64::MAX}),
+        ),
+        KEY,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        list,
+        json!({"jsonrpc":"2.0","id":u64::MAX,"result":{"tools":[metadata,
+        {"name":"video_understanding.video_view","inputSchema":schema}]}})
+    );
+    let calls = upstream.received_requests().await.unwrap();
+    for req in &calls {
+        assert_eq!(req.headers["authorization"], format!("Bearer at-{FIRST}"));
+        if req.body.is_empty() || req.body_json::<Value>().unwrap()["method"] != "initialize" {
+            assert_eq!(req.headers["mcp-session-id"], "scoped");
+            assert_eq!(req.headers["mcp-protocol-version"], "2025-11-25");
+        } else {
+            assert!(!req.headers.contains_key("mcp-session-id"));
+            assert_eq!(
+                req.body_json::<Value>().unwrap()["params"]["clientInfo"]["name"],
+                "codex-mcp-client"
+            );
+        }
+    }
+    let pages = calls
+        .iter()
+        .filter_map(|req| req.body_json::<Value>().ok())
+        .filter(|msg| msg["method"] == "tools/list")
+        .collect::<Vec<_>>();
+    assert!(pages[0]["params"].get("cursor").is_none());
+    assert_eq!(pages[1]["params"]["cursor"], "private-page");
+}
+
+#[tokio::test]
+async fn api_key_accounts_cannot_create_video_files_or_discover_tools() {
     let store = Arc::new(MemoryAccountStore::default());
     let upstream = MockServer::start().await;
     store
@@ -492,10 +624,22 @@ async fn api_key_accounts_cannot_create_video_files() {
         )
         .await;
     let provider = provider_with_base_url(&store, upstream.uri());
-    assert_eq!(
-        send(&provider, create(), KEY).await.unwrap_err().kind(),
-        ProviderErrorKind::NoEligibleAccount
-    );
+    for operation in [
+        create(),
+        request(
+            "video-mcp",
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize"}),
+        ),
+        request(
+            "video-mcp",
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+        ),
+    ] {
+        assert_eq!(
+            send(&provider, operation, KEY).await.unwrap_err().kind(),
+            ProviderErrorKind::NoEligibleAccount
+        );
+    }
     assert!(upstream.received_requests().await.unwrap().is_empty());
 }
 
@@ -669,8 +813,7 @@ async fn file_endpoints_preserve_business_fields_and_enforce_connector_scope() {
     }
 }
 
-#[tokio::test]
-async fn video_tools_preserve_extensions_without_trusting_client_routing() {
+async fn confirmed_video() -> (Arc<CodexProvider>, MockServer) {
     let (provider, _, upstream) = setup(Arc::default()).await;
     Mock::given(method("POST"))
         .and(path("/files/file_test/uploaded"))
@@ -682,6 +825,89 @@ async fn video_tools_preserve_extensions_without_trusting_client_routing() {
         .mount(&upstream)
         .await;
     send(&provider, confirm(), KEY).await.unwrap();
+    (provider, upstream)
+}
+
+#[tokio::test]
+async fn incompatible_mcp_handshake_closes_session_before_sending_a_tool() {
+    let (provider, upstream) = confirmed_video().await;
+    Mock::given(method("POST"))
+        .and(path("/ps/mcp"))
+        .and(body_partial_json(json!({"method":"initialize"})))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("mcp-session-id", "unsupported")
+                .set_body_json(json!({"jsonrpc":"2.0","id":0,"result":{
+                    "protocolVersion":"2026-07-28","capabilities":{},
+                    "serverInfo":{"name":"upstream","version":"1"}
+                }})),
+        )
+        .expect(1)
+        .mount(&upstream)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/ps/mcp"))
+        .and(header("mcp-session-id", "unsupported"))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&upstream)
+        .await;
+    assert_eq!(
+        send(&provider, view(), KEY).await.unwrap_err().kind(),
+        ProviderErrorKind::Protocol
+    );
+    // 创建、确认、握手、释放，不发送 initialized 或工具调用
+    assert_eq!(upstream.received_requests().await.unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn mcp_preserves_large_request_ids_and_the_matching_raw_error() {
+    let (provider, upstream) = confirmed_video().await;
+    let handshake = r#"{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"upstream","version":"1"}}}"#;
+    let error = r#"{ "jsonrpc":"2.0","id":18446744073709551615, "error":{"code":-32000,"message":"failed","data":{"extra":1.00}}, "extension":"\u0041" }"#;
+    let events = format!(
+        "data: {}\n\ndata: {error}\n\n",
+        json!({"jsonrpc":"2.0","id":u64::MAX.to_string(),"result":{}})
+    );
+    for (matcher, response) in [
+        (
+            json!({"method":"initialize"}),
+            ResponseTemplate::new(200)
+                .set_body_raw(format!("data: {handshake}\n\n"), "text/event-stream"),
+        ),
+        (
+            json!({"method":"notifications/initialized"}),
+            ResponseTemplate::new(202),
+        ),
+        (
+            json!({"method":"tools/call","id":u64::MAX}),
+            ResponseTemplate::new(200).set_body_raw(events, "text/event-stream"),
+        ),
+    ] {
+        Mock::given(method("POST"))
+            .and(path("/ps/mcp"))
+            .and(body_partial_json(matcher))
+            .respond_with(response)
+            .expect(1)
+            .mount(&upstream)
+            .await;
+    }
+    let request = request(
+        "video-mcp",
+        json!({
+            "jsonrpc":"2.0","id":u64::MAX,"method":"tools/call",
+            "params":{"name":"video_understanding.video_view","arguments":{"source_ref":"sediment://file_test"}}
+        }),
+    );
+    let response = send_raw(&provider, request, attempt(KEY, CancellationToken::new()))
+        .await
+        .unwrap();
+    assert_eq!(response, error.as_bytes());
+}
+
+#[tokio::test]
+async fn video_tools_preserve_extensions_without_trusting_client_routing() {
+    let (provider, upstream) = confirmed_video().await;
     for (rpc, response) in [
         (
             "initialize",

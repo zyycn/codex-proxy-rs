@@ -21,5 +21,5 @@ pub(super) use backend::{
     OpenAiUpstreamProtocol, openai_subagent_from_metadata, read_capped_response_body,
     retry_after_seconds, truncate_for_error,
 };
-pub(crate) use json::JsonEndpoint;
+pub(crate) use json::{JsonEndpoint, VideoMcp};
 pub use live::CodexLiveCallResponse;

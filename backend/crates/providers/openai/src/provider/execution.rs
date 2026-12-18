@@ -1229,11 +1229,7 @@ async fn create_json_attempt(
                 JsonTarget::Video(video) => {
                     // 上传签名、工具参数和视频内容不进入上游正文诊断
                     request_context.trace = None;
-                    if video.is_call() {
-                        JsonEndpoint::VideoTool(&video.path)
-                    } else {
-                        JsonEndpoint::VideoFile(&video.path)
-                    }
+                    video.endpoint()
                 }
             };
             request.client.post_raw_json(

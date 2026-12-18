@@ -17,10 +17,16 @@ use super::super::{
 };
 
 #[derive(Clone, Copy)]
+pub(crate) enum VideoMcp<'a> {
+    Discover(&'a gateway_protocol::openai::mcp::Discovery),
+    Call(&'a serde_json::Value),
+}
+
+#[derive(Clone, Copy)]
 pub(crate) enum JsonEndpoint<'a> {
     Native(&'a str),
     VideoFile(&'a str),
-    VideoTool(&'a str),
+    VideoMcp(&'a str, VideoMcp<'a>),
 }
 
 impl CodexBackendClient {
@@ -45,7 +51,7 @@ impl CodexBackendClient {
                 }
                 path
             }
-            JsonEndpoint::VideoTool(path) => {
+            JsonEndpoint::VideoMcp(path, _) => {
                 headers.remove("version");
                 if !profile.passthrough {
                     headers.insert(USER_AGENT, super::video::mcp_user_agent(&profile)?);
@@ -94,8 +100,8 @@ impl CodexBackendClient {
         let url = endpoint_url(&self.base_url, endpoint_path);
         if !matches!(endpoint, JsonEndpoint::Native(_)) {
             super::video::clear_video_transport_headers(&mut headers);
-            if matches!(endpoint, JsonEndpoint::VideoTool(_)) {
-                return self.call_video_tool(&url, body, headers, &profile).await;
+            if let JsonEndpoint::VideoMcp(_, request) = endpoint {
+                return self.video_mcp(&url, request, body, headers, &profile).await;
             }
         }
         let body = if self.privacy.is_some() {

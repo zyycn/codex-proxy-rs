@@ -7,8 +7,6 @@ pub const OPENAI_PROTOCOL: &str = "openai";
 pub const VIDEO_METADATA_TOOL: &str = "video_understanding.get_metadata";
 /// 已确认文件的音轨与画面读取工具
 pub const VIDEO_VIEW_TOOL: &str = "video_understanding.video_view";
-/// 视频 MCP 使用的协议版本
-pub const VIDEO_MCP_VERSION: &str = "2025-06-18";
 
 /// 只读取原生图像生成的流式开关，其他字段和校验仍交给上游
 #[must_use]
@@ -38,6 +36,7 @@ pub mod codex;
 pub mod events;
 mod guardian;
 mod headers;
+pub mod mcp;
 /// Server-Sent Events 帧的解析与编码
 pub mod sse;
 pub mod web_search;

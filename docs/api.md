@@ -1283,8 +1283,16 @@ CPR 默认路径为 `/v1/cpr/link`，使用同一数据面入口认证，不接�
 3. 向 `/v1/openai/backend-api/files/{file_id}/uploaded` POST 确认参数，通常传 `{}`。收到 `status: "retry"` 时稍后再确认。
    成功后保存最新的 `download_url` 供元数据查询使用。
 4. 向 `/v1/openai/backend-api/ps/mcp` POST JSON-RPC 2.0 请求。可直接调用工具，也可先发
-   `initialize`、`notifications/initialized` 和 `tools/list`。网关本地处理这些消息和 `ping`，
-   使用无状态 HTTP 模式。工具调用按文件归属完成上游握手，返回与请求 ID 匹配的 JSON 结果。
+   `initialize`、`notifications/initialized` 和 `tools/list`。下游使用无状态 HTTP，网关本地处理
+   `notifications/initialized` 和 `ping`。
+
+   `initialize` 和 `tools/list` 各自需要一个当前 Client Key 可用的 OpenAI OAuth 账号。
+   网关从本次上游握手读取 `serverInfo` 和协议版本，从工具列表中仅返回上游提供的
+   `video_understanding.get_metadata` 和 `video_understanding.video_view`，保留其参数定义。
+   工具发现不会绑定文件。实际调用始终使用文件所属账号。
+
+   网关以 `2025-06-18` 发起上游握手，接受 SDK 已知且仍使用 `initialize` 的协议版本。
+   同一上游会话内的后续请求使用协商版本，网关按下游请求 ID 返回 JSON 结果或错误。
 
 查询元数据时，替换示例中的文件 ID 和下载地址。返回值含 `source_ref`、时长、尺寸和音轨信息。
 
