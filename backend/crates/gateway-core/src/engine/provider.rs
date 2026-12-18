@@ -33,6 +33,7 @@ use crate::routing::{
     ProviderCandidate, ProviderCatalogGeneration, ProviderCatalogPort, ProviderCatalogUnavailable,
     ProviderModelCapabilities, PublicModelId, UpstreamModelId,
 };
+use crate::settings::privacy::PrivacyPolicyCompiler;
 use crate::upstream::OpaqueUpstreamValue;
 use crate::upstream::{UpstreamSendState, UpstreamTransport};
 
@@ -1271,20 +1272,6 @@ pub trait Provider: Send + Sync {
         Ok(true)
     }
 
-    /// Provider 解释自己的隐私规则，Core 仅冻结编译结果
-    fn compile_privacy_policy(
-        &self,
-        _policy: &crate::settings::privacy::CodexPrivacyPolicy,
-    ) -> Result<
-        Arc<dyn crate::settings::privacy::CompiledPrivacyPolicy>,
-        crate::settings::privacy::PrivacyError,
-    > {
-        Err(crate::settings::privacy::PrivacyError {
-            rule_index: 0,
-            reason: "Provider 不支持隐私策略",
-        })
-    }
-
     /// 从已冻结的配置解析请求身份；只读取本地发布资料，不执行网络请求
     fn resolve_request_profile(
         &self,
@@ -1429,6 +1416,7 @@ impl ProviderRegistryBuilder {
     pub fn build(self) -> ProviderRegistry {
         ProviderRegistry {
             providers: Arc::new(self.providers),
+            privacy_compiler: None,
         }
     }
 }
@@ -1437,6 +1425,7 @@ impl ProviderRegistryBuilder {
 #[derive(Clone, Default)]
 pub struct ProviderRegistry {
     pub(super) providers: Arc<BTreeMap<ProviderKind, Arc<dyn Provider>>>,
+    pub(crate) privacy_compiler: Option<Arc<dyn PrivacyPolicyCompiler>>,
 }
 
 impl ProviderRegistry {
@@ -1455,6 +1444,16 @@ impl ProviderRegistry {
     #[must_use]
     pub const fn builder() -> ProviderRegistryBuilder {
         ProviderRegistryBuilder::new()
+    }
+
+    /// 由组合根注入与管理端保存和预览共用的编译端口
+    #[must_use]
+    pub fn with_privacy_compiler(
+        mut self,
+        compiler: Option<Arc<dyn PrivacyPolicyCompiler>>,
+    ) -> Self {
+        self.privacy_compiler = compiler;
+        self
     }
 
     /// 按 Provider 名称查询 adapter
@@ -1541,25 +1540,5 @@ impl std::fmt::Debug for ProviderRegistry {
         f.debug_struct("ProviderRegistry")
             .field("providers", &self.providers.keys())
             .finish()
-    }
-}
-
-impl crate::settings::privacy::PrivacyPolicyCompiler for ProviderRegistry {
-    fn compile(
-        &self,
-        policy: &crate::settings::privacy::CodexPrivacyPolicy,
-    ) -> Result<
-        Arc<dyn crate::settings::privacy::CompiledPrivacyPolicy>,
-        crate::settings::privacy::PrivacyError,
-    > {
-        self.providers
-            .iter()
-            .find(|(kind, _)| kind.as_str() == "openai")
-            .ok_or(crate::settings::privacy::PrivacyError {
-                rule_index: 0,
-                reason: "OpenAI Provider 不可用",
-            })?
-            .1
-            .compile_privacy_policy(policy)
     }
 }

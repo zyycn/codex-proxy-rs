@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use gateway_admin::model::AdminError;
 use gateway_admin::ports::provider::ProviderAdminRegistry;
 use gateway_core::{engine::provider::ProviderRegistry, time::DeploymentTimeZone};
 use gateway_host::{HostBundle, HostConfig, outbound::HttpClient};
@@ -94,10 +95,10 @@ impl Providers {
         let xai = provider_xai::initialize(ports, environment.timezone).await?;
         environment.host.report_startup_ready("xAI Provider");
         let bundles = [openai, xai, antigravity];
-        let core = ProviderRegistry::new(bundles.iter().map(|bundle| bundle.core.clone()))?;
-        let admin =
-            ProviderAdminRegistry::new(bundles.iter().map(|bundle| bundle.admin.clone()))
-                .map_err(|_| gateway_admin::model::AdminError::invalid("Provider 管理身份冲突"))?;
+        let admin = ProviderAdminRegistry::new(bundles.iter().map(|bundle| bundle.admin.clone()))
+            .map_err(|_| AdminError::invalid("Provider 管理身份或能力重复注册"))?;
+        let core = ProviderRegistry::new(bundles.iter().map(|bundle| bundle.core.clone()))?
+            .with_privacy_compiler(admin.privacy_compiler());
         let workers = bundles
             .into_iter()
             .flat_map(|bundle| bundle.workers)
@@ -109,10 +110,10 @@ impl Providers {
                 provider_openai::build_reqwest_client_with_custom_ca,
             )),
         )
-        .map_err(|_| gateway_admin::model::AdminError::invalid("互联后台任务配置无效"))?;
+        .map_err(|_| AdminError::invalid("互联后台任务配置无效"))?;
         upstream_reader
             .bind(&peer.scheduling_source())
-            .map_err(|_| gateway_admin::model::AdminError::invalid("互联观测端口重复绑定"))?;
+            .map_err(|_| AdminError::invalid("互联观测端口重复绑定"))?;
         Ok(Self {
             peer,
             workers,

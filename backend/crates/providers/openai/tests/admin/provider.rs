@@ -3,6 +3,52 @@
 use super::*;
 
 #[tokio::test]
+async fn registered_privacy_compiler_and_preview_apply_the_same_policy() {
+    use crate::transport::privacy::{policy, rule};
+    use gateway_admin::ports::provider::ProviderAdminRegistry;
+    use gateway_core::settings::privacy::{PrivacyAction, PrivacyPreviewRequest, PrivacyScope};
+
+    let bundle = provider_openai::initialize(
+        valid_config().config,
+        provider_ports(),
+        Arc::new(gateway_core::account::UpstreamInfoReader::default()),
+    )
+    .await
+    .unwrap();
+    let registry = ProviderAdminRegistry::new([bundle.admin.clone()]).unwrap();
+    let policy = policy(vec![rule(
+        PrivacyScope::RequestBody,
+        "$.private",
+        PrivacyAction::RemoveField,
+    )]);
+    let mut body = json!({"private": "sample", "keep": true});
+    let compiled = registry
+        .privacy_compiler()
+        .unwrap()
+        .compile(&policy)
+        .unwrap();
+    let preview = bundle
+        .admin
+        .privacy_policy()
+        .unwrap()
+        .preview(PrivacyPreviewRequest {
+            policy,
+            body: body.clone(),
+            headers: Default::default(),
+            turn_metadata: None,
+        })
+        .unwrap();
+    let outcomes = compiled
+        .apply(&mut body, &mut Default::default(), &mut None, None, &|| {
+            false
+        })
+        .unwrap();
+    assert_eq!(body, json!({"keep": true}));
+    assert_eq!(body, preview.body);
+    assert_eq!(outcomes, preview.outcomes);
+}
+
+#[tokio::test]
 async fn plan_display_uses_pro_short_names_and_codex_status_labels_for_other_known_plans() {
     let config = valid_config();
     let bundle = provider_openai::initialize(
@@ -131,6 +177,7 @@ async fn installation_seed_is_optional_and_validated_only_for_key_profiles() {
     .await
     .unwrap();
     let provider = bundle.admin.clone();
+    assert!(provider.supports_installation_seed());
     let id = "3B11BC82-C666-417D-B9FF-2A34FD040385";
     for (value, valid) in [
         (json!(id), true),

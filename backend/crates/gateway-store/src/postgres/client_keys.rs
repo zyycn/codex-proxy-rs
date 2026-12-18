@@ -1470,8 +1470,7 @@ pub(super) async fn batch_update_client_keys_in_transaction(
         .map(|id| id.as_str().to_owned())
         .collect();
     // 单个画像可包含多个 64 KiB 的 Provider 配置，分段合并以限制同一事务的内存占用
-    let update_profiles =
-        !command.request_profile_override_updates.is_empty() || command.installation_seed.is_some();
+    let update_profiles = command.has_profile_updates();
     let chunk_size = if update_profiles {
         16
     } else {

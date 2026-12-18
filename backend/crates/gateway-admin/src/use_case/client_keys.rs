@@ -149,27 +149,26 @@ impl DefaultClientKeyService {
                 .map(Option::as_ref),
         )
         .map_err(AdminError::invalid)?;
-        let mut kinds = command
+        let seed_owner = command
+            .installation_seed
+            .map(|_| self.providers.installation_seed_owner())
+            .transpose()
+            .map_err(|error| super::map_provider_error(error, "client profile"))?;
+        let kinds = command
             .request_profile_override_updates
             .keys()
-            .cloned()
+            .chain(seed_owner)
             .collect::<BTreeSet<_>>();
-        let seed_kind = ProviderKind::new("openai").expect("static Provider kind is valid");
-        if command.installation_seed.is_some() {
-            kinds.insert(seed_kind.clone());
-        }
         let mut changes = Vec::with_capacity(kinds.len());
         for kind in kinds {
             let provider = self
                 .providers
-                .require(&kind)
+                .require(kind)
                 .map_err(|error| super::map_provider_error(error, "client profile"))?;
-            let update = command.request_profile_override_updates.get(&kind).cloned();
-            let seed = if kind == seed_kind {
-                command.installation_seed
-            } else {
-                None
-            };
+            let update = command.request_profile_override_updates.get(kind).cloned();
+            let seed = command
+                .installation_seed
+                .filter(|_| seed_owner == Some(kind));
             // 先校验输入，行锁内只依据各把密钥的现值完成合并
             if let Some(Some(profile)) = update.as_ref() {
                 provider
@@ -177,7 +176,7 @@ impl DefaultClientKeyService {
                     .and_then(|_| provider.preview_key_client_profile(profile, None))
                     .map_err(|error| super::map_provider_error(error, "client profile"))?;
             }
-            changes.push((kind, provider, update, seed));
+            changes.push((kind.clone(), provider, update, seed));
         }
         Ok(Box::new(move |profiles| {
             for (kind, provider, update, seed) in &changes {

@@ -10,6 +10,9 @@ use gateway_core::{
     account::ProviderAccountId,
     operation::Operation,
     routing::{ProviderKind, UpstreamModelId},
+    settings::privacy::{
+        PrivacyError, PrivacyPolicyCompiler, PrivacyPreviewRequest, PrivacyPreviewResult,
+    },
 };
 use heck::ToUpperCamelCase;
 
@@ -189,6 +192,12 @@ impl<'a> AccountFactsChange<'a> {
     }
 }
 
+/// 保存、预览与快照共用一个策略实现，Core 只需要编译端口
+pub trait PrivacyPolicyAdmin: PrivacyPolicyCompiler {
+    fn preview(&self, request: PrivacyPreviewRequest)
+    -> Result<PrivacyPreviewResult, PrivacyError>;
+}
+
 /// 一个具体 Provider 对管理控制面提供的解析、验证、上游交互与运行时资源回收能力
 ///
 /// 数据变更由 Provider 返回 prepared facts；config revision、审计与 PostgreSQL 事务
@@ -201,30 +210,13 @@ pub trait ProviderAdmin: Send + Sync {
         Default::default()
     }
 
-    fn compile_privacy_policy(
-        &self,
-        _policy: &gateway_core::settings::privacy::CodexPrivacyPolicy,
-    ) -> Result<
-        Arc<dyn gateway_core::settings::privacy::CompiledPrivacyPolicy>,
-        gateway_core::settings::privacy::PrivacyError,
-    > {
-        Err(gateway_core::settings::privacy::PrivacyError {
-            rule_index: 0,
-            reason: "该服务商不支持隐私策略",
-        })
+    fn privacy_policy(&self) -> Option<Arc<dyn PrivacyPolicyAdmin>> {
+        None
     }
 
-    fn preview_privacy_policy(
-        &self,
-        _request: gateway_core::settings::privacy::PrivacyPreviewRequest,
-    ) -> Result<
-        gateway_core::settings::privacy::PrivacyPreviewResult,
-        gateway_core::settings::privacy::PrivacyError,
-    > {
-        Err(gateway_core::settings::privacy::PrivacyError {
-            rule_index: 0,
-            reason: "该服务商不支持隐私策略",
-        })
+    /// 批量更新的安装种子没有平台字段，只交给声明该能力的 Provider
+    fn supports_installation_seed(&self) -> bool {
+        false
     }
 
     /// 管理端允许为当前 Provider 覆盖的计费档位
@@ -569,6 +561,8 @@ pub struct ProviderBundle {
 #[derive(Clone)]
 pub struct ProviderAdminRegistry {
     providers: Arc<BTreeMap<ProviderKind, Arc<dyn ProviderAdmin>>>,
+    privacy: Option<Arc<dyn PrivacyPolicyAdmin>>,
+    installation_seed_owner: Option<ProviderKind>,
 }
 
 impl AccountPlanSort for ProviderAdminRegistry {
@@ -635,20 +629,53 @@ impl ProviderAdminRegistry {
     ///
     /// # Errors
     ///
-    /// 重复注册同一 ProviderKind 时返回 Conflict
+    /// 重复注册同一 ProviderKind 或同一全局设置的处理者时返回 Conflict
     pub fn new(
         providers: impl IntoIterator<Item = Arc<dyn ProviderAdmin>>,
     ) -> Result<Self, ProviderAdminError> {
         let mut registered = BTreeMap::new();
+        let mut privacy = None;
+        let mut installation_seed_owner = None;
         for provider in providers {
             let kind = provider.provider_kind().clone();
+            if let Some(policy) = provider.privacy_policy()
+                && privacy.replace(policy).is_some()
+            {
+                return Err(ProviderAdminError::new(ProviderAdminErrorKind::Conflict));
+            }
+            if provider.supports_installation_seed()
+                && installation_seed_owner.replace(kind.clone()).is_some()
+            {
+                return Err(ProviderAdminError::new(ProviderAdminErrorKind::Conflict));
+            }
             if registered.insert(kind, provider).is_some() {
                 return Err(ProviderAdminError::new(ProviderAdminErrorKind::Conflict));
             }
         }
         Ok(Self {
             providers: Arc::new(registered),
+            privacy,
+            installation_seed_owner,
         })
+    }
+
+    #[must_use]
+    pub fn privacy_compiler(&self) -> Option<Arc<dyn PrivacyPolicyCompiler>> {
+        self.privacy
+            .clone()
+            .map(|policy| policy as Arc<dyn PrivacyPolicyCompiler>)
+    }
+
+    pub(crate) fn privacy_policy(&self) -> Result<&dyn PrivacyPolicyAdmin, ProviderAdminError> {
+        self.privacy
+            .as_deref()
+            .ok_or_else(|| ProviderAdminError::new(ProviderAdminErrorKind::Unsupported))
+    }
+
+    pub(crate) fn installation_seed_owner(&self) -> Result<&ProviderKind, ProviderAdminError> {
+        self.installation_seed_owner
+            .as_ref()
+            .ok_or_else(|| ProviderAdminError::new(ProviderAdminErrorKind::Unsupported))
     }
 
     pub fn require(
