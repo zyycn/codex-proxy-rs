@@ -441,7 +441,7 @@ const {
       :loading="deletingAccount"
       @confirm="handleDelete"
     >
-      <p class="m-0">
+      <p class="m-0 wrap-anywhere">
         {{ t('accounts.page.delete', { value: pendingDeleteAccount ? accountIdentityLabel(pendingDeleteAccount) : t('accounts.page.thisAccount') }) }}
       </p>
     </ZConfirmDialog>
