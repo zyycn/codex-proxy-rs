@@ -5,13 +5,11 @@ import { ZButton, ZDialog, ZForm, ZIconButton, ZSegmented } from '@codex-proxy/u
 import { Copy, LayoutGrid, Settings2 } from '@lucide/vue'
 import { computed, useId, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import AccountPlanBadge from '@/components/account-plan-badge/index.vue'
-import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
 import { useCopyText } from '@/composables/useCopyText'
 import { providerAccounts } from '@/providers/accounts'
 import { providerIcon } from '@/providers/catalog'
 import { useAccountSettingsFormRules } from '../../composables/useAccountSettingsFormRules'
-import AccountIdentityCell from '../AccountIdentityCell.vue'
+import AccountIdentityCard from '../AccountIdentityCard.vue'
 import { accountCreateProvider } from './accountCreate'
 import AccountImportFields from './AccountImportFields.vue'
 import AccountOAuthFields from './AccountOAuthFields.vue'
@@ -114,38 +112,17 @@ async function continueToImport() {
     </template>
 
     <div class="grid gap-4">
-      <div
-        v-if="account"
-        class="flex flex-wrap items-center justify-between gap-4 rounded-z bg-z-fill-quaternary px-4 py-3.5"
-      >
-        <AccountIdentityCell
-          class="min-w-0 flex-1"
-          :account="account"
-          size="lg"
-        />
-        <div class="flex shrink-0 items-center gap-3">
-          <AccountPlanBadge
-            :upstream="account.upstream"
-            :authentication-kind="account.authenticationKind"
-            :plan-type="account.planType"
-            :plan-type-display="account.planTypeDisplay"
-            size="sm"
-          />
-          <ProviderIconGroup
-            :platform-icon="account.platformIcon" :provider="account.provider"
-            :authentication-kind="account.authenticationKind"
-          />
-          <ZIconButton
-            variant="solid"
-            size="small"
-            :aria-label="t('accounts.onboarding.copyAccount')"
-            :disabled="busy || !accountCopyValue"
-            @click="copyWithToast(accountCopyValue, { successText: t('accounts.onboarding.accountCopied') })"
-          >
-            <Copy class="size-3.5" />
-          </ZIconButton>
-        </div>
-      </div>
+      <AccountIdentityCard v-if="account" :account="account">
+        <ZIconButton
+          variant="solid"
+          size="small"
+          :aria-label="t('accounts.onboarding.copyAccount')"
+          :disabled="busy || !accountCopyValue"
+          @click="copyWithToast(accountCopyValue, { successText: t('accounts.onboarding.accountCopied') })"
+        >
+          <Copy class="size-3.5" />
+        </ZIconButton>
+      </AccountIdentityCard>
 
       <ZForm v-if="view.configuring" ref="formElement" :model="form" :rules="settingsRules" :validate-on-rule-change="false" scroll-to-error focus-on-error novalidate @submit="continueToImport">
         <AccountSetupFields v-model="form" :disabled="busy" :groups="groups" :groups-loading="groupsLoading" />
