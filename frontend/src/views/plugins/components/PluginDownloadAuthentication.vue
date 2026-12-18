@@ -180,10 +180,10 @@ watch([mode, scope, authentication], () => {
     <ZFormItem :label="t('plugins.downloadAuth.downloadCertification')">
       <template #label-extra>
         <PluginHelpPopover :label="t('plugins.downloadAuth.helpTitle')">
-          <p class="m-0">
+          <p>
             {{ kind === 'github' ? t('plugins.downloadAuth.githubHelp') : t('plugins.downloadAuth.urlHelp') }}
           </p>
-          <p class="m-0">
+          <p>
             {{ t('plugins.downloadAuth.storageHelp') }}
           </p>
         </PluginHelpPopover>

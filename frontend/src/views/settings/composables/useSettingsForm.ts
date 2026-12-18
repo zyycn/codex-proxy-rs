@@ -1,6 +1,6 @@
 import type { ProtectionDraft } from '../components/error-protection/policy'
 import type { rotationOptions } from '../constants'
-import type { AccountAffinity, CodexPrivacyPolicy, OpenAiRequestCountry, PromptRewriteRule, ProviderRequestProfiles, QuotaResetConfig, SmartSchedulingConfig } from '@/api'
+import type { AccountAffinity, CodexPrivacyPolicy, OpenAiRequestCountry, OverloadWaitAction, PromptRewriteRule, ProviderRequestProfiles, QuotaResetConfig, SmartSchedulingConfig } from '@/api'
 import { cloneDeep, isEqual } from 'es-toolkit'
 import { computed, reactive, ref, shallowRef } from 'vue'
 import { detectRequestLocation, getSettings, updateSettings } from '@/api'
@@ -69,6 +69,8 @@ export function useSettingsForm() {
     accountQueueTimeoutSeconds: null as number | null,
     switchAccountOnQueueFailure: false,
     maxRetryAfterSeconds: null as number | null,
+    overloadWaitAction: 'switch_account' as OverloadWaitAction,
+    overloadRetryDelaysSeconds: [] as string[],
     responsesMaxDecompressedBodyMiB: null as number | null,
 
     rotationStrategy: '' as RotationStrategy | '',
@@ -173,6 +175,8 @@ export function useSettingsForm() {
     form.accountQueueTimeoutSeconds = data.accountQueueTimeoutSeconds
     form.switchAccountOnQueueFailure = data.switchAccountOnQueueFailure
     form.maxRetryAfterSeconds = data.maxRetryAfterSeconds
+    form.overloadWaitAction = data.overloadWaitAction
+    form.overloadRetryDelaysSeconds = data.overloadRetryDelaysSeconds.map(String)
     form.responsesMaxDecompressedBodyMiB = data.responsesMaxDecompressedBodyBytes / MIB
 
     form.smartScheduling = { ...data.smartScheduling }
@@ -336,6 +340,8 @@ export function useSettingsForm() {
         accountQueueTimeoutSeconds: accountQueueTimeoutSeconds!,
         switchAccountOnQueueFailure: form.switchAccountOnQueueFailure,
         maxRetryAfterSeconds: maxRetryAfterSeconds!,
+        overloadWaitAction: form.overloadWaitAction,
+        overloadRetryDelaysSeconds: form.overloadRetryDelaysSeconds.map(Number),
         responsesMaxDecompressedBodyBytes: responsesMaxDecompressedBodyMiB! * MIB,
         rotationStrategy: rotationStrategy as RotationStrategy,
         smartScheduling: { ...smartScheduling },

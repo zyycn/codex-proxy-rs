@@ -46,7 +46,7 @@ const latencyTones = {
         class="grid gap-1.5 text-z-text-secondary"
         :class="{ 'border-t border-z-split pt-2': index > 0 }"
       >
-        <p class="m-0 flex items-center justify-between gap-3 text-z-sm font-heavy text-z-text">
+        <p class="flex items-center justify-between gap-3 text-z-sm font-heavy text-z-text">
           <span>{{ section.title }}</span>
           <span
             class="rounded px-1 py-0.5 text-[10px] leading-none font-normal"

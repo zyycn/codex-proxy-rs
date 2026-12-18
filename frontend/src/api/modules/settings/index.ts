@@ -22,6 +22,8 @@ export function detectRequestLocation() {
 
 export type AccountAffinity = 'relaxed' | 'preferred' | 'strict'
 
+export type OverloadWaitAction = 'return_error' | 'switch_account' | 'retry_same_account'
+
 export type RotationStrategy = 'smart' | 'quota_reset_priority' | 'round_robin' | 'sticky'
 
 export interface ResetWindowWeights {
@@ -112,6 +114,8 @@ export interface RuntimeSettings {
   accountQueueTimeoutSeconds: number
   switchAccountOnQueueFailure: boolean
   maxRetryAfterSeconds: number
+  overloadWaitAction: OverloadWaitAction
+  overloadRetryDelaysSeconds: number[]
   responsesMaxDecompressedBodyBytes: number
   rotationStrategy: RotationStrategy
   minCodexDesktopVersion: string | null

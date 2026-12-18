@@ -3,13 +3,21 @@
 use super::session_binding::turn_request;
 use super::*;
 use async_trait::async_trait;
+use gateway_core::engine::admission::{
+    ClientAdmissionDecision, ClientAdmissionError, ClientAdmissionPort, ClientAdmissionRecovery,
+    ClientAdmissionRequest, ClientAdmissionRestoreResult,
+};
+use gateway_core::engine::continuation::{NativeContinuationPort, NativeContinuationStoreError};
+use gateway_core::engine::execution::{ClientApiKeyUsageSink, DefaultExecutionService};
 use gateway_core::engine::provider::ProviderRegistry;
 use gateway_core::engine::{
     AttemptCoordinator, AttemptRecord, EngineError, ExecutionStore, GatewayEngine,
     IntermediateFailure, ModelRequestFinalization, NewModelRequest, RecoveryReport,
 };
 use gateway_core::error::StoreError;
+use gateway_core::policy::{ClientPolicy, PlaintextClientApiKey, RateLimits};
 use gateway_core::routing::AccountRoutingSnapshot;
+use gateway_core::runtime::RuntimeSnapshotHandle;
 use tokio::net::TcpSocket;
 
 struct NoopExecutionStore;
@@ -849,21 +857,7 @@ fn execution_plan_with_settings(
     operation: &Operation,
     settings: SettingsValues,
 ) -> gateway_core::routing::RoutingPlan {
-    let kind = ProviderKind::new("openai").unwrap();
-    let snapshot = RuntimeSnapshot::new(
-        ConfigRevision::new(1).unwrap(),
-        settings.with_request_location(global_request_location(), true),
-        vec![kind.clone()],
-        vec![ProviderModel::new(
-            kind,
-            UpstreamModelId::new("gpt-5.4").unwrap(),
-            ModelCapabilities::new(BTreeSet::from([operation.kind()]), Some(32_000))
-                .with_upstream_feature_validation(),
-        )],
-        Vec::new(),
-    )
-    .unwrap();
-    snapshot
+    execution_snapshot(operation.kind(), settings, Vec::new())
         .plan(
             &PublicModelId::new("gpt-5.4").unwrap(),
             operation,
@@ -871,6 +865,112 @@ fn execution_plan_with_settings(
             &RoutingContext::default(),
         )
         .unwrap()
+}
+
+fn execution_snapshot(
+    operation: OperationKind,
+    settings: SettingsValues,
+    clients: Vec<ClientPolicy>,
+) -> RuntimeSnapshot {
+    let kind = ProviderKind::new("openai").unwrap();
+    RuntimeSnapshot::new(
+        ConfigRevision::new(1).unwrap(),
+        settings.with_request_location(global_request_location(), true),
+        vec![kind.clone()],
+        vec![ProviderModel::new(
+            kind,
+            UpstreamModelId::new("gpt-5.4").unwrap(),
+            ModelCapabilities::new(BTreeSet::from([operation]), Some(32_000))
+                .with_upstream_feature_validation(),
+        )],
+        clients,
+    )
+    .unwrap()
+}
+
+#[derive(Default)]
+struct MemoryContinuations(Mutex<BTreeMap<PreviousResponseId, NativeContinuationPin>>);
+
+impl NativeContinuationPort for MemoryContinuations {
+    fn resolve<'a>(
+        &'a self,
+        key: &'a ClientApiKeyId,
+        previous: &'a PreviousResponseId,
+    ) -> BoxFuture<'a, Result<Option<NativeContinuationPin>, NativeContinuationStoreError>> {
+        Box::pin(async move {
+            let pins = self.0.lock().unwrap();
+            Ok(pins
+                .get(previous)
+                .filter(|pin| pin.matches_client(key))
+                .cloned())
+        })
+    }
+
+    fn record(
+        &self,
+        pin: NativeContinuationPin,
+    ) -> BoxFuture<'_, Result<(), NativeContinuationStoreError>> {
+        Box::pin(async move {
+            self.0
+                .lock()
+                .unwrap()
+                .insert(pin.previous_response_id().clone(), pin);
+            Ok(())
+        })
+    }
+}
+
+impl ClientAdmissionPort for NoopExecutionStore {
+    fn abandon(&self, _: &ClientApiKeyId, _: &ModelRequestId) {}
+
+    fn admit(
+        &self,
+        _: ClientAdmissionRequest,
+    ) -> BoxFuture<'_, Result<ClientAdmissionDecision, ClientAdmissionError>> {
+        Box::pin(async { Ok(ClientAdmissionDecision::Granted) })
+    }
+
+    fn release<'a>(
+        &'a self,
+        _: &'a ClientApiKeyId,
+        _: &'a ModelRequestId,
+    ) -> BoxFuture<'a, Result<bool, ClientAdmissionError>> {
+        Box::pin(async { Ok(true) })
+    }
+
+    fn restore(
+        &self,
+        _: ClientAdmissionRecovery,
+    ) -> BoxFuture<'_, Result<ClientAdmissionRestoreResult, ClientAdmissionError>> {
+        Box::pin(async { Ok(ClientAdmissionRestoreResult::default()) })
+    }
+}
+
+impl ClientApiKeyUsageSink for NoopExecutionStore {
+    fn record_used(&self, _: &ClientApiKeyId) {}
+}
+
+pub(super) fn continuation_service(
+    provider: Arc<dyn gateway_core::engine::provider::Provider>,
+    settings: SettingsValues,
+) -> DefaultExecutionService {
+    let client = ClientPolicy::new(
+        ClientApiKeyId::new("key_openai_contract").unwrap(),
+        PlaintextClientApiKey::new("sk_openai_contract").unwrap(),
+        contract_account_scope(),
+        true,
+        RateLimits::unlimited(),
+    );
+    let snapshot = execution_snapshot(OperationKind::Generate, settings, vec![client]);
+    DefaultExecutionService::new(
+        RuntimeSnapshotHandle::new(snapshot),
+        Arc::new(NoopExecutionStore),
+        ProviderRegistry::new([provider]).unwrap(),
+        Arc::new(NoopExecutionStore),
+        Arc::new(MemoryContinuations::default()),
+        Arc::new(NoopExecutionStore),
+        Arc::new(crate::RecordingDiagnostics::default()),
+    )
 }
 
 fn execution_request(id: &str, operation: &Operation, timeout: Duration) -> NewModelRequest {

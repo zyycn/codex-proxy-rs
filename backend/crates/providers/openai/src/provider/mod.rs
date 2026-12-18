@@ -852,7 +852,7 @@ impl Provider for CodexProvider {
             });
         if let ContinuationAttempt::RotateForClientReplay(trigger) = context.continuation_attempt()
             && (selection_session_affinity.is_none()
-                || (trigger == ClientReplayTrigger::UpstreamCapacity
+                || (trigger == ClientReplayTrigger::RetryAfterExceeded
                     && context.account_selection_policy().account_affinity()
                         == AccountAffinity::Relaxed))
         {

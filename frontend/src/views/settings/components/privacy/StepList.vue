@@ -121,13 +121,13 @@ function moveWithKeyboard(index: number, offset: -1 | 1) {
             </ZIconButton>
           </template>
           <div class="max-w-72 space-y-2 p-3 text-z-sm text-z-text-secondary">
-            <p class="m-0">
+            <p>
               {{ t('settings.privacy.steps.executionOrderHelp') }}
             </p>
-            <p class="m-0">
+            <p>
               {{ t('settings.privacy.steps.eachStepCanSetScopeFieldsAnd') }}
             </p>
-            <p class="m-0">
+            <p>
               {{ t('settings.privacy.steps.failureHelp') }}
             </p>
           </div>

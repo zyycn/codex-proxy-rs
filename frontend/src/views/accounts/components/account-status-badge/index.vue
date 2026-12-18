@@ -95,7 +95,7 @@ const presentation = computed(() =>
         </span>
 
         <div class="min-w-0 flex-1">
-          <p class="m-0 text-z-xs leading-none font-heavy tracking-[0.08em] text-z-text-tertiary">
+          <p class="text-z-xs leading-none font-heavy tracking-[0.08em] text-z-text-tertiary">
             {{ t('accounts.status.accountStatus') }}
           </p>
           <h3 class="mt-1.5 mb-0 text-z-lg leading-5 font-heavy text-z-text text-balance">
@@ -112,7 +112,7 @@ const presentation = computed(() =>
       </header>
 
       <div class="grid gap-3 px-4 py-3 text-z-sm leading-5">
-        <p v-if="presentation.description" class="m-0 text-pretty font-emphasis text-z-text-secondary">
+        <p v-if="presentation.description" class="text-pretty font-emphasis text-z-text-secondary">
           {{ presentation.description }}
         </p>
 
@@ -151,11 +151,11 @@ const presentation = computed(() =>
           </ZScrollbar>
         </div>
 
-        <div class="rounded-z bg-z-fill-quaternary px-3 py-2.5">
-          <p class="m-0 text-z-xs leading-none font-heavy text-z-text-tertiary">
+        <div class="space-y-2 rounded-z bg-z-fill-quaternary px-3 py-2.5">
+          <p class="text-z-xs leading-none font-heavy text-z-text-tertiary">
             {{ t('accounts.status.recommendedAction') }}
           </p>
-          <p class="mt-1.5 mb-0 text-pretty font-emphasis text-z-text">
+          <p class="text-pretty font-emphasis text-z-text">
             {{ presentation.recoveryHint }}
           </p>
         </div>

@@ -74,10 +74,10 @@ const syncTime = computed(() => props.syncedAtDisplay ?? t('settings.pricing.not
               </ZIconButton>
             </template>
             <div :id="syncInfoId" class="grid w-64 gap-2 p-3 text-z-xs leading-relaxed text-z-text-secondary">
-              <p class="m-0">
+              <p>
                 {{ t('settings.pricing.sourceHelp') }}
               </p>
-              <p class="m-0 text-z-text-tertiary">
+              <p class="text-z-text-tertiary">
                 {{ t('settings.pricing.lastSynced', { syncTime }) }}
               </p>
             </div>

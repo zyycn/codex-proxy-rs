@@ -138,6 +138,15 @@ pub enum TransientRetryPolicy {
     RetryThenReturnError,
 }
 
+/// Provider 对单次 Retry-After 超限时允许采用的处理方式
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RetryAfterLimitPolicy {
+    /// 跳过同账号等待，执行已选的耗尽动作
+    Exhaust,
+    /// 按通用过载设置处理，重试和换号仍须遵守原有安全边界
+    UseOverloadAction,
+}
+
 /// Provider 在下游尚未提交事件时请求的隐藏恢复方式
 /// 传输恢复默认保持原账号；明确允许建连换号时，Core 可在同账号恢复失败后重选
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -154,6 +163,8 @@ pub enum PreDeliveryRetry {
         jitter: Duration,
         /// 同账号恢复策略，不提供额外安全重放资格
         policy: TransientRetryPolicy,
+        /// 仅显式接入的场景使用通用过载设置
+        on_limit: RetryAfterLimitPolicy,
     },
     /// 按 Provider 给出的序号重试当前传输
     /// 可用于发送结果不明确时的有界尽力恢复，不等于上游未执行的证明
@@ -889,17 +900,37 @@ impl ProviderError {
     /// 请求有界同账号退避并显式选择耗尽去向；该意图本身不提供安全重放证据
     #[must_use]
     pub fn with_transient_retry(
+        self,
+        initial_delay: Duration,
+        max_delay: Duration,
+        jitter: Duration,
+        policy: TransientRetryPolicy,
+    ) -> Self {
+        self.with_transient_retry_and_limit_policy(
+            initial_delay,
+            max_delay,
+            jitter,
+            policy,
+            RetryAfterLimitPolicy::Exhaust,
+        )
+    }
+
+    /// 只有 Provider 明确选择时，超限的等待建议才允许使用配置间隔替代
+    #[must_use]
+    pub fn with_transient_retry_and_limit_policy(
         mut self,
         initial_delay: Duration,
         max_delay: Duration,
         jitter: Duration,
         policy: TransientRetryPolicy,
+        on_limit: RetryAfterLimitPolicy,
     ) -> Self {
         self.pre_delivery_retry = Some(Box::new(PreDeliveryRetry::SameAccountTransientRetry {
             initial_delay,
             max_delay,
             jitter,
             policy,
+            on_limit,
         }));
         self
     }

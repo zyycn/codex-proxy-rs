@@ -3,11 +3,11 @@
 use std::time::Duration;
 
 use super::{
-    AttemptTransport, ClientReplayTrigger, ContinuationAttempt, ProviderAccountId,
-    UpstreamSendState,
+    AttemptTransport, ClientReplayTrigger, ContinuationAttempt, OverloadWaitAction,
+    ProviderAccountId, UpstreamSendState,
     error::{
         ContinuationRecoveryDisposition, PreDeliveryRetry, ProviderError, ProviderErrorKind,
-        TransientRetryPolicy,
+        RetryAfterLimitPolicy, TransientRetryPolicy,
     },
 };
 
@@ -134,6 +134,8 @@ pub(super) struct RetryBudget {
     pub(super) transient_retries: u32,
     pub(super) client_retry_failed: bool,
     pub(super) max_retry_after: Duration,
+    pub(super) overload_wait_action: OverloadWaitAction,
+    pub(super) configured_backoff: Option<Duration>,
     pub(super) connection_exhausted: bool,
     pub(super) remaining_openings: u32,
     pub(super) connection_delay: Option<Duration>,
@@ -203,26 +205,53 @@ impl RetryPlan {
     }
 }
 
+/// 未超限时保留原退避规则，超限时仅接受 Provider 显式声明的策略
+/// 原生续接预判与最终重试共用此判断，原始等待建议仍保留给客户端
+pub(super) fn retry_after_limit_policy(
+    error: &ProviderError,
+    limit: Duration,
+) -> Option<RetryAfterLimitPolicy> {
+    if error.retry_after()? <= limit {
+        return None;
+    }
+    Some(match error.pre_delivery_retry() {
+        Some(PreDeliveryRetry::SameAccountTransientRetry { on_limit, .. }) => on_limit,
+        _ => RetryAfterLimitPolicy::Exhaust,
+    })
+}
+
 impl StreamFailure {
     pub(super) fn plan(&self, error: &ProviderError, budget: &RetryBudget) -> RetryPlan {
         let retry = error.pre_delivery_retry();
         let replay_safe = error.send_state() == UpstreamSendState::NotSent
             || (error.send_state() != UpstreamSendState::Ambiguous && error.replay_is_safe());
-        let retry_after_exceeded = error
-            .retry_after()
-            .is_some_and(|delay| delay > budget.max_retry_after);
+        let on_limit = retry_after_limit_policy(error, budget.max_retry_after);
+        let retry_after_exceeded = on_limit.is_some();
         let can_repeat = self.delivery_allows_replay && !self.external_effect;
+        // 直接返回也要阻止原生续接为客户端重放迁移账号绑定
+        let return_overload_error = on_limit == Some(RetryAfterLimitPolicy::UseOverloadAction)
+            && budget.overload_wait_action == OverloadWaitAction::ReturnError;
         let can_route = can_repeat
+            && !return_overload_error
             && self.attempt_send != UpstreamSendState::Ambiguous
             && budget.routing.attempts_left > 0;
         let can_rotate_account = budget.routing.can_rotate_account;
         let unpinned = !self.required_account && self.continuation == ContinuationAttempt::None;
-        let continuation =
-            if can_route && replay_safe && !self.required_account && self.has_session_state {
-                self.continuation_retry(error, retry_after_exceeded, can_rotate_account)
-            } else {
-                None
-            };
+        // 精确连接上的瞬态退避也消耗同账号次数，不能走无等待的续接恢复
+        let exact_transient = self.continuation == ContinuationAttempt::Native
+            && error.continuation_recovery_disposition()
+                == Some(ContinuationRecoveryDisposition::RetryExactConnection)
+            && matches!(
+                retry,
+                Some(PreDeliveryRetry::SameAccountTransientRetry { .. })
+            );
+        let can_continue =
+            can_route && replay_safe && !self.required_account && self.has_session_state;
+        let continuation = if can_continue && !exact_transient {
+            self.continuation_retry(error, retry_after_exceeded, can_rotate_account)
+        } else {
+            None
+        };
 
         // 只有整个请求仍未发送时才使用建连恢复窗口
         let connection_requested = self.request_send == UpstreamSendState::NotSent
@@ -280,22 +309,30 @@ impl StreamFailure {
                 max_delay,
                 jitter,
                 ..
-            }) if ordinary
+            }) if (ordinary || (can_continue && exact_transient && retry_after_exceeded))
                 && same_account_allowed
                 && !suppress_transient
-                && !retry_after_exceeded
+                && !error.retry_is_prohibited()
                 && budget.transient_retries < budget.max_same_account_retries =>
             {
-                // 服务器建议优先，不截断或追加抖动
-                Some(error.retry_after().unwrap_or_else(|| {
-                    let multiplier = 1_u32
-                        .checked_shl(budget.transient_retries)
-                        .unwrap_or(u32::MAX);
-                    initial_delay
-                        .saturating_mul(multiplier)
-                        .min(max_delay)
-                        .saturating_add(jitter)
-                }))
+                match error.retry_after() {
+                    Some(delay) => match on_limit {
+                        Some(RetryAfterLimitPolicy::UseOverloadAction) => budget.configured_backoff,
+                        Some(RetryAfterLimitPolicy::Exhaust) => None,
+                        None => Some(delay),
+                    },
+                    None => {
+                        let multiplier = 1_u32
+                            .checked_shl(budget.transient_retries)
+                            .unwrap_or(u32::MAX);
+                        Some(
+                            initial_delay
+                                .saturating_mul(multiplier)
+                                .min(max_delay)
+                                .saturating_add(jitter),
+                        )
+                    }
+                }
             }
             _ => None,
         };
@@ -353,7 +390,7 @@ impl StreamFailure {
                         && can_rotate =>
                 {
                     Some(ContinuationAttempt::RotateForClientReplay(
-                        ClientReplayTrigger::UpstreamCapacity,
+                        ClientReplayTrigger::RetryAfterExceeded,
                     ))
                 }
                 Some(RetryExactConnection) => Some(ContinuationAttempt::Native),

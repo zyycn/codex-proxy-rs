@@ -1099,6 +1099,28 @@ where
         }
     }
 
+    fn continuation_retry_after_limit(&self) -> Option<Duration> {
+        let pin = self.continuation.as_ref()?.pinned()?;
+        if self.continuation_attempt != ContinuationAttempt::Native
+            || self.account_selection.required_account().is_some()
+            || self.remaining_routing_attempts() <= 1
+            || self
+                .operation
+                .provider_session_state(pin.provider().as_str())
+                .is_none()
+        {
+            return None;
+        }
+        let used = self
+            .transient_retry_counts
+            .get(pin.account())
+            .copied()
+            .unwrap_or_default();
+        (used < self.plan.max_same_account_retries()
+            && self.plan.overload_retry_delay(used).is_some())
+        .then(|| self.plan.max_retry_after())
+    }
+
     async fn prepare_attempt(&mut self) -> Result<Option<PullOutcome>, EngineError> {
         let pending_retry = self.pending_retry.take();
         let is_transport_recovery = pending_retry
@@ -1302,6 +1324,7 @@ where
             self.cancellation.clone(),
         )
         .with_continuation_attempt(self.continuation_attempt)
+        .with_continuation_retry_after_limit(self.continuation_retry_after_limit())
         .with_transport(attempt_transport);
         let trigger = if self.attempts == 0 {
             AttemptTrigger::Initial
@@ -1782,17 +1805,20 @@ where
                     .is_some(),
             connection_rotation_reserved: current.connection_rotation_reserved,
         };
+        let transient_retries = self
+            .transient_retry_counts
+            .get(account)
+            .copied()
+            .unwrap_or_default();
         let budget = RetryBudget {
             routing: self.routing_budget(&error),
             max_same_account_retries: self.plan.max_same_account_retries(),
             credential_recovery_attempted: self
                 .credential_recovery_attempted_accounts
                 .contains(account),
-            transient_retries: self
-                .transient_retry_counts
-                .get(account)
-                .copied()
-                .unwrap_or_default(),
+            transient_retries,
+            overload_wait_action: self.plan.overload_wait_action,
+            configured_backoff: self.plan.overload_retry_delay(transient_retries),
             client_retry_failed: self
                 .client_retry
                 .as_ref()

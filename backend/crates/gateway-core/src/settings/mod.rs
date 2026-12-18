@@ -9,7 +9,8 @@ mod values;
 mod websocket;
 pub use openai::{OpenAiRequestCountry, OpenAiRequestSettings};
 pub use values::{
-    SettingsValues, client_min_versions, response_body_limit, validate_request_limits,
+    OverloadWaitAction, SettingsValues, client_min_versions, response_body_limit,
+    validate_request_limits,
 };
 pub use websocket::OpenAiWebSocketPoolSettings;
 

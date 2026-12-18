@@ -118,9 +118,10 @@ function remove(rule: PrivacyRule) {
                 </ZIconButton>
               </template>
               <div class="max-w-72 space-y-2 p-3 text-z-sm text-z-text-secondary">
-                <p class="m-0">
+                <p>
                   {{ t('settings.privacy.skipHelp') }}
-                </p><p class="m-0">
+                </p>
+                <p>
                   {{ t('settings.privacy.overrideHelp') }}
                 </p>
               </div>

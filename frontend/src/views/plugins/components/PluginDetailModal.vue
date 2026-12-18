@@ -126,7 +126,7 @@ watch(() => props.initialSection, value => section.value = value)
               {{ PLUGIN_STATUS_LABELS[configurationStatus(instance)] }}
             </ZTag>
             <PluginHelpPopover v-if="configurationNotes(instance).length" :label="t('plugins.details.configurationStatusOf', { name: instance.name })">
-              <p v-for="note in configurationNotes(instance)" :key="note" class="m-0">
+              <p v-for="note in configurationNotes(instance)" :key="note">
                 {{ note }}
               </p>
             </PluginHelpPopover>

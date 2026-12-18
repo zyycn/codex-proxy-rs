@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { ZCard, ZFormItem, ZInput } from '@codex-proxy/ui'
+import { ZCard, ZFormItem, ZInput, ZSegmented } from '@codex-proxy/ui'
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import HelpPopover from '@/components/HelpPopover.vue'
 import { settingsLimits } from '../constants'
 
 const { t } = useI18n({ useScope: 'global' })
@@ -10,13 +12,24 @@ const maxWaitingPerKey = defineModel<string>('maxWaitingPerKey', { required: tru
 const maxWaitingPerAccount = defineModel<string>('maxWaitingPerAccount', { required: true })
 const keyQueueTimeoutSeconds = defineModel<string>('keyQueueTimeoutSeconds', { required: true })
 const accountQueueTimeoutSeconds = defineModel<string>('accountQueueTimeoutSeconds', { required: true })
+const switchAccountOnQueueFailure = defineModel<boolean>('switchAccountOnQueueFailure', { required: true })
+const queueFailureOptions = computed(() => [
+  {
+    value: 'reject',
+    label: t('settings.concurrency.returnError'),
+  },
+  {
+    value: 'switch',
+    label: t('settings.concurrency.trySwitch'),
+  },
+])
 </script>
 
 <template>
   <ZCard :header="t('settings.concurrency.title')" :description="t('settings.concurrency.description')" class="@container">
-    <div class="grid min-w-0 gap-4.5 @md:grid-cols-2 @md:items-end @5xl:grid-cols-5">
+    <div class="grid min-w-0 gap-4.5 @md:grid-cols-2 @md:items-end @3xl:grid-cols-3 @5xl:grid-cols-6">
       <ZFormItem
-        class="col-span-full @5xl:col-span-1"
+        class="col-span-full @3xl:col-span-1"
         :show-message="Boolean(maxConcurrentPerAccount.trim())"
         prop="maxConcurrentPerAccount"
         :label="t('settings.concurrency.accountLimit.label')"
@@ -49,6 +62,33 @@ const accountQueueTimeoutSeconds = defineModel<string>('accountQueueTimeoutSecon
             {{ t('settings.units.seconds') }}
           </template>
         </ZInput>
+      </ZFormItem>
+      <ZFormItem class="col-span-full @3xl:col-span-1" :label="t('settings.concurrency.queueFailure')" :description="t('settings.concurrency.queueFailureDescription')">
+        <template #label-extra>
+          <HelpPopover :label="t('settings.concurrency.queueFailureHelpTitle')">
+            <div class="space-y-2">
+              <p>
+                {{ t('settings.concurrency.queueFailureHelp') }}
+              </p>
+              <p>
+                {{ t('settings.concurrency.queueFailureAttempt') }}
+              </p>
+              <p>
+                {{ t('settings.concurrency.queueFailureRestrictions') }}
+              </p>
+              <p>
+                {{ t('settings.concurrency.queueContinuation') }}
+              </p>
+            </div>
+          </HelpPopover>
+        </template>
+        <ZSegmented
+          :model-value="switchAccountOnQueueFailure ? 'switch' : 'reject'"
+          :aria-label="t('settings.concurrency.queueFailure')"
+          :options="queueFailureOptions"
+          class="w-full"
+          @update:model-value="switchAccountOnQueueFailure = $event === 'switch'"
+        />
       </ZFormItem>
     </div>
   </ZCard>

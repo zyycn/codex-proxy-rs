@@ -4,6 +4,36 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use crate::identity::ProviderKind;
 
+/// Provider 明确支持的过载等待超限处理方式
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverloadWaitAction {
+    ReturnError,
+    SwitchAccount,
+    RetrySameAccount,
+}
+
+impl OverloadWaitAction {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ReturnError => "return_error",
+            Self::SwitchAccount => "switch_account",
+            Self::RetrySameAccount => "retry_same_account",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "return_error" => Some(Self::ReturnError),
+            "switch_account" => Some(Self::SwitchAccount),
+            "retry_same_account" => Some(Self::RetrySameAccount),
+            _ => None,
+        }
+    }
+}
+
 /// 请求可覆盖的运行设置事实；编译产物不能反向改写本值
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,6 +57,8 @@ pub struct SettingsValues {
     pub(crate) switch_account_on_queue_failure: bool,
     pub(crate) max_same_account_retries: u32,
     pub(crate) max_retry_after_seconds: u32,
+    pub(crate) overload_wait_action: OverloadWaitAction,
+    pub(crate) overload_retry_delays_seconds: Arc<[u32]>,
     pub(crate) openai_guardian_reserved_concurrency: u32,
     pub(crate) openai_websocket_pool: crate::settings::OpenAiWebSocketPoolSettings,
     pub(crate) openai_request_settings: crate::settings::OpenAiRequestSettings,
@@ -109,7 +141,18 @@ impl SettingsValues {
         self
     }
 
-    /// 网关接受的单次服务器建议等待上限，超过时交由既有换号或错误出口处理
+    #[must_use]
+    pub fn with_overload_retry(
+        mut self,
+        action: OverloadWaitAction,
+        delays_seconds: Vec<u32>,
+    ) -> Self {
+        self.overload_wait_action = action;
+        self.overload_retry_delays_seconds = delays_seconds.into();
+        self
+    }
+
+    /// 网关接受的单次服务器建议等待上限
     #[must_use]
     pub const fn with_max_retry_after_seconds(mut self, seconds: u32) -> Self {
         self.max_retry_after_seconds = seconds;
@@ -256,6 +299,8 @@ impl SettingsValues {
             switch_account_on_queue_failure: false,
             max_same_account_retries: 3,
             max_retry_after_seconds: 240,
+            overload_wait_action: OverloadWaitAction::SwitchAccount,
+            overload_retry_delays_seconds: Arc::from([30, 60, 120]),
             openai_guardian_reserved_concurrency: 0,
             openai_websocket_pool: Default::default(),
             openai_request_settings: Default::default(),

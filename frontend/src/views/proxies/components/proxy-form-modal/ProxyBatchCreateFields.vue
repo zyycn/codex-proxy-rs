@@ -35,24 +35,24 @@ const invalid = computed(() => props.rows.filter(row => row.error))
             </ZIconButton>
           </template>
           <div class="max-w-80 space-y-3 p-3 text-z-sm text-z-text-secondary">
-            <p class="m-0">
+            <p>
               {{ t('proxies.batchCreate.supportedFormats') }}
             </p>
             <div class="space-y-1 font-mono text-z-xs break-all text-z-text">
-              <p class="m-0">
+              <p>
                 host:port
               </p>
-              <p class="m-0">
+              <p>
                 {{ t('proxies.batchCreate.hostPortUsernamePassword') }}
               </p>
-              <p class="m-0">
+              <p>
                 {{ t('proxies.batchCreate.httpUsernamePasswordHostPort') }}
               </p>
             </div>
-            <p class="m-0">
+            <p>
               {{ t('proxies.batchCreate.protocolHelp') }}
             </p>
-            <p class="m-0">
+            <p>
               {{ t('proxies.batchCreate.ipv6Help') }} <code>[::1]:8080</code>
             </p>
           </div>

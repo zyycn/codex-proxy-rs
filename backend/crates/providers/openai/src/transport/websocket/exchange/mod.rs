@@ -60,6 +60,7 @@ pub type CodexWebSocketRateLimitUpdates = Arc<Mutex<Vec<CodexRateLimitObservatio
 pub struct CodexWebSocketResponseMetadataUpdate {
     /// 当前响应首次声明的会话续接状态
     pub turn_state: Option<String>,
+    pub(crate) failed_continuation: Option<Box<stream::FailedContinuation>>,
 }
 
 pub type CodexWebSocketResponseMetadataUpdates = Arc<Mutex<CodexWebSocketResponseMetadataUpdate>>;

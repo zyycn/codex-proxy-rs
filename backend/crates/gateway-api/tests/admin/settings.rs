@@ -99,6 +99,8 @@ fn update_body() -> Value {
         "switchAccountOnQueueFailure": false,
         "maxSameAccountRetries": 3,
         "maxRetryAfterSeconds": 240,
+        "overloadWaitAction": "switch_account",
+        "overloadRetryDelaysSeconds": [30, 60, 120],
         "responsesMaxDecompressedBodyBytes": 67108864,
         "rotationStrategy": "round_robin",
         "smartScheduling": gateway_core::account::SmartSchedulingConfig::default(),
@@ -1744,12 +1746,21 @@ async fn account_affinity_and_retry_limits_round_trip_and_reject_invalid_values(
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
     let mut body = update_body();
-    for (mode, rotations, retries, ttl) in [
-        ("relaxed", 0, 31, 1),
-        ("preferred", 3, 2, 24),
-        ("strict", 31, 0, 720),
+    for (mode, rotations, retries, ttl, action, delays) in [
+        ("relaxed", 0, 31, 1, "return_error", vec![231; 40]),
+        (
+            "preferred",
+            3,
+            2,
+            24,
+            "retry_same_account",
+            vec![0, 121, 121, 2121, u32::MAX],
+        ),
+        ("strict", 31, 0, 720, "switch_account", vec![]),
     ] {
         body["maxSameAccountRetries"] = json!(retries);
+        body["overloadWaitAction"] = json!(action);
+        body["overloadRetryDelaysSeconds"] = json!(delays);
         body["accountAffinity"] = json!(mode);
         body["maxAccountRotations"] = json!(rotations);
         body["sessionAffinityTtlHours"] = json!(ttl);
@@ -1765,6 +1776,11 @@ async fn account_affinity_and_retry_limits_round_trip_and_reject_invalid_values(
         let response = response_json(response).await;
         assert_eq!(response["data"]["accountAffinity"], mode);
         assert_eq!(response["data"]["maxSameAccountRetries"], retries);
+        assert_eq!(response["data"]["overloadWaitAction"], action);
+        assert_eq!(
+            response["data"]["overloadRetryDelaysSeconds"],
+            json!(delays)
+        );
         assert_eq!(response["data"]["maxAccountRotations"], rotations);
         assert_eq!(response["data"]["sessionAffinityTtlHours"], ttl);
         body["configRevision"] = response["data"]["configRevision"].clone();
@@ -1783,6 +1799,26 @@ async fn account_affinity_and_retry_limits_round_trip_and_reject_invalid_values(
             StatusCode::UNPROCESSABLE_ENTITY,
         ),
         ("maxSameAccountRetries", json!(32), StatusCode::BAD_REQUEST),
+        (
+            "overloadWaitAction",
+            json!("unknown"),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            "overloadRetryDelaysSeconds",
+            json!([-1]),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            "overloadRetryDelaysSeconds",
+            json!(["abc"]),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            "overloadRetryDelaysSeconds",
+            json!([1.5]),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
         (
             "maxSameAccountRetries",
             json!(-1),

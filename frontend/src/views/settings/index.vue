@@ -240,11 +240,13 @@ watch(() => !loading.value && route.hash === '#reset-credits', async (ready) => 
               v-model:max-waiting-per-account="maxWaitingPerAccountValue"
               v-model:key-queue-timeout-seconds="keyQueueTimeoutSecondsValue"
               v-model:account-queue-timeout-seconds="accountQueueTimeoutSecondsValue"
+              v-model:switch-account-on-queue-failure="form.switchAccountOnQueueFailure"
               class="col-span-full"
             />
             <RetryPolicyCard
-              v-model:switch-account-on-queue-failure="form.switchAccountOnQueueFailure"
               v-model:max-retry-after-seconds="maxRetryAfterSecondsValue"
+              v-model:overload-wait-action="form.overloadWaitAction"
+              v-model:overload-retry-delays-seconds="form.overloadRetryDelaysSeconds"
               v-model:max-account-rotations="maxAccountRotationsValue"
               v-model:max-same-account-retries="maxSameAccountRetriesValue"
               class="col-span-full"

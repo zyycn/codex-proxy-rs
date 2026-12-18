@@ -2173,6 +2173,10 @@ impl RuntimeSnapshot {
         RoutingPlan {
             request_body_limit: self.responses_max_decompressed_body_bytes(),
             max_same_account_retries: self.settings.values.max_same_account_retries,
+            overload_wait_action: self.settings.values.overload_wait_action,
+            overload_retry_delays_seconds: Arc::clone(
+                &self.settings.values.overload_retry_delays_seconds,
+            ),
             max_retry_after: std::time::Duration::from_secs(u64::from(
                 self.settings.values.max_retry_after_seconds,
             )),
@@ -2278,6 +2282,10 @@ impl RuntimeSnapshot {
         Ok(RoutingPlan {
             request_body_limit: self.responses_max_decompressed_body_bytes(),
             max_same_account_retries: self.settings.values.max_same_account_retries,
+            overload_wait_action: self.settings.values.overload_wait_action,
+            overload_retry_delays_seconds: Arc::clone(
+                &self.settings.values.overload_retry_delays_seconds,
+            ),
             max_retry_after: std::time::Duration::from_secs(u64::from(
                 self.settings.values.max_retry_after_seconds,
             )),

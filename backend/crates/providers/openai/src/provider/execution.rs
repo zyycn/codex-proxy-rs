@@ -1465,6 +1465,8 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
             lease.account_switch(),
         );
         let request_transport_requirement = transport_requirement(&request);
+        request.defer_failed_continuation = context.continuation_backoff_enabled()
+            && request_transport_requirement == TransportRequirement::ExactWebSocketContinuation;
         let trace = context.trace();
         let response = create_response_attempt(
             &client,
@@ -1883,11 +1885,25 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
                 } else if atomic_upstream_failure {
                     failure.error = with_atomic_failure_events(failure.error, events, &context);
                 }
-                Err(continuation_recovery_error(
+                let error = continuation_recovery_error(
                     failure.error,
                     &request,
                     ReplayBoundary::from_semantic_output(failure_after_commit),
-                ))?;
+                );
+                if request.defer_failed_continuation
+                    && let Some(updates) = &response_metadata_updates
+                {
+                    let held = updates.lock().await.failed_continuation.take();
+                    if let Some(held) = held {
+                        let retry = error.continuation_recovery_disposition() == Some(ContinuationRecoveryDisposition::ClientReplayRequired)
+                            && context.allows_continuation_backoff(&error);
+                        if held.resolve(retry).await {
+                            Err(error.with_continuation_recovery_disposition(ContinuationRecoveryDisposition::RetryExactConnection))?;
+                            return;
+                        }
+                    }
+                }
+                Err(error)?;
                 return;
             }
             let events = client_events.forward(events, timing_signals, completed);

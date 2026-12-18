@@ -9515,6 +9515,7 @@ async fn capacity_http_and_websocket_opening_rejections_use_bounded_business_ret
                     max_delay,
                     jitter,
                     policy: gateway_core::error::TransientRetryPolicy::RetryThenRotateAccount,
+                    on_limit: gateway_core::error::RetryAfterLimitPolicy::UseOverloadAction,
                 }) if initial_delay == Duration::from_millis(500)
                     && max_delay == Duration::from_secs(8)
                     && jitter.is_zero())
@@ -13286,7 +13287,7 @@ async fn client_replay_rotation_without_session_identity_does_not_select_or_send
                 "client-previous",
                 "upstream-previous",
                 2,
-                ContinuationAttempt::RotateForClientReplay(ClientReplayTrigger::UpstreamCapacity),
+                ContinuationAttempt::RotateForClientReplay(ClientReplayTrigger::RetryAfterExceeded),
             ),
         )
         .await
@@ -13429,7 +13430,7 @@ async fn continuation_full_client_replay_selects_another_account() {
                 CancellationToken::new(),
             )
             .with_continuation_attempt(ContinuationAttempt::RotateForClientReplay(
-                ClientReplayTrigger::UpstreamCapacity,
+                ClientReplayTrigger::RetryAfterExceeded,
             ));
             error = Arc::clone(&provider)
                 .execute(

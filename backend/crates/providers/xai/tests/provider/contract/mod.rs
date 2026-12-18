@@ -3152,7 +3152,7 @@ async fn replay_attempts_require_client_history_before_selection_even_with_old_c
         ContinuationAttempt::ReplayOwner,
         ContinuationAttempt::ReplayAny,
         ContinuationAttempt::RotateForClientReplay(
-            gateway_core::engine::ClientReplayTrigger::UpstreamCapacity,
+            gateway_core::engine::ClientReplayTrigger::RetryAfterExceeded,
         ),
     ] {
         let selector = StubSelector::success();

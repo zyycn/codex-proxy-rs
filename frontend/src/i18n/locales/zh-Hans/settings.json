@@ -253,7 +253,7 @@
       "hours": "小时",
       "maxAccountSwitches": "最大换号次数",
       "switchLimitTitle": "最大换号次数说明",
-      "switchLimitExceptions": "每个请求单独计数。额度耗尽或账号不支持目标模型时，仍可安全换号，且不计入次数",
+      "switchLimitExceptions": "每个请求单独计数，因额度耗尽或账号不支持目标模型而安全换号时不计次数",
       "switchLimitHelp": "0 表示故障时不换号"
     },
     "warmup": {
@@ -330,11 +330,12 @@
       "accountTimeout": "账号排队超时",
       "accountTimeoutHelp": "首次入队计时，重试不重置",
       "queueFailure": "账号队满或超时后",
-      "queueFailureDescription": "设置排队失败后的处理方式",
+      "queueFailureDescription": "仅处理本地账号排队失败",
       "queueFailureHelp": "尝试换到有空位的账号，无法换号时返回排队错误",
       "queueFailureHelpTitle": "账号换号规则",
       "queueFailureAttempt": "只尝试换号一次，不再排队",
-      "queueFailureRestrictions": "指定账号、需要原账号续写或必须跟随主会话的请求不能自行换号",
+      "queueFailureRestrictions": "指定账号或必须跟随主会话时无法换号",
+      "queueContinuation": "依赖上次响应的续写请求超时后，按续写规则处理",
       "returnError": "返回错误",
       "trySwitch": "尝试换号",
       "autoReview": {
@@ -346,16 +347,44 @@
         "label": "同账号重试次数",
         "help": "不含首次请求，0 表示不重试",
         "helpTitle": "同账号重试次数说明",
-        "scope": "上游过载、容量不足和普通 503 服务错误共用此上限，每个账号默认重试 3 次",
-        "exhausted": "重试耗尽后，过载或容量不足可尝试换号，普通 503 服务错误直接返回"
+        "scope": "每个请求在每个账号上默认最多重试 3 次",
+        "shared": "上游过载、服务暂时不可用等可重试错误共用这个上限",
+        "exhausted": "次数用完后，根据错误类型和换号设置尝试换号或返回错误"
       },
       "retryAfter": {
         "label": "上游重试等待上限",
-        "help": "超限时跳过本次等待",
+        "help": "仅限制上游建议的单次等待",
         "helpTitle": "上游重试等待说明",
-        "waitLimit": "默认 240 秒，仅限制单次 Retry-After 等待，不限制请求总时长",
-        "zeroLimit": "设为 0 时，任何大于 0 秒的等待都算超限",
-        "switchConditions": "超限后，允许换号的请求可尝试其他账号，否则返回错误"
+        "waitLimit": "默认 240 秒，上游建议的单次等待等于上限时仍按建议等待",
+        "independent": "手动重试间隔和请求总时长不受此上限影响",
+        "zeroLimit": "设为 0 时，上游建议等待超过 0 秒就算超限",
+        "switchConditions": "超限时，过载请求按所选方式处理，其他错误沿用各自的规则"
+      },
+      "overload": {
+        "label": "上游过载等待超限后",
+        "help": "建议等待超过上限时生效",
+        "helpTitle": "过载等待超限处理说明",
+        "scope": "仅对支持此策略的平台生效，且上游因过载建议的等待时间须超过上限",
+        "returnHelp": "网关立即返回错误，保留上游建议的等待时间，不重试也不换号",
+        "switchHelp": "网关跳过等待，尝试换用其他账号，无法换号时返回错误",
+        "retryHelp": "网关按间隔重试当前账号，间隔留空、次数用完或上游禁止同账号重试时尝试换号",
+        "retry": "同账号重试",
+        "delays": "过载时同账号重试间隔",
+        "delaysHelp": "按顺序等待，间隔不够时沿用最后一项",
+        "delaysTitle": "同账号重试间隔说明",
+        "conditionsTitle": "生效条件",
+        "delayScope": "选择「同账号重试」后，仅在上游过载且建议等待时间超过上限时生效",
+        "delayAdvice": "未超限时按建议等待，未提供有效建议时沿用原有重试规则",
+        "intervalsTitle": "间隔填写",
+        "delayOrder": "每项填非负整数秒，可重复，填 0 立即重试",
+        "delayCount": "按顺序使用，间隔不足时重复最后一项，多填不会增加重试次数",
+        "delayExample": "例如重试 3 次，填 2、5，依次等待 2、5、5 秒",
+        "delaySuccess": "网关在原请求内等待并重试，成功后不会向客户端转发上次失败的等待建议",
+        "stopTitle": "停止重试",
+        "delayEmpty": "留空、次数用完或上游禁止同账号重试时尝试换号，无法换号时返回错误",
+        "delayStop": "仅重试可安全重发的请求，取消或超时会停止等待",
+        "delaysInactive": "选择「同账号重试」后生效",
+        "placeholder": "输入秒数后按回车"
       },
       "retryTitle": "重试与换号",
       "retryDescription": "限制每个请求的重试次数、等待时间和换号次数"
@@ -398,7 +427,7 @@
       "countryHints": {
         "default": "始终发送 JSON null",
         "passthrough": "保留客户端原值，未传时省略该字段",
-        "follow_location": "优先使用代理位置，其次使用已开启的全局位置。两者都未设置时发送 null",
+        "follow_location": "优先使用代理位置，其次使用已开启的全局位置，均未设置时发送 null",
         "custom": "固定使用指定的两位国家代码"
       },
       "customCountryCode": "自定义国家代码",
@@ -738,6 +767,7 @@
       "invalidWarmupModel": "预热模型名称不能超过 128 个字符",
       "settingsSaved": "设置已保存",
       "invalidProtectionSettings": "失败阈值应为 2～1000，计数有效期为 60～3600 秒，冷却时长为 300～604800 秒",
+      "invalidOverloadRetryDelays": "重试间隔只能填写非负整数秒",
       "invalidRetryAfterLimit": "上游重试等待上限应为 0～4294967295 的整数"
     },
     "page": {

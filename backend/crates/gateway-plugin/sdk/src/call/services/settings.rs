@@ -86,6 +86,13 @@ pub struct PromptRewritePreviewResult {
     pub output: String,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverloadWaitAction {
+    ReturnError,
+    SwitchAccount,
+    RetrySameAccount,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OpenAiWebSocketPoolSettings {
     pub max_age_ms: u64,
@@ -208,6 +215,8 @@ pub struct RuntimeSettings {
     pub switch_account_on_queue_failure: bool,
     pub max_same_account_retries: u32,
     pub max_retry_after_seconds: u32,
+    pub overload_wait_action: OverloadWaitAction,
+    pub overload_retry_delays_seconds: Vec<u32>,
     pub openai_guardian_reserved_concurrency: u32,
     pub account_affinity: AccountAffinity,
     pub max_account_rotations: u32,
@@ -255,6 +264,8 @@ pub struct ReplaceRuntimeSettings {
     pub switch_account_on_queue_failure: bool,
     pub max_same_account_retries: u32,
     pub max_retry_after_seconds: u32,
+    pub overload_wait_action: OverloadWaitAction,
+    pub overload_retry_delays_seconds: Vec<u32>,
     pub openai_guardian_reserved_concurrency: u32,
     pub account_affinity: AccountAffinity,
     pub max_account_rotations: u32,
@@ -486,6 +497,8 @@ impl From<RuntimeSettings> for ReplaceRuntimeSettings {
             switch_account_on_queue_failure: settings.switch_account_on_queue_failure,
             max_same_account_retries: settings.max_same_account_retries,
             max_retry_after_seconds: settings.max_retry_after_seconds,
+            overload_wait_action: settings.overload_wait_action,
+            overload_retry_delays_seconds: settings.overload_retry_delays_seconds,
             openai_guardian_reserved_concurrency: settings.openai_guardian_reserved_concurrency,
             account_affinity: settings.account_affinity,
             max_account_rotations: settings.max_account_rotations,
