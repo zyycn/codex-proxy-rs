@@ -51,6 +51,9 @@ impl CodexProvider {
         })
         .map_err(map_request_error)?;
         upstream.history_protocol = history_protocol;
+        if history_protocol == HistoryProtocol::Chat {
+            upstream.apply_response_exclusion_defaults();
+        }
         upstream.client_account_follow_only = crate::request_identity::follows_session_with_headers(
             generate.protocol_payload().body(),
             generate.protocol_payload().context(),

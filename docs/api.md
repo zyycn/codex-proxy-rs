@@ -345,6 +345,10 @@ print(completion.choices[0].message.content)
 同语义字段的模型支持范围、取值范围与业务有效性由 Provider 和上游判断。
 只有结构无法解码或不能正确表达的语义在本地返回 `400`，错误中的 `param` 指向字段，不回显字段值
 
+Chat 转为 Responses 时，网关默认通过 `x-codex-exclude: tools,usage.attribution` 和
+`x-codex-exclude-stream-fields: delta.sequence_number,reasoning.added.encrypted_content`
+请求上游省略转换时用不到的响应字段。调用方显式指定其中任一请求头时，该头沿用调用方的值
+
 | 字段 | 支持与映射 |
 | --- | --- |
 | `messages[].role` | `system`、`developer`、`user`、`assistant`、`tool`，保持顺序；assistant 文本历史转为 `output_text` |
@@ -565,6 +569,7 @@ Responses 不透传下游的逐跳头、反代元数据（如 `cf-*`、`x-forwar
 由各段传输层独立管理；其余业务扩展头继续透传，不使用固定业务头白名单。
 此规则同时适用于上游 HTTP 和 WebSocket，不影响上游响应的 `cf-ray` 等诊断信息。
 网关向 Responses HTTP 上游声明 `Accept-Encoding: zstd,gzip`，边接收边解压响应。WebSocket 单独协商帧压缩。
+原生 Responses 请求仅在调用方提供时转发 `x-codex-exclude` 和 `x-codex-exclude-stream-fields`。
 Responses API Key 与 OAuth 共用[客户端身份设置](#provider-客户端身份)（`User-Agent`、`originator`、`version`）和业务头透传规则，
 包括会话、线程、Lite 和其他业务扩展头。
 上游认证只来自选中的账号；API Key 不携带 OAuth Cookie、ChatGPT 账号身份或下游的

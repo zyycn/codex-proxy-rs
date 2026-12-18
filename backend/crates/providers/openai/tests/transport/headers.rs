@@ -528,6 +528,11 @@ async fn backend_http_should_zstd_compress_codex_responses_request_body() {
         read_header_value(head, "accept-encoding"),
         Some("zstd,gzip")
     );
+    assert_eq!(read_header_value(head, "x-codex-exclude"), None);
+    assert_eq!(
+        read_header_value(head, "x-codex-exclude-stream-fields"),
+        None
+    );
     assert_eq!(
         read_header_value(head, "content-type"),
         Some("application/json")

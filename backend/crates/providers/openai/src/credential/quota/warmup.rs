@@ -247,7 +247,8 @@ impl CodexCredentialQuotaService {
             serde_json::json!({"x-codex-installation-id": credential.installation_id}),
         );
 
-        let upstream_request = CodexResponsesRequest::from_body(body);
+        let mut upstream_request = CodexResponsesRequest::from_body(body);
+        upstream_request.apply_response_exclusion_defaults();
         let request_id = format!("warmup_{}", Uuid::now_v7().simple());
         let client_for_account = match credential
             .authentication

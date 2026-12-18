@@ -77,10 +77,17 @@ async fn chat_tool_aliases_preserve_pairing_names_and_account_boundaries() {
                     {"role":"user","content":"continue"}
                 ]
             });
+            let mut request_context = Map::from_iter([("use_websocket".into(), json!(false))]);
+            if streaming {
+                request_context.insert(
+                    "opaque_request_headers".into(),
+                    json!([["x-codex-exclude", STANDARD.encode("tools")]]),
+                );
+            }
             let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
                 ProtocolPayload::json_object("chat_completions", body.as_object().unwrap().clone())
                     .unwrap()
-                    .with_context(Map::from_iter([("use_websocket".into(), json!(false))])),
+                    .with_context(request_context),
             ));
             let stream = provider_with_base_url(&store, server.uri())
                 .execute(
@@ -103,6 +110,20 @@ async fn chat_tool_aliases_preserve_pairing_names_and_account_boundaries() {
                 "raw input"
             );
             let requests = server.received_requests().await.unwrap();
+            let headers = &requests[0].headers;
+            assert_eq!(headers.get_all("x-codex-exclude").iter().count(), 1);
+            assert_eq!(
+                headers["x-codex-exclude"],
+                if streaming {
+                    "tools"
+                } else {
+                    "tools,usage.attribution"
+                }
+            );
+            assert_eq!(
+                headers["x-codex-exclude-stream-fields"],
+                "delta.sequence_number,reasoning.added.encrypted_content"
+            );
             let sent = captured_request_body(&requests[0]);
             assert_eq!(sent["tools"][0]["parameters"], schema);
             assert_eq!(sent["input"][0]["arguments"], arguments);

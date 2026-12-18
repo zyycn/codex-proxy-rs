@@ -15,6 +15,20 @@ use super::client::{
 use super::protocol::responses::CodexResponsesRequest;
 use crate::profile::CodexWireProfile;
 
+impl CodexResponsesRequest {
+    /// Chat 转换与预热不消费这些字段，原生 Responses 则由调用方决定是否省略
+    pub(crate) fn apply_response_exclusion_defaults(&mut self) {
+        self.passthrough_headers
+            .entry("x-codex-exclude")
+            .or_insert(HeaderValue::from_static("tools,usage.attribution"));
+        self.passthrough_headers
+            .entry("x-codex-exclude-stream-fields")
+            .or_insert(HeaderValue::from_static(
+                "delta.sequence_number,reasoning.added.encrypted_content",
+            ));
+    }
+}
+
 /// 地域和账号路由由 OpenAI 运行设置接管
 pub(super) fn is_managed_identity_header(name: &str) -> bool {
     gateway_protocol::request::is_client_identity_header(name)

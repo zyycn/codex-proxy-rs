@@ -46,6 +46,8 @@ const DOWNSTREAM_CLIENT_HEADERS: &[(&str, &str)] = &[
 
 const BUSINESS_EXTENSION_HEADERS: &[(&str, &str)] = &[
     ("Accept-Language", "zh-CN"),
+    ("x-codex-exclude", "tools"),
+    ("x-codex-exclude-stream-fields", "delta.sequence_number"),
     ("x-session-id", "external-session"),
     ("x-conversation-id", "external-conversation"),
     ("x-openai-fedramp", "true"),
