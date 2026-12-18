@@ -41,9 +41,9 @@
       "scheduled": "Scheduled refresh",
       "manual": "No proactive queries",
       "help": {
-        "initial": "Both modes fetch quotas and the model catalog when you add an OAuth account.",
-        "scheduled": "Quotas and the model catalog update in the background as needed. You can also refresh them manually.",
-        "manual": "After the initial check, quotas and the model catalog update only when you refresh them manually."
+        "initial": "Both modes fetch quotas and the model catalog when an OAuth account is added",
+        "scheduled": "Quotas and the model catalog refresh in the background as needed or on demand",
+        "manual": "After the initial check, quotas and the model catalog refresh only on demand"
       }
     },
     "clientProfile": {
@@ -141,7 +141,7 @@
       "takeEffect": "Take effect",
       "sync": {
         "title": "Sync {provider} source prices",
-        "unavailable": "No source prices available for this provider. Set prices manually.",
+        "unavailable": "Set prices manually because no source prices are available for this provider",
         "description": "Sync source prices for selected models, keeping custom prices and multipliers",
         "skipped": "Skipped {count} models with incomplete prices or incompatible billing methods",
         "action": "Sync"
@@ -207,7 +207,7 @@
       "quotaGroup": "Quota",
       "queueGroup": "Queue",
       "windowMode": "Reset window weights",
-      "windowHelp": "Higher weights give a window more influence on the reset score; set a weight to 0 to ignore that window",
+      "windowHelp": "Higher weights increase the influence of a window on the reset score, while 0 excludes it",
       "fiveHour": "5 hours",
       "weekly": "Weekly",
       "monthly": "Monthly",
@@ -240,7 +240,7 @@
         "strict": "Strict",
         "relaxedHelp": "Relaxed: use the scheduling policy without preferring the session's primary account",
         "preferredHelp": "Preferred: reuse the primary account, allow temporary spillover when busy, and reselect when the binding is no longer usable",
-        "strictHelp": "Strict: reuse the same account and wait when queuing is enabled; rebind when the account is unavailable or switching is allowed"
+        "strictHelp": "Strict mode reuses the same account and queues when enabled, rebinding only if the account is unavailable or switching is allowed"
       },
       "title": "Session affinity",
       "mode": "Mode",
@@ -253,7 +253,7 @@
       "hours": "h",
       "maxAccountSwitches": "Max account switches",
       "switchLimitTitle": "About account switching limits",
-      "switchLimitExceptions": "Each request has its own limit. If an account runs out of quota or lacks access to the model, the request can still switch accounts when safe without counting toward the limit",
+      "switchLimitExceptions": "The per-request limit excludes safe switches caused by exhausted quota or lack of model access",
       "switchLimitHelp": "0 disables switching on failures"
     },
     "warmup": {
@@ -296,7 +296,7 @@
       "newPasswordCannotExceedBytes": "New password cannot exceed 1024 bytes",
       "changed": "Password changed, sign in again with the new password",
       "changeAdministratorPassword": "Change administrator password",
-      "changeDescription": "Verify your current password to set a new one",
+      "changeDescription": "Verify the current password to set a new one",
       "currentPassword": "Current password",
       "enterCurrentPassword": "Enter current password",
       "newPassword": "New password",
@@ -330,13 +330,14 @@
       "accountTimeout": "Account queue timeout",
       "accountTimeoutHelp": "From first queue entry, no reset on retry",
       "queueFailure": "Account queue failure",
-      "queueFailureDescription": "If the queue is full or times out",
+      "queueFailureDescription": "Applies to the local account queue only",
       "queueFailureHelp": "Try another account with capacity or return the queue error if switching is unavailable",
       "queueFailureHelpTitle": "Account switching rules",
       "queueFailureAttempt": "Try switching once without queuing again",
-      "queueFailureRestrictions": "Requests pinned to an account, native continuations and requests bound to a parent session cannot switch on their own",
-      "returnError": "Return error",
-      "trySwitch": "Try switching",
+      "queueFailureRestrictions": "Pinned accounts and requests bound to a parent session cannot switch",
+      "queueContinuation": "Requests that depend on a previous response follow separate timeout rules",
+      "returnError": "Error",
+      "trySwitch": "Switch",
       "autoReview": {
         "label": "Reserved auto review slots",
         "description": "Extra slots per account, 0 shares regular concurrency",
@@ -346,16 +347,42 @@
         "label": "Retries per account",
         "help": "Excludes first attempt, 0 for no retries",
         "helpTitle": "About retries per account",
-        "scope": "Overload, capacity errors and 503 server errors share this limit. Each account gets 3 retries per request by default",
-        "exhausted": "After the last retry, overload and capacity errors may trigger a switch. Other 503 server errors are returned to the client"
+        "scope": "Each request gets up to 3 retries per account by default",
+        "shared": "Retryable errors such as overloads and temporary service failures share this limit",
+        "exhausted": "After the last retry, the error type and switching settings determine whether to switch accounts or return the error"
       },
       "retryAfter": {
-        "label": "Max Retry-After wait",
-        "help": "Skip waits above the limit",
+        "label": "Upstream wait limit",
+        "help": "Applies to each suggested wait",
         "helpTitle": "About upstream retry waits",
-        "waitLimit": "The default 240-second limit applies to each Retry-After wait rather than the total request time",
-        "zeroLimit": "Set to 0 to treat any positive wait as over the limit",
-        "switchConditions": "Above the limit, eligible requests can switch accounts. Other requests return an error"
+        "waitLimit": "The default limit is 240 seconds per suggested wait, including waits of exactly 240 seconds",
+        "independent": "The limit does not affect manual retry intervals or total request time",
+        "zeroLimit": "A limit of 0 treats any suggested wait above 0 seconds as too long",
+        "switchConditions": "Overloads above the limit follow the selected action, while other errors keep their usual rules"
+      },
+      "overload": {
+        "label": "Overload wait above limit",
+        "help": "Switch accounts or retry the same one",
+        "helpTitle": "About long overload waits",
+        "scope": "Only providers that support this policy use it",
+        "safety": "For an overload or capacity shortage, only requests that are safe to resend can be retried",
+        "exhausted": "If the provider blocks retries on this account or retries run out, try another account or return the error if switching is unavailable",
+        "retry": "Retry",
+        "delays": "Same-account delays for overloads",
+        "delaysHelp": "Use delays in order and repeat the last one as needed",
+        "delaysTitle": "About same-account retry delays",
+        "conditionsTitle": "When delays apply",
+        "delayScope": "With Retry selected, these delays apply when an overloaded upstream suggests a wait above the limit",
+        "delayAdvice": "A wait equal to the limit is accepted, and normal retry rules apply without a valid suggestion",
+        "intervalsTitle": "Setting intervals",
+        "delayOrder": "Enter whole seconds, including repeats, or 0 for an immediate retry",
+        "delayCount": "Delays apply in order, repeating the last one as needed without increasing the retry count",
+        "delayExample": "For 3 retries with delays of 2 and 5 seconds, the waits are 2, 5 and 5 seconds",
+        "stopTitle": "When retries stop",
+        "delayEmpty": "If the list is empty or retries are exhausted or blocked, try another account if allowed or return the error",
+        "delayStop": "Only safe requests can be retried, and cancellation or timeout ends the wait",
+        "delaysInactive": "Applies when Retry is selected",
+        "placeholder": "Enter seconds and press Enter"
       },
       "retryTitle": "Retries and account switching",
       "retryDescription": "Per-request limits on retries, waits, and switches"
@@ -366,7 +393,7 @@
       "guardianReviewDescription": "Review requests can use separate concurrency slots",
       "oauthGuardianReviewModel": "Dedicated review model",
       "oauthGuardianReviewModelHelp": "Prefer the dedicated review model for synchronous reviews with OAuth accounts",
-      "oauthGuardianReviewModelDetails": "Prefer codex-auto-review when enabled. Use the model requested by the client when disabled or when no eligible review account is available",
+      "oauthGuardianReviewModelDetails": "Prefer codex-auto-review when enabled and available, otherwise use the model requested by the client",
       "modelMapHelp": "Map client model names to the upstream models used"
     },
     "addMapping": "Add mapping",
@@ -396,10 +423,10 @@
         "custom": "Custom"
       },
       "countryHints": {
-        "default": "Always send JSON null.",
-        "passthrough": "Keep the client’s value. Omit the field when the client omits it.",
-        "follow_location": "Use the proxy location first, then the enabled global location. Send null when neither applies.",
-        "custom": "Always use the specified two-letter country code."
+        "default": "Always send JSON null",
+        "passthrough": "Keep the client’s value and omit the field if absent",
+        "follow_location": "Use the proxy location first, then the enabled global location, or null if neither applies",
+        "custom": "Always use the specified two-letter country code"
       },
       "customCountryCode": "Custom country code",
       "requestLocationOverride": "Request location override",
@@ -445,7 +472,7 @@
     "access": {
       "deleteAdminApiKey": "Delete Admin API key",
       "deleteKeyDescription": "External systems will lose admin API access through this key",
-      "areYouSureYouWantToDelete": "Are you sure you want to delete the current administrator API key? This operation will take effect immediately"
+      "areYouSureYouWantToDelete": "Delete the current administrator API key immediately?"
     },
     "tokenRefresh": {
       "title": "Credential refresh",
@@ -543,17 +570,17 @@
       "homebrewFirstTimeInstallation": "Homebrew · First time installation",
       "homebrewUpgrade": "Homebrew · Upgrade",
       "installOrUpgradeCodexCli": "Install or upgrade Codex CLI",
-      "cliInstallHelp": "Use the command for your installation source, the official installer selects your platform architecture automatically",
+      "cliInstallHelp": "Use the command for the installation source, with automatic architecture detection in the official installer",
       "selectInstallationSource": "Select installation source",
       "cliUpgradeHelp": "Run the same command again to upgrade to the current release",
       "viewOfficialDocumentation": "View official documentation",
       "ubuntuDebianUpgrade": "Ubuntu/Debian · Upgrade",
       "fedoraRhelUpgrade": "Fedora/RHEL · Upgrade",
       "onlineInstallationAndUpgrade": "Online installation and upgrade",
-      "desktopUpgradeHelp": "Desktop apps usually update automatically, or you can reinstall from official sources",
+      "desktopUpgradeHelp": "Desktop apps usually update automatically and can also be reinstalled from official sources",
       "officialDownloadPage": "Official download page",
-      "openAiPackageHelp": "Official OpenAI installer, choose your device's architecture",
-      "storePackageHelp": "Offline Microsoft Store package, choose your device's architecture",
+      "openAiPackageHelp": "Official OpenAI installer, select the device architecture",
+      "storePackageHelp": "Offline Microsoft Store package, select the device architecture",
       "msixInstallHelp": "After downloading, install or upgrade with PowerShell",
       "sizeUnknown": "Size unknown",
       "windowsOfflineInstallation": "Windows offline installation",
@@ -738,6 +765,7 @@
       "invalidWarmupModel": "Warmup model name must not exceed 128 characters",
       "settingsSaved": "Settings saved",
       "invalidProtectionSettings": "Use a failure threshold of 2–1,000, count validity of 60–3,600 seconds, and a cooldown of 300–604,800 seconds",
+      "invalidOverloadRetryDelays": "Use whole seconds of 0 or more for each retry delay",
       "invalidRetryAfterLimit": "Upstream retry wait limit must be an integer from 0 to 4,294,967,295"
     },
     "page": {
@@ -752,7 +780,7 @@
       "undoAllBasicSettingsChanges": "Undo all basic settings changes",
       "unsavedChanges": {
         "title": "Unsaved changes",
-        "description": "Your unsaved settings changes will be lost if you leave",
+        "description": "Leaving this page discards unsaved settings",
         "leave": "Discard and leave",
         "stay": "Keep editing"
       },
@@ -762,7 +790,7 @@
     },
     "errorProtection": {
       "title": "Error protection",
-      "description": "Pause account scheduling when failures matching your rules reach the threshold",
+      "description": "Pause account scheduling when failures matching the configured rules reach the threshold",
       "enable": "Enable error protection",
       "failureCountThreshold": "Failure threshold",
       "thresholdHelp": "Matching failures accumulate across all rules",

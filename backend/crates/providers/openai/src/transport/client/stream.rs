@@ -476,9 +476,12 @@ impl CodexBackendClient {
             && !request.websocket_frame
             && request.downstream_websocket_connection_id.is_none();
         if let Ok(WebSocketFastPath::Ready(socket)) = &mut prepared {
-            socket.prepare_http_history(
+            socket.prepare_continuation(
                 can_reduce_history.then_some(websocket_request),
                 &mut projection.prefix,
+                requirement == TransportRequirement::ExactWebSocketContinuation
+                    && request.defer_failed_continuation
+                    && plugin_payload.is_none(),
             );
         }
         if plugin_payload.is_none() {

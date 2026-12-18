@@ -37,7 +37,7 @@ pub(super) fn stream<'a>(
                 biased;
                 _ = context.cancellation().cancelled() => Err(provider_error(ProviderErrorKind::Cancelled, UpstreamSendState::Sent)),
                 _ = context.deadline().wait() => Err(provider_error(ProviderErrorKind::Timeout, UpstreamSendState::Sent)),
-                chunk = body.next() => chunk.transpose().map_err(|error| map_stream_error(error, crate::config::CodexCapacityRetrySettings::default()).error.with_retry_prohibited()),
+                chunk = body.next() => chunk.transpose().map_err(|error| map_stream_error(error).error.with_retry_prohibited()),
             }?;
             let frames = match &next {
                 Some(bytes) => decoder.push_frames(bytes),

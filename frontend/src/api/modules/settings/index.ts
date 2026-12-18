@@ -112,6 +112,8 @@ export interface RuntimeSettings {
   accountQueueTimeoutSeconds: number
   switchAccountOnQueueFailure: boolean
   maxRetryAfterSeconds: number
+  retryOverloadOnSameAccount: boolean
+  overloadRetryDelaysSeconds: number[]
   responsesMaxDecompressedBodyBytes: number
   rotationStrategy: RotationStrategy
   minCodexDesktopVersion: string | null

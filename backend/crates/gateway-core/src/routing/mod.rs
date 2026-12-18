@@ -758,6 +758,7 @@ pub struct RoutingPlan {
     request_body_limit: usize,
     max_same_account_retries: u32,
     max_retry_after: std::time::Duration,
+    overload_retry_delays_seconds: Option<Arc<[u32]>>,
     pricing: Arc<crate::metering::PricingOverrides>,
     openai_websocket_pool: crate::settings::OpenAiWebSocketPoolSettings,
     openai_request_settings: crate::settings::OpenAiRequestSettings,
@@ -793,6 +794,15 @@ impl RoutingPlan {
     #[must_use]
     pub const fn max_same_account_retries(&self) -> u32 {
         self.max_same_account_retries
+    }
+
+    /// 按同账号已用次数取值，间隔用完后沿用最后一项
+    pub(crate) fn overload_retry_delay(&self, retries_used: u32) -> Option<std::time::Duration> {
+        let delays = self.overload_retry_delays_seconds.as_deref()?;
+        let seconds = delays
+            .get(retries_used as usize)
+            .or_else(|| delays.last())?;
+        Some(std::time::Duration::from_secs(u64::from(*seconds)))
     }
 
     /// 本次请求接受的单次 Retry-After 等待上限

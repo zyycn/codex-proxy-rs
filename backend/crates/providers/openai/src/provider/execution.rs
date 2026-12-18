@@ -408,7 +408,6 @@ impl CodexProvider {
             guardian_routing: self.guardian_routing.clone(),
             websocket_retry_count,
             stream_max_retries: self.stream_max_retries,
-            capacity_retry: self.capacity_retry,
             session_capture,
         });
         let stream = ProviderStream::new(metadata, events, lease);
@@ -860,7 +859,6 @@ impl CodexProvider {
             selector: Arc::clone(&self.selector),
             quota: Arc::clone(&self.quota),
             lease: Arc::clone(&lease),
-            capacity_retry: self.capacity_retry,
         });
         let stream = ProviderStream::new(metadata, events, lease);
         Ok(if allows_account_state_mutation {
@@ -905,7 +903,6 @@ struct ColdResponse {
     guardian_routing: guardian::GuardianRouting,
     websocket_retry_count: u32,
     stream_max_retries: u32,
-    capacity_retry: crate::config::CodexCapacityRetrySettings,
     session_capture: Option<OpenAiSessionCapture>,
 }
 
@@ -923,7 +920,6 @@ struct ColdJsonResponse {
     selector: Arc<CodexCredentialSelector>,
     quota: Arc<CodexCredentialQuotaService>,
     lease: Arc<CodexCredentialLease>,
-    capacity_retry: crate::config::CodexCapacityRetrySettings,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -1303,9 +1299,7 @@ fn cold_json_response_stream(mut request: ColdJsonResponse) -> EventStream {
                 error,
             );
         }
-        let response = match response.map_err(|error| {
-            map_handshake_attempt_error(error, &active_account, request.capacity_retry)
-        }) {
+        let response = match response.map_err(|error| map_handshake_attempt_error(error, &active_account)) {
             Ok(response) => response,
             Err(mut failure) => {
                 if let Some(observation) = failure.observation.take() {
@@ -1436,7 +1430,6 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
         guardian_routing,
         websocket_retry_count,
         stream_max_retries,
-        capacity_retry,
         mut session_capture,
     } = response;
     Box::pin(async_stream::try_stream! {
@@ -1472,6 +1465,9 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
             lease.account_switch(),
         );
         let request_transport_requirement = transport_requirement(&request);
+        request.defer_failed_continuation = context.continuation_backoff_enabled()
+            && context.continuation().and_then(ContinuationBinding::pinned)
+                .is_some_and(|pin| pin.scope() == NativeContinuationScope::ConnectionLocal);
         let trace = context.trace();
         let response = create_response_attempt(
             &client,
@@ -1503,8 +1499,7 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
                 error,
             );
         }
-        let response = response
-            .map_err(|error| map_handshake_attempt_error(error, &active_account, capacity_retry));
+        let response = response.map_err(|error| map_handshake_attempt_error(error, &active_account));
         let response = match response {
             Ok(response) => response,
             Err(mut failure) => {
@@ -1676,7 +1671,7 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
                             ),
                             &error,
                         );
-                        Err(map_stream_error(error, capacity_retry))
+                        Err(map_stream_error(error))
                     }
                     None => Ok(None),
                 },
@@ -1796,7 +1791,6 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
                         ReplayBoundary::from_semantic_output(
                             semantic_output_seen || client_events.replay_closed(),
                         ),
-                        capacity_retry,
                     ),
                     atomic_upstream_failure,
                 )
@@ -1892,11 +1886,25 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
                 } else if atomic_upstream_failure {
                     failure.error = with_atomic_failure_events(failure.error, events, &context);
                 }
-                Err(continuation_recovery_error(
+                let error = continuation_recovery_error(
                     failure.error,
                     &request,
                     ReplayBoundary::from_semantic_output(failure_after_commit),
-                ))?;
+                );
+                if request.defer_failed_continuation
+                    && let Some(updates) = &response_metadata_updates
+                {
+                    let held = updates.lock().await.failed_continuation.take();
+                    if let Some(held) = held {
+                        let retry = error.continuation_recovery_disposition() == Some(ContinuationRecoveryDisposition::ClientReplayRequired)
+                            && context.allows_continuation_backoff(&error);
+                        if held.resolve(retry).await {
+                            Err(error.with_continuation_recovery_disposition(ContinuationRecoveryDisposition::RetryExactConnection))?;
+                            return;
+                        }
+                    }
+                }
+                Err(error)?;
                 return;
             }
             let events = client_events.forward(events, timing_signals, completed);
@@ -1933,7 +1941,6 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
                     ReplayBoundary::from_semantic_output(
                         semantic_output_seen || client_events.replay_closed(),
                     ),
-                    capacity_retry,
                 ),
                 atomic_upstream_failure,
             )

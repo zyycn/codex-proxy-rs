@@ -89,6 +89,7 @@ pub(in crate::transport::websocket) async fn stream_websocket_response(
     let rate_limit_updates_for_task = Arc::clone(&rate_limit_updates);
     let response_metadata_updates = Arc::new(Mutex::new(CodexWebSocketResponseMetadataUpdate {
         turn_state: metadata.turn_state.clone(),
+        failed_continuation: None,
     }));
     let response_metadata_updates_for_task = Arc::clone(&response_metadata_updates);
     let (tx, rx) = mpsc::channel(WEBSOCKET_STREAM_BUFFER);
@@ -218,6 +219,7 @@ async fn forward_websocket_response_stream(state: WebSocketStreamForwardState) {
         .as_mut()
         .map(|pool_return| std::mem::take(&mut pool_return.continuation))
         .unwrap_or_default();
+    let defer_failed_continuation = continuation.latest_response_id().is_some();
     let mut last_event_type = None;
     // 官方 run_websocket_response_stream 按响应消费 metadata 事件；它们不属于握手头
     // 复用连接时恢复握手快照，避免上一轮模型信息及普通响应头随每次请求累积
@@ -391,6 +393,17 @@ async fn forward_websocket_response_stream(state: WebSocketStreamForwardState) {
                     )
                     .await;
                 }
+                WebSocketTerminalKind::Failed if defer_failed_continuation => {
+                    // 交给解码该帧的 Provider 一次性裁决，期间保持独占，不能让其他请求取走连接
+                    metadata.response_metadata = opening_response_metadata;
+                    response_metadata_updates.lock().await.failed_continuation =
+                        Some(Box::new(FailedContinuation {
+                            websocket,
+                            metadata,
+                            continuation,
+                            pool_return,
+                        }));
+                }
                 WebSocketTerminalKind::Failed => {
                     discard_stream_websocket(
                         websocket,
@@ -400,7 +413,7 @@ async fn forward_websocket_response_stream(state: WebSocketStreamForwardState) {
                     .await;
                 }
             }
-            // 先归还续接状态或释放 socket，终态交付不能延迟资源收尾
+            // 终态交付前完成连接归还、释放或独占租约移交
             let _ = delivery.send(Ok(Bytes::from(raw))).await;
             return;
         }
@@ -457,6 +470,43 @@ async fn forward_websocket_response_stream(state: WebSocketStreamForwardState) {
         error
     };
     let _ = delivery.send(Err(error)).await;
+}
+
+/// 未消费即取消时，连接和池租约各自通过 Drop 回收
+pub(crate) struct FailedContinuation {
+    websocket: PumpedWebSocket,
+    metadata: CodexWebSocketConnectionMetadata,
+    continuation: WebSocketContinuationState,
+    pool_return: Option<WebSocketStreamPoolReturn>,
+}
+
+impl std::fmt::Debug for FailedContinuation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FailedContinuation").finish_non_exhaustive()
+    }
+}
+
+impl FailedContinuation {
+    pub(crate) async fn resolve(self, retry: bool) -> bool {
+        let Self {
+            websocket,
+            metadata,
+            continuation,
+            pool_return,
+        } = self;
+        if retry && !websocket.is_closed() && pool_return.is_some() {
+            finish_stream_websocket(websocket, metadata, continuation, pool_return).await;
+            true
+        } else {
+            discard_stream_websocket(
+                websocket,
+                pool_return,
+                StreamWebSocketDiscardReason::FailedResponse,
+            )
+            .await;
+            false
+        }
+    }
 }
 
 async fn finish_stream_websocket(

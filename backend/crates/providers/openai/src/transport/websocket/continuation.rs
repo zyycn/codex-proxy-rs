@@ -18,6 +18,10 @@ pub(super) struct WebSocketContinuationState {
 }
 
 impl WebSocketContinuationState {
+    pub(super) fn clear_http_history(&mut self) {
+        self.history = None;
+    }
+
     pub(super) fn latest_response_id(&self) -> Option<&str> {
         self.latest_response_id.as_deref()
     }

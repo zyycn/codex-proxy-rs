@@ -131,7 +131,7 @@ fn config_loader_should_ignore_unknown_fields_in_configuration_sections() {
     let mut document = valid_config_document();
     document["host"]["system_update"] = serde_json::json!({});
     document["store"]["pool"] = serde_json::json!({});
-    document["openai"] = serde_json::json!({"capacity_retry": {}});
+    document["openai"] = serde_json::json!({});
     for path in [
         "",
         "/host",
@@ -147,7 +147,6 @@ fn config_loader_should_ignore_unknown_fields_in_configuration_sections() {
         "/client",
         "/api",
         "/openai",
-        "/openai/capacity_retry",
     ] {
         let mut extended = document.clone();
         extended.pointer_mut(path).expect("configuration section")["unused_setting"] =
@@ -435,40 +434,4 @@ fn deployment_timezone_defaults_and_valid_override_are_loaded() {
     let host: gateway_host::config::HostConfig =
         serde_json::from_value(document["host"].clone()).unwrap();
     assert_eq!(host.timezone.name(), "Asia/Kathmandu");
-}
-
-#[test]
-fn config_loader_should_validate_openai_capacity_retry_settings() {
-    let mut document = valid_config_document();
-    document["openai"] = serde_json::json!({
-        "capacity_retry": {
-            "fallback_to_local_backoff": true,
-            "initial_delay_seconds": 3,
-            "max_delay_seconds": 12
-        }
-    });
-    let (config, _directory) = parse_config(&document.to_string()).expect("valid capacity_retry");
-    let debug = format!("{config:?}");
-    assert!(debug.contains("fallback_to_local_backoff: true"));
-    assert!(debug.contains("initial_delay_seconds: 3"));
-    assert!(debug.contains("max_delay_seconds: 12"));
-
-    document["openai"]["capacity_retry"] = serde_json::json!({
-        "fallback_to_local_backoff": true,
-        "initial_delay_seconds": 1,
-        "max_delay_seconds": 60
-    });
-    parse_config(&document.to_string()).expect("boundary capacity_retry");
-
-    for invalid in [
-        serde_json::json!({"initial_delay_seconds": 0, "max_delay_seconds": 12}),
-        serde_json::json!({"initial_delay_seconds": 61, "max_delay_seconds": 61}),
-        serde_json::json!({"initial_delay_seconds": 3, "max_delay_seconds": 0}),
-        serde_json::json!({"initial_delay_seconds": 3, "max_delay_seconds": 61}),
-        serde_json::json!({"initial_delay_seconds": 15, "max_delay_seconds": 10}),
-    ] {
-        let mut rejected = valid_config_document();
-        rejected["openai"] = serde_json::json!({"capacity_retry": invalid});
-        assert_rejected(rejected.to_string());
-    }
 }

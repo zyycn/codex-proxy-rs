@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::transport::protocol::responses::is_replaceable_response_prelude;
-use gateway_core::error::{ProxyConnectionHint, TransientRetryPolicy};
+use gateway_core::error::{ProxyConnectionHint, RetryAfterLimitPolicy, TransientRetryPolicy};
 use gateway_core::provider_ports::{ProviderCooldownScope, ProviderScopedCooldown};
 use gateway_protocol::http::preferred_response_request_id;
 
@@ -977,15 +977,11 @@ pub(super) enum CodexHandshakeAttemptError {
 pub(super) fn map_handshake_attempt_error(
     error: CodexHandshakeAttemptError,
     account: &ProviderAccount,
-    capacity_retry: crate::config::CodexCapacityRetrySettings,
 ) -> MappedProviderFailure {
     match error {
-        CodexHandshakeAttemptError::Client(error) => map_client_error_with_capacity_retry(
-            error,
-            UpstreamSendState::Ambiguous,
-            Some(account),
-            capacity_retry,
-        ),
+        CodexHandshakeAttemptError::Client(error) => {
+            map_client_error(error, UpstreamSendState::Ambiguous, Some(account))
+        }
         CodexHandshakeAttemptError::Cancelled => MappedProviderFailure::plain(provider_error(
             ProviderErrorKind::Cancelled,
             UpstreamSendState::Ambiguous,
@@ -997,14 +993,10 @@ pub(super) fn map_handshake_attempt_error(
     }
 }
 
-pub(super) fn map_stream_error(
-    error: CodexClientError,
-    capacity_retry: crate::config::CodexCapacityRetrySettings,
-) -> MappedProviderFailure {
+pub(super) fn map_stream_error(error: CodexClientError) -> MappedProviderFailure {
     let allows_pre_delivery_retry = stream_transport_allows_pre_delivery_retry(&error);
     let websocket_failure = error.transport() == Some(CodexBackendTransport::WebSocket);
-    let mut failure =
-        map_client_error_with_capacity_retry(error, UpstreamSendState::Sent, None, capacity_retry);
+    let mut failure = map_client_error(error, UpstreamSendState::Sent, None);
     failure.websocket_transport_retryable = allows_pre_delivery_retry && websocket_failure;
     if allows_pre_delivery_retry && !websocket_failure {
         failure.error = failure.error.with_pre_delivery_retry();
@@ -1033,7 +1025,6 @@ pub(super) fn map_canonical_error(
     diagnostics: &CodexUpstreamDiagnostics,
     rate_limit_headers: &[(String, String)],
     replay_boundary: ReplayBoundary,
-    capacity_retry: crate::config::CodexCapacityRetrySettings,
 ) -> MappedProviderFailure {
     match error {
         CodexCanonicalError::Protocol(error) => MappedProviderFailure::plain(error),
@@ -1048,7 +1039,6 @@ pub(super) fn map_canonical_error(
             ),
             None,
             replay_boundary,
-            capacity_retry,
         ),
     }
 }
@@ -1057,20 +1047,6 @@ pub(super) fn map_client_error(
     error: CodexClientError,
     uncertain_state: UpstreamSendState,
     handshake_account: Option<&ProviderAccount>,
-) -> MappedProviderFailure {
-    map_client_error_with_capacity_retry(
-        error,
-        uncertain_state,
-        handshake_account,
-        crate::config::CodexCapacityRetrySettings::default(),
-    )
-}
-
-fn map_client_error_with_capacity_retry(
-    error: CodexClientError,
-    uncertain_state: UpstreamSendState,
-    handshake_account: Option<&ProviderAccount>,
-    capacity_retry: crate::config::CodexCapacityRetrySettings,
 ) -> MappedProviderFailure {
     if let CodexClientError::Outbound(error) = error {
         return MappedProviderFailure::plain(*error);
@@ -1122,12 +1098,7 @@ fn map_client_error_with_capacity_retry(
     };
     let observation = handshake_account.and_then(|_| codex_error_observation(&error));
     if let Some(failure) = error.upstream_failure() {
-        return map_upstream_failure(
-            failure,
-            observation,
-            ReplayBoundary::BeforeSemanticOutput,
-            capacity_retry,
-        );
+        return map_upstream_failure(failure, observation, ReplayBoundary::BeforeSemanticOutput);
     }
     let connect_retry = !local_connection_capacity
         && matches!(&error, CodexClientError::Http(error) if transient_http_connect(error));
@@ -1734,24 +1705,32 @@ pub(super) fn websocket_client_visible_error(
     ))
 }
 
-/// OpenAI 瞬态重试场景的策略归类入口
-///
-/// 新增场景在此选择重试后换号或返回错误，不在 Core 重新识别上游错误码
-/// 此处只选择策略，重放资格、次数与等待仍由现有 Provider 证明和 Core 门禁约束
-fn transient_retry_policy(
-    category: CodexFailureCategory,
+/// OpenAI 按拒绝场景选择退避、超限和耗尽策略，等待与次数由 Core 统一裁决
+fn apply_transient_retry_policy(
+    error: ProviderError,
     failure: &CodexUpstreamFailure,
-) -> Option<TransientRetryPolicy> {
-    match category {
-        // 明确容量拒绝沿用既有恢复范围，同账号重试耗尽后仍可尝试其他账号
-        CodexFailureCategory::CapacityUnavailable => {
-            Some(TransientRetryPolicy::RetryThenRotateAccount)
-        }
-        // 通用服务故障不足以证明账号异常，503/server_error 仅在原账号内恢复
-        _ if failure.is_retryable_server_error() => {
-            Some(TransientRetryPolicy::RetryThenReturnError)
-        }
-        _ => None,
+) -> ProviderError {
+    if !error.replay_is_safe() {
+        return error;
+    }
+    if error.kind() == ProviderErrorKind::UpstreamCapacityUnavailable {
+        error.with_transient_retry_and_limit_policy(
+            Duration::from_millis(500),
+            Duration::from_secs(8),
+            Duration::ZERO,
+            TransientRetryPolicy::RetryThenRotateAccount,
+            RetryAfterLimitPolicy::UseConfiguredBackoff,
+        )
+    } else if failure.is_retryable_server_error() {
+        // 普通 503 只在原账号内恢复，超限直接返回错误
+        error.with_transient_retry(
+            Duration::from_millis(500),
+            Duration::from_secs(2),
+            crate::jitter::server_error_retry_jitter(crate::jitter::random_u64()),
+            TransientRetryPolicy::RetryThenReturnError,
+        )
+    } else {
+        error
     }
 }
 
@@ -1759,10 +1738,8 @@ pub(super) fn map_upstream_failure(
     mut failure: CodexUpstreamFailure,
     observation: Option<ProviderResponseObservation>,
     replay_boundary: ReplayBoundary,
-    capacity_retry: crate::config::CodexCapacityRetrySettings,
 ) -> MappedProviderFailure {
     let category = failure.category();
-    let retry_policy = transient_retry_policy(category, &failure);
     let cyber_policy_failure = failure
         .status
         .is_some_and(|status| status.is_client_error())
@@ -1830,42 +1807,7 @@ pub(super) fn map_upstream_failure(
     if let Some(retry_after) = failure.retry_after_seconds.map(Duration::from_secs) {
         error = error.with_retry_after(retry_after);
     }
-    if let Some(policy) = retry_policy
-        && error.replay_is_safe()
-    {
-        let (initial_delay, max_delay, jitter, fallback_on_retry_after_exceeded) = match policy {
-            TransientRetryPolicy::RetryThenRotateAccount => {
-                if category == CodexFailureCategory::CapacityUnavailable
-                    && capacity_retry.fallback_to_local_backoff
-                {
-                    (
-                        capacity_retry.initial_delay(),
-                        capacity_retry.max_delay(),
-                        crate::jitter::capacity_retry_jitter(crate::jitter::random_u64()),
-                        true,
-                    )
-                } else {
-                    (
-                        Duration::from_millis(500),
-                        Duration::from_secs(8),
-                        Duration::ZERO,
-                        false,
-                    )
-                }
-            }
-            // 服务故障只在原账号恢复，以较短的等待上限控制总延迟，并逐次采样分散重试
-            TransientRetryPolicy::RetryThenReturnError => (
-                Duration::from_millis(500),
-                Duration::from_secs(2),
-                crate::jitter::server_error_retry_jitter(crate::jitter::random_u64()),
-                false,
-            ),
-        };
-        error = error.with_transient_retry(initial_delay, max_delay, jitter, policy);
-        if fallback_on_retry_after_exceeded {
-            error = error.with_transient_retry_local_backoff_on_retry_after_exceeded();
-        }
-    }
+    error = apply_transient_retry_policy(error, &failure);
     if failure.no_more_retry {
         // 保留耗尽策略供 Core 决定换号或返回错误，但不再对当前账号退避
         error = error.with_same_account_retry_blocked();

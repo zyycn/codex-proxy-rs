@@ -470,13 +470,7 @@ fn cold_live_call_stream(request: ColdLiveCall) -> EventStream {
                 error,
             );
         }
-        let response = match attempt.map_err(|error| {
-            map_handshake_attempt_error(
-                error,
-                &active_account,
-                crate::config::CodexCapacityRetrySettings::default(),
-            )
-        }) {
+        let response = match attempt.map_err(|error| map_handshake_attempt_error(error, &active_account)) {
             Ok(response) => response,
             Err(mut failure) => {
                 if let Some(observation) = failure.observation.take() {

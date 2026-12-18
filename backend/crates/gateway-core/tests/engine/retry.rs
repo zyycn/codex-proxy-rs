@@ -8,7 +8,7 @@ use std::time::Duration;
 use gateway_core::{
     account::ProviderAccountId,
     engine::{AttemptTransport, ClientReplayTrigger, ContinuationAttempt},
-    error::{self, ProviderError, ProviderErrorKind, TransientRetryPolicy},
+    error::{self, ProviderError, ProviderErrorKind, RetryAfterLimitPolicy, TransientRetryPolicy},
     upstream::UpstreamSendState,
 };
 use implementation::{
@@ -39,6 +39,7 @@ fn budget() -> RetryBudget {
         transient_retries: 0,
         client_retry_failed: false,
         max_retry_after: Duration::from_secs(5),
+        configured_backoff: None,
         connection_exhausted: false,
         remaining_openings: 2,
         connection_delay: Some(Duration::from_millis(500)),
@@ -167,80 +168,100 @@ fn retry_after_limit_and_account_budget_apply_to_different_actions() {
 }
 
 #[test]
-fn local_backoff_fallback_only_retries_exceeded_retry_after_when_enabled_and_allowed() {
-    let failure = failure(UpstreamSendState::Sent);
+fn manual_delays_require_explicit_provider_opt_in_independent_of_error_kind() {
+    let mut failure = failure(UpstreamSendState::Sent);
     let mut budget = budget();
-    budget.routing.can_rotate_account = false;
-    budget.max_retry_after = Duration::from_secs(240);
-    budget.max_same_account_retries = 3;
-
-    let make_rejection = |retry_after: Duration, fallback: bool| {
-        let mut rejection = ProviderError::new(
-            ProviderErrorKind::UpstreamCapacityUnavailable,
-            failure.attempt_send,
-        )
-        .with_replay_safe()
-        .with_transient_retry(
-            Duration::from_secs(3),
-            Duration::from_secs(12),
-            Duration::from_millis(250),
-            TransientRetryPolicy::RetryThenRotateAccount,
-        )
-        .with_retry_after(retry_after);
-        if fallback {
-            rejection = rejection.with_transient_retry_local_backoff_on_retry_after_exceeded();
-        }
-        rejection
+    budget.configured_backoff = Some(Duration::from_secs(2));
+    let rejection = |kind, policy, on_limit| {
+        ProviderError::new(kind, UpstreamSendState::Sent)
+            .with_replay_safe()
+            .with_transient_retry_and_limit_policy(
+                Duration::from_millis(500),
+                Duration::from_secs(8),
+                Duration::ZERO,
+                policy,
+                on_limit,
+            )
     };
-
-    // 默认未启用超限回退时保持原有跳过行为
-    let disabled_plan = failure.plan(&make_rejection(Duration::from_secs(358), false), &budget);
-    assert!(disabled_plan.retry_after_exceeded);
-    assert_eq!(disabled_plan.action(), None);
-
-    // 启用超限回退后按本地指数退避重试，达到同账号上限后停止
-    let fallback_rejection = make_rejection(Duration::from_secs(358), true);
-    for (used, expected) in [
-        (
-            0,
-            Some(StreamRetry::Transient(Duration::from_millis(3_250))),
-        ),
-        (
-            1,
-            Some(StreamRetry::Transient(Duration::from_millis(6_250))),
-        ),
-        (
-            2,
-            Some(StreamRetry::Transient(Duration::from_millis(12_250))),
-        ),
-        (3, None),
-    ] {
-        budget.transient_retries = used;
-        let plan = failure.plan(&fallback_rejection, &budget);
-        assert!(plan.retry_after_exceeded);
-        assert_eq!(plan.action(), expected);
-    }
-
-    // 允许换号时，同账号预算耗尽后回落到换号
-    budget.routing.can_rotate_account = true;
-    budget.transient_retries = 3;
+    let capacity = || {
+        rejection(
+            ProviderErrorKind::UpstreamCapacityUnavailable,
+            TransientRetryPolicy::RetryThenRotateAccount,
+            RetryAfterLimitPolicy::UseConfiguredBackoff,
+        )
+    };
+    let overload = || capacity().with_retry_after(Duration::from_secs(350));
     assert_eq!(
-        failure.plan(&fallback_rejection, &budget).action(),
+        failure.plan(&capacity(), &budget).action(),
+        Some(StreamRetry::Transient(Duration::from_millis(500)))
+    );
+    assert_eq!(
+        failure
+            .plan(
+                &capacity().with_retry_after(budget.max_retry_after),
+                &budget
+            )
+            .action(),
+        Some(StreamRetry::Transient(budget.max_retry_after))
+    );
+    assert_eq!(
+        failure.plan(&overload(), &budget).action(),
+        Some(StreamRetry::Transient(Duration::from_secs(2)))
+    );
+    let no_opt_in = ProviderError::new(
+        ProviderErrorKind::UpstreamCapacityUnavailable,
+        UpstreamSendState::Sent,
+    )
+    .with_replay_safe()
+    .with_transient_retry(
+        Duration::ZERO,
+        Duration::ZERO,
+        Duration::ZERO,
+        TransientRetryPolicy::RetryThenRotateAccount,
+    )
+    .with_retry_after(Duration::from_secs(350));
+    assert_eq!(
+        failure.plan(&no_opt_in, &budget).action(),
         Some(StreamRetry::ExcludeAccount)
     );
-
-    // Retry-After 未超过上限时仍严格遵守服务器建议，不改用本地退避
-    budget.routing.can_rotate_account = false;
-    budget.transient_retries = 0;
-    let within_limit = make_rejection(Duration::from_secs(120), true);
-    let within_plan = failure.plan(&within_limit, &budget);
-    assert!(!within_plan.retry_after_exceeded);
+    let opted_in = rejection(
+        ProviderErrorKind::Unavailable,
+        TransientRetryPolicy::RetryThenReturnError,
+        RetryAfterLimitPolicy::UseConfiguredBackoff,
+    )
+    .with_retry_after(Duration::from_secs(350));
     assert_eq!(
-        within_plan.action(),
-        Some(StreamRetry::Transient(Duration::from_secs(120)))
+        failure.plan(&opted_in, &budget).action(),
+        Some(StreamRetry::Transient(Duration::from_secs(2)))
     );
-
-    // 收到 NO_MORE_RETRY 时始终禁止同账号重试，即使开启了超限回退
-    let blocked = fallback_rejection.with_same_account_retry_blocked();
-    assert_eq!(failure.plan(&blocked, &budget).action(), None);
+    assert_eq!(
+        failure
+            .plan(&overload().with_same_account_retry_blocked(), &budget)
+            .action(),
+        Some(StreamRetry::ExcludeAccount)
+    );
+    assert_eq!(
+        failure
+            .plan(&overload().with_retry_prohibited(), &budget)
+            .action(),
+        None
+    );
+    let server_error = rejection(
+        ProviderErrorKind::Unavailable,
+        TransientRetryPolicy::RetryThenReturnError,
+        RetryAfterLimitPolicy::Exhaust,
+    )
+    .with_retry_after(Duration::from_secs(350));
+    assert_eq!(failure.plan(&server_error, &budget).action(), None);
+    failure.delivery_allows_replay = false;
+    assert_eq!(failure.plan(&overload(), &budget).action(), None);
+    failure.delivery_allows_replay = true;
+    budget.max_same_account_retries = 0;
+    assert_eq!(failure.plan(&opted_in, &budget).action(), None);
+    assert_eq!(
+        failure.plan(&overload(), &budget).action(),
+        Some(StreamRetry::ExcludeAccount)
+    );
+    budget.routing.can_rotate_account = false;
+    assert_eq!(failure.plan(&overload(), &budget).action(), None);
 }

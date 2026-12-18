@@ -129,6 +129,8 @@ pub struct CodexResponsesRequest {
     pub parent_thread_id: Option<String>,
     /// 已知 previous response 的持久化范围，仅用于本地 transport 校验
     pub previous_response_scope: Option<PreviousResponseScope>,
+    /// 仅在 Core 允许原连接重试时，等待 Provider 判定失败帧能否安全重放
+    pub(crate) defer_failed_continuation: bool,
 }
 
 impl fmt::Debug for CodexResponsesRequest {
@@ -729,6 +731,7 @@ impl CodexResponsesRequest {
             downstream_websocket_connection_id: None,
             parent_thread_id: None,
             previous_response_scope: None,
+            defer_failed_continuation: false,
         }
     }
 

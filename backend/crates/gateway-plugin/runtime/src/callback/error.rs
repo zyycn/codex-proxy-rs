@@ -91,17 +91,10 @@ fn provider(error: &ProviderError) -> PluginFault {
                 gateway_core::engine::AttemptTransport::Fallback => json!({"kind":"fallback"}),
             }}),
             PreDeliveryRetry::SameAccountTransportRetry {retry_index,delay} => json!({"kind":"same_account_transport_retry","retry_index":retry_index.get(),"delay_ms":delay.as_millis()}),
-            PreDeliveryRetry::SameAccountTransientRetry {
-                initial_delay,
-                max_delay,
-                jitter,
-                fallback_to_local_backoff_on_retry_after_exceeded,
-                policy,
-            } => json!({
+            PreDeliveryRetry::SameAccountTransientRetry {initial_delay,max_delay,jitter,policy,..} => json!({
                 "kind":"same_account_transient_retry",
                 "initial_delay_ms":initial_delay.as_millis(),"max_delay_ms":max_delay.as_millis(),
                 "jitter_ms":jitter.as_millis(),
-                "fallback_to_local_backoff_on_retry_after_exceeded":fallback_to_local_backoff_on_retry_after_exceeded,
                 "policy": match policy {
                     TransientRetryPolicy::RetryThenRotateAccount => "retry_then_rotate_account",
                     TransientRetryPolicy::RetryThenReturnError => "retry_then_return_error",

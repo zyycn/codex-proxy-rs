@@ -1019,11 +1019,18 @@ WebSocket 已连接、尚未交付有效输出时断线或超时，可按 `strea
 重试受[请求总尝试次数](#账号亲和与换号)约束。
 
 `maxRetryAfterSeconds` 限制网关接受的单次服务器建议等待，默认 240 秒，取值 0～4,294,967,295。
-建议时间超过上限时跳过同账号等待，按上表的耗尽动作安全换号或返回错误；无可用账号时返回最后一次上游错误。
-具有会话绑定的 OpenAI 原生续接在有效输出前遇到可安全重放的容量拒绝时，先按换号预算排除原账号并迁移绑定，
-再返回 `previous_response_not_found`，由客户端携带完整历史在替代账号开启新链。
-等于上限仍可等待，0 表示不接受正数等待；未提供有效建议时继续使用本地退避。
-该设置不限制请求总时长，不改变已交付不可重放输出、指定账号和换号次数等限制；保存后对新请求生效。
+等于上限仍按建议等待。上限为 0 时，所有正数建议都算超限。未提供有效建议时继续使用原有退避。
+建议超限时，默认跳过同账号等待，按该错误的耗尽动作尝试换号或返回错误。
+
+通用设置中的以下两项仅对 Provider 明确支持的场景生效。当前 OpenAI 在上游明确过载或容量不足、建议等待超限且允许安全重试时使用这套策略。普通 `503`、本地排队失败和传输恢复沿用各自的规则。
+
+- `retryOverloadOnSameAccount` 默认 `false`。选择「同账号重试」后，网关先按手动间隔重试当前账号，次数用完再执行耗尽动作。
+- `overloadRetryDelaysSeconds` 默认 `[30, 60, 120]`。按顺序填写非负整数秒，允许重复，标签数量不受重试次数限制。`0` 表示立即重试，空列表表示跳过同账号退避并执行耗尽动作。按当前账号已用的重试次数取值，超出列表时沿用最后一项。若允许重试 3 次且填写 `[2, 5]`，三次分别等 2、5、5 秒。多填的间隔不会增加次数。
+
+等待仍受取消、请求截止时间和总尝试次数限制。设置保存后对新请求生效。最终失败时保留上游原始等待建议。
+
+对于依赖原连接的 OpenAI 原生续接，只有在有效输出前、上游允许安全重试且能再次取得匹配上一轮响应的原连接时，才在原账号重发增量。
+需要换号时，网关按换号预算排除原账号并迁移绑定，再返回 `previous_response_not_found`，由客户端携带完整历史在替代账号开启新链。
 
 上游错误对象 headers 中的 `x-retry-metadata: NO_MORE_RETRY` 表示拒绝继续重试当前账号。
 此时无论 `Retry-After` 长短，都跳过同账号退避和同账号传输恢复，并立即执行上表的耗尽动作：
@@ -2743,7 +2750,7 @@ HTTP 返回 `429`，`error.code` 为 `key_daily_budget_exceeded` 或 `key_weekly
 | [模型映射](#模型映射) | `modelMappings` |
 | 凭据刷新 | `refreshMarginSeconds`、`refreshConcurrency` |
 | [并发与排队](#并发与排队) | `maxConcurrentPerAccount`、`maxWaitingPerKey`、`maxWaitingPerAccount`、`openaiGuardianReservedConcurrency`、`keyQueueTimeoutSeconds`、`accountQueueTimeoutSeconds`、`switchAccountOnQueueFailure` |
-| [同账号重试与等待](#容量拒绝与重试) | `maxSameAccountRetries`、`maxRetryAfterSeconds` |
+| [同账号重试与等待](#容量拒绝与重试) | `maxSameAccountRetries`、`maxRetryAfterSeconds`、`retryOverloadOnSameAccount`、`overloadRetryDelaysSeconds` |
 | [亲和与换号](#账号亲和与换号) | `accountAffinity`、`sessionAffinityTtlHours`、`maxAccountRotations` |
 | [调度策略](#智能调度) | `rotationStrategy`、`smartScheduling`、`quotaResetWindowWeights` |
 | [请求解压](#请求解压上限) | `responsesMaxDecompressedBodyBytes` |
@@ -3040,7 +3047,7 @@ Chat Completions 和 Responses 通过原生 OpenAI Provider 选号时，优先�
 首次选号、同账号重试和过滤不可用候选不计换号次数。单个请求最多尝试路由 32 次，包括同账号瞬态重试和额度耗尽后的重选。
 重选仍受授权范围、固定账号、原生续接归属和安全重放条件限制。没有替代账号时保留最后一次上游错误
 
-设置更新请求须包含账号亲和、亲和时长、最大换号次数与[同账号重试次数](#容量拒绝与重试)。保存后对新请求生效，执行中请求及其重试沿用冻结值
+设置更新请求须包含账号亲和、亲和时长、最大换号次数与[同账号重试次数、等待上限及过载处理设置](#容量拒绝与重试)。保存后对新请求生效，执行中请求及其重试沿用冻结值
 
 ### 请求解压上限
 

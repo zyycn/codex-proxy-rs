@@ -34,7 +34,7 @@ use gateway_core::engine::{
 use gateway_core::error::{
     ClientVisibleUpstreamError, ClientVisibleUpstreamResponse, ContinuationFailure,
     ContinuationRecoveryDisposition, GatewayErrorKind, OpaqueUpstreamValue, ProviderError,
-    ProviderErrorKind, StoreError, StoreErrorKind, TransientRetryPolicy,
+    ProviderErrorKind, RetryAfterLimitPolicy, StoreError, StoreErrorKind, TransientRetryPolicy,
 };
 use gateway_core::event::{
     ContentItem, ContentKind, GatewayEvent, ProtocolWireEvent, ProviderEvent,
@@ -2648,7 +2648,7 @@ fn native_capacity_above_wait_limit_rotates_before_requesting_client_replay() {
         if contexts.len() == 2 {
             assert_eq!(
                 contexts[1].continuation_attempt(),
-                ContinuationAttempt::RotateForClientReplay(ClientReplayTrigger::UpstreamCapacity)
+                ContinuationAttempt::RotateForClientReplay(ClientReplayTrigger::RetryAfterExceeded)
             );
             assert!(
                 contexts[1]
@@ -4310,11 +4310,12 @@ fn transient_rejection() -> ProviderError {
         UpstreamSendState::Sent,
     )
     .with_replay_safe()
-    .with_transient_retry(
+    .with_transient_retry_and_limit_policy(
         Duration::ZERO,
         Duration::ZERO,
         Duration::ZERO,
         TransientRetryPolicy::RetryThenRotateAccount,
+        RetryAfterLimitPolicy::UseConfiguredBackoff,
     )
 }
 
@@ -4401,6 +4402,139 @@ fn retry_after_plan(operation: &Operation, limit: u32) -> RoutingPlan {
         BTreeMap::new(),
         |settings| settings.with_max_retry_after_seconds(limit),
     )
+}
+
+#[test]
+fn native_overload_retry_spends_the_same_account_budget_on_the_exact_connection() {
+    let Operation::Generate(generate) = generate_operation() else {
+        unreachable!()
+    };
+    let operation = Operation::Generate(
+        generate
+            .with_provider_session_state(ProviderSessionState::new("openai", Map::new()).unwrap()),
+    );
+    let route_plan = plan_with_settings(
+        &operation,
+        AccountSelectionPolicy::new(RotationStrategy::Smart, NonZeroU32::MIN)
+            .with_max_account_rotations(0),
+        Default::default(),
+        FastMode::Default,
+        BTreeMap::new(),
+        |settings| {
+            settings
+                .with_max_same_account_retries(1)
+                .with_overload_retry(true, vec![1, 2])
+        },
+    );
+    let continuation = NativeContinuationPin::new(
+        PreviousResponseId::new("client-previous"),
+        PreviousResponseId::new("upstream-previous"),
+        ClientApiKeyId::new("key_client_1").unwrap(),
+        ProviderKind::new("openai").unwrap(),
+        ProviderAccountId::new("acct_one").unwrap(),
+    );
+    let (coordinator, _, provider) = coordinator(
+        [
+            ContinuationRecoveryDisposition::RetryExactConnection,
+            ContinuationRecoveryDisposition::ClientReplayRequired,
+        ]
+        .into_iter()
+        .map(|disposition| Script::ObservedStream {
+            account_id: "acct_one",
+            items: vec![Err(transient_rejection()
+                .with_retry_after(Duration::from_secs(350))
+                .with_continuation_recovery_disposition(disposition))],
+        })
+        .collect(),
+    );
+    let mut session = block_on(coordinator.start(
+        model_request(&operation, SystemTime::now() + Duration::from_secs(30)),
+        operation,
+        route_plan,
+        None,
+        Some(ContinuationBinding::Pinned(continuation)),
+        CancellationToken::new(),
+    ))
+    .unwrap();
+    let trace = session.trace();
+    let Err(EngineError::Provider(error)) = block_on(session.collect_uncommitted()) else {
+        panic!("expected the final overload");
+    };
+    assert_eq!(error.retry_after(), Some(Duration::from_secs(350)));
+    let snapshot = trace.snapshot().unwrap();
+    let decision = snapshot["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["stage"] == "retry.decided")
+        .unwrap();
+    assert_eq!(decision["data"]["delayMs"], 1000);
+    let contexts = provider.contexts.lock().unwrap();
+    assert_eq!(contexts.len(), 2);
+    let rejected = |seconds| transient_rejection().with_retry_after(Duration::from_secs(seconds));
+    assert!(contexts[0].continuation_backoff_enabled());
+    assert!(!contexts[0].allows_continuation_backoff(&rejected(240)));
+    assert!(contexts[0].allows_continuation_backoff(&rejected(241)));
+    assert!(!contexts[1].continuation_backoff_enabled());
+    assert!(!contexts[1].allows_continuation_backoff(&rejected(241)));
+    assert_eq!(
+        contexts[1].continuation_attempt(),
+        ContinuationAttempt::Native
+    );
+    assert_eq!(contexts[1].required_account().unwrap().as_str(), "acct_one");
+}
+
+#[test]
+fn overload_retry_uses_ordered_delays_and_keeps_the_original_advice_on_exhaustion() {
+    let operation = generate_operation();
+    let route_plan = plan_with_settings(
+        &operation,
+        AccountSelectionPolicy::new(RotationStrategy::Smart, NonZeroU32::MIN)
+            .with_max_account_rotations(0),
+        Default::default(),
+        FastMode::Default,
+        BTreeMap::new(),
+        |settings| settings.with_overload_retry(true, vec![1, 2]),
+    );
+    let advised = Duration::from_secs(350);
+    let scripts = (0..4)
+        .map(|_| Script::Stream {
+            account_id: "acct_first",
+            items: vec![Err(transient_rejection().with_retry_after(advised))],
+        })
+        .collect();
+    let (coordinator, _, provider) = coordinator(scripts);
+    let mut session = block_on(coordinator.start(
+        model_request(&operation, SystemTime::now() + Duration::from_secs(30)),
+        operation,
+        route_plan,
+        None,
+        None,
+        CancellationToken::new(),
+    ))
+    .unwrap();
+    let trace = session.trace();
+    let Err(EngineError::Provider(source)) = block_on(session.collect_uncommitted()) else {
+        panic!("expected the terminal capacity rejection");
+    };
+    assert_eq!(source.retry_after(), Some(advised));
+    let snapshot = trace.snapshot().unwrap();
+    let delays: Vec<_> = snapshot["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["stage"] == "retry.decided")
+        .map(|event| {
+            assert_eq!(event["data"]["retryAfterExceeded"], true);
+            event["data"]["delayMs"].as_u64()
+        })
+        .collect();
+    assert_eq!(delays, [Some(1000), Some(2000), Some(2000), None]);
+    let contexts = provider.contexts.lock().unwrap();
+    assert_eq!(contexts.len(), 4);
+    for context in &contexts[1..] {
+        assert_eq!(context.required_account().unwrap().as_str(), "acct_first");
+    }
 }
 
 #[test]
@@ -4639,157 +4773,6 @@ fn excessive_retry_after_preserves_the_error_when_rotation_is_unavailable_or_dis
             if rotation_allowed { 2 } else { 1 }
         );
     }
-}
-
-#[test]
-fn local_backoff_fallback_retries_same_account_and_preserves_retry_after_on_exhaustion() {
-    let make_plan = |operation: &Operation| {
-        plan_with_settings(
-            operation,
-            AccountSelectionPolicy::new(RotationStrategy::Smart, NonZeroU32::MIN)
-                .with_max_account_rotations(0),
-            Default::default(),
-            FastMode::Default,
-            BTreeMap::new(),
-            |settings| {
-                settings
-                    .with_max_same_account_retries(3)
-                    .with_max_retry_after_seconds(240)
-            },
-        )
-    };
-    let original = Bytes::from_static(
-        br#"{"error":{"code":"server_is_overloaded","headers":{"retry-after":"358"}}}"#,
-    );
-    let overload = |blocked: bool| {
-        let mut error = transient_rejection()
-            .with_transient_retry(
-                Duration::from_millis(5),
-                Duration::from_millis(20),
-                Duration::from_millis(1),
-                TransientRetryPolicy::RetryThenRotateAccount,
-            )
-            .with_transient_retry_local_backoff_on_retry_after_exceeded()
-            .with_retry_after(Duration::from_secs(358))
-            .with_client_visible_upstream_response(ClientVisibleUpstreamResponse::new(
-                503,
-                Some(b"application/json".to_vec()),
-                original.clone(),
-            ));
-        if blocked {
-            error = error.with_same_account_retry_blocked();
-        }
-        error
-    };
-
-    // 连续 2 次超限容量拒绝后同账号恢复成功，零换号且记录真实超限与本地退避时长
-    let operation = generate_operation();
-    let route_plan = make_plan(&operation);
-    let (coordinator_ok, _, provider_ok) = coordinator(vec![
-        Script::Stream {
-            account_id: "acct_first",
-            items: vec![Err(overload(false))],
-        },
-        Script::Stream {
-            account_id: "acct_first",
-            items: vec![Err(overload(false))],
-        },
-        Script::Stream {
-            account_id: "acct_first",
-            items: complete_stream(None),
-        },
-    ]);
-    let mut session = block_on(coordinator_ok.start(
-        model_request(&operation, SystemTime::now() + Duration::from_secs(30)),
-        operation,
-        route_plan,
-        None,
-        None,
-        CancellationToken::new(),
-    ))
-    .unwrap();
-    block_on(session.collect_uncommitted()).unwrap();
-    let trace = session.trace().snapshot().unwrap();
-    let retries: Vec<_> = trace["events"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|event| event["stage"] == "retry.decided")
-        .collect();
-    assert_eq!(retries.len(), 2);
-    assert_eq!(retries[0]["data"]["retryAfterExceeded"], true);
-    assert_eq!(retries[0]["data"]["transientRetry"], true);
-    assert_eq!(retries[0]["data"]["delayMs"], 6);
-    assert_eq!(retries[1]["data"]["retryAfterExceeded"], true);
-    assert_eq!(retries[1]["data"]["transientRetry"], true);
-    assert_eq!(retries[1]["data"]["delayMs"], 11);
-    let contexts = provider_ok.contexts.lock().unwrap();
-    assert_eq!(contexts.len(), 3);
-    let first = ProviderAccountId::new("acct_first").unwrap();
-    assert_eq!(contexts[1].required_account(), Some(&first));
-    assert_eq!(contexts[2].required_account(), Some(&first));
-
-    // 同账号重试耗尽后透传原始错误和真实 358s Retry-After
-    let operation = generate_operation();
-    let route_plan = make_plan(&operation);
-    let (coordinator_exhausted, _, provider_exhausted) = coordinator(vec![
-        Script::Stream {
-            account_id: "acct_first",
-            items: vec![Err(overload(false))],
-        },
-        Script::Stream {
-            account_id: "acct_first",
-            items: vec![Err(overload(false))],
-        },
-        Script::Stream {
-            account_id: "acct_first",
-            items: vec![Err(overload(false))],
-        },
-        Script::Stream {
-            account_id: "acct_first",
-            items: vec![Err(overload(false))],
-        },
-    ]);
-    let mut session = block_on(coordinator_exhausted.start(
-        model_request(&operation, SystemTime::now() + Duration::from_secs(30)),
-        operation,
-        route_plan,
-        None,
-        None,
-        CancellationToken::new(),
-    ))
-    .unwrap();
-    let Err(EngineError::Provider(error)) = block_on(session.collect_uncommitted()) else {
-        panic!("must return the upstream capacity error after exhausting retries");
-    };
-    assert_eq!(error.retry_after(), Some(Duration::from_secs(358)));
-    assert_eq!(
-        error.client_visible_upstream_response().unwrap().body(),
-        &original
-    );
-    assert_eq!(provider_exhausted.contexts.lock().unwrap().len(), 4);
-
-    // 明确收到 NO_MORE_RETRY 时即使启用超限回退也立即停止同账号重试
-    let operation = generate_operation();
-    let route_plan = make_plan(&operation);
-    let (coordinator_blocked, _, provider_blocked) = coordinator(vec![Script::Stream {
-        account_id: "acct_first",
-        items: vec![Err(overload(true))],
-    }]);
-    let mut session = block_on(coordinator_blocked.start(
-        model_request(&operation, SystemTime::now() + Duration::from_secs(30)),
-        operation,
-        route_plan,
-        None,
-        None,
-        CancellationToken::new(),
-    ))
-    .unwrap();
-    let Err(EngineError::Provider(error)) = block_on(session.collect_uncommitted()) else {
-        panic!("must stop immediately on NO_MORE_RETRY");
-    };
-    assert_eq!(error.retry_after(), Some(Duration::from_secs(358)));
-    assert_eq!(provider_blocked.contexts.lock().unwrap().len(), 1);
 }
 
 #[test]

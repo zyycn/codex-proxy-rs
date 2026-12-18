@@ -259,7 +259,7 @@ impl ProviderAccountStateOwner {
 /// 只能由客户端携带完整历史恢复的换号原因
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClientReplayTrigger {
-    UpstreamCapacity,
+    RetryAfterExceeded,
     AccountQueueTimeout,
 }
 
@@ -619,6 +619,7 @@ pub struct AttemptContext {
     continuation: Option<ContinuationBinding>,
     continuation_attempt: ContinuationAttempt,
     transport: AttemptTransport,
+    continuation_retry_after_limit: Option<Duration>,
     cancellation: CancellationToken,
 }
 
@@ -799,6 +800,7 @@ impl AttemptContext {
             continuation,
             continuation_attempt,
             transport: AttemptTransport::Default,
+            continuation_retry_after_limit: None,
             cancellation,
         }
     }
@@ -811,6 +813,27 @@ impl AttemptContext {
     ) -> Self {
         self.continuation_attempt = continuation_attempt;
         self
+    }
+
+    /// 仅在原生续接还有同账号退避预算和配置间隔时传入等待上限
+    #[must_use]
+    pub const fn with_continuation_retry_after_limit(mut self, limit: Option<Duration>) -> Self {
+        self.continuation_retry_after_limit = limit;
+        self
+    }
+
+    #[must_use]
+    pub const fn continuation_backoff_enabled(&self) -> bool {
+        self.continuation_retry_after_limit.is_some()
+    }
+
+    /// 供 Provider 在释放续接资源前预判，最终仍须通过发送、交付和重试预算检查
+    #[must_use]
+    pub fn allows_continuation_backoff(&self, error: &ProviderError) -> bool {
+        self.continuation_retry_after_limit.is_some_and(|limit| {
+            retry::retry_after_limit_policy(error, limit)
+                == Some(error::RetryAfterLimitPolicy::UseConfiguredBackoff)
+        })
     }
 
     /// 覆盖本次 attempt 的 Provider 传输档位

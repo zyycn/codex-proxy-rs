@@ -38,6 +38,8 @@ pub(super) fn settings_with_margin(refresh_margin_seconds: u64) -> RuntimeSettin
             switch_account_on_queue_failure: false,
             max_same_account_retries: 3,
             max_retry_after_seconds: 240,
+            retry_overload_on_same_account: false,
+            overload_retry_delays_seconds: vec![30, 60, 120],
             openai_guardian_reserved_concurrency: 0,
             account_affinity: gateway_core::account::AccountAffinity::Relaxed,
             max_account_rotations: 3,
@@ -544,14 +546,24 @@ async fn retry_limits_default_and_updates_reach_the_runtime_snapshot() {
     let initial = repository.load_runtime_settings().await.unwrap().values;
     assert_eq!(initial.max_same_account_retries, 3);
     assert_eq!(initial.max_retry_after_seconds, 240);
-    for (limit, retries) in [(60, 0), (0, 31), (u32::MAX, 2)] {
+    assert!(!initial.retry_overload_on_same_account);
+    assert_eq!(initial.overload_retry_delays_seconds, [30, 60, 120]);
+    for (limit, retries, delays) in [
+        (60, 0, vec![]),
+        (0, 31, vec![231; 40]),
+        (u32::MAX, 2, vec![0, 121, 121, 2121, u32::MAX]),
+    ] {
         let mut update = settings_with_margin(300);
         update.values.max_same_account_retries = retries;
         update.values.max_retry_after_seconds = limit;
+        update.values.retry_overload_on_same_account = retries > 0;
+        update.values.overload_retry_delays_seconds = delays.clone();
         repository.update_runtime_settings(update).await.unwrap();
         let saved = repository.load_runtime_settings().await.unwrap().values;
         assert_eq!(saved.max_same_account_retries, retries);
         assert_eq!(saved.max_retry_after_seconds, limit);
+        assert_eq!(saved.retry_overload_on_same_account, retries > 0);
+        assert_eq!(saved.overload_retry_delays_seconds, delays);
         let snapshot = PgRuntimeSnapshotRepository::new(database.pool.clone())
             .load_runtime_snapshot()
             .await
@@ -559,8 +571,20 @@ async fn retry_limits_default_and_updates_reach_the_runtime_snapshot() {
         let values = serde_json::to_value(snapshot.settings).unwrap();
         assert_eq!(values["max_same_account_retries"], retries);
         assert_eq!(values["max_retry_after_seconds"], limit);
+        assert_eq!(values["retry_overload_on_same_account"], retries > 0);
+        assert_eq!(
+            values["overload_retry_delays_seconds"],
+            serde_json::json!(delays)
+        );
     }
     for invalid in [-1_i64, i64::from(u32::MAX) + 1] {
+        assert!(
+            sqlx::query("update runtime_settings set overload_retry_delays_seconds = array[$1::bigint] where id = 1")
+                .bind(invalid)
+                .execute(&database.pool)
+                .await
+                .is_err()
+        );
         assert!(
             sqlx::query("update runtime_settings set max_retry_after_seconds = $1 where id = 1")
                 .bind(invalid)

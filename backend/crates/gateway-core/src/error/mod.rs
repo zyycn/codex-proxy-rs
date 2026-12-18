@@ -138,6 +138,15 @@ pub enum TransientRetryPolicy {
     RetryThenReturnError,
 }
 
+/// Provider 对单次 Retry-After 超限时允许采用的退避方式
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RetryAfterLimitPolicy {
+    /// 跳过同账号等待，执行已选的耗尽动作
+    Exhaust,
+    /// 允许使用管理员配置的退避间隔，未启用或无间隔时仍执行耗尽动作
+    UseConfiguredBackoff,
+}
+
 /// Provider 在下游尚未提交事件时请求的隐藏恢复方式
 /// 传输恢复默认保持原账号；明确允许建连换号时，Core 可在同账号恢复失败后重选
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -150,12 +159,12 @@ pub enum PreDeliveryRetry {
         initial_delay: Duration,
         /// 本地指数退避的基准上限，不含附加抖动，也不缩短上游 Retry-After
         max_delay: Duration,
-        /// Provider 为本次失败采样的附加等待，仅在没有 Retry-After 或回退本地退避时使用
+        /// Provider 为本次失败采样的附加等待，仅在没有 Retry-After 时使用
         jitter: Duration,
-        /// 上游 Retry-After 超过 max_retry_after_seconds 时是否回退到本地退避继续同账号重试
-        fallback_to_local_backoff_on_retry_after_exceeded: bool,
         /// 同账号恢复策略，不提供额外安全重放资格
         policy: TransientRetryPolicy,
+        /// 超限退避资格与耗尽后是否换号相互独立
+        on_limit: RetryAfterLimitPolicy,
     },
     /// 按 Provider 给出的序号重试当前传输
     /// 可用于发送结果不明确时的有界尽力恢复，不等于上游未执行的证明
@@ -891,33 +900,38 @@ impl ProviderError {
     /// 请求有界同账号退避并显式选择耗尽去向；该意图本身不提供安全重放证据
     #[must_use]
     pub fn with_transient_retry(
-        mut self,
+        self,
         initial_delay: Duration,
         max_delay: Duration,
         jitter: Duration,
         policy: TransientRetryPolicy,
     ) -> Self {
+        self.with_transient_retry_and_limit_policy(
+            initial_delay,
+            max_delay,
+            jitter,
+            policy,
+            RetryAfterLimitPolicy::Exhaust,
+        )
+    }
+
+    /// 只有 Provider 明确选择时，超限的等待建议才允许使用配置间隔替代
+    #[must_use]
+    pub fn with_transient_retry_and_limit_policy(
+        mut self,
+        initial_delay: Duration,
+        max_delay: Duration,
+        jitter: Duration,
+        policy: TransientRetryPolicy,
+        on_limit: RetryAfterLimitPolicy,
+    ) -> Self {
         self.pre_delivery_retry = Some(Box::new(PreDeliveryRetry::SameAccountTransientRetry {
             initial_delay,
             max_delay,
             jitter,
-            fallback_to_local_backoff_on_retry_after_exceeded: false,
             policy,
+            on_limit,
         }));
-        self
-    }
-
-    /// 允许同账号瞬态退避在 Retry-After 超过上限时回退为本地退避
-    /// 保留真实上游 retry_after 供诊断与最终错误透传
-    #[must_use]
-    pub fn with_transient_retry_local_backoff_on_retry_after_exceeded(mut self) -> Self {
-        if let Some(PreDeliveryRetry::SameAccountTransientRetry {
-            fallback_to_local_backoff_on_retry_after_exceeded,
-            ..
-        }) = self.pre_delivery_retry.as_deref_mut()
-        {
-            *fallback_to_local_backoff_on_retry_after_exceeded = true;
-        }
         self
     }
 

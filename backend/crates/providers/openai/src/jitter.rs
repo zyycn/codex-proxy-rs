@@ -41,19 +41,6 @@ pub fn server_error_retry_jitter(sample: Option<u64>) -> Duration {
     }
 }
 
-/// 容量拒绝回退本地退避时的单侧附加等待：`[100ms, 1000ms)`，不缩短指数退避
-///
-/// 每次失败独立采样，分散同账号连续重试；随机源不可用时固定追加 500ms
-#[doc(hidden)]
-pub fn capacity_retry_jitter(sample: Option<u64>) -> Duration {
-    match sample {
-        Some(sample) => {
-            Duration::from_millis(100) + uniform_delay(Some(sample), Duration::from_millis(900))
-        }
-        None => Duration::from_millis(500),
-    }
-}
-
 /// 额度失败补查的基准延迟；随机源不可用时退回该固定值。
 const QUOTA_FAILURE_REFRESH_DELAY: Duration = Duration::from_secs(2);
 /// 补查随机区间的下限（含）。

@@ -253,7 +253,7 @@
       "hours": "小時",
       "maxAccountSwitches": "最大換號次數",
       "switchLimitTitle": "最大換號次數說明",
-      "switchLimitExceptions": "每個請求單獨計數。額度耗盡或帳號不支援目標模型時，仍可安全換號，且不計入次數",
+      "switchLimitExceptions": "每個請求單獨計數，因額度耗盡或帳號不支援目標模型而安全換號時不計次數",
       "switchLimitHelp": "0 表示故障時不換號"
     },
     "warmup": {
@@ -330,11 +330,12 @@
       "accountTimeout": "賬號排隊超時",
       "accountTimeoutHelp": "首次入隊計時，重試不重置",
       "queueFailure": "賬號隊滿或超時後",
-      "queueFailureDescription": "設置排隊失敗後的處理方式",
+      "queueFailureDescription": "僅處理本機帳號排隊失敗",
       "queueFailureHelp": "嘗試換到有空位的賬號，無法換號時返回排隊錯誤",
       "queueFailureHelpTitle": "賬號換號規則",
       "queueFailureAttempt": "只嘗試換號一次，不再排隊",
-      "queueFailureRestrictions": "指定賬號、需要原賬號續寫或必須跟隨主會話的請求不能自行換號",
+      "queueFailureRestrictions": "指定帳號或必須跟隨主會話時無法換號",
+      "queueContinuation": "依賴上次回應的續寫請求逾時後，依續寫規則處理",
       "returnError": "返回錯誤",
       "trySwitch": "嘗試換號",
       "autoReview": {
@@ -346,16 +347,42 @@
         "label": "同帳號重試次數",
         "help": "不含首次請求，0 表示不重試",
         "helpTitle": "同帳號重試次數說明",
-        "scope": "上游過載、容量不足和普通 503 服務錯誤共用此上限，每個帳號預設重試 3 次",
-        "exhausted": "重試耗盡後，過載或容量不足可嘗試換號，普通 503 服務錯誤直接返回"
+        "scope": "每個請求在每個帳號上預設最多重試 3 次",
+        "shared": "上游過載、服務暫時無法使用等可重試錯誤共用此上限",
+        "exhausted": "次數用完後，依錯誤類型和換號設定嘗試換號或回傳錯誤"
       },
       "retryAfter": {
         "label": "上游重試等待上限",
-        "help": "超限時跳過本次等待",
+        "help": "僅限制上游建議的單次等待",
         "helpTitle": "上游重試等待說明",
-        "waitLimit": "預設 240 秒，僅限制單次 Retry-After 等待，不限制請求總時長",
-        "zeroLimit": "設為 0 時，任何大於 0 秒的等待都算超限",
-        "switchConditions": "超限後，允許換號的請求可嘗試其他帳號，否則返回錯誤"
+        "waitLimit": "預設 240 秒，上游建議的單次等待等於上限時仍依建議等待",
+        "independent": "手動重試間隔和請求總時長不受此上限影響",
+        "zeroLimit": "設為 0 時，上游建議等待超過 0 秒就算超限",
+        "switchConditions": "超限時，過載請求依設定嘗試換號或同帳號重試，其他錯誤沿用各自的規則"
+      },
+      "overload": {
+        "label": "上游過載等待超限後",
+        "help": "建議等待超過上限時生效",
+        "helpTitle": "過載等待超限處理說明",
+        "scope": "僅對支援此策略的平台生效",
+        "safety": "上游明確提示過載或容量不足時，只重試可以安全重送的請求",
+        "exhausted": "上游禁止同帳號重試或次數用完後嘗試換號，無法換號時回傳錯誤",
+        "retry": "同帳號重試",
+        "delays": "過載時同帳號重試間隔",
+        "delaysHelp": "依序等待，間隔不足時沿用最後一項",
+        "delaysTitle": "同帳號重試間隔說明",
+        "conditionsTitle": "生效條件",
+        "delayScope": "選擇「同帳號重試」後，僅在上游過載且建議等待時間超過上限時生效",
+        "delayAdvice": "未超限時依建議等待，未提供有效建議時沿用原有重試規則",
+        "intervalsTitle": "間隔填寫",
+        "delayOrder": "每項填非負整數秒，可重複，填 0 立即重試",
+        "delayCount": "依序使用，間隔不足時重複最後一項，多填不會增加重試次數",
+        "delayExample": "例如重試 3 次，填入 2、5，依序等待 2、5、5 秒",
+        "stopTitle": "停止重試",
+        "delayEmpty": "留空、次數用完或上游禁止同帳號重試時嘗試換號，無法換號時回傳錯誤",
+        "delayStop": "僅重試可安全重送的請求，取消或逾時會停止等待",
+        "delaysInactive": "選擇「同帳號重試」後生效",
+        "placeholder": "輸入秒數後按 Enter"
       },
       "retryTitle": "重試與換號",
       "retryDescription": "限制每個請求的重試次數、等待時間和換號次數"
@@ -398,7 +425,7 @@
       "countryHints": {
         "default": "一律傳送 JSON null",
         "passthrough": "保留用戶端原值，未傳送時省略此欄位",
-        "follow_location": "優先使用代理位置，其次使用已啟用的全域位置。兩者皆未設定時傳送 null",
+        "follow_location": "優先使用代理位置，其次使用已啟用的全域位置，皆未設定時傳送 null",
         "custom": "固定使用指定的兩位國家代碼"
       },
       "customCountryCode": "自訂國家代碼",
@@ -738,6 +765,7 @@
       "invalidWarmupModel": "預熱模型名稱不能超過 128 個字元",
       "settingsSaved": "設置已保存",
       "invalidProtectionSettings": "失敗閾值應爲 2～1000，計數有效期爲 60～3600 秒，冷卻時長爲 300～604800 秒",
+      "invalidOverloadRetryDelays": "重試間隔只能填寫非負整數秒",
       "invalidRetryAfterLimit": "上游重試等待上限應爲 0～4294967295 的整數"
     },
     "page": {
