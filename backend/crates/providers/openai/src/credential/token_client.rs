@@ -809,17 +809,6 @@ fn classify_refresh_failure(status: StatusCode, body: &[u8]) -> RefreshFailure {
         .as_ref()
         .and_then(RefreshErrorResponse::code)
         .map(str::to_ascii_lowercase);
-    // 生产策略故意与官方 Codex 的“任意 401 立即终态”不同：
-    // 显式 401 先进入有界恢复退避，避免瞬时授权故障直接失效账号
-    if status == StatusCode::UNAUTHORIZED {
-        return RefreshFailure::Transport {
-            redacted: false,
-            source: None,
-            message,
-            upstream: upstream(),
-        };
-    }
-    // 非 401 响应仍与官方一致：三个明确的 RT 原因是永久失败
     if matches!(
         normalized_code.as_deref(),
         Some("refresh_token_expired" | "refresh_token_reused" | "refresh_token_invalidated")
@@ -829,11 +818,14 @@ fn classify_refresh_failure(status: StatusCode, body: &[u8]) -> RefreshFailure {
             upstream: upstream(),
         };
     }
-    if message.as_deref().is_some_and(|message| {
-        message
-            .to_ascii_lowercase()
-            .contains("account has been deactivated")
-    }) {
+    // 其余 401 保留有界退避，避免仅凭授权失败文案将账号误判为停用
+    if status != StatusCode::UNAUTHORIZED
+        && message.as_deref().is_some_and(|message| {
+            message
+                .to_ascii_lowercase()
+                .contains("account has been deactivated")
+        })
+    {
         return RefreshFailure::Banned {
             message,
             upstream: upstream(),
