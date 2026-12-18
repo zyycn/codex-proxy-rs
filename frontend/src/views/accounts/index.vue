@@ -174,7 +174,7 @@ const {
 </script>
 
 <template>
-  <div class="@container/page flex min-h-0 w-full flex-col xl:h-page xl:flex-none!">
+  <div class="@container/page flex h-page min-h-min! w-full flex-none! flex-col">
     <ZPageHeader
       :title="t('navigation.accounts')"
       :description="t('accounts.page.description')"
@@ -183,7 +183,7 @@ const {
     <AccountOverviewCards :summary="accountSummary" />
 
     <ZCard
-      class="mt-4 flex flex-col xl:min-h-80 xl:flex-1"
+      class="mt-4 flex min-h-min flex-1 basis-0 flex-col"
     >
       <template #header>
         <AccountFilters
@@ -227,9 +227,10 @@ const {
       </template>
 
       <template #body>
-        <div ref="tableArea" class="flex min-h-0 flex-col max-[22.5rem]:-mx-4 xl:h-full">
+        <div ref="tableArea" class="flex h-full min-h-0 flex-col max-[22.5rem]:-mx-4">
+          <!-- 表格行数不参与卡片最小高度计算，让筛选栏换行时仍有空间滚动列表 -->
           <ZTable
-            class="h-100! min-h-100 flex-none [--z-table-row-height:72px] xl:h-auto! xl:min-h-0 xl:flex-1"
+            class="min-h-100 flex-1 [--z-table-row-height:72px] contain-size @lg/page:min-h-48"
             :columns="tableColumns"
             :data="accounts"
             :loading="loading"
