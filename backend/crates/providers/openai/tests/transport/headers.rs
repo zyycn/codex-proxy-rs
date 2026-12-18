@@ -374,6 +374,7 @@ async fn backend_http_should_send_codex_context_without_browser_headers() {
         "content-type",
         "cookie",
         "accept",
+        "accept-encoding",
         "x-client-request-id",
         "session-id",
         "x-codex-window-id",
@@ -523,6 +524,10 @@ async fn backend_http_should_zstd_compress_codex_responses_request_body() {
     let body = &body[4..];
     let head = std::str::from_utf8(head).expect("HTTP head is UTF-8");
     assert_eq!(read_header_value(head, "content-encoding"), Some("zstd"));
+    assert_eq!(
+        read_header_value(head, "accept-encoding"),
+        Some("zstd,gzip")
+    );
     assert_eq!(
         read_header_value(head, "content-type"),
         Some("application/json")

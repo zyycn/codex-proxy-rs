@@ -148,7 +148,7 @@ fn custom_ca_should_report_environment_cache_key_consistently() {
 }
 
 #[tokio::test]
-async fn codex_backend_client_should_preserve_oversized_error_response() {
+async fn codex_backend_client_should_preserve_oversized_compressed_error_response() {
     let server = wiremock::MockServer::start().await;
     let large_error_body = "x".repeat(1024 * 1024 + 17);
     wiremock::Mock::given(wiremock::matchers::method("POST"))
@@ -162,8 +162,9 @@ async fn codex_backend_client_should_preserve_oversized_error_response() {
                 .insert_header("authorization", "Bearer response-secret")
                 .insert_header("connection", "x-hop-secret")
                 .insert_header("x-hop-secret", "hop-secret")
+                .insert_header("content-encoding", "zstd")
                 .set_body_raw(
-                    large_error_body.clone(),
+                    zstd::stream::encode_all(large_error_body.as_bytes(), 1).unwrap(),
                     "application/problem+json; charset=utf-8",
                 ),
         )
@@ -206,12 +207,17 @@ async fn codex_backend_client_should_preserve_oversized_error_response() {
         status,
         body,
         client_response: Some(client_response),
+        diagnostics,
         ..
     }) = result
     else {
         panic!("expected upstream error");
     };
     assert_eq!(status, reqwest::StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        diagnostics.response_origin.unwrap().as_str(),
+        format!("{}/codex/responses", server.uri())
+    );
     assert_eq!(body, large_error_body);
     assert_eq!(client_response.status(), 500);
     assert_eq!(
@@ -239,6 +245,7 @@ async fn codex_backend_client_should_preserve_oversized_error_response() {
     for excluded in [
         "content-type",
         "content-length",
+        "content-encoding",
         "set-cookie",
         "authorization",
         "connection",

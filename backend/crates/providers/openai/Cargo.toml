@@ -8,6 +8,8 @@ rust-version.workspace = true
 autotests = false
 
 [dependencies]
+# 在 Codex HTTP 路径独立协商解压，避免 reqwest 特性合并改变其他 Provider 的请求头
+async-compression = { version = "0.4.52", features = ["tokio", "gzip", "zstd"] }
 async-stream = "0.3.6"
 async-trait = "0.1.89"
 base64 = "0.23.0"
@@ -24,6 +26,7 @@ gateway-core = { path = "../../gateway-core" }
 gateway-protocol = { path = "../../gateway-protocol" }
 getrandom = "0.4.3"
 hex = "0.4.3"
+http = "1.5.0"
 lru = "0.19.0"
 # TLS 依赖以官方 Core 锁文件为基线，安全补丁经握手特征核验后精确固定
 # 包含用于约束传递依赖的直接声明
@@ -35,7 +38,7 @@ hyper = { version = "=1.11.1", default-features = false }
 hyper-rustls = "=0.27.7"
 hyper-util = { version = "=0.1.21", features = ["client-legacy", "http1", "tokio"] }
 # 与官方 Codex Desktop 一致：HTTP 默认走 native-tls，rustls 保留给自定义 CA 回退；
-# vendored OpenSSL 固定 Linux 发布版的 TLS 画像，且不启用压缩特性。
+# vendored OpenSSL 固定 Linux 发布版的 TLS 画像
 native-tls = "=0.2.14"
 reqwest = { version = "=0.12.28", features = ["json", "stream", "cookies", "rustls-tls-native-roots", "socks"] }
 regex = "1.13.0"
@@ -56,7 +59,7 @@ thiserror = "2.0.18"
 tiktoken-rs = "=0.12.1"
 tokio = { version = "=1.53.3", default-features = false, features = ["fs", "macros", "rt", "sync", "time"] }
 tokio-rustls = { version = "=0.26.4", default-features = false }
-tokio-util = { version = "0.7.18", features = ["rt"] }
+tokio-util = { version = "0.7.18", features = ["io", "rt"] }
 tower-service = "0.3.3"
 tower-layer = "0.3.3"
 # 官方 fork 支持代理连接和分帧消息的 permessage-deflate，两个提交须配套

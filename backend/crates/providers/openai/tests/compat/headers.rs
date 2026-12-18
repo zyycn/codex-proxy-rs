@@ -262,9 +262,11 @@ async fn backend_http_should_preserve_business_headers_without_downstream_transp
         assert!(raw_header_values(&raw, name).is_empty(), "leaked {name}");
     }
     for &(name, _) in DOWNSTREAM_TRANSPORT_HEADERS {
-        // HTTP 正文由 transport 重编码为 zstd，不能沿用下游 Content-Encoding
+        // 请求与响应的压缩各自协商，两个头都不能沿用下游的值
         if name == "content-encoding" {
             assert_eq!(raw_header_values(&raw, name), vec![b"zstd".to_vec()]);
+        } else if name == "accept-encoding" {
+            assert_eq!(raw_header_values(&raw, name), vec![b"zstd,gzip".to_vec()]);
         } else {
             assert!(
                 raw_header_values(&raw, name).is_empty(),

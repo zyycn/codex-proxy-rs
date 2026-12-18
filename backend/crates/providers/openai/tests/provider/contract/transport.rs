@@ -46,22 +46,34 @@ async fn chunked_upstream() -> (
     (provider, quota, listener)
 }
 
-async fn write_chunked_completion(socket: &mut TcpStream) {
+async fn start_chunked_completion(socket: &mut TcpStream, encoding: Option<&str>) -> String {
     let request = read_http_request_with_body(socket).await;
     assert!(request.starts_with(b"POST /codex/responses HTTP/1.1"));
     let headers = concat!(
         "HTTP/1.1 200 OK\r\n",
         "Content-Type: text/event-stream\r\n",
-        "Transfer-Encoding: chunked\r\n\r\n",
+        "Transfer-Encoding: chunked\r\n",
     );
     socket.write_all(headers.as_bytes()).await.unwrap();
+    if let Some(encoding) = encoding {
+        socket
+            .write_all(format!("Content-Encoding: {encoding}\r\n").as_bytes())
+            .await
+            .unwrap();
+    }
+    socket.write_all(b"\r\n").await.unwrap();
     let response =
         json!({"id":"resp_chunked", "model":"gpt-5.4", "status":"completed", "output":[]});
     let created =
         json!({"type":"response.created","response":{"id":"resp_chunked","model":"gpt-5.4"}});
     let completed =
         json!({"type":"response.completed","response":response,"x_extension":"preserved"});
-    write_http_chunk(socket, &format!("data: {created}\n\ndata: {completed}\n\n")).await;
+    format!("data: {created}\n\ndata: {completed}\n\n")
+}
+
+async fn write_chunked_completion(socket: &mut TcpStream) {
+    let body = start_chunked_completion(socket, None).await;
+    write_http_chunk(socket, &body).await;
 }
 
 async fn accept_chunked_response(listener: &TcpListener) -> TcpStream {
@@ -109,6 +121,47 @@ async fn chunked_responses_reuse_http_connection_after_a_late_split_done() {
     // 让 HTTP 驱动读到 EOF 并将连接放回空闲池
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_reused(provider, listener, socket).await;
+}
+
+#[tokio::test]
+async fn compressed_sse_delivers_before_the_footer_and_reuses_the_connection() {
+    for encoding in ["gzip", "zstd"] {
+        let (provider, _, listener) = chunked_upstream().await;
+        let upstream = async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            socket.set_nodelay(true).unwrap();
+            let body = start_chunked_completion(&mut socket, Some(encoding)).await;
+            // 只送出 flush 的数据，等调用方收到终态后才发送压缩尾部和结束块
+            let (bytes, split) = if encoding == "gzip" {
+                let mut encoder = flate2::write::GzEncoder::new(Vec::new(), Default::default());
+                encoder.write_all(body.as_bytes()).unwrap();
+                encoder.flush().unwrap();
+                let split = encoder.get_ref().len();
+                (encoder.finish().unwrap(), split)
+            } else {
+                let mut encoder = zstd::stream::Encoder::new(Vec::new(), 1).unwrap();
+                encoder.write_all(body.as_bytes()).unwrap();
+                encoder.flush().unwrap();
+                let split = encoder.get_ref().len();
+                (encoder.finish().unwrap(), split)
+            };
+            write_http_chunk_bytes(&mut socket, &bytes[..split]).await;
+            (socket, bytes, split)
+        };
+        let ((), (mut socket, bytes, split)) = timeout(Duration::from_secs(3), async {
+            tokio::join!(
+                receive_completed(provider.clone(), "req_compressed"),
+                upstream
+            )
+        })
+        .await
+        .expect("SSE must not wait for the compression footer");
+        assert!(bytes.len() > split);
+        write_http_chunk_bytes(&mut socket, &bytes[split..]).await;
+        socket.write_all(b"0\r\n\r\n").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_reused(provider, listener, socket).await;
+    }
 }
 
 #[tokio::test]

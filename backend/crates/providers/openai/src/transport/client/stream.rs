@@ -179,7 +179,7 @@ impl CodexBackendClient {
         );
         let client = self.http_opening_client()?;
         let headers_started_at = Instant::now();
-        let response = client.execute(outbound).await?;
+        let response = super::encoding::execute(&client, outbound).await?;
         let upstream_headers_ms = elapsed_duration_millis(headers_started_at.elapsed());
         let http_version = http_version_name(response.version()).to_string();
         let status = response.status();

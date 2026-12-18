@@ -122,9 +122,14 @@ impl CodexBackendClient {
         let idle_timeout = |_| CodexClientError::StreamIdleTimeout {
             timeout: CATALOG_READ_IDLE,
         };
-        let mut response = timeout(CATALOG_READ_IDLE, self.client.execute(request))
-            .await
-            .map_err(idle_timeout)??;
+        let mut response = timeout(CATALOG_READ_IDLE, async {
+            match self.protocol {
+                OpenAiUpstreamProtocol::MessagesApi => self.client.execute(request).await,
+                _ => super::encoding::execute(&self.client, request).await,
+            }
+        })
+        .await
+        .map_err(idle_timeout)??;
         let status = response.status();
         let diagnostics = response_meta::diagnostics(Some(status.as_u16()), response.headers())
             .with_response_origin(Some(response.url().clone()));

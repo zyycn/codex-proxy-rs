@@ -2360,14 +2360,15 @@ async fn read_http_request(stream: &mut TcpStream) {
 }
 
 async fn write_http_chunk(stream: &mut TcpStream, body: &str) {
+    write_http_chunk_bytes(stream, body.as_bytes()).await;
+}
+
+async fn write_http_chunk_bytes(stream: &mut TcpStream, body: &[u8]) {
     stream
         .write_all(format!("{:X}\r\n", body.len()).as_bytes())
         .await
         .expect("write HTTP chunk size");
-    stream
-        .write_all(body.as_bytes())
-        .await
-        .expect("write HTTP chunk body");
+    stream.write_all(body).await.expect("write HTTP chunk body");
     stream
         .write_all(b"\r\n")
         .await

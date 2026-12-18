@@ -887,7 +887,9 @@ impl CodexBackendClient {
         request: reqwest::RequestBuilder,
         fallback: reqwest::RequestBuilder,
     ) -> CodexClientResult<ReqwestResponse> {
-        let response = request.send().await.map_err(CodexClientError::HttpJson)?;
+        let response = super::encoding::send(request)
+            .await
+            .map_err(CodexClientError::HttpJson)?;
         if response.status() != StatusCode::NOT_FOUND
             || self.base_url.trim_end_matches('/') == self.official_base_url.trim_end_matches('/')
         {
@@ -899,7 +901,9 @@ impl CodexBackendClient {
         );
         drop(response);
         // 消费可能已在回退端完成，传输失败不能被先前的 404 覆盖
-        fallback.send().await.map_err(CodexClientError::HttpJson)
+        super::encoding::send(fallback)
+            .await
+            .map_err(CodexClientError::HttpJson)
     }
 
     pub(crate) fn with_fedramp_routing(mut self, enabled: bool) -> Self {
