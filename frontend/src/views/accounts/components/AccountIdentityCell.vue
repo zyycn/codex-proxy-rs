@@ -97,7 +97,7 @@ const avatarToneClass = computed(() => {
       </ZPopover>
     </div>
     <div class="min-w-0 flex-1">
-      <div class="flex min-w-0 items-center gap-2">
+      <div class="flex min-w-0 items-center gap-x-2 gap-y-1" :class="{ 'max-sm:flex-wrap': showPlan }">
         <span class="min-w-0 truncate text-z font-heavy text-z-text">
           {{ displayTitle }}
         </span>
