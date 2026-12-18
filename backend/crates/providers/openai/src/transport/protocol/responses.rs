@@ -80,6 +80,8 @@ pub struct CodexResponsesRequest {
     pub(crate) passthrough_headers: HeaderMap,
     /// 原始请求的 Guardian 身份，保留 HTTP 两侧冲突和 WS 帧边界的判定结果
     pub(crate) guardian_role: Option<CodexGuardianRole>,
+    /// 仅本次出站省略会话标识，本地选号和历史匹配仍使用原值
+    pub(crate) omit_session_ids: bool,
     /// 是否由客户端显式提供了 prompt cache key
     pub explicit_prompt_cache_key: bool,
     /// 客户端会话 ID
@@ -706,6 +708,7 @@ impl CodexResponsesRequest {
             body,
             passthrough_headers: HeaderMap::new(),
             guardian_role: None,
+            omit_session_ids: false,
             explicit_prompt_cache_key: false,
             client_conversation_id: None,
             client_session_id: None,

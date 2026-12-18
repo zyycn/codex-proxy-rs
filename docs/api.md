@@ -599,7 +599,8 @@ Responses 也不透传 `x-stainless-*`、`Origin`、`Referer`、`sec-ch-ua*` 和
 `thread-id`、turn metadata 等 Codex 协议字段及未知业务扩展不受下游环境头过滤规则影响；
 Responses 明确换号时清理 `traceparent`、`tracestate`、`sentry-trace`、`baggage` 和
 `x-openai-fedramp`，同时清理正文、`client_metadata`、turn metadata 中的同名字段及
-`ws_request_header_*` 副本。同账号及归属未知时保留原值，业务输入和工具结果保持原始内容
+`ws_request_header_*` 副本。这些位置中的客户端会话归因字段 `ws_request_header_oai_client_session`
+也一并清理。清理仅作用于本次出站请求，同账号及归属未知时保留原值，业务输入和工具结果保持原始内容
 
 ##### 会话标识与请求隔离
 
@@ -609,14 +610,21 @@ UUIDv7 输入保留原始毫秒时间戳和版本，
 随机部分按 Client Key 改写；其他标识映射为 UUIDv4 形状，不补造创建时间。
 官方格式的窗口 ID 保留 `{映射后的 thread_id}:{原窗口序号}` 结构，`context_window_id` 作为独立标识处理；
 非官方格式的窗口 ID 按普通标识映射。
-同一 Client Key 内的原始标识在换号、安装种子或画像变化后保持相同映射；不同 Client Key 使用独立的会话域。
+同一 Client Key 内的原始标识在安装种子或画像变化后保持相同映射，不同 Client Key 使用独立的会话域。
+
+Responses 明确换号时，仅本次出站省略 `session_id`、`thread_id`、`window_id` 及对应的
+`session-id`、`thread-id`、`x-codex-window-id` 请求头。清理覆盖正文、`client_metadata`、turn metadata、
+WS 副本和已识别的 Desktop 自动 Git 上下文中的 `sessionId`、`threadId`。
+如果 `x-client-request-id` 复用了上述标识，网关移除该副本，请求头回退到本次网关请求 ID 的映射值。
+独立的请求 ID、`context_window_id` 和父线程引用沿用原映射。后续同账号请求再次携带这些会话字段时，网关照常映射。
+
 安装身份仍按选中账号和 Key 安装种子生成，用于账号身份字段。无 Client Key 的后台请求按账号安装身份映射会话标识。
 HTTP 请求头、正文 metadata、WS 副本及已识别的 Desktop 自动 Git 上下文使用一致映射，UUIDv7 的创建时间仍可见。
 轮次及父子轮次引用保留客户端原值，包括输入项的 `internal_chat_message_metadata_passthrough.turn_id`、
 请求 metadata 中的 `turn_id`、`parent_turn_id`、`root_turn_id`、`prediction_source_turn_id`，以及 `x-client-turn-id`、
 Images 的 `x-codex-image-turn-id` 和 Desktop 自动 Git 上下文的 `clientUserMessageId`。
 输入项元数据保持不变。Search 的会话 `id` 按同一 Client Key 域映射，只替换该值的原始字节，其余正文保持不变。
-`prompt_cache_key` 同样按 Client Key 映射，保留客户端显式设置的缓存共享关系；未提供时不补造。
+同一 Client Key 下，换号前后的 `prompt_cache_key` 映射保持一致，即使原值与会话 ID 相同也会保留。未提供时不补造。
 同一会话换号并提交完整历史时，上游可复用仍有效的匹配前缀缓存，实际命中以返回用量为准。
 官方 Guardian 缓存键中的 UUID 与本次父线程或分类来源线程匹配时，保留 `guardian:` 或
 `guardian-v2:` 前缀并映射同一线程 UUID。其他缓存键按整个值映射。
@@ -2914,8 +2922,8 @@ WebSocket 请求头在握手时发送。隐私规则改变握手头时，普通�
 处理结果稳定时可继续复用，不因每次执行删除动作而重连。
 依赖原连接的精确续接在响应排除项等连接归属条件仍匹配时保留原连接，规则变更不能撤回已有握手发送的值
 
-WebSocket 请求的 `client_metadata` 若携带 `ws_request_header_oai_client_session`，
-可在 `request_body` 范围用 `$.client_metadata.ws_request_header_oai_client_session` 配合 `remove_field` 删除。
+Responses [明确换号](#请求头与身份)时自动清理 `ws_request_header_oai_client_session`，无需启用隐私策略。
+如需每次请求都删除该字段，在 `request_body` 范围用 `$.client_metadata.ws_request_header_oai_client_session` 配合 `remove_field`。
 若自定义 turn metadata 中也包含同名字段，需在 `turn_metadata` 范围单独匹配 `$.ws_request_header_oai_client_session`
 
 `turn_metadata` 范围的 `$.workspaces` 配合 `remove_field` 删除整个工作区映射，工作区类型 `$.workspace_kind` 需单独匹配；

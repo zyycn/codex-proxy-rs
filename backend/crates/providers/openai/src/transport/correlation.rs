@@ -57,7 +57,7 @@ const ID_HEADERS: &[&str] = &[
 
 fn scoped_id(scope: CorrelationScope<'_>, original: &str) -> String {
     let mut digest = Sha256::new();
-    // 会话与缓存跟随调用方，换号只改变认证和安装身份；后台请求保留账号域
+    // 出站保留的关联标识与缓存键跟随调用方，后台请求保留账号域
     match scope {
         CorrelationScope::ClientKey(key) => {
             digest.update(b"codex-client-key-correlation-v1\0");
@@ -269,6 +269,7 @@ pub(super) fn scope_request(
     body: &mut Value,
     headers: &mut HeaderMap,
     scope: Option<CorrelationScope<'_>>,
+    omit_session_ids: bool,
     guardian: Option<CodexGuardianRole>,
 ) {
     scope_headers(headers, scope);
@@ -315,7 +316,14 @@ pub(super) fn scope_request(
         }
         let _ = rewrite_git_context(text, 1024 * 1024, |value| {
             Ok(value.as_object_mut().map_or(0, |object| {
-                map_fields(object, scope, &["sessionId", "threadId"])
+                if omit_session_ids {
+                    let before = object.len();
+                    object.remove("sessionId");
+                    object.remove("threadId");
+                    before - object.len()
+                } else {
+                    map_fields(object, scope, &["sessionId", "threadId"])
+                }
             }))
         });
     }

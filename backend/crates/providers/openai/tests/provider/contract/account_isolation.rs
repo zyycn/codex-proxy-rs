@@ -4,6 +4,9 @@ use super::*;
 use crate::support::fedramp_secret;
 
 const SELECTED_ACCOUNT: &str = "acct_scope_same";
+const CLIENT_SESSION_KEY: &str = "ws_request_header_oai_client_session";
+const CLIENT_SESSION: &str =
+    r#"{"client_session_id":"example-session","client_session_start_ts":1760000000000}"#;
 const CLIENT_ACCOUNT_HEADERS: &[(&str, &[&str])] = &[
     (
         "traceparent",
@@ -17,6 +20,8 @@ const CLIENT_ACCOUNT_HEADERS: &[(&str, &[&str])] = &[
 
 fn client_account_metadata() -> Map<String, Value> {
     let mut metadata = Map::new();
+    metadata.insert(CLIENT_SESSION_KEY.into(), json!(CLIENT_SESSION));
+    metadata.insert("ws_request_header_thread-id".into(), json!("source-thread"));
     for (name, values) in CLIENT_ACCOUNT_HEADERS {
         metadata.insert((*name).to_owned(), json!(values[0]));
         metadata.insert(format!("ws_request_header_{name}"), json!(values[0]));
@@ -35,6 +40,8 @@ pub(super) fn isolation_history() -> Value {
                     "name":"lookup", "arguments":{},
                     "tool_result_metadata": {
                         "openai/resource_access":{"resource_coverage":"complete", "resources":[]},
+                        (CLIENT_SESSION_KEY):"tool-business-extension",
+                        "session_id":"tool-business-extension",
                         "parent_response_id":"tool-business-extension"
                     }
                 }]
@@ -54,7 +61,15 @@ fn isolation_payload() -> ProtocolPayload {
     let mut body = json!({
         "model": "gpt-5.4",
         "input": isolation_history(),
+        "session_id": "source-session",
+        "thread_id": "source-thread",
+        "codexWindowId": "source-window",
         "client_metadata": {
+            "session_id": "source-session",
+            "thread_id": "source-thread",
+            "window_id": "source-window",
+            "x-client-request-id": "source-thread",
+            "x-codex-window-id": "source-window",
             "parent_response_id": "resp_parent_old",
             "guardian_credits_requested": "true",
             "x-codex-turn-metadata": Value::Object(frame_metadata).to_string(),
@@ -78,6 +93,10 @@ fn isolation_payload() -> ProtocolPayload {
             STANDARD.encode("us_cr")
         ]),
         json!(["x-codex-guardian", STANDARD.encode("true")]),
+        json!(["session-id", STANDARD.encode("source-session")]),
+        json!(["thread-id", STANDARD.encode("source-thread")]),
+        json!(["x-client-request-id", STANDARD.encode("source-thread")]),
+        json!(["x-codex-window-id", STANDARD.encode("source-window")]),
         json!(["x-business-extension", STANDARD.encode("first")]),
         json!(["x-business-extension", STANDARD.encode("second")]),
     ];
@@ -94,6 +113,7 @@ fn isolation_payload() -> ProtocolPayload {
                 json!(true),
             ),
             ("opaque_request_headers".to_owned(), json!(headers)),
+            ("client_request_id".to_owned(), json!("source-thread")),
             (
                 "turn_metadata".to_owned(),
                 json!(Value::Object(turn_metadata).to_string()),
@@ -115,6 +135,33 @@ fn assert_isolated_request(
 ) {
     assert!(!headers.contains_key("x-openai-account-routing-override"));
     let switched = owner.is_some_and(|owner| owner != SELECTED_ACCOUNT);
+    for (header, key, alias) in [
+        ("session-id", "session_id", "session_id"),
+        ("thread-id", "thread_id", "thread_id"),
+        ("x-codex-window-id", "window_id", "codexWindowId"),
+    ] {
+        let value = headers.get(header).map(|v| v.to_str().unwrap());
+        assert_eq!(value.is_some(), !switched, "{header}, owner={owner:?}");
+        assert_eq!(body.get(alias), value.map(Value::from).as_ref());
+        assert_eq!(body["client_metadata"].get(key), body.get(alias));
+    }
+    assert_eq!(
+        body["client_metadata"].get("x-codex-window-id"),
+        body.get("codexWindowId")
+    );
+    assert_eq!(
+        body["client_metadata"].get("x-client-request-id"),
+        body.get("thread_id")
+    );
+    if !switched {
+        assert_eq!(headers["x-client-request-id"], headers["thread-id"]);
+    }
+    for metadata in [body, &body["client_metadata"]] {
+        assert_eq!(
+            metadata.get(CLIENT_SESSION_KEY),
+            (!switched).then(|| json!(CLIENT_SESSION)).as_ref()
+        );
+    }
     for (name, values) in CLIENT_ACCOUNT_HEADERS {
         let actual: Vec<_> = headers
             .get_all(*name)

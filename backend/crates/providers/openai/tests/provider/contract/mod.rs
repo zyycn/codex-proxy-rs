@@ -6991,6 +6991,8 @@ async fn cross_account_scope_removes_only_account_bound_body_fields() {
             "authorization": "client-extension-value",
             "conversation": "upstream-account-handle",
             "conversation_id": "client-correlation",
+            "session_id": "client-session",
+            "x-client-request-id": "client-correlation",
             "installation_id": "client-installation",
             "client_metadata": ["future", "shape"],
             "future_field": {"keep": true}
@@ -7008,6 +7010,11 @@ async fn cross_account_scope_removes_only_account_bound_body_fields() {
     assert_scoped_id(
         body["conversation_id"].as_str().unwrap(),
         "client-correlation",
+    );
+    assert_eq!(body["x-client-request-id"], body["conversation_id"]);
+    assert_eq!(
+        request.headers["x-client-request-id"],
+        body["conversation_id"].as_str().unwrap()
     );
     assert_eq!(
         body.get("client_metadata"),
@@ -7881,7 +7888,7 @@ async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_st
                 .insert_header("content-type", "text/event-stream")
                 .set_body_string(CAPTURE_COMPLETED_SSE),
         )
-        .expect(1)
+        .expect(3)
         .mount(&server)
         .await;
     let (provider, quota) = provider_and_quota_with_affinity_and_base_url_and_leases(
@@ -7898,11 +7905,12 @@ async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_st
             ("model".to_owned(), json!("gpt-5.4")),
             ("input".to_owned(), json!("first request")),
             ("session_id".to_owned(), json!(session_id)),
+            ("prompt_cache_key".to_owned(), json!(session_id)),
         ]),
     )
     .expect("OpenAI payload")
     .with_context(Map::from_iter([("use_websocket".to_owned(), json!(false))]));
-    let first = Arc::clone(&provider)
+    let mut first = Arc::clone(&provider)
         .execute(
             planned_request(
                 "openai",
@@ -7912,15 +7920,12 @@ async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_st
         )
         .await
         .expect("prepare first affinity request");
-    drop(first);
+    while let Some(event) = first.next().await {
+        event.expect("first affinity response");
+    }
     let affinity_keys = affinity.lookup_keys();
     assert!(!affinity_keys.is_empty());
     assert!(affinity_keys.iter().all(|key| key == &affinity_keys[0]));
-    affinity.seed_binding(
-        &ProviderKind::new("openai").expect("provider"),
-        &affinity_keys[0],
-        ProviderAccountId::new(first_account_id).expect("first account id"),
-    );
     assert_eq!(affinity.binding_count(), 1);
 
     create_account(&store, second_account_id).await;
@@ -7957,6 +7962,11 @@ async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_st
                 json!([{"role": "user", "content": "second request"}]),
             ),
             ("session_id".to_owned(), json!(session_id)),
+            ("prompt_cache_key".to_owned(), json!(session_id)),
+            (
+                "client_metadata".to_owned(),
+                json!({"ws_request_header_oai_client_session":"old-client-session"}),
+            ),
         ]),
     )
     .expect("OpenAI payload")
@@ -7968,38 +7978,65 @@ async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_st
             json!("state-created-by-exhausted-account"),
         ),
     ]));
-    let mut second = provider
-        .execute(
-            planned_request(
-                "openai",
-                Operation::Generate(GenerateRequest::from_protocol_payload(second_payload)),
-            ),
-            context("req_affinity_switch_second", CancellationToken::new()),
-        )
-        .await
-        .expect("prepare switched affinity request");
-    while let Some(event) = second.next().await {
-        event.expect("switched affinity response");
+    for request_id in ["req_affinity_switch_second", "req_affinity_switch_third"] {
+        let mut stream = Arc::clone(&provider)
+            .execute(
+                planned_request(
+                    "openai",
+                    Operation::Generate(GenerateRequest::from_protocol_payload(
+                        second_payload.clone(),
+                    )),
+                ),
+                context(request_id, CancellationToken::new()),
+            )
+            .await
+            .expect("prepare affinity request");
+        while let Some(event) = stream.next().await {
+            event.expect("affinity response");
+        }
     }
 
     let requests = server
         .received_requests()
         .await
         .expect("captured affinity requests");
-    assert_eq!(requests.len(), 1);
-    let second_request = &requests[0];
+    assert_eq!(requests.len(), 3);
+    let first_body = captured_request_body(&requests[0]);
+    assert_scoped_id(first_body["session_id"].as_str().unwrap(), session_id);
+    assert_eq!(first_body["prompt_cache_key"], first_body["session_id"]);
+    let second_request = &requests[1];
+    let body = captured_request_body(second_request);
     assert_eq!(
-        captured_request_body(second_request).get("input"),
+        body.get("input"),
         Some(&json!([{"role": "user", "content": "second request"}]))
+    );
+    assert!(
+        body["client_metadata"]
+            .get("ws_request_header_oai_client_session")
+            .is_none()
+    );
+    assert_eq!(body["prompt_cache_key"], first_body["prompt_cache_key"]);
+    assert!(body.get("session_id").is_none());
+    assert!(!second_request.headers.contains_key("session-id"));
+    assert_ne!(
+        second_request.headers["x-client-request-id"],
+        first_body["session_id"].as_str().unwrap()
     );
     assert!(captured_header_values(second_request, "x-codex-turn-state").is_empty());
     let expected_account_id = format!("chatgpt-{second_account_id}");
+    for request in &requests[1..] {
+        assert_eq!(request.headers["chatgpt-account-id"], expected_account_id);
+    }
+    // 下一次仍由 B 处理，客户端重发的标识和缓存键恢复正常映射
+    let third_body = captured_request_body(&requests[2]);
+    assert_eq!(third_body["session_id"], first_body["session_id"]);
     assert_eq!(
-        second_request
-            .headers
-            .get("chatgpt-account-id")
-            .and_then(|value| value.to_str().ok()),
-        Some(expected_account_id.as_str())
+        third_body["prompt_cache_key"],
+        first_body["prompt_cache_key"]
+    );
+    assert_eq!(
+        third_body["client_metadata"]["ws_request_header_oai_client_session"],
+        "old-client-session"
     );
 }
 
