@@ -22,11 +22,11 @@ mod types;
 
 pub(crate) use affinity::{
     CodexSessionAffinity, SESSION_AFFINITY_TIMEOUT, derive_cache_preference,
-    derive_codex_cyber_policy_session_key, derive_codex_endpoint_session_affinity,
-    derive_codex_session_affinity, derive_codex_transport_key,
-    derive_endpoint_affinity_with_headers, derive_live_session_affinity,
-    derive_messages_session_affinity, derive_turn_alias, opaque_affinity_key,
-    root_session_affinity, session_affinity_with_headers,
+    derive_chat_session_affinity, derive_codex_cyber_policy_session_key,
+    derive_codex_endpoint_session_affinity, derive_codex_session_affinity,
+    derive_codex_transport_key, derive_endpoint_affinity_with_headers,
+    derive_live_session_affinity, derive_messages_session_affinity, derive_turn_alias,
+    opaque_affinity_key, root_session_affinity, session_affinity_with_headers,
 };
 pub(crate) use eligibility::CodexSelectionModel;
 pub(crate) use oauth::oauth_owner_ref;
