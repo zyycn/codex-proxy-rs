@@ -46,12 +46,10 @@ const cutoffOptions = computed(() => [
         <div class="flex items-center gap-1 text-z-sm font-emphasis">
           <span :id="sessionsId">{{ t('accounts.schedule.oldSessions') }}</span>
           <HelpPopover :label="t('accounts.schedule.sessionHelp')">
-            <p class="m-0">
-              {{ t('accounts.schedule.sessionEffect') }}
-            </p>
-            <p class="mb-0 mt-1">
-              {{ t('accounts.schedule.keepUsage') }}
-            </p>
+            <div class="space-y-2">
+              <p>{{ t('accounts.schedule.sessionEffect') }}</p>
+              <p>{{ t('accounts.schedule.keepUsage') }}</p>
+            </div>
           </HelpPopover>
         </div>
         <ZSegmented v-model="draft.offShiftSession" size="small" :aria-labelledby="sessionsId" :options="sessionOptions" />

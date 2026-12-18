@@ -162,13 +162,13 @@ function submit() {
           </ZButton>
         </template>
         <div :id="helpId" class="grid w-72 gap-2 p-3 text-z-xs leading-relaxed text-z-text-secondary">
-          <p class="m-0">
+          <p>
             {{ t('settings.pricing.modelIdUsesNameActuallySentTo') }}
           </p>
-          <p class="m-0">
+          <p>
             {{ t('settings.pricing.customTierHelp') }}
           </p>
-          <p class="m-0">
+          <p>
             {{ t('settings.pricing.estimateHelp') }}
           </p>
         </div>

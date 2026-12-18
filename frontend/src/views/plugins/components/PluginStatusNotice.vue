@@ -39,41 +39,41 @@ const title = computed(() => {
     :label="`${instance.name}：${title}`"
     :tone="tone"
   >
-    <p class="m-0 font-emphasis text-z-text">
+    <p class="font-emphasis text-z-text">
       {{ title }}
     </p>
-    <p v-if="failure" class="m-0" :class="tone === 'error' ? 'text-z-error-text' : 'text-z-warning'">
+    <p v-if="failure" :class="tone === 'error' ? 'text-z-error-text' : 'text-z-warning'">
       {{ failure }}
     </p>
-    <p v-if="instance.runtime.failure && !incompatible" class="m-0 font-mono">
+    <p v-if="instance.runtime.failure && !incompatible" class="font-mono">
       {{ instance.runtime.failure.code }}
     </p>
     <template v-if="instance.compatibilityWarning && !incompatible">
-      <p class="m-0 text-z-warning">
+      <p class="text-z-warning">
         {{ instance.compatibilityWarning }}
       </p>
-      <p class="m-0">
+      <p>
         {{ t('plugins.status.startupUnverified') }}
       </p>
     </template>
     <div v-for="entry in instance.apiDeprecations" :key="`${entry.capability}:${entry.version}`" class="grid gap-1">
-      <p class="m-0 font-mono text-z-text">
+      <p class="font-mono text-z-text">
         {{ entry.capability }} v{{ entry.version }} → v{{ entry.replacementVersion }}
       </p>
-      <p class="m-0 text-z-warning">
+      <p class="text-z-warning">
         {{ entry.remainingReleases > 0 ? t('plugins.status.compatibilityWindow', { remainingReleases: entry.remainingReleases }) : t('plugins.status.compatibilityEnding') }}
       </p>
-      <p class="m-0">
+      <p>
         {{ entry.migration }}
       </p>
     </div>
-    <p v-if="instance.loadError" class="m-0">
+    <p v-if="instance.loadError">
       {{ t('plugins.status.unsupportedVersionHelp') }}
     </p>
-    <p v-else-if="(failure || status === 'failed') && !instance.compatibilityWarning" class="m-0">
+    <p v-else-if="(failure || status === 'failed') && !instance.compatibilityWarning">
       {{ t('plugins.status.restartHelp') }}
     </p>
-    <p v-else-if="instance.apiDeprecations.length" class="m-0">
+    <p v-else-if="instance.apiDeprecations.length">
       {{ t('plugins.status.upgradeHelp') }}
     </p>
   </PluginHelpPopover>

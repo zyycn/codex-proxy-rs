@@ -170,10 +170,10 @@ function toggleMissing(missing: boolean) {
               :label="t('settings.errorProtection.missing')"
               @update:model-value="toggleMissing"
             />
-            <p class="m-0 leading-relaxed text-z-text-tertiary">
+            <p class="leading-relaxed text-z-text-tertiary">
               {{ t('settings.errorProtection.missingHelp') }}
             </p>
-            <p v-if="condition.field === 'message'" class="m-0 leading-relaxed text-z-text-tertiary">
+            <p v-if="condition.field === 'message'" class="leading-relaxed text-z-text-tertiary">
               {{ t('settings.errorProtection.messageHelp') }}
             </p>
           </div>

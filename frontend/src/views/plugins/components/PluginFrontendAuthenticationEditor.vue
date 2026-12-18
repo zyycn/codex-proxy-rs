@@ -197,13 +197,13 @@ defineExpose({ validationError })
         @update:model-value="enableAuthentication"
       />
       <PluginHelpPopover :label="t('plugins.frontendAuth.helpTitle')">
-        <p class="m-0">
+        <p>
           {{ t('plugins.frontendAuth.description') }}
         </p>
-        <p class="m-0">
+        <p>
           {{ t('plugins.frontendAuth.loginNotice') }}
         </p>
-        <p class="m-0 break-all font-mono text-z-text-quaternary">
+        <p class="break-all font-mono text-z-text-quaternary">
           {{ contribution.id }}
         </p>
       </PluginHelpPopover>
@@ -213,13 +213,13 @@ defineExpose({ validationError })
       <ZFormItem :label="t('plugins.frontendAuth.unmatchedProcessing')">
         <template #label-extra>
           <PluginHelpPopover :label="t('plugins.frontendAuth.unmatchedHandlingInstructions')">
-            <p class="m-0">
+            <p>
               {{ t('plugins.frontendAuth.exclusiveHelp') }}
             </p>
-            <p class="m-0">
+            <p>
               {{ t('plugins.frontendAuth.fallbackToApiKeyWhenNoMatch') }}
             </p>
-            <p class="m-0">
+            <p>
               {{ t('plugins.frontendAuth.rejectionHelp') }}
             </p>
           </PluginHelpPopover>
@@ -240,10 +240,10 @@ defineExpose({ validationError })
               {{ t('plugins.frontendAuth.identityMapping') }}
             </p>
             <PluginHelpPopover :label="t('plugins.frontendAuth.identityMappingDescription')">
-              <p class="m-0">
+              <p>
                 {{ t('plugins.frontendAuth.identityHelp') }}
               </p>
-              <p class="m-0">
+              <p>
                 {{ t('plugins.frontendAuth.keyHelp') }}
               </p>
             </PluginHelpPopover>

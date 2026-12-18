@@ -284,10 +284,10 @@ watch(search, () => {
             </ZIconButton>
           </template>
           <div class="max-w-72 space-y-2 px-3 py-2 text-z-sm leading-relaxed text-z-text-secondary">
-            <p class="m-0">
+            <p>
               {{ t('accounts.modelAccess.catalogObservedAtHelp') }}
             </p>
-            <p class="m-0">
+            <p>
               {{ t('accounts.modelAccess.catalogDescription') }}
             </p>
           </div>

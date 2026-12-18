@@ -62,10 +62,10 @@ const summary = computed(() => values.value.every(item => item.value === 0)
       </dl>
     </details>
     <PluginHelpPopover :label="t('plugins.runtime.helpTitle')" class="mt-0.5">
-      <p v-if="revision !== null" class="m-0 font-emphasis text-z-text">
+      <p v-if="revision !== null" class="font-emphasis text-z-text">
         {{ t('plugins.runtime.revision', { revision }) }}
       </p>
-      <p class="m-0">
+      <p>
         {{ t('plugins.runtime.description') }}
       </p>
     </PluginHelpPopover>

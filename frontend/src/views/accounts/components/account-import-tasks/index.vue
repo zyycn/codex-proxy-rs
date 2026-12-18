@@ -80,10 +80,10 @@ function handleRetentionKeydown(event: KeyboardEvent) {
             </ZIconButton>
           </template>
           <div :id="retentionId" role="tooltip" class="grid w-72 max-w-[calc(100vw-2rem)] gap-2 p-4 text-z-xs leading-relaxed text-z-text-secondary">
-            <p class="m-0">
+            <p>
               {{ t('accounts.importTasks.resultsRetainedForHour') }}
             </p>
-            <p class="m-0">
+            <p>
               {{ t('accounts.importTasks.retentionHelp') }}
             </p>
           </div>

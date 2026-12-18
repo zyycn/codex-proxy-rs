@@ -31,7 +31,7 @@ const modes = computed(() => [
       <template #label-extra>
         <HelpPopover wide :label="t('common.form.fieldHelp', { label: t('settings.antigravityQueries.mode') })">
           <div class="grid gap-3">
-            <p class="m-0">
+            <p>
               {{ t('settings.antigravityQueries.help.initial') }}
             </p>
             <dl class="m-0 grid gap-2">

@@ -125,19 +125,19 @@ function handleExplanationKeydown(event: KeyboardEvent) {
             <h4 class="m-0 font-heavy text-z-text">
               {{ t('accounts.quotaForecast.forReferenceOnly') }}
             </h4>
-            <p class="m-0">
+            <p>
               {{ t('accounts.quotaForecast.methodDescription') }}
             </p>
-            <p class="m-0">
+            <p>
               {{ t('accounts.quotaForecast.limitations') }}
             </p>
-            <p v-if="forecast?.lowSample" class="m-0">
+            <p v-if="forecast?.lowSample">
               {{ t('accounts.quotaForecast.limitedData') }}
             </p>
-            <p v-if="forecast?.extrapolated" class="m-0">
+            <p v-if="forecast?.extrapolated">
               {{ t('accounts.quotaForecast.forecastCalculatedByOverDays', { value: forecast.source?.label ?? t('accounts.quotaForecast.currentPeriod'), targetDays: forecast.targetDays }) }}
             </p>
-            <p class="m-0">
+            <p>
               {{ t('accounts.quotaForecast.equivalentCostHelp') }}
             </p>
           </section>
