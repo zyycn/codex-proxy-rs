@@ -968,6 +968,8 @@ OpenAI 原生链路的 `turn_rate_limit_exceeded` 按账号与上游模型记录
 已有会话沿用亲和、固定归属与排队策略：允许重选时可换号，后代线程跟随主会话等待，固定账号的普通冷却请求返回剩余等待时间。
 本次错误保留原始错误和 `Retry-After`，不因记录冷却而透明重放，由客户端按自身重试预算等待
 
+OpenAI 上游返回结构化 `tool_rate_limit_exceeded`（如 `/v1/alpha/search` 触发 `web_search_image` 工具限流）时，网关将其视为工具级限流，保留原始错误并直接透传，不触发重试、换号、账号冷却、模型冷却或 WebSocket 连接池驱逐
+
 ##### 流式交付与重试边界
 
 `/v1/responses` 流式请求尚未发出数据或心跳时，若上游 WS `error` 明确返回 400，
