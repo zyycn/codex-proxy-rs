@@ -47,27 +47,14 @@ pub(crate) fn managed_header(name: &str, passthrough: bool) -> bool {
     }
     is_transport_managed_request_header(&name)
         || is_downstream_environment_request_header(&name)
+        || gateway_protocol::request::is_client_identity_header(&name)
         // Grok 的认证、账号和画像由所选 OAuth 会话生成，业务扩展与正文不在此处理
         || matches!(
             name.as_str(),
-            "authorization"
-                | "cookie"
-                | "cookie2"
-                | "x-api-key"
-                | "x-goog-api-key"
-                | "content-type"
+            "content-type"
                 | "accept"
                 | "originator"
                 | "version"
-                | "chatgpt-account-id"
-                | "chatgpt-project-id"
-                | "openai-organization"
-                | "openai-project"
-                | "x-openai-actor-authorization"
-                | "x-codex-installation-id"
-                | "x-oai-attestation"
-                | "x-oai-is"
-                | "x-oai-is-update"
                 | "x-xai-token-auth"
                 | "x-authenticateresponse"
                 | "x-grok-user-id"

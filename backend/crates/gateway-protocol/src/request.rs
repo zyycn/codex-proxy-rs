@@ -1,13 +1,28 @@
-//! 从协议正文提取能力要求与请求观测事实
+//! 跨协议请求头身份分类、正文能力要求与请求观测事实
 
 use serde_json::{Map, Value};
 
 pub use crate::capabilities::{Daybreak, RequestFacts};
 
-use crate::anthropic::{ANTHROPIC_PROTOCOL, messages_request_effort};
+use crate::anthropic::{self, ANTHROPIC_PROTOCOL, messages_request_effort};
 use crate::chat_completions::{self, CHAT_PROTOCOL};
 use crate::genai::{self, GENAI_PROTOCOL};
 use crate::openai::{OPENAI_PROTOCOL, codex_responses_request_semantics_with_turn_metadata};
+
+/// 按小写头名识别所有入口的客户端凭据和账号身份，与本次请求采用的协议无关
+#[must_use]
+pub fn is_client_credential_header(name: &str) -> bool {
+    matches!(
+        name,
+        "authorization" | "cookie" | "cookie2" | anthropic::API_KEY_HEADER | genai::API_KEY_HEADER
+    ) || crate::openai::is_private_request_header(name)
+}
+
+/// 安装标识保留在入站上下文，但不能随客户端业务头继承到所选账号
+#[must_use]
+pub fn is_client_identity_header(name: &str) -> bool {
+    name == crate::openai::INSTALLATION_ID_HEADER || is_client_credential_header(name)
+}
 
 /// 与执行 Provider 无关的逻辑请求观测
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

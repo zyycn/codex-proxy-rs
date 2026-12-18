@@ -13,5 +13,8 @@ pub use response::{
 /// Google 原生请求与响应使用同一 wire 标识
 pub const GENAI_PROTOCOL: &str = "genai";
 
+/// Google 原生请求使用的 API Key 头
+pub const API_KEY_HEADER: &str = "x-goog-api-key";
+
 mod tokens;
 pub use tokens::{CountTokensError, count_tokens_request, into_count_tokens_request};

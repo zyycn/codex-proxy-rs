@@ -289,6 +289,10 @@ async fn native_and_chat_filter_downstream_environment_and_preserve_business_con
     let mut input_headers: Vec<(&str, &[u8])> = vec![
         ("Authorization", b"Bearer downstream-key"),
         ("x-api-key", b"downstream-key"),
+        ("X-Goog-Api-Key", b"downstream-key"),
+        ("ChatGPT-Account-Id", b"downstream-account"),
+        ("X-Codex-Installation-Id", b"downstream-installation"),
+        ("X-OAI-IS", b"downstream-integrity"),
         ("cookie", b"downstream-cookie"),
         ("x-grok-user-id", b"downstream-user"),
         ("x-grok-client-version", b"0.0.0"),
@@ -364,8 +368,16 @@ async fn native_and_chat_filter_downstream_environment_and_preserve_business_con
         assert_ne!(headers["x-grok-client-version"], "0.0.0");
         assert_eq!(headers["x-xai-token-auth"], "xai-grok-cli");
         assert_eq!(headers["x-grok-model-override"], MODEL);
-        for name in ["cookie", "x-api-key", "accept-encoding"] {
-            assert!(!headers.contains_key(name));
+        for name in [
+            "cookie",
+            "x-api-key",
+            "x-goog-api-key",
+            "chatgpt-account-id",
+            "x-codex-installation-id",
+            "x-oai-is",
+            "accept-encoding",
+        ] {
+            assert!(!headers.contains_key(name), "leaked {name}");
         }
         for (name, _) in downstream_environment_headers {
             assert!(!headers.contains_key(name), "leaked {name}");

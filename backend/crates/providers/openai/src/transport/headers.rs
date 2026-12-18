@@ -15,29 +15,13 @@ use super::client::{
 use super::protocol::responses::CodexResponsesRequest;
 use crate::profile::CodexWireProfile;
 
-/// 不透传下游携带的认证、账号及相关身份字段，避免影响网关选定的上游身份
-/// 上游需要的官方身份头由网关构造；这里也包含通用认证和 Cookie 字段
+/// 地域和账号路由由 OpenAI 运行设置接管
 pub(super) fn is_managed_identity_header(name: &str) -> bool {
-    matches!(
-        name,
-        "authorization"
-            | "x-api-key"
-            | "x-openai-actor-authorization"
-            | "cookie"
-            | "cookie2"
-            | "chatgpt-account-id"
-            | "chatgpt-project-id"
-            | "openai-organization"
-            | "openai-project"
-            // 安装身份由所选账号生成，不继承下游安装头
-            | "x-codex-installation-id"
-            // 地域和账号路由统一按运行设置生成
-            | "x-openai-internal-codex-residency"
-            | "x-openai-account-routing-override"
-            | "x-oai-attestation"
-            | "x-oai-is"
-            | "x-oai-is-update"
-    )
+    gateway_protocol::request::is_client_identity_header(name)
+        || matches!(
+            name,
+            "x-openai-internal-codex-residency" | "x-openai-account-routing-override"
+        )
 }
 
 /// 构造 Codex Core 为模型请求设置的稳定身份请求头

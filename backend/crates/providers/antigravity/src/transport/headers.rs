@@ -61,15 +61,14 @@ fn managed_header(name: &str, passthrough: bool) -> bool {
         return !passthrough;
     }
     is_transport_managed_request_header(&name)
+        || gateway_protocol::request::is_client_identity_header(&name)
         || matches!(
             name.as_str(),
-            "authorization" | "cookie" | "cookie2" | "content-type" | "accept"
-            | "x-api-key" | "x-goog-api-key" | "x-goog-user-project"
-            | "x-goog-ext-525006001-bin"
-            // 跨协议入口的账号身份不能成为 AGY 账号或客户端身份
-            | "chatgpt-account-id" | "chatgpt-project-id" | "openai-organization"
-            | "openai-project" | "x-openai-actor-authorization" | "x-codex-installation-id"
-            | "x-oai-attestation" | "x-oai-is" | "x-oai-is-update"
-            | "originator" | "version"
+            "content-type"
+                | "accept"
+                | "x-goog-user-project"
+                | "x-goog-ext-525006001-bin"
+                | "originator"
+                | "version"
         )
 }

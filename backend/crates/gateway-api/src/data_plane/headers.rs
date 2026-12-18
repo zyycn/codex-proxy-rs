@@ -4,6 +4,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gateway_core::event::ProviderResponseHeader;
 use gateway_protocol::http::is_transport_managed_request_header;
+use gateway_protocol::request::is_client_credential_header;
 use serde_json::{Map, Value};
 
 /// 出口统一剥离已知账号身份，过滤范围不随客户端选择的协议变化
@@ -70,34 +71,11 @@ pub(crate) fn passthrough_request_headers(
 }
 
 fn passthrough_header_name(name: &str, connection_headers: &[String]) -> bool {
-    if connection_headers
+    !connection_headers
         .iter()
         .any(|connection_header| connection_header.eq_ignore_ascii_case(name))
-        || is_transport_managed_request_header(name)
-    {
-        return false;
-    }
-
-    !matches!(
-        name,
-        // 下游鉴权和账号 cookie 绝不能成为上游账号身份
-        "authorization"
-            | "x-api-key"
-            | "x-goog-api-key"
-            // Codex 的服务端托管认证标记只用于客户端能力判断，不代表上游身份
-            | "x-openai-actor-authorization"
-            | "cookie"
-            | "cookie2"
-            | "chatgpt-account-id"
-            | "chatgpt-project-id"
-            | "openai-organization"
-            | "openai-project"
-            // 设备 attestation/integrity 头只能由官方客户端或网关自身生成，
-            // 客户端注入的 x-oai-attestation / X-OAI-IS 不得透传上游
-            | "x-oai-attestation"
-            | "x-oai-is"
-            | "x-oai-is-update"
-    )
+        && !is_transport_managed_request_header(name)
+        && !is_client_credential_header(name)
 }
 
 pub(crate) fn header_string(headers: &HeaderMap, name: &str) -> Option<String> {

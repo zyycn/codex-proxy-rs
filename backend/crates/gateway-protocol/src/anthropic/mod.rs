@@ -18,3 +18,6 @@ pub use usage::MessageUsage;
 
 /// Messages 载荷的协议标识
 pub const ANTHROPIC_PROTOCOL: &str = "anthropic";
+
+/// Messages 请求使用的 API Key 头
+pub const API_KEY_HEADER: &str = "x-api-key";

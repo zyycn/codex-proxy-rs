@@ -59,6 +59,7 @@ async fn native_and_translated_requests_forward_business_headers_with_account_id
         "content-length",
         "x-request-id",
         "chatgpt-account-id",
+        "x-codex-installation-id",
         "x-oai-attestation",
     ];
     let mut headers: Vec<_> = forbidden

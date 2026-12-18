@@ -54,3 +54,4 @@ pub use guardian::{
 };
 
 pub use headers::is_private_response_header;
+pub(crate) use headers::{INSTALLATION_ID_HEADER, is_private_request_header};
