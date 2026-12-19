@@ -72,8 +72,8 @@ async fn proxy_probe_should_use_provider_custom_ca_for_https_proxies() {
             request.push(stream.read_u8().await.unwrap());
         }
         assert!(request.starts_with(b"GET http://unresolvable.invalid/ip "));
-        let body = "{\"ip\":\"203.0.113.8\"}";
-        stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        let body = "203.0.113.8\n";
+        stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
         stream.shutdown().await.unwrap();
     });
     let probe = HttpProxyProbe::new("http://unresolvable.invalid/ip")

@@ -1912,8 +1912,9 @@ API 的 `autoLocation` 默认为 `false`；开启时使用已检测位置，测�
 
 站点测试发起 GET 并保留首个 HTTP 状态。收到响应时 `result` 包含 `kind: "http"`、`status`、`latencyMs` 和可空的 `exitIp`；只有成功的 `/cdn-cgi/trace` 响应才尝试读取 `ip=`。连接失败时返回 `kind: "failed"`、`latencyMs` 和 `message`。结果只在当次请求返回，代理的 `lastTest` 和检测位置仍由出口探测维护
 
-测试经代理并发访问 IPv4 专用端点 `https://api.ipify.org?format=json` 与 IPv6 专用端点 `https://api6.ipify.org?format=json`，
-分别验证并记录双栈出口（IPv4 与 IPv6 地址），在任一地址族可用时即判定连接成功。超时 15 秒，每进程最多同时测试 4 条。
+出口探测按所选路径并发访问 `https://ipv4.icanhazip.com/` 和 `https://ipv6.icanhazip.com/`，
+分别验证并记录 IPv4 和 IPv6 出口地址。任一地址族可用即判定连接成功。超时 15 秒，每进程最多同时测试 4 条。
+如果代理按目标域名分流，访问模型服务时的出口可能与探测结果不同。
 解析位置时还会向 `https://ipwho.is/<出口 IP>` 查询地理位置，出口 IP 会发送给该第三方服务；
 自定义位置和时区不改变这些探测请求
 探测器复用 OpenAI 的证书信任配置：优先读取非空的 `CODEX_CA_CERTIFICATE`，
