@@ -52,7 +52,10 @@ impl PluginMiddlewarePlan {
                 let context = context.clone();
                 Box::new(move |input, next| invoke(entry, context, input, next))
             })
-            .collect();
+            .collect::<Vec<_>>();
+        if layers.is_empty() {
+            return next;
+        }
         gateway_core::middleware::compose(layers, move |input| next.run(input))
     }
 }
