@@ -154,8 +154,8 @@ watch(valid, value => emit('validityChange', value), { immediate: true })
         </PluginHelpPopover>
       </div>
       <template v-if="bindingFor(entry.key)">
-        <p v-if="entry.scope === 'none'" class="text-z-xs text-z-text-secondary">
-          {{ entry.globalLabel }}
+        <p v-if="entry.scope === 'none'" class="wrap-anywhere text-z-xs text-z-text-secondary">
+          {{ entry.scopeLabel }}
         </p>
         <div v-else class="flex items-center gap-2">
           <ZCheckbox :model-value="globalScopes.has(entry.key)" :label="t('plugins.bindings.applyToAllRequests')" :disabled="disabled" @update:model-value="setGlobal(entry.key, $event)" />

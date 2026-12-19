@@ -549,6 +549,7 @@ fn metadata(with_required_default: bool) -> PluginArtifactMetadata {
 fn contribution(id: &str, stages: &[&str]) -> PluginContribution {
     PluginContribution {
         omit_body_at: Default::default(),
+        http_paths: Default::default(),
         websocket_error_codes: Default::default(),
         id: id.into(),
         version: 1,

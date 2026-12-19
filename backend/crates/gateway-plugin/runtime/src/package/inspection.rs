@@ -112,6 +112,7 @@ impl PackageInspector {
                                     .iter()
                                     .map(|stage| identifier(*stage))
                                     .collect::<Result<_, _>>()?,
+                                http_paths: declaration.http_paths.clone(),
                                 websocket_error_codes: declaration.websocket_error_codes.clone(),
                             },
                         ))

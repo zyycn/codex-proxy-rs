@@ -511,6 +511,7 @@
       "maintenanceTasks": "Maintenance tasks",
       "httpRequest": "HTTP request",
       "allHttpRequests": "All HTTP requests",
+      "httpPaths": "Matches {paths}",
       "websocketMessages": "WebSocket messages",
       "allWebsocketMessages": "All WebSocket messages",
       "serviceCall": "Service call",

@@ -9,6 +9,18 @@ use gateway_core::{engine::middleware::http as core, middleware::compose};
 use http_body::Frame;
 use http_body_util::{BodyExt as _, StreamBody};
 
+fn context() -> core::Context {
+    core::Context {
+        plugin_instance_id: None,
+        call_id: uuid::Uuid::new_v4().to_string(),
+        parent_call_id: None,
+        extensions: Default::default(),
+        plan: None,
+        request_id: uuid::Uuid::new_v4().to_string(),
+        cancellation: CancellationToken::new(),
+    }
+}
+
 async fn http_plugin(
     mode: &str,
 ) -> (
@@ -61,14 +73,18 @@ async fn http_plugin_with_configuration(
     gateway_core::engine::middleware::FrozenMiddlewarePlan,
 ) {
     let worker = std::fs::read(env!("CARGO_BIN_EXE_gateway-plugin-test-middleware")).unwrap();
+    let (capability, mut declaration) = crate::support::contribution(
+        Capability::Middleware,
+        vec![Stage::Http],
+        vec!["http".into()],
+        vec!["http".into()],
+    );
+    if let Some(paths) = configuration.get("declared_http_paths") {
+        declaration.http_paths = serde_json::from_value(paths.clone()).unwrap();
+    }
     let package = crate::support::package_with_contributions(
         &worker,
-        Contributions::from([crate::support::contribution(
-            Capability::Middleware,
-            vec![Stage::Http],
-            vec!["http".into()],
-            vec!["http".into()],
-        )]),
+        Contributions::from([(capability, declaration)]),
     );
     let (cache, runtime) = setup_package_with_limits(
         vec![InstanceFixture {
@@ -209,39 +225,85 @@ async fn real_http_plugin_maps_stream_and_preserves_trailers() {
 }
 
 #[tokio::test]
-async fn real_http_plugin_can_respond_to_unknown_route_without_calling_terminal() {
-    let (_cache, runtime, generation, plan) = http_plugin("short").await;
-    let request = ::http::Request::builder()
-        .uri("/plugin-owned")
-        .body(core::empty_body())
-        .unwrap();
-    let next = compose(Vec::new(), |_: core::Request| {
-        Box::pin(async { panic!("short circuit cannot route") })
-    });
-    let response = plan
-        .handle_http(
-            core::Context {
-                plugin_instance_id: None,
-                call_id: "http-call".into(),
-                parent_call_id: None,
-                extensions: Default::default(),
-                plan: None,
-                request_id: "http-short".into(),
-                cancellation: CancellationToken::new(),
-            },
-            request,
-            next,
+async fn http_paths_scope_short_circuits_timeouts_and_failed_startup() {
+    for available in [true, false] {
+        let budget = if available {
+            serde_json::json!({"http": 500})
+        } else {
+            // 让测试进程在注册前退出，验证恢复时保留制品中的路径范围
+            serde_json::json!("invalid")
+        };
+        let (_cache, runtime, generation, plan) = http_plugin_with_configuration(
+            serde_json::json!({
+                "http":true, "mode":"short", "call_budgets_ms":budget,
+                "declared_http_paths":[
+                    "/v1/compress", "/v1/compress/*", "/plugin-owned", "/aaa/*/bbb",
+                    "/item/??", "/assets/**.js",
+                ],
+            }),
+            RpcLimits::default(),
+            PluginFailurePolicy::Reject,
         )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 418);
-    assert_eq!(
-        response.into_body().collect().await.unwrap().to_bytes(),
-        "plugin route"
-    );
-    drop(plan);
-    drop(generation);
-    runtime.shutdown().await;
+        .await;
+        for (uri, matched) in [
+            ("/plugin-owned", true),
+            ("/plugin-owned/", false),
+            ("/plugin-owned/child", false),
+            ("/item/42", true),
+            ("/item/4", false),
+            ("/item/421", false),
+            ("/assets/app.js", true),
+            ("/assets/v1/app.js", true),
+            ("/assets/appXjs", false),
+            ("/item", false),
+            ("/item/", false),
+            ("/item/42/info", false),
+            ("/aaa/x/bbb", true),
+            ("/aaa/x%2Fy/bbb?query=1", true),
+            ("/aaa//bbb", true),
+            ("/aaa/x/y/bbb", true),
+            ("/aaa/x/bbb/extra", false),
+            ("/aaa/x/ccc", false),
+            ("/v1/compress?x=1", true),
+            ("/v1/compress/", true),
+            ("/v1/compress/models", true),
+            ("/v1/compress/chat/completions", true),
+            ("/v1/compress/blocked", true),
+            ("/v1/compression", false),
+            ("/v1/compress%2Fmodels", false),
+            ("/v1/Compress", false),
+            ("/v1/models?path=/v1/compress", false),
+            ("/api/admin/settings", false),
+            ("/healthz", false),
+        ] {
+            let request = ::http::Request::get(uri).body(core::empty_body()).unwrap();
+            let next = compose(Vec::new(), move |request: core::Request| {
+                assert!(!matched, "命中的请求不应抵达终端 {uri}");
+                assert_eq!(request.uri(), uri);
+                Box::pin(async { Ok(core::Response::new(core::empty_body())) })
+            });
+            let result = plan.handle_http(context(), request, next).await;
+            if !matched {
+                assert_eq!(result.unwrap().status(), 200, "{uri}");
+            } else if !available {
+                assert!(matches!(result, Err(MiddlewareError::Fault)), "{uri}");
+            } else if uri == "/v1/compress/blocked" {
+                assert!(matches!(result, Err(MiddlewareError::Remote { source, .. })
+                    if matches!(source.downcast_ref::<gateway_plugin_runtime::RpcError>(),
+                        Some(gateway_plugin_runtime::RpcError::Timeout))));
+            } else {
+                let response = result.unwrap();
+                assert_eq!(response.status(), 418, "{uri}");
+                assert_eq!(
+                    response.into_body().collect().await.unwrap().to_bytes(),
+                    "plugin route"
+                );
+            }
+        }
+        drop(plan);
+        drop(generation);
+        runtime.shutdown().await;
+    }
 }
 
 #[tokio::test]

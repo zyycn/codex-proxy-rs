@@ -511,6 +511,7 @@
       "maintenanceTasks": "維護任務",
       "httpRequest": "HTTP 請求",
       "allHttpRequests": "所有 HTTP 請求",
+      "httpPaths": "匹配路徑 {paths}",
       "websocketMessages": "WebSocket 消息",
       "allWebsocketMessages": "所有 WebSocket 消息",
       "serviceCall": "服務調用",

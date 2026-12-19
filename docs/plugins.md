@@ -52,7 +52,8 @@
 请求处理能力随包注册，可在“高级设置”中调整各阶段的启停、顺序和失败处理
 
 - 模型请求可按 Client Key、账号分组、Provider 和模型限定。不同维度须同时满足，同一维度中任一值匹配即可，留空表示不限。默认绑定不指定 Key，正常网关请求使用实际请求的 Key
-- HTTP、WebSocket 消息和服务调用使用全局绑定。若插件只订阅指定错误码，它的 WebSocket 中间件仅接收匹配的原生 Responses 下行错误
+- HTTP 插件默认处理所有路径。若插件清单声明了[路径规则](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#http-入口)，插件详情和高级设置会显示这些规则。例如，声明 `["/v1/compress", "/v1/compress/*"]` 后，只有 `/v1/compress` 及其子路径会调用这个 HTTP 中间件
+- WebSocket 消息和服务调用使用全局绑定。若插件只订阅指定错误码，它的 WebSocket 中间件仅接收匹配的原生 Responses 下行错误
 - “事件观察”可分别开关“请求完成与用量”和“上游 WebSocket 事件”。请求、响应或消息的改写由相应中间件处理
 
 `frontend_authentication` 不会随安装自动接管入口。启用它时必须明确配置外部 principal 到既有 Client Key 的映射；

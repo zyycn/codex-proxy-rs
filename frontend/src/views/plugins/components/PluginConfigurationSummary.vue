@@ -6,7 +6,7 @@ import { ChevronDown } from '@lucide/vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { PLUGIN_OBSERVER_EVENT_LABELS, PLUGIN_REQUEST_STAGES } from '../constants'
-import { pluginCapabilityForContribution, pluginCapabilityLabel } from '../utils/model'
+import { pluginCapabilityForContribution, pluginCapabilityLabel, pluginHttpPathScope } from '../utils/model'
 
 const props = defineProps<{
   instance: Pick<PluginInstance, 'name' | 'bindings'> & { id?: string }
@@ -84,7 +84,8 @@ const groups = computed(() => {
 })
 
 function hasScope(binding: PluginCapabilityBinding) {
-  return Boolean(binding.clientKeyIds.length || binding.accountGroupIds.length || binding.providerIds.length || binding.models.length)
+  return Boolean(pluginHttpPathScope(props.metadata, binding.stage)
+    || binding.clientKeyIds.length || binding.accountGroupIds.length || binding.providerIds.length || binding.models.length)
 }
 
 const summary = computed(() => {
@@ -106,6 +107,7 @@ const summary = computed(() => {
 
 function scopeLabel(binding: PluginCapabilityBinding) {
   const scope = [
+    pluginHttpPathScope(props.metadata, binding.stage),
     binding.clientKeyIds.length && t('plugins.configuration.apiKeys', { count: binding.clientKeyIds.length }),
     binding.accountGroupIds.length && t('plugins.configuration.groups', { count: binding.accountGroupIds.length }),
     binding.providerIds.length && t('plugins.configuration.providers', { count: binding.providerIds.length }),
@@ -141,7 +143,7 @@ function scopeLabel(binding: PluginCapabilityBinding) {
               {{ group.label }}
             </dt>
             <dd class="m-0 grid min-w-0 gap-1 leading-relaxed">
-              <div v-for="scope in group.scopes" :key="scope.key" class="wrap-break-word">
+              <div v-for="scope in group.scopes" :key="scope.key" class="wrap-anywhere">
                 <span v-if="scope.stages">{{ scope.stages }} · </span>
                 <span>{{ scope.label }}</span>
               </div>

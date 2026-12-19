@@ -146,7 +146,7 @@ impl PluginRuntime {
                         .and_then(Weak::upgrade)
                         .filter(|instance| instance.session.is_ready())
                 };
-                let mut websocket_error_codes = BTreeSet::new();
+                let mut middleware = None;
                 let result = if let Some(instance) = reusable {
                     Ok(instance)
                 } else {
@@ -155,16 +155,15 @@ impl PluginRuntime {
                         snapshot.config_revision,
                         request_body_limit,
                         confirmation.is_some_and(|confirmed| confirmed.instance_id == instance.id),
-                        &mut websocket_error_codes,
+                        &mut middleware,
                     )
                     .await
                 };
-                (instance, identity, websocket_error_codes, result)
+                (instance, identity, middleware, result)
             },
         ))
         .buffered(super::runtime::MAXIMUM_PARALLEL_PREPARATIONS);
-        while let Some((instance, identity, websocket_error_codes, result)) = preparing.next().await
-        {
+        while let Some((instance, identity, middleware, result)) = preparing.next().await {
             match result {
                 Ok(candidate) => {
                     self.prepared_instances
@@ -215,7 +214,7 @@ impl PluginRuntime {
                     contributions.middleware_entries.extend(
                         crate::adapter::middleware::unavailable_entries(
                             &instance,
-                            &websocket_error_codes,
+                            middleware.as_ref(),
                         )?,
                     );
                     contributions.upstream_entries.extend(

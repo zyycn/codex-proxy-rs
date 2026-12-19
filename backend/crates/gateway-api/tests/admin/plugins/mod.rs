@@ -59,12 +59,13 @@ fn artifact_metadata_wire_preserves_identity_icons_and_contributions() {
             "middleware".into(),
             PluginContribution {
                 omit_body_at: Default::default(),
+                http_paths: ["/v1/compress/*".into()].into(),
                 websocket_error_codes: Default::default(),
                 id: "test.example.middleware".into(),
-                version: 1,
-                stages: vec!["attempt".into()],
-                input_formats: vec!["openai".into()],
-                output_formats: vec!["openai".into()],
+                version: 6,
+                stages: vec!["http".into()],
+                input_formats: vec!["http".into()],
+                output_formats: vec!["http".into()],
             },
         )]),
 
@@ -78,6 +79,10 @@ fn artifact_metadata_wire_preserves_identity_icons_and_contributions() {
     assert!(value["author"].is_null());
     assert_eq!(value["icon"]["light"], "assets/icon-light.png");
     assert_eq!(value["icon"]["dark"], "assets/icon-dark.webp");
+    assert_eq!(
+        value["contributes"]["middleware"]["httpPaths"],
+        serde_json::json!(["/v1/compress/*"])
+    );
     assert_eq!(
         value["contributes"]["middleware"]["id"],
         "test.example.middleware"

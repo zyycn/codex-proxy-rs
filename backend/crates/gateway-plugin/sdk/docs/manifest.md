@@ -97,20 +97,26 @@ capability 固定并由工具生成：
 `middleware` 必须从 `http`、`websocket`、`service`、`request`、`attempt`、`outbound` 中显式选择挂载；同一处理器可覆盖多个边界，协议格式等真实业务选择也不能省略。
 安装清单若携带不同的固定阶段会被拒绝，而不是在加载时静默改写
 
-在 `contributes.middleware` 中可以按阶段省略请求正文，也可以订阅指定的原生 Responses WebSocket 下行错误。例如，以下声明在 `request` 读取正文，在 `attempt` 只接收请求元数据，在 WebSocket 上只接收排队超时错误：
+`contributes.middleware` 可分别限定 HTTP 路径、模型请求正文和 WebSocket 错误。下面的插件只处理 `/v1/compress` 及其子路径上的 HTTP 请求，在 `request` 读取正文，在 `attempt` 只接收请求元数据，在 WebSocket 上只接收排队超时错误
 
 ```json
 {
   "version": 6,
-  "stages": ["request", "attempt", "websocket"],
-  "inputFormats": ["openai", "websocket"],
-  "outputFormats": ["openai", "websocket"],
+  "stages": ["http", "request", "attempt", "websocket"],
+  "inputFormats": ["http", "openai", "websocket"],
+  "outputFormats": ["http", "openai", "websocket"],
+  "httpPaths": ["/v1/compress", "/v1/compress/*"],
   "omitBodyAt": ["attempt"],
   "websocketErrorCodes": ["concurrency_queue_timeout"]
 }
 ```
 
-两个字段都可省略，空数组也沿用默认的完整投递。插件进程注册的声明须与清单一致。使用这些字段时，SDK、打包工具和 `engines.codex-proxy-rs` 指定的宿主均须支持对应清单字段。调用语义见[模型请求与 attempt](capabilities.md#模型请求与-attempt)和[下游 WebSocket 消息](capabilities.md#下游-websocket-消息)
+- `httpPaths` 仅用于 `http` 挂载。省略时接收全部 HTTP 请求，填写时数组不能为空。每项为完整路径或通配符表达式，最长 4096 字节，见 [HTTP 入口](capabilities.md#http-入口)
+- `omitBodyAt` 和 `websocketErrorCodes` 省略或填写空数组均沿用完整投递，见[模型请求与 attempt](capabilities.md#模型请求与-attempt)和[下游 WebSocket 消息](capabilities.md#下游-websocket-消息)
+
+插件进程注册的声明须与清单一致。使用这些字段时，SDK、打包工具和 `engines.codex-proxy-rs` 指定的宿主均须支持对应清单字段
+
+已安装且未声明路径的插件无需重新打包。升级 Rust SDK 后，若手动构造 `ContributionDeclaration`，可用 `http_paths: Default::default()` 保持原有行为，序列化时会省略该字段
 
 ## 完整信任
 

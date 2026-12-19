@@ -306,6 +306,10 @@ impl Manifest {
                 || declaration.omit_body_at.iter().any(|stage| {
                     !matches!(stage, Stage::Request | Stage::Attempt) || !stages.contains(stage)
                 })
+                || declaration
+                    .http_paths
+                    .iter()
+                    .any(|path| !stages.contains(&Stage::Http) || !valid_text(path))
                 || (!declaration.websocket_error_codes.is_empty()
                     && !stages.contains(&Stage::WebSocket))
                 || stages.len() != declaration.stages.len()
