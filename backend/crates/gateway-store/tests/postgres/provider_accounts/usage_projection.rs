@@ -18,8 +18,11 @@ async fn quota_windows_reconcile_moved_requests_and_pending_deletions_without_wa
     let start = chrono::DateTime::from_timestamp(Utc::now().timestamp().div_euclid(3600) * 3600, 0)
         .unwrap()
         - TimeDelta::hours(2);
-    for (id, offset, tokens, cost) in [("usage_stays", 5, 11, "0"), ("usage_moves", 40, 23, "2.5")]
-    {
+    for (id, offset, tokens, cost) in [
+        ("usage_stays", 5, 11, "0"),
+        ("usage_cancelled", 20, 0, "0"),
+        ("usage_moves", 40, 23, "2.5"),
+    ] {
         seed_model_request(
             &database.pool,
             ModelRequestSeed {
@@ -36,6 +39,8 @@ async fn quota_windows_reconcile_moved_requests_and_pending_deletions_without_wa
         .unwrap();
     }
     sqlx::query("update model_requests set cached_input_tokens=null,reasoning_output_tokens=null where id in ('usage_stays','usage_moves')")
+        .execute(&database.pool).await.unwrap();
+    sqlx::query("update model_requests set outcome='cancelled',client_status_code=408 where id='usage_cancelled'")
         .execute(&database.pool).await.unwrap();
     drain_analytics(&database.pool).await;
     let windows = [
@@ -62,6 +67,8 @@ async fn quota_windows_reconcile_moved_requests_and_pending_deletions_without_wa
     let before = store.load_account_usage_by_windows(&windows).await.unwrap();
     let initial = before.iter().find(|usage| usage.key == "old").unwrap();
     assert_eq!(initial.usage.total_tokens, Some(34));
+    assert_eq!(initial.usage.models[0].health.cancelled_requests, 1);
+    assert_eq!(initial.usage.models[0].health.caller_error_requests, 0);
     assert_eq!(initial.usage.cached_input_tokens, None);
     assert_eq!(initial.usage.costs[0].amount.as_str(), "2.5");
     let ranked = store
@@ -143,7 +150,8 @@ async fn quota_windows_reconcile_moved_requests_and_pending_deletions_without_wa
         truth.2.parse::<gateway_store::DecimalAmount>().unwrap(),
         new.usage.costs[0].amount
     );
-    sqlx::query("delete from model_requests where id='usage_stays'")
+    // 撤销已汇总的取消请求时，408 不能从为零的调用方错误数中再扣一次
+    sqlx::query("delete from model_requests where id in ('usage_stays','usage_cancelled')")
         .execute(&database.pool)
         .await
         .unwrap();
@@ -173,11 +181,11 @@ async fn model_success_rates_preserve_usage_across_source_summary_and_pending_re
         ("health_retry", "mixed", "succeeded", 200),
         ("health_failed", "mixed", "failed", 502),
         ("health_incomplete", "mixed", "incomplete", 200),
-        ("health_cancelled", "mixed", "cancelled", 200),
+        ("health_cancelled", "mixed", "cancelled", 408),
         ("health_caller", "mixed", "failed", 400),
         ("health_recovered", "mixed", "failed", 502),
         ("health_only_failed", "failed-only", "failed", 502),
-        ("health_only_cancelled", "no-sample", "cancelled", 200),
+        ("health_only_cancelled", "no-sample", "cancelled", 499),
         ("health_only_caller", "no-sample", "failed", 400),
     ]
     .into_iter()
@@ -237,6 +245,8 @@ async fn model_success_rates_preserve_usage_across_source_summary_and_pending_re
         assert_eq!(mixed.health.success_rate(), Some(50.0));
         assert_eq!(mixed.health.success_requests, 2);
         assert_eq!(mixed.health.failed_requests, 1);
+        assert_eq!(mixed.health.cancelled_requests, 1);
+        assert_eq!(mixed.health.caller_error_requests, 1);
         assert_eq!(mixed.health.incomplete_requests, 1);
         let failed = usage
             .models
@@ -254,6 +264,20 @@ async fn model_success_rates_preserve_usage_across_source_summary_and_pending_re
         assert_eq!(excluded.health.success_rate(), None);
     }
     drain_analytics(&database.pool).await;
+    assert_eq!(
+        store.load_account_usage_by_windows(&windows).await.unwrap(),
+        source
+    );
+    // 旧版汇总可能把取消时的 4xx 也记成调用方错误，窗口读取仍应与源记录一致
+    sqlx::raw_sql(
+        "update request_analytics_1h set counts=jsonb_set(counts,'{caller_error_count}','1')
+         where collection='account_model' and outcome='cancelled';
+         update request_analytics_15m set counts=jsonb_set(counts,'{caller_error_count}','1')
+         where collection='account_model' and outcome='cancelled'",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
     assert_eq!(
         store.load_account_usage_by_windows(&windows).await.unwrap(),
         source

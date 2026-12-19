@@ -112,7 +112,7 @@ impl AnalyticsSnapshot<'_> {
                 continue;
             }
             let mut query = QueryBuilder::<Postgres>::new(format!(
-                "with selected as materialized (select dimensions[1] as account_id,{model} as model,counts,costs,last_used_at from {table} a where collection='{collection}' and schema_version="
+                "with selected as materialized (select dimensions[1] as account_id,{model} as model,outcome,counts,costs,last_used_at from {table} a where collection='{collection}' and schema_version="
             ));
             query
                 .push_bind(SCHEMA_VERSION)
@@ -123,13 +123,17 @@ impl AnalyticsSnapshot<'_> {
                 .push("::text[])");
             push_summary_buckets(&mut query, &buckets, seconds);
             let counters = usage_counter_names(by_model);
+            let totals = counters
+                .iter()
+                .map(|name| format!("'{name}',{}", aggregate::summary_counter_sql(name, true)))
+                .collect::<Vec<_>>()
+                .join(",");
             // 每行一次展开指标，避免对可能位于 TOAST 的同一 JSON 反复解码
             query.push(format!(
-                "), totals as (select account_id,model,jsonb_build_object({}) as counts,max(last_used_at) as last_used_at from selected cross join lateral jsonb_to_record(counts) as metric({}) group by account_id,model),
+                "), totals as (select account_id,model,jsonb_build_object({totals}) as counts,max(last_used_at) as last_used_at from selected cross join lateral jsonb_to_record(counts) as metric({}) group by account_id,model),
                 currencies as (select account_id,model,c.key,sum(c.value::numeric)::text as amount from selected cross join lateral jsonb_each_text(costs) c where c.key not in ('standard_usd','no_cache_usd') group by account_id,model,c.key),
                 costs as (select account_id,model,jsonb_object_agg(key,amount) as costs from currencies group by account_id,model)
                 select totals.*,coalesce(costs.costs,'{{}}'::jsonb) as costs,'{{}}'::jsonb as distributions from totals left join costs using(account_id,model)",
-                counters.iter().map(|name| format!("'{name}',coalesce(sum(metric.{name}),0)")).collect::<Vec<_>>().join(","),
                 counters.iter().map(|name| format!("{name} numeric")).collect::<Vec<_>>().join(",")
             ));
             let rows = query
@@ -522,10 +526,10 @@ fn usage_fact_aggregate_sql(table: &str, by_model: bool) -> String {
     ];
     if by_model {
         counters.push("'request_count',count(*)".to_owned());
-        counters.push(
-            "'caller_error_count',count(*) filter(where client_status_code between 400 and 499)"
-                .to_owned(),
-        );
+        counters.push(format!(
+            "'caller_error_count',{}",
+            aggregate::CALLER_ERROR_COUNT_SQL
+        ));
         for (outcome, name) in [
             ("succeeded", "success"),
             ("failed", "failure"),
