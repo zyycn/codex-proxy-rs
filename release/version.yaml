@@ -2,6 +2,6 @@ version: 3.68.0-rc.1
 published:
   '3':
     stable: 3.67.0
-    rc: 3.67.0
-    beta: 3.67.0
-    alpha: 3.67.0
+    rc: 3.68.0-rc.1
+    beta: 3.68.0-rc.1
+    alpha: 3.68.0-rc.1
