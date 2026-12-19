@@ -462,7 +462,7 @@ async fn deployment_proxy_routes_managed_http_and_account_probes() {
         (&selected, 203, "192.0.2.3"),
     ] {
         Mock::given(any())
-            .respond_with(ResponseTemplate::new(code).set_body_json(serde_json::json!({"ip": ip})))
+            .respond_with(ResponseTemplate::new(code).set_body_string(ip))
             .mount(server)
             .await;
     }
