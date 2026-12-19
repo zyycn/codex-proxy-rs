@@ -1314,8 +1314,8 @@ CPR 默认路径为 `/v1/cpr/link`，使用同一数据面入口认证，不接�
 
    `initialize` 和 `tools/list` 各自需要一个当前 Client Key 可用的 OpenAI OAuth 账号。
    网关从本次上游握手读取 `serverInfo` 和协议版本，从工具列表中仅返回上游提供的
-   `video_understanding.get_metadata` 和 `video_understanding.video_view`，保留其参数定义。
-   工具发现不会绑定文件。实际调用始终使用文件所属账号。
+   `video_understanding.get_metadata` 和 `video_understanding.video_view`，保留每个工具的参数定义和上游提供的 `_meta`。
+   网关合并上游分页，不返回分页游标或页面级 `_meta`。工具发现不绑定文件，实际调用始终使用文件所属账号。
 
    网关以 `2025-06-18` 发起上游握手，接受 SDK 已知且仍使用 `initialize` 的协议版本。
    同一上游会话内的后续请求使用协商版本，网关按下游请求 ID 返回 JSON 结果或错误。

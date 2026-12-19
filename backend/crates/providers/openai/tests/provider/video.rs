@@ -504,7 +504,7 @@ async fn video_creation_observes_session_binding_and_scopes_thread_identity() {
 }
 
 #[tokio::test]
-async fn video_discovery_is_scoped_to_the_lease_and_keeps_upstream_schemas() {
+async fn video_discovery_is_scoped_to_the_lease_and_keeps_tool_definitions() {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, FIRST).await;
     let upstream = MockServer::start().await;
@@ -515,8 +515,16 @@ async fn video_discovery_is_scoped_to_the_lease_and_keeps_upstream_schemas() {
             "extension":{"$ref":"#/$defs/Bounds"}},
         "$defs":{"Bounds":{"type":"integer","minimum":1}},"required":["source_ref"]
     });
-    let metadata =
-        json!({"name":"video_understanding.get_metadata","inputSchema":{"type":"object"}});
+    let metadata = json!({
+        "name":"video_understanding.get_metadata",
+        "inputSchema":{"type":"object","properties":{"path":{"type":"object"}},"required":["path"]},
+        "_meta":{"connector_id":"connector_openai_video_tool","openai/fileParams":["path"]}
+    });
+    let view = json!({
+        "name":"video_understanding.video_view",
+        "inputSchema":schema,
+        "_meta":{"connector_id":"connector_openai_video_tool","extension":{"sample":true}}
+    });
     Mock::given(method("POST"))
         .and(path("/ps/mcp"))
         .and(body_partial_json(json!({"method":"initialize","id":0})))
@@ -545,11 +553,7 @@ async fn video_discovery_is_scoped_to_the_lease_and_keeps_upstream_schemas() {
             json!({"tools":[metadata,{"name":"other.tool","inputSchema":{"type":"object"}}],
             "nextCursor":"private-page","_meta":{"private":true}}),
         ),
-        (
-            2,
-            json!({"tools":[metadata,{"name":"video_understanding.video_view",
-            "inputSchema":schema,"_meta":{"private":true}}]}),
-        ),
+        (2, json!({"tools":[metadata,view]})),
     ] {
         Mock::given(method("POST"))
             .and(path("/ps/mcp"))
@@ -586,8 +590,7 @@ async fn video_discovery_is_scoped_to_the_lease_and_keeps_upstream_schemas() {
     .unwrap();
     assert_eq!(
         list,
-        json!({"jsonrpc":"2.0","id":u64::MAX,"result":{"tools":[metadata,
-        {"name":"video_understanding.video_view","inputSchema":schema}]}})
+        json!({"jsonrpc":"2.0","id":u64::MAX,"result":{"tools":[metadata,view]}})
     );
     let calls = upstream.received_requests().await.unwrap();
     for req in &calls {

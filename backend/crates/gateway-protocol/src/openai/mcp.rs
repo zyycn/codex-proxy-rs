@@ -158,7 +158,7 @@ pub fn list_tools(id: i64, cursor: Option<String>) -> impl Serialize {
     JsonRpcRequest::new(RequestId::Number(id), request)
 }
 
-/// 分页游标和连接器元数据仅在当前账号的会话内使用
+/// 跨页收集视频工具，保留工具定义，分页游标仅在当前上游会话内使用
 #[derive(Default)]
 pub struct VideoTools {
     tools: Vec<Tool>,
@@ -167,11 +167,10 @@ pub struct VideoTools {
 impl VideoTools {
     pub fn read_page(&mut self, body: &[u8]) -> serde_json::Result<Option<String>> {
         let response: JsonRpcResponse<ListToolsResult> = serde_json::from_slice(body)?;
-        for mut tool in response.result.tools {
+        for tool in response.result.tools {
             if VIDEO_TOOLS.contains(&tool.name.as_ref())
                 && !self.tools.iter().any(|known| known.name == tool.name)
             {
-                tool.meta = None;
                 self.tools.push(tool);
             }
         }
