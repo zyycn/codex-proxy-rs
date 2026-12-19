@@ -276,7 +276,6 @@ pub(super) fn subtract(
             .zero
             .checked_sub(removed.zero)
             .ok_or_else(|| invalid("analytics zero count underflow"))?;
-        distribution.sum -= removed.sum;
         for (bin, value) in &removed.bins {
             let count = distribution
                 .bins
@@ -299,7 +298,6 @@ pub(super) fn subtract(
                 && replacement
                     .and_then(|value| value.maximum)
                     .is_none_or(|value| Some(value) < distribution.maximum);
-            rebuild |= !distribution.sum.is_finite() || distribution.sum < 0.0;
         }
     }
     for (currency, amount) in &previous.costs {
@@ -391,7 +389,7 @@ async fn repair_groups(
                     mr.image_input_tokens,mr.image_output_tokens,mr.total_tokens,
                     mr.cost_source,mr.cost_currency,mr.cost_amount,mr.standard_cost_amount,mr.no_cache_cost_amount,
                     mr.first_token_ms,mr.latency_ms,mr.admission_decision_ms,mr.account_selection_wait_ms,
-                    mr.upstream_response_ms,mr.capacity_used_slots,mr.capacity_total_slots,coalesce((",
+                    mr.upstream_response_ms,coalesce((",
             );
             query.push(completed_usage_fact_predicate("mr"))
                 .push("),false) as is_completed_usage from jsonb_to_recordset(")

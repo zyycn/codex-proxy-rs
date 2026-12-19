@@ -139,6 +139,10 @@ async fn usage_summary_preserves_counts_latency_samples_and_costs_across_read_pa
         (full, exact_filter.clone(), false),
     ] {
         let summary = repo.usage_summary(range, filter.clone()).await.unwrap();
+        let diagnostics = repo
+            .usage_diagnostics(range, filter.clone(), DiagnosticDimension::Provider, 100)
+            .await
+            .unwrap();
         let overview = repo
             .usage_insights_observation(
                 range,
@@ -165,6 +169,9 @@ async fn usage_summary_preserves_counts_latency_samples_and_costs_across_read_pa
             ),
             (404, 3)
         );
+        // 404 / 3 的余数不能使同一批请求在热点诊断里多出一毫秒
+        assert_eq!(diagnostics.items.len(), 1);
+        assert_eq!(diagnostics.items[0].average_latency_ms, Some(134));
         assert_eq!(summary.requests.total_tokens, 480);
         assert_eq!(summary.attempts.attempt_count, 5);
         assert_eq!(summary.attempts.cost_coverage.provider_reported_count, 3);
@@ -220,6 +227,19 @@ async fn usage_summary_preserves_counts_latency_samples_and_costs_across_read_pa
         assert_eq!(summary.requests.request_count, request_count);
         assert_eq!(summary.requests.latency_count, latency_count);
         assert_eq!(summary.requests.latency_sum_ms, 0);
+        let diagnostics = repo
+            .usage_diagnostics(
+                range,
+                exact_filter.clone(),
+                DiagnosticDimension::Provider,
+                100,
+            )
+            .await
+            .unwrap();
+        assert_eq!(diagnostics.items.len() as u64, request_count);
+        if let Some(item) = diagnostics.items.first() {
+            assert_eq!(item.average_latency_ms, (latency_count == 1).then_some(0));
+        }
     }
 
     // 单独验证事实费用聚合：空实际金额不造零币种，空币种仍保留情景费用
@@ -1825,6 +1845,33 @@ async fn insights_concurrency_counts_logical_request_overlap_once_per_bucket() {
     drain_analytics(&database.pool).await;
     let repo = observability_repository(&database.pool);
     use gateway_admin::model::observability::Granularity::{FifteenMinutes, Hour};
+
+    // 只补录调度槽位时，明细应更新，两种粒度的统计桶均不应重写
+    let versions = || {
+        sqlx::query_scalar::<_, String>(
+            "select xmin::text from request_analytics_15m
+             union select xmin::text from request_analytics_1h order by 1",
+        )
+        .fetch_all(&database.pool)
+    };
+    let before = versions().await.unwrap();
+    assert!(!before.is_empty());
+    sqlx::query(
+        r#"update model_requests set request_observation_json=jsonb_set(
+              request_observation_json,'{scheduling}','{"capacityUsedSlots":79,"capacityTotalSlots":96}')
+           where id='concurrency_serial_a'"#,
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    drain_analytics(&database.pool).await;
+    let detail = repo
+        .usage_record_detail("concurrency_serial_a")
+        .await
+        .unwrap();
+    assert_eq!(detail.request.capacity_used_slots, Some(79));
+    assert_eq!(detail.request.capacity_total_slots, Some(96));
+    assert_eq!(versions().await.unwrap(), before);
 
     for (provider, from, to, granularity, expected) in [
         (

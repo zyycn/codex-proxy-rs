@@ -645,15 +645,15 @@ impl<'a> AnalyticsSnapshot<'a> {
                 failure_count: metrics.failure_count,
                 attempt_count: state.count("attempt_count"),
                 total_tokens: metrics.total_tokens,
-                average_latency_ms: (metrics.latency_count > 0).then(|| {
-                    (metrics.latency_sum_ms as f64 / metrics.latency_count as f64).round() as u64
-                }),
-                latency_p95_ms: state
-                    .percentile("latency_ms", 0.95)
-                    .map(|value| value.round() as u64),
-                first_token_p95_ms: state
-                    .percentile("first_token_ms", 0.95)
-                    .map(|value| value.round() as u64),
+                average_latency_ms: metrics.latency_sum_ms.checked_div(metrics.latency_count),
+                latency_p95_ms: metrics
+                    .latency_percentiles
+                    .p95_ms
+                    .map(|value| value.as_f64().round() as u64),
+                first_token_p95_ms: metrics
+                    .first_token_latency_percentiles
+                    .p95_ms
+                    .map(|value| value.as_f64().round() as u64),
                 cancelled_count: metrics.cancelled_count,
                 incomplete_count: metrics.incomplete_count,
                 caller_error_count: metrics.caller_error_count,

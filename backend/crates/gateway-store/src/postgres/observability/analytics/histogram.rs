@@ -11,7 +11,6 @@ pub(super) const HISTOGRAM_VERSION: i32 = 1;
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(super) struct Histogram {
     pub count: u64,
-    pub sum: f64,
     pub minimum: Option<f64>,
     pub maximum: Option<f64>,
     pub(super) zero: u64,
@@ -27,7 +26,6 @@ impl Histogram {
             .count
             .checked_add(1)
             .ok_or_else(|| invalid("histogram count overflow"))?;
-        self.sum += value;
         self.minimum = Some(self.minimum.map_or(value, |old| old.min(value)));
         self.maximum = Some(self.maximum.map_or(value, |old| old.max(value)));
         if value == 0.0 {
@@ -48,10 +46,6 @@ impl Histogram {
             .zero
             .checked_add(other.zero)
             .ok_or_else(|| invalid("histogram count overflow"))?;
-        self.sum += other.sum;
-        if !self.sum.is_finite() {
-            return Err(invalid("histogram sum overflow"));
-        }
         if let Some(value) = other.minimum {
             self.minimum = Some(self.minimum.map_or(value, |old| old.min(value)));
         }

@@ -16,13 +16,11 @@ async fn observability_services_should_calculate_usage_insights_and_diagnostic_s
         output_tokens: 200,
         total_tokens: 1_000,
         latency_count: 5,
-        admission_decision_count: 10,
         admission_decision_percentiles: LatencyPercentiles {
             p50_ms: Some(PercentileMilliseconds::new(2.0).expect("admission P50")),
             p95_ms: Some(PercentileMilliseconds::new(5.0).expect("admission P95")),
             p99_ms: Some(PercentileMilliseconds::new(8.0).expect("admission P99")),
         },
-        account_selection_wait_count: 8,
         account_selection_wait_percentiles: LatencyPercentiles {
             p50_ms: Some(PercentileMilliseconds::new(10.0).expect("selection P50")),
             p95_ms: Some(PercentileMilliseconds::new(40.0).expect("selection P95")),
@@ -31,9 +29,6 @@ async fn observability_services_should_calculate_usage_insights_and_diagnostic_s
         output_throughput_p10: Some(40),
         output_throughput_p50: Some(50),
         output_throughput_p90: Some(60),
-        capacity_sample_count: 8,
-        capacity_utilization_avg_basis_points: Some(6_500),
-        capacity_utilization_p95_basis_points: Some(8_000),
         ..RequestMetrics::default()
     };
     store.replace_overview(UsageOverview {

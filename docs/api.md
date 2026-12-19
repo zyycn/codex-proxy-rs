@@ -3554,7 +3554,8 @@ Dashboard 的当前账号摘要包含 `upstream`，结构与账号列表一致�
 
 管理端用量查询的单次时间跨度最多 366 天，不限制历史起点
 
-用量汇总的 `averageLatencyMsValue` 为平均延迟毫秒数，无样本时为 `null`。`averageLatencyMs` 提供格式化文本
+Dashboard、用量汇总与热点诊断的平均延迟只计入有延迟记录的样本，包含零毫秒。结果舍去不足一毫秒的部分，无样本时数值为 `null`。
+用量汇总的 `averageLatencyMsValue` 返回该数值，`averageLatencyMs` 提供格式化文本
 
 ### Dashboard 趋势指标
 
