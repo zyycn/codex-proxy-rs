@@ -6,18 +6,6 @@ const PROVIDER_SET: &str = "coalesce(array_agg(distinct provider_kind) filter(wh
 
 /// 输入 matching 提供分组键、指标输入列及 is_completed_usage
 /// 精确分位数在整个结果组内计算，不把局部分位数合并成新的分位数
-pub(super) fn push_fact_aggregation(query: &mut QueryBuilder<Postgres>) {
-    push_fact_aggregation_selected(
-        query,
-        false,
-        true,
-        DistributionRead::Full,
-        None,
-        None,
-        false,
-    );
-}
-
 pub(super) fn push_fact_aggregation_selected(
     query: &mut QueryBuilder<Postgres>,
     exact_percentiles: bool,
@@ -113,7 +101,7 @@ pub(super) fn push_fact_aggregation_selected(
     }
 }
 
-fn push_fact_statistics_by_currency(
+pub(super) fn push_fact_statistics_by_currency(
     query: &mut QueryBuilder<Postgres>,
     counter_names: Option<&[&str]>,
     distribution_names: Option<&[&str]>,

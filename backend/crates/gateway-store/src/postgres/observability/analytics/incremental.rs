@@ -213,7 +213,7 @@ async fn apply_changes(
         } else {
             // 预测状态只有可加计数和美元总额，零金额无需修复币种存在性
             if needs_rebuild && key.1 != forecast::COLLECTION {
-                rebuild.push(key);
+                rebuild.push((key, state));
                 continue;
             }
             buckets
@@ -222,7 +222,8 @@ async fn apply_changes(
                 .insert((key.1, key.2, key.3), state);
         }
     }
-    for (key, state) in rebuild_groups(tx, hourly, progress, rebuild).await? {
+    repair_groups(tx, hourly, progress, &mut rebuild).await?;
+    for (key, state) in rebuild {
         buckets
             .entry(key.0)
             .or_default()
@@ -327,28 +328,30 @@ pub(super) fn subtract(
     Ok(rebuild)
 }
 
-async fn rebuild_groups(
+async fn repair_groups(
     tx: &mut sqlx::Transaction<'_, Postgres>,
     hourly: bool,
     progress: &BTreeMap<DateTime<Utc>, Progress>,
-    keys: Vec<GroupKey>,
-) -> StoreResult<BTreeMap<GroupKey, MetricState>> {
+    groups: &mut [(GroupKey, MetricState)],
+) -> StoreResult<()> {
     // 同一统计桶的分组共享时间范围，按桶查询才能让事实表范围扫描命中 started_at 索引
-    let mut by_bucket = BTreeMap::<(&str, DateTime<Utc>), Vec<&GroupKey>>::new();
-    for key in &keys {
-        by_bucket.entry((&key.1, key.0)).or_default().push(key);
+    let mut by_bucket = BTreeMap::<(&str, DateTime<Utc>), Vec<_>>::new();
+    for (key, state) in groups {
+        by_bucket
+            .entry((&key.1, key.0))
+            .or_default()
+            .push((&*key, state));
     }
-    let mut rebuilt = BTreeMap::new();
-    for ((collection, bucket_start), keys) in by_bucket {
+    for ((collection, bucket_start), mut groups) in by_bucket {
         let columns = worker::COLLECTION_COLUMNS
             .iter()
             .find_map(|(name, columns)| (*name == collection).then_some(*columns))
             .ok_or_else(|| invalid("unknown incremental analytics collection"))?;
         let bucket_end = bucket_start + TimeDelta::seconds(if hourly { 3600 } else { 900 });
         // 同类分组共用维度匹配和聚合 SQL，各组仍独立遵守已发布的构建前缀
-        for keys in keys.chunks(1_000) {
-            let mut input = Vec::with_capacity(keys.len());
-            for (index, key) in keys.iter().enumerate() {
+        for chunk in groups.chunks_mut(1_000) {
+            let mut input = Vec::with_capacity(chunk.len());
+            for (index, (key, _)) in chunk.iter().enumerate() {
                 let mut end = key.0 + TimeDelta::seconds(if hourly { 3600 } else { 900 });
                 let mut cursor = None;
                 if hourly {
@@ -376,10 +379,9 @@ async fn rebuild_groups(
                     "outcome": key.3,
                     "name": index.to_string(),
                 }));
-                rebuilt.insert((*key).clone(), MetricState::default());
             }
             // 等值桶键避免范围连接反复比较其他时间桶，范围和游标仍限定已发布前缀
-            // 计数、费用和直方图复用匹配结果，只物化这些聚合需要的列
+            // 直方图桶已随旧贡献撤销和新贡献合并完成更新，修复极值时无需重新对样本取对数
             let mut query = QueryBuilder::<Postgres>::new(
                 "with matching as materialized (select k.bucket_start as output_bucket,k.name,
                     mr.started_at,mr.outcome,mr.client_status_code,mr.upstream_status_code,mr.attempt_count,
@@ -412,21 +414,34 @@ async fn rebuild_groups(
                 ));
             }
             query.push(")");
-            aggregate::push_fact_aggregation(&mut query);
+            aggregate::push_fact_statistics_by_currency(&mut query, None, None);
             let rows = query.build().fetch_all(&mut **tx).await.map_err(|error| {
                 postgres_unavailable("rebuild changed analytics extrema", error)
             })?;
+            if rows.len() != chunk.len() {
+                return Err(invalid("missing analytics repair group"));
+            }
             for row in rows {
                 let name: String = get(&row, "name")?;
                 let index = name
                     .parse::<usize>()
                     .map_err(|_| invalid("invalid analytics rebuild group"))?;
-                let key = keys
-                    .get(index)
+                let (_, state) = chunk
+                    .get_mut(index)
                     .ok_or_else(|| invalid("unknown analytics rebuild group"))?;
-                rebuilt.insert((*key).clone(), MetricState::decode(&row)?);
+                let mut repaired = MetricState::decode(&row)?;
+                repaired.distributions.retain(|_, sample| sample.count > 0);
+                for (name, sample) in &mut repaired.distributions {
+                    let updated = state
+                        .distributions
+                        .get_mut(name)
+                        .filter(|h| h.count == sample.count && h.zero == sample.zero)
+                        .ok_or_else(|| invalid("inconsistent analytics histogram samples"))?;
+                    sample.bins = std::mem::take(&mut updated.bins);
+                }
+                **state = repaired;
             }
         }
     }
-    Ok(rebuilt)
+    Ok(())
 }
