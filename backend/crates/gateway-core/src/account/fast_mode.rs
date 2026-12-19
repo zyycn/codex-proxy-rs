@@ -2,6 +2,56 @@
 
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FastModePolicy {
+    #[default]
+    Add,
+    Override,
+}
+
+impl FastModePolicy {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Add => "add",
+            Self::Override => "override",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "add" => Some(Self::Add),
+            "override" => Some(Self::Override),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct GroupFastPolicy {
+    pub mode: FastMode,
+    pub policy: FastModePolicy,
+}
+
+impl GroupFastPolicy {
+    #[must_use]
+    pub fn merge(self, other: Self) -> Self {
+        if self.mode == other.mode {
+            return Self {
+                policy: self.policy.max(other.policy),
+                ..self
+            };
+        }
+        if self.mode.merge(other.mode) == self.mode {
+            self
+        } else {
+            other
+        }
+    }
+}
+
 /// 分组冻结的 Fast 策略；默认保留客户端选择
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

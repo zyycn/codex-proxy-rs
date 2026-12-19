@@ -2913,13 +2913,15 @@ fn fast_mode_merges_only_enabled_bound_groups_of_the_selected_account() {
                             "Restricted".to_owned(),
                             group_enabled,
                         )
-                        .with_fast_mode(mode),
+                        .with_fast_mode(mode)
+                        .with_fast_mode_policy(gateway_core::account::FastModePolicy::Add),
                         SnapshotAccountGroupFacts::new(
                             open_group_id.clone(),
                             "Open".to_owned(),
                             true,
                         )
-                        .with_fast_mode(other_mode),
+                        .with_fast_mode(other_mode)
+                        .with_fast_mode_policy(gateway_core::account::FastModePolicy::Override),
                     ],
                     [&account_id, &first_account, &second_account]
                         .into_iter()
@@ -2976,6 +2978,20 @@ fn fast_mode_merges_only_enabled_bound_groups_of_the_selected_account() {
                     ),
                     (&second_account, other_mode),
                 ] {
+                    use gateway_core::account::FastModePolicy;
+                    let policy = plan
+                        .account_scope()
+                        .fast_policy_for_account(account, "public-model");
+                    let expected_policy = if bound
+                        && effective != FastMode::Default
+                        && account != &first_account
+                        && effective == other_mode
+                    {
+                        FastModePolicy::Override
+                    } else {
+                        FastModePolicy::Add
+                    };
+                    assert_eq!(policy.policy, expected_policy);
                     assert_eq!(
                         plan.account_scope()
                             .fast_mode_for_account(account, "public-model"),

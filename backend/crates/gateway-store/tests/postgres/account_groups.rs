@@ -67,6 +67,7 @@ async fn groups_aggregate_cross_provider_members_and_key_bindings_without_multip
                 allow_subagents: true,
                 model_access: Default::default(),
                 fast_mode: FastMode::Default,
+                fast_mode_policy: Default::default(),
                 id: mixed_group.clone(),
                 name: "Mixed Production".to_owned(),
                 description: Some("cross-provider".to_owned()),
@@ -83,6 +84,7 @@ async fn groups_aggregate_cross_provider_members_and_key_bindings_without_multip
                 allow_subagents: true,
                 model_access: Default::default(),
                 fast_mode: FastMode::Default,
+                fast_mode_policy: Default::default(),
                 id: empty_group.clone(),
                 name: "Empty Pool".to_owned(),
                 description: None,
@@ -390,6 +392,7 @@ async fn group_costs_should_include_statusless_websocket_but_reject_statusless_h
                 allow_subagents: true,
                 model_access: Default::default(),
                 fast_mode: FastMode::Default,
+                fast_mode_policy: Default::default(),
                 id: group_id(EMPTY_GROUP),
                 name: "Statusless Costs".to_owned(),
                 description: None,
@@ -598,6 +601,7 @@ async fn group_costs_follow_current_members_and_pending_source_replacements() {
                     allow_subagents: true,
                     model_access: Default::default(),
                     fast_mode: FastMode::Default,
+                    fast_mode_policy: Default::default(),
                     id: group_id(id),
                     name: id.to_owned(),
                     description: None,
@@ -722,6 +726,7 @@ async fn group_policies_preserve_omitted_values_and_publish_snapshot_facts() {
                 description: None,
                 color: group_color("#2563EBFF"),
                 fast_mode: FastMode::Disabled,
+                fast_mode_policy: Default::default(),
             },
             &context("create-policy"),
         )
@@ -753,6 +758,13 @@ async fn group_policies_preserve_omitted_values_and_publish_snapshot_facts() {
                     description: None,
                     color: group_color("#2563EBFF"),
                     fast_mode,
+                    fast_mode_policy: fast_mode.map(|mode| {
+                        if mode == FastMode::Disabled {
+                            gateway_core::account::FastModePolicy::Add
+                        } else {
+                            gateway_core::account::FastModePolicy::Override
+                        }
+                    }),
                 },
                 &context("update-policy"),
             )
@@ -760,6 +772,14 @@ async fn group_policies_preserve_omitted_values_and_publish_snapshot_facts() {
             .unwrap();
         let record = mutation.record.unwrap();
         assert_eq!(record.fast_mode, expected_mode);
+        assert_eq!(
+            record.fast_mode_policy,
+            if expected_mode == FastMode::Disabled {
+                gateway_core::account::FastModePolicy::Add
+            } else {
+                gateway_core::account::FastModePolicy::Override
+            }
+        );
         assert_eq!(record.allow_image_generation, expected_allowed);
         assert_eq!(record.allow_subagents, expected_allowed);
         let expected_models = if expected_allowed {
@@ -782,6 +802,7 @@ async fn group_policies_preserve_omitted_values_and_publish_snapshot_facts() {
             .find(|group| group.id == id)
             .unwrap();
         assert_eq!(group.fast_mode, expected_mode);
+        assert_eq!(group.fast_mode_policy, record.fast_mode_policy);
         assert_eq!(group.allow_image_generation, expected_allowed);
         assert_eq!(group.allow_subagents, expected_allowed);
         assert_eq!(group.model_access, expected_models);
@@ -847,6 +868,7 @@ async fn committed_group_mutations_succeed_when_the_usage_query_budget_is_exhaus
                 description: None,
                 color: AccountGroupColor::parse("#2563EBFF").unwrap(),
                 fast_mode: FastMode::Default,
+                fast_mode_policy: Default::default(),
                 allow_image_generation: true,
                 allow_subagents: true,
                 model_access: Default::default(),
@@ -864,6 +886,7 @@ async fn committed_group_mutations_succeed_when_the_usage_query_budget_is_exhaus
                 description: None,
                 color: AccountGroupColor::parse("#2563EBFF").unwrap(),
                 fast_mode: None,
+                fast_mode_policy: Default::default(),
                 allow_image_generation: None,
                 allow_subagents: None,
                 model_access: None,
