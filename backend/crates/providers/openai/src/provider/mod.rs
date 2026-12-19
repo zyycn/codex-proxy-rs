@@ -971,7 +971,7 @@ impl Provider for CodexProvider {
                     == Some(CodexGuardianRole::Housekeeper))
             && let Some(tier) = fast_policy_tier(
                 context.fast_mode_for_account(lease.account_id(), upstream_model.as_str()),
-                payload.body().get("service_tier").and_then(Value::as_str),
+                payload.body().get("service_tier"),
                 |tier| lease.advertises_tier(upstream_model, tier),
             )
         {

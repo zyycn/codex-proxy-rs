@@ -8782,6 +8782,30 @@ async fn responses_should_observe_and_bill_the_outbound_service_tier_on_both_tra
             (
                 FastMode::Ultrafast,
                 Some("priority"),
+                None,
+                Some("default"),
+                Some("priority"),
+                Some(6_875_000),
+            ),
+            (
+                FastMode::Ultrafast,
+                Some("priority"),
+                Some(json!("default")),
+                None,
+                Some("default"),
+                Some(3_437_500),
+            ),
+            (
+                FastMode::Ultrafast,
+                Some("priority"),
+                Some(Value::Null),
+                None,
+                None,
+                Some(3_437_500),
+            ),
+            (
+                FastMode::Ultrafast,
+                Some("priority"),
                 Some(json!("priority")),
                 None,
                 Some("priority"),
@@ -9095,9 +9119,13 @@ async fn responses_should_observe_and_bill_the_outbound_service_tier_on_both_tra
                     .map(|value| value.to_str().unwrap()),
                 expected_hint.as_deref()
             );
+            // 显式 null 与缺失都不产生观测档位，但透传时正文应保留 null
+            let expected_field = expected_tier.map(|tier| json!(tier));
             assert_eq!(
                 outbound.get("service_tier"),
-                expected_tier.map(|tier| json!(tier)).as_ref()
+                expected_field
+                    .as_ref()
+                    .or(requested.as_ref().filter(|tier| tier.is_null()))
             );
             assert_eq!(operation, original);
             for (field, value) in body["client_metadata"]
@@ -13717,11 +13745,11 @@ async fn fast_policy_changes_preserve_the_websocket_continuation_and_meter_each_
         ]),
     )
     .unwrap();
-    for (index, (fast_mode, tier, cost)) in [
-        (FastMode::Default, "default", 2_525_000),
-        (FastMode::Enabled, "priority", 5_050_000),
-        (FastMode::Ultrafast, "ultrafast", 15_150_000),
-        (FastMode::Disabled, "default", 2_525_000),
+    for (index, (fast_mode, requested, tier, cost)) in [
+        (FastMode::Default, Some("default"), "default", 2_525_000),
+        (FastMode::Enabled, Some("default"), "priority", 5_050_000),
+        (FastMode::Ultrafast, None, "ultrafast", 15_150_000),
+        (FastMode::Disabled, Some("priority"), "default", 2_525_000),
     ]
     .into_iter()
     .enumerate()
@@ -13729,7 +13757,10 @@ async fn fast_policy_changes_preserve_the_websocket_continuation_and_meter_each_
         let previous = index
             .checked_sub(1)
             .map(|index| format!("resp_fast_turn_{index}"));
-        let mut body = json!({"model":"gpt-6.1-sol","input":"next turn","service_tier":"default","store":false});
+        let mut body = json!({"model":"gpt-6.1-sol","input":"next turn","store":false});
+        if let Some(requested) = requested {
+            body["service_tier"] = json!(requested);
+        }
         if let Some(previous) = &previous {
             body["previous_response_id"] = json!(previous);
         }
