@@ -157,6 +157,7 @@ async fn create_route_should_create_an_empty_group() {
     assert_eq!(value["data"]["record"]["memberCount"], 0);
     assert_eq!(value["data"]["record"]["color"], "#A855F780");
     assert_eq!(value["data"]["record"]["fastMode"], "default");
+    assert_eq!(value["data"]["record"]["fastModePolicy"], "add");
     assert_eq!(value["data"]["record"]["allowImageGeneration"], true);
     assert_eq!(value["data"]["record"]["allowSubagents"], true);
     assert_eq!(
@@ -401,6 +402,31 @@ async fn response_json(response: axum::response::Response) -> Value {
 #[tokio::test]
 async fn fast_mode_group_updates_preserve_omitted_and_null_values() {
     let fixture = authenticated_fixture().await;
+    for (policy, expected) in [
+        (Some(json!("add")), "add"),
+        (None, "add"),
+        (Some(json!("override")), "override"),
+        (Some(Value::Null), "override"),
+    ] {
+        let mut body =
+            json!({"id":PRIMARY_GROUP_ID,"name":"Policy","description":null,"color":"#F43F5ECC"});
+        if let Some(value) = policy {
+            body["fastModePolicy"] = value;
+        }
+        let response = request(
+            router(&fixture),
+            Method::POST,
+            "/api/admin/account-groups/update",
+            Some(body),
+            true,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response_json(response).await["data"]["record"]["fastModePolicy"],
+            expected
+        );
+    }
     for (value, expected) in [
         (Some(json!("disabled")), "disabled"),
         (None, "disabled"),

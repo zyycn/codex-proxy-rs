@@ -737,6 +737,7 @@ impl MemoryAccountGroupStore {
                     allow_subagents: true,
                     model_access: Default::default(),
                     fast_mode: FastMode::Default,
+                    fast_mode_policy: Default::default(),
                     id: primary_id,
                     name: "Alpha routing".to_owned(),
                     description: Some("Primary traffic".to_owned()),
@@ -762,6 +763,7 @@ impl MemoryAccountGroupStore {
                     allow_subagents: true,
                     model_access: Default::default(),
                     fast_mode: FastMode::Default,
+                    fast_mode_policy: Default::default(),
                     id: secondary_id,
                     name: "Beta routing".to_owned(),
                     description: None,
@@ -927,6 +929,7 @@ impl AccountGroupStore for MemoryAccountGroupStore {
             allow_subagents: command.allow_subagents,
             model_access: command.model_access,
             fast_mode: command.fast_mode,
+            fast_mode_policy: command.fast_mode_policy,
             id: command.id.clone(),
             name: command.name,
             description: command.description,
@@ -960,6 +963,9 @@ impl AccountGroupStore for MemoryAccountGroupStore {
         record.color = command.color;
         if let Some(fast_mode) = command.fast_mode {
             record.fast_mode = fast_mode;
+        }
+        if let Some(policy) = command.fast_mode_policy {
+            record.fast_mode_policy = policy;
         }
         if let Some(allowed) = command.allow_subagents {
             record.allow_subagents = allowed;

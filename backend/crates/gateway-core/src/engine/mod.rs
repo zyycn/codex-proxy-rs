@@ -746,8 +746,17 @@ impl AttemptContext {
         account: &ProviderAccountId,
         upstream_model: &str,
     ) -> FastMode {
-        self.account_scope().map_or(FastMode::Default, |scope| {
-            scope.fast_mode_for_account(account, upstream_model)
+        self.fast_policy_for_account(account, upstream_model).mode
+    }
+
+    #[must_use]
+    pub fn fast_policy_for_account(
+        &self,
+        account: &ProviderAccountId,
+        upstream_model: &str,
+    ) -> crate::account::GroupFastPolicy {
+        self.account_scope().map_or_else(Default::default, |scope| {
+            scope.fast_policy_for_account(account, upstream_model)
         })
     }
 

@@ -22,7 +22,7 @@ use gateway_admin::model::{
     },
 };
 use gateway_core::{
-    account::{AccountModelAccess, FastMode},
+    account::{AccountModelAccess, FastMode, FastModePolicy},
     routing::AccountGroupId,
 };
 use serde::{Deserialize, Serialize};
@@ -108,6 +108,8 @@ struct CreateAccountGroupRequest {
     model_access: AccountModelAccess,
     #[serde(default)]
     fast_mode: FastMode,
+    #[serde(default)]
+    fast_mode_policy: FastModePolicy,
     name: String,
     description: Option<String>,
     color: String,
@@ -120,6 +122,7 @@ struct UpdateAccountGroupRequest {
     allow_subagents: Option<bool>,
     model_access: Option<AccountModelAccess>,
     fast_mode: Option<FastMode>,
+    fast_mode_policy: Option<FastModePolicy>,
     id: String,
     name: String,
     description: Option<String>,
@@ -139,6 +142,7 @@ struct AccountGroupView {
     allow_subagents: bool,
     model_access: AccountModelAccess,
     fast_mode: FastMode,
+    fast_mode_policy: FastModePolicy,
     id: String,
     name: String,
     description: Option<String>,
@@ -185,6 +189,7 @@ impl From<(AccountGroupRecord, crate::time::TimePresenter)> for AccountGroupView
             name: record.name,
             description: record.description,
             fast_mode: record.fast_mode,
+            fast_mode_policy: record.fast_mode_policy,
             allow_image_generation: record.allow_image_generation,
             allow_subagents: record.allow_subagents,
             model_access: record.model_access,
@@ -416,6 +421,7 @@ where
                     name: request.name,
                     description: request.description,
                     fast_mode: request.fast_mode,
+                    fast_mode_policy: request.fast_mode_policy,
                     color: group_color(&request.color)?,
                 },
             )
@@ -448,6 +454,7 @@ where
                     name: request.name,
                     description: request.description,
                     fast_mode: request.fast_mode,
+                    fast_mode_policy: request.fast_mode_policy,
                     color: group_color(&request.color)?,
                 },
             )

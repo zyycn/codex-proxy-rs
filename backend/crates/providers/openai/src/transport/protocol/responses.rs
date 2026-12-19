@@ -2,7 +2,7 @@
 
 use std::{fmt, time::Duration};
 
-use gateway_core::account::FastMode;
+use gateway_core::account::{FastMode, FastModePolicy, GroupFastPolicy};
 use gateway_core::engine::middleware::MiddlewareHeader;
 use gateway_protocol::openai::{
     CODEX_AUTO_REVIEW_MODEL, CodexGuardianRole,
@@ -34,22 +34,26 @@ pub(crate) const X_CODEX_TURN_STATE_CLIENT_METADATA_KEY: &str = "x-codex-turn-st
 const GUARDIAN_SUBAGENT_KIND: &str = "guardian";
 /// 分组显式覆盖后的档位；强制加速仅使用所选账号对该模型的目录声明
 pub(crate) fn fast_policy_tier(
-    mode: FastMode,
+    GroupFastPolicy { mode, policy }: GroupFastPolicy,
     current: Option<&Value>,
     advertises: impl Fn(&str) -> bool,
 ) -> Option<&'static str> {
-    let target = match (mode, current) {
-        (FastMode::Ultrafast, _) if advertises("ultrafast") => "ultrafast",
-        (FastMode::Enabled, _) | (FastMode::Ultrafast, None) if advertises("priority") => {
-            "priority"
-        }
-        (FastMode::Disabled, Some(Value::String(tier)))
-            if ["priority", "fast", "ultrafast"]
+    let target = match mode {
+        FastMode::Default => return None,
+        FastMode::Disabled => {
+            let tier = current?.as_str()?;
+            if !["priority", "fast", "ultrafast"]
                 .iter()
-                .any(|name| tier.trim().eq_ignore_ascii_case(name)) =>
-        {
+                .any(|name| tier.trim().eq_ignore_ascii_case(name))
+            {
+                return None;
+            }
             "default"
         }
+        _ if policy == FastModePolicy::Add && current.is_some() => return None,
+        FastMode::Ultrafast if advertises("ultrafast") => "ultrafast",
+        _ if advertises("priority") => "priority",
+        _ if current.is_some() => "default",
         _ => return None,
     };
     (current.and_then(Value::as_str) != Some(target)).then_some(target)

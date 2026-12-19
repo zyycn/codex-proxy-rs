@@ -191,6 +191,7 @@ impl Environment {
                     allow_subagents: true,
                     model_access: Default::default(),
                     fast_mode: FastMode::Default,
+                    fast_mode_policy: Default::default(),
                     id: id.clone(),
                     name: format!("fixture {}", id.as_str()),
                     description: None,

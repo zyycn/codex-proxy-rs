@@ -185,6 +185,7 @@ impl AccountGroupService for DefaultAccountGroupService {
                         name: command.name,
                         description: command.description,
                         fast_mode: command.fast_mode,
+                        fast_mode_policy: command.fast_mode_policy,
                         color: command.color,
                     },
                     context,
