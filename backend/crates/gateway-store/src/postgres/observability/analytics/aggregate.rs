@@ -6,18 +6,6 @@ const PROVIDER_SET: &str = "coalesce(array_agg(distinct provider_kind) filter(wh
 
 /// 输入 matching 提供分组键、指标输入列及 is_completed_usage
 /// 精确分位数在整个结果组内计算，不把局部分位数合并成新的分位数
-pub(super) fn push_fact_aggregation(query: &mut QueryBuilder<Postgres>) {
-    push_fact_aggregation_selected(
-        query,
-        false,
-        true,
-        DistributionRead::Full,
-        None,
-        None,
-        false,
-    );
-}
-
 pub(super) fn push_fact_aggregation_selected(
     query: &mut QueryBuilder<Postgres>,
     exact_percentiles: bool,
@@ -85,13 +73,13 @@ pub(super) fn push_fact_aggregation_selected(
         }
         query.push(format!("('{name}',{expression})"));
     }
-    query.push(") sample(metric,value) where value is not null), sample_stats as (select output_bucket,name,metric,count(*) as count,sum(value) as sum,min(value) as minimum,max(value) as maximum,count(*) filter(where value=0) as zero");
+    query.push(") sample(metric,value) where value is not null), sample_stats as (select output_bucket,name,metric,count(*) as count,min(value) as minimum,max(value) as maximum,count(*) filter(where value=0) as zero");
     query.push(" from samples group by output_bucket,name,metric)");
     // 先合并同值样本，避免逐条重复计算 numeric 对数，保持原有桶边界和样本权重
     // 零值仍由 sample_stats 单独保留，不参与对数计算
     query.push(", sample_values as materialized (select output_bucket,name,metric,value,count(*) as count from samples where value>0 group by output_bucket,name,metric,value)");
     query.push(", bin_counts as (select output_bucket,name,metric,floor(log(2::numeric,value::numeric)*16)::integer as bin,sum(count)::bigint as count from sample_values group by output_bucket,name,metric,bin), merged_bins as (select output_bucket,name,metric,jsonb_object_agg(bin,count) as bins from bin_counts group by output_bucket,name,metric)");
-    query.push(", merged_distributions as (select s.output_bucket,s.name,jsonb_object_agg(s.metric,jsonb_build_object('count',s.count,'sum',s.sum,'minimum',s.minimum,'maximum',s.maximum,'zero',s.zero,'bins',");
+    query.push(", merged_distributions as (select s.output_bucket,s.name,jsonb_object_agg(s.metric,jsonb_build_object('count',s.count,'minimum',s.minimum,'maximum',s.maximum,'zero',s.zero,'bins',");
     query.push("coalesce(b.bins,'{}'::jsonb)");
     query.push(")) as distributions");
     query.push(" from sample_stats s");
@@ -113,7 +101,7 @@ pub(super) fn push_fact_aggregation_selected(
     }
 }
 
-fn push_fact_statistics_by_currency(
+pub(super) fn push_fact_statistics_by_currency(
     query: &mut QueryBuilder<Postgres>,
     counter_names: Option<&[&str]>,
     distribution_names: Option<&[&str]>,
@@ -147,7 +135,6 @@ fn counter_expressions() -> Vec<(String, String)> {
         ("attempt_count".to_owned(), "coalesce(sum(attempt_count),0)".to_owned()),
         ("retry_count".to_owned(), "coalesce(sum(greatest(attempt_count-1,0)),0)".to_owned()),
         ("retried_request_count".to_owned(), "count(*) filter(where attempt_count>1)".to_owned()),
-        ("capacity_sample_count".to_owned(), "count(capacity_total_slots)".to_owned()),
         ("window_total_tokens".to_owned(), "coalesce(sum(coalesce(total_tokens,coalesce(input_tokens,0)::numeric+coalesce(output_tokens,0))) filter(where is_completed_usage),0)".to_owned()),
         ("cache_eligible_request_count".to_owned(), "count(*) filter(where is_completed_usage and input_tokens is not null)".to_owned()),
         ("cache_hit_request_count".to_owned(), "count(*) filter(where is_completed_usage and input_tokens is not null and cached_input_tokens>0)".to_owned()),
@@ -241,13 +228,13 @@ fn push_distribution_statistics(
     exact_percentiles: bool,
 ) {
     let samples = selected_sample_expressions(names);
-    // 独立 ordered-set 聚合只排序实际样本，避免把每条事实展开为六条记录再排序
+    // 独立 ordered-set 聚合只排序实际样本，避免把每条事实按指标展开后再排序
     query.push("jsonb_build_object(");
     for (index, (name, expression)) in samples.iter().enumerate() {
         if index > 0 {
             query.push(",");
         }
-        query.push(format!("'{name}',jsonb_build_object('count',count({expression}),'sum',coalesce(sum({expression}),0),'minimum',min({expression}),'maximum',max({expression}),'zero',count(*) filter(where ({expression})=0),'bins','{{}}'::jsonb)"));
+        query.push(format!("'{name}',jsonb_build_object('count',count({expression}),'minimum',min({expression}),'maximum',max({expression}),'zero',count(*) filter(where ({expression})=0),'bins','{{}}'::jsonb)"));
     }
     query.push(") as distributions,");
     if !exact_percentiles {
@@ -264,7 +251,7 @@ fn push_distribution_statistics(
     query.push(") as exact_percentiles");
 }
 
-fn sample_expressions() -> [(&'static str, &'static str); 6] {
+fn sample_expressions() -> [(&'static str, &'static str); 5] {
     [
         (
             "admission_decision_ms",
@@ -273,10 +260,6 @@ fn sample_expressions() -> [(&'static str, &'static str); 6] {
         (
             "account_selection_wait_ms",
             "account_selection_wait_ms::double precision",
-        ),
-        (
-            "capacity",
-            "case when capacity_total_slots>0 then capacity_used_slots::double precision/capacity_total_slots::double precision*10000.0 end",
         ),
         (
             "latency_ms",
@@ -392,23 +375,24 @@ fn push_summary_aggregation_from(
             .push(", samples as (select output_bucket,name,d.key as metric,d.value from ")
             .push(source)
             .push(" cross join lateral jsonb_each(distributions) d");
-        if let Some(names) = distribution_names {
-            query
-                .push(" where d.key=any(")
-                .push_bind(
-                    names
-                        .iter()
-                        .map(|name| (*name).to_owned())
-                        .collect::<Vec<_>>(),
-                )
-                .push("::text[])");
-        }
-        query.push("), sample_stats as (select output_bucket,name,metric,sum((value->>'count')::numeric) as count,sum((value->>'sum')::double precision) as sum,min((value->>'minimum')::double precision) as minimum,max((value->>'maximum')::double precision) as maximum,sum((value->>'zero')::numeric) as zero");
+        // 完整读取也只合并现用指标，避免展开历史桶中停用的分布
+        let active = sample_expressions().map(|(name, _)| name);
+        let names = distribution_names.unwrap_or(&active);
+        query
+            .push(" where d.key=any(")
+            .push_bind(
+                names
+                    .iter()
+                    .map(|name| (*name).to_owned())
+                    .collect::<Vec<_>>(),
+            )
+            .push("::text[])");
+        query.push("), sample_stats as (select output_bucket,name,metric,sum((value->>'count')::numeric) as count,min((value->>'minimum')::double precision) as minimum,max((value->>'maximum')::double precision) as maximum,sum((value->>'zero')::numeric) as zero");
         if matches!(distribution_read, DistributionRead::Full) {
-            query.push(",array_agg(value->'bins') as bins from samples group by output_bucket,name,metric), merged_distributions as (select s.output_bucket,s.name,jsonb_object_agg(s.metric,jsonb_build_object('count',s.count,'sum',s.sum,'minimum',s.minimum,'maximum',s.maximum,'zero',s.zero,'bins',coalesce(b.bins,'{}'::jsonb))) as distributions from sample_stats s cross join lateral(select jsonb_object_agg(key,count) as bins from(select b.key,sum(b.value::numeric) as count from unnest(s.bins) input(value) cross join lateral jsonb_each_text(input.value) b group by b.key) merged)b group by s.output_bucket,s.name)");
+            query.push(",array_agg(value->'bins') as bins from samples group by output_bucket,name,metric), merged_distributions as (select s.output_bucket,s.name,jsonb_object_agg(s.metric,jsonb_build_object('count',s.count,'minimum',s.minimum,'maximum',s.maximum,'zero',s.zero,'bins',coalesce(b.bins,'{}'::jsonb))) as distributions from sample_stats s cross join lateral(select jsonb_object_agg(key,count) as bins from(select b.key,sum(b.value::numeric) as count from unnest(s.bins) input(value) cross join lateral jsonb_each_text(input.value) b group by b.key) merged)b group by s.output_bucket,s.name)");
         } else {
-            // 只合并均值所需的样本统计，已发布直方图的桶不参与摘要读取
-            query.push(" from samples group by output_bucket,name,metric), merged_distributions as (select output_bucket,name,jsonb_object_agg(metric,jsonb_build_object('count',count,'sum',sum,'minimum',minimum,'maximum',maximum,'zero',zero,'bins','{}'::jsonb)) as distributions from sample_stats group by output_bucket,name)");
+            // 摘要只合并样本统计，不展开直方图桶
+            query.push(" from samples group by output_bucket,name,metric), merged_distributions as (select output_bucket,name,jsonb_object_agg(metric,jsonb_build_object('count',count,'minimum',minimum,'maximum',maximum,'zero',zero,'bins','{}'::jsonb)) as distributions from sample_stats group by output_bucket,name)");
         }
     }
     query.push(" select g.output_bucket as bucket_start,g.name,g.last_used_at,g.counts,");

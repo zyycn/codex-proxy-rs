@@ -289,6 +289,34 @@ async fn incremental_deletions_repair_extrema_last_usage_and_zero_currency_prese
             .unwrap(),
         gateway_core::metering::Decimal::ZERO
     );
+    // 删除两端后保留 2 和 3，再把最大值移到已有桶，首字样本改成零
+    sqlx::query(
+        "update model_requests set request_observation_json=jsonb_set(
+             request_observation_json,'{timings,local}',jsonb_build_object('latencyMs',2,'firstTokenMs',0))
+         where id='extrema_3'",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    drain_analytics(&database.pool).await;
+    let summaries: Vec<serde_json::Value> = sqlx::query_scalar(
+        "select distributions from request_analytics_15m where collection='global'
+         union all select distributions from request_analytics_1h where collection='global'",
+    )
+    .fetch_all(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(summaries.len(), 2);
+    for summary in summaries {
+        assert_eq!(summary["latency_ms"]["bins"], serde_json::json!({"16": 2}));
+        assert_eq!(summary["latency_ms"]["maximum"].as_f64(), Some(2.0));
+        assert_eq!(
+            summary["first_token_ms"]["bins"],
+            serde_json::json!({"16": 1})
+        );
+        assert_eq!(summary["first_token_ms"]["zero"], 1);
+        assert_eq!(summary["first_token_ms"]["minimum"].as_f64(), Some(0.0));
+    }
     sqlx::query("update model_requests set cost_source='unavailable',cost_currency=null,cost_amount=null where id='extrema_2'")
         .execute(&database.pool).await.unwrap();
     drain_analytics(&database.pool).await;
