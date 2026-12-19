@@ -44,7 +44,7 @@ curl -fsSL https://raw.githubusercontent.com/zyycn/codex-proxy-rs/main/deploy/in
 <table>
   <tr>
     <td width="24%" align="center"><a href="https://api.muteki.site/register?aff=CPR"><img src="docs/sponsors/marucode.jpg" alt="MaruCode" width="100%"></a></td>
-    <td><a href="https://api.muteki.site/register?aff=CPR">MaruCode</a> ——偶尔做做慈善的小破站 API，站内 🍟每周星期四 会做 限时倍率活动 ，目前已运营半年有余，大群3K人，主打稳定、欢迎高校、企业等合作，感谢🙇，自营号池，不搞充值营销套路，主要提供 Codex（GPT 6.3 Astra）、Claude (Claude Opus 5.5)、GPT Image 2.6 等主流模型，支持 <strong>WebSocket 协议</strong>，明码标价倍率(Codex 0.045x, CC 0.25x)，实时汇率，支持检测模型指纹！</td>
+    <td><a href="https://api.muteki.site/register?aff=CPRS">MaruCode</a> ——偶尔做做慈善的小破站 API，站内 🍟每周星期四 会做 限时倍率活动 ，目前已运营半年有余，大群3K人，主打稳定、欢迎高校、企业等合作，感谢🙇，自营号池，不搞充值营销套路，主要提供 Codex（GPT 6.3 Astra）、Claude (Claude Opus 5.5)、GPT Image 2.6 等主流模型，支持 <strong>WebSocket 协议</strong>，明码标价倍率(Codex 0.045x, CC 0.25x)，实时汇率，支持检测模型指纹！</td>
   </tr>
 </table>
 
