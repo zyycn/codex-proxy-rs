@@ -4,6 +4,10 @@ use super::*;
 
 const PROVIDER_SET: &str = "coalesce(array_agg(distinct provider_kind) filter(where provider_kind <> ''), '{}'::text[]) as providers,";
 
+// 账号窗口撤销旧贡献时必须与汇总口径一致，取消请求也可能带有 4xx 状态码
+pub(super) const CALLER_ERROR_COUNT_SQL: &str =
+    "count(*) filter(where outcome='failed' and client_status_code between 400 and 499)";
+
 /// 输入 matching 提供分组键、指标输入列及 is_completed_usage
 /// 精确分位数在整个结果组内计算，不把局部分位数合并成新的分位数
 pub(super) fn push_fact_aggregation_selected(
@@ -131,7 +135,7 @@ fn counter_expressions() -> Vec<(String, String)> {
     let mut counters = vec![
         ("request_count".to_owned(), "count(*)".to_owned()),
         ("completed_request_count".to_owned(), "count(*) filter(where is_completed_usage)".to_owned()),
-        ("caller_error_count".to_owned(), "count(*) filter(where outcome='failed' and client_status_code between 400 and 499)".to_owned()),
+        ("caller_error_count".to_owned(), CALLER_ERROR_COUNT_SQL.to_owned()),
         ("attempt_count".to_owned(), "coalesce(sum(attempt_count),0)".to_owned()),
         ("retry_count".to_owned(), "coalesce(sum(greatest(attempt_count-1,0)),0)".to_owned()),
         ("retried_request_count".to_owned(), "count(*) filter(where attempt_count>1)".to_owned()),
@@ -320,6 +324,16 @@ pub(super) fn push_summary_aggregation(
     );
 }
 
+// 历史桶按终态分行，需排除误计在取消行上的 4xx
+// 按币种分组的事实已在聚合时筛选
+pub(super) fn summary_counter_sql(name: &str, grouped_by_outcome: bool) -> String {
+    if grouped_by_outcome && name == "caller_error_count" {
+        "coalesce(sum(metric.caller_error_count) filter(where outcome='failed'),0)".to_owned()
+    } else {
+        format!("coalesce(sum(metric.{name}),0)")
+    }
+}
+
 // 来源只由本模块提供静态 CTE 名称，互斥时间桶和互斥币种分组共用合并规则
 fn push_summary_aggregation_from(
     query: &mut QueryBuilder<Postgres>,
@@ -335,14 +349,7 @@ fn push_summary_aggregation_from(
     let counters = selected_counter_expressions(counter_names)
         .into_iter()
         .map(|(name, _)| {
-            // 汇总按终态分行，取消请求的 499 不属于调用方失败
-            // 直接筛选已有桶计数，历史统计无需重建
-            let expression = if source == "matching" && name == "caller_error_count" {
-                "coalesce(sum(metric.caller_error_count) filter(where outcome='failed'),0)"
-                    .to_owned()
-            } else {
-                format!("coalesce(sum(metric.{name}),0)")
-            };
+            let expression = summary_counter_sql(&name, source == "matching");
             (name, expression)
         })
         .collect::<Vec<_>>();
