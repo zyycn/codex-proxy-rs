@@ -10,7 +10,10 @@ mod websocket;
 use crate::{RpcSession, adapter::scope::BindingScope, callback::PluginCallbacks};
 use gateway_admin::model::{
     AdminError,
-    plugins::instances::{PluginCapabilityBinding, PluginFailurePolicy, PluginInstance},
+    plugins::{
+        PluginContribution,
+        instances::{PluginCapabilityBinding, PluginFailurePolicy, PluginInstance},
+    },
 };
 use gateway_core::engine::middleware::MiddlewareMount;
 use gateway_plugin_sdk::{Capability, Manifest, Stage};
@@ -19,6 +22,7 @@ use std::{
     fmt,
     sync::Arc,
 };
+use wildmatch::WildMatch;
 
 #[derive(Clone)]
 struct MiddlewareInvocationPorts {
@@ -35,6 +39,7 @@ pub(crate) struct MiddlewareEntry {
     invocation: Option<MiddlewareInvocationPorts>,
     scope: BindingScope,
     omit_body: bool,
+    http_paths: Box<[WildMatch]>,
     websocket_error_codes: BTreeSet<String>,
     failure_policy: PluginFailurePolicy,
 }
@@ -116,6 +121,7 @@ pub(crate) fn compile_entries(
                     binding,
                     Some(invocation.clone()),
                     &declaration.omit_body_at,
+                    &declaration.http_paths,
                     &declaration.websocket_error_codes,
                 )
             })
@@ -126,8 +132,9 @@ pub(crate) fn compile_entries(
 /// 进程不可用时保留原绑定的范围与故障策略
 pub(crate) fn unavailable_entries(
     instance: &PluginInstance,
-    websocket_error_codes: &BTreeSet<String>,
+    middleware: Option<&PluginContribution>,
 ) -> Result<Vec<MiddlewareEntry>, AdminError> {
+    let empty = BTreeSet::new();
     instance
         .bindings
         .iter()
@@ -147,7 +154,8 @@ pub(crate) fn unavailable_entries(
                 binding,
                 None,
                 &BTreeSet::new(),
-                websocket_error_codes,
+                middleware.map_or(&empty, |declaration| &declaration.http_paths),
+                middleware.map_or(&empty, |declaration| &declaration.websocket_error_codes),
             )
         })
         .collect()
@@ -159,6 +167,7 @@ fn compile_entry(
     binding: &PluginCapabilityBinding,
     invocation: Option<MiddlewareInvocationPorts>,
     omit_body_at: &BTreeSet<Stage>,
+    http_paths: &BTreeSet<String>,
     websocket_error_codes: &BTreeSet<String>,
 ) -> Result<MiddlewareEntry, AdminError> {
     let scope = BindingScope::compile(binding)?;
@@ -183,6 +192,11 @@ fn compile_entry(
         instance_id: instance_id.to_owned(),
         mount,
         omit_body,
+        http_paths: if mount == MiddlewareMount::Http {
+            http_paths.iter().map(|path| WildMatch::new(path)).collect()
+        } else {
+            Box::default()
+        },
         websocket_error_codes: if mount == MiddlewareMount::WebSocket {
             websocket_error_codes.clone()
         } else {

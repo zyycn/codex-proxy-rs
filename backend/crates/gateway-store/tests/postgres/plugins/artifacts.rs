@@ -34,6 +34,7 @@ pub(in crate::postgres) fn artifact(digest: char, platforms: &[&str]) -> Inspect
                 "middleware".into(),
                 PluginContribution {
                     omit_body_at: Default::default(),
+                    http_paths: Default::default(),
                     websocket_error_codes: Default::default(),
                     id: "test.example.middleware".into(),
                     version: 1,
@@ -74,7 +75,10 @@ async fn unknown_metadata_fields_do_not_change_artifact_identity() {
     };
     initialize_revision(&database).await;
     let store = PgPluginStore::new(database.pool.clone());
-    let fixture = artifact('a', &["linux-x86_64"]);
+    let mut fixture = artifact('a', &["linux-x86_64"]);
+    let middleware = fixture.metadata.contributes.get_mut("middleware").unwrap();
+    middleware.stages.push("http".into());
+    middleware.http_paths.insert("/v1/compress/*".into());
     let installed = store
         .install_artifact(fixture.clone(), PluginSource::Upload, &context())
         .await

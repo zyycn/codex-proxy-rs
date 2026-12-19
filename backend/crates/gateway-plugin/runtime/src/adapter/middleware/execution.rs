@@ -52,7 +52,10 @@ impl PluginMiddlewarePlan {
                 let context = context.clone();
                 Box::new(move |input, next| invoke(entry, context, input, next))
             })
-            .collect();
+            .collect::<Vec<_>>();
+        if layers.is_empty() {
+            return next;
+        }
         gateway_core::middleware::compose(layers, move |input| next.run(input))
     }
 }
@@ -186,10 +189,14 @@ impl MiddlewarePlan for PluginMiddlewarePlan {
         next: gateway_core::engine::middleware::http::Next,
     ) -> BoxFuture<'static, Result<gateway_core::engine::middleware::http::Response, MiddlewareError>>
     {
+        // 每次分派按进入中间件链时的路径选定实例，链内改写只影响后续处理和路由
+        let path = request.uri().path();
         self.chain(
             MiddlewareMount::Http,
             context,
-            |entry, context| !context.extensions.contains(&entry.instance_id),
+            |entry, context| {
+                !context.extensions.contains(&entry.instance_id) && entry.matches_http(path)
+            },
             |entry, context, request, next| {
                 Box::pin(super::http::invoke(entry, context, request, next))
             },
@@ -218,6 +225,10 @@ impl MiddlewarePlan for PluginMiddlewarePlan {
 }
 
 impl MiddlewareEntry {
+    fn matches_http(&self, path: &str) -> bool {
+        self.http_paths.is_empty() || self.http_paths.iter().any(|pattern| pattern.matches(path))
+    }
+
     fn matches_websocket(&self, error_code: Option<&str>) -> bool {
         self.websocket_error_codes.is_empty()
             || error_code.is_some_and(|code| self.websocket_error_codes.contains(code))

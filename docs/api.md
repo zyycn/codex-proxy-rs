@@ -709,7 +709,7 @@ Guardian 子请求会移除它。序列化 turn metadata 内普通扩展的同�
 
 #### WebSocket 与上游传输
 
-公开 HTTP 请求在路由匹配前经过已绑定的 `http` 中间件；插件可以改写握手路径和请求参数。
+公开 HTTP 请求在路由匹配前经过已绑定且匹配入口路径的 `http` 中间件。插件可以改写握手路径和请求参数。
 已升级的 Responses 连接在入站解析前和出站写入前经过 `websocket` 中间件，完整消息与主动发送接口见
 [SDK 洋葱中间件](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#洋葱中间件)。下述规则描述默认协议处理
 
@@ -4080,7 +4080,7 @@ Host 关闭或任务取消会记录失败终态；状态查询会收敛无执行
 制品 `metadata` 返回 `pluginId`、`name`、`displayName`、`publisher`、可为 `null` 的 `author`、`version`、
 `description`、`license`、`sha256`、`platforms`、可为 `null` 的 `icon`、`contributes`、
 `configurationSchema`、`secretFields` 和 `stateNamespaces`。`contributes` 是以稳定 snake_case capability 为 key 的对象；每个值包含
-`id`、`version`、`stages`、`inputFormats` 和 `outputFormats`。中间件还可返回 `omitBodyAt` 和 `websocketErrorCodes`，分别列出省略请求正文的阶段和订阅的原生 Responses WebSocket 下行错误码。这两个字段为空时省略，见 [SDK 清单](../backend/crates/gateway-plugin/sdk/docs/manifest.md#扩展项简写)。
+`id`、`version`、`stages`、`inputFormats` 和 `outputFormats`。中间件还可返回 `httpPaths`、`omitBodyAt` 和 `websocketErrorCodes`，分别列出 HTTP 路径规则、省略请求正文的阶段和订阅的原生 Responses WebSocket 下行错误码。这些字段为空时省略，见 [SDK 清单](../backend/crates/gateway-plugin/sdk/docs/manifest.md#扩展项简写)。
 `id` 是实例绑定引用的完整贡献项 ID，客户端必须通过
 当前制品的 `contributes` 映射确定其 capability，不能解析 ID 文本推测能力
 
@@ -4278,7 +4278,7 @@ GitHub 的 `location` 使用 `kind: "github"`、`repository: "owner/repo"`、`ta
 `frontend_authentication` 必须由管理员显式配置身份映射，也不自动创建
 
 `middleware` v6 可绑定 `http`、`websocket`、`service`、`request`、`attempt` 和 `outbound`，按声明的挂载阶段分别配置。
-`http`、`websocket` 和 `service` 不使用 Key、分组、Provider 或模型范围，这些数组必须为空。插件在处理器内匹配路径、消息或服务操作。WebSocket 插件还可通过[清单](../backend/crates/gateway-plugin/sdk/docs/manifest.md#扩展项简写)订阅指定的原生 Responses 下行错误。
+`http`、`websocket` 和 `service` 不使用 Key、分组、Provider 或模型范围，这些数组必须为空。HTTP 插件默认覆盖所有路径。清单声明 `httpPaths` 后，宿主只对[匹配的路径](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#http-入口)调用插件并应用故障策略。WebSocket 插件可通过清单订阅指定的原生 Responses 下行错误。
 `request` 与 `routing` 支持 Key、分组和公开模型范围，Provider 范围必须为空；`attempt`、`outbound`、`upstream`、`scheduling`、`retry` 与 `observation` 可使用 Provider 范围
 
 `upstream_adapter` 每实例最多绑定一次，阶段为 `upstream`，失败策略为 `reject`。`providerIds` 可为空，显式指定时只接受 `openai` 和 `xai`。每个账号按发布顺序使用首个匹配的适配器；命中但不可用时，该账号不能改走原生上游。提供目录模型的适配器须声明可公开的账号范围，见 [SDK 适配器绑定](../backend/crates/gateway-plugin/sdk/docs/upstream-adapters.md#声明与绑定)

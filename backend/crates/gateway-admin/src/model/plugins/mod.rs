@@ -232,6 +232,8 @@ pub struct PluginContribution {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub omit_body_at: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub http_paths: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub websocket_error_codes: BTreeSet<String>,
 }
 

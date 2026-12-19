@@ -726,6 +726,7 @@ fn artifact(digest: &str, plugin_id: &str, version: &str) -> InstalledPluginArti
                 "middleware".into(),
                 PluginContribution {
                     omit_body_at: Default::default(),
+                    http_paths: Default::default(),
                     websocket_error_codes: Default::default(),
                     id: format!("{plugin_id}.middleware"),
                     version: 1,
@@ -1534,6 +1535,7 @@ async fn version_plan_preserves_observer_event_scopes_and_disabled_subscriptions
                     "observer".into(),
                     PluginContribution {
                         omit_body_at: Default::default(),
+                        http_paths: Default::default(),
                         websocket_error_codes: Default::default(),
                         id: format!("observer-{index}"),
                         version: 1,

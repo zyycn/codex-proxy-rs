@@ -11,7 +11,7 @@ use futures::future::BoxFuture;
 use crate::routing::{ConfigRevision, ContributedModel, ContributedModelAlias};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ExtensionSetId(String);
+pub struct ExtensionSetId(Arc<str>);
 
 impl ExtensionSetId {
     pub fn new(value: String) -> Result<Self, ExtensionPreparationError> {
@@ -23,7 +23,7 @@ impl ExtensionSetId {
         {
             return Err(ExtensionPreparationError);
         }
-        Ok(Self(value))
+        Ok(Self(value.into()))
     }
 
     #[must_use]

@@ -368,6 +368,17 @@ let status = host.service::<SetResetCreditAutomation>((account_id, true)).await?
 
 #### HTTP 入口
 
+省略 [`contributes.middleware.httpPaths`](manifest.md#扩展项简写) 时，HTTP 挂载接收所有请求。声明后，宿主只调用命中任一规则的插件。宿主用 [wildmatch](https://docs.rs/wildmatch/2.7.0/wildmatch/) 匹配整个原始路径，区分大小写，不解码百分号转义，也不比较查询参数。规则中的 `*` 匹配任意数量的字符，包括 `/` 和空串，`?` 匹配一个字符。其他字符按字面匹配
+
+| 规则 | 命中示例 | 跳过示例 |
+| --- | --- | --- |
+| `/v1/compress` | `/v1/compress?debug=1` | `/v1/compress/`、`/v1/compression` |
+| `/v1/compress/*` | `/v1/compress/`、`/v1/compress/chat/completions` | `/v1/compress`、`/v1/models` |
+| `/aaa/*/bbb` | `/aaa/x/y/bbb`、`/aaa//bbb` | `/aaa/x/bbb/extra` |
+| `/v?/models` | `/v1/models` | `/v10/models` |
+
+宿主在每次进入 HTTP 链时选定插件。未命中的请求跳过该插件的 RPC 和故障策略。插件可改写路径、正文后调用 `next`，继续执行已选中的后续中间件和宿主路由，目标接口照常鉴权。链内改写不会重新选择插件，`dispatch_http` 发起的子请求按自己的路径选择。该字段只限定 `http` 挂载，其他阶段各自匹配
+
 `HttpCall.request` 提供 method、URI（含 query）、HTTP version、完整多值 headers、`settings`、`timeout_ms` 和 `HttpBody`。
 调用发生在路由匹配之前，管理接口、模型接口和未知路径都可参与。`settings` 是同一请求快照中的宿主运行设置，
 插件改写后的设置用于认证、版本检查、正文解压及执行。`timeout_ms` 默认取宿主 HTTP 超时，

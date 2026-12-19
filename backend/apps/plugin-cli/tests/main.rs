@@ -208,6 +208,11 @@ fn package_maps_generated_resources_and_preserves_themed_icon_bytes_and_digests(
         manifest.contributes[&Capability::Middleware].id,
         "codex-proxy.request-workbench.middleware"
     );
+    assert!(
+        manifest.contributes[&Capability::Middleware]
+            .http_paths
+            .contains("/v1/compress/*")
+    );
     assert_eq!(
         manifest.contributes[&Capability::Management].stages,
         [Stage::Management]
@@ -247,7 +252,7 @@ fn source_manifest() -> &'static [u8] {
       "main":"bin/plugin",
       "runtime":"trustedProcess",
       "contributes":{
-        "middleware":{"version":6,"stages":["request"],"inputFormats":["openai"],"outputFormats":["openai"]},
+        "middleware":{"version":6,"stages":["request","http"],"httpPaths":["/v1/compress/*"],"inputFormats":["openai","http"],"outputFormats":["openai","http"]},
         "management":{"version":2}
       },
       "icon":{"light":"assets/icon.png","dark":"assets/icon.svg"},

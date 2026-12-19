@@ -118,6 +118,7 @@ fn middleware_input_subscriptions_require_the_corresponding_mounts() {
     for (field, value) in [
         ("omitBodyAt", json!(["attempt"])),
         ("omitBodyAt", json!(["websocket"])),
+        ("httpPaths", json!(["/v1/compress"])),
         ("websocketErrorCodes", json!(["concurrency_queue_timeout"])),
     ] {
         let mut source = serde_json::to_value(source_manifest()).unwrap();
@@ -128,6 +129,34 @@ fn middleware_input_subscriptions_require_the_corresponding_mounts() {
                 .validate(),
             Err(ManifestError::Invalid)
         );
+    }
+}
+
+#[test]
+fn http_subscriptions_require_explicit_paths_when_present() {
+    let mut source = serde_json::to_value(source_manifest()).unwrap();
+    source["contributes"]["middleware"]["stages"] = json!(["http"]);
+    assert!(
+        source["contributes"]["middleware"]
+            .get("httpPaths")
+            .is_none()
+    );
+    assert!(Manifest::from_author_slice(&serde_json::to_vec(&source).unwrap()).is_ok());
+    let parse = |paths: serde_json::Value| {
+        let mut source = source.clone();
+        source["contributes"]["middleware"]["httpPaths"] = paths;
+        Manifest::from_author_slice(&serde_json::to_vec(&source).unwrap())
+    };
+    assert!(parse(json!(["*", "/v?/compress/*", "/aaa/*/bbb", "*/models"])).is_ok());
+    for invalid in [
+        json!([]),
+        json!(null),
+        json!([""]),
+        json!(["/v1", " "]),
+        json!(["/v1/\n"]),
+        json!([1]),
+    ] {
+        assert!(parse(invalid.clone()).is_err(), "{invalid}");
     }
 }
 
@@ -199,6 +228,7 @@ fn capability_contract_versions_are_checked_independently_of_rpc_version() {
                 capability,
                 ContributionDeclaration {
                     omit_body_at: Default::default(),
+                    http_paths: Default::default(),
                     websocket_error_codes: Default::default(),
                     id: "9acme.request-tags.contract".into(),
                     version: supported,
@@ -337,6 +367,7 @@ fn contribution_ids_are_owned_unique_and_stage_bounded() {
         Capability::Scheduler,
         ContributionDeclaration {
             omit_body_at: Default::default(),
+            http_paths: Default::default(),
             websocket_error_codes: Default::default(),
             id: "9acme.request-tags.scheduler".into(),
             version: 4,
@@ -377,6 +408,7 @@ fn installed_manifest_rejects_non_middleware_stage_drift() {
         Capability::Management,
         ContributionDeclaration {
             omit_body_at: Default::default(),
+            http_paths: Default::default(),
             websocket_error_codes: Default::default(),
             id: "9acme.request-tags.management".into(),
             version: 2,
@@ -482,6 +514,7 @@ fn contributes_rejects_duplicate_capability_keys_in_direct_json_parsing() {
 fn contribution_declaration_uses_camel_case_description_fields() {
     let declaration = ContributionDeclaration {
         omit_body_at: Default::default(),
+        http_paths: Default::default(),
         websocket_error_codes: Default::default(),
         id: "test.example.middleware".into(),
         version: 6,
