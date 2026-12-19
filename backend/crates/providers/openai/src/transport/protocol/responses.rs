@@ -35,24 +35,24 @@ const GUARDIAN_SUBAGENT_KIND: &str = "guardian";
 /// 分组显式覆盖后的档位；强制加速仅使用所选账号对该模型的目录声明
 pub(crate) fn fast_policy_tier(
     mode: FastMode,
-    current: Option<&str>,
+    current: Option<&Value>,
     advertises: impl Fn(&str) -> bool,
 ) -> Option<&'static str> {
-    let target = match mode {
-        FastMode::Enabled if advertises("priority") => "priority",
-        FastMode::Ultrafast if advertises("ultrafast") => "ultrafast",
-        FastMode::Disabled
-            if current.is_some_and(|tier| {
-                ["priority", "fast", "ultrafast"]
-                    .iter()
-                    .any(|name| tier.trim().eq_ignore_ascii_case(name))
-            }) =>
+    let target = match (mode, current) {
+        (FastMode::Ultrafast, _) if advertises("ultrafast") => "ultrafast",
+        (FastMode::Enabled, _) | (FastMode::Ultrafast, None) if advertises("priority") => {
+            "priority"
+        }
+        (FastMode::Disabled, Some(Value::String(tier)))
+            if ["priority", "fast", "ultrafast"]
+                .iter()
+                .any(|name| tier.trim().eq_ignore_ascii_case(name)) =>
         {
             "default"
         }
         _ => return None,
     };
-    (current != Some(target)).then_some(target)
+    (current.and_then(Value::as_str) != Some(target)).then_some(target)
 }
 
 /// 连接内历史按实际负责回填的协议匹配，中间件自行转换的请求沿用原生协议
