@@ -111,11 +111,14 @@ impl ProxyStore for TestProxies {
     }
     async fn delete(
         &self,
-        _: &str,
+        id: &str,
         _: Revision,
         _: &MutationContext,
     ) -> AdminStoreResult<Revision> {
-        Err(super::unavailable("proxy"))
+        if let Some(events) = &self.events {
+            events.lock().unwrap().push("proxy.delete");
+        }
+        self.get(id).await.map(|record| record.revision)
     }
     async fn record_test(
         &self,
@@ -537,18 +540,9 @@ impl ProxyProbe for GatedProxyProbe {
     }
 }
 
-#[tokio::test]
-async fn batch_tests_share_capacity_preserve_order_and_release_slots_on_cancellation() {
-    use super::accounts::context;
-    use std::sync::{Arc, atomic::Ordering};
-    let (started, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-    let probe = Arc::new(GatedProxyProbe {
-        started,
-        release: tokio::sync::Semaphore::new(0),
-        active: Default::default(),
-    });
+fn proxy_records() -> Vec<ProxyRecord> {
     let now = chrono::Utc::now();
-    let records = (0..4)
+    (0..4)
         .map(|i| ProxyRecord {
             id: format!("proxy_{i}"),
             name: format!("Proxy {i}"),
@@ -564,7 +558,65 @@ async fn batch_tests_share_capacity_preserve_order_and_release_slots_on_cancella
             created_at: now,
             updated_at: now,
         })
+        .collect()
+}
+
+#[tokio::test]
+async fn batch_delete_publishes_committed_changes_once_and_stops_on_store_failure() {
+    use super::accounts::{RecordingAccountPublication, context, events, recorded};
+    use std::sync::Arc;
+    let events = events();
+    let mut records = proxy_records();
+    records[1].revision = Revision::new(2).unwrap();
+    let services = super::AdminHarness::new()
+        .proxies(Arc::new(TestProxies {
+            events: Some(events.clone()),
+            records,
+            ..Default::default()
+        }))
+        .snapshot(Arc::new(RecordingAccountPublication(events.clone())))
+        .build()
+        .await;
+    let commands = ["proxy_0", "proxy_1", "unavailable", "proxy_3"]
+        .into_iter()
+        .map(|id| {
+            Ok(DeleteProxy {
+                id: id.to_owned(),
+                revision: Revision::new(1).unwrap(),
+            })
+        })
         .collect();
+    let results = services
+        .proxies()
+        .delete_batch(commands, &context("batch-delete"))
+        .await
+        .unwrap();
+    assert!(
+        matches!(&results[2], ProxyBatchResult::Completed(Err(error)) if error.kind() == gateway_admin::model::AdminErrorKind::Unavailable)
+    );
+    assert!(matches!(&results[3], ProxyBatchResult::Skipped));
+    assert_eq!(
+        recorded(&events),
+        vec![
+            "proxy.delete",
+            "proxy.delete",
+            "proxy.delete",
+            "snapshot.publish_committed"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn batch_tests_share_capacity_preserve_order_and_release_slots_on_cancellation() {
+    use super::accounts::context;
+    use std::sync::{Arc, atomic::Ordering};
+    let (started, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let probe = Arc::new(GatedProxyProbe {
+        started,
+        release: tokio::sync::Semaphore::new(0),
+        active: Default::default(),
+    });
+    let records = proxy_records();
     let mut harness = super::AdminHarness::new().proxies(Arc::new(TestProxies {
         records,
         ..Default::default()

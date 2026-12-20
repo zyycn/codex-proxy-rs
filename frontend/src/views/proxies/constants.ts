@@ -4,13 +4,13 @@ import { computed } from 'vue'
 import { t } from '@/i18n'
 import { actionColumn } from '@/utils/table'
 
-export function useProxyColumns(isTesting: () => boolean) {
+export function useProxyColumns(isBatchBusy: () => boolean) {
   return computed(() => (defineTableColumns<OutboundProxyRecord>([
     {
       key: 'selection',
       type: 'selection',
       reserveSelection: true,
-      selectable: () => !isTesting(),
+      selectable: () => !isBatchBusy(),
       label: t('proxies.page.selectCurrentPageProxy'),
       formatter: (_, row) => t('proxies.page.selectProxy', { name: row.name }),
     },

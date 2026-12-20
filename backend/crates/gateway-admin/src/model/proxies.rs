@@ -175,6 +175,12 @@ pub struct ProxyMutation {
 pub const MAX_PROXY_BATCH_SIZE: usize = 100;
 
 #[derive(Debug)]
+pub struct DeleteProxy {
+    pub id: String,
+    pub revision: Revision,
+}
+
+#[derive(Debug)]
 pub struct TestProxy {
     pub id: String,
     pub revision: Revision,

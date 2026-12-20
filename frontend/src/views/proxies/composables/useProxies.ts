@@ -1,7 +1,7 @@
 import type { OutboundProxyRecord, OutboundProxyTest } from '@/api'
 import type { RequestOptions } from '@/api/request'
 import { computed, onMounted, reactive, shallowRef, watch } from 'vue'
-import { createProxy, deleteProxy, getProxies, probeProxy, testProxy, updateProxy } from '@/api'
+import { createProxy, getProxies, probeProxy, testProxy, updateProxy } from '@/api'
 import { ApiError } from '@/api/request'
 import { useAsyncAction } from '@/composables/useAsyncAction'
 import { useIdSet } from '@/composables/useIdSet'
@@ -37,10 +37,6 @@ export function useProxies() {
   const formTestResult = shallowRef<OutboundProxyTest | null>(null)
   const saveAction = useAsyncAction()
   const { loading: saving } = saveAction
-  const deleteAction = useAsyncAction()
-  const { loading: deleting } = deleteAction
-  const showDelete = shallowRef(false)
-  const pendingDelete = shallowRef<OutboundProxyRecord | null>(null)
   const testing = useIdSet<string>()
   const testingIds = testing.ids
   const updating = useIdSet<string>()
@@ -256,11 +252,6 @@ export function useProxies() {
     await query.reloadFromStart()
   }
 
-  function requestDelete(proxy: OutboundProxyRecord) {
-    pendingDelete.value = proxy
-    showDelete.value = true
-  }
-
   async function setEnabled(proxy: OutboundProxyRecord, enabled: boolean) {
     if (updating.has(proxy.id) || testing.has(proxy.id))
       return
@@ -301,20 +292,6 @@ export function useProxies() {
       await setEnabled(pendingDisable.value, false)
   }
 
-  async function confirmDelete() {
-    const proxy = pendingDelete.value
-    if (!proxy || deleting.value)
-      return
-    await deleteAction.run(async () => {
-      await deleteProxy({ id: proxy.id, revision: proxy.revision })
-      showDelete.value = false
-      await query.execute()
-      ZNotification.success({
-        message: t('proxies.actions.deleted'),
-      })
-    })
-  }
-
   function setPage(page: number) {
     void query.execute({ page })
   }
@@ -351,9 +328,6 @@ export function useProxies() {
     form,
     formTestResult,
     saving,
-    showDelete,
-    pendingDelete,
-    deleting,
     testingIds,
     updatingIds,
     showDisable,
@@ -369,8 +343,6 @@ export function useProxies() {
     testConnection,
     detectLocation,
     save,
-    requestDelete,
-    confirmDelete,
     setPage,
     setPageSize,
     clearCredentials,

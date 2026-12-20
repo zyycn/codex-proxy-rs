@@ -5,7 +5,7 @@ import { ZForm, ZFormItem, ZIconButton, ZInput, ZPopover, ZSelect, ZTextarea } f
 import { CircleHelp } from '@lucide/vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { MAX_BATCH_CREATE } from './batchInput'
+import { MAX_PROXY_BATCH_SIZE } from '@/api'
 
 const props = defineProps<{ rows: ProxyBatchInput[], error: string, disabled: boolean }>()
 
@@ -59,7 +59,7 @@ const invalid = computed(() => props.rows.filter(row => row.error))
         </ZPopover>
       </template>
       <template #extra>
-        <span class="text-z-xs text-z-text-tertiary">{{ t('proxies.batchCreate.onePerLineMaximum', { value: MAX_BATCH_CREATE }) }}</span>
+        <span class="text-z-xs text-z-text-tertiary">{{ t('proxies.batchCreate.onePerLineMaximum', { value: MAX_PROXY_BATCH_SIZE }) }}</span>
       </template>
       <ZTextarea v-model="text" :rows="8" :disabled="disabled" class="font-mono" :aria-label="t('proxies.batchCreate.bulkProxyList')" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="proxy.example.com:8080&#10;proxy.example.net:1080:user:password&#10;socks5://user:password@proxy.example.org:1080" />
       <div v-if="rows.length && !error" class="mt-2 space-y-1.5 text-z-xs">

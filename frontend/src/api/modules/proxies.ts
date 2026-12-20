@@ -134,6 +134,8 @@ export function removeProxyAccount(data: ProxyAccountRemoveParam) {
   })
 }
 
+export const MAX_PROXY_BATCH_SIZE = 100
+
 export type ProxyBatchResult<T>
   = | { status: 'succeeded', data: T }
     | { status: 'failed', httpStatus: number, code: number, message: string }
@@ -171,11 +173,12 @@ export function updateProxy(data: ProxyUpdateParam) {
   })
 }
 
-export function deleteProxy(data: ProxyIdParam) {
-  return request<ProxyMutationResponse>({
+export function deleteProxies(data: ProxyIdParam[], options: RequestOptions = {}) {
+  return request<ProxyBatchResult<ProxyMutationResponse>[]>({
     url: '/api/admin/proxies/delete',
     method: 'POST',
     data,
+    ...options,
   })
 }
 

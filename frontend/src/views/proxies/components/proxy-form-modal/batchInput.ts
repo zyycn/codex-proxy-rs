@@ -1,6 +1,6 @@
+import { MAX_PROXY_BATCH_SIZE } from '@/api'
 import { t } from '@/i18n'
 
-export const MAX_BATCH_CREATE = 100
 export const MAX_BATCH_INPUT_BYTES = 512 * 1024
 
 export interface ProxyBatchInput {
@@ -82,7 +82,7 @@ export function parseProxyBatch(text: string, prefix: string, protocol: string):
 export function proxyBatchInputError(text: string, count: number): string {
   if (new TextEncoder().encode(text).length > MAX_BATCH_INPUT_BYTES)
     return t('proxies.batchTest.proxyListCannotExceedKib')
-  if (count > MAX_BATCH_CREATE)
-    return t('proxies.batchTest.addUpToProxiesAtTime', { value: MAX_BATCH_CREATE })
+  if (count > MAX_PROXY_BATCH_SIZE)
+    return t('proxies.batchTest.addUpToProxiesAtTime', { value: MAX_PROXY_BATCH_SIZE })
   return ''
 }

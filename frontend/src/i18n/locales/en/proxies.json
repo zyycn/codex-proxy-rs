@@ -36,7 +36,9 @@
       "saved": "Proxy saved",
       "proxyEnabled": "Proxy enabled",
       "disabled": "Proxy disabled, linked accounts now use the deployment default",
-      "deleted": "Proxy deleted"
+      "deleted": "Proxy deleted",
+      "deleteSummary": "Deleted {removed} of {total} proxies",
+      "refreshFailed": "Could not reload the list. Refresh to check the result."
     },
     "batchCreate": {
       "proxyList": "Proxy list",
@@ -142,8 +144,7 @@
       "description": "Manage account proxies, test connections, and inspect exit IP addresses",
       "searchLabel": "Search proxies",
       "searchPlaceholder": "Search by proxy name",
-      "batchTestAction": "Test proxies",
-      "batchTest": "Batch test",
+      "batchTest": "Test",
       "noMatches": "No matching proxies, try another name",
       "empty": "No proxies yet",
       "selectCurrentPageProxy": "Select current page proxy",
@@ -155,7 +156,8 @@
       "disable": "Disable “{name}”?",
       "disableDescription": "New requests from linked accounts will use the deployment default, proxy settings and bindings are kept and resume when reenabled",
       "delete": "Delete “{name}”?",
-      "deleteDescription": "Linked accounts will be unlinked and new requests will use the deployment default"
+      "deleteSelected": "Delete the selected proxies ({count})?",
+      "deleteDescription": "Linked accounts ({count}) will be unlinked. New requests will use the deployment default."
     },
     "assignment": {
       "title": "Assign accounts",

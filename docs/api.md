@@ -1823,16 +1823,16 @@ Search 的选号限制不约束插件在选号后主动改写正文。
 | `POST` | `/api/admin/proxies/test` | `[{ id, revision, detectLocation? }]` | 逐项结果数组，成功项的 `data` 为最新代理记录 |
 | `GET` / `POST` | `/api/admin/proxies/targets` | GET 读取；POST 用 `{ revision, targets: [{ name, url }] }` 替换 | 返回当前目标列表及其版本，版本冲突返回 409 |
 | `POST` | `/api/admin/proxies/targets/test` | `{ proxyId, targetName, revision }`，版本取自目标列表 | `{ proxyName, result }`，仅返回本次站点诊断 |
-| `POST` | `/api/admin/proxies/delete` | `{ id, revision }` | `{ configRevision }` |
+| `POST` | `/api/admin/proxies/delete` | `[{ id, revision }]` | 逐项结果数组，成功项的 `data` 为 `{ configRevision }` |
 
 `probe` 的 `proxyUrl` 必填，空字符串默认测试服务器直连，同时传 `useDeploymentProxy: true` 则测试部署默认出口。指定代理地址时不能同时传 `useDeploymentProxy: true`；非空值须为合法代理 URL，`null`、省略或非法地址均拒绝。
 探测不创建代理或修改账号绑定
 
-#### 批量添加与测试
+#### 批量添加、测试与删除
 
-添加与测试统一接收 1–100 项数组，单条操作传一个元素，响应 `data` 按输入顺序返回等长数组。
+添加、测试与删除统一接收 1–100 项数组，单条操作传一个元素，响应 `data` 按输入顺序返回等长数组。
 每项为 `{ status: "succeeded", data }`、`{ status: "failed", httpStatus, code, message, data: null }`
-或 `{ status: "skipped" }`。整个请求的 JSON、数组形状、数量或重复测试 ID 校验失败时返回 4xx，不执行任何项；
+或 `{ status: "skipped" }`。请求的 JSON 格式、数组形状或数量不合法，或同批测试、删除包含重复的代理 ID 时，返回 4xx，不执行任何项。
 通过请求校验后返回 HTTP 200，各项独立提交，单项字段格式、名称或位置校验失败、重复 URL、版本冲突等只影响当前项。
 遇到服务异常或结果不确定时停止派发后续项，已开始的测试等待结果，其余标记为 `skipped`。
 调用方不能自动重试整批；请求中断时先刷新核对已保存项。测试每批最多并发两条，与单条探测共用四条并发上限；
@@ -1843,7 +1843,7 @@ Search 的选号限制不约束插件在选号后主动改写正文。
 `lastTest: { success, latencyMs, exitIp, exitIpv4, exitIpv6, message, location }`、`createdAt`、`updatedAt`。
 未测试时 `lastTestAt` / `lastTest` 为 `null`。连通性失败返回 HTTP 200 和 `lastTest.success=false`；
 记录版本过期、重复 URL 或代理正在用于账号导入时对应 409，并发测试满载对应 429；
-添加和测试在各项的 `httpStatus` 返回这些状态，其他单项接口使用 HTTP 状态码
+添加、测试和删除在各项的 `httpStatus` 返回这些状态，其他单项接口使用 HTTP 状态码
 
 #### 关联账号与解绑
 
@@ -1856,8 +1856,9 @@ Search 的选号限制不约束插件在选号后主动改写正文。
 
 移除关联账号只清除指定账号的代理绑定与连接地址，使其使用部署默认出口，保留凭据、调度参数与分组。
 若账号已不再绑定请求中的代理，则返回 409
-删除代理会自动解除全部关联账号的代理绑定与连接地址，账号保留其余设置并使用部署默认出口。
-代理仍被插件来源或插件包引用时返回 409，账号绑定保持不变
+
+删除时传入各代理的 `revision`。每个代理的删除与账号解绑在同一事务内完成。删除成功后，关联账号清除代理绑定与连接地址，保留其余设置，新请求使用部署默认出口。
+版本冲突、账号导入占用或插件来源、插件包仍在引用时，该项返回 `httpStatus: 409`，代理与账号绑定保持不变，其余项继续执行
 
 #### 连接上限与启停
 

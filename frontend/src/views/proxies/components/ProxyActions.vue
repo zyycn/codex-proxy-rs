@@ -46,7 +46,7 @@ const { t } = useI18n({ useScope: 'global' })
         </template>
         {{ proxy.enabled ? t('proxies.actions.disableProxy') : t('proxies.actions.enableProxy') }}
       </ZMenuItem>
-      <ZMenuItem type="danger" :disabled="testing || updating" @click="emit('delete', proxy)">
+      <ZMenuItem type="danger" :disabled="batchTesting || testing || updating" @click="emit('delete', proxy)">
         <template #icon>
           <Trash2 class="size-3.5" />
         </template>
