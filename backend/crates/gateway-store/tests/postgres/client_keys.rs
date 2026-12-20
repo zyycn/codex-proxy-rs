@@ -68,7 +68,6 @@ async fn peer_sharing_persists_across_reads_and_cannot_lose_its_group_scope() {
                 description: None,
                 color: AccountGroupColor::parse("#2563EBFF").unwrap(),
                 fast_mode: FastMode::Default,
-                fast_mode_policy: Default::default(),
                 allow_image_generation: true,
                 allow_subagents: true,
                 model_access: Default::default(),

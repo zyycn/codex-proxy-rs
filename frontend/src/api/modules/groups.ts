@@ -3,7 +3,6 @@ import type { AccountModelAccess } from './accounts'
 import request from '../request'
 
 export type FastMode = 'default' | 'enabled' | 'disabled' | 'ultrafast'
-export type FastModePolicy = 'add' | 'override'
 
 export interface AccountGroupRef {
   id: string
@@ -30,7 +29,6 @@ export interface AccountGroupUsage {
 
 export interface AccountGroup extends AccountGroupRef {
   fastMode: FastMode
-  fastModePolicy: FastModePolicy
   allowImageGeneration: boolean
   allowSubagents: boolean
   modelAccess: AccountModelAccess
@@ -81,7 +79,6 @@ interface AccountGroupListParams {
 
 interface AccountGroupCreateParam {
   fastMode?: FastMode
-  fastModePolicy?: FastModePolicy
   allowImageGeneration?: boolean
   allowSubagents?: boolean
   modelAccess?: AccountModelAccess
@@ -92,7 +89,6 @@ interface AccountGroupCreateParam {
 
 interface AccountGroupUpdateParam {
   fastMode?: FastMode
-  fastModePolicy?: FastModePolicy
   allowImageGeneration?: boolean
   allowSubagents?: boolean
   modelAccess?: AccountModelAccess

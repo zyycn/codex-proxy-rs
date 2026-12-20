@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
-use gateway_core::account::{AccountModelAccess, FastMode, FastModePolicy, ProviderAccountId};
+use gateway_core::account::{AccountModelAccess, FastMode, ProviderAccountId};
 use gateway_core::routing::{
     AccountGroupId, ConfigRevision,
     snapshot::{
@@ -36,7 +36,6 @@ pub struct SnapshotAccountGroupData {
     pub allow_subagents: bool,
     pub model_access: AccountModelAccess,
     pub fast_mode: FastMode,
-    pub fast_mode_policy: FastModePolicy,
     pub id: AccountGroupId,
     pub name: String,
     pub enabled: bool,
@@ -175,7 +174,6 @@ impl SnapshotStorePort for PgRuntimeSnapshotRepository {
                 .map(|group| {
                     SnapshotAccountGroupFacts::new(group.id, group.name, group.enabled)
                         .with_fast_mode(group.fast_mode)
-                        .with_fast_mode_policy(group.fast_mode_policy)
                         .with_image_generation(group.allow_image_generation)
                         .with_subagents(group.allow_subagents)
                         .with_model_access(group.model_access)
@@ -399,8 +397,8 @@ async fn load_client_keys(
 async fn load_account_groups(
     transaction: &mut Transaction<'_, Postgres>,
 ) -> StoreResult<Vec<SnapshotAccountGroupData>> {
-    let rows = sqlx::query_as::<_, (String, String, bool, String, String, bool, bool, sqlx::types::Json<AccountModelAccess>)>(
-        "select id, name, enabled, fast_mode, fast_mode_policy, allow_image_generation, allow_subagents, model_access_json from account_groups order by id",
+    let rows = sqlx::query_as::<_, (String, String, bool, String, bool, bool, sqlx::types::Json<AccountModelAccess>)>(
+        "select id, name, enabled, fast_mode, allow_image_generation, allow_subagents, model_access_json from account_groups order by id",
     )
     .fetch_all(&mut **transaction)
     .await
@@ -412,7 +410,6 @@ async fn load_account_groups(
                 name,
                 enabled,
                 fast_mode,
-                fast_mode_policy,
                 allow_image_generation,
                 allow_subagents,
                 model_access,
@@ -423,8 +420,6 @@ async fn load_account_groups(
                     model_access: model_access.0,
                     fast_mode: FastMode::parse(&fast_mode)
                         .ok_or_else(|| invalid("invalid fast_mode"))?,
-                    fast_mode_policy: FastModePolicy::parse(&fast_mode_policy)
-                        .ok_or_else(|| invalid("invalid fast_mode_policy"))?,
                     id: AccountGroupId::new(id).map_err(|source| {
                         invalid("invalid account group id").with_source(source)
                     })?,

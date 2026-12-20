@@ -148,26 +148,6 @@ const description = computed(() => props.group
               :disabled="saving"
             />
           </ZFormItem>
-          <ZFormItem
-            v-if="form.fastMode === 'enabled' || form.fastMode === 'ultrafast'"
-            :label="t('groups.editor.fastModePolicy')"
-          >
-            <template #label-extra>
-              <HelpPopover
-                :label="t('groups.editor.fastModePolicy')"
-                :content="t('groups.editor.policyHelp')"
-              />
-            </template>
-            <ZSegmented
-              v-model="form.fastModePolicy"
-              :aria-label="t('groups.editor.fastModePolicy')"
-              :options="[
-                { label: t('groups.editor.policyAdd'), value: 'add' },
-                { label: t('groups.editor.policyOverride'), value: 'override' },
-              ]"
-              :disabled="saving"
-            />
-          </ZFormItem>
           <ZFormItem :label="t('groups.editor.subagents')">
             <template #label-extra>
               <HelpPopover :label="t('groups.editor.subagents')" :content="t('groups.editor.subagentsHelp')" />

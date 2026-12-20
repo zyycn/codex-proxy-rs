@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use gateway_core::{
-    account::{AccountModelAccess, AccountStatusFacts, FastMode, FastModePolicy},
+    account::{AccountModelAccess, AccountStatusFacts, FastMode},
     routing::AccountGroupId,
 };
 
@@ -115,7 +115,6 @@ pub struct AccountGroupRecord {
     pub allow_subagents: bool,
     pub model_access: AccountModelAccess,
     pub fast_mode: FastMode,
-    pub fast_mode_policy: FastModePolicy,
     pub id: AccountGroupId,
     pub name: String,
     pub description: Option<String>,
@@ -158,7 +157,6 @@ pub struct CreateAccountGroup {
     pub allow_subagents: bool,
     pub model_access: AccountModelAccess,
     pub fast_mode: FastMode,
-    pub fast_mode_policy: FastModePolicy,
     pub name: String,
     pub description: Option<String>,
     pub color: AccountGroupColor,
@@ -171,7 +169,6 @@ pub struct NewAccountGroup {
     pub allow_subagents: bool,
     pub model_access: AccountModelAccess,
     pub fast_mode: FastMode,
-    pub fast_mode_policy: FastModePolicy,
     pub id: AccountGroupId,
     pub name: String,
     pub description: Option<String>,
@@ -185,7 +182,6 @@ pub struct UpdateAccountGroup {
     pub allow_subagents: Option<bool>,
     pub model_access: Option<AccountModelAccess>,
     pub fast_mode: Option<FastMode>,
-    pub fast_mode_policy: Option<FastModePolicy>,
     pub id: AccountGroupId,
     pub name: String,
     pub description: Option<String>,

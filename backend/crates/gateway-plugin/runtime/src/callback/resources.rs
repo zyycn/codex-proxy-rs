@@ -77,7 +77,6 @@ impl PluginResources {
                             allow_subagents: true,
                             model_access: Default::default(),
                             fast_mode: gateway_core::account::FastMode::Default,
-                            fast_mode_policy: Default::default(),
                             name: request.name,
                             description: request.description,
                             color: AccountGroupColor::parse(&request.color).ok_or_else(invalid)?,

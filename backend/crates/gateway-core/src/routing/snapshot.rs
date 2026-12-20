@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use futures::future::BoxFuture;
 
-use crate::account::{FastMode, FastModePolicy, GroupFastPolicy, ProviderAccountId};
+use crate::account::{FastMode, ProviderAccountId};
 use crate::concurrency::ConcurrencyQueuePolicy;
 use crate::operation::{Operation, OperationKind};
 use crate::policy::{
@@ -95,7 +95,6 @@ pub struct SnapshotAccountGroupFacts {
     allow_image_generation: bool,
     allow_subagents: bool,
     fast_mode: FastMode,
-    fast_mode_policy: FastModePolicy,
     id: AccountGroupId,
     name: String,
     enabled: bool,
@@ -127,12 +126,6 @@ impl SnapshotAccountGroupFacts {
     }
 
     #[must_use]
-    pub const fn with_fast_mode_policy(mut self, policy: FastModePolicy) -> Self {
-        self.fast_mode_policy = policy;
-        self
-    }
-
-    #[must_use]
     pub fn new(id: AccountGroupId, name: String, enabled: bool) -> Self {
         Self {
             model_access: crate::account::AccountModelAccess::all(),
@@ -142,7 +135,6 @@ impl SnapshotAccountGroupFacts {
             allow_image_generation: true,
             allow_subagents: true,
             fast_mode: FastMode::Default,
-            fast_mode_policy: FastModePolicy::Add,
         }
     }
 }
@@ -602,19 +594,11 @@ async fn compile_runtime_snapshot(
         RuntimeAccountDirectory::new(accounts)
             .with_schedules(facts.schedules)
             .with_group_model_access(group_model_access)
-            .with_group_fast_policies(
+            .with_group_fast_modes(
                 groups
                     .values()
                     .filter(|group| group.enabled && group.fast_mode != FastMode::Default)
-                    .map(|group| {
-                        (
-                            group.id.clone(),
-                            GroupFastPolicy {
-                                mode: group.fast_mode,
-                                policy: group.fast_mode_policy,
-                            },
-                        )
-                    })
+                    .map(|group| (group.id.clone(), group.fast_mode))
                     .collect(),
             ),
     );

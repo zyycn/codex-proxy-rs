@@ -1,6 +1,6 @@
 //! 请求认证时冻结的账号范围与目录，不依赖路由选择器
 
-use super::{AccountModelAccess, FastMode, GroupFastPolicy, ProviderAccountId};
+use super::{AccountModelAccess, FastMode, ProviderAccountId};
 use crate::identity::ProviderKind;
 use crate::validation::{IdentifierError, RoutingError};
 use std::{
@@ -109,7 +109,7 @@ pub struct RuntimeAccountDirectory {
     providers_with_accounts: BTreeSet<ProviderKind>,
     providers_by_group: BTreeMap<AccountGroupId, BTreeSet<ProviderKind>>,
     group_model_access: BTreeMap<AccountGroupId, AccountModelAccess>,
-    group_fast_modes: BTreeMap<AccountGroupId, GroupFastPolicy>,
+    group_fast_modes: BTreeMap<AccountGroupId, FastMode>,
 }
 
 impl RuntimeAccountDirectory {
@@ -152,28 +152,7 @@ impl RuntimeAccountDirectory {
     }
 
     #[must_use]
-    pub fn with_group_fast_modes(self, policies: BTreeMap<AccountGroupId, FastMode>) -> Self {
-        self.with_group_fast_policies(
-            policies
-                .into_iter()
-                .map(|(id, mode)| {
-                    (
-                        id,
-                        GroupFastPolicy {
-                            mode,
-                            ..Default::default()
-                        },
-                    )
-                })
-                .collect(),
-        )
-    }
-
-    #[must_use]
-    pub fn with_group_fast_policies(
-        mut self,
-        policies: BTreeMap<AccountGroupId, GroupFastPolicy>,
-    ) -> Self {
+    pub fn with_group_fast_modes(mut self, policies: BTreeMap<AccountGroupId, FastMode>) -> Self {
         self.group_fast_modes = policies;
         self
     }
@@ -411,29 +390,15 @@ impl FrozenAccountScope {
         account_id: &ProviderAccountId,
         upstream_model: &str,
     ) -> FastMode {
-        self.fast_policy_for_account(account_id, upstream_model)
-            .mode
-    }
-
-    #[must_use]
-    pub fn fast_policy_for_account(
-        &self,
-        account_id: &ProviderAccountId,
-        upstream_model: &str,
-    ) -> GroupFastPolicy {
         if let Some(mode) = self.fast_mode_override {
-            return GroupFastPolicy {
-                mode,
-                policy: super::FastModePolicy::Override,
-            };
+            return mode;
         }
         let Some(account) = self.directory.account(account_id) else {
-            return GroupFastPolicy::default();
+            return FastMode::Default;
         };
         self.matching_groups(account, |access| access.allows(upstream_model))
             .filter_map(|id| self.directory.group_fast_modes.get(id))
-            .copied()
-            .fold(GroupFastPolicy::default(), GroupFastPolicy::merge)
+            .fold(FastMode::Default, |mode, other| mode.merge(*other))
     }
 
     #[must_use]

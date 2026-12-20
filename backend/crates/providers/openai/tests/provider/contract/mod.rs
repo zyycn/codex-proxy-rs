@@ -8607,7 +8607,6 @@ async fn seed_account_catalog(store: &MemoryAccountStore, id: &str, protocol: u8
 
 #[tokio::test]
 async fn responses_should_observe_and_bill_the_outbound_service_tier_on_both_transports() {
-    use gateway_core::account::{FastModePolicy, GroupFastPolicy};
     for use_websocket in [false, true] {
         let regular_cases = [
             (
@@ -8742,6 +8741,14 @@ async fn responses_should_observe_and_bill_the_outbound_service_tier_on_both_tra
             (FastMode::Enabled, None, None, None, None, Some(3_437_500)),
             (
                 FastMode::Enabled,
+                Some("ultrafast"),
+                Some(json!("ultrafast")),
+                None,
+                Some("default"),
+                Some(3_437_500),
+            ),
+            (
+                FastMode::Enabled,
                 None,
                 Some(json!("default")),
                 None,
@@ -8813,6 +8820,14 @@ async fn responses_should_observe_and_bill_the_outbound_service_tier_on_both_tra
                 Some(6_875_000),
             ),
             (FastMode::Ultrafast, None, None, None, None, Some(3_437_500)),
+            (
+                FastMode::Ultrafast,
+                None,
+                Some(json!("priority")),
+                None,
+                Some("default"),
+                Some(3_437_500),
+            ),
         ];
         let guardian_cases = [
             ("reviewer", None, 3_437_500),
@@ -8839,121 +8854,13 @@ async fn responses_should_observe_and_bill_the_outbound_service_tier_on_both_tra
                 ),
             )
         });
-        let policy_cases = [
-            (
-                FastModePolicy::Add,
-                (
-                    FastMode::Ultrafast,
-                    Some("priority"),
-                    None,
-                    None,
-                    Some("priority"),
-                    Some(6_875_000),
-                ),
-            ),
-            (
-                FastModePolicy::Add,
-                (
-                    FastMode::Ultrafast,
-                    Some("ultrafast"),
-                    Some(json!("default")),
-                    None,
-                    Some("default"),
-                    Some(3_437_500),
-                ),
-            ),
-            (
-                FastModePolicy::Add,
-                (
-                    FastMode::Enabled,
-                    Some("priority"),
-                    Some(Value::Null),
-                    None,
-                    None,
-                    Some(3_437_500),
-                ),
-            ),
-            (
-                FastModePolicy::Add,
-                (
-                    FastMode::Enabled,
-                    Some("priority"),
-                    Some(json!("flex")),
-                    None,
-                    Some("flex"),
-                    Some(1_720_000),
-                ),
-            ),
-            (
-                FastModePolicy::Add,
-                (
-                    FastMode::Ultrafast,
-                    Some("priority"),
-                    Some(json!("default")),
-                    None,
-                    Some("default"),
-                    Some(3_437_500),
-                ),
-            ),
-            (
-                FastModePolicy::Override,
-                (
-                    FastMode::Ultrafast,
-                    Some("priority"),
-                    Some(json!("ultrafast")),
-                    None,
-                    Some("priority"),
-                    Some(6_875_000),
-                ),
-            ),
-            (
-                FastModePolicy::Override,
-                (
-                    FastMode::Ultrafast,
-                    Some("ultrafast"),
-                    Some(Value::Null),
-                    None,
-                    Some("ultrafast"),
-                    None,
-                ),
-            ),
-            (
-                FastModePolicy::Override,
-                (
-                    FastMode::Ultrafast,
-                    None,
-                    Some(json!("priority")),
-                    None,
-                    Some("default"),
-                    Some(3_437_500),
-                ),
-            ),
-            (
-                FastModePolicy::Override,
-                (
-                    FastMode::Enabled,
-                    Some("ultrafast"),
-                    Some(json!("ultrafast")),
-                    None,
-                    Some("default"),
-                    Some(3_437_500),
-                ),
-            ),
-        ];
         for (
             guardian,
-            policy,
             (fast_mode, advertised_tier, requested, reported, expected_tier, expected_cost),
         ) in regular_cases
             .into_iter()
             .map(|case| (None, case))
             .chain(guardian_cases)
-            .map(|(guardian, case)| (guardian, FastModePolicy::Override, case))
-            .chain(
-                policy_cases
-                    .into_iter()
-                    .map(|(policy, case)| (None, policy, case)),
-            )
         {
             let store = Arc::new(MemoryAccountStore::default());
             create_account(&store, "acct_provider_contract").await;
@@ -9102,24 +9009,15 @@ async fn responses_should_observe_and_bill_the_outbound_service_tier_on_both_tra
                             })
                             .collect(),
                     )
-                    .with_group_fast_policies(
+                    .with_group_fast_modes(
                         [
-                            (
-                                groups[0].clone(),
-                                GroupFastPolicy {
-                                    mode: fast_mode,
-                                    policy,
-                                },
-                            ),
+                            (groups[0].clone(), fast_mode),
                             (
                                 groups[1].clone(),
-                                GroupFastPolicy {
-                                    mode: if fast_mode == FastMode::Disabled {
-                                        FastMode::Enabled
-                                    } else {
-                                        FastMode::Disabled
-                                    },
-                                    policy: FastModePolicy::Add,
+                                if fast_mode == FastMode::Disabled {
+                                    FastMode::Enabled
+                                } else {
+                                    FastMode::Disabled
                                 },
                             ),
                         ]

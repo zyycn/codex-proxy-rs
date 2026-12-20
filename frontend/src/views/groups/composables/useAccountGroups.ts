@@ -1,4 +1,4 @@
-import type { AccountGroup, AccountModelAccess, FastMode, FastModePolicy } from '@/api'
+import type { AccountGroup, AccountModelAccess, FastMode } from '@/api'
 import { normalizeRgbaHexColor } from '@codex-proxy/ui'
 import { computed, onMounted, ref, shallowRef, watch } from 'vue'
 import {
@@ -20,7 +20,6 @@ import { DEFAULT_ACCOUNT_GROUP_COLOR } from '../constants'
 
 export interface AccountGroupFormValue {
   fastMode: FastMode
-  fastModePolicy: FastModePolicy
   allowImageGeneration: boolean
   allowSubagents: boolean
   modelAccess: AccountModelAccess
@@ -87,7 +86,6 @@ export function useAccountGroups() {
       description: group.description ?? '',
       color: group.color,
       fastMode: group.fastMode,
-      fastModePolicy: group.fastModePolicy,
       allowImageGeneration: group.allowImageGeneration,
       allowSubagents: group.allowSubagents,
       modelAccess: {
@@ -285,7 +283,6 @@ function emptyForm(): AccountGroupFormValue {
     description: '',
     color: DEFAULT_ACCOUNT_GROUP_COLOR,
     fastMode: 'default',
-    fastModePolicy: 'add',
     allowImageGeneration: true,
     allowSubagents: true,
     modelAccess: { mode: 'all', models: [] },

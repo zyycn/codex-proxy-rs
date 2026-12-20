@@ -20,7 +20,7 @@ use gateway_admin::{
     ports::store::{AccountGroupStore, AdminStoreError, AdminStoreResult},
 };
 use gateway_core::{
-    account::{AccountStatusFacts, FastMode, FastModePolicy},
+    account::{AccountStatusFacts, FastMode},
     routing::AccountGroupId,
 };
 use sqlx::{PgPool, Postgres, QueryBuilder, Row as _, Transaction};
@@ -320,7 +320,6 @@ impl AccountGroupStore for PgAccountGroupRepository {
                 "allow_subagents".to_owned(),
                 "model_access".to_owned(),
                 "fast_mode".to_owned(),
-                "fast_mode_policy".to_owned(),
                 "allow_image_generation".to_owned(),
             ],
         );
@@ -355,7 +354,6 @@ impl AccountGroupStore for PgAccountGroupRepository {
             ("allow_subagents", command.allow_subagents.is_some()),
             ("model_access", command.model_access.is_some()),
             ("fast_mode", command.fast_mode.is_some()),
-            ("fast_mode_policy", command.fast_mode_policy.is_some()),
             (
                 "allow_image_generation",
                 command.allow_image_generation.is_some(),
@@ -377,8 +375,7 @@ impl AccountGroupStore for PgAccountGroupRepository {
                     let result = sqlx::query(
                         "update account_groups
                  set name = $2, description = $3, color = $4, fast_mode = coalesce($5, fast_mode), allow_image_generation = coalesce($6, allow_image_generation),
-                     allow_subagents = coalesce($7, allow_subagents), model_access_json = coalesce($8, model_access_json),
-                     fast_mode_policy = coalesce($9, fast_mode_policy), updated_at = now()
+                     allow_subagents = coalesce($7, allow_subagents), model_access_json = coalesce($8, model_access_json), updated_at = now()
                  where id = $1",
                     )
                     .bind(command.id.as_str())
@@ -389,7 +386,6 @@ impl AccountGroupStore for PgAccountGroupRepository {
                     .bind(command.allow_image_generation)
                     .bind(command.allow_subagents)
                     .bind(command.model_access.map(sqlx::types::Json))
-                    .bind(command.fast_mode_policy.map(FastModePolicy::as_str))
                     .execute(&mut **transaction)
                     .await
                     .map_err(|error| map_group_write_error(error, command.id.as_str()))?;
@@ -497,7 +493,7 @@ impl AccountGroupStore for PgAccountGroupRepository {
 
 fn group_select() -> QueryBuilder<Postgres> {
     QueryBuilder::new(
-        "select g.id, g.name, g.description, g.color, g.enabled, g.fast_mode, g.fast_mode_policy, g.allow_image_generation, g.allow_subagents, g.model_access_json, g.created_at, g.updated_at,
+        "select g.id, g.name, g.description, g.color, g.enabled, g.fast_mode, g.allow_image_generation, g.allow_subagents, g.model_access_json, g.created_at, g.updated_at,
                 coalesce(members.member_count, 0)::bigint as member_count,
                 coalesce(keys.client_key_count, 0)::bigint as client_key_count,
                 coalesce(members.provider_counts, '{}'::jsonb) as provider_counts
@@ -590,11 +586,6 @@ fn group_record(row: &sqlx::postgres::PgRow) -> StoreResult<AccountGroupRecord> 
                 .map_err(|source| invalid("invalid fast_mode").with_source(source))?,
         )
         .ok_or_else(|| invalid("invalid fast_mode"))?,
-        fast_mode_policy: FastModePolicy::parse(
-            row.try_get("fast_mode_policy")
-                .map_err(|source| invalid("invalid fast_mode_policy").with_source(source))?,
-        )
-        .ok_or_else(|| invalid("invalid fast_mode_policy"))?,
         id: AccountGroupId::new(
             row.try_get::<String, _>("id")
                 .map_err(|source| invalid("invalid id").with_source(source))?,
@@ -782,8 +773,8 @@ pub(crate) async fn insert_account_group_in_transaction(
         .map_err(|source| invalid("invalid account group fields").with_source(source))?;
     sqlx::query(
         "insert into account_groups
-         (id, name, description, color, fast_mode, allow_image_generation, allow_subagents, model_access_json, fast_mode_policy, enabled, created_at, updated_at)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, true, now(), now())",
+         (id, name, description, color, fast_mode, allow_image_generation, allow_subagents, model_access_json, enabled, created_at, updated_at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, true, now(), now())",
     )
     .bind(command.id.as_str())
     .bind(&command.name)
@@ -793,7 +784,6 @@ pub(crate) async fn insert_account_group_in_transaction(
     .bind(command.allow_image_generation)
     .bind(command.allow_subagents)
     .bind(sqlx::types::Json(&command.model_access))
-    .bind(command.fast_mode_policy.as_str())
     .execute(&mut **transaction)
     .await
     .map_err(|error| map_group_write_error(error, command.id.as_str()))?;

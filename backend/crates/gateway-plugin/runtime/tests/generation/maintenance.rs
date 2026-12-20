@@ -30,7 +30,6 @@ fn group(name: &str) -> CreateAccountGroup {
         name: name.into(),
         description: None,
         fast_mode: FastMode::Default,
-        fast_mode_policy: Default::default(),
         color: AccountGroupColor::parse("#2563EBFF").unwrap(),
     }
 }

@@ -2482,15 +2482,15 @@ GET 和 POST 均返回 `enabled`、`leadMinutes`、`weeklyTriggerRemainingPercen
 ## 6. 账号分组
 
 一个分组可包含不同 Provider 的账号，一个账号也可属于多个分组
-分组详情和完整列表返回 `modelAccess`、`fastMode`、`fastModePolicy`、`allowImageGeneration` 和 `allowSubagents`。创建时省略这些字段使用默认值，更新时省略或传 `null` 保留现值。
+分组详情和完整列表返回 `modelAccess`、`fastMode`、`allowImageGeneration` 和 `allowSubagents`。创建时省略这些字段使用默认值，更新时省略或传 `null` 保留现值。
 
 | 方法 | 路由 | 主要 query/body | 说明 |
 | --- | --- | --- | --- |
 | `GET` | `/api/admin/account-groups` | `page`、`pageSize`、`search`、`enabled` | 分页查询分组；返回账号可用性、并发槽位（Redis 不可用时 `usedSlots=null`）及成功请求 USD 用量 |
 | `GET` | `/api/admin/account-groups/options` | `page`、`pageSize`、`search`、`enabled` | 分页查询分组选择项；item 仅返回 `id`、`name`、`color`、`enabled` |
 | `GET` | `/api/admin/account-groups/models` | `id` | 返回成员账号候选模型 `{ models: [{ id, label }] }`，按模型 ID 去重 |
-| `POST` | `/api/admin/account-groups/create` | `{ name, description, color, modelAccess?, fastMode?, fastModePolicy?, allowImageGeneration?, allowSubagents? }` | 创建空分组；`color` 严格为 `#RRGGBBAA`，返回时统一大写 |
-| `POST` | `/api/admin/account-groups/update` | `{ id, name, description, color, modelAccess?, fastMode?, fastModePolicy?, allowImageGeneration?, allowSubagents? }` | 更新分组信息和请求权限 |
+| `POST` | `/api/admin/account-groups/create` | `{ name, description, color, modelAccess?, fastMode?, allowImageGeneration?, allowSubagents? }` | 创建空分组；`color` 严格为 `#RRGGBBAA`，返回时统一大写 |
+| `POST` | `/api/admin/account-groups/update` | `{ id, name, description, color, modelAccess?, fastMode?, allowImageGeneration?, allowSubagents? }` | 更新分组信息和请求权限 |
 | `POST` | `/api/admin/account-groups/enable` | `{ id }` | 启用 |
 | `POST` | `/api/admin/account-groups/disable` | `{ id }` | 禁用；已绑定 Key 保持受限，不回退到全部账号 |
 | `POST` | `/api/admin/account-groups/delete` | `{ id }` | 删除未被 Client Key 引用的组 |
@@ -2522,20 +2522,10 @@ Key 绑定多个组时，按模型分别合并启用组中的合格账号。例�
 | --- | --- |
 | `default` | 保留客户端档位 |
 | `disabled` | 将 `priority`、`fast`、`ultrafast` 降至 `default`，保留其他档位 |
-| `enabled` | 快速：`priority` → 标准档 |
-| `ultrafast` | 超快速：`ultrafast` → `priority` → 标准档 |
+| `enabled` | 强制使用 `priority`，不支持时回退到标准档 |
+| `ultrafast` | 强制使用 `ultrafast`，不支持时依次回退到 `priority`、标准档 |
 
-`fastModePolicy` 仅在快速或超快速时生效。先确定优先级最高的 `fastMode`，再在该档位的分组中按 `override` > `add` 选择应用方式：
-
-| 值 | 应用方式 |
-| --- | --- |
-| `add` | 添加：仅在顶层没有 `service_tier` 时按顺序选档，保留所有显式值 |
-| `override` | 覆盖：无论客户端是否指定档位，均按顺序选档，可能增加费用 |
-
-应用方式默认为 `add`，已有分组也采用此默认值。需要强制加速时请选择 `override`。
-添加和覆盖在发送前选择首个支持的加速档位，不增加请求。目录缺失或未声明可用档位时使用标准档：没有字段则不补写，覆盖已有字段时设为 `default`。
-
-档位支持以所选账号对本次上游模型的目录声明为准。显式传入 `null` 也算已携带 `service_tier`。
+档位支持以所选账号对本次上游模型的目录声明为准。快速和超快速均覆盖客户端档位，包括显式传入的 `default` 和 `null`。回退到标准档时，已有 `service_tier` 则改为 `default`，未携带则不添加。
 OAuth 和 Responses API Key 共用上述档位规则，出站兼容层不额外删除原生 Responses 的 `auto/default`。
 宿主策略在 request 中间件之后应用，形成 attempt 输入基线；attempt 中间件继续改写档位时，以改写后的实际发送值为准。
 HTTP 和每个 WebSocket `response.create` 均冻结请求开始时的分组配置，重试按实际选中的账号和上游模型计算策略。
