@@ -23,7 +23,6 @@
     "filters": {
       "searchAccountGroup": "Search account group",
       "searchGroupName": "Search group name",
-      "deleteSelected": "Delete ({count})",
       "createGroup": "Create group"
     },
     "editor": {

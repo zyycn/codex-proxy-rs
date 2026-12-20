@@ -8,6 +8,7 @@ import { useI18n } from 'vue-i18n'
 import { getProxyTestTargets, saveProxyTestTargets } from '@/api'
 import { ApiError } from '@/api/request'
 import { useRequestState } from '@/composables/useRequestState'
+import { dialogBusyProps } from '@/utils/dialog'
 import { useProxyTargetTest } from '../composables/useProxyTargetTest'
 import ProxyTargetResultCard from './ProxyTargetResultCard.vue'
 
@@ -98,7 +99,7 @@ function test() {
 </script>
 
 <template>
-  <ZDialog v-model="open" :title="t(draft ? 'proxies.targets.manage' : 'proxies.targets.custom')" :description="draft ? t('proxies.targets.shared') : undefined" width="38rem" :show-close="!draft || !loading" :close-on-click-modal="!draft || !loading" :close-on-press-escape="!draft || !loading" @open="load" @close="cancelRequests" @closed="emit('closed')">
+  <ZDialog v-model="open" :title="t(draft ? 'proxies.targets.manage' : 'proxies.targets.custom')" :description="draft ? t('proxies.targets.shared') : undefined" width="38rem" v-bind="dialogBusyProps(Boolean(draft) && loading)" @open="load" @close="cancelRequests" @closed="emit('closed')">
     <div v-if="draft" class="grid gap-3">
       <div v-for="(target, index) in draft" :key="index" class="flex items-center gap-2">
         <div class="grid min-w-0 flex-1 gap-2 sm:grid-cols-[1fr_2fr]">

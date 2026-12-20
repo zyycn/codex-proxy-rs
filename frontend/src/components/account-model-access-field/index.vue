@@ -273,7 +273,7 @@ watch(search, () => {
         <ZPopover class="-my-1 -ml-1.5 shrink-0" trigger="hover-click" placement="top-start" role="tooltip">
           <template #reference="{ open, id, close }">
             <ZIconButton
-              variant="link"
+              link
               class="size-6!"
               :aria-label="t('accounts.modelAccess.catalogHelpTitle')"
               :aria-describedby="open ? id : undefined"
@@ -297,7 +297,7 @@ watch(search, () => {
         <ZSegmented v-model="mode" :class="{ 'w-80': !groupCatalog }" :aria-label="t('accounts.modelAccess.modelRestrictionMode')" :options="modes" :disabled="disabled" />
         <div v-if="restricted && catalogOwner" class="flex shrink-0 items-center gap-1">
           <AccountModelCleanupPopover v-if="mode === 'allowlist'" :models="missingModels" :model-count="model?.models.length ?? 0" :disabled="disabled || !missingModels.length" @remove="removeMissingModels" @closed="restoreCleanupFocus" />
-          <ZIconButton ref="refreshButton" :aria-label="t('accounts.modelAccess.refreshModel')" variant="plain" :loading="loading" :disabled="disabled" @click="load(true)">
+          <ZIconButton ref="refreshButton" :aria-label="t('accounts.modelAccess.refreshModel')" plain :loading="loading" :disabled="disabled" @click="load(true)">
             <template #loading>
               <RefreshCw class="size-3.5 animate-spin motion-reduce:animate-none" />
             </template>
@@ -319,7 +319,7 @@ watch(search, () => {
         </ZButton>
         <ZIconButton
           v-if="mode === 'allowlist' && imageModelPresets.length"
-          variant="plain"
+          plain
           :aria-label="t('accounts.modelAccess.addImageModels')"
           :disabled="disabled || allImageModelsSelected"
           @click="addModels(imageModelPresets)"
@@ -337,7 +337,7 @@ watch(search, () => {
             <ZIconButton
               v-if="group.key === 'catalog'"
               type="primary"
-              variant="link"
+              link
               size="small"
               class="-my-1 size-6!"
               :aria-label="allResultsSelected ? t('accounts.modelAccess.deselectAll') : t('accounts.modelAccess.selectAll')"

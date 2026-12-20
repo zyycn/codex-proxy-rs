@@ -67,7 +67,6 @@
       "start": "上班時間",
       "end": "下班時間",
       "deleteShift": "刪除班次",
-      "hours": "小時",
       "minutes": "分鐘",
       "removeEffect": "其他適用班表繼續生效，無其他班表時恢復默認調度",
       "removeTarget": "移出排班表",
@@ -344,11 +343,8 @@
       "searchLabel": "搜索賬號",
       "statusLabel": "按賬號狀態篩選",
       "groupLabel": "按賬號分組篩選",
-      "deleteSelected": "刪除 ({count})",
-      "exportSelected": "導出 ({count})",
       "importTasks": "導入任務",
-      "importAccount": "導入賬號",
-      "editSelected": "編輯 ({count})"
+      "importAccount": "導入賬號"
     },
     "daybreak": {
       "blue": "藍隊 · Daybreak Blue",
@@ -416,7 +412,6 @@
       "testIncomplete": "未取得測試結果，請重新測試"
     },
     "scheduling": {
-      "preserve": "保留",
       "scheduling": "調度",
       "switchAccountSchedule": "切換賬號調度",
       "concurrencyLimit": "併發限制",
@@ -430,6 +425,7 @@
       "weightMustBeIntegerFromTo": "權重必須是 1 到 100 的整數"
     },
     "actions": {
+      "export": "導出",
       "deleteAccount": "刪除賬號",
       "moreActions": "更多操作",
       "discoverPeer": "偵測 CPR 互聯",
@@ -440,6 +436,7 @@
       "downloadModelCatalog": "下載模型目錄",
       "restoreState": "重置狀態",
       "staleSelection": "所選賬號數據已失效，請重新選擇",
+      "batchUpdateLimit": "每次最多編輯、啟用或停用 {count} 個帳號",
       "exportUnsupported": "所選帳號中有帳號不支援匯出憑據",
       "deleted": "賬號已刪除",
       "deletedAccountDeletedAccounts": "已刪除 {count} 個賬號",
@@ -452,8 +449,8 @@
       "tokenIsBeingRefreshed": "Token 正在刷新中",
       "refreshFailed": "刷新失敗",
       "tokenRefreshed": "Token 已刷新",
-      "schedulingIsDisabled": "調度已停用",
-      "schedulingIsEnabled": "調度已啓用",
+      "schedulingIsDisabled": "已停用 {count} 個賬號",
+      "schedulingIsEnabled": "已啓用 {count} 個賬號",
       "quotaRefreshed": "額度已刷新",
       "refreshQuotaManually": "請手動刷新額度",
       "resetRefreshFailed": "額度已重置，但最新額度加載失敗：{value}",

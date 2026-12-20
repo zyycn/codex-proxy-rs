@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { DaybreakTier } from '@/api'
-import { ZCheckbox, ZPopover } from '@codex-proxy/ui'
+import { ZCheckbox, ZTooltip } from '@codex-proxy/ui'
 import { computed, shallowRef, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import DaybreakFlags from '@/components/daybreak-flags/index.vue'
@@ -35,19 +35,17 @@ function dismissTooltip(event: KeyboardEvent, close: () => void) {
 </script>
 
 <template>
-  <ZPopover :model-value="open" class="min-w-0 flex-1" trigger="hover" placement="top" role="tooltip" :hover-delay="240" @update:model-value="updateOpen">
-    <template #reference="{ close }">
-      <ZCheckbox v-model="selected" class="min-h-11 min-w-0 flex-1 px-3 py-2.5" :label="label" :aria-label="accessibleLabel" :disabled="disabled" @keydown.esc="dismissTooltip($event, close)">
-        <template #label>
-          <span class="flex min-w-0 items-center gap-1.5">
-            <span ref="labelText" class="truncate">{{ label }}</span>
-            <DaybreakFlags v-if="daybreak?.length" :tiers="daybreak" />
-          </span>
-        </template>
-      </ZCheckbox>
-    </template>
-    <div class="max-w-[min(24rem,calc(100vw-2rem))] px-3 py-2 text-z-sm wrap-anywhere">
-      {{ label }}
-    </div>
-  </ZPopover>
+  <ZTooltip
+    v-slot="{ close }" :visible="open" class="min-w-0 flex-1" placement="top" effect="light" :offset="6" :show-after="240"
+    :content="label" popper-class="px-3! py-2! text-z-sm!" @update:visible="updateOpen"
+  >
+    <ZCheckbox v-model="selected" class="min-h-11 min-w-0 flex-1 px-3 py-2.5" :label="label" :aria-label="accessibleLabel" :disabled="disabled" @keydown.esc="dismissTooltip($event, close)">
+      <template #label>
+        <span class="flex min-w-0 items-center gap-1.5">
+          <span ref="labelText" class="truncate">{{ label }}</span>
+          <DaybreakFlags v-if="daybreak?.length" :tiers="daybreak" />
+        </span>
+      </template>
+    </ZCheckbox>
+  </ZTooltip>
 </template>

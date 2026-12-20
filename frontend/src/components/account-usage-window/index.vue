@@ -2,6 +2,7 @@
 import type { AccountUsageWindowVariant } from './presenter'
 
 import type { AccountQuotaWindow } from '@/api'
+import { ZProgress } from '@codex-proxy/ui'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AccountRequestTimeline from '../AccountRequestTimeline.vue'
@@ -78,21 +79,15 @@ const view = computed(() => resolveAccountUsageWindowPresentation({
           </span>
         </span>
       </div>
-      <div
+      <ZProgress
+        v-bind="view.quota.progress"
         class="col-span-full"
-        :class="[view.classes.track, view.classes.trackOffset]"
-        role="progressbar"
+        :class="view.classes.trackOffset"
+        :stroke-width="view.strokeWidth"
         :aria-label="view.ariaLabel"
-        aria-valuemin="0"
-        aria-valuemax="100"
-        :aria-valuenow="window.usedPercent ?? undefined"
-      >
-        <div
-          class="h-full rounded-full transition-[width,background-color] duration-200"
-          :class="view.quota.barClass"
-          :style="view.quota.barStyle"
-        />
-      </div>
+        :aria-valuenow="window.stale ? undefined : window.usedPercent ?? undefined"
+        :aria-valuetext="window.usedPercentDisplay"
+      />
       <div
         v-if="view.quota.resetVisible"
         class="mt-3 text-z-sm font-emphasis text-z-text-secondary"
@@ -118,7 +113,8 @@ const view = computed(() => resolveAccountUsageWindowPresentation({
         class="col-span-full"
         :bars="view.local.requestBars"
         :label="view.local.timelineTitle"
-        :class="[view.classes.trackShape, view.classes.trackOffset]"
+        :class="view.classes.trackOffset"
+        :style="{ height: `${view.strokeWidth}px` }"
       />
     </template>
 
@@ -126,11 +122,13 @@ const view = computed(() => resolveAccountUsageWindowPresentation({
       <div :class="view.classes.header" aria-hidden="true">
         <span class="h-3.5" />
       </div>
-      <div
+      <ZProgress
+        v-bind="view.quota.progress"
         class="col-span-full"
-        :class="[view.classes.track, view.classes.trackOffset]"
-        role="progressbar"
+        :class="view.classes.trackOffset"
+        :stroke-width="view.strokeWidth"
         :aria-label="t('accounts.quota.unobserved')"
+        :aria-valuenow="undefined"
       />
     </template>
   </div>

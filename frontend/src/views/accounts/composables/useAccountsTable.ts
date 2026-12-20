@@ -2,12 +2,12 @@ import type { Ref } from 'vue'
 import type { Account } from '@/api'
 
 import { computed, ref, shallowReactive, watch } from 'vue'
-import { usePageSelection } from '@/composables/usePageSelection'
+import { useTableSelection } from '@/composables/useTableSelection'
 import { t } from '@/i18n'
 
 export function useAccountsTable(accounts: Ref<Account[]>) {
   const expandedAccountIds = ref<Set<string>>(new Set())
-  const selection = usePageSelection(accounts)
+  const selection = useTableSelection()
   const { selectedIds } = selection
   // 翻页后保留已选账号，批量编辑、导出和删除使用同一份记录
   const selectedAccountsById = shallowReactive(new Map<string, Account>())

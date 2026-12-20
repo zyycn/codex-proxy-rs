@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { Account } from '@/api'
 
-import { useTableColumns, ZCard, ZCheckbox, ZConfirmDialog, ZIconButton, ZPageHeader, ZPagination, ZPopover, ZTable, ZTableColumnSettings } from '@codex-proxy/ui'
+import { useTableColumns, ZCard, ZConfirmDialog, ZIconButton, ZPageHeader, ZPagination, ZTable, ZTableColumnSettings, ZTooltip } from '@codex-proxy/ui'
 
 import { CalendarClock, ChevronDown } from '@lucide/vue'
 import { useElementSize } from '@vueuse/core'
@@ -47,6 +47,8 @@ function openConcurrency(account: Account) {
 
 const createModal = useTemplateRef('createModal')
 const connectionTest = useTemplateRef('connectionTest')
+const usageHeading = useTemplateRef<HTMLElement>('usageHeading')
+const usageSortButton = computed(() => usageHeading.value?.closest('button'))
 const editingAccount = shallowRef<Account>()
 const batchAccounts = shallowRef<Account[]>()
 const { visibleColumns, columnOptions, setColumnVisible, setColumnOrder, resetColumns } = useTableColumns(accountColumns, 'accounts')
@@ -89,6 +91,7 @@ const {
   sort,
   accountSummary,
   accountPagination,
+  refreshScheduling,
   replaceAccount,
   handlePageChange,
   handlePageSizeChange,
@@ -106,13 +109,9 @@ const {
   selectedAccountsById,
   getSelectedAccounts,
   expandedAccountIds,
-  allSelected,
-  indeterminate,
   selectedRowKeys,
   expandedRowKeys,
-  toggleSelection,
   toggleExpanded,
-  toggleAll,
 } = useAccountsTable(accounts)
 
 function reloadAccountsAndGroups() {
@@ -149,6 +148,7 @@ const {
   refreshingQuotaAccountIds,
   downloadingCatalogAccountIds,
   togglingSchedulingAccountIds,
+  schedulingSelected,
   deletingAccount,
   batchDeleting,
   exportingAccounts,
@@ -162,13 +162,14 @@ const {
   handleRefresh,
   handleRefreshQuota,
   handleQuotaReset,
-  handleToggleScheduling,
+  handleSetScheduling,
 } = useAccountMutations({
   accounts,
   selectedIds,
   selectedAccountsById,
   getSelectedAccounts,
   reload: reloadAccountsAndGroups,
+  refreshScheduling,
   replaceAccount,
 })
 </script>
@@ -194,6 +195,7 @@ const {
           :groups="groups"
           :groups-loading="groupsLoading"
           :selected-count="selectedIds.size"
+          :scheduling-selected="schedulingSelected"
           :batch-deleting="batchDeleting"
           :exporting-accounts="exportingAccounts"
           :export-disabled-reason="exportDisabledReason"
@@ -204,18 +206,14 @@ const {
           @export-selected="handleExportAccounts"
           @create="createModal?.open()"
           @edit-selected="batchAccounts = getSelectedAccounts()"
+          @set-selected-scheduling="handleSetScheduling('selected', $event)"
         >
           <template #actions>
-            <ZPopover trigger="hover" placement="top" role="tooltip">
-              <template #reference="{ close }">
-                <ZIconButton variant="plain" :aria-label="t('accounts.schedule.entry')" aria-haspopup="dialog" :aria-expanded="showSchedule" @click="close(); showSchedule = true">
-                  <CalendarClock class="size-4.5" aria-hidden="true" />
-                </ZIconButton>
-              </template>
-              <div class="px-3 py-2 text-z-xs">
-                {{ t('accounts.schedule.entry') }}
-              </div>
-            </ZPopover>
+            <ZTooltip v-slot="{ close }" placement="top" effect="light" :offset="6" :show-after="400" :content="t('accounts.schedule.entry')">
+              <ZIconButton plain :aria-label="t('accounts.schedule.entry')" aria-haspopup="dialog" :aria-expanded="showSchedule" @click="close(); showSchedule = true">
+                <CalendarClock class="size-4.5" aria-hidden="true" />
+              </ZIconButton>
+            </ZTooltip>
             <ZTableColumnSettings
               :options="columnOptions"
               @change="setColumnVisible"
@@ -230,11 +228,11 @@ const {
         <div ref="tableArea" class="flex h-full min-h-0 flex-col max-[22.5rem]:-mx-4">
           <!-- 表格行数不参与卡片最小高度计算，让筛选栏换行时仍有空间滚动列表 -->
           <ZTable
+            v-model:selected-row-keys="selectedRowKeys"
             class="min-h-100 flex-1 [--z-table-row-height:72px] contain-size @lg/page:min-h-48"
             :columns="tableColumns"
             :data="accounts"
             :loading="loading"
-            :selected-row-keys="selectedRowKeys"
             :expanded-row-keys="expandedRowKeys"
             :sort="sort"
             :empty-text="t('accounts.page.noAccountDataYet')"
@@ -253,23 +251,6 @@ const {
                   :class="expandedAccountIds.has(row.id) ? '' : '-rotate-90'"
                 />
               </ZIconButton>
-            </template>
-
-            <template #header-selection>
-              <ZCheckbox
-                :model-value="allSelected"
-                :indeterminate="indeterminate"
-                :aria-label="t('accounts.page.selectAccountOnCurrentPage')"
-                @update:model-value="toggleAll"
-              />
-            </template>
-
-            <template #selection="{ row }">
-              <ZCheckbox
-                :model-value="selectedIds.has(row.id)"
-                :aria-label="t('accounts.page.selectAccount')"
-                @update:model-value="toggleSelection(row.id)"
-              />
             </template>
 
             <template #identity="{ row }">
@@ -310,7 +291,7 @@ const {
             </template>
 
             <template #header-usage="{ column }">
-              <span :title="t('accounts.fields.usageSort')">{{ column.label }}</span>
+              <span ref="usageHeading">{{ column.label }}</span>
             </template>
 
             <template #usage="{ row }">
@@ -343,7 +324,7 @@ const {
                 @refresh="handleRefresh"
                 @reauthorize="createModal?.reauthorize($event)"
                 @test="connectionTest?.open($event)"
-                @toggle-scheduling="handleToggleScheduling"
+                @toggle-scheduling="handleSetScheduling($event, !$event.enabled)"
               />
             </template>
 
@@ -360,6 +341,10 @@ const {
               </div>
             </template>
           </ZTable>
+          <ZTooltip
+            v-if="usageSortButton" virtual-triggering :virtual-ref="usageSortButton" :trigger="['hover', 'focus']"
+            placement="top" :offset="6" :show-after="400" :content="t('accounts.fields.usageSort')"
+          />
           <ZPagination
             v-bind="accountPagination"
             :disabled="loading"

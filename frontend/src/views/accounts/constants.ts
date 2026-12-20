@@ -29,7 +29,14 @@ const quotaGroupOrder = new Map([
 
 export const accountColumns = computed(() => (defineTableColumns<Account>([
   { key: 'expander', kind: 'expander', hideable: false },
-  { key: 'selection', kind: 'selection', hideable: false },
+  {
+    key: 'selection',
+    type: 'selection',
+    reserveSelection: true,
+    label: t('accounts.page.selectAccountOnCurrentPage'),
+    formatter: () => t('accounts.page.selectAccount'),
+    hideable: false,
+  },
   {
     key: 'identity',
     hideable: false,

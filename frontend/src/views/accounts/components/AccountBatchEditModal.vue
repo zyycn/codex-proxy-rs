@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import type { Account, AccountGroupRef, AccountModelAccess } from '@/api'
-import { ZButton, ZDialog, ZForm, ZFormItem, ZSegmented } from '@codex-proxy/ui'
+import { ZButton, ZDialog, ZForm } from '@codex-proxy/ui'
 import { computed, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { batchUpdateAccounts } from '@/api'
+import { batchUpdateAccounts, MAX_ACCOUNT_BATCH_UPDATE } from '@/api'
 import { useAsyncAction } from '@/composables/useAsyncAction'
 import { notification as ZNotification } from '@/plugins/notification'
+import { dialogBusyProps } from '@/utils/dialog'
 import { useAccountSettingsFormRules } from '../composables/useAccountSettingsFormRules'
 import { accountSchedulingValues, concurrencyLimitInput } from '../utils/schedulingForm'
 import AccountSettingsFields from './AccountSettingsFields.vue'
@@ -30,7 +31,6 @@ const catalogAccount = props.accounts[0]
 const provider = props.accounts.every(account => account.provider === catalogAccount?.provider)
   ? catalogAccount?.provider
   : undefined
-const enabled = shallowRef<boolean>()
 const concurrencyLimit = shallowRef(sharedConcurrencyLimit(props.accounts))
 const weight = shallowRef(sharedWeight(props.accounts))
 const modelAccess = ref<AccountModelAccess>()
@@ -52,12 +52,12 @@ const form = computed(() => ({
   proxyId: proxyId.value,
 }))
 const rules = useAccountSettingsFormRules(() => form.value, { editedFields })
+const saveDisabled = computed(() => !props.accounts.length || props.accounts.length > MAX_ACCOUNT_BATCH_UPDATE || props.groupsLoading)
 
 async function requestSave() {
-  if (saving.value || !props.accounts.length || props.groupsLoading || !await formRef.value?.validate().catch(() => false))
+  if (saving.value || saveDisabled.value || !await formRef.value?.validate().catch(() => false))
     return
-  if (enabled.value === undefined && modelAccess.value === undefined
-    && editedFields.size === 0 && proxyMode.value === 'preserve') {
+  if (modelAccess.value === undefined && editedFields.size === 0 && proxyMode.value === 'preserve') {
     open.value = false
     return
   }
@@ -73,7 +73,6 @@ async function requestSave() {
         : proxyMode.value === 'deployment'
           ? ''
           : proxyId.value.trim(),
-      enabled: enabled.value,
       concurrencyLimit: editedFields.has('concurrencyLimit')
         ? scheduling.concurrencyLimit
         : undefined,
@@ -95,31 +94,6 @@ async function requestSave() {
     onError: () => emit('failed'),
   })
 }
-
-const schedulingModes = computed(() => [
-  {
-    value: 'preserve',
-    label: t('accounts.scheduling.preserve'),
-  },
-  {
-    value: 'enabled',
-    label: t('accounts.actions.enableScheduling'),
-  },
-  {
-    value: 'disabled',
-    label: t('accounts.actions.disableScheduling'),
-  },
-])
-const schedulingMode = computed({
-  get: () => enabled.value === undefined
-    ? 'preserve'
-    : enabled.value ? 'enabled' : 'disabled',
-  set: (value: string) => {
-    enabled.value = value === 'preserve'
-      ? undefined
-      : value === 'enabled'
-  },
-})
 
 function sharedConcurrencyLimit(accounts: Account[]) {
   const first = accounts[0]?.concurrencyLimit ?? null
@@ -159,7 +133,7 @@ function sharedGroupIds(accounts: Account[]) {
     :title="t('accounts.batchEdit.title')"
     :description="t('accounts.batchEdit.selectionTitle', { count: accounts.length })"
     width="48rem"
-    :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving"
+    v-bind="dialogBusyProps(saving)"
     @closed="emit('closed')"
   >
     <ZForm ref="formElement" :model="form" :rules="rules" :validate-on-rule-change="false" scroll-to-error focus-on-error novalidate @submit="requestSave">
@@ -171,25 +145,14 @@ function sharedGroupIds(accounts: Account[]) {
         v-model:proxy-mode="proxyMode"
         v-model:proxy-id="proxyId"
         preserve-model-access
+        :show-scheduling="false"
         :model-account="catalogAccount"
         :provider="provider"
         :groups="groups"
         :groups-loading="groupsLoading"
         :disabled="saving"
         @catalog-refreshed="emit('catalogRefreshed')"
-      >
-        <template #scheduling>
-          <ZFormItem :label="t('accounts.scheduling.scheduling')">
-            <ZSegmented
-              v-model="schedulingMode"
-              class="w-80 min-w-0 max-w-full"
-              :aria-label="t('accounts.scheduling.scheduling')"
-              :options="schedulingModes"
-              :disabled="saving"
-            />
-          </ZFormItem>
-        </template>
-      </AccountSettingsFields>
+      />
     </ZForm>
 
     <template #footer>
@@ -199,7 +162,7 @@ function sharedGroupIds(accounts: Account[]) {
       <ZButton
         type="primary"
         :loading="saving"
-        :disabled="accounts.length === 0 || groupsLoading"
+        :disabled="saveDisabled"
         @click="requestSave"
       >
         {{ t('common.actions.save') }}

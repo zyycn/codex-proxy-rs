@@ -73,6 +73,8 @@ interface AccountUpdateParam {
   groupIds: string[]
 }
 
+export const MAX_ACCOUNT_BATCH_UPDATE = 1000
+
 interface AccountBatchUpdateParam {
   quotaSettings?: Record<string, AccountQuotaBucketSettings>
   autoUseQuotaCredits?: boolean

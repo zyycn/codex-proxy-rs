@@ -73,12 +73,10 @@ const schedulingMode = computed({
     <!-- 凭据字段占整行，只有带末组连接选项的编辑器与并发、权重共用一行 -->
     <slot name="connection" />
 
-    <div class="grid gap-4.5" :class="[connectionSharesSchedulingRow ? 'sm:col-span-2 md:col-span-1' : 'sm:col-span-2', (showScheduling || $slots.scheduling) ? 'sm:grid-cols-3' : 'sm:grid-cols-2']">
-      <slot name="scheduling">
-        <ZFormItem v-if="showScheduling" :label="t('accounts.scheduling.scheduling')">
-          <ZSegmented v-model="schedulingMode" class="w-full" :aria-label="t('accounts.scheduling.switchAccountSchedule')" :options="schedulingOptions" :disabled="disabled" />
-        </ZFormItem>
-      </slot>
+    <div class="grid gap-4.5" :class="[connectionSharesSchedulingRow ? 'sm:col-span-2 md:col-span-1' : 'sm:col-span-2', showScheduling ? 'sm:grid-cols-3' : 'sm:grid-cols-2']">
+      <ZFormItem v-if="showScheduling" :label="t('accounts.scheduling.scheduling')">
+        <ZSegmented v-model="schedulingMode" class="w-full" :aria-label="t('accounts.scheduling.switchAccountSchedule')" :options="schedulingOptions" :disabled="disabled" />
+      </ZFormItem>
       <ZFormItem prop="concurrencyLimit" :label="t('accounts.scheduling.concurrencyLimit')">
         <ZInput
           v-model="concurrencyLimit"

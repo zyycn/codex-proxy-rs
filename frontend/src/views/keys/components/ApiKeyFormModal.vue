@@ -14,6 +14,7 @@ import ProviderRequestProfilesEditor from '@/components/request-profile/index.vu
 import { isValidInstallationSeed } from '@/providers/openai/request-profile/installationSeed'
 import InstallationSeedField from '@/providers/openai/request-profile/InstallationSeedField.vue'
 
+import { dialogBusyProps } from '@/utils/dialog'
 import { useApiKeyFormRules } from '../composables/useApiKeyFormRules'
 import ApiKeyLimitFields from './ApiKeyLimitFields.vue'
 import ApiKeyPeerSharingField from './ApiKeyPeerSharingField.vue'
@@ -86,7 +87,7 @@ function updatePeerSharing(key: keyof ApiKeyPeerSharing, value: boolean) {
     :description="t('keys.editor.description')"
     type="info"
     width="56rem"
-    :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving"
+    v-bind="dialogBusyProps(saving)"
     @open="initializeForm"
     @closed="emit('closed')"
   >

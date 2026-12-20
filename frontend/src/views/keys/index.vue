@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { ApiKey } from '@/api'
 
-import { ZCard, ZCheckbox, ZConfirmDialog, ZPageHeader, ZPagination, ZTable } from '@codex-proxy/ui'
+import { ZCard, ZConfirmDialog, ZPageHeader, ZPagination, ZTable } from '@codex-proxy/ui'
 import { ref, shallowRef, watch } from 'vue'
 
 import { useI18n } from 'vue-i18n'
@@ -10,7 +10,7 @@ import ApiKeyConfigModal from '@/components/api-key-config-modal/index.vue'
 import ClientImportModal from '@/components/ClientImportModal.vue'
 import LastUsedAtCell from '@/components/LastUsedAtCell.vue'
 import { useAccountGroupCatalog } from '@/composables/useAccountGroupCatalog'
-import { usePageSelection } from '@/composables/usePageSelection'
+import { useTableSelection } from '@/composables/useTableSelection'
 import ApiKeyActions from './components/ApiKeyActions.vue'
 import ApiKeyBatchEditModal from './components/ApiKeyBatchEditModal.vue'
 import ApiKeyBudgetCell from './components/ApiKeyBudgetCell.vue'
@@ -103,10 +103,7 @@ const {
   handleToggleStatus,
 } = useApiKeyMutations({ selectedIds, reload: loadApiKeys })
 
-const { allSelected, indeterminate, selectedRowKeys, toggleSelection, toggleAll } = usePageSelection(
-  apiKeys,
-  selectedIds,
-)
+const { selectedRowKeys } = useTableSelection(selectedIds)
 
 // 翻页后仍可批量编辑，保留每个勾选项最近一次载入的配置。
 const selectedKeys = new Map<string, ApiKey>()
@@ -173,30 +170,15 @@ watch([showFormModal, showBatchEdit], ([editor, batch]) => {
       <template #body>
         <div class="flex h-full min-h-0 flex-col">
           <ZTable
+            v-model:selected-row-keys="selectedRowKeys"
             class="min-h-0 flex-1"
             :columns="apiKeyColumns"
             :data="apiKeys"
             :loading="loading"
-            :selected-row-keys="selectedRowKeys"
             :sort="sort"
             :empty-text="t('keys.page.noApiKeyYet')"
             @sort-change="handleSortChange"
           >
-            <template #header-selection>
-              <ZCheckbox
-                :model-value="allSelected"
-                :indeterminate="indeterminate"
-                :aria-label="t('keys.page.selectCurrentPageKey')"
-                @update:model-value="toggleAll"
-              />
-            </template>
-            <template #selection="{ row }">
-              <ZCheckbox
-                :model-value="selectedIds.has(row.id)"
-                :aria-label="t('keys.page.selectKey')"
-                @update:model-value="toggleSelection(row.id)"
-              />
-            </template>
             <template #identity="{ row }">
               <div class="grid min-w-0 gap-1">
                 <strong class="truncate text-z text-z-text">

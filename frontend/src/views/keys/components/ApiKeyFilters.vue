@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { ZButton, ZInput } from '@codex-proxy/ui'
+import { ZButton, ZInput, ZMenuItem } from '@codex-proxy/ui'
 
 import { Pencil, Plus, Search, Trash2 } from '@lucide/vue'
 
 import { useI18n } from 'vue-i18n'
+import BatchActionMenu from '@/components/BatchActionMenu.vue'
 
 defineProps<{
   batchDeleting: boolean
@@ -36,23 +37,20 @@ const search = defineModel<string>('search', { required: true })
     </div>
 
     <div class="flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2 md:ml-auto">
-      <ZButton v-if="selectedCount > 0" :disabled="batchDeleting" @click="emit('editSelected')">
-        <template #icon>
-          <Pencil class="size-4" />
-        </template>
-        {{ t('accounts.filters.editSelected', { count: selectedCount }) }}
-      </ZButton>
-      <ZButton
-        v-if="selectedCount > 0"
-        type="danger" variant="plain"
-        :disabled="batchDeleting"
-        @click="emit('deleteSelected')"
-      >
-        <template #icon>
-          <Trash2 class="size-4" />
-        </template>
-        {{ t('keys.filters.deleteSelected', { count: selectedCount }) }}
-      </ZButton>
+      <BatchActionMenu :count="selectedCount">
+        <ZMenuItem :disabled="batchDeleting" @click="emit('editSelected')">
+          <template #icon>
+            <Pencil class="size-3.5 text-z-text-quaternary" />
+          </template>
+          {{ t('common.batch.edit') }}
+        </ZMenuItem>
+        <ZMenuItem type="danger" :disabled="batchDeleting" @click="emit('deleteSelected')">
+          <template #icon>
+            <Trash2 class="size-3.5" />
+          </template>
+          {{ t('common.batch.delete') }}
+        </ZMenuItem>
+      </BatchActionMenu>
       <ZButton type="primary" @click="emit('create')">
         <template #icon>
           <Plus class="size-4" />

@@ -43,7 +43,9 @@ function selectProvider(value: string) {
     <template #reference="{ trigger }">
       <ZButton
         v-bind="trigger"
-        variant="plain"
+        plain
+        :icon="ChevronDown"
+        icon-position="right"
         :size="size"
         :disabled="disabled"
         :aria-label="ariaLabel ?? t('common.providers.select')"
@@ -51,7 +53,6 @@ function selectProvider(value: string) {
         class="px-2.5!"
       >
         <component :is="selected.icon" v-if="selected?.icon" class="size-4" aria-hidden="true" />
-        <ChevronDown class="size-3.5" aria-hidden="true" />
       </ZButton>
     </template>
     <ZMenuItem

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { AccountQuotaWindow } from '@/api'
 
+import { ZProgress } from '@codex-proxy/ui'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { quotaWindowLabel, quotaWindowPresentation } from '@/components/account-usage-window/presenter'
@@ -28,9 +29,8 @@ const items = computed(() => orderedPanelQuotaWindows(props.windows)
       remainingDisplay: remaining === null
         ? t('accounts.quota.awaitingData')
         : t('accounts.quota.remaining', { remaining }),
-      barClass: presentation.barClass,
+      progress: { ...presentation.progress, percentage: remaining ?? 0 },
       percentTextClass: presentation.percentTextClass,
-      barStyle: { width: `${remaining ?? 0}%` },
     }
   }))
 </script>
@@ -51,21 +51,13 @@ const items = computed(() => orderedPanelQuotaWindows(props.windows)
         </p>
       </div>
       <div class="flex min-w-0 items-center gap-3">
-        <div
-          class="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-z-border-secondary"
-          role="progressbar"
+        <ZProgress
+          v-bind="item.progress"
+          class="flex-1"
           :aria-label="t('accounts.quota.remainingQuota', { label: item.label })"
-          aria-valuemin="0"
-          aria-valuemax="100"
           :aria-valuenow="item.remaining ?? undefined"
           :aria-valuetext="item.remainingDisplay"
-        >
-          <div
-            class="h-full rounded-full transition-[width,background-color] duration-200 motion-reduce:transition-none"
-            :class="item.barClass"
-            :style="item.barStyle"
-          />
-        </div>
+        />
         <span class="shrink-0 text-z-xs font-heavy tabular-nums" :class="item.percentTextClass">
           {{ item.remainingDisplay }}
         </span>

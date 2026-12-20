@@ -99,7 +99,6 @@
       "apiKeyFilteringAndOperations": "API密鑰篩選與操作",
       "searchPlaceholder": "搜索名稱或標籤",
       "searchLabel": "搜索 API密鑰名稱或標籤",
-      "deleteSelected": "刪除 ({count})",
       "createApiKey": "創建 API密鑰"
     },
     "editor": {

@@ -1,8 +1,6 @@
 <script setup lang="ts">
 import { usePreferredReducedMotion } from '@vueuse/core'
-
-import { gsap } from 'gsap'
-import { computed, nextTick, onBeforeUnmount, useTemplateRef, watch } from 'vue'
+import { computed, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 const props = withDefaults(
@@ -25,50 +23,36 @@ const statusLabel = computed(() =>
     : t('dashboard.refresh.waiting'),
 )
 
-function pulse() {
-  const dot = heartbeatDot.value
-  const ring = heartbeatRing.value
-  if (!dot || !ring || preferredMotion.value === 'reduce')
-    return
-
-  gsap.killTweensOf([dot, ring])
-  gsap.fromTo(
-    dot,
-    { scale: 0.72, opacity: 0.55 },
-    {
-      scale: 1,
-      opacity: 1,
-      duration: 0.42,
-      ease: 'back.out(2.2)',
-      clearProps: 'transform,opacity',
-    },
-  )
-  gsap.fromTo(
-    ring,
-    { scale: 0.55, opacity: 0.34 },
-    {
-      scale: 2.65,
-      opacity: 0,
-      duration: 0.65,
-      ease: 'power2.out',
-      clearProps: 'transform,opacity',
-    },
-  )
-}
-
 watch(
-  () => props.updatedAt,
-  async (updatedAt, previousUpdatedAt) => {
-    if (!updatedAt || updatedAt === previousUpdatedAt)
+  [
+    () => props.updatedAt,
+    preferredMotion,
+  ],
+  ([updatedAt, motion], [previousUpdatedAt], onCleanup) => {
+    if (!updatedAt || updatedAt === previousUpdatedAt || motion === 'reduce')
       return
-    await nextTick()
-    pulse()
-  },
-)
 
-onBeforeUnmount(() => {
-  gsap.killTweensOf([heartbeatDot.value, heartbeatRing.value])
-})
+    const dot = heartbeatDot.value?.animate(
+      [
+        { transform: 'scale(0.72)', opacity: 0.55 },
+        { transform: 'scale(1)', opacity: 1 },
+      ],
+      { duration: 420, easing: 'cubic-bezier(0.333333, 1.733333, 0.666667, 1)' },
+    )
+    const ring = heartbeatRing.value?.animate(
+      [
+        { transform: 'scale(0.55)', opacity: 0.34 },
+        { transform: 'scale(2.65)', opacity: 0 },
+      ],
+      { duration: 650, easing: 'cubic-bezier(0.333333, 1, 0.666667, 1)' },
+    )
+    onCleanup(() => {
+      dot?.cancel()
+      ring?.cancel()
+    })
+  },
+  { flush: 'post' },
+)
 </script>
 
 <template>

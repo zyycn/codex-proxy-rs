@@ -67,7 +67,6 @@
       "start": "上班时间",
       "end": "下班时间",
       "deleteShift": "删除班次",
-      "hours": "小时",
       "minutes": "分钟",
       "removeEffect": "其他适用班表继续生效，无其他班表时恢复默认调度",
       "removeTarget": "移出排班表",
@@ -344,11 +343,8 @@
       "searchLabel": "搜索账号",
       "statusLabel": "按账号状态筛选",
       "groupLabel": "按账号分组筛选",
-      "deleteSelected": "删除 ({count})",
-      "exportSelected": "导出 ({count})",
       "importTasks": "导入任务",
-      "importAccount": "导入账号",
-      "editSelected": "编辑 ({count})"
+      "importAccount": "导入账号"
     },
     "daybreak": {
       "blue": "蓝队 · Daybreak Blue",
@@ -417,7 +413,6 @@
     },
     "scheduling": {
       "scheduling": "调度",
-      "preserve": "保留",
       "switchAccountSchedule": "切换账号调度",
       "concurrencyLimit": "并发限制",
       "accountConcurrencyLimit": "账号并发限制",
@@ -430,6 +425,7 @@
       "weightMustBeIntegerFromTo": "权重必须是 1 到 100 的整数"
     },
     "actions": {
+      "export": "导出",
       "deleteAccount": "删除账号",
       "moreActions": "更多操作",
       "discoverPeer": "检测 CPR 互联",
@@ -440,6 +436,7 @@
       "downloadModelCatalog": "下载模型目录",
       "restoreState": "重置状态",
       "staleSelection": "所选账号数据已失效，请重新选择",
+      "batchUpdateLimit": "每次最多编辑、启用或停用 {count} 个账号",
       "exportUnsupported": "所选账号中有账号不支持导出凭据",
       "deleted": "账号已删除",
       "deletedAccountDeletedAccounts": "已删除 {count} 个账号",
@@ -452,8 +449,8 @@
       "tokenIsBeingRefreshed": "Token 正在刷新中",
       "refreshFailed": "刷新失败",
       "tokenRefreshed": "Token 已刷新",
-      "schedulingIsDisabled": "调度已停用",
-      "schedulingIsEnabled": "调度已启用",
+      "schedulingIsDisabled": "已停用 {count} 个账号",
+      "schedulingIsEnabled": "已启用 {count} 个账号",
       "quotaRefreshed": "额度已刷新",
       "refreshQuotaManually": "请手动刷新额度",
       "resetRefreshFailed": "额度已重置，但最新额度加载失败：{value}",

@@ -5,6 +5,7 @@ import type { PricingChange } from '@/api'
 import { ZButton, ZDialog, ZFormItem, ZInput, ZScrollbar } from '@codex-proxy/ui'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { dialogBusyProps } from '@/utils/dialog'
 import { multiplierText, parseMultiplier } from './model'
 
 defineProps<{ rows: PricingRow[], reset: boolean, saving: boolean }>()
@@ -23,7 +24,7 @@ watch(open, (value) => {
 </script>
 
 <template>
-  <ZDialog v-model="open" :title="reset ? t('settings.pricing.clearOverrides') : t('settings.pricing.setMultipliers')" :description="t('settings.pricing.batch.description', { count: rows.length })" :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving" type="warning">
+  <ZDialog v-model="open" :title="reset ? t('settings.pricing.clearOverrides') : t('settings.pricing.setMultipliers')" :description="t('settings.pricing.batch.description', { count: rows.length })" v-bind="dialogBusyProps(saving)" type="warning">
     <div class="grid gap-4">
       <p v-if="reset" class="m-0 text-z leading-relaxed text-z-text-secondary">
         {{ t('settings.pricing.batch.resetHelp') }}

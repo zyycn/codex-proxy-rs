@@ -192,8 +192,8 @@ importers:
   .:
     dependencies:
       '@codex-proxy/ui':
-        specifier: github:zyycn/codex-proxy-ui#v0.16.0
-        version: https://codeload.github.com/zyycn/codex-proxy-ui/tar.gz/b0dadcfa605cee910c36438e2eeb68edfb7f21d1(axios@1.22.0(debug@4.4.3))(change-case@5.4.4)(jiti@2.7.0)(postcss@8.5.30)(vite@8.4.2(@types/node@26.6.12)(jiti@2.7.0)(yaml@2.9.0))(vue@3.5.47(typescript@6.0.3))(yaml@2.9.0)
+        specifier: github:zyycn/codex-proxy-ui#ff738438b29708ebc9b8883cae19e59b86aaded4
+        version: https://codeload.github.com/zyycn/codex-proxy-ui/tar.gz/ff738438b29708ebc9b8883cae19e59b86aaded4(jiti@2.7.0)(postcss@8.5.30)(vite@8.4.2(@types/node@26.6.12)(jiti@2.7.0)(yaml@2.9.0))(vue@3.5.47(typescript@6.0.3))(yaml@2.9.0)
       '@fontsource-variable/inter':
         specifier: ^5.3.2
         version: 5.3.2
@@ -204,8 +204,8 @@ importers:
         specifier: 1.3.0
         version: 1.3.0(vue@3.5.47(typescript@6.0.3))
       '@lucide/vue':
-        specifier: ^1.91.0
-        version: 1.91.0(vue@3.5.47(typescript@6.0.3))
+        specifier: ^1.94.0
+        version: 1.94.0(vue@3.5.47(typescript@6.0.3))
       '@vueuse/core':
         specifier: ^15.1.0
         version: 15.1.0(vue@3.5.47(typescript@6.0.3))
@@ -227,9 +227,6 @@ importers:
       es-toolkit:
         specifier: ^1.54.0
         version: 1.54.0
-      gsap:
-        specifier: ^3.15.1
-        version: 3.15.1
       pinia:
         specifier: ^4.1.0
         version: 4.1.0(@vue/devtools-api@8.2.1)(typescript@6.0.3)(vue@3.5.47(typescript@6.0.3))
@@ -416,6 +413,9 @@ packages:
     resolution: {integrity: sha512-NpugTzbKgGrNe45Ui32cN8vCFFMxVtP/9rtfwv0nP5FRDAjvYBxJcLVpYA9mr1jxP6cnIT7x9LUzuDTbWYYNRA==}
     engines: {node: '>=6.9.0'}
 
+  '@babel/runtime@8.1.8':
+    resolution: {integrity: sha512-Ic76uDp4SBqEaSlti7RZxkC7ncrBzYlSVU3ZuSvvDqk2VKMjYBvFPuAYVLC8gXcky9Y4EBK6bLye4chPwLIyWQ==}
+
   '@babel/types@7.29.11':
     resolution: {integrity: sha512-WCsemW40Cpc6gouC1SrY6PBaZ+oLRlEVY9XBvZBI7il/HyUrb2nJ505wE1MHEFyDZNnrWDEuy4jL50WVHfTTSQ==}
     engines: {node: '>=6.9.0'}
@@ -438,8 +438,8 @@ packages:
     resolution: {integrity: sha512-dlT1m5e/0yUL0kRNcQn7yGLVThkgbB0Ga/1AmfDDC/8ik6AIiSf2QLQO2zPYvefsHP0aFgxO93cVLCCfDp7kzQ==}
     engines: {node: '>= 20.12.0'}
 
-  '@codex-proxy/ui@https://codeload.github.com/zyycn/codex-proxy-ui/tar.gz/b0dadcfa605cee910c36438e2eeb68edfb7f21d1':
-    resolution: {gitHosted: true, integrity: sha512-PqAhnXUG635InFkUbmtdQrB5WEIMZP6KBjg4whflJWyGDp11+xrVUkyEn99LtgJXP2nfFp3lYqIhYr4EO6jrMA==, tarball: https://codeload.github.com/zyycn/codex-proxy-ui/tar.gz/b0dadcfa605cee910c36438e2eeb68edfb7f21d1}
+  '@codex-proxy/ui@https://codeload.github.com/zyycn/codex-proxy-ui/tar.gz/ff738438b29708ebc9b8883cae19e59b86aaded4':
+    resolution: {gitHosted: true, integrity: sha512-M7szmpEV+uTB8oeM7qsP9D4pvf/T8F/yY5NdV928kC9iklsJIqghv+ZKUx1st0Qp5sa6VXMBf+m8v7wmU8QSEg==, tarball: https://codeload.github.com/zyycn/codex-proxy-ui/tar.gz/ff738438b29708ebc9b8883cae19e59b86aaded4}
     version: 0.16.0
     engines: {node: '>=24'}
     peerDependencies:
@@ -866,8 +866,8 @@ packages:
     peerDependencies:
       vue: ^3.5.0
 
-  '@lucide/vue@1.91.0':
-    resolution: {integrity: sha512-+ELIolM2E3A6mkzgpiSCUG4gZXS4SEwPa/6YCnXUCNqEs4+KJkUdpIpAfAkoJzHiv7Wq8Gyl+L3UmBndBWWxkA==}
+  '@lucide/vue@1.94.0':
+    resolution: {integrity: sha512-p5Zn9teNLyrZqF3hC5ZnynqXqOOmw+Ax5d1aZ8QgqvkU1tQ9sI+m2M3AQdz4q2JwGWnkY6sz1q0CpD2jsGIfZQ==}
     peerDependencies:
       vue: '>=3.0.1'
 
@@ -1011,8 +1011,8 @@ packages:
     resolution: {integrity: sha512-SEeaJLb3qBNF/OaXnaR1NmmBbFYk1zC0ZH/52fATcRPLFg/p791YrcyFFy44Bo9sLaGuSuLp5Q6axbb/O+v/RA==}
     engines: {node: ^14.18.0 || >=16.0.0}
 
-  '@rc-component/async-validator@6.0.0':
-    resolution: {integrity: sha512-D3AGQwdyE58gmvx6waVSXJ80JGO+IY5L2O8HDnSOex7JNlzB3GuN/4hyHNTdhy2qtOhkpbIjmeAN3tL993wKbA==}
+  '@rc-component/async-validator@6.0.1':
+    resolution: {integrity: sha512-iBVPvOXQl/8HVJ5wkHMxiza/fjMyXLsV6VQlYDJUz+Oz+vmd/O5eQl8vD+pdmeHvv1d2vK8wUrwt8pIOr5L7ow==}
     engines: {node: '>=14.x'}
 
   '@rolldown/binding-android-arm-eabi@1.2.8':
@@ -2327,9 +2327,6 @@ packages:
   graceful-fs@4.2.11:
     resolution: {integrity: sha512-RbJ5/jmFcNNCcDV5o9eTnBLJ/HszWV0P73bc+Ff4nS/rJj+YaS6IGyiOL0VoBYX+l1Wrl3k63h/KrH+nhJ0XvQ==}
 
-  gsap@3.15.1:
-    resolution: {integrity: sha512-63yjWRFWj3QRP1UOuD8kcidCcy3nxb1mMRpwHr/xJRvPfm9GtWOXFAYUiL0ro1fgPq2nY53LR+98pAgy9BumBg==}
-
   has-symbols@1.1.0:
     resolution: {integrity: sha512-1cDNdwJ2Jaohmb3sg4OmKaMBwuC48sYni5HUw2DvsC8LjGTLK9h+eb1X6RyuOHe4hT0ULCW68iomhjUoKUqlPQ==}
     engines: {node: '>= 0.4'}
@@ -2595,8 +2592,8 @@ packages:
     peerDependencies:
       marked: '>=7.0.0'
 
-  marked@18.1.0:
-    resolution: {integrity: sha512-PamYXWWWg2nboG3oX5Ffzpy3EFZROqZJK9hSlMmUnekp7TxPs5DcT95vwd46m73/exfKCRVMtgXoPMI4FEJL6w==}
+  marked@18.4.2:
+    resolution: {integrity: sha512-EHujIgGWudiac7qfNcbxZNaxyQej0dGsZhcxGzbnO4HeqaAntrvOnVE5RGrDRMMLjnmooblSINei/xD05Ma0wQ==}
     engines: {node: '>= 20'}
     hasBin: true
 
@@ -3489,6 +3486,8 @@ snapshots:
 
   '@babel/runtime@7.29.10': {}
 
+  '@babel/runtime@8.1.8': {}
+
   '@babel/types@7.29.11':
     dependencies:
       '@babel/helper-string-parser': 7.29.13
@@ -3523,40 +3522,27 @@ snapshots:
       fast-wrap-ansi: 0.2.2
       sisteransi: 1.0.5
 
-  '@codex-proxy/ui@https://codeload.github.com/zyycn/codex-proxy-ui/tar.gz/b0dadcfa605cee910c36438e2eeb68edfb7f21d1(axios@1.22.0(debug@4.4.3))(change-case@5.4.4)(jiti@2.7.0)(postcss@8.5.30)(vite@8.4.2(@types/node@26.6.12)(jiti@2.7.0)(yaml@2.9.0))(vue@3.5.47(typescript@6.0.3))(yaml@2.9.0)':
+  '@codex-proxy/ui@https://codeload.github.com/zyycn/codex-proxy-ui/tar.gz/ff738438b29708ebc9b8883cae19e59b86aaded4(jiti@2.7.0)(postcss@8.5.30)(vite@8.4.2(@types/node@26.6.12)(jiti@2.7.0)(yaml@2.9.0))(vue@3.5.47(typescript@6.0.3))(yaml@2.9.0)':
     dependencies:
       '@ant-design/colors': 8.0.1
       '@ant-design/fast-color': 3.0.1
-      '@lucide/vue': 1.91.0(vue@3.5.47(typescript@6.0.3))
-      '@rc-component/async-validator': 6.0.0
+      '@lucide/vue': 1.94.0(vue@3.5.47(typescript@6.0.3))
+      '@rc-component/async-validator': 6.0.1
       '@vueuse/core': 15.1.0(vue@3.5.47(typescript@6.0.3))
-      '@vueuse/integrations': 15.1.0(axios@1.22.0(debug@4.4.3))(change-case@5.4.4)(sortablejs@1.15.7)(vue@3.5.47(typescript@6.0.3))
       dayjs: 1.11.23
       dompurify: 3.5.1
       es-toolkit: 1.54.0
-      gsap: 3.15.1
-      marked: 18.1.0
-      marked-alert: 2.1.2(marked@18.1.0)
+      marked: 18.4.2
+      marked-alert: 2.1.2(marked@18.4.2)
       postcss-load-config: 6.0.1(jiti@2.7.0)(postcss@8.5.30)(yaml@2.9.0)
       sortablejs: 1.15.7
       vue: 3.5.47(typescript@6.0.3)
     optionalDependencies:
       vite: 8.4.2(@types/node@26.6.12)(jiti@2.7.0)(yaml@2.9.0)
     transitivePeerDependencies:
-      - async-validator
-      - axios
-      - change-case
-      - drauu
-      - focus-trap
-      - fuse.js
-      - idb-keyval
       - jiti
-      - jwt-decode
-      - nprogress
       - postcss
-      - qrcode
       - tsx
-      - universal-cookie
       - yaml
 
   '@dprint/formatter@0.5.1': {}
@@ -3940,7 +3926,7 @@ snapshots:
       es-toolkit: 1.54.0
       vue: 3.5.47(typescript@6.0.3)
 
-  '@lucide/vue@1.91.0(vue@3.5.47(typescript@6.0.3))':
+  '@lucide/vue@1.94.0(vue@3.5.47(typescript@6.0.3))':
     dependencies:
       vue: 3.5.47(typescript@6.0.3)
 
@@ -4013,9 +3999,9 @@ snapshots:
 
   '@pkgr/core@0.3.6': {}
 
-  '@rc-component/async-validator@6.0.0':
+  '@rc-component/async-validator@6.0.1':
     dependencies:
-      '@babel/runtime': 7.29.10
+      '@babel/runtime': 8.1.8
 
   '@rolldown/binding-android-arm-eabi@1.2.8':
     optional: true
@@ -5256,8 +5242,6 @@ snapshots:
 
   graceful-fs@4.2.11: {}
 
-  gsap@3.15.1: {}
-
   has-symbols@1.1.0: {}
 
   has-tostringtag@1.0.2:
@@ -5478,11 +5462,11 @@ snapshots:
 
   markdown-table@3.0.4: {}
 
-  marked-alert@2.1.2(marked@18.1.0):
+  marked-alert@2.1.2(marked@18.4.2):
     dependencies:
-      marked: 18.1.0
+      marked: 18.4.2
 
-  marked@18.1.0: {}
+  marked@18.4.2: {}
 
   math-intrinsics@1.1.0: {}
 

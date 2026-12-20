@@ -65,6 +65,12 @@
       "save": "Save",
       "disable": "Disable"
     },
+    "batch": {
+      "actions": "Bulk actions",
+      "selected": "{count} selected",
+      "edit": "Edit",
+      "delete": "Delete"
+    },
     "providers": {
       "all": "All platforms",
       "filter": "Filter by platform",

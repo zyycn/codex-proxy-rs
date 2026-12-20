@@ -9,6 +9,7 @@ import { resetApiKeyBudget } from '@/api'
 import { useAsyncAction } from '@/composables/useAsyncAction'
 import { notification as ZNotification } from '@/plugins/notification'
 
+import { dialogBusyProps } from '@/utils/dialog'
 import ApiKeyBudgetAlignment from './ApiKeyBudgetAlignment.vue'
 
 const props = defineProps<{ apiKey: ApiKey | null }>()
@@ -97,7 +98,7 @@ async function resetBudget() {
     :title="t('keys.budgetReset.title')"
     :description="mode === 'reset' ? t('keys.budgetReset.description') : t('keys.alignment.description')"
     width="28rem"
-    :show-close="!loading" :close-on-click-modal="!loading" :close-on-press-escape="!loading"
+    v-bind="dialogBusyProps(loading)"
   >
     <div class="grid gap-5">
       <div class="grid min-w-0 gap-1.5">

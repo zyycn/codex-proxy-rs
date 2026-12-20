@@ -8,6 +8,7 @@ import { computed, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
 import { pluginPageLocation } from '@/router/plugin'
+import { dialogBusyProps } from '@/utils/dialog'
 import { PLUGIN_STATUS_LABELS } from '../constants'
 import { configurationStatus, currentPluginInstance, hasPluginSettings, pluginStatusType } from '../utils/catalog'
 import { artifactForInstance } from '../utils/model'
@@ -93,7 +94,7 @@ watch(() => props.initialSection, value => section.value = value)
 </script>
 
 <template>
-  <ZDialog v-model="open" :title="plugin?.artifact.metadata.displayName ?? t('plugins.details.pluginDetails')" :description="plugin?.artifact.metadata.description" width="42rem" :show-close="!busy" :close-on-click-modal="!busy" :close-on-press-escape="!busy" @closed="finishClose">
+  <ZDialog v-model="open" :title="plugin?.artifact.metadata.displayName ?? t('plugins.details.pluginDetails')" :description="plugin?.artifact.metadata.description" width="42rem" v-bind="dialogBusyProps(busy)" @closed="finishClose">
     <div v-if="plugin" class="grid gap-5">
       <div class="flex flex-wrap items-center gap-3">
         <ZSegmented v-model="section" :options="sections" :aria-label="t('plugins.details.pluginDetailsSection')" />
@@ -176,7 +177,7 @@ watch(() => props.initialSection, value => section.value = value)
       <PluginVersionsPanel v-else :plugin="plugin" :busy="busy" @accept="$emit('accept', $event)" @switch-version="$emit('switchVersion', $event)" @delete-version="$emit('deleteVersion', $event)" />
     </div>
     <template #footer>
-      <ZButton v-if="plugin && plugin.artifacts.every(artifact => artifact.source.kind !== 'builtin')" type="danger" variant="plain" :disabled="busy" @click="$emit('uninstall', plugin)">
+      <ZButton v-if="plugin && plugin.artifacts.every(artifact => artifact.source.kind !== 'builtin')" type="danger" plain :disabled="busy" @click="$emit('uninstall', plugin)">
         {{ t('plugins.details.uninstallPlugin') }}
       </ZButton>
       <ZButton :disabled="busy" @click="open = false">

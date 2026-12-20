@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Account } from '@/api'
-import { ZPopover } from '@codex-proxy/ui'
+import { ZPopover, ZProgress } from '@codex-proxy/ui'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AccountUsageWindow from '@/components/account-usage-window/index.vue'
@@ -125,23 +125,15 @@ const additionalEntryCount = computed(() => Math.max(summaryEntries.value.length
                   {{ detailTitle }}
                 </span>
                 <div class="col-span-full grid min-w-0 auto-cols-fr grid-flow-col gap-1">
-                  <div
+                  <ZProgress
                     v-for="{ window, label, presentation } in windowItems"
                     :key="window.key"
-                    class="h-1 w-full overflow-hidden rounded-full bg-z-border-secondary"
-                    role="progressbar"
+                    v-bind="presentation.progress"
+                    :stroke-width="4"
                     :aria-label="label"
-                    aria-valuemin="0"
-                    aria-valuemax="100"
                     :aria-valuenow="window.stale ? undefined : window.usedPercent ?? undefined"
                     :aria-valuetext="window.usedPercentDisplay"
-                  >
-                    <div
-                      class="h-full rounded-full transition-[width,background-color] duration-200 motion-reduce:transition-none"
-                      :class="presentation.barClass"
-                      :style="presentation.barStyle"
-                    />
-                  </div>
+                  />
                 </div>
               </div>
               <AccountUsageWindow

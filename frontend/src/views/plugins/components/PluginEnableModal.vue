@@ -5,6 +5,7 @@ import type { ConfigurePluginInstanceRequest, PluginArtifactMetadata, PluginInst
 import { ZButton, ZDialog, ZTag } from '@codex-proxy/ui'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { dialogBusyProps } from '@/utils/dialog'
 import PluginConfigurationSummary from './PluginConfigurationSummary.vue'
 import PluginHelpPopover from './PluginHelpPopover.vue'
 
@@ -38,7 +39,7 @@ const parameters = computed(() => {
 </script>
 
 <template>
-  <ZDialog v-model="open" :title="replacements.length ? t('plugins.enable.switchActiveConfiguration') : t('plugins.enable.enablePluginConfiguration')" :type="compatibilityWarning ? 'warning' : 'default'" width="36rem" :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving" @closed="$emit('closed')">
+  <ZDialog v-model="open" :title="replacements.length ? t('plugins.enable.switchActiveConfiguration') : t('plugins.enable.enablePluginConfiguration')" :type="compatibilityWarning ? 'warning' : 'default'" width="36rem" v-bind="dialogBusyProps(saving)" @closed="$emit('closed')">
     <div v-if="request" class="grid gap-4">
       <div v-if="compatibilityWarning" role="alert" class="grid gap-2 rounded-z bg-z-fill-alter p-4 text-z-sm">
         <p class="m-0 font-emphasis text-z-warning">

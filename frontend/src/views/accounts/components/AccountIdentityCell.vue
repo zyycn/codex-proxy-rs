@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import type { Account } from '@/api'
 
-import { ZIconButton, ZPopover } from '@codex-proxy/ui'
+import { ZIconButton, ZTooltip } from '@codex-proxy/ui'
 import { Moon, Sun } from '@lucide/vue'
-import { useMediaQuery } from '@vueuse/core'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -33,7 +32,6 @@ const props = withDefaults(
 )
 
 const { t } = useI18n({ useScope: 'global' })
-const canHover = useMediaQuery('(hover: hover)')
 const dutyLabel = computed(() => {
   switch (props.scheduleDuty) {
     case 'onDuty': return t('accounts.schedule.duty.onDuty')
@@ -85,37 +83,35 @@ const avatarToneClass = computed(() => {
       :class="[avatarSizeClass, avatarToneClass]"
     >
       {{ initial }}
-      <ZPopover v-if="scheduleDuty" class="absolute! -right-0.5 -bottom-0.5 rounded-full bg-z-bg-container" trigger="hover-click" placement="top" role="tooltip" :hover-delay="180">
-        <template #reference="{ id, open }">
-          <ZIconButton variant="link" size="small" class="size-4! rounded-full!" :aria-label="dutyLabel" :aria-expanded="open" :aria-describedby="open ? id : undefined">
-            <component :is="scheduleDuty === 'onDuty' ? Sun : Moon" class="size-3" :class="scheduleDuty === 'onDuty' ? 'text-z-orange-text' : 'text-z-purple-text'" aria-hidden="true" />
-          </ZIconButton>
-        </template>
-        <div class="px-3 py-2 text-z-xs text-z-text">
-          {{ dutyLabel }}
-        </div>
-      </ZPopover>
+      <ZTooltip
+        v-if="scheduleDuty" class="absolute! -right-0.5 -bottom-0.5 rounded-full bg-z-bg-container"
+        trigger="hover-click" placement="top" effect="light" :offset="6" :show-after="180" :content="dutyLabel" popper-class="px-3! py-2!"
+      >
+        <ZIconButton link size="small" class="size-4! rounded-full!" :aria-label="dutyLabel">
+          <component :is="scheduleDuty === 'onDuty' ? Sun : Moon" class="size-3" :class="scheduleDuty === 'onDuty' ? 'text-z-orange-text' : 'text-z-purple-text'" aria-hidden="true" />
+        </ZIconButton>
+      </ZTooltip>
     </div>
     <div class="min-w-0 flex-1">
       <div class="flex min-w-0 items-center gap-x-2 gap-y-1" :class="{ 'max-sm:flex-wrap': showPlan }">
         <span class="min-w-0 truncate text-z font-heavy text-z-text">
           {{ displayTitle }}
         </span>
-        <ZPopover
+        <ZTooltip
           v-if="daybreak?.length"
           class="-mx-1 -my-1 shrink-0"
-          :trigger="canHover ? 'hover-click' : 'click'"
-          role="tooltip"
-          placement="top"
-          :hover-delay="240"
+          trigger="hover-click"
+          placement="top" effect="light" :offset="6"
+          :show-after="240"
+          popper-class="px-3! py-2!"
         >
-          <template #reference="{ id, open }">
-            <ZIconButton size="small" variant="link" class="h-6! w-auto! min-w-6 px-1!" :aria-expanded="open" :aria-describedby="open ? id : undefined">
-              <DaybreakFlags :tiers="daybreak" />
-            </ZIconButton>
+          <ZIconButton size="small" link class="h-6! w-auto! min-w-6 px-1!">
+            <DaybreakFlags :tiers="daybreak" />
+          </ZIconButton>
+          <template #content>
+            <DaybreakFlags :tiers="daybreak" explain />
           </template>
-          <DaybreakFlags :tiers="daybreak" explain class="px-3 py-2" />
-        </ZPopover>
+        </ZTooltip>
         <AccountPlanBadge v-if="showPlan" class="shrink-0" :upstream="account.upstream" :authentication-kind="account.authenticationKind" :plan-type="account.planType" :plan-type-display="account.planTypeDisplay" size="sm" />
       </div>
       <AccountSecondaryText

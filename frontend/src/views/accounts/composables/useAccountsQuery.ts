@@ -95,6 +95,15 @@ export function useAccountsQuery() {
     void query.reloadFromStart()
   }
 
+  function refreshScheduling(accountIds: string[], enabled: boolean) {
+    // 先同步已保存的开关，实际可用状态、筛选和概览由列表回读校准
+    const updated = new Set(accountIds)
+    query.items.value = query.items.value.map(account => updated.has(account.id)
+      ? { ...account, enabled }
+      : account)
+    return query.execute({ background: true })
+  }
+
   async function replaceAccount(updated: Account) {
     // 先取消旧查询并应用接口返回的账号，避免旧响应覆盖最新行数据。
     query.invalidate()
@@ -135,6 +144,7 @@ export function useAccountsQuery() {
     sort,
     accountSummary,
     accountPagination,
+    refreshScheduling,
     replaceAccount,
     handlePageChange,
     handlePageSizeChange,

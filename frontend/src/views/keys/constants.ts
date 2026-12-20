@@ -6,7 +6,13 @@ import { t } from '@/i18n'
 import { actionColumn } from '@/utils/table'
 
 export const apiKeyColumns = computed(() => (defineTableColumns<ApiKey>([
-  { key: 'selection', kind: 'selection' },
+  {
+    key: 'selection',
+    type: 'selection',
+    reserveSelection: true,
+    label: t('keys.page.selectCurrentPageKey'),
+    formatter: () => t('keys.page.selectKey'),
+  },
   {
     key: 'identity',
     label: t('common.fields.name'),

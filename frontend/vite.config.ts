@@ -29,6 +29,10 @@ export default defineConfig(({ mode }) => {
       consoleBanner(),
     ],
     resolve: {
+      // 源码联调时让本地组件库与宿主共用同一份运行时依赖。
+      dedupe: sourceUi
+        ? ['@vueuse/core', 'es-toolkit', 'sortablejs']
+        : [],
       alias: {
         '@': fileURLToPath(new URL('./src', import.meta.url)),
       },

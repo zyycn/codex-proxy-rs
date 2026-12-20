@@ -65,6 +65,12 @@
       "save": "保存",
       "disable": "禁用"
     },
+    "batch": {
+      "actions": "批量操作",
+      "selected": "已選 {count} 項",
+      "edit": "編輯",
+      "delete": "刪除"
+    },
     "providers": {
       "all": "全部平臺",
       "filter": "按平臺篩選",

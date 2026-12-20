@@ -103,7 +103,7 @@ function submit() {
       </div>
     </div>
     <template #footer>
-      <ZButton v-if="rule?.id" type="danger" variant="plain" class="mr-auto" @click="emit('remove', rule)">
+      <ZButton v-if="rule?.id" type="danger" plain class="mr-auto" @click="emit('remove', rule)">
         {{ t('accounts.schedule.deleteShift') }}
       </ZButton>
       <span v-else-if="!rule" class="mr-auto self-center text-z-xs text-z-text-secondary" role="status">{{ t('accounts.schedule.selected', { count: selected.length }) }}</span>

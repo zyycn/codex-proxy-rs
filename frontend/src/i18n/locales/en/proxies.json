@@ -143,7 +143,7 @@
       "searchLabel": "Search proxies",
       "searchPlaceholder": "Search by proxy name",
       "batchTestAction": "Test proxies",
-      "batchTest": "Batch test ({count})",
+      "batchTest": "Batch test",
       "noMatches": "No matching proxies, try another name",
       "empty": "No proxies yet",
       "selectCurrentPageProxy": "Select current page proxy",
@@ -167,7 +167,7 @@
       "alreadyAssigned": "Already using this proxy",
       "selectionLimit": "Assign up to {count} accounts at a time",
       "enableFirst": "Enable this proxy before assigning accounts",
-      "assignAction": "Assign ({count})",
+      "assignAction": "Assign",
       "assigned": "Assigned {count} account to “{name}” | Assigned {count} accounts to “{name}”"
     },
     "targets": {

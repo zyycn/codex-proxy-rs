@@ -26,7 +26,7 @@ const canHover = useMediaQuery('(hover: hover)')
   >
     <template #reference="{ open }">
       <ZIconButton
-        variant="link"
+        link
         size="small"
         :class="compact ? 'relative size-4! pointer-coarse:after:absolute pointer-coarse:after:-inset-1' : 'size-6!'"
         :aria-label="label"

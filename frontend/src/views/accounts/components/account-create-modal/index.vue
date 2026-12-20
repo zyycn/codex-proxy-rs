@@ -8,6 +8,7 @@ import { useI18n } from 'vue-i18n'
 import { useCopyText } from '@/composables/useCopyText'
 import { providerAccounts } from '@/providers/accounts'
 import { providerIcon } from '@/providers/catalog'
+import { dialogBusyProps } from '@/utils/dialog'
 import { useAccountSettingsFormRules } from '../../composables/useAccountSettingsFormRules'
 import AccountIdentityCard from '../AccountIdentityCard.vue'
 import { accountCreateProvider } from './accountCreate'
@@ -102,7 +103,7 @@ async function continueToImport() {
     :description="view.modal.description"
     :type="view.modal.type"
     :width="view.modal.width"
-    :show-close="!busy" :close-on-click-modal="!busy" :close-on-press-escape="!busy"
+    v-bind="dialogBusyProps(busy)"
     @closed="clearCreate"
   >
     <template #icon>

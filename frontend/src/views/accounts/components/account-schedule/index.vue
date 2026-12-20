@@ -297,7 +297,7 @@ function confirmAction() {
             <ZPopover v-model="detailsOpen" trigger="hover-click" placement="bottom-start" role="tooltip" :hover-delay="240">
               <template #reference="{ id }">
                 <ZIconButton
-                  size="small" variant="link" :aria-label="t('accounts.schedule.help')" :aria-expanded="detailsOpen" :aria-describedby="detailsOpen ? id : undefined"
+                  size="small" link :aria-label="t('accounts.schedule.help')" :aria-expanded="detailsOpen" :aria-describedby="detailsOpen ? id : undefined"
                   @keydown.esc="(event: KeyboardEvent) => { if (detailsOpen) { event.preventDefault(); event.stopPropagation(); detailsOpen = false } }"
                 >
                   <CircleAlert :size="16" aria-hidden="true" />
@@ -337,13 +337,13 @@ function confirmAction() {
               :inactive-text="t('accounts.schedule.disable')"
               @update:model-value="policy && (policy = { ...policy, enabled: $event })"
             />
-            <ZButton size="small" type="danger" variant="plain" :disabled="!targetCount || loading" @click="pending = { kind: 'all' }">
+            <ZButton size="small" type="danger" plain :disabled="!targetCount || loading" @click="pending = { kind: 'all' }">
               {{ t('accounts.schedule.clearAll') }}
             </ZButton>
-            <ZButton size="small" variant="plain" @click="policyOpen = true">
+            <ZButton size="small" plain @click="policyOpen = true">
               <Settings2 :size="15" />{{ t('accounts.schedule.policy') }}
             </ZButton>
-            <ZButton size="small" variant="plain" @click="addingSchedule = true">
+            <ZButton size="small" plain @click="addingSchedule = true">
               <Plus :size="15" />{{ t('accounts.schedule.addSchedule') }}
             </ZButton>
             <ZButton size="small" type="primary" :loading="saving" :disabled="!dirty" @click="saveSchedule">

@@ -22,7 +22,7 @@ defineExpose({
     </template>
     <template #extra>
       <ZIconButton
-        variant="link" size="small" class="-my-2"
+        link size="small" class="-my-2"
         :aria-label="t('settings.clientProfile.generateInstallationSeed')"
         :disabled="disabled"
         @click="seed = generateUuid()"

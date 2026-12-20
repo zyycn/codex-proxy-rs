@@ -88,8 +88,8 @@ function remove(rule: PrivacyRule) {
             </ZButton>
             <ZPopover v-model="presetOpen" placement="bottom-start">
               <template #reference>
-                <ZButton size="small" variant="text" :disabled="disabled || stepCount >= 32">
-                  {{ t('settings.privacy.addFromPreset') }}<ChevronDown class="ml-1 size-3" />
+                <ZButton size="small" text :icon="ChevronDown" icon-position="right" :disabled="disabled || stepCount >= 32">
+                  {{ t('settings.privacy.addFromPreset') }}
                 </ZButton>
               </template>
               <div class="w-48 p-1.5">
@@ -99,7 +99,7 @@ function remove(rule: PrivacyRule) {
               </div>
             </ZPopover>
           </div>
-          <ZButton size="small" variant="text" :disabled="disabled" @click="testOpen = true">
+          <ZButton size="small" text :disabled="disabled" @click="testOpen = true">
             <template #icon>
               <Play class="size-3.5" />
             </template>{{ t('settings.privacy.preview.testRules') }}
@@ -113,7 +113,7 @@ function remove(rule: PrivacyRule) {
             <ZSelect v-model="model.onError" size="small" class="w-34" :options="failureOptions" :aria-label="t('settings.privacy.ruleExecutionFailed')" :disabled="disabled" />
             <ZPopover trigger="hover-click" placement="top-end">
               <template #reference="{ open: helpOpen }">
-                <ZIconButton variant="link" size="small" :aria-label="t('settings.privacy.ruleExecutionInstructions')" :aria-expanded="helpOpen">
+                <ZIconButton link size="small" :aria-label="t('settings.privacy.ruleExecutionInstructions')" :aria-expanded="helpOpen">
                   <CircleHelp class="size-3.5" />
                 </ZIconButton>
               </template>

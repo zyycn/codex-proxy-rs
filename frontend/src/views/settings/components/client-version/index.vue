@@ -30,7 +30,7 @@ const minCodexCliVersion = defineModel<string>('minCodexCliVersion', { required:
       <span class="inline-flex items-center gap-1.5">
         <span>{{ t('settings.clientVersion.clientVersionRestrictions') }}</span>
         <ZIconButton
-          variant="link"
+          link
           :aria-label="t('settings.clientVersion.openGuide')"
           class="size-6!"
           @click="showGuide = true"

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { OpenAiWebSocketPoolSettings } from '@/api'
-import { ZCard, ZFormItem, ZInput } from '@codex-proxy/ui'
+import { ZCard, ZFormItem, ZInputNumber } from '@codex-proxy/ui'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import HelpPopover from '@/components/HelpPopover.vue'
@@ -37,16 +37,8 @@ const fields = computed(() => [
   },
 ] as const)
 
-function update(key: keyof OpenAiWebSocketPoolSettings, value: string) {
-  const number = value.trim()
-    ? Number(value)
-    : Number.NaN
-  settings.value = {
-    ...settings.value,
-    [key]: Number.isFinite(number)
-      ? number
-      : null,
-  }
+function update(key: keyof OpenAiWebSocketPoolSettings, value: number | null) {
+  settings.value = { ...settings.value, [key]: value }
 }
 </script>
 
@@ -61,11 +53,11 @@ function update(key: keyof OpenAiWebSocketPoolSettings, value: string) {
             </p>
           </HelpPopover>
         </template>
-        <ZInput :model-value="String(settings[field.key] ?? '')" :aria-label="field.key === 'maxConnecting' ? field.label : t('settings.units.withUnit', { label: field.label, unit: t('settings.units.milliseconds') })" type="number" v-bind="settingsLimits.openaiWebsocketPool[field.key]" step="1" :disabled="disabled" @update:model-value="update(field.key, $event)">
+        <ZInputNumber :model-value="settings[field.key]" :value-on-clear="null" :controls="false" step-strictly :aria-label="field.key === 'maxConnecting' ? field.label : t('settings.units.withUnit', { label: field.label, unit: t('settings.units.milliseconds') })" v-bind="settingsLimits.openaiWebsocketPool[field.key]" :disabled="disabled" @update:model-value="update(field.key, $event)">
           <template v-if="field.key !== 'maxConnecting'" #suffix>
             {{ t('settings.units.milliseconds') }}
           </template>
-        </ZInput>
+        </ZInputNumber>
       </ZFormItem>
     </div>
   </ZCard>

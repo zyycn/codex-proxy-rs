@@ -12,6 +12,7 @@ import AccountModelAccessField from '@/components/account-model-access-field/ind
 import { accountModelAccessError } from '@/components/account-model-access-field/validation'
 import HelpPopover from '@/components/HelpPopover.vue'
 import ProviderSettingsSection from '@/components/ProviderSettingsSection.vue'
+import { dialogBusyProps } from '@/utils/dialog'
 import { ACCOUNT_GROUP_COLOR_PRESETS } from '../constants'
 
 const props = defineProps<{
@@ -86,7 +87,7 @@ const description = computed(() => props.group
     :title="title"
     :description="description"
     width="42rem"
-    :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving"
+    v-bind="dialogBusyProps(saving)"
     @open="initializeForm"
   >
     <ZForm ref="formElement" :model="form" :rules="rules" class="sm:grid-cols-[minmax(0,1fr)_fit-content(10rem)] sm:gap-x-6 md:grid-cols-[minmax(0,1fr)_fit-content(11rem)]" scroll-to-error focus-on-error novalidate @submit="requestSave">

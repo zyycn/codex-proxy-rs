@@ -16,6 +16,7 @@ import { notification as ZNotification } from '@/plugins/notification'
 import { PROVIDER_IDS } from '@/providers/catalog'
 import { isValidInstallationSeed } from '@/providers/openai/request-profile/installationSeed'
 import InstallationSeedField from '@/providers/openai/request-profile/InstallationSeedField.vue'
+import { dialogBusyProps } from '@/utils/dialog'
 import { apiKeyFormValue } from '../composables/useApiKeyEditor'
 import { apiKeyLimitFields, useApiKeyLimitRules } from '../composables/useApiKeyFormRules'
 import ApiKeyLimitFields from './ApiKeyLimitFields.vue'
@@ -198,7 +199,7 @@ async function applyChanges() {
     v-model="open"
     destroy-on-close
     :title="t('keys.batch.edit')" :description="t('keys.batch.description', { count: keys.length })" width="48rem" type="info"
-    :show-close="!loading" :close-on-click-modal="!loading" :close-on-press-escape="!loading"
+    v-bind="dialogBusyProps(loading)"
   >
     <template #icon>
       <KeyRound class="text-z-text" :size="20" aria-hidden="true" />

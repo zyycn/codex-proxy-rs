@@ -68,8 +68,8 @@ watch(hasAttention, (value) => {
           {{ t('accounts.importTasks.stopHelp') }}
         </p>
       </div>
-      <ZButton v-else size="small" type="primary" variant="plain" @click="emit('viewAccounts')">
-        {{ t('accounts.importTasks.viewAccount') }} <ArrowUpRight class="size-3.5" />
+      <ZButton v-else size="small" type="primary" plain :icon="ArrowUpRight" icon-position="right" @click="emit('viewAccounts')">
+        {{ t('accounts.importTasks.viewAccount') }}
       </ZButton>
     </div>
 

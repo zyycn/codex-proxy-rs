@@ -143,7 +143,7 @@
       "searchLabel": "搜索代理",
       "searchPlaceholder": "搜索代理名稱",
       "batchTestAction": "批量測試代理",
-      "batchTest": "批量測試 ({count})",
+      "batchTest": "批量測試",
       "noMatches": "沒有找到匹配的代理，請嘗試其他名稱",
       "empty": "暫無代理",
       "selectCurrentPageProxy": "選擇當前頁代理",
@@ -167,7 +167,7 @@
       "alreadyAssigned": "已使用此代理",
       "selectionLimit": "一次最多分配 {count} 個賬號",
       "enableFirst": "啟用此代理後可分配賬號",
-      "assignAction": "分配 ({count})",
+      "assignAction": "分配",
       "assigned": "已將 {count} 個賬號分配至“{name}”"
     },
     "targets": {

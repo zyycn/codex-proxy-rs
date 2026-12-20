@@ -19,7 +19,7 @@ defineProps<{
   >
     <template #reference="{ open }">
       <ZIconButton
-        variant="link"
+        link
         :type="tone === 'warning' ? 'warning' : 'primary'"
         class="size-4! rounded-full!"
         :aria-label="triggerLabel"

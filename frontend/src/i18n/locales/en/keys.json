@@ -99,7 +99,6 @@
       "apiKeyFilteringAndOperations": "API key filtering and operations",
       "searchPlaceholder": "Search by name or label",
       "searchLabel": "Search API keys by name or label",
-      "deleteSelected": "Delete ({count})",
       "createApiKey": "Create API key"
     },
     "editor": {

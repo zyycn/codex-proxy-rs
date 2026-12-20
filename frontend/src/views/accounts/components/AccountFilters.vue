@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import type { AccountGroupRef } from '@/api'
 
-import { ZButton, ZIconButton, ZInput, ZMenuItem, ZPopover, ZSelect } from '@codex-proxy/ui'
-import { Download, ListTodo, MoreHorizontal, Pencil, Search, Trash2, Upload } from '@lucide/vue'
+import { ZButton, ZInput, ZMenuItem, ZSelect } from '@codex-proxy/ui'
+import { Download, ListTodo, Pencil, Power, PowerOff, Search, Trash2, Upload } from '@lucide/vue'
 
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { MAX_ACCOUNT_BATCH_UPDATE } from '@/api'
+import BatchActionMenu from '@/components/BatchActionMenu.vue'
 import ProviderFilter from '@/components/ProviderFilter.vue'
 import { accountStatusFilterOptions } from '../constants'
 
@@ -13,6 +15,7 @@ const props = defineProps<{
   hasImportTasks: boolean
   activeImportCount: number
   selectedCount: number
+  schedulingSelected: boolean
   batchDeleting: boolean
   exportingAccounts: boolean
   exportDisabledReason: string
@@ -26,9 +29,15 @@ const emit = defineEmits<{
   importTasks: []
   create: []
   editSelected: []
+  setSelectedScheduling: [enabled: boolean]
 }>()
 
 const { t } = useI18n({ useScope: 'global' })
+const exceedsUpdateLimit = computed(() => props.selectedCount > MAX_ACCOUNT_BATCH_UPDATE)
+const updateLimitReason = computed(() => exceedsUpdateLimit.value
+  ? t('accounts.actions.batchUpdateLimit', { count: MAX_ACCOUNT_BATCH_UPDATE })
+  : undefined)
+const schedulingDisabled = computed(() => props.schedulingSelected || exceedsUpdateLimit.value)
 
 const search = defineModel<string>('search', { required: true })
 const status = defineModel<string>('status', { required: true })
@@ -96,50 +105,46 @@ const groupOptions = computed(() => [
     <div
       class="flex w-full min-w-0 flex-wrap items-center justify-end gap-2 wide-page:ml-auto wide-page:w-auto wide-page:shrink-0 wide-page:self-end"
     >
-      <ZPopover v-if="selectedCount > 0" placement="bottom-end">
-        <template #reference="{ open }">
-          <ZIconButton
-            variant="plain"
-            :aria-label="t('accounts.actions.moreActions')"
-            :pressed="open"
-            :aria-expanded="open"
-          >
-            <MoreHorizontal class="size-4.5" aria-hidden="true" />
-          </ZIconButton>
-        </template>
-
-        <template #default="{ close }">
-          <div class="w-32 p-1.5">
-            <ZMenuItem @click="(close(), emit('editSelected'))">
-              <template #icon>
-                <Pencil class="size-3.5 text-z-text-quaternary" />
-              </template>
-              {{ t('accounts.filters.editSelected', { count: selectedCount }) }}
-            </ZMenuItem>
-            <ZMenuItem
-              :loading="exportingAccounts"
-              :disabled="Boolean(exportDisabledReason)"
-              :aria-description="exportDisabledReason || undefined"
-              @click="(close(), emit('exportSelected'))"
-            >
-              <template #icon>
-                <Download class="size-3.5 text-z-text-quaternary" />
-              </template>
-              {{ t('accounts.filters.exportSelected', { count: selectedCount }) }}
-            </ZMenuItem>
-            <ZMenuItem
-              type="danger"
-              :loading="batchDeleting"
-              @click="(close(), emit('deleteSelected'))"
-            >
-              <template #icon>
-                <Trash2 class="size-3.5" />
-              </template>
-              {{ t('accounts.filters.deleteSelected', { count: selectedCount }) }}
-            </ZMenuItem>
-          </div>
-        </template>
-      </ZPopover>
+      <BatchActionMenu :count="selectedCount">
+        <p v-if="updateLimitReason" role="note" class="m-0 max-w-56 px-3 py-2 text-z-xs text-z-text-secondary">
+          {{ updateLimitReason }}
+        </p>
+        <ZMenuItem :disabled="exceedsUpdateLimit" :aria-description="updateLimitReason" @click="emit('editSelected')">
+          <template #icon>
+            <Pencil class="size-3.5 text-z-text-quaternary" />
+          </template>
+          {{ t('common.batch.edit') }}
+        </ZMenuItem>
+        <ZMenuItem :disabled="schedulingDisabled" :aria-description="updateLimitReason" @click="emit('setSelectedScheduling', true)">
+          <template #icon>
+            <Power class="size-3.5" :class="!schedulingDisabled && 'text-z-success'" />
+          </template>
+          {{ t('accounts.actions.enableScheduling') }}
+        </ZMenuItem>
+        <ZMenuItem :disabled="schedulingDisabled" :aria-description="updateLimitReason" @click="emit('setSelectedScheduling', false)">
+          <template #icon>
+            <PowerOff class="size-3.5" :class="!schedulingDisabled && 'text-z-warning'" />
+          </template>
+          {{ t('accounts.actions.disableScheduling') }}
+        </ZMenuItem>
+        <ZMenuItem
+          :loading="exportingAccounts"
+          :disabled="Boolean(exportDisabledReason)"
+          :aria-description="exportDisabledReason || undefined"
+          @click="emit('exportSelected')"
+        >
+          <template #icon>
+            <Download class="size-3.5 text-z-text-quaternary" />
+          </template>
+          {{ t('accounts.actions.export') }}
+        </ZMenuItem>
+        <ZMenuItem type="danger" :disabled="schedulingSelected" :loading="batchDeleting" @click="emit('deleteSelected')">
+          <template #icon>
+            <Trash2 class="size-3.5" />
+          </template>
+          {{ t('common.batch.delete') }}
+        </ZMenuItem>
+      </BatchActionMenu>
       <ZButton v-if="hasImportTasks" class="whitespace-nowrap" @click="emit('importTasks')">
         <ListTodo class="size-4" />
         {{ t('accounts.filters.importTasks') }} <span v-if="activeImportCount" class="font-mono text-z-link">{{ activeImportCount }}</span>

@@ -39,7 +39,7 @@ interface AdminApiKeyStatus {
           {{ status.exists ? t('settings.adminApiKey.regenerate') : t('settings.adminApiKey.generate') }}
         </ZButton>
         <ZButton
-          type="danger" variant="plain"
+          type="danger" plain
           :disabled="loading || regenerating || !status.exists"
           @click="emit('requestDelete')"
         >

@@ -7,6 +7,7 @@ import { Info } from '@lucide/vue'
 import { computed, ref, shallowRef, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
+import { dialogBusyProps } from '@/utils/dialog'
 import { bands, parseMultiplier, validPrice } from './model'
 import PricingRateFields from './PricingRateFields.vue'
 
@@ -112,7 +113,7 @@ function submit() {
 </script>
 
 <template>
-  <ZDialog v-model="open" :title="row ? t('settings.pricing.editModelPricing') : t('settings.pricing.addModelPricing')" width="42rem" :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving">
+  <ZDialog v-model="open" :title="row ? t('settings.pricing.editModelPricing') : t('settings.pricing.addModelPricing')" width="42rem" v-bind="dialogBusyProps(saving)">
     <template #description>
       <span class="inline-flex items-center gap-2 align-middle text-z-sm font-normal">
         <ProviderIconGroup :provider="provider" size="sm" />
@@ -154,10 +155,7 @@ function submit() {
     <template #footer>
       <ZPopover v-model="helpOpen" class="mr-auto self-center" placement="top-start" trigger="hover-click">
         <template #reference>
-          <ZButton variant="link" :aria-expanded="helpOpen" :aria-controls="helpOpen ? helpId : undefined">
-            <template #icon>
-              <Info class="size-3.5" aria-hidden="true" />
-            </template>
+          <ZButton link :icon="Info" icon-position="right" :aria-expanded="helpOpen" :aria-controls="helpOpen ? helpId : undefined">
             {{ t('settings.pricing.pricingInstructions') }}
           </ZButton>
         </template>

@@ -277,7 +277,7 @@ onMounted(() => {
         <div :class="isCollapsed ? 'grid justify-items-center gap-1' : 'flex shrink-0 items-center gap-1 [&_button]:max-w-8'">
           <ZIconButton
             v-if="isCollapsed && hasUpdate"
-            type="success" variant="plain"
+            type="success" plain
             size="default"
             :aria-label="updateButtonLabel"
             @click="openSystemUpdate"

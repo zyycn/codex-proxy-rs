@@ -1,13 +1,14 @@
 import type { Ref } from 'vue'
 import type { Account, AccountUpstream } from '@/api'
 import type { RequestOptions } from '@/api/request'
-import { computed, ref, watch } from 'vue'
+import { computed, ref, shallowReactive, watch } from 'vue'
 import {
   batchUpdateAccounts,
   deleteAccounts,
   exportAccounts,
   getAccountDetail,
   getAccountModelCatalog,
+  MAX_ACCOUNT_BATCH_UPDATE,
   recoverAccount,
   refreshAccount,
   refreshAccountQuota,
@@ -38,6 +39,7 @@ export function useAccountMutations(options: {
   selectedAccountsById: ReadonlyMap<string, Account>
   getSelectedAccounts: () => Account[]
   reload: () => Promise<unknown>
+  refreshScheduling: (accountIds: string[], enabled: boolean) => Promise<boolean>
   replaceAccount: (account: Account) => Promise<boolean>
 }) {
   const loadAccounts = options.reload
@@ -50,7 +52,7 @@ export function useAccountMutations(options: {
   const refreshingAccounts = useIdSet<string>()
   const refreshingQuotaAccounts = useIdSet<string>()
   const downloadingCatalogAccounts = useIdSet<string>()
-  const togglingSchedulingAccounts = useIdSet<string>()
+  const togglingSchedulingAccountIds = shallowReactive(new Set<string>())
   const deletingAccountAction = useAsyncAction()
   const batchDeletingAction = useAsyncAction()
   const exportingAccountsAction = useAsyncAction()
@@ -58,7 +60,9 @@ export function useAccountMutations(options: {
   const refreshingAccountIds = refreshingAccounts.ids
   const refreshingQuotaAccountIds = refreshingQuotaAccounts.ids
   const downloadingCatalogAccountIds = downloadingCatalogAccounts.ids
-  const togglingSchedulingAccountIds = togglingSchedulingAccounts.ids
+  const schedulingSelected = computed(() =>
+    [...togglingSchedulingAccountIds].some(id => options.selectedIds.value.has(id)),
+  )
   const deletingAccount = deletingAccountAction.loading
   const batchDeleting = batchDeletingAction.loading
   const exportingAccounts = exportingAccountsAction.loading
@@ -79,6 +83,13 @@ export function useAccountMutations(options: {
     return ''
   })
 
+  function removeFromSelection(accountIds: string[]) {
+    const remaining = new Set(options.selectedIds.value)
+    for (const id of accountIds)
+      remaining.delete(id)
+    options.selectedIds.value = remaining
+  }
+
   function requestDeleteAccount(account: Account) {
     pendingDeleteAccount.value = account
     showSingleDeleteModal.value = true
@@ -92,9 +103,7 @@ export function useAccountMutations(options: {
     await deletingAccountAction.run(
       async () => {
         await deleteAccountBatch([account])
-        const remaining = new Set(options.selectedIds.value)
-        remaining.delete(account.id)
-        options.selectedIds.value = remaining
+        removeFromSelection([account.id])
         showSingleDeleteModal.value = false
         await loadAccounts()
         ZNotification.success({
@@ -115,11 +124,7 @@ export function useAccountMutations(options: {
         for (const accounts of accountDeletionGroups(selected)) {
           await deleteAccountBatch(accounts, { silent: true })
           deletedCount += accounts.length
-          const deletedIds = new Set(accounts.map(account => account.id))
-          const remaining = new Set(options.selectedIds.value)
-          for (const accountId of deletedIds)
-            remaining.delete(accountId)
-          options.selectedIds.value = remaining
+          removeFromSelection(accounts.map(account => account.id))
         }
         showDeleteModal.value = false
         await loadAccounts()
@@ -217,22 +222,36 @@ export function useAccountMutations(options: {
     })
   }
 
-  async function handleToggleScheduling(account: Account) {
-    await togglingSchedulingAccounts.run(account.id, async () => {
-      try {
-        await batchUpdateAccounts({
-          accountIds: [account.id],
-          enabled: !account.enabled,
-        })
-        await loadAccounts()
-        ZNotification.success({
-          message: account.enabled
-            ? t('accounts.actions.schedulingIsDisabled')
-            : t('accounts.actions.schedulingIsEnabled'),
-        })
-      }
-      catch {}
-    })
+  async function handleSetScheduling(target: Account | 'selected', enabled: boolean) {
+    if (target === 'selected' && options.selectedIds.value.size > MAX_ACCOUNT_BATCH_UPDATE)
+      return
+    const accountIds = target === 'selected'
+      ? [...options.selectedIds.value]
+      : [target.id]
+    if (!accountIds.length || accountIds.some(id => togglingSchedulingAccountIds.has(id)))
+      return
+
+    for (const id of accountIds)
+      togglingSchedulingAccountIds.add(id)
+    try {
+      await batchUpdateAccounts({
+        accountIds,
+        enabled,
+      })
+      if (target === 'selected')
+        removeFromSelection(accountIds)
+      ZNotification.success({
+        message: enabled
+          ? t('accounts.actions.schedulingIsEnabled', { count: accountIds.length })
+          : t('accounts.actions.schedulingIsDisabled', { count: accountIds.length }),
+      })
+      await options.refreshScheduling(accountIds, enabled)
+    }
+    catch {}
+    finally {
+      for (const id of accountIds)
+        togglingSchedulingAccountIds.delete(id)
+    }
   }
 
   async function handleRefreshQuota(accountId: string) {
@@ -240,11 +259,8 @@ export function useAccountMutations(options: {
       try {
         const result = await withMinimumDuration(() => refreshAccountQuota({ accountId }))
         const remainsVisible = await options.replaceAccount(result.account)
-        if (!remainsVisible) {
-          const selectedIds = new Set(options.selectedIds.value)
-          selectedIds.delete(accountId)
-          options.selectedIds.value = selectedIds
-        }
+        if (!remainsVisible)
+          removeFromSelection([accountId])
         if (result.account.upstream?.lastError) {
           ZNotification.info({
             message: accountUpstreamErrorMessage(result.account.upstream.lastError),
@@ -289,11 +305,8 @@ export function useAccountMutations(options: {
       try {
         const result = await withMinimumDuration(() => recoverAccount({ accountId }))
         const remainsVisible = await options.replaceAccount(result.account)
-        if (!remainsVisible) {
-          const selectedIds = new Set(options.selectedIds.value)
-          selectedIds.delete(accountId)
-          options.selectedIds.value = selectedIds
-        }
+        if (!remainsVisible)
+          removeFromSelection([accountId])
         ZNotification.success({
           message: t('accounts.actions.statusRestored'),
         })
@@ -338,6 +351,7 @@ export function useAccountMutations(options: {
     refreshingQuotaAccountIds,
     downloadingCatalogAccountIds,
     togglingSchedulingAccountIds,
+    schedulingSelected,
     deletingAccount,
     batchDeleting,
     exportingAccounts,
@@ -351,6 +365,6 @@ export function useAccountMutations(options: {
     handleRefresh,
     handleRefreshQuota,
     handleQuotaReset,
-    handleToggleScheduling,
+    handleSetScheduling,
   }
 }

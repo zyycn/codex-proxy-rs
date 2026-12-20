@@ -50,15 +50,18 @@ const detailsId = useId()
       <ZButton
         v-if="isCurrent"
         type="primary"
-        variant="link"
+        link
         size="small"
-        class="h-auto! rounded-z! p-0! text-z-xs! leading-normal! font-normal! no-underline! [&>span]:gap-1"
+        icon-position="right"
+        class="text-z-xs! font-normal!"
         :aria-expanded="detailsOpen"
         :aria-controls="detailsId"
         @click="detailsOpen = !detailsOpen"
       >
+        <template #icon>
+          <ChevronDown class="size-3.5 transition-transform motion-reduce:transition-none" :class="detailsOpen ? 'rotate-180' : undefined" aria-hidden="true" />
+        </template>
         {{ t('plugins.versionDetails') }}
-        <ChevronDown class="size-3.5 transition-transform motion-reduce:transition-none" :class="detailsOpen ? 'rotate-180' : undefined" aria-hidden="true" />
       </ZButton>
     </div>
     <ZTag v-if="!artifact.acceptedAt" type="warning" size="small">

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { SelectOption } from '@codex-proxy/ui/select'
 import type { OutboundProxyRecord, OutboundProxyTest } from '@/api'
-import { ZPopover, ZTag } from '@codex-proxy/ui'
+import { ZTag, ZTooltip } from '@codex-proxy/ui'
 import { computed, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { countryFlagUrl, countryName, proxyExitLocation } from '@/utils/proxyLocation'
@@ -56,13 +56,10 @@ function showCount(event: Event) {
           <span aria-hidden="true">{{ option.proxy.accountCount }}</span>
         </ZTag>
       </component>
-      <ZPopover
-        v-if="countAnchor" :model-value="true" :reference-element="countAnchor" placement="top" role="tooltip"
-        class="absolute!" @update:model-value="!$event && (countAnchor = undefined)"
-      >
-        <template #reference />
-        <div class="px-3 py-2 text-z-xs">{{ countLabel }}</div>
-      </ZPopover>
+      <ZTooltip
+        v-if="countAnchor" visible virtual-triggering :trigger="[]" :virtual-ref="countAnchor" placement="top" effect="light" :offset="6"
+        :content="countLabel" popper-class="px-3! py-2!" @update:visible="!$event && (countAnchor = undefined)"
+      />
       <AccountProxyTestBadge class="pointer-events-auto" :result="result" :in-option="inOption" />
     </span>
   </span>

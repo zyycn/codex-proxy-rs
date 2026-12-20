@@ -67,7 +67,6 @@
       "start": "Start time",
       "end": "End time",
       "deleteShift": "Delete shift",
-      "hours": "hours",
       "minutes": "minutes",
       "removeEffect": "Other applicable shifts still apply. Accounts without any schedules return to default routing",
       "removeTarget": "Remove from schedule",
@@ -344,11 +343,8 @@
       "searchLabel": "Search accounts",
       "statusLabel": "Filter by account status",
       "groupLabel": "Filter by account group",
-      "deleteSelected": "Delete ({count})",
-      "exportSelected": "Export ({count})",
       "importTasks": "Import tasks",
-      "importAccount": "Import",
-      "editSelected": "Edit ({count})"
+      "importAccount": "Import"
     },
     "daybreak": {
       "blue": "Blue team · Daybreak Blue",
@@ -416,7 +412,6 @@
       "testIncomplete": "No test result received, run the test again"
     },
     "scheduling": {
-      "preserve": "Keep unchanged",
       "scheduling": "Scheduling",
       "switchAccountSchedule": "Switch account schedule",
       "concurrencyLimit": "Concurrency limit",
@@ -430,6 +425,7 @@
       "weightMustBeIntegerFromTo": "Weight must be an integer from 1 to 100"
     },
     "actions": {
+      "export": "Export",
       "deleteAccount": "Delete account",
       "moreActions": "More actions",
       "discoverPeer": "Detect CPR Link",
@@ -440,6 +436,7 @@
       "downloadModelCatalog": "Download model catalog",
       "restoreState": "Reset status",
       "staleSelection": "Selected account data is out of date, select the accounts again",
+      "batchUpdateLimit": "Edit, enable, or disable up to {count} accounts at a time",
       "exportUnsupported": "Some selected accounts do not support credential export",
       "deleted": "Account deleted",
       "deletedAccountDeletedAccounts": "Deleted {count} account | Deleted {count} accounts",
@@ -452,8 +449,8 @@
       "tokenIsBeingRefreshed": "Token is being refreshed",
       "refreshFailed": "Refresh failed",
       "tokenRefreshed": "Token refreshed",
-      "schedulingIsDisabled": "Scheduling is disabled",
-      "schedulingIsEnabled": "Scheduling is enabled",
+      "schedulingIsDisabled": "Disabled {count} account | Disabled {count} accounts",
+      "schedulingIsEnabled": "Enabled {count} account | Enabled {count} accounts",
       "quotaRefreshed": "Quota refreshed",
       "refreshQuotaManually": "Refresh the quota manually",
       "resetRefreshFailed": "Quota reset succeeded, but the latest quota could not be loaded: {value}",

@@ -15,6 +15,44 @@
 | 主题算法、编辑器或共用组件视觉行为 | 受影响的主题章节及[扩大验证范围](../../../../docs/theme.md#验证) |
 | 用户指定设计技能，或明确要建立、重塑视觉方向 | 使用指定技能或 `$frontend-design`，遵循项目主题和页面约束 |
 
+## 组件库目录检查
+
+修改 `modules/ui/` 时先读库内[组件架构](../../../../modules/ui/docs/architecture.md#目录归属)。先确定独立入口和关联组件，再按下列结构放置文件。宿主页面遵循[前端模块职责](../../../../docs/architecture.md#34-前端模块职责)
+
+新增属性按 [API 对齐清单](../../../../modules/ui/playground/guide/api-alignment.md)核对 Element Plus 对应版本的属性名、类型、默认值和行为，保留现有主题与兼容扩展。业务组合用插槽或宿主封装，暂不新增自定义属性。修改公开接口时同步组件文档、示例和对齐清单，按[组件规范](../../../../modules/ui/playground/guide/conventions.md)验证边界状态
+
+```text
+src/
+├── components/        # 公开组件
+├── shared/            # 跨组件复用
+│   ├── components/    # 内部共享组件
+│   ├── composables/   # 共享响应式逻辑
+│   ├── styles/        # 共享样式
+│   ├── utils/         # 纯函数和 DOM 工具
+│   └── types.ts       # 公共类型
+├── locale/            # 国际化
+├── theme/             # 主题系统
+├── styles/            # 全局样式和设计令牌
+├── build/             # 构建工具
+├── index.ts           # 公开入口
+└── vite.ts            # Vite 适配
+
+src/components/<小写连字符名称>/
+├── Xxx.vue            # 主组件
+├── index.ts           # 公开导出
+├── types.ts           # Props、Emits、Slots、Instance 等公开类型
+├── context.ts         # 本组件提供的注入上下文
+├── components/        # 所属子组件
+├── composables/       # useXxx.ts，响应式逻辑
+├── utils/             # 纯函数和 DOM 工具
+├── styles/            # 样式映射和独立样式
+└── __tests__/         # 单元和浏览器测试
+```
+
+- 简单组件保留主组件、入口和类型，其他文件和目录按实际职责创建。检查主组件直接位于组件根目录，关联组件从所属入口导出，私有实现不对外导出
+- 检查全局组件配置由 `config-provider/` 提供。多个模块复用的通用实现按职责放入 `src/shared/`，领域上下文留在提供方。独立指令和服务使用 `directive.ts`、`service.ts` 作为实现入口
+- 移动后核对旧路径引用、根入口和按需入口、公开类型及示例，运行 `pnpm exec vitest run tests/architecture.test.ts` 和受影响的测试。改动公开类型或导出时，在库内执行 `pnpm build`，再运行 `pnpm exec tsc -p tests/consumer` 和 `node tests/consumer/check-package.mjs`。涉及宿主时用源码联调验证
+
 ## 自审与验收
 
 按受影响路径检查以下项目，只有涉及相应状态或操作时才扩展验证

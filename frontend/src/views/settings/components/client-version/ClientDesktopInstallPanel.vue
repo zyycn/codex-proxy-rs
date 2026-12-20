@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { CodexDesktopWindowsDownloads } from '@/api'
 
+import { ZButton } from '@codex-proxy/ui'
 import { ExternalLink } from '@lucide/vue'
 
 import { computed } from 'vue'
@@ -56,15 +57,16 @@ const desktopCommands = computed(() => ([
             {{ t('settings.clientVersion.desktopUpgradeHelp') }}
           </p>
         </div>
-        <a
+        <ZButton
+          tag="a"
+          :icon="ExternalLink"
+          icon-position="right"
           href="https://chatgpt.com/download/"
           target="_blank"
           rel="noopener noreferrer"
-          class="inline-flex h-z-control shrink-0 items-center gap-2 rounded-z-sm bg-z-fill-tertiary px-3.5 text-z font-bold text-z-text shadow-z-tertiary transition-[background-color,transform] hover:bg-z-bg-text-active motion-safe:active:translate-y-px"
         >
           {{ t('settings.clientVersion.officialDownloadPage') }}
-          <ExternalLink class="size-3.5" />
-        </a>
+        </ZButton>
       </div>
       <ClientInstallCommandList :commands="desktopCommands" />
     </div>

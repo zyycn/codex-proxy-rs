@@ -50,6 +50,11 @@ export function usePricing() {
       catalog.value = await getPricing()
       if (!providers.value.includes(provider.value))
         provider.value = providers.value[0] ?? ''
+      // 同步后模型可能被移除或变更来源，按全部筛选结果保留跨页选择。
+      if (selected.value.length) {
+        const models = new Set(filtered.value.map(row => row.model))
+        selected.value = selected.value.filter(model => models.has(model))
+      }
       error.value = ''
       page.value = Math.min(page.value, Math.max(1, Math.ceil(filtered.value.length / pageSize.value)))
     }, {
@@ -94,24 +99,6 @@ export function usePricing() {
       await load()
     })
   }
-  function toggle(model: string, checked: boolean) {
-    selected.value = checked
-      ? [
-          ...new Set([...selected.value, model]),
-        ]
-      : selected.value.filter(id => id !== model)
-  }
-  function togglePage(checked: boolean) {
-    const ids = visible.value.map(row => row.model)
-    selected.value = checked
-      ? [
-          ...new Set([
-            ...selected.value,
-            ...ids,
-          ]),
-        ]
-      : selected.value.filter(id => !ids.includes(id))
-  }
   onMounted(load)
   return {
     catalog,
@@ -136,7 +123,5 @@ export function usePricing() {
     save,
     startSync,
     confirmSync,
-    toggle,
-    togglePage,
   }
 }

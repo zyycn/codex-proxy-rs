@@ -22,7 +22,7 @@ function handleKeydown(event: KeyboardEvent) {
   <ZPopover v-model="open" trigger="hover-click" placement="top-start" :hover-delay="240" class="h-4 shrink-0 items-center">
     <template #reference>
       <ZIconButton
-        variant="link"
+        link
         :aria-label="label"
         size="small"
         class="size-5!"

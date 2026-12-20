@@ -1,9 +1,9 @@
 import type { Ref } from 'vue'
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 
 export function usePageSelection<Row extends { id: string }>(
   rows: Ref<Row[]>,
-  selectedIds = ref<Set<string>>(new Set()),
+  selectedIds: Ref<Set<string>>,
 ) {
   const allSelected = computed(
     () => rows.value.length > 0 && rows.value.every(row => selectedIds.value.has(row.id)),
@@ -11,7 +11,6 @@ export function usePageSelection<Row extends { id: string }>(
   const indeterminate = computed(
     () => rows.value.some(row => selectedIds.value.has(row.id)) && !allSelected.value,
   )
-  const selectedRowKeys = computed(() => [...selectedIds.value])
 
   function toggleSelection(rowId: string) {
     const next = new Set(selectedIds.value)
@@ -30,10 +29,8 @@ export function usePageSelection<Row extends { id: string }>(
   }
 
   return {
-    selectedIds,
     allSelected,
     indeterminate,
-    selectedRowKeys,
     toggleSelection,
     toggleAll,
   }

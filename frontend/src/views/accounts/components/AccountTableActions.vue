@@ -37,18 +37,19 @@ const { t } = useI18n({ useScope: 'global' })
     <ZIconButton
       size="small"
       :aria-label="t('accounts.editor.title')"
+      :disabled="togglingScheduling"
       @click.stop="emit('edit', account)"
     >
-      <Pencil class="size-3.5 text-z-link" />
+      <Pencil class="size-3.5" :class="!togglingScheduling && 'text-z-link'" />
     </ZIconButton>
 
     <ZIconButton
       size="small"
       :aria-label="t('accounts.actions.deleteAccount')"
-      :disabled="deleting"
+      :disabled="deleting || togglingScheduling"
       @click.stop="emit('delete', account)"
     >
-      <Trash2 class="size-3.5 text-z-error" />
+      <Trash2 class="size-3.5" :class="!deleting && !togglingScheduling && 'text-z-error'" />
     </ZIconButton>
 
     <RowActionMenu :label="t('accounts.actions.moreActions')" menu-class="w-40 p-1.5">
@@ -62,13 +63,9 @@ const { t } = useI18n({ useScope: 'global' })
         </template>
         {{ t('accounts.connectionTest.title') }}
       </ZMenuItem>
-      <ZMenuItem
-        :loading="togglingScheduling"
-        :disabled="togglingScheduling"
-        @click.stop="emit('toggleScheduling', account)"
-      >
+      <ZMenuItem :disabled="togglingScheduling" @click.stop="emit('toggleScheduling', account)">
         <template #icon>
-          <Power class="size-3.5 text-z-text-quaternary" />
+          <Power class="size-3.5" :class="!togglingScheduling && 'text-z-text-quaternary'" />
         </template>
         {{ account.enabled ? t('accounts.actions.disableScheduling') : t('accounts.actions.enableScheduling') }}
       </ZMenuItem>

@@ -8,6 +8,7 @@ import { updateAccount } from '@/api'
 import { useAsyncAction } from '@/composables/useAsyncAction'
 import { notification as ZNotification } from '@/plugins/notification'
 import { providerAccounts } from '@/providers/accounts'
+import { dialogBusyProps } from '@/utils/dialog'
 import { useAccountSettingsFormRules } from '../composables/useAccountSettingsFormRules'
 import { accountNameUpdate } from '../utils/accountName'
 import { accountSchedulingValues, concurrencyLimitInput } from '../utils/schedulingForm'
@@ -101,7 +102,7 @@ async function requestSave() {
     destroy-on-close
     :title="t('accounts.editor.title')"
     width="52rem"
-    :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving"
+    v-bind="dialogBusyProps(saving)"
     @closed="emit('closed')"
   >
     <ZForm ref="formElement" :model="form" :rules="rules" :validate-on-rule-change="false" scroll-to-error focus-on-error novalidate @submit="requestSave">

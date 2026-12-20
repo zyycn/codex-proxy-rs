@@ -45,8 +45,8 @@ function updateStorage<Key extends keyof StorageForm>(key: Key, value: StorageFo
       <I18nT keypath="settings.backup.storage.description" tag="span" scope="global" class="text-z-text-secondary">
         <template #service>
           <ZButton
-            variant="link"
-            class="h-auto! rounded-none! p-0! text-z-link! underline underline-offset-2 hover:text-z-link-hover! [font:inherit]!"
+            link
+            class="p-0! text-z-link! hover:text-z-link-hover! [font:inherit]!"
             @click="emit('openR2Guide')"
           >
             Cloudflare R2

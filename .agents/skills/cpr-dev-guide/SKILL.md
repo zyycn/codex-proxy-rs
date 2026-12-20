@@ -45,6 +45,7 @@ description: Codex Proxy RS 的需求评估、排障、开发、代码审查与�
 | 领域或操作 | 必读规范与检查 |
 | --- | --- |
 | 页面、组件、界面文案、样式、交互，或 `frontend/`、`modules/ui/`、插件前端、`.vue` | [前端流程](references/frontend.md)，按改动选择规范与运行验证 |
+| 新增、移动或审查 `modules/ui/src/components/` 中的组件及共享实现 | 按[组件库目录检查](references/frontend.md#组件库目录检查)核对文件归属、公开入口和按需导入 |
 | 插件接入、SDK、Runtime、宿主扩展或独立插件，含 `backend/crates/gateway-plugin/`、`modules/plugins/` | [插件职责边界](references/plugin-boundaries.md)和所用 [SDK](../../../backend/crates/gateway-plugin/sdk/README.md) 类型与能力合同。独立插件同时执行 [cpr-plugin-dev](../cpr-plugin-dev/SKILL.md) |
 | 后端行为、目录、配置、迁移或 Rust 源码 | [后端流程](references/backend.md)，仅涉及独立插件 Rust 时只读该流程的 [Rust 节](references/backend.md#rust) |
 | 页面接口调用、管理端或模型客户端 HTTP／WS API 合同 | [API](../../../docs/api.md)对应章节，优先复用已有接口，从调用方经服务端解析追到实际查询或执行 |

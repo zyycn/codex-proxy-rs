@@ -18,7 +18,13 @@ export const ACCOUNT_GROUP_COLOR_PRESETS = [
 ] as const
 
 export const accountGroupColumns = computed(() => (defineTableColumns<AccountGroup>([
-  { key: 'selection', kind: 'selection' },
+  {
+    key: 'selection',
+    type: 'selection',
+    reserveSelection: true,
+    label: t('groups.page.selectCurrentPageGroup'),
+    formatter: () => t('groups.page.selectGroup'),
+  },
   {
     key: 'identity',
     label: t('groups.group'),

@@ -148,7 +148,7 @@ function toggleMissing(missing: boolean) {
         </div>
       </div>
       <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1" :class="condition.values.length > 1 ? 'pl-6' : undefined">
-        <ZButton size="small" variant="text" :disabled="disabled || condition.values.length >= protectionLimits.values" @click="configure({ values: [...condition.values, ''] })">
+        <ZButton size="small" text :disabled="disabled || condition.values.length >= protectionLimits.values" @click="configure({ values: [...condition.values, ''] })">
           <template #icon>
             <Plus class="size-3.5" />
           </template>
@@ -156,9 +156,8 @@ function toggleMissing(missing: boolean) {
         </ZButton>
         <ZPopover trigger="click" placement="bottom-end" :teleported="false" :disabled="disabled">
           <template #reference="{ open }">
-            <ZButton size="small" variant="text" :disabled="disabled" :aria-expanded="open" :aria-controls="open ? optionsId : undefined">
+            <ZButton size="small" text :icon="ChevronDown" icon-position="right" :disabled="disabled" :aria-expanded="open" :aria-controls="open ? optionsId : undefined">
               {{ condition.ignoreCase ? t('settings.errorProtection.caseInsensitive') : t('settings.errorProtection.conditionOptions') }}
-              <ChevronDown class="size-3.5" />
             </ZButton>
           </template>
           <div :id="optionsId" class="grid max-w-72 gap-3 p-3 text-z-sm">

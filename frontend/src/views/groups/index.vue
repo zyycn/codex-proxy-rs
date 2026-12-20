@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import type { FastMode } from '@/api'
-import { ZCard, ZCheckbox, ZConfirmDialog, ZPageHeader, ZPagination, ZTable } from '@codex-proxy/ui'
+import { ZCard, ZConfirmDialog, ZPageHeader, ZPagination, ZTable } from '@codex-proxy/ui'
 
 import { ImageOff, Zap, ZapOff } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
-import { usePageSelection } from '@/composables/usePageSelection'
+import { useTableSelection } from '@/composables/useTableSelection'
 import AccountGroupActions from './components/AccountGroupActions.vue'
 import AccountGroupDisableDialog from './components/AccountGroupDisableDialog.vue'
 import AccountGroupFilters from './components/AccountGroupFilters.vue'
@@ -55,8 +55,7 @@ const {
   handlePageSizeChange,
 } = useAccountGroups()
 
-const { allSelected, indeterminate, selectedRowKeys, toggleSelection, toggleAll }
-  = usePageSelection(groups, selectedIds)
+const { selectedRowKeys } = useTableSelection(selectedIds)
 </script>
 
 <template>
@@ -82,28 +81,13 @@ const { allSelected, indeterminate, selectedRowKeys, toggleSelection, toggleAll 
       <template #body>
         <div class="flex h-full min-h-0 flex-col">
           <ZTable
+            v-model:selected-row-keys="selectedRowKeys"
             class="min-h-0 flex-1"
             :columns="accountGroupColumns"
             :data="groups"
             :loading="loading"
-            :selected-row-keys="selectedRowKeys"
             :empty-text="t('groups.page.empty')"
           >
-            <template #header-selection>
-              <ZCheckbox
-                :model-value="allSelected"
-                :indeterminate="indeterminate"
-                :aria-label="t('groups.page.selectCurrentPageGroup')"
-                @update:model-value="toggleAll"
-              />
-            </template>
-            <template #selection="{ row }">
-              <ZCheckbox
-                :model-value="selectedIds.has(row.id)"
-                :aria-label="t('groups.page.selectGroup')"
-                @update:model-value="toggleSelection(row.id)"
-              />
-            </template>
             <template #identity="{ row }">
               <div class="grid min-w-0 gap-1">
                 <div class="flex min-w-0 flex-wrap items-center gap-2">

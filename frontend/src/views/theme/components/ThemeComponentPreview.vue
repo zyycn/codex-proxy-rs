@@ -268,10 +268,10 @@ function statusClass(status: PreviewTableRow['status']) {
                   </template>
                   {{ t('appearance.preview.components.exportData') }}
                 </ZButton>
-                <ZButton variant="text">
+                <ZButton text>
                   {{ t('appearance.preview.components.dealWithItLater') }}
                 </ZButton>
-                <ZButton type="danger" variant="plain">
+                <ZButton type="danger" plain>
                   <template #icon>
                     <Trash2 class="size-4" />
                   </template>
@@ -423,7 +423,7 @@ function statusClass(status: PreviewTableRow['status']) {
               <ZTag v-if="syncTagVisible" type="info" round closable @close="syncTagVisible = false">
                 {{ t('appearance.preview.components.synchronizing') }}
               </ZTag>
-              <ZButton v-else size="small" variant="text" @click="syncTagVisible = true">
+              <ZButton v-else size="small" text @click="syncTagVisible = true">
                 {{ t('appearance.preview.components.restoreTag') }}
               </ZButton>
             </div>

@@ -14,7 +14,7 @@ import { usePricing } from './usePricing'
 
 const { t } = useI18n({ useScope: 'global' })
 
-const { catalog, providers, provider, search, source, page, pageSize, selected, error, rows, visible, pagination, loading, saving, syncing, preview, syncOpen, syncProvider, syncCatalog, save, startSync, confirmSync, toggle, togglePage } = usePricing()
+const { catalog, providers, provider, search, source, page, pageSize, selected, error, rows, visible, pagination, loading, saving, syncing, preview, syncOpen, syncProvider, syncCatalog, save, startSync, confirmSync } = usePricing()
 const editorOpen = ref(false)
 const editing = shallowRef<PricingRow>()
 const deleting = shallowRef<PricingRow>()
@@ -61,15 +61,13 @@ function requestDelete(row: PricingRow) {
       :disabled="disabled"
       :saving="saving"
       :syncing="syncing"
-      :synced-at-display="catalog.syncedAtDisplay"
       :providers="providers"
       @add="edit()"
       @sync="startSync"
       @set-multiplier="batch(false)"
       @reset="batch(true)"
-      @clear="selected = []"
     />
-    <PricingTable class="min-h-0 flex-1" :rows="visible" :selected="selected" :loading="loading" :disabled="disabled" @toggle="toggle" @toggle-page="togglePage" @edit="edit" @delete="requestDelete" />
+    <PricingTable v-model:selected="selected" class="min-h-0 flex-1" :rows="visible" :loading="loading" :disabled="disabled" @edit="edit" @delete="requestDelete" />
     <ZPagination v-bind="pagination" :disabled="loading" @current-change="page = $event" @size-change="pageSize = $event" />
     <PricingEditor v-model="editorOpen" :row="editing" :provider="provider" :supported-bands="catalog.supportedBands[provider] ?? []" :saving="saving" @save="saveModel" />
     <ZConfirmDialog v-model="deleteOpen" :title="t('settings.pricing.deleteModelPriceList')" :description="t('settings.pricing.deleteDescription')" destructive :confirm-text="t('common.actions.delete')" :loading="saving" @confirm="deleteModel">

@@ -2,11 +2,12 @@
 import type { TargetTestProxy } from './composables/useProxyTargetTest'
 import type { OutboundProxyRecord } from '@/api'
 
-import { ZButton, ZCard, ZCheckbox, ZConfirmDialog, ZInput, ZPageHeader, ZPagination, ZTable, ZTag } from '@codex-proxy/ui'
+import { ZButton, ZCard, ZConfirmDialog, ZInput, ZPageHeader, ZPagination, ZTable, ZTag } from '@codex-proxy/ui'
 import { LockKeyhole, Plus, Search, Users, Wifi } from '@lucide/vue'
 import { shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { usePageSelection } from '@/composables/usePageSelection'
+import SelectionBadge from '@/components/SelectionBadge.vue'
+import { useTableSelection } from '@/composables/useTableSelection'
 import ProxyAccountsModal from './components/proxy-accounts-modal/index.vue'
 import ProxyFormModal from './components/proxy-form-modal/index.vue'
 import ProxyActions from './components/ProxyActions.vue'
@@ -14,7 +15,7 @@ import ProxyRegion from './components/ProxyRegion.vue'
 import ProxyTargetDialog from './components/ProxyTargetDialog.vue'
 import { useProxies } from './composables/useProxies'
 import { useProxyBatchTesting } from './composables/useProxyBatchTesting'
-import { proxyColumns } from './constants'
+import { useProxyColumns } from './constants'
 
 const { t } = useI18n({ useScope: 'global' })
 
@@ -56,11 +57,12 @@ const {
 } = useProxies()
 const showAccounts = shallowRef(false)
 const inspected = shallowRef<OutboundProxyRecord | null>(null)
-const { selectedIds, selectedRowKeys, allSelected, indeterminate, toggleSelection, toggleAll } = usePageSelection(proxies)
+const { selectedIds, selectedRowKeys } = useTableSelection()
 const { busy: batchTesting, start: testSelectedProxies } = useProxyBatchTesting({
   test: testSavedProxies,
   reload: () => loadProxies({ silent: true }),
 })
+const proxyColumns = useProxyColumns(() => batchTesting.value)
 
 const targetTest = shallowRef<{ proxy: OutboundProxyRecord, selectedProxies: TargetTestProxy[] }>()
 
@@ -92,10 +94,14 @@ watch(search, () => {
             </template>
           </ZInput>
           <div class="flex shrink-0 flex-wrap items-center justify-end gap-2 sm:ml-auto">
-            <ZButton v-if="selectedIds.size" :loading="batchTesting" :disabled="loading" :aria-label="t('proxies.page.batchTestAction')" @click="testSelectedProxies(selectedRowKeys)">
-              <Wifi class="size-4" />
-              {{ t('proxies.page.batchTest', { count: selectedIds.size }) }}
-            </ZButton>
+            <SelectionBadge v-if="selectedIds.size" v-slot="{ descriptionId }" class="me-2" :count="selectedIds.size">
+              <ZButton :loading="batchTesting" :disabled="loading" :aria-label="t('proxies.page.batchTestAction')" :aria-describedby="descriptionId" @click="testSelectedProxies(selectedRowKeys)">
+                <template #icon>
+                  <Wifi class="size-4" />
+                </template>
+                {{ t('proxies.page.batchTest') }}
+              </ZButton>
+            </SelectionBadge>
             <ZButton type="primary" @click="openForm()">
               <template #icon>
                 <Plus class="size-4" />
@@ -107,13 +113,7 @@ watch(search, () => {
       </template>
       <template #body>
         <div class="flex h-full min-h-0 flex-col">
-          <ZTable class="min-h-0 flex-1" :columns="proxyColumns" :data="proxies" :loading="loading" :selected-row-keys="selectedRowKeys" :empty-text="search.trim() ? t('proxies.page.noMatches') : t('proxies.page.empty')">
-            <template #header-selection>
-              <ZCheckbox :model-value="allSelected" :indeterminate="indeterminate" :disabled="batchTesting" :aria-label="t('proxies.page.selectCurrentPageProxy')" @update:model-value="toggleAll" />
-            </template>
-            <template #selection="{ row }">
-              <ZCheckbox :model-value="selectedIds.has(row.id)" :disabled="batchTesting" :aria-label="t('proxies.page.selectProxy', { name: row.name })" @update:model-value="toggleSelection(row.id)" />
-            </template>
+          <ZTable v-model:selected-row-keys="selectedRowKeys" class="min-h-0 flex-1" :columns="proxyColumns" :data="proxies" :loading="loading" :empty-text="search.trim() ? t('proxies.page.noMatches') : t('proxies.page.empty')">
             <template #name="{ row }">
               <strong class="block truncate text-z text-z-text">{{ row.name }}</strong>
             </template>
@@ -158,8 +158,7 @@ watch(search, () => {
               <span v-else class="text-z-text-quaternary">{{ t('proxies.page.notTested') }}</span>
             </template>
             <template #accounts="{ row }">
-              <ZButton variant="link" size="small" class="h-auto! w-fit rounded-sm! p-0! text-z-sm! leading-normal! font-normal! no-underline! hover:text-z-primary-text! [&>span]:gap-1.5" :aria-label="t('proxies.page.viewAccountsAssociatedWith', { name: row.name, count: row.accountCount })" @click="inspected = row; showAccounts = true">
-                <Users class="size-3.5" aria-hidden="true" />
+              <ZButton link size="small" :icon="Users" class="w-fit text-z-sm! font-normal! hover:text-z-primary-text!" :aria-label="t('proxies.page.viewAccountsAssociatedWith', { name: row.name, count: row.accountCount })" @click="inspected = row; showAccounts = true">
                 <span class="font-mono tabular-nums">{{ row.accountCount }}</span>
               </ZButton>
             </template>
