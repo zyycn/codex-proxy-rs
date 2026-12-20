@@ -94,7 +94,8 @@ flowchart LR
 | 样式 | `@codex-proxy/ui/styles.css` | 基线、组件样式与完整工具类样式 |
 | Tailwind 合同 | `@codex-proxy/ui/tailwind.css` | 公开 Token 名称，供应用自己的 Tailwind 构建使用 |
 | 状态 | [`stores/modules/theme.ts`](../frontend/src/stores/modules/theme.ts) | 持久化配置、系统明暗偏好、切换动作与动画 |
-| 编辑器状态 | [`useThemeEditor.ts`](../frontend/src/views/theme/composables/useThemeEditor.ts) | 草稿、修改计数、恢复与保存 |
+| 主题编辑器 | `@codex-proxy/ui/theme-editor` | 编辑面板、修改计数、草稿恢复、预览画板与缩放 |
+| 宿主接入 | [`AppearanceSettingsSection.vue`](../frontend/src/views/theme/components/AppearanceSettingsSection.vue) | 读取已保存配置、挂载管理端预览、保存并应用 |
 
 `codex-proxy-ui` 的组件与主题不依赖宿主 Store、路由或 API。应用通过上述公开入口消费；插件页面把 UI、Vue 和 Tailwind CSS 4 样式编译进包内静态资源，不借用宿主运行时模块。
 插件页面的标题与副标题由宿主呈现，内容区只渲染业务；主题变化通过宿主桥同步，接入方式见
@@ -365,7 +366,10 @@ UI 构建插件 `CodexProxyUI({ themePrefix: 'z' })` 同时配置变量生成与
 
 ## 主题编辑器
 
-主题编辑器位于一级路由 `/theme`，采用一屏工作台：左侧编辑，右侧预览，顶部保留全局操作。桌面端高度固定为
+管理端 `/theme` 与组件库 Playground 共用 `ZThemeEditor`。组件用 `v-model` 更新草稿，按 `baseline` 计算修改数并支持整份撤销。
+管理端通过插槽接入保存操作、节日效果和仪表盘。Playground 在同一画板内展示示例应用和组件，导出当前草稿对应的 TypeScript 代码。
+
+编辑区宽度达到 760px 时，左侧 370px 面板独立滚动，右侧画板支持拖拽和缩放。管理端桌面高度固定为
 `100dvh - 3rem`，切换编辑层级或预览类型时不改变外框高度。窄屏头部操作允许自然换行；手机端通过预览与编辑按钮
 切换 Token 面板和实时画板，复用相同草稿、预览类型及缩放状态
 
@@ -396,20 +400,20 @@ Alias 算法，避免主题配置逐渐退化成一份无法维护的完整 CSS 
 2. 修改计数按模式、材质、主题色、Seed、组件值和 Token override 分项统计
 3. “撤销草稿”恢复到最近一次已保存配置
 4. 单项恢复采用当前预设的尺寸和当前全局设置派生的组件样式。手动改回相同值时同步清除该项的自定义覆盖
-5. “保存并应用”先规范化草稿，再原子更新 Theme Store
+5. “保存并应用”由 Theme Store 校验并规范化草稿，成功后更新保存基线
 
 Store 在其他入口发生变化时更新保存基线；没有未保存修改才同步替换当前草稿，避免覆盖正在编辑的内容
 
 ### 隔离预览
 
-[`ThemePreviewScope.vue`](../frontend/src/views/theme/components/theme-preview-canvas/ThemePreviewScope.vue) 创建开放 Shadow Root，复制应用
+`ZThemeEditor` 在预览区创建开放 Shadow Root，复制应用
 样式，并把预览内容 Teleport 到影子根中。预览读取草稿模式，选择跟随系统时直接响应系统外观变化。
 画布和操作控件先显示，选中的预览内容异步加载，就绪前画布留空，资源加载完成后同步影子根样式
 
 - **首页画板**通过 `views/dashboard/components/DashboardOverview.vue` 展示固定样本，请求和刷新由真实概览页管理
 - **组件概览**直接使用卡片、表单、提示、进度条、表格和菜单等组件，预览对应的背景、圆角和阴影
-- 画板固定为 `1600 × 1808`，使用 CSS `zoom` 重排，不使用 `transform: scale()` 长期缩放文字
-- 空白区域可拖拽，滚轮以指针为锚点缩放，并提供缩小、100%、放大和适应画板操作
+- 管理端画板为 `1600 × 1808`，Playground 画板为 `1440 × 910`，使用 CSS `zoom` 重排，不使用 `transform: scale()` 长期缩放文字
+- 拖动画板任意位置都可平移，预览内容不接收点击或键盘焦点。滚轮以指针为锚点缩放，并提供缩小、100%、放大和适应画板操作
 - 编辑面板和组件概览统一使用 `ZScrollbar`，滚动条空闲时自动隐藏
 
 ## 样式与命名约定

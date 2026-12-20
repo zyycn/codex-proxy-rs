@@ -3,7 +3,7 @@ import AppearanceSettingsSection from './components/AppearanceSettingsSection.vu
 </script>
 
 <template>
-  <div class="min-h-0 w-full xl:h-page xl:flex-none">
+  <div class="h-page w-full flex-none">
     <AppearanceSettingsSection class="h-full" />
   </div>
 </template>
