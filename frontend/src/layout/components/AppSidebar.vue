@@ -286,6 +286,7 @@ onMounted(() => {
           </ZIconButton>
 
           <ZIconButton
+            text
             :size="isCollapsed ? 'default' : 'small'"
             :aria-label="t('auth.signOut')"
             type="danger"
@@ -296,6 +297,7 @@ onMounted(() => {
           </ZIconButton>
 
           <ZIconButton
+            text
             :size="isCollapsed ? 'default' : 'small'"
             :aria-label="themeToggleLabel"
             @click="toggleTheme($event)"
@@ -304,14 +306,15 @@ onMounted(() => {
             <Moon v-else :size="isCollapsed ? 19 : 18" />
           </ZIconButton>
 
-          <AppLanguageMenu :size="isCollapsed ? 'default' : 'small'" />
+          <AppLanguageMenu text :size="isCollapsed ? 'default' : 'small'" />
 
-          <ZIconButton v-if="mobile" size="small" :aria-label="t('navigation.sidebar.close')" @click="emit('close')">
+          <ZIconButton v-if="mobile" text size="small" :aria-label="t('navigation.sidebar.close')" @click="emit('close')">
             <PanelLeftClose :size="18" />
           </ZIconButton>
 
           <ZIconButton
             v-else
+            text
             :size="isCollapsed ? 'default' : 'small'"
             data-sidebar-toggle
             :aria-label="isCollapsed ? t('navigation.sidebar.expand') : t('navigation.sidebar.collapse')"

@@ -196,6 +196,7 @@ function handleRequestConsume(creditId: string) {
             {{ countLabel }}
           </ZTag>
           <ZIconButton
+            text
             size="small"
             :aria-label="t('accounts.quotaReset.refreshCredits')"
             :loading="loading"

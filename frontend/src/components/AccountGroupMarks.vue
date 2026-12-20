@@ -30,7 +30,7 @@ const groupMarks = computed(() =>
       v-for="group in groupMarks"
       :key="group.id"
       class="shrink-0"
-      trigger="hover-click"
+      :trigger="['hover', 'click']"
       placement="top" effect="light" :offset="6"
       :show-after="240"
       :content="group.label"

@@ -204,7 +204,7 @@ watch(() => !loading.value && route.hash === '#reset-credits', async (ready) => 
       <ProviderSelect v-if="section === 'upstream'" :model-value="provider" display="label" class="w-full @sm/settings:w-auto @max-sm/settings:[&>button]:px-2" :aria-label="t('settings.page.providerLabel')" :disabled="disabled" @update:model-value="switchProvider" />
       <div v-if="isBasicSection || hasChanges" class="ml-auto flex items-center justify-end gap-2">
         <span v-if="hasChanges" class="mr-1 size-1.5 shrink-0 rounded-full bg-z-warning" aria-hidden="true" />
-        <ZIconButton v-if="hasChanges" :aria-label="t('settings.page.undoAllBasicSettingsChanges')" variant="solid" :disabled="saving || loading || detectingLocation" @click="resetForm">
+        <ZIconButton v-if="hasChanges" :aria-label="t('settings.page.undoAllBasicSettingsChanges')" :disabled="saving || loading || detectingLocation" @click="resetForm">
           <Undo2 class="size-4" />
         </ZIconButton>
         <ZButton type="primary" :loading="saving" :disabled="disabled || !hasChanges" @click="requestSave">

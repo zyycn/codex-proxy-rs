@@ -16,7 +16,7 @@ const model = defineModel<string>('model', { required: true })
     <template #title>
       <span class="inline-flex items-center gap-1">
         {{ t('settings.warmup.title') }}
-        <ZPopover trigger="hover-click" placement="top-start">
+        <ZPopover :trigger="['hover', 'click']" placement="top-start">
           <template #reference="{ open }">
             <ZIconButton link :aria-label="t('settings.warmup.helpTitle')" :aria-expanded="open" class="size-6!">
               <CircleAlert class="size-3.5" aria-hidden="true" />

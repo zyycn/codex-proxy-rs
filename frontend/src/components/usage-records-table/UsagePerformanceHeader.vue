@@ -8,7 +8,7 @@ const { t } = useI18n({ useScope: 'global' })
 <template>
   <span class="inline-flex items-center gap-0.5">
     {{ t('usage.outputThroughput') }}
-    <HelpPopover compact :hover-delay="500" :label="t('usage.outputThroughput')">
+    <HelpPopover compact :show-after="500" :label="t('usage.outputThroughput')">
       <div class="grid gap-2 text-left font-normal whitespace-normal">
         <p>{{ t('usage.performance.upstreamRateHelp') }}</p>
         <p>{{ t('usage.performance.localRateHelp') }}</p>

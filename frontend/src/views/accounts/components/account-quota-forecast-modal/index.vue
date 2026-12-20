@@ -108,7 +108,7 @@ function handleExplanationKeydown(event: KeyboardEvent) {
         <span v-if="forecast?.source?.observedAt" class="hidden text-z-xs text-z-text-tertiary sm:block">
           {{ t('accounts.quotaForecast.updated', { observedAtDisplay: forecast.source.observedAtDisplay }) }}
         </span>
-        <ZPopover v-model="explanationOpen" trigger="hover-click" placement="top-start" :hover-delay="240">
+        <ZPopover v-model="explanationOpen" :trigger="['hover', 'click']" placement="top-start" :show-after="240">
           <template #reference>
             <ZIconButton
               link

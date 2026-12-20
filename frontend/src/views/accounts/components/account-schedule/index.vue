@@ -294,7 +294,7 @@ function confirmAction() {
             <ZSegmented :model-value="view.label" :aria-label="t('accounts.schedule.range')" :options="presetOptions" size="small" @update:model-value="changePreset" />
           </div>
           <div class="ml-auto flex flex-wrap items-center justify-end gap-2" role="group" :aria-label="t('accounts.schedule.actions')">
-            <ZPopover v-model="detailsOpen" trigger="hover-click" placement="bottom-start" role="tooltip" :hover-delay="240">
+            <ZPopover v-model="detailsOpen" :trigger="['hover', 'click']" placement="bottom-start" role="tooltip" :show-after="240">
               <template #reference="{ id }">
                 <ZIconButton
                   size="small" link :aria-label="t('accounts.schedule.help')" :aria-expanded="detailsOpen" :aria-describedby="detailsOpen ? id : undefined"

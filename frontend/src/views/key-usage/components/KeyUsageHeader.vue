@@ -53,24 +53,24 @@ async function logout() {
     </template>
     <template #actions>
       <div class="key-usage-actions flex max-w-[calc(100vw-32px)] flex-wrap items-center justify-end gap-2">
-        <AppLanguageMenu size="default" variant="solid" />
+        <AppLanguageMenu size="default" />
         <ZButton :loading="configuring" @click="$emit('configure')">
           <Terminal class="size-4" />
           {{ t('keys.actions.configure') }}
         </ZButton>
         <ZSelect v-model="period" :aria-label="t('usage.header.statisticsTimeRange')" class="w-29" :options="[{ label: t('usage.header.today'), value: 'today' }, { label: t('usage.header.lastDays'), value: '7d' }, { label: t('usage.header.lastThirtyDays'), value: '30d' }]" />
         <ZSelect v-model="refreshInterval" :aria-label="t('usage.header.automaticRefreshFrequency')" class="w-30" :options="[{ label: t('usage.header.refreshEveryS'), value: '30' }, { label: t('usage.header.refreshInterval'), value: '60' }, { label: t('usage.header.pauseRefresh'), value: '0' }]" />
-        <ZIconButton :aria-label="t('usage.header.refreshUsage')" variant="solid" :loading="refreshing" @click="$emit('refresh')">
+        <ZIconButton :aria-label="t('usage.header.refreshUsage')" :loading="refreshing" @click="$emit('refresh')">
           <template #loading>
             <RefreshCw class="size-4 animate-spin motion-reduce:animate-none" />
           </template>
           <RefreshCw class="size-4" />
         </ZIconButton>
-        <ZIconButton :aria-label="t('usage.header.switchTheme')" variant="solid" @click="theme.toggleTheme($event)">
+        <ZIconButton :aria-label="t('usage.header.switchTheme')" @click="theme.toggleTheme($event)">
           <Sun v-if="theme.effectiveTheme === 'dark'" class="size-4" />
           <Moon v-else class="size-4" />
         </ZIconButton>
-        <ZIconButton :aria-label="t('auth.signOut')" variant="solid" :disabled="loggingOut" @click="logout">
+        <ZIconButton :aria-label="t('auth.signOut')" :disabled="loggingOut" @click="logout">
           <LogOut class="size-4" />
         </ZIconButton>
       </div>

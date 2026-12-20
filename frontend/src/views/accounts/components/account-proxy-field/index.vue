@@ -131,7 +131,7 @@ const testHint = computed(() => selectedProxy.value?.enabled === false
             :option="selectedOption" :result="selectedTest" :disabled="disabled || loading"
           />
         </div>
-        <ZIconButton class="shrink-0" variant="solid" :disabled="testing || loading || !testTarget" :aria-label="t('accounts.proxy.testExit')" @click="test">
+        <ZIconButton class="shrink-0" :disabled="testing || loading || !testTarget" :aria-label="t('accounts.proxy.testExit')" @click="test">
           <Wifi class="size-4" />
         </ZIconButton>
       </div>

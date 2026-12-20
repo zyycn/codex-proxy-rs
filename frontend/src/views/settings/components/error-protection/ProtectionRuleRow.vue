@@ -36,6 +36,7 @@ function updateName(name: string) {
   <div class="min-w-0 rounded-z bg-z-fill-quaternary">
     <div class="flex min-w-0 items-center gap-2 p-3 sm:px-4">
       <ZIconButton
+        text
         :aria-label="t('settings.errorProtection.editRule', { name: rule.name || t('settings.errorProtection.unnamedRule') })"
         :aria-expanded="expanded"
         :aria-controls="editorId"
@@ -59,7 +60,7 @@ function updateName(name: string) {
         <span v-if="!expanded" class="truncate text-z-xs text-z-text-tertiary">{{ summary }}</span>
         <span v-if="error" :id="errorId" role="alert" class="text-z-sm text-z-error-text">{{ error }}</span>
       </div>
-      <ZIconButton :disabled="disabled" :aria-label="t('settings.errorProtection.removeRule', { name: rule.name || t('settings.errorProtection.unnamedRule') })" @click="emit('remove')">
+      <ZIconButton text :disabled="disabled" :aria-label="t('settings.errorProtection.removeRule', { name: rule.name || t('settings.errorProtection.unnamedRule') })" @click="emit('remove')">
         <Trash2 class="size-4" />
       </ZIconButton>
     </div>

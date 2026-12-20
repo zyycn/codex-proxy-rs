@@ -49,7 +49,7 @@ function toggle(id: string, checked: boolean) {
           {{ credential.origin }}{{ credential.pathPrefix }}
         </span>
       </span>
-      <ZIconButton size="small" :aria-label="t('plugins.credentials.deleteDownloadCredentials', { name: credential.name })" :disabled="disabled" @click="$emit('delete', credential)">
+      <ZIconButton text size="small" :aria-label="t('plugins.credentials.deleteDownloadCredentials', { name: credential.name })" :disabled="disabled" @click="$emit('delete', credential)">
         <Trash2 class="size-3.5 text-z-error" />
       </ZIconButton>
     </div>

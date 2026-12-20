@@ -68,7 +68,7 @@ watch(() => step.value.action, (action) => {
     </ZFormItem>
     <ZFormItem class="sm:col-span-2" :label="step.scope === 'request_header' ? t('settings.privacy.steps.requestHeaderName') : t('settings.privacy.steps.fieldPath')" required>
       <template #label-extra>
-        <ZPopover trigger="hover-click">
+        <ZPopover :trigger="['hover', 'click']">
           <template #reference="{ open: helpOpen }">
             <ZIconButton link size="small" :aria-label="t('settings.privacy.steps.fieldPathSyntax')" class="-my-2" :aria-expanded="helpOpen">
               <CircleHelp class="size-3.5" />
@@ -90,7 +90,7 @@ watch(() => step.value.action, (action) => {
     </ZFormItem>
     <ZFormItem v-if="step.action === 'regex_replace' || step.action === 'rename_key'" :label="t('settings.privacy.steps.replaceContent')">
       <template #label-extra>
-        <ZPopover trigger="hover-click">
+        <ZPopover :trigger="['hover', 'click']">
           <template #reference="{ open: helpOpen }">
             <ZIconButton link size="small" :aria-label="t('settings.privacy.steps.regularSyntaxDescription')" class="-my-2" :aria-expanded="helpOpen">
               <CircleHelp class="size-3.5" />

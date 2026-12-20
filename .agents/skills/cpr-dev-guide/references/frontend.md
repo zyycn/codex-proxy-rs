@@ -19,7 +19,7 @@
 
 修改 `modules/ui/` 时先读库内[组件架构](../../../../modules/ui/docs/architecture.md#目录归属)。先确定独立入口和关联组件，再按下列结构放置文件。宿主页面遵循[前端模块职责](../../../../docs/architecture.md#34-前端模块职责)
 
-新增属性按 [API 对齐清单](../../../../modules/ui/playground/guide/api-alignment.md)核对 Element Plus 对应版本的属性名、类型、默认值和行为，保留现有主题与兼容扩展。业务组合用插槽或宿主封装，暂不新增自定义属性。修改公开接口时同步组件文档、示例和对齐清单，按[组件规范](../../../../modules/ui/playground/guide/conventions.md)验证边界状态
+新增属性时参照 [Element Plus 2.14.10 源码](https://github.com/element-plus/element-plus/tree/2.14.10/packages/components)核对属性名、类型、默认值和行为，沿用现有主题。业务组合用插槽或宿主封装，暂不新增自定义属性。修改组件库公开接口时同步更新宿主调用、类型、文档、示例和测试，按[组件规范](../../../../modules/ui/playground/guide/conventions.md)验证边界状态
 
 ```text
 src/

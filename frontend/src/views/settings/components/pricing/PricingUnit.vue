@@ -12,7 +12,7 @@ const infoId = useId()
 </script>
 
 <template>
-  <ZPopover v-model="infoOpen" placement="bottom-start" trigger="hover-click">
+  <ZPopover v-model="infoOpen" placement="bottom-start" :trigger="['hover', 'click']">
     <template #reference>
       <ZIconButton
         link

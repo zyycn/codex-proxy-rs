@@ -27,10 +27,10 @@ const management = usePluginManagement()
     <ZTabs v-model="activeTab" type="card" class="flex-1" :aria-label="t('plugins.management.tabsLabel')">
       <template #actions>
         <div class="flex shrink-0 items-center gap-1">
-          <ZIconButton :aria-label="t('plugins.installation.installPlugin')" variant="solid" @click="management.openInstall('upload')">
+          <ZIconButton :aria-label="t('plugins.installation.installPlugin')" @click="management.openInstall('upload')">
             <Download class="size-5" />
           </ZIconButton>
-          <ZIconButton :aria-label="t('plugins.management.refresh')" variant="solid" :loading="management.loading.value" @click="management.refresh()">
+          <ZIconButton :aria-label="t('plugins.management.refresh')" :loading="management.loading.value" @click="management.refresh()">
             <template #loading>
               <RefreshCw class="size-4.5 animate-spin motion-reduce:animate-none" />
             </template>

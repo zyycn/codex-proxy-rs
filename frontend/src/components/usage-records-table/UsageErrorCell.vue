@@ -49,7 +49,7 @@ const message = computed(() => usageErrorMessage(props.record, props.record.erro
         <CheckCheck class="size-4" :stroke-width="2.25" aria-hidden="true" />
       </IconHintPopover>
     </div>
-    <ZPopover class="mt-1 flex!" trigger="hover-click" :hover-delay="500" placement="top-start" role="tooltip">
+    <ZPopover class="mt-1 flex!" :trigger="['hover', 'click']" :show-after="500" placement="top-start" role="tooltip">
       <template #reference="{ id, open }">
         <button
           type="button"

@@ -10,9 +10,8 @@ import { useI18n } from 'vue-i18n'
 import { localeOptions, setLocale } from '@/i18n'
 import { notification } from '@/plugins/notification'
 
-withDefaults(defineProps<{ size?: IconButtonProps['size'], variant?: IconButtonProps['variant'] }>(), {
+withDefaults(defineProps<{ size?: IconButtonProps['size'], text?: boolean }>(), {
   size: 'small',
-  variant: 'text',
 })
 
 const { locale, t } = useI18n({ useScope: 'global' })
@@ -52,7 +51,7 @@ async function selectLocale(value: Locale, close: () => void) {
 <template>
   <ZPopover placement="top-end" @opened="focusSelected">
     <template #reference="{ id, open }">
-      <ZIconButton :size="size" :variant="variant" :aria-label="label" :aria-expanded="open" :aria-controls="id">
+      <ZIconButton :size="size" :text="text" :aria-label="label" :aria-expanded="open" :aria-controls="id">
         <Languages :size="size === 'small' ? 18 : 19" />
       </ZIconButton>
     </template>

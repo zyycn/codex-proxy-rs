@@ -57,7 +57,7 @@ const fragmentLength = computed(() => Math.max(0, Math.floor((props.createdKey.l
               {{ createdKey }}
             </template>
           </code>
-          <ZIconButton size="default" :aria-label="t('common.actions.copy')" @click="copyText(createdKey, { notifyWhenEmpty: true })">
+          <ZIconButton text size="default" :aria-label="t('common.actions.copy')" @click="copyText(createdKey, { notifyWhenEmpty: true })">
             <Copy class="size-4" />
           </ZIconButton>
         </div>

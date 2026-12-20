@@ -24,6 +24,7 @@ const { t } = useI18n({ useScope: 'global' })
 <template>
   <div class="table-actions">
     <ZIconButton
+      text
       size="small"
       :aria-label="t('groups.actions.editGroup')"
       @click.stop="emit('edit', group)"
@@ -31,6 +32,7 @@ const { t } = useI18n({ useScope: 'global' })
       <Pencil class="size-3.5 text-z-link" />
     </ZIconButton>
     <ZIconButton
+      text
       size="small"
       :aria-label="group.enabled ? t('groups.actions.disableGroup') : t('groups.actions.enableGroup')"
       :loading="updatingStatus"
@@ -42,6 +44,7 @@ const { t } = useI18n({ useScope: 'global' })
       />
     </ZIconButton>
     <ZIconButton
+      text
       size="small"
       :aria-label="t('groups.actions.deleteGroup')"
       :disabled="deleting"

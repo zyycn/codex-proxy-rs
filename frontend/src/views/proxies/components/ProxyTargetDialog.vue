@@ -106,7 +106,7 @@ function test() {
           <ZInput v-model="target.name" maxlength="100" :disabled="loading || stale" :aria-label="t('proxies.targets.name')" :placeholder="t('proxies.targets.name')" />
           <ZInput v-model="target.url" maxlength="2048" :disabled="loading || stale" :aria-label="t('proxies.targets.address')" :placeholder="t('proxies.targets.address')" />
         </div>
-        <ZIconButton :aria-label="t('proxies.targets.remove')" :disabled="loading || stale" @click="draft?.splice(index, 1)">
+        <ZIconButton text :aria-label="t('proxies.targets.remove')" :disabled="loading || stale" @click="draft?.splice(index, 1)">
           <Trash2 class="size-4" />
         </ZIconButton>
       </div>

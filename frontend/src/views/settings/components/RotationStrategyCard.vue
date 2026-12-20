@@ -80,6 +80,7 @@ const strategySettings = computed<Partial<Record<RotationStrategy, { label: stri
         </button>
         <ZIconButton
           v-if="strategySettings[option.value]"
+          text
           class="absolute top-3 right-3 size-6! rounded-z-sm p-0"
           :aria-label="strategySettings[option.value]?.label"
           size="small"

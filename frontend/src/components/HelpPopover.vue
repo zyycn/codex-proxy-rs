@@ -9,7 +9,7 @@ defineProps<{
   icon?: 'alert' | 'question'
   wide?: boolean
   compact?: boolean
-  hoverDelay?: number
+  showAfter?: number
 }>()
 
 const visible = defineModel<boolean>({ default: false })
@@ -20,9 +20,9 @@ const canHover = useMediaQuery('(hover: hover)')
   <ZPopover
     v-model="visible"
     class="h-4 items-center"
-    :trigger="canHover ? 'hover-click' : 'click'"
+    :trigger="canHover ? ['hover', 'click'] : 'click'"
     placement="top-start"
-    :hover-delay="hoverDelay ?? 240"
+    :show-after="showAfter ?? 240"
   >
     <template #reference="{ open }">
       <ZIconButton

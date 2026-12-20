@@ -39,7 +39,7 @@ function copyCommand(command: string) {
         </p>
         <code class="mt-1.5 block overflow-x-auto whitespace-nowrap font-mono text-z-sm leading-normal font-semibold text-z-text">{{ item.command }}</code>
       </div>
-      <ZIconButton size="small" :aria-label="t('settings.clientVersion.copyCommand')" @click="copyCommand(item.command)">
+      <ZIconButton text size="small" :aria-label="t('settings.clientVersion.copyCommand')" @click="copyCommand(item.command)">
         <Copy class="size-3.5" />
       </ZIconButton>
     </article>

@@ -13,8 +13,8 @@ defineProps<{
 
 <template>
   <ZPopover
-    trigger="hover-click"
-    :hover-delay="500"
+    :trigger="['hover', 'click']"
+    :show-after="500"
     placement="right"
   >
     <template #reference="{ open }">

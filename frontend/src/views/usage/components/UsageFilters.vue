@@ -58,6 +58,7 @@ const fieldOptions = computed(() => [
       <IconHintPopover :label="t('usage.filters.refreshUsageHistory')">
         <template #reference="{ label }">
           <ZIconButton
+            text
             size="default"
             :aria-label="label"
             :loading="refreshing"

@@ -32,6 +32,7 @@ const { t } = useI18n({ useScope: 'global' })
 <template>
   <div class="table-actions">
     <ZIconButton
+      text
       size="small"
       :aria-label="t('keys.actions.editKey')"
       @click.stop="emit('edit', apiKey)"
@@ -39,6 +40,7 @@ const { t } = useI18n({ useScope: 'global' })
       <Pencil class="size-3.5 text-z-link" />
     </ZIconButton>
     <ZIconButton
+      text
       size="small"
       :aria-label="t('keys.actions.useKey')"
       :loading="configuring"

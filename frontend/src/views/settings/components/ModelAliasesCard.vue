@@ -84,6 +84,7 @@ const uniqueModelRule = computed<FormRule>(() => ({
             />
           </ZFormItem>
           <ZIconButton
+            text
             class="col-start-2 row-span-2 row-start-1 @lg:col-start-auto @lg:row-span-1 @lg:row-start-auto"
             :aria-label="t('settings.deleteMapping')"
             @click="emit('removeMapping', index)"

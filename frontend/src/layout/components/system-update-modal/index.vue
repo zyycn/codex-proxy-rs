@@ -477,7 +477,7 @@ watch(
           </div>
         </ZPopover>
       </div>
-      <ZPopover :disabled="version?.restartSupported !== false" placement="top" trigger="hover-click">
+      <ZPopover :disabled="version?.restartSupported !== false" placement="top" :trigger="['hover', 'click']">
         <template #reference>
           <span class="inline-flex" :tabindex="version?.restartSupported === false ? 0 : undefined">
             <ZButton

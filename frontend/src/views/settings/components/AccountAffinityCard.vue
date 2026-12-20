@@ -35,7 +35,7 @@ const affinityOptions = computed(() => ([
     <div class="grid min-w-0 gap-4.5 @md:grid-cols-2 @md:items-end">
       <ZFormItem :show-message="false" prop="accountAffinity" :label="t('settings.affinity.mode')" :description="t('settings.affinity.policyHelp')">
         <template #label-extra>
-          <ZPopover class="-my-1" trigger="hover-click" placement="top-start">
+          <ZPopover class="-my-1" :trigger="['hover', 'click']" placement="top-start">
             <template #reference="{ open }">
               <ZIconButton link :aria-label="t('settings.affinity.accountAffinityInstructions')" :aria-expanded="open" class="size-6!">
                 <CircleAlert class="size-3.5" aria-hidden="true" />

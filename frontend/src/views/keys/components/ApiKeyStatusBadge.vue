@@ -38,7 +38,7 @@ const badge = computed(() => {
   <ZTag v-if="!apiKey.validity.expiresAt" :type="badge.tone" round>
     {{ badge.label }}
   </ZTag>
-  <ZPopover v-else trigger="hover-click" placement="top" :hover-delay="240">
+  <ZPopover v-else :trigger="['hover', 'click']" placement="top" :show-after="240">
     <template #reference="{ id, open }">
       <button
         type="button"

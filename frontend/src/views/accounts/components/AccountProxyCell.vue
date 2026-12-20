@@ -27,7 +27,7 @@ const locationLabel = computed(() => {
 </script>
 
 <template>
-  <ZPopover trigger="hover-click" placement="top" role="tooltip" :hover-delay="240">
+  <ZPopover :trigger="['hover', 'click']" placement="top" role="tooltip" :show-after="240">
     <template #reference="{ open, id }">
       <ZIconButton
         link size="small" class="size-7! cursor-help!"

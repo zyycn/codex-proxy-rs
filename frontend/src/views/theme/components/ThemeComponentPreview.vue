@@ -305,16 +305,16 @@ function statusClass(status: PreviewTableRow['status']) {
               </div>
               <div class="flex items-center gap-2">
                 <ZBadge is-dot :hidden="!notifications">
-                  <ZIconButton :aria-label="t('appearance.preview.components.notification')" variant="solid">
+                  <ZIconButton :aria-label="t('appearance.preview.components.notification')">
                     <ZMotionIcon>
                       <Bell />
                     </ZMotionIcon>
                   </ZIconButton>
                 </ZBadge>
-                <ZIconButton :aria-label="t('appearance.preview.components.moreActions')" variant="solid">
+                <ZIconButton :aria-label="t('appearance.preview.components.moreActions')">
                   <MoreHorizontal />
                 </ZIconButton>
-                <ZIconButton :aria-label="t('appearance.preview.components.deleteRecord')" type="danger">
+                <ZIconButton text :aria-label="t('appearance.preview.components.deleteRecord')" type="danger">
                   <Trash2 />
                 </ZIconButton>
               </div>
@@ -518,7 +518,7 @@ function statusClass(status: PreviewTableRow['status']) {
               </div>
               <ZPopover>
                 <template #reference>
-                  <ZIconButton :aria-label="t('appearance.preview.components.accountOperation')" variant="solid">
+                  <ZIconButton :aria-label="t('appearance.preview.components.accountOperation')">
                     <MoreHorizontal />
                   </ZIconButton>
                 </template>

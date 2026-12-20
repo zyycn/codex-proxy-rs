@@ -159,6 +159,7 @@ watch([
         </template>
         <template #actions="{ row }">
           <ZIconButton
+            text
             size="small"
             :aria-label="t('proxies.accounts.removeAction')"
             :disabled="removing"

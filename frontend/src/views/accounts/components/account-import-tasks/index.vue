@@ -66,7 +66,7 @@ function handleRetentionKeydown(event: KeyboardEvent) {
     </div>
     <template #footer>
       <div class="flex w-full flex-wrap items-center justify-between gap-3">
-        <ZPopover v-model="retentionOpen" trigger="hover-click" placement="top-start" :hover-delay="240">
+        <ZPopover v-model="retentionOpen" :trigger="['hover', 'click']" placement="top-start" :show-after="240">
           <template #reference>
             <ZIconButton
               link

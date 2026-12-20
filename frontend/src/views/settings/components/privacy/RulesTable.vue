@@ -147,13 +147,14 @@ const columns = computed(() => (defineTableColumns<PrivacyRule>([
       </template>
       <template #actions="{ row }">
         <div class="table-actions">
-          <ZIconButton size="small" :disabled="disabled" :aria-label="t('settings.privacy.rules.edit', { name: row.name })" @click="emit('edit', row)">
+          <ZIconButton text size="small" :disabled="disabled" :aria-label="t('settings.privacy.rules.edit', { name: row.name })" @click="emit('edit', row)">
             <Pencil class="size-3.5" />
           </ZIconButton>
-          <ZIconButton size="small" :disabled="disabled" :aria-label="t('settings.privacy.rules.delete', { name: row.name })" @click="emit('remove', row)">
+          <ZIconButton text size="small" :disabled="disabled" :aria-label="t('settings.privacy.rules.delete', { name: row.name })" @click="emit('remove', row)">
             <Trash2 class="size-3.5" />
           </ZIconButton>
           <ZIconButton
+            text
             size="small"
             :disabled="sortingDisabled"
             :aria-label="t('settings.privacy.rules.dragToReorder', { name: row.name })"

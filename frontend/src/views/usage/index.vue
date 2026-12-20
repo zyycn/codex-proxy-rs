@@ -187,6 +187,7 @@ watch(timeRange, () => {
                   <IconHintPopover :label="isErrorUsageRecord(row) ? t('usage.page.viewErrorDetails') : t('usage.page.viewUsageRecordDetails')">
                     <template #reference="{ label }">
                       <ZIconButton
+                        text
                         size="small"
                         :aria-label="label"
                         @click="detailModal?.open(row)"

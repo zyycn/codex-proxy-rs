@@ -24,6 +24,7 @@ const { t } = useI18n({ useScope: 'global' })
       {{ prefix }}••••••••••••••••
     </code>
     <ZIconButton
+      text
       size="small"
       :aria-label="t('keys.fields.copyFullKey')"
       :loading="copying"

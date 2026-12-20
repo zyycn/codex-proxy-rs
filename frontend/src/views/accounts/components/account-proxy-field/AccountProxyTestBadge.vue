@@ -10,7 +10,7 @@ const { t } = useI18n({ useScope: 'global' })
 </script>
 
 <template>
-  <ZPopover v-if="result?.success" class="shrink-0" :trigger="inOption ? 'hover' : 'hover-click'" placement="top-end">
+  <ZPopover v-if="result?.success" class="shrink-0" :trigger="inOption ? 'hover' : ['hover', 'click']" placement="top-end">
     <template #reference="{ open, id }">
       <!-- 下拉项本身是按钮，内部仅展示状态，避免嵌套按钮干扰选中操作 -->
       <span v-if="inOption" class="inline-flex items-center gap-1 text-z-xs whitespace-nowrap text-z-success-text tabular-nums" :aria-describedby="open ? id : undefined">

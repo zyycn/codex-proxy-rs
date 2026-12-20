@@ -240,6 +240,7 @@ const {
           >
             <template #expander="{ row }">
               <ZIconButton
+                text
                 size="small"
                 class="size-6! rounded-md! hover:bg-z-bg-text-hover!"
                 :aria-label="expandedAccountIds.has(row.id) ? t('accounts.page.collapseStatistics') : t('accounts.page.expandStatistics')"

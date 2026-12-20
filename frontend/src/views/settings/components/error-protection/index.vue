@@ -105,7 +105,7 @@ function removeRule(id: string) {
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex min-w-0 items-center gap-1">
               <span class="text-z-sm font-emphasis text-z-text-secondary">{{ t('settings.errorProtection.anyRule') }}</span>
-              <ZPopover trigger="hover-click" placement="top-start" :hover-delay="240">
+              <ZPopover :trigger="['hover', 'click']" placement="top-start" :show-after="240">
                 <template #reference="{ open }">
                   <ZIconButton
                     link

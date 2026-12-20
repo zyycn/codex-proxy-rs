@@ -42,16 +42,16 @@ const { t } = useI18n({ useScope: 'global' })
         {{ PLUGIN_STATUS_LABELS[configurationStatus(instance)] }}
       </ZTag>
       <div class="flex shrink-0 items-center gap-1">
-        <ZIconButton :aria-label="t('plugins.details.settings')" variant="solid" size="small" :disabled="busy" @click="$emit('edit', instance)">
+        <ZIconButton :aria-label="t('plugins.details.settings')" size="small" :disabled="busy" @click="$emit('edit', instance)">
           <Settings2 class="size-4" />
         </ZIconButton>
-        <ZIconButton v-if="instance.enabled" :aria-label="t('plugins.configuration.legacy.disableAction')" variant="solid" size="small" :disabled="busy" @click="$emit('disable', instance)">
+        <ZIconButton v-if="instance.enabled" :aria-label="t('plugins.configuration.legacy.disableAction')" size="small" :disabled="busy" @click="$emit('disable', instance)">
           <Power class="size-4" />
         </ZIconButton>
-        <ZIconButton v-else :aria-label="t('plugins.configuration.legacy.start')" size="small" variant="solid" :disabled="busy || Boolean(instance.loadError)" @click="$emit('enable', instance)">
+        <ZIconButton v-else :aria-label="t('plugins.configuration.legacy.start')" size="small" :disabled="busy || Boolean(instance.loadError)" @click="$emit('enable', instance)">
           <Play class="size-4" />
         </ZIconButton>
-        <ZIconButton v-if="!instance.enabled" :aria-label="t('plugins.configuration.legacy.deleteHistoricalConfiguration')" variant="solid" size="small" class="group" :disabled="busy" @click="$emit('delete', instance)">
+        <ZIconButton v-if="!instance.enabled" :aria-label="t('plugins.configuration.legacy.deleteHistoricalConfiguration')" size="small" class="group" :disabled="busy" @click="$emit('delete', instance)">
           <Trash2 class="size-4 text-z-error-text group-disabled:text-z-text-disabled" />
         </ZIconButton>
       </div>

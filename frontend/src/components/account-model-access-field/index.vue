@@ -270,7 +270,7 @@ watch(search, () => {
         </span>
       </template>
       <template v-if="restricted && !groupCatalog" #label-extra>
-        <ZPopover class="-my-1 -ml-1.5 shrink-0" trigger="hover-click" placement="top-start" role="tooltip">
+        <ZPopover class="-my-1 -ml-1.5 shrink-0" :trigger="['hover', 'click']" placement="top-start" role="tooltip">
           <template #reference="{ open, id, close }">
             <ZIconButton
               link

@@ -28,7 +28,7 @@ const invalid = computed(() => props.rows.filter(row => row.error))
   <ZForm class="grid gap-5">
     <ZFormItem :label="t('proxies.batchCreate.proxyList')" required :error="error || undefined">
       <template #label-extra>
-        <ZPopover class="-my-1" trigger="hover-click" placement="bottom-start">
+        <ZPopover class="-my-1" :trigger="['hover', 'click']" placement="bottom-start">
           <template #reference="{ open }">
             <ZIconButton link :aria-label="t('proxies.batchCreate.formatDescription')" :aria-expanded="open" class="size-6!">
               <CircleHelp class="size-3.5" aria-hidden="true" />

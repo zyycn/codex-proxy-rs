@@ -56,7 +56,7 @@ const presentation = computed(() =>
 </script>
 
 <template>
-  <ZPopover :disabled="!presentation.hasDetail" trigger="hover-click" placement="right" :offset="12">
+  <ZPopover :disabled="!presentation.hasDetail" :trigger="['hover', 'click']" placement="right" :offset="12">
     <template #reference="{ open }">
       <component
         :is="presentation.hasDetail ? 'button' : 'span'"

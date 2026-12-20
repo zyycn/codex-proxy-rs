@@ -47,7 +47,7 @@ const plans = computed(() => {
           :plan-type="plan.name" :plan-type-display="plan.name" :count="plan.count"
           size="xs" class="max-w-24"
         />
-        <ZPopover v-if="plans.overflow.length" class="shrink-0" trigger="hover-click" placement="top-end" :offset="12" :hover-delay="240">
+        <ZPopover v-if="plans.overflow.length" class="shrink-0" :trigger="['hover', 'click']" placement="top-end" :offset="12" :show-after="240">
           <template #reference="{ open, id }">
             <button
               type="button"

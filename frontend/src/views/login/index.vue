@@ -92,7 +92,7 @@ function resolveDestination(): string {
     <LoginBackground />
 
     <div class="absolute top-5 right-5 z-20 flex items-center gap-2 max-[560px]:top-4 max-[560px]:right-4">
-      <AppLanguageMenu size="default" class="[&>button:hover]:bg-z-bg-text-hover" />
+      <AppLanguageMenu text size="default" class="[&>button:hover]:bg-z-bg-text-hover" />
       <LoginThemeToggle />
     </div>
 

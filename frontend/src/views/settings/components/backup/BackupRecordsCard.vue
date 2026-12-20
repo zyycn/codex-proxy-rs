@@ -133,7 +133,7 @@ function canDelete(record: BackupRecord): boolean {
     <template #title>
       <span class="inline-flex items-center gap-1.5">
         <span>{{ t('settings.backup.backupRecords') }}</span>
-        <ZPopover trigger="hover-click" placement="bottom-start">
+        <ZPopover :trigger="['hover', 'click']" placement="bottom-start">
           <template #reference="{ open }">
             <ZIconButton link :aria-label="t('settings.backup.backupScopeDescription')" :aria-expanded="open" class="size-6!">
               <CircleHelp class="size-3.5" aria-hidden="true" />
@@ -224,6 +224,7 @@ function canDelete(record: BackupRecord): boolean {
         <template #actions="{ row }">
           <div class="table-actions">
             <ZIconButton
+              text
               size="small"
               :disabled="!canDownload(row)"
               :loading="Boolean(downloadStates[row.id])"
@@ -233,6 +234,7 @@ function canDelete(record: BackupRecord): boolean {
               <Download class="size-4" />
             </ZIconButton>
             <ZIconButton
+              text
               size="small"
               :disabled="!canDelete(row)"
               :aria-label="t('settings.backup.deleteBackup')"

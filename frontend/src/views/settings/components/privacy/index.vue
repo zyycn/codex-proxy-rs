@@ -111,7 +111,7 @@ function remove(rule: PrivacyRule) {
           <div class="flex items-center gap-2">
             <span class="text-z-xs text-z-text-secondary">{{ t('settings.privacy.executionFailed') }}</span>
             <ZSelect v-model="model.onError" size="small" class="w-34" :options="failureOptions" :aria-label="t('settings.privacy.ruleExecutionFailed')" :disabled="disabled" />
-            <ZPopover trigger="hover-click" placement="top-end">
+            <ZPopover :trigger="['hover', 'click']" placement="top-end">
               <template #reference="{ open: helpOpen }">
                 <ZIconButton link size="small" :aria-label="t('settings.privacy.ruleExecutionInstructions')" :aria-expanded="helpOpen">
                   <CircleHelp class="size-3.5" />

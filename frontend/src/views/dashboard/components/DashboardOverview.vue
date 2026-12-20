@@ -49,6 +49,7 @@ const emptyHealthTimeline = computed<DashboardHealthTimeline>(() => ({
       </template>
       <template #actions>
         <ZIconButton
+          text
           class="text-z-primary-text"
           size="default"
           :aria-label="t('dashboard.refresh.action')"

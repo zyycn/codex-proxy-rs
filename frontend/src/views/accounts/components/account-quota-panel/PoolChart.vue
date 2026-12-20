@@ -285,7 +285,7 @@ onBeforeUnmount(() => chart?.off('datazoom', onDataZoom))
 
 <template>
   <div class="flex min-w-0">
-    <ZPopover ref="popover" v-model="open" class="w-full" placement="top" trigger="hover-click" :reference-element="anchor" :disabled="!activeNode?.windows.length" :hover-delay="180" animate-position>
+    <ZPopover ref="popover" v-model="open" class="w-full" placement="top" :trigger="['hover', 'click']" :reference-element="anchor" :disabled="!activeNode?.windows.length" :show-after="180" animate-position>
       <template #reference>
         <div
           class="relative w-full rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-z-control-outline"

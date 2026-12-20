@@ -111,7 +111,7 @@ const additionalEntryCount = computed(() => Math.max(summaryEntries.value.length
     <div v-else class="flex min-w-0 items-end gap-2">
       <!-- 共用列轨道为容量留位，进度条仍铺满整行，容量标记独立于额度弹层 -->
       <div class="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] gap-x-2">
-        <ZPopover class="col-span-full col-start-1 row-start-1 grid! w-full grid-cols-subgrid" trigger="hover-click" placement="right" :offset="12" :hover-delay="240">
+        <ZPopover class="col-span-full col-start-1 row-start-1 grid! w-full grid-cols-subgrid" :trigger="['hover', 'click']" placement="right" :offset="12" :show-after="240">
           <template #reference="{ open }">
             <button
               type="button"

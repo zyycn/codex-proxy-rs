@@ -35,6 +35,7 @@ const { t } = useI18n({ useScope: 'global' })
 <template>
   <div class="table-actions @max-[22rem]/table:gap-0">
     <ZIconButton
+      text
       size="small"
       :aria-label="t('accounts.editor.title')"
       :disabled="togglingScheduling"
@@ -44,6 +45,7 @@ const { t } = useI18n({ useScope: 'global' })
     </ZIconButton>
 
     <ZIconButton
+      text
       size="small"
       :aria-label="t('accounts.actions.deleteAccount')"
       :disabled="deleting || togglingScheduling"

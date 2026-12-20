@@ -13,7 +13,7 @@ const popover = useTemplateRef('popover')
   <ZTooltip
     v-else
     ref="popover"
-    :trigger="$slots.reference ? 'hover' : 'hover-click'"
+    :trigger="$slots.reference ? 'hover' : ['hover', 'click']"
     placement="top" effect="light" :offset="6"
     :show-after="500"
     :content="label"

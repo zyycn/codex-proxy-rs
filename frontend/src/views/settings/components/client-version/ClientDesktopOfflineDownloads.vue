@@ -90,7 +90,7 @@ function formatFileSize(value: number | null): string {
         </div>
       </div>
       <ZIconButton
-        :aria-label="loading ? t('settings.clientVersion.refreshingDownloads') : t('settings.clientVersion.refreshOfflineDownloadLinks')" variant="solid"
+        :aria-label="loading ? t('settings.clientVersion.refreshingDownloads') : t('settings.clientVersion.refreshOfflineDownloadLinks')"
         :disabled="loading"
         :aria-busy="loading || undefined"
         @click="emit('refresh')"

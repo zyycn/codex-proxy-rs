@@ -153,7 +153,7 @@ function submit() {
       </p>
     </div>
     <template #footer>
-      <ZPopover v-model="helpOpen" class="mr-auto self-center" placement="top-start" trigger="hover-click">
+      <ZPopover v-model="helpOpen" class="mr-auto self-center" placement="top-start" :trigger="['hover', 'click']">
         <template #reference>
           <ZButton link :icon="Info" icon-position="right" :aria-expanded="helpOpen" :aria-controls="helpOpen ? helpId : undefined">
             {{ t('settings.pricing.pricingInstructions') }}

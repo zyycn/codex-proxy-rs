@@ -304,6 +304,7 @@ function shiftLabel(s: Occurrence) {
     </template>
     <template #operations="{ row }">
       <ZIconButton
+        text
         size="small" type="danger" :aria-label="t('accounts.schedule.remove', { name: row.name })" :data-detail="t('accounts.schedule.removeTarget')"
         @pointerenter="$event.pointerType !== 'touch' && showTip($event)" @pointerleave="scheduleHide()" @focus="showTip" @blur="scheduleHide()"
         @click="hideTip(); emit('removeAccount', row.id)"

@@ -115,7 +115,6 @@ async function continueToImport() {
     <div class="grid gap-4">
       <AccountIdentityCard v-if="account" :account="account">
         <ZIconButton
-          variant="solid"
           size="small"
           :aria-label="t('accounts.onboarding.copyAccount')"
           :disabled="busy || !accountCopyValue"

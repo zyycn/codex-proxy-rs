@@ -288,6 +288,7 @@ defineExpose({ validationError })
             />
           </ZFormItem>
           <ZIconButton
+            text
             size="default"
             :disabled="disabled"
             :aria-label="t('plugins.frontendAuth.removeIdentityMapping', { value: index + 1 })"

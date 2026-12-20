@@ -101,10 +101,10 @@ function summaryBand(row: PricingRow) {
     </template>
     <template #actions="{ row }">
       <div class="table-actions">
-        <ZIconButton size="small" :aria-label="t('settings.pricing.editPrice')" :disabled="disabled" @click="$emit('edit', row)">
+        <ZIconButton text size="small" :aria-label="t('settings.pricing.editPrice')" :disabled="disabled" @click="$emit('edit', row)">
           <Pencil class="size-3.5 text-z-link" aria-hidden="true" />
         </ZIconButton>
-        <ZIconButton v-if="row.canDelete" size="small" :aria-label="t('settings.pricing.deletePriceList')" :disabled="disabled" @click="$emit('delete', row)">
+        <ZIconButton v-if="row.canDelete" text size="small" :aria-label="t('settings.pricing.deletePriceList')" :disabled="disabled" @click="$emit('delete', row)">
           <Trash2 class="size-3.5 text-z-error" aria-hidden="true" />
         </ZIconButton>
       </div>

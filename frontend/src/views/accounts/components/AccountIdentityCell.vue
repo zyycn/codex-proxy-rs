@@ -85,7 +85,7 @@ const avatarToneClass = computed(() => {
       {{ initial }}
       <ZTooltip
         v-if="scheduleDuty" class="absolute! -right-0.5 -bottom-0.5 rounded-full bg-z-bg-container"
-        trigger="hover-click" placement="top" effect="light" :offset="6" :show-after="180" :content="dutyLabel" popper-class="px-3! py-2!"
+        :trigger="['hover', 'click']" placement="top" effect="light" :offset="6" :show-after="180" :content="dutyLabel" popper-class="px-3! py-2!"
       >
         <ZIconButton link size="small" class="size-4! rounded-full!" :aria-label="dutyLabel">
           <component :is="scheduleDuty === 'onDuty' ? Sun : Moon" class="size-3" :class="scheduleDuty === 'onDuty' ? 'text-z-orange-text' : 'text-z-purple-text'" aria-hidden="true" />
@@ -100,7 +100,7 @@ const avatarToneClass = computed(() => {
         <ZTooltip
           v-if="daybreak?.length"
           class="-mx-1 -my-1 shrink-0"
-          trigger="hover-click"
+          :trigger="['hover', 'click']"
           placement="top" effect="light" :offset="6"
           :show-after="240"
           popper-class="px-3! py-2!"

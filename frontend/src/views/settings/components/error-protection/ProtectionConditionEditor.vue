@@ -142,7 +142,7 @@ function toggleMissing(missing: boolean) {
             :inputmode="condition.field === 'status' ? 'numeric' : undefined"
             @update:model-value="updateValue(index, $event)"
           />
-          <ZIconButton v-if="condition.values.length > 1 || value === null" size="small" :disabled="disabled" :aria-label="t('settings.errorProtection.removeValue', { index: index + 1 })" @click="removeValue(index)">
+          <ZIconButton v-if="condition.values.length > 1 || value === null" text size="small" :disabled="disabled" :aria-label="t('settings.errorProtection.removeValue', { index: index + 1 })" @click="removeValue(index)">
             <X class="size-3.5" />
           </ZIconButton>
         </div>
@@ -179,7 +179,7 @@ function toggleMissing(missing: boolean) {
         </ZPopover>
       </div>
     </div>
-    <ZIconButton class="col-start-2 row-start-1 md:col-start-4" :disabled="disabled" :aria-label="t('settings.errorProtection.removeCondition')" @click="emit('remove')">
+    <ZIconButton text class="col-start-2 row-start-1 md:col-start-4" :disabled="disabled" :aria-label="t('settings.errorProtection.removeCondition')" @click="emit('remove')">
       <Trash2 class="size-4" />
     </ZIconButton>
     <p v-if="error" :id="errorId" role="alert" class="col-span-full m-0 text-z-sm text-z-error-text">
