@@ -2522,10 +2522,10 @@ Key 绑定多个组时，按模型分别合并启用组中的合格账号。例�
 | --- | --- |
 | `default` | 保留客户端档位 |
 | `disabled` | 将 `priority`、`fast`、`ultrafast` 降至 `default`，保留其他档位 |
-| `enabled` | 支持 `priority` 时强制使用该档位，否则保留原请求 |
-| `ultrafast` | 支持 `ultrafast` 时强制使用该档位。否则，仅当请求未携带 `service_tier` 且模型支持 `priority` 时回退到 `priority`，其余情况保留原请求 |
+| `enabled` | 强制使用 `priority`，不支持时回退到标准档 |
+| `ultrafast` | 强制使用 `ultrafast`，不支持时依次回退到 `priority`、标准档 |
 
-档位支持以所选账号对本次上游模型的目录声明为准。显式传入 `null` 也算已携带 `service_tier`。
+档位支持以所选账号对本次上游模型的目录声明为准。快速和超快速均覆盖客户端档位，包括显式传入的 `default` 和 `null`。回退到标准档时，已有 `service_tier` 则改为 `default`，未携带则不添加。
 OAuth 和 Responses API Key 共用上述档位规则，出站兼容层不额外删除原生 Responses 的 `auto/default`。
 宿主策略在 request 中间件之后应用，形成 attempt 输入基线；attempt 中间件继续改写档位时，以改写后的实际发送值为准。
 HTTP 和每个 WebSocket `response.create` 均冻结请求开始时的分组配置，重试按实际选中的账号和上游模型计算策略。

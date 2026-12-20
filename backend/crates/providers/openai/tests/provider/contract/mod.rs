@@ -8741,6 +8741,14 @@ async fn responses_should_observe_and_bill_the_outbound_service_tier_on_both_tra
             (FastMode::Enabled, None, None, None, None, Some(3_437_500)),
             (
                 FastMode::Enabled,
+                Some("ultrafast"),
+                Some(json!("ultrafast")),
+                None,
+                Some("default"),
+                Some(3_437_500),
+            ),
+            (
+                FastMode::Enabled,
                 None,
                 Some(json!("default")),
                 None,
@@ -8792,16 +8800,16 @@ async fn responses_should_observe_and_bill_the_outbound_service_tier_on_both_tra
                 Some("priority"),
                 Some(json!("default")),
                 None,
-                Some("default"),
-                Some(3_437_500),
+                Some("priority"),
+                Some(6_875_000),
             ),
             (
                 FastMode::Ultrafast,
                 Some("priority"),
                 Some(Value::Null),
                 None,
-                None,
-                Some(3_437_500),
+                Some("priority"),
+                Some(6_875_000),
             ),
             (
                 FastMode::Ultrafast,
@@ -8812,6 +8820,14 @@ async fn responses_should_observe_and_bill_the_outbound_service_tier_on_both_tra
                 Some(6_875_000),
             ),
             (FastMode::Ultrafast, None, None, None, None, Some(3_437_500)),
+            (
+                FastMode::Ultrafast,
+                None,
+                Some(json!("priority")),
+                None,
+                Some("default"),
+                Some(3_437_500),
+            ),
         ];
         let guardian_cases = [
             ("reviewer", None, 3_437_500),

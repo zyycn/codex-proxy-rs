@@ -40,9 +40,8 @@ pub(crate) fn fast_policy_tier(
 ) -> Option<&'static str> {
     let target = match (mode, current) {
         (FastMode::Ultrafast, _) if advertises("ultrafast") => "ultrafast",
-        (FastMode::Enabled, _) | (FastMode::Ultrafast, None) if advertises("priority") => {
-            "priority"
-        }
+        (FastMode::Enabled | FastMode::Ultrafast, _) if advertises("priority") => "priority",
+        (FastMode::Enabled | FastMode::Ultrafast, Some(_)) => "default",
         (FastMode::Disabled, Some(Value::String(tier)))
             if ["priority", "fast", "ultrafast"]
                 .iter()
