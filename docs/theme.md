@@ -248,7 +248,7 @@ Token 直接覆盖时不会自动重算同组件的其他状态；需要保持�
 | Scrollbar | `--z-scrollbar-thumb-bg / hover-bg` |
 | BrandMark | `--z-brand-mark-bg`、`--z-brand-mark-color` |
 
-管理端侧栏由 UI 库的 `ZSidebar` 提供容器、折叠展示、两级导航与选中状态。应用提供菜单数据、品牌和底部操作插槽，在 `select` 中执行路由或插件导航；移动端遮罩与模态焦点由宿主布局持有
+管理端的 `AppSidebar` 用 `ZAside` 组合品牌、可滚动的 `ZMenu` 和底部操作区。菜单负责选中与子菜单展开状态，应用在 `select` 中执行路由或插件导航。移动端遮罩与模态焦点由宿主布局持有
 
 组件状态由 UI 库的 Component 派生层统一生成，页面不维护混色系数：
 
