@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { Festival } from '@/composables/useFestival'
+import { Snowflake } from '@lucide/vue'
 import { useDocumentVisibility, usePreferredReducedMotion } from '@vueuse/core'
 
 defineProps<{
@@ -23,37 +24,52 @@ const motion = usePreferredReducedMotion()
       :key="n"
       :style="{
         left: `${(n * 61.8) % 100}%`,
-        width: `${2 + n % 5}px`,
+        width: festival === 'christmas' ? `${16 + (n % 5) * 2}px` : `${2 + n % 5}px`,
         opacity: 0.32 + (n % 6) / 10,
         animationDelay: `${-((n * 7.7) % 19)}s`,
         animationDuration: `${11 + n % 9}s`,
       }"
-    />
+    >
+      <Snowflake v-if="festival === 'christmas'" class="block size-full" />
+    </i>
   </span>
 </template>
 
 <style scoped>
 .ambient {
-  --flake: light-dark(color-mix(in srgb, var(--z-color-primary) 46%, white), white);
   height: min(100%, 100dvh);
-}
-
-.ambient[data-festival='spring'] {
-  --flake: #ffba55;
 }
 
 .ambient i {
   position: absolute;
-  top: -10px;
   aspect-ratio: 1;
-  border-radius: 50%;
-  background: var(--flake);
-  box-shadow: 0 0 6px var(--flake);
   animation: fall linear infinite;
 }
 
-.ambient i:nth-child(3n) {
-  filter: blur(1px);
+.ambient[data-festival='christmas'] i {
+  --fall-distance: calc(100vh + 32px);
+  --turn: 150deg;
+  top: -26px;
+  color: light-dark(color-mix(in srgb, var(--z-color-primary) 70%, white), white);
+
+  &:nth-child(even) {
+    --turn: -120deg;
+  }
+}
+
+.ambient[data-festival='spring'] {
+  --spark: #ffba55;
+}
+
+.ambient[data-festival='spring'] i {
+  top: -10px;
+  border-radius: 50%;
+  background: var(--spark);
+  box-shadow: 0 0 6px var(--spark);
+
+  &:nth-child(3n) {
+    filter: blur(1px);
+  }
 }
 
 .paused i {
@@ -62,13 +78,15 @@ const motion = usePreferredReducedMotion()
 
 @keyframes fall {
   0% {
-    transform: translate3d(-18px, 0, 0);
+    translate: -18px 0;
+    rotate: 0deg;
   }
   52% {
-    transform: translate3d(22px, 54vh, 0);
+    translate: 22px 54vh;
   }
   100% {
-    transform: translate3d(-12px, 105vh, 0);
+    translate: -12px var(--fall-distance, 105vh);
+    rotate: var(--turn, 0deg);
   }
 }
 </style>
