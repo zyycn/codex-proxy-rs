@@ -10,7 +10,7 @@ pub(super) struct BodyProjection<'a> {
     pub(super) original: &'a mut CodexResponsesRequest,
     pub(super) body: Value,
     pub(super) prefix: Vec<Value>,
-    pub(super) original_items: Option<Vec<(usize, Value)>>,
+    pub(super) input_edits: Option<crate::compat::OutboundInputEdits>,
     moved: &'static [&'static str],
 }
 
@@ -47,7 +47,7 @@ impl<'a> BodyProjection<'a> {
             original,
             body,
             prefix: Vec::new(),
-            original_items: moved.contains(&"input").then(Vec::new),
+            input_edits: moved.contains(&"input").then(Default::default),
             moved,
         }
     }
@@ -63,10 +63,8 @@ impl Drop for BodyProjection<'_> {
                     && let Value::Array(tail) = value
                 {
                     // 改写时的下标属于发送部分，先恢复再拼回历史前缀
-                    if let Some(items) = self.original_items.take() {
-                        for (index, item) in items {
-                            tail[index] = item;
-                        }
+                    if let Some(edits) = self.input_edits.take() {
+                        edits.restore(tail);
                     }
                     if !self.prefix.is_empty() {
                         self.prefix.append(tail);

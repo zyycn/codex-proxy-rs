@@ -7030,7 +7030,7 @@ async fn cross_account_scope_removes_only_account_bound_body_fields() {
 }
 
 #[tokio::test]
-async fn cross_account_full_replay_should_preserve_the_complete_transcript() {
+async fn cross_account_full_replay_only_omits_unreferenced_encrypted_reasoning() {
     let transcript = json!([
         {
             "type": "reasoning",
@@ -7038,6 +7038,12 @@ async fn cross_account_full_replay_should_preserve_the_complete_transcript() {
             "encrypted_content": "reasoning-ciphertext",
             "summary": []
         },
+        {"type":"reasoning","summary":[],"content":[{"type":"reasoning_text","text":"plain"}]},
+        {"type":"reasoning","summary":[],"encrypted_content":""},
+        {"type":"reasoning","id":"rs_linked","summary":[],"encrypted_content":"linked"},
+        {"type":"item_reference","id":"rs_linked"},
+        {"type":"reasoning","id":"rs_implicit","summary":[],"encrypted_content":"linked"},
+        {"id":"rs_implicit"},
         {
             "type": "compaction",
             "id": "compaction-item-id",
@@ -7073,7 +7079,10 @@ async fn cross_account_full_replay_should_preserve_the_complete_transcript() {
     .await;
     let body: Value = captured_request_body(&request);
 
-    assert_eq!(body.get("input"), Some(&transcript));
+    assert_eq!(
+        body["input"].as_array().unwrap(),
+        &transcript.as_array().unwrap()[1..]
+    );
 }
 
 #[tokio::test]
@@ -7961,7 +7970,11 @@ async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_st
             ("model".to_owned(), json!("gpt-5.4")),
             (
                 "input".to_owned(),
-                json!([{"role": "user", "content": "second request"}]),
+                json!([
+                    {"type":"reasoning","summary":[],"encrypted_content":"first-cipher"},
+                    {"role":"user","content":"second request","prompt_cache_breakpoint":true},
+                    {"type":"reasoning","summary":[],"encrypted_content":"second-cipher"}
+                ]),
             ),
             ("session_id".to_owned(), json!(session_id)),
             ("prompt_cache_key".to_owned(), json!(session_id)),
@@ -8031,6 +8044,14 @@ async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_st
     }
     // 下一次仍由 B 处理，客户端重发的标识和缓存键恢复正常映射
     let third_body = captured_request_body(&requests[2]);
+    assert_eq!(
+        third_body["input"],
+        json!([
+            {"type":"reasoning","summary":[],"encrypted_content":"first-cipher"},
+            {"role":"user","content":"second request"},
+            {"type":"reasoning","summary":[],"encrypted_content":"second-cipher"}
+        ])
+    );
     assert_eq!(third_body["session_id"], first_body["session_id"]);
     assert_eq!(
         third_body["prompt_cache_key"],

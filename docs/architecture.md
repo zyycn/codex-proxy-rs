@@ -460,6 +460,7 @@ OpenAI Provider 的连接池持有上游 socket。精确续接接手原连接时
 
 OpenAI Responses、Images 与 Search 的会话与缓存标识按 Client Key 稳定映射。
 Responses 明确换号时，仅本次出站省略会话、线程与窗口 ID，缓存键映射和本地选号逻辑不变，详见[会话标识与请求隔离](api.md#会话标识与请求隔离)。
+Codex OAuth 的换号请求在出站时过滤未被引用的旧加密推理。WS 先按完整输入计算续接摘要，后续请求照常处理，详见[历史匹配与连接续接](api.md#历史匹配与连接续接)。
 账号安装身份由所选账号与 Key 画像决定，独立于会话标识；后台请求和 Live 的关联标识沿用账号安装身份。
 OAuth 连接与续接状态按本地账号、上游用户和工作区隔离。Guardian 可按 Client Key、OAuth 账号和父响应 ID 获取有界、短期的路由 Cookie 快照，transport 复核来源和路径，缺失时按普通路由执行。Cookie 不参与选号或凭据写回。协议合同见 [WebSocket 与上游传输](api.md#websocket-与上游传输)
 

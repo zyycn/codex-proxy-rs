@@ -27,11 +27,9 @@ pub(super) fn normalize_non_codex_request_body(body: &mut Map<String, Value>) {
                 }
             }
             _ => {
-                let is_reference = kind == Some("item_reference")
-                    || (item.get("type").is_none_or(Value::is_null)
-                        && !item.contains_key("role")
-                        && !item.contains_key("content"));
-                if is_reference && let Some(id) = generic_item_id(item) {
+                if is_item_reference(item)
+                    && let Some(id) = generic_item_id(item)
+                {
                     referenced_ids.insert(id);
                 }
             }
@@ -45,23 +43,92 @@ pub(super) fn normalize_non_codex_request_body(body: &mut Map<String, Value>) {
     }
 }
 
-/// Copilot 等客户端的缓存断点会触发 Codex invalid_parameter
-/// 只清理输入项和内容块的直属字段，待上游支持断点后移除此兼容
+fn is_item_reference(item: &Map<String, Value>) -> bool {
+    item.get("type")
+        .is_some_and(|kind| kind == "item_reference")
+        || (item.get("type").is_none_or(Value::is_null)
+            && !item.contains_key("role")
+            && !item.contains_key("content"))
+}
+
+/// 只为借用的输入保存出站改动，回退时按原顺序恢复，避免复制整段历史
+#[derive(Default)]
+pub(crate) struct OutboundInputEdits {
+    removed: Vec<(usize, Value)>,
+    rewritten: Vec<(usize, Value)>,
+}
+
+impl OutboundInputEdits {
+    pub(crate) fn restore(self, input: &mut Vec<Value>) {
+        for (index, item) in self.rewritten {
+            input[index] = item;
+        }
+        if !self.removed.is_empty() {
+            let mut kept = std::mem::take(input).into_iter();
+            input.reserve(kept.len() + self.removed.len());
+            for (index, item) in self.removed {
+                input.extend(kept.by_ref().take(index - input.len()));
+                input.push(item);
+            }
+            input.extend(kept);
+        }
+    }
+}
+
+fn has_encrypted_content(item: &Map<String, Value>) -> bool {
+    item.get("encrypted_content")
+        .and_then(Value::as_str)
+        .is_some_and(|content| !content.trim().is_empty())
+}
+
+// 只在明确换号的出站请求中过滤旧推理，保留被引用项和其他类型的密文
+fn remove_switched_reasoning(input: &mut Vec<Value>, mut edits: Option<&mut OutboundInputEdits>) {
+    let references: HashSet<_> = input
+        .iter()
+        .filter_map(Value::as_object)
+        .filter(|item| is_item_reference(item))
+        .filter_map(|item| item.get("id")?.as_str().map(str::to_owned))
+        .collect();
+    let mut index = 0;
+    input.retain_mut(|item| {
+        let remove = item.as_object().is_some_and(|fields| {
+            fields.get("type").is_some_and(|kind| kind == "reasoning")
+                && has_encrypted_content(fields)
+                && !fields
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| references.contains(id))
+        });
+        if remove && let Some(edits) = &mut edits {
+            edits.removed.push((index, item.take()));
+        }
+        index += 1;
+        !remove
+    });
+}
+
+/// WS 在历史匹配之后调用，HTTP 回退从完整输入重新投影
 pub(crate) fn normalize_codex_outbound_input(
     body: &mut Map<String, Value>,
-    mut originals: Option<&mut Vec<(usize, Value)>>,
+    account_switched: bool,
+    mut edits: Option<&mut OutboundInputEdits>,
 ) {
     const FIELD: &str = "prompt_cache_breakpoint";
     const PARTS: [&str; 2] = ["content", "output"];
     let Some(Value::Array(input)) = body.get_mut("input") else {
         return;
     };
+    if account_switched {
+        remove_switched_reasoning(input, edits.as_deref_mut());
+    }
+    // Copilot 等客户端的缓存断点会触发 Codex invalid_parameter
+    // 只清理输入项和内容块的直属字段，待上游支持断点后移除此兼容
     for (index, item) in input.iter_mut().enumerate() {
         let Some(item) = item.as_object_mut() else {
             continue;
         };
         // 借用输入时仅为发生改写的项保留原值，独立副本可以直接修改
-        if let Some(originals) = &mut originals {
+        if let Some(edits) = &mut edits {
             let mut parts = PARTS
                 .into_iter()
                 .filter_map(|key| item.get(key)?.as_array())
@@ -69,7 +136,7 @@ pub(crate) fn normalize_codex_outbound_input(
             if !item.contains_key(FIELD) && !parts.any(|part| part.get(FIELD).is_some()) {
                 continue;
             }
-            originals.push((index, Value::Object(item.clone())));
+            edits.rewritten.push((index, Value::Object(item.clone())));
         }
         item.shift_remove(FIELD);
         for key in PARTS {
@@ -113,10 +180,7 @@ fn normalize_replayed_reasoning(item: &mut Map<String, Value>) {
     item.shift_remove("status");
     // Codex 只接受空 content 数组；仅在加密历史仍可回填时去掉冗余明文，
     // 没有加密内容的历史不自动丢弃，保留给上游明确拒绝
-    if item
-        .get("encrypted_content")
-        .and_then(Value::as_str)
-        .is_some_and(|content| !content.trim().is_empty())
+    if has_encrypted_content(item)
         && item
             .get("content")
             .and_then(Value::as_array)
