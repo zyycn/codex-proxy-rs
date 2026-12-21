@@ -22,18 +22,23 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Mutex, atomic::Ordering};
 use tower::ServiceExt as _;
 
-use super::{api_router, authenticated_client};
+use super::{api_router, authenticated_client, authenticated_client_with_require_codex_client};
 use crate::support::generation::{Finish, Session};
 
 struct Execution {
     session: Mutex<Option<Session>>,
     captured: Mutex<Option<Operation>>,
+    require_codex_client: bool,
 }
 
 impl ExecutionService for Execution {
     fn authenticate(&self, key: &str) -> Result<AuthenticatedClient, ClientAuthenticationError> {
         if key == "sk_messages_test" {
-            Ok(authenticated_client(key))
+            Ok(if self.require_codex_client {
+                authenticated_client_with_require_codex_client(key)
+            } else {
+                authenticated_client(key)
+            })
         } else {
             Err(ClientAuthenticationError::InvalidKey)
         }
@@ -111,6 +116,7 @@ async fn fixture(session: Session) -> (axum::Router, Arc<Execution>) {
     let execution = Arc::new(Execution {
         session: Mutex::new(Some(session)),
         captured: Mutex::default(),
+        require_codex_client: false,
     });
     (api_router(execution.clone()).await, execution)
 }
@@ -207,6 +213,30 @@ async fn count_tokens_uses_its_own_operation_without_generation_budget() {
         execution.captured.lock().unwrap().as_ref(),
         Some(Operation::CountTokens(_))
     ));
+}
+
+#[tokio::test]
+async fn require_codex_client_preserves_code_in_messages_envelope() {
+    let execution = Arc::new(Execution {
+        session: Mutex::new(Some(Session::new(vec![]))),
+        captured: Mutex::default(),
+        require_codex_client: true,
+    });
+    let router = api_router(execution).await;
+    for path in ["/v1/messages", "/v1/messages/count_tokens"] {
+        let mut req = request(path, false);
+        req.headers_mut()
+            .insert("user-agent", "curl/8.14.1".parse().unwrap());
+        let response = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
+        let body: Value = serde_json::from_slice(
+            &to_bytes(response.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["type"], "error", "{path}");
+        assert_eq!(body["error"]["type"], "permission_error", "{path}");
+        assert_eq!(body["error"]["code"], "codex_client_required", "{path}");
+    }
 }
 
 #[tokio::test]
