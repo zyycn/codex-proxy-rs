@@ -138,9 +138,14 @@ impl Document {
         catalog: &Catalog,
         summary: QuotaSummary,
     ) -> Result<Self, serde_json::Error> {
-        let (tier, plan_description) = match info.paid_tier {
-            Some(paid) => (Some(paid.tier), paid.description),
-            None => (info.current_tier, None),
+        let (tier, plan_description) = match (info.paid_tier, info.current_tier) {
+            (Some(paid), Some(current))
+                if paid.tier.id.trim().is_empty() && !current.id.trim().is_empty() =>
+            {
+                (Some(current), None)
+            }
+            (Some(paid), _) => (Some(paid.tier), paid.description),
+            (None, current) => (current, None),
         };
         Ok(Self {
             sampled_at: None,
@@ -238,6 +243,7 @@ impl Document {
         self.plan_description
             .as_deref()
             .filter(|value| !value.trim().is_empty())
+            .or_else(|| super::team_plan_display(&self.tier.as_ref()?.id))
     }
 
     pub(super) fn plan_type(&self) -> Option<String> {

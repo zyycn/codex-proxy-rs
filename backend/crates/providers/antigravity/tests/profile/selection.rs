@@ -15,8 +15,8 @@ fn client_presets_resolve_platform_and_frozen_version() {
             (
                 "cli",
                 "cli",
-                "1.5.23",
-                "1035033525",
+                "1.6.1",
+                "1048171266",
                 "; auth_method=consumer",
             ),
         ] {

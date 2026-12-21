@@ -662,7 +662,7 @@ async fn quota_and_catalog_refresh_use_current_global_identity() {
     upstream(&server, json!(0.5), Duration::ZERO).await;
     let f = Fixture::new(&server.uri());
     let account = f.store.primary().loaded.lock().unwrap().account.clone();
-    for (version, changelist) in [("9.8.7", ""), ("1.5.23", "")] {
+    for version in ["9.8.7", "1.6.1"] {
         *f.store.request_profile.lock().unwrap() = Some(crate::profile::object(
             json!({"client":"cli","platform":"linux","versionMode":"fixed","clientVersion":version,"arch":null}),
         ));
@@ -675,10 +675,18 @@ async fn quota_and_catalog_refresh_use_current_global_identity() {
         let requests = server.received_requests().await.unwrap();
         assert_eq!(requests.len() - before, 5);
         for request in &requests[before..] {
+            let expected = match request.url.path() {
+                "/v1internal:loadCodeAssist" => json!({"metadata":{"ideType":"ANTIGRAVITY"}}),
+                "/v1internal:retrieveUserQuotaSummary" | "/v1internal:fetchAvailableModels" => {
+                    json!({"project":"p"})
+                }
+                other => panic!("unexpected path {other}"),
+            };
+            assert_eq!(request.body_json::<serde_json::Value>().unwrap(), expected);
             assert_eq!(
                 request.headers["user-agent"],
                 format!(
-                    "antigravity/cli/{version} (aidev_client; os_type=linux; arch=amd64{changelist}; auth_method=consumer)"
+                    "antigravity/cli/{version} (aidev_client; os_type=linux; arch=amd64; auth_method=consumer)"
                 )
             );
         }
@@ -696,7 +704,7 @@ async fn quota_and_catalog_refresh_use_current_global_identity() {
 }
 
 #[tokio::test]
-async fn account_and_request_plans_use_the_desktop_description_for_every_tier() {
+async fn account_and_request_plans_prefer_paid_description_then_known_team_tiers() {
     use crate::support::{context, request};
     use gateway_core::engine::provider::Provider as _;
 
@@ -704,14 +712,22 @@ async fn account_and_request_plans_use_the_desktop_description_for_every_tier() 
     upstream(&server, json!(1.0), Duration::ZERO).await;
     let f = Fixture::new(&server.uri());
     let account = f.store.primary().loaded.lock().unwrap().account.clone();
-    for (paid_id, description) in [
-        (Some("free-tier"), Some("Google's free plan")),
-        (Some("g1-pro-tier"), Some("Pro subscription")),
-        (Some("g1-ultra-tier"), Some("Ultra subscription")),
-        (Some("future-tier"), Some("A future plan")),
-        (Some("future-tier"), Some("Updated description")),
-        (Some("future-tier"), None),
-        (None, None),
+    let standard = "ws-gemini-teams-standard-tier";
+    let premium = "ws-gemini-teams-premium-tier";
+    let described = |id, text| (Some(id), "free-tier", Some(text), Some(text));
+    for (paid_id, current_id, description, expected) in [
+        described("free-tier", "Google's free plan"),
+        described("g1-pro-tier", "Pro subscription"),
+        described("g1-ultra-tier", "Ultra subscription"),
+        described("future-tier", "A future plan"),
+        described("future-tier", "Updated description"),
+        (Some("future-tier"), "free-tier", None, None),
+        (None, "free-tier", None, None),
+        described(standard, "Google Team plan"),
+        (Some(standard), "free-tier", None, Some("Team Standard")),
+        (Some(premium), standard, Some("  "), Some("Team Premium")),
+        (None, premium, None, Some("Team Premium")),
+        (Some("ws-paygo-standard-tier"), standard, None, None),
     ] {
         let paid = paid_id.map(|id| {
             json!({
@@ -722,7 +738,7 @@ async fn account_and_request_plans_use_the_desktop_description_for_every_tier() 
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "cloudaicompanionProject": "p",
                 "paidTier": paid,
-                "currentTier": {"id":"free-tier","description":"Current tier only"}
+                "currentTier": {"id":current_id,"description":"Current tier only"}
             })))
             .with_priority(1)
             .up_to_n_times(1)
@@ -730,8 +746,8 @@ async fn account_and_request_plans_use_the_desktop_description_for_every_tier() 
             .await;
         f.quota.refresh(account.id()).await.unwrap();
         let view = f.quota.read(account.id()).await.unwrap();
-        assert_eq!(view.plan_type.as_deref(), paid_id.or(Some("free-tier")));
-        assert_eq!(view.plan_type_display.as_deref(), description);
+        assert_eq!(view.plan_type.as_deref(), paid_id.or(Some(current_id)));
+        assert_eq!(view.plan_type_display.as_deref(), expected);
         let stream = f
             .provider
             .clone()
@@ -748,8 +764,49 @@ async fn account_and_request_plans_use_the_desktop_description_for_every_tier() 
             .unwrap();
         let snapshot = stream.metadata().account_snapshot().unwrap();
         assert_eq!(snapshot.plan_type_snapshot, view.plan_type);
-        assert_eq!(snapshot.plan_type_display_snapshot.as_deref(), description);
+        assert_eq!(snapshot.plan_type_display_snapshot.as_deref(), expected);
     }
+}
+
+#[tokio::test]
+async fn informational_workspace_group_keeps_the_plan_without_inventing_windows() {
+    let server = MockServer::start().await;
+    let id = "ws-gemini-teams-standard-tier";
+    Mock::given(path("/v1internal:loadCodeAssist"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "cloudaicompanionProject":"p", "paidTier":{}, "currentTier":{"id":id}
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(path("/v1internal:retrieveUserQuotaSummary"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "groups":[{"displayName":"Team","description":"Informational plan"}]
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(path("/v1internal:fetchAvailableModels"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"models":{}})))
+        .mount(&server)
+        .await;
+    let f = Fixture::new(&server.uri());
+    let account = f.store.primary().loaded.lock().unwrap().account.clone();
+    f.quota.refresh(account.id()).await.unwrap();
+    let view = f.quota.read(account.id()).await.unwrap();
+    assert_eq!(view.plan_type.as_deref(), Some(id));
+    assert_eq!(view.plan_type_display.as_deref(), Some("Team Standard"));
+    assert!(view.windows.is_empty());
+    assert!(!view.limit_reached);
+
+    let bundle = provider_antigravity::initialize(f.store.ports(), std::env::temp_dir())
+        .await
+        .unwrap();
+    assert_eq!(bundle.admin.plan_type_display(id), view.plan_type_display);
+    assert_eq!(
+        bundle
+            .admin
+            .plan_type_display("ws-gemini-teams-future-tier"),
+        None
+    );
 }
 
 #[tokio::test]

@@ -4,24 +4,86 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use super::{
-    json::{Edit, Fields, edit_object},
+    GenerateMode,
+    json::{Edit, Fields, edit_fields, edit_object},
     unsent,
 };
 use gateway_core::error::{ProviderError, ProviderErrorKind};
 
+// AGY 使用 FNV-1a 64 位有符号十进制串，Chat 从隔离后的会话键派生
+pub(crate) fn upstream_session_id(session: &str) -> String {
+    let hash = session.bytes().fold(0xcbf29ce484222325u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+    });
+    (hash as i64).to_string()
+}
+
+pub(super) struct PreparedRequest {
+    pub(super) request_id: Option<String>,
+    pub(super) body: Box<RawValue>,
+}
+
+// agy 1.6.1 Gateway 保留了轨迹标签，个人 OAuth 还用它们关联同一轮的请求和会话
+fn cli_agent_ids(fields: &Fields<'_>) -> Option<(String, String)> {
+    #[derive(Deserialize)]
+    struct Labels<'a> {
+        trajectory_source: &'a str,
+        cascade_id: &'a str,
+        trajectory_id: &'a str,
+        last_step_index: &'a str,
+    }
+    let mut labels = fields.0.iter().filter(|(name, _)| name == "labels");
+    let (_, raw) = labels.next()?;
+    if labels.next().is_some() {
+        return None;
+    }
+    let labels: Labels<'_> = serde_json::from_str(raw.get()).ok()?;
+    let cascade = labels.cascade_id;
+    let trajectory = labels.trajectory_id;
+    if labels.trajectory_source != "CORTEX_TRAJECTORY_SOURCE_CLI"
+        || [cascade, trajectory]
+            .iter()
+            .any(|id| id.len() != 36 || uuid::Uuid::try_parse(id).is_err())
+    {
+        return None;
+    }
+    let step = labels.last_step_index.parse::<u32>().ok()?.checked_add(1)?;
+    let timestamp = chrono::Utc::now().timestamp_millis();
+    Some((
+        format!("agent/{cascade}/{timestamp}/{trajectory}/{step}"),
+        upstream_session_id(cascade),
+    ))
+}
+
 pub(super) fn request_body(
     body: &[u8],
     instruction: Option<&RawValue>,
-    count: bool,
-    model: Option<&str>,
-) -> Result<Box<RawValue>, ProviderError> {
-    let rewrite = || {
+    generation: Option<(GenerateMode, &str)>,
+) -> Result<PreparedRequest, ProviderError> {
+    let rewrite = || -> Result<_, serde_json::Error> {
         let raw: &RawValue = serde_json::from_slice(body)?;
-        let instruction = instruction
-            .map(|prompt| prepend_system_prompt(raw, prompt))
+        let fields: Fields<'_> = serde_json::from_str(raw.get())?;
+        let (request_id, session) = match generation {
+            Some((GenerateMode::Json | GenerateMode::Stream, _)) => cli_agent_ids(&fields).unzip(),
+            _ => (None, None),
+        };
+        let count = generation.is_none();
+        let model = generation.map(|(_, model)| model);
+        let session = session
+            .filter(|_| {
+                !fields
+                    .0
+                    .iter()
+                    .any(|(name, _)| matches!(name.as_str(), "sessionId" | "session_id"))
+            })
+            .map(|id| serde_json::value::to_raw_value(&id))
             .transpose()?;
-        edit_object(
+        let instruction = instruction
+            .map(|prompt| prepend_system_prompt(&fields, prompt))
+            .transpose()?;
+        let body = edit_fields(
             raw,
+            fields,
             |name, value| {
                 // Gateway 入口的本地状态不能声明成 OAuth 生成请求字段；正文和工具参数不递归改写
                 if matches!(name, "hasFingerprintSet" | "has_fingerprint_set") {
@@ -74,17 +136,19 @@ pub(super) fn request_body(
             },
             instruction
                 .as_deref()
-                .map(|value| ("systemInstruction", value)),
-        )
+                .map(|value| ("systemInstruction", value))
+                .into_iter()
+                .chain(session.as_deref().map(|value| ("sessionId", value))),
+        )?;
+        Ok(PreparedRequest { request_id, body })
     };
     rewrite().map_err(|error| unsent(ProviderErrorKind::InvalidRequest).with_source(error))
 }
 
 fn prepend_system_prompt(
-    request: &RawValue,
+    Fields(fields): &Fields<'_>,
     prompt: &RawValue,
 ) -> Result<Box<RawValue>, serde_json::Error> {
-    let Fields(fields) = serde_json::from_str(request.get())?;
     let client = ["systemInstruction", "system_instruction"]
         .into_iter()
         .find_map(|key| {
