@@ -20,7 +20,7 @@ use crate::{
 };
 
 use super::{
-    auth::{ClientKeyHeaders, authenticate_client, client_access_error_response},
+    auth::{ClientKeyHeaders, authenticate_client_for_catalog, client_access_error_response},
     error::{catalog_unavailable_response, model_not_found_response, openai_error_response},
 };
 
@@ -43,7 +43,9 @@ pub(crate) async fn models(
 ) -> Response {
     let anthropic = headers.contains_key("anthropic-version");
     let service = state.data_plane();
-    let client = match authenticate_client(service, &headers, ClientKeyHeaders::Anthropic).await {
+    let client =
+        match authenticate_client_for_catalog(service, &headers, ClientKeyHeaders::Anthropic).await
+        {
         Ok(client) => client,
         Err(error) => {
             return model_protocol_response(client_access_error_response(error), anthropic).await;
@@ -106,7 +108,9 @@ pub(crate) async fn model_detail(
 ) -> Response {
     let anthropic = headers.contains_key("anthropic-version");
     let service = state.data_plane();
-    let client = match authenticate_client(service, &headers, ClientKeyHeaders::Anthropic).await {
+    let client =
+        match authenticate_client_for_catalog(service, &headers, ClientKeyHeaders::Anthropic).await
+        {
         Ok(client) => client,
         Err(error) => {
             return model_protocol_response(client_access_error_response(error), anthropic).await;

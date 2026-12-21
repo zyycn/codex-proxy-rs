@@ -90,6 +90,24 @@ pub(crate) async fn authenticate_client(
     headers: &HeaderMap,
     accepted: ClientKeyHeaders,
 ) -> Result<AuthenticatedClient, ClientAccessError> {
+    authenticate_client_inner(service, headers, accepted, true).await
+}
+
+/// 只读模型目录查询仍校验 Client Key 与已识别 Codex 客户端的最低版本，但不受 `require_codex_client` 拦截
+pub(crate) async fn authenticate_client_for_catalog(
+    service: &DataPlaneService,
+    headers: &HeaderMap,
+    accepted: ClientKeyHeaders,
+) -> Result<AuthenticatedClient, ClientAccessError> {
+    authenticate_client_inner(service, headers, accepted, false).await
+}
+
+async fn authenticate_client_inner(
+    service: &DataPlaneService,
+    headers: &HeaderMap,
+    accepted: ClientKeyHeaders,
+    enforce_codex_only: bool,
+) -> Result<AuthenticatedClient, ClientAccessError> {
     let request = client_authentication_request(headers, accepted)?;
     let client = service.authenticate(request).await?;
     match inspect_codex_client(headers) {
@@ -101,7 +119,7 @@ pub(crate) async fn authenticate_client(
         }
         CodexClientInspection::RemoteWithoutDesktopVersion => {}
         CodexClientInspection::Unknown => {
-            if client.snapshot().require_codex_client() {
+            if enforce_codex_only && client.snapshot().require_codex_client() {
                 return Err(ClientAccessError::CodexClientRequired);
             }
         }

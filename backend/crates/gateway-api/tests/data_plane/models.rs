@@ -719,15 +719,12 @@ async fn models_should_reject_desktop_below_its_configured_min() {
 }
 
 #[tokio::test]
-async fn models_should_reject_unknown_clients_when_require_codex_client_is_enabled() {
+async fn models_should_allow_unknown_clients_when_require_codex_client_is_enabled() {
     let router = api_router(ModelsExecution::with_require_codex_client()).await;
-    for (agent, expected) in [
-        ("codex_cli_rs/0.152.0 (Linux; x86_64)", StatusCode::OK),
-        (
-            "Codex Desktop/0.152.0 (iOS; arm64) unknown (codex_chatgpt_ios_remote; 1.2.3)",
-            StatusCode::OK,
-        ),
-        ("curl/8.14.1", StatusCode::FORBIDDEN),
+    for agent in [
+        "codex_cli_rs/0.152.0 (Linux; x86_64)",
+        "Codex Desktop/0.152.0 (iOS; arm64) unknown (codex_chatgpt_ios_remote; 1.2.3)",
+        "curl/8.14.1",
     ] {
         let request = Request::get("/v1/models")
             .header(AUTHORIZATION, "Bearer sk_models_test")
@@ -739,15 +736,7 @@ async fn models_should_reject_unknown_clients_when_require_codex_client_is_enabl
             .oneshot(request)
             .await
             .expect("list models response");
-        assert_eq!(response.status(), expected, "{agent}");
-        if expected == StatusCode::FORBIDDEN {
-            let body = to_bytes(response.into_body(), usize::MAX)
-                .await
-                .expect("read codex client required body");
-            let value: serde_json::Value =
-                serde_json::from_slice(&body).expect("codex client required JSON");
-            assert_eq!(value["error"]["code"], "codex_client_required", "{agent}");
-        }
+        assert_eq!(response.status(), StatusCode::OK, "{agent}");
     }
 }
 

@@ -598,7 +598,7 @@
       "codexCliMinimumVersion": "Codex CLI 最低版本",
       "minimumVersionHelp": "官方 CLI、IDE、SDK 等客户端的 Core 版本，例如 0.152.0",
       "requireCodexClient": "仅允许已识别的 Codex 客户端",
-      "requireCodexClientHelp": "开启后，未识别的非 Codex 客户端请求会在访问上游前返回 403；只读 /v1/usage 和 /v1/cpr/link 不受影响"
+      "requireCodexClientHelp": "开启后，未识别的非 Codex 客户端请求会在访问上游前返回 403；只读模型列表、/v1/usage 和 /v1/cpr/link 不受影响"
     },
     "privacy": {
       "preview": {

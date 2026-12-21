@@ -19,7 +19,7 @@ use serde_json::{Map, Value, json};
 use crate::{
     ApiState,
     data_plane::{
-        auth::{ClientKeyHeaders, authenticate_client, client_access_error_response},
+        auth::{ClientKeyHeaders, authenticate_client_for_catalog, client_access_error_response},
         middleware::{self, RequestInput},
     },
 };
@@ -74,7 +74,8 @@ async fn query_response(
     query: ModelsQuery,
 ) -> Response {
     let service = state.data_plane();
-    let client = match authenticate_client(service, &headers, ClientKeyHeaders::GenAi).await {
+    let client =
+        match authenticate_client_for_catalog(service, &headers, ClientKeyHeaders::GenAi).await {
         Ok(client) => client,
         Err(err) => return client_access_error_response(err),
     };
