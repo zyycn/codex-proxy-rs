@@ -152,7 +152,7 @@ impl RequestDecodeError {
 }
 
 /// zstd 回溯窗口独立于输出上限，调整设置不能放大解码器内部窗口分配
-const MAX_ZSTD_WINDOW_LOG: u32 = 26;
+pub(super) const MAX_ZSTD_WINDOW_LOG: u32 = 26;
 
 /// 按 `Content-Encoding` 解压下游请求体
 ///

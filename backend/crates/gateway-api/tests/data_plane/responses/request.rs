@@ -125,14 +125,18 @@ fn http_decode_should_not_ignore_invalid_trailing_members() {
     }
 }
 
-#[test]
-fn http_decode_should_reject_zstd_frames_with_an_excessive_window() {
+pub(super) fn zstd_with_excessive_window(body: &[u8]) -> Vec<u8> {
     let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 3).expect("zstd encoder");
     encoder.window_log(27).expect("128 MiB window");
-    encoder.write_all(REQUEST).expect("write JSON");
+    encoder.write_all(body).expect("write JSON");
     // 提前输出帧头，避免编码器根据最终小正文缩减窗口
     encoder.flush().expect("flush frame header");
-    let compressed = encoder.finish().expect("finish frame");
+    encoder.finish().expect("finish frame")
+}
+
+#[test]
+fn http_decode_should_reject_zstd_frames_with_an_excessive_window() {
+    let compressed = zstd_with_excessive_window(REQUEST);
     assert_eq!(
         zstd::stream::decode_all(compressed.as_slice()).expect("valid zstd frame"),
         REQUEST

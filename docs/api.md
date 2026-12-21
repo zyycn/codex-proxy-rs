@@ -558,7 +558,7 @@ Codex 的 review 等子代理请求仍使用 `/v1/responses`，并通过 `x-open
 #### 请求解压
 
 `POST /v1/responses`、`POST /v1/chat/completions`、`POST /v1/messages` 与 `/v1/messages/count_tokens`
-在鉴权后按 `Content-Encoding` 解压，再解析 JSON；支持单一 `gzip`、
+在鉴权后按 `Content-Encoding` 解压，再解析 JSON。支持单一 `gzip`、
 `deflate`（zlib 封装）和 `zstd`，缺省、空值或 `identity` 直接使用原始正文。gzip 多成员与 zstd
 多帧连续解码，整体展开结果受运行设置 `responsesMaxDecompressedBodyBytes` 约束（默认 64 MiB），
 超限在继续展开前返回 `400 request_too_large`，错误信息包含当前请求的上限字节数。zstd
@@ -569,6 +569,9 @@ Codex 的 review 等子代理请求仍使用 `/v1/responses`，并通过 `x-open
 `400 unsupported_content_encoding`；压缩正文损坏、截断或解压后不是合法 JSON 返回
 `400 invalid_json`，Messages 入口使用对应的 `invalid_request_error` 错误封套。
 本地错误不包含原始正文或解压库细节。WebSocket 文本帧不经过这条解压路径
+
+`POST /v1/responses` 在读取正文前校验 Client Key。分块到达的 zstd 正文可边接收边解压，
+所有帧合计仍受同一解压上限约束。请求收齐并通过 JSON 校验后才进入模型执行
 
 #### 请求头与身份
 
@@ -744,6 +747,9 @@ Responses WebSocket 接受文本消息，`response.create` 在同一连接串行
 
 Codex OAuth 的 Responses SSE 和 Chat Completions（JSON、SSE）请求可以在同一上游 WS 上增量续接。
 网关先执行隐私规则，再按 Client Key、入口协议、模型、工具、推理等配置匹配历史。
+接收分块的未压缩或 zstd Responses 请求时，网关可提前计算长字符串摘要。
+历史匹配会逐字节核对当前字段与本次上传的内容。字段改写、转义解码或找不到相同内容时，
+按最终字段重新计算。上传时的索引只供本次请求使用，不写入上游请求或连接池。
 换到新账号后的首次请求，网关先在本地计算历史内容的指纹，再从发往上游的输入中省略未被引用的旧加密推理和自动 Desktop Git 上下文中的会话与线程标识。
 客户端下次回传相同历史时，网关仍能识别相同的前缀。计算指纹不会调用模型。
 隐私规则改写轮次头时，网关在本地匹配连接时仍计入会话标识的映射值。换号时的实际握手省略这些标识。

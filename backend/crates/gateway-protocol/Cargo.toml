@@ -12,6 +12,7 @@ name = "main"
 path = "tests/main.rs"
 
 [dependencies]
+bytes = "1.11.1"
 sha2 = "0.11.0"
 url = "2.5.8"
 http = "1.5.0"

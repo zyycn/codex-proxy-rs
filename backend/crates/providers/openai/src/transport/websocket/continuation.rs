@@ -2,6 +2,7 @@
 
 use std::hash::Hash;
 
+use gateway_protocol::request::StringDigests;
 use serde_json::Value;
 
 use crate::transport::protocol::{
@@ -55,9 +56,11 @@ impl WebSocketContinuationState {
         ]
         .map(|field| body.get(field).unwrap_or(&Value::Null));
         let protocol = request.history_protocol;
+        let strings = request.string_digests.upgrade();
+        let strings = strings.as_deref();
         let mut input = Prefix {
             count: 0,
-            digest: fingerprint((owner, protocol, properties)),
+            digest: fingerprint((owner, protocol, properties), strings),
         };
         let Some(Value::Array(items)) = request.body_mut().get_mut("input") else {
             return Self::default();
@@ -66,9 +69,9 @@ impl WebSocketContinuationState {
             .history
             .as_ref()
             .map_or(0, |last| last.total.count.min(items.len()));
-        input.extend_input(&items[..cut], protocol);
+        input.extend_input(&items[..cut], protocol, strings);
         let reuse = self.history.is_some_and(|last| last.total == input);
-        input.extend_input(&items[cut..], protocol);
+        input.extend_input(&items[cut..], protocol, strings);
         if reuse && let Some(id) = self.latest_response_id.filter(|id| !id.is_empty()) {
             // WS 只发送尾部，前缀交还给本次请求以备 HTTP 回退
             let tail = items.split_off(cut);
@@ -142,12 +145,12 @@ impl HttpHistory {
 
     fn push_output(&mut self, item: &Value) -> Option<()> {
         match self.protocol {
-            HistoryProtocol::Responses => self.total.push(HistoryItem::Output(item)),
+            HistoryProtocol::Responses => self.total.push(HistoryItem::Output(item), None),
             HistoryProtocol::Chat => {
                 if self.total.count != self.input.count {
                     return None;
                 }
-                self.total.push(ChatItem::replay(item)?);
+                self.total.push(ChatItem::replay(item)?, None);
             }
         }
         Some(())
@@ -161,19 +164,27 @@ struct Prefix {
 }
 
 impl Prefix {
-    fn extend_input(&mut self, items: &[Value], protocol: HistoryProtocol) {
+    fn extend_input(
+        &mut self,
+        items: &[Value],
+        protocol: HistoryProtocol,
+        strings: Option<&StringDigests>,
+    ) {
         for item in items {
             if protocol == HistoryProtocol::Chat {
                 // 用户消息、工具结果等原样比较，保留缓存断点等扩展字段
-                self.push(ChatItem::replay(item).unwrap_or(ChatItem::Input(item)));
+                self.push(
+                    ChatItem::replay(item).unwrap_or(ChatItem::Input(item)),
+                    strings,
+                );
             } else {
-                self.push(HistoryItem::Input(item));
+                self.push(HistoryItem::Input(item), strings);
             }
         }
     }
 
-    fn push(&mut self, item: impl Hash) {
-        self.digest = fingerprint((self.digest, item));
+    fn push(&mut self, item: impl Hash, strings: Option<&StringDigests>) {
+        self.digest = fingerprint((self.digest, item), strings);
         self.count += 1;
     }
 }

@@ -7,10 +7,10 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use bytes::Bytes;
-use gateway_protocol::request::{Daybreak, RequestFacts, request_facts};
+use gateway_protocol::request::{Daybreak, RequestFacts, StringDigests, request_facts};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -419,9 +419,17 @@ impl fmt::Debug for RawHttpPayload {
 }
 
 /// 通用生成请求
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 pub struct GenerateRequest {
     payload: Arc<GeneratePayload>,
+    string_digests: Weak<StringDigests>,
+}
+
+// 传输时的计算结果不属于请求语义，也不延长中间件正文的生命周期
+impl PartialEq for GenerateRequest {
+    fn eq(&self, other: &Self) -> bool {
+        self.payload == other.payload
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -464,6 +472,17 @@ impl ClientTurn {
 }
 
 impl GenerateRequest {
+    /// 绑定当前入站正文的候选索引，使用方须按最终字节查找
+    pub fn set_string_digests(&mut self, digests: &Arc<StringDigests>) {
+        self.string_digests = Arc::downgrade(digests);
+    }
+
+    /// 请求准备结束后允许索引失效，不能据此判定是否续接
+    #[must_use]
+    pub fn string_digests(&self) -> Weak<StringDigests> {
+        self.string_digests.clone()
+    }
+
     /// 只在命中后对共享请求执行写时复制，重试持有的原请求仍可独立使用
     pub(crate) fn apply_prompt_edit(&mut self, edit: gateway_protocol::prompt_rewrite::PromptEdit) {
         let wire = match self.protocol_payload().raw_json_body() {
@@ -497,6 +516,7 @@ impl GenerateRequest {
     #[must_use]
     pub fn from_protocol_payload(protocol_payload: ProtocolPayload) -> Self {
         Self {
+            string_digests: Weak::new(),
             payload: Arc::new(GeneratePayload {
                 source_protocol: None,
                 requires_native_protocol: false,
@@ -1147,6 +1167,7 @@ impl Operation {
                 }
                 Ok(Self::Generate(GenerateRequest {
                     payload: Arc::new(payload),
+                    string_digests: request.string_digests,
                 }))
             }
             Self::GenerateImage(request) => {

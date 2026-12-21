@@ -161,6 +161,7 @@ struct CapturedClientContext {
     endpoint: String,
     operation_kind: OperationKind,
     input: Option<Value>,
+    indexed_output: bool,
     client_metadata: Option<Value>,
     protocol_context: Option<Value>,
     prompt_cache_key: Option<String>,
@@ -221,6 +222,10 @@ impl ExecutionService for ContextCaptureExecution {
                 .previous_response_id
                 .as_ref()
                 .map(|value| value.as_str().to_owned());
+            let indexed_output = generation
+                .and_then(|request| request.string_digests().upgrade())
+                .and_then(|index| index.lookup(input.as_ref()?[0]["output"].as_str()?.as_bytes()))
+                .is_some();
             *self.observed.lock().expect("context capture lock") = Some(CapturedClientContext {
                 public_model,
                 wire_model,
@@ -229,6 +234,7 @@ impl ExecutionService for ContextCaptureExecution {
                 endpoint: request.metadata.endpoint,
                 operation_kind,
                 input,
+                indexed_output,
                 client_metadata,
                 protocol_context,
                 prompt_cache_key,
@@ -754,6 +760,7 @@ async fn request_context_should_resolve_forwarded_precedence_and_peer_fallback()
             endpoint: "/v1/responses".to_owned(),
             operation_kind: OperationKind::Generate,
             input: Some(json!("hello")),
+            indexed_output: false,
             client_metadata: None,
             // 本地展示去除首尾空白，Provider 仍能取得原始字节
             protocol_context: Some(json!({"opaque_request_headers": [
@@ -3477,6 +3484,112 @@ async fn local_execution_failure_uses_the_existing_model_id() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn streamed_responses_preserve_input_and_bound_concatenated_zstd() {
+    let admin = crate::admin::AdminTestFixture::new().await.services;
+    let input = json!([{"type":"function_call_output","output":"abc".repeat(64_000),
+        "call_id":"tool","future_field":{"text":"a\\b\"c"}}]);
+    let wire = serde_json::to_vec(&json!({"model":"model-a","stream":true,"input":input})).unwrap();
+    let mut frames = Vec::new();
+    for chunk in wire.chunks(32_768) {
+        frames.extend(super::request::encode_body("zstd", chunk));
+    }
+    let mut corrupt = frames.clone();
+    corrupt.extend_from_slice(b"bad trailer");
+    // 即使首帧已成功，下一帧仍须遵守窗口限制
+    let mut oversized = super::request::encode_body("zstd", b" ".as_slice());
+    oversized.extend(super::request::zstd_with_excessive_window(&wire));
+    assert_eq!(
+        zstd::stream::decode_all(oversized.as_slice()).unwrap()[1..],
+        wire
+    );
+    for (encoding, bytes, limit, error) in [
+        ("identity", wire.as_slice(), 1024, None),
+        ("zstd", &frames[..], wire.len(), None),
+        (
+            "zstd",
+            &frames[..],
+            wire.len() - 1,
+            Some("request_too_large"),
+        ),
+        (
+            "zstd",
+            &frames[..frames.len() - 1],
+            wire.len(),
+            Some("invalid_json"),
+        ),
+        ("zstd", &corrupt[..], wire.len(), Some("invalid_json")),
+        ("zstd", &oversized[..], wire.len() + 1, Some("invalid_json")),
+    ] {
+        let observed = Arc::new(Mutex::new(None));
+        let execution = Arc::new(ContextCaptureExecution {
+            observed: Arc::clone(&observed),
+            client: crate::data_plane::authenticated_client_for_provider_with_limit(
+                "sk_context_test",
+                "openai",
+                limit,
+            ),
+        });
+        let size = if encoding == "identity" { 1021 } else { 3 };
+        let mut remaining = Bytes::copy_from_slice(bytes);
+        let stream = futures::stream::iter(std::iter::from_fn(move || {
+            (!remaining.is_empty())
+                .then(|| Ok::<_, std::io::Error>(remaining.split_to(size.min(remaining.len()))))
+        }));
+        let response =
+            crate::data_plane::api_router_with_admin_and_execution(admin.clone(), execution)
+                .oneshot(
+                    Request::post("/v1/responses")
+                        .header(AUTHORIZATION, "Bearer sk_context_test")
+                        .header(CONTENT_ENCODING, encoding)
+                        .body(Body::from_stream(stream))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+        if let Some(code) = error {
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            assert!(observed.lock().unwrap().is_none());
+            let value: Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap())
+                    .unwrap();
+            assert_eq!(value["error"]["code"], code);
+        } else {
+            let captured = observed
+                .lock()
+                .unwrap()
+                .take()
+                .expect("request reached execution");
+            assert_eq!(captured.input.as_ref(), Some(&input));
+            assert!(captured.indexed_output, "{encoding}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn responses_authentication_rejects_invalid_credentials_before_reading_body() {
+    let execution = Arc::new(ContextCaptureExecution {
+        observed: Arc::default(),
+        client: authenticated_client_for_provider("sk_context_test", "openai"),
+    });
+    let body = Body::from_stream(
+        futures::stream::poll_fn::<Result<Bytes, std::io::Error>, _>(|_| {
+            panic!("unauthenticated upload was read")
+        }),
+    );
+    let response = api_router(execution)
+        .await
+        .oneshot(
+            Request::post("/v1/responses")
+                .header(AUTHORIZATION, "Bearer invalid")
+                .body(body)
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]

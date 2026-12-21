@@ -134,6 +134,7 @@ pub(crate) fn encode_generate_payload(
     body.insert("model".to_owned(), Value::String(upstream_model.to_owned()));
     normalize_codex_request_body(&mut body, should_replace_none_with_low);
     let mut encoded = CodexResponsesRequest::from_body(body);
+    encoded.string_digests = request.string_digests();
     encoded.explicit_prompt_cache_key = encoded.prompt_cache_key().is_some();
     extract_request_context(&mut encoded);
     apply_protocol_context(&mut encoded, payload.context());

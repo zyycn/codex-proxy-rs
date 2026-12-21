@@ -3,6 +3,7 @@
 use serde_json::{Map, Value};
 
 pub use crate::capabilities::{Daybreak, RequestFacts};
+pub use crate::string_digests::{JsonBodyBuffer, StringDigests};
 
 use crate::anthropic::{self, ANTHROPIC_PROTOCOL, messages_request_effort};
 use crate::chat_completions::{self, CHAT_PROTOCOL};

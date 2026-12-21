@@ -2,6 +2,7 @@
 
 use std::hash::{Hash, Hasher};
 
+use gateway_protocol::request::StringDigests;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -215,12 +216,22 @@ fn hash_tool_results<H: Hasher>(item: &Value, state: &mut H) {
 }
 
 // Value 的 Hash 忽略对象键顺序、保留数组顺序；摘要只在当前进程的连接租约内比较
-pub(super) fn fingerprint(value: impl Hash) -> [u8; 32] {
-    struct DigestHasher(Sha256);
+pub(super) fn fingerprint(value: impl Hash, strings: Option<&StringDigests>) -> [u8; 32] {
+    struct DigestHasher<'a>(Sha256, Option<&'a StringDigests>);
 
-    impl Hasher for DigestHasher {
+    impl Hasher for DigestHasher<'_> {
         fn write(&mut self, bytes: &[u8]) {
-            self.0.update(bytes);
+            // 每段都写入原长度，长段统一使用摘要，与是否分块接收或发生过改写无关
+            self.0.update(bytes.len().to_le_bytes());
+            if StringDigests::is_large(bytes) {
+                let digest = self
+                    .1
+                    .and_then(|index| index.lookup(bytes))
+                    .unwrap_or_else(|| Sha256::digest(bytes).into());
+                self.0.update(digest);
+            } else {
+                self.0.update(bytes);
+            }
         }
 
         fn finish(&self) -> u64 {
@@ -228,7 +239,7 @@ pub(super) fn fingerprint(value: impl Hash) -> [u8; 32] {
         }
     }
 
-    let mut hasher = DigestHasher(Sha256::new());
+    let mut hasher = DigestHasher(Sha256::new(), strings);
     value.hash(&mut hasher);
     hasher.0.finalize().into()
 }

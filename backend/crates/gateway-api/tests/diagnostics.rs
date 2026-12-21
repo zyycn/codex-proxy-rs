@@ -316,15 +316,15 @@ async fn responses_ingress_separates_body_receipt_from_decompression_and_decodin
             .map(|event| event["stage"].as_str())
             .collect::<Vec<_>>(),
         [
-            "http.body.received",
             "http.auth.finished",
+            "http.body.received",
             "http.body.decompressed",
             "http.body.decoded",
         ]
     );
-    assert!(phases[0]["receive_ms"].parse::<u64>().unwrap() >= 30);
-    assert_eq!(phases[0]["encoded_bytes"], encoded_len.to_string());
-    assert_eq!(phases[0]["content_encoding"], "gzip");
+    assert!(phases[1]["receive_ms"].parse::<u64>().unwrap() >= 30);
+    assert_eq!(phases[1]["encoded_bytes"], encoded_len.to_string());
+    assert_eq!(phases[1]["content_encoding"], "gzip");
     assert_eq!(phases[2]["decoded_bytes"], decoded.len().to_string());
     assert_eq!(phases[2]["accepted"], "true");
     assert_eq!(phases[3]["accepted"], "false");

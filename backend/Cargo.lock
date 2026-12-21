@@ -1943,6 +1943,7 @@ dependencies = [
 name = "gateway-protocol"
 version = "0.0.0"
 dependencies = [
+ "bytes",
  "http",
  "httpdate",
  "memchr",

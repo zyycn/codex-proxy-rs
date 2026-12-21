@@ -416,6 +416,8 @@ xAI 的 [transport](../backend/crates/providers/xai/src/transport/upstream_error
 数据面入口位于 `gateway-api/src/data_plane`，按协议、客户端扩展和平台专属端点划分职责：
 
 - `responses`、`chat_completions`、`messages`、`genai` 拥有各自协议入口，生成与计数共用 `generation` 的执行交付、取消传播和连接生命周期
+- Responses HTTP 入口在鉴权后接收正文，可在上传期间通过 `gateway-protocol` 预计算长字符串摘要。索引与中间件共享当前请求的正文缓冲，Core 只传递弱引用。OpenAI Provider 按最终字节核对候选，索引失效或未命中时本地重算。连接池不保留索引或入站正文
+- Responses 的 `receive_ms` 从进入网关计到正文接收结束，包含鉴权时间。分块 zstd 的 `decompress_ms` 统计接收期间的解压和摘要处理时间，与 `receive_ms` 重叠
 - SSE 与 Responses WebSocket 共用 [StreamDelivery](../backend/crates/gateway-api/src/data_plane/middleware/session.rs) 跟踪待提交批次。中间件过滤整批输出后，读取下一批前先通知 Core 放弃待交付状态。各协议独立校验结束事件和流结束信号
 - `codex` 拥有客户端模型目录投影、Guardian、子代理与轮次身份解析，Responses 入口组合这些扩展；Responses 同时服务 OpenAI 与 xAI，不绑定某个 Provider
 - `antigravity` 识别桌面端和 CLI 的模型发现请求，按上游声明筛选聊天和生图模型并排序；Core 提供权限范围内的目录来源，GenAI 入口保留原生模型对象并分页

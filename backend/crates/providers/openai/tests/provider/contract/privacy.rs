@@ -266,6 +266,19 @@ async fn privacy_workspace_alias_matches_websocket_opening_and_reused_frames() {
     captured.await.unwrap();
 }
 
+fn index_upload(request: &mut GenerateRequest) -> Arc<gateway_protocol::request::StringDigests> {
+    let mut upload = gateway_protocol::request::JsonBodyBuffer::default();
+    for chunk in serde_json::to_vec(request.protocol_payload().body())
+        .unwrap()
+        .chunks(4096)
+    {
+        upload.append(chunk, usize::MAX);
+    }
+    let index = upload.finish().1.expect("long input");
+    request.set_string_digests(&index);
+    index
+}
+
 #[tokio::test]
 async fn switched_account_filters_only_the_first_frame_and_continues_under_workspace_privacy() {
     let store = Arc::new(MemoryAccountStore::default());
@@ -278,6 +291,7 @@ async fn switched_account_filters_only_the_first_frame_and_continues_under_works
     let output = json!({"type":"function_call_output","call_id":"call_1","output":"ok"});
     let mut input = vec![json!({"type":"message","role":"user","content":"first"})];
     input.extend((0..185).map(|i| json!({"type":"reasoning","id":format!("rs_{i}"),"summary":[],"encrypted_content":"old"})));
+    input[1]["encrypted_content"] = json!("x".repeat(64 * 1024));
     let git_index = input.len();
     input.push(json!({"type":"function_call_output","namespace":"agent",
         "name":"codex_git_state","output":correlation::desktop_git_context()}));
@@ -347,8 +361,10 @@ async fn switched_account_filters_only_the_first_frame_and_continues_under_works
                 .clone(),
         )
         .unwrap();
-        let request =
+        let mut request =
             GenerateRequest::from_protocol_payload(payload).with_provider_session_state(state);
+        // 只有换号首包分块接收，下一包走普通解码时也要匹配清理前的推理项
+        let _index = (n == 0).then(|| index_upload(&mut request));
         let mut response = provider
             .clone()
             .execute(
@@ -476,12 +492,13 @@ async fn privacy_history_matching_uses_the_sanitized_request() {
             header.steps[0].value = json!("Bearer configured-token");
             config.rules.push(header);
         }
+        let padding = "x".repeat(8192);
         let mut history = vec![
             json!({"type":"message","role":"user","content":[{
                 "type":"input_text","text":"read /Users/alex/projects/private/note.txt"
             }]}),
             json!({"type":"message","role":"user","content":[{
-                "type":"input_text","text":"hello"
+                "type":"input_text","text":format!("hello{padding}")
             }]}),
             json!({"type":"function_call_output","namespace":"agent","name":"codex_git_state",
                 "output":r#"<environment_context><git>{"branch":"private"}</git></environment_context>"#}),
@@ -506,7 +523,7 @@ async fn privacy_history_matching_uses_the_sanitized_request() {
             let mut body = original.protocol_payload().body().clone();
             body.insert("input".into(), json!(history));
             body.insert("stream".into(), json!(true));
-            let request = GenerateRequest::from_protocol_payload(
+            let mut request = GenerateRequest::from_protocol_payload(
                 ProtocolPayload::json_object("openai", body)
                     .unwrap()
                     .with_context(original.protocol_payload().context().clone()),
@@ -514,6 +531,8 @@ async fn privacy_history_matching_uses_the_sanitized_request() {
             .with_provider_session_state(
                 original.provider_session_state("openai").unwrap().clone(),
             );
+            // 输入相同但隐私规则变化时，预计算的原文字段不能使旧前缀继续命中
+            let _index = index_upload(&mut request);
             let mut stream = provider
                 .clone()
                 .execute(
@@ -544,14 +563,17 @@ async fn privacy_history_matching_uses_the_sanitized_request() {
         assert_eq!(frames[1]["previous_response_id"], "resp_workspace_0");
         let mut expected_next = next.clone();
         if rewrite_body {
-            assert_eq!(frames[0]["input"][1]["content"][0]["text"], "hellohello");
+            assert_eq!(
+                frames[0]["input"][1]["content"][0]["text"],
+                format!("hellohello{padding}")
+            );
             expected_next["content"][0]["text"] = json!("continue hellohello");
         }
         assert_eq!(frames[1]["input"], json!([expected_next]));
         if rewrite_body {
             assert!(frames[2].get("previous_response_id").is_none());
             let mut expected_full = history[..7].to_vec();
-            expected_full[1]["content"][0]["text"] = json!("greetings");
+            expected_full[1]["content"][0]["text"] = json!(format!("greetings{padding}"));
             expected_full[2]["output"] = json!(cleared);
             for index in [4, 6] {
                 expected_full[index]["content"][0]["text"] = json!("continue greetings");
