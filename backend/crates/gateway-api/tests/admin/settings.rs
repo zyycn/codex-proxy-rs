@@ -107,6 +107,7 @@ fn update_body() -> Value {
         "quotaResetWindowWeights": gateway_core::account::QuotaResetConfig::default(),
         "minCodexDesktopVersion": "26.825.6671",
         "minCodexCliVersion": "0.40.0",
+        "requireCodexClient": false,
         "usageRetentionDays": 31,
         "opsEventRetentionDays": 31,
         "auditRetentionDays": 91,

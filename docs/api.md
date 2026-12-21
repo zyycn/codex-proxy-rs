@@ -49,7 +49,9 @@ Client Key 通过账号分组限定路由范围：未绑定分组时可使用全
 运行设置可以分别配置 `minCodexDesktopVersion` 与 `minCodexCliVersion`。两者只接受 SemVer，`null`
 表示不限制，比较版本时忽略 `+` 后的构建元数据。API 在 Client Key 鉴权成功后识别官方客户端请求头；
 适用门禁的客户端没有合法版本，或版本低于对应门槛时，除只读 `/v1/usage`、`/v1/cpr/link` 外的 `/v1/*` HTTP 请求和新 WebSocket
-握手在访问上游前返回 `400 Bad Request`，按不可重试的请求错误处理。GenAI 模型列表、详情、生成及计数也对识别到的 Codex 客户端执行相同检查。未知客户端不应用版本门禁
+握手在访问上游前返回 `400 Bad Request`，按不可重试的请求错误处理。GenAI 模型列表、详情、生成及计数也对识别到的 Codex 客户端执行相同检查。未知客户端默认不应用版本门禁
+
+运行设置同时提供 `requireCodexClient`（默认 `false`）。开启后，除只读 `/v1/usage`、`/v1/cpr/link` 外，上述入口遇到未识别为 Codex 官方客户端的请求时会在访问上游前返回 `403 Forbidden`，错误码为 `codex_client_required`；未携带应用版本的 ChatGPT 手机远程控制 Codex 客户端仍视为官方客户端放行
 
 `minCodexCliVersion` 检查官方客户端 User-Agent 产品段中的 Core 版本，支持
 `codex_cli_rs`、`codex-cli`、`codex-tui`、`codex_exec`、`codex_vscode`、`codex_sdk_ts`、

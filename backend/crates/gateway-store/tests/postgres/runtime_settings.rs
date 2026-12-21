@@ -50,6 +50,7 @@ pub(super) fn settings_with_margin(refresh_margin_seconds: u64) -> RuntimeSettin
             quota_reset_window_weights: gateway_core::account::QuotaResetConfig::default(),
             min_codex_desktop_version: None,
             min_codex_cli_version: None,
+            require_codex_client: false,
             usage_retention_days: 31,
             ops_event_retention_days: 30,
             audit_retention_days: 90,
@@ -414,6 +415,7 @@ async fn client_min_versions_should_round_trip_as_nullable_settings() {
     let mut update = settings_with_margin(3_600);
     update.values.min_codex_desktop_version = Some("26.825.6671".to_owned());
     update.values.min_codex_cli_version = Some("0.40.0".to_owned());
+    update.values.require_codex_client = true;
 
     repository
         .update_runtime_settings(update)
@@ -432,6 +434,7 @@ async fn client_min_versions_should_round_trip_as_nullable_settings() {
         settings.values.min_codex_cli_version.as_deref(),
         Some("0.40.0")
     );
+    assert!(settings.values.require_codex_client);
     database.close().await;
 }
 

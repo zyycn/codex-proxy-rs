@@ -73,6 +73,8 @@ pub struct SettingsValues {
     pub(crate) model_mappings: Arc<BTreeMap<String, String>>,
     pub(crate) min_codex_desktop_version: Option<String>,
     pub(crate) min_codex_cli_version: Option<String>,
+    #[serde(default)]
+    pub(crate) require_codex_client: bool,
 }
 
 fn initial_protection_revision() -> u64 {
@@ -314,6 +316,7 @@ impl SettingsValues {
             model_mappings: Arc::new(model_mappings),
             min_codex_desktop_version,
             min_codex_cli_version,
+            require_codex_client: false,
         }
     }
 
@@ -330,6 +333,12 @@ impl SettingsValues {
     ) -> Self {
         self.min_codex_desktop_version = versions.desktop().map(ToString::to_string);
         self.min_codex_cli_version = versions.cli().map(ToString::to_string);
+        self
+    }
+
+    #[must_use]
+    pub const fn with_require_codex_client(mut self, require: bool) -> Self {
+        self.require_codex_client = require;
         self
     }
 }

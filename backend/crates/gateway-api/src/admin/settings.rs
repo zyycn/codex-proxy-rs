@@ -64,6 +64,8 @@ pub struct RuntimeSettingsFields {
     pub quota_reset_window_weights: gateway_core::account::QuotaResetConfig,
     pub min_codex_desktop_version: Option<String>,
     pub min_codex_cli_version: Option<String>,
+    #[serde(default)]
+    pub require_codex_client: bool,
     pub usage_retention_days: u64,
     pub ops_event_retention_days: u64,
     pub audit_retention_days: u64,
@@ -751,6 +753,7 @@ impl RuntimeSettingsFields {
             quota_reset_window_weights: self.quota_reset_window_weights,
             min_codex_desktop_version: self.min_codex_desktop_version,
             min_codex_cli_version: self.min_codex_cli_version,
+            require_codex_client: self.require_codex_client,
             usage_retention_days: u32::try_from(self.usage_retention_days)
                 .map_err(|_| WireValidationError::new("settingsUsageRetentionOverflow"))?,
             ops_event_retention_days: u32::try_from(self.ops_event_retention_days)
@@ -802,6 +805,7 @@ impl From<gateway_admin::model::settings::RuntimeSettingsValues> for RuntimeSett
             quota_reset_window_weights: settings.quota_reset_window_weights,
             min_codex_desktop_version: settings.min_codex_desktop_version,
             min_codex_cli_version: settings.min_codex_cli_version,
+            require_codex_client: settings.require_codex_client,
             usage_retention_days: u64::from(settings.usage_retention_days),
             ops_event_retention_days: u64::from(settings.ops_event_retention_days),
             audit_retention_days: u64::from(settings.audit_retention_days),

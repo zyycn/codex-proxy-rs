@@ -262,6 +262,26 @@ pub(super) fn authenticated_client_with_min_versions(
         .expect("authenticated client")
 }
 
+pub(super) fn authenticated_client_with_require_codex_client(
+    plaintext: &str,
+) -> AuthenticatedClient {
+    let snapshot = snapshot(plaintext, "openai");
+    let settings = snapshot.settings().clone().with_require_codex_client(true);
+    let snapshot = snapshot.with_settings(&settings).unwrap();
+    let source = DefaultExecutionService::new(
+        RuntimeSnapshotHandle::new(snapshot),
+        Arc::new(UnusedExecutionStore),
+        ProviderRegistry::default(),
+        Arc::new(UnusedAdmissions),
+        Arc::new(UnusedContinuation),
+        Arc::new(IgnoredClientApiKeyUsage),
+        Arc::new(crate::support::RecordingDiagnostics::default()),
+    );
+    source
+        .authenticate(plaintext)
+        .expect("authenticated client")
+}
+
 struct IgnoredClientApiKeyUsage;
 
 impl ClientApiKeyUsageSink for IgnoredClientApiKeyUsage {

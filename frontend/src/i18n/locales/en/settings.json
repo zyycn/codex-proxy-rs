@@ -596,7 +596,9 @@
       "codexDesktopMinimumVersion": "Codex Desktop minimum version",
       "onlyCheckDesktopVersionEG": "Only check the desktop version, e.g. 26.825.51511",
       "codexCliMinimumVersion": "Codex CLI minimum version",
-      "minimumVersionHelp": "Official clients' Core version (CLI, IDE, SDK), e.g. 0.152.0"
+      "minimumVersionHelp": "Official clients' Core version (CLI, IDE, SDK), e.g. 0.152.0",
+      "requireCodexClient": "Only allow recognized Codex clients",
+      "requireCodexClientHelp": "Reject unrecognized clients with 403 before reaching upstream. Read-only /v1/usage and /v1/cpr/link stay accessible."
     },
     "privacy": {
       "preview": {

@@ -1594,6 +1594,11 @@ impl RuntimeSnapshot {
         &self.settings.min_codex_client_versions
     }
 
+    #[must_use]
+    pub fn require_codex_client(&self) -> bool {
+        self.settings.require_codex_client
+    }
+
     pub fn plan(
         &self,
         public_model: &PublicModelId,

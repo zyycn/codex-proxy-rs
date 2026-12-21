@@ -90,6 +90,16 @@ pub fn client_version_rejection_response(
     )
 }
 
+/// 启用「仅允许 Codex 客户端」时拒绝未识别的客户端
+pub fn codex_client_required_response() -> (StatusCode, Json<Value>) {
+    openai_error_response(
+        StatusCode::FORBIDDEN,
+        "Only recognized Codex clients are allowed.",
+        "invalid_request_error",
+        "codex_client_required",
+    )
+}
+
 pub(super) fn catalog_unavailable_response() -> Response {
     openai_error_response(
         StatusCode::SERVICE_UNAVAILABLE,

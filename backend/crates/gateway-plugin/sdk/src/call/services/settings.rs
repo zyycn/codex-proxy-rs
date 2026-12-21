@@ -226,6 +226,8 @@ pub struct RuntimeSettings {
     pub quota_reset_window_weights: QuotaResetConfig,
     pub min_codex_desktop_version: Option<String>,
     pub min_codex_cli_version: Option<String>,
+    #[serde(default)]
+    pub require_codex_client: bool,
     pub usage_retention_days: u32,
     pub ops_event_retention_days: u32,
     pub audit_retention_days: u32,
@@ -275,6 +277,8 @@ pub struct ReplaceRuntimeSettings {
     pub quota_reset_window_weights: QuotaResetConfig,
     pub min_codex_desktop_version: Option<String>,
     pub min_codex_cli_version: Option<String>,
+    #[serde(default)]
+    pub require_codex_client: bool,
     pub usage_retention_days: u32,
     pub ops_event_retention_days: u32,
     pub audit_retention_days: u32,
@@ -508,6 +512,7 @@ impl From<RuntimeSettings> for ReplaceRuntimeSettings {
             quota_reset_window_weights: settings.quota_reset_window_weights,
             min_codex_desktop_version: settings.min_codex_desktop_version,
             min_codex_cli_version: settings.min_codex_cli_version,
+            require_codex_client: settings.require_codex_client,
             usage_retention_days: settings.usage_retention_days,
             ops_event_retention_days: settings.ops_event_retention_days,
             audit_retention_days: settings.audit_retention_days,

@@ -21,6 +21,7 @@ pub(crate) struct CompiledSettings {
     pub(crate) client_queue_policy: ConcurrencyQueuePolicy,
     pub(crate) responses_max_decompressed_body_bytes: std::num::NonZeroUsize,
     pub(crate) min_codex_client_versions: CodexClientMinVersions,
+    pub(crate) require_codex_client: bool,
     pub(crate) request_location: Option<crate::account::RequestLocation>,
 }
 
@@ -150,6 +151,7 @@ impl CompiledSettings {
             client_queue_policy,
             responses_max_decompressed_body_bytes,
             min_codex_client_versions,
+            require_codex_client: settings.require_codex_client,
             request_location,
             values: settings,
             privacy,

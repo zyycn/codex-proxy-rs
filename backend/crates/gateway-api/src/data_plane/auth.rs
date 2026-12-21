@@ -11,8 +11,8 @@ use gateway_core::policy::{ClientVersionRejection, CodexClientKind, CodexClientV
 
 use super::{
     error::{
-        client_version_rejection_response, missing_client_api_key_response,
-        runtime_unavailable_response,
+        client_version_rejection_response, codex_client_required_response,
+        missing_client_api_key_response, runtime_unavailable_response,
     },
     service::DataPlaneService,
 };
@@ -32,11 +32,12 @@ pub enum ClientApiKeyAuthError {
     RuntimeUnavailable,
 }
 
-/// Client API Key 或最低版本准入失败
+/// Client API Key、客户端准入或最低版本准入失败
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientAccessError {
     Authentication(ClientApiKeyAuthError),
     Version(ClientVersionRejection),
+    CodexClientRequired,
 }
 
 impl From<ClientApiKeyAuthError> for ClientAccessError {
@@ -91,11 +92,19 @@ pub(crate) async fn authenticate_client(
 ) -> Result<AuthenticatedClient, ClientAccessError> {
     let request = client_authentication_request(headers, accepted)?;
     let client = service.authenticate(request).await?;
-    if let Some(identified) = identify_codex_client(headers) {
-        client
-            .snapshot()
-            .min_codex_client_versions()
-            .enforce(identified.kind(), identified.version())?;
+    match inspect_codex_client(headers) {
+        CodexClientInspection::Identified(identified) => {
+            client
+                .snapshot()
+                .min_codex_client_versions()
+                .enforce(identified.kind(), identified.version())?;
+        }
+        CodexClientInspection::RemoteWithoutDesktopVersion => {}
+        CodexClientInspection::Unknown => {
+            if client.snapshot().require_codex_client() {
+                return Err(ClientAccessError::CodexClientRequired);
+            }
+        }
     }
     Ok(client)
 }
@@ -158,6 +167,7 @@ pub(crate) fn client_access_error_response(error: ClientAccessError) -> Response
         ClientAccessError::Authentication(error) => error.reason(),
         ClientAccessError::Version(error) if error.current().is_some() => "client_version_too_old",
         ClientAccessError::Version(_) => "client_version_unavailable",
+        ClientAccessError::CodexClientRequired => "codex_client_required",
     };
     let mut response = match error {
         ClientAccessError::Authentication(error) => {
@@ -177,6 +187,10 @@ pub(crate) fn client_access_error_response(error: ClientAccessError) -> Response
             );
             client_version_rejection_response(&error).into_response()
         }
+        ClientAccessError::CodexClientRequired => {
+            tracing::info!("Unrecognized non-Codex client rejected by require_codex_client policy");
+            codex_client_required_response().into_response()
+        }
     };
     response
         .extensions_mut()
@@ -184,9 +198,22 @@ pub(crate) fn client_access_error_response(error: ClientAccessError) -> Response
     response
 }
 
+enum CodexClientInspection {
+    Identified(IdentifiedCodexClient),
+    RemoteWithoutDesktopVersion,
+    Unknown,
+}
+
 /// 识别 Desktop 应用或 CLI/Core；未知客户端及未提供应用版本的手机远程客户端返回 `None`
 #[must_use]
 pub fn identify_codex_client(headers: &HeaderMap) -> Option<IdentifiedCodexClient> {
+    match inspect_codex_client(headers) {
+        CodexClientInspection::Identified(client) => Some(client),
+        CodexClientInspection::RemoteWithoutDesktopVersion | CodexClientInspection::Unknown => None,
+    }
+}
+
+fn inspect_codex_client(headers: &HeaderMap) -> CodexClientInspection {
     const MAXIMUM_HEADER_LENGTH: usize = 4096;
     // 官方 CLI、IDE、SDK 与 App Server 的 UA 产品版本均来自所运行的 Codex Core
     const CORE_CLIENT_PRODUCTS: &[&str] = &[
@@ -221,26 +248,28 @@ pub fn identify_codex_client(headers: &HeaderMap) -> Option<IdentifiedCodexClien
                 && let Some(core) = desktop_core_version(ua)
                 && version_header.is_none_or(|value| value.as_bytes() == core.as_bytes())
             {
-                return Some(IdentifiedCodexClient {
+                return CodexClientInspection::Identified(IdentifiedCodexClient {
                     kind: CodexClientKind::Cli,
                     version: CodexClientVersion::parse(core).ok(),
                 });
             }
             if version_header.is_none() && is_chatgpt_remote_client(client) {
-                return None;
+                return CodexClientInspection::RemoteWithoutDesktopVersion;
             }
         }
         let version = match version_header.and_then(|value| value.to_str().ok()) {
             Some(value) => CodexClientVersion::parse(value).ok(),
             None => user_agent_version.and_then(|value| CodexClientVersion::parse(value).ok()),
         };
-        return Some(IdentifiedCodexClient {
+        return CodexClientInspection::Identified(IdentifiedCodexClient {
             kind: CodexClientKind::Desktop,
             version,
         });
     }
 
-    let user_agent = user_agent?;
+    let Some(user_agent) = user_agent else {
+        return CodexClientInspection::Unknown;
+    };
     for product in user_agent.split(|character: char| {
         character.is_ascii_whitespace() || matches!(character, '(' | ')' | ';' | ',' | '[' | ']')
     }) {
@@ -251,13 +280,13 @@ pub fn identify_codex_client(headers: &HeaderMap) -> Option<IdentifiedCodexClien
             .iter()
             .any(|known| name.eq_ignore_ascii_case(known))
         {
-            return Some(IdentifiedCodexClient {
+            return CodexClientInspection::Identified(IdentifiedCodexClient {
                 kind: CodexClientKind::Cli,
                 version: version.and_then(|value| CodexClientVersion::parse(value).ok()),
             });
         }
     }
-    None
+    CodexClientInspection::Unknown
 }
 
 fn desktop_version_from_user_agent(user_agent: &str) -> Option<&str> {

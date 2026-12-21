@@ -596,7 +596,9 @@
       "codexDesktopMinimumVersion": "Codex Desktop 最低版本",
       "onlyCheckDesktopVersionEG": "只檢查桌面端應用版本，例如 26.825.51511",
       "codexCliMinimumVersion": "Codex CLI 最低版本",
-      "minimumVersionHelp": "官方 CLI、IDE、SDK 等客戶端的 Core 版本，例如 0.152.0"
+      "minimumVersionHelp": "官方 CLI、IDE、SDK 等客戶端的 Core 版本，例如 0.152.0",
+      "requireCodexClient": "僅允許已識別的 Codex 客戶端",
+      "requireCodexClientHelp": "開啓後，未識別的非 Codex 客戶端請求會在存取上游前返回 403；唯讀 /v1/usage 和 /v1/cpr/link 不受影響"
     },
     "privacy": {
       "preview": {

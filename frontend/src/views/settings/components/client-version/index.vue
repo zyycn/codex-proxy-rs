@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ZCard, ZFormItem, ZIconButton, ZInput } from '@codex-proxy/ui'
+import { ZCard, ZFormItem, ZIconButton, ZInput, ZSwitch } from '@codex-proxy/ui'
 import { CircleHelp, MonitorUp, TerminalSquare } from '@lucide/vue'
 import { shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -22,6 +22,7 @@ const { t } = useI18n({ useScope: 'global' })
 
 const minCodexDesktopVersion = defineModel<string>('minCodexDesktopVersion', { required: true })
 const minCodexCliVersion = defineModel<string>('minCodexCliVersion', { required: true })
+const requireCodexClient = defineModel<boolean>('requireCodexClient', { required: true })
 </script>
 
 <template>
@@ -78,6 +79,27 @@ const minCodexCliVersion = defineModel<string>('minCodexCliVersion', { required:
           </template>
         </ZInput>
       </ZFormItem>
+    </div>
+
+    <div class="mt-4.5 flex min-w-0 items-center justify-between gap-4 border-t border-(--el-border-color-lighter) pt-4.5">
+      <div class="min-w-0 space-y-1">
+        <div class="text-sm font-medium text-(--el-text-color-primary)">
+          {{ t('settings.clientVersion.requireCodexClient') }}
+        </div>
+        <p class="text-xs text-(--el-text-color-secondary)">
+          {{ t('settings.clientVersion.requireCodexClientHelp') }}
+        </p>
+      </div>
+      <ZSwitch
+        v-model="requireCodexClient"
+        class="shrink-0"
+        :aria-label="t('settings.clientVersion.requireCodexClient')"
+        :active-text="t('common.values.on')"
+        :inactive-text="t('common.values.off')"
+        inline-prompt
+        :width="56"
+        :disabled="loading"
+      />
     </div>
   </ZCard>
   <ClientVersionGuideModal v-model="showGuide" />

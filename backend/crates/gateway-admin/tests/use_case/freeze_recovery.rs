@@ -63,6 +63,7 @@ fn runtime_settings(enabled: bool, probe_enabled: bool) -> RuntimeSettings {
             quota_reset_window_weights: gateway_core::account::QuotaResetConfig::default(),
             min_codex_desktop_version: None,
             min_codex_cli_version: None,
+            require_codex_client: false,
             usage_retention_days: 31,
             ops_event_retention_days: 30,
             audit_retention_days: 90,

@@ -103,6 +103,8 @@ pub struct RuntimeSettingsValues {
     pub quota_reset_window_weights: gateway_core::account::QuotaResetConfig,
     pub min_codex_desktop_version: Option<String>,
     pub min_codex_cli_version: Option<String>,
+    #[serde(default)]
+    pub require_codex_client: bool,
     pub usage_retention_days: u32,
     pub ops_event_retention_days: u32,
     pub audit_retention_days: u32,

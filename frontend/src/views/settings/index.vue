@@ -330,6 +330,7 @@ watch(() => !loading.value && route.hash === '#reset-credits', async (ready) => 
                 <ClientVersionSettings
                   v-model:min-codex-desktop-version="form.minCodexDesktopVersion"
                   v-model:min-codex-cli-version="form.minCodexCliVersion"
+                  v-model:require-codex-client="form.requireCodexClient"
                   :loading="loading"
                 />
                 <div class="col-span-full min-w-0">

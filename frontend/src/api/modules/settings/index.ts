@@ -120,6 +120,7 @@ export interface RuntimeSettings {
   rotationStrategy: RotationStrategy
   minCodexDesktopVersion: string | null
   minCodexCliVersion: string | null
+  requireCodexClient: boolean
   usageRetentionDays: number
   opsEventRetentionDays: number
   auditRetentionDays: number
