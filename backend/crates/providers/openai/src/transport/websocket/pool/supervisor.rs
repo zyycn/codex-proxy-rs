@@ -167,7 +167,7 @@ impl CodexWebSocketPool {
                     Some((key.clone(), None))
                 }
                 WebSocketPoolSlot::Connecting(connecting)
-                    if now.duration_since(connecting.started_at) >= connecting.max_age =>
+                    if now.duration_since(connecting.progress.started_at) >= connecting.max_age =>
                 {
                     Some((key.clone(), None))
                 }

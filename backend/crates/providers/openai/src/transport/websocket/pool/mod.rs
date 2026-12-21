@@ -69,7 +69,7 @@ pub struct CodexWebSocketPoolConfig {
     pub max_age: Duration,
     /// 所有账号合计允许并发执行的 opening 数
     pub max_connecting: usize,
-    /// 允许回退 HTTP 的请求在前台等待 WebSocket 建连的时长
+    /// 允许回退 HTTP 的请求等待建连取得下一次网络进展的时长
     pub fast_path_budget: Duration,
     /// 后台维护间隔；`None` 表示不启动后台任务
     pub maintenance_interval: Option<Duration>,
@@ -204,7 +204,7 @@ impl CodexWebSocketPool {
                     Some(WebSocketPoolSlot::Connecting(connecting)) => {
                         return WebSocketPoolAcquire::Wait(WebSocketPoolConnectWaiter {
                             receiver: connecting.outcome.subscribe(),
-                            started_at: connecting.started_at,
+                            progress: connecting.progress.clone(),
                         });
                     }
                     Some(WebSocketPoolSlot::Idle { .. }) => {
@@ -315,7 +315,7 @@ impl CodexWebSocketPool {
                                 key,
                                 WebSocketPoolSlot::Connecting(WebSocketPoolConnecting {
                                     id: lease.id,
-                                    started_at: lease.started_at,
+                                    progress: lease.progress.clone(),
                                     max_age: self.config.max_age,
                                     outcome: lease.outcome.clone(),
                                     cancellation: lease.cancellation.clone(),
