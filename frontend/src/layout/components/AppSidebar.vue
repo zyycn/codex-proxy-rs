@@ -2,7 +2,7 @@
 import type { Component } from 'vue'
 import type { RouteLocationRaw } from 'vue-router'
 import type { PluginManagementView } from '@/api'
-import { ZAside, ZIconButton, ZMenu, ZMenuItem, ZMotionIcon, ZScrollbar, ZSubMenu } from '@codex-proxy/ui'
+import { ZAside, ZIconButton, ZMenu, ZMenuItem, ZMotionIcon, ZPopover, ZScrollbar, ZSubMenu } from '@codex-proxy/ui'
 import {
   ArrowUpCircle,
   Blocks,
@@ -67,6 +67,9 @@ const pluginViewNameCounts = computed(() => pluginPageViews.value.reduce((counts
   counts.set(title, (counts.get(title) ?? 0) + 1)
   return counts
 }, new Map<string, number>()))
+
+const menuShowTimeout = 800
+const menuHideTimeout = 200
 
 interface NavigationItem {
   index: string
@@ -134,6 +137,13 @@ const navItems = computed<NavigationItem[]>(() => [
     icon: Settings,
   },
 ])
+const menuItems = computed(() => navItems.value.map(item => ({
+  ...item,
+  shortcut: isCollapsed.value && item.children?.length === 1
+    ? item.children[0]
+    : undefined,
+})))
+
 const activeIndex = computed(() => {
   if (route.path.startsWith('/plugins')) {
     if (route.name === 'plugins')
@@ -272,24 +282,48 @@ onMounted(() => {
         class="w-full"
         :default-active="activeIndex"
         :collapse="isCollapsed"
-        :show-timeout="800"
-        :hide-timeout="200"
+        :show-timeout="menuShowTimeout"
+        :hide-timeout="menuHideTimeout"
         :aria-label="t('navigation.mainLabel')"
         @select="handleSelect"
       >
-        <template v-for="item in navItems" :key="item.index">
-          <ZSubMenu v-if="item.children" :index="item.index" :show-timeout="300" :hide-timeout="300">
-            <template #title>
-              <component :is="item.icon" aria-hidden="true" />
-              <span>{{ item.label }}</span>
-            </template>
-            <ZMenuItem v-for="child in item.children" :key="child.index" :index="child.index">
-              <component :is="child.icon" aria-hidden="true" />
-              <template #title>
-                {{ child.label }}
+        <template v-for="item in menuItems" :key="item.index">
+          <div v-if="item.children" class="relative">
+            <!-- 保留子菜单的标题和高度过渡，收起时由唯一入口接收鼠标和键盘操作。 -->
+            <ZPopover
+              v-if="item.shortcut"
+              class="absolute inset-0 w-full"
+              trigger="hover" role="tooltip" placement="right" :enterable="false"
+              :show-after="menuShowTimeout" :hide-after="menuHideTimeout"
+            >
+              <template #reference="{ close }">
+                <button
+                  type="button"
+                  class="w-full cursor-pointer rounded-z transition-colors duration-z-fast ease-z-standard outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-z-control-outline"
+                  :class="{ 'hover:bg-z-menu-item-hover-bg': activeIndex !== item.shortcut.index }"
+                  :aria-current="activeIndex === item.shortcut.index ? 'page' : undefined"
+                  :aria-label="item.shortcut.label"
+                  @click="close(); handleSelect(item.shortcut.index)"
+                />
               </template>
-            </ZMenuItem>
-          </ZSubMenu>
+              <span class="block px-3 py-2 text-z-sm whitespace-nowrap">{{ item.shortcut.label }}</span>
+            </ZPopover>
+            <ZSubMenu
+              :index="item.index" class="relative" :inert="!!item.shortcut"
+              :show-timeout="300" :hide-timeout="300"
+            >
+              <template #title>
+                <component :is="item.icon" aria-hidden="true" />
+                <span>{{ item.label }}</span>
+              </template>
+              <ZMenuItem v-for="child in item.children" :key="child.index" :index="child.index">
+                <component :is="child.icon" aria-hidden="true" />
+                <template #title>
+                  {{ child.label }}
+                </template>
+              </ZMenuItem>
+            </ZSubMenu>
+          </div>
           <ZMenuItem v-else :index="item.index">
             <component :is="item.icon" aria-hidden="true" />
             <template #title>
