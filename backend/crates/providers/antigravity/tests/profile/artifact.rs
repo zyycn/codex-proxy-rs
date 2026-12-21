@@ -129,6 +129,34 @@ fn cli_binary_requires_target_architecture_and_exact_embedded_version() {
 }
 
 #[test]
+fn cli_version_may_follow_packed_data_but_must_match_the_whole_number() {
+    let target = ReleaseTarget {
+        client: ClientKind::Cli,
+        platform: Platform::Macos,
+        arch: Architecture::Arm64,
+    };
+    let mut binary = executable(target, "1.5.32");
+    for marker in [
+        "11.6.1\n\0",
+        "0.1.6.1\n\0",
+        "1.6.10\n\0",
+        "1.6.1\0",
+        "1.6.1\nX",
+    ] {
+        binary.extend_from_slice(marker.as_bytes());
+    }
+    assert!(artifact::verify_binary(binary.as_slice(), target, Some("1.6.1")).is_err());
+
+    // 让版本号跨过 1024 字节文件头之后的第二个读取边界
+    binary.resize(1024 + 2 * 65536 - 7, 0);
+    binary.extend_from_slice(b"false1.6.1\n\0");
+    assert_eq!(
+        artifact::verify_binary(binary.as_slice(), target, Some("1.6.1")).unwrap(),
+        1_234_567_890
+    );
+}
+
+#[test]
 fn binary_changelist_requires_one_valid_source_root_and_survives_chunk_boundaries() {
     let target = crate::profile::Selection::default().target();
     let mut binary = executable(target, "9.8.7");

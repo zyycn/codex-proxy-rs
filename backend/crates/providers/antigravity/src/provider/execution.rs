@@ -119,7 +119,9 @@ impl AntigravityProvider {
                     let (operation, translator) = super::chat::prepare(operation, &terminal_context, session, replay)?;
                     (operation, translator, None)
                 };
-                let headers = crate::transport::request_headers(&operation, headers, selected.account_switch, profile.passthrough);
+                let headers = crate::transport::request_headers(
+                    &operation, headers, selected.account_switch, profile.passthrough, native_api,
+                );
                 let resource = match &selected.material {
                     crate::credential::Authentication::OAuth(_) => {
                         Resource::CloudCode(feedback.clients.client(&feedback.origin, &selected.account, &profile, &headers)?)

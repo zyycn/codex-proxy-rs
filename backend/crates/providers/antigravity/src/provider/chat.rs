@@ -61,7 +61,9 @@ pub(super) fn prepare(
     if let Some(session) = affinity {
         body.insert(
             "sessionId".to_owned(),
-            Value::String(super::affinity::upstream_session_id(session)),
+            Value::String(crate::transport::upstream_session_id(
+                session.expose_to_store(),
+            )),
         );
     }
     let translator = Translator {

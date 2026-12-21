@@ -204,8 +204,8 @@ pub(crate) fn verify_binary(
         .read_exact(&mut header)
         .map_err(|e| invalid().with_source(e))?;
     architecture(&header, target)?;
-    // 官方 CLI 把版本文件嵌入 Go 制品，保留其换行与终止字节避免匹配依赖版本
-    let marker = version.map(|version| format!("\0{version}\n\0").into_bytes());
+    // Go 制品中版本文件可能紧跟其他字符串，保留结尾并检查左侧数字边界，避免匹配更长版本的尾部
+    let marker = version.map(|version| format!("{version}\n\0").into_bytes());
     // Go 制品的源码根目录携带实际 CL；发布目录编号、依赖版本不能代替这个值
     const PREFIX: &[u8] = b"googlefile:/google_src/files/";
     const SUFFIX: &[u8] = b"/depot/";
@@ -219,11 +219,10 @@ pub(crate) fn verify_binary(
     let mut found = marker.is_none();
     let mut changelist = None;
     loop {
-        if marker
-            .as_ref()
-            .is_some_and(|marker| tail.windows(marker.len()).any(|v| v == marker))
-        {
-            found = true;
+        if !found && let Some(marker) = marker.as_deref() {
+            found = tail
+                .windows(marker.len() + 1)
+                .any(|window| &window[1..] == marker && !matches!(window[0], b'0'..=b'9' | b'.'));
         }
         for (offset, candidate) in tail.windows(PREFIX.len()).enumerate() {
             if candidate != PREFIX {

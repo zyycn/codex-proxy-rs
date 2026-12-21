@@ -14,11 +14,19 @@ pub(super) enum Edit {
 
 pub(super) fn edit_object(
     body: &RawValue,
-    mut edit: impl FnMut(&str, &RawValue) -> Result<Edit, serde_json::Error>,
+    edit: impl FnMut(&str, &RawValue) -> Result<Edit, serde_json::Error>,
     append: Option<(&str, &RawValue)>,
 ) -> Result<Box<RawValue>, serde_json::Error> {
+    edit_fields(body, serde_json::from_str(body.get())?, edit, append)
+}
+
+pub(super) fn edit_fields<'a>(
+    body: &RawValue,
+    Fields(fields): Fields<'_>,
+    mut edit: impl FnMut(&str, &RawValue) -> Result<Edit, serde_json::Error>,
+    append: impl IntoIterator<Item = (&'a str, &'a RawValue)>,
+) -> Result<Box<RawValue>, serde_json::Error> {
     let json = body.get();
-    let Fields(fields) = serde_json::from_str(json)?;
     let mut output = String::with_capacity(json.len());
     output.push('{');
     let mut cursor = 1;
@@ -46,10 +54,11 @@ pub(super) fn edit_object(
         output.push_str(replacement.as_deref().unwrap_or(value).get());
         retained = true;
     }
-    if let Some((name, value)) = append {
+    for (name, value) in append {
         if retained {
             output.push(',');
         }
+        retained = true;
         output.push_str(&serde_json::to_string(name)?);
         output.push(':');
         output.push_str(value.get());

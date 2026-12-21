@@ -78,8 +78,8 @@ impl ProviderAdmin for AntigravityAdmin {
             ..Default::default()
         }
     }
-    fn plan_type_display(&self, _plan: &str) -> Option<String> {
-        None
+    fn plan_type_display(&self, plan: &str) -> Option<String> {
+        crate::credential::quota::team_plan_display(plan).map(str::to_owned)
     }
     fn supported_pricing_bands(&self) -> &'static [&'static str] {
         crate::billing::SUPPORTED_PRICING_BANDS

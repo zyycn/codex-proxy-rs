@@ -39,6 +39,7 @@ async fn oauth_refresh_and_native_generate_preserve_grant_profile_and_wire_paylo
             .and(header("accept-encoding", "gzip"))
     };
     post("/v1internal:loadCodeAssist")
+        .and(wiremock::matchers::body_json(json!({"metadata":{}})))
         .respond_with(
             compressed_response(
                 200,

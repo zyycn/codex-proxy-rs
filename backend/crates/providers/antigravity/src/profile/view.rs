@@ -20,7 +20,7 @@ pub(crate) fn options() -> OpaqueProviderData {
         "presets": presets,
         "passthroughConfiguration": {"mode":"passthrough"},
         "defaultSystemPrompt": super::selection::DEFAULT_SYSTEM_PROMPT,
-        "systemPromptSource": "Antigravity CLI 1.5.23"
+        "systemPromptSource": "Antigravity CLI 1.6.1"
     }))
 }
 pub(crate) fn dashboard(selection: &Selection, releases: &ReleaseService) -> DashboardWireProfile {

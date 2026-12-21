@@ -12,7 +12,7 @@ use std::{collections::BTreeMap, time::Duration};
 use url::Url;
 
 use super::failure::{network, sent, successful, unsent};
-use crate::profile::ClientProfile;
+use crate::profile::{ClientKind, ClientProfile};
 use gateway_core::engine::middleware::MiddlewareHeader;
 // Desktop 独立搜索使用固定任务指令，常规生成与计数使用账号画像
 static SEARCH_INSTRUCTION: std::sync::LazyLock<&RawValue> = std::sync::LazyLock::new(|| {
@@ -123,6 +123,7 @@ impl From<bool> for GenerateMode {
 
 pub(crate) struct CloudCodeClient {
     client: Client,
+    pub(super) client_kind: ClientKind,
     origin: Url,
     system_instruction: Box<RawValue>,
     use_quota_credits: bool,
@@ -169,6 +170,7 @@ impl CloudCodeClient {
     ) -> Result<Self, ProviderError> {
         Ok(Self {
             client,
+            client_kind: profile.client,
             origin: origin.clone(),
             use_quota_credits,
             system_instruction: RawValue::from_string(
@@ -236,6 +238,8 @@ impl CloudCodeClient {
         #[derive(Serialize)]
         struct Envelope<'a> {
             project: &'a str,
+            #[serde(rename = "requestId", skip_serializing_if = "Option::is_none")]
+            request_id: Option<String>,
             model: &'a str,
             #[serde(rename = "userAgent")]
             user_agent: &'static str,
@@ -250,14 +254,14 @@ impl CloudCodeClient {
             GenerateMode::Chat { .. } => None,
             GenerateMode::Json | GenerateMode::Stream => Some(self.system_instruction.as_ref()),
         };
-        let request = super::request::request_body(body, instruction, false, Some(model))?;
+        let prepared = super::request::request_body(body, instruction, Some((mode, model)))?;
         let request = if matches!(mode, GenerateMode::Json | GenerateMode::Stream)
             && model.starts_with("claude-")
         {
-            super::tool_ids::repair(request)
+            super::tool_ids::repair(prepared.body)
                 .map_err(|error| unsent(Kind::InvalidRequest).with_source(error))?
         } else {
-            request
+            prepared.body
         };
         let (request_builder, media) = if matches!(
             mode,
@@ -278,6 +282,7 @@ impl CloudCodeClient {
         send(
             request_builder.json(&Envelope {
                 project,
+                request_id: prepared.request_id,
                 model,
                 user_agent: "antigravity",
                 request_type: if mode == GenerateMode::WebSearch {
@@ -305,7 +310,7 @@ impl CloudCodeClient {
     ) -> Result<Response, ProviderError> {
         // Desktop 的计数封套只接受 Vertex CountTokensRequest，没有项目和生成控制字段
         let request =
-            super::request::request_body(body, Some(&self.system_instruction), true, None)?;
+            super::request::request_body(body, Some(&self.system_instruction), None)?.body;
         #[derive(Serialize)]
         struct Envelope<'a> {
             request: &'a RawValue,
