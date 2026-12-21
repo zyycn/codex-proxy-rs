@@ -66,7 +66,7 @@ const cutoffOptions = computed(() => [
           />
           <ZInputNumber
             v-model="draft.limitPercent" :aria-label="t('accounts.schedule.threshold')" :disabled="!draft.earlyFinish"
-            unit="%" :min="1" :max="100" :step="1" :precision="0" size="small" class="w-24"
+            unit="%" :min="1" :max="100" :step="1" :precision="0" size="small" align="right" class="w-24"
           />
         </div>
       </div>

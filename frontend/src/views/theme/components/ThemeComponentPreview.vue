@@ -355,6 +355,7 @@ function statusClass(status: PreviewTableRow['status']) {
                 <ZInputNumber
                   v-model="controlHeight"
                   size="small"
+                  align="right"
                   :aria-label="t('appearance.preview.components.componentExampleControlHeight')"
                   :min="28"
                   :max="52"

@@ -53,7 +53,12 @@ function update(key: keyof OpenAiWebSocketPoolSettings, value: number | null) {
             </p>
           </HelpPopover>
         </template>
-        <ZInputNumber :model-value="settings[field.key]" :value-on-clear="null" :controls="false" step-strictly :aria-label="field.key === 'maxConnecting' ? field.label : t('settings.units.withUnit', { label: field.label, unit: t('settings.units.milliseconds') })" v-bind="settingsLimits.openaiWebsocketPool[field.key]" :disabled="disabled" @update:model-value="update(field.key, $event)">
+        <ZInputNumber
+          :model-value="settings[field.key]" :value-on-clear="null" :controls="false" step-strictly
+          align="left" class="w-full"
+          :aria-label="field.key === 'maxConnecting' ? field.label : t('settings.units.withUnit', { label: field.label, unit: t('settings.units.milliseconds') })"
+          v-bind="settingsLimits.openaiWebsocketPool[field.key]" :disabled="disabled" @update:model-value="update(field.key, $event)"
+        >
           <template v-if="field.key !== 'maxConnecting'" #suffix>
             {{ t('settings.units.milliseconds') }}
           </template>
