@@ -81,12 +81,12 @@ const requireCodexClient = defineModel<boolean>('requireCodexClient', { required
       </ZFormItem>
     </div>
 
-    <div class="mt-4.5 flex min-w-0 items-center justify-between gap-4 border-t border-(--el-border-color-lighter) pt-4.5">
+    <div class="mt-4.5 flex min-w-0 items-center justify-between gap-4 border-t border-z-split pt-4.5">
       <div class="min-w-0 space-y-1">
-        <div class="text-sm font-medium text-(--el-text-color-primary)">
+        <div class="text-sm font-medium text-z-text">
           {{ t('settings.clientVersion.requireCodexClient') }}
         </div>
-        <p class="text-xs text-(--el-text-color-secondary)">
+        <p class="text-xs text-z-text-secondary">
           {{ t('settings.clientVersion.requireCodexClientHelp') }}
         </p>
       </div>
