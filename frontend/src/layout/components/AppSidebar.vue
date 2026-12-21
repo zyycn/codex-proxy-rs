@@ -266,16 +266,19 @@ onMounted(() => {
       </div>
     </div>
     <ZScrollbar class="my-6 min-h-0 w-full flex-1">
+      <!-- 延迟显示名称，避免扫过图标时弹出提示。可操作的子菜单单独设置延迟。 -->
       <ZMenu
         ref="sidebar"
         class="w-full"
         :default-active="activeIndex"
         :collapse="isCollapsed"
+        :show-timeout="800"
+        :hide-timeout="200"
         :aria-label="t('navigation.mainLabel')"
         @select="handleSelect"
       >
         <template v-for="item in navItems" :key="item.index">
-          <ZSubMenu v-if="item.children" :index="item.index">
+          <ZSubMenu v-if="item.children" :index="item.index" :show-timeout="300" :hide-timeout="300">
             <template #title>
               <component :is="item.icon" aria-hidden="true" />
               <span>{{ item.label }}</span>
