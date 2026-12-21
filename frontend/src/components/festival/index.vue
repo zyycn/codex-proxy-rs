@@ -61,6 +61,11 @@ const motion = usePreferredReducedMotion()
   --spark: #ffba55;
 }
 
+[data-theme='light'] .ambient[data-festival='spring'] {
+  --spark: #ec9200;
+  opacity: 0.84;
+}
+
 .ambient[data-festival='spring'] i {
   top: -10px;
   border-radius: 50%;
