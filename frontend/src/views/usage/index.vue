@@ -83,6 +83,13 @@ const {
   errorOrigin,
 })
 
+// 表格加载时保留上一页的行，列布局也随查询结果一起切换，避免表格先收起再撑开。
+const tableColumns = computed<typeof columns.value>((previous) => {
+  if (loading.value && previous)
+    return previous
+  return columns.value
+})
+
 const detailModal = useTemplateRef('detailModal')
 
 watch(timeRange, () => {
@@ -176,8 +183,9 @@ watch(timeRange, () => {
 
           <div ref="tableArea" class="flex min-h-0 min-w-0 flex-col">
             <UsageRecordsTable
+              :key="tableColumns.layoutKey"
               class="min-h-0 flex-1"
-              :columns="columns.visibleColumns.value"
+              :columns="tableColumns.visibleColumns.value"
               :rows="records"
               :loading="loading"
               :empty-text="t('usage.page.noRequestsMatchTheseFilters')"

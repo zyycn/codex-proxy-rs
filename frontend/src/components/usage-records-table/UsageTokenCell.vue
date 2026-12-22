@@ -49,16 +49,16 @@ const tokenItems = computed(() => [
   <div class="@container/token flex items-center justify-end">
     <div class="flex flex-col items-end gap-1.5 pe-1.5 font-mono text-z-sm leading-tight font-bold tabular-nums text-z-text @max-[152px]/token:pe-0.5">
       <div class="flex items-center gap-2 @max-[152px]/token:gap-1">
-        <span class="inline-flex items-center gap-1 @max-[152px]/token:gap-0.5">
-          <ArrowDown class="size-3 text-z-green-text" />
+        <span class="inline-flex items-center gap-1 text-z-success-text @max-[152px]/token:gap-0.5">
+          <ArrowDown class="size-3" />
           {{ tokenDetails.freshInputTokensDisplay }}
         </span>
-        <span class="inline-flex items-center gap-1 @max-[152px]/token:gap-0.5">
-          <ArrowUp class="size-3 text-z-purple-text" />
+        <span class="inline-flex items-center gap-1 text-z-info-text @max-[152px]/token:gap-0.5">
+          <ArrowUp class="size-3" />
           {{ tokenDetails.outputTokensDisplay }}
         </span>
       </div>
-      <div class="flex items-center gap-1 text-z-blue-text">
+      <div class="flex items-center gap-1" :class="tokenDetails.cacheHitRate ? 'text-z-orange-text' : 'text-z-text-tertiary'">
         <UsageCacheIcon :rate="tokenDetails.cacheHitRate" />
         <span :class="{ 'text-z-text-secondary': tokenDetails.cachedInputTokens == null }">
           {{ tokenDetails.cachedInputTokens == null ? '—' : tokenDetails.cachedInputTokensDisplay }}

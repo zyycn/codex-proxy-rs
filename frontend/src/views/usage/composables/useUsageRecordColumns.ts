@@ -53,6 +53,6 @@ export function useUsageRecordColumns(status: Ref<UsageRecordStatus>, tableWidth
     ] satisfies TableColumn<UsageListRecord>[]
   }, 'usage-error-records')
   return computed(() => status.value === 'error'
-    ? errors
-    : usage)
+    ? { layoutKey: 'error', ...errors }
+    : { layoutKey: 'usage', ...usage })
 }
