@@ -218,7 +218,7 @@ watch(search, () => {
       @closed="clearCredentials"
     />
     <ZConfirmDialog v-model="showDisable" :title="t('proxies.actions.disableProxy')" :confirm-text="t('proxies.actions.disableProxy')" :loading="disabling" @confirm="confirmDisable">
-      <p class="m-0">
+      <p class="m-0 wrap-anywhere">
         {{ t('proxies.page.disable', { name: pendingDisable?.name }) }}
       </p>
       <p class="mt-3 mb-0 text-z-text-secondary">
@@ -226,7 +226,7 @@ watch(search, () => {
       </p>
     </ZConfirmDialog>
     <ZConfirmDialog v-model="showDelete" :title="t('proxies.actions.deleteProxy')" :confirm-text="t('proxies.actions.deleteProxy')" destructive :loading="deleting" @confirm="confirmDelete">
-      <p class="m-0">
+      <p class="m-0 wrap-anywhere">
         {{ pendingDelete.length === 1 ? t('proxies.page.delete', { name: pendingDelete[0]?.name }) : t('proxies.page.deleteSelected', { count: pendingDelete.length }) }}
       </p>
       <p class="mt-3 mb-0 text-z-text-secondary">

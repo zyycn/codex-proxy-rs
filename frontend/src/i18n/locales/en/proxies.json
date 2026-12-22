@@ -38,7 +38,7 @@
       "disabled": "Proxy disabled, linked accounts now use the deployment default",
       "deleted": "Proxy deleted",
       "deleteSummary": "Deleted {removed} of {total} proxies",
-      "refreshFailed": "Could not reload the list. Refresh to check the result."
+      "refreshFailed": "List update failed — refresh to check the result"
     },
     "batchCreate": {
       "proxyList": "Proxy list",
@@ -157,7 +157,7 @@
       "disableDescription": "New requests from linked accounts will use the deployment default, proxy settings and bindings are kept and resume when reenabled",
       "delete": "Delete “{name}”?",
       "deleteSelected": "Delete the selected proxies ({count})?",
-      "deleteDescription": "Linked accounts ({count}) will be unlinked. New requests will use the deployment default."
+      "deleteDescription": "Linked accounts ({count}) will lose this binding and use the deployment default for new requests"
     },
     "assignment": {
       "title": "Assign accounts",
