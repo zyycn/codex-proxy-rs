@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import type { EChartsOption } from 'echarts'
 import type { EChartsType } from 'echarts/core'
-import { useRafFn, useResizeObserver } from '@vueuse/core'
+import { useElementVisibility, useResizeObserver } from '@vueuse/core'
 import { init } from 'echarts/core'
-import { computed, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, onBeforeUnmount, useTemplateRef, watch } from 'vue'
 
 import '@/plugins/echarts'
 
@@ -19,103 +19,49 @@ const props = withDefaults(
 
 const emit = defineEmits<{ ready: [chart: EChartsType] }>()
 const chartElement = useTemplateRef<HTMLElement>('chart')
-const chart = shallowRef<EChartsType>()
-let pendingInitElement: HTMLElement | undefined
+const visible = useElementVisibility(chartElement, { initialValue: true })
+let instance: EChartsType | undefined
 
 const style = computed(() => ({
   height: `${props.height}px`,
 }))
 
-function elementHasSize(element: HTMLElement) {
-  return element.clientWidth > 0 && element.clientHeight > 0
-}
-
-function ensureChart(element: HTMLElement) {
-  if (chart.value || !elementHasSize(element))
-    return
-  chart.value = init(element, undefined, { renderer: 'canvas' })
-  applyOption(props.option)
-  emit('ready', chart.value)
-}
-
-const { pause: pausePendingInit, resume: resumePendingInit } = useRafFn(
-  () => {
-    const element = pendingInitElement
-    pendingInitElement = undefined
-    if (element) {
-      ensureChart(element)
-    }
-  },
-  { immediate: false, once: true },
-)
-
-function cancelPendingInit() {
-  pendingInitElement = undefined
-  pausePendingInit()
-}
-
-function scheduleInit(element: HTMLElement) {
-  pendingInitElement = element
-  resumePendingInit()
-}
-
-function resize() {
-  chart.value?.resize()
-}
-
 function applyOption(option: EChartsOption) {
-  if (!chart.value)
-    return
   // 保留同 ID 系列的图形状态，同时清理切换指标后失效的系列和坐标轴
-  chart.value.setOption(option, {
+  instance?.setOption(option, {
     replaceMerge: ['series', 'xAxis', 'yAxis'],
   })
 }
 
-function dispose() {
-  cancelPendingInit()
-  chart.value?.dispose()
-  chart.value = undefined
-}
+watch(() => props.option, applyOption, { flush: 'post' })
 
-watch(
-  () => props.option,
-  (option) => {
-    if (chart.value) {
-      applyOption(option)
-      return
-    }
-    if (chartElement.value) {
-      scheduleInit(chartElement.value)
-    }
-  },
-  { flush: 'post' },
-)
-
-watch(
-  chartElement,
-  (element) => {
-    dispose()
-    if (!element)
-      return
-    scheduleInit(element)
-  },
-  { immediate: true },
-)
-
-useResizeObserver(chartElement, () => {
+// 只跟踪可见图表。重新进入视口时 ResizeObserver 会报告当前尺寸。
+useResizeObserver(() => visible.value ? chartElement.value : null, ([entry]) => {
   const element = chartElement.value
-  if (!element)
+  if (!element || !entry || entry.target !== element)
     return
 
-  if (chart.value) {
-    resize()
+  const width = Math.round(entry.contentRect.width)
+  const height = Math.round(entry.contentRect.height)
+  if (!width || !height)
+    return
+
+  if (!instance) {
+    instance = init(element, undefined, { renderer: 'canvas', width, height })
+    applyOption(props.option)
+    emit('ready', instance)
     return
   }
-  ensureChart(element)
+
+  if (instance.getWidth() === width && instance.getHeight() === height)
+    return
+
+  instance.resize({ width, height })
+  // resize 先调整画布，坐标轴默认到下一帧才绘制，缩小时会短暂裁掉末端刻度。
+  instance.getZr().flush()
 })
 
-onBeforeUnmount(dispose)
+onBeforeUnmount(() => instance?.dispose())
 </script>
 
 <template>
