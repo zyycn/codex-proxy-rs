@@ -311,6 +311,7 @@
       "processInterrupted": "网关未记录到请求结束",
       "requestTrackingLost": "网关已失去对这次请求的跟踪，最终结果未知",
       "requestLimited": "请求受限",
+      "cyberPolicy": "上游提示潜在网络安全风险",
       "upstreamCapacityUnavailable": "上游模型容量不足",
       "upstreamConnectionClosed": "上游连接已关闭",
       "queueTimeout": "请求排队超时",

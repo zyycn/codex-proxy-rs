@@ -79,7 +79,21 @@ export function usageErrorMessage(
     : t('usage.error.noDetails')
 }
 
-export function usageErrorSummary(record: UsageListRecord): string {
+export function usageErrorSummary(record: UsageListRecord) {
+  if (record.errorOrigin === 'upstream' && record.errorCode?.trim().toLowerCase() === 'cyber_policy') {
+    return {
+      code: record.errorCode,
+      text: t('usage.error.cyberPolicy'),
+    }
+  }
+
+  return {
+    code: record.errorKind || record.errorCode,
+    text: usageErrorText(record),
+  }
+}
+
+function usageErrorText(record: UsageListRecord): string {
   const reason = usageErrorReason(record.errorKind) || usageErrorReason(record.errorCode)
   if (reason)
     return reason

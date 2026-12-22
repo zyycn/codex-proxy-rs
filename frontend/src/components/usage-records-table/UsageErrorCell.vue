@@ -18,7 +18,6 @@ const originIcons = {
 }
 
 const { t } = useI18n({ useScope: 'global' })
-const errorType = computed(() => props.record.errorKind || props.record.errorCode)
 const origin = computed(() => usageErrorOrigin(props.record))
 const outcome = computed(() => usageErrorTitle(props.record))
 const summary = computed(() => usageErrorSummary(props.record))
@@ -58,11 +57,11 @@ const message = computed(() => usageErrorMessage(props.record, props.record.erro
           :aria-describedby="open ? id : undefined"
           translate="no"
         >
-          <template v-if="errorType && errorType !== summary">
-            <code class="font-mono text-z-xs text-z-text-secondary">{{ errorType }}</code>
+          <template v-if="summary.code && summary.code !== summary.text">
+            <code class="font-mono text-z-xs text-z-text-secondary">{{ summary.code }}</code>
             <span class="mx-1 text-z-text-secondary" aria-hidden="true">·</span>
           </template>
-          <span>{{ summary }}</span>
+          <span>{{ summary.text }}</span>
         </button>
       </template>
       <ZScrollbar class="w-max max-w-[min(26rem,calc(100vw-2rem))]" max-height="min(18rem, 60dvh)">

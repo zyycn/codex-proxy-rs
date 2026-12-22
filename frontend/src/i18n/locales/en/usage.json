@@ -311,6 +311,7 @@
       "processInterrupted": "The gateway did not record how the request ended",
       "requestTrackingLost": "The gateway lost track of the request before its outcome was recorded",
       "requestLimited": "Request limited",
+      "cyberPolicy": "Upstream flagged a possible cyber risk",
       "upstreamCapacityUnavailable": "Upstream model is at capacity",
       "upstreamConnectionClosed": "Upstream connection closed",
       "queueTimeout": "Request queue wait timed out",

@@ -311,6 +311,7 @@
       "processInterrupted": "閘道未記錄到請求結束",
       "requestTrackingLost": "閘道已失去對這次請求的追蹤，最終結果未知",
       "requestLimited": "請求受限",
+      "cyberPolicy": "上游提示潛在資安風險",
       "upstreamCapacityUnavailable": "上游模型容量不足",
       "upstreamConnectionClosed": "上游連線已關閉",
       "queueTimeout": "請求排隊超時",
