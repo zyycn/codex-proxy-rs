@@ -1118,6 +1118,16 @@ impl ProviderAccount {
     }
 
     #[must_use]
+    pub fn can_retain_session(&self, provider: &ProviderKind) -> bool {
+        self.provider() == provider
+            && self.enabled()
+            && !matches!(
+                self.credential_state(),
+                CredentialState::Expired | CredentialState::Banned | CredentialState::Invalid
+            )
+    }
+
+    #[must_use]
     pub const fn credential_state(&self) -> CredentialState {
         self.credential_state
     }

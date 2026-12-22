@@ -303,7 +303,7 @@ impl GrokCredentialAdmin {
 /// Provider 层只验证 xAI wire，并通过 Core port 持久化；这里没有 SQL 或加密
 #[derive(Clone)]
 pub struct GrokCredentialRepository {
-    store: Arc<dyn ProviderAccountStore>,
+    pub(super) store: Arc<dyn ProviderAccountStore>,
 }
 
 impl std::fmt::Debug for GrokCredentialRepository {

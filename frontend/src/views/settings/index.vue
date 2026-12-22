@@ -253,6 +253,7 @@ watch(() => !loading.value && route.hash === '#reset-credits', async (ready) => 
             />
             <AccountAffinityCard
               v-model="form.accountAffinity"
+              v-model:migrate-session-on-account-loss="form.migrateSessionOnAccountLoss"
               v-model:ttl-hours="sessionAffinityTtlHoursValue"
               :disabled="disabled"
             />

@@ -9,8 +9,7 @@ use gateway_core::account::{
     AccountAffinity, AccountCandidate, AccountCapacitySnapshot, AccountCooldown,
     AccountCooldownKind, AccountQuotaSignals, AccountRuntimeSignals, AccountSchedulingBlocker,
     AccountSelection, AccountSelectionContext, AccountSelectionPolicy, AccountSelector,
-    AccountStatus, CredentialState, PreferredAccountSelection, ProviderAccount, ProviderAccountId,
-    RotationStrategy,
+    AccountStatus, PreferredAccountSelection, ProviderAccount, ProviderAccountId, RotationStrategy,
 };
 use gateway_core::concurrency::{
     CapacityWait, ConcurrencyQueuePolicy, QueueRejection, WaitPriority,
@@ -24,7 +23,7 @@ use gateway_core::provider_ports::{
     ProviderAccountAdmission, ProviderConcurrencyPool, ProviderCooldownScope,
     ProviderLeaseAcquisition, ProviderLeaseGuard, ProviderLeaseRequest,
     ProviderSchedulingLeaseRequest, ProviderSessionAffinityKey, ProviderSessionBinding,
-    ProviderSessionClaim, ProviderSessionExclusions, ProviderStoreError,
+    ProviderSessionClaim, ProviderSessionExclusions, ProviderStoreError, session_migration_blocked,
 };
 use gateway_core::routing::{ProviderKind, UpstreamModelId};
 use gateway_protocol::request::Daybreak;
@@ -820,10 +819,8 @@ impl CodexCredentialSelector {
         let cache_preference = request
             .session_affinity_observation
             .is_some_and(CodexSessionAffinity::is_cache_preference);
-        let affinity_mode = request
-            .attempt
-            .account_selection_policy()
-            .account_affinity();
+        let policy = request.attempt.account_selection_policy();
+        let affinity_mode = policy.account_affinity();
         if follow_only {
             // 关闭普通账号排队不能放开后代线程换号，沿用队列时间设置并保留有界人数
             queue_policy.max_waiting = if queue_policy.max_waiting == 0 {
@@ -905,9 +902,11 @@ impl CodexCredentialSelector {
                 match self.lookup_session_affinity(key).await {
                     Ok(binding) => binding,
                     Err(error)
-                        if cache_preference && affinity_mode == AccountAffinity::Preferred =>
+                        if cache_preference
+                            && affinity_mode == AccountAffinity::Preferred
+                            && policy.migrate_session_on_account_loss() =>
                     {
-                        // 只有优先模式允许丢失缓存偏好；严格模式不能绕过绑定发送
+                        // 只有优先模式且允许迁移时才能跳过不可读的缓存偏好
                         tracing::warn!(%error, "OpenAI cache preference lookup unavailable");
                         binding_key = None;
                         None
@@ -917,7 +916,6 @@ impl CodexCredentialSelector {
             } else {
                 None
             };
-            constraints.validate_binding(binding.as_ref())?;
             let force_full = std::mem::take(&mut refresh_candidates);
             // 只有固定归属的等待者可缩小重查范围，可分流请求还需发现其他账号释放的容量
             let queued_account = waiting
@@ -962,6 +960,20 @@ impl CodexCredentialSelector {
                     only_account,
                 )
                 .await?;
+            let bound_account = binding.as_ref().map(ProviderSessionBinding::account_id);
+            if session_migration_blocked(
+                policy,
+                &self.provider_kind,
+                bound_account,
+                &accounts,
+                self.repository.store().as_ref(),
+            )
+            .await
+            .map_err(|source| CredentialSelectionError::Store(ErrorSource::new(source)))?
+            {
+                return Err(CredentialSelectionError::SessionMigrationBlocked);
+            }
+            constraints.validate_binding(binding.as_ref())?;
             let image_primary = binding
                 .as_ref()
                 .filter(|_| {
@@ -1122,7 +1134,6 @@ impl CodexCredentialSelector {
                 self.load_candidate_cooldowns(&accounts, &account_ids, &native_accounts, model)
                     .await
             };
-            let policy = request.attempt.account_selection_policy();
             let client_key = request.attempt.client_api_key_ref();
             let use_assignment_cursor = policy.strategy() == RotationStrategy::RoundRobin
                 && pinned_account.is_none()
@@ -1276,7 +1287,6 @@ impl CodexCredentialSelector {
             let cyber_policy_scope = self
                 .prepare_cyber_policy_scope(cyber_policy_session_key)
                 .await;
-            let bound_account = binding.as_ref().map(ProviderSessionBinding::account_id);
             let follow_account = bound_account.filter(|_| follow_only);
             let ownership = AccountScheduleOwnership {
                 bound_account: bound_account.filter(|_| !cache_preference),
@@ -1540,7 +1550,11 @@ impl CodexCredentialSelector {
                     && (primary.account_id() == account.id()
                         || pinned_account.is_some()
                         || !self
-                            .preferred_primary_needs_migration(primary, queue_policy.timeout)
+                            .preferred_primary_needs_migration(
+                                primary,
+                                queue_policy.timeout,
+                                policy,
+                            )
                             .await?)
                 {
                     binding_account = primary.account_id();
@@ -1569,7 +1583,9 @@ impl CodexCredentialSelector {
                     && !self
                         .admit_selected_account(
                             admission,
-                            cache_preference && affinity_mode == AccountAffinity::Preferred,
+                            cache_preference
+                                && affinity_mode == AccountAffinity::Preferred
+                                && policy.migrate_session_on_account_loss(),
                             request.attempt,
                             queue_rejection,
                         )
@@ -1793,6 +1809,7 @@ impl CodexCredentialSelector {
         &self,
         binding: &ProviderSessionBinding,
         recovery_window: Duration,
+        policy: AccountSelectionPolicy,
     ) -> Result<bool, CredentialSelectionError> {
         let Some(account) = self
             .repository
@@ -1800,18 +1817,15 @@ impl CodexCredentialSelector {
             .get_account(binding.account_id())
             .await
             .map_err(|source| CredentialSelectionError::Store(ErrorSource::new(source)))?
+            .filter(|account| account.can_retain_session(&self.provider_kind))
         else {
-            return Ok(true);
+            // 等待租约期间原账号可能刚被禁用，不能按初次选号的状态迁移
+            return if policy.migrate_session_on_account_loss() {
+                Ok(true)
+            } else {
+                Err(CredentialSelectionError::SessionMigrationBlocked)
+            };
         };
-        if !account.enabled()
-            || account.provider() != &self.provider_kind
-            || matches!(
-                account.credential_state(),
-                CredentialState::Expired | CredentialState::Banned | CredentialState::Invalid
-            )
-        {
-            return Ok(true);
-        }
         let now = SystemTime::now();
         // 接近 reset 时保留主账号，并给已到 reset 的额度复核同长度的恢复宽限
         Ok(account.quota().is_exhausted()

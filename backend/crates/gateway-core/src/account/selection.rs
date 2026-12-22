@@ -94,6 +94,7 @@ pub struct AccountSelectionPolicy {
     queue_policy: ConcurrencyQueuePolicy,
     openai_guardian_reserved_concurrency: u32,
     account_affinity: AccountAffinity,
+    migrate_session_on_account_loss: bool,
     switch_account_on_queue_failure: bool,
     max_account_rotations: u32,
     session_affinity_ttl: Duration,
@@ -112,6 +113,7 @@ impl AccountSelectionPolicy {
             max_concurrent_per_account: max_concurrent_per_account.into(),
             openai_guardian_reserved_concurrency: 0,
             account_affinity: AccountAffinity::default(),
+            migrate_session_on_account_loss: true,
             switch_account_on_queue_failure: false,
             max_account_rotations: 3,
             session_affinity_ttl: Duration::from_secs(24 * 3600),
@@ -137,6 +139,17 @@ impl AccountSelectionPolicy {
     pub const fn with_account_affinity(mut self, affinity: AccountAffinity) -> Self {
         self.account_affinity = affinity;
         self
+    }
+
+    #[must_use]
+    pub const fn with_migrate_session_on_account_loss(mut self, enabled: bool) -> Self {
+        self.migrate_session_on_account_loss = enabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn migrate_session_on_account_loss(self) -> bool {
+        self.migrate_session_on_account_loss
     }
 
     #[must_use]

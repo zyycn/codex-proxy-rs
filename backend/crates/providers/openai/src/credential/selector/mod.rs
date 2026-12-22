@@ -135,6 +135,8 @@ pub enum CredentialSelectionError {
     WebSocketUnavailable { quota_exhausted: bool },
     #[error("upstream safety policy temporarily excludes accounts for this session")]
     SessionPolicyRestricted,
+    #[error("the original session account is unavailable and migration is disabled")]
+    SessionMigrationBlocked,
     #[error("all eligible Codex accounts have exhausted their quota")]
     QuotaExhausted,
     #[error("Codex account capacity is unavailable")]

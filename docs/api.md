@@ -2790,7 +2790,7 @@ HTTP 返回 `429`，`error.code` 为 `key_daily_budget_exceeded` 或 `key_weekly
 | 凭据刷新 | `refreshMarginSeconds`、`refreshConcurrency` |
 | [并发与排队](#并发与排队) | `maxConcurrentPerAccount`、`maxWaitingPerKey`、`maxWaitingPerAccount`、`openaiGuardianReservedConcurrency`、`keyQueueTimeoutSeconds`、`accountQueueTimeoutSeconds`、`switchAccountOnQueueFailure` |
 | [同账号重试与等待](#容量拒绝与重试) | `maxSameAccountRetries`、`maxRetryAfterSeconds`、`overloadWaitAction`、`overloadRetryDelaysSeconds` |
-| [亲和与换号](#账号亲和与换号) | `accountAffinity`、`sessionAffinityTtlHours`、`maxAccountRotations` |
+| [亲和与换号](#账号亲和与换号) | `accountAffinity`、`sessionAffinityTtlHours`、`migrateSessionOnAccountLoss`、`maxAccountRotations` |
 | [调度策略](#智能调度) | `rotationStrategy`、`smartScheduling`、`quotaResetWindowWeights` |
 | [请求解压](#请求解压上限) | `responsesMaxDecompressedBodyBytes` |
 | [客户端版本检查](#codex-客户端版本检查) | `minCodexDesktopVersion`、`minCodexCliVersion` |
@@ -3051,9 +3051,9 @@ Guardian 以 `subagent_kind` 或 `client_metadata.x-openai-subagent` 值 `guardi
 
 - `relaxed` 按普通调度选号，成功准入后更新绑定
 - `preferred` 优先主账号，容量不足可临时分流并保留仍可用的主绑定
-- `strict` 优先同一账号，启用账号排队时等待繁忙的绑定账号，关闭排队、绑定失效或允许换号时重新绑定
+- `strict` 优先同一账号，启用账号排队时等待繁忙的绑定账号，关闭排队或绑定账号不可用时，按迁移和换号设置决定是否重新绑定
 
-Antigravity [原生生成](#antigravity-客户端原生生成)可从会话头或正文取得会话标识。Chat 只使用 `X-Http-Session-Id` 或其次的 `X-Session-Id`，发给 Google 的 `sessionId` 从该绑定键派生。两种生成入口按 Client Key、模型及入站协议隔离；无有效会话标识或执行计数时不建立绑定。账号资格失效后按调度策略重选，凭据、额度、模型目录和权限仍由 Antigravity 检查
+Antigravity [原生生成](#antigravity-客户端原生生成)可从会话头或正文取得会话标识。Chat 只使用 `X-Http-Session-Id` 或其次的 `X-Session-Id`，发给 Google 的 `sessionId` 从该绑定键派生。两种生成入口按 Client Key、模型及入站协议隔离；无有效会话标识或执行计数时不建立绑定。允许迁移时按调度策略重选，凭据、额度、模型目录和权限仍由 Antigravity 检查
 
 xAI 沿用自身显式会话及对话开头的识别规则，按 Client Key 和模型隔离绑定
 选号使用共享的版本绑定、TTL 和模式；上游 session ID 与原生响应续接由 xAI Provider 管理，完整历史由客户端提交
@@ -3061,7 +3061,7 @@ xAI 沿用自身显式会话及对话开头的识别规则，按 Client Key 和�
 OpenAI 在上述模式下还保留以下协议规则，包括带明确 Claude Code 会话身份的 [Messages 请求](#messages-请求)：
 
 - `preferred`（优先）优先使用会话主账号，短时满载、限流或模型不匹配时临时分流，后备按同一会话的稳定顺序参与既有调度
-  主账号被删除、停用或凭据过期、失效、封禁时，在后备账号成功准入时原子迁移绑定
+  主账号失效且允许迁移时，在后备账号成功准入时原子迁移绑定
   额度耗尽且重置时间未知或距离当前时刻超过账号排队时限时迁移，接近重置时保留主绑定，并给刚过重置时间的额度复核同长度宽限
   原生续接仍固定其状态归属账号
 - `strict`（严格）：同一会话共用账号，后代请求等待当前账号并跟随根请求换号；[原生 Images](#images-请求) 可按生图资格临时借号
@@ -3083,6 +3083,10 @@ Chat Completions 和 Responses 通过原生 OpenAI Provider 选号时，优先�
 响应完成不回写或续期。调整时长不扫描已有 Redis 键，已有记录保留原到期时间，下一次成功准入时使用新值；
 真正过期或丢失后按缺失绑定处理，存储读取错误不会被当作过期
 
+`migrateSessionOnAccountLoss` 控制原账号失效时能否迁移仍有绑定的会话，默认 `true`（自动迁移），三种亲和模式均适用。原账号被禁用、删除、封禁或凭据过期、失效且无法自动恢复时生效。临时限流、并发已满、额度耗尽、下班或模型不匹配仍按既有调度规则处理
+
+设为 `false`（禁止迁移）时，网关在选号时拒绝受影响的旧会话，不换号、不改写或续期绑定。首次选号被拒绝时返回 HTTP 400（`session_migration_blocked`），客户端可新建会话。原账号恢复后，保留期内的会话可继续请求。没有绑定或绑定已过期的请求按当前亲和模式正常选号
+
 `maxAccountRotations` 限制单个请求因故障实际换号的次数，默认 3，取值 0～31。设为 0 时，普通限流、容量不足和建连故障都不会触发换号。
 账号、单个模型或模型组额度耗尽，或上游明确指出该账号不支持目标模型时，即使剩余换号次数为 0 也可重选，且不扣次数。
 普通权限错误和仅有 HTTP 429 状态不属于这些情形。API 支出上限和 Client Key 预算超限仍终止请求
@@ -3090,7 +3094,7 @@ Chat Completions 和 Responses 通过原生 OpenAI Provider 选号时，优先�
 首次选号、同账号重试和过滤不可用候选不计换号次数。单个请求最多尝试路由 32 次，包括同账号瞬态重试和额度耗尽后的重选。
 重选仍受授权范围、固定账号、原生续接归属和安全重放条件限制。没有替代账号时保留最后一次上游错误
 
-设置更新请求须包含账号亲和、亲和时长、最大换号次数与[同账号重试次数、等待上限及过载处理设置](#容量拒绝与重试)。保存后对新请求生效，执行中请求及其重试沿用冻结值
+设置更新请求须包含账号亲和、亲和时长、原账号失效时的迁移设置、最大换号次数与[同账号重试次数、等待上限及过载处理设置](#容量拒绝与重试)。保存后对新请求生效，执行中请求及其重试沿用冻结值
 
 ### 请求解压上限
 

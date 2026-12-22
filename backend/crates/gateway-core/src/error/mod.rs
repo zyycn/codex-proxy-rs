@@ -613,6 +613,21 @@ impl ProviderError {
         }
     }
 
+    /// 失效账号的旧会话必须在选号时终止，禁止换号和完整历史重放
+    #[must_use]
+    pub fn session_migration_blocked() -> Self {
+        Self::new(
+            ProviderErrorKind::SessionPolicyRestricted,
+            UpstreamSendState::NotSent,
+        )
+        .with_retry_prohibited()
+        .with_client_visible_upstream_error(ClientVisibleUpstreamError::new(
+            "The account linked to this session is unavailable. Start a new session.",
+            Some("session_migration_blocked".to_owned()),
+            Some("invalid_request_error".to_owned()),
+        ))
+    }
+
     /// 本地请求校验只向客户端返回固定提示，内部原因仍独立保存
     #[must_use]
     pub fn invalid_request(message: &'static str) -> Self {

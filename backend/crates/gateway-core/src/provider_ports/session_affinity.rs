@@ -3,8 +3,30 @@
 use super::{ProviderSessionAffinityKey, ProviderSessionBinding, ProviderSessionClaim};
 use crate::account::{
     AccountAffinity, AccountCandidate, AccountSelectionContext, AccountSelectionPolicy,
-    AccountSelector, ProviderAccountId,
+    AccountSelector, ProviderAccount, ProviderAccountId, ProviderAccountStore,
 };
+use crate::error::StoreError;
+use crate::identity::ProviderKind;
+
+/// 调度候选可能因模型、权限或排班被过滤，缺席时核对原账号，不能直接判为失效
+pub async fn session_migration_blocked(
+    policy: AccountSelectionPolicy,
+    provider: &ProviderKind,
+    bound: Option<&ProviderAccountId>,
+    accounts: &[ProviderAccount],
+    store: &dyn ProviderAccountStore,
+) -> Result<bool, StoreError> {
+    let Some(id) = bound.filter(|_| !policy.migrate_session_on_account_loss()) else {
+        return Ok(false);
+    };
+    if let Some(account) = accounts.iter().find(|account| account.id() == id) {
+        return Ok(!account.can_retain_session(provider));
+    }
+    Ok(store
+        .get_account(id)
+        .await?
+        .is_none_or(|account| !account.can_retain_session(provider)))
+}
 
 /// 一次选号观察到的绑定；CAS 冲突后须释放租约并重新读取
 pub struct ProviderSessionAffinityState<'a> {

@@ -56,6 +56,7 @@ fn runtime_settings(enabled: bool, probe_enabled: bool) -> RuntimeSettings {
             overload_retry_delays_seconds: vec![30, 60, 120],
             openai_guardian_reserved_concurrency: 0,
             account_affinity: gateway_core::account::AccountAffinity::Relaxed,
+            migrate_session_on_account_loss: true,
             max_account_rotations: 3,
             session_affinity_ttl_hours: 24,
             responses_max_decompressed_body_bytes: 64 * 1024 * 1024,

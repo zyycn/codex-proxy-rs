@@ -43,6 +43,7 @@ pub(super) fn settings_with_margin(refresh_margin_seconds: u64) -> RuntimeSettin
             overload_retry_delays_seconds: vec![30, 60, 120],
             openai_guardian_reserved_concurrency: 0,
             account_affinity: gateway_core::account::AccountAffinity::Relaxed,
+            migrate_session_on_account_loss: true,
             max_account_rotations: 3,
             session_affinity_ttl_hours: 24,
             responses_max_decompressed_body_bytes: 64 * 1024 * 1024,
@@ -1328,6 +1329,7 @@ async fn account_affinity_defaults_and_updates_reach_the_snapshot() {
     let repository = PgRuntimeSettingsRepository::new(database.pool.clone());
     let before = repository.load_runtime_settings().await.unwrap();
     assert_eq!(before.values.account_affinity, AccountAffinity::Strict);
+    assert!(before.values.migrate_session_on_account_loss);
     assert_eq!(before.values.max_account_rotations, 3);
     assert_eq!(before.values.session_affinity_ttl_hours, 24);
     for (mode, budget, ttl) in [
@@ -1337,6 +1339,8 @@ async fn account_affinity_defaults_and_updates_reach_the_snapshot() {
     ] {
         let mut update = settings_with_margin(3600);
         update.values.account_affinity = mode;
+        let migrate = mode != AccountAffinity::Preferred;
+        update.values.migrate_session_on_account_loss = migrate;
         update.values.max_account_rotations = budget;
         update.values.session_affinity_ttl_hours = ttl;
         repository.update_runtime_settings(update).await.unwrap();
@@ -1365,6 +1369,8 @@ async fn account_affinity_defaults_and_updates_reach_the_snapshot() {
         );
         assert!(snapshot.config_revision > before.config_revision);
         assert_eq!(loaded.values.session_affinity_ttl_hours, ttl);
+        assert_eq!(loaded.values.migrate_session_on_account_loss, migrate);
+        assert_eq!(snapshot_values["migrate_session_on_account_loss"], migrate);
         assert_eq!(snapshot_values["session_affinity_ttl_hours"], ttl);
     }
     let mut invalid = settings_with_margin(3600);

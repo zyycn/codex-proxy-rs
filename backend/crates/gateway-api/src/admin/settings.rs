@@ -57,6 +57,7 @@ pub struct RuntimeSettingsFields {
     pub overload_retry_delays_seconds: Vec<u32>,
     pub openai_guardian_reserved_concurrency: u32,
     pub account_affinity: gateway_core::account::AccountAffinity,
+    pub migrate_session_on_account_loss: bool,
     pub max_account_rotations: u32,
     pub session_affinity_ttl_hours: u32,
     pub responses_max_decompressed_body_bytes: u64,
@@ -744,6 +745,7 @@ impl RuntimeSettingsFields {
             overload_retry_delays_seconds: self.overload_retry_delays_seconds,
             openai_guardian_reserved_concurrency: self.openai_guardian_reserved_concurrency,
             account_affinity: self.account_affinity,
+            migrate_session_on_account_loss: self.migrate_session_on_account_loss,
             max_account_rotations: self.max_account_rotations,
             session_affinity_ttl_hours: self.session_affinity_ttl_hours,
             responses_max_decompressed_body_bytes: self.responses_max_decompressed_body_bytes,
@@ -795,6 +797,7 @@ impl From<gateway_admin::model::settings::RuntimeSettingsValues> for RuntimeSett
             overload_retry_delays_seconds: settings.overload_retry_delays_seconds,
             openai_guardian_reserved_concurrency: settings.openai_guardian_reserved_concurrency,
             account_affinity: settings.account_affinity,
+            migrate_session_on_account_loss: settings.migrate_session_on_account_loss,
             max_account_rotations: settings.max_account_rotations,
             session_affinity_ttl_hours: settings.session_affinity_ttl_hours,
             responses_max_decompressed_body_bytes: settings.responses_max_decompressed_body_bytes,
@@ -847,6 +850,7 @@ fn settings_validation_error(field: &'static str) -> WireValidationError {
             "openaiRequestSettings.accountRoutingOverride"
         }
         "account_affinity" => "accountAffinity",
+        "migrate_session_on_account_loss" => "migrateSessionOnAccountLoss",
         "openai_guardian_reserved_concurrency" => "openaiGuardianReservedConcurrency",
         "session_affinity_ttl_hours" => "sessionAffinityTtlHours",
         "ops_event_retention_days" => "opsEventRetentionDays",
