@@ -2092,8 +2092,6 @@ version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "841d1cc9bed7f9236f321df977030373f4a4163ae1a7dbfe1a51a2c1a51d9100"
 dependencies = [
- "allocator-api2",
- "equivalent",
  "foldhash",
 ]
 
@@ -4374,8 +4372,8 @@ dependencies = [
 
 [[package]]
 name = "sqlx"
-version = "0.9.0"
-source = "git+https://github.com/transact-rs/sqlx?rev=10462fa4414c6c7f1ed1d39bb31678e3b726878c#10462fa4414c6c7f1ed1d39bb31678e3b726878c"
+version = "0.9.1"
+source = "git+https://github.com/transact-rs/sqlx?rev=c9fdac4208b3dbee6fe5f35f9fa18f9f169211ca#c9fdac4208b3dbee6fe5f35f9fa18f9f169211ca"
 dependencies = [
  "sqlx-core",
  "sqlx-macros",
@@ -4386,8 +4384,8 @@ dependencies = [
 
 [[package]]
 name = "sqlx-core"
-version = "0.9.0"
-source = "git+https://github.com/transact-rs/sqlx?rev=10462fa4414c6c7f1ed1d39bb31678e3b726878c#10462fa4414c6c7f1ed1d39bb31678e3b726878c"
+version = "0.9.1"
+source = "git+https://github.com/transact-rs/sqlx?rev=c9fdac4208b3dbee6fe5f35f9fa18f9f169211ca#c9fdac4208b3dbee6fe5f35f9fa18f9f169211ca"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -4401,8 +4399,8 @@ dependencies = [
  "futures-intrusive",
  "futures-io",
  "futures-util",
- "hashbrown 0.16.1",
- "hashlink 0.11.1",
+ "hashbrown 0.17.1",
+ "hashlink 0.12.2",
  "indexmap",
  "log",
  "memchr",
@@ -4423,8 +4421,8 @@ dependencies = [
 
 [[package]]
 name = "sqlx-macros"
-version = "0.9.0"
-source = "git+https://github.com/transact-rs/sqlx?rev=10462fa4414c6c7f1ed1d39bb31678e3b726878c#10462fa4414c6c7f1ed1d39bb31678e3b726878c"
+version = "0.9.1"
+source = "git+https://github.com/transact-rs/sqlx?rev=c9fdac4208b3dbee6fe5f35f9fa18f9f169211ca#c9fdac4208b3dbee6fe5f35f9fa18f9f169211ca"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4435,8 +4433,8 @@ dependencies = [
 
 [[package]]
 name = "sqlx-macros-core"
-version = "0.9.0"
-source = "git+https://github.com/transact-rs/sqlx?rev=10462fa4414c6c7f1ed1d39bb31678e3b726878c#10462fa4414c6c7f1ed1d39bb31678e3b726878c"
+version = "0.9.1"
+source = "git+https://github.com/transact-rs/sqlx?rev=c9fdac4208b3dbee6fe5f35f9fa18f9f169211ca#c9fdac4208b3dbee6fe5f35f9fa18f9f169211ca"
 dependencies = [
  "cfg-if",
  "dotenvy",
@@ -4460,12 +4458,13 @@ dependencies = [
 
 [[package]]
 name = "sqlx-mysql"
-version = "0.9.0"
-source = "git+https://github.com/transact-rs/sqlx?rev=10462fa4414c6c7f1ed1d39bb31678e3b726878c#10462fa4414c6c7f1ed1d39bb31678e3b726878c"
+version = "0.9.1"
+source = "git+https://github.com/transact-rs/sqlx?rev=c9fdac4208b3dbee6fe5f35f9fa18f9f169211ca#c9fdac4208b3dbee6fe5f35f9fa18f9f169211ca"
 dependencies = [
  "bitflags",
  "byteorder",
  "bytes",
+ "cfg-if",
  "chrono",
  "crc",
  "digest 0.11.3",
@@ -4476,6 +4475,7 @@ dependencies = [
  "generic-array",
  "log",
  "percent-encoding",
+ "rustls",
  "serde",
  "sha1 0.11.0",
  "sha2",
@@ -4487,13 +4487,14 @@ dependencies = [
 
 [[package]]
 name = "sqlx-postgres"
-version = "0.9.0"
-source = "git+https://github.com/transact-rs/sqlx?rev=10462fa4414c6c7f1ed1d39bb31678e3b726878c#10462fa4414c6c7f1ed1d39bb31678e3b726878c"
+version = "0.9.1"
+source = "git+https://github.com/transact-rs/sqlx?rev=c9fdac4208b3dbee6fe5f35f9fa18f9f169211ca#c9fdac4208b3dbee6fe5f35f9fa18f9f169211ca"
 dependencies = [
  "atoi",
  "base64 0.22.1",
  "bitflags",
  "byteorder",
+ "cfg-if",
  "chrono",
  "crc",
  "dotenvy",
@@ -4509,6 +4510,7 @@ dependencies = [
  "md-5",
  "memchr",
  "rand 0.10.2",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",
@@ -4523,8 +4525,8 @@ dependencies = [
 
 [[package]]
 name = "sqlx-sqlite"
-version = "0.9.0"
-source = "git+https://github.com/transact-rs/sqlx?rev=10462fa4414c6c7f1ed1d39bb31678e3b726878c#10462fa4414c6c7f1ed1d39bb31678e3b726878c"
+version = "0.9.1"
+source = "git+https://github.com/transact-rs/sqlx?rev=c9fdac4208b3dbee6fe5f35f9fa18f9f169211ca#c9fdac4208b3dbee6fe5f35f9fa18f9f169211ca"
 dependencies = [
  "atoi",
  "chrono",
