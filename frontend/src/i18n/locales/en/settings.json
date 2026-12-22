@@ -231,8 +231,8 @@
         "preferred": "Preferred",
         "strict": "Strict",
         "relaxedHelp": "Relaxed: use the scheduling policy without preferring the session's primary account",
-        "preferredHelp": "Preferred: reuse the primary account, allow temporary spillover when busy, and reselect when the binding is no longer usable",
-        "strictHelp": "Strict mode reuses the same account and queues when enabled, rebinding only if the account is unavailable or switching is allowed"
+        "preferredHelp": "Preferred mode favors the primary account and allows temporary spillover when busy",
+        "strictHelp": "Strict mode reuses the same account and waits when queuing is enabled"
       },
       "title": "Session affinity",
       "mode": "Mode",
@@ -243,10 +243,17 @@
       "durationHelp": "Renewed on successful scheduling",
       "durationHours": "Binding duration (h)",
       "hours": "h",
+      "accountLoss": "On account loss",
+      "migrationScope": "Bound sessions only",
+      "autoMigrate": "Migrate",
+      "blockMigration": "Block",
+      "migrationTitle": "Session migration rules",
+      "accountLossHelp": "Applies when the account is disabled, deleted or banned, or its credentials cannot be renewed. Rate limits and quota exhaustion are unaffected",
+      "blockMigrationHelp": "Migrate selects another account. Block requires a new session or recovery of the original account while the binding is active",
       "maxAccountSwitches": "Max account switches",
       "switchLimitTitle": "About account switching limits",
       "switchLimitExceptions": "The per-request limit excludes safe switches caused by exhausted quota or lack of model access",
-      "switchLimitHelp": "0 disables switching on failures"
+      "switchLimitHelp": "0 disables switching on failure"
     },
     "warmup": {
       "title": "Scheduled warmup",

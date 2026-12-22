@@ -896,6 +896,7 @@ fn selection_failure(error: &CredentialSelectionError) -> ProviderError {
                 None => error,
             }
         }
+        CredentialSelectionError::SessionMigrationBlocked => ProviderError::session_migration_blocked(),
         CredentialSelectionError::SessionPolicyRestricted => provider_error(
             ProviderErrorKind::SessionPolicyRestricted,
             UpstreamSendState::NotSent,

@@ -361,6 +361,9 @@ pub(super) fn map_selection_error(error: GrokSessionSelectorError) -> ProviderEr
 
 fn selection_failure(error: &GrokSessionSelectorError) -> ProviderError {
     let (kind, retry_after, message, code) = match error {
+        GrokSessionSelectorError::SessionMigrationBlocked => {
+            return ProviderError::session_migration_blocked();
+        }
         GrokSessionSelectorError::OffDutyContinuation => {
             return super::continuation::invalid_continuation();
         }

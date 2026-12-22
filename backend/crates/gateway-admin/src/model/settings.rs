@@ -96,6 +96,7 @@ pub struct RuntimeSettingsValues {
     pub overload_retry_delays_seconds: Vec<u32>,
     pub openai_guardian_reserved_concurrency: u32,
     pub account_affinity: gateway_core::account::AccountAffinity,
+    pub migrate_session_on_account_loss: bool,
     pub max_account_rotations: u32,
     pub session_affinity_ttl_hours: u32,
     pub responses_max_decompressed_body_bytes: u64,

@@ -185,7 +185,11 @@ async fn cache_preference_storage_timeouts_follow_the_affinity_mode() {
 
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_affinity").await;
-    for mode in [AccountAffinity::Preferred, AccountAffinity::Strict] {
+    for (mode, migrate) in [
+        (AccountAffinity::Preferred, true),
+        (AccountAffinity::Preferred, false),
+        (AccountAffinity::Strict, true),
+    ] {
         for affinity in [
             MemorySessionAffinity::with_operation_delay(Duration::from_secs(1)),
             MemorySessionAffinity::with_initial_claim_barrier(2),
@@ -200,11 +204,13 @@ async fn cache_preference_storage_timeouts_follow_the_affinity_mode() {
                     session_binding::context_with_affinity_policy(
                         "req_cache_store_timeout",
                         contract_account_scope(),
-                        account_policy().with_account_affinity(mode),
+                        account_policy()
+                            .with_account_affinity(mode)
+                            .with_migrate_session_on_account_loss(migrate),
                     ),
                 )
                 .await;
-            if mode == AccountAffinity::Preferred {
+            if mode == AccountAffinity::Preferred && migrate {
                 assert_eq!(
                     result.unwrap().metadata().provider_account_id().as_str(),
                     "acct_affinity"
@@ -212,7 +218,7 @@ async fn cache_preference_storage_timeouts_follow_the_affinity_mode() {
             } else {
                 let error = result
                     .err()
-                    .expect("strict must not bypass the binding store");
+                    .expect("binding storage must be available when migration is restricted");
                 assert_eq!(error.send_state(), UpstreamSendState::NotSent);
             }
             assert_eq!(affinity.binding_count(), 0);

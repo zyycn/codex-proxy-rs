@@ -60,6 +60,7 @@ export function useSettingsForm() {
     maxConcurrentPerAccount: null as number | null,
     openaiGuardianReservedConcurrency: null as number | null,
     accountAffinity: '' as AccountAffinity | '',
+    migrateSessionOnAccountLoss: true,
     maxAccountRotations: null as number | null,
     maxSameAccountRetries: null as number | null,
     sessionAffinityTtlHours: null as number | null,
@@ -166,6 +167,7 @@ export function useSettingsForm() {
     form.maxConcurrentPerAccount = data.maxConcurrentPerAccount
     form.openaiGuardianReservedConcurrency = data.openaiGuardianReservedConcurrency
     form.accountAffinity = data.accountAffinity
+    form.migrateSessionOnAccountLoss = data.migrateSessionOnAccountLoss
     form.maxAccountRotations = data.maxAccountRotations
     form.maxSameAccountRetries = data.maxSameAccountRetries
     form.sessionAffinityTtlHours = data.sessionAffinityTtlHours
@@ -331,6 +333,7 @@ export function useSettingsForm() {
         maxConcurrentPerAccount: maxConcurrentPerAccount!,
         openaiGuardianReservedConcurrency: openaiGuardianReservedConcurrency!,
         accountAffinity: accountAffinity as AccountAffinity,
+        migrateSessionOnAccountLoss: form.migrateSessionOnAccountLoss,
         maxAccountRotations: maxAccountRotations!,
         maxSameAccountRetries: maxSameAccountRetries!,
         sessionAffinityTtlHours: sessionAffinityTtlHours!,

@@ -73,7 +73,7 @@ fn backup_settings_report_secret_presence_without_serializing_the_secret() {
 }
 
 fn update_body() -> Value {
-    json!({
+    let mut body = json!({
         "configRevision": 7,
         "openaiWebsocketPool": {"maxAgeMs":3300000,"maxConnecting":8,"fastPathBudgetMs":800,"idleTimeoutMs":300000,"streamIdleTimeoutMs":300000},
         "openaiRequestSettings": {"requestCountry": {"mode":"follow_location"}, "oauthGuardianReviewModel":true,"residency": null, "accountRoutingOverride": null},
@@ -118,7 +118,9 @@ fn update_body() -> Value {
         "resetCreditOnLowWeeklyQuota": false,
         "resetCreditLeadMinutes": 10,
         "resetCreditMaxWeeklyRemainingPercent": null
-    })
+    });
+    body["migrateSessionOnAccountLoss"] = json!(true);
+    body
 }
 
 #[tokio::test]
@@ -1762,6 +1764,7 @@ async fn account_affinity_and_retry_limits_round_trip_and_reject_invalid_values(
         body["overloadWaitAction"] = json!(action);
         body["overloadRetryDelaysSeconds"] = json!(delays);
         body["accountAffinity"] = json!(mode);
+        body["migrateSessionOnAccountLoss"] = json!(mode != "preferred");
         body["maxAccountRotations"] = json!(rotations);
         body["sessionAffinityTtlHours"] = json!(ttl);
         let response = app(fixture.state())
@@ -1775,6 +1778,10 @@ async fn account_affinity_and_retry_limits_round_trip_and_reject_invalid_values(
         assert_eq!(response.status(), StatusCode::OK);
         let response = response_json(response).await;
         assert_eq!(response["data"]["accountAffinity"], mode);
+        assert_eq!(
+            response["data"]["migrateSessionOnAccountLoss"],
+            mode != "preferred"
+        );
         assert_eq!(response["data"]["maxSameAccountRetries"], retries);
         assert_eq!(response["data"]["overloadWaitAction"], action);
         assert_eq!(
@@ -1788,6 +1795,11 @@ async fn account_affinity_and_retry_limits_round_trip_and_reject_invalid_values(
     let saved = fixture.settings.settings.lock().unwrap().clone();
     // 类型错误沿用 AdminJson 的 422，合法类型越界由字段校验返回 400
     for (field, value, expected_status) in [
+        (
+            "migrateSessionOnAccountLoss",
+            json!("false"),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
         (
             "accountAffinity",
             json!("unknown"),

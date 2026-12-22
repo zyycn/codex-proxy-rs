@@ -310,6 +310,14 @@ async fn select_session(fixture: &Fixture, session: &str, mode: AccountAffinity)
             max_waiting: 1,
             timeout: Duration::from_secs(2),
         });
+    try_select_session(fixture, session, policy).await.unwrap()
+}
+
+async fn try_select_session(
+    fixture: &Fixture,
+    session: &str,
+    policy: AccountSelectionPolicy,
+) -> Result<ProviderStream, gateway_core::error::ProviderError> {
     let ctx = context_with_scope(
         RequestAttemptContext::new(
             ModelRequestId::new("req_affinity").unwrap(),
@@ -334,7 +342,6 @@ async fn select_session(fixture: &Fixture, session: &str, mode: AccountAffinity)
             ctx,
         )
         .await
-        .unwrap()
 }
 
 #[tokio::test]
@@ -436,6 +443,18 @@ async fn disabled_primary_migrates_the_session_binding() {
     drop(first);
 
     fixture.store.set_enabled(&primary, false).await.unwrap();
+    let protected = AccountSelectionPolicy::new(RotationStrategy::Smart, NonZeroU32::MIN)
+        .with_migrate_session_on_account_loss(false);
+    let error = try_select_session(&fixture, "session-a", protected)
+        .await
+        .err()
+        .expect("disabled owner");
+    assert_eq!(
+        error.kind(),
+        gateway_core::error::ProviderErrorKind::SessionPolicyRestricted
+    );
+    assert!(error.retry_is_prohibited());
+    assert_eq!(fixture.store.active_leases(), 0);
     let replacement = select().await;
     let account = replacement.metadata().provider_account_id().clone();
     assert_ne!(account, primary);

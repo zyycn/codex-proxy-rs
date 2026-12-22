@@ -63,6 +63,7 @@ pub struct SettingsValues {
     pub(crate) openai_websocket_pool: crate::settings::OpenAiWebSocketPoolSettings,
     pub(crate) openai_request_settings: crate::settings::OpenAiRequestSettings,
     pub(crate) account_affinity: crate::account::AccountAffinity,
+    pub(crate) migrate_session_on_account_loss: bool,
     pub(crate) max_account_rotations: u32,
     pub(crate) session_affinity_ttl_hours: u32,
     pub(crate) responses_max_decompressed_body_bytes: u64,
@@ -132,6 +133,12 @@ impl SettingsValues {
         affinity: crate::account::AccountAffinity,
     ) -> Self {
         self.account_affinity = affinity;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_migrate_session_on_account_loss(mut self, enabled: bool) -> Self {
+        self.migrate_session_on_account_loss = enabled;
         self
     }
 
@@ -305,6 +312,7 @@ impl SettingsValues {
             openai_websocket_pool: Default::default(),
             openai_request_settings: Default::default(),
             account_affinity: crate::account::AccountAffinity::default(),
+            migrate_session_on_account_loss: true,
             max_account_rotations: 3,
             session_affinity_ttl_hours: 24,
             responses_max_decompressed_body_bytes: 64 * 1024 * 1024,
