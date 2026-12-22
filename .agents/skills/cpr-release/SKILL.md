@@ -1,6 +1,6 @@
 ---
 name: cpr-release
-description: Codex Proxy RS 的版本规划、发布说明、正式或预发行发布、失败恢复与产物验收；部署重启和普通 Git tag 清理不属于发版
+description: Codex Proxy RS 的版本规划、发布说明、Telegram 版本公告、正式或预发行发布、失败恢复与产物验收；部署重启和普通 Git tag 清理不属于发版
 ---
 
 # 发版
@@ -34,6 +34,7 @@ description: Codex Proxy RS 的版本规划、发布说明、正式或预发行�
 | 推荐版本号 | [基线与版本](references/preparation.md#基线与版本) |
 | 为待发版本编写发布说明 | [基线与版本](references/preparation.md#基线与版本)、[发布说明](references/preparation.md#发布说明) |
 | 审阅、精简或翻译已有发布说明 | [发布说明](references/preparation.md#发布说明)，核对对应版本的事实，保留原有范围。单纯审阅不改文件，明确要求更新已发布页面时才按[页面更新](references/operations.md#更新已发布页面)执行 |
+| 预览、发送或编辑 Telegram 群里的版本公告 | [Telegram 版本公告](references/telegram.md)。仅处理群公告时不改 GitHub Release，常规发版不自动发群消息 |
 | 检查发行条件 | [发行准备检查](references/preparation.md#发行准备检查) |
 | 实际发布 | 完成[版本与说明准备](references/preparation.md)，依次执行[通道核对](references/operations.md#发行通道核对)、[执行发版](references/operations.md#执行发版)和[恢复与验收](references/operations.md#恢复与验收) |
 | 失败恢复或验收 | [恢复与验收](references/operations.md#恢复与验收)，先确定已完成步骤，不直接重跑入口 |

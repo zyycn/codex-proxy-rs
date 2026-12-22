@@ -8,7 +8,7 @@
 | 准备、创建、更新或审查 PR，回复讨论或处理审查意见 | [cpr-github-pr](.agents/skills/cpr-github-pr/SKILL.md)，涉及实现自审、PR 审查或修改代码与项目文档时叠加开发指南 |
 | 草拟、提交、补充或回复 Issue | [cpr-github-issue](.agents/skills/cpr-github-issue/SKILL.md) |
 | 独立网关插件开发、接入排查、审查、验收、构建、打包或分发 | [cpr-plugin-dev](.agents/skills/cpr-plugin-dev/SKILL.md)，仅构建、打包或分发已有插件时无需开发指南。只改宿主能力时仅走开发指南的插件分支 |
-| 规划版本、编写或审阅发布说明、打发行 tag、正式或预发行发布、失败恢复及产物验收 | [cpr-release](.agents/skills/cpr-release/SKILL.md) |
+| 规划版本、编写或审阅发布说明、Telegram 版本公告、打发行 tag、正式或预发行发布、失败恢复及产物验收 | [cpr-release](.agents/skills/cpr-release/SKILL.md) |
 
 首次完整读取命中的 `SKILL.md`。按行为影响和实际文件叠加领域，确定方案或给出审查结论前完成所有适用的必读项，包括引用中要求执行的规范。流程全文读取，指定章节只读该节，其他资料随步骤补充
 
