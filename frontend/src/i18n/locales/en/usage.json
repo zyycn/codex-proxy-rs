@@ -396,6 +396,7 @@
       "textCacheUnitPrice": "Text cache unit price",
       "cacheUnitPrice": "Cache unit price",
       "nonInferentialOutput": "Non-reasoning output",
+      "totalInput": "Total input",
       "totalOutput": "Total output",
       "noneYet": "None yet",
       "usageRecordDetails": "Usage record details",
