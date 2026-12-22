@@ -214,13 +214,20 @@ pub(super) fn decode_request_object(
         matches!(source, RequestDecodeSource::WebSocketFrame),
     );
 
+    let client_session_id = if object.get("generate").and_then(Value::as_bool) == Some(false) {
+        None
+    } else {
+        gateway_protocol::openai::codex_account_session_id(&object, &protocol_context)
+    };
     let payload = ProtocolPayload::json_object(OPENAI_PROTOCOL, object)
         .map_err(|_| RequestDecodeError::CanonicalContract {
             field: "request".to_owned(),
         })?
         .with_context(protocol_context);
     let operation = Operation::Generate(
-        GenerateRequest::from_protocol_payload(payload).with_client_turn(client_turn),
+        GenerateRequest::from_protocol_payload(payload)
+            .with_client_session_id(client_session_id)
+            .with_client_turn(client_turn),
     );
     Ok(DecodedGenerationRequest {
         operation,

@@ -439,6 +439,7 @@ struct GeneratePayload {
     source_image_generation: bool,
     wire_facts: RequestFacts,
     protocol_payload: ProtocolPayload,
+    client_session_id: Option<String>,
     client_turn: Option<ClientTurn>,
     provider_session_state: Option<ProviderSessionState>,
     source_requirements: Option<CapabilityRequirements>,
@@ -523,6 +524,7 @@ impl GenerateRequest {
                 source_image_generation: false,
                 wire_facts: request_facts(protocol_payload.protocol(), protocol_payload.body()),
                 protocol_payload,
+                client_session_id: None,
                 client_turn: None,
                 provider_session_state: None,
                 source_requirements: None,
@@ -546,6 +548,19 @@ impl GenerateRequest {
     #[must_use]
     pub fn daybreak(&self) -> Option<Daybreak> {
         self.payload.wire_facts.daybreak
+    }
+
+    #[must_use]
+    pub fn with_client_session_id(mut self, id: Option<String>) -> Self {
+        Arc::make_mut(&mut self.payload).client_session_id = id.filter(|value| {
+            !value.trim().is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
+        });
+        self
+    }
+
+    #[must_use]
+    pub fn client_session_id(&self) -> Option<&str> {
+        self.payload.client_session_id.as_deref()
     }
 
     #[must_use]

@@ -14,12 +14,19 @@ export interface ProtectionRule {
   conditions: ProtectionCondition[]
 }
 
-export interface AccountErrorProtection {
+interface ErrorProtection {
   enabled: boolean
   rules: ProtectionRule[]
   threshold: number
   windowSeconds: number
   durationSeconds: number
+}
+
+export interface SessionErrorProtection extends ErrorProtection {
+  message: string
+}
+
+export interface AccountErrorProtection extends ErrorProtection {
   probeEnabled: boolean
   probeModel: string | null
 }

@@ -69,6 +69,7 @@ fn runtime_settings(enabled: bool, probe_enabled: bool) -> RuntimeSettings {
             ops_event_retention_days: 30,
             audit_retention_days: 90,
             prompt_rewrite_rules: Vec::new(),
+            session_error_protection: Default::default(),
             account_error_protection: gateway_core::account::AccountErrorProtection {
                 enabled,
                 probe_enabled,

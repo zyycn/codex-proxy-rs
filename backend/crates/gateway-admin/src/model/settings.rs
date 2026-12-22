@@ -110,6 +110,7 @@ pub struct RuntimeSettingsValues {
     pub audit_retention_days: u32,
     pub prompt_rewrite_rules: Vec<gateway_core::settings::prompt_rewrite::PromptRewriteRule>,
     pub account_error_protection: gateway_core::account::AccountErrorProtection,
+    pub session_error_protection: gateway_core::account::SessionErrorProtection,
     pub account_warmup_enabled: bool,
     pub account_warmup_cron: String,
     pub account_warmup_model: Option<String>,
@@ -279,6 +280,7 @@ impl RuntimeSettingsValues {
             self.audit_retention_days,
         )?;
         self.account_error_protection.validate()?;
+        self.session_error_protection.validate()?;
         gateway_core::provider_ports::ProviderWarmupPolicy::validate_values(
             self.account_warmup_enabled,
             &self.account_warmup_cron,

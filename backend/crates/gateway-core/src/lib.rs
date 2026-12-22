@@ -63,6 +63,7 @@ pub struct CoreStorePorts {
     client_api_key_usage: Arc<dyn ClientApiKeyUsageSink>,
     budget: Option<Arc<dyn engine::budget::ClientBudgetPort>>,
     session_affinity: Option<Arc<dyn ProviderSessionAffinityPort>>,
+    session_protection: Option<Arc<dyn engine::session_protection::SessionProtectionStore>>,
     client_retry: Option<Arc<dyn engine::client_retry::ClientRetryStore>>,
     account_error_protection: Option<Arc<dyn crate::provider_ports::ProviderCooldownPort>>,
 }
@@ -94,6 +95,7 @@ impl CoreStorePorts {
             client_api_key_usage,
             budget: None,
             session_affinity: None,
+            session_protection: None,
             client_retry: None,
             account_error_protection: None,
         }
@@ -111,6 +113,15 @@ impl CoreStorePorts {
         store: Arc<dyn crate::provider_ports::ProviderCooldownPort>,
     ) -> Self {
         self.account_error_protection = Some(store);
+        self
+    }
+
+    #[must_use]
+    pub fn with_session_protection(
+        mut self,
+        store: Arc<dyn engine::session_protection::SessionProtectionStore>,
+    ) -> Self {
+        self.session_protection = Some(store);
         self
     }
 
@@ -237,6 +248,9 @@ fn build_execution_service(
     }
     if let Some(store) = &ports.account_error_protection {
         service = service.with_account_error_protection(Arc::clone(store));
+    }
+    if let Some(store) = &ports.session_protection {
+        service = service.with_session_protection(Arc::clone(store));
     }
     if let Some(store) = &ports.client_retry {
         service = service.with_client_retry_store(Arc::clone(store));

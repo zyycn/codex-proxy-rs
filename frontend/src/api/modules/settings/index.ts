@@ -2,7 +2,7 @@ import type { RequestOptions } from '../../request'
 import type { RequestLocation, RequestLocationDetection } from '../../types/location'
 import type { ProviderRequestProfiles, ProviderRequestProfileUpdates } from '../../types/request-profile'
 import type { CodexPrivacyPolicy } from './privacy'
-import type { AccountErrorProtection } from './protection'
+import type { AccountErrorProtection, SessionErrorProtection } from './protection'
 import request from '../../request'
 
 export * from './backups'
@@ -127,6 +127,7 @@ export interface RuntimeSettings {
   auditRetentionDays: number
   promptRewriteRules: PromptRewriteRule[]
   accountErrorProtection: AccountErrorProtection
+  sessionErrorProtection: SessionErrorProtection
   accountWarmupEnabled: boolean
   accountWarmupCron: string
   accountWarmupModel: string | null

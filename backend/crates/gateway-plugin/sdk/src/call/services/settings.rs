@@ -29,6 +29,16 @@ pub struct AccountErrorProtection {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionErrorProtection {
+    pub enabled: bool,
+    pub rules: Vec<AccountErrorRule>,
+    pub threshold: u32,
+    pub window_seconds: u64,
+    pub duration_seconds: u64,
+    pub message: String,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccountErrorRule {
     pub id: String,
     pub name: String,
@@ -233,6 +243,7 @@ pub struct RuntimeSettings {
     pub audit_retention_days: u32,
     pub prompt_rewrite_rules: Vec<PromptRewriteRule>,
     pub account_error_protection: AccountErrorProtection,
+    pub session_error_protection: SessionErrorProtection,
     pub account_warmup_enabled: bool,
     pub account_warmup_cron: String,
     pub account_warmup_model: Option<String>,
@@ -284,6 +295,7 @@ pub struct ReplaceRuntimeSettings {
     pub audit_retention_days: u32,
     pub prompt_rewrite_rules: Vec<PromptRewriteRule>,
     pub account_error_protection: AccountErrorProtection,
+    pub session_error_protection: SessionErrorProtection,
     pub account_warmup_enabled: bool,
     pub account_warmup_cron: String,
     pub account_warmup_model: Option<String>,
@@ -519,6 +531,7 @@ impl From<RuntimeSettings> for ReplaceRuntimeSettings {
             audit_retention_days: settings.audit_retention_days,
             prompt_rewrite_rules: settings.prompt_rewrite_rules,
             account_error_protection: settings.account_error_protection,
+            session_error_protection: settings.session_error_protection,
             account_warmup_enabled: settings.account_warmup_enabled,
             account_warmup_cron: settings.account_warmup_cron,
             account_warmup_model: settings.account_warmup_model,

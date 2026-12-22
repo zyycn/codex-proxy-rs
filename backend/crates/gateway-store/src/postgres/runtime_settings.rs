@@ -153,7 +153,7 @@ pub(crate) async fn load_runtime_settings_from_pool(pool: &PgPool) -> StoreResul
                     rotation_strategy, smart_scheduling_json, quota_reset_window_weights_json, model_mappings_json, usage_retention_days, ops_event_retention_days,
                     audit_retention_days, require_codex_client, min_codex_desktop_version,
                     min_codex_cli_version, updated_at, responses_max_decompressed_body_bytes, max_waiting_per_key, max_waiting_per_account, key_queue_timeout_seconds, account_queue_timeout_seconds, switch_account_on_queue_failure, max_same_account_retries, max_retry_after_seconds, overload_wait_action, overload_retry_delays_seconds, openai_guardian_reserved_concurrency, openai_request_settings_json, openai_websocket_pool_json, account_affinity, migrate_session_on_account_loss, max_account_rotations, session_affinity_ttl_hours,
-                    prompt_rewrite_rules_json, account_error_protection_json, account_error_protection_revision,
+                    prompt_rewrite_rules_json, session_error_protection_json, account_error_protection_json, account_error_protection_revision,
                     account_warmup_enabled, account_warmup_cron, account_warmup_model, reset_credit_lead_minutes, reset_credit_max_weekly_remaining_percent, reset_credit_on_low_weekly_quota
              from runtime_settings where id = 1",
         )
@@ -387,7 +387,7 @@ pub(crate) async fn load_runtime_settings_in_transaction(
                 rotation_strategy, smart_scheduling_json, quota_reset_window_weights_json, model_mappings_json, usage_retention_days, ops_event_retention_days,
                 audit_retention_days, require_codex_client, min_codex_desktop_version,
                 min_codex_cli_version, updated_at, responses_max_decompressed_body_bytes, max_waiting_per_key, max_waiting_per_account, key_queue_timeout_seconds, account_queue_timeout_seconds, switch_account_on_queue_failure, max_same_account_retries, max_retry_after_seconds, overload_wait_action, overload_retry_delays_seconds, openai_guardian_reserved_concurrency, openai_request_settings_json, openai_websocket_pool_json, account_affinity, migrate_session_on_account_loss, max_account_rotations, session_affinity_ttl_hours,
-                prompt_rewrite_rules_json, account_error_protection_json, account_error_protection_revision,
+                prompt_rewrite_rules_json, session_error_protection_json, account_error_protection_json, account_error_protection_revision,
                 account_warmup_enabled, account_warmup_cron, account_warmup_model, reset_credit_lead_minutes, reset_credit_max_weekly_remaining_percent, reset_credit_on_low_weekly_quota
          from runtime_settings where id = 1 for update",
     )
@@ -483,6 +483,8 @@ pub(crate) async fn update_runtime_settings_in_transaction(
                      overload_retry_delays_seconds = $42,
                      migrate_session_on_account_loss = $43,
                      require_codex_client = $44,
+                     session_error_protection_revision = case when (session_error_protection_json - 'message') is distinct from ($45::jsonb - 'message') then config_revision + 1 else session_error_protection_revision end,
+                     session_error_protection_json = $45,
 	                 updated_at = now()
 	             where id = 1
 	             returning config_revision",
@@ -539,6 +541,7 @@ pub(crate) async fn update_runtime_settings_in_transaction(
     .bind(update.values.overload_retry_delays_seconds.iter().copied().map(i64::from).collect::<Vec<_>>())
     .bind(update.values.migrate_session_on_account_loss)
     .bind(update.values.require_codex_client)
+    .bind(sqlx::types::Json(&update.values.session_error_protection))
     .fetch_optional(&mut **transaction)
     .await
     .map_err(|source| postgres_unavailable("update runtime settings in transaction", source))?
@@ -644,6 +647,7 @@ struct RuntimeSettingsRow {
     max_account_rotations: i64,
     session_affinity_ttl_hours: i64,
     responses_max_decompressed_body_bytes: i64,
+    session_error_protection_json: sqlx::types::Json<gateway_core::account::SessionErrorProtection>,
     account_error_protection_revision: i64,
     prompt_rewrite_rules_json:
         sqlx::types::Json<Vec<gateway_core::settings::prompt_rewrite::PromptRewriteRule>>,
@@ -736,6 +740,7 @@ fn runtime_settings_from_row(row: RuntimeSettingsRow) -> StoreResult<RuntimeSett
                 row.responses_max_decompressed_body_bytes,
             )?,
             prompt_rewrite_rules: row.prompt_rewrite_rules_json.0,
+            session_error_protection: row.session_error_protection_json.0,
             account_error_protection: row.account_error_protection_json.0,
             account_warmup_enabled: row.account_warmup_enabled,
             account_warmup_cron: row.account_warmup_cron,

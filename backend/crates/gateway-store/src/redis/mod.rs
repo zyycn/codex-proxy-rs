@@ -18,6 +18,7 @@ mod provider_session_affinity;
 mod provider_session_exclusion;
 mod recent_requests;
 mod runtime_change;
+mod session_protection;
 pub(crate) mod worker_lease;
 
 pub use admin_account_runtime::*;
@@ -35,6 +36,7 @@ pub use provider_session_affinity::*;
 pub use provider_session_exclusion::*;
 pub use recent_requests::*;
 pub use runtime_change::*;
+pub use session_protection::*;
 
 use crate::{StoreError, StoreResult, require_nonempty};
 

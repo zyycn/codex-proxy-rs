@@ -383,6 +383,7 @@ async fn settings_should_reject_zero_refresh_margin_before_store_call() {
                     ops_event_retention_days: 30,
                     audit_retention_days: 30,
                     prompt_rewrite_rules: Vec::new(),
+                    session_error_protection: Default::default(),
                     account_error_protection:
                         gateway_core::account::AccountErrorProtection::default(),
                     account_warmup_enabled: false,

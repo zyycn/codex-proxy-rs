@@ -1,4 +1,4 @@
-import type { ProtectionDraft } from '../components/error-protection/policy'
+import type { ProtectionDraft, SessionProtectionDraft } from '../components/error-protection/policy'
 import type { rotationOptions } from '../constants'
 import type { AccountAffinity, CodexPrivacyPolicy, OpenAiRequestCountry, OverloadWaitAction, PromptRewriteRule, ProviderRequestProfiles, QuotaResetConfig, SmartSchedulingConfig } from '@/api'
 import { cloneDeep, isEqual } from 'es-toolkit'
@@ -92,6 +92,14 @@ export function useSettingsForm() {
       probeEnabled: true,
       probeModel: '',
     } as ProtectionDraft,
+    sessionErrorProtection: {
+      enabled: false,
+      rules: [],
+      threshold: 3,
+      windowSeconds: 600,
+      durationSeconds: 3600,
+      message: 'This session is frozen. Try again in {remaining_seconds} seconds',
+    } as SessionProtectionDraft,
     accountWarmupEnabled: false,
     accountWarmupCron: [] as string[],
     accountWarmupModel: '',
@@ -195,6 +203,7 @@ export function useSettingsForm() {
     form.opsEventRetentionDays = data.opsEventRetentionDays
     form.auditRetentionDays = data.auditRetentionDays
     form.promptRewriteRules = cloneDeep(data.promptRewriteRules ?? [])
+    form.sessionErrorProtection = cloneDeep(data.sessionErrorProtection)
     form.accountErrorProtection = {
       ...cloneDeep(data.accountErrorProtection),
       probeModel: data.accountErrorProtection.probeModel ?? '',
@@ -358,6 +367,13 @@ export function useSettingsForm() {
         opsEventRetentionDays: form.opsEventRetentionDays,
         auditRetentionDays: form.auditRetentionDays,
         promptRewriteRules: form.promptRewriteRules,
+        sessionErrorProtection: {
+          ...cloneDeep(form.sessionErrorProtection),
+          threshold: form.sessionErrorProtection.threshold!,
+          windowSeconds: form.sessionErrorProtection.windowSeconds!,
+          durationSeconds: form.sessionErrorProtection.durationSeconds!,
+          message: trimProtectionText(form.sessionErrorProtection.message),
+        },
         accountErrorProtection: {
           ...cloneDeep(form.accountErrorProtection),
           threshold: form.accountErrorProtection.threshold!,

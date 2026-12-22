@@ -704,6 +704,12 @@ impl RuntimeSnapshot {
         &self.settings.values
     }
 
+    pub(crate) fn session_protection_rules(
+        &self,
+    ) -> Option<&Arc<crate::account::CompiledProtectionRules>> {
+        self.settings.session_error_protection.as_ref()
+    }
+
     /// 已鉴权的长连接重连复用本次快照的会话保留时长
     #[must_use]
     pub fn session_affinity_ttl(&self) -> std::time::Duration {

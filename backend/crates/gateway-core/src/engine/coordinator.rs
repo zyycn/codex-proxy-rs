@@ -20,6 +20,7 @@ use super::retry::{
     PrepareFailure, PrepareRetry, RetryBudget, RoutingBudget, StreamFailure, StreamRetry,
     is_return_error_retry,
 };
+use super::session_protection::SessionGuard;
 use crate::engine::continuation::{
     ContinuationBinding, NativeContinuationPin, NativeContinuationScope, PreviousResponseId,
 };
@@ -59,6 +60,7 @@ enum AccountSelection {
 }
 
 pub(super) struct CoordinationExtensions {
+    session_protection: Option<SessionGuard>,
     response_control: Option<super::response_control::ResponseControl>,
     continuation: Option<ContinuationBinding>,
     observation: Option<RequestObservationDispatch>,
@@ -74,6 +76,11 @@ pub(super) struct CoordinationExtensions {
 }
 
 impl CoordinationExtensions {
+    pub(super) fn with_session_protection(mut self, guard: Option<SessionGuard>) -> Self {
+        self.session_protection = guard;
+        self
+    }
+
     pub(super) fn with_upstream_adapters(
         mut self,
         plan: Option<super::upstream_adapter::FrozenUpstreamAdapterPlan>,
@@ -96,6 +103,7 @@ impl CoordinationExtensions {
     ) -> Self {
         Self {
             continuation,
+            session_protection: None,
             response_control: None,
             observation,
             request_policy: None,
@@ -257,6 +265,7 @@ where
         cancellation: CancellationToken,
     ) -> Result<ResponseExecutionSession<S>, EngineError> {
         let CoordinationExtensions {
+            session_protection,
             response_control,
             continuation,
             observation: request_observation,
@@ -391,6 +400,7 @@ where
             last_observed_provider: None,
             pending_terminal_failure: None,
             pending_stream_failure: None,
+            session_protection,
             client_retry: None,
         };
 
@@ -563,6 +573,7 @@ pub struct ResponseExecutionSession<S: ?Sized> {
     pending_terminal_failure: Option<PendingTerminalFailure>,
     /// 已消费的流错误及其异步决策由会话持有，取消读取只暂停处理
     pending_stream_failure: Option<PendingStreamFailure>,
+    session_protection: Option<SessionGuard>,
     client_retry: Option<ClientRetryGuard>,
 }
 
@@ -1060,6 +1071,9 @@ where
                         Ok(events) if events.is_empty() => continue,
                         Ok(events) => {
                             // 成功终态交付后客户端即可续发工具结果，不能等流 EOF 或异步观测再清理
+                            if terminal && let Some(guard) = &mut self.session_protection {
+                                guard.success().await;
+                            }
                             if terminal && let Some(guard) = &mut self.client_retry {
                                 guard.success().await;
                             }
@@ -1564,6 +1578,14 @@ where
         attempt_trace: &TraceContext,
     ) -> Result<PullOutcome, EngineError> {
         attempt_trace.record_provider_failure(&error);
+        let frozen = match self
+            .session_protection
+            .as_mut()
+            .and_then(|guard| guard.failure(candidate.provider().as_str(), &error))
+        {
+            Some(feedback) => feedback.await,
+            None => false,
+        };
         if matches!(
             self.continuation_attempt,
             ContinuationAttempt::RotateForClientReplay(_)
@@ -1624,7 +1646,7 @@ where
                 send_state: error.send_state(),
                 remaining_routing_attempts: budget.attempts_left,
                 remaining_deadline: Duration::ZERO,
-                retry_allowed: plan.retry.is_some(),
+                retry_allowed: !frozen && plan.retry.is_some(),
             })
             .await?;
         attempt_trace.record(
@@ -1853,6 +1875,10 @@ where
             self.transient_retry_counts
                 .insert(account.clone(), budget.transient_retries.saturating_add(1));
         }
+        let session_feedback = self
+            .session_protection
+            .as_mut()
+            .and_then(|guard| guard.failure(current.metadata.provider().as_str(), &error));
         let retry = plan.action();
         let policy = self.apply_retry_policy(super::policy::RetryFacts {
             attempt_index: current.index,
@@ -1943,6 +1969,11 @@ where
                         store.mark_send_state(&request_id, send_state),
                     )
                     .await;
+                }
+                if let Some(feedback) = session_feedback
+                    && feedback.await
+                {
+                    return Ok(None);
                 }
                 let retryable = policy.await?;
                 if retryable && let Some(intermediate) = intermediate {
@@ -2204,6 +2235,9 @@ where
     async fn finish_success(&mut self) -> Result<(), EngineError> {
         if self.is_finalized() {
             return Ok(());
+        }
+        if let Some(guard) = &mut self.session_protection {
+            guard.success().await;
         }
         if let Some(guard) = &mut self.client_retry {
             guard.success().await;

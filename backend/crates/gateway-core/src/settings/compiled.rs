@@ -14,6 +14,8 @@ use crate::{
 pub(crate) struct CompiledSettings {
     pub(crate) values: SettingsValues,
     pub(crate) prompt_rewrite: std::sync::Arc<super::prompt_rewrite::CompiledPromptRewrite>,
+    pub(crate) session_error_protection:
+        Option<std::sync::Arc<crate::account::CompiledProtectionRules>>,
     pub(crate) account_error_protection:
         std::sync::Arc<crate::account::CompiledAccountErrorProtection>,
     pub(crate) privacy: Option<std::sync::Arc<dyn super::privacy::CompiledPrivacyPolicy>>,
@@ -31,10 +33,14 @@ impl CompiledSettings {
         previous: Option<&Self>,
     ) -> Result<Self, InvalidSettings> {
         if let Some(previous) = previous {
+            settings.session_error_protection_revision =
+                previous.values.session_error_protection_revision;
             settings.account_error_protection_revision =
                 previous.values.account_error_protection_revision;
         }
-        if settings.account_error_protection_revision == 0 {
+        if settings.account_error_protection_revision == 0
+            || settings.session_error_protection_revision == 0
+        {
             return Err(InvalidSettings);
         }
         settings
@@ -53,6 +59,18 @@ impl CompiledSettings {
                 },
                 |prior| Ok(prior.prompt_rewrite.clone()),
             )?;
+        let session = &settings.session_error_protection;
+        session.validate().map_err(|_| InvalidSettings)?;
+        let session_error_protection = session.enabled.then(|| {
+            previous
+                .filter(|prior| prior.values.session_error_protection.rules == session.rules)
+                .and_then(|prior| prior.session_error_protection.clone())
+                .unwrap_or_else(|| {
+                    std::sync::Arc::new(crate::account::CompiledProtectionRules::new(
+                        &session.rules,
+                    ))
+                })
+        });
         let account_error_protection = previous
             .filter(|previous| {
                 previous.values.account_error_protection == settings.account_error_protection
@@ -147,6 +165,7 @@ impl CompiledSettings {
         Ok(Self {
             prompt_rewrite,
             account_error_protection,
+            session_error_protection,
             account_selection_policy,
             client_queue_policy,
             responses_max_decompressed_body_bytes,

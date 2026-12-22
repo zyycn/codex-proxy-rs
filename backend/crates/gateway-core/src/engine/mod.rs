@@ -21,6 +21,7 @@ pub mod provider;
 mod recent_request_persistence;
 pub mod response_control;
 mod retry;
+pub mod session_protection;
 pub mod upstream_adapter;
 
 use crate::lifecycle::{Deadline, LeaseGuard};

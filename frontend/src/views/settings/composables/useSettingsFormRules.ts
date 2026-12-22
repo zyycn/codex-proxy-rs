@@ -25,6 +25,26 @@ export function useSettingsFormRules(form: () => SettingsForm) {
     trigger: ['blur', 'change'],
   })
 
+  function protectionRules(scope: 'accountErrorProtection' | 'sessionErrorProtection'): FormRules<SettingsForm> {
+    const limits = settingsLimits.errorProtection
+    const message = t('settings.form.invalidProtectionSettings')
+    return {
+      [`${scope}.threshold`]: integer(limits.threshold, message),
+      [`${scope}.windowSeconds`]: integer(limits.windowSeconds, message),
+      [`${scope}.durationSeconds`]: integer(limits.durationSeconds, message),
+      [`${scope}.rules`]: {
+        // 子字段保留输入校验，整组完整性只在提交时检查
+        trigger: [],
+        validator: () => {
+          const error = protectionPolicyError(form()[scope])
+          return error
+            ? new Error(error)
+            : true
+        },
+      },
+    }
+  }
+
   return computed<FormRules<SettingsForm>>(() => ({
     'openaiWebsocketPool.maxAgeMs': integer(settingsLimits.openaiWebsocketPool.maxAgeMs, t('settings.websocketPool.invalidPositive')),
     'openaiWebsocketPool.maxConnecting': integer(settingsLimits.openaiWebsocketPool.maxConnecting, t('settings.websocketPool.invalidPositive')),
@@ -89,9 +109,16 @@ export function useSettingsFormRules(form: () => SettingsForm) {
         message: t('settings.form.invalidWarmupModel'),
       },
     ],
-    'accountErrorProtection.threshold': integer(settingsLimits.accountErrorProtection.threshold, t('settings.form.invalidProtectionSettings')),
-    'accountErrorProtection.windowSeconds': integer(settingsLimits.accountErrorProtection.windowSeconds, t('settings.form.invalidProtectionSettings')),
-    'accountErrorProtection.durationSeconds': integer(settingsLimits.accountErrorProtection.durationSeconds, t('settings.form.invalidProtectionSettings')),
+    ...protectionRules('accountErrorProtection'),
+    ...protectionRules('sessionErrorProtection'),
+    'sessionErrorProtection.message': {
+      transform: trimProtectionText,
+      required: true,
+      pattern: /^\P{Cc}+$/u,
+      max: 1024,
+      trigger: ['blur', 'change'],
+      message: t('settings.errorProtection.invalidMessage'),
+    },
     'accountErrorProtection.probeModel': [
       {
         pattern: /^\P{Cc}*$/u,
@@ -105,15 +132,5 @@ export function useSettingsFormRules(form: () => SettingsForm) {
         message: t('settings.form.invalidProbeModel'),
       },
     ],
-    'accountErrorProtection.rules': {
-      // 子字段保留输入校验，整组完整性只在提交时检查
-      trigger: [],
-      validator: () => {
-        const error = protectionPolicyError(form().accountErrorProtection)
-        return error
-          ? new Error(error)
-          : true
-      },
-    },
   }))
 }

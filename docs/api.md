@@ -2755,7 +2755,7 @@ HTTP 返回 `429`，`error.code` 为 `key_daily_budget_exceeded` 或 `key_weekly
 
 ## 8. 运行设置
 
-[设置字段](#设置更新字段) · [平台设置](#平台运行设置) · [隐私策略](#隐私策略) · [调度](#智能调度) · [模型定价](#模型定价) · [客户端身份](#provider-客户端身份) · [错误保护](#账号错误保护)
+[设置字段](#设置更新字段) · [平台设置](#平台运行设置) · [隐私策略](#隐私策略) · [调度](#智能调度) · [模型定价](#模型定价) · [客户端身份](#provider-客户端身份) · [账号保护](#账号错误保护) · [会话保护](#会话错误保护)
 
 | 方法 | 路由 | 说明 |
 | --- | --- | --- |
@@ -2800,6 +2800,7 @@ HTTP 返回 `429`，`error.code` 为 `key_daily_budget_exceeded` 或 `key_weekly
 | [客户端识别与版本检查](#codex-客户端版本检查) | `requireCodexClient`（必填）、`minCodexDesktopVersion`、`minCodexCliVersion` |
 | [历史保留](#历史保留) | `usageRetentionDays`、`opsEventRetentionDays`、`auditRetentionDays` |
 | [账号错误保护](#账号错误保护) | `accountErrorProtection` |
+| [会话错误保护](#会话错误保护) | `sessionErrorProtection` |
 | [账号预热](#账号预热) | `accountWarmupEnabled`、`accountWarmupCron`、`accountWarmupModel` |
 | [主动额度重置卡](#主动额度重置卡) | `resetCreditOnLowWeeklyQuota`、`resetCreditLeadMinutes`、`resetCreditMaxWeeklyRemainingPercent` |
 
@@ -3442,6 +3443,33 @@ HTTP 拒绝使用原始上游状态码；SSE 或 WS 流内失败只使用错误�
 保护到期或探测解除不清除独立的上游限流或模型冷却；账号手动恢复沿用强制清除本地状态的语义，使旧在途反馈和旧探测失效
 
 此对象拒绝未知字段
+
+### 会话错误保护
+
+`sessionErrorProtection` 是设置替换请求的必填对象，默认关闭。可与[账号错误保护](#账号错误保护)同时开启，分别配置规则、阈值和冷却时间
+
+| 字段 | 默认值 | 约束与含义 |
+| --- | --- | --- |
+| `enabled` | `false` | 启用时至少有一条有效规则 |
+| `rules` | `[]` | 最多 32 条，条件、候选值及匹配方式与账号保护相同 |
+| `threshold` | `3` | 2～1,000，同一会话命中任一规则的实际上游尝试次数 |
+| `windowSeconds` | `600` | 60～3,600，每次匹配失败后重新计算有效期 |
+| `durationSeconds` | `3600` | 300～604,800，冻结后自动恢复的等待秒数 |
+| `message` | `This session is frozen. Try again in {remaining_seconds} seconds` | 1～1,024 个字符，无首尾空白或控制字符。可用 `{remaining_seconds}` 插入向上取整的剩余秒数 |
+
+规则文本和提示合计不超过 64 KiB。对象拒绝未知字段，恢复不需要探测。
+修改提示保留原倒计时，改变规则、计数参数、冷却时长或开关后使用新策略重新累计
+
+仅适用于 Responses 普通 HTTP、流式 HTTP 和 WebSocket 的每次 `response.create`。
+按客户端 API Key 记录 ID 和逻辑 `session_id` 共同隔离，同一根会话的子线程共享计数，换模型或换上游账号不会重置。
+沿用账号绑定的会话识别，优先使用当前帧的元数据。缺少有效会话 ID、预热请求不参与保护，不按 IP 或提示缓存键推断会话
+
+一个上游尝试命中多条规则只计一次，实际重试单独计数。未匹配错误不改变计数，成功完成会清除本次观察到或写入的未冻结计数。
+达到阈值的请求停止重试与换号，仍按原有错误合同返回。冻结期间的后续请求在调度前被拒绝，重复请求不延长倒计时
+
+- HTTP 返回 `400`，包括尚未开启事件流的流式请求。`Retry-After` 为剩余秒数
+- WebSocket 返回 `type: "error"`、`status: 400` 和 `headers["retry-after"]`，连接可继续使用
+- 两种返回均包含 `error.type = "invalid_request_error"`、`error.code = "session_frozen"` 和替换后的 `error.message`
 
 ### Windows 客户端下载
 

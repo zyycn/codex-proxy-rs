@@ -119,6 +119,8 @@ fn update_body() -> Value {
         "resetCreditLeadMinutes": 10,
         "resetCreditMaxWeeklyRemainingPercent": null
     });
+    body["sessionErrorProtection"] =
+        json!(gateway_core::account::SessionErrorProtection::default());
     body["migrateSessionOnAccountLoss"] = json!(true);
     body["requireCodexClient"] = json!(false);
     body
@@ -234,6 +236,12 @@ async fn error_protection_rules_round_trip_and_invalid_policy_does_not_replace_t
         "threshold": 3, "windowSeconds": 120, "durationSeconds": 300,
         "probeEnabled": false, "probeModel": null
     });
+    let session = json!({
+        "enabled": true, "rules": policy["rules"].clone(),
+        "threshold": 2, "windowSeconds": 600, "durationSeconds": 3600,
+        "message": "请在 {remaining_seconds} 秒后重试"
+    });
+    body["sessionErrorProtection"] = session.clone();
     body["accountErrorProtection"] = policy.clone();
     let response = app(fixture.state())
         .oneshot(request(
@@ -248,6 +256,32 @@ async fn error_protection_rules_round_trip_and_invalid_policy_does_not_replace_t
     assert_eq!(saved["data"]["accountErrorProtection"], policy);
     body["configRevision"] = saved["data"]["configRevision"].clone();
 
+    assert_eq!(saved["data"]["sessionErrorProtection"], session);
+    for (name, value) in [
+        ("message", json!("")),
+        ("message", json!("one\ntwo")),
+        ("message", json!("文".repeat(1025))),
+        ("rules", json!([])),
+        ("threshold", json!(1)),
+        ("probeEnabled", json!(true)),
+    ] {
+        let mut invalid = body.clone();
+        invalid["sessionErrorProtection"][name] = value;
+        let response = app(fixture.state())
+            .oneshot(request(
+                Method::POST,
+                "/api/admin/settings/update",
+                Some(invalid),
+            ))
+            .await
+            .unwrap();
+        let expected = if name == "probeEnabled" {
+            StatusCode::UNPROCESSABLE_ENTITY
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        assert_eq!(response.status(), expected, "{name}");
+    }
     let mut invalid_policies = Vec::new();
     let mut empty = policy.clone();
     empty["rules"] = json!([]);
@@ -278,6 +312,7 @@ async fn error_protection_rules_round_trip_and_invalid_policy_does_not_replace_t
         .unwrap();
     let loaded = response_json(response).await;
     assert_eq!(loaded["data"]["accountErrorProtection"], policy);
+    assert_eq!(loaded["data"]["sessionErrorProtection"], session);
     assert_eq!(
         loaded["data"]["configRevision"],
         saved["data"]["configRevision"]
@@ -1009,12 +1044,18 @@ async fn settings_update_rejects_incomplete_and_unknown_fields_without_writing()
         "requireCodexClient",
         "codexPrivacyPolicy",
         "accountErrorProtection",
+        "sessionErrorProtection",
     ] {
         let mut missing = baseline.clone();
         missing.as_object_mut().unwrap().remove(field).unwrap();
         invalid.push(("missing", field, missing));
     }
-    for field in ["", "/codexPrivacyPolicy", "/accountErrorProtection"] {
+    for field in [
+        "",
+        "/codexPrivacyPolicy",
+        "/accountErrorProtection",
+        "/sessionErrorProtection",
+    ] {
         let mut unknown = baseline.clone();
         unknown.pointer_mut(field).unwrap()["unknownField"] = json!(true);
         invalid.push(("unknown", field, unknown));

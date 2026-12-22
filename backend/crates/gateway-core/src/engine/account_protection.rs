@@ -93,16 +93,10 @@ impl AttemptProtection {
         Box::pin(async move {
             let feedback = match &result {
                 Some(Err(error)) => {
-                    let Some(fields) = error.upstream_failure_fields() else {
+                    let Some(facts) = upstream_facts(self.provider.as_str(), error) else {
                         return result;
                     };
-                    let matched = self.policy.matching_rules(AccountErrorFacts {
-                        provider: self.provider.as_str(),
-                        status: fields.status,
-                        code: fields.code.as_deref(),
-                        error_type: fields.error_type.as_deref(),
-                        message: fields.message.as_deref(),
-                    });
+                    let matched = self.policy.matching_rules(facts);
                     if matched.is_empty() {
                         return result;
                     }
@@ -126,7 +120,21 @@ impl AttemptProtection {
     }
 }
 
-async fn bounded<T>(future: impl std::future::Future<Output = T>) -> Result<T, ()> {
+pub(super) fn upstream_facts<'a>(
+    provider: &'a str,
+    error: &'a ProviderError,
+) -> Option<AccountErrorFacts<'a>> {
+    let fields = error.upstream_failure_fields()?;
+    Some(AccountErrorFacts {
+        provider,
+        status: fields.status,
+        code: fields.code.as_deref(),
+        error_type: fields.error_type.as_deref(),
+        message: fields.message.as_deref(),
+    })
+}
+
+pub(super) async fn bounded<T>(future: impl std::future::Future<Output = T>) -> Result<T, ()> {
     let future = future.fuse();
     let timeout = Delay::new(FEEDBACK_TIMEOUT).fuse();
     pin_mut!(future, timeout);

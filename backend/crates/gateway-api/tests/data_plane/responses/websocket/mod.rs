@@ -4,6 +4,7 @@ mod connection;
 mod forward;
 mod interrupt;
 mod protocol;
+mod session_protection;
 
 use gateway_api::data_plane::generation::DecodedGenerationRequest;
 use std::sync::{

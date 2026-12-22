@@ -93,6 +93,7 @@ pub struct DefaultExecutionService {
     execution_extensions: Option<ExecutionExtensionIndex>,
     frontend_authentication: Option<FrontendAuthenticationExtensionIndex>,
     session_affinity: Option<Arc<dyn ProviderSessionAffinityPort>>,
+    session_protection: Option<Arc<dyn crate::engine::session_protection::SessionProtectionStore>>,
     client_retry: Option<Arc<dyn crate::engine::client_retry::ClientRetryStore>>,
     account_error_protection: Option<Arc<dyn crate::provider_ports::ProviderCooldownPort>>,
     snapshot_refresh: Option<Arc<RuntimeSnapshotPublisher>>,
@@ -126,6 +127,7 @@ impl DefaultExecutionService {
             execution_extensions: None,
             frontend_authentication: None,
             session_affinity: None,
+            session_protection: None,
             client_retry: None,
             account_error_protection: None,
             snapshot_refresh: None,
@@ -151,6 +153,15 @@ impl DefaultExecutionService {
         store: Arc<dyn crate::provider_ports::ProviderCooldownPort>,
     ) -> Self {
         self.account_error_protection = Some(store);
+        self
+    }
+
+    #[must_use]
+    pub fn with_session_protection(
+        mut self,
+        store: Arc<dyn crate::engine::session_protection::SessionProtectionStore>,
+    ) -> Self {
+        self.session_protection = Some(store);
         self
     }
 
@@ -508,6 +519,15 @@ impl DefaultExecutionService {
                     "Request deadline elapsed.",
                 ));
             }
+            let session_protection = if authorization.nested.is_none() && authorization.bound.is_none()
+                && let Some(store) = &self.session_protection
+            {
+                crate::engine::session_protection::SessionGuard::admit(
+                    store, &request.client.snapshot, &budget_key_id, &request.operation,
+                ).await?
+            } else {
+                None
+            };
             if request_policy.is_some() {
                 start_guard = Some(self.prepare_execution_start(&request, &request_id, &mut authorization).await?);
             }
@@ -723,6 +743,7 @@ impl DefaultExecutionService {
                 .map(|graph| Arc::clone(&graph.effects));
             let extensions =
                 CoordinationExtensions::new(continuation, request_observation.clone())
+                    .with_session_protection(session_protection)
                     .with_response_control(authorization.response_control.clone())
                     .with_request_policy(request_policy)
                     .with_upstream_adapters(upstream_adapters)

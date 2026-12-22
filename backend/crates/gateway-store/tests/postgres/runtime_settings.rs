@@ -56,6 +56,7 @@ pub(super) fn settings_with_margin(refresh_margin_seconds: u64) -> RuntimeSettin
             ops_event_retention_days: 30,
             audit_retention_days: 90,
             prompt_rewrite_rules: Vec::new(),
+            session_error_protection: Default::default(),
             account_error_protection: enabled_protection(),
             account_warmup_enabled: false,
             account_warmup_cron: "0 8 * * *".to_owned(),
@@ -1451,8 +1452,20 @@ async fn protection_revision_tracks_only_policy_changes_and_survives_return_to_p
     let initial = repository.load_runtime_settings().await.unwrap();
     assert!(!initial.values.account_error_protection.enabled);
     assert!(initial.values.account_error_protection.rules.is_empty());
-    let a = settings_with_margin(300);
+    assert_eq!(initial.values.session_error_protection, Default::default());
+    let session_revision = || {
+        sqlx::query_scalar::<_, i64>(
+            "select session_error_protection_revision from runtime_settings where id=1",
+        )
+        .fetch_one(&database.pool)
+    };
+    let initial_session = session_revision().await.unwrap();
+    let mut a = settings_with_margin(300);
+    a.values.session_error_protection.enabled = true;
+    a.values.session_error_protection.rules = enabled_protection().rules;
     repository.update_runtime_settings(a.clone()).await.unwrap();
+    let active_session = session_revision().await.unwrap();
+    assert!(active_session > initial_session);
     let first = repository.load_runtime_settings().await.unwrap();
     assert_eq!(
         first.account_error_protection_revision,
@@ -1460,6 +1473,7 @@ async fn protection_revision_tracks_only_policy_changes_and_survives_return_to_p
     );
     let mut unrelated = a.clone();
     unrelated.values.max_concurrent_per_account = 17;
+    unrelated.values.session_error_protection.message = "请稍后再试".into();
     repository.update_runtime_settings(unrelated).await.unwrap();
     let same = repository.load_runtime_settings().await.unwrap();
     assert_eq!(
@@ -1467,6 +1481,8 @@ async fn protection_revision_tracks_only_policy_changes_and_survives_return_to_p
         first.account_error_protection_revision
     );
     assert!(same.config_revision > first.config_revision);
+    assert_eq!(same.values.session_error_protection.message, "请稍后再试");
+    assert_eq!(session_revision().await.unwrap(), active_session);
     let mut b = a.clone();
     b.values.account_error_protection.rules[0].conditions[0].values =
         vec![Some("different_code".into())];
@@ -1480,6 +1496,12 @@ async fn protection_revision_tracks_only_policy_changes_and_survives_return_to_p
     assert!(
         final_settings.account_error_protection_revision > same.account_error_protection_revision
     );
+    assert_eq!(session_revision().await.unwrap(), active_session);
+    let mut disable = settings_with_margin(300);
+    disable.values.session_error_protection = first.values.session_error_protection;
+    disable.values.session_error_protection.enabled = false;
+    repository.update_runtime_settings(disable).await.unwrap();
+    assert!(session_revision().await.unwrap() > active_session);
     database.close().await;
 }
 

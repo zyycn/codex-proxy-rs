@@ -18,7 +18,7 @@ import AntigravityQueryCard from './components/AntigravityQueryCard.vue'
 import SettingsBackupSection from './components/backup/index.vue'
 import ClientVersionSettings from './components/client-version/index.vue'
 import ConcurrencyPolicyCard from './components/ConcurrencyPolicyCard.vue'
-import AccountErrorProtectionCard from './components/error-protection/index.vue'
+import ErrorProtectionCard from './components/error-protection/index.vue'
 import GuardianReviewCard from './components/GuardianReviewCard.vue'
 import ModelAliasesCard from './components/ModelAliasesCard.vue'
 import OpenAiRequestCard from './components/OpenAiRequestCard.vue'
@@ -133,6 +133,8 @@ const formRef = useTemplateRef<InstanceType<typeof ZForm>>('formElement')
 const formModel = computed(() => ({ ...form, modelMappings: mappings.value }))
 const rules = useSettingsFormRules(() => form)
 
+const protectionCard = useTemplateRef<InstanceType<typeof ErrorProtectionCard>>('protectionCard')
+
 async function requestSave() {
   if (disabled.value || !hasChanges.value)
     return
@@ -144,6 +146,7 @@ async function requestSave() {
     const path = Object.keys(errors ?? {})[0]
     if (!path)
       return
+    protectionCard.value?.showField(path)
     const field = formRef.value?.getField(path)
     const target = field?.$el?.closest('[data-settings-section]')?.getAttribute('data-settings-section')
     const targetProvider = field?.$el?.closest('[data-settings-provider]')?.getAttribute('data-settings-provider')
@@ -258,7 +261,13 @@ watch(() => !loading.value && route.hash === '#reset-credits', async (ready) => 
               :disabled="disabled"
             />
             <TokenRefreshCard v-model:refresh-margin-seconds="refreshMarginSecondsValue" v-model:refresh-concurrency="refreshConcurrencyValue" />
-            <AccountErrorProtectionCard v-model="form.accountErrorProtection" class="col-span-full" :disabled="disabled" />
+            <ErrorProtectionCard
+              ref="protectionCard"
+              v-model:account="form.accountErrorProtection"
+              v-model:session="form.sessionErrorProtection"
+              class="col-span-full"
+              :disabled="disabled"
+            />
             <PromptRewriteRulesCard v-model="form.promptRewriteRules" :ready="!loading && !error" :disabled="disabled" class="col-span-full" />
             <ModelAliasesCard
               :mappings="mappings"

@@ -1,4 +1,4 @@
-//! 账号错误保护的可编辑规则、匹配事实与有界恢复快照
+//! 账号和会话错误保护的可编辑规则、匹配事实与有界恢复快照
 
 use sha2::{Digest as _, Sha256};
 use std::collections::BTreeSet;
@@ -82,97 +82,144 @@ impl Default for AccountErrorProtection {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionErrorProtection {
+    pub enabled: bool,
+    pub rules: Vec<AccountErrorRule>,
+    pub threshold: u32,
+    pub window_seconds: u64,
+    pub duration_seconds: u64,
+    pub message: String,
+}
+
+impl Default for SessionErrorProtection {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            rules: Vec::new(),
+            threshold: 3,
+            window_seconds: 600,
+            duration_seconds: 3600,
+            message: "This session is frozen. Try again in {remaining_seconds} seconds".to_owned(),
+        }
+    }
+}
+
+impl SessionErrorProtection {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if !valid_label(&self.message, 1024) {
+            return Err("session_error_protection");
+        }
+        validate_rules(
+            self.enabled,
+            &self.rules,
+            self.threshold,
+            self.window_seconds,
+            self.duration_seconds,
+            self.message.len(),
+            "session_error_protection",
+        )
+    }
+}
+
+fn validate_rules(
+    enabled: bool,
+    rules: &[AccountErrorRule],
+    threshold: u32,
+    window_seconds: u64,
+    duration_seconds: u64,
+    mut text_bytes: usize,
+    field: &'static str,
+) -> Result<(), &'static str> {
+    if !(2..=1000).contains(&threshold)
+        || !(60..=3600).contains(&window_seconds)
+        || !(300..=604800).contains(&duration_seconds)
+        || rules.len() > 32
+        || (enabled && rules.is_empty())
+    {
+        return Err(field);
+    }
+    let mut ids = BTreeSet::new();
+    for rule in rules {
+        text_bytes += rule.id.len() + rule.name.len();
+        if text_bytes > 65536 {
+            return Err(field);
+        }
+        if !valid_label(&rule.id, 128)
+            || !valid_label(&rule.name, 128)
+            || !ids.insert(&rule.id)
+            || rule.conditions.is_empty()
+            || rule.conditions.len() > 8
+            || !rule
+                .conditions
+                .iter()
+                .any(|c| c.field != AccountErrorField::Provider)
+        {
+            return Err(field);
+        }
+        for condition in &rule.conditions {
+            let max = if condition.field == AccountErrorField::Message {
+                1024
+            } else {
+                256
+            };
+            if condition.values.is_empty()
+                || condition.values.len() > 16
+                || (condition.operator == AccountErrorOperator::Contains
+                    && condition.field != AccountErrorField::Message)
+            {
+                return Err(field);
+            }
+            for value in &condition.values {
+                text_bytes += value.as_ref().map_or(0, String::len);
+                if text_bytes > 65536 {
+                    return Err(field);
+                }
+                if value.as_deref().is_some_and(|v| v.chars().count() > max)
+                    || (condition.operator == AccountErrorOperator::Contains
+                        && value.as_deref().is_none_or(|v| v.trim().is_empty()))
+                    || (condition.field == AccountErrorField::Status
+                        && value.as_deref().is_some_and(|v| {
+                            v.len() != 3
+                                || v.parse::<u16>()
+                                    .map_or(true, |status| !(100..=599).contains(&status))
+                        }))
+                {
+                    return Err(field);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 impl AccountErrorProtection {
     pub fn validate(&self) -> Result<(), &'static str> {
-        if !(2..=1000).contains(&self.threshold)
-            || !(60..=3600).contains(&self.window_seconds)
-            || !(300..=604800).contains(&self.duration_seconds)
-            || self
-                .probe_model
-                .as_deref()
-                .is_some_and(|v| !valid_label(v, 128))
-            || self.rules.len() > 32
-            || (self.enabled && self.rules.is_empty())
+        if self
+            .probe_model
+            .as_deref()
+            .is_some_and(|v| !valid_label(v, 128))
         {
             return Err("account_error_protection");
         }
-        let mut text_bytes = self.probe_model.as_ref().map_or(0, String::len);
-        let mut ids = BTreeSet::new();
-        for rule in &self.rules {
-            text_bytes += rule.id.len() + rule.name.len();
-            if text_bytes > 65536 {
-                return Err("account_error_protection");
-            }
-            if !valid_label(&rule.id, 128)
-                || !valid_label(&rule.name, 128)
-                || !ids.insert(&rule.id)
-                || rule.conditions.is_empty()
-                || rule.conditions.len() > 8
-                || !rule
-                    .conditions
-                    .iter()
-                    .any(|c| c.field != AccountErrorField::Provider)
-            {
-                return Err("account_error_protection");
-            }
-            for condition in &rule.conditions {
-                let max = if condition.field == AccountErrorField::Message {
-                    1024
-                } else {
-                    256
-                };
-                if condition.values.is_empty()
-                    || condition.values.len() > 16
-                    || (condition.operator == AccountErrorOperator::Contains
-                        && condition.field != AccountErrorField::Message)
-                {
-                    return Err("account_error_protection");
-                }
-                for value in &condition.values {
-                    text_bytes += value.as_ref().map_or(0, String::len);
-                    if text_bytes > 65536 {
-                        return Err("account_error_protection");
-                    }
-                    if value.as_deref().is_some_and(|v| v.chars().count() > max)
-                        || (condition.operator == AccountErrorOperator::Contains
-                            && value.as_deref().is_none_or(|v| v.trim().is_empty()))
-                        || (condition.field == AccountErrorField::Status
-                            && value.as_deref().is_some_and(|v| {
-                                v.len() != 3
-                                    || v.parse::<u16>()
-                                        .map_or(true, |status| !(100..=599).contains(&status))
-                            }))
-                    {
-                        return Err("account_error_protection");
-                    }
-                }
-            }
-        }
-        Ok(())
+        validate_rules(
+            self.enabled,
+            &self.rules,
+            self.threshold,
+            self.window_seconds,
+            self.duration_seconds,
+            self.probe_model.as_ref().map_or(0, String::len),
+            "account_error_protection",
+        )
     }
 
     #[must_use]
     pub fn compile(&self) -> CompiledAccountErrorProtection {
-        let mut normalized = self.clone();
-        let mut ignore_case = [false; 5];
-        for rule in &mut normalized.rules {
-            for condition in &mut rule.conditions {
-                ignore_case[condition.field as usize] |=
-                    condition.ignore_case && condition.operator == AccountErrorOperator::Contains;
-                for candidate in condition.values.iter_mut().flatten() {
-                    *candidate = if condition.ignore_case {
-                        candidate.trim().to_ascii_lowercase()
-                    } else {
-                        candidate.trim().to_owned()
-                    };
-                }
-            }
-        }
         CompiledAccountErrorProtection {
             policy: self.clone(),
             fingerprint: self.fingerprint(),
-            normalized,
-            ignore_case,
+            rules: CompiledProtectionRules::new(&self.rules),
         }
     }
 
@@ -235,8 +282,7 @@ fn valid_label(value: &str, max: usize) -> bool {
 pub struct CompiledAccountErrorProtection {
     policy: AccountErrorProtection,
     fingerprint: String,
-    normalized: AccountErrorProtection,
-    ignore_case: [bool; 5],
+    rules: CompiledProtectionRules,
 }
 
 impl CompiledAccountErrorProtection {
@@ -254,6 +300,43 @@ impl CompiledAccountErrorProtection {
         if !self.policy.enabled {
             return Vec::new();
         }
+        self.rules.matching_rules(facts)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct CompiledProtectionRules {
+    normalized: Vec<AccountErrorRule>,
+    ignore_case: [bool; 5],
+}
+
+impl CompiledProtectionRules {
+    pub(crate) fn new(rules: &[AccountErrorRule]) -> Self {
+        let mut normalized = rules.to_vec();
+        let mut ignore_case = [false; 5];
+        for rule in &mut normalized {
+            for condition in &mut rule.conditions {
+                ignore_case[condition.field as usize] |=
+                    condition.ignore_case && condition.operator == AccountErrorOperator::Contains;
+                for candidate in condition.values.iter_mut().flatten() {
+                    *candidate = if condition.ignore_case {
+                        candidate.trim().to_ascii_lowercase()
+                    } else {
+                        candidate.trim().to_owned()
+                    };
+                }
+            }
+        }
+        Self {
+            normalized,
+            ignore_case,
+        }
+    }
+
+    pub(crate) fn matching_rules(
+        &self,
+        facts: AccountErrorFacts<'_>,
+    ) -> Vec<AccountProtectionMatch> {
         let status = facts.status.map(|value| value.to_string());
         let raw = [
             Some(facts.provider),
@@ -275,7 +358,6 @@ impl CompiledAccountErrorProtection {
             }
         });
         self.normalized
-            .rules
             .iter()
             .filter(|rule| {
                 !rule.conditions.is_empty()

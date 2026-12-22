@@ -1476,6 +1476,7 @@ pub struct GatewayError {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct GatewayClientErrorDetails {
+    message: Option<String>,
     code: Option<&'static str>,
     parameter: Option<String>,
     retry_after: Option<Duration>,
@@ -1518,6 +1519,18 @@ impl GatewayError {
     #[must_use]
     pub fn error_details(&self) -> Option<ErrorDetails> {
         ErrorDetails::capture(self.source.as_ref(), None, false)
+    }
+
+    #[must_use]
+    pub(crate) fn session_frozen(message: String, remaining: Duration) -> Self {
+        let mut error = Self::new(GatewayErrorKind::InvalidRequest, "This session is frozen.")
+            .with_client_code("session_frozen")
+            .with_retry_after(remaining);
+        error
+            .client_details
+            .get_or_insert_with(Default::default)
+            .message = Some(message);
+        error
     }
 
     #[must_use]
@@ -1711,7 +1724,9 @@ impl GatewayError {
     pub fn client_message(&self) -> &str {
         self.client_visible_upstream_error
             .as_deref()
-            .map_or(self.message, ClientVisibleUpstreamError::message)
+            .map(ClientVisibleUpstreamError::message)
+            .or_else(|| self.client_details.as_ref()?.message.as_deref())
+            .unwrap_or(self.message)
     }
 
     /// 返回原上游结构化 error type；没有时调用方应回退稳定网关 type

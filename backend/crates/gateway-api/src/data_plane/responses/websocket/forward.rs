@@ -698,16 +698,20 @@ pub(super) async fn send_gateway_error(
     request_id: &Arc<str>,
 ) -> ForwardOutcome {
     let (status, default_type, default_code) = gateway_error_contract(error.kind());
-    send_error(
-        connection,
+    let mut headers = serde_json::Map::new();
+    if let Some(seconds) = crate::client_error::retry_after_seconds(error) {
+        headers.insert("retry-after".to_owned(), seconds.to_string().into());
+    }
+    let event = error_event(
         status,
         error.client_error_type().unwrap_or(default_type),
         error.client_error_code().unwrap_or(default_code),
         error.client_message(),
-        None,
-        request_id,
-    )
-    .await
+        error.client_error_parameter(),
+        Some(request_id),
+        headers,
+    );
+    send_request_error(connection, event, request_id).await
 }
 
 pub(super) async fn send_protocol_error(
@@ -717,36 +721,23 @@ pub(super) async fn send_protocol_error(
     request_id: &Arc<str>,
 ) -> ForwardOutcome {
     let error = body.error;
-    send_error(
-        connection,
+    let event = error_event(
         status,
         error.kind,
         error.code,
         &error.message,
         error.param.as_deref(),
-        request_id,
-    )
-    .await
-}
-
-async fn send_error(
-    connection: &mut ResponsesWebSocketConnection,
-    status: StatusCode,
-    error_type: &str,
-    code: &str,
-    message: &str,
-    param: Option<&str>,
-    request_id: &Arc<str>,
-) -> ForwardOutcome {
-    let event = error_event(
-        status,
-        error_type,
-        code,
-        message,
-        param,
         Some(request_id),
         serde_json::Map::new(),
     );
+    send_request_error(connection, event, request_id).await
+}
+
+async fn send_request_error(
+    connection: &mut ResponsesWebSocketConnection,
+    event: serde_json::Value,
+    request_id: &Arc<str>,
+) -> ForwardOutcome {
     if send_error_event(
         connection,
         event,
