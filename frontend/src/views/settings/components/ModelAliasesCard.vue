@@ -2,7 +2,7 @@
 import type { FormRule } from '@codex-proxy/ui'
 import { ZButton, ZCard, ZEmpty, ZFormItem, ZIconButton, ZInput } from '@codex-proxy/ui'
 
-import { Plus, Trash2 } from '@lucide/vue'
+import { Plus, Trash2, Workflow } from '@lucide/vue'
 
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -60,11 +60,11 @@ const uniqueModelRule = computed<FormRule>(() => ({
         {{ t('settings.loadingModelMapping') }}
       </p>
       <ZEmpty v-else-if="!mappings.length" :title="t('settings.emptyModelMapping')" size="small" surface="none" role="status" class="flex-1 content-center py-3!" />
-      <div v-else class="grid gap-3">
+      <div v-else class="grid min-w-0 grid-cols-1 gap-3 @5xl:grid-cols-2">
         <div
           v-for="(row, index) in mappings"
           :key="index"
-          class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-4.5 rounded-z-card bg-z-fill-quaternary p-3 @lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto]"
+          class="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-4.5 rounded-z-card bg-z-fill-quaternary p-3 @lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto]"
         >
           <ZFormItem :prop="`modelMappings.${index}.requestedModel`" :rules="[requiredRule, uniqueModelRule]" :show-message="Boolean(row.requestedModel.trim())">
             <ZInput
@@ -74,7 +74,7 @@ const uniqueModelRule = computed<FormRule>(() => ({
               @update:model-value="emit('updateMapping', index, 'requestedModel', $event)"
             />
           </ZFormItem>
-          <span class="hidden text-z-text-quaternary @lg:block" aria-hidden="true">→</span>
+          <Workflow class="hidden size-4 text-z-text-quaternary @lg:block" aria-hidden="true" />
           <ZFormItem :prop="`modelMappings.${index}.upstreamModel`" :rules="requiredRule" :show-message="false" class="col-start-1 row-start-2 @lg:col-start-auto @lg:row-start-auto">
             <ZInput
               :model-value="row.upstreamModel"
