@@ -127,7 +127,7 @@ defineExpose({ showField })
       >
         <template #label-extra>
           <HelpPopover :label="t('settings.errorProtection.freezeMessageTitle')" wide>
-            <div class="grid gap-3">
+            <div class="grid gap-3 whitespace-pre-line">
               <p>{{ t('settings.errorProtection.freezeMessageTiming') }}</p>
               <div class="grid gap-1">
                 <code class="w-fit select-all font-mono text-z-text">{{ remainingSeconds }}</code>
