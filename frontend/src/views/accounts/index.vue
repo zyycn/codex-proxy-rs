@@ -3,7 +3,7 @@ import type { Account } from '@/api'
 
 import { useTableColumns, ZCard, ZConfirmDialog, ZIconButton, ZPageHeader, ZPagination, ZTable, ZTableColumnSettings, ZTooltip } from '@codex-proxy/ui'
 
-import { CalendarClock, ChevronDown } from '@lucide/vue'
+import { CalendarClock, ChevronRight } from '@lucide/vue'
 import { useElementSize } from '@vueuse/core'
 import { computed, shallowRef, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -240,14 +240,14 @@ const {
               <ZIconButton
                 text
                 size="small"
-                class="size-6! rounded-md! hover:bg-z-bg-text-hover!"
+                class="size-6!"
                 :aria-label="expandedAccountIds.has(row.id) ? t('accounts.page.collapseStatistics') : t('accounts.page.expandStatistics')"
                 :aria-expanded="expandedAccountIds.has(row.id)"
                 @click.stop="toggleExpanded(row.id)"
               >
-                <ChevronDown
-                  class="size-3.5 transition-transform"
-                  :class="expandedAccountIds.has(row.id) ? '' : '-rotate-90'"
+                <ChevronRight
+                  class="size-4 transition-transform"
+                  :class="expandedAccountIds.has(row.id) && 'rotate-90'"
                 />
               </ZIconButton>
             </template>

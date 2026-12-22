@@ -41,7 +41,9 @@ export function useUsageRecordColumns(status: Ref<UsageRecordStatus>, tableWidth
         label: t('usage.filters.error'),
         kind: 'custom',
         fixed: 'left',
-        minWidth: tableWidth.value
+        resizable: true,
+        minWidth: 96,
+        width: tableWidth.value
           ? clamp((tableWidth.value - errorActionWidth) / 2, 96, maxErrorWidth)
           : maxErrorWidth,
         hideable: false,

@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import type { PrivacyRule } from '@/api'
 
-import { defineTableColumns, ZIconButton, ZSwitch, ZTable } from '@codex-proxy/ui'
+import { ZIconButton, ZSwitch, ZTable } from '@codex-proxy/ui'
 import { GripVertical, Pencil, Trash2 } from '@lucide/vue'
 import { usePreferredReducedMotion } from '@vueuse/core'
 import { moveArrayElement, useSortable } from '@vueuse/integrations/useSortable'
 import { computed, nextTick, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { actionColumn } from '@/utils/table'
+import { actionColumn, defineResizableColumns } from '@/utils/table'
 import { actions, scopes } from './presets'
 
 const props = defineProps<{ rules: PrivacyRule[], disabled: boolean }>()
@@ -86,7 +86,7 @@ function moveWithKeyboard(id: string, direction: -1 | 1) {
   void nextTick(() => focusMovedRule(id))
 }
 
-const columns = computed(() => (defineTableColumns<PrivacyRule>([
+const columns = computed(() => (defineResizableColumns<PrivacyRule>([
   {
     key: 'enabled',
     label: t('common.actions.enable'),

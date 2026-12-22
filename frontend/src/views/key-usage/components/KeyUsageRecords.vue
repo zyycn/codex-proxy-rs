@@ -2,7 +2,7 @@
 import type { PaginationState as Pagination } from '@codex-proxy/ui'
 
 import type { KeyUsageRecord, KeyUsageRecordKind } from '@/api'
-import { defineTableColumns, useTableColumns, ZCard, ZPagination, ZTable, ZTableColumnSettings } from '@codex-proxy/ui'
+import { useTableColumns, ZCard, ZPagination, ZTable, ZTableColumnSettings } from '@codex-proxy/ui'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { usageDataColumns } from '@/components/usage-records-table/columns'
@@ -18,6 +18,7 @@ import UsageTimeCell from '@/components/usage-records-table/UsageTimeCell.vue'
 import UsageTokenCell from '@/components/usage-records-table/UsageTokenCell.vue'
 import UsageTransportCell from '@/components/usage-records-table/UsageTransportCell.vue'
 import UsageRecordStatusFilter from '@/components/UsageRecordStatusFilter.vue'
+import { defineResizableColumns } from '@/utils/table'
 
 defineProps<{ rows: KeyUsageRecord[], pagination: Pagination, loading: boolean }>()
 
@@ -26,7 +27,7 @@ defineEmits<{ pageChange: [page: number], pageSizeChange: [size: number] }>()
 const { t } = useI18n({ useScope: 'global' })
 
 const kind = defineModel<KeyUsageRecordKind>('kind', { required: true })
-const columns = computed(() => defineTableColumns<KeyUsageRecord>(usageDataColumns.value))
+const columns = computed(() => defineResizableColumns<KeyUsageRecord>(usageDataColumns.value))
 const { visibleColumns, columnOptions, setColumnVisible, setColumnOrder, resetColumns } = useTableColumns(columns, 'key-usage-records')
 </script>
 
