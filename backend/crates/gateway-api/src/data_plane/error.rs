@@ -56,6 +56,7 @@ pub fn client_version_rejection_response(
     let client_label = match rejection.kind() {
         CodexClientKind::Desktop => "Codex Desktop",
         CodexClientKind::Cli => "Codex CLI",
+        CodexClientKind::ChatGptRemote => "ChatGPT remote",
     };
     let (message, code, current_version) = match rejection.current() {
         Some(current) => (

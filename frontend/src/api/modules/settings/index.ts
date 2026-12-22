@@ -119,6 +119,7 @@ export interface RuntimeSettings {
   overloadRetryDelaysSeconds: number[]
   responsesMaxDecompressedBodyBytes: number
   rotationStrategy: RotationStrategy
+  requireCodexClient: boolean
   minCodexDesktopVersion: string | null
   minCodexCliVersion: string | null
   usageRetentionDays: number

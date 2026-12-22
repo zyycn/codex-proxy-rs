@@ -2108,6 +2108,7 @@ fn test_runtime_settings() -> RuntimeSettings {
             responses_max_decompressed_body_bytes: 64 * 1024 * 1024,
             smart_scheduling: gateway_core::account::SmartSchedulingConfig::default(),
             quota_reset_window_weights: gateway_core::account::QuotaResetConfig::default(),
+            require_codex_client: false,
             min_codex_desktop_version: None,
             min_codex_cli_version: None,
             usage_retention_days: 31,

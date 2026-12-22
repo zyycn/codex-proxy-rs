@@ -231,35 +231,21 @@ pub(super) fn authenticated_client_from_snapshot(
         .expect("authenticated client")
 }
 
-pub(super) fn authenticated_client_with_min_versions(
+pub(super) fn authenticated_client_with_codex_policy(
     plaintext: &str,
+    required: bool,
     desktop: Option<&str>,
     cli: Option<&str>,
 ) -> AuthenticatedClient {
     let snapshot = snapshot(plaintext, "openai");
-    let settings =
-        snapshot
-            .settings()
-            .clone()
-            .with_min_codex_client_versions(CodexClientMinVersions::new(
-                desktop.map(|version| {
-                    CodexClientVersion::parse(version).expect("Desktop min version")
-                }),
-                cli.map(|version| CodexClientVersion::parse(version).expect("CLI min version")),
-            ));
-    let snapshot = snapshot.with_settings(&settings).unwrap();
-    let source = DefaultExecutionService::new(
-        RuntimeSnapshotHandle::new(snapshot),
-        Arc::new(UnusedExecutionStore),
-        ProviderRegistry::default(),
-        Arc::new(UnusedAdmissions),
-        Arc::new(UnusedContinuation),
-        Arc::new(IgnoredClientApiKeyUsage),
-        Arc::new(crate::support::RecordingDiagnostics::default()),
-    );
-    source
-        .authenticate(plaintext)
-        .expect("authenticated client")
+    let settings = snapshot
+        .settings()
+        .clone()
+        .with_require_codex_client(required)
+        .with_min_codex_client_versions(
+            gateway_core::settings::client_min_versions(desktop, cli).unwrap(),
+        );
+    authenticated_client_from_snapshot(plaintext, snapshot.with_settings(&settings).unwrap())
 }
 
 struct IgnoredClientApiKeyUsage;

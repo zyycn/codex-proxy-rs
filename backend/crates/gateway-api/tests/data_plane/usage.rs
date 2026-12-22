@@ -189,7 +189,12 @@ async fn usage_uses_the_entry_authentication_identity_without_recording_request_
         .record;
     *fixture.client_key.lock().unwrap() = Some(key);
     let execution = Arc::new(FrontendUsageAuthentication {
-        client: super::authenticated_client("unused-native-key"),
+        client: super::authenticated_client_with_codex_policy(
+            "unused-native-key",
+            true,
+            None,
+            None,
+        ),
         authentication_calls: AtomicUsize::new(0),
         verification_calls: AtomicUsize::new(0),
         middleware: Arc::new(crate::data_plane::middleware::RequestMiddleware::default()),

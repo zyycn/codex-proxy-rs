@@ -151,7 +151,7 @@ pub(crate) async fn load_runtime_settings_from_pool(pool: &PgPool) -> StoreResul
             "select provider_settings_json, provider_request_profiles_json, config_revision, admin_api_key, refresh_margin_seconds, request_location_json, request_location_enabled, codex_privacy_policy_json,
                     refresh_concurrency, max_concurrent_per_account,
                     rotation_strategy, smart_scheduling_json, quota_reset_window_weights_json, model_mappings_json, usage_retention_days, ops_event_retention_days,
-                    audit_retention_days, min_codex_desktop_version,
+                    audit_retention_days, require_codex_client, min_codex_desktop_version,
                     min_codex_cli_version, updated_at, responses_max_decompressed_body_bytes, max_waiting_per_key, max_waiting_per_account, key_queue_timeout_seconds, account_queue_timeout_seconds, switch_account_on_queue_failure, max_same_account_retries, max_retry_after_seconds, overload_wait_action, overload_retry_delays_seconds, openai_guardian_reserved_concurrency, openai_request_settings_json, openai_websocket_pool_json, account_affinity, migrate_session_on_account_loss, max_account_rotations, session_affinity_ttl_hours,
                     prompt_rewrite_rules_json, account_error_protection_json, account_error_protection_revision,
                     account_warmup_enabled, account_warmup_cron, account_warmup_model, reset_credit_lead_minutes, reset_credit_max_weekly_remaining_percent, reset_credit_on_low_weekly_quota
@@ -385,7 +385,7 @@ pub(crate) async fn load_runtime_settings_in_transaction(
         "select provider_settings_json, provider_request_profiles_json, config_revision, admin_api_key, refresh_margin_seconds, request_location_json, request_location_enabled, codex_privacy_policy_json,
                 refresh_concurrency, max_concurrent_per_account,
                 rotation_strategy, smart_scheduling_json, quota_reset_window_weights_json, model_mappings_json, usage_retention_days, ops_event_retention_days,
-                audit_retention_days, min_codex_desktop_version,
+                audit_retention_days, require_codex_client, min_codex_desktop_version,
                 min_codex_cli_version, updated_at, responses_max_decompressed_body_bytes, max_waiting_per_key, max_waiting_per_account, key_queue_timeout_seconds, account_queue_timeout_seconds, switch_account_on_queue_failure, max_same_account_retries, max_retry_after_seconds, overload_wait_action, overload_retry_delays_seconds, openai_guardian_reserved_concurrency, openai_request_settings_json, openai_websocket_pool_json, account_affinity, migrate_session_on_account_loss, max_account_rotations, session_affinity_ttl_hours,
                 prompt_rewrite_rules_json, account_error_protection_json, account_error_protection_revision,
                 account_warmup_enabled, account_warmup_cron, account_warmup_model, reset_credit_lead_minutes, reset_credit_max_weekly_remaining_percent, reset_credit_on_low_weekly_quota
@@ -482,6 +482,7 @@ pub(crate) async fn update_runtime_settings_in_transaction(
                      overload_wait_action = $41,
                      overload_retry_delays_seconds = $42,
                      migrate_session_on_account_loss = $43,
+                     require_codex_client = $44,
 	                 updated_at = now()
 	             where id = 1
 	             returning config_revision",
@@ -537,6 +538,7 @@ pub(crate) async fn update_runtime_settings_in_transaction(
     .bind(update.values.overload_wait_action.as_str())
     .bind(update.values.overload_retry_delays_seconds.iter().copied().map(i64::from).collect::<Vec<_>>())
     .bind(update.values.migrate_session_on_account_loss)
+    .bind(update.values.require_codex_client)
     .fetch_optional(&mut **transaction)
     .await
     .map_err(|source| postgres_unavailable("update runtime settings in transaction", source))?
@@ -620,6 +622,7 @@ struct RuntimeSettingsRow {
     usage_retention_days: i64,
     ops_event_retention_days: i64,
     audit_retention_days: i64,
+    require_codex_client: bool,
     min_codex_desktop_version: Option<String>,
     min_codex_cli_version: Option<String>,
     updated_at: DateTime<Utc>,
@@ -696,6 +699,7 @@ fn runtime_settings_from_row(row: RuntimeSettingsRow) -> StoreResult<RuntimeSett
             usage_retention_days: to_u32(row.usage_retention_days)?,
             ops_event_retention_days: to_u32(row.ops_event_retention_days)?,
             audit_retention_days: to_u32(row.audit_retention_days)?,
+            require_codex_client: row.require_codex_client,
             min_codex_desktop_version: row.min_codex_desktop_version,
             min_codex_cli_version: row.min_codex_cli_version,
             max_waiting_per_key: to_u32(row.max_waiting_per_key)?,

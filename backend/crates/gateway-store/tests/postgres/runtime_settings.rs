@@ -49,6 +49,7 @@ pub(super) fn settings_with_margin(refresh_margin_seconds: u64) -> RuntimeSettin
             responses_max_decompressed_body_bytes: 64 * 1024 * 1024,
             smart_scheduling: gateway_core::account::SmartSchedulingConfig::default(),
             quota_reset_window_weights: gateway_core::account::QuotaResetConfig::default(),
+            require_codex_client: false,
             min_codex_desktop_version: None,
             min_codex_cli_version: None,
             usage_retention_days: 31,
@@ -407,12 +408,22 @@ fn runtime_settings_reject_non_semver_client_min() {
 }
 
 #[tokio::test]
-async fn client_min_versions_should_round_trip_as_nullable_settings() {
+async fn codex_client_requirement_and_minimum_versions_round_trip_into_the_snapshot() {
+    use gateway_store::postgres::{PgRuntimeSnapshotRepository, RuntimeSnapshotRepository};
     let Some(database) = TestDatabase::create("client_min_versions").await else {
         return;
     };
     let repository = PgRuntimeSettingsRepository::new(database.pool.clone());
     let mut update = settings_with_margin(3_600);
+    assert!(
+        !repository
+            .load_runtime_settings()
+            .await
+            .unwrap()
+            .values
+            .require_codex_client
+    );
+    update.values.require_codex_client = true;
     update.values.min_codex_desktop_version = Some("26.825.6671".to_owned());
     update.values.min_codex_cli_version = Some("0.40.0".to_owned());
 
@@ -425,6 +436,12 @@ async fn client_min_versions_should_round_trip_as_nullable_settings() {
         .await
         .expect("load client min versions");
 
+    assert!(settings.values.require_codex_client);
+    let snapshot = PgRuntimeSnapshotRepository::new(database.pool.clone())
+        .load_runtime_snapshot()
+        .await
+        .unwrap();
+    assert!(snapshot.settings.require_codex_client());
     assert_eq!(
         settings.values.min_codex_desktop_version.as_deref(),
         Some("26.825.6671")

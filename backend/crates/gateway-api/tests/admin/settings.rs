@@ -120,6 +120,7 @@ fn update_body() -> Value {
         "resetCreditMaxWeeklyRemainingPercent": null
     });
     body["migrateSessionOnAccountLoss"] = json!(true);
+    body["requireCodexClient"] = json!(false);
     body
 }
 
@@ -1005,6 +1006,7 @@ async fn settings_update_rejects_incomplete_and_unknown_fields_without_writing()
     let mut invalid = Vec::new();
     for field in [
         "refreshMarginSeconds",
+        "requireCodexClient",
         "codexPrivacyPolicy",
         "accountErrorProtection",
     ] {
