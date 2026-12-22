@@ -8,19 +8,19 @@ use std::{
 
 use axum::{
     body::{Body, Bytes},
-    http::{HeaderMap, header::CONTENT_ENCODING},
+    http::HeaderMap,
 };
 use gateway_protocol::request::{JsonBodyBuffer, StringDigests};
 use http_body::Body as _;
 use http_body_util::BodyExt as _;
 use zstd::stream::raw::{DParameter, Decoder, Operation as _};
 
-use crate::data_plane::body::{MAX_ZSTD_WINDOW_LOG, RequestDecodeError, decompress_request_body};
+use crate::data_plane::body::{MAX_ZSTD_WINDOW_LOG, RequestDecodeError, RequestEncoding};
 
 type Received = (Bytes, Option<Arc<StringDigests>>);
 
 enum Upload {
-    Buffered(Bytes),
+    Buffered(Bytes, RequestEncoding),
     Streamed(JsonBodyBuffer),
 }
 
@@ -36,32 +36,25 @@ pub(super) async fn receive(
     limit: usize,
     started: Option<Instant>,
 ) -> Result<Received, RequestDecodeError> {
-    let mut encodings = headers.get_all(CONTENT_ENCODING).iter();
-    let encoding = match (encodings.next(), encodings.next()) {
-        (None, _) => "identity",
-        (Some(value), None) => value
-            .to_str()
-            .ok()
-            .and_then(|value| {
-                ["identity", "gzip", "deflate", "zstd"]
-                    .into_iter()
-                    .find(|known| known.eq_ignore_ascii_case(value.trim()))
-            })
-            .unwrap_or("other"),
-        _ => "other",
-    };
+    let encoding = RequestEncoding::from_headers(headers);
+    let label = encoding
+        .as_ref()
+        .map_or("other", |encoding| encoding.as_str());
     let mut progress = Progress::default();
-    let received = read_upload(body, encoding, limit, &mut progress).await;
+    let received = match encoding {
+        Ok(encoding) => read_upload(body, encoding, limit, &mut progress).await,
+        Err(error) => Err(error),
+    };
     tracing::info!(target: "request_trace", stage = "http.body.received",
         receive_ms = started.map(|start| start.elapsed().as_millis()),
-        encoded_bytes = progress.encoded, content_encoding = encoding,
+        encoded_bytes = progress.encoded, content_encoding = label,
         accepted = received.is_ok(), "HTTP request body reception finished");
 
     let result = received.and_then(|upload| match upload {
         Upload::Streamed(output) => Ok(output.finish()),
-        Upload::Buffered(bytes) => {
+        Upload::Buffered(bytes, encoding) => {
             let start = Instant::now();
-            let plain = decompress_request_body(&bytes, headers, limit);
+            let plain = encoding.decompress(&bytes, limit);
             progress.processing += start.elapsed();
             let decoded = match plain? {
                 Cow::Owned(decoded) => Bytes::from(decoded),
@@ -79,18 +72,19 @@ pub(super) async fn receive(
 
 async fn read_upload(
     mut body: Body,
-    encoding: &str,
+    encoding: RequestEncoding,
     limit: usize,
     progress: &mut Progress,
 ) -> Result<Upload, RequestDecodeError> {
-    if !matches!(encoding, "identity" | "zstd")
-        || (encoding == "identity" && body.size_hint().upper().is_some_and(|n| n < 128 * 1024))
+    if matches!(encoding, RequestEncoding::Gzip | RequestEncoding::Deflate)
+        || (encoding == RequestEncoding::Identity
+            && body.size_hint().upper().is_some_and(|n| n < 128 * 1024))
     {
         let bytes = axum::body::to_bytes(body, usize::MAX)
             .await
             .map_err(|_| RequestDecodeError::MalformedJson)?;
         progress.encoded = bytes.len();
-        return Ok(Upload::Buffered(bytes));
+        return Ok(Upload::Buffered(bytes, encoding));
     }
 
     let mut output = JsonBodyBuffer::default();
@@ -109,9 +103,9 @@ async fn read_upload(
             // 单帧没有可重叠的上传时间，直接复用已有正文
             if body.is_end_stream() {
                 progress.encoded = data.len();
-                return Ok(Upload::Buffered(data));
+                return Ok(Upload::Buffered(data, encoding));
             }
-            if encoding == "zstd" {
+            if encoding == RequestEncoding::Zstd {
                 decoder = Some(Zstd::new()?);
             }
         }

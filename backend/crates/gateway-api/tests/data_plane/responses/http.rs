@@ -3572,27 +3572,48 @@ async fn streamed_responses_preserve_input_and_bound_concatenated_zstd() {
 }
 
 #[tokio::test]
-async fn responses_authentication_rejects_invalid_credentials_before_reading_body() {
+async fn responses_reject_invalid_credentials_and_unsupported_encodings_before_reading_body() {
     let execution = Arc::new(ContextCaptureExecution {
         observed: Arc::default(),
         client: authenticated_client_for_provider("sk_context_test", "openai"),
     });
-    let body = Body::from_stream(
-        futures::stream::poll_fn::<Result<Bytes, std::io::Error>, _>(|_| {
-            panic!("unauthenticated upload was read")
-        }),
-    );
-    let response = api_router(execution)
-        .await
-        .oneshot(
-            Request::post("/v1/responses")
-                .header(AUTHORIZATION, "Bearer invalid")
-                .body(body)
-                .unwrap(),
+    let router = api_router(execution).await;
+    let unread_body = || {
+        Body::from_stream(
+            futures::stream::poll_fn::<Result<Bytes, std::io::Error>, _>(|_| {
+                panic!("rejected upload was read")
+            }),
         )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    };
+    let unauthenticated = || Request::post("/v1/responses").header(AUTHORIZATION, "Bearer invalid");
+    for request in [
+        unauthenticated(),
+        unauthenticated().header(CONTENT_ENCODING, "br"),
+    ] {
+        let response = router
+            .clone()
+            .oneshot(request.body(unread_body()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    for encodings in [&["br"][..], &["gzip, zstd"], &["identity", "gzip"]] {
+        let mut request =
+            Request::post("/v1/responses").header(AUTHORIZATION, "Bearer sk_context_test");
+        for encoding in encodings {
+            request = request.header(CONTENT_ENCODING, *encoding);
+        }
+        let response = router
+            .clone()
+            .oneshot(request.body(unread_body()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let value: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(value["error"]["code"], "unsupported_content_encoding");
+    }
 }
 
 #[tokio::test]
