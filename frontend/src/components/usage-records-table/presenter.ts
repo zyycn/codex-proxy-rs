@@ -52,6 +52,10 @@ export function usageTransportType(transport?: string | null) {
     return 'SSE'
   if (transport === 'http' || transport === 'http_json')
     return 'HTTP'
+  if (transport === 'internal_plugin')
+    return 'Plugin'
+  if (transport === 'internal')
+    return 'Internal'
   return transport || '—'
 }
 
