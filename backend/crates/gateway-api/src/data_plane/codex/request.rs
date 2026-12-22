@@ -72,7 +72,7 @@ impl CodexRequestHeaders {
         body: &mut Map<String, Value>,
         context: &mut Map<String, Value>,
         websocket_frame: bool,
-    ) -> Option<ClientTurn> {
+    ) -> (Option<String>, Option<ClientTurn>) {
         gateway_protocol::openai::capture_codex_guardian_identity(
             body,
             context,
@@ -82,16 +82,18 @@ impl CodexRequestHeaders {
         self.apply_subagent(body, context, websocket_frame);
 
         let semantics = gateway_protocol::openai::codex_responses_request_semantics(body, context);
-        if body.get("generate").and_then(Value::as_bool) != Some(false)
-            && semantics.request_kind.as_deref() == Some("turn")
-            && !semantics.compact
-        {
+        if semantics.request_kind.as_deref() == Some("prewarm") {
+            return (None, None);
+        }
+        let session = gateway_protocol::openai::codex_account_session_id(body, context);
+        let turn = if semantics.request_kind.as_deref() == Some("turn") && !semantics.compact {
             gateway_protocol::openai::codex_account_thread_id(body, context)
                 .zip(gateway_protocol::openai::codex_turn_id(body, context))
                 .and_then(|(thread, turn)| ClientTurn::new(thread, turn))
         } else {
             None
-        }
+        };
+        (session, turn)
     }
 
     fn apply_subagent(

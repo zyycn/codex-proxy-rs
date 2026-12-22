@@ -453,11 +453,13 @@ pub struct ClientTurn {
     turn_id: String,
 }
 
+fn valid_client_identity(value: &str) -> bool {
+    validate_text(value, 256, false, None).is_ok() && !value.trim().is_empty()
+}
+
 impl ClientTurn {
     pub fn new(thread_id: String, turn_id: String) -> Option<Self> {
-        if [thread_id.as_str(), turn_id.as_str()].iter().any(|value| {
-            value.trim().is_empty() || value.len() > 256 || value.chars().any(char::is_control)
-        }) {
+        if !valid_client_identity(&thread_id) || !valid_client_identity(&turn_id) {
             return None;
         }
         Some(Self { thread_id, turn_id })
@@ -552,9 +554,8 @@ impl GenerateRequest {
 
     #[must_use]
     pub fn with_client_session_id(mut self, id: Option<String>) -> Self {
-        Arc::make_mut(&mut self.payload).client_session_id = id.filter(|value| {
-            !value.trim().is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
-        });
+        Arc::make_mut(&mut self.payload).client_session_id =
+            id.filter(|value| valid_client_identity(value));
         self
     }
 

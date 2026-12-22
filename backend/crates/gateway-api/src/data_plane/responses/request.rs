@@ -208,17 +208,12 @@ pub(super) fn decode_request_object(
         .unwrap_or(ContinuationIntent::None);
 
     let mut protocol_context = request_headers.protocol_context(use_websocket, source);
-    let client_turn = request_headers.codex.apply(
+    let (client_session_id, client_turn) = request_headers.codex.apply(
         &mut object,
         &mut protocol_context,
         matches!(source, RequestDecodeSource::WebSocketFrame),
     );
 
-    let client_session_id = if object.get("generate").and_then(Value::as_bool) == Some(false) {
-        None
-    } else {
-        gateway_protocol::openai::codex_account_session_id(&object, &protocol_context)
-    };
     let payload = ProtocolPayload::json_object(OPENAI_PROTOCOL, object)
         .map_err(|_| RequestDecodeError::CanonicalContract {
             field: "request".to_owned(),
