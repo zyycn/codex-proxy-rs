@@ -1,25 +1,26 @@
 <script setup lang="ts">
-import { ZCard, ZFormItem, ZIconButton, ZInput } from '@codex-proxy/ui'
+import { ZCard, ZFormItem, ZIconButton, ZInput, ZSwitch } from '@codex-proxy/ui'
 import { CircleHelp, MonitorUp, TerminalSquare } from '@lucide/vue'
-import { shallowRef } from 'vue'
+import { computed, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
+import HelpPopover from '@/components/HelpPopover.vue'
 import ClientVersionGuideModal from './ClientVersionGuideModal.vue'
 
 defineOptions({ name: 'ClientVersionSettings' })
 
-withDefaults(
-  defineProps<{
-    loading?: boolean
-  }>(),
-  {
-    loading: false,
-  },
-)
+defineProps<{ disabled: boolean }>()
 
 const showGuide = shallowRef(false)
 
-const { t } = useI18n({ useScope: 'global' })
+const { t, locale } = useI18n({ useScope: 'global' })
 
+const clientHelp = computed(() => [
+  t('settings.clientVersion.officialHelp'),
+  t('settings.clientVersion.allHelp'),
+  t('settings.clientVersion.identificationHelp'),
+])
+
+const requireCodexClient = defineModel<boolean>('requireCodexClient', { required: true })
 const minCodexDesktopVersion = defineModel<string>('minCodexDesktopVersion', { required: true })
 const minCodexCliVersion = defineModel<string>('minCodexCliVersion', { required: true })
 </script>
@@ -40,6 +41,28 @@ const minCodexCliVersion = defineModel<string>('minCodexCliVersion', { required:
       </span>
     </template>
 
+    <template #actions>
+      <div class="flex items-center justify-end gap-1">
+        <HelpPopover :label="t('common.form.fieldHelp', { label: t('settings.clientVersion.requireCodexClient') })">
+          <div class="space-y-2">
+            <p v-for="paragraph in clientHelp" :key="paragraph">
+              {{ paragraph }}
+            </p>
+          </div>
+        </HelpPopover>
+        <ZSwitch
+          v-model="requireCodexClient"
+          :aria-label="t('settings.clientVersion.requireCodexClient')"
+          :aria-description="clientHelp.join('\n')"
+          :active-text="t('settings.clientVersion.official')"
+          :inactive-text="t('common.values.all')"
+          inline-prompt
+          :width="locale === 'en' ? 68 : 56"
+          :disabled="disabled"
+        />
+      </div>
+    </template>
+
     <div class="grid min-w-0 gap-4.5 @md:grid-cols-2 @md:items-end">
       <ZFormItem
         prop="minCodexDesktopVersion"
@@ -52,7 +75,7 @@ const minCodexCliVersion = defineModel<string>('minCodexCliVersion', { required:
           autocomplete="off"
           spellcheck="false"
           :placeholder="t('common.values.unlimited')"
-          :disabled="loading"
+          :disabled="disabled"
         >
           <template #prefix>
             <MonitorUp class="size-4" />
@@ -71,7 +94,7 @@ const minCodexCliVersion = defineModel<string>('minCodexCliVersion', { required:
           autocomplete="off"
           spellcheck="false"
           :placeholder="t('common.values.unlimited')"
-          :disabled="loading"
+          :disabled="disabled"
         >
           <template #prefix>
             <TerminalSquare class="size-4" />

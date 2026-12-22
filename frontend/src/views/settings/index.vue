@@ -329,9 +329,10 @@ watch(() => !loading.value && route.hash === '#reset-credits', async (ready) => 
                   v-model:model="form.accountWarmupModel"
                 />
                 <ClientVersionSettings
+                  v-model:require-codex-client="form.requireCodexClient"
                   v-model:min-codex-desktop-version="form.minCodexDesktopVersion"
                   v-model:min-codex-cli-version="form.minCodexCliVersion"
-                  :loading="loading"
+                  :disabled="disabled"
                 />
                 <div class="col-span-full min-w-0">
                   <PrivacyPolicyCard v-model="form.codexPrivacyPolicy" :disabled="disabled" />

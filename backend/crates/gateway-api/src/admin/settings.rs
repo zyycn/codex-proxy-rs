@@ -63,6 +63,7 @@ pub struct RuntimeSettingsFields {
     pub responses_max_decompressed_body_bytes: u64,
     pub smart_scheduling: gateway_core::account::SmartSchedulingConfig,
     pub quota_reset_window_weights: gateway_core::account::QuotaResetConfig,
+    pub require_codex_client: bool,
     pub min_codex_desktop_version: Option<String>,
     pub min_codex_cli_version: Option<String>,
     pub usage_retention_days: u64,
@@ -751,6 +752,7 @@ impl RuntimeSettingsFields {
             responses_max_decompressed_body_bytes: self.responses_max_decompressed_body_bytes,
             smart_scheduling: self.smart_scheduling,
             quota_reset_window_weights: self.quota_reset_window_weights,
+            require_codex_client: self.require_codex_client,
             min_codex_desktop_version: self.min_codex_desktop_version,
             min_codex_cli_version: self.min_codex_cli_version,
             usage_retention_days: u32::try_from(self.usage_retention_days)
@@ -803,6 +805,7 @@ impl From<gateway_admin::model::settings::RuntimeSettingsValues> for RuntimeSett
             responses_max_decompressed_body_bytes: settings.responses_max_decompressed_body_bytes,
             smart_scheduling: settings.smart_scheduling,
             quota_reset_window_weights: settings.quota_reset_window_weights,
+            require_codex_client: settings.require_codex_client,
             min_codex_desktop_version: settings.min_codex_desktop_version,
             min_codex_cli_version: settings.min_codex_cli_version,
             usage_retention_days: u64::from(settings.usage_retention_days),

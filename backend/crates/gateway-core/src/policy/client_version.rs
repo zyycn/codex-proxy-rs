@@ -6,11 +6,13 @@ use semver::Version;
 
 const MAXIMUM_VERSION_LENGTH: usize = 64;
 
-/// 可被网关识别并限制最低版本的 Codex 客户端
+/// 网关按请求头识别的 Codex 客户端
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CodexClientKind {
     Desktop,
     Cli,
+    /// 手机远控未提供 Desktop 应用版本，不能用远控或 Core 版本替代
+    ChatGptRemote,
 }
 
 impl CodexClientKind {
@@ -19,6 +21,7 @@ impl CodexClientKind {
         match self {
             Self::Desktop => "codex_desktop",
             Self::Cli => "codex_cli",
+            Self::ChatGptRemote => "chatgpt_remote",
         }
     }
 }
@@ -82,6 +85,7 @@ impl CodexClientMinVersions {
         match kind {
             CodexClientKind::Desktop => self.desktop(),
             CodexClientKind::Cli => self.cli(),
+            CodexClientKind::ChatGptRemote => None,
         }
     }
 

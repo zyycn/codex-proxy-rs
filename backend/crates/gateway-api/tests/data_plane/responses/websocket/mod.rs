@@ -1192,11 +1192,33 @@ fn upgrade_request(authorization: &str) -> Request<Body> {
 }
 
 #[tokio::test]
-async fn official_core_version_gate_should_run_before_websocket_upgrade() {
-    let app = api_router(ModelsExecution::with_cli_min("0.170.0")).await;
+async fn codex_client_and_version_checks_run_before_websocket_upgrade() {
+    let app = api_router(ModelsExecution::with_codex_policy(
+        true,
+        None,
+        Some("0.170.0"),
+    ))
+    .await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let mut unknown = format!("ws://{address}/v1/responses")
+        .into_client_request()
+        .unwrap();
+    unknown.headers_mut().insert(
+        AUTHORIZATION,
+        HeaderValue::from_static("Bearer sk_models_test"),
+    );
+    let tokio_tungstenite::tungstenite::Error::Http(response) = connect_async(unknown)
+        .await
+        .expect_err("unknown client must not upgrade")
+    else {
+        panic!("expected an HTTP client rejection");
+    };
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let value: Value = serde_json::from_slice(response.body().as_deref().unwrap()).unwrap();
+    assert_eq!(value["error"]["code"], "codex_client_required");
 
     for (product, version) in [
         ("codex-tui", "0.158.0"),

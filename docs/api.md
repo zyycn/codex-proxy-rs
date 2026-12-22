@@ -46,10 +46,14 @@ Client Key 通过账号分组限定路由范围：未绑定分组时可使用全
 
 #### Codex 客户端版本检查
 
-运行设置可以分别配置 `minCodexDesktopVersion` 与 `minCodexCliVersion`。两者只接受 SemVer，`null`
-表示不限制，比较版本时忽略 `+` 后的构建元数据。API 在 Client Key 鉴权成功后识别官方客户端请求头；
-适用门禁的客户端没有合法版本，或版本低于对应门槛时，除只读 `/v1/usage`、`/v1/cpr/link` 外的 `/v1/*` HTTP 请求和新 WebSocket
-握手在访问上游前返回 `400 Bad Request`，按不可重试的请求错误处理。GenAI 模型列表、详情、生成及计数也对识别到的 Codex 客户端执行相同检查。未知客户端不应用版本门禁
+Client Key 鉴权成功后，网关在访问上游前检查客户端。规则适用于所有平台的 `/v1/*` 模型请求和新 WebSocket 握手，
+以及 GenAI 模型列表、详情、生成和计数。只读查询 `/v1/usage`、`/v1/cpr/link` 仍按各自权限处理
+
+- `requireCodexClient` 是全局布尔开关，默认 `false`。开启后，即使两个最低版本均为 `null`，无法识别为 Codex 的请求也会收到 `403 Forbidden`。OpenAI 格式返回错误码 `codex_client_required`，Messages 返回错误类型 `permission_error`，GenAI 返回状态 `PERMISSION_DENIED`。关闭后未知客户端不受此限制
+- `minCodexDesktopVersion` 和 `minCodexCliVersion` 独立于开关，只对识别到的对应客户端生效。取值为 SemVer 或 `null`（不限制），比较时忽略 `+` 后的构建元数据。要求版本时，版本缺失、非法或过低均返回不可重试的 `400 Bad Request`
+
+网关通过 `User-Agent` 中的产品名识别客户端，也接受值为 `Codex Desktop` 的 `originator` 头。
+单独提供 `version` 不能识别客户端。请求头可以伪造，这项检查无法证明请求来自官方软件
 
 `minCodexCliVersion` 检查官方客户端 User-Agent 产品段中的 Core 版本，支持
 `codex_cli_rs`、`codex-cli`、`codex-tui`、`codex_exec`、`codex_vscode`、`codex_sdk_ts`、
@@ -63,7 +67,7 @@ TUI 连接共享 App Server 时，User-Agent 可以是 `Codex Desktop/<Core 版�
 Desktop 应用版本优先取 `version` 头，未提供时取 User-Agent 中的 `(Codex Desktop; <版本>)`。
 ChatGPT 远程控制使用 `(codex_chatgpt_<平台>_remote; <版本>)` 形式的 User-Agent 后缀，已知平台包括
 `android` 和 `ios`。网关按该命名格式识别非空的平台名，后缀须完整，平台名和版本均不能含空白、括号或分号。
-这类 Desktop 请求未提供应用版本时不应用版本门禁；Core 版本和
+这类 Desktop 请求属于已识别的客户端，未提供应用版本时跳过版本检查。Core 版本和
 远程客户端版本不能替代 Desktop 应用版本，因此也无法保证其满足 Desktop 最低版本要求。
 携带 `version` 头或 Desktop 应用版本后缀时仍按上述规则校验，非法版本不会因远程标记而放行
 
@@ -2793,7 +2797,7 @@ HTTP 返回 `429`，`error.code` 为 `key_daily_budget_exceeded` 或 `key_weekly
 | [亲和与换号](#账号亲和与换号) | `accountAffinity`、`sessionAffinityTtlHours`、`migrateSessionOnAccountLoss`、`maxAccountRotations` |
 | [调度策略](#智能调度) | `rotationStrategy`、`smartScheduling`、`quotaResetWindowWeights` |
 | [请求解压](#请求解压上限) | `responsesMaxDecompressedBodyBytes` |
-| [客户端版本检查](#codex-客户端版本检查) | `minCodexDesktopVersion`、`minCodexCliVersion` |
+| [客户端识别与版本检查](#codex-客户端版本检查) | `requireCodexClient`（必填）、`minCodexDesktopVersion`、`minCodexCliVersion` |
 | [历史保留](#历史保留) | `usageRetentionDays`、`opsEventRetentionDays`、`auditRetentionDays` |
 | [账号错误保护](#账号错误保护) | `accountErrorProtection` |
 | [账号预热](#账号预热) | `accountWarmupEnabled`、`accountWarmupCron`、`accountWarmupModel` |

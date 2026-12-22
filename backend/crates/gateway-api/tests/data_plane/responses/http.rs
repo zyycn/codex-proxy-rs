@@ -45,7 +45,7 @@ use tower::ServiceExt;
 
 use crate::data_plane::middleware::{RequestMiddleware, ResponseFrameAction};
 use crate::data_plane::{
-    api_router, authenticated_client_for_provider, authenticated_client_with_min_versions,
+    api_router, authenticated_client_for_provider, authenticated_client_with_codex_policy,
 };
 
 async fn execute_session(
@@ -3038,8 +3038,9 @@ async fn official_core_clients_should_be_version_checked_before_starting_respons
         for (version, allowed) in [("0.168.0", false), ("0.170.0", true)] {
             let trace = Arc::new(Trace::default());
             let execution = Arc::new(SessionExecution {
-                client: authenticated_client_with_min_versions(
+                client: authenticated_client_with_codex_policy(
                     "sk_version_test",
+                    true,
                     Some("26.1023.51421"),
                     Some("0.170.0"),
                 ),
@@ -3105,8 +3106,9 @@ async fn chatgpt_remote_responses_should_only_skip_missing_desktop_versions() {
         ] {
             let trace = Arc::new(Trace::default());
             let execution = Arc::new(SessionExecution {
-                client: authenticated_client_with_min_versions(
+                client: authenticated_client_with_codex_policy(
                     "sk_remote_test",
+                    true,
                     Some("26.908.70816"),
                     Some("0.154.0"),
                 ),
@@ -3168,8 +3170,9 @@ async fn chatgpt_remote_responses_should_still_require_client_key_authentication
     let observed = Arc::new(Mutex::new(None));
     let execution = Arc::new(ContextCaptureExecution {
         observed: Arc::clone(&observed),
-        client: authenticated_client_with_min_versions(
+        client: authenticated_client_with_codex_policy(
             "sk_context_test",
+            true,
             Some("26.908.70816"),
             None,
         ),

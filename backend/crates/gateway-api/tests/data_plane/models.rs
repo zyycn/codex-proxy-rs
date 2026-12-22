@@ -20,7 +20,7 @@ use gateway_core::routing::{
 };
 use tower::ServiceExt;
 
-use super::{api_router, authenticated_client, authenticated_client_with_min_versions};
+use super::{api_router, authenticated_client, authenticated_client_with_codex_policy};
 
 #[tokio::test]
 async fn anthropic_models_use_explicit_headers_and_cursor_pagination() {
@@ -173,22 +173,17 @@ impl ModelsExecution {
         })
     }
 
-    pub(super) fn with_cli_min(minimum: &str) -> Arc<Self> {
+    pub(super) fn with_codex_policy(
+        required: bool,
+        desktop: Option<&str>,
+        cli: Option<&str>,
+    ) -> Arc<Self> {
         Arc::new(Self {
-            client: authenticated_client_with_min_versions("sk_models_test", None, Some(minimum)),
-            presentation: None,
-            native: None,
-            requested_versions: Mutex::default(),
-            middleware: None,
-        })
-    }
-
-    fn with_desktop_min() -> Arc<Self> {
-        Arc::new(Self {
-            client: authenticated_client_with_min_versions(
+            client: authenticated_client_with_codex_policy(
                 "sk_models_test",
-                Some("26.825.51511"),
-                None,
+                required,
+                desktop,
+                cli,
             ),
             presentation: None,
             native: None,
@@ -637,7 +632,12 @@ async fn models_should_encode_the_service_visible_catalog() {
 
 #[tokio::test]
 async fn models_apply_the_cli_minimum_only_to_recognized_clients() {
-    let router = api_router(ModelsExecution::with_cli_min("0.40.0")).await;
+    let router = api_router(ModelsExecution::with_codex_policy(
+        false,
+        None,
+        Some("0.40.0"),
+    ))
+    .await;
     for (agent, rejection) in [
         (
             "codex_cli_rs/0.39.0 (Linux; x86_64)",
@@ -691,11 +691,15 @@ async fn models_should_reject_desktop_below_its_configured_min() {
         .header("user-agent", "codex_cli_rs/99.0.0 (Codex Desktop)")
         .body(Body::empty())
         .expect("build models request");
-    let response = api_router(ModelsExecution::with_desktop_min())
-        .await
-        .oneshot(request)
-        .await
-        .expect("list models response");
+    let response = api_router(ModelsExecution::with_codex_policy(
+        true,
+        Some("26.825.51511"),
+        None,
+    ))
+    .await
+    .oneshot(request)
+    .await
+    .expect("list models response");
 
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let body = to_bytes(response.into_body(), usize::MAX)
@@ -903,16 +907,20 @@ async fn model_detail_should_hide_unknown_models() {
 
 #[tokio::test]
 async fn models_should_authenticate_before_applying_the_version_gate() {
-    let response = api_router(ModelsExecution::with_cli_min("0.40.0"))
-        .await
-        .oneshot(
-            Request::get("/v1/models")
-                .header("user-agent", "codex_cli_rs/0.1.0 (Linux; x86_64)")
-                .body(Body::empty())
-                .expect("build unauthenticated request"),
-        )
-        .await
-        .expect("unauthenticated models response");
+    let response = api_router(ModelsExecution::with_codex_policy(
+        false,
+        None,
+        Some("0.40.0"),
+    ))
+    .await
+    .oneshot(
+        Request::get("/v1/models")
+            .header("user-agent", "codex_cli_rs/0.1.0 (Linux; x86_64)")
+            .body(Body::empty())
+            .expect("build unauthenticated request"),
+    )
+    .await
+    .expect("unauthenticated models response");
 
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }

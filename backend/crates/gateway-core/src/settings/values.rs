@@ -72,6 +72,7 @@ pub struct SettingsValues {
     pub(crate) quota_reset_window_weights: crate::account::QuotaResetConfig,
     pub(crate) rotation_strategy: String,
     pub(crate) model_mappings: Arc<BTreeMap<String, String>>,
+    pub(crate) require_codex_client: bool,
     pub(crate) min_codex_desktop_version: Option<String>,
     pub(crate) min_codex_cli_version: Option<String>,
 }
@@ -320,6 +321,7 @@ impl SettingsValues {
             quota_reset_window_weights: crate::account::QuotaResetConfig::default(),
             rotation_strategy: rotation_strategy.into(),
             model_mappings: Arc::new(model_mappings),
+            require_codex_client: false,
             min_codex_desktop_version,
             min_codex_cli_version,
         }
@@ -329,6 +331,17 @@ impl SettingsValues {
     pub fn with_model_mappings(mut self, mappings: BTreeMap<String, String>) -> Self {
         self.model_mappings = Arc::new(mappings);
         self
+    }
+
+    #[must_use]
+    pub const fn with_require_codex_client(mut self, required: bool) -> Self {
+        self.require_codex_client = required;
+        self
+    }
+
+    #[must_use]
+    pub const fn require_codex_client(&self) -> bool {
+        self.require_codex_client
     }
 
     #[must_use]

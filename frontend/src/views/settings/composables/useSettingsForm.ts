@@ -75,6 +75,7 @@ export function useSettingsForm() {
     responsesMaxDecompressedBodyMiB: null as number | null,
 
     rotationStrategy: '' as RotationStrategy | '',
+    requireCodexClient: false,
     minCodexDesktopVersion: '',
     minCodexCliVersion: '',
     usageRetentionDays: 31 as number | null,
@@ -186,6 +187,7 @@ export function useSettingsForm() {
     quotaResetWindowWeightsDefaults.value = { ...data.quotaResetWindowWeightsDefaults }
     smartSchedulingDefaults.value = { ...data.smartSchedulingDefaults }
     form.rotationStrategy = data.rotationStrategy
+    form.requireCodexClient = data.requireCodexClient
     form.minCodexDesktopVersion = data.minCodexDesktopVersion ?? ''
     form.providerRequestProfiles = cloneDeep(data.providerRequestProfiles)
     form.minCodexCliVersion = data.minCodexCliVersion ?? ''
@@ -349,6 +351,7 @@ export function useSettingsForm() {
         rotationStrategy: rotationStrategy as RotationStrategy,
         smartScheduling: { ...smartScheduling },
         quotaResetWindowWeights: { ...quotaResetWindowWeights },
+        requireCodexClient: form.requireCodexClient,
         minCodexDesktopVersion: form.minCodexDesktopVersion.trim() || null,
         minCodexCliVersion: form.minCodexCliVersion.trim() || null,
         usageRetentionDays: usageRetentionDays!,
