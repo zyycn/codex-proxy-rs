@@ -396,6 +396,7 @@
       "textCacheUnitPrice": "文本缓存单价",
       "cacheUnitPrice": "缓存单价",
       "nonInferentialOutput": "非推理输出",
+      "totalInput": "总输入",
       "totalOutput": "总输出",
       "noneYet": "暂无",
       "usageRecordDetails": "使用记录详情",

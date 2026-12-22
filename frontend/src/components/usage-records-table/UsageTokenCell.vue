@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import type { UsageListRecord } from '@/api'
 
-import { Archive, ArrowDown, ArrowUp } from '@lucide/vue'
+import { ArrowDown, ArrowUp } from '@lucide/vue'
 
 import { computed } from 'vue'
 
 import { useI18n } from 'vue-i18n'
 import { usageTokenDetails } from './presenter'
+import UsageCacheIcon from './UsageCacheIcon.vue'
 import UsageDetailPopover from './UsageDetailPopover.vue'
 
 const props = defineProps<{
@@ -19,7 +20,7 @@ const tokenDetails = computed(() => usageTokenDetails(props.record.tokenDetails)
 const tokenItems = computed(() => [
   {
     label: t('usage.tokens.enterToken'),
-    value: tokenDetails.value.inputTokensDisplay,
+    value: tokenDetails.value.freshInputTokensDisplay,
   },
   {
     label: t('usage.tokens.outputToken'),
@@ -33,26 +34,37 @@ const tokenItems = computed(() => [
     label: t('usage.tokens.reasoningToken'),
     value: tokenDetails.value.reasoningOutputTokensDisplay,
   },
+  {
+    label: t('usage.request.totalInput'),
+    value: tokenDetails.value.inputTokensDisplay,
+  },
+  {
+    label: t('usage.page.cacheHitRate'),
+    value: tokenDetails.value.cacheHitRateDisplay,
+  },
 ])
 </script>
 
 <template>
-  <div class="flex items-center justify-end gap-1.5">
-    <div
-      class="grid grid-cols-[auto_auto] items-center justify-end gap-x-2 gap-y-1 font-mono text-z-sm leading-none font-bold tabular-nums"
-    >
-      <span class="inline-flex items-center gap-1 text-z-success-text">
-        <ArrowDown class="size-3" />
-        {{ tokenDetails.inputTokensDisplay }}
-      </span>
-      <span class="inline-flex items-center gap-1 text-z-info-text">
-        <ArrowUp class="size-3" />
-        {{ tokenDetails.outputTokensDisplay }}
-      </span>
-      <span class="col-span-2 inline-flex items-center justify-end gap-1 text-z-info-text">
-        <Archive class="size-3" />
-        {{ tokenDetails.cachedInputTokensDisplay }}
-      </span>
+  <div class="@container/token flex items-center justify-end">
+    <div class="flex flex-col items-end gap-1.5 pe-1.5 font-mono text-z-sm leading-tight font-bold tabular-nums text-z-text @max-[152px]/token:pe-0.5">
+      <div class="flex items-center gap-2 @max-[152px]/token:gap-1">
+        <span class="inline-flex items-center gap-1 @max-[152px]/token:gap-0.5">
+          <ArrowDown class="size-3 text-z-green-text" />
+          {{ tokenDetails.freshInputTokensDisplay }}
+        </span>
+        <span class="inline-flex items-center gap-1 @max-[152px]/token:gap-0.5">
+          <ArrowUp class="size-3 text-z-purple-text" />
+          {{ tokenDetails.outputTokensDisplay }}
+        </span>
+      </div>
+      <div class="flex items-center gap-1 text-z-blue-text">
+        <UsageCacheIcon :rate="tokenDetails.cacheHitRate" />
+        <span :class="{ 'text-z-text-secondary': tokenDetails.cachedInputTokens == null }">
+          {{ tokenDetails.cachedInputTokens == null ? '—' : tokenDetails.cachedInputTokensDisplay }}
+        </span>
+        <span class="sr-only">{{ t('usage.page.cacheHitRate') }} {{ tokenDetails.cacheHitRateDisplay }}</span>
+      </div>
     </div>
 
     <UsageDetailPopover :title="t('usage.tokens.tokenDetails')" :trigger-label="t('usage.tokens.viewTokenDetails')">

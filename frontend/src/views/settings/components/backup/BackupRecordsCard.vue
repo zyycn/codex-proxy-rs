@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import type { BackupRecord } from '@/api'
 
-import { defineTableColumns, ZButton, ZCard, ZConfirmDialog, ZEmpty, ZIconButton, ZPagination, ZPopover, ZTable } from '@codex-proxy/ui'
+import { ZButton, ZCard, ZConfirmDialog, ZEmpty, ZIconButton, ZPagination, ZPopover, ZTable } from '@codex-proxy/ui'
 
 import { CircleHelp, Download, Play, RefreshCw, Trash2 } from '@lucide/vue'
 
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { actionColumn } from '@/utils/table'
+import { actionColumn, defineResizableColumns } from '@/utils/table'
 
 import BackupStatusBadge from './BackupStatusBadge.vue'
 
@@ -40,7 +40,7 @@ const { t } = useI18n({ useScope: 'global' })
 
 const deleteOpen = defineModel<boolean>('deleteOpen', { required: true })
 
-const columns = computed(() => (defineTableColumns<BackupRecord>([
+const columns = computed(() => (defineResizableColumns<BackupRecord>([
   {
     key: 'id',
     label: 'ID',
