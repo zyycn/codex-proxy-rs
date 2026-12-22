@@ -726,6 +726,7 @@ fn artifact(digest: &str, plugin_id: &str, version: &str) -> InstalledPluginArti
                 "middleware".into(),
                 PluginContribution {
                     omit_body_at: Default::default(),
+                    http_paths: Default::default(),
                     websocket_error_codes: Default::default(),
                     id: format!("{plugin_id}.middleware"),
                     version: 1,
@@ -1387,6 +1388,7 @@ async fn version_plan_keeps_explicit_values_adds_defaults_and_remaps_bindings_wi
             "type":"object", "default":{"fromRoot":42}, "properties": {
                 "label":{"type":"string","default":"default"},
                 "nested":{"type":"object","properties":{"added":{"default":true},"kept":{"default":100}}},
+                "proxy":{"type":"object","required":["url"],"properties":{"timeout":{"default":30}}},
                 "token":{"type":"string","default":"never-copy-secret"}
             }
         });
@@ -1533,6 +1535,7 @@ async fn version_plan_preserves_observer_event_scopes_and_disabled_subscriptions
                     "observer".into(),
                     PluginContribution {
                         omit_body_at: Default::default(),
+                        http_paths: Default::default(),
                         websocket_error_codes: Default::default(),
                         id: format!("observer-{index}"),
                         version: 1,

@@ -243,14 +243,24 @@ async fn record_websocket_origin_failures(
     }
 }
 
-#[tokio::test(start_paused = true)]
+async fn stall_websocket_opening(listener: &TcpListener) -> TcpStream {
+    let (mut socket, _) = listener.accept().await.unwrap();
+    let opening = read_http_request(&mut socket).await;
+    assert!(opening.starts_with("GET /codex/responses HTTP/1.1"));
+
+    // 先让真实 TCP 握手请求到达，再推进前台建连预算，避免虚拟时钟抢在 I/O 前触发回退
+    tokio::time::pause();
+    tokio::time::advance(CodexWebSocketPoolConfig::default().fast_path_budget).await;
+    tokio::time::resume();
+    socket
+}
+
+#[tokio::test]
 async fn cold_websocket_should_fall_back_without_recording_a_successful_connect() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
-        let (mut stalled_websocket, _) = listener.accept().await.unwrap();
-        let opening = read_http_request(&mut stalled_websocket).await;
-        assert!(opening.starts_with("GET /codex/responses HTTP/1.1"));
+        let _stalled_websocket = stall_websocket_opening(&listener).await;
 
         let (mut http, _) = listener.accept().await.unwrap();
         let request = read_http_request_with_body(&mut http).await;
@@ -261,6 +271,8 @@ async fn cold_websocket_should_fall_back_without_recording_a_successful_connect(
             .unwrap();
         let body = zstd::stream::decode_all(&request[separator + 4..]).unwrap();
         let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["instructions"], "be brief");
+        assert_eq!(body["input"], json!([]));
         assert!(
             body.pointer("/client_metadata/x-codex-ws-stream-request-start-ms")
                 .is_none()
@@ -395,6 +407,67 @@ async fn external_continuation_should_wait_for_a_cold_websocket() {
         CodexWebSocketPoolConfig::default(),
     )
     .await;
+}
+
+#[tokio::test]
+async fn websocket_opening_uses_the_idle_interval_between_handshake_reads() {
+    use tokio_tungstenite::tungstenite::{handshake::derive_accept_key, protocol::Role};
+
+    for pooled in [true, false] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let opening = read_http_request(&mut stream).await;
+            let key = read_header_value(&opening, "sec-websocket-key").unwrap();
+            let accept = derive_accept_key(key.as_bytes());
+            // 每段间隔均短于默认空闲时限，完整握手超过两个空闲时限
+            for part in [
+                "HTTP/1.1 101 Switching Protocols\r\n",
+                "Connection: Upgrade\r\n",
+                "Upgrade: websocket\r\n",
+                &format!("Sec-WebSocket-Accept: {accept}\r\n\r\n"),
+            ] {
+                tokio::time::sleep(Duration::from_millis(430)).await;
+                stream.write_all(part.as_bytes()).await.unwrap();
+            }
+            let mut socket =
+                tokio_tungstenite::WebSocketStream::from_raw_socket(stream, Role::Server, None)
+                    .await;
+            let frame = socket.next().await.unwrap().unwrap();
+            let body: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+            assert_eq!(body["type"], "response.create");
+            socket
+                .send(Message::Text(
+                    completed_websocket_response("resp_progress", 2, 1).into(),
+                ))
+                .await
+                .unwrap();
+        });
+        let pool = Arc::new(CodexWebSocketPool::default());
+        let mut client = CodexBackendClient::new(
+            reqwest::Client::builder().no_proxy().build().unwrap(),
+            format!("http://{addr}"),
+            test_wire_profile(),
+        );
+        if pooled {
+            client = client.with_websocket_pool(pool.clone());
+        }
+        let response = timeout(
+            Duration::from_secs(5),
+            client.create_response(
+                &new_chain_request("progress"),
+                request_context("req_progress", Some("chatgpt-account")),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(response.transport, CodexBackendTransport::WebSocket);
+        assert!(response.body.contains("resp_progress"));
+        server.await.unwrap();
+        pool.shutdown().await;
+    }
 }
 
 #[tokio::test]
@@ -557,18 +630,33 @@ async fn slow_pooled_openings_should_remain_healthy_and_serve_subsequent_request
 }
 
 #[tokio::test]
-async fn shared_websocket_opening_should_keep_the_original_fast_path_deadline() {
+async fn shared_websocket_opening_falls_back_after_stalling_and_stays_expired() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
         let (mut stalled_websocket, _) = listener.accept().await.unwrap();
         let opening = read_http_request(&mut stalled_websocket).await;
         assert!(opening.starts_with("GET /codex/responses HTTP/1.1"));
-
-        for _ in 0..2 {
+        let idle = CodexWebSocketPoolConfig::default().fast_path_budget;
+        tokio::time::sleep(idle / 2).await;
+        let progress_at = Instant::now();
+        stalled_websocket
+            .write_all(b"HTTP/1.1 101 Switching Protocols\r\n")
+            .await
+            .unwrap();
+        for n in 0..2 {
             let (mut http, _) = listener.accept().await.unwrap();
             let request = read_http_request(&mut http).await;
             assert!(request.starts_with("POST /codex/responses HTTP/1.1"));
+            if n == 0 {
+                assert!(progress_at.elapsed() >= idle);
+                // 后台握手重新收到数据，不能为同一 opening 的后来者重置已耗尽的等待
+                stalled_websocket
+                    .write_all(b"Connection: Upgrade\r\n")
+                    .await
+                    .unwrap();
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
             write_completed_sse_response(&mut http).await;
         }
     });
@@ -673,14 +761,12 @@ async fn account_eviction_should_cancel_a_background_websocket_opening() {
     pool.shutdown().await;
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn pool_shutdown_should_cancel_and_join_a_background_websocket_opening() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
-        let (mut stalled_websocket, _) = listener.accept().await.unwrap();
-        let opening = read_http_request(&mut stalled_websocket).await;
-        assert!(opening.starts_with("GET /codex/responses HTTP/1.1"));
+        let mut stalled_websocket = stall_websocket_opening(&listener).await;
 
         let (mut http, _) = listener.accept().await.unwrap();
         let request = read_http_request(&mut http).await;

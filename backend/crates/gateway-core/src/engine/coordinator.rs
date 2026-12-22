@@ -1,4 +1,4 @@
-//! 唯一的账号重试、发送与下游 commit barrier owner
+//! 协调尝试顺序、发送与下游提交，执行恢复和终态写入
 
 use crate::concurrency::ConcurrencyWaitBudget;
 use crate::diagnostics::TraceContext;
@@ -9,10 +9,16 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use super::budget::AttemptCosts;
 use super::client_retry::{ClientRetryGuard, ClientRetryKey};
 use super::nested::ExecutionEffects;
 use super::observation::{
-    RequestObservationDispatch, ResponseObservation, WebSocketResponseAttempt,
+    RequestObservationDispatch, ResponseObservation, SessionTransportRecovery,
+    WebSocketResponseAttempt,
+};
+use super::retry::{
+    PrepareFailure, PrepareRetry, RetryBudget, RoutingBudget, StreamFailure, StreamRetry,
+    is_return_error_retry,
 };
 use crate::engine::continuation::{
     ContinuationBinding, NativeContinuationPin, NativeContinuationScope, PreviousResponseId,
@@ -22,10 +28,10 @@ use crate::engine::probe::AccountProbeTarget;
 use crate::engine::provider::{Provider, ProviderCallMetadata, ProviderRequest, ProviderStream};
 use crate::engine::{
     AccountAttemptContext, AttemptContext, AttemptRecord, AttemptTransport, AttemptTrigger,
-    ClientReplayTrigger, CommitRequirement, ContinuationAttempt, CoordinatedEvent, EngineError,
-    ExecutionOutcome, ExecutionStore, GatewayEngine, IntermediateFailure,
-    ModelRequestFailureObservation, ModelRequestFinalization, ModelRequestId, NewModelRequest,
-    ProviderAccountStateOwner, RequestAttemptContext, UpstreamSendState,
+    CommitRequirement, ContinuationAttempt, CoordinatedEvent, EngineError, ExecutionOutcome,
+    ExecutionStore, GatewayEngine, IntermediateFailure, ModelRequestFailureObservation,
+    ModelRequestFinalization, ModelRequestId, NewModelRequest, ProviderAccountStateOwner,
+    RequestAttemptContext, UpstreamSendState,
 };
 use crate::error::{
     ContinuationRecoveryDisposition, GatewayError, GatewayErrorKind, ProviderError,
@@ -35,7 +41,6 @@ use crate::event::{
     GatewayEvent, ProviderEvent, ProviderResponseHeader, ProviderResponseObservation,
 };
 use crate::lifecycle::{CancellationToken, Deadline, LeaseGuard};
-use crate::metering::Decimal;
 use crate::operation::{Operation, ProviderSessionState};
 use crate::routing::{ProviderCandidate, RoutingPlan};
 use futures::future::{BoxFuture, Fuse};
@@ -284,7 +289,8 @@ where
                     .position(|candidate| candidate.provider() == pin.provider())
                     .ok_or(EngineError::ContinuationPinMismatch)
             })?;
-        let trace = TraceContext::new(request_id.as_str());
+        let trace =
+            TraceContext::for_turn(request_id.as_str(), request.continuation.turn_hash.clone());
         trace.record(
             "request.routed",
             json!({
@@ -298,6 +304,7 @@ where
                 "accountPolicy": {
                     "strategy": plan.account_selection_policy().strategy().as_str(),
                     "affinity": plan.account_selection_policy().account_affinity().as_str(),
+                    "migrateSessionOnAccountLoss": plan.account_selection_policy().migrate_session_on_account_loss(),
                     "maxAccountRotations": plan.account_selection_policy().max_account_rotations(),
                     "maxRoutingAttempts": plan.max_attempts().get(),
                     "maxConcurrentPerAccount": plan.account_selection_policy().max_concurrent_per_account().get(),
@@ -322,9 +329,8 @@ where
             connection_rotation: None,
             observation: ResponseObservation::new(timing_started_at),
             request_observation,
-            budget_prior_attempts_usd: Decimal::ZERO,
-            budget_attempt_already_counted: false,
-            response_commit: super::execution::ResponseCommit::new(trace.clone()),
+            costs: AttemptCosts::default(),
+            delivery: DeliveryState::new(trace.clone(), middleware.as_ref()),
             trace,
             deadline,
             deadline_timer: deadline.wait().fuse(),
@@ -375,10 +381,6 @@ where
             request_profiles: BTreeMap::new(),
             current: None,
             send_state_watermark: UpstreamSendState::NotSent,
-            delivery_committed: false,
-            replay_barrier_reached: false,
-            client_status_code: None,
-            delivery_pending: false,
             upstream_complete: false,
             local_prewarm: false,
             finalization: None,
@@ -437,6 +439,14 @@ struct CurrentAttempt {
 }
 
 impl CurrentAttempt {
+    // Provider 可在建流后切换传输，未收到响应观测时才沿用准备阶段的选择
+    fn upstream_transport(&self) -> &crate::upstream::UpstreamTransport {
+        self.response_observation.as_ref().map_or_else(
+            || self.metadata.transport(),
+            ProviderResponseObservation::transport,
+        )
+    }
+
     fn upstream_request_id(&self) -> Option<&str> {
         self.response_observation
             .as_ref()
@@ -482,8 +492,7 @@ pub struct ResponseExecutionSession<S: ?Sized> {
     connection_rotation: Option<PendingAttemptRetry>,
     observation: ResponseObservation,
     request_observation: Option<RequestObservationDispatch>,
-    budget_prior_attempts_usd: Decimal,
-    budget_attempt_already_counted: bool,
+    costs: AttemptCosts,
     trace: TraceContext,
     deadline: Deadline,
     lease: Option<Box<dyn LeaseGuard>>,
@@ -520,10 +529,7 @@ pub struct ResponseExecutionSession<S: ?Sized> {
     /// 旧 CurrentAttempt 在丢弃时被 drop、excluded_accounts 无序、持久化记录异步
     /// best-effort，都不能还原「上一账号」，因此由本字段单独记账。
     last_attempt_account: Option<crate::account::ProviderAccountId>,
-    /// 已发生的换号次数：选中账号与上一 attempt 不同的路由 attempt 计一次。
-    /// 首个 attempt 不计；同账号钉选重试（瞬态退避、传输恢复、凭据恢复重放、
-    /// continuation 精确重连）不消耗。预算耗尽后所有必然换号的重试门关闭，
-    /// 换号深度由请求冻结的调度策略封顶
+    /// 本次请求已实际发生的故障换号次数，额度或模型资格导致的重选不计入
     account_rotations: u32,
     candidate_index: usize,
     excluded_accounts: BTreeSet<crate::account::ProviderAccountId>,
@@ -542,13 +548,7 @@ pub struct ResponseExecutionSession<S: ?Sized> {
     current: Option<CurrentAttempt>,
     /// 请求级发送状态水位；跨 attempt 单调不降，终态写回不得低于此档
     send_state_watermark: UpstreamSendState,
-    response_commit: super::execution::ResponseCommit,
-    // 传输心跳可先于首个业务批次提交，两者不能共用重放屏障
-    delivery_committed: bool,
-    /// 已交付的实际输出禁止重放，可替换前导事件不跨越此屏障
-    replay_barrier_reached: bool,
-    client_status_code: Option<u16>,
-    delivery_pending: bool,
+    delivery: DeliveryState,
     upstream_complete: bool,
     local_prewarm: bool,
     finalization: Option<RequestFinalization>,
@@ -566,6 +566,79 @@ pub struct ResponseExecutionSession<S: ?Sized> {
     client_retry: Option<ClientRetryGuard>,
 }
 
+// 保活可先提交传输，只有业务批次推进交付进度
+struct DeliveryState {
+    transport: super::execution::ResponseCommit,
+    progress: DeliveryProgress,
+    allow_prelude: bool,
+    client_status_code: Option<u16>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DeliveryProgress {
+    Ready,
+    Pending { replayable: bool },
+    Prelude,
+    Output,
+}
+
+impl DeliveryState {
+    fn new(
+        trace: TraceContext,
+        middleware: Option<&super::middleware::FrozenMiddlewarePlan>,
+    ) -> Self {
+        Self {
+            transport: super::execution::ResponseCommit::new(trace),
+            allow_prelude: middleware
+                .is_none_or(super::middleware::FrozenMiddlewarePlan::allows_replayable_prelude),
+            progress: DeliveryProgress::Ready,
+            client_status_code: None,
+        }
+    }
+
+    fn pending(&self) -> bool {
+        matches!(self.progress, DeliveryProgress::Pending { .. })
+    }
+
+    fn committed(&self) -> bool {
+        matches!(
+            self.progress,
+            DeliveryProgress::Prelude | DeliveryProgress::Output
+        )
+    }
+
+    fn allows_replay(&self) -> bool {
+        matches!(
+            self.progress,
+            DeliveryProgress::Ready | DeliveryProgress::Prelude
+        )
+    }
+
+    fn replay_barrier_reached(&self) -> bool {
+        matches!(
+            self.progress,
+            DeliveryProgress::Pending { replayable: false } | DeliveryProgress::Output
+        )
+    }
+
+    fn stage(&mut self, replayable: bool) -> CommitRequirement {
+        if self.committed() {
+            // 已交付的输出不能被后续前导重新打开重试窗口
+            if !replayable {
+                self.progress = DeliveryProgress::Output;
+            }
+            CommitRequirement::AlreadyCommitted
+        } else {
+            self.progress = DeliveryProgress::Pending { replayable };
+            CommitRequirement::CommitBeforeDelivery
+        }
+    }
+
+    fn status_code(&self) -> Option<u16> {
+        self.transport.status_code().or(self.client_status_code)
+    }
+}
+
 struct PendingTerminalFailure {
     error: Arc<ProviderError>,
     send_state: UpstreamSendState,
@@ -577,22 +650,13 @@ struct PendingStreamFailure {
     error: ProviderError,
     events: Vec<ProviderEvent>,
     send_state: UpstreamSendState,
-    retry: StreamRetry,
     trace: serde_json::Value,
 }
 
 enum StreamFailureDecision {
-    Pending(BoxFuture<'static, Result<bool, EngineError>>),
-    Retry(bool),
+    Pending(BoxFuture<'static, Result<Option<StreamRetry>, EngineError>>),
+    Ready(Option<StreamRetry>),
     Interrupted(Arc<EngineError>),
-}
-
-enum StreamRetry {
-    SameAccount,
-    Pending(PendingAttemptRetry),
-    ConnectionRotation(PendingAttemptRetry),
-    ExcludeAccount,
-    Continuation,
 }
 
 enum RequestFinalization {
@@ -606,7 +670,7 @@ where
 {
     /// 传输首字节事实可在 next_event 等待期间由协议层提交
     pub fn response_commit(&self) -> super::execution::ResponseCommit {
-        self.response_commit.clone()
+        self.delivery.transport.clone()
     }
 
     /// 当前请求共享的诊断上下文
@@ -625,7 +689,7 @@ where
     /// 未提交上一条首事件、Provider 失败、取消或超时时返回错误；观测写入失败只记录告警
     pub async fn next_event(&mut self) -> Result<Option<CoordinatedEvent>, EngineError> {
         self.resume_finalization().await;
-        if self.delivery_pending {
+        if self.delivery.pending() {
             return Err(EngineError::DownstreamCommitRequired);
         }
         if self.is_finalized() {
@@ -639,14 +703,9 @@ where
         loop {
             match self.pull().await? {
                 PullOutcome::Events(events) => {
-                    self.replay_barrier_reached |= self.middleware.is_some()
-                        || events.iter().any(|event| !event.is_replayable_prelude());
-                    let requirement = if self.delivery_committed {
-                        CommitRequirement::AlreadyCommitted
-                    } else {
-                        self.delivery_pending = true;
-                        CommitRequirement::CommitBeforeDelivery
-                    };
+                    let replayable = self.delivery.allow_prelude
+                        && events.iter().all(ProviderEvent::is_replayable_prelude);
+                    let requirement = self.delivery.stage(replayable);
                     return CoordinatedEvent::try_batch(events, requirement).map(Some);
                 }
                 PullOutcome::AttemptDiscarded => {}
@@ -663,7 +722,7 @@ where
                     return self.next_terminal_failure().await;
                 }
                 PullOutcome::End => {
-                    if self.delivery_committed {
+                    if self.delivery.committed() {
                         self.finish_success().await?;
                     }
                     return Ok(None);
@@ -679,7 +738,7 @@ where
     /// 会话已提交、已有待提交结果或执行失败时返回错误
     pub async fn collect_uncommitted(&mut self) -> Result<Vec<ProviderEvent>, EngineError> {
         self.resume_finalization().await;
-        if self.delivery_committed || self.delivery_pending {
+        if self.delivery.progress != DeliveryProgress::Ready {
             return Err(EngineError::InvalidDeliveryState);
         }
         if self.is_finalized() {
@@ -707,10 +766,18 @@ where
                     if events.is_empty() {
                         return Err(EngineError::InvalidDeliveryState);
                     }
-                    self.delivery_pending = true;
+                    self.delivery.stage(false);
                     return Ok(events);
                 }
             }
+        }
+    }
+
+    pub(super) fn disable_prelude_replay(&mut self) {
+        // 协议层可能已经预读首批事件，插件接管后该批及后续批次都不再可替换
+        self.delivery.allow_prelude = false;
+        if let DeliveryProgress::Pending { replayable } = &mut self.delivery.progress {
+            *replayable = false;
         }
     }
 
@@ -723,15 +790,19 @@ where
         &mut self,
         client_status_code: Option<u16>,
     ) -> Result<(), EngineError> {
-        if !self.delivery_pending || self.delivery_committed || self.is_finalized() {
+        let DeliveryProgress::Pending { replayable } = self.delivery.progress else {
+            return Err(EngineError::InvalidDeliveryState);
+        };
+        if self.is_finalized() {
             return Err(EngineError::InvalidDeliveryState);
         }
-        self.response_commit.record(client_status_code);
+        self.delivery.transport.record(client_status_code);
         let committed_at = self
-            .response_commit
+            .delivery
+            .transport
             .committed_at()
             .ok_or(EngineError::InvalidDeliveryState)?;
-        let client_status_code = self.response_commit.status_code();
+        let client_status_code = self.delivery.transport.status_code();
         if self.request_persisted {
             best_effort_store_write(
                 "mark_downstream_committed",
@@ -744,9 +815,12 @@ where
             )
             .await;
         }
-        self.delivery_committed = true;
-        self.client_status_code = client_status_code;
-        self.delivery_pending = false;
+        self.delivery.progress = if replayable {
+            DeliveryProgress::Prelude
+        } else {
+            DeliveryProgress::Output
+        };
+        self.delivery.client_status_code = client_status_code;
         if self.upstream_complete {
             self.finish_success().await?;
         }
@@ -756,15 +830,13 @@ where
     /// 仅当 HTTP 流插件明确丢弃了整个尚未提交的非终态批次时释放交付屏障
     /// 原始 Provider facts 已经观察，不回滚计量，也不把丢弃误记为客户端 commit
     pub fn discard_pending_delivery(&mut self) -> Result<(), EngineError> {
-        if !self.delivery_pending
-            || self.delivery_committed
+        if !self.delivery.pending()
             || self.pending_terminal_failure.is_some()
             || self.is_finalized()
         {
             return Err(EngineError::InvalidDeliveryState);
         }
-        self.delivery_pending = false;
-        self.replay_barrier_reached = false;
+        self.delivery.progress = DeliveryProgress::Ready;
         Ok(())
     }
 
@@ -777,10 +849,10 @@ where
         &mut self,
         client_status_code: u16,
     ) -> Result<(), EngineError> {
-        if self.client_status_code.is_some() {
+        if self.delivery.client_status_code.is_some() {
             return Err(EngineError::InvalidDeliveryState);
         }
-        let committed_status = self.response_commit.status_code();
+        let committed_status = self.delivery.transport.status_code();
         let client_status_code = committed_status.unwrap_or(client_status_code);
         // 保活后的失败终结已写入实际 HTTP 状态，不能再触发仅补空值的 Store 更新
         if self.request_persisted && !(self.is_finalized() && committed_status.is_some()) {
@@ -793,7 +865,7 @@ where
             )
             .await;
         }
-        self.client_status_code = Some(client_status_code);
+        self.delivery.client_status_code = Some(client_status_code);
         Ok(())
     }
 
@@ -804,31 +876,14 @@ where
 
     #[must_use]
     pub fn budget_charge(&self) -> super::budget::ClientBudgetCharge {
-        // 超出数据库可表示范围时保留最大金额，避免溢出后误记为零
-        let amount_usd = self
-            .budget_prior_attempts_usd
-            .checked_add(self.budget_attempt_usd())
-            .unwrap_or(Decimal::MAX);
+        // 空选路恢复原失败事件时没有新 attempt，恢复的费用已经累计
+        let current_cost = self.current.as_ref().map(|_| &self.observation.cost);
         super::budget::ClientBudgetCharge {
             key_id: self.client_api_key_ref.clone(),
             request_id: self.request_id.clone(),
-            amount_usd,
+            amount_usd: self.costs.total_usd(current_cost),
             completed_at: self.finalized_at.unwrap_or_else(SystemTime::now),
         }
-    }
-
-    fn budget_attempt_usd(&self) -> Decimal {
-        if self.budget_attempt_already_counted {
-            return Decimal::ZERO;
-        }
-        // Key 只累计已取得的 USD 费用；缺少费用的请求按零结算
-        // 发送状态仍用于判断重放是否安全并保留在诊断中，不能据此推断存在欠费
-        self.observation
-            .cost
-            .total()
-            .filter(|money| money.currency().as_str() == "USD")
-            .map(crate::metering::Money::amount)
-            .unwrap_or(Decimal::ZERO)
     }
 
     /// 返回最终选中 attempt 已公开给协议层的安全响应头
@@ -905,7 +960,9 @@ where
         if self.is_finalized() {
             return Ok(());
         }
-        self.delivery_pending = false;
+        if self.delivery.pending() {
+            self.delivery.progress = DeliveryProgress::Ready;
+        }
         if self.pending_terminal_failure.is_some() {
             self.finalize_pending_terminal_failure().await?;
             return Ok(());
@@ -1027,8 +1084,42 @@ where
         }
     }
 
-    fn has_account_rotation_budget(&self) -> bool {
-        self.account_rotations < self.plan.account_selection_policy().max_account_rotations()
+    fn remaining_routing_attempts(&self) -> u32 {
+        self.plan
+            .max_attempts()
+            .get()
+            .saturating_sub(self.routing_attempts)
+    }
+
+    fn routing_budget(&self, error: &ProviderError) -> RoutingBudget {
+        RoutingBudget {
+            attempts_left: self.remaining_routing_attempts(),
+            can_rotate_account: error.account_rotation_exempt()
+                || self.account_rotations
+                    < self.plan.account_selection_policy().max_account_rotations(),
+        }
+    }
+
+    fn continuation_retry_after_limit(&self) -> Option<Duration> {
+        let pin = self.continuation.as_ref()?.pinned()?;
+        if self.continuation_attempt != ContinuationAttempt::Native
+            || self.account_selection.required_account().is_some()
+            || self.remaining_routing_attempts() <= 1
+            || self
+                .operation
+                .provider_session_state(pin.provider().as_str())
+                .is_none()
+        {
+            return None;
+        }
+        let used = self
+            .transient_retry_counts
+            .get(pin.account())
+            .copied()
+            .unwrap_or_default();
+        (used < self.plan.max_same_account_retries()
+            && self.plan.overload_retry_delay(used).is_some())
+        .then(|| self.plan.max_retry_after())
     }
 
     async fn prepare_attempt(&mut self) -> Result<Option<PullOutcome>, EngineError> {
@@ -1039,7 +1130,7 @@ where
         let connection_rotation_reserved = pending_retry
             .as_ref()
             .is_some_and(|retry| retry.reserve_connection_rotation);
-        if !is_transport_recovery && self.routing_attempts >= self.plan.max_attempts().get() {
+        if !is_transport_recovery && self.remaining_routing_attempts() == 0 {
             return Err(EngineError::EmptyRoutingPlan);
         }
         if let Some(recovery) = pending_retry.as_ref()
@@ -1234,6 +1325,7 @@ where
             self.cancellation.clone(),
         )
         .with_continuation_attempt(self.continuation_attempt)
+        .with_continuation_retry_after_limit(self.continuation_retry_after_limit())
         .with_transport(attempt_transport);
         let trigger = if self.attempts == 0 {
             AttemptTrigger::Initial
@@ -1385,15 +1477,16 @@ where
             .await?;
             return Err(EngineError::ContinuationPinMismatch);
         }
-        // 换号预算按实际选中账号记账：与上一 attempt 选中账号不同即消耗一次。决策门
-        // （重试分类、候选推进、continuation 排除臂）已拦截预算耗尽后的必然换号，
-        // 这里是统一事实源，覆盖 Provider 自主换号（如 replay owner 重放）等路径；
-        // 首 attempt 与同账号钉选重试不计数。
+        // 仅在新账号选中后按上次失败原因记账，排除首次选号、同号恢复和资格重选
         if self.last_attempt_account.as_ref() != Some(metadata.provider_account_id())
             && self
                 .last_attempt_account
                 .replace(metadata.provider_account_id().clone())
                 .is_some()
+            && !self
+                .last_retryable_failure
+                .as_ref()
+                .is_some_and(ProviderError::account_rotation_exempt)
         {
             self.account_rotations = self.account_rotations.saturating_add(1);
         }
@@ -1482,48 +1575,43 @@ where
             error = original.with_client_recovery_from(error, &self.last_retryable_failure_events);
             self.last_retryable_failure_events.clear();
         }
-        let kind = error.kind();
-        let account_unavailable = matches!(
-            kind,
-            ProviderErrorKind::NoEligibleAccount
-                | ProviderErrorKind::AccountCapacityUnavailable
-                | ProviderErrorKind::QuotaExhausted
-                | ProviderErrorKind::AccountPoolQuotaExhausted
-                | ProviderErrorKind::ConcurrencyQueueFull
-                | ProviderErrorKind::ConcurrencyQueueTimeout
-        );
-        let infrastructure_unavailable =
-            kind == ProviderErrorKind::ProviderInfrastructureUnavailable;
-        let selection_failed =
-            account_unavailable || kind == ProviderErrorKind::SessionPolicyRestricted;
-        let not_sent = error.send_state() == UpstreamSendState::NotSent;
-        let retry_allowed = !error.retry_is_prohibited();
-        let connection_fallback = self.connection_rotation.is_some()
-            && self
+        let budget = self.routing_budget(&error);
+        let failure = PrepareFailure {
+            request_send: self.current_send_state(),
+            delivery_allows_replay: self.delivery.allows_replay(),
+            required_account: self.account_selection.required_account().is_some(),
+            continuation: self.continuation_attempt,
+            session_owner: self
+                .continuation
+                .as_ref()
+                .and_then(ContinuationBinding::pinned)
+                .filter(|pin| {
+                    self.operation
+                        .provider_session_state(pin.provider().as_str())
+                        .is_some()
+                })
+                .map(NativeContinuationPin::account),
+            connection_rotation: self.connection_rotation.is_some(),
+            unreachable_proxy: self
                 .last_retryable_failure
                 .as_ref()
                 .and_then(ProviderError::unreachable_proxy)
-                .is_none()
-            && !self.connection_budget.exhausted()
-            && retry_allowed
-            && not_sent
-            && account_unavailable;
-        let continuation_retry =
-            retry_allowed && self.prepare_unavailable_native_continuation_replay(&error);
-        let candidate_retry = retry_allowed
-            && !connection_fallback
-            && !continuation_retry
-            && (account_unavailable || infrastructure_unavailable)
-            && not_sent
-            && self.current_send_state() == UpstreamSendState::NotSent
-            && matches!(
-                self.continuation_attempt,
-                ContinuationAttempt::None | ContinuationAttempt::ReplayAny
-            )
-            // 跨 Provider 候选推进必然换号（账号行按 Provider 隔离），
-            // 预算耗尽后不再推进，交回容量类失败的原有终态语义
-            && self.has_account_rotation_budget()
-            && self.advance_provider_candidate();
+                .is_some(),
+            connection_exhausted: self.connection_budget.exhausted(),
+            next_candidate: self
+                .candidate_index
+                .checked_add(1)
+                .filter(|index| *index < self.plan.candidates().len()),
+        };
+        let plan = failure.plan(&error, &budget);
+        match plan.retry {
+            Some(PrepareRetry::Continuation { next, exclude }) => {
+                self.continuation_attempt = next;
+                self.excluded_accounts.insert(exclude.clone());
+            }
+            Some(PrepareRetry::NextCandidate(index)) => self.candidate_index = index,
+            Some(PrepareRetry::ConnectionFallback) | None => {}
+        }
         let retryable = self
             .apply_retry_policy(super::policy::RetryFacts {
                 attempt_index: next_attempt,
@@ -1531,59 +1619,63 @@ where
                 model: candidate
                     .upstream_model()
                     .map(|model| model.as_str().to_owned()),
-                error_kind: kind,
+                error_kind: error.kind(),
                 upstream_status: error.upstream_status(),
                 send_state: error.send_state(),
-                remaining_routing_attempts: self
-                    .plan
-                    .max_attempts()
-                    .get()
-                    .saturating_sub(self.routing_attempts),
+                remaining_routing_attempts: budget.attempts_left,
                 remaining_deadline: Duration::ZERO,
-                retry_allowed: connection_fallback || continuation_retry || candidate_retry,
+                retry_allowed: plan.retry.is_some(),
             })
             .await?;
-        attempt_trace.record("retry.decided", json!({
-            "phase": "prepare", "retryable": retryable,
-            "continuationRetry": continuation_retry, "candidateRetry": candidate_retry,
-            "connectionFallback": connection_fallback,
-            "retryProhibited": error.retry_is_prohibited(),
-            "sendState": error.send_state().as_str(),
-            "requestSendState": self.current_send_state().as_str(),
-            "continuation": format!("{:?}", self.continuation_attempt),
-            "accountRotations": self.account_rotations,
-            "maxAccountRotations": self.plan.account_selection_policy().max_account_rotations(),
-            "remainingRoutingAttempts": self.plan.max_attempts().get().saturating_sub(self.routing_attempts),
-        }));
-        if retryable {
-            if connection_fallback {
-                let recovery = self
-                    .connection_rotation
-                    .take()
-                    .expect("pending connection rotation");
-                self.excluded_accounts.remove(&recovery.account);
-                self.pending_retry = Some(recovery);
-            } else if continuation_retry
-                && matches!(
-                    self.continuation_attempt,
-                    ContinuationAttempt::RotateForClientReplay(_)
-                )
-            {
-                // 只有替代账号准入成功后才投影重放信号，空池仍返回原排队错误
-                self.last_retryable_failure_events.clear();
-                self.last_retryable_failure = Some(error);
-            } else if candidate_retry {
-                // 原账号只属于原 Provider，跨候选后不能拿旧钉选作恢复兜底
-                self.connection_rotation = None;
+        attempt_trace.record(
+            "retry.decided",
+            json!({
+                "phase": "prepare", "retryable": retryable,
+                "continuationRetry": matches!(plan.retry, Some(PrepareRetry::Continuation { .. })),
+                "candidateRetry": matches!(plan.retry, Some(PrepareRetry::NextCandidate(_))),
+                "connectionFallback": matches!(plan.retry, Some(PrepareRetry::ConnectionFallback)),
+                "retryProhibited": error.retry_is_prohibited(),
+                "sendState": error.send_state().as_str(),
+                "requestSendState": self.current_send_state().as_str(),
+                "continuation": format!("{:?}", self.continuation_attempt),
+                "accountRotations": self.account_rotations,
+                "maxAccountRotations": self.plan.account_selection_policy().max_account_rotations(),
+                "remainingRoutingAttempts": budget.attempts_left,
+            }),
+        );
+        if let Some(retry) = plan.retry.filter(|_| retryable) {
+            match retry {
+                PrepareRetry::ConnectionFallback => {
+                    let recovery = self
+                        .connection_rotation
+                        .take()
+                        .expect("pending connection rotation");
+                    self.excluded_accounts.remove(&recovery.account);
+                    self.pending_retry = Some(recovery);
+                }
+                PrepareRetry::Continuation {
+                    next: ContinuationAttempt::RotateForClientReplay(_),
+                    ..
+                } => {
+                    // 只有替代账号准入成功后才投影重放信号，空池仍返回原排队错误
+                    self.last_retryable_failure_events.clear();
+                    self.last_retryable_failure = Some(error);
+                }
+                PrepareRetry::Continuation { .. } => {}
+                PrepareRetry::NextCandidate(_) => {
+                    // 原账号只属于原 Provider，跨候选后不能拿旧钉选作恢复兜底
+                    self.connection_rotation = None;
+                }
             }
             return Ok(PullOutcome::AttemptDiscarded);
         }
-        if selection_failed && let Some(last_failure) = self.last_retryable_failure.take() {
+        if plan.selection_failed
+            && let Some(last_failure) = self.last_retryable_failure.take()
+        {
             let send_state = self.current_send_state();
             let mut events = std::mem::take(&mut self.last_retryable_failure_events);
             if !events.is_empty() {
                 self.observe_atomic_terminal_events(&mut events);
-                self.budget_attempt_already_counted = true;
                 return Ok(PullOutcome::TerminalFailure {
                     events,
                     error: last_failure,
@@ -1593,22 +1685,11 @@ where
             self.finish_provider_error(&last_failure).await?;
             return Err(provider_engine_error(last_failure));
         }
-        if !(not_sent && (selection_failed || infrastructure_unavailable)) {
+        if plan.report_provider_failure {
             self.record_provider_failure(candidate.provider().clone());
         }
         self.finish_provider_error(&error).await?;
         Err(provider_engine_error(error))
-    }
-
-    fn advance_provider_candidate(&mut self) -> bool {
-        let Some(next) = self.candidate_index.checked_add(1) else {
-            return false;
-        };
-        if next >= self.plan.candidates().len() {
-            return false;
-        }
-        self.candidate_index = next;
-        true
     }
 
     async fn observe_event(&mut self, event: &GatewayEvent) {
@@ -1710,173 +1791,69 @@ where
         }
         let execution_effect_observed = self.execution_effect_observed();
         let send_state = self.raise_send_watermark(attempt_send_state);
-        let provider_proved_replay_safe = provider_proved_replay_safe(&error);
-        let continuation_retry = !execution_effect_observed
-            && self.prepare_continuation_retry(
-                &current,
-                &error,
-                attempt_send_state,
-                provider_proved_replay_safe,
-            );
-        let account_rotation_retry = !execution_effect_observed
-            && self.account_selection.required_account().is_none()
-            && self.continuation_attempt == ContinuationAttempt::None
-            && !self.replay_barrier_reached
-            && !self.delivery_pending
-            && attempt_send_state != UpstreamSendState::Ambiguous
-            && matches!(
-                error.pre_delivery_retry(),
-                Some(crate::error::PreDeliveryRetry::AccountRotation)
-            )
-            && self.routing_attempts < self.plan.max_attempts().get();
-        // 只有尚未发送的逻辑请求进入新增策略；已有发送后安全恢复保持原有路由规则
-        let connection_retry_requested = self.current_send_state() == UpstreamSendState::NotSent
-            && self.continuation_attempt == ContinuationAttempt::None
-            && error.allows_connection_rotation();
-        // 服务器建议不可截短
-        // 超出上限，或上游拒绝继续重试当前账号时，跳过同账号等待
-        // 较短的 Retry-After 也直接沿用安全换号或原错误出口
-        let retry_after_exceeds_limit = error
-            .retry_after()
-            .is_some_and(|delay| delay > self.plan.max_retry_after());
-        let same_account_retry_blocked = error.same_account_retry_blocked();
-        // Provider 的有界同账号传输恢复是尽力重试策略，不要求把 Sent/Ambiguous
-        // 改写成安全证明；外部副作用、取消、预算与下游提交仍由 Core 拦截
-        let transport_recovery = match error.pre_delivery_retry() {
-            Some(crate::error::PreDeliveryRetry::SameAccountConnectionRetry { transport })
-                if !same_account_retry_blocked
-                    && !execution_effect_observed
-                    && !self.connection_budget.exhausted()
-                    && !self.replay_barrier_reached
-                    && !self.delivery_pending
-                    && attempt_send_state == UpstreamSendState::NotSent
-                    && self.current_send_state() == UpstreamSendState::NotSent
-                    && self.continuation_attempt == ContinuationAttempt::None =>
-            {
-                self.connection_budget
-                    .retry_delay(self.connection_retries, self.request_id.as_str())
-                    .map(|delay| {
-                        self.connection_retries += 1;
-                        (transport, delay)
-                    })
-            }
-            Some(crate::error::PreDeliveryRetry::SameAccountTransportRetry {
-                retry_index,
-                delay,
-            }) if !same_account_retry_blocked
-                && !retry_after_exceeds_limit
-                && !execution_effect_observed
-                && !self.connection_budget.exhausted()
-                && !self.replay_barrier_reached
-                && !self.delivery_pending =>
-            {
-                Some((AttemptTransport::Retry(retry_index), delay))
-            }
-            Some(crate::error::PreDeliveryRetry::SameAccountTransportFallback)
-                if !same_account_retry_blocked
-                    && !retry_after_exceeds_limit
-                    && !execution_effect_observed
-                    && !self.connection_budget.exhausted()
-                    && !self.replay_barrier_reached
-                    && !self.delivery_pending =>
-            {
-                Some((
-                    AttemptTransport::Fallback,
-                    error.retry_after().unwrap_or_default(),
-                ))
-            }
-            _ => None,
+        let account = current.metadata.provider_account_id();
+        let failure = StreamFailure {
+            attempt_send: attempt_send_state,
+            request_send: send_state,
+            delivery_allows_replay: self.delivery.allows_replay(),
+            external_effect: execution_effect_observed,
+            required_account: self.account_selection.required_account().is_some(),
+            continuation: self.continuation_attempt,
+            has_session_state: self.continuation_attempt != ContinuationAttempt::None
+                && self
+                    .operation
+                    .provider_session_state(current.metadata.provider().as_str())
+                    .is_some(),
+            connection_rotation_reserved: current.connection_rotation_reserved,
         };
-        let can_rotate_connection = connection_retry_requested
-            && self.account_selection.required_account().is_none()
-            && self.routing_attempts < self.plan.max_attempts().get()
-            && self.has_account_rotation_budget();
-        // A 先恢复一次，再利用预留预算重选；下一次传输仍由 Provider 的恢复策略决定
-        let connection_rotation = transport_recovery
-            .filter(|_| can_rotate_connection && current.connection_rotation_reserved);
-        let reserve_connection_rotation = can_rotate_connection
-            && !current.connection_rotation_reserved
-            && self.connection_budget.remaining_openings() >= 2;
-        let transport_recovery = transport_recovery.filter(|_| connection_rotation.is_none());
-        let ordinary_retry = !self.connection_budget.exhausted()
-            && !connection_retry_requested
-            && !execution_effect_observed
-            && self.account_selection.required_account().is_none()
-            && self.continuation_attempt == ContinuationAttempt::None
-            && !self.replay_barrier_reached
-            && !self.delivery_pending
-            && attempt_send_state != UpstreamSendState::Ambiguous
-            && provider_proved_replay_safe
-            && self.routing_attempts < self.plan.max_attempts().get();
-        let suppress_transient_retry = is_return_error_retry(&error)
-            && self
+        let transient_retries = self
+            .transient_retry_counts
+            .get(account)
+            .copied()
+            .unwrap_or_default();
+        let budget = RetryBudget {
+            routing: self.routing_budget(&error),
+            max_same_account_retries: self.plan.max_same_account_retries(),
+            credential_recovery_attempted: self
+                .credential_recovery_attempted_accounts
+                .contains(account),
+            transient_retries,
+            overload_wait_action: self.plan.overload_wait_action,
+            configured_backoff: self.plan.overload_retry_delay(transient_retries),
+            client_retry_failed: self
                 .client_retry
                 .as_ref()
-                .is_some_and(ClientRetryGuard::has_failure);
-        let transient_retry = match error.pre_delivery_retry() {
-            Some(crate::error::PreDeliveryRetry::SameAccountTransientRetry {
-                max_retries,
-                initial_delay,
-                max_delay,
-                jitter,
-                ..
-            }) if !same_account_retry_blocked
-                && ordinary_retry
-                && !suppress_transient_retry
-                && !retry_after_exceeds_limit =>
-            {
-                let retries = self
-                    .transient_retry_counts
-                    .entry(current.metadata.provider_account_id().clone())
-                    .or_default();
-                if *retries < max_retries.get() {
-                    let multiplier = 1_u32.checked_shl(*retries).unwrap_or(u32::MAX);
-                    // 服务器建议优先于本地退避，不截断、不放大，也不叠加随机等待
-                    let delay = error.retry_after().unwrap_or_else(|| {
-                        initial_delay
-                            .saturating_mul(multiplier)
-                            .min(max_delay)
-                            .saturating_add(jitter)
-                    });
-                    *retries = retries.saturating_add(1);
-                    Some(delay)
-                } else {
-                    None
-                }
-            }
-            _ => None,
+                .is_some_and(ClientRetryGuard::has_failure),
+            max_retry_after: self.plan.max_retry_after(),
+            connection_exhausted: self.connection_budget.exhausted(),
+            remaining_openings: self.connection_budget.remaining_openings(),
+            connection_delay: match error.pre_delivery_retry() {
+                Some(crate::error::PreDeliveryRetry::SameAccountConnectionRetry { .. }) => self
+                    .connection_budget
+                    .retry_delay(self.connection_retries, self.request_id.as_str()),
+                _ => None,
+            },
         };
-        let same_account_retry = !same_account_retry_blocked
-            && !execution_effect_observed
-            && error.retries_same_account()
-            && provider_proved_replay_safe
-            && !self.replay_barrier_reached
-            && !self.delivery_pending
-            && attempt_send_state != UpstreamSendState::Ambiguous
-            && self.routing_attempts < self.plan.max_attempts().get()
-            && !self
-                .credential_recovery_attempted_accounts
-                .contains(current.metadata.provider_account_id());
-        // 排除当前账号的重选必然换号：ordinary 重选与显式 AccountRotation 标记都落入
-        // 同一排除分支。换号预算只在这里消耗；同账号分支（瞬态退避、传输恢复、
-        // 凭据恢复重放、continuation 精确重连）不消耗。不能直接把预算门写进
-        // ordinary_retry：它是同账号瞬态退避的前置条件，会被连带误伤
-        // RetryThenReturnError 耗尽后直接交付错误，不能落入 ordinary_retry 的换号兜底
-        let rotation_retry = !continuation_retry
-            && !same_account_retry
-            && transient_retry.is_none()
-            && !is_return_error_retry(&error)
-            && transport_recovery.is_none()
-            && (ordinary_retry || account_rotation_retry)
-            && self.has_account_rotation_budget();
-        let retryable = !error.retry_is_prohibited()
-            && (continuation_retry
-                || same_account_retry
-                || transient_retry.is_some()
-                || transport_recovery.is_some()
-                || connection_rotation.is_some()
-                || rotation_retry);
-
+        let plan = failure.plan(&error, &budget);
+        // 续接和退避次数在策略回调前确定，取消并恢复同一次等待不再推进
+        if let Some(next) = plan.continuation {
+            self.continuation_attempt = next;
+            match next {
+                ContinuationAttempt::Native => self.recovery_account = Some(account.clone()),
+                ContinuationAttempt::RotateForClientReplay(_) | ContinuationAttempt::ReplayAny => {
+                    self.excluded_accounts.insert(account.clone());
+                }
+                ContinuationAttempt::ReplayOwner | ContinuationAttempt::None => {}
+            }
+        }
+        if plan.transport.is_some() && budget.connection_delay.is_some() {
+            self.connection_retries += 1;
+        }
+        if plan.transient_delay.is_some() {
+            self.transient_retry_counts
+                .insert(account.clone(), budget.transient_retries.saturating_add(1));
+        }
+        let retry = plan.action();
         let policy = self.apply_retry_policy(super::policy::RetryFacts {
             attempt_index: current.index,
             provider: current.metadata.provider().clone(),
@@ -1887,78 +1864,45 @@ where
             error_kind: error.kind(),
             upstream_status: error.upstream_status(),
             send_state: attempt_send_state,
-            remaining_routing_attempts: self
-                .plan
-                .max_attempts()
-                .get()
-                .saturating_sub(self.routing_attempts),
+            remaining_routing_attempts: budget.routing.attempts_left,
             remaining_deadline: Duration::ZERO,
-            retry_allowed: retryable,
+            retry_allowed: retry.is_some(),
         });
         let trace = json!({
             "phase": "execute",
-            "retryable": retryable, "continuationRetry": continuation_retry,
-            "sameAccountRetry": same_account_retry, "accountRotationRetry": account_rotation_retry,
-            "ordinaryRetry": ordinary_retry, "transportRecovery": transport_recovery.is_some(),
-            "connectionRotation": connection_rotation.is_some(),
-            "reserveConnectionRotation": reserve_connection_rotation,
-            "transientRetry": transient_retry.is_some(),
-            "retryAfterExceeded": retry_after_exceeds_limit,
-            "sameAccountRetryBlocked": same_account_retry_blocked,
-            "maxRetryAfterSeconds": self.plan.max_retry_after().as_secs(),
-            "clientRetrySuppressed": suppress_transient_retry,
-            "rotationRetry": rotation_retry, "accountRotations": self.account_rotations,
-            "connectionRetry": connection_retry_requested,
+            "continuationRetry": plan.continuation.is_some(),
+            "sameAccountRetry": plan.same_account, "accountRotationRetry": plan.explicit_rotation,
+            "ordinaryRetry": plan.ordinary, "transportRecovery": plan.transport.is_some() && !plan.rotate_connection,
+            "connectionRotation": plan.rotate_connection,
+            "reserveConnectionRotation": plan.reserve_rotation,
+            "transientRetry": plan.transient_delay.is_some(),
+            "maxSameAccountRetries": budget.max_same_account_retries,
+            "accountRotationExempt": error.account_rotation_exempt(),
+            "retryAfterExceeded": plan.retry_after_exceeded,
+            "sameAccountRetryBlocked": error.same_account_retry_blocked(),
+            "maxRetryAfterSeconds": budget.max_retry_after.as_secs(),
+            "clientRetrySuppressed": plan.suppress_transient,
+            "rotationRetry": plan.rotate_account, "accountRotations": self.account_rotations,
+            "connectionRetry": plan.connection_requested,
             "connectionRetries": self.connection_retries,
             "connectionBudgetRemainingMs": self.connection_budget.remaining().map(duration_ms),
             "executionEffectObserved": execution_effect_observed,
-            "delayMs": transient_retry.or(transport_recovery.map(|(_, delay)| delay)).map(duration_ms),
-            "downstreamCommitted": self.response_commit.committed_at().is_some(),
-            "replayBarrierReached": self.replay_barrier_reached,
-            "deliveryPending": self.delivery_pending,
-            "providerProvedReplaySafe": provider_proved_replay_safe,
+            "delayMs": plan.transient_delay.or(plan.transport.filter(|_| !plan.rotate_connection).map(|(_, delay)| delay)).map(duration_ms),
+            "downstreamCommitted": self.delivery.transport.committed_at().is_some(),
+            "replayBarrierReached": self.delivery.replay_barrier_reached(),
+            "deliveryPending": self.delivery.pending(),
+            "providerProvedReplaySafe": plan.replay_safe,
             "retryProhibited": error.retry_is_prohibited(),
             "requiredAccount": self.account_selection.required_account().map(|account| account.as_str()),
             "continuation": format!("{:?}", self.continuation_attempt),
-            "connectionBudgetExhausted": self.connection_budget.exhausted(),
-            "remainingRoutingAttempts": self.plan.max_attempts().get().saturating_sub(self.routing_attempts),
+            "connectionBudgetExhausted": budget.connection_exhausted,
+            "remainingRoutingAttempts": budget.routing.attempts_left,
             "maxAccountRotations": self.plan.account_selection_policy().max_account_rotations(),
-            "transientRetriesUsed": self.transient_retry_counts.get(current.metadata.provider_account_id()).copied().unwrap_or_default(),
-            "credentialRecoveryAttempted": self.credential_recovery_attempted_accounts.contains(current.metadata.provider_account_id()),
+            "transientRetriesUsed": self.transient_retry_counts.get(account).copied().unwrap_or_default(),
+            "credentialRecoveryAttempted": budget.credential_recovery_attempted,
             "hasRetryPolicy": self.request_policy.is_some(),
             "sendState": format!("{attempt_send_state:?}"),
         });
-        let retry = if same_account_retry {
-            StreamRetry::SameAccount
-        } else if let Some(delay) = transient_retry {
-            StreamRetry::Pending(PendingAttemptRetry {
-                account: current.metadata.provider_account_id().clone(),
-                transport: current.transport,
-                delay,
-                transport_recovery: false,
-                reserve_connection_rotation: false,
-            })
-        } else if let Some((transport, delay)) = transport_recovery {
-            StreamRetry::Pending(PendingAttemptRetry {
-                account: current.metadata.provider_account_id().clone(),
-                transport,
-                delay,
-                transport_recovery: true,
-                reserve_connection_rotation,
-            })
-        } else if let Some((transport, delay)) = connection_rotation {
-            StreamRetry::ConnectionRotation(PendingAttemptRetry {
-                account: current.metadata.provider_account_id().clone(),
-                transport,
-                delay,
-                transport_recovery: true,
-                reserve_connection_rotation: false,
-            })
-        } else if continuation_retry {
-            StreamRetry::Continuation
-        } else {
-            StreamRetry::ExcludeAccount
-        };
         let intermediate = self.request_persisted.then(|| {
             let error = error.stable_snapshot();
             IntermediateFailure {
@@ -2009,12 +1953,11 @@ where
                     )
                     .await;
                 }
-                Ok(retryable)
+                Ok(retry.filter(|_| retryable))
             })),
             error,
             events: atomic_client_events,
             send_state,
-            retry,
             trace,
         });
         Ok(())
@@ -2027,7 +1970,7 @@ where
             .ok_or(EngineError::NoActiveAttempt)?;
         if let StreamFailureDecision::Pending(completion) = &mut pending.completion {
             pending.completion = match completion.as_mut().await {
-                Ok(retryable) => StreamFailureDecision::Retry(retryable),
+                Ok(retry) => StreamFailureDecision::Ready(retry),
                 Err(error) => StreamFailureDecision::Interrupted(Arc::new(error)),
             };
         }
@@ -2041,35 +1984,61 @@ where
             .pending_stream_failure
             .take()
             .ok_or(EngineError::NoActiveAttempt)?;
-        let StreamFailureDecision::Retry(retryable) = pending.completion else {
+        let StreamFailureDecision::Ready(retry) = pending.completion else {
             unreachable!("completed stream failure has a retry decision");
         };
-        pending.trace["retryable"] = json!(retryable);
+        pending.trace["retryable"] = json!(retry.is_some());
         self.trace
             .attempt(self.attempts)
             .record("retry.decided", pending.trace);
-        if retryable {
+        if let Some(retry) = retry {
             let current = self.current.take().ok_or(EngineError::NoActiveAttempt)?;
-            match pending.retry {
+            let account = current.metadata.provider_account_id();
+            match retry {
                 StreamRetry::SameAccount => {
-                    let account = current.metadata.provider_account_id().clone();
                     self.credential_recovery_attempted_accounts
                         .insert(account.clone());
-                    self.recovery_account = Some(account);
+                    self.recovery_account = Some(account.clone());
                 }
-                StreamRetry::Pending(retry) => self.pending_retry = Some(retry),
-                StreamRetry::ConnectionRotation(retry) => {
+                StreamRetry::Transient(delay) => {
+                    self.pending_retry = Some(PendingAttemptRetry {
+                        account: account.clone(),
+                        transport: current.transport,
+                        delay,
+                        transport_recovery: false,
+                        reserve_connection_rotation: false,
+                    });
+                }
+                StreamRetry::Transport {
+                    transport,
+                    delay,
+                    reserve_rotation,
+                } => {
+                    self.pending_retry = Some(PendingAttemptRetry {
+                        account: account.clone(),
+                        transport,
+                        delay,
+                        transport_recovery: true,
+                        reserve_connection_rotation: reserve_rotation,
+                    });
+                }
+                StreamRetry::ConnectionRotation { transport, delay } => {
                     if let Some(endpoint) = pending.error.unreachable_proxy()
                         && !self.excluded_proxy_endpoints.contains(endpoint)
                     {
                         self.excluded_proxy_endpoints.push(endpoint.clone());
                     }
-                    self.excluded_accounts.insert(retry.account.clone());
-                    self.connection_rotation = Some(retry);
+                    self.excluded_accounts.insert(account.clone());
+                    self.connection_rotation = Some(PendingAttemptRetry {
+                        account: account.clone(),
+                        transport,
+                        delay,
+                        transport_recovery: true,
+                        reserve_connection_rotation: false,
+                    });
                 }
                 StreamRetry::ExcludeAccount => {
-                    self.excluded_accounts
-                        .insert(current.metadata.provider_account_id().clone());
+                    self.excluded_accounts.insert(account.clone());
                 }
                 StreamRetry::Continuation => {}
             }
@@ -2106,7 +2075,7 @@ where
         // 在保活提交前冻结 HTTP 错误，否则必须交付原流内事件
         if pending.events.is_empty()
             || (pending.error.client_visible_upstream_response().is_some()
-                && self.response_commit.finish())
+                && self.delivery.transport.finish())
         {
             return Err(provider_engine_error(
                 self.finalize_pending_terminal_failure().await?,
@@ -2119,13 +2088,7 @@ where
             .as_mut()
             .ok_or(EngineError::NoActiveAttempt)?;
         let events = std::mem::take(&mut pending.events);
-        let requirement = if self.delivery_committed {
-            CommitRequirement::AlreadyCommitted
-        } else {
-            self.delivery_pending = true;
-            CommitRequirement::CommitBeforeDelivery
-        };
-        self.replay_barrier_reached = true;
+        let requirement = self.delivery.stage(false);
         CoordinatedEvent::try_batch(events, requirement).map(Some)
     }
 
@@ -2231,151 +2194,9 @@ where
         observer.websocket_response(attempt, self.websocket_observation_sequence, wire);
     }
 
-    fn prepare_continuation_retry(
-        &mut self,
-        current: &CurrentAttempt,
-        error: &ProviderError,
-        send_state: UpstreamSendState,
-        provider_proved_replay_safe: bool,
-    ) -> bool {
-        if self.account_selection.required_account().is_some()
-            || self.continuation_attempt == ContinuationAttempt::None
-            || self.replay_barrier_reached
-            || self.delivery_pending
-            || send_state == UpstreamSendState::Ambiguous
-            || !provider_proved_replay_safe
-            || self.routing_attempts >= self.plan.max_attempts().get()
-            || self
-                .operation
-                .provider_session_state(current.metadata.provider().as_str())
-                .is_none()
-        {
-            return false;
-        }
-
-        match self.continuation_attempt {
-            ContinuationAttempt::Native
-                if error.continuation_recovery_disposition()
-                    == Some(ContinuationRecoveryDisposition::ClientReplayRequired)
-                    && matches!(
-                        error.pre_delivery_retry(),
-                        Some(crate::error::PreDeliveryRetry::SameAccountTransientRetry {
-                            policy: crate::error::TransientRetryPolicy::RetryThenRotateAccount,
-                            ..
-                        })
-                    )
-                    && error
-                        .retry_after()
-                        .is_some_and(|delay| delay > self.plan.max_retry_after())
-                    && !error.retry_is_prohibited()
-                    && self.has_account_rotation_budget() =>
-            {
-                self.continuation_attempt = ContinuationAttempt::RotateForClientReplay(
-                    ClientReplayTrigger::UpstreamCapacity,
-                );
-                self.excluded_accounts
-                    .insert(current.metadata.provider_account_id().clone());
-            }
-            ContinuationAttempt::Native => match error.continuation_recovery_disposition() {
-                Some(ContinuationRecoveryDisposition::RetryExactConnection) => {
-                    self.recovery_account = Some(current.metadata.provider_account_id().clone());
-                }
-                Some(ContinuationRecoveryDisposition::ProviderReplayAllowed) => {
-                    self.continuation_attempt = ContinuationAttempt::ReplayOwner;
-                }
-                Some(ContinuationRecoveryDisposition::ClientReplayRequired) | None => return false,
-            },
-            ContinuationAttempt::ReplayOwner | ContinuationAttempt::ReplayAny
-                if matches!(
-                    error.continuation_recovery_disposition(),
-                    Some(
-                        ContinuationRecoveryDisposition::RetryExactConnection
-                            | ContinuationRecoveryDisposition::ClientReplayRequired
-                    )
-                ) =>
-            {
-                return false;
-            }
-            // 两个排除臂都必然换号；预算耗尽后不再排除当前账号做跨账号续写重放，
-            // 落回不可重试路径以原始上游错误终态。
-            ContinuationAttempt::ReplayOwner | ContinuationAttempt::ReplayAny
-                if !self.has_account_rotation_budget() =>
-            {
-                return false;
-            }
-            ContinuationAttempt::ReplayOwner => {
-                self.continuation_attempt = ContinuationAttempt::ReplayAny;
-                self.excluded_accounts
-                    .insert(current.metadata.provider_account_id().clone());
-            }
-            ContinuationAttempt::ReplayAny => {
-                self.excluded_accounts
-                    .insert(current.metadata.provider_account_id().clone());
-            }
-            ContinuationAttempt::None | ContinuationAttempt::RotateForClientReplay(_) => {
-                return false;
-            }
-        }
-        true
-    }
-
-    /// 原生续写的原账号在本地调度阶段已不可用时，交给 Provider 执行跨账号恢复
-    ///
-    /// 仅恢复网关持有的会话状态，沿用冻结的调度策略和换号预算
-    /// Provider 决定能否恢复原生状态，或仅允许客户端带完整历史重发
-    fn prepare_unavailable_native_continuation_replay(&mut self, error: &ProviderError) -> bool {
-        if self.account_selection.required_account().is_some()
-            || self.continuation_attempt != ContinuationAttempt::Native
-            || self.current_send_state() != UpstreamSendState::NotSent
-            || self.replay_barrier_reached
-            || self.delivery_pending
-        {
-            return false;
-        }
-        let Some(pin) = self
-            .continuation
-            .as_ref()
-            .and_then(ContinuationBinding::pinned)
-        else {
-            return false;
-        };
-        if self
-            .operation
-            .provider_session_state(pin.provider().as_str())
-            .is_none()
-        {
-            return false;
-        }
-        // Native 期间仍可能配置为禁止换号，跨账号重放共用请求冻结的预算
-        if !self.has_account_rotation_budget() {
-            return false;
-        }
-
-        self.continuation_attempt = match error.kind() {
-            ProviderErrorKind::ConcurrencyQueueTimeout
-                if error.send_state() == UpstreamSendState::NotSent
-                    && error.continuation_recovery_disposition()
-                        == Some(ContinuationRecoveryDisposition::ClientReplayRequired) =>
-            {
-                ContinuationAttempt::RotateForClientReplay(ClientReplayTrigger::AccountQueueTimeout)
-            }
-            ProviderErrorKind::NoEligibleAccount
-            | ProviderErrorKind::AccountCapacityUnavailable
-            | ProviderErrorKind::QuotaExhausted
-            | ProviderErrorKind::AccountPoolQuotaExhausted => ContinuationAttempt::ReplayAny,
-            _ => return false,
-        };
-        self.excluded_accounts.insert(pin.account().clone());
-        true
-    }
-
     fn reset_uncommitted_observations(&mut self) {
         // 响应观测按尝试隔离；被丢弃尝试中已取得的费用仍计入 Key
-        self.budget_prior_attempts_usd = self
-            .budget_prior_attempts_usd
-            .checked_add(self.budget_attempt_usd())
-            .unwrap_or(Decimal::MAX);
-        self.budget_attempt_already_counted = false;
+        self.costs.accumulate(&self.observation.cost);
         self.observation.reset_for_attempt();
         self.upstream_complete = false;
     }
@@ -2401,6 +2222,18 @@ where
             .and_then(ProviderResponseObservation::status_code);
         let (upstream_transport, http_version, websocket_pool) =
             self.current_transport_observation();
+        let session_transport_recovery = self.current.as_ref().and_then(|current| {
+            let provider = current.metadata.provider();
+            let failed_transport = self
+                .engine
+                .providers()
+                .get(provider)?
+                .recovered_session_transport(current.upstream_transport())?;
+            Some(SessionTransportRecovery {
+                provider: provider.clone(),
+                failed_transport,
+            })
+        });
         let service_tier = self.current_service_tier();
         let provider_metadata_json = self.current_provider_metadata_json();
         self.record_final_usage();
@@ -2417,16 +2250,14 @@ where
                 UpstreamSendState::Sent
             },
             attempt_count: self.attempts,
-            downstream_committed_at: self.response_commit.committed_at(),
-            client_status_code: self
-                .response_commit
-                .status_code()
-                .or(self.client_status_code),
+            downstream_committed_at: self.delivery.transport.committed_at(),
+            client_status_code: self.delivery.status_code(),
             upstream_status_code,
             client_response_id: self.observation.client_response_id.clone(),
             upstream_request_id,
             upstream_response_id: self.observation.upstream_response_id.clone(),
             upstream_transport,
+            session_transport_recovery,
             http_version,
             websocket_pool,
             service_tier,
@@ -2464,7 +2295,7 @@ where
         let send_state = self.raise_send_watermark(send_state);
         let outcome = if error.kind() == ProviderErrorKind::Cancelled {
             ExecutionOutcome::Cancelled
-        } else if self.response_commit.committed_at().is_some() {
+        } else if self.delivery.transport.committed_at().is_some() {
             ExecutionOutcome::Incomplete
         } else {
             ExecutionOutcome::Failed
@@ -2503,7 +2334,7 @@ where
             current.stream.abort();
         }
         // 结算 I/O 可能继续等待，先冻结交付事实以保持终态与实际 HTTP 状态一致
-        self.response_commit.finish();
+        self.delivery.transport.finish();
         let (outcome, gateway_error) = match error {
             EngineError::Cancelled => (
                 ExecutionOutcome::Cancelled,
@@ -2516,7 +2347,7 @@ where
                 ),
             ),
             EngineError::Deadline => (
-                if self.response_commit.committed_at().is_some() {
+                if self.delivery.transport.committed_at().is_some() {
                     ExecutionOutcome::Incomplete
                 } else {
                     ExecutionOutcome::Failed
@@ -2530,7 +2361,7 @@ where
         };
         let send_state = if self.attempts == 0 {
             UpstreamSendState::NotSent
-        } else if self.delivery_committed
+        } else if self.delivery.committed()
             || self
                 .current
                 .as_ref()
@@ -2602,16 +2433,14 @@ where
             outcome: finalization.outcome,
             send_state: finalization.send_state,
             attempt_count: self.attempts,
-            downstream_committed_at: self.response_commit.committed_at(),
-            client_status_code: self
-                .response_commit
-                .status_code()
-                .or(self.client_status_code),
+            downstream_committed_at: self.delivery.transport.committed_at(),
+            client_status_code: self.delivery.status_code(),
             upstream_status_code: finalization.upstream_status_code.or(observed_status_code),
             client_response_id: self.observation.client_response_id.clone(),
             upstream_request_id: finalization.upstream_request_id.or(upstream_request_id),
             upstream_response_id: self.observation.upstream_response_id.clone(),
             upstream_transport,
+            session_transport_recovery: None,
             http_version,
             websocket_pool,
             service_tier,
@@ -2633,7 +2462,7 @@ where
     }
 
     async fn persist_finalization(&mut self, finalization: ModelRequestFinalization) {
-        self.response_commit.finish();
+        self.delivery.transport.finish();
         self.finalized_at = Some(finalization.completed_at);
         let observed_provider = self
             .current
@@ -2792,7 +2621,7 @@ where
         });
         facts["boundary"] = json!("finalization_prepared");
         facts["costSource"] = json!(self.observation.cost.source().as_str());
-        facts["downstreamCommitted"] = json!(self.delivery_committed);
+        facts["downstreamCommitted"] = json!(self.delivery.committed());
         self.trace
             .attempt(self.attempts)
             .record_evidence("request.usage", facts);
@@ -2811,16 +2640,6 @@ where
     fn record_provider_failure(&mut self, provider_kind: crate::identity::ProviderKind) {
         self.last_observed_provider = Some(provider_kind);
     }
-}
-
-fn is_return_error_retry(error: &ProviderError) -> bool {
-    matches!(
-        error.pre_delivery_retry(),
-        Some(crate::error::PreDeliveryRetry::SameAccountTransientRetry {
-            policy: crate::error::TransientRetryPolicy::RetryThenReturnError,
-            ..
-        })
-    )
 }
 
 async fn best_effort_store_write<T>(
@@ -2931,7 +2750,7 @@ async fn poll_provider(
 }
 
 fn websocket_observation_attempt(current: &CurrentAttempt) -> Option<WebSocketResponseAttempt> {
-    (current.metadata.transport().as_str() == "websocket").then(|| {
+    (current.upstream_transport().as_str() == "websocket").then(|| {
         WebSocketResponseAttempt::new(
             current.metadata.provider().clone(),
             current.metadata.provider_account_id().clone(),
@@ -2966,11 +2785,6 @@ fn provider_engine_error(error: ProviderError) -> EngineError {
     } else {
         EngineError::Provider(error)
     }
-}
-
-fn provider_proved_replay_safe(error: &ProviderError) -> bool {
-    error.send_state() == UpstreamSendState::NotSent
-        || (error.send_state() != UpstreamSendState::Ambiguous && error.replay_is_safe())
 }
 
 /// 发送状态合并档位：`Sent` > `Ambiguous` > `NotSent`

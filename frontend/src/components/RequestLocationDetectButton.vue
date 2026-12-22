@@ -13,6 +13,7 @@ const { t } = useI18n({ useScope: 'global' })
 
 <template>
   <ZIconButton
+    text
     size="default"
     :aria-label="loading ? t('common.location.resolving') : t('common.location.detect')"
     :aria-busy="loading"

@@ -1,13 +1,17 @@
 //! 可发布能力集合的中立身份、静态目录与保活合同；不解释包格式、进程或管理配置
 
-use std::{collections::HashMap, fmt, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashMap},
+    fmt,
+    sync::Arc,
+};
 
 use futures::future::BoxFuture;
 
 use crate::routing::{ConfigRevision, ContributedModel, ContributedModelAlias};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ExtensionSetId(String);
+pub struct ExtensionSetId(Arc<str>);
 
 impl ExtensionSetId {
     pub fn new(value: String) -> Result<Self, ExtensionPreparationError> {
@@ -19,7 +23,7 @@ impl ExtensionSetId {
         {
             return Err(ExtensionPreparationError);
         }
-        Ok(Self(value))
+        Ok(Self(value.into()))
     }
 
     #[must_use]
@@ -39,6 +43,11 @@ pub trait ExtensionSetLease: Send + Sync {
 
     fn models(&self) -> &[ContributedModel] {
         &[]
+    }
+
+    /// 本次仍启用但准备失败的实例，用于隔离上次发布的目录名称
+    fn failed_owners(&self) -> BTreeSet<&str> {
+        BTreeSet::new()
     }
 
     /// 局部故障已有请求级处理计划时，集合仍可提供服务
@@ -86,6 +95,10 @@ impl ExtensionSetReference {
     #[must_use]
     pub fn model_aliases(&self) -> &[ContributedModelAlias] {
         self.lease.model_aliases()
+    }
+
+    pub(super) fn failed_owners(&self) -> BTreeSet<&str> {
+        self.lease.failed_owners()
     }
 
     pub(super) fn model_alias(&self, id: &str) -> Option<&ContributedModelAlias> {

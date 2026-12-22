@@ -1,4 +1,4 @@
-//! 仅用于观测的有界流分帧；超过限额时明确记缺口，不影响实际协议解析
+//! 仅用于观测的有界 SSE 分帧；超过限额时明确记缺口，不影响实际协议解析
 
 use serde_json::json;
 
@@ -6,16 +6,9 @@ use super::TraceContext;
 
 const MAX_FRAME_BYTES: usize = 128 * 1024;
 
-#[derive(Clone, Copy)]
-pub enum StreamFormat {
-    Sse,
-    JsonLines,
-}
-
 /// 同一 exchange 持有一个 observer，跨 HTTP chunk 拼接完整事件
 pub struct StreamCapture {
     trace: TraceContext,
-    format: StreamFormat,
     line: Vec<u8>,
     data: Vec<u8>,
     event_name: Option<String>,
@@ -28,10 +21,9 @@ pub struct StreamCapture {
 
 impl StreamCapture {
     #[must_use]
-    pub fn new(trace: TraceContext, format: StreamFormat) -> Self {
+    pub fn new(trace: TraceContext) -> Self {
         Self {
             trace,
-            format,
             line: Vec::new(),
             data: Vec::new(),
             event_name: None,
@@ -67,7 +59,7 @@ impl StreamCapture {
                     );
                     self.line.clear();
                     self.skipping_line = true;
-                    self.skipping_event = matches!(self.format, StreamFormat::Sse);
+                    self.skipping_event = true;
                     self.data.clear();
                 }
             }
@@ -106,12 +98,6 @@ impl StreamCapture {
         } else {
             &self.line
         };
-        if matches!(self.format, StreamFormat::JsonLines) {
-            if !line.is_empty() {
-                self.trace.capture_event("upstream.event", line);
-            }
-            return;
-        }
         if line.is_empty() {
             if !self.data.is_empty() && !self.skipping_event {
                 self.trace.capture_named_event(

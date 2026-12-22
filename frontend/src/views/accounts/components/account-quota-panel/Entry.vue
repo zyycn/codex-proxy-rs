@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { AccountQuotaWindow } from '@/api'
 
+import { ZProgress } from '@codex-proxy/ui'
 import { computed } from 'vue'
 
 import { useI18n } from 'vue-i18n'
@@ -43,8 +44,7 @@ const items = computed(() => props.windows.map((window) => {
     ariaLabel: quotaWindowLabel(window),
     usedPercent: window.usedPercent,
     percentTextClass: presentation.percentTextClass,
-    barClass: presentation.barClass,
-    barStyle: presentation.barStyle,
+    progress: presentation.progress,
   }
 }))
 </script>
@@ -117,21 +117,12 @@ const items = computed(() => props.windows.map((window) => {
             </span>
           </div>
 
-          <div
-            class="h-1.5 w-full overflow-hidden rounded-full bg-z-border-secondary"
-            role="progressbar"
+          <ZProgress
+            v-bind="item.progress"
             :aria-label="item.ariaLabel"
-            aria-valuemin="0"
-            aria-valuemax="100"
             :aria-valuenow="item.stale ? undefined : item.usedPercent ?? undefined"
             :aria-valuetext="item.ariaValueText"
-          >
-            <div
-              class="h-full rounded-full transition-[width,background-color] duration-200 motion-reduce:transition-none"
-              :class="item.barClass"
-              :style="item.barStyle"
-            />
-          </div>
+          />
 
           <p class="m-0 flex min-w-0 items-center justify-between gap-2 text-[10px] leading-3.5 text-z-text-tertiary">
             <span class="shrink-0 font-emphasis">{{ t('common.actions.reset') }}</span>

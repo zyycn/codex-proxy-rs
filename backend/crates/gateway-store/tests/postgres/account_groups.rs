@@ -575,82 +575,6 @@ async fn audit_count(pool: &sqlx::PgPool) -> u64 {
 }
 
 #[tokio::test]
-async fn fast_mode_group_updates_preserve_omitted_values_and_publish_snapshot_facts() {
-    use gateway_admin::model::account_groups::UpdateAccountGroup;
-    use gateway_store::postgres::{PgRuntimeSnapshotRepository, RuntimeSnapshotRepository};
-    let Some(database) = TestDatabase::create("fast_mode_group").await else {
-        return;
-    };
-    let repository = PgAccountGroupRepository::new(
-        database.pool.clone(),
-        ObservabilityQueryBudget::try_new(4, Duration::from_secs(10), Duration::from_secs(10))
-            .unwrap(),
-    );
-    let id = group_id(MIXED_GROUP);
-    repository
-        .create_account_group(
-            NewAccountGroup {
-                allow_image_generation: true,
-                allow_subagents: true,
-                model_access: Default::default(),
-                id: id.clone(),
-                name: "Fast policy".to_owned(),
-                description: None,
-                color: group_color("#2563EBFF"),
-                fast_mode: FastMode::Disabled,
-            },
-            &context("create-fast"),
-        )
-        .await
-        .unwrap();
-    for (value, expected) in [
-        (None, FastMode::Disabled),
-        (Some(FastMode::Ultrafast), FastMode::Ultrafast),
-        (None, FastMode::Ultrafast),
-        (Some(FastMode::Enabled), FastMode::Enabled),
-        (None, FastMode::Enabled),
-        (Some(FastMode::Default), FastMode::Default),
-        (Some(FastMode::Disabled), FastMode::Disabled),
-    ] {
-        let mutation = repository
-            .update_account_group(
-                UpdateAccountGroup {
-                    allow_image_generation: None,
-                    allow_subagents: None,
-                    model_access: None,
-                    id: id.clone(),
-                    name: "Renamed policy".to_owned(),
-                    description: None,
-                    color: group_color("#2563EBFF"),
-                    fast_mode: value,
-                },
-                &context("update-fast"),
-            )
-            .await
-            .unwrap();
-        assert_eq!(mutation.record.unwrap().fast_mode, expected);
-        let snapshot = PgRuntimeSnapshotRepository::new(database.pool.clone())
-            .load_runtime_snapshot()
-            .await
-            .unwrap();
-        assert_eq!(
-            snapshot.config_revision.get(),
-            mutation.config_revision.get()
-        );
-        assert_eq!(
-            snapshot
-                .account_groups
-                .iter()
-                .find(|group| group.id == id)
-                .unwrap()
-                .fast_mode,
-            expected
-        );
-    }
-    database.close().await;
-}
-
-#[tokio::test]
 async fn group_costs_follow_current_members_and_pending_source_replacements() {
     let Some(database) = TestDatabase::create("group_cost_current_members").await else {
         return;
@@ -768,11 +692,12 @@ async fn load_retained_group_costs(groups: &PgAccountGroupRepository) -> BTreeMa
         })
         .collect()
 }
+
 #[tokio::test]
 async fn group_policies_preserve_omitted_values_and_publish_snapshot_facts() {
     use gateway_admin::model::account_groups::UpdateAccountGroup;
     use gateway_store::postgres::{PgRuntimeSnapshotRepository, RuntimeSnapshotRepository};
-    let Some(database) = TestDatabase::create("image_generation_group").await else {
+    let Some(database) = TestDatabase::create("group_policies").await else {
         return;
     };
     let repository = PgAccountGroupRepository::new(
@@ -793,27 +718,30 @@ async fn group_policies_preserve_omitted_values_and_publish_snapshot_facts() {
                 allow_subagents: false,
                 model_access: denylist.clone(),
                 id: id.clone(),
-                name: "Fast policy".to_owned(),
+                name: "Group policy".to_owned(),
                 description: None,
                 color: group_color("#2563EBFF"),
                 fast_mode: FastMode::Disabled,
             },
-            &context("create-fast"),
+            &context("create-policy"),
         )
         .await
         .unwrap();
-    for (value, expected) in [
-        (None, false),
-        (Some(true), true),
-        (None, true),
-        (Some(false), false),
+    for (fast_mode, allowed, expected_mode, expected_allowed) in [
+        (None, None, FastMode::Disabled, false),
+        (Some(FastMode::Ultrafast), None, FastMode::Ultrafast, false),
+        (None, Some(true), FastMode::Ultrafast, true),
+        (Some(FastMode::Enabled), None, FastMode::Enabled, true),
+        (None, Some(false), FastMode::Enabled, false),
+        (Some(FastMode::Default), None, FastMode::Default, false),
+        (Some(FastMode::Disabled), None, FastMode::Disabled, false),
     ] {
         let mutation = repository
             .update_account_group(
                 UpdateAccountGroup {
-                    allow_image_generation: value,
-                    allow_subagents: value,
-                    model_access: value.map(|allowed| {
+                    allow_image_generation: allowed,
+                    allow_subagents: allowed,
+                    model_access: allowed.map(|allowed| {
                         if allowed {
                             Default::default()
                         } else {
@@ -824,16 +752,17 @@ async fn group_policies_preserve_omitted_values_and_publish_snapshot_facts() {
                     name: "Renamed policy".to_owned(),
                     description: None,
                     color: group_color("#2563EBFF"),
-                    fast_mode: None,
+                    fast_mode,
                 },
-                &context("update-fast"),
+                &context("update-policy"),
             )
             .await
             .unwrap();
         let record = mutation.record.unwrap();
-        assert_eq!(record.allow_image_generation, expected);
-        assert_eq!(record.allow_subagents, expected);
-        let expected_models = if expected {
+        assert_eq!(record.fast_mode, expected_mode);
+        assert_eq!(record.allow_image_generation, expected_allowed);
+        assert_eq!(record.allow_subagents, expected_allowed);
+        let expected_models = if expected_allowed {
             Default::default()
         } else {
             denylist.clone()
@@ -852,8 +781,9 @@ async fn group_policies_preserve_omitted_values_and_publish_snapshot_facts() {
             .iter()
             .find(|group| group.id == id)
             .unwrap();
-        assert_eq!(group.allow_image_generation, expected);
-        assert_eq!(group.allow_subagents, expected);
+        assert_eq!(group.fast_mode, expected_mode);
+        assert_eq!(group.allow_image_generation, expected_allowed);
+        assert_eq!(group.allow_subagents, expected_allowed);
         assert_eq!(group.model_access, expected_models);
     }
     database.close().await;

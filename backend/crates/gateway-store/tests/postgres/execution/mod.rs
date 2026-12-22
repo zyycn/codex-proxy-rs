@@ -9,6 +9,7 @@ use gateway_admin::{
     model::observability as admin_observability, ports::store::ObservabilityStore as _,
 };
 use gateway_core::diagnostics::{MAX_TRACE_SNAPSHOT_BYTES, TraceContext};
+use gateway_core::engine::observation::SessionTransportRecovery;
 use gateway_core::engine::{
     ExecutionOutcome, ExecutionStore, ModelRequestFailureObservation,
     ModelRequestFinalization as CoreModelRequestFinalization, ModelRequestId,
@@ -20,8 +21,8 @@ use gateway_core::error::{
 use gateway_core::metering::{CalculatedCost, CostEstimate, Usage};
 use gateway_core::operation::OperationKind;
 use gateway_core::policy::ClientApiKeyId;
-use gateway_core::routing::{AccountRoutingSnapshot, ConfigRevision, PublicModelId};
-use gateway_core::upstream::UpstreamSendState;
+use gateway_core::routing::{AccountRoutingSnapshot, ConfigRevision, ProviderKind, PublicModelId};
+use gateway_core::upstream::{UpstreamSendState, UpstreamTransport};
 use gateway_store::postgres::{
     ModelRequestAttemptStart, ModelRequestRepository, NewModelRequest, ObservabilityPageSize,
     ObservabilityRange, OpsErrorFilter, OpsErrorQuery, PgExecutionStore, UsageRecordFilter,
@@ -213,10 +214,7 @@ async fn merged_model_less_first_attempt_should_match_sequential_semantics() {
 
     // 后续 attempt 沿用常规 CAS 递增路径；已持久化的 sent 水位不被重试重置
     repository
-        .mark_upstream_send_state(
-            "req_merged",
-            gateway_store::postgres::UpstreamSendState::Sent,
-        )
+        .mark_upstream_send_state("req_merged", UpstreamSendState::Sent)
         .await
         .expect("mark sent before retry");
     let second = repository
@@ -657,6 +655,7 @@ fn successful_core_finalization(id: &str) -> CoreModelRequestFinalization {
         upstream_request_id: None,
         upstream_response_id: None,
         upstream_transport: Some("websocket".to_owned()),
+        session_transport_recovery: None,
         http_version: Some("HTTP/2".to_owned()),
         websocket_pool: None,
         service_tier: None,
@@ -1045,8 +1044,178 @@ async fn successful_new_chain_should_mark_recent_continuation_failure_recovered(
     assert_eq!(recovered.0.as_deref(), Some("req_continuation_recovery"));
     assert!(recovered.1.is_some());
     assert_eq!(recovered.2, 1);
+    let candidate = observability_repository(&database.pool)
+        .usage_record_detail("req_continuation_failed")
+        .await
+        .unwrap()
+        .replay
+        .unwrap();
+    assert!(candidate.first.is_none());
+    assert!(candidate.before.is_none());
     assert_eq!(recovered.3, Some(4_000));
     assert!(recovered.4.is_some_and(|latency| latency >= 4_000));
+    database.close().await;
+}
+
+#[tokio::test]
+async fn ambiguous_continuation_failures_do_not_claim_the_next_request() {
+    let Some(database) = TestDatabase::create("ambiguous_replay").await else {
+        return;
+    };
+    let pool = &database.pool;
+    let affinity = "a".repeat(64);
+    let start = Utc::now() - Duration::seconds(4);
+    for (id, delay) in [("req_a", 0), ("req_b", 1)] {
+        seed_continuation_failure(pool, id, &affinity, start + Duration::seconds(delay)).await;
+    }
+    seed_continuation_request(
+        pool,
+        "req_replay",
+        &affinity,
+        start + Duration::seconds(2),
+        false,
+    )
+    .await;
+    ExecutionStore::finalize_model_request(
+        &PgExecutionStore::new(pool.clone()),
+        successful_core_finalization("req_replay"),
+    )
+    .await
+    .unwrap();
+    let unclaimed: i64 = sqlx::query_scalar(
+        "select count(*) from model_requests where id in ('req_a', 'req_b')
+           and recovery_request_id is null and recovery_attempt_count = 0",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(unclaimed, 2);
+    database.close().await;
+}
+
+#[tokio::test]
+async fn replay_uses_the_turn_and_response_chain_across_parallel_branches() {
+    use gateway_core::diagnostics::response_id_hash;
+    let Some(database) = TestDatabase::create("replay_chain").await else {
+        return;
+    };
+    let pool = &database.pool;
+    let store = PgExecutionStore::new(pool.clone());
+    let repository = observability_repository(pool);
+    let affinity = "a".repeat(64);
+    let start = Utc::now() - Duration::seconds(20);
+    let at = |offset| start + Duration::seconds(offset);
+    let hash = |response: &str| response_id_hash(response.as_bytes(), "key_continuation");
+    for (id, offset) in [("req_failed_a", 6), ("req_failed_b", 7)] {
+        seed_continuation_failure(pool, id, &affinity, at(offset)).await;
+        sqlx::query("update model_requests set diagnostic_trace_json=$2,
+            request_observation_json = request_observation_json ||
+            jsonb_build_object('continuation',jsonb_build_object(
+                'unavailableReason','quota_exhausted','previousResponseIdHash',$3::text)) where id=$1")
+        .bind(id)
+        .bind(json!({"turnHash":if id=="req_failed_a" {"a".repeat(64)} else {"b".repeat(64)}}))
+        .bind(hash("req_parent")).execute(pool).await.unwrap();
+    }
+    for (id, offset, previous) in [
+        ("req_parent", 0, None),
+        ("req_unrelated", 2, None),
+        ("req_first", 8, None),
+        ("req_success", 10, None),
+        ("req_sibling", 12, Some("req_unrelated")),
+        ("req_next", 14, Some("req_success")),
+        ("req_fork", 16, Some("req_success")),
+    ] {
+        seed_continuation_request(pool, id, &affinity, at(offset), previous.is_some()).await;
+        sqlx::query(
+            "update model_requests set request_observation_json = request_observation_json ||
+          jsonb_build_object('continuation',jsonb_strip_nulls(jsonb_build_object(
+             'previousResponseIdHash',$2::text))), provider_account_ref=$3 where id=$1",
+        )
+        .bind(id)
+        .bind(previous.map(hash))
+        .bind(if offset < 8 {
+            "acct_status"
+        } else {
+            "acct_new"
+        })
+        .execute(pool)
+        .await
+        .unwrap();
+        let mut end = successful_core_finalization(id);
+        end.completed_at = at(offset + 1).into();
+        end.client_response_id = Some(id.to_owned());
+        end.usage.input_tokens = Some(123);
+        end.usage.cached_input_tokens = Some(if id == "req_next" { 0 } else { 99 });
+        if id == "req_first" {
+            end.outcome = ExecutionOutcome::Failed;
+            end.error = Some(GatewayError::new(
+                GatewayErrorKind::UpstreamUnavailable,
+                "replay failed",
+            ));
+            end.usage = Usage::new();
+            end.client_status_code = Some(502);
+            end.client_response_id = None;
+        }
+        let trace = TraceContext::new(id);
+        trace
+            .attempt(1)
+            .record_evidence("test.evidence", json!({"id":id}));
+        let mut snapshot = trace.snapshot().unwrap();
+        snapshot["turnHash"] = json!("a".repeat(64));
+        end.diagnostic_trace_json = Some(snapshot.to_string());
+        ExecutionStore::finalize_model_request(&store, end)
+            .await
+            .unwrap();
+        if id == "req_next" {
+            for focus in ["req_failed_a", "req_success"] {
+                let evidence = repository
+                    .usage_record_detail(focus)
+                    .await
+                    .unwrap()
+                    .replay
+                    .unwrap();
+                assert_eq!(evidence.failure.id, "req_failed_a");
+                assert_eq!(evidence.reason.as_deref(), Some("quota_exhausted"));
+                assert_eq!(evidence.before.as_ref().unwrap().id, "req_parent");
+                assert_eq!(evidence.first.as_ref().unwrap().id, "req_first");
+                assert_eq!(
+                    evidence.first.as_ref().unwrap().uncached_input_tokens(),
+                    None
+                );
+                assert_eq!(evidence.recovery.as_ref().unwrap().id, "req_success");
+                assert_eq!(evidence.next.as_ref().unwrap().id, "req_next");
+                assert_eq!(
+                    evidence.next.as_ref().unwrap().uncached_input_tokens(),
+                    Some(123)
+                );
+                assert_eq!(evidence.account_changed(), Some(true));
+                for sample in [evidence.before.unwrap(), evidence.first.unwrap()] {
+                    let attempt = sample.sent_attempt.unwrap();
+                    assert_eq!(attempt.provider_kind.as_str(), "openai");
+                    assert_eq!(
+                        attempt.unique_event("test.evidence").unwrap()["id"],
+                        sample.id
+                    );
+                }
+                assert!(evidence.recovery.unwrap().sent_attempt.is_none());
+            }
+        }
+    }
+    let forked = repository
+        .usage_record_detail("req_failed_a")
+        .await
+        .unwrap()
+        .replay
+        .unwrap();
+    assert!(forked.next.is_none());
+    assert!(
+        repository
+            .usage_record_detail("req_failed_b")
+            .await
+            .unwrap()
+            .replay
+            .is_none()
+    );
     database.close().await;
 }
 
@@ -1158,8 +1327,7 @@ async fn successful_http_downgrade_should_mark_pending_websocket_failures_recove
     )
     .await;
     let store = PgExecutionStore::new(database.pool.clone());
-    let mut recovery = successful_core_finalization("req_http_fallback_succeeded");
-    recovery.upstream_transport = Some("http_sse".to_owned());
+    let mut recovery = http_transport_recovery("req_http_fallback_succeeded");
     recovery.downstream_committed_at = Some(std::time::SystemTime::now());
     ExecutionStore::finalize_model_request(&store, recovery)
         .await
@@ -1223,7 +1391,7 @@ async fn successful_http_downgrade_should_mark_pending_websocket_failures_recove
 }
 
 #[tokio::test]
-async fn websocket_success_or_late_http_success_should_not_hide_transport_failure() {
+async fn transport_recovery_requires_a_matching_provider_signal_within_the_window() {
     let Some(database) = TestDatabase::create("execution_transport_downgrade_unresolved").await
     else {
         return;
@@ -1253,6 +1421,29 @@ async fn websocket_success_or_late_http_success_should_not_hide_transport_failur
     .await
     .expect("finalize successful WebSocket control request");
 
+    for id in ["req_http_without_signal", "req_http_other_provider"] {
+        seed_transport_recovery_request(
+            &database.pool,
+            id,
+            &websocket_affinity,
+            failure_at + Duration::seconds(5),
+        )
+        .await;
+        let mut request = http_transport_recovery(id);
+        if id == "req_http_without_signal" {
+            request.session_transport_recovery = None;
+        } else {
+            sqlx::query("update model_requests set provider_kind = 'other' where id = $1")
+                .bind(id)
+                .execute(&database.pool)
+                .await
+                .unwrap();
+        }
+        ExecutionStore::finalize_model_request(&store, request)
+            .await
+            .unwrap();
+    }
+
     let late_affinity = "f".repeat(64);
     seed_websocket_transport_failure(
         &database.pool,
@@ -1268,11 +1459,12 @@ async fn websocket_success_or_late_http_success_should_not_hide_transport_failur
         failure_at + Duration::seconds(30) + Duration::microseconds(1),
     )
     .await;
-    let mut late_recovery = successful_core_finalization("req_http_late_success");
-    late_recovery.upstream_transport = Some("http_sse".to_owned());
-    ExecutionStore::finalize_model_request(&store, late_recovery)
-        .await
-        .expect("finalize late HTTP request");
+    ExecutionStore::finalize_model_request(
+        &store,
+        http_transport_recovery("req_http_late_success"),
+    )
+    .await
+    .expect("finalize late HTTP request");
 
     type UnresolvedTransportFailure = (String, Option<String>, Option<chrono::DateTime<Utc>>, i32);
     let unresolved: Vec<UnresolvedTransportFailure> = sqlx::query_as(
@@ -1423,6 +1615,17 @@ async fn seed_continuation_request(
     .execute(pool)
     .await
     .expect("prepare seeded recovery request");
+}
+
+fn http_transport_recovery(id: &str) -> CoreModelRequestFinalization {
+    CoreModelRequestFinalization {
+        upstream_transport: Some("http_sse".to_owned()),
+        session_transport_recovery: Some(SessionTransportRecovery {
+            provider: ProviderKind::new("openai").unwrap(),
+            failed_transport: UpstreamTransport::new("websocket").unwrap(),
+        }),
+        ..successful_core_finalization(id)
+    }
 }
 
 async fn seed_websocket_transport_failure(
@@ -1668,6 +1871,7 @@ pub(super) fn early_failure(request: &CoreNewModelRequest) -> CoreModelRequestFi
         upstream_request_id: None,
         upstream_response_id: None,
         upstream_transport: None,
+        session_transport_recovery: None,
         http_version: None,
         websocket_pool: None,
         service_tier: None,
@@ -2297,6 +2501,7 @@ async fn shared_core_usage_and_timings_preserve_fields_and_reject_invalid_phases
     seed_running_request(&database.pool, id).await.unwrap();
     let store = PgExecutionStore::new(database.pool.clone());
     let mut finalization = successful_core_finalization(id);
+    finalization.downstream_committed_at = Some(finalization.completed_at);
     finalization.usage = Usage {
         input_tokens: Some(101),
         output_tokens: Some(22),
@@ -2319,6 +2524,9 @@ async fn shared_core_usage_and_timings_preserve_fields_and_reject_invalid_phases
         upstream_response_ms: Some(1_000),
         upstream_api_overhead_ms: Some(120.25),
         upstream_engine_ms: Some(6400.0),
+        upstream_model_ttft_ms: Some(0.0),
+        upstream_model_generation_ms: Some(1.75),
+        upstream_pre_visible_inference_ms: Some(1.25),
         latency_ms: Some(9),
     };
     ExecutionStore::finalize_model_request(&store, finalization)
@@ -2349,6 +2557,37 @@ async fn shared_core_usage_and_timings_preserve_fields_and_reject_invalid_phases
     }
     assert_eq!(persisted["upstream_api_overhead_ms"].as_f64(), Some(120.25));
     assert_eq!(persisted["upstream_engine_ms"].as_f64(), Some(6400.0));
+    let repository = observability_repository(&database.pool);
+    let detail = repository.usage_record_detail(id).await.unwrap().request;
+    assert_eq!(detail.upstream_model_ttft_ms, Some(0.0));
+    assert_eq!(detail.upstream_model_generation_ms, Some(1.75));
+    assert_eq!(detail.upstream_pre_visible_inference_ms, Some(1.25));
+    let page = repository
+        .list_usage_records(UsageRecordQuery {
+            status: Default::default(),
+            range: ObservabilityRange::new(
+                detail.started_at - Duration::seconds(1),
+                detail.started_at + Duration::seconds(1),
+            )
+            .unwrap(),
+            filter: UsageRecordFilter::default(),
+            current_page: 1,
+            page_size: ObservabilityPageSize::new(1).unwrap(),
+        })
+        .await
+        .unwrap();
+    let [item] = page.items.as_slice() else {
+        panic!("expected the finalized request");
+    };
+    assert_eq!(item.upstream_model_ttft_ms, detail.upstream_model_ttft_ms);
+    assert_eq!(
+        item.upstream_model_generation_ms,
+        detail.upstream_model_generation_ms
+    );
+    assert_eq!(
+        item.upstream_pre_visible_inference_ms,
+        detail.upstream_pre_visible_inference_ms
+    );
     let invalid_id = "req_invalid_phase";
     seed_running_request(&database.pool, invalid_id)
         .await
@@ -2363,13 +2602,24 @@ async fn shared_core_usage_and_timings_preserve_fields_and_reject_invalid_phases
     assert_eq!(error.kind(), StoreErrorKind::InvalidData);
     assert_eq!(stored_row(&database.pool, invalid_id).await, before);
     for invalid_ms in [-1.0, f64::NAN, f64::INFINITY, i64::MAX as f64] {
-        let mut invalid = successful_core_finalization(invalid_id);
-        invalid.timings.upstream_engine_ms = Some(invalid_ms);
-        let error = ExecutionStore::finalize_model_request(&store, invalid)
-            .await
-            .expect_err("invalid official timing must not silently become missing");
-        assert_eq!(error.kind(), StoreErrorKind::InvalidData);
-        assert_eq!(stored_row(&database.pool, invalid_id).await, before);
+        for timings in [
+            CoreModelRequestTimings {
+                upstream_engine_ms: Some(invalid_ms),
+                ..Default::default()
+            },
+            CoreModelRequestTimings {
+                upstream_model_ttft_ms: Some(invalid_ms),
+                ..Default::default()
+            },
+        ] {
+            let mut invalid = successful_core_finalization(invalid_id);
+            invalid.timings = timings;
+            let error = ExecutionStore::finalize_model_request(&store, invalid)
+                .await
+                .expect_err("invalid official timing must not silently become missing");
+            assert_eq!(error.kind(), StoreErrorKind::InvalidData);
+            assert_eq!(stored_row(&database.pool, invalid_id).await, before);
+        }
     }
     database.close().await;
 }
@@ -2403,7 +2653,7 @@ async fn retry_after_transport_commit_preserves_delivery_facts_and_attempt_order
             .await
             .unwrap();
         store
-            .mark_upstream_send_state(&id, gateway_store::postgres::UpstreamSendState::Sent)
+            .mark_upstream_send_state(&id, UpstreamSendState::Sent)
             .await
             .unwrap();
         // 可重放的 WS 前导事件或 HTTP 心跳先交付，不能替代 Core 的业务重放屏障

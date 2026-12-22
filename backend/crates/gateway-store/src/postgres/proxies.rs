@@ -220,7 +220,9 @@ pub(crate) fn location_from_row(
         .transpose()
 }
 
-fn detected_location_from_row(row: &PgRow) -> StoreResult<Option<DetectedProxyLocation>> {
+pub(super) fn detected_location_from_row(
+    row: &PgRow,
+) -> StoreResult<Option<DetectedProxyLocation>> {
     let detected = row
         .try_get::<Option<sqlx::types::Json<DetectedProxyLocation>>, _>("detected_location_json")
         .map_err(|source| invalid().with_source(source))?

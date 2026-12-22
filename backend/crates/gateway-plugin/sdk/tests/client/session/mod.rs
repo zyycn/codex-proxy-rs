@@ -330,6 +330,7 @@ fn middleware_contributions() -> Contributions {
         Capability::Middleware,
         ContributionDeclaration {
             omit_body_at: Default::default(),
+            http_paths: Default::default(),
             websocket_error_codes: Default::default(),
             id: "test.example.middleware".into(),
             version: 6,

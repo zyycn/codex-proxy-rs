@@ -4,8 +4,9 @@ use std::{fs, path::Path, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use gateway_admin::model::system::{
-    SystemOperationAccepted, SystemOperationKind, SystemUpdateChannel as UpdateChannel,
-    SystemUpdateCheck, SystemUpdateDetail, SystemUpdateStatus, SystemVersion,
+    FileLogMetrics, SystemOperationAccepted, SystemOperationKind,
+    SystemUpdateChannel as UpdateChannel, SystemUpdateCheck, SystemUpdateDetail,
+    SystemUpdateStatus, SystemVersion,
 };
 use gateway_admin::ports::system::{
     SystemOperationErrorKind, SystemOperations, SystemRestartPreflight, SystemUpdateCandidate,
@@ -23,7 +24,6 @@ use super::installation::{OFFICIAL_PLUGIN_MANIFEST, ReleaseFiles};
 use super::process::spawn_replacement;
 use super::release::{
     GitHubRelease, base_update_detail, confirmed_target, update_policy, validate_update_target,
-    version_channel,
 };
 use super::state::{
     OperationFileLock, UpdateOperation, UpdateTempDir, finish, operation_id, read_status,
@@ -38,6 +38,7 @@ const MAX_OFFICIAL_PLUGIN_MANIFEST_SIZE: u64 = 256 * 1024;
 #[derive(Clone)]
 pub struct ProcessSystemOperations {
     instance_id: String,
+    pub(crate) log_metrics: Arc<dyn Fn() -> Vec<FileLogMetrics> + Send + Sync>,
     cancellation: CancellationToken,
     events: Arc<UpdateEvents>,
     config: Arc<SystemUpdateConfig>,
@@ -64,6 +65,7 @@ impl ProcessSystemOperations {
         }));
         Self {
             instance_id: uuid::Uuid::new_v4().to_string(),
+            log_metrics: Arc::new(Vec::new),
             cancellation,
             events: Arc::new(UpdateEvents::default()),
             config: Arc::new(config),
@@ -107,14 +109,15 @@ impl ProcessSystemOperations {
                 .error_terminal(None, Some("preflight"), reason.clone());
             return Err(conflict(reason));
         }
-        let target = confirmed_target(target_version)?;
+        let target = confirmed_target(target_version.as_deref())?;
         let file_lock = OperationFileLock::acquire(&self.config.update_lock_file)?;
         let selected = self.resolve_channel(channel)?;
-        if let Err(error) = validate_update_target(&self.config.version, &target, selected) {
+        if let Err(error) = validate_update_target(&self.config, &target, selected) {
             self.events
                 .error_terminal(None, Some("preflight"), error.message().to_owned());
             return Err(error);
         }
+        let target = target.to_string();
         let status = self.reconcile_installation()?;
         if status.need_restart {
             return Err(conflict("更新已完成，请先重启服务"));
@@ -309,7 +312,9 @@ impl ProcessSystemOperations {
         requested: Option<UpdateChannel>,
     ) -> Result<UpdateChannel, OperationError> {
         let channel = requested.unwrap_or_else(|| {
-            version_channel(&self.config.version).unwrap_or(UpdateChannel::Stable)
+            self.config
+                .version_channel()
+                .unwrap_or(UpdateChannel::Stable)
         });
         if !update_policy(&self.config, channel)
             .available_channels
@@ -345,6 +350,10 @@ impl ProcessSystemOperations {
 
 #[async_trait]
 impl SystemOperations for ProcessSystemOperations {
+    fn file_log_metrics(&self) -> Vec<FileLogMetrics> {
+        (self.log_metrics)()
+    }
+
     async fn version(&self) -> Result<SystemVersion, OperationError> {
         let detail = self
             .release_cache
@@ -357,7 +366,9 @@ impl SystemOperations for ProcessSystemOperations {
             git_sha: self.config.git_sha.clone(),
             build_time: self.config.build_time.clone(),
             deployment_mode: self.config.deployment_mode.clone(),
-            update_channel: version_channel(&self.config.version)
+            update_channel: self
+                .config
+                .version_channel()
                 .map(|channel| channel.as_str().to_owned())
                 .unwrap_or_else(|| "unknown".to_owned()),
             latest_version: detail.latest_version,

@@ -207,6 +207,9 @@ async fn request_observation_reject_malformed_documents_and_keep_upstream_clock_
             .fetch_one(&db.pool)
             .await
             .unwrap();
+    let too_many = (0..33)
+        .map(|i| (format!("extra{i}Ms"), json!(i)))
+        .collect::<serde_json::Map<_, _>>();
     for patch in [
         json!({"unknown": {}}),
         json!({"timings": []}),
@@ -220,6 +223,14 @@ async fn request_observation_reject_malformed_documents_and_keep_upstream_clock_
         json!({"timings": {"upstream": {"responseMs": 0}}}),
         json!({"timings": {"upstream": {"engineMs": -0.5}}}),
         json!({"timings": {"upstream": {"engineIapiTbtMs": "1.5"}}}),
+        json!({"timings": {"upstream": {"extraMs": 1}}}),
+        json!({"timings": {"upstream": {"extensions": []}}}),
+        json!({"timings": {"upstream": {"extensions": {"invalid": 1}}}}),
+        json!({"timings": {"upstream": {"extensions": {format!("{}Ms", "a".repeat(63)): 1}}}}),
+        json!({"timings": {"upstream": {"extensions": {"extraMs": "1"}}}}),
+        json!({"timings": {"upstream": {"extensions": {"extraMs": -0.1}}}}),
+        json!({"timings": {"upstream": {"extensions": {"extraMs": 1e99}}}}),
+        json!({"timings": {"upstream": {"extensions": too_many}}}),
         json!({"timings": {"upstream": {"engineServiceTbtMs": 1e99}}}),
         json!({"transport": {"websocketPool": "invalid"}}),
         json!({"continuation": {"unavailableReason": "invalid reason"}}),
@@ -246,7 +257,10 @@ async fn request_observation_reject_malformed_documents_and_keep_upstream_clock_
     sqlx::query("update model_requests set request_observation_json = request_observation_json || $1::jsonb")
         .bind(sqlx::types::Json(json!({"timings": {
             "local": {"latencyMs": 1, "firstTokenMs": 0},
-            "upstream": {"processingMs": 500, "responseMs": 1000, "engineIapiTbtMs": 2.450638, "apiOverheadMs": 0.0}
+            "upstream": {
+                "processingMs": 500, "responseMs": 1000, "engineIapiTbtMs": 2.450638, "apiOverheadMs": 0.0,
+                "extensions": {"extraMs": 0.25, "modelTtftMs": 0}
+            }
         }})))
         .execute(&db.pool)
         .await
@@ -263,6 +277,12 @@ async fn request_observation_reject_malformed_documents_and_keep_upstream_clock_
         "select upstream_engine_iapi_tbt_ms, upstream_api_overhead_ms, upstream_engine_ms from model_request_observations",
     ).fetch_one(&db.pool).await.unwrap();
     assert_eq!(metrics, (2.450638, 0.0, None));
+    let detail = super::observability_repository(&db.pool)
+        .usage_record_detail("req_integrity")
+        .await
+        .unwrap();
+    assert_eq!(detail.request.upstream_model_ttft_ms, Some(0.0));
+    assert_eq!(detail.request.upstream_model_generation_ms, None);
     db.close().await;
 }
 

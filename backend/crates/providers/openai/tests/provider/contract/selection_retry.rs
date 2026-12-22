@@ -3,13 +3,21 @@
 use super::session_binding::turn_request;
 use super::*;
 use async_trait::async_trait;
+use gateway_core::engine::admission::{
+    ClientAdmissionDecision, ClientAdmissionError, ClientAdmissionPort, ClientAdmissionRecovery,
+    ClientAdmissionRequest, ClientAdmissionRestoreResult,
+};
+use gateway_core::engine::continuation::{NativeContinuationPort, NativeContinuationStoreError};
+use gateway_core::engine::execution::{ClientApiKeyUsageSink, DefaultExecutionService};
 use gateway_core::engine::provider::ProviderRegistry;
 use gateway_core::engine::{
     AttemptCoordinator, AttemptRecord, EngineError, ExecutionStore, GatewayEngine,
     IntermediateFailure, ModelRequestFinalization, NewModelRequest, RecoveryReport,
 };
 use gateway_core::error::StoreError;
+use gateway_core::policy::{ClientPolicy, PlaintextClientApiKey, RateLimits};
 use gateway_core::routing::AccountRoutingSnapshot;
+use gateway_core::runtime::RuntimeSnapshotHandle;
 use tokio::net::TcpSocket;
 
 struct NoopExecutionStore;
@@ -431,6 +439,110 @@ async fn streaming_not_found_preserves_accounts_and_stops_gateway_retries() {
 }
 
 #[tokio::test]
+async fn retry_settings_separate_account_eligibility_from_transient_failures() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let quota = json!({"type":"usage_limit_reached", "message":"usage limit reached","resets_at":1_900_000_000});
+    let unsupported = json!({"type":"invalid_request_error","code":"model_not_found",
+        "message":"The 'gpt-5.4' model is not supported when using Codex with a ChatGPT account."});
+    let overloaded = json!({"code":"server_is_overloaded","message":"overloaded"});
+    let server_error = json!({"code":"server_error","message":"temporarily unavailable"});
+    for (status, detail, retries, rotations, failures, switches) in [
+        (429, quota, 0, 0, 1, true),
+        (400, unsupported, 0, 0, 1, true),
+        (
+            429,
+            json!({"type":"rate_limit_error","message":"rate limited"}),
+            3,
+            0,
+            1,
+            false,
+        ),
+        (
+            429,
+            json!({"code":"project_spend_limit_exceeded","message":"spend limit reached"}),
+            3,
+            1,
+            1,
+            false,
+        ),
+        (503, overloaded.clone(), 0, 1, 1, true),
+        (503, overloaded.clone(), 2, 1, 3, true),
+        (503, overloaded, 3, 0, 4, false),
+        (503, server_error.clone(), 0, 1, 1, false),
+        (503, server_error, 2, 1, 3, false),
+    ] {
+        let store = Arc::new(MemoryAccountStore::default());
+        for account in ["acct_provider_contract", "acct_subagent_b"] {
+            create_account(&store, account).await;
+        }
+        let upstream = MockServer::start().await;
+        let calls = AtomicUsize::new(0);
+        let failure = ResponseTemplate::new(status)
+            .insert_header("retry-after", "0")
+            .set_body_json(json!({"error": detail}));
+        Mock::given(method("POST"))
+            .and(path("/codex/responses"))
+            .respond_with(move |_: &wiremock::Request| {
+                if calls.fetch_add(1, Ordering::SeqCst) < failures {
+                    failure.clone()
+                } else {
+                    ResponseTemplate::new(200)
+                        .set_body_raw(CAPTURE_COMPLETED_SSE, "text/event-stream")
+                }
+            })
+            .mount(&upstream)
+            .await;
+        let leases = Arc::new(TestLeaseCoordinator::default());
+        let provider = provider_with_affinity_and_base_url_and_leases(
+            &store,
+            Arc::new(MemorySessionAffinity::default()),
+            upstream.uri(),
+            leases.clone(),
+        );
+        let providers =
+            ProviderRegistry::new([provider as Arc<dyn gateway_core::engine::provider::Provider>])
+                .unwrap();
+        let coordinator =
+            AttemptCoordinator::new(GatewayEngine::new(Arc::new(NoopExecutionStore), providers));
+        let operation = http_generate_operation();
+        let plan = execution_plan_with_settings(
+            &operation,
+            SettingsValues::new(3, "smart", Default::default(), None, None)
+                .with_max_same_account_retries(retries)
+                .with_max_account_rotations(rotations),
+        );
+        let mut session = coordinator
+            .start(
+                execution_request("req_retry_limits", &operation, Duration::from_secs(15)),
+                operation,
+                plan,
+                None,
+                None,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let result = session.collect_uncommitted().await;
+        assert_eq!(
+            result.is_ok(),
+            switches,
+            "{detail}, retries={retries}: {result:?}"
+        );
+        let attempts = leases.requests.lock().unwrap();
+        assert_eq!(attempts.len(), failures + usize::from(switches), "{detail}");
+        assert!(
+            attempts[..failures]
+                .iter()
+                .all(|attempt| attempt.account_id() == attempts[0].account_id())
+        );
+        if switches {
+            assert_ne!(attempts[failures].account_id(), attempts[0].account_id());
+        }
+    }
+}
+
+#[tokio::test]
 async fn refused_connections_respect_the_same_rotation_limit_over_http_and_websocket() {
     let upstream = MockServer::start().await;
     for websocket in [false, true] {
@@ -745,21 +857,7 @@ fn execution_plan_with_settings(
     operation: &Operation,
     settings: SettingsValues,
 ) -> gateway_core::routing::RoutingPlan {
-    let kind = ProviderKind::new("openai").unwrap();
-    let snapshot = RuntimeSnapshot::new(
-        ConfigRevision::new(1).unwrap(),
-        settings.with_request_location(global_request_location(), true),
-        vec![kind.clone()],
-        vec![ProviderModel::new(
-            kind,
-            UpstreamModelId::new("gpt-5.4").unwrap(),
-            ModelCapabilities::new(BTreeSet::from([operation.kind()]), Some(32_000))
-                .with_upstream_feature_validation(),
-        )],
-        Vec::new(),
-    )
-    .unwrap();
-    snapshot
+    execution_snapshot(operation.kind(), settings, Vec::new())
         .plan(
             &PublicModelId::new("gpt-5.4").unwrap(),
             operation,
@@ -767,6 +865,112 @@ fn execution_plan_with_settings(
             &RoutingContext::default(),
         )
         .unwrap()
+}
+
+fn execution_snapshot(
+    operation: OperationKind,
+    settings: SettingsValues,
+    clients: Vec<ClientPolicy>,
+) -> RuntimeSnapshot {
+    let kind = ProviderKind::new("openai").unwrap();
+    RuntimeSnapshot::new(
+        ConfigRevision::new(1).unwrap(),
+        settings.with_request_location(global_request_location(), true),
+        vec![kind.clone()],
+        vec![ProviderModel::new(
+            kind,
+            UpstreamModelId::new("gpt-5.4").unwrap(),
+            ModelCapabilities::new(BTreeSet::from([operation]), Some(32_000))
+                .with_upstream_feature_validation(),
+        )],
+        clients,
+    )
+    .unwrap()
+}
+
+#[derive(Default)]
+struct MemoryContinuations(Mutex<BTreeMap<PreviousResponseId, NativeContinuationPin>>);
+
+impl NativeContinuationPort for MemoryContinuations {
+    fn resolve<'a>(
+        &'a self,
+        key: &'a ClientApiKeyId,
+        previous: &'a PreviousResponseId,
+    ) -> BoxFuture<'a, Result<Option<NativeContinuationPin>, NativeContinuationStoreError>> {
+        Box::pin(async move {
+            let pins = self.0.lock().unwrap();
+            Ok(pins
+                .get(previous)
+                .filter(|pin| pin.matches_client(key))
+                .cloned())
+        })
+    }
+
+    fn record(
+        &self,
+        pin: NativeContinuationPin,
+    ) -> BoxFuture<'_, Result<(), NativeContinuationStoreError>> {
+        Box::pin(async move {
+            self.0
+                .lock()
+                .unwrap()
+                .insert(pin.previous_response_id().clone(), pin);
+            Ok(())
+        })
+    }
+}
+
+impl ClientAdmissionPort for NoopExecutionStore {
+    fn abandon(&self, _: &ClientApiKeyId, _: &ModelRequestId) {}
+
+    fn admit(
+        &self,
+        _: ClientAdmissionRequest,
+    ) -> BoxFuture<'_, Result<ClientAdmissionDecision, ClientAdmissionError>> {
+        Box::pin(async { Ok(ClientAdmissionDecision::Granted) })
+    }
+
+    fn release<'a>(
+        &'a self,
+        _: &'a ClientApiKeyId,
+        _: &'a ModelRequestId,
+    ) -> BoxFuture<'a, Result<bool, ClientAdmissionError>> {
+        Box::pin(async { Ok(true) })
+    }
+
+    fn restore(
+        &self,
+        _: ClientAdmissionRecovery,
+    ) -> BoxFuture<'_, Result<ClientAdmissionRestoreResult, ClientAdmissionError>> {
+        Box::pin(async { Ok(ClientAdmissionRestoreResult::default()) })
+    }
+}
+
+impl ClientApiKeyUsageSink for NoopExecutionStore {
+    fn record_used(&self, _: &ClientApiKeyId) {}
+}
+
+pub(super) fn continuation_service(
+    provider: Arc<dyn gateway_core::engine::provider::Provider>,
+    settings: SettingsValues,
+) -> DefaultExecutionService {
+    let client = ClientPolicy::new(
+        ClientApiKeyId::new("key_openai_contract").unwrap(),
+        PlaintextClientApiKey::new("sk_openai_contract").unwrap(),
+        contract_account_scope(),
+        true,
+        RateLimits::unlimited(),
+    );
+    let snapshot = execution_snapshot(OperationKind::Generate, settings, vec![client]);
+    DefaultExecutionService::new(
+        RuntimeSnapshotHandle::new(snapshot),
+        Arc::new(NoopExecutionStore),
+        ProviderRegistry::new([provider]).unwrap(),
+        Arc::new(NoopExecutionStore),
+        Arc::new(MemoryContinuations::default()),
+        Arc::new(NoopExecutionStore),
+        Arc::new(crate::RecordingDiagnostics::default()),
+    )
 }
 
 fn execution_request(id: &str, operation: &Operation, timeout: Duration) -> NewModelRequest {

@@ -3,15 +3,14 @@
 use std::sync::Arc;
 
 use super::preflight::{ConfirmedPluginRestart, PluginSystemUpdatePreflight};
-use crate::model::{MutationContext, system::SystemRestartPlan};
 use async_trait::async_trait;
 
 use crate::{
     model::{
         AdminError, AdminErrorKind,
         system::{
-            SystemOperationAccepted, SystemUpdateChannel, SystemUpdateCheck, SystemUpdateDetail,
-            SystemUpdateStatus, SystemVersion,
+            FileLogMetrics, SystemOperationAccepted, SystemRestartPlan, SystemUpdateChannel,
+            SystemUpdateCheck, SystemUpdateDetail, SystemUpdateStatus, SystemVersion,
         },
     },
     ports::system::{
@@ -22,6 +21,7 @@ use crate::{
 /// API 消费的系统管理服务
 #[async_trait]
 pub trait SystemService: Send + Sync {
+    fn file_log_metrics(&self) -> Vec<FileLogMetrics>;
     async fn version(&self) -> Result<SystemVersion, AdminError>;
     async fn update_detail(
         &self,
@@ -40,7 +40,6 @@ pub trait SystemService: Send + Sync {
     async fn restart(
         &self,
         confirmation: Option<SystemRestartPlan>,
-        context: &MutationContext,
     ) -> Result<SystemOperationAccepted, AdminError>;
 }
 
@@ -65,6 +64,10 @@ impl DefaultSystemService {
 
 #[async_trait]
 impl SystemService for DefaultSystemService {
+    fn file_log_metrics(&self) -> Vec<FileLogMetrics> {
+        self.operations.file_log_metrics()
+    }
+
     async fn version(&self) -> Result<SystemVersion, AdminError> {
         self.operations.version().await.map_err(map_system_error)
     }
@@ -89,9 +92,6 @@ impl SystemService for DefaultSystemService {
         target_version: Option<String>,
         channel: Option<SystemUpdateChannel>,
     ) -> Result<SystemOperationAccepted, AdminError> {
-        let target_version = target_version
-            .map(|version| version.trim().to_owned())
-            .filter(|version| !version.is_empty());
         self.operations
             .perform_update(target_version, channel, self.preflight.clone())
             .await
@@ -127,7 +127,6 @@ impl SystemService for DefaultSystemService {
     async fn restart(
         &self,
         confirmation: Option<SystemRestartPlan>,
-        _context: &MutationContext,
     ) -> Result<SystemOperationAccepted, AdminError> {
         self.operations
             .restart(Arc::new(ConfirmedPluginRestart {

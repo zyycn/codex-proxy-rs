@@ -20,9 +20,9 @@ use provider_xai::{
     GrokDnsResolutionPolicy, GrokEndpointPolicy, GrokInferenceClientCacheStatus,
     GrokInferenceRequest, GrokInferenceTransport, GrokInferenceTransportErrorKind,
     GrokModelCatalogSession, GrokOAuthClient, GrokOAuthConfig, GrokReqwestTransportBuildError,
-    GrokSessionBinding, HttpMethod, OAuthHttpRequest, OAuthHttpTransport,
-    OfficialGrokEndpointPolicy, ReqwestGrokInferenceTransport, ReqwestGrokModelCatalogTransport,
-    ReqwestOAuthTransport, SecretValue,
+    GrokSessionBinding, OAuthHttpRequest, OAuthHttpTransport, OfficialGrokEndpointPolicy,
+    ReqwestGrokInferenceTransport, ReqwestGrokModelCatalogTransport, ReqwestOAuthTransport,
+    SecretValue,
 };
 
 use crate::support::{loopback_endpoint_policy, rejecting_account_proxy};
@@ -59,7 +59,7 @@ async fn inference_transport_preserves_verbatim_unknown_codes_without_changing_c
 }
 
 #[tokio::test]
-async fn inference_transport_keeps_native_network_causes_without_request_urls() {
+async fn inference_connect_failure_retains_sanitized_cause_and_diagnostic() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     drop(listener);
@@ -69,6 +69,11 @@ async fn inference_transport_keeps_native_network_causes_without_request_urls() 
         .await
         .unwrap_err();
     assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+    let diagnostic = error.diagnostic().expect("transport cause");
+    assert_eq!(diagnostic.proxy_hint(), None);
+    assert_eq!(diagnostic.stage(), Some("connect"));
+    assert_eq!(diagnostic.code(), Some("connection_refused"));
+    assert!(!diagnostic.as_str().contains("127.0.0.1"));
     let source = std::error::Error::source(&error)
         .unwrap()
         .downcast_ref::<reqwest::Error>()
@@ -625,23 +630,6 @@ async fn inference_transport_should_build_distinct_cold_account_clients_concurre
     second.await.expect("second task");
 
     assert!(concurrency.max_active.load(Ordering::SeqCst) >= 2);
-}
-
-#[tokio::test]
-async fn inference_connect_failure_keeps_safe_diagnosis_without_endpoint_or_payload() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
-    drop(listener);
-    let error = inference_transport(&origin)
-        .execute(inference_request(&origin))
-        .await
-        .expect_err("closed listener");
-    let diagnostic = error.diagnostic().expect("transport cause");
-    assert_eq!(diagnostic.proxy_hint(), None);
-    assert_eq!(diagnostic.stage(), Some("connect"));
-    assert_eq!(diagnostic.code(), Some("connection_refused"));
-    assert!(!diagnostic.as_str().contains("127.0.0.1"));
-    assert_eq!(error.send_state(), UpstreamSendState::NotSent);
 }
 
 #[tokio::test]
@@ -1338,16 +1326,6 @@ async fn official_oauth_transport_should_resolve_through_the_production_policy_w
         .expect("official discovery should resolve and validate");
 
     assert_eq!(discovery.issuer().as_str(), "https://auth.x.ai/");
-}
-
-#[test]
-fn oauth_request_method_should_remain_typed() {
-    let request = OAuthHttpRequest::get(
-        url::Url::parse("https://auth.x.ai/.well-known/openid-configuration")
-            .expect("official URL"),
-    );
-
-    assert_eq!(request.method(), HttpMethod::Get);
 }
 
 fn oauth_transport(origin: &Url) -> ReqwestOAuthTransport {

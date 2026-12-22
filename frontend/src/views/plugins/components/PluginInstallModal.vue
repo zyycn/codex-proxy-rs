@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { FormRules } from '@codex-proxy/ui'
+import type { FormRules, UploadFile } from '@codex-proxy/ui'
 import type { PluginUpdateSelection } from '../composables/usePluginUpdateCheck'
 
 import type { PluginInstallMode, PluginInstallSelection } from '../utils/model'
@@ -13,7 +13,7 @@ import type {
   VerifiedPluginArtifact,
   VerifyRemotePluginRequest,
 } from '@/api'
-import { ZButton, ZCheckbox, ZDialog, ZForm, ZFormItem, ZInput, ZSegmented, ZTag } from '@codex-proxy/ui'
+import { ZButton, ZCheckbox, ZDialog, ZForm, ZFormItem, ZInput, ZSegmented, ZTag, ZUpload } from '@codex-proxy/ui'
 
 import { CheckCircle2, Download, FileArchive, Link, PackageOpen } from '@lucide/vue'
 import { useEventListener, useSessionStorage } from '@vueuse/core'
@@ -23,6 +23,7 @@ import { computed, nextTick, reactive, shallowRef, useTemplateRef, watch } from 
 import { useI18n } from 'vue-i18n'
 import { notification as ZNotification } from '@/plugins/notification'
 import { platformIcon } from '@/providers/platformIcons'
+import { dialogBusyProps } from '@/utils/dialog'
 import { formatPluginFileSize, normalizePluginRepository, pluginInstallSelectionKey } from '../utils/model'
 import { selectPluginReleaseAsset } from '../utils/updates'
 import PluginAssetPicker from './PluginAssetPicker.vue'
@@ -61,7 +62,8 @@ const emit = defineEmits<{
 const { t } = useI18n({ useScope: 'global' })
 
 const open = defineModel<boolean>({ required: true })
-const uploadFile = shallowRef<File | null>(null)
+const uploadFiles = shallowRef<UploadFile[]>([])
+const uploadFile = computed(() => uploadFiles.value[0]?.raw ?? null)
 const urlForm = reactive({
   url: '',
   sha256: '',
@@ -264,7 +266,7 @@ function reset() {
   activeDraftKey = props.acceptanceArtifact || props.updateSource
     ? null
     : 'install'
-  uploadFile.value = null
+  uploadFiles.value = []
   Object.assign(urlForm, {
     url: '',
     sha256: '',
@@ -377,17 +379,16 @@ useEventListener('pagehide', () => {
     rememberDraft()
 })
 
-function chooseFile(event: Event) {
-  const file = (event.target as HTMLInputElement).files?.[0] ?? null
-  if (file && file.size > 32 * 1024 * 1024) {
+function chooseFile(files: UploadFile[]) {
+  const file = files.at(-1)
+  if (file?.raw && file.raw.size > 32 * 1024 * 1024) {
     ZNotification.warning({
       message: t('plugins.installation.pluginPackageCannotExceedMib'),
     })
-    uploadFile.value = null
-    ;(event.target as HTMLInputElement).value = ''
+    uploadFiles.value = []
     return
   }
-  uploadFile.value = file
+  uploadFiles.value = files.slice(-1)
 }
 
 function installSelected() {
@@ -492,7 +493,7 @@ watch(
     :title="updateSource ? t('plugins.installation.updatePlugin') : t('plugins.installation.installPlugin')"
     :description="acceptanceArtifact ? t('plugins.installation.installDescription') : updateSource ? t('plugins.installation.switchDescription') : t('plugins.installation.sourceHelp')"
     width="36rem"
-    :show-close="!busy" :close-on-click-modal="!busy" :close-on-press-escape="!busy"
+    v-bind="dialogBusyProps(busy)"
     @open="reset"
     @close="rememberDraft"
     @closed="clearCredentials"
@@ -509,26 +510,25 @@ watch(
     <ZForm v-if="!verified" ref="formElement" :model="connectionForm" :rules="rules" :validate-on-rule-change="false" scroll-to-error focus-on-error novalidate @submit="mode === 'github' && !release ? queryRelease() : verifySelected()">
       <div v-if="mode === 'upload'">
         <ZFormItem :label="t('plugins.assets.packageLabel')" required>
-          <!-- 原生文件输入放在样式化上传区内，保留键盘与读屏语义。 -->
-          <!-- eslint-disable-next-line vue-a11y/label-has-for -->
-          <label
-            class="flex cursor-pointer items-center gap-3 rounded-z bg-z-fill-alter p-4 outline-none transition-colors hover:bg-z-fill-tertiary focus-within:ring-2 focus-within:ring-z-control-outline"
+          <ZUpload
+            drag
+            :file-list="uploadFiles"
+            :auto-upload="false"
+            :show-file-list="false"
+            accept=".tar.gz,.tgz,application/gzip,application/x-gzip"
+            :disabled="busy"
+            :aria-label="t('plugins.assets.selectPluginPackage')"
+            @update:file-list="chooseFile"
           >
-            <FileArchive class="size-5 shrink-0 text-z-text-secondary" aria-hidden="true" />
-            <span class="grid min-w-0 flex-1 gap-1">
-              <span class="truncate text-z-sm font-emphasis text-z-text">{{ uploadFile?.name ?? t('plugins.assets.selectPluginPackage') }}</span>
-              <span class="text-z-xs text-z-text-secondary">{{ uploadFile ? formatPluginFileSize(uploadFile.size) : t('plugins.installation.tarGzTgzMaxMib') }}</span>
+            <span class="flex w-full min-w-0 items-center gap-3 py-2">
+              <FileArchive class="size-5 shrink-0 text-z-text-secondary" aria-hidden="true" />
+              <span class="grid min-w-0 flex-1 gap-1">
+                <span class="truncate text-z-sm font-emphasis text-z-text">{{ uploadFile?.name ?? t('plugins.assets.selectPluginPackage') }}</span>
+                <span class="text-z-xs text-z-text-secondary">{{ uploadFile ? formatPluginFileSize(uploadFile.size) : t('plugins.installation.tarGzTgzMaxMib') }}</span>
+              </span>
+              <span class="shrink-0 text-z-xs text-z-primary-text">{{ uploadFile ? t('plugins.installation.replace') : t('plugins.installation.browseFiles') }}</span>
             </span>
-            <span class="shrink-0 text-z-xs text-z-primary-text">{{ uploadFile ? t('plugins.installation.replace') : t('plugins.installation.browseFiles') }}</span>
-            <input
-              type="file"
-              accept=".tar.gz,.tgz,application/gzip,application/x-gzip"
-              class="sr-only"
-              :disabled="busy"
-              :aria-label="t('plugins.assets.selectPluginPackage')"
-              @change="chooseFile"
-            >
-          </label>
+          </ZUpload>
         </ZFormItem>
       </div>
 
@@ -653,7 +653,7 @@ watch(
     </section>
 
     <template #footer>
-      <ZButton v-if="verified && !acceptanceArtifact" variant="text" :disabled="busy" class="mr-auto" @click="$emit('resetVerification')">
+      <ZButton v-if="verified && !acceptanceArtifact" text :disabled="busy" class="mr-auto" @click="$emit('resetVerification')">
         {{ t('common.actions.back') }}
       </ZButton>
       <ZButton v-if="!verified && mode === 'github' && release" :disabled="busy || authenticationIncomplete" @click="queryRelease">

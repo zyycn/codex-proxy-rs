@@ -2,6 +2,20 @@
 
 use super::*;
 
+#[test]
+fn sdk_preserves_explicit_quota_reset_tolerance() {
+    use gateway_core::account::QuotaResetConfig;
+    use gateway_plugin_sdk::call::services::settings;
+
+    for minutes in [0, 30] {
+        let host = QuotaResetConfig::new([0.0, 1.0, 0.0], minutes).unwrap();
+        let wire = serde_json::to_value(host).unwrap();
+        assert_eq!(wire["toleranceMinutes"], minutes);
+        let sdk: settings::QuotaResetConfig = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(sdk).unwrap(), wire);
+    }
+}
+
 #[tokio::test]
 async fn plugin_error_details_survive_public_service_composition() {
     let Some(environment) = Environment::create().await else {

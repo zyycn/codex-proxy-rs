@@ -13,7 +13,7 @@ pub use error::*;
 
 pub const USAGE_DATA_MAX_TARGETS: usize = 500;
 pub const USAGE_DATA_MAX_REQUEST_BYTES: usize = 2 * 1024 * 1024;
-pub const USAGE_DATA_MAX_PAGE_SIZE: u16 = 200;
+pub const USAGE_DATA_MAX_PAGE_SIZE: u16 = super::PageSize::MAX;
 
 mod actor;
 pub use actor::*;

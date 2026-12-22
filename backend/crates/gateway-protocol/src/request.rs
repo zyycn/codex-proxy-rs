@@ -1,13 +1,29 @@
-//! 从协议正文提取能力要求与请求观测事实
+//! 跨协议请求头身份分类、正文能力要求与请求观测事实
 
 use serde_json::{Map, Value};
 
-pub use crate::capabilities::RequestFacts;
+pub use crate::capabilities::{Daybreak, RequestFacts};
+pub use crate::string_digests::{JsonBodyBuffer, StringDigests};
 
-use crate::anthropic::{ANTHROPIC_PROTOCOL, messages_request_effort};
+use crate::anthropic::{self, ANTHROPIC_PROTOCOL, messages_request_effort};
 use crate::chat_completions::{self, CHAT_PROTOCOL};
 use crate::genai::{self, GENAI_PROTOCOL};
 use crate::openai::{OPENAI_PROTOCOL, codex_responses_request_semantics_with_turn_metadata};
+
+/// 按小写头名识别所有入口的客户端凭据和账号身份，与本次请求采用的协议无关
+#[must_use]
+pub fn is_client_credential_header(name: &str) -> bool {
+    matches!(
+        name,
+        "authorization" | "cookie" | "cookie2" | anthropic::API_KEY_HEADER | genai::API_KEY_HEADER
+    ) || crate::openai::is_private_request_header(name)
+}
+
+/// 安装标识保留在入站上下文，但不能随客户端业务头继承到所选账号
+#[must_use]
+pub fn is_client_identity_header(name: &str) -> bool {
+    name == crate::openai::INSTALLATION_ID_HEADER || is_client_credential_header(name)
+}
 
 /// 与执行 Provider 无关的逻辑请求观测
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -78,12 +94,24 @@ pub fn request_observation(
     }
 }
 
+/// 只读取原始字符串，留给调用方决定空白、长度和隔离规则
+#[must_use]
+pub fn prompt_cache_key(body: &Map<String, Value>) -> Option<&str> {
+    body.get("prompt_cache_key").and_then(Value::as_str)
+}
+
 /// 按协议提取能力事实，未知协议保留空事实供其 owner 补齐
 #[must_use]
 pub fn request_facts(protocol: &str, body: &Map<String, Value>) -> RequestFacts {
     let mut facts = RequestFacts::default();
     match protocol {
         OPENAI_PROTOCOL => {
+            facts.requires_web_search = crate::openai::web_search::is_required(body);
+            facts.daybreak = body
+                .get("access_programs")
+                .and_then(|programs| programs.get("cyber"))
+                .and_then(Value::as_str)
+                .and_then(Daybreak::parse);
             facts.max_output_tokens = body
                 .get("max_output_tokens")
                 .and_then(Value::as_u64)

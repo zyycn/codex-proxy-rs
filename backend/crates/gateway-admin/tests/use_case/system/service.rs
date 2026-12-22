@@ -157,7 +157,7 @@ async fn system_failure_should_preserve_safe_message_source_and_redaction_marker
 }
 
 #[tokio::test]
-async fn system_update_should_normalize_blank_target_to_latest() {
+async fn system_update_should_leave_blank_target_validation_to_host() {
     let operations = std::sync::Arc::new(RecordingSystemOperations::default());
     let services = super::super::AdminHarness::new()
         .system(operations.clone())
@@ -169,7 +169,10 @@ async fn system_update_should_normalize_blank_target_to_latest() {
         .await
         .expect("perform update");
 
-    assert_eq!(*operations.target.lock().expect("target"), Some(None));
+    assert_eq!(
+        *operations.target.lock().expect("target"),
+        Some(Some("   ".into()))
+    );
 }
 
 #[tokio::test]
@@ -187,7 +190,7 @@ async fn system_update_should_forward_the_confirmed_channel() {
         .expect("accepted");
     assert_eq!(
         *operations.target.lock().expect("target"),
-        Some(Some("1.2.0-beta.1".into()))
+        Some(Some(" 1.2.0-beta.1 ".into()))
     );
     assert_eq!(*operations.channel.lock().expect("channel"), Some(channel));
 }

@@ -21,6 +21,7 @@ pub(super) struct SchedulingProjectionKey {
     pub client_key: ClientApiKeyId,
     pub scope: Arc<FrozenAccountScope>,
     pub model: String,
+    pub daybreak: Option<gateway_protocol::request::Daybreak>,
     pub native_protocol: NativeProtocol,
     pub policy: AccountSelectionPolicy,
     pub requires_websocket: bool,

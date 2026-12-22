@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import type {
-  ApiKey,
   PluginCapabilityBinding,
   PluginContribution,
   PluginFailurePolicy,
@@ -10,12 +9,11 @@ import type {
 import { ZButton, ZFormItem, ZIconButton, ZInput, ZSegmented, ZSelect, ZSwitch } from '@codex-proxy/ui'
 import { Plus, Trash2 } from '@lucide/vue'
 
-import { computed, shallowRef, watch } from 'vue'
+import { computed, watch } from 'vue'
 
 import { useI18n } from 'vue-i18n'
-import { getApiKeys } from '@/api'
-import { notification as ZNotification } from '@/plugins/notification'
-import { errorMessage } from '@/utils/operation'
+import { useApiKeyCatalog } from '@/composables/useApiKeyCatalog'
+import { notifyPluginError } from '../utils/actions'
 import PluginHelpPopover from './PluginHelpPopover.vue'
 
 const props = withDefaults(defineProps<{
@@ -34,10 +32,9 @@ const emit = defineEmits<{
 const { t } = useI18n({ useScope: 'global' })
 
 const binding = defineModel<PluginCapabilityBinding | null>({ required: true })
-const clientKeys = shallowRef<ApiKey[]>([])
-const loadingKeys = shallowRef(false)
-const keysFailed = shallowRef(false)
-let keyLoadController: AbortController | null = null
+const { keys: clientKeys, loading: loadingKeys, error: keysError, loadKeys, invalidate } = useApiKeyCatalog(
+  error => notifyPluginError(t('plugins.frontendAuth.failedToLoadClientKey'), error),
+)
 
 const fallbackOptions = computed(() => ([
   {
@@ -51,6 +48,8 @@ const fallbackOptions = computed(() => ([
 ]))
 
 const keyOptions = computed(() => {
+  if (loadingKeys.value || keysError.value)
+    return []
   const options = clientKeys.value.map(key => ({
     label: `${key.name || key.prefix}${key.enabled
       ? ''
@@ -177,53 +176,12 @@ function removeIdentity(index: number) {
   }
 }
 
-async function loadClientKeys() {
-  keyLoadController?.abort()
-  const controller = new AbortController()
-  keyLoadController = controller
-  loadingKeys.value = true
-  keysFailed.value = false
-  try {
-    const items: ApiKey[] = []
-    const seenCursors = new Set<string>()
-    let cursor: string | undefined
-    do {
-      const result = await getApiKeys({ limit: 200, cursor }, { signal: controller.signal, silent: true })
-      items.push(...result.items)
-      cursor = result.nextCursor ?? undefined
-      if (cursor && seenCursors.has(cursor))
-        throw new Error(t('plugins.frontendAuth.repeatedCursor'))
-      if (cursor)
-        seenCursors.add(cursor)
-    } while (cursor)
-    if (!controller.signal.aborted)
-      clientKeys.value = items
-  }
-  catch (error: unknown) {
-    if (!controller.signal.aborted) {
-      keysFailed.value = true
-      ZNotification.error({
-        message: errorMessage(error, t('plugins.frontendAuth.failedToLoadClientKey')),
-      })
-    }
-  }
-  finally {
-    if (keyLoadController === controller && !controller.signal.aborted) {
-      loadingKeys.value = false
-      keyLoadController = null
-    }
-  }
-}
-
 watch(validationError, error => emit('validityChange', !error), { immediate: true })
-watch(() => props.active, (active, _, onCleanup) => {
-  if (!active) {
-    keyLoadController?.abort()
-    keyLoadController = null
-    return
-  }
-  void loadClientKeys()
-  onCleanup(() => keyLoadController?.abort())
+watch(() => props.active && Boolean(binding.value), (active) => {
+  if (active)
+    void loadKeys()
+  else
+    invalidate()
 }, { immediate: true })
 
 defineExpose({ validationError })
@@ -239,13 +197,13 @@ defineExpose({ validationError })
         @update:model-value="enableAuthentication"
       />
       <PluginHelpPopover :label="t('plugins.frontendAuth.helpTitle')">
-        <p class="m-0">
+        <p>
           {{ t('plugins.frontendAuth.description') }}
         </p>
-        <p class="m-0">
+        <p>
           {{ t('plugins.frontendAuth.loginNotice') }}
         </p>
-        <p class="m-0 break-all font-mono text-z-text-quaternary">
+        <p class="break-all font-mono text-z-text-quaternary">
           {{ contribution.id }}
         </p>
       </PluginHelpPopover>
@@ -255,13 +213,13 @@ defineExpose({ validationError })
       <ZFormItem :label="t('plugins.frontendAuth.unmatchedProcessing')">
         <template #label-extra>
           <PluginHelpPopover :label="t('plugins.frontendAuth.unmatchedHandlingInstructions')">
-            <p class="m-0">
+            <p>
               {{ t('plugins.frontendAuth.exclusiveHelp') }}
             </p>
-            <p class="m-0">
+            <p>
               {{ t('plugins.frontendAuth.fallbackToApiKeyWhenNoMatch') }}
             </p>
-            <p class="m-0">
+            <p>
               {{ t('plugins.frontendAuth.rejectionHelp') }}
             </p>
           </PluginHelpPopover>
@@ -282,10 +240,10 @@ defineExpose({ validationError })
               {{ t('plugins.frontendAuth.identityMapping') }}
             </p>
             <PluginHelpPopover :label="t('plugins.frontendAuth.identityMappingDescription')">
-              <p class="m-0">
+              <p>
                 {{ t('plugins.frontendAuth.identityHelp') }}
               </p>
-              <p class="m-0">
+              <p>
                 {{ t('plugins.frontendAuth.keyHelp') }}
               </p>
             </PluginHelpPopover>
@@ -322,14 +280,15 @@ defineExpose({ validationError })
             <ZSelect
               :model-value="identity.clientKeyId"
               :options="keyOptions"
-              :disabled="disabled || loadingKeys || keysFailed"
-              :placeholder="loadingKeys ? t('common.status.loading') : t('plugins.frontendAuth.selectClientApiKey')"
-              :empty-text="t('plugins.frontendAuth.noClientKeyYet')"
+              :disabled="disabled || loadingKeys || Boolean(keysError)"
+              :placeholder="loadingKeys ? t('common.status.loading') : identity.clientKeyId || t('plugins.frontendAuth.selectClientApiKey')"
+              :no-data-text="t('plugins.frontendAuth.noClientKeyYet')"
               class="w-full min-w-0"
               @update:model-value="updateIdentity(index, { clientKeyId: $event })"
             />
           </ZFormItem>
           <ZIconButton
+            text
             size="default"
             :disabled="disabled"
             :aria-label="t('plugins.frontendAuth.removeIdentityMapping', { value: index + 1 })"

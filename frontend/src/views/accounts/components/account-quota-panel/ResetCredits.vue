@@ -6,6 +6,7 @@ import { AlertTriangle, RefreshCw, TicketCheck } from '@lucide/vue'
 
 import { computed, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { dialogBusyProps } from '@/utils/dialog'
 import AccountQuotaCredits from './Credits.vue'
 import QuotaActionButton from './QuotaActionButton.vue'
 import ResetCreditAutomation from './ResetCreditAutomation.vue'
@@ -143,7 +144,7 @@ function handleRequestConsume(creditId: string) {
     :title="modalTitle"
     :type="confirmation ? 'warning' : 'default'"
     :width="confirmation ? '28rem' : '36rem'"
-    :show-close="!consuming" :close-on-click-modal="!consuming" :close-on-press-escape="!consuming"
+    v-bind="dialogBusyProps(consuming)"
   >
     <div v-if="confirmation" class="grid gap-3">
       <section class="rounded-z bg-z-fill-quaternary px-4 py-3.5">
@@ -181,7 +182,7 @@ function handleRequestConsume(creditId: string) {
             {{ t('accounts.quotaReset.confirmPrevious') }}
           </p>
         </div>
-        <ZButton size="small" type="primary" variant="plain" :disabled="loading || consuming || !canRequestConsume" @click="requestConsume">
+        <ZButton size="small" type="primary" plain :disabled="loading || consuming || !canRequestConsume" @click="requestConsume">
           {{ t('accounts.quotaReset.continueToConfirm') }}
         </ZButton>
       </section>
@@ -195,6 +196,7 @@ function handleRequestConsume(creditId: string) {
             {{ countLabel }}
           </ZTag>
           <ZIconButton
+            text
             size="small"
             :aria-label="t('accounts.quotaReset.refreshCredits')"
             :loading="loading"

@@ -76,48 +76,32 @@ fn account_callbacks_keep_credentials_in_the_binary_contract_and_require_cas() {
         serde_json::from_value(json!({"cursor":null,"limit":20,"provider_id":"example"})).unwrap();
     assert_eq!(filtered.provider_id.as_deref(), Some("example"));
     assert!(
-        serde_json::from_value::<AuthListRequest>(
-            json!({"cursor":null,"limit":20,"grants":["forged"]})
-        )
-        .is_err()
+        serde_json::from_value::<AuthListRequest>(json!({"cursor":null,"limit":20,"extra":true}))
+            .is_err()
     );
 
+    let facts = json!({
+        "name":"test",
+        "authentication_kind":"api_key",
+        "material":{"key":"controlled-test-value"},
+        "email":null,
+        "upstream_user_id":null,
+        "upstream_account_id":null,
+        "plan_type":null,
+        "access_token_expires_at_ms":null,
+        "next_refresh_at_ms":null
+    });
     let credential: AuthCredential = serde_json::from_value(json!({
-        "account_id":"acct_test",
-        "provider_id":"example",
-        "credential_revision":3,
-        "facts":{
-            "name":"test",
-            "authentication_kind":"api_key",
-            "material":{"key":"controlled-test-value"},
-            "email":null,
-            "upstream_user_id":null,
-            "upstream_account_id":null,
-            "plan_type":null,
-            "access_token_expires_at_ms":null,
-            "next_refresh_at_ms":null
-        }
+        "account_id":"acct_test", "provider_id":"example", "credential_revision":3,
+        "facts":facts
     }))
     .unwrap();
     assert_eq!(credential.credential_revision, 3);
 
-    let replace: AuthSaveRequest = serde_json::from_value(json!({
-        "action":"replace",
-        "account_id":"acct_test",
-        "credential_revision":3,
-        "facts":{
-            "name":"test",
-            "authentication_kind":"api_key",
-            "material":{"key":"controlled-test-value"},
-            "email":null,
-            "upstream_user_id":null,
-            "upstream_account_id":null,
-            "plan_type":null,
-            "access_token_expires_at_ms":null,
-            "next_refresh_at_ms":null
-        }
-    }))
-    .unwrap();
+    let mut request = json!({"action":"replace","account_id":"acct_test","facts":facts});
+    assert!(serde_json::from_value::<AuthSaveRequest>(request.clone()).is_err());
+    request["credential_revision"] = json!(3);
+    let replace: AuthSaveRequest = serde_json::from_value(request).unwrap();
     assert!(matches!(
         replace,
         AuthSaveRequest::Replace {
@@ -125,24 +109,6 @@ fn account_callbacks_keep_credentials_in_the_binary_contract_and_require_cas() {
             ..
         }
     ));
-    assert!(
-        serde_json::from_value::<AuthSaveRequest>(json!({
-            "action":"replace",
-            "account_id":"acct_test",
-            "facts":{
-                "name":"test",
-                "authentication_kind":"api_key",
-                "material":{"key":"controlled-test-value"},
-                "email":null,
-                "upstream_user_id":null,
-                "upstream_account_id":null,
-                "plan_type":null,
-                "access_token_expires_at_ms":null,
-                "next_refresh_at_ms":null
-            }
-        }))
-        .is_err()
-    );
 }
 
 #[test]

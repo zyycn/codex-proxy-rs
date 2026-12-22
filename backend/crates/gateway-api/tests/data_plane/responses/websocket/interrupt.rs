@@ -1,9 +1,9 @@
-//! 验证控制消息透传、HTTP 中断拒绝、结算期间收发和创建请求的串行准入
+//! 验证控制消息透传、中断拒绝、结算期间收发和创建请求的串行准入
 
 use super::*;
 use gateway_core::engine::client_retry::{ClientRetryKey, ClientRetryStore};
 use gateway_core::engine::response_control::{
-    ResponseControlTransport, ResponseControlUnavailable,
+    InFlightInterruptPolicy, ResponseControlTransport, ResponseControlUnavailable,
 };
 
 #[derive(Default)]
@@ -64,7 +64,7 @@ impl Provider for RetryBudgetProvider {
         context: AttemptContext,
     ) -> Result<ProviderStream, ProviderError> {
         let number = self.0.fetch_add(1, Ordering::SeqCst) + 1;
-        if number <= 7 || matches!(number, 9 | 10) {
+        if number <= 5 || matches!(number, 7 | 8) {
             let error = ProviderError::new(ProviderErrorKind::Unavailable, UpstreamSendState::Sent)
                 .with_status(503)
                 .with_replay_safe()
@@ -73,7 +73,6 @@ impl Provider for RetryBudgetProvider {
                     Bytes::from_static(br#"{"error":{"code":"server_error","message":"synthetic unavailable"}}"#),
                 ))
                 .with_transient_retry(
-                    std::num::NonZeroU32::new(5).unwrap(),
                     Duration::ZERO,
                     Duration::ZERO,
                     Duration::ZERO,
@@ -136,7 +135,7 @@ async fn client_retry_budget_should_flow_through_http_and_live_websocket() {
             socket = Some(connect_async(request).await.unwrap().0);
             body["type"] = json!("response.create");
         }
-        for (expected_attempts, success) in [(6, false), (7, false), (8, true), (11, true)] {
+        for (expected_attempts, success) in [(4, false), (5, false), (6, true), (9, true)] {
             if let Some(socket) = &mut socket {
                 send(socket, body.clone()).await;
                 loop {
@@ -253,6 +252,7 @@ struct InterruptProvider {
     store: Arc<SettlementPorts>,
     fail_first: bool,
     http_only: bool,
+    reject_interrupt_on: Option<usize>,
     drop_transport_at_terminal: bool,
     retry_started: tokio::sync::Notify,
     retry_release: tokio::sync::Notify,
@@ -314,7 +314,12 @@ impl Provider for InterruptProvider {
         let transport = Arc::new(ControlTransport::new(id));
         let owner: Arc<dyn ResponseControlTransport> = transport.clone();
         if !self.http_only {
-            context.response_control().unwrap().bind(&owner);
+            let policy = if self.reject_interrupt_on == Some(number) {
+                InFlightInterruptPolicy::Reject
+            } else {
+                InFlightInterruptPolicy::Forward
+            };
+            context.response_control().unwrap().bind(&owner, policy);
         }
         *self.transport.lock().unwrap() = Some(transport.clone());
         let candidate = request.candidate();
@@ -637,9 +642,16 @@ async fn streaming_turn_finishes_before_queued_generation_and_local_prewarm() {
 }
 
 #[tokio::test]
-async fn http_response_rejects_interrupt_without_aborting_or_admitting_queued_requests() {
+async fn unavailable_interrupt_keeps_response_and_queued_requests_in_order() {
+    for http_only in [true, false] {
+        assert_interrupt_rejected(http_only).await;
+    }
+}
+
+async fn assert_interrupt_rejected(http_only: bool) {
     let provider = Arc::new(InterruptProvider {
-        http_only: true,
+        http_only,
+        reject_interrupt_on: Some(0),
         ..Default::default()
     });
     let admissions = Arc::new(InterruptAdmissions::default());
@@ -673,6 +685,17 @@ async fn http_response_rejects_interrupt_without_aborting_or_admitting_queued_re
             .unwrap()
             .is_empty()
     );
+
+    if !http_only {
+        for other in [
+            interrupt("resp_interrupt_0", "future_mode"),
+            interrupt("resp_other", "discard_partial_items"),
+            json!({"type":"future.control"}),
+        ] {
+            send(&mut socket, other.clone()).await;
+            assert_eq!(next(&mut socket).await["original"], other);
+        }
+    }
 
     provider.complete.notify_one();
     let completed = next(&mut socket).await;
@@ -1096,9 +1119,12 @@ async fn active_websocket_delivery_preserves_unparsed_messages_and_business_meta
 
 #[tokio::test]
 async fn prelude_retry_retains_interrupt_during_account_switch() {
-    for interrupt_before_new_created in [true, false] {
+    for (interrupt_before_new_created, reject_on_retry) in
+        [(true, false), (false, false), (true, true), (false, true)]
+    {
         let provider = Arc::new(InterruptProvider {
             fail_first: true,
+            reject_interrupt_on: reject_on_retry.then_some(1),
             ..Default::default()
         });
         let admissions = Arc::new(InterruptAdmissions::default());
@@ -1144,6 +1170,20 @@ async fn prelude_retry_retains_interrupt_during_account_switch() {
                 interrupt("resp_interrupt_0", "discard_partial_items"),
             )
             .await;
+        }
+        if reject_on_retry {
+            assert_eq!(
+                next(&mut socket).await,
+                json!({
+                    "type":"response.interrupt.failed", "response_id":"resp_interrupt_0"
+                })
+            );
+            let current = provider.transport.lock().unwrap().clone().unwrap();
+            assert!(current.requests.lock().unwrap().is_empty());
+            provider.complete.notify_one();
+            assert_eq!(next(&mut socket).await["type"], "response.completed");
+            socket.close(None).await.unwrap();
+            continue;
         }
         let terminal = next(&mut socket).await;
         assert_eq!(terminal["type"], "response.incomplete");

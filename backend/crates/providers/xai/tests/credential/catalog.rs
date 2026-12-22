@@ -100,6 +100,7 @@ async fn catalog_billing_and_subscription_use_current_global_identity() {
         transport.clone(),
         crate::support::xai_wire_profile(),
         policy.clone(),
+        Default::default(),
     );
     for version in ["9.8.7", "9.8.8"] {
         *policy.0.lock().unwrap() = selected(version);

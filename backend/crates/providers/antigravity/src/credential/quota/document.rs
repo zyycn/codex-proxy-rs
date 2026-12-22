@@ -117,14 +117,35 @@ impl ModelQuota {
 }
 
 impl Document {
+    pub(super) fn next_window_refresh(&self, version: SystemTime) -> Option<SystemTime> {
+        // 给上游留出重置传播时间，拒绝记录合并不代表重新查询过额度
+        const RESET_GRACE: Duration = Duration::from_secs(120);
+        let sampled = self.sampled_at(version);
+        self.summary
+            .groups
+            .iter()
+            .flat_map(|group| &group.buckets)
+            .filter(|bucket| bucket.quota.remaining().is_some_and(|v| v < 1.0))
+            .filter_map(|bucket| {
+                SystemTime::from(bucket.quota.reset_time?).checked_add(RESET_GRACE)
+            })
+            .filter(|due| *due > sampled)
+            .min()
+    }
+
     pub(super) fn from_upstream(
         info: AccountInfo,
         catalog: &Catalog,
         summary: QuotaSummary,
     ) -> Result<Self, serde_json::Error> {
-        let (tier, plan_description) = match info.paid_tier {
-            Some(paid) => (Some(paid.tier), paid.description),
-            None => (info.current_tier, None),
+        let (tier, plan_description) = match (info.paid_tier, info.current_tier) {
+            (Some(paid), Some(current))
+                if paid.tier.id.trim().is_empty() && !current.id.trim().is_empty() =>
+            {
+                (Some(current), None)
+            }
+            (Some(paid), _) => (Some(paid.tier), paid.description),
+            (None, current) => (current, None),
         };
         Ok(Self {
             sampled_at: None,
@@ -222,6 +243,7 @@ impl Document {
         self.plan_description
             .as_deref()
             .filter(|value| !value.trim().is_empty())
+            .or_else(|| super::team_plan_display(&self.tier.as_ref()?.id))
     }
 
     pub(super) fn plan_type(&self) -> Option<String> {

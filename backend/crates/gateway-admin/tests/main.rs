@@ -1,15 +1,12 @@
 //! 管理控制面测试入口，以及通用分页、版本与查询值对象测试
 
-use std::str::FromStr as _;
-
-use chrono::{TimeDelta, Utc};
 use gateway_core::account::OpaqueProviderData;
 
 use gateway_admin::model::{
     PageSize, Revision,
     auth::LoginCommand,
     client_keys::ClientKeyPageSize,
-    observability::{DecimalAmount, RequestOutcome, TimeRange},
+    observability::RequestOutcome,
     provider_credentials::{
         ProviderDocument, ProviderQuota, ProviderQuotaWindow, QuotaLocalUsageAttribution,
     },
@@ -34,12 +31,10 @@ fn revision_should_reject_zero() {
 }
 
 #[test]
-fn page_size_should_accept_frozen_upper_bound() {
+fn page_size_accepts_one_through_two_hundred() {
+    assert!(PageSize::new(0).is_err());
+    assert_eq!(PageSize::new(1).map(PageSize::get), Ok(1));
     assert_eq!(PageSize::new(200).map(PageSize::get), Ok(200));
-}
-
-#[test]
-fn page_size_should_reject_value_above_frozen_upper_bound() {
     assert!(PageSize::new(201).is_err());
 }
 
@@ -63,20 +58,6 @@ fn request_outcome_filter_should_preserve_known_and_bounded_other_values() {
     assert!(RequestOutcome::new("").is_err());
     assert!(RequestOutcome::new("a".repeat(RequestOutcome::MAX_BYTES + 1)).is_err());
     assert!(RequestOutcome::new("future\nstate").is_err());
-}
-
-#[test]
-fn time_range_should_reject_more_than_366_days() {
-    let end = Utc::now();
-    assert!(TimeRange::new(end - TimeDelta::days(366) - TimeDelta::seconds(1), end).is_err());
-}
-
-#[test]
-fn decimal_amount_should_canonicalize_redundant_zeroes() {
-    assert_eq!(
-        DecimalAmount::from_str("00012.34000").map(|amount| amount.to_string()),
-        Ok("12.34".to_owned())
-    );
 }
 
 #[test]
@@ -106,22 +87,13 @@ fn provider_document_debug_should_not_expose_opaque_material() {
 #[test]
 fn representative_quota_should_prefer_short_window_and_highest_usage() {
     let quota = ProviderQuota {
-        daily_used_percent: None,
-        paused_windows: Vec::new(),
-        upstream: None,
-        credits: None,
-        plan_type: None,
-        plan_type_display: None,
-        observed_at: None,
-        refresh_token_expires_at: None,
         windows: vec![
             quota_window("monthly", Some(2_592_000), Some(99.0)),
             quota_window("shortTerm", Some(604_800), Some(80.0)),
             quota_window("shortTerm", Some(18_000), Some(30.0)),
             quota_window("shortTerm", Some(14_400), Some(45.0)),
         ],
-        limit_reached: false,
-        provider_data: None,
+        ..Default::default()
     };
 
     assert_eq!(quota.representative_used_percent(), Some(45.0));
@@ -132,20 +104,11 @@ fn representative_quota_should_prefer_account_wide_window_over_model_specific_wi
     let mut model_specific = quota_window("shortTerm", Some(18_000), Some(64.0));
     model_specific.local_usage_attribution = QuotaLocalUsageAttribution::Unavailable;
     let quota = ProviderQuota {
-        daily_used_percent: None,
-        paused_windows: Vec::new(),
-        upstream: None,
-        credits: None,
-        plan_type: None,
-        plan_type_display: None,
-        observed_at: None,
-        refresh_token_expires_at: None,
         windows: vec![
             model_specific,
             quota_window("shortTerm", Some(604_800), Some(5.0)),
         ],
-        limit_reached: false,
-        provider_data: None,
+        ..Default::default()
     };
 
     assert_eq!(quota.representative_used_percent(), Some(5.0));
@@ -154,21 +117,13 @@ fn representative_quota_should_prefer_account_wide_window_over_model_specific_wi
 #[test]
 fn account_exhaustion_preserves_measured_and_unknown_window_usage() {
     let mut quota = ProviderQuota {
-        daily_used_percent: None,
-        paused_windows: Vec::new(),
-        upstream: None,
-        credits: None,
-        plan_type: None,
-        plan_type_display: None,
-        observed_at: None,
-        refresh_token_expires_at: None,
         windows: vec![
             quota_window("shortTerm", Some(18_000), Some(0.0)),
             quota_window("weekly", Some(604_800), Some(16.0)),
             quota_window("monthly", Some(2_592_000), None),
         ],
         limit_reached: true,
-        provider_data: None,
+        ..Default::default()
     };
 
     quota.apply_limit_reached_display();
@@ -186,17 +141,9 @@ fn exhausted_quota_should_preserve_the_provider_identified_reached_window() {
     let mut reached = quota_window("monthly", Some(2_592_000), Some(98.0));
     reached.limit_reached = true;
     let mut quota = ProviderQuota {
-        daily_used_percent: None,
-        paused_windows: Vec::new(),
-        upstream: None,
-        credits: None,
-        plan_type: None,
-        plan_type_display: None,
-        observed_at: None,
-        refresh_token_expires_at: None,
         windows: vec![reached, quota_window("shortTerm", Some(18_000), Some(95.0))],
         limit_reached: true,
-        provider_data: None,
+        ..Default::default()
     };
 
     quota.apply_limit_reached_display();

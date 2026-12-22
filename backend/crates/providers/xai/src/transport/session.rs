@@ -506,7 +506,7 @@ pub enum GrokCredentialFailure {
         /// 已解析并脱敏的延迟；缺失时由 selector 使用短暂默认值
         retry_after: Option<Duration>,
     },
-    /// 上游声明指定模型的免费用量耗尽；selector 会收敛为账号级可恢复额度状态
+    /// 指定模型的免费用量耗尽，只冷却该账号上的目标模型
     ModelQuotaExhausted {
         upstream_model: UpstreamModelId,
         retry_after: Option<Duration>,
@@ -565,6 +565,8 @@ pub enum GrokSessionSelectorError {
     NoEligibleSession,
     #[error("native continuation owner is off duty")]
     OffDutyContinuation,
+    #[error("the original session account is unavailable and migration is disabled")]
+    SessionMigrationBlocked,
     /// 所有可用会话当前均被租出或处于限速间隔
     #[error("Grok Build session capacity is unavailable")]
     CapacityUnavailable {

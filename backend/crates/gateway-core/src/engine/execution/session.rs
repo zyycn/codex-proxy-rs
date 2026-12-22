@@ -3,6 +3,7 @@
 use super::COORDINATION_TIMEOUT;
 use super::admission::settle_budget;
 use super::contract::ExecutionSession;
+use super::drain::ExecutionGuard;
 use super::scope::{ActiveRequestLease, ExecutionAdmission};
 use crate::{
     engine::{
@@ -27,6 +28,8 @@ pub(super) struct DefaultExecutionSession {
     pub(super) continuation_recorded: bool,
     pub(super) budget: Option<Arc<dyn ClientBudgetPort>>,
     pub(super) diagnostics: Arc<dyn crate::diagnostics::OperationalDiagnostics>,
+    // 终态后协议层仍可补写客户端状态，且 detach 会接管整个会话，最后才释放登记
+    _drain_guard: ExecutionGuard,
 }
 
 impl DefaultExecutionSession {
@@ -34,6 +37,7 @@ impl DefaultExecutionSession {
         core: ResponseExecutionSession<dyn ExecutionStore>,
         admission: ExecutionAdmission,
         active_request: Option<ActiveRequestLease>,
+        drain_guard: ExecutionGuard,
         continuation: Arc<dyn NativeContinuationPort>,
         budget: Option<Arc<dyn ClientBudgetPort>>,
         diagnostics: Arc<dyn crate::diagnostics::OperationalDiagnostics>,
@@ -47,6 +51,7 @@ impl DefaultExecutionSession {
             continuation_recorded: false,
             budget,
             diagnostics,
+            _drain_guard: drain_guard,
         }
     }
 
@@ -142,6 +147,10 @@ impl ExecutionSession for DefaultExecutionSession {
 
     fn response_status_code(&self) -> Option<u16> {
         self.core.response_status_code()
+    }
+
+    fn disable_prelude_replay(&mut self) {
+        self.core.disable_prelude_replay();
     }
 
     fn discard_pending_delivery(&mut self) -> Result<(), EngineError> {

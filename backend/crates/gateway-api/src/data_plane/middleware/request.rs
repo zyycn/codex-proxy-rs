@@ -127,6 +127,7 @@ pub(crate) async fn invoke_request(
         },
         prepared.extension_scope(),
     );
+    let plan = plan.filter(|plan| plan.matches_request(&context));
     let mut request = MiddlewareRequest::new(input.protocol, input.headers, input.body);
     if plan.is_some() {
         request = request.with_settings(prepared.request_settings());
@@ -145,17 +146,22 @@ pub(crate) async fn invoke_request(
         Some(plan) => plan.handle(context, request, next).await?,
         None => next.run(request).await?,
     };
+    Ok(wrap_response_body(response, |body| {
+        Box::new(RequestBody { body, lifetime })
+    }))
+}
+
+/// 包装惰性正文时保留响应头和宿主来源事实，执行守卫随原正文转交
+pub(in crate::data_plane) fn wrap_response_body(
+    response: MiddlewareResponse,
+    wrap: impl FnOnce(Box<dyn MiddlewareBody>) -> Box<dyn MiddlewareBody>,
+) -> MiddlewareResponse {
     let (protocol, status, headers, body, envelope) = response.into_parts();
-    let mut response = MiddlewareResponse::new(
-        protocol,
-        status,
-        headers,
-        Box::new(RequestBody { body, lifetime }),
-    );
+    let mut response = MiddlewareResponse::new(protocol, status, headers, wrap(body));
     if let Some(envelope) = envelope {
         response = response.with_envelope(envelope);
     }
-    Ok(response)
+    response
 }
 
 struct RequestLifetime {

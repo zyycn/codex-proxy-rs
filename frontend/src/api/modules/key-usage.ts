@@ -1,5 +1,5 @@
 import type { RequestOptions } from '../request'
-import type { AnalyticsMetadata } from './analytics'
+import type { AnalyticsMetadata } from '../types/analytics'
 import type { DashboardHealthTimeline } from './dashboard'
 import type { UsageBilling, UsageLatencyDetails, UsageTokenDetails } from './usage'
 import request from '../request'
@@ -63,6 +63,7 @@ export interface KeyUsageRecord {
   model: string | null
   route: string | null
   reasoningEffort: string | null
+  reasoningPreset: string | null
   clientTransport: string | null
   upstreamTransport: string | null
   tokenDetails: UsageTokenDetails | null

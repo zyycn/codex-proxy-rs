@@ -7,6 +7,7 @@ use tokio_util::{
 };
 use uuid::Uuid;
 
+use super::super::progress::OpeningProgress;
 use super::state::{CodexWebSocketPoolKey, PooledWebSocketConnection, WebSocketPoolReservation};
 use super::{CodexWebSocketPool, WebSocketPoolBypassReason};
 use crate::transport::websocket::pump::WebSocketConnectionObservation;
@@ -31,14 +32,10 @@ pub(crate) enum WebSocketPoolConnectOutcome {
 
 pub(crate) struct WebSocketPoolConnectWaiter {
     pub(super) receiver: watch::Receiver<WebSocketPoolConnectOutcome>,
-    pub(super) started_at: Instant,
+    pub(in crate::transport::websocket) progress: OpeningProgress,
 }
 
 impl WebSocketPoolConnectWaiter {
-    pub(crate) fn started_at(&self) -> Instant {
-        self.started_at
-    }
-
     pub(crate) async fn wait(mut self) -> WebSocketPoolConnectOutcome {
         loop {
             let outcome = *self.receiver.borrow_and_update();
@@ -56,7 +53,7 @@ pub(crate) struct WebSocketPoolConnectLease {
     pool: CodexWebSocketPool,
     key: CodexWebSocketPoolKey,
     pub(super) id: Uuid,
-    pub(super) started_at: Instant,
+    pub(in crate::transport::websocket) progress: OpeningProgress,
     pub(super) outcome: watch::Sender<WebSocketPoolConnectOutcome>,
     pub(super) cancellation: CancellationToken,
     // slot 分配时即注册，封闭 acquire 与后台 task spawn 之间的 shutdown 竞态
@@ -80,7 +77,7 @@ impl WebSocketPoolConnectLease {
             pool,
             key,
             id: Uuid::new_v4(),
-            started_at: Instant::now(),
+            progress: OpeningProgress::new(),
             outcome,
             cancellation,
             _task_registration: task_registration,
@@ -88,10 +85,6 @@ impl WebSocketPoolConnectLease {
             proxy_permit,
             armed: true,
         }
-    }
-
-    pub(crate) fn started_at(&self) -> Instant {
-        self.started_at
     }
 
     pub(crate) fn key(&self) -> &CodexWebSocketPoolKey {

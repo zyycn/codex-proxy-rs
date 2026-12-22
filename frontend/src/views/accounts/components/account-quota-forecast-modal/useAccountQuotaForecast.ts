@@ -1,16 +1,18 @@
 import type { Ref } from 'vue'
 import type { Account, AccountQuotaForecastResponse } from '@/api'
-import { onScopeDispose, shallowRef, watch } from 'vue'
+import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import { getAccountQuotaForecast, refreshAccountQuota } from '@/api'
 import { useRequestState } from '@/composables/useRequestState'
 import { t } from '@/i18n'
 import { notification as ZNotification } from '@/plugins/notification'
 
 export function useAccountQuotaForecast(
-  accountId: Ref<string>,
+  account: Ref<Account>,
   open: Ref<boolean>,
   onAccountUpdated: (account: Account) => void,
 ) {
+  const accountId = computed(() => account.value.id)
+  const canRefresh = computed(() => account.value.capabilities.quotaRefresh)
   const report = shallowRef<AccountQuotaForecastResponse | null>(null)
   const request = useRequestState()
   const { loading } = request
@@ -38,7 +40,7 @@ export function useAccountQuotaForecast(
   }
 
   async function refresh() {
-    if (refreshing.value || !open.value)
+    if (!canRefresh.value || refreshing.value || !open.value)
       return
     const targetAccountId = accountId.value
     request.invalidate()
@@ -79,6 +81,7 @@ export function useAccountQuotaForecast(
     report,
     loading,
     refreshing,
+    canRefresh,
     refresh,
   }
 }

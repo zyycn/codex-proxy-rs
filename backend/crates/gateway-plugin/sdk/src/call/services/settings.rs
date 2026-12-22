@@ -86,6 +86,13 @@ pub struct PromptRewritePreviewResult {
     pub output: String,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverloadWaitAction {
+    ReturnError,
+    SwitchAccount,
+    RetrySameAccount,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OpenAiWebSocketPoolSettings {
     pub max_age_ms: u64,
@@ -206,14 +213,18 @@ pub struct RuntimeSettings {
     pub key_queue_timeout_seconds: u32,
     pub account_queue_timeout_seconds: u32,
     pub switch_account_on_queue_failure: bool,
+    pub max_same_account_retries: u32,
     pub max_retry_after_seconds: u32,
+    pub overload_wait_action: OverloadWaitAction,
+    pub overload_retry_delays_seconds: Vec<u32>,
     pub openai_guardian_reserved_concurrency: u32,
     pub account_affinity: AccountAffinity,
+    pub migrate_session_on_account_loss: bool,
     pub max_account_rotations: u32,
     pub session_affinity_ttl_hours: u32,
     pub responses_max_decompressed_body_bytes: u64,
     pub smart_scheduling: SmartSchedulingConfig,
-    pub quota_reset_window_weights: ResetWindowWeights,
+    pub quota_reset_window_weights: QuotaResetConfig,
     pub min_codex_desktop_version: Option<String>,
     pub min_codex_cli_version: Option<String>,
     pub usage_retention_days: u32,
@@ -252,14 +263,18 @@ pub struct ReplaceRuntimeSettings {
     pub key_queue_timeout_seconds: u32,
     pub account_queue_timeout_seconds: u32,
     pub switch_account_on_queue_failure: bool,
+    pub max_same_account_retries: u32,
     pub max_retry_after_seconds: u32,
+    pub overload_wait_action: OverloadWaitAction,
+    pub overload_retry_delays_seconds: Vec<u32>,
     pub openai_guardian_reserved_concurrency: u32,
     pub account_affinity: AccountAffinity,
+    pub migrate_session_on_account_loss: bool,
     pub max_account_rotations: u32,
     pub session_affinity_ttl_hours: u32,
     pub responses_max_decompressed_body_bytes: u64,
     pub smart_scheduling: SmartSchedulingConfig,
-    pub quota_reset_window_weights: ResetWindowWeights,
+    pub quota_reset_window_weights: QuotaResetConfig,
     pub min_codex_desktop_version: Option<String>,
     pub min_codex_cli_version: Option<String>,
     pub usage_retention_days: u32,
@@ -331,6 +346,14 @@ pub struct ResetWindowWeights {
     pub five_hour: f64,
     pub weekly: f64,
     pub monthly: f64,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QuotaResetConfig {
+    pub five_hour: f64,
+    pub weekly: f64,
+    pub monthly: f64,
+    pub tolerance_minutes: u16,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -474,9 +497,13 @@ impl From<RuntimeSettings> for ReplaceRuntimeSettings {
             key_queue_timeout_seconds: settings.key_queue_timeout_seconds,
             account_queue_timeout_seconds: settings.account_queue_timeout_seconds,
             switch_account_on_queue_failure: settings.switch_account_on_queue_failure,
+            max_same_account_retries: settings.max_same_account_retries,
             max_retry_after_seconds: settings.max_retry_after_seconds,
+            overload_wait_action: settings.overload_wait_action,
+            overload_retry_delays_seconds: settings.overload_retry_delays_seconds,
             openai_guardian_reserved_concurrency: settings.openai_guardian_reserved_concurrency,
             account_affinity: settings.account_affinity,
+            migrate_session_on_account_loss: settings.migrate_session_on_account_loss,
             max_account_rotations: settings.max_account_rotations,
             session_affinity_ttl_hours: settings.session_affinity_ttl_hours,
             responses_max_decompressed_body_bytes: settings.responses_max_decompressed_body_bytes,

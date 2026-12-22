@@ -1,5 +1,7 @@
 //! 账号重置卡计划的 PostgreSQL CAS 与配置审计，不维护独立卡片库存
 
+use std::{collections::BTreeMap, time::SystemTime};
+
 use super::*;
 use gateway_admin::{
     model::{
@@ -14,6 +16,43 @@ struct StoredResetCreditAutomation {
     enabled: bool,
     revision: u64,
     state: ResetCreditAutomationState,
+}
+
+impl PgProviderAccountRepository {
+    pub(super) async fn load_planned_weekly_resets(
+        &self,
+        accounts: &[CoreProviderAccountId],
+    ) -> Result<BTreeMap<CoreProviderAccountId, SystemTime>, CoreStoreError> {
+        let ids = accounts
+            .iter()
+            .map(CoreProviderAccountId::as_str)
+            .collect::<Vec<_>>();
+        let rows = sqlx::query_as::<_, (String, sqlx::types::Json<ResetCreditAutomationState>, i32)>(
+            "select a.id, a.reset_credit_automation_json -> 'state', r.reset_credit_lead_minutes
+             from provider_accounts a cross join runtime_settings r
+             where a.id = any($1) and a.enabled
+               and a.reset_credit_automation_json ->> 'enabled' = 'true'
+               and not r.reset_credit_on_low_weekly_quota
+               and r.reset_credit_max_weekly_remaining_percent is null",
+        )
+        .bind(ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|source| CoreStoreError::caused_by(CoreStoreErrorKind::Unavailable, source))?;
+        let now = Utc::now();
+        rows.into_iter()
+            .filter_map(|(id, state, lead)| {
+                let lead = u32::try_from(lead).ok()?;
+                state.upcoming_consumption(&id, lead, now).map(|due| {
+                    CoreProviderAccountId::new(id)
+                        .map(|id| (id, SystemTime::from(due)))
+                        .map_err(|source| {
+                            CoreStoreError::caused_by(CoreStoreErrorKind::InvalidData, source)
+                        })
+                })
+            })
+            .collect()
+    }
 }
 
 #[async_trait]

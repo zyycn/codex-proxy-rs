@@ -265,7 +265,8 @@ impl BackupRepository for PgBackupRepository {
             store_unavailable("begin backup record insert").with_source(source)
         })?;
         let result: AdminStoreResult<_> = async {
-            let _ = lock_settings_in_transaction(&mut transaction).await?;
+            let current = lock_settings_in_transaction(&mut transaction).await?;
+            require_storage_revision(&current, seed.storage_revision)?;
             let record = insert_queued_in_transaction(&mut transaction, &seed).await?;
             let audit = crate::mutation_audit(
                 context,
@@ -303,6 +304,7 @@ impl BackupRepository for PgBackupRepository {
         expected_cron: &str,
         expected_timezone: &str,
         expected_next_run_at: Option<DateTime<Utc>>,
+        expected_retention_days: u32,
     ) -> AdminStoreResult<bool> {
         let mut transaction =
             self.pool.begin().await.map_err(|source| {
@@ -312,12 +314,18 @@ impl BackupRepository for PgBackupRepository {
         let advanced = sqlx::query(
             "update backup_settings set next_run_at = $1
              where id = 1 and schedule_enabled and cron_expression = $2
-               and schedule_timezone = $3 and next_run_at is not distinct from $4",
+               and schedule_timezone = $3 and next_run_at is not distinct from $4
+               and retention_days = $5 and storage_revision = $6",
         )
         .bind(next_run_at)
         .bind(expected_cron)
         .bind(expected_timezone)
         .bind(expected_next_run_at)
+        .bind(i64::from(expected_retention_days))
+        .bind(
+            i64::try_from(seed.storage_revision)
+                .map_err(|source| store_invalid("storage revision").with_source(source))?,
+        )
         .execute(&mut *transaction)
         .await
         .map_err(|source| store_unavailable("guard scheduled insert").with_source(source))?
@@ -473,9 +481,12 @@ impl BackupRepository for PgBackupRepository {
             .collect::<Result<Vec<_>, _>>()
     }
 
-    async fn list_expired_records(&self, limit: u32) -> AdminStoreResult<Vec<BackupRecord>> {
+    async fn list_expired_records(
+        &self,
+        now: DateTime<Utc>,
+        limit: u32,
+    ) -> AdminStoreResult<Vec<BackupRecord>> {
         let limit = limit.clamp(1, 1000);
-        let now = Utc::now();
         let rows = sqlx::query(
             "select id, trigger_kind, status, scheduled_at, object_key, size_bytes, sha256,
                     attempt_count, error_code, error_message, started_at, completed_at, expires_at,
@@ -766,16 +777,17 @@ async fn insert_queued_in_transaction(
     let row = sqlx::query(
         "insert into backup_records (
            id, trigger_kind, status, scheduled_at, object_key, expires_at, created_at, updated_at
-         ) values ($1, $2, 'queued', $3, $4, $5, now(), now())
+         ) values ($1, $2, 'queued', $3, $4, $5, $6, $6)
          returning id, trigger_kind, status, scheduled_at, object_key, size_bytes, sha256,
                    attempt_count, error_code, error_message, started_at, completed_at, expires_at,
                    created_at, updated_at",
     )
     .bind(&seed.id)
-    .bind(seed.trigger_kind.as_str())
+    .bind(seed.trigger_kind().as_str())
     .bind(seed.scheduled_at)
     .bind(&seed.object_key)
     .bind(seed.expires_at)
+    .bind(seed.created_at)
     .fetch_one(&mut **transaction)
     .await
     .map_err(map_insert_error)?;

@@ -14,7 +14,6 @@ pub enum AdminAuditActorKind {
     AdminSession,
     AdminApiKey,
     System,
-    Anonymous,
 }
 
 impl AdminAuditActorKind {
@@ -24,7 +23,6 @@ impl AdminAuditActorKind {
             Self::AdminSession => "admin_session",
             Self::AdminApiKey => "admin_api_key",
             Self::System => "system",
-            Self::Anonymous => "anonymous",
         }
     }
 }
@@ -36,7 +34,6 @@ impl From<gateway_admin::model::auth::AuditActorKind> for AdminAuditActorKind {
             AuditActorKind::AdminSession => Self::AdminSession,
             AuditActorKind::AdminApiKey => Self::AdminApiKey,
             AuditActorKind::System => Self::System,
-            AuditActorKind::Anonymous => Self::Anonymous,
         }
     }
 }

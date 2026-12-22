@@ -82,7 +82,7 @@ watch(() => props.accountId, () => {
         </h3>
         <ZPopover trigger="hover" placement="bottom-start" role="tooltip">
           <template #reference="{ open, id }">
-            <ZIconButton variant="link" size="small" class="size-6! p-0!" :aria-label="t('accounts.quotaReset.automaticUsageRules')" :aria-describedby="open ? id : undefined">
+            <ZIconButton link size="small" class="size-6! p-0!" :aria-label="t('accounts.quotaReset.automaticUsageRules')" :aria-describedby="open ? id : undefined">
               <CircleHelp class="size-3.5" />
             </ZIconButton>
           </template>
@@ -93,7 +93,7 @@ watch(() => props.accountId, () => {
         </ZPopover>
       </div>
       <div class="flex items-center gap-3">
-        <ZButton size="small" variant="text" :aria-label="t('accounts.quotaReset.setTiming')" @click="router.push('/settings#reset-credits')">
+        <ZButton size="small" text :aria-label="t('accounts.quotaReset.setTiming')" @click="router.push('/settings#reset-credits')">
           <template #icon>
             <Clock3 class="size-3.5" />
           </template>

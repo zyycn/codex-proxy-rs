@@ -4,7 +4,7 @@
       "duty": {
         "onDuty": "Schedule · On duty",
         "offDuty": "Schedule · Off duty",
-        "quotaReached": "Schedule · Off duty, daily quota threshold reached"
+        "quotaReached": "Schedule · Off duty, daily share of weekly quota reached"
       },
       "entry": "Account schedules",
       "title": "Account schedules",
@@ -16,10 +16,10 @@
       "keepUsage": "When a session keeps its account, it continues using that account’s quota",
       "rebind": "Reassign",
       "keep": "Keep account",
-      "earlyFinish": "Daily quota cutoff",
+      "earlyFinish": "Daily share of weekly quota",
       "quotaHelp": "About early finish",
-      "quotaEffect": "Stop accepting new sessions for the day when the share of daily quota used reaches this threshold. Accounts without a daily quota follow normal scheduling",
-      "threshold": "Daily quota used",
+      "quotaEffect": "New sessions pause once the account uses its daily share of weekly quota. Unused quota does not carry over to the next day",
+      "threshold": "Daily share of weekly quota",
       "cutoffOn": "On",
       "cutoffOff": "Off",
       "accountsUnit": "accounts",
@@ -67,7 +67,6 @@
       "start": "Start time",
       "end": "End time",
       "deleteShift": "Delete shift",
-      "hours": "hours",
       "minutes": "minutes",
       "removeEffect": "Other applicable shifts still apply. Accounts without any schedules return to default routing",
       "removeTarget": "Remove from schedule",
@@ -99,8 +98,8 @@
           "description": "When no personal or group shift is active, new sessions pause. On their next request, existing sessions are reassigned or keep their account according to policy"
         },
         "quota": {
-          "title": "Daily quota cutoff",
-          "description": "When enabled, scheduled accounts that reach the configured percentage stop taking new sessions for the day. Accounts without a daily quota follow their shifts"
+          "title": "Daily share of weekly quota",
+          "description": "The daily count resets at midnight in the deployment time zone. With a 25% share and 10% used by yesterday, new sessions pause at 35% today. Accounts without weekly readings follow their shifts"
         },
         "disabled": {
           "title": "Scheduling turned off",
@@ -308,8 +307,7 @@
       "title": "Edit accounts",
       "selectionTitle": "Edit {count} account | Edit {count} accounts",
       "proxyRequired": "Select a proxy that passed the connection test",
-      "saved": "Updated {count} account | Updated {count} accounts",
-      "staleAccount": "Account {accountId} is out of date, select it again"
+      "saved": "Updated {count} account | Updated {count} accounts"
     },
     "capacity": {
       "concurrentRequestsLimit": "Concurrent requests: {value}, limit: {value2}",
@@ -333,23 +331,24 @@
       "transportLabel": "Upstream transport",
       "loadError": "Could not load upstream settings",
       "notesHelp": "Up to 500 characters, leave blank to clear notes",
-      "oauthUnavailable": "This account has no OAuth upstream settings",
+      "transportUnavailable": "Upstream transport settings are unavailable for this account",
       "apiKeyUnavailable": "This account has no upstream API key settings",
       "saved": "Account updated"
     },
     "filters": {
-      "allGroups": "All",
+      "allGroups": "All groups",
       "ungroupedAccounts": "Ungrouped",
       "disabled": "{name} (disabled)",
       "label": "Account filters and actions",
       "searchLabel": "Search accounts",
       "statusLabel": "Filter by account status",
       "groupLabel": "Filter by account group",
-      "deleteSelected": "Delete ({count})",
-      "exportSelected": "Export ({count})",
       "importTasks": "Import tasks",
-      "importAccount": "Import",
-      "editSelected": "Edit ({count})"
+      "importAccount": "Import"
+    },
+    "daybreak": {
+      "blue": "Blue team · Daybreak Blue",
+      "red": "Red team · Daybreak Red"
     },
     "modelAccess": {
       "reserve": "Reserve",
@@ -359,7 +358,7 @@
       "modelRestrictionMode": "Model restrictions",
       "catalogHelpTitle": "Model catalog details",
       "catalogObservedAtHelp": "The time shows when the upstream catalog was last successfully fetched",
-      "catalogDescription": "The catalog lists model IDs, verify endpoint support with an actual request — a connection test only checks the endpoint it uses",
+      "catalogDescription": "The catalog lists model IDs and tiers reported by the upstream. A connection test only verifies the endpoint it uses.",
       "searchOrAddModels": "Search or add models",
       "searchOrEnterId": "Search models or enter a full ID",
       "addModel": "Add model",
@@ -387,14 +386,14 @@
       "email": "Account email"
     },
     "overview": {
-      "totalAccounts": "Total accounts",
-      "accountPoolSize": "Account pool size",
-      "availableAccounts": "Available accounts",
-      "availableHelp": "Available for scheduling",
+      "totalAccounts": "Total",
+      "accountPoolSize": "Accounts in pool",
+      "availableAccounts": "Available",
+      "availableHelp": "Ready for requests",
       "quotaLimited": "Quota limited",
-      "waitingForQuota": "Waiting for quota reset",
+      "waitingForQuota": "Awaiting recovery",
       "pending": "Pending",
-      "disabledError": "Disabled / error"
+      "disabledError": "Disabled or in error"
     },
     "proxy": {
       "keepCurrent": "Keep current",
@@ -405,6 +404,7 @@
       "testFailed": "(test failed)",
       "notTested": "(not tested)",
       "outboundTunnel": "Outbound tunnel",
+      "boundAccounts": "{count} linked account | {count} linked accounts",
       "testExit": "Test egress",
       "selectToTest": "Select an egress route to test",
       "disabledUsesDefault": "Proxy disabled; the test uses the deployment default",
@@ -412,7 +412,6 @@
       "testIncomplete": "No test result received, run the test again"
     },
     "scheduling": {
-      "preserve": "Keep unchanged",
       "scheduling": "Scheduling",
       "switchAccountSchedule": "Switch account schedule",
       "concurrencyLimit": "Concurrency limit",
@@ -426,6 +425,7 @@
       "weightMustBeIntegerFromTo": "Weight must be an integer from 1 to 100"
     },
     "actions": {
+      "export": "Export",
       "deleteAccount": "Delete account",
       "moreActions": "More actions",
       "discoverPeer": "Detect CPR Link",
@@ -436,6 +436,7 @@
       "downloadModelCatalog": "Download model catalog",
       "restoreState": "Reset status",
       "staleSelection": "Selected account data is out of date, select the accounts again",
+      "batchUpdateLimit": "Edit, enable, or disable up to {count} accounts at a time",
       "exportUnsupported": "Some selected accounts do not support credential export",
       "deleted": "Account deleted",
       "deletedAccountDeletedAccounts": "Deleted {count} account | Deleted {count} accounts",
@@ -448,8 +449,8 @@
       "tokenIsBeingRefreshed": "Token is being refreshed",
       "refreshFailed": "Refresh failed",
       "tokenRefreshed": "Token refreshed",
-      "schedulingIsDisabled": "Scheduling is disabled",
-      "schedulingIsEnabled": "Scheduling is enabled",
+      "schedulingIsDisabled": "Disabled {count} account | Disabled {count} accounts",
+      "schedulingIsEnabled": "Enabled {count} account | Enabled {count} accounts",
       "quotaRefreshed": "Quota refreshed",
       "refreshQuotaManually": "Refresh the quota manually",
       "resetRefreshFailed": "Quota reset succeeded, but the latest quota could not be loaded: {value}",
@@ -499,7 +500,8 @@
       "copyAccount": "Copy account",
       "accountCopied": "Account copied",
       "howToAddAccount": "How to add an account",
-      "authorize": "Authorize",
+      "authorize": "Authorize {label}",
+      "reauthorize": "Reauthorize {label}",
       "continueImporting": "Continue",
       "jsonDescription": "Paste or upload account JSON to import accounts or update matching credentials",
       "packageDescription": "Paste or upload a CPR account package to import accounts from multiple providers",
@@ -729,11 +731,10 @@
     },
     "status": {
       "accountStatus": "Account status",
-      "tryNextTime": "Try next time",
+      "refreshRetry": "Refresh retry",
       "recommendedAction": "Recommended Action",
       "upstreamOriginalFeedback": "Upstream original feedback",
       "forTroubleshootingOnly": "For troubleshooting only",
-      "retreating": "Retreating",
       "oauthRefreshBackoff": "OAuth refresh backoff",
       "refreshFailedHelp": "Refresh failed, waiting for the next automatic attempt",
       "retryScheduledHelp": "The system will retry at the scheduled time",
@@ -741,6 +742,7 @@
       "retestHelp": "Test the connection again to update the status",
       "rateLimitedHelp": "The upstream service rate limited this account, cooldown is in progress",
       "limitedModels": "Limited models · Expected recovery",
+      "modelLimitScope": "Only the models below are affected. Other models remain available.",
       "modelCooldownRemaining": "{seconds} seconds remaining",
       "modelCooldownEnded": "Cooldown ended",
       "cooldownHelp": "Scheduling resumes automatically after cooldown",
@@ -750,7 +752,7 @@
       "upstreamRestrictionHelp": "Check the upstream account and resolve its restrictions before enabling it",
       "recoveryProbeHelp": "After cooldown, a successful recovery probe resumes scheduling, or you can restore the account manually",
       "recoveryHelp": "Scheduling resumes after cooldown, or you can restore the account manually",
-      "nextAttempt": ", next attempt: {nextRefreshDisplay}",
+      "nextAttempt": ", refresh retry: {nextRefreshDisplay}",
       "clickOrFocusToViewDetails": "{title}, {description}{retry}, click or focus to view details",
       "resumeDetection": "Resume detection",
       "expectedToRecover": "Expected to recover",
@@ -760,7 +762,9 @@
     },
     "fields": {
       "platformType": "Provider",
+      "proxy": "Proxy",
       "accountGrouping": "Groups",
+      "usageSort": "Sort by total tokens in the retention period",
       "lastUsed": "Last used",
       "tokenExpires": "Token expires",
       "quotaExhausted": "Quota exhausted",
@@ -775,8 +779,8 @@
       "count": "Accounts"
     },
     "page": {
-      "description": "Manage the account pool and monitor availability, quota, and usage",
-      "noAccountDataYet": "No account data yet",
+      "description": "Account availability, quota, and usage",
+      "noAccountDataYet": "No accounts found",
       "collapseStatistics": "Collapse statistics",
       "expandStatistics": "Expand statistics",
       "selectAccountOnCurrentPage": "Select the account on the current page",

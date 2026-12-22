@@ -31,7 +31,7 @@ const { visibleColumns, columnOptions, setColumnVisible, setColumnOrder, resetCo
 </script>
 
 <template>
-  <ZCard :title="t('usage.records.requestLog')">
+  <ZCard :header="t('usage.records.requestLog')">
     <template #actions>
       <div class="flex items-center gap-2">
         <UsageRecordStatusFilter v-model="kind" />
@@ -79,6 +79,6 @@ const { visibleColumns, columnOptions, setColumnVisible, setColumnOrder, resetCo
         </template>
       </ZTable>
     </div>
-    <ZPagination v-bind="pagination" :disabled="loading" @current-change="$emit('pageChange', $event)" @size-change="$emit('pageSizeChange', $event)" />
+    <ZPagination v-bind="pagination" :disabled="loading" @update:current-page="$emit('pageChange', $event)" @size-change="$emit('pageSizeChange', $event)" />
   </ZCard>
 </template>

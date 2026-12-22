@@ -16,7 +16,6 @@ use gateway_core::upstream::UpstreamSendState;
 use url::Url;
 use zeroize::Zeroizing;
 
-use super::upstream_error::GrokQuotaFailureKind;
 use super::{GrokHeader, GrokSessionBinding};
 
 /// 交给注入的 HTTP SSE transport 的自持有请求
@@ -65,10 +64,11 @@ impl GrokInferenceRequest {
         incoming: Vec<MiddlewareHeader>,
         middleware: Vec<MiddlewareHeader>,
         account_switch: bool,
+        passthrough: bool,
     ) -> Self {
         let incoming = incoming
             .into_iter()
-            .filter(|header| !super::headers::managed_header(header.name()))
+            .filter(|header| !super::headers::managed_header(header.name(), passthrough))
             .collect::<Vec<_>>();
         for headers in [incoming, middleware] {
             let mut replaced = std::collections::HashSet::new();
@@ -361,7 +361,7 @@ pub enum GrokInferenceTransportErrorKind {
     QuotaExhausted,
     /// 账号订阅级免费额度耗尽
     FreeQuotaExhausted,
-    /// 上游声明指定模型的免费用量耗尽；selector 会收敛为账号级可恢复额度状态
+    /// 指定模型的免费用量耗尽，只冷却该账号上的目标模型
     ModelQuotaExhausted,
     /// 当前账号只缺少指定模型的访问权限
     ModelAccessDenied,
@@ -382,14 +382,6 @@ pub enum GrokInferenceTransportErrorKind {
 }
 
 impl GrokInferenceTransportErrorKind {
-    pub(crate) const fn from_quota(failure: GrokQuotaFailureKind) -> Self {
-        match failure {
-            GrokQuotaFailureKind::Account => Self::QuotaExhausted,
-            GrokQuotaFailureKind::FreeAccount => Self::FreeQuotaExhausted,
-            GrokQuotaFailureKind::FreeModelUsage => Self::ModelQuotaExhausted,
-        }
-    }
-
     pub(crate) const fn provider_kind(self) -> ProviderErrorKind {
         match self {
             Self::InvalidRequest => ProviderErrorKind::InvalidRequest,

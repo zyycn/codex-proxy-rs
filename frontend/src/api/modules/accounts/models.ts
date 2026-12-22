@@ -1,9 +1,9 @@
 import type { RequestOptions } from '../../request'
-import type { AccountIdParam } from './types'
+import type { AccountIdParam, DaybreakTier } from './types'
 import request from '../../request'
 
 export interface AccountModelsResponse {
-  models: Array<{ id: string, label: string }>
+  models: Array<{ id: string, label: string, daybreak?: DaybreakTier[] }>
   observedAt?: string | null
   observedAtDisplay?: string
 }

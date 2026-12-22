@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
+use gateway_core::account::duty::{ShiftUsage, WeeklyQuotaProgress};
 use gateway_core::account::{
     AccountQuotaResetWindow, AccountQuotaSignals, CredentialRevision, ProviderAccountId,
     QuotaEvidence, QuotaObservation, QuotaResetPeriod, QuotaState,
@@ -144,13 +145,76 @@ pub struct CodexAccountQuotaSnapshot {
     quota: QuotaState,
     windows: Vec<CodexQuotaWindow>,
     unconfirmed_limits: BTreeMap<String, f64>,
+    weekly_progress: BTreeMap<String, WeeklyQuotaProgress>,
     pub(super) last_used_at: BTreeMap<String, BucketTimestamp>,
     pub(super) recovery: Option<QuotaRecovery>,
 }
 
 impl CodexAccountQuotaSnapshot {
-    pub(crate) fn daily_used_percent(&self) -> Option<u8> {
-        quota_scheduling_signals(self)?.daily_used_percent()
+    fn weekly_readings(&self) -> impl Iterator<Item = (&CodexQuotaWindow, f64)> {
+        self.windows
+            .iter()
+            .filter(|w| w.is_account_wide() && w.kind() == CodexQuotaWindowKind::Weekly)
+            .filter(|w| {
+                w.reset_at()
+                    .is_none_or(|end| SystemTime::from(end) > self.observed_at)
+            })
+            .filter_map(|w| Some((w, w.used_percent()?)))
+    }
+
+    pub(crate) fn shift_usage(&self) -> Option<ShiftUsage> {
+        let now = SystemTime::now();
+        self.weekly_readings()
+            .filter(|(w, _)| {
+                w.reset_at().is_some() || quota_window_ttl(w, self.observed_at, now).is_some()
+            })
+            .filter_map(|(window, _)| self.weekly_progress.get(window.key()).copied())
+            .map(WeeklyQuotaProgress::usage)
+            .max_by_key(|usage| usage.used_percent)
+    }
+
+    pub(super) fn record_weekly_usage(
+        &mut self,
+        previous: Option<&Self>,
+        timezone: gateway_core::time::DeploymentTimeZone,
+        document: &mut Map<String, Value>,
+    ) {
+        // 缺少周窗口的局部响应不能抹掉上次读数，否则下次会把这段消耗漏掉
+        let mut progress = std::mem::take(&mut self.weekly_progress);
+        if progress.is_empty()
+            && let Some(last) = previous
+        {
+            progress.clone_from(&last.weekly_progress);
+        }
+        let mut current = BTreeMap::new();
+        for (window, used) in self.weekly_readings() {
+            let start =
+                window
+                    .reset_at()
+                    .zip(window.window_seconds())
+                    .and_then(|(end, seconds)| {
+                        end.checked_sub_signed(chrono::Duration::seconds(seconds as i64))
+                    });
+            let reading = WeeklyQuotaProgress::observe(
+                progress.get(window.key()).copied(),
+                self.observed_at.into(),
+                used,
+                start,
+                timezone,
+            );
+            current.insert(window.key().to_owned(), reading);
+        }
+        // 只有当前账号窗口需要留存，避免历史时长变化使文档持续增长
+        if !current.is_empty() {
+            progress = current;
+        }
+        if !progress.is_empty() {
+            document.insert(
+                super::WEEKLY_PROGRESS_FIELD.into(),
+                serde_json::json!(progress),
+            );
+        }
+        self.weekly_progress = progress;
     }
 
     pub(super) fn pause_decision(
@@ -354,6 +418,18 @@ pub(crate) fn quota_snapshot_from_observation(
         &Value::Object(quota.expose_to_provider().clone()),
     )
     .ok()?;
+    // 存量观测没有每日进度，仅用作下一次增量的起点
+    if snapshot.weekly_progress.is_empty() {
+        snapshot.weekly_progress = snapshot
+            .weekly_readings()
+            .map(|(window, used)| {
+                (
+                    window.key().to_owned(),
+                    WeeklyQuotaProgress::baseline(observed_at.into(), used),
+                )
+            })
+            .collect();
+    }
     // 归一化列是持久化权威事实；raw JSON 只负责 Provider 展示结构
     snapshot.quota = observation.state;
     Some(snapshot)
@@ -377,6 +453,7 @@ pub(crate) fn quota_projection_ttl(snapshot: &CodexAccountQuotaSnapshot) -> Opti
         })
         .filter(|ttl| !ttl.is_zero())
         .map(|ttl| ttl.min(QUOTA_SCHEDULING_TTL))
+        .or_else(|| snapshot.shift_usage().map(|_| QUOTA_SCHEDULING_TTL))
 }
 
 fn quota_window_ttl(
@@ -397,14 +474,8 @@ fn quota_window_ttl(
 pub(crate) fn scheduling_signals_from_snapshot(
     snapshot: &CodexAccountQuotaSnapshot,
 ) -> Option<AccountQuotaSignals> {
-    quota_scheduling_signals(snapshot)
-}
-
-pub(crate) fn quota_scheduling_signals(
-    snapshot: &CodexAccountQuotaSnapshot,
-) -> Option<AccountQuotaSignals> {
     let now = SystemTime::now();
-    let mut daily_used = None::<u8>;
+    let shift_usage = snapshot.shift_usage();
     let mut remaining_rank: Option<u64> = None;
     let mut reset_at: Option<SystemTime> = None;
     let mut reset_windows = Vec::new();
@@ -413,15 +484,11 @@ pub(crate) fn quota_scheduling_signals(
             continue;
         }
         let window_reset_at = window.reset_at().map(SystemTime::from);
-        if let Some(used) = window
+        let used_percent = window
             .used_percent()
-            .filter(|used| used.is_finite() && (0.0..=100.0).contains(used))
-        {
-            if window.is_account_wide() && window.window_seconds() == Some(86_400) {
-                let percent = used.floor() as u8;
-                daily_used = Some(daily_used.unwrap_or(0).max(percent));
-            }
-            let rank = ((100.0 - used) * 100.0).round() as u64;
+            .filter(|used| used.is_finite() && (0.0..=100.0).contains(used));
+        let window_rank = used_percent.map(|used| ((100.0 - used) * 100.0).round() as u64);
+        if let Some(rank) = window_rank {
             remaining_rank = Some(remaining_rank.map_or(rank, |current| current.min(rank)));
         }
         if let Some(reset) = window_reset_at.filter(|reset| *reset > now) {
@@ -436,14 +503,15 @@ pub(crate) fn quota_scheduling_signals(
                 reset_windows.push(AccountQuotaResetWindow {
                     period,
                     reset_at: reset,
+                    remaining_rank: window_rank,
                 });
             }
         }
     }
-    if remaining_rank.is_some() || reset_at.is_some() {
+    if remaining_rank.is_some() || reset_at.is_some() || shift_usage.is_some() {
         Some(
             AccountQuotaSignals::new(reset_at, remaining_rank)
-                .with_daily_used_percent(daily_used)
+                .with_shift_usage(shift_usage)
                 .with_reset_windows(reset_windows),
         )
     } else {
@@ -497,6 +565,12 @@ pub(crate) fn parse_account_quota_snapshot(
         fact,
         quota,
         windows,
+        weekly_progress: object
+            .get(super::WEEKLY_PROGRESS_FIELD)
+            .map(|value| serde_json::from_value(value.clone()))
+            .transpose()
+            .map_err(|_| CodexCredentialQuotaError::InvalidCredentialData)?
+            .unwrap_or_default(),
         unconfirmed_limits: object
             .get(super::LIMIT_EVIDENCE_FIELD)
             .map(|v| serde_json::from_value(v.clone()))

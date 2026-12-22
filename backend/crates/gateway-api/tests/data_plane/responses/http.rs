@@ -161,6 +161,7 @@ struct CapturedClientContext {
     endpoint: String,
     operation_kind: OperationKind,
     input: Option<Value>,
+    indexed_output: bool,
     client_metadata: Option<Value>,
     protocol_context: Option<Value>,
     prompt_cache_key: Option<String>,
@@ -221,6 +222,10 @@ impl ExecutionService for ContextCaptureExecution {
                 .previous_response_id
                 .as_ref()
                 .map(|value| value.as_str().to_owned());
+            let indexed_output = generation
+                .and_then(|request| request.string_digests().upgrade())
+                .and_then(|index| index.lookup(input.as_ref()?[0]["output"].as_str()?.as_bytes()))
+                .is_some();
             *self.observed.lock().expect("context capture lock") = Some(CapturedClientContext {
                 public_model,
                 wire_model,
@@ -229,6 +234,7 @@ impl ExecutionService for ContextCaptureExecution {
                 endpoint: request.metadata.endpoint,
                 operation_kind,
                 input,
+                indexed_output,
                 client_metadata,
                 protocol_context,
                 prompt_cache_key,
@@ -713,35 +719,23 @@ async fn captured_http_compaction(provider_name: &str) -> CapturedClientContext 
 }
 
 #[tokio::test]
-async fn openai_http_should_preserve_compaction_trigger_as_generate() {
-    let captured = captured_http_compaction("openai").await;
-
-    assert_eq!(
-        (captured.operation_kind, captured.input),
-        (
+async fn http_forwards_compaction_triggers_to_the_provider_as_generate() {
+    for provider in ["openai", "xai"] {
+        let captured = captured_http_compaction(provider).await;
+        assert_eq!(
+            captured.operation_kind,
             OperationKind::Generate,
+            "{provider}"
+        );
+        assert_eq!(
+            captured.input,
             Some(json!([
                 {"type": "message", "role": "user", "content": "history"},
                 {"type": "compaction_trigger"}
             ])),
-        )
-    );
-}
-
-#[tokio::test]
-async fn xai_http_should_leave_compaction_trigger_for_the_xai_provider_adapter() {
-    let captured = captured_http_compaction("xai").await;
-
-    assert_eq!(
-        (captured.operation_kind, captured.input),
-        (
-            OperationKind::Generate,
-            Some(json!([
-                {"type": "message", "role": "user", "content": "history"},
-                {"type": "compaction_trigger"}
-            ])),
-        )
-    );
+            "{provider}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -766,12 +760,14 @@ async fn request_context_should_resolve_forwarded_precedence_and_peer_fallback()
             endpoint: "/v1/responses".to_owned(),
             operation_kind: OperationKind::Generate,
             input: Some(json!("hello")),
+            indexed_output: false,
             client_metadata: None,
-            // 客户端 User-Agent 仅用于本地展示
+            // 本地展示去除首尾空白，Provider 仍能取得原始字节
             protocol_context: Some(json!({"opaque_request_headers": [
                 ["cf-connecting-ip", STANDARD.encode(b"198.51.100.1")],
                 ["x-real-ip", STANDARD.encode(b"198.51.100.2")],
-                ["x-forwarded-for", STANDARD.encode(b"10.0.0.2, 203.0.113.3")]
+                ["x-forwarded-for", STANDARD.encode(b"10.0.0.2, 203.0.113.3")],
+                ["user-agent", STANDARD.encode(b" Codex-CLI/1.0 ")]
             ]})),
             prompt_cache_key: None,
             previous_response_id: None,
@@ -809,6 +805,7 @@ async fn opaque_client_headers_should_not_change_local_client_observation() {
         captured.protocol_context,
         Some(json!({
             "opaque_request_headers": [
+                ["user-agent", STANDARD.encode(b"pi/synthetic")],
                 ["x-stainless-runtime", STANDARD.encode(b"node")],
                 ["origin", STANDARD.encode(b"https://synthetic.invalid")]
             ]
@@ -947,10 +944,10 @@ async fn streaming_encodes_first_frame_before_commit_and_http_delivery() {
     let trace = Arc::new(Trace::default());
     let session = FakeSession::streaming(
         Arc::clone(&trace),
-        vec![NextStep::Event(delivery(
-            started(),
-            CommitRequirement::CommitBeforeDelivery,
-        ))],
+        vec![
+            NextStep::Event(delivery(started(), CommitRequirement::CommitBeforeDelivery)),
+            NextStep::FinalizeCancelled,
+        ],
     );
 
     let response = execute_session(Box::new(session), true).await;
@@ -959,7 +956,16 @@ async fn streaming_encodes_first_frame_before_commit_and_http_delivery() {
     assert_eq!(trace.client_statuses(), vec![200]);
     assert_eq!(trace.snapshot(), vec!["next_event", "commit"]);
     assert!(!trace.is_cancelled());
-    std::mem::forget(response);
+
+    // 首帧已提交，HTTP 还未轮询正文就断开，仍由正文负责取消并且只终结一次
+    drop(response);
+    assert!(trace.is_cancelled());
+    tokio::task::yield_now().await;
+    assert_eq!(trace.detached_finalizations(), 1);
+    assert_eq!(
+        trace.snapshot(),
+        vec!["next_event", "commit", "cancel_finalize"]
+    );
 }
 
 #[tokio::test]
@@ -1643,7 +1649,6 @@ async fn streaming_response_should_append_ordinary_headers_and_skip_unrepresenta
         response.headers().get(CONTENT_TYPE),
         Some(&HeaderValue::from_static("text/event-stream"))
     );
-    std::mem::forget(response);
 }
 
 #[tokio::test]
@@ -3479,6 +3484,112 @@ async fn local_execution_failure_uses_the_existing_model_id() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn streamed_responses_preserve_input_and_bound_concatenated_zstd() {
+    let admin = crate::admin::AdminTestFixture::new().await.services;
+    let input = json!([{"type":"function_call_output","output":"abc".repeat(64_000),
+        "call_id":"tool","future_field":{"text":"a\\b\"c"}}]);
+    let wire = serde_json::to_vec(&json!({"model":"model-a","stream":true,"input":input})).unwrap();
+    let mut frames = Vec::new();
+    for chunk in wire.chunks(32_768) {
+        frames.extend(super::request::encode_body("zstd", chunk));
+    }
+    let mut corrupt = frames.clone();
+    corrupt.extend_from_slice(b"bad trailer");
+    // 即使首帧已成功，下一帧仍须遵守窗口限制
+    let mut oversized = super::request::encode_body("zstd", b" ".as_slice());
+    oversized.extend(super::request::zstd_with_excessive_window(&wire));
+    assert_eq!(
+        zstd::stream::decode_all(oversized.as_slice()).unwrap()[1..],
+        wire
+    );
+    for (encoding, bytes, limit, error) in [
+        ("identity", wire.as_slice(), 1024, None),
+        ("zstd", &frames[..], wire.len(), None),
+        (
+            "zstd",
+            &frames[..],
+            wire.len() - 1,
+            Some("request_too_large"),
+        ),
+        (
+            "zstd",
+            &frames[..frames.len() - 1],
+            wire.len(),
+            Some("invalid_json"),
+        ),
+        ("zstd", &corrupt[..], wire.len(), Some("invalid_json")),
+        ("zstd", &oversized[..], wire.len() + 1, Some("invalid_json")),
+    ] {
+        let observed = Arc::new(Mutex::new(None));
+        let execution = Arc::new(ContextCaptureExecution {
+            observed: Arc::clone(&observed),
+            client: crate::data_plane::authenticated_client_for_provider_with_limit(
+                "sk_context_test",
+                "openai",
+                limit,
+            ),
+        });
+        let size = if encoding == "identity" { 1021 } else { 3 };
+        let mut remaining = Bytes::copy_from_slice(bytes);
+        let stream = futures::stream::iter(std::iter::from_fn(move || {
+            (!remaining.is_empty())
+                .then(|| Ok::<_, std::io::Error>(remaining.split_to(size.min(remaining.len()))))
+        }));
+        let response =
+            crate::data_plane::api_router_with_admin_and_execution(admin.clone(), execution)
+                .oneshot(
+                    Request::post("/v1/responses")
+                        .header(AUTHORIZATION, "Bearer sk_context_test")
+                        .header(CONTENT_ENCODING, encoding)
+                        .body(Body::from_stream(stream))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+        if let Some(code) = error {
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            assert!(observed.lock().unwrap().is_none());
+            let value: Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap())
+                    .unwrap();
+            assert_eq!(value["error"]["code"], code);
+        } else {
+            let captured = observed
+                .lock()
+                .unwrap()
+                .take()
+                .expect("request reached execution");
+            assert_eq!(captured.input.as_ref(), Some(&input));
+            assert!(captured.indexed_output, "{encoding}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn responses_authentication_rejects_invalid_credentials_before_reading_body() {
+    let execution = Arc::new(ContextCaptureExecution {
+        observed: Arc::default(),
+        client: authenticated_client_for_provider("sk_context_test", "openai"),
+    });
+    let body = Body::from_stream(
+        futures::stream::poll_fn::<Result<Bytes, std::io::Error>, _>(|_| {
+            panic!("unauthenticated upload was read")
+        }),
+    );
+    let response = api_router(execution)
+        .await
+        .oneshot(
+            Request::post("/v1/responses")
+                .header(AUTHORIZATION, "Bearer invalid")
+                .body(body)
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]

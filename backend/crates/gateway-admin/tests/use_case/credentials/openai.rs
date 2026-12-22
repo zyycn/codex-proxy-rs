@@ -1,14 +1,11 @@
-//! 验证 OpenAI 凭据准备、事务提交、授权重试与额度刷新边界
-
-use std::sync::Arc;
+//! 验证 OpenAI 凭据删除、导入错误、授权重试与重新授权边界
 
 use gateway_core::account::ProviderAccountId;
 
 use gateway_admin::{
-    AdminServices,
     model::provider_credentials::{
         AuthorizationMutationTarget, CompleteAuthorization, CredentialDeletion, ImportCredentials,
-        ProviderQuotaRequest, StartAuthorization,
+        StartAuthorization,
     },
     ports::provider::ProviderAdminErrorKind,
 };
@@ -16,6 +13,7 @@ use gateway_admin::{
 use super::super::accounts::{
     FakeAccountStore, FakeProviderAdmin, context, document, events, recorded, revision,
 };
+use super::service;
 
 #[tokio::test]
 async fn openai_delete_should_commit_then_release_provider_resources() {
@@ -42,53 +40,6 @@ async fn openai_delete_should_commit_then_release_provider_resources() {
         ]
     );
     assert_eq!(store.audit_requests(), ["request-openai"]);
-}
-
-#[tokio::test]
-async fn openai_import_should_prepare_before_atomic_store_commit() {
-    let events = events();
-    let provider = FakeProviderAdmin::new("openai", events.clone());
-    let store = FakeAccountStore::new("openai", events.clone());
-    let services = service(provider.clone(), store.clone()).await;
-
-    services
-        .credentials()
-        .for_provider(&gateway_core::routing::ProviderKind::new("openai").unwrap())
-        .unwrap()
-        .import_document(ImportCredentials {
-            outbound_proxy_id: None,
-            settings: Some(super::super::accounts::import_settings()),
-            context: context("import-openai"),
-            document: document(),
-        })
-        .await
-        .expect("import credential");
-
-    provider.wait_for_quota_requests(1).await;
-
-    assert_eq!(
-        recorded(&events),
-        [
-            "provider.prepare_import",
-            "store.commit_import",
-            "provider.account_facts_changed",
-            "store.load_account_record",
-            "provider.quota",
-        ]
-    );
-    assert_eq!(
-        provider.quota_requests(),
-        [ProviderQuotaRequest {
-            account_id: ProviderAccountId::new("acct_prepared").expect("account ID"),
-            refresh: true,
-            rolling_usage: None,
-        }]
-    );
-    assert_eq!(
-        store.import_settings(),
-        [Some(super::super::accounts::import_settings())]
-    );
-    assert_eq!(store.audit_requests(), ["import-openai"]);
 }
 
 #[tokio::test]
@@ -129,184 +80,6 @@ async fn openai_import_should_expose_only_explicit_public_errors_without_committ
         assert_eq!(recorded(&events), ["provider.prepare_import"]);
         assert!(store.audit_requests().is_empty());
     }
-}
-
-#[tokio::test]
-async fn openai_import_should_refresh_quota_for_every_imported_account() {
-    let events = events();
-    let provider = FakeProviderAdmin::new("openai", events.clone());
-    provider.set_import_accounts(&[("acct_first", "oauth"), ("acct_second", "oauth")]);
-    let store = FakeAccountStore::new("openai", events);
-    let services = service(provider.clone(), store).await;
-
-    let result = services
-        .credentials()
-        .for_provider(&gateway_core::routing::ProviderKind::new("openai").unwrap())
-        .unwrap()
-        .import_document(ImportCredentials {
-            outbound_proxy_id: None,
-            settings: None,
-            context: context("import-openai-batch"),
-            document: document(),
-        })
-        .await
-        .expect("import credentials");
-
-    provider.wait_for_quota_requests(2).await;
-
-    assert_eq!(
-        result.credential_ids,
-        [
-            ProviderAccountId::new("acct_first").expect("first account ID"),
-            ProviderAccountId::new("acct_second").expect("second account ID"),
-        ]
-    );
-    assert_eq!(
-        provider.quota_requests(),
-        [
-            ProviderQuotaRequest {
-                account_id: ProviderAccountId::new("acct_first").expect("first account ID"),
-                refresh: true,
-                rolling_usage: None,
-            },
-            ProviderQuotaRequest {
-                account_id: ProviderAccountId::new("acct_second").expect("second account ID"),
-                refresh: true,
-                rolling_usage: None,
-            },
-        ]
-    );
-}
-
-#[tokio::test]
-async fn openai_import_should_remain_successful_when_quota_refresh_fails() {
-    let events = events();
-    let provider = FakeProviderAdmin::new("openai", events.clone());
-    provider.fail_next_quota(ProviderAdminErrorKind::Unavailable);
-    let store = FakeAccountStore::new("openai", events);
-    let services = service(provider.clone(), store).await;
-
-    let result = services
-        .credentials()
-        .for_provider(&gateway_core::routing::ProviderKind::new("openai").unwrap())
-        .unwrap()
-        .import_document(ImportCredentials {
-            outbound_proxy_id: None,
-            settings: None,
-            context: context("import-openai-quota-failure"),
-            document: document(),
-        })
-        .await
-        .expect("committed import remains successful");
-
-    provider.wait_for_quota_requests(1).await;
-
-    assert_eq!(
-        result.credential_ids,
-        [ProviderAccountId::new("acct_prepared").expect("account ID")]
-    );
-    assert_eq!(provider.quota_requests().len(), 1);
-}
-
-#[tokio::test]
-async fn openai_authorization_create_should_observe_initial_quota() {
-    let events = events();
-    let provider = FakeProviderAdmin::new("openai", events.clone());
-    let store = FakeAccountStore::new("openai", events.clone());
-    let services = service(provider.clone(), store.clone()).await;
-
-    services
-        .credentials()
-        .for_provider(&gateway_core::routing::ProviderKind::new("openai").unwrap())
-        .unwrap()
-        .start_authorization(StartAuthorization {
-            outbound_proxy: None,
-            context: context("oauth-start-openai-create"),
-            name: "new OpenAI credential".to_owned(),
-            reauthorization: None,
-        })
-        .await
-        .expect("start authorization");
-    services
-        .credentials()
-        .complete_authorization(
-            &gateway_core::routing::ProviderKind::new("openai").unwrap(),
-            CompleteAuthorization {
-                settings: Some(super::super::accounts::import_settings()),
-                context: context("oauth-start-openai-create"),
-                flow_id: "flow-test".to_owned(),
-                callback_url: "http://localhost/callback?code=test&state=test".to_owned(),
-            },
-        )
-        .await
-        .expect("complete authorization");
-
-    provider.wait_for_quota_requests(1).await;
-
-    assert_eq!(
-        recorded(&events),
-        [
-            "provider.start_authorization",
-            "provider.complete_authorization",
-            "store.commit_authorization",
-            "provider.account_facts_changed",
-            "store.load_account_record",
-            "provider.quota",
-        ]
-    );
-    assert_eq!(
-        provider.quota_requests(),
-        [ProviderQuotaRequest {
-            account_id: ProviderAccountId::new("acct_prepared").expect("account ID"),
-            refresh: true,
-            rolling_usage: None,
-        }]
-    );
-    assert_eq!(
-        store.import_settings(),
-        [Some(super::super::accounts::import_settings())]
-    );
-    assert_eq!(store.audit_requests(), ["oauth-start-openai-create"]);
-}
-
-#[tokio::test]
-async fn openai_authorization_create_should_remain_successful_when_initial_quota_fails() {
-    let events = events();
-    let provider = FakeProviderAdmin::new("openai", events.clone());
-    provider.fail_next_quota(ProviderAdminErrorKind::Unavailable);
-    let store = FakeAccountStore::new("openai", events);
-    let services = service(provider.clone(), store).await;
-
-    services
-        .credentials()
-        .for_provider(&gateway_core::routing::ProviderKind::new("openai").unwrap())
-        .unwrap()
-        .start_authorization(StartAuthorization {
-            outbound_proxy: None,
-            context: context("oauth-start-openai-quota-failure"),
-            name: "new OpenAI credential".to_owned(),
-            reauthorization: None,
-        })
-        .await
-        .expect("start authorization");
-    let result = services
-        .credentials()
-        .complete_authorization(
-            &gateway_core::routing::ProviderKind::new("openai").unwrap(),
-            CompleteAuthorization {
-                settings: None,
-                context: context("oauth-start-openai-quota-failure"),
-                flow_id: "flow-test".to_owned(),
-                callback_url: "http://localhost/callback?code=test&state=test".to_owned(),
-            },
-        )
-        .await
-        .expect("quota observation must not fail authorization");
-
-    provider.wait_for_quota_requests(1).await;
-
-    assert_eq!(result.account_id.as_str(), "acct_prepared");
-    assert_eq!(provider.quota_requests().len(), 1);
 }
 
 #[tokio::test]
@@ -464,14 +237,6 @@ async fn openai_reauthorization_should_commit_after_credential_revision_advances
     );
     assert_eq!(provider.quota_requests().len(), 1);
     assert_eq!(store.audit_requests(), ["oauth-complete-openai"]);
-}
-
-async fn service(provider: Arc<FakeProviderAdmin>, store: Arc<FakeAccountStore>) -> AdminServices {
-    super::super::AdminHarness::new()
-        .provider(provider)
-        .accounts(store)
-        .build()
-        .await
 }
 
 fn deletion(account_id: &str) -> CredentialDeletion {

@@ -9,8 +9,9 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import ProviderSelect from '@/components/ProviderSelect.vue'
 
-import { isBuiltinProvider, PROVIDER_IDS } from '@/providers/catalog'
+import ProviderRequestProfilesEditor from '@/components/request-profile/index.vue'
 
+import { isBuiltinProvider, PROVIDER_IDS } from '@/providers/catalog'
 import AccountAffinityCard from './components/AccountAffinityCard.vue'
 import AccountWarmupCard from './components/AccountWarmupCard.vue'
 import AntigravityQueryCard from './components/AntigravityQueryCard.vue'
@@ -26,7 +27,6 @@ import PrivacyPolicyCard from './components/privacy/index.vue'
 import PromptRewriteRulesCard from './components/prompt-rewrite/index.vue'
 import RequestHistoryCard from './components/RequestHistoryCard.vue'
 import RequestLocationCard from './components/RequestLocationCard.vue'
-import RequestProfileCard from './components/RequestProfileCard.vue'
 import ResetCreditCard from './components/ResetCreditCard.vue'
 import ResponseBodyLimitCard from './components/ResponseBodyLimitCard.vue'
 import RetryPolicyCard from './components/RetryPolicyCard.vue'
@@ -110,6 +110,7 @@ const {
   quotaResetWindowWeightsDefaults,
   maxConcurrentPerAccountValue,
   maxAccountRotationsValue,
+  maxSameAccountRetriesValue,
   sessionAffinityTtlHoursValue,
   maxWaitingPerKeyValue,
   maxWaitingPerAccountValue,
@@ -203,7 +204,7 @@ watch(() => !loading.value && route.hash === '#reset-credits', async (ready) => 
       <ProviderSelect v-if="section === 'upstream'" :model-value="provider" display="label" class="w-full @sm/settings:w-auto @max-sm/settings:[&>button]:px-2" :aria-label="t('settings.page.providerLabel')" :disabled="disabled" @update:model-value="switchProvider" />
       <div v-if="isBasicSection || hasChanges" class="ml-auto flex items-center justify-end gap-2">
         <span v-if="hasChanges" class="mr-1 size-1.5 shrink-0 rounded-full bg-z-warning" aria-hidden="true" />
-        <ZIconButton v-if="hasChanges" :aria-label="t('settings.page.undoAllBasicSettingsChanges')" variant="solid" :disabled="saving || loading || detectingLocation" @click="resetForm">
+        <ZIconButton v-if="hasChanges" :aria-label="t('settings.page.undoAllBasicSettingsChanges')" :disabled="saving || loading || detectingLocation" @click="resetForm">
           <Undo2 class="size-4" />
         </ZIconButton>
         <ZButton type="primary" :loading="saving" :disabled="disabled || !hasChanges" @click="requestSave">
@@ -239,16 +240,20 @@ watch(() => !loading.value && route.hash === '#reset-credits', async (ready) => 
               v-model:max-waiting-per-account="maxWaitingPerAccountValue"
               v-model:key-queue-timeout-seconds="keyQueueTimeoutSecondsValue"
               v-model:account-queue-timeout-seconds="accountQueueTimeoutSecondsValue"
+              v-model:switch-account-on-queue-failure="form.switchAccountOnQueueFailure"
               class="col-span-full"
             />
             <RetryPolicyCard
-              v-model:switch-account-on-queue-failure="form.switchAccountOnQueueFailure"
               v-model:max-retry-after-seconds="maxRetryAfterSecondsValue"
+              v-model:overload-wait-action="form.overloadWaitAction"
+              v-model:overload-retry-delays-seconds="form.overloadRetryDelaysSeconds"
               v-model:max-account-rotations="maxAccountRotationsValue"
+              v-model:max-same-account-retries="maxSameAccountRetriesValue"
               class="col-span-full"
             />
             <AccountAffinityCard
               v-model="form.accountAffinity"
+              v-model:migrate-session-on-account-loss="form.migrateSessionOnAccountLoss"
               v-model:ttl-hours="sessionAffinityTtlHoursValue"
               :disabled="disabled"
             />
@@ -281,12 +286,12 @@ watch(() => !loading.value && route.hash === '#reset-credits', async (ready) => 
               class="grid min-w-0 gap-5"
               :class="providerId === 'antigravity' ? '@3xl/settings:grid-cols-2' : '@6xl/settings:grid-cols-2'"
             >
-              <RequestProfileCard
+              <ProviderRequestProfilesEditor
                 v-model="form.providerRequestProfiles"
+                class="col-span-full"
                 :provider="providerId"
                 :active="section === 'upstream' && provider === providerId"
                 :disabled="disabled"
-                class="col-span-full"
               />
               <AntigravityQueryCard
                 v-if="providerId === 'antigravity'"

@@ -5,8 +5,9 @@ use std::time::Duration;
 use gateway_core::account::ProviderAccountId;
 use gateway_core::policy::ClientApiKeyId;
 use gateway_core::provider_ports::{
-    ProviderAccountAdmission, ProviderSessionAffinityKey, ProviderSessionAffinityPort,
-    ProviderSessionBinding, ProviderStoreError, ProviderStoreErrorKind,
+    ProviderAccountAdmission, ProviderResourceStore, ProviderSessionAffinityKey,
+    ProviderSessionAffinityPort, ProviderSessionBinding, ProviderStoreError,
+    ProviderStoreErrorKind, ResourceUpdate,
 };
 use gateway_core::routing::ProviderKind;
 use redis::aio::ConnectionManager;
@@ -106,6 +107,10 @@ impl RedisProviderSessionAffinityRepository {
 }
 
 impl ProviderSessionAffinityPort for RedisProviderSessionAffinityRepository {
+    fn resources(&self) -> &dyn ProviderResourceStore {
+        self
+    }
+
     fn load<'a>(
         &'a self,
         provider_kind: &'a ProviderKind,
@@ -259,4 +264,107 @@ fn session_affinity_ttl_millis(ttl: Duration) -> Result<u64, ProviderStoreError>
 
 fn provider_invalid(operation: &'static str) -> ProviderStoreError {
     ProviderStoreError::new(ProviderStoreErrorKind::InvalidData, operation)
+}
+
+// 归属与短租约使用同一 Redis 哈希标签，以便在同一脚本内原子更新
+// 比较完整版本快照，避免旧请求改写重建后的归属
+const UPDATE_RESOURCE: &str = r#"
+local op, expected, value, ttl, lease = unpack(ARGV)
+local current = redis.call('GET', KEYS[1])
+if op == 'create' then
+    if current then return 0 end
+    redis.call('PSETEX', KEYS[1], ttl, value)
+    redis.call('DEL', KEYS[2])
+    return 1
+end
+if not current or current ~= expected then return 0 end
+if op == 'remove' then
+    redis.call('DEL', KEYS[1], KEYS[2])
+    return 1
+elseif op == 'replace' then
+    redis.call('SET', KEYS[1], value, 'KEEPTTL')
+    return 1
+elseif op == 'claim' then
+    if not redis.call('SET', KEYS[2], value, 'NX', 'PX', lease) then return 0 end
+elseif op == 'renew' or op == 'release' then
+    if redis.call('GET', KEYS[2]) ~= value then return 0 end
+    if op == 'renew' then redis.call('PEXPIRE', KEYS[2], lease)
+    else redis.call('DEL', KEYS[2]) end
+end
+return redis.call('PEXPIRE', KEYS[1], ttl)
+"#;
+
+impl ProviderResourceStore for RedisProviderSessionAffinityRepository {
+    fn load_resource<'a>(
+        &'a self,
+        provider: &'a ProviderKind,
+        key: &'a ProviderSessionAffinityKey,
+    ) -> futures::future::BoxFuture<'a, Result<Option<Vec<u8>>, ProviderStoreError>> {
+        Box::pin(async move {
+            redis::cmd("GET")
+                .arg(format!("{}:resource", self.key(provider, key)?))
+                .query_async(&mut self.connection.clone())
+                .await
+                .map_err(|e| crate::provider_unavailable("load provider resource", e))
+        })
+    }
+
+    fn update_resource<'a>(
+        &'a self,
+        provider: &'a ProviderKind,
+        key: &'a ProviderSessionAffinityKey,
+        update: ResourceUpdate<'a>,
+    ) -> futures::future::BoxFuture<'a, Result<bool, ProviderStoreError>> {
+        Box::pin(async move {
+            let key = format!("{}:resource", self.key(provider, key)?);
+            let empty: &[u8] = &[];
+            let (op, expected, value, ttl, lease) = match update {
+                ResourceUpdate::Create { value, ttl } => ("create", empty, value, Some(ttl), None),
+                ResourceUpdate::Touch { expected, ttl } => {
+                    ("touch", expected, empty, Some(ttl), None)
+                }
+                ResourceUpdate::Replace { expected, value } => {
+                    ("replace", expected, value, None, None)
+                }
+                ResourceUpdate::Remove { expected } => ("remove", expected, empty, None, None),
+                ResourceUpdate::Claim {
+                    expected,
+                    token,
+                    lease,
+                    ttl,
+                } => ("claim", expected, token.as_bytes(), Some(ttl), Some(lease)),
+                ResourceUpdate::Renew {
+                    expected,
+                    token,
+                    lease,
+                    ttl,
+                } => ("renew", expected, token.as_bytes(), Some(ttl), Some(lease)),
+                ResourceUpdate::Release {
+                    expected,
+                    token,
+                    ttl,
+                } => ("release", expected, token.as_bytes(), Some(ttl), None),
+            };
+            redis::Script::new(UPDATE_RESOURCE)
+                .key(&key)
+                .key(format!("{key}:lease"))
+                .arg(op)
+                .arg(expected)
+                .arg(value)
+                .arg(
+                    ttl.map(session_affinity_ttl_millis)
+                        .transpose()?
+                        .unwrap_or_default(),
+                )
+                .arg(
+                    lease
+                        .map(session_affinity_ttl_millis)
+                        .transpose()?
+                        .unwrap_or_default(),
+                )
+                .invoke_async(&mut self.connection.clone())
+                .await
+                .map_err(|e| crate::provider_unavailable("update provider resource", e))
+        })
+    }
 }

@@ -5,6 +5,7 @@ import { ZButton, ZCheckbox, ZDialog, ZScrollbar, ZTag } from '@codex-proxy/ui'
 import { computed, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { formatProviderLabel } from '@/providers/catalog'
+import { dialogBusyProps } from '@/utils/dialog'
 import { bands, effectivePrice, priceFields } from './model'
 
 const props = defineProps<{ preview?: PricingSyncPreview, provider: string, catalog: PricingCatalog, saving: boolean }>()
@@ -82,7 +83,7 @@ function confirm() {
 </script>
 
 <template>
-  <ZDialog v-model="open" :title="t('settings.pricing.sync.title', { provider: formatProviderLabel(provider) })" :description="t('settings.pricing.unitLabel')" width="48rem" :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving">
+  <ZDialog v-model="open" :title="t('settings.pricing.sync.title', { provider: formatProviderLabel(provider) })" :description="t('settings.pricing.unitLabel')" width="48rem" v-bind="dialogBusyProps(saving)">
     <div class="grid gap-4">
       <p class="m-0 text-z text-z-text-secondary">
         {{ t('settings.pricing.sync.description') }}

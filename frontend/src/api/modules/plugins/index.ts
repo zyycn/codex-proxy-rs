@@ -22,6 +22,7 @@ export interface PluginContribution {
   stages: string[]
   inputFormats: string[]
   outputFormats: string[]
+  httpPaths?: string[]
 }
 
 export type PluginIconAsset = string | { light: string, dark: string }

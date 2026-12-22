@@ -28,6 +28,7 @@ export {
   getAccountConcurrency,
   getAccountDetail,
   getAccounts,
+  MAX_ACCOUNT_BATCH_UPDATE,
   recoverAccount,
   updateAccount,
 } from './management'
@@ -108,6 +109,7 @@ export type {
   AccountModelAccess,
   AccountModelUsage,
   AccountProtectionRule,
+  AccountProxySummary,
   AccountQuota,
   AccountQuotaBucketSettings,
   AccountQuotaCredits,
@@ -116,4 +118,5 @@ export type {
   AccountStatus,
   AccountUpstream,
   AccountUsage,
+  DaybreakTier,
 } from './types'

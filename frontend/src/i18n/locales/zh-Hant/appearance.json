@@ -2,38 +2,17 @@
   "appearance": {
     "switchToLight": "切換淺色模式",
     "switchToDark": "切換暗黑模式",
-    "themePresets": {
-      "material": "表面材質",
-      "title": "主題預設",
-      "default": {
-        "label": "預設"
-      },
-      "soft": {
-        "label": "柔光"
-      }
+    "festival": {
+      "play": "播放節日特效"
     },
     "settings": {
-      "global": "全局",
-      "components": "組件",
       "invalidTheme": "主題設置無效，請檢查編輯值",
       "themeSavedAndApplied": "主題已保存並應用",
       "description": "自定義當前瀏覽器中的管理端主題",
       "pendingChanges": "{count} 處修改待應用",
       "synced": "已同步",
-      "themeEditingLevel": "主題編輯層級",
-      "undoDraft": "撤銷草稿",
-      "restoreDefault": "恢復默認",
       "saveAndApply": "保存並應用",
-      "saved": "已保存",
-      "themeEditor": "主題編輯器",
-      "themeTokenEditingPanel": "主題 Token 編輯面板",
-      "searchToken": "搜索 Token",
-      "searchPlaceholder": "搜索 Seed、Alias 或 Component Token"
-    },
-    "color": {
-      "modified": "已修改",
-      "edit": "編輯 {label}",
-      "restoreDerivedValue": "恢復派生值"
+      "saved": "已保存"
     },
     "preview": {
       "components": {
@@ -81,9 +60,9 @@
         "automaticRotation": "自動輪換",
         "selectCurrentPage": "選擇當前頁",
         "partialSelection": "部分選擇",
-        "equilibrium": "均衡",
-        "sticky": "粘性",
-        "manual": "手動",
+        "optionSelected": "已選取",
+        "optionHover": "懸停",
+        "optionNormal": "一般",
         "feedbackSemantics": "反饋語義",
         "themeSettingsSaved": "主題設置已保存",
         "quotaOfAccountsIsCloseToUpper": "3 個賬號額度接近上限",
@@ -112,12 +91,9 @@
         "deactivateAccount": "停用賬號",
         "overlayHelp": "浮層始終使用獨立 Surface 與 Shadow Token",
         "eyebrow": "組件預覽",
-        "count": "{count} 個基礎組件",
         "buttonLabel": "按鈕 / 操作",
         "feedbackTypes": "成功 · 警告 · 錯誤 · 信息",
-        "tagComponents": "ZTag · 進度 Token",
-        "loadingComponents": "ZSkeleton · ZButton 加載態",
-        "overlayComponents": "ZPopover · ZMenuItem · 浮層表面"
+        "loadingComponents": "ZSkeleton · ZButton 加載態"
       },
       "dashboard": {
         "justUpdated": "剛剛更新",
@@ -128,100 +104,7 @@
         "requests": "08-23 {value}:00–{value2}:00 · {count} 次請求",
         "dailyLimit": "日限額"
       },
-      "homeArtboard": "首頁畫板",
-      "themeRealTimePreview": "主題實時預覽",
-      "livePreview": "實時預覽",
-      "description": "真實組件在影子環境隔離渲染，拖動畫板並縮放檢查細節",
-      "previewType": "預覽類型",
-      "canvas": {
-        "homeThemePreviewArtboard": "首頁主題預覽畫板",
-        "dragBlankSpaceToPanUseScroll": "拖動空白處平移 · 滾輪縮放",
-        "reduceArtboard": "縮小畫板",
-        "recovery": "恢復 100%",
-        "enlargeArtboard": "放大畫板",
-        "adaptToArtboard": "適應畫板"
-      },
-      "open": "預覽",
-      "edit": "編輯",
       "loadFailed": "預覽載入失敗"
-    },
-    "componentTokens": {
-      "cardsAndContainers": "卡片與容器",
-      "dataDisplay": "數據展示",
-      "navigation": "導航",
-      "layoutAndScrolling": "佈局與滾動",
-      "mainButtonText": "主按鈕文字",
-      "mainButtonBackground": "主按鈕背景",
-      "mainButtonHover": "主按鈕 Hover",
-      "mainButtonActive": "主按鈕 Active",
-      "secondaryButtonBackground": "次要按鈕背景",
-      "secondaryButtonHover": "次要按鈕 Hover",
-      "secondaryButtonActive": "次要按鈕 Active",
-      "secondaryIconButtonBackground": "次要圖標按鈕背景",
-      "secondaryIconButtonHover": "次要圖標按鈕 Hover",
-      "secondaryIconButtonActive": "次要圖標按鈕 Active",
-      "inputBoxBackground": "輸入框背景",
-      "inputBoxHover": "輸入框 Hover",
-      "inputBoxActive": "輸入框 Active",
-      "inputBoxShadow": "輸入框陰影",
-      "inputBoxHoverShadow": "輸入框 Hover 陰影",
-      "inputBoxFocusOuterCircle": "輸入框焦點外圈",
-      "cardBackground": "卡片背景",
-      "popUpBackground": "彈窗背景",
-      "floatingTitleBackground": "浮層標題背景",
-      "cardRoundedCorners": "卡片圓角",
-      "cardShadow": "卡片陰影",
-      "tableRowHeight": "表格行高",
-      "headerBackground": "表頭背景",
-      "lineBackground": "行背景",
-      "zebraPatternBackground": "斑馬紋背景",
-      "rowHover": "行 Hover",
-      "selectedRowBackground": "選中行背景",
-      "selectRowHover": "選中行 Hover",
-      "progressTrack": "進度軌道",
-      "menuSelectionBackground": "菜單選中背景",
-      "sidebarBackground": "側欄背景",
-      "sidebarShadow": "側欄陰影",
-      "scrollBarSlider": "滾動條滑塊",
-      "scrollBarHover": "滾動條 Hover",
-      "componentTokenComponentFamily": "Component Token 組件族",
-      "noMatchingComponentToken": "沒有匹配的 Component Token",
-      "kindLabel": "組件 Token"
-    },
-    "globalTokens": {
-      "size": "尺寸",
-      "style": "風格",
-      "systemMode": "跟隨系統",
-      "lightColor": "淺色",
-      "dark": "深色",
-      "successColor": "成功色",
-      "successFeedbackAndStatus": "成功反饋與狀態",
-      "warningColor": "警告色",
-      "limitAndRiskReminder": "額度與風險提醒",
-      "wrongColor": "錯誤色",
-      "dangerHelp": "失敗與破壞性操作",
-      "informationColor": "信息色",
-      "systemAndRequestInformation": "系統與請求信息",
-      "linkColor": "鏈接色",
-      "linksAndJumps": "鏈接與跳轉",
-      "basicTextColor": "基礎文本色",
-      "textAndInformationLevels": "正文與信息層級",
-      "basicBackgroundColor": "基礎背景色",
-      "pageAndContainerBase": "頁面與容器基底",
-      "themeMode": "主題模式",
-      "globalTokenClassification": "全局 Token 分類",
-      "brandColorLabel": "預置主題 品牌色 colorPrimary",
-      "brandMainColor": "品牌主色",
-      "paletteDescription": "完整色階與界面基調",
-      "semanticColorsTitle": "功能色與中性色",
-      "derivedVariablesMapAliasToken": "派生變量 Map / Alias Token",
-      "sizeToken": "尺寸 Token",
-      "basicFontSize": "基礎字號",
-      "basicSpacing": "基礎間距",
-      "sizeStep": "尺寸步長",
-      "styleToken": "風格 Token",
-      "universalFillet": "通用圓角",
-      "shadowIntensity": "陰影強度"
     }
   }
 }

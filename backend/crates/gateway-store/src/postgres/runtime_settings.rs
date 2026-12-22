@@ -85,15 +85,10 @@ impl RuntimeSettingsUpdate {
             )
             .is_err()
             || RotationStrategy::parse(&self.rotation_strategy).is_none()
-            || self.request_profile_updates.len() > 256
-            || self
-                .request_profile_updates
-                .values()
-                .flatten()
-                .any(|profile| {
-                    serde_json::to_vec(profile.expose_to_provider())
-                        .map_or(true, |encoded| encoded.len() > 64 * 1024)
-                })
+            || gateway_admin::model::settings::validate_request_profiles(
+                self.request_profile_updates.values().map(Option::as_ref),
+            )
+            .is_err()
         {
             return Err(StoreError::InvalidData {
                 source: None,
@@ -141,7 +136,8 @@ impl RuntimeSettingsRepository for PgRuntimeSettingsRepository {
             .begin()
             .await
             .map_err(|source| postgres_unavailable("begin runtime settings update", source))?;
-        let revision = update_runtime_settings_in_transaction(&mut transaction, &update).await?;
+        let (revision, _) =
+            update_runtime_settings_in_transaction(&mut transaction, &update).await?;
         transaction
             .commit()
             .await
@@ -156,7 +152,7 @@ pub(crate) async fn load_runtime_settings_from_pool(pool: &PgPool) -> StoreResul
                     refresh_concurrency, max_concurrent_per_account,
                     rotation_strategy, smart_scheduling_json, quota_reset_window_weights_json, model_mappings_json, usage_retention_days, ops_event_retention_days,
                     audit_retention_days, min_codex_desktop_version,
-                    min_codex_cli_version, updated_at, responses_max_decompressed_body_bytes, max_waiting_per_key, max_waiting_per_account, key_queue_timeout_seconds, account_queue_timeout_seconds, switch_account_on_queue_failure, max_retry_after_seconds, openai_guardian_reserved_concurrency, openai_request_settings_json, openai_websocket_pool_json, account_affinity, max_account_rotations, session_affinity_ttl_hours,
+                    min_codex_cli_version, updated_at, responses_max_decompressed_body_bytes, max_waiting_per_key, max_waiting_per_account, key_queue_timeout_seconds, account_queue_timeout_seconds, switch_account_on_queue_failure, max_same_account_retries, max_retry_after_seconds, overload_wait_action, overload_retry_delays_seconds, openai_guardian_reserved_concurrency, openai_request_settings_json, openai_websocket_pool_json, account_affinity, migrate_session_on_account_loss, max_account_rotations, session_affinity_ttl_hours,
                     prompt_rewrite_rules_json, account_error_protection_json, account_error_protection_revision,
                     account_warmup_enabled, account_warmup_cron, account_warmup_model, reset_credit_lead_minutes, reset_credit_max_weekly_remaining_percent, reset_credit_on_low_weekly_quota
              from runtime_settings where id = 1",
@@ -273,18 +269,27 @@ impl ProviderRuntimePolicyPort for PgRuntimeSettingsRepository {
         Result<gateway_core::account::OpaqueProviderData, ProviderStoreError>,
     > {
         Box::pin(async move {
+            use gateway_admin::model::settings::{MAX_REQUEST_PROFILES, validate_request_profiles};
+
+            // 已有配置始终优先，仅在首次写入时检查默认值和行锁下的剩余容量
+            let valid = validate_request_profiles(std::iter::once(Some(&initial))).is_ok();
             let document = sqlx::query_scalar::<_, sqlx::types::Json<serde_json::Map<String, serde_json::Value>>>(
                 "update runtime_settings set
                     provider_request_profiles_json = case when provider_request_profiles_json ? $1 then provider_request_profiles_json
                         else jsonb_set(provider_request_profiles_json, array[$1], $2) end,
                     settings_revision = case when provider_request_profiles_json ? $1 then settings_revision else config_revision + 1 end,
                     config_revision = config_revision + case when provider_request_profiles_json ? $1 then 0 else 1 end
-                 where id = 1 returning provider_request_profiles_json -> $1"
+                 where id = 1 and (provider_request_profiles_json ? $1 or
+                     ($3 and (select count(*) from jsonb_object_keys(provider_request_profiles_json)) < $4))
+                 returning provider_request_profiles_json -> $1"
             )
             .bind(provider.as_str())
             .bind(sqlx::types::Json(initial.expose_to_provider()))
-            .fetch_one(&self.pool).await
-            .map_err(|source| crate::provider_unavailable("initialize Provider request profile", source))?;
+            .bind(valid)
+            .bind(i64::from(MAX_REQUEST_PROFILES))
+            .fetch_optional(&self.pool).await
+            .map_err(|source| crate::provider_unavailable("initialize Provider request profile", source))?
+            .ok_or_else(|| provider_invalid("initialize Provider request profile"))?;
             Ok(gateway_core::account::OpaqueProviderData::new(document.0))
         })
     }
@@ -381,10 +386,10 @@ pub(crate) async fn load_runtime_settings_in_transaction(
                 refresh_concurrency, max_concurrent_per_account,
                 rotation_strategy, smart_scheduling_json, quota_reset_window_weights_json, model_mappings_json, usage_retention_days, ops_event_retention_days,
                 audit_retention_days, min_codex_desktop_version,
-                min_codex_cli_version, updated_at, responses_max_decompressed_body_bytes, max_waiting_per_key, max_waiting_per_account, key_queue_timeout_seconds, account_queue_timeout_seconds, switch_account_on_queue_failure, max_retry_after_seconds, openai_guardian_reserved_concurrency, openai_request_settings_json, openai_websocket_pool_json, account_affinity, max_account_rotations, session_affinity_ttl_hours,
+                min_codex_cli_version, updated_at, responses_max_decompressed_body_bytes, max_waiting_per_key, max_waiting_per_account, key_queue_timeout_seconds, account_queue_timeout_seconds, switch_account_on_queue_failure, max_same_account_retries, max_retry_after_seconds, overload_wait_action, overload_retry_delays_seconds, openai_guardian_reserved_concurrency, openai_request_settings_json, openai_websocket_pool_json, account_affinity, migrate_session_on_account_loss, max_account_rotations, session_affinity_ttl_hours,
                 prompt_rewrite_rules_json, account_error_protection_json, account_error_protection_revision,
                 account_warmup_enabled, account_warmup_cron, account_warmup_model, reset_credit_lead_minutes, reset_credit_max_weekly_remaining_percent, reset_credit_on_low_weekly_quota
-         from runtime_settings where id = 1",
+         from runtime_settings where id = 1 for update",
     )
     .fetch_optional(&mut **transaction)
     .await
@@ -400,13 +405,16 @@ pub(crate) async fn load_runtime_settings_in_transaction(
 pub(crate) async fn update_runtime_settings_in_transaction(
     transaction: &mut Transaction<'_, Postgres>,
     update: &RuntimeSettingsUpdate,
-) -> StoreResult<Revision> {
-    let previous_reset_settings: (i32, Option<i32>, bool) = sqlx::query_as(
-        "select reset_credit_lead_minutes, reset_credit_max_weekly_remaining_percent, reset_credit_on_low_weekly_quota from runtime_settings where id = 1 for update",
-    )
-    .fetch_one(&mut **transaction)
-    .await
-    .map_err(|source| postgres_unavailable("load reset-credit settings", source))?;
+) -> StoreResult<(Revision, RuntimeSettings)> {
+    let previous = load_runtime_settings_in_transaction(transaction).await?;
+    let retained = previous
+        .request_profiles
+        .keys()
+        .filter(|kind| !update.request_profile_updates.contains_key(*kind))
+        .count();
+    let replacements = update.request_profile_updates.values().flatten().count();
+    gateway_admin::model::settings::validate_request_profile_count(retained + replacements)
+        .map_err(|_| invalid_request_profile())?;
     let refresh_margin_seconds =
         i64::try_from(update.values.refresh_margin_seconds).map_err(|_| invalid_numeric())?;
     let request_profile_updates = update
@@ -470,6 +478,10 @@ pub(crate) async fn update_runtime_settings_in_transaction(
                      openai_websocket_pool_json = $37,
                      prompt_rewrite_rules_json = $38,
                      provider_settings_json = provider_settings_json || $39::jsonb,
+                     max_same_account_retries = $40,
+                     overload_wait_action = $41,
+                     overload_retry_delays_seconds = $42,
+                     migrate_session_on_account_loss = $43,
 	                 updated_at = now()
 	             where id = 1
 	             returning config_revision",
@@ -521,6 +533,10 @@ pub(crate) async fn update_runtime_settings_in_transaction(
     .bind(sqlx::types::Json(&update.values.openai_websocket_pool))
     .bind(sqlx::types::Json(&update.values.prompt_rewrite_rules))
     .bind(sqlx::types::Json(&update.values.provider_settings))
+    .bind(i64::from(update.values.max_same_account_retries))
+    .bind(update.values.overload_wait_action.as_str())
+    .bind(update.values.overload_retry_delays_seconds.iter().copied().map(i64::from).collect::<Vec<_>>())
+    .bind(update.values.migrate_session_on_account_loss)
     .fetch_optional(&mut **transaction)
     .await
     .map_err(|source| postgres_unavailable("update runtime settings in transaction", source))?
@@ -530,19 +546,18 @@ pub(crate) async fn update_runtime_settings_in_transaction(
         id: "1".to_owned(),
     })?;
     // 自动使用配置变化只唤醒本地计划重算，不触发账号全量上游查询
-    if i64::from(previous_reset_settings.0) != i64::from(update.values.reset_credit_lead_minutes)
-        || previous_reset_settings.2 != update.values.reset_credit_on_low_weekly_quota
-        || previous_reset_settings.1.map(i64::from)
-            != update
-                .values
-                .reset_credit_max_weekly_remaining_percent
-                .map(i64::from)
+    if previous.values.reset_credit_lead_minutes != update.values.reset_credit_lead_minutes
+        || previous.values.reset_credit_on_low_weekly_quota
+            != update.values.reset_credit_on_low_weekly_quota
+        || previous.values.reset_credit_max_weekly_remaining_percent
+            != update.values.reset_credit_max_weekly_remaining_percent
     {
         sqlx::query("update provider_accounts set reset_credit_next_run_at = least(reset_credit_next_run_at, now()), reset_credit_automation_json = jsonb_set(reset_credit_automation_json, '{revision}', to_jsonb((reset_credit_automation_json ->> 'revision')::bigint + 1)) where reset_credit_automation_json ->> 'enabled' = 'true' ")
             .execute(&mut **transaction).await
             .map_err(|source| postgres_unavailable("reschedule reset-credit automation", source))?;
     }
-    Revision::new(u64::try_from(next).map_err(|_| invalid_numeric())?)
+    let revision = Revision::new(u64::try_from(next).map_err(|_| invalid_numeric())?)?;
+    Ok((revision, previous))
 }
 
 pub(crate) async fn bump_config_revision_in_transaction(
@@ -595,7 +610,7 @@ struct RuntimeSettingsRow {
     refresh_concurrency: i64,
     max_concurrent_per_account: i64,
     smart_scheduling_json: sqlx::types::Json<gateway_core::account::SmartSchedulingConfig>,
-    quota_reset_window_weights_json: sqlx::types::Json<gateway_core::account::ResetWindowWeights>,
+    quota_reset_window_weights_json: sqlx::types::Json<gateway_core::account::QuotaResetConfig>,
     rotation_strategy: String,
     codex_privacy_policy_json:
         sqlx::types::Json<gateway_core::settings::privacy::CodexPrivacyPolicy>,
@@ -613,12 +628,16 @@ struct RuntimeSettingsRow {
     key_queue_timeout_seconds: i64,
     account_queue_timeout_seconds: i64,
     switch_account_on_queue_failure: bool,
+    max_same_account_retries: i64,
     max_retry_after_seconds: i64,
+    overload_wait_action: String,
+    overload_retry_delays_seconds: Vec<i64>,
     openai_guardian_reserved_concurrency: i64,
     openai_websocket_pool_json:
         sqlx::types::Json<gateway_core::settings::OpenAiWebSocketPoolSettings>,
     openai_request_settings_json: sqlx::types::Json<gateway_core::settings::OpenAiRequestSettings>,
     account_affinity: String,
+    migrate_session_on_account_loss: bool,
     max_account_rotations: i64,
     session_affinity_ttl_hours: i64,
     responses_max_decompressed_body_bytes: i64,
@@ -684,7 +703,21 @@ fn runtime_settings_from_row(row: RuntimeSettingsRow) -> StoreResult<RuntimeSett
             key_queue_timeout_seconds: to_u32(row.key_queue_timeout_seconds)?,
             account_queue_timeout_seconds: to_u32(row.account_queue_timeout_seconds)?,
             switch_account_on_queue_failure: row.switch_account_on_queue_failure,
+            max_same_account_retries: to_u32(row.max_same_account_retries)?,
             max_retry_after_seconds: to_u32(row.max_retry_after_seconds)?,
+            overload_wait_action: gateway_core::settings::OverloadWaitAction::parse(
+                &row.overload_wait_action,
+            )
+            .ok_or_else(|| StoreError::InvalidData {
+                entity: "runtime settings",
+                message: "invalid overload wait action".to_owned(),
+                source: None,
+            })?,
+            overload_retry_delays_seconds: row
+                .overload_retry_delays_seconds
+                .into_iter()
+                .map(to_u32)
+                .collect::<StoreResult<_>>()?,
             openai_guardian_reserved_concurrency: to_u32(row.openai_guardian_reserved_concurrency)?,
             account_affinity: gateway_core::account::AccountAffinity::parse(&row.account_affinity)
                 .ok_or_else(|| StoreError::InvalidData {
@@ -693,6 +726,7 @@ fn runtime_settings_from_row(row: RuntimeSettingsRow) -> StoreResult<RuntimeSett
                     source: None,
                 })?,
             max_account_rotations: to_u32(row.max_account_rotations)?,
+            migrate_session_on_account_loss: row.migrate_session_on_account_loss,
             session_affinity_ttl_hours: to_u32(row.session_affinity_ttl_hours)?,
             responses_max_decompressed_body_bytes: to_u64(
                 row.responses_max_decompressed_body_bytes,
@@ -734,7 +768,7 @@ fn invalid_request_profile() -> StoreError {
     StoreError::InvalidData {
         source: None,
         entity: "runtime settings",
-        message: "Provider request profile key is invalid".to_owned(),
+        message: "Provider request profiles are invalid".to_owned(),
     }
 }
 

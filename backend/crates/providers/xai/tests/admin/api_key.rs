@@ -76,17 +76,17 @@ async fn fixture() -> (
     gateway_admin::ports::provider::ProviderBundle,
 ) {
     let store = MemoryProviderAccountStore::shared();
-    let bundle = provider_xai::initialize(provider_ports_with(
-        store.clone(),
-        Arc::new(TestOAuthPending::default()),
-    ))
+    let bundle = provider_xai::initialize(
+        provider_ports_with(store.clone(), Arc::new(TestOAuthPending::default())),
+        Default::default(),
+    )
     .await
     .unwrap();
     (store, bundle)
 }
 
 #[tokio::test]
-async fn api_key_import_configuration_rotation_export_and_capabilities() {
+async fn api_key_import_configuration_rotation_and_export() {
     let (store, bundle) = fixture().await;
     let unnamed = bundle.admin.prepare_import(PrepareCredentialImport { default_outbound_proxy: None,
         document: document(json!({"authentication_kind":"api_key", "base_url":"https://api.x.ai/v1", "api_key":KEY}))
@@ -95,13 +95,6 @@ async fn api_key_import_configuration_rotation_export_and_capabilities() {
     let prepared = import(&bundle, "https://api.x.ai/v1/").await;
     assert!(!format!("{prepared:?}").contains(KEY));
     let account = seed(&store, prepared).await;
-    let capabilities = bundle.admin.account_capabilities(account.id(), "api_key");
-    assert!(capabilities.credential_export);
-    assert!(
-        !capabilities.credential_refresh
-            && !capabilities.reauthorize
-            && !capabilities.quota_refresh
-    );
     assert!(bundle.admin.is_direct_account("api_key"));
     let configuration = bundle
         .admin
@@ -197,13 +190,14 @@ async fn api_key_import_configuration_rotation_export_and_capabilities() {
             .expose_to_provider()
             .clone(),
     );
+    assert_eq!(canonical["accounts"][0]["credentials"]["apiKey"], KEY);
     for (field, wrong) in [
-        ("version", json!(2)),
-        ("provider", json!("antigravity")),
-        ("type", json!("other-bundle")),
+        ("/credentials/schemaVersion", json!(99)),
+        ("/authenticationKind", json!("oauth")),
+        ("/connection/baseUrl", json!("ftp://invalid.example")),
     ] {
         let mut invalid = canonical.clone();
-        invalid[field] = wrong;
+        *invalid["accounts"][0].pointer_mut(field).unwrap() = wrong;
         assert_eq!(
             bundle
                 .admin
@@ -237,15 +231,18 @@ async fn api_key_import_configuration_rotation_export_and_capabilities() {
 #[tokio::test]
 async fn api_key_rejects_secret_urls_invalid_headers_and_unknown_fields() {
     let (_, bundle) = fixture().await;
-    for value in [
-        json!({"base_url":"https://user:password@relay.example/v1", "api_key":KEY}),
-        json!({"base_url":"https://relay.example/v1?api_key=private", "api_key":KEY}),
-        json!({"base_url":"ftp://relay.example/v1", "api_key":KEY}),
-        json!({"base_url":"https://relay.example/v1", "api_key":"bad\r\nheader"}),
-        json!({"base_url":"https://relay.example/v1", "api_key":KEY, "refresh_token":"wrong-auth"}),
+    for (field, invalid) in [
+        ("base_url", "https://user:password@relay.example/v1"),
+        ("base_url", "https://relay.example/v1?api_key=private"),
+        ("base_url", "ftp://relay.example/v1"),
+        ("api_key", "bad\r\nheader"),
+        ("refresh_token", "wrong-auth"),
+        ("unknown_field", "unexpected"),
     ] {
-        let mut value = value;
-        value["authentication_kind"] = json!("api_key");
+        let mut value = json!({
+            "authentication_kind":"api_key", "base_url":"https://relay.example/v1", "api_key":KEY
+        });
+        value[field] = json!(invalid);
         let error = bundle
             .admin
             .prepare_import(PrepareCredentialImport {
@@ -254,7 +251,7 @@ async fn api_key_rejects_secret_urls_invalid_headers_and_unknown_fields() {
             })
             .await
             .unwrap_err();
-        assert_eq!(error.kind(), ProviderAdminErrorKind::Invalid);
+        assert_eq!(error.kind(), ProviderAdminErrorKind::Invalid, "{field}");
         assert!(!format!("{error:?}").contains(KEY));
     }
 }

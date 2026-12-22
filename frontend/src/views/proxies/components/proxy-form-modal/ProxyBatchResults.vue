@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import type { ProxyBatchItem } from '../../utils/batch'
+import type { ProxyBatchItem, ProxyBatchStatus } from '../../utils/batch'
 
 import { ZScrollbar } from '@codex-proxy/ui'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { proxyBatchStates, summarizeProxyBatch, summarizeProxyTests } from '../../utils/batch'
+import { summarizeProxyBatch, summarizeProxyTests } from '../../utils/batch'
 import ProxyRegion from '../ProxyRegion.vue'
 
 const props = defineProps<{ items: ProxyBatchItem[], tests?: ProxyBatchItem[] }>()
@@ -12,6 +12,45 @@ const props = defineProps<{ items: ProxyBatchItem[], tests?: ProxyBatchItem[] }>
 const { t } = useI18n({ useScope: 'global' })
 
 const testItems = computed(() => props.tests ?? [])
+
+const proxyBatchStates = computed<Record<ProxyBatchStatus, { label: string, tone: string }>>(() => ({
+  pending: {
+    label: t('proxies.batchTest.toBeExecuted'),
+    tone: 'text-z-text-secondary',
+  },
+  running: {
+    label: t('common.status.running'),
+    tone: 'text-z-info-text',
+  },
+  succeeded: {
+    label: t('common.status.success'),
+    tone: 'text-z-success-text',
+  },
+  failed: {
+    label: t('common.status.failed'),
+    tone: 'text-z-error-text',
+  },
+  error: {
+    label: t('proxies.batchTest.requestFailed'),
+    tone: 'text-z-error-text',
+  },
+  conflict: {
+    label: t('proxies.batchTest.configurationConflict'),
+    tone: 'text-z-warning-text',
+  },
+  busy: {
+    label: t('proxies.batchTest.testingIsBusy'),
+    tone: 'text-z-warning-text',
+  },
+  unknown: {
+    label: t('proxies.batchTest.resultToBeConfirmed'),
+    tone: 'text-z-warning-text',
+  },
+  skipped: {
+    label: t('proxies.batchTest.notExecuted'),
+    tone: 'text-z-text-secondary',
+  },
+}))
 
 function resultMessage(item: ProxyBatchItem, test?: ProxyBatchItem) {
   if (test && test.status !== 'succeeded')
@@ -71,7 +110,7 @@ const skipped = computed(() => additions.value.skipped + connections.value.skipp
       <span v-if="attention">{{ t('proxies.batchTest.needsAttention', { attention }) }}</span>
       <span v-if="skipped">{{ t('proxies.batchTest.skipped', { skipped }) }}</span>
     </div>
-    <ZScrollbar max-height="min(26rem, 50dvh)" always-visible role="region" :aria-label="t('proxies.batchTest.scrollListOfProxyResults')">
+    <ZScrollbar max-height="min(26rem, 50dvh)" always role="region" :aria-label="t('proxies.batchTest.scrollListOfProxyResults')">
       <ol class="m-0 list-none space-y-1 p-0">
         <li v-for="row in rows" :key="row.item.key" class="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 rounded-z-sm px-3 py-2.5 odd:bg-z-fill-quaternary">
           <span class="min-w-0 truncate font-mono text-z-xs text-z-text">{{ row.item.endpoint || t('proxies.batchTest.lineNumber', { key: row.item.key }) }}</span>

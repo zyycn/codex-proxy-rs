@@ -2,7 +2,7 @@
 
 迁移在构建时嵌入网关。启动时 SQLx 先核对 PostgreSQL 中的 `_sqlx_migrations`，再按编号执行待应用的 SQL。已应用的编号在程序中缺失，或同一编号的 SQL 校验和不同，都会阻止网关监听请求
 
-[状态所有权](../../docs/architecture.md#8-状态所有权) · [离线恢复](../../deploy/README.md#人工恢复数据库)
+[冻结规则](#冻结规则) · [排查迁移冲突](#排查迁移冲突) · [本地测试库](#本地测试库) · [状态所有权](../../docs/architecture.md#8-状态所有权) · [离线恢复](../../deploy/README.md#人工恢复数据库)
 
 ## 命名约定
 
@@ -26,7 +26,9 @@ sha256sum 000N_xxx.sql >> .frozen-sha256
 sha256sum --check --strict .frozen-sha256
 ```
 
-排查启动时的迁移冲突，可在目标库只读查询已应用的编号与 SQLx 的 SHA-384，将冲突编号与构建该版本的 SQL 比对：
+## 排查迁移冲突
+
+先确认正在启动的程序版本、目标数据库和迁移来源，再在目标库只读查询已应用的迁移记录
 
 ```sql
 SELECT version, description, success, encode(checksum, 'hex') AS sha384
@@ -34,7 +36,10 @@ FROM _sqlx_migrations
 ORDER BY version;
 ```
 
-先确认程序版本、数据库和迁移来源。已运行其他源码基线的数据库可从分歧前的备份恢复，或在独立目标库迁移业务数据。保留原库及其校验记录，直接改写校验和会掩盖 schema 差异
+- **编号缺失**时，检查构建该版本的迁移目录是否包含数据库已记录的编号
+- **校验和不一致**时，将查询结果与该编号 SQL 文件的 SHA-384 比对。`.frozen-sha256` 中的 SHA-256 仅用于校验仓库文件
+
+若数据库使用了另一套迁移基线，可从分歧前的备份[离线恢复](../../deploy/README.md#人工恢复数据库)，或在独立目标库迁移业务数据。保留原库及其校验记录，直接改写校验和会掩盖 schema 差异
 
 ## 本地测试库
 
@@ -44,7 +49,7 @@ ORDER BY version;
 - Redis 测试用户需要读写测试键、执行脚本及创建、删除 ACL 用户的权限
 - 备份恢复测试需要在测试进程的 `PATH` 中提供与 PostgreSQL 服务端版本匹配的 `pg_dump` 和 `psql`
 
-在运行测试的终端设置连接信息，两条 URL 都须包含符合 [Store 密码要求](../../deploy/README.md#手动安装)的密码。测试凭据可使用 `openssl rand -hex 24` 生成的十六进制值，避免 URL 转义
+在运行测试的终端设置连接信息，两条 URL 都须包含符合 [Store 密码要求](../../deploy/README.md#设置密码)的密码。测试凭据可使用 `openssl rand -hex 24` 生成的十六进制值，避免 URL 转义
 
 ```bash
 export CPR_TEST_DATABASE_URL='postgres://<user>:<password>@127.0.0.1:5432/<db>'
@@ -56,7 +61,12 @@ unset CPR_DATABASE_URL CPR_REDIS_URL CPR_DATABASE_PASSWORD CPR_REDIS_PASSWORD
 
 插件 Runtime 默认复用这组服务。若设置了 `CPR_PLUGIN_TEST_DATABASE_URL`，还须设置对应的 `CPR_PLUGIN_TEST_REDIS_URL`，密码要求相同
 
-在同一终端运行[后端验证命令](../../docs/architecture.md#验证命令)。本地缺少所需 URL 的 Store 用例、未配置任何数据库的插件 Runtime 用例会提前返回，测试结果可能仍显示通过。确认已设置所需 URL 后再认定集成验证通过。插件测试缺少选定数据库对应的 Redis URL、已配置的服务连接失败或 CI 缺少测试服务时，用例会失败
+### 确认测试覆盖
+
+在同一终端运行[后端验证命令](../../docs/architecture.md#验证命令)，根据连接配置判断测试是否实际访问了服务
+
+- 本地 Store 用例缺少所需 URL，或插件 Runtime 用例未配置任何数据库时，会提前返回。即使结果显示通过，也不能计入集成验证
+- 插件测试缺少选定数据库对应的 Redis URL、已配置的服务连接失败或 CI 缺少测试服务时，用例会失败
 
 Store 的 PostgreSQL 临时 schema 夹具执行完整迁移集，并为这些测试连接设置异步提交，验证现行读写、事务可见性与回滚。
 验证数据库崩溃后的持久性须使用独立数据库与生产连接配置，不复用这类夹具

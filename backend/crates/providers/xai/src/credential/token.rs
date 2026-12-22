@@ -94,9 +94,17 @@ impl fmt::Debug for RefreshTokenGrant {
     }
 }
 
+/// 导入时分别跟随刷新令牌与访问令牌保留的时间信息
+#[derive(Clone, Copy, Default)]
+pub(super) struct RefreshSchedule {
+    pub(super) refresh_token_expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub(super) next_refresh_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 /// 已通过强制验证边界的初始 token set
 #[derive(Clone)]
 pub struct VerifiedTokenSet {
+    pub(super) schedule: RefreshSchedule,
     access_token: SecretValue,
     refresh_token: Option<SecretValue>,
     id_token: Option<SecretValue>,
@@ -112,6 +120,7 @@ impl VerifiedTokenSet {
         scope: String,
     ) -> Self {
         Self {
+            schedule: RefreshSchedule::default(),
             access_token: tokens.access_token,
             refresh_token: tokens.refresh_token,
             id_token: tokens.id_token,

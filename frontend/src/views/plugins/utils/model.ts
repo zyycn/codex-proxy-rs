@@ -36,6 +36,17 @@ export interface JsonSchema {
   additionalProperties?: boolean | JsonSchema
 }
 
+export function pluginHttpPathScope(metadata: PluginArtifactMetadata | undefined, stage: string) {
+  if (stage !== 'http')
+    return
+  const paths = metadata?.contributes.middleware?.httpPaths
+  if (paths?.length) {
+    return t('plugins.fields.httpPaths', {
+      paths: paths.join(', '),
+    })
+  }
+}
+
 export function pluginRequestBindingEntries(metadata: PluginArtifactMetadata) {
   return Object.entries(metadata.contributes).flatMap(([capability, contribution]) =>
     contribution.stages.flatMap((stage) => {
@@ -49,6 +60,7 @@ export function pluginRequestBindingEntries(metadata: PluginArtifactMetadata) {
           ]
       return events.map(({ event, label }) => ({
         ...description,
+        scopeLabel: pluginHttpPathScope(metadata, stage) ?? description.globalLabel,
         capability,
         contribution: contribution.id,
         stage,

@@ -7,10 +7,9 @@ use std::{collections::BTreeMap, fmt};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
 use gateway_admin::model::client_keys::{
-    BatchUpdateClientKeys, ClientKeyBudgetPeriod, ClientKeyCursor,
-    ClientKeyCursorValue as DomainCursorValue, ClientKeyListQuery, ClientKeyMutation,
-    ClientKeyPage, ClientKeyPageSize, ClientKeyRecord, ClientKeySecret,
-    ClientKeySort as DomainSort, ClientKeySortField as DomainSortField, CreateClientKey,
+    BatchUpdateClientKeys, ClientKeyBudgetPeriod, ClientKeyCursor, ClientKeyCursorValue,
+    ClientKeyListQuery, ClientKeyMutation, ClientKeyOptionsQuery, ClientKeyPage, ClientKeyPageSize,
+    ClientKeyRecord, ClientKeySecret, ClientKeySort, ClientKeySortField, CreateClientKey,
     CreatedClientKey, DeleteClientKey, ResetClientKeyBudget, SetClientKeyEnabled, SortDirection,
     UpdateClientKey,
 };
@@ -20,7 +19,7 @@ use gateway_core::{
     policy::{ClientApiKeyId, PlaintextClientApiKey, RateLimits},
     routing::{AccountGroupId, ProviderKind},
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::value::StrDeserializer};
 
 use axum::{
     Router,
@@ -67,86 +66,76 @@ pub struct ListClientKeysQuery {
 impl ListClientKeysQuery {
     /// 校验 wire 边界并直接构造管理用例查询
     pub fn into_command(self) -> Result<ClientKeyListQuery, WireValidationError> {
-        if self
-            .cursor
-            .as_deref()
-            .is_some_and(|cursor| cursor.is_empty() || cursor.len() > MAX_CURSOR_BYTES)
-        {
-            return Err(WireValidationError::new("cursor"));
-        }
-        if self.limit == Some(0) {
-            return Err(WireValidationError::new("limit"));
-        }
+        let (cursor, page_size) = client_key_pagination(self.cursor.as_deref(), self.limit)?;
         let search = self.search.map(|search| search.trim().to_owned());
         if search.as_deref().is_some_and(|search| {
             search.len() > MAX_SEARCH_BYTES || search.chars().any(char::is_control)
         }) {
             return Err(WireValidationError::new("search"));
         }
-        let sort = ClientKeySort::parse(
+        let sort = parse_client_key_sort(
             self.sort_by.as_deref().unwrap_or("createdAt"),
             self.sort_direction.as_deref().unwrap_or("desc"),
         )?;
-        let cursor = self
-            .cursor
-            .as_deref()
-            .map(decode_client_key_cursor)
-            .transpose()?
-            .map(domain_cursor)
-            .transpose()?;
-        let page_size = ClientKeyPageSize::new(self.limit.unwrap_or(DEFAULT_PAGE_SIZE))
-            .map_err(|_| WireValidationError::new("limit"))?;
         Ok(ClientKeyListQuery {
             cursor,
             page_size,
             search: search.filter(|search| !search.is_empty()),
-            sort: domain_sort(sort),
+            sort,
         })
     }
 }
 
-/// Client Key 数据库排序字段
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ClientKeySortField {
-    Name,
-    Enabled,
-    CreatedAt,
-    LastUsedAt,
-}
-
-/// Client Key 数据库排序方向
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ClientKeySortDirection {
-    Asc,
-    Desc,
-}
-
-/// 已校验且会写入自描述游标的排序组合
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ClientKeySort {
-    pub field: ClientKeySortField,
-    pub direction: ClientKeySortDirection,
+struct ListClientKeyOptionsQuery {
+    group_id: Option<String>,
+    cursor: Option<String>,
+    limit: Option<u16>,
 }
 
-impl ClientKeySort {
-    fn parse(field: &str, direction: &str) -> Result<Self, WireValidationError> {
-        let field = match field {
-            "name" => ClientKeySortField::Name,
-            "enabled" => ClientKeySortField::Enabled,
-            "createdAt" => ClientKeySortField::CreatedAt,
-            "lastUsedAt" => ClientKeySortField::LastUsedAt,
-            _ => return Err(WireValidationError::new("sortBy")),
-        };
-        let direction = match direction {
-            "asc" => ClientKeySortDirection::Asc,
-            "desc" => ClientKeySortDirection::Desc,
-            _ => return Err(WireValidationError::new("sortDirection")),
-        };
-        Ok(Self { field, direction })
+impl ListClientKeyOptionsQuery {
+    fn into_command(self) -> Result<ClientKeyOptionsQuery, WireValidationError> {
+        let (cursor, page_size) = client_key_pagination(self.cursor.as_deref(), self.limit)?;
+        let group_id = self
+            .group_id
+            .map(AccountGroupId::new)
+            .transpose()
+            .map_err(|_| WireValidationError::new("groupId"))?;
+        Ok(ClientKeyOptionsQuery {
+            group_id,
+            cursor,
+            page_size,
+        })
     }
+}
+
+fn client_key_pagination(
+    cursor: Option<&str>,
+    limit: Option<u16>,
+) -> Result<(Option<ClientKeyCursor>, ClientKeyPageSize), WireValidationError> {
+    let cursor = cursor
+        .map(decode_client_key_cursor)
+        .transpose()?
+        .map(domain_cursor)
+        .transpose()?;
+    let page_size = ClientKeyPageSize::new(limit.unwrap_or(DEFAULT_PAGE_SIZE))
+        .map_err(|_| WireValidationError::new("limit"))?;
+    Ok((cursor, page_size))
+}
+
+// 列表参数和自描述游标使用同一组字段名与方向，领域类型不依赖 HTTP 的序列化约定
+fn parse_client_key_sort(
+    field: &str,
+    direction: &str,
+) -> Result<ClientKeySort, WireValidationError> {
+    type Param<'a> = StrDeserializer<'a, serde::de::value::Error>;
+    Ok(ClientKeySort {
+        field: SortFieldWire::deserialize(Param::new(field))
+            .map_err(|_| WireValidationError::new("sortBy"))?,
+        direction: SortDirectionWire::deserialize(Param::new(direction))
+            .map_err(|_| WireValidationError::new("sortDirection"))?,
+    })
 }
 
 /// 创建 Client Key 请求
@@ -481,12 +470,7 @@ impl TryFrom<(ClientKeyPage, crate::time::TimePresenter)> for ClientKeyListData 
     fn try_from(
         (page, time): (ClientKeyPage, crate::time::TimePresenter),
     ) -> Result<Self, Self::Error> {
-        let next_cursor = page
-            .next_cursor
-            .map(wire_cursor)
-            .as_ref()
-            .map(encode_client_key_cursor)
-            .transpose()?;
+        let next_cursor = encode_next_cursor(page.next_cursor)?;
         Ok(Self::new(
             page.items
                 .into_iter()
@@ -496,6 +480,31 @@ impl TryFrom<(ClientKeyPage, crate::time::TimePresenter)> for ClientKeyListData 
             page.total,
         ))
     }
+}
+
+fn encode_next_cursor(
+    cursor: Option<ClientKeyCursor>,
+) -> Result<Option<String>, WireValidationError> {
+    cursor
+        .map(wire_cursor)
+        .as_ref()
+        .map(encode_client_key_cursor)
+        .transpose()
+}
+
+#[derive(Serialize)]
+struct ClientKeyOptionView {
+    id: String,
+    name: String,
+    prefix: String,
+    enabled: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClientKeyOptionsData {
+    items: Vec<ClientKeyOptionView>,
+    next_cursor: Option<String>,
 }
 
 /// Client Key 创建响应；完整值只允许出现在本次序列化结果中
@@ -595,19 +604,50 @@ impl From<ClientKeyMutation> for MutatedClientKeyData {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "ClientKeySortField", rename_all = "camelCase")]
+enum SortFieldWire {
+    Name,
+    Enabled,
+    CreatedAt,
+    LastUsedAt,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "SortDirection", rename_all = "lowercase")]
+enum SortDirectionWire {
+    Asc,
+    Desc,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "ClientKeySort", deny_unknown_fields)]
+struct CursorSortWire {
+    #[serde(with = "SortFieldWire")]
+    field: ClientKeySortField,
+    #[serde(with = "SortDirectionWire")]
+    direction: SortDirection,
+}
+
 /// 解码后的 Client Key 游标字段
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClientKeyCursorData {
+    #[serde(with = "CursorSortWire")]
     pub sort: ClientKeySort,
+    #[serde(with = "CursorValueWire")]
     pub value: ClientKeyCursorValue,
     pub id: String,
 }
 
-/// 游标中与排序字段严格对应的最后一行值
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "value", rename_all = "camelCase")]
-pub enum ClientKeyCursorValue {
+#[derive(Serialize, Deserialize)]
+#[serde(
+    remote = "ClientKeyCursorValue",
+    tag = "kind",
+    content = "value",
+    rename_all = "camelCase"
+)]
+enum CursorValueWire {
     Name(String),
     Enabled(bool),
     CreatedAt(DateTime<Utc>),
@@ -639,83 +679,24 @@ pub fn decode_client_key_cursor(encoded: &str) -> Result<ClientKeyCursorData, Wi
 
 fn validate_client_key_cursor(cursor: &ClientKeyCursorData) -> Result<(), WireValidationError> {
     validate_required_text(&cursor.id, "cursor")?;
-    let matching = matches!(
-        (cursor.sort.field, &cursor.value),
-        (ClientKeySortField::Name, ClientKeyCursorValue::Name(value)) if !value.trim().is_empty()
-    ) || matches!(
-        (cursor.sort.field, &cursor.value),
-        (
-            ClientKeySortField::Enabled,
-            ClientKeyCursorValue::Enabled(_)
-        ) | (
-            ClientKeySortField::CreatedAt,
-            ClientKeyCursorValue::CreatedAt(_)
-        ) | (
-            ClientKeySortField::LastUsedAt,
-            ClientKeyCursorValue::LastUsedAt(_)
-        )
-    );
-    if matching {
-        Ok(())
-    } else {
-        Err(WireValidationError::new("cursor"))
-    }
-}
-
-const fn domain_sort(sort: ClientKeySort) -> DomainSort {
-    DomainSort {
-        field: match sort.field {
-            ClientKeySortField::Name => DomainSortField::Name,
-            ClientKeySortField::Enabled => DomainSortField::Enabled,
-            ClientKeySortField::CreatedAt => DomainSortField::CreatedAt,
-            ClientKeySortField::LastUsedAt => DomainSortField::LastUsedAt,
-        },
-        direction: match sort.direction {
-            ClientKeySortDirection::Asc => SortDirection::Asc,
-            ClientKeySortDirection::Desc => SortDirection::Desc,
-        },
-    }
-}
-
-const fn wire_sort(sort: DomainSort) -> ClientKeySort {
-    ClientKeySort {
-        field: match sort.field {
-            DomainSortField::Name => ClientKeySortField::Name,
-            DomainSortField::Enabled => ClientKeySortField::Enabled,
-            DomainSortField::CreatedAt => ClientKeySortField::CreatedAt,
-            DomainSortField::LastUsedAt => ClientKeySortField::LastUsedAt,
-        },
-        direction: match sort.direction {
-            SortDirection::Asc => ClientKeySortDirection::Asc,
-            SortDirection::Desc => ClientKeySortDirection::Desc,
-        },
-    }
+    cursor
+        .value
+        .validate_for(cursor.sort.field)
+        .map_err(|_| WireValidationError::new("cursor"))
 }
 
 fn domain_cursor(cursor: ClientKeyCursorData) -> Result<ClientKeyCursor, WireValidationError> {
-    let value = match cursor.value {
-        ClientKeyCursorValue::Name(value) => DomainCursorValue::Name(value),
-        ClientKeyCursorValue::Enabled(value) => DomainCursorValue::Enabled(value),
-        ClientKeyCursorValue::CreatedAt(value) => DomainCursorValue::CreatedAt(value),
-        ClientKeyCursorValue::LastUsedAt(value) => DomainCursorValue::LastUsedAt(value),
-    };
     Ok(ClientKeyCursor {
-        sort: domain_sort(cursor.sort),
-        value,
+        sort: cursor.sort,
+        value: cursor.value,
         id: client_key_id(cursor.id, "cursor")?,
     })
 }
 
 fn wire_cursor(cursor: ClientKeyCursor) -> ClientKeyCursorData {
-    let value = match cursor.value {
-        DomainCursorValue::Name(value) => ClientKeyCursorValue::Name(value),
-        DomainCursorValue::Enabled(value) => ClientKeyCursorValue::Enabled(value),
-        DomainCursorValue::CreatedAt(value) => ClientKeyCursorValue::CreatedAt(value),
-        DomainCursorValue::LastUsedAt(value) => ClientKeyCursorValue::LastUsedAt(value),
-    };
     ClientKeyCursorData {
-        sort: wire_sort(cursor.sort),
-        value,
+        sort: cursor.sort,
+        value: cursor.value,
         id: cursor.id.to_string(),
     }
 }
@@ -741,7 +722,6 @@ fn normalize_request_profile_overrides(
     profiles
         .into_iter()
         .map(|(provider, profile)| {
-            validate_request_profile_size(&profile)?;
             Ok((
                 ProviderKind::new(provider)
                     .map_err(|_| WireValidationError::new("providerRequestProfileOverrides"))?,
@@ -760,9 +740,6 @@ fn normalize_request_profile_override_updates(
     profiles
         .into_iter()
         .map(|(provider, profile)| {
-            if let Some(profile) = profile.as_ref() {
-                validate_request_profile_size(profile)?;
-            }
             Ok((
                 ProviderKind::new(provider)
                     .map_err(|_| WireValidationError::new("providerRequestProfileOverrides"))?,
@@ -770,15 +747,6 @@ fn normalize_request_profile_override_updates(
             ))
         })
         .collect()
-}
-
-fn validate_request_profile_size(
-    profile: &serde_json::Map<String, serde_json::Value>,
-) -> Result<(), WireValidationError> {
-    if serde_json::to_vec(profile).map_or(true, |encoded| encoded.len() > 64 * 1024) {
-        return Err(WireValidationError::new("providerRequestProfileOverrides"));
-    }
-    Ok(())
 }
 
 fn validate_required_text(value: &str, field: &'static str) -> Result<(), WireValidationError> {
@@ -817,6 +785,10 @@ where
         .merge(super::client_key_usage::router::<S>())
         .route("/api/admin/client-keys", get(list_client_keys::<S>))
         .route(
+            "/api/admin/client-keys/options",
+            get(list_client_key_options::<S>),
+        )
+        .route(
             "/api/admin/client-keys/batch-update",
             post(batch_update_client_keys::<S>),
         )
@@ -845,6 +817,36 @@ where
             "/api/admin/client-keys/delete",
             post(delete_client_key::<S>),
         )
+}
+
+async fn list_client_key_options<S>(
+    _auth: AdminAuth,
+    State(state): State<S>,
+    AdminQuery(query): AdminQuery<ListClientKeyOptionsQuery>,
+) -> Result<impl IntoResponse, AdminError>
+where
+    S: SessionState + Send + Sync,
+{
+    let page = state
+        .admin_services()
+        .client_keys()
+        .list_options(query.into_command().map_err(map_wire_error)?)
+        .await
+        .map_err(map_service_error)?;
+    let data = ClientKeyOptionsData {
+        items: page
+            .items
+            .into_iter()
+            .map(|item| ClientKeyOptionView {
+                id: item.id.to_string(),
+                name: item.name,
+                prefix: item.prefix,
+                enabled: item.enabled,
+            })
+            .collect(),
+        next_cursor: encode_next_cursor(page.next_cursor).map_err(|_| AdminError::internal())?,
+    };
+    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(data)))
 }
 
 async fn list_client_keys<S>(
@@ -1123,6 +1125,7 @@ fn map_wire_error(error: WireValidationError) -> AdminError {
         "name" => "API Key 名称不能为空",
         "label" => "API Key 标签不能为空",
         "customKey" => "自定义 API Key 仅支持英文字母、数字和英文符号",
+        "groupId" => "账号分组 ID 无效",
         "groupIds" => "账号分组无效、重复或数量超限",
         "maxConcurrency" => "并发请求上限超出支持范围",
         "requestsPerMinute" => "每分钟请求上限超出支持范围",

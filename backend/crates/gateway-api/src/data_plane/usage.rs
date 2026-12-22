@@ -5,7 +5,7 @@ use std::time::SystemTime;
 use axum::{
     Json, Router,
     extract::{Query, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, StatusCode},
     middleware,
     response::{IntoResponse, Response},
     routing::get,
@@ -28,7 +28,7 @@ use super::{
 pub(super) fn router() -> Router<ApiState> {
     Router::new()
         .route(super::router::USAGE_PATH, get(usage))
-        .layer(middleware::map_response(no_store))
+        .layer(middleware::map_response(crate::no_store))
 }
 
 #[derive(Deserialize)]
@@ -102,11 +102,4 @@ fn window(total: Decimal, used: Decimal, resets_at: Option<SystemTime>) -> Value
         "remaining": limited.then(|| total.saturating_sub(used).canonical()),
         "resetsAt": resets_at.map(DateTime::<Utc>::from),
     })
-}
-
-async fn no_store(mut response: Response) -> Response {
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
 }

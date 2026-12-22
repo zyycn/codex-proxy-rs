@@ -14,6 +14,7 @@ import ProviderRequestProfilesEditor from '@/components/request-profile/index.vu
 import { isValidInstallationSeed } from '@/providers/openai/request-profile/installationSeed'
 import InstallationSeedField from '@/providers/openai/request-profile/InstallationSeedField.vue'
 
+import { dialogBusyProps } from '@/utils/dialog'
 import { useApiKeyFormRules } from '../composables/useApiKeyFormRules'
 import ApiKeyLimitFields from './ApiKeyLimitFields.vue'
 import ApiKeyPeerSharingField from './ApiKeyPeerSharingField.vue'
@@ -85,8 +86,8 @@ function updatePeerSharing(key: keyof ApiKeyPeerSharing, value: boolean) {
     :title="title"
     :description="t('keys.editor.description')"
     type="info"
-    width="48rem"
-    :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving"
+    width="56rem"
+    v-bind="dialogBusyProps(saving)"
     @open="initializeForm"
     @closed="emit('closed')"
   >
@@ -95,7 +96,7 @@ function updatePeerSharing(key: keyof ApiKeyPeerSharing, value: boolean) {
     </template>
 
     <ZForm ref="formElement" :model="form" :rules="rules" scroll-to-error focus-on-error novalidate class="grid gap-6" @submit="requestSave">
-      <div class="grid grid-cols-2 gap-6">
+      <div class="@container grid grid-cols-2 gap-6">
         <ZFormItem prop="name" :label="t('common.fields.name')" :show-message="false">
           <ZInput
             :model-value="form.name" :aria-label="t('common.fields.name')"
@@ -113,27 +114,22 @@ function updatePeerSharing(key: keyof ApiKeyPeerSharing, value: boolean) {
           />
         </ZFormItem>
         <ApiKeyValidityFields
-          class="col-span-full min-w-0"
+          class="min-w-0 @max-[50rem]:col-span-full"
           :model-value="form.validity" :disabled="saving"
           @update:model-value="updateForm('validity', $event)"
         />
+        <ZFormItem v-if="!editing" class="@max-[50rem]:col-span-full" prop="customKey" :label="t('keys.editor.customKey')">
+          <ZInput
+            :model-value="form.customKey" type="password"
+            autocomplete="new-password"
+            :spellcheck="false"
+            :aria-label="t('keys.editor.customKey')"
+            :placeholder="t('keys.editor.keyPlaceholder')"
+            :disabled="saving"
+            @update:model-value="updateForm('customKey', $event)"
+          />
+        </ZFormItem>
       </div>
-
-      <ZFormItem
-        v-if="!editing"
-        prop="customKey"
-        :label="t('keys.editor.customKey')"
-      >
-        <ZInput
-          :model-value="form.customKey" type="password"
-          autocomplete="new-password"
-          :spellcheck="false"
-          :aria-label="t('keys.editor.customKey')"
-          :placeholder="t('keys.editor.keyPlaceholder')"
-          :disabled="saving"
-          @update:model-value="updateForm('customKey', $event)"
-        />
-      </ZFormItem>
 
       <ZFormItem prop="groupIds" :label="t('groups.group')" :required="form.peerSharing.enabled">
         <AccountGroupCheckboxGrid

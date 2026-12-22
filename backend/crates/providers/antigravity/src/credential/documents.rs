@@ -6,6 +6,7 @@ use super::{
     oauth::{error, valid_token},
 };
 use chrono::{DateTime, Utc};
+use gateway_admin::model::credential_file::{CREDENTIAL_SCHEMA_VERSION, FileAccount};
 use gateway_admin::{
     model::provider_credentials::{
         PrepareCredentialImport, PrepareCredentialRotation, PreparedCredentialImport,
@@ -15,48 +16,65 @@ use gateway_admin::{
     ports::provider::{ProviderAdminError, ProviderAdminErrorKind as Kind},
 };
 use gateway_core::account::{OpaqueProviderData, ProviderAccountId};
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde::Deserialize;
+use serde_json::{Value, json};
 use std::collections::HashSet;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AccountFile {
-    provider: String,
-    version: u32,
-    accounts: Vec<Entry>,
+    accounts: Vec<FileAccount<Credentials, Connection>>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Connection {
+    base_url: String,
+}
+
+#[derive(Deserialize)]
 #[serde(untagged)]
+enum Credentials {
+    ApiKey(KeyCredentials),
+    OAuth(OAuthCredentials),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct KeyCredentials {
+    schema_version: u32,
+    api_key: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OAuthCredentials {
+    schema_version: u32,
+    refresh_token: String,
+    // 历史观测只校验形态，刷新后重新取得身份、权限和有效期
+    #[serde(rename = "registration")]
+    _registration: Option<String>,
+    #[serde(rename = "subject")]
+    _subject: Option<String>,
+    #[serde(rename = "accessToken")]
+    _access_token: Option<String>,
+    #[serde(rename = "accessTokenExpiresAt")]
+    _expires: Option<DateTime<Utc>>,
+    #[serde(rename = "nextRefreshAt")]
+    _next: Option<DateTime<Utc>>,
+    #[serde(rename = "scopes")]
+    _scopes: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Rotation {
+    refresh_token: String,
+}
+
 enum Entry {
     ApiKey(ApiKeyDocument),
-    OAuth(AccountEntry),
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AccountEntry {
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    label: String,
-    refresh_token: String,
-    // 以下为导出时的已有观测，导入仍以 Google 刷新及身份查询的结果为准
-    #[serde(skip_serializing_if = "Option::is_none")]
-    access_token: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    access_token_expires_at: Option<DateTime<Utc>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    email: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    user_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    scopes: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    plan_type: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    created_at: Option<DateTime<Utc>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    updated_at: Option<DateTime<Utc>>,
+    OAuth(String, String),
 }
 
 impl CredentialService {
@@ -74,64 +92,77 @@ impl CredentialService {
         }
         let file: AccountFile =
             serde_json::from_value(document).map_err(|_| error(Kind::Invalid))?;
-        if file.provider != self.kind.as_str() || file.version != 1 || file.accounts.is_empty() {
+        if file.accounts.is_empty() || file.accounts.len() > 200 {
             return Err(error(Kind::Invalid));
         }
         let mut tokens = HashSet::new();
+        let mut entries = Vec::with_capacity(file.accounts.len());
         // 全部本地格式检查先于任何可能轮换 RT 的上游请求
-        for entry in &file.accounts {
-            let entry = match entry {
-                Entry::ApiKey(entry) => {
+        for item in file.accounts {
+            let proxy = item
+                .outbound_proxy_url
+                .as_deref()
+                .map(gateway_core::account::OutboundProxy::parse)
+                .transpose()
+                .map_err(|_| error(Kind::Invalid))?
+                .or_else(|| input.default_outbound_proxy.clone());
+            let entry = match (
+                item.authentication_kind.as_str(),
+                item.credentials,
+                item.connection,
+            ) {
+                (API_KEY, Credentials::ApiKey(key), Some(connection))
+                    if key.schema_version == CREDENTIAL_SCHEMA_VERSION =>
+                {
+                    let entry = ApiKeyDocument {
+                        authentication_kind: item.authentication_kind,
+                        name: item.label,
+                        base_url: connection.base_url,
+                        api_key: key.api_key,
+                    };
                     entry.validate()?;
-                    continue;
+                    Entry::ApiKey(entry)
                 }
-                Entry::OAuth(entry) => entry,
+                ("oauth", Credentials::OAuth(data), None)
+                    if data.schema_version == CREDENTIAL_SCHEMA_VERSION
+                        && !item.label.chars().any(char::is_control)
+                        && valid_token(&data.refresh_token)
+                        && tokens.insert(data.refresh_token.clone()) =>
+                {
+                    Entry::OAuth(item.label, data.refresh_token)
+                }
+                _ => return Err(error(Kind::Invalid)),
             };
-            if entry.label.chars().any(char::is_control)
-                || !valid_token(&entry.refresh_token)
-                || !tokens.insert(entry.refresh_token.as_str())
-            {
-                return Err(error(Kind::Invalid));
-            }
+            entries.push((entry, proxy, item.model_access));
         }
-        let mut credentials = Vec::with_capacity(file.accounts.len());
+        let mut credentials = Vec::with_capacity(entries.len());
         let mut subjects = HashSet::new();
-        let profile = if file
-            .accounts
-            .iter()
-            .any(|entry| matches!(entry, Entry::OAuth(_)))
-        {
-            Some(self.request_profile().await?)
-        } else {
+        let profile = if tokens.is_empty() {
             None
+        } else {
+            Some(self.request_profile().await?)
         };
-        for entry in file.accounts {
-            let entry = match entry {
-                Entry::ApiKey(entry) => {
-                    credentials
-                        .push(self.prepare_api_key(entry, input.default_outbound_proxy.clone())?);
-                    continue;
+        for (entry, proxy, policy) in entries {
+            let mut prepared = match entry {
+                Entry::ApiKey(key) => self.prepare_api_key(key, proxy)?,
+                Entry::OAuth(label, token) => {
+                    let grant = self
+                        .oauth
+                        .verify_import(
+                            &token,
+                            proxy.as_ref(),
+                            profile.as_ref().ok_or_else(|| error(Kind::Internal))?,
+                        )
+                        .await?;
+                    if !subjects.insert(grant.material.subject.clone()) {
+                        return Err(error(Kind::Conflict)
+                            .with_public_message("导入文件包含重复的 Google 账号"));
+                    }
+                    self.prepare_create(label, grant, proxy)?
                 }
-                Entry::OAuth(entry) => entry,
             };
-            let grant = self
-                .oauth
-                .verify_import(
-                    &entry.refresh_token,
-                    input.default_outbound_proxy.as_ref(),
-                    profile.as_ref().ok_or_else(|| error(Kind::Internal))?,
-                )
-                .await?;
-            if !subjects.insert(grant.material.subject.clone()) {
-                return Err(
-                    error(Kind::Conflict).with_public_message("导入文件包含重复的 Google 账号")
-                );
-            }
-            credentials.push(self.prepare_create(
-                entry.label,
-                grant,
-                input.default_outbound_proxy.clone(),
-            )?);
+            prepared.model_access = policy;
+            credentials.push(prepared);
         }
         Ok(PreparedCredentialImport {
             provider_kind: self.kind.clone(),
@@ -157,7 +188,7 @@ impl CredentialService {
         if current.account.authentication_kind() == API_KEY {
             return self.rotate_api_key(&current, input.provider_material);
         }
-        let entry: AccountEntry = serde_json::from_value(Value::Object(
+        let entry: Rotation = serde_json::from_value(Value::Object(
             input.provider_material.into_provider_data().into_inner(),
         ))
         .map_err(|_| error(Kind::Invalid))?;
@@ -185,52 +216,59 @@ impl CredentialService {
             if input.account.provider_kind != self.kind {
                 return Err(error(Kind::Invalid));
             }
-            if input.account.authentication_kind == API_KEY {
-                let material = ApiKeyMaterial::from_document(input.provider_material)?;
-                account_ids.push(
-                    ProviderAccountId::new(input.account.id.clone())
-                        .map_err(|_| error(Kind::Invalid))?,
-                );
-                accounts.push(Entry::ApiKey(material.export(input.account)));
-                continue;
-            }
-            if input.account.authentication_kind != "oauth" {
-                return Err(error(Kind::Invalid));
-            }
-            let material: Material = serde_json::from_value(Value::Object(
-                input.provider_material.into_provider_data().into_inner(),
-            ))
-            .map_err(|_| error(Kind::Invalid))?;
-            if material.registration != self.oauth.registration()
-                || input.account.upstream_user_id.as_deref() != Some(material.subject.as_str())
-                || !valid_token(&material.refresh_token)
-            {
-                return Err(error(Kind::Invalid));
-            }
-            account_ids
-                .push(ProviderAccountId::new(input.account.id).map_err(|_| error(Kind::Invalid))?);
-            accounts.push(Entry::OAuth(AccountEntry {
-                label: input.account.name,
-                refresh_token: material.refresh_token,
-                access_token: Some(material.access_token),
-                access_token_expires_at: input.account.access_token_expires_at,
-                email: input.account.email,
-                user_id: Some(material.subject),
-                scopes: Some(material.scopes),
-                plan_type: input.account.plan_type,
-                created_at: Some(input.account.created_at),
-                updated_at: Some(input.account.updated_at),
-            }));
+            let account = input.account;
+            let (credentials, connection) = match account.authentication_kind.as_str() {
+                API_KEY => {
+                    let material = ApiKeyMaterial::from_document(input.provider_material)?;
+                    (
+                        json!({"schemaVersion":CREDENTIAL_SCHEMA_VERSION,"apiKey":material.api_key}),
+                        Some(json!({"baseUrl":material.base_url})),
+                    )
+                }
+                "oauth" => {
+                    let material: Material = serde_json::from_value(Value::Object(
+                        input.provider_material.into_provider_data().into_inner(),
+                    ))
+                    .map_err(|_| error(Kind::Invalid))?;
+                    if material.registration != self.oauth.registration()
+                        || account.upstream_user_id.as_deref() != Some(material.subject.as_str())
+                        || !valid_token(&material.refresh_token)
+                    {
+                        return Err(error(Kind::Invalid));
+                    }
+                    (
+                        json!({
+                            "schemaVersion": material.schema_version,
+                            "registration": material.registration,
+                            "subject": material.subject,
+                            "scopes": material.scopes,
+                            "accessToken": material.access_token,
+                            "refreshToken": material.refresh_token,
+                            "accessTokenExpiresAt": account.access_token_expires_at,
+                            "nextRefreshAt": account.next_refresh_at,
+                        }),
+                        None,
+                    )
+                }
+                _ => return Err(error(Kind::Invalid)),
+            };
+            account_ids.push(ProviderAccountId::new(account.id).map_err(|_| error(Kind::Invalid))?);
+            accounts.push(FileAccount {
+                authentication_kind: account.authentication_kind,
+                label: account.name,
+                email: account.email,
+                user_id: account.upstream_user_id,
+                account_id: account.upstream_account_id,
+                plan_type: account.plan_type,
+                credentials,
+                connection,
+                model_access: Some(account.model_access),
+                outbound_proxy_url: account
+                    .outbound_proxy
+                    .map(|proxy| proxy.expose_url().to_owned()),
+            });
         }
-        let Value::Object(document) = serde_json::to_value(AccountFile {
-            provider: self.kind.as_str().to_owned(),
-            version: 1,
-            accounts,
-        })
-        .map_err(|_| error(Kind::Internal))?
-        else {
-            return Err(error(Kind::Internal));
-        };
+        let document = serde_json::Map::from_iter([("accounts".into(), json!(accounts))]);
         Ok(ProviderExport {
             provider_kind: self.kind.clone(),
             account_ids,

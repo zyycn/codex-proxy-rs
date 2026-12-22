@@ -10,10 +10,10 @@ use gateway_admin::{
     model::{
         AdminErrorKind, MutationActor, MutationContext, PageSize, Revision,
         client_keys::{
-            ClientKeyCursor, ClientKeyCursorValue, ClientKeyListQuery, ClientKeyPage,
-            ClientKeyPageSize, ClientKeyRecord, ClientKeySecret, ClientKeySort, ClientKeySortField,
-            CreateClientKey, DeleteClientKey, NewClientKey, SetClientKeyEnabled, SortDirection,
-            UpdateClientKey,
+            ClientKeyCursor, ClientKeyCursorValue, ClientKeyListQuery, ClientKeyOptionsPage,
+            ClientKeyOptionsQuery, ClientKeyPage, ClientKeyPageSize, ClientKeyRecord,
+            ClientKeySecret, ClientKeySort, ClientKeySortField, CreateClientKey, DeleteClientKey,
+            NewClientKey, SetClientKeyEnabled, SortDirection, UpdateClientKey,
         },
         plugin_client_keys::{
             PluginClientKey, PluginClientKeyCursor, PluginClientKeyListQuery, PluginClientKeyPage,
@@ -25,6 +25,7 @@ use gateway_admin::{
 
 #[derive(Default)]
 struct TestClientKeyStore {
+    profiles: Mutex<gateway_admin::model::client_keys::ProviderRequestProfileOverrides>,
     plaintexts: Mutex<Vec<String>>,
     list_queries: Mutex<Vec<ClientKeyListQuery>>,
     list_response: Mutex<Option<ClientKeyPage>>,
@@ -49,10 +50,11 @@ impl ClientKeyStore for TestClientKeyStore {
     async fn batch_update_client_keys(
         &self,
         _: gateway_admin::model::client_keys::BatchUpdateClientKeys,
-        _: gateway_admin::ports::store::BatchClientKeyProfileMerger,
+        merge_profiles: gateway_admin::ports::store::BatchClientKeyProfileMerger,
         _: &MutationContext,
     ) -> AdminStoreResult<Revision> {
-        Err(unused())
+        merge_profiles(&mut self.profiles.lock().unwrap())?;
+        Ok(Revision::new(2).unwrap())
     }
 
     async fn client_key_budget_window(
@@ -113,6 +115,13 @@ impl ClientKeyStore for TestClientKeyStore {
         &self,
         _: &ClientApiKeyId,
     ) -> AdminStoreResult<Option<ClientKeyRecord>> {
+        Err(unused())
+    }
+
+    async fn list_client_key_options(
+        &self,
+        _: ClientKeyOptionsQuery,
+    ) -> AdminStoreResult<ClientKeyOptionsPage> {
         Err(unused())
     }
 
@@ -203,7 +212,7 @@ impl ClientKeyStore for TestClientKeyStore {
 }
 
 #[tokio::test]
-async fn batch_keys_require_a_change_and_unique_targets() {
+async fn batch_keys_reject_empty_changes_duplicate_targets_and_unsupported_seeds() {
     use gateway_admin::model::client_keys::BatchUpdateClientKeys;
     let services = super::AdminHarness::new()
         .client_keys(Arc::new(TestClientKeyStore::default()))
@@ -213,6 +222,11 @@ async fn batch_keys_require_a_change_and_unique_targets() {
     for patch in [
         BatchUpdateClientKeys {
             ids: vec![id.clone()],
+            ..Default::default()
+        },
+        BatchUpdateClientKeys {
+            ids: vec![id.clone()],
+            installation_seed: Some(uuid::Uuid::new_v4()),
             ..Default::default()
         },
         BatchUpdateClientKeys {
@@ -228,6 +242,64 @@ async fn batch_keys_require_a_change_and_unique_targets() {
             .unwrap_err();
         assert_eq!(error.kind(), AdminErrorKind::Invalid);
     }
+}
+
+fn seed_provider(kind: &str) -> Arc<dyn ProviderAdmin> {
+    Arc::new(super::UnavailableProvider {
+        installation_seed: true,
+        ..super::UnavailableProvider::new(kind)
+    })
+}
+
+#[test]
+fn installation_seed_cannot_have_two_registered_owners() {
+    let error = ProviderAdminRegistry::new([seed_provider("first"), seed_provider("second")])
+        .err()
+        .expect("ambiguous installation seed");
+    assert_eq!(error.kind(), super::ProviderAdminErrorKind::Conflict);
+}
+
+#[tokio::test]
+async fn batch_seed_only_updates_the_registered_owner_even_with_openai_present() {
+    use gateway_admin::model::client_keys::BatchUpdateClientKeys;
+    use gateway_core::{account::OpaqueProviderData, routing::ProviderKind};
+
+    let store = Arc::new(TestClientKeyStore::default());
+    let services = super::AdminHarness::new()
+        .client_keys(store.clone())
+        .provider(seed_provider("fixture"))
+        .build()
+        .await;
+    let owner = ProviderKind::new("fixture").unwrap();
+    let other = ProviderKind::new("openai").unwrap();
+    let existing = OpaqueProviderData::new(
+        [("keep".into(), serde_json::json!(true))]
+            .into_iter()
+            .collect(),
+    );
+    *store.profiles.lock().unwrap() = [
+        (owner.clone(), existing.clone()),
+        (other.clone(), existing.clone()),
+    ]
+    .into();
+    let seed = uuid::Uuid::new_v4();
+    services
+        .client_keys()
+        .batch_update(
+            &mutation_context(),
+            BatchUpdateClientKeys {
+                ids: vec![ClientApiKeyId::new("key_a").unwrap()],
+                installation_seed: Some(seed),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let profiles = store.profiles.lock().unwrap();
+    assert_eq!(profiles[&other], existing);
+    let fields = profiles[&owner].expose_to_provider();
+    assert_eq!(fields["keep"], true);
+    assert_eq!(fields["fixtureSeed"], seed.to_string());
 }
 
 #[tokio::test]

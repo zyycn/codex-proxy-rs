@@ -56,7 +56,7 @@ const presentation = computed(() =>
 </script>
 
 <template>
-  <ZPopover :disabled="!presentation.hasDetail" trigger="hover-click" placement="top-start">
+  <ZPopover :disabled="!presentation.hasDetail" :trigger="['hover', 'click']" placement="right" :offset="12">
     <template #reference="{ open }">
       <component
         :is="presentation.hasDetail ? 'button' : 'span'"
@@ -95,7 +95,7 @@ const presentation = computed(() =>
         </span>
 
         <div class="min-w-0 flex-1">
-          <p class="m-0 text-z-xs leading-none font-heavy tracking-[0.08em] text-z-text-tertiary">
+          <p class="text-z-xs leading-none font-heavy tracking-[0.08em] text-z-text-tertiary">
             {{ t('accounts.status.accountStatus') }}
           </p>
           <h3 class="mt-1.5 mb-0 text-z-lg leading-5 font-heavy text-z-text text-balance">
@@ -112,7 +112,7 @@ const presentation = computed(() =>
       </header>
 
       <div class="grid gap-3 px-4 py-3 text-z-sm leading-5">
-        <p v-if="presentation.description" class="m-0 text-pretty font-emphasis text-z-text-secondary">
+        <p v-if="presentation.description" class="text-pretty font-emphasis text-z-text-secondary">
           {{ presentation.description }}
         </p>
 
@@ -136,7 +136,7 @@ const presentation = computed(() =>
 
         <div v-if="presentation.modelRateLimits.length" class="grid gap-1.5">
           <span class="text-z-xs font-emphasis text-z-text-tertiary">{{ t('accounts.status.limitedModels') }}</span>
-          <ZScrollbar max-height="192px">
+          <ZScrollbar max-height="216px">
             <dl class="m-0 grid gap-2">
               <div v-for="limit in presentation.modelRateLimits" :key="limit.model" class="rounded-z bg-z-fill-quaternary px-3 py-2">
                 <dt class="font-mono font-emphasis wrap-anywhere text-z-text">
@@ -144,18 +144,18 @@ const presentation = computed(() =>
                 </dt>
                 <dd class="m-0 mt-1 flex flex-wrap justify-between gap-x-3 gap-y-1 text-z-xs tabular-nums text-z-text-secondary">
                   <span>{{ limit.remaining }}</span>
-                  <span>{{ limit.untilDisplay }}</span>
+                  <span v-if="limit.untilDisplay">{{ limit.untilDisplay }}</span>
                 </dd>
               </div>
             </dl>
           </ZScrollbar>
         </div>
 
-        <div class="rounded-z bg-z-fill-quaternary px-3 py-2.5">
-          <p class="m-0 text-z-xs leading-none font-heavy text-z-text-tertiary">
+        <div class="space-y-2 rounded-z bg-z-fill-quaternary px-3 py-2.5">
+          <p class="text-z-xs leading-none font-heavy text-z-text-tertiary">
             {{ t('accounts.status.recommendedAction') }}
           </p>
-          <p class="mt-1.5 mb-0 text-pretty font-emphasis text-z-text">
+          <p class="text-pretty font-emphasis text-z-text">
             {{ presentation.recoveryHint }}
           </p>
         </div>

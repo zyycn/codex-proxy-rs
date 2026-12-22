@@ -56,7 +56,7 @@ fn quota_facts_accept_additive_result_and_window_fields() {
 }
 
 #[test]
-fn account_facts_still_require_known_fields_and_valid_types() {
+fn account_facts_require_name_and_valid_field_types() {
     let mut missing_name = account_page();
     missing_name["accounts"][0]
         .as_object_mut()
@@ -79,8 +79,8 @@ fn account_facts_still_require_known_fields_and_valid_types() {
 }
 
 #[test]
-fn facts_queries_still_reject_unknown_fields() {
-    assert!(serde_json::from_value::<AccountFactsQuery>(json!({"limit":1,"limti":2})).is_err());
+fn facts_queries_reject_unknown_fields() {
+    assert!(serde_json::from_value::<AccountFactsQuery>(json!({"limit":1,"extra":true})).is_err());
     assert!(
         serde_json::from_value::<ClientKeyFactsQuery>(
             json!({"client_key_id":"key_1","instance_id":"forged"})
@@ -88,7 +88,7 @@ fn facts_queries_still_reject_unknown_fields() {
         .is_err()
     );
     assert!(
-        serde_json::from_value::<QuotaFactsQuery>(json!({"account_id":"acct_1","refresh":true}))
+        serde_json::from_value::<QuotaFactsQuery>(json!({"account_id":"acct_1","extra":true}))
             .is_err()
     );
 }

@@ -272,7 +272,49 @@ pub(super) fn string<'a>(
     Ok(value)
 }
 
+/// 识别工具返回的序列化图文块，只将自包含图片提升为媒体，其他结果仍是文本
+pub(super) fn serialized_tool_images(content: &Value) -> Option<Value> {
+    let text = content.as_str()?.trim_start();
+    if !text.starts_with('[') {
+        return None;
+    }
+    let parts: Vec<Value> = serde_json::from_str(text).ok()?;
+    let mut has_image = false;
+    for part in &parts {
+        let fields = part.as_object()?;
+        let (url, detail) = match part["type"].as_str()? {
+            "text" | "input_text" if fields.len() == 2 && part["text"].is_string() => continue,
+            "input_image"
+                if fields
+                    .keys()
+                    .all(|k| matches!(k.as_str(), "type" | "image_url" | "detail")) =>
+            {
+                (part["image_url"].as_str()?, part.get("detail"))
+            }
+            "image_url" if fields.len() == 2 => {
+                let image = part["image_url"].as_object()?;
+                if !image.keys().all(|k| matches!(k.as_str(), "url" | "detail")) {
+                    return None;
+                }
+                (image.get("url")?.as_str()?, image.get("detail"))
+            }
+            _ => return None,
+        };
+        let (mime, data) = url.strip_prefix("data:image/")?.split_once(";base64,")?;
+        if mime.is_empty()
+            || data.trim().is_empty()
+            || detail
+                .is_some_and(|v| !matches!(v.as_str(), Some("auto" | "low" | "high" | "original")))
+        {
+            return None;
+        }
+        has_image = true;
+    }
+    has_image.then_some(Value::Array(parts))
+}
+
 pub(crate) fn request_facts(body: &Map<String, Value>) -> RequestFacts {
+    let search = body.get("web_search_options");
     RequestFacts {
         max_output_tokens: ["max_completion_tokens", "max_tokens", "max_output_tokens"]
             .into_iter()
@@ -281,20 +323,21 @@ pub(crate) fn request_facts(body: &Map<String, Value>) -> RequestFacts {
             .get("tools")
             .and_then(Value::as_array)
             .is_some_and(|v| !v.is_empty())
-            || body.get("web_search_options").is_some_and(|v| !v.is_null()),
+            || search.is_some_and(|v| !v.is_null()),
+        requires_web_search: search.is_some_and(Value::is_object),
         // 只读取协议内容块，不将工具参数、扩展字段或 schema 示例解释为请求能力
         vision: body
             .get("messages")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .filter_map(|message| message.get("content").and_then(Value::as_array))
-            .flatten()
-            .any(|part| {
-                matches!(
-                    part.get("type").and_then(Value::as_str),
-                    Some("image_url" | "input_image")
-                )
+            .any(|message| {
+                let content = &message["content"];
+                content.as_array().is_some_and(|parts| {
+                    parts.iter().any(|part| {
+                        matches!(part["type"].as_str(), Some("image_url" | "input_image"))
+                    })
+                }) || (message["role"] == "tool" && serialized_tool_images(content).is_some())
             }),
         image_generation: body
             .get("tools")

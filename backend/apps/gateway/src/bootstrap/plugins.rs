@@ -11,10 +11,7 @@ use gateway_admin::{
     },
 };
 use gateway_core::runtime::{RuntimeSnapshotHandle, SnapshotControl};
-use gateway_host::ConfigError;
-use gateway_plugin_runtime::PluginRuntime;
-
-use super::BootstrapError;
+use gateway_plugin_runtime::{PluginRuntime, PluginRuntimeConfig};
 
 // 必须在调用方仍持有 Core 和回调资源时异步关闭，不能先退出该作用域再清理
 macro_rules! or_shutdown {
@@ -88,27 +85,17 @@ pub(super) fn service_middleware(
 
 pub(super) fn prepare_plugins(
     store: &gateway_store::StoreBundle,
-    plugin_cache: std::path::PathBuf,
-    version: &str,
+    config: PluginRuntimeConfig,
     http: Arc<gateway_host::outbound::HttpClient>,
-) -> Result<Arc<gateway_plugin_runtime::PluginRuntime>, BootstrapError> {
-    Ok(Arc::new(
-        gateway_plugin_runtime::PluginRuntime::new(
+) -> Arc<PluginRuntime> {
+    Arc::new(
+        PluginRuntime::new(
             store.admin_ports().plugins(),
             store.admin_ports().plugin_state(),
-            gateway_plugin_runtime::PluginRuntimeConfig {
-                cache_directory: plugin_cache,
-                host_version: version
-                    .trim_start_matches('v')
-                    .parse()
-                    .map_err(|_| ConfigError::InvalidField("host.version"))?,
-                package_limits: gateway_plugin_runtime::PackageLimits::default(),
-                rpc_limits: gateway_plugin_runtime::RpcLimits::default(),
-                restart_circuit: Default::default(),
-            },
+            config,
             http,
             Arc::new(gateway_host::process::ProcessSupervisor::default()),
         )
         .with_oauth_pending(store.provider_ports().oauth_pending()),
-    ))
+    )
 }

@@ -2,38 +2,17 @@
   "appearance": {
     "switchToLight": "Switch to light mode",
     "switchToDark": "Switch to dark mode",
-    "themePresets": {
-      "material": "Surface material",
-      "title": "Theme preset",
-      "default": {
-        "label": "Default"
-      },
-      "soft": {
-        "label": "Soft glow"
-      }
+    "festival": {
+      "play": "Play festive effect"
     },
     "settings": {
-      "global": "Global",
-      "components": "Components",
       "invalidTheme": "Invalid theme settings, check the edited values",
       "themeSavedAndApplied": "Theme saved and applied",
       "description": "Customize the admin theme in this browser",
       "pendingChanges": "Pending changes: {count}",
       "synced": "Synced",
-      "themeEditingLevel": "Theme editing level",
-      "undoDraft": "Discard",
-      "restoreDefault": "Defaults",
       "saveAndApply": "Save",
-      "saved": "Saved",
-      "themeEditor": "Theme editor",
-      "themeTokenEditingPanel": "Theme token editor",
-      "searchToken": "Search tokens",
-      "searchPlaceholder": "Search seed, alias, or component tokens"
-    },
-    "color": {
-      "modified": "Modified",
-      "edit": "Edit {label}",
-      "restoreDerivedValue": "Restore derived value"
+      "saved": "Saved"
     },
     "preview": {
       "components": {
@@ -81,9 +60,9 @@
         "automaticRotation": "Automatic rotation",
         "selectCurrentPage": "Select current page",
         "partialSelection": "Partial selection",
-        "equilibrium": "Equilibrium",
-        "sticky": "Sticky",
-        "manual": "Manual",
+        "optionSelected": "Selected",
+        "optionHover": "Hover",
+        "optionNormal": "Default",
         "feedbackSemantics": "Feedback semantics",
         "themeSettingsSaved": "Theme settings saved",
         "quotaOfAccountsIsCloseToUpper": "The quota of 3 accounts is close to the upper limit",
@@ -112,12 +91,9 @@
         "deactivateAccount": "Deactivate account",
         "overlayHelp": "Overlays use their own surface and shadow tokens",
         "eyebrow": "Component preview",
-        "count": "{count} base component | {count} base components",
         "buttonLabel": "Button / action",
         "feedbackTypes": "Success · Warning · Error · Info",
-        "tagComponents": "ZTag · Progress tokens",
-        "loadingComponents": "ZSkeleton · ZButton loading",
-        "overlayComponents": "ZPopover · ZMenuItem · Elevated surface"
+        "loadingComponents": "ZSkeleton · ZButton loading"
       },
       "dashboard": {
         "justUpdated": "Just updated",
@@ -128,100 +104,7 @@
         "requests": "08-23 {value}:00–{value2}:00 · Requests: {count}",
         "dailyLimit": "Daily limit"
       },
-      "homeArtboard": "Home artboard",
-      "themeRealTimePreview": "Theme real-time preview",
-      "livePreview": "Live preview",
-      "description": "Preview real components in isolation, pan and zoom to inspect details",
-      "previewType": "Preview type",
-      "canvas": {
-        "homeThemePreviewArtboard": "Home theme preview artboard",
-        "dragBlankSpaceToPanUseScroll": "Drag the blank space to pan · Use the scroll wheel to zoom",
-        "reduceArtboard": "Reduce the artboard",
-        "recovery": "Recovery 100%",
-        "enlargeArtboard": "Enlarge artboard",
-        "adaptToArtboard": "Adapt to artboard"
-      },
-      "open": "Preview",
-      "edit": "Edit",
       "loadFailed": "Preview could not be loaded"
-    },
-    "componentTokens": {
-      "cardsAndContainers": "Cards and Containers",
-      "dataDisplay": "Data display",
-      "navigation": "Navigation",
-      "layoutAndScrolling": "Layout and scrolling",
-      "mainButtonText": "Main button text",
-      "mainButtonBackground": "Main button background",
-      "mainButtonHover": "Main button Hover",
-      "mainButtonActive": "Main button Active",
-      "secondaryButtonBackground": "Secondary button background",
-      "secondaryButtonHover": "Secondary button Hover",
-      "secondaryButtonActive": "Secondary button Active",
-      "secondaryIconButtonBackground": "Secondary icon button background",
-      "secondaryIconButtonHover": "Secondary icon button hover",
-      "secondaryIconButtonActive": "Secondary icon button active",
-      "inputBoxBackground": "Input box background",
-      "inputBoxHover": "Input box Hover",
-      "inputBoxActive": "Input box Active",
-      "inputBoxShadow": "Input box shadow",
-      "inputBoxHoverShadow": "Input box Hover shadow",
-      "inputBoxFocusOuterCircle": "Input box focus outer circle",
-      "cardBackground": "Card background",
-      "popUpBackground": "Pop-up background",
-      "floatingTitleBackground": "Floating title background",
-      "cardRoundedCorners": "Card rounded corners",
-      "cardShadow": "Card shadow",
-      "tableRowHeight": "Table row height",
-      "headerBackground": "Header background",
-      "lineBackground": "Line background",
-      "zebraPatternBackground": "Zebra pattern background",
-      "rowHover": "Row hover",
-      "selectedRowBackground": "Selected row background",
-      "selectRowHover": "Select row Hover",
-      "progressTrack": "Progress track",
-      "menuSelectionBackground": "Menu selection background",
-      "sidebarBackground": "Sidebar background",
-      "sidebarShadow": "Sidebar shadow",
-      "scrollBarSlider": "Scroll bar slider",
-      "scrollBarHover": "Scroll bar Hover",
-      "componentTokenComponentFamily": "Component token family",
-      "noMatchingComponentToken": "No matching component tokens",
-      "kindLabel": "Component tokens"
-    },
-    "globalTokens": {
-      "size": "Size",
-      "style": "Style",
-      "systemMode": "System",
-      "lightColor": "Light color",
-      "dark": "Dark",
-      "successColor": "Success color",
-      "successFeedbackAndStatus": "Success feedback and status",
-      "warningColor": "Warning color",
-      "limitAndRiskReminder": "Limit and risk reminder",
-      "wrongColor": "Wrong color",
-      "dangerHelp": "Failures and destructive actions",
-      "informationColor": "Information color",
-      "systemAndRequestInformation": "System and request information",
-      "linkColor": "Link color",
-      "linksAndJumps": "Links and jumps",
-      "basicTextColor": "Basic text color",
-      "textAndInformationLevels": "Text and information levels",
-      "basicBackgroundColor": "Basic background color",
-      "pageAndContainerBase": "Page and container base",
-      "themeMode": "Theme mode",
-      "globalTokenClassification": "Global token categories",
-      "brandColorLabel": "Preset theme · Brand color · colorPrimary",
-      "brandMainColor": "Brand main color",
-      "paletteDescription": "Color scales and overall appearance",
-      "semanticColorsTitle": "Semantic and neutral colors",
-      "derivedVariablesMapAliasToken": "Derived variables: map and alias tokens",
-      "sizeToken": "Size tokens",
-      "basicFontSize": "Basic font size",
-      "basicSpacing": "Basic spacing",
-      "sizeStep": "Size step",
-      "styleToken": "Style tokens",
-      "universalFillet": "Universal fillet",
-      "shadowIntensity": "Shadow intensity"
     }
   }
 }

@@ -7,7 +7,6 @@ use std::sync::{Arc, Mutex};
 use axum::{extract::ws::Utf8Bytes, http::StatusCode};
 use bytes::Bytes;
 use futures::future::BoxFuture;
-use gateway_core::engine::CommitRequirement;
 use gateway_core::engine::execution::{ExecutionSession, StartedExecution};
 use gateway_core::engine::middleware::{
     MiddlewareBody, MiddlewareError, MiddlewareFrame, MiddlewareFraming, MiddlewareHeader,
@@ -20,7 +19,7 @@ use gateway_core::operation::ProviderSessionState;
 use gateway_protocol::openai::OPENAI_PROTOCOL;
 
 use crate::data_plane::error::{gateway_error_contract, gateway_error_from_engine};
-use crate::data_plane::middleware::{PendingExecution, pending_execution_response};
+use crate::data_plane::middleware::{PendingExecution, StreamDelivery, pending_execution_response};
 use crate::data_plane::responses::validation::{
     ResponseValidationFacts, ResponsesDeliveryValidator, response_error_code,
     websocket_control_error_code,
@@ -308,12 +307,12 @@ pub(super) async fn forward_response(
             first_frame_written = true;
             if let Some(id) = created_id {
                 interrupt.observe_created(id, response_control);
-                tokio::select! {
-                    _ = connection.wait_for_exit() => {
-                        detach_body(body);
-                        return ForwardOutcome::Disconnect;
-                    }
-                    () = interrupt.forward_pending(response_control) => {}
+                if forward_interrupt(connection, &mut interrupt, response_control, &request_id)
+                    .await
+                    == ForwardOutcome::Disconnect
+                {
+                    detach_body(body);
+                    return ForwardOutcome::Disconnect;
                 }
             }
         }
@@ -372,9 +371,8 @@ async fn next_body_input(
                             continue;
                         }
                         if !terminal_seen && interrupt.retain(payload) {
-                            tokio::select! {
-                                _ = connection.wait_for_exit() => return BodyInput::Disconnect,
-                                () = interrupt.forward_pending(response_control) => {}
+                            if forward_interrupt(connection, interrupt, response_control, request_id).await == ForwardOutcome::Disconnect {
+                                return BodyInput::Disconnect;
                             }
                             continue;
                         }
@@ -476,10 +474,9 @@ struct WebSocketExecutionBody {
     pending_replay: ReplayCapture,
     request_id: Arc<str>,
     capture: ReplayCaptureHandle,
-    batch_pending: bool,
+    delivery: StreamDelivery,
     transformed_pending: bool,
     awaiting_terminal_eof: bool,
-    committed: bool,
     finished: bool,
 }
 
@@ -498,10 +495,9 @@ impl WebSocketExecutionBody {
             pending_replay: ReplayCapture::default(),
             request_id,
             capture,
-            batch_pending: false,
+            delivery: StreamDelivery::Ready,
             transformed_pending: false,
             awaiting_terminal_eof: false,
-            committed: false,
             finished: false,
         }
     }
@@ -523,7 +519,7 @@ impl WebSocketExecutionBody {
     async fn fill_pending(&mut self) -> Result<(), MiddlewareError> {
         while self.pending.is_empty() && !self.finished {
             if self.awaiting_terminal_eof {
-                if !self.committed {
+                if !self.delivery.is_committed() {
                     return Err(MiddlewareError::InvalidState);
                 }
                 let result = self
@@ -555,42 +551,22 @@ impl WebSocketExecutionBody {
                     Err(error) => return Err(MiddlewareError::Engine(error)),
                 }
             }
-            if self.batch_pending {
-                if !self.committed {
-                    self.execution
-                        .session_mut()
-                        .ok_or(MiddlewareError::InvalidState)?
-                        .discard_pending_delivery()
-                        .map_err(MiddlewareError::Engine)?;
-                }
-                self.batch_pending = false;
-            }
-            let result = self
+            let session = self
                 .execution
                 .session_mut()
-                .ok_or(MiddlewareError::InvalidState)?
-                .next_event()
-                .await;
-            let delivery = match result {
+                .ok_or(MiddlewareError::InvalidState)?;
+            let delivery = match self.delivery.next_batch(session).await {
                 Ok(Some(delivery)) => delivery,
                 Ok(None) => return Err(MiddlewareError::InvalidState),
-                Err(error) if self.committed => {
+                Err(MiddlewareError::Engine(error)) if self.delivery.is_committed() => {
                     self.push_gateway_error(
                         gateway_error_from_engine(&error),
                         crate::data_plane::error::upstream_retry_headers(&error),
                     );
                     continue;
                 }
-                Err(error) => return Err(MiddlewareError::Engine(error)),
+                Err(error) => return Err(error),
             };
-            let expected = if self.committed {
-                CommitRequirement::AlreadyCommitted
-            } else {
-                CommitRequirement::CommitBeforeDelivery
-            };
-            if delivery.commit_requirement() != expected {
-                return Err(MiddlewareError::InvalidState);
-            }
             let mut messages = Vec::new();
             for mut event in delivery.into_provider_events() {
                 self.validation.observe_event(&event);
@@ -627,7 +603,6 @@ impl WebSocketExecutionBody {
                 },
             ));
             self.awaiting_terminal_eof = terminal;
-            self.batch_pending = !self.committed;
             if self.pending.is_empty() {
                 if terminal {
                     return Err(MiddlewareError::InvalidState);
@@ -665,6 +640,12 @@ impl WebSocketExecutionBody {
 }
 
 impl MiddlewareBody for WebSocketExecutionBody {
+    fn disable_prelude_replay(&mut self) {
+        if let Some(session) = self.execution.session_mut() {
+            session.disable_prelude_replay();
+        }
+    }
+
     fn next_frame(&mut self) -> BoxFuture<'_, Result<Option<MiddlewareFrame>, MiddlewareError>> {
         Box::pin(async move {
             if let Some(frame) = self.pending.pop_front() {
@@ -683,17 +664,9 @@ impl MiddlewareBody for WebSocketExecutionBody {
         status: Option<u16>,
     ) -> BoxFuture<'_, Result<(), MiddlewareError>> {
         Box::pin(async move {
-            if self.committed {
-                return Ok(());
-            }
-            self.execution
-                .session_mut()
-                .ok_or(MiddlewareError::InvalidState)?
-                .commit_downstream(status)
-                .await
-                .map_err(MiddlewareError::Engine)?;
-            self.committed = true;
-            self.batch_pending = false;
+            self.delivery
+                .commit_downstream(self.execution.session_mut(), status)
+                .await?;
             Ok(())
         })
     }
@@ -813,6 +786,38 @@ async fn send_metadata(
         .is_ok()
 }
 
+async fn forward_interrupt(
+    connection: &mut ResponsesWebSocketConnection,
+    interrupt: &mut super::interrupt::ResponseInterrupt,
+    control: &ResponseControl,
+    request_id: &Arc<str>,
+) -> ForwardOutcome {
+    let reply = tokio::select! {
+        _ = connection.wait_for_exit() => return ForwardOutcome::Disconnect,
+        reply = interrupt.forward_pending(control) => reply,
+    };
+    match reply {
+        Some(message) => send_interrupt_failure(connection, message, request_id).await,
+        None => ForwardOutcome::Continue,
+    }
+}
+
+async fn send_interrupt_failure(
+    connection: &mut ResponsesWebSocketConnection,
+    message: String,
+    request_id: &Arc<str>,
+) -> ForwardOutcome {
+    if connection
+        .send_text(message, WriteContext::request(request_id, FramePhase::Data))
+        .await
+        .is_ok()
+    {
+        ForwardOutcome::Continue
+    } else {
+        ForwardOutcome::Disconnect
+    }
+}
+
 pub(super) async fn send_control(
     connection: &mut ResponsesWebSocketConnection,
     control: &ResponseControl,
@@ -824,15 +829,7 @@ pub(super) async fn send_control(
     if control.binding().is_none()
         && let Some(message) = super::interrupt::ResponseInterrupt::unavailable_event(payload)
     {
-        return if connection
-            .send_text(message, WriteContext::request(request_id, FramePhase::Data))
-            .await
-            .is_ok()
-        {
-            ForwardOutcome::Continue
-        } else {
-            ForwardOutcome::Disconnect
-        };
+        return send_interrupt_failure(connection, message, request_id).await;
     }
     let result = tokio::select! {
         _ = connection.wait_for_exit() => return ForwardOutcome::Disconnect,

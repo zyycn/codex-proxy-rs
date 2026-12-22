@@ -247,9 +247,7 @@ const routeClusters: readonly RouteCluster[] = [
 }
 
 .login-bg-grid {
-  background:
-    repeating-linear-gradient(90deg, var(--z-login-grid-color) 0 1px, transparent 1px 80px),
-    repeating-linear-gradient(180deg, var(--z-login-grid-color) 0 1px, transparent 1px 80px);
+  background: radial-gradient(circle, var(--z-login-grid-color) 1px, transparent 1.5px) 0 0 / 80px 80px;
 }
 
 .login-bg-striations {

@@ -40,18 +40,6 @@ pub enum OperationError {
         /// 字段名
         field: &'static str,
     },
-    /// 数量字段为零
-    #[error("`{field}` must be greater than zero")]
-    ZeroValue {
-        /// 字段名
-        field: &'static str,
-    },
-    /// JSON 字段必须是 object
-    #[error("`{field}` must be a JSON object")]
-    JsonObjectRequired {
-        /// 字段名
-        field: &'static str,
-    },
 }
 
 /// Core 路由和 Provider 原生端点共用的分组模型拒绝码

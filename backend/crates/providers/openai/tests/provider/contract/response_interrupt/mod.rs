@@ -1,9 +1,77 @@
-//! 验证未知控制帧和迟到中断使用原连接，并在复用时撤销旧执行控制权
+//! 验证端点中断策略、原连接控制帧转发与复用时的控制权撤销
 
 mod cleanup;
 
 use super::*;
-use gateway_core::engine::response_control::{ResponseControl, ResponseControlUnavailable};
+use gateway_core::engine::response_control::{
+    InFlightInterruptPolicy, ResponseControl, ResponseControlUnavailable,
+};
+
+#[tokio::test]
+async fn api_key_interrupt_policy_is_scoped_to_the_official_responses_endpoint() {
+    for (host, expected) in [
+        ("api.openai.com", InFlightInterruptPolicy::Reject),
+        (
+            "api.openai.com.example.invalid",
+            InFlightInterruptPolicy::Forward,
+        ),
+    ] {
+        // 回环代理终止隧道，保留实际目标地址用于判断，测试不访问外网
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let store = Arc::new(MemoryAccountStore::default());
+        store
+            .seed_api_key(
+                "acct_provider_contract",
+                format!("http://{host}/v1"),
+                provider_openai::credential::ResponsesTransport::PreferWebsocket,
+            )
+            .await;
+        store.set_egress(
+            "acct_provider_contract",
+            Some(
+                gateway_core::account::OutboundProxy::parse(&format!(
+                    "http://{}",
+                    listener.local_addr().unwrap()
+                ))
+                .unwrap(),
+            ),
+            None,
+        );
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            assert!(
+                capture_http_request(&mut stream)
+                    .await
+                    .starts_with(format!("CONNECT {host}:80 ").as_bytes())
+            );
+            stream
+                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                .await
+                .unwrap();
+            let mut socket = accept_codex_test_websocket(stream).await;
+            assert_eq!(next_json(&mut socket).await["type"], "response.create");
+            socket
+                .send(Message::Text(
+                    crate::transport::completed_websocket_response("resp_policy", 2, 1).into(),
+                ))
+                .await
+                .unwrap();
+        });
+        let control = ResponseControl::default();
+        let mut stream = provider(&store)
+            .execute(
+                planned_request("openai", lite_operation()),
+                lite_context(control.clone()),
+            )
+            .await
+            .unwrap();
+        while let Some(event) = stream.next().await {
+            event.unwrap();
+        }
+        assert_eq!(control.binding().unwrap().interrupt_policy, expected);
+        server.await.unwrap();
+    }
+}
 
 #[tokio::test]
 async fn cancelled_queued_control_is_not_forwarded_to_upstream() {
@@ -336,6 +404,7 @@ async fn assert_response_control_lifecycle(terminal: Option<Message>) {
                     session_state = Some(state.clone());
                 }
                 if !sent {
+                    assert_eq!(control.binding().unwrap().interrupt_policy, InFlightInterruptPolicy::Forward);
                     if let Some(old) = old_control.take() {
                         assert_eq!(old.send("old control").await, Err(ResponseControlUnavailable));
                     }

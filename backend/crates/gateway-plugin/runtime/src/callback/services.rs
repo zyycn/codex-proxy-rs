@@ -6,10 +6,11 @@ use futures::future::BoxFuture;
 use gateway_admin::{model::AdminError, public_service::Registry};
 use gateway_core::engine::middleware::service as core;
 use gateway_plugin_sdk::{
-    CallContext, PluginFault,
+    CallContext, PluginFault, Stage,
     call::{middleware::NEXT_METHOD, services as wire},
 };
 use std::sync::{Arc, Mutex, OnceLock, Weak};
+use wire::Operation as _;
 
 #[derive(Default)]
 pub(crate) struct ServicePorts {
@@ -65,6 +66,16 @@ impl ServicePorts {
         let call = registry.call(&request.operation, request.input);
         resources.scope.check_child_depth(&context.instance_id)?;
         let origin = resources.child_origin(context)?;
+        // 只有冻结计划能证明试算直达只读终端，服务中间件仍可能写入
+        if registry
+            .operations()
+            .any(|operation| operation == request.operation)
+        {
+            let direct_pricing = context.stage == Stage::Request
+                && request.operation == wire::usage::EvaluatePricing::NAME
+                && origin.plan.as_ref().is_some_and(|plan| !plan.has_service());
+            resources.check_dispatch(!direct_pricing)?;
+        }
         let parent = gateway_admin::public_service::Origin {
             request_id: origin.request_id,
             call_id: origin.call_id,
@@ -76,13 +87,6 @@ impl ServicePorts {
                     gateway_admin::public_service::Plan::Frozen(Some(plan))
                 }),
         };
-        // 即使终端只读，服务中间件也可提交写入；不存在的操作不会进入调用链
-        if registry
-            .operations()
-            .any(|operation| operation == request.operation)
-        {
-            resources.observe_dispatch()?;
-        }
         let result = gateway_admin::public_service::scope_actor(
             actor,
             gateway_admin::public_service::scope(parent, call),

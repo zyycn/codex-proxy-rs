@@ -4,7 +4,7 @@ import type { OutboundProxyRecord } from '@/api'
 import { Globe } from '@lucide/vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { countryFlagUrl, countryName, proxyExitLocation } from '../utils/location'
+import { countryFlagUrl, countryName, proxyExitLocation, proxyExitUnavailableLabel } from '@/utils/proxyLocation'
 
 const props = defineProps<{ proxy: OutboundProxyRecord }>()
 
@@ -18,18 +18,9 @@ const customLabel = computed(() => customLocation.value
 const flag = computed(() => location.value
   ? countryFlagUrl(location.value.country)
   : undefined)
-const label = computed(() => {
-  if (props.proxy.lastTest?.success === false)
-    return t('proxies.region.connectionFailed')
-  if (location.value)
-    return `${countryName(location.value.country)} · ${location.value.city}`
-  const detection = props.proxy.lastTest?.location
-  if (detection?.status === 'conflict')
-    return t('proxies.region.regionalConflict')
-  if (detection?.status === 'failed')
-    return t('proxies.region.parsingFailed')
-  return t('proxies.region.exitNotRecognized')
-})
+const label = computed(() => location.value
+  ? `${countryName(location.value.country)} · ${location.value.city}`
+  : proxyExitUnavailableLabel(props.proxy))
 </script>
 
 <template>

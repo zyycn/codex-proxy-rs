@@ -15,15 +15,11 @@ export function errorMessage(error: unknown, fallback = t('common.errors.request
     : fallback
 }
 
-export async function withMinimumDuration<T>(
-  task: Promise<T> | (() => Promise<T>),
-  minimumMs = 1000,
-): Promise<T> {
+export async function withMinimumDuration<T>(task: () => Promise<T>): Promise<T> {
+  const minimumMs = 1000
   const startedAt = Date.now()
   try {
-    return await (typeof task === 'function'
-      ? task()
-      : task)
+    return await task()
   }
   finally {
     const remaining = minimumMs - (Date.now() - startedAt)

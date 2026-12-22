@@ -4,7 +4,8 @@ import type { AccountConnectionUpdate } from '@/api'
 import ApiKeyConnectionEditor from '@/components/api-key-account/ApiKeyConnectionEditor.vue'
 import ApiKeyImportForm from '@/components/api-key-account/ApiKeyImportForm.vue'
 import { t } from '@/i18n'
-import { isBuiltinProvider } from './catalog'
+import { upstreamTestFailure } from './antigravity/accounts'
+import { formatAuthenticationLabel, isBuiltinProvider } from './catalog'
 import { splitDocument, tokenDocuments } from './openai/accounts/import'
 import OpenAiAccountConnectionEditor from './openai/accounts/OpenAiAccountConnectionEditor.vue'
 import OpenAiApiKeyImportForm from './openai/accounts/OpenAiApiKeyImportForm.vue'
@@ -21,6 +22,7 @@ export interface AccountConnectionForm {
 interface ProviderAccounts {
   modes: readonly AccountImportMode[]
   imageModelPresets?: readonly string[]
+  upstreamTestFailure?: (status?: number | null, providerErrorCode?: string | null) => string | undefined
   callback: () => { callbackLabel: string, callbackPlaceholder: string, description: string }
   apiKeyImportForm?: Component
   apiKeyFormProps?: { baseUrlPlaceholder: string }
@@ -53,8 +55,13 @@ const providers: Record<BuiltinProvider, ProviderAccounts> = {
       component: OpenAiAccountConnectionEditor,
       sharesSchedulingRow: true,
     },
-    // Codex 原生生图使用 gpt-image-2，另保留 gpt-image-1.5 供客户端显式选择
-    imageModelPresets: ['gpt-image-2', 'gpt-image-1.5'],
+    imageModelPresets: [
+      'gpt-image-2.6-sunburst',
+      'gpt-image-2.6-flare',
+      'gpt-image-2.5-sunburst',
+      'gpt-image-2.5-flare',
+      'gpt-image-2',
+    ],
     tokenDocuments,
     splitDocument,
   },
@@ -74,6 +81,7 @@ const providers: Record<BuiltinProvider, ProviderAccounts> = {
   },
   antigravity: {
     modes: ['oauth', 'api_key', 'json'],
+    upstreamTestFailure,
     apiKeyImportForm: ApiKeyImportForm,
     apiKeyFormProps: { baseUrlPlaceholder: 'https://relay.example/antigravity/v1beta' },
     connectionEditor: {
@@ -104,8 +112,8 @@ export function oauthCallback(provider?: string) {
 
 export function importModeOptions(provider?: string) {
   const labels: Record<AccountImportMode, string> = {
-    oauth: 'OAuth',
-    api_key: t('common.fields.apiKey'),
+    oauth: formatAuthenticationLabel('oauth'),
+    api_key: formatAuthenticationLabel('api_key'),
     access_token: 'AT',
     refresh_token: 'RT',
     json: t('accounts.onboarding.accountFile'),

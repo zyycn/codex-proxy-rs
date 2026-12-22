@@ -36,7 +36,7 @@ impl ProviderLeasePort for MemoryPorts {
                                 recent_requests: 0,
                                 last_started_at: None,
                                 quota_reset_at: None,
-                                daily_used_percent: None,
+                                shift_usage: None,
                                 quota_reset_windows: None,
                                 quota_remaining_rank: None,
                                 cooldown: None,
@@ -209,6 +209,10 @@ impl OAuthPendingFlowPort for MemoryPorts {
 }
 
 impl ProviderSessionAffinityPort for MemoryPorts {
+    fn resources(&self) -> &dyn gateway_core::provider_ports::ProviderResourceStore {
+        unreachable!("this provider does not use pinned resources")
+    }
+
     fn load<'a>(
         &'a self,
         provider: &'a ProviderKind,

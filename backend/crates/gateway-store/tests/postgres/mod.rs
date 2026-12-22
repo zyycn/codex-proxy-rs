@@ -62,11 +62,11 @@ pub(super) fn observability_query_budget() -> ObservabilityQueryBudget {
 }
 
 pub(super) fn observability_repository(pool: &PgPool) -> PgObservabilityRepository {
-    PgObservabilityRepository::new(pool.clone(), None, observability_query_budget(), None)
+    PgObservabilityRepository::new(pool.clone(), None, observability_query_budget())
 }
 
 pub(super) fn admin_observability_store(pool: &PgPool) -> PgAdminObservabilityStore {
-    PgAdminObservabilityStore::new(pool.clone(), None, None, observability_query_budget())
+    PgAdminObservabilityStore::new(pool.clone(), None, observability_query_budget())
 }
 
 pub(super) fn admin_account_store(pool: &PgPool) -> PgAdminAccountStore {

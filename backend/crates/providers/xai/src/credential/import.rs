@@ -4,10 +4,12 @@ use std::collections::HashSet;
 use std::fmt;
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use gateway_admin::model::credential_file::{CREDENTIAL_SCHEMA_VERSION, FileAccount};
+use serde::Deserialize;
 use serde_json::{Map, Value};
 use url::Url;
 
-use crate::credential::token::UnverifiedTokenSet;
+use crate::credential::token::{RefreshSchedule, UnverifiedTokenSet};
 use crate::{
     FailureClass, GROK_CLI_BASE_URL, GrokOAuthConfig, OAuthError, OFFICIAL_CLIENT_ID,
     OFFICIAL_SCOPES, SecretValue,
@@ -30,6 +32,7 @@ const MAX_EMAIL_BYTES: usize = 2_048;
 
 /// 管理导入 adapter 归一化后的 OAuth 候选；所有秘密字段均从 `Debug` 隐去
 pub struct GrokOAuthImportCandidate {
+    pub(super) schedule: RefreshSchedule,
     access_token: SecretValue,
     refresh_token: SecretValue,
     id_token: Option<SecretValue>,
@@ -188,6 +191,15 @@ impl GrokOAuthImportDocument {
         let mut entries = Vec::with_capacity(accounts.len());
         for (index, account) in accounts.into_iter().enumerate() {
             if let Some(mut entry) = parse_account_entry(account, index, now)? {
+                // 刷新可能使原令牌失效，先按入库规则筛掉无效资料，再按刷新令牌去重
+                if super::repository::validate_name(entry.name()).is_err()
+                    || entry.email().is_some_and(|email| {
+                        super::repository::validate_identity(email, "email").is_err()
+                    })
+                {
+                    tracing::warn!(target: "xai_admin", index, "导入账号名称或邮箱无效，已跳过");
+                    continue;
+                }
                 if !["outboundProxyUrl", "outbound_proxy_url", "proxy_key"]
                     .iter()
                     .any(|field| account.get(field).is_some())
@@ -238,11 +250,89 @@ fn import_accounts(document: &Value) -> Result<Vec<&Value>, GrokOAuthImportError
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FileCredentials {
+    schema_version: u32,
+    client_id: String,
+    token_type: String,
+    scopes: Vec<String>,
+    refresh_token_expires_at: Option<DateTime<Utc>>,
+    next_refresh_at: Option<DateTime<Utc>>,
+    access_token: String,
+    refresh_token: String,
+    id_token: Option<String>,
+    access_token_expires_at: DateTime<Utc>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FileConnection {
+    base_url: String,
+}
+
+fn import_expiry(expires: Option<DateTime<Utc>>, now: DateTime<Utc>) -> DateTime<Utc> {
+    expires
+        .filter(|at| *at > now && *at - now <= MAX_DECLARED_LIFETIME)
+        .unwrap_or_else(|| now + ChronoDuration::seconds(1))
+}
+
 fn parse_account_entry(
     account: &Value,
     index: usize,
     now: DateTime<Utc>,
 ) -> Result<Option<GrokOAuthImportEntry>, GrokOAuthImportError> {
+    if account.get("authenticationKind").is_some()
+        || account.pointer("/credentials/schemaVersion").is_some()
+    {
+        let entry = FileAccount::<FileCredentials, FileConnection>::deserialize(account)
+            .map_err(|_| GrokOAuthImportError::InvalidField("account"))?;
+        let data = entry.credentials;
+        if entry.authentication_kind != "oauth"
+            || data.schema_version != CREDENTIAL_SCHEMA_VERSION
+            || data
+                .scopes
+                .iter()
+                .any(|s| s.is_empty() || s.contains(char::is_whitespace))
+        {
+            return Err(GrokOAuthImportError::InvalidField("credentials"));
+        }
+        let connection = entry
+            .connection
+            .ok_or(GrokOAuthImportError::InvalidField("connection"))?;
+        let tokens = GrokOAuthImportTokens {
+            access_token: SecretValue::new(data.access_token),
+            refresh_token: SecretValue::new(data.refresh_token),
+            id_token: data.id_token.map(SecretValue::new),
+        };
+        let expires_at = import_expiry(Some(data.access_token_expires_at), now);
+        let metadata = GrokOAuthImportMetadata::new(
+            data.token_type,
+            data.client_id,
+            data.scopes.join(" "),
+            connection.base_url,
+            now,
+            expires_at,
+        );
+        let outbound_proxy = entry
+            .outbound_proxy_url
+            .as_deref()
+            .map(gateway_core::account::OutboundProxy::parse)
+            .transpose()
+            .map_err(|_| GrokOAuthImportError::InvalidField("outboundProxyUrl"))?;
+        let mut candidate = GrokOAuthImportCandidate::new(tokens, metadata);
+        candidate.schedule = RefreshSchedule {
+            refresh_token_expires_at: data.refresh_token_expires_at,
+            next_refresh_at: data.next_refresh_at,
+        };
+        return Ok(Some(GrokOAuthImportEntry {
+            model_access: entry.model_access,
+            name: entry.label,
+            email: entry.email,
+            outbound_proxy,
+            candidate,
+        }));
+    }
     let account = account
         .as_object()
         .ok_or(GrokOAuthImportError::InvalidField("account"))?;
@@ -292,9 +382,8 @@ fn parse_account_entry(
             "accessTokenExpiresAt",
         ],
     )
-    .and_then(parse_source_expiry)
-    .filter(|expires_at| *expires_at > now && *expires_at - now <= MAX_DECLARED_LIFETIME)
-    .unwrap_or_else(|| now + ChronoDuration::seconds(1));
+    .and_then(parse_source_expiry);
+    let expires_at = import_expiry(expires_at, now);
     let tokens = match credential_value(credentials, &["id_token", "idToken"]) {
         Some(id_token) => GrokOAuthImportTokens::new(
             SecretValue::new(access_token.to_owned()),
@@ -374,6 +463,7 @@ impl GrokOAuthImportCandidate {
     #[must_use]
     pub fn new(tokens: GrokOAuthImportTokens, metadata: GrokOAuthImportMetadata) -> Self {
         Self {
+            schedule: RefreshSchedule::default(),
             access_token: tokens.access_token,
             refresh_token: tokens.refresh_token,
             id_token: tokens.id_token,

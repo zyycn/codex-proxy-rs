@@ -149,8 +149,8 @@ impl Provider for GrokBuildProvider {
         &self,
         configuration: &gateway_core::account::OpaqueProviderData,
     ) -> Result<gateway_core::account::OpaqueProviderData, ProviderError> {
-        use crate::profile::selection::{GrokClientProfileSelection, object};
-        let profile = GrokClientProfileSelection::parse(configuration)
+        use crate::profile::selection::{RequestProfileSelection, object};
+        let profile = RequestProfileSelection::parse(configuration)
             .and_then(|selection| selection.resolve(&self.wire_profile))
             .and_then(|profile| object(&profile))
             .map_err(|_| {

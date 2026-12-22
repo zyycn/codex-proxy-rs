@@ -8,8 +8,8 @@ use futures::Stream;
 
 use crate::model::Revision;
 use crate::model::system::{
-    SystemOperationAccepted, SystemUpdateChannel, SystemUpdateCheck, SystemUpdateDetail,
-    SystemUpdateEvent, SystemUpdateStatus, SystemVersion,
+    FileLogMetrics, SystemOperationAccepted, SystemUpdateChannel, SystemUpdateCheck,
+    SystemUpdateDetail, SystemUpdateEvent, SystemUpdateStatus, SystemVersion,
 };
 
 /// Host 已校验并解包的同一更新候选；字节只含发行清单，不含运行配置或凭据
@@ -121,7 +121,7 @@ pub trait SystemUpdatePreflight: Send + Sync {
         candidate: SystemUpdateCandidate,
     ) -> Result<Revision, SystemOperationError>;
 
-    /// 回滚保持严格预检，不能把旧目标当成具有当前重启确认能力的版本
+    /// 回滚与升级同样核对发行身份，兼容风险在重启前确认
     async fn validate_rollback(
         &self,
         candidate: SystemUpdateCandidate,
@@ -133,7 +133,7 @@ pub trait SystemUpdatePreflight: Send + Sync {
     async fn confirm_revision(&self, expected: Revision) -> Result<(), SystemOperationError>;
 }
 
-/// 重启临界区内复查候选，确认后停用不兼容插件，再允许进程退出
+/// 重启临界区内复查候选与风险确认，不更改插件启用配置
 #[async_trait]
 pub trait SystemRestartPreflight: Send + Sync {
     async fn prepare(
@@ -145,6 +145,11 @@ pub trait SystemRestartPreflight: Send + Sync {
 /// 版本、自更新、回滚和重启能力；实现唯一归 gateway-host
 #[async_trait]
 pub trait SystemOperations: Send + Sync {
+    /// 未启用文件日志的宿主没有可报告的通道
+    fn file_log_metrics(&self) -> Vec<FileLogMetrics> {
+        Vec::new()
+    }
+
     async fn version(&self) -> Result<SystemVersion, SystemOperationError>;
 
     async fn update_detail(

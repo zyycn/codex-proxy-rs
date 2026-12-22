@@ -231,13 +231,13 @@ function formatThroughput(value: number | null) {
 <template>
   <ZCard
     as="article"
-    :title="t('usage.performance.title')"
+    :header="t('usage.performance.title')"
     :description="t('usage.performance.description')"
-    class="min-h-90 xl:h-full"
+    class="@container/performance min-h-90 wide-page:h-full"
   >
     <template #actions>
       <div class="flex justify-end">
-        <ZSegmented v-model="activeView" :aria-label="t('usage.performance.performanceIndicators')" :options="viewOptions" />
+        <ZSegmented v-model="activeView" :aria-label="t('usage.performance.performanceIndicators')" :options="viewOptions" class="@max-xs/performance:[&>button]:px-2" />
       </div>
     </template>
 

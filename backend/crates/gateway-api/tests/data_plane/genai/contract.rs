@@ -181,6 +181,7 @@ async fn native_tool_call_and_client_replay_keep_the_original_wire() {
         "stream": false,
         "headers": {"user-agent": "fixture-client/1.0", "x-goog-api-client": "fixture-transport/1.0"},
         "opaque_request_headers": [
+            ["user-agent", STANDARD.encode("fixture-client/1.0")],
             ["x-goog-api-client", STANDARD.encode("fixture-transport/1.0")],
             ["x-goog-user-project", STANDARD.encode("untrusted")]
         ]

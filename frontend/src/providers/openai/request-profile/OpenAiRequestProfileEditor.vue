@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { ProfileOptions, ProfilePreview, ProfileSelection } from './profile'
+import type { ProfileChoice } from '@/api'
 import type { ProfileEditorProps } from '@/components/request-profile/useProfileEditor'
 import { ZSkeleton } from '@codex-proxy/ui'
 import ProfileEditorFrame from '@/components/request-profile/ProfileEditorFrame.vue'
@@ -8,13 +9,16 @@ import { needsProfileInput } from './profile'
 import ProfileFields from './ProfileFields.vue'
 
 const props = defineProps<ProfileEditorProps<ProfileSelection>>()
-const model = defineModel<ProfileSelection | null | undefined>({ required: true })
-const { options, preview, effective, source, frame, loading, previewing } = useProfileEditor<ProfileSelection, ProfileOptions, ProfilePreview>(
+const model = defineModel<ProfileChoice<ProfileSelection> | null | undefined>({ required: true })
+const { options, preview, fieldSelection, fieldsDisabled, source, frame, loading, previewing } = useProfileEditor<ProfileSelection, ProfileOptions, ProfilePreview>(
   'openai',
   model,
   props,
-  needsProfileInput,
-  selection => selection.mode !== 'custom' && selection.versionMode !== 'fixed',
+  {
+    defaultSelection: options => options.presets[0]?.configuration,
+    needsInput: needsProfileInput,
+    showPreview: selection => selection.mode !== 'custom' && selection.versionMode !== 'fixed',
+  },
 )
 </script>
 
@@ -25,11 +29,11 @@ const { options, preview, effective, source, frame, loading, previewing } = useP
     </template>
     <ProfileFields
       v-if="options"
-      :model-value="effective ?? null"
+      :model-value="fieldSelection ?? null"
       :options="options"
       :preview="preview"
       :previewing="previewing"
-      :disabled="disabled || loading"
+      :disabled="fieldsDisabled"
       :aria-busy="loading || undefined"
       @update:model-value="model = $event"
     />

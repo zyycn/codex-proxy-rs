@@ -1,6 +1,6 @@
 //! Client API Key 的 Command、Result 与安全秘密类型
 
-use std::{collections::BTreeMap, fmt, num::NonZeroU16};
+use std::{fmt, num::NonZeroU16};
 
 use chrono::{DateTime, Utc};
 
@@ -15,10 +15,8 @@ use super::{
     plugin_resources::PluginResourceOwner,
 };
 
-pub type ProviderRequestProfileOverrides =
-    BTreeMap<ProviderKind, gateway_core::account::OpaqueProviderData>;
-pub type ProviderRequestProfileOverrideUpdates =
-    BTreeMap<ProviderKind, Option<gateway_core::account::OpaqueProviderData>>;
+pub type ProviderRequestProfileOverrides = super::settings::ProviderRequestProfiles;
+pub type ProviderRequestProfileOverrideUpdates = super::settings::ProviderRequestProfileUpdates;
 
 /// Client Key 关联分组的数量与唯一性约束
 pub fn validate_group_ids(group_ids: &[AccountGroupId]) -> Result<(), AdminModelError> {
@@ -88,6 +86,22 @@ pub enum ClientKeyCursorValue {
     LastUsedAt(Option<DateTime<Utc>>),
 }
 
+impl ClientKeyCursorValue {
+    /// 校验游标自身的排序字段和值，查询入口另行核对请求的排序方向
+    pub fn validate_for(&self, field: ClientKeySortField) -> Result<(), &'static str> {
+        match (field, self) {
+            (ClientKeySortField::Name, Self::Name(name)) if name.trim().is_empty() => {
+                Err("cursor name must not be empty")
+            }
+            (ClientKeySortField::Name, Self::Name(_))
+            | (ClientKeySortField::Enabled, Self::Enabled(_))
+            | (ClientKeySortField::CreatedAt, Self::CreatedAt(_))
+            | (ClientKeySortField::LastUsedAt, Self::LastUsedAt(_)) => Ok(()),
+            _ => Err("cursor value does not match its sort field"),
+        }
+    }
+}
+
 /// Client Key 的稳定键集游标
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientKeyCursor {
@@ -103,6 +117,35 @@ pub struct ClientKeyListQuery {
     pub page_size: ClientKeyPageSize,
     pub search: Option<String>,
     pub sort: ClientKeySort,
+}
+
+/// 选择密钥或查看分组绑定时，包含已停用的密钥
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientKeyOptionsQuery {
+    pub group_id: Option<AccountGroupId>,
+    pub cursor: Option<ClientKeyCursor>,
+    pub page_size: ClientKeyPageSize,
+}
+
+impl ClientKeyOptionsQuery {
+    pub const SORT: ClientKeySort = ClientKeySort {
+        field: ClientKeySortField::CreatedAt,
+        direction: SortDirection::Desc,
+    };
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientKeyOption {
+    pub id: ClientApiKeyId,
+    pub name: String,
+    pub prefix: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientKeyOptionsPage {
+    pub items: Vec<ClientKeyOption>,
+    pub next_cursor: Option<ClientKeyCursor>,
 }
 
 /// 不含完整明文 Key 的管理投影
@@ -284,8 +327,12 @@ impl BatchUpdateClientKeys {
             || self.daily_limit_usd.is_some()
             || self.weekly_limit_usd.is_some()
             || !self.peer_sharing.is_empty()
-            || !self.request_profile_override_updates.is_empty()
-            || self.installation_seed.is_some()
+            || self.has_profile_updates()
+    }
+
+    #[must_use]
+    pub fn has_profile_updates(&self) -> bool {
+        !self.request_profile_override_updates.is_empty() || self.installation_seed.is_some()
     }
 }
 

@@ -5,11 +5,12 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use chrono::{DateTime, Utc};
+use gateway_admin::model::credential_file::{CREDENTIAL_SCHEMA_VERSION, FileAccount};
 use gateway_core::account::{
     AccountStateChange, CredentialCasOutcome, CredentialCasUpdate, CredentialRevision,
     CredentialState, LoadedCredential, NewProviderAccount, OpaqueProviderData, PlaintextCredential,
     ProviderAccount, ProviderAccountId, ProviderAccountStore, ProviderAccountUpdate,
-    QuotaAccessChange, QuotaObservation, QuotaState, QuotaWriteOutcome,
+    QuotaAccessChange, QuotaMergeBase, QuotaObservation, QuotaState, QuotaWriteOutcome,
 };
 use gateway_core::error::StoreErrorKind;
 use gateway_core::routing::ProviderKind;
@@ -26,11 +27,12 @@ use crate::{GROK_CLI_BASE_URL, OFFICIAL_CLIENT_ID, SecretValue, VerifiedTokenSet
 
 const XAI_PROVIDER_KIND: &str = "xai";
 const OAUTH_AUTH_METHOD: &str = "oauth";
-const CREDENTIAL_SCHEMA_VERSION: u32 = 1;
 const MAX_NAME_BYTES: usize = 512;
 const MAX_IDENTITY_BYTES: usize = 2_048;
 const MAX_REASON_BYTES: usize = 2_048;
 const MAX_SECRET_BYTES: usize = 64 * 1_024;
+// 单个令牌的上限不能作为整份凭据的上限，轮换后仍须保存其他令牌与权限
+const MAX_CREDENTIAL_BYTES: usize = 256 * 1024;
 const MAX_IMPORT_BATCH: usize = 200;
 
 /// 已跨过官方 OAuth/OIDC 验证边界、等待转为 Core 创建命令的账号
@@ -206,7 +208,7 @@ impl GrokCredentialAdmin {
         let access_token_expires_at = now
             .checked_add(expires_in)
             .ok_or(GrokCredentialRepositoryError::InvalidInput("expires_in"))?;
-        self.prepare_import(&CreateGrokCredential {
+        let mut prepared = self.prepare_import(&CreateGrokCredential {
             account_id: input.account_id.clone(),
             name: input.name.clone(),
             secret: GrokOAuthSecret {
@@ -221,20 +223,23 @@ impl GrokCredentialAdmin {
                 upstream_account_id: input.upstream_account_id.clone(),
                 plan_type: input.plan_type.clone(),
                 access_token_expires_at: access_token_expires_at.into(),
-                refresh_token_expires_at: None,
+                refresh_token_expires_at: input.tokens.schedule.refresh_token_expires_at,
             },
             enabled: input.enabled,
             initial_credential_state: CredentialState::Ready,
             initial_error_reason: None,
             initial_error_message: None,
-        })
+        })?;
+        prepared.account = prepared
+            .account
+            .with_refresh_schedule(true, input.tokens.schedule.next_refresh_at.map(Into::into));
+        Ok(prepared)
     }
 
-    /// 将 Store 读取的 xAI 明文账号导出为规范 OAuth account bundle v1
-    pub fn export_oauth_bundle(
+    /// 导出 xAI 的 OAuth 或 API Key 账号
+    pub fn export_accounts(
         &self,
         accounts: &[LoadedCredential],
-        exported_at: DateTime<Utc>,
     ) -> Result<GrokAccountExport, GrokCredentialRepositoryError> {
         if accounts.len() > MAX_IMPORT_BATCH {
             return Err(GrokCredentialRepositoryError::InvalidInput("batch"));
@@ -246,79 +251,36 @@ impl GrokCredentialAdmin {
                 exported_accounts.push(super::export_api_key(loaded)?);
                 continue;
             }
-            let mut secret = decode_secret(&loaded.credential)?;
-            let mut credentials = serde_json::Map::new();
-            credentials.insert(
-                "accessToken".to_owned(),
-                Value::String(std::mem::take(&mut secret.access_token)),
-            );
-            credentials.insert(
-                "refreshToken".to_owned(),
-                Value::String(std::mem::take(&mut secret.refresh_token)),
-            );
-            if let Some(id_token) = secret.id_token.take() {
-                credentials.insert("idToken".to_owned(), Value::String(id_token));
+            if loaded.account.authentication_kind() != XAI_AUTHENTICATION_KIND_OAUTH {
+                return Err(GrokCredentialRepositoryError::WrongProviderKind);
             }
-            credentials.insert("tokenType".to_owned(), Value::String("Bearer".to_owned()));
-            credentials.insert(
-                "accessTokenExpiresAt".to_owned(),
-                Value::String(
-                    loaded
-                        .account
-                        .access_token_expires_at()
-                        .map(DateTime::<Utc>::from)
-                        .ok_or(GrokCredentialRepositoryError::InvalidCredentialData(None))?
-                        .to_rfc3339(),
-                ),
-            );
-            credentials.insert(
-                "baseUrl".to_owned(),
-                Value::String(GROK_CLI_BASE_URL.to_owned()),
-            );
-            credentials.insert(
-                "clientId".to_owned(),
-                Value::String(OFFICIAL_CLIENT_ID.to_owned()),
-            );
-            credentials.insert(
-                "scopes".to_owned(),
-                serde_json::json!(secret.scope.split_ascii_whitespace().collect::<Vec<_>>()),
-            );
-            if let Some(email) = loaded.account.email() {
-                credentials.insert("email".to_owned(), Value::String(email.to_owned()));
-            }
-            let mut exported = serde_json::json!({
-                "modelAccess": loaded.account.model_access(),
-                "platform": "grok",
-                "type": "oauth",
-                "credentials": credentials,
-                "concurrency": 1,
-                "priority": 1,
-                "extra": loaded
-                    .account
-                    .email()
-                    .map_or_else(|| serde_json::json!({}), |email| serde_json::json!({"email": email})),
+            let secret = decode_secret(&loaded.credential)?;
+            let expires = loaded
+                .account
+                .access_token_expires_at()
+                .map(DateTime::<Utc>::from)
+                .ok_or(GrokCredentialRepositoryError::InvalidCredentialData(None))?;
+            let credentials = serde_json::json!({
+                "schemaVersion": secret.schema_version,
+                "clientId": OFFICIAL_CLIENT_ID,
+                "tokenType": "Bearer",
+                "accessToken": secret.access_token,
+                "refreshToken": secret.refresh_token,
+                "idToken": secret.id_token,
+                "accessTokenExpiresAt": expires,
+                "refreshTokenExpiresAt": secret.refresh_token_expires_at,
+                "nextRefreshAt": loaded.account.next_refresh_at().map(DateTime::<Utc>::from),
+                "scopes": secret.scopes,
             });
-            if !loaded.account.name().is_empty() {
-                exported["label"] = Value::String(loaded.account.name().to_owned());
-            }
-            if let Some(proxy) = loaded.account.outbound_proxy() {
-                exported["outboundProxyUrl"] = Value::String(proxy.expose_url().to_owned());
-            }
-            exported_accounts.push(exported);
+            exported_accounts.push(FileAccount::new(
+                &loaded.account,
+                credentials,
+                Some(serde_json::json!({"baseUrl": GROK_CLI_BASE_URL})),
+            ));
         }
-        let mut document = serde_json::json!({
-            "version": 1,
-            "type": "oauth-account-bundle",
-            "exportedAt": exported_at.to_rfc3339(),
-            "accounts": exported_accounts,
-            "proxies": [],
-        });
-        if accounts.iter().any(|loaded| {
-            loaded.account.authentication_kind() == super::XAI_AUTHENTICATION_KIND_API_KEY
-        }) {
-            document["provider"] = Value::String(XAI_PROVIDER_KIND.to_owned());
-        }
-        Ok(GrokAccountExport(document))
+        Ok(GrokAccountExport(
+            serde_json::json!({"accounts":exported_accounts}),
+        ))
     }
 
     /// 验证身份不可重绑并生成完整 profile + credential CAS 命令
@@ -341,7 +303,7 @@ impl GrokCredentialAdmin {
 /// Provider 层只验证 xAI wire，并通过 Core port 持久化；这里没有 SQL 或加密
 #[derive(Clone)]
 pub struct GrokCredentialRepository {
-    store: Arc<dyn ProviderAccountStore>,
+    pub(super) store: Arc<dyn ProviderAccountStore>,
 }
 
 impl std::fmt::Debug for GrokCredentialRepository {
@@ -611,11 +573,11 @@ impl GrokCredentialRepository {
         document: serde_json::Map<String, Value>,
         observed_at: SystemTime,
         state: QuotaState,
-    ) -> Result<(), GrokCredentialRepositoryError> {
-        let outcome = self
-            .store
+        base: QuotaMergeBase,
+    ) -> Result<QuotaWriteOutcome, GrokCredentialRepositoryError> {
+        self.store
             .compare_and_swap_quota(QuotaObservation {
-                merge_base: None,
+                merge_base: Some(base),
                 quota_pause: None,
                 expected_connection: None,
                 plan_type: None,
@@ -626,13 +588,7 @@ impl GrokCredentialRepository {
                 state,
             })
             .await
-            .map_err(map_store_error)?;
-        match outcome {
-            QuotaWriteOutcome::Updated => Ok(()),
-            QuotaWriteOutcome::Conflict => {
-                Err(GrokCredentialRepositoryError::StaleCredentialRevision(None))
-            }
-        }
+            .map_err(map_store_error)
     }
 
     pub(crate) async fn update_quota_access(
@@ -713,7 +669,7 @@ pub(crate) fn loaded_from_core(
     let access_token = SecretValue::new(std::mem::take(&mut wire.access_token));
     let refresh_token = SecretValue::new(std::mem::take(&mut wire.refresh_token));
     let id_token = wire.id_token.take().map(SecretValue::new);
-    let scope = std::mem::take(&mut wire.scope);
+    let scope = wire.scopes.join(" ");
     Ok(LoadedGrokCredential {
         account: loaded.account,
         access_token,
@@ -735,7 +691,7 @@ fn encode_secret(
         access_token: secret.access_token.expose(),
         refresh_token: secret.refresh_token.expose(),
         id_token: secret.id_token.as_ref().map(SecretValue::expose),
-        scope: &secret.scope,
+        scopes: secret.scope.split_ascii_whitespace().collect(),
         refresh_token_expires_at: account.refresh_token_expires_at,
     })
     .map_err(|source| {
@@ -753,7 +709,7 @@ fn encode_secret(
             ))
         })?
         .len()
-        > MAX_SECRET_BYTES
+        > MAX_CREDENTIAL_BYTES
     {
         return Err(GrokCredentialRepositoryError::InvalidInput("secret"));
     }
@@ -824,7 +780,11 @@ fn decode_secret(
         || wire.auth_method != OAUTH_AUTH_METHOD
         || wire.access_token.is_empty()
         || wire.refresh_token.is_empty()
-        || validate_scope(&wire.scope).is_err()
+        || wire
+            .scopes
+            .iter()
+            .any(|s| s.is_empty() || s.contains(char::is_whitespace))
+        || validate_scope(&wire.scopes.join(" ")).is_err()
     {
         return Err(GrokCredentialRepositoryError::InvalidCredentialData(None));
     }
@@ -896,7 +856,7 @@ fn validate_scope(scope: &str) -> Result<(), GrokCredentialRepositoryError> {
     Ok(())
 }
 
-fn validate_name(value: &str) -> Result<(), GrokCredentialRepositoryError> {
+pub(super) fn validate_name(value: &str) -> Result<(), GrokCredentialRepositoryError> {
     if (!value.is_empty() && value.trim().is_empty())
         || value.len() > MAX_NAME_BYTES
         || value.chars().any(char::is_control)
@@ -906,7 +866,7 @@ fn validate_name(value: &str) -> Result<(), GrokCredentialRepositoryError> {
     Ok(())
 }
 
-fn validate_identity(
+pub(super) fn validate_identity(
     value: &str,
     field: &'static str,
 ) -> Result<(), GrokCredentialRepositoryError> {

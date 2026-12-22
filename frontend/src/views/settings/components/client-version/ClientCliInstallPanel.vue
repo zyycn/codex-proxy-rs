@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ZLink } from '@codex-proxy/ui'
 import { ExternalLink, TerminalSquare } from '@lucide/vue'
 
 import { computed } from 'vue'
@@ -60,15 +61,17 @@ const cliCommands = computed(() => ([
 
     <div class="flex flex-wrap items-center justify-between gap-3 px-1 text-z-sm font-semibold text-z-text-secondary">
       <span>{{ t('settings.clientVersion.cliUpgradeHelp') }}</span>
-      <a
+      <ZLink
+        type="primary"
+        underline="never"
         href="https://learn.chatgpt.com/docs/codex/cli"
         target="_blank"
         rel="noopener noreferrer"
-        class="inline-flex shrink-0 items-center gap-1.5 font-bold text-z-link transition-colors hover:text-z-link-hover"
+        class="shrink-0 font-bold!"
       >
         {{ t('settings.clientVersion.viewOfficialDocumentation') }}
         <ExternalLink class="size-3.5" />
-      </a>
+      </ZLink>
     </div>
   </section>
 </template>

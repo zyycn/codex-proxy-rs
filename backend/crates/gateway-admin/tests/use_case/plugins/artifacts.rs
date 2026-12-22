@@ -37,6 +37,8 @@ const DIGEST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
 struct FixtureData {
     artifact: InstalledPluginArtifact,
+    previous: Option<InstalledPluginArtifact>,
+    readiness_checks: usize,
     snapshot: PluginInstanceSnapshot,
     saves: usize,
     compatibility_warning: Option<String>,
@@ -57,6 +59,8 @@ impl Fixture {
                     installed_at: chrono::Utc::now(),
                     accepted_at: None,
                 },
+                previous: None,
+                readiness_checks: 0,
                 snapshot: PluginInstanceSnapshot {
                     config_revision: revision(1),
                     instances: existing.into_iter().collect(),
@@ -164,6 +168,7 @@ impl PluginPreparation for Fixture {
         instance: PluginInstance,
         _: &gateway_admin::model::plugins::PluginArtifactMetadata,
     ) -> Result<bool, AdminError> {
+        self.data.lock().unwrap().readiness_checks += 1;
         Ok(instance
             .configuration
             .get("requiredName")
@@ -280,7 +285,10 @@ impl PluginStore for Fixture {
     }
 
     async fn list_artifacts(&self) -> AdminStoreResult<Vec<InstalledPluginArtifact>> {
-        Ok(vec![self.data.lock().unwrap().artifact.clone()])
+        let data = self.data.lock().unwrap();
+        let mut artifacts = vec![data.artifact.clone()];
+        artifacts.extend(data.previous.clone());
+        Ok(artifacts)
     }
 
     async fn load_artifact(&self, _: &str) -> AdminStoreResult<InspectedPluginArtifact> {
@@ -377,6 +385,69 @@ async fn acceptance_creates_one_stable_default_instance_with_defaults_and_bindin
 }
 
 #[tokio::test]
+async fn nested_defaults_only_fill_explicit_or_required_objects_on_install() {
+    let mut metadata = metadata(true);
+    metadata.configuration_schema["required"] = json!(["requiredName", "requiredObject"]);
+    let properties = &mut metadata.configuration_schema["properties"];
+    properties["proxy"] = json!({
+        "type":"object", "required":["url"],
+        "properties":{"url":{"type":"string"},"timeout":{"default":30}}
+    });
+    properties["requiredObject"] = json!({
+        "type":"object", "properties":{"enabled":{"default":false}}
+    });
+    let fixture = Fixture::new(metadata, None);
+    fixture
+        .service()
+        .accept_artifact(DIGEST, &context())
+        .await
+        .unwrap();
+    let data = fixture.data.lock().unwrap();
+    let config = &data.snapshot.instances[0].configuration;
+    assert!(config.get("proxy").is_none());
+    assert_eq!(config["requiredObject"], json!({"enabled":false}));
+    assert_eq!(config["nested"], json!({"limit":3}));
+}
+
+#[tokio::test]
+async fn long_display_name_only_changes_the_generated_instance_name() {
+    let mut metadata = metadata(true);
+    metadata.display_name = "名".repeat(43);
+    let fixture = Fixture::new(metadata.clone(), None);
+    fixture
+        .service()
+        .accept_artifact(DIGEST, &context())
+        .await
+        .unwrap();
+    let data = fixture.data.lock().unwrap();
+    assert_eq!(data.snapshot.instances[0].name, metadata.plugin_id);
+    assert_eq!(data.artifact.metadata.display_name, metadata.display_name);
+}
+
+#[tokio::test]
+async fn accepting_another_version_skips_the_unused_default_configuration() {
+    let fixture = Fixture::new(metadata(true), None);
+    let service = fixture.service();
+    service.accept_artifact(DIGEST, &context()).await.unwrap();
+    let digest = "b".repeat(64);
+    let checks = {
+        let mut data = fixture.data.lock().unwrap();
+        data.previous = Some(data.artifact.clone());
+        data.artifact.metadata.sha256 = digest.clone();
+        data.artifact.metadata.version = "2.0.0".into();
+        data.artifact.metadata.configuration_schema = json!({"type":"object","minProperties":1});
+        data.artifact.accepted_at = None;
+        data.readiness_checks
+    };
+    let result = service.accept_artifact(&digest, &context()).await.unwrap();
+    assert_eq!(result.default_instance_id, None);
+    let data = fixture.data.lock().unwrap();
+    assert_eq!(data.readiness_checks, checks);
+    assert_eq!(data.saves, 1);
+    assert_eq!(data.snapshot.instances[0].artifact_sha256, DIGEST);
+}
+
+#[tokio::test]
 async fn missing_required_configuration_creates_a_disabled_pending_instance() {
     let fixture = Fixture::new(metadata(false), None);
     let result = fixture
@@ -415,6 +486,7 @@ async fn existing_plugin_instance_prevents_an_extra_default_instance() {
     assert_eq!(result.default_instance_id, None);
     let data = fixture.data.lock().unwrap();
     assert_eq!(data.saves, 0);
+    assert_eq!(data.readiness_checks, 0);
     assert_eq!(data.snapshot.instances.len(), 1);
 }
 
@@ -477,6 +549,7 @@ fn metadata(with_required_default: bool) -> PluginArtifactMetadata {
 fn contribution(id: &str, stages: &[&str]) -> PluginContribution {
     PluginContribution {
         omit_body_at: Default::default(),
+        http_paths: Default::default(),
         websocket_error_codes: Default::default(),
         id: id.into(),
         version: 1,

@@ -8,11 +8,17 @@ use provider_openai::transport::client::build_account_http_client;
 async fn cold_connection_admission_bounds_queue_and_releases_cancelled_work() {
     const CHILD: &str = "CPR_CONNECTION_ADMISSION_TEST_CHILD";
     if std::env::var_os(CHILD).is_none() {
-        let status = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "transport::connection::cold_connection_admission_bounds_queue_and_releases_cancelled_work", "--nocapture"])
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
             .env(CHILD, "1")
-            .status().unwrap();
-        assert!(status.success());
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         return;
     }
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

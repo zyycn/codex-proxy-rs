@@ -148,7 +148,7 @@ fn aliases_preserve_path_style_and_execution_context_across_all_carriers() {
         original.sort_unstable();
         shuffled.sort_unstable();
         assert_eq!(shuffled, original);
-        assert_eq!(expected["workspaces"][alias], json!({"has_changes":true}));
+        assert_eq!(expected["workspaces"][alias], json!({}));
         assert_eq!(result.body["input"], original_input);
         assert_eq!(result.body["turnMetadata"], expected);
         assert_eq!(result.body["x-codex-turn-metadata"], expected);
@@ -164,7 +164,7 @@ fn aliases_preserve_path_style_and_execution_context_across_all_carriers() {
         {
             assert_eq!(serde_json::from_str::<Value>(raw).unwrap(), expected);
         }
-        assert_eq!(result.outcomes[0].matches, 28);
+        assert_eq!(result.outcomes[0].matches, 35);
         assert_eq!(preview(request.clone()).unwrap().body, result.body);
         request
             .headers

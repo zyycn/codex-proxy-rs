@@ -59,6 +59,7 @@ impl CodexCredentialQuotaService {
         base_url: String,
         cooldowns: Arc<dyn ProviderCooldownPort>,
         runtime_policy: Arc<dyn ProviderRuntimePolicyPort>,
+        timezone: gateway_core::time::DeploymentTimeZone,
     ) -> Self {
         Self {
             store: Arc::clone(repository.store()),
@@ -68,6 +69,7 @@ impl CodexCredentialQuotaService {
             base_url,
             cooldowns,
             runtime_policy,
+            timezone,
             scheduling: CodexQuotaSchedulingProjection::default(),
             reset_consume_locks: ResetCreditLocks::default(),
             initial_sync_delays: Arc::new(|| {
@@ -415,14 +417,8 @@ impl CodexCredentialQuotaService {
         if observation.quota.expose_to_provider().is_empty() {
             return Ok(None);
         }
-        let observed_at = observation.observed_at;
-        let snapshot = parse_account_quota_snapshot(
-            account_id.clone(),
-            revision,
-            observed_at,
-            &Value::Object(observation.quota.expose_to_provider().clone()),
-        )?
-        .with_quota_state(observation.state);
+        let snapshot = quota_snapshot_from_observation(observation)
+            .ok_or(CodexCredentialQuotaError::InvalidCredentialData)?;
         self.scheduling.observe(&snapshot);
         Ok(Some(snapshot))
     }
@@ -517,6 +513,7 @@ impl CodexCredentialQuotaService {
             object.remove(RECOVERY_FIELD);
             object.remove(BUCKET_USAGE_FIELD);
             object.remove(LIMIT_EVIDENCE_FIELD);
+            object.remove(WEEKLY_PROGRESS_FIELD);
             let mut snapshot = parse_account_quota_snapshot(
                 account.id().clone(),
                 account.revision(),
@@ -565,6 +562,7 @@ impl CodexCredentialQuotaService {
                         .with_observed_at(observed_at),
                 });
             }
+            snapshot.record_weekly_usage(previous.as_ref(), self.timezone, &mut object);
             snapshot.retain_limit_evidence(
                 account.quota_settings(),
                 previous.as_ref(),

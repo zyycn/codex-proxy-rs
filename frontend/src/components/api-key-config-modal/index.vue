@@ -45,7 +45,7 @@ function importToClient() {
       <section class="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-z-card bg-z-fill-quaternary">
         <div class="mx-3 flex shrink-0 flex-wrap items-center gap-3 py-2">
           <code class="min-w-0 flex-1 break-all text-z-sm text-z-text-secondary">{{ config.title }}</code>
-          <ZIconButton variant="solid" size="small" :disabled="!key" :aria-label="t('common.actions.copy')" @click="emit('copy', config.text)">
+          <ZIconButton size="small" :disabled="!key" :aria-label="t('common.actions.copy')" @click="emit('copy', config.text)">
             <Copy class="size-3.5" />
           </ZIconButton>
         </div>

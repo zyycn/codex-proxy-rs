@@ -426,6 +426,7 @@ async fn outbound_websocket_keeps_exact_chains_and_reuses_only_matching_final_op
             .unwrap();
             let body: Value = serde_json::from_str(&text).unwrap();
             assert_eq!(body["plugin_turn"], index);
+            assert_eq!(body["input"][0]["prompt_cache_breakpoint"], "plugin");
             if index == 1 {
                 assert_eq!(body["previous_response_id"], "plugin-forged-reference");
             }
@@ -479,7 +480,8 @@ async fn outbound_websocket_keeps_exact_chains_and_reuses_only_matching_final_op
     let provider = provider_with_base_url(&store, format!("http://{address}"));
     for index in 0..4 {
         let previous = (index == 1).then_some("resp_outbound_a");
-        let mut body = json!({"model":"gpt-5.4","input":"hello","store":false});
+        let mut body = json!({"model":"gpt-5.4","store":false,
+            "input":[{"role":"user","content":"hello","prompt_cache_breakpoint":{"type":"auto"}}]});
         if let Some(previous) = previous {
             body["previous_response_id"] = json!(previous);
         }
@@ -540,6 +542,9 @@ async fn outbound_websocket_keeps_exact_chains_and_reuses_only_matching_final_op
                 ));
                 let mut body: Value = serde_json::from_slice(&request.body).unwrap();
                 assert_eq!(body["type"], "response.create");
+                // 插件收到已兼容的原生帧，随后写入的最终字节由插件负责
+                assert_eq!(body["input"][0], json!({"role":"user","content":"hello"}));
+                body["input"][0]["prompt_cache_breakpoint"] = json!("plugin");
                 body["plugin_turn"] = json!(index);
                 if index == 1 {
                     body["previous_response_id"] = json!("plugin-forged-reference");

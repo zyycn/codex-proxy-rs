@@ -851,6 +851,8 @@ pub enum AccountUsagePeriod {
     Monthly,
     Daily,
     RecentWeek,
+    General,
+    Quota,
 }
 
 /// 缺少可归属整号的额度窗口时，Provider 选择的本地用量范围
@@ -904,8 +906,8 @@ pub struct ProviderQuotaReadRequest<'a> {
 /// Provider 已解析的 quota 结果及其不透明差异字段
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct ProviderQuota {
-    /// 与 Provider 选号使用同一日额度观测，仅在其有效期内提供
-    pub daily_used_percent: Option<u8>,
+    /// 与选号共用当天的周额度消耗
+    pub shift_usage: Option<gateway_core::account::duty::ShiftUsage>,
     pub paused_windows: Vec<String>,
     pub upstream: Option<super::upstream_info::ProviderUpstreamInfo>,
     /// 上游额度响应明确提供的套餐，可用于补全账号展示
@@ -1110,8 +1112,9 @@ impl ProviderQuota {
 
     /// 互联账号按最长的 Key 消费周期统计本地用量，池内账号窗口不代表此 Key 的周期
     #[must_use]
-    pub fn upstream_usage_window(&self) -> Option<&ProviderQuotaWindow> {
-        self.windows
+    pub(crate) fn upstream_usage(&self) -> (Option<AccountUsage>, AccountUsagePeriod) {
+        let window = self
+            .windows
             .iter()
             .filter(|window| {
                 window
@@ -1120,7 +1123,14 @@ impl ProviderQuota {
                     .is_some_and(|upstream| upstream.amount.is_some())
                     && window.window_seconds.is_some_and(|seconds| seconds > 0)
             })
-            .max_by_key(|window| window.window_seconds)
+            .max_by_key(|window| window.window_seconds);
+        // 未开启的消费窗口仍保留周期，不能借用更短窗口或历史累计
+        let period = match window.and_then(|window| window.window_seconds) {
+            Some(86_400) => AccountUsagePeriod::Daily,
+            Some(604_800) => AccountUsagePeriod::Weekly,
+            _ => AccountUsagePeriod::Quota,
+        };
+        (window.and_then(|window| window.local_usage.clone()), period)
     }
 
     /// 周/月额度的归属规则，供额度周期统计与容量预测共用
@@ -1234,6 +1244,7 @@ fn is_week_window(seconds: u64) -> bool {
 /// Provider 实时模型目录的一项
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderModel {
+    pub daybreak: Vec<gateway_protocol::request::Daybreak>,
     pub id: UpstreamModelId,
     pub name: String,
 }
@@ -1342,9 +1353,12 @@ impl fmt::Debug for ProviderExport {
 /// 统一账号目录的一行完整结果
 #[derive(Debug, Clone, PartialEq)]
 pub struct AccountDirectoryItem {
+    /// 只返回确认过的档位，逐模型资格由账号模型目录提供
+    pub daybreak: Vec<gateway_protocol::request::Daybreak>,
     pub schedule_duty: Option<gateway_core::account::duty::ScheduleDuty>,
     pub model_cooldowns: Vec<gateway_core::provider_ports::ProviderScopedCooldown>,
     pub platform_icon: Option<String>,
+    pub outbound_proxy_summary: Option<super::proxies::AccountProxySummary>,
     pub protection_rules: Vec<gateway_core::account::AccountProtectionMatch>,
     pub account: AccountRecord,
     pub capacity: super::accounts::AccountCapacity,
@@ -1354,7 +1368,7 @@ pub struct AccountDirectoryItem {
     pub projection: gateway_core::account::AccountStatusProjection,
     pub usage: Option<super::accounts::AccountUsage>,
     /// Admin 选择的本地统计周期，不要求存在对应的上游额度窗口
-    pub usage_period: Option<AccountUsagePeriod>,
+    pub usage_period: AccountUsagePeriod,
     pub quota: ProviderQuota,
 }
 

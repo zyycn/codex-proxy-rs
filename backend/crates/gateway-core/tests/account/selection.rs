@@ -165,33 +165,16 @@ fn capacity_failure_rate_should_keep_time_decay_and_success_recovery() {
 }
 
 #[test]
-fn account_failure_rate_should_halve_after_one_half_life() {
+fn account_failure_rate_halves_each_half_life() {
     let (feedback, provider, account) = feedback_subject();
     let observed_at = Instant::now();
     report_failure(&feedback, &provider, &account, observed_at);
 
-    let failure_rate = feedback
-        .scheduling_signals_at(&provider, &account, observed_at + FAILURE_RATE_HALF_LIFE)
-        .0;
-
-    assert_eq!(failure_rate, Some(1_000));
-}
-
-#[test]
-fn account_failure_rate_should_quarter_after_two_half_lives() {
-    let (feedback, provider, account) = feedback_subject();
-    let observed_at = Instant::now();
-    report_failure(&feedback, &provider, &account, observed_at);
-
-    let failure_rate = feedback
-        .scheduling_signals_at(
-            &provider,
-            &account,
-            observed_at + FAILURE_RATE_HALF_LIFE * 2,
-        )
-        .0;
-
-    assert_eq!(failure_rate, Some(500));
+    for (periods, expected) in [(0, 2_000), (1, 1_000), (2, 500)] {
+        let now = observed_at + FAILURE_RATE_HALF_LIFE * periods;
+        let (failure_rate, _) = feedback.scheduling_signals_at(&provider, &account, now);
+        assert_eq!(failure_rate, Some(expected), "after {periods} half-lives");
+    }
 }
 
 #[test]

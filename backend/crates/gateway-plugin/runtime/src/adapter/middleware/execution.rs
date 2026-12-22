@@ -21,6 +21,12 @@ type Invoke<Context, Input, Output, Error> = fn(
 ) -> BoxFuture<'static, Result<Output, Error>>;
 
 impl PluginMiddlewarePlan {
+    fn has_matching_entry(&self, mount: MiddlewareMount, context: &MiddlewareContext) -> bool {
+        self.middleware
+            .get(&mount)
+            .is_some_and(|entries| entries.iter().any(|entry| matches_context(entry, context)))
+    }
+
     fn chain<Context, Input, Output, Error>(
         &self,
         mount: MiddlewareMount,
@@ -46,7 +52,10 @@ impl PluginMiddlewarePlan {
                 let context = context.clone();
                 Box::new(move |input, next| invoke(entry, context, input, next))
             })
-            .collect();
+            .collect::<Vec<_>>();
+        if layers.is_empty() {
+            return next;
+        }
         gateway_core::middleware::compose(layers, move |input| next.run(input))
     }
 }
@@ -76,10 +85,17 @@ impl MiddlewarePlan for PluginMiddlewarePlan {
             })
     }
 
+    fn allows_replayable_prelude(&self) -> bool {
+        // 只有请求层能在直接交还原正文与插件接管流之间作出明确区分
+        self.middleware.len() == 1 && self.middleware.contains_key(&MiddlewareMount::Request)
+    }
+
+    fn matches_request(&self, context: &MiddlewareContext) -> bool {
+        self.has_matching_entry(context.mount(), context)
+    }
+
     fn has_outbound(&self, context: &MiddlewareContext) -> bool {
-        self.middleware
-            .get(&MiddlewareMount::Outbound)
-            .is_some_and(|entries| entries.iter().any(|entry| matches_context(entry, context)))
+        self.has_matching_entry(MiddlewareMount::Outbound, context)
     }
 
     fn handle_outbound(
@@ -173,10 +189,14 @@ impl MiddlewarePlan for PluginMiddlewarePlan {
         next: gateway_core::engine::middleware::http::Next,
     ) -> BoxFuture<'static, Result<gateway_core::engine::middleware::http::Response, MiddlewareError>>
     {
+        // 每次分派按进入中间件链时的路径选定实例，链内改写只影响后续处理和路由
+        let path = request.uri().path();
         self.chain(
             MiddlewareMount::Http,
             context,
-            |entry, context| !context.extensions.contains(&entry.instance_id),
+            |entry, context| {
+                !context.extensions.contains(&entry.instance_id) && entry.matches_http(path)
+            },
             |entry, context, request, next| {
                 Box::pin(super::http::invoke(entry, context, request, next))
             },
@@ -205,6 +225,10 @@ impl MiddlewarePlan for PluginMiddlewarePlan {
 }
 
 impl MiddlewareEntry {
+    fn matches_http(&self, path: &str) -> bool {
+        self.http_paths.is_empty() || self.http_paths.iter().any(|pattern| pattern.matches(path))
+    }
+
     fn matches_websocket(&self, error_code: Option<&str>) -> bool {
         self.websocket_error_codes.is_empty()
             || error_code.is_some_and(|code| self.websocket_error_codes.contains(code))

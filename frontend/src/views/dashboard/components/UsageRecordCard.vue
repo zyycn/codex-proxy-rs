@@ -21,7 +21,7 @@ const dashboardUsageRecordColumns = computed(() => usageRecordColumns.value.filt
 <template>
   <ZCard
     as="article"
-    :title="t('dashboard.recentRequests.title')"
+    :header="t('dashboard.recentRequests.title')"
     :description="t('dashboard.recentRequests.description')"
     class="h-117 w-full"
   >

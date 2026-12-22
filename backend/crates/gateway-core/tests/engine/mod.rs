@@ -12,6 +12,7 @@ mod policy;
 mod provider;
 mod recent_request_persistence;
 mod response_control;
+mod retry;
 
 use gateway_core::engine::AttemptTrigger;
 

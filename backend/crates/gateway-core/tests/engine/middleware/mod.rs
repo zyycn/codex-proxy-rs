@@ -562,10 +562,13 @@ fn attempt_passthrough_preserves_parsed_wire_for_every_client_transport() {
 }
 
 #[test]
-fn attempt_sse_encoding_keeps_opaque_metadata_from_creating_extra_frames() {
+fn attempt_sse_preserves_raw_json_and_keeps_opaque_metadata_from_creating_extra_frames() {
+    use gateway_core::engine::middleware::MiddlewareFraming;
+
     #[derive(Debug)]
     struct InspectingPlan {
         expected: &'static str,
+        framing: MiddlewareFraming,
     }
 
     impl MiddlewarePlan for InspectingPlan {
@@ -576,10 +579,12 @@ fn attempt_sse_encoding_keeps_opaque_metadata_from_creating_extra_frames() {
             next: MiddlewareNext,
         ) -> BoxFuture<'static, Result<MiddlewareResponse, MiddlewareError>> {
             let expected = self.expected;
+            let framing = self.framing;
             Box::pin(async move {
                 let (protocol, status, headers, mut body, envelope) =
                     next.run(request).await?.into_parts();
                 let frame = body.next_frame().await?.expect("provider event");
+                assert_eq!(frame.framing(), framing);
                 assert_eq!(frame.bytes().as_ref(), expected.as_bytes());
                 Ok(MiddlewareResponse::new(protocol, status, headers, body)
                     .with_envelope(envelope.expect("provider metadata")))
@@ -588,7 +593,7 @@ fn attempt_sse_encoding_keeps_opaque_metadata_from_creating_extra_frames() {
     }
 
     futures::executor::block_on(async {
-        for (event_type, id, expected) in [
+        let events = [
             (
                 "future.event",
                 "event-1",
@@ -600,14 +605,8 @@ fn attempt_sse_encoding_keeps_opaque_metadata_from_creating_extra_frames() {
                 "retry: 10\ndata: {\"value\":1}\n\n",
             ),
             ("", "event\0id", "retry: 10\ndata: {\"value\":1}\n\n"),
-        ] {
-            let plan = FrozenMiddlewarePlan::new(
-                Arc::new(InspectingPlan { expected }),
-                ExtensionSetReference::new(
-                    ExtensionSetId::new("sse-metadata".to_owned()).unwrap(),
-                    Arc::new(ReadyGeneration),
-                ),
-            );
+        ]
+        .map(|(event_type, id, expected)| {
             let wire = ProtocolWireEvent::json_with_sse_metadata(
                 "openai",
                 Some(event_type.to_owned()),
@@ -616,6 +615,23 @@ fn attempt_sse_encoding_keeps_opaque_metadata_from_creating_extra_frames() {
                 Some(10),
             )
             .unwrap();
+            (wire, expected, MiddlewareFraming::SseEvent)
+        });
+        let json = r#"{ "data":[] }"#;
+        let fallback =
+            ProtocolWireEvent::raw_json("openai", Bytes::from_static(json.as_bytes())).unwrap();
+        for (wire, expected, framing) in
+            events
+                .into_iter()
+                .chain([(fallback, json, MiddlewareFraming::JsonDocument)])
+        {
+            let plan = FrozenMiddlewarePlan::new(
+                Arc::new(InspectingPlan { expected, framing }),
+                ExtensionSetReference::new(
+                    ExtensionSetId::new("sse-metadata".to_owned()).unwrap(),
+                    Arc::new(ReadyGeneration),
+                ),
+            );
             let terminal: ProviderMiddlewareTerminal = Box::new(move |_, _| {
                 Box::pin(async move {
                     Ok(ProviderStream::new(
@@ -643,9 +659,20 @@ fn attempt_sse_encoding_keeps_opaque_metadata_from_creating_extra_frames() {
 fn attempt_middleware_preserves_multi_value_and_authentication_headers() {
     futures::executor::block_on(async {
         let allowed_calls = Arc::new(AtomicUsize::new(0));
+        let original = operation();
+        let expected = original.clone();
         let allowed_terminal: ProviderMiddlewareTerminal = {
             let allowed_calls = Arc::clone(&allowed_calls);
-            Box::new(move |_operation, headers| {
+            Box::new(move |operation, headers| {
+                let (Operation::Generate(actual), Operation::Generate(expected)) =
+                    (operation, expected)
+                else {
+                    panic!("expected generation request")
+                };
+                assert!(std::ptr::eq(
+                    actual.protocol_payload(),
+                    expected.protocol_payload()
+                ));
                 allowed_calls.fetch_add(1, Ordering::SeqCst);
                 Box::pin(async move {
                     assert_eq!(headers.len(), 2);
@@ -671,7 +698,7 @@ fn attempt_middleware_preserves_multi_value_and_authentication_headers() {
         execute_attempt_middleware(
             Some(&allowed),
             context(),
-            operation(),
+            original,
             ClientTransport::HttpJson,
             allowed_terminal,
         )
@@ -790,6 +817,7 @@ fn attempt_middleware_cannot_add_a_group_denied_feature() {
             None,
             CancellationToken::new(),
         );
+        assert!(!attempt.allows_replayable_prelude());
         let calls = Arc::new(AtomicUsize::new(0));
         let count = calls.clone();
         let result = futures::executor::block_on(attempt.execute_middleware(

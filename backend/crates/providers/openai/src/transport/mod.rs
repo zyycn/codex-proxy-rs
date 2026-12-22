@@ -5,6 +5,7 @@ pub mod catalog;
 pub mod client;
 pub(crate) mod connection;
 mod correlation;
+pub(crate) use correlation::{replace_body_fragment, scope_file_thread, scope_mcp_metadata};
 pub mod diagnostics;
 pub mod endpoints;
 pub mod headers;
@@ -32,18 +33,15 @@ pub use self::{
     },
     client::CodexLiveCallResponse,
     client::{
-        CodexAccountSelectionTelemetry, CodexBackendClient, CodexBackendJsonResponse,
-        CodexBackendSseStream, CodexBackendStreamingResponse, CodexBackendTransport,
-        CodexClientError, CodexClientResult, CodexRateLimitUpdates, CodexRequestContext,
-        CodexResponseMetadataUpdates, CodexTransportDecision, CodexTransportMetrics,
-        build_reqwest_client,
+        CodexAccountSelectionTelemetry, CodexBackendClient, CodexBackendSseStream,
+        CodexBackendStreamingResponse, CodexBackendTransport, CodexClientError, CodexClientResult,
+        CodexRateLimitUpdates, CodexRequestContext, CodexResponseMetadataUpdates,
+        CodexTransportDecision, CodexTransportMetrics, build_reqwest_client,
     },
     diagnostics::{CodexUpstreamDiagnostics, CodexUpstreamSendPhase},
     endpoints::{
         CODEX_ALPHA_SEARCH_PATH, CODEX_IMAGE_EDITS_PATH, CODEX_IMAGE_GENERATIONS_PATH,
-        CODEX_REALTIME_CALLS_PATH, CODEX_RESPONSES_PATH, CODEX_USAGE_API_PATH,
-        WHAM_PROFILE_STATISTICS_PATH, WHAM_RATE_LIMIT_RESET_CREDITS_CONSUME_PATH,
-        WHAM_RATE_LIMIT_RESET_CREDITS_PATH, WHAM_USAGE_PATH, endpoint_url, usage_endpoint_url,
+        CODEX_REALTIME_CALLS_PATH, CODEX_RESPONSES_PATH, endpoint_url, usage_endpoint_url,
     },
     headers::build_codex_model_headers,
     profile_avatar::{

@@ -72,10 +72,7 @@ const { t } = useI18n({ useScope: 'global' })
     </template>
 
     <template #accountPlanType="{ row }">
-      <div
-        v-if="row.accountUpstreamPeer || row.authenticationKind === 'api_key' || row.accountPlanTypeDisplay"
-        class="-mx-3 flex min-w-0 justify-center"
-      >
+      <div class="-mx-3 flex min-w-0 justify-center">
         <AccountPlanBadge
           upstream-hint
           wrap
@@ -86,7 +83,6 @@ const { t } = useI18n({ useScope: 'global' })
           size="sm"
         />
       </div>
-      <span v-else class="text-z-text-quaternary">—</span>
     </template>
 
     <template #createdAtDisplay="{ row }">

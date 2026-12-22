@@ -1,10 +1,7 @@
 <script setup lang="ts">
-import { ZCheckbox, ZConfirmDialog, ZIconButton, ZPageHeader, ZSegmented } from '@codex-proxy/ui'
-
+import { ZCheckbox, ZConfirmDialog, ZIconButton, ZPageHeader, ZTabPane, ZTabs } from '@codex-proxy/ui'
 import { Download, PackageOpen, PanelsTopLeft, RefreshCw } from '@lucide/vue'
-
-import { computed, shallowRef } from 'vue'
-
+import { shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import PluginCatalogPanel from './components/PluginCatalogPanel.vue'
 import PluginConfigurationModal from './components/PluginConfigurationModal.vue'
@@ -21,59 +18,52 @@ const { t } = useI18n({ useScope: 'global' })
 
 const activeTab = shallowRef<'artifacts' | 'extensions'>('artifacts')
 const management = usePluginManagement()
-
-const tabOptions = computed(() => ([
-  {
-    label: t('plugins.management.installed'),
-    value: 'artifacts',
-    icon: PackageOpen,
-  },
-  {
-    label: t('plugins.management.extensions'),
-    value: 'extensions',
-    icon: PanelsTopLeft,
-  },
-]))
 </script>
 
 <template>
   <div class="flex h-page min-h-0 w-full flex-none! flex-col gap-3 overflow-hidden">
     <ZPageHeader :title="t('navigation.plugins')" :description="t('plugins.management.description')" />
 
-    <div class="flex shrink-0 items-start gap-3">
-      <ZSegmented
-        v-model="activeTab"
-        :options="tabOptions"
-        :aria-label="t('plugins.management.tabsLabel')"
-      />
-      <div class="flex shrink-0 items-center gap-1">
-        <ZIconButton :aria-label="t('plugins.installation.installPlugin')" variant="solid" @click="management.openInstall('upload')">
-          <Download class="size-5" />
-        </ZIconButton>
-        <ZIconButton :aria-label="t('plugins.management.refresh')" variant="solid" :loading="management.loading.value" @click="management.refresh()">
-          <template #loading>
-            <RefreshCw class="size-4.5 animate-spin motion-reduce:animate-none" />
-          </template>
-          <RefreshCw class="size-4.5" />
-        </ZIconButton>
-      </div>
-    </div>
-
-    <div class="flex min-h-0 flex-1 flex-col gap-3">
-      <PluginCatalogPanel
-        v-if="activeTab === 'artifacts'"
-        class="min-h-0 flex-1"
-        :plugins="management.catalog.value"
-        :loading="management.loading.value"
-        @manage="management.openDetail($event.id)"
-      />
-      <PluginExtensionsPanel
-        v-else
-        class="min-h-0 flex-1"
-        :views="management.extensions.value"
-        :loading="management.loading.value"
-      />
-    </div>
+    <ZTabs v-model="activeTab" type="card" class="flex-1" :aria-label="t('plugins.management.tabsLabel')">
+      <template #actions>
+        <div class="flex shrink-0 items-center gap-1">
+          <ZIconButton :aria-label="t('plugins.installation.installPlugin')" @click="management.openInstall('upload')">
+            <Download class="size-5" />
+          </ZIconButton>
+          <ZIconButton :aria-label="t('plugins.management.refresh')" :loading="management.loading.value" @click="management.refresh()">
+            <template #loading>
+              <RefreshCw class="size-4.5 animate-spin motion-reduce:animate-none" />
+            </template>
+            <RefreshCw class="size-4.5" />
+          </ZIconButton>
+        </div>
+      </template>
+      <ZTabPane name="artifacts" class="flex flex-col">
+        <template #label>
+          <PackageOpen class="size-3.5 shrink-0" aria-hidden="true" />
+          {{ t('plugins.management.installed') }}
+        </template>
+        <PluginCatalogPanel
+          v-if="activeTab === 'artifacts'"
+          class="min-h-0 flex-1"
+          :plugins="management.catalog.value"
+          :loading="management.loading.value"
+          @manage="management.openDetail($event.id)"
+        />
+      </ZTabPane>
+      <ZTabPane name="extensions" class="flex flex-col">
+        <template #label>
+          <PanelsTopLeft class="size-3.5 shrink-0" aria-hidden="true" />
+          {{ t('plugins.management.extensions') }}
+        </template>
+        <PluginExtensionsPanel
+          v-if="activeTab === 'extensions'"
+          class="min-h-0 flex-1"
+          :views="management.extensions.value"
+          :loading="management.loading.value"
+        />
+      </ZTabPane>
+    </ZTabs>
 
     <PluginDetailModal
       :model-value="management.showDetail.value && !management.updateCheck.open.value"
@@ -190,16 +180,16 @@ const tabOptions = computed(() => ([
           {{ t('plugins.management.delete', { displayName: management.pendingArtifact.value?.metadata.displayName, version: management.pendingArtifact.value?.metadata.version }) }}
         </p>
         <PluginHelpPopover :label="t('plugins.management.versionDeletionDetails')">
-          <p class="m-0">
+          <p>
             {{ t('plugins.management.deleteVersionInUse') }}
           </p>
-          <p class="m-0">
+          <p>
             {{ t('plugins.management.deleteVersionCleanupHelp') }}
           </p>
-          <p class="m-0">
+          <p>
             SHA-256
           </p>
-          <p class="m-0 break-all font-mono">
+          <p class="break-all font-mono">
             {{ management.pendingArtifact.value?.metadata.sha256 }}
           </p>
         </PluginHelpPopover>
@@ -250,10 +240,10 @@ const tabOptions = computed(() => ([
         <div class="flex items-center gap-1.5 text-z-xs text-z-text-secondary">
           <span>{{ t('plugins.management.uninstallCleanupLabel') }}</span>
           <PluginHelpPopover :label="t('plugins.management.uninstallCleanupInstructions')">
-            <p class="m-0">
+            <p>
               {{ t('plugins.management.uninstallCleanupHelp') }}
             </p>
-            <p class="m-0">
+            <p>
               {{ t('plugins.management.disableInsteadHelp') }}
             </p>
           </PluginHelpPopover>

@@ -56,10 +56,12 @@ pub(super) fn merge(
                 .collect(),
         );
     }
-    if let Some(value) = update.provider_metadata {
-        current = current.with_provider_metadata(
-            ProviderResponseMetadata::new(value).ok_or_else(|| invalid(sent))?,
-        );
+    // 附带的诊断信息不可存储时保留上次观测，不丢弃同帧的业务结果和用量
+    if let Some(metadata) = update
+        .provider_metadata
+        .and_then(ProviderResponseMetadata::new)
+    {
+        current = current.with_provider_metadata(metadata);
     }
     let previous = current.timings();
     let update = update.timings;
@@ -83,6 +85,7 @@ pub(super) fn merge(
             .upstream_api_overhead_ms
             .or(previous.upstream_api_overhead_ms),
         upstream_engine_ms: update.upstream_engine_ms.or(previous.upstream_engine_ms),
+        ..previous
     };
     Ok(current.with_timings(timings))
 }

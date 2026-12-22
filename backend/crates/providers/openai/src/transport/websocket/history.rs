@@ -2,6 +2,7 @@
 
 use std::hash::{Hash, Hasher};
 
+use gateway_protocol::request::StringDigests;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -181,9 +182,9 @@ fn fields(shape: Shape, kind: &str, value: &Value) -> Option<&'static [&'static 
         }
         (Shape::Content | Shape::ToolOutput, "input_audio") => {
             if value.get("audio_url").is_some_and(Value::is_string) {
-                &["audio_url"]
+                &["audio_url", "format", "prompt_cache_breakpoint"]
             } else {
-                &["file_id"]
+                &["file_id", "format", "prompt_cache_breakpoint"]
             }
         }
         (Shape::WebSearchAction, "search") => &["query", "queries"],
@@ -215,12 +216,22 @@ fn hash_tool_results<H: Hasher>(item: &Value, state: &mut H) {
 }
 
 // Value 的 Hash 忽略对象键顺序、保留数组顺序；摘要只在当前进程的连接租约内比较
-pub(super) fn fingerprint(value: impl Hash) -> [u8; 32] {
-    struct DigestHasher(Sha256);
+pub(super) fn fingerprint(value: impl Hash, strings: Option<&StringDigests>) -> [u8; 32] {
+    struct DigestHasher<'a>(Sha256, Option<&'a StringDigests>);
 
-    impl Hasher for DigestHasher {
+    impl Hasher for DigestHasher<'_> {
         fn write(&mut self, bytes: &[u8]) {
-            self.0.update(bytes);
+            // 每段都写入原长度，长段统一使用摘要，与是否分块接收或发生过改写无关
+            self.0.update(bytes.len().to_le_bytes());
+            if StringDigests::is_large(bytes) {
+                let digest = self
+                    .1
+                    .and_then(|index| index.lookup(bytes))
+                    .unwrap_or_else(|| Sha256::digest(bytes).into());
+                self.0.update(digest);
+            } else {
+                self.0.update(bytes);
+            }
         }
 
         fn finish(&self) -> u64 {
@@ -228,7 +239,58 @@ pub(super) fn fingerprint(value: impl Hash) -> [u8; 32] {
         }
     }
 
-    let mut hasher = DigestHasher(Sha256::new());
+    let mut hasher = DigestHasher(Sha256::new(), strings);
     value.hash(&mut hasher);
     hasher.0.finalize().into()
+}
+
+// Chat 回填时重建消息 ID，函数调用只保留 call_id、名称和原始参数
+// 只接受能逐项核对的完整输出，不跳过 reasoning 或拼接多条消息
+#[derive(Hash)]
+pub(super) enum ChatItem<'a> {
+    Text(&'a str),
+    Function {
+        call_id: &'a str,
+        name: &'a str,
+        arguments: &'a str,
+    },
+    Input(&'a Value),
+}
+
+impl<'a> ChatItem<'a> {
+    pub(super) fn replay(item: &'a Value) -> Option<Self> {
+        if !item["encrypted_content"].is_null()
+            || !(item["status"].is_null() || item["status"] == "completed")
+        {
+            return None;
+        }
+        match item["type"].as_str()? {
+            "message" if item["role"] == "assistant" => {
+                let [part] = item["content"].as_array()?.as_slice() else {
+                    return None;
+                };
+                if part["type"] != "output_text"
+                    || !(item["phase"].is_null() || item["phase"] == "final_answer")
+                    || ["annotations", "logprobs"].iter().any(|key| {
+                        !part[*key].is_null() && !part[*key].as_array().is_some_and(Vec::is_empty)
+                    })
+                {
+                    return None;
+                }
+                Some(Self::Text(
+                    part["text"].as_str().filter(|text| !text.is_empty())?,
+                ))
+            }
+            "function_call"
+                if item["namespace"].is_null() && item["encrypted_function_args"].is_null() =>
+            {
+                Some(Self::Function {
+                    call_id: item["call_id"].as_str().filter(|id| !id.is_empty())?,
+                    name: item["name"].as_str().filter(|name| !name.is_empty())?,
+                    arguments: item["arguments"].as_str()?,
+                })
+            }
+            _ => None,
+        }
+    }
 }

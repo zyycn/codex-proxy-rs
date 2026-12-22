@@ -35,7 +35,7 @@ function amount(value: string) {
 </script>
 
 <template>
-  <ZPopover class="w-full min-w-0" trigger="hover-click" placement="right" :hover-delay="240">
+  <ZPopover class="w-full min-w-0" :trigger="['hover', 'click']" placement="right" :show-after="240">
     <template #reference="{ open }">
       <button
         type="button"

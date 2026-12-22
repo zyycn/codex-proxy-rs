@@ -258,14 +258,6 @@ fn decoder_should_leave_cost_unavailable_when_upstream_omits_it() {
 }
 
 #[test]
-fn decoder_should_calculate_grok_45_token_cost() {
-    let events = terminal_cost_events("grok-4.5", 100, 25, 10, None);
-
-    assert_eq!(calculated_cost_ticks(&events), Some(2_175_000));
-    assert_eq!(provider_cost_ticks(&events), None);
-}
-
-#[test]
 fn decoder_should_price_official_grok_45_build_free_variant() {
     let events = terminal_cost_events("grok-4.5-build-free", 201, 0, 76, None);
 
@@ -273,14 +265,18 @@ fn decoder_should_price_official_grok_45_build_free_variant() {
 }
 
 #[test]
-fn zero_provider_cost_should_use_available_token_pricing() {
-    for (model, calculated) in [("grok-4.5", Some(80_000)), ("grok-future", None)] {
-        let events = terminal_cost_events(model, 1, 0, 1, Some(0));
-
+fn reported_cost_takes_precedence_and_zero_uses_available_token_pricing() {
+    for (model, reported, calculated, provider) in [
+        ("grok-4.5", None, Some(2_175_000), None),
+        ("grok-4.5", Some(0), Some(2_175_000), None),
+        ("grok-4.5", Some(123), None, Some(123)),
+        ("grok-future", Some(0), None, None),
+    ] {
+        let events = terminal_cost_events(model, 100, 25, 10, reported);
         assert_eq!(
             (calculated_cost_ticks(&events), provider_cost_ticks(&events)),
-            (calculated, None),
-            "{model}"
+            (calculated, provider),
+            "{model}, reported={reported:?}"
         );
     }
 }
@@ -432,14 +428,6 @@ fn billing_should_require_provider_totals_for_server_tools() {
 }
 
 #[test]
-fn nonzero_provider_cost_should_take_priority_over_calculated_cost() {
-    let events = terminal_cost_events("grok-4.5", 100, 25, 10, Some(123));
-
-    assert_eq!(provider_cost_ticks(&events), Some(123));
-    assert_eq!(calculated_cost_ticks(&events), None);
-}
-
-#[test]
 fn decoder_should_apply_long_context_rates_at_threshold() {
     let events = terminal_cost_events("grok-4.5", 200_000, 50_000, 1_000, None);
 
@@ -467,16 +455,9 @@ fn decoder_should_price_current_official_text_models() {
 }
 
 #[test]
-fn decoder_should_leave_unpublished_model_pricing_unavailable() {
-    let events = terminal_cost_events("grok-composer-2.5-fast", 2, 1, 1, None);
-
-    assert_eq!(calculated_cost_ticks(&events), None);
-    assert_eq!(provider_cost_ticks(&events), None);
-}
-
-#[test]
-fn decoder_should_not_price_dynamic_or_compatibility_aliases_as_stable_models() {
+fn unpublished_models_and_dynamic_aliases_require_reported_or_configured_prices() {
     for model in [
+        "grok-composer-2.5-fast",
         "grok",
         "grok-latest",
         "grok-build-latest",

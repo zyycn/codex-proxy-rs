@@ -212,7 +212,7 @@ impl PeerTransport for GatedTransport {
         self.started.notify_one();
         self.gate.acquire().await.unwrap().forget();
         if account.id().as_str() == "acct_1" {
-            return Err(UpstreamInfoFailure::Unavailable.into());
+            return Err(PeerFetchFailure::Unavailable);
         }
         self.success.fetch(account, connection).await
     }

@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import type { Occurrence, Span } from './intervals'
 import type { Account, Shift } from './model'
-import { defineTableColumns, ZButton, ZIconButton, ZPopover, ZTable } from '@codex-proxy/ui'
+import { defineTableColumns, ZButton, ZIconButton, ZTable, ZTooltip } from '@codex-proxy/ui'
 import { Activity, GripVertical, ListMinus } from '@lucide/vue'
 import { useEventListener, useResizeObserver, useTimeoutFn } from '@vueuse/core'
 import { computed, onUpdated, shallowRef, useTemplateRef } from 'vue'
 import AccountPlanBadge from '@/components/account-plan-badge/index.vue'
 import { t } from '@/i18n'
+import { actionColumnWidth } from '@/utils/table'
 import { DAY, duration, hm, intervalLabel, mod, occurrences } from './intervals'
 
 defineOptions({ inheritAttrs: false })
@@ -28,7 +29,7 @@ const coverageColors = [
 ]
 const accountWidth = 176
 const timelineMinWidth = 620
-const operationsWidth = 64
+const operationsWidth = actionColumnWidth(1)
 const columns = defineTableColumns<ScheduleRow>([
   {
     key: 'account',
@@ -48,7 +49,7 @@ const columns = defineTableColumns<ScheduleRow>([
     key: 'operations',
     label: t('accounts.schedule.operations'),
     kind: 'actions',
-    align: 'center',
+    align: 'left',
     width: operationsWidth,
     emptyText: '',
   },
@@ -303,6 +304,7 @@ function shiftLabel(s: Occurrence) {
     </template>
     <template #operations="{ row }">
       <ZIconButton
+        text
         size="small" type="danger" :aria-label="t('accounts.schedule.remove', { name: row.name })" :data-detail="t('accounts.schedule.removeTarget')"
         @pointerenter="$event.pointerType !== 'touch' && showTip($event)" @pointerleave="scheduleHide()" @focus="showTip" @blur="scheduleHide()"
         @click="hideTip(); emit('removeAccount', row.id)"
@@ -314,16 +316,16 @@ function shiftLabel(s: Occurrence) {
       <div class="relative h-16.25 min-w-0 touch-pan-y" :class="drag?.account === row.id && drag.moved ? 'cursor-grabbing' : 'cursor-crosshair'" :data-account="row.id" @pointerdown="down($event, row.id, row.shifts)" @pointermove="move" @pointerup="finish" @lostpointercapture.self="drag = undefined" @pointercancel="drag = undefined">
         <span
           v-for="tick in innerTicks" :key="tick" aria-hidden="true"
-          class="pointer-events-none absolute inset-y-0 w-px bg-z-border-secondary opacity-50"
+          class="pointer-events-none absolute top-1/2 size-1 -translate-1/2 rounded-full bg-z-border-secondary"
           :style="{ left: `${percent(tick)}%` }"
         />
         <div v-if="!rulesByAccount.get(row.id)?.length && preview?.rule.account !== row.id && pendingShift?.account !== row.id" class="pointer-events-none absolute inset-0 z-1 flex items-center justify-center gap-2 text-z-xs text-z-text-secondary">
-          {{ `${t('accounts.schedule.noShifts')} ` }}<ZButton size="small" variant="link" class="pointer-events-auto" :aria-label="t('accounts.schedule.addFor', { name: row.name })" @pointerdown.stop @click.stop="emit('create', row.id)">
+          {{ `${t('accounts.schedule.noShifts')} ` }}<ZButton size="small" text class="pointer-events-auto" :aria-label="t('accounts.schedule.addFor', { name: row.name })" @pointerdown.stop @click.stop="emit('create', row.id)">
             {{ t('accounts.schedule.addShift') }}
           </ZButton>
         </div>
         <ZButton
-          v-for="(s, index) in visibleShifts(row)" :key="`${s.rule.id}-${Math.floor(s.start / DAY)}`" size="small" variant="text" :data-rule="index" :data-detail="shiftLabel(s)"
+          v-for="(s, index) in visibleShifts(row)" :key="`${s.rule.id}-${Math.floor(s.start / DAY)}`" size="small" text :data-rule="index" :data-detail="shiftLabel(s)"
           class="cursor-grab hover:z-2 hover:shadow-z-tertiary focus-visible:z-2" :class="[shiftBarClass, shiftColors[row.color], { 'z-4 cursor-grabbing!': preview?.rule === s.rule, 'rounded-l-none!': s.start < view.start, 'rounded-r-none!': s.end > view.end }]"
           :style="layout(s)" :aria-label="`${row.name} ${shiftLabel(s)}${t('accounts.schedule.editSuffix')}`"
           @pointerenter="$event.pointerType !== 'touch' && showTip($event)" @pointerleave="scheduleHide()"
@@ -363,13 +365,14 @@ function shiftLabel(s: Occurrence) {
       </div>
     </div>
   </div>
-  <ZPopover
-    v-if="tipAnchor" :model-value="true" :reference-element="tipAnchor" placement="top" role="tooltip"
-    class="absolute!" @update:model-value="!$event && hideTip()"
+  <ZTooltip
+    v-if="tipAnchor" visible virtual-triggering :trigger="[]" :virtual-ref="tipAnchor" placement="top" effect="light" :offset="6"
+    popper-class="max-w-[min(24rem,80vw)]! p-0!" @update:visible="!$event && hideTip()"
   >
-    <template #reference />
-    <div class="max-w-[min(24rem,80vw)] px-3 py-2 font-mono text-z-sm wrap-anywhere tabular-nums" @pointerenter="keepTip()" @pointerleave="scheduleHide()">
-      {{ tipText }}
-    </div>
-  </ZPopover>
+    <template #content>
+      <div class="px-3 py-2 font-mono text-z-sm tabular-nums" @pointerenter="keepTip()" @pointerleave="scheduleHide()">
+        {{ tipText }}
+      </div>
+    </template>
+  </ZTooltip>
 </template>

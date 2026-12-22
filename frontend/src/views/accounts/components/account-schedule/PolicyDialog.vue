@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { AccountSchedulePolicy } from '@/api'
 import { ZButton, ZDialog, ZInputNumber, ZSegmented } from '@codex-proxy/ui'
-import { computed, reactive, shallowRef, useId } from 'vue'
+import { computed, reactive, useId } from 'vue'
 import HelpPopover from '@/components/HelpPopover.vue'
 import { t } from '@/i18n'
 
@@ -9,8 +9,6 @@ const props = defineProps<{ policy: AccountSchedulePolicy }>()
 const emit = defineEmits<{ close: [], apply: [policy: AccountSchedulePolicy] }>()
 const sessionsId = useId()
 const earlyFinishId = useId()
-const sessionHelp = shallowRef(false)
-const quotaHelp = shallowRef(false)
 const draft = reactive({ ...props.policy })
 const open = computed({
   get: () => true,
@@ -42,18 +40,16 @@ const cutoffOptions = computed(() => [
 </script>
 
 <template>
-  <ZDialog v-model="open" draggable :title="t('accounts.schedule.policy')" :description="t('accounts.schedule.policyDescription')" width="32rem" :close-on-press-escape="!sessionHelp && !quotaHelp">
+  <ZDialog v-model="open" draggable :title="t('accounts.schedule.policy')" :description="t('accounts.schedule.policyDescription')" width="32rem">
     <div class="grid gap-5">
       <div class="grid justify-items-start gap-2">
         <div class="flex items-center gap-1 text-z-sm font-emphasis">
           <span :id="sessionsId">{{ t('accounts.schedule.oldSessions') }}</span>
-          <HelpPopover v-model="sessionHelp" :label="t('accounts.schedule.sessionHelp')">
-            <p class="m-0">
-              {{ t('accounts.schedule.sessionEffect') }}
-            </p>
-            <p class="mb-0 mt-1">
-              {{ t('accounts.schedule.keepUsage') }}
-            </p>
+          <HelpPopover :label="t('accounts.schedule.sessionHelp')">
+            <div class="space-y-2">
+              <p>{{ t('accounts.schedule.sessionEffect') }}</p>
+              <p>{{ t('accounts.schedule.keepUsage') }}</p>
+            </div>
           </HelpPopover>
         </div>
         <ZSegmented v-model="draft.offShiftSession" size="small" :aria-labelledby="sessionsId" :options="sessionOptions" />
@@ -61,7 +57,7 @@ const cutoffOptions = computed(() => [
       <div class="grid justify-items-start gap-2">
         <div class="flex items-center gap-1 text-z-sm font-emphasis">
           <span :id="earlyFinishId">{{ t('accounts.schedule.earlyFinish') }}</span>
-          <HelpPopover v-model="quotaHelp" :label="t('accounts.schedule.quotaHelp')" :content="t('accounts.schedule.quotaEffect')" />
+          <HelpPopover :label="t('accounts.schedule.quotaHelp')" :content="t('accounts.schedule.quotaEffect')" />
         </div>
         <div class="flex items-center gap-3">
           <ZSegmented
@@ -70,7 +66,7 @@ const cutoffOptions = computed(() => [
           />
           <ZInputNumber
             v-model="draft.limitPercent" :aria-label="t('accounts.schedule.threshold')" :disabled="!draft.earlyFinish"
-            unit="%" :min="1" :max="100" :step="1" :precision="0" size="small" class="w-24"
+            unit="%" :min="1" :max="100" :step="1" :precision="0" size="small" align="right" class="w-24"
           />
         </div>
       </div>

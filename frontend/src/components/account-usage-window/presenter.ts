@@ -1,5 +1,5 @@
+import type { ProgressProps } from '@codex-proxy/ui'
 import type { AccountQuotaWindow } from '@/api'
-import { clamp } from 'es-toolkit'
 import { t } from '@/i18n'
 import { isRecord } from '@/utils/data'
 import { formatInteger } from '@/utils/format'
@@ -31,7 +31,7 @@ interface AccountUsageWindowVariantDefinition {
   labelClass: string
   valueClass: string
   trackOffsetClass: string
-  trackShapeClass: string
+  strokeWidth: number
   minimumBarWidth: string
   compactValues: boolean
   showResetTime: boolean
@@ -55,7 +55,7 @@ const variantDefinitions: Record<
     labelClass: 'truncate text-z-text-quaternary',
     valueClass: 'text-z-xs leading-none font-bold',
     trackOffsetClass: 'self-center',
-    trackShapeClass: 'h-1.5 w-full overflow-hidden rounded-full',
+    strokeWidth: 6,
     minimumBarWidth: '6px',
     compactValues: false,
     showResetTime: false,
@@ -66,7 +66,7 @@ const variantDefinitions: Record<
     labelClass: 'truncate text-z-text-quaternary',
     valueClass: 'text-[10px] leading-[14px] font-heavy',
     trackOffsetClass: 'mt-auto',
-    trackShapeClass: 'h-1 w-full overflow-hidden rounded-full',
+    strokeWidth: 4,
     minimumBarWidth: '3px',
     compactValues: true,
     showResetTime: false,
@@ -77,7 +77,7 @@ const variantDefinitions: Record<
     labelClass: 'text-z-text-secondary',
     valueClass: 'text-z-sm font-heavy',
     trackOffsetClass: 'mt-2',
-    trackShapeClass: 'h-2 overflow-hidden rounded-full',
+    strokeWidth: 8,
     minimumBarWidth: '8px',
     compactValues: false,
     showResetTime: true,
@@ -86,22 +86,22 @@ const variantDefinitions: Record<
 
 const quotaToneClasses: Record<
   QuotaWindowTone,
-  { bar: string, text: string }
+  { status: ProgressProps['status'], text: string }
 > = {
   unknown: {
-    bar: 'bg-z-border',
+    status: '',
     text: 'text-z-text-quaternary',
   },
   danger: {
-    bar: 'bg-z-error',
+    status: 'exception',
     text: 'text-z-error-text',
   },
   warning: {
-    bar: 'bg-z-warning',
+    status: 'warning',
     text: 'text-z-warning-text',
   },
   success: {
-    bar: 'bg-z-success',
+    status: 'success',
     text: 'text-z-success-text',
   },
 }
@@ -119,9 +119,7 @@ export function resolveAccountUsageWindowPresentation(
     && typeof localUsage?.requestCount === 'number'
     && localUsage.requestCount > 0
   const localRequestLabel = t('accounts.quota.dailyRequests')
-  const quota = input.window
-    ? quotaWindowPresentation(input.window, definition.minimumBarWidth)
-    : null
+  const quota = quotaWindowPresentation(input.window, definition.minimumBarWidth)
   const fullLabel = input.window
     ? quotaWindowLabel(input.window)
     : undefined
@@ -139,17 +137,14 @@ export function resolveAccountUsageWindowPresentation(
       label: definition.labelClass,
       value: definition.valueClass,
       trackOffset: definition.trackOffsetClass,
-      trackShape: definition.trackShapeClass,
-      track: `${definition.trackShapeClass} bg-z-border-secondary`,
     },
+    strokeWidth: definition.strokeWidth,
     quota: {
       valueVisible: typeof input.window?.usedPercent === 'number'
         && (input.variant !== 'compact' || input.window.usedPercent > 0),
       localUsageDisplay: tokens?.display,
       localUsageVisible: quotaLocalUsageVisible,
-      barStyle: quota?.barStyle,
-      barClass: quota?.barClass,
-      percentTextClass: quota?.percentTextClass,
+      ...quota,
       resetVisible: Boolean(input.window)
         && definition.showResetTime
         && input.window?.resetAtDisplay !== '—',
@@ -419,21 +414,20 @@ function rollingWindowDurationDisplay(windowSeconds: number | null | undefined) 
   })
 }
 
-export function quotaWindowPresentation(window: AccountQuotaWindow, minimumWidth: string) {
-  const unlimited = window.amount?.totalDisplay === '∞'
-  const percent = unlimited
-    ? 100
-    : clamp(window.usedPercent ?? 0, 0, 100)
-  const tone = quotaWindowTone(unlimited ? 0 : window.usedPercent)
+export function quotaWindowPresentation(window: AccountQuotaWindow | undefined, minimumWidth: string) {
+  const unlimited = window?.amount?.totalDisplay === '∞'
+  const usedPercent = window?.usedPercent ?? null
+  const tone = quotaToneClasses[quotaWindowTone(unlimited ? 0 : usedPercent)]
   return {
-    barStyle: {
-      width: `${percent}%`,
-      minWidth: percent > 0
-        ? minimumWidth
-        : '0',
+    progress: {
+      percentage: unlimited
+        ? 100
+        : (usedPercent ?? 0),
+      status: tone.status,
+      showText: false,
+      style: { '--z-progress-min-width': minimumWidth },
     },
-    barClass: quotaToneClasses[tone].bar,
-    percentTextClass: quotaToneClasses[tone].text,
+    percentTextClass: tone.text,
   }
 }
 

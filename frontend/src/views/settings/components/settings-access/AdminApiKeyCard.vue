@@ -25,7 +25,7 @@ interface AdminApiKeyStatus {
 </script>
 
 <template>
-  <ZCard :title="t('settings.adminApiKey.adminApiKey')" :description="t('settings.adminApiKey.description')">
+  <ZCard :header="t('settings.adminApiKey.adminApiKey')" :description="t('settings.adminApiKey.description')">
     <template #actions>
       <div class="flex flex-wrap items-center gap-2">
         <ZButton
@@ -39,7 +39,7 @@ interface AdminApiKeyStatus {
           {{ status.exists ? t('settings.adminApiKey.regenerate') : t('settings.adminApiKey.generate') }}
         </ZButton>
         <ZButton
-          type="danger" variant="plain"
+          type="danger" plain
           :disabled="loading || regenerating || !status.exists"
           @click="emit('requestDelete')"
         >
@@ -62,7 +62,7 @@ interface AdminApiKeyStatus {
           <p class="m-0 text-z leading-[1.15] font-bold text-z-text">
             {{ status.exists ? t('common.status.enabled') : t('settings.adminApiKey.notGenerated') }}
           </p>
-          <p class="mt-1.5 mb-0 truncate text-z-sm leading-[1.15] font-emphasis text-z-text-secondary">
+          <p class="mt-1.5 mb-0 text-z-sm leading-snug font-emphasis text-z-text-secondary">
             {{
               loading
                 ? t('common.status.loading')

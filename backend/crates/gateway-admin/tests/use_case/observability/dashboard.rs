@@ -434,12 +434,13 @@ async fn health_views_should_include_incomplete_and_keep_final_outcomes_separate
 async fn dashboard_summary_should_project_rebuildable_runtime_slots() {
     let now = Utc::now();
     let store = Arc::new(FixtureObservabilityStore::new(observation_range(now)));
-    store.replace_runtime_slots(Some(DashboardRuntimeSlots {
+    store.replace_runtime_slots(DashboardRuntimeSlots {
+        available_accounts: 3,
         inherited_versions: Vec::new(),
         inherited_accounts: 2,
         overridden_slots: 5,
         used_slots: Some(2),
-    }));
+    });
     let services = observability_services(store).await;
 
     let capacity = services
@@ -463,12 +464,13 @@ async fn dashboard_capacity_distinguishes_unlimited_inheritance_finite_overrides
     ] {
         let now = Utc::now();
         let store = Arc::new(FixtureObservabilityStore::new(observation_range(now)));
-        store.replace_runtime_slots(Some(DashboardRuntimeSlots {
+        store.replace_runtime_slots(DashboardRuntimeSlots {
+            available_accounts: inherited_accounts + u64::from(overridden_slots > 0),
             inherited_versions: Vec::new(),
             inherited_accounts,
             overridden_slots,
             used_slots: Some(2),
-        }));
+        });
         let services = crate::use_case::AdminHarness::new()
             .observability(store)
             .settings(Arc::new(FixtureSettingsStore {

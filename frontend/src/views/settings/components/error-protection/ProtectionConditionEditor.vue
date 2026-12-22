@@ -142,13 +142,13 @@ function toggleMissing(missing: boolean) {
             :inputmode="condition.field === 'status' ? 'numeric' : undefined"
             @update:model-value="updateValue(index, $event)"
           />
-          <ZIconButton v-if="condition.values.length > 1 || value === null" size="small" :disabled="disabled" :aria-label="t('settings.errorProtection.removeValue', { index: index + 1 })" @click="removeValue(index)">
+          <ZIconButton v-if="condition.values.length > 1 || value === null" text size="small" :disabled="disabled" :aria-label="t('settings.errorProtection.removeValue', { index: index + 1 })" @click="removeValue(index)">
             <X class="size-3.5" />
           </ZIconButton>
         </div>
       </div>
       <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1" :class="condition.values.length > 1 ? 'pl-6' : undefined">
-        <ZButton size="small" variant="text" :disabled="disabled || condition.values.length >= protectionLimits.values" @click="configure({ values: [...condition.values, ''] })">
+        <ZButton size="small" text :disabled="disabled || condition.values.length >= protectionLimits.values" @click="configure({ values: [...condition.values, ''] })">
           <template #icon>
             <Plus class="size-3.5" />
           </template>
@@ -156,9 +156,8 @@ function toggleMissing(missing: boolean) {
         </ZButton>
         <ZPopover trigger="click" placement="bottom-end" :teleported="false" :disabled="disabled">
           <template #reference="{ open }">
-            <ZButton size="small" variant="text" :disabled="disabled" :aria-expanded="open" :aria-controls="open ? optionsId : undefined">
+            <ZButton size="small" text :icon="ChevronDown" icon-position="right" :disabled="disabled" :aria-expanded="open" :aria-controls="open ? optionsId : undefined">
               {{ condition.ignoreCase ? t('settings.errorProtection.caseInsensitive') : t('settings.errorProtection.conditionOptions') }}
-              <ChevronDown class="size-3.5" />
             </ZButton>
           </template>
           <div :id="optionsId" class="grid max-w-72 gap-3 p-3 text-z-sm">
@@ -170,17 +169,17 @@ function toggleMissing(missing: boolean) {
               :label="t('settings.errorProtection.missing')"
               @update:model-value="toggleMissing"
             />
-            <p class="m-0 leading-relaxed text-z-text-tertiary">
+            <p class="leading-relaxed text-z-text-tertiary">
               {{ t('settings.errorProtection.missingHelp') }}
             </p>
-            <p v-if="condition.field === 'message'" class="m-0 leading-relaxed text-z-text-tertiary">
+            <p v-if="condition.field === 'message'" class="leading-relaxed text-z-text-tertiary">
               {{ t('settings.errorProtection.messageHelp') }}
             </p>
           </div>
         </ZPopover>
       </div>
     </div>
-    <ZIconButton class="col-start-2 row-start-1 md:col-start-4" :disabled="disabled" :aria-label="t('settings.errorProtection.removeCondition')" @click="emit('remove')">
+    <ZIconButton text class="col-start-2 row-start-1 md:col-start-4" :disabled="disabled" :aria-label="t('settings.errorProtection.removeCondition')" @click="emit('remove')">
       <Trash2 class="size-4" />
     </ZIconButton>
     <p v-if="error" :id="errorId" role="alert" class="col-span-full m-0 text-z-sm text-z-error-text">

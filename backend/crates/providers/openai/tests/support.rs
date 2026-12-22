@@ -21,10 +21,10 @@ use gateway_core::policy::ClientApiKeyId;
 use gateway_core::provider_ports::{
     ProviderAccountAdmission, ProviderCatalogCacheKey, ProviderCatalogCachePort, ProviderCooldown,
     ProviderCooldownPort, ProviderCooldownScope, ProviderLeaseAcquisition, ProviderLeasePort,
-    ProviderLeaseRequest, ProviderRefreshPolicy, ProviderRuntimePolicyPort,
+    ProviderLeaseRequest, ProviderRefreshPolicy, ProviderResourceStore, ProviderRuntimePolicyPort,
     ProviderSchedulingLeaseRequest, ProviderSchedulingState, ProviderScopedCooldown,
     ProviderSessionAffinityKey, ProviderSessionAffinityPort, ProviderSessionBinding,
-    ProviderSessionExclusionPort, ProviderSessionExclusions, ProviderStoreError,
+    ProviderSessionExclusionPort, ProviderSessionExclusions, ProviderStoreError, ResourceUpdate,
 };
 use gateway_core::routing::ProviderKind;
 use provider_openai::credential::{
@@ -102,6 +102,8 @@ pub(crate) struct MemoryAccountStore {
     pub(crate) before_scoped_read: StorePause,
     provider_list_reads: AtomicUsize,
     quota_reads: AtomicUsize,
+    pub(crate) planned_reset_reads: AtomicUsize,
+    pub(crate) planned_weekly_resets: Mutex<BTreeMap<ProviderAccountId, SystemTime>>,
     next_quota_read: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
     largest_quota_read: AtomicUsize,
     fail_provider_listing: AtomicBool,
@@ -188,7 +190,7 @@ impl MemoryAccountStore {
         let credential = provider_openai::credential::CodexCredentialCodec::encode_complete(
             provider_openai::credential::CodexCredentialData::ApiKey(
                 provider_openai::credential::ApiKeyCredentialData {
-                    schema_version: 1,
+                    schema_version: 2,
                     installation_id: uuid::Uuid::new_v4().to_string(),
                     base_url,
                     protocol,
@@ -753,6 +755,18 @@ impl ProviderAccountStore for MemoryAccountStore {
         Ok(Some(outcome))
     }
 
+    async fn planned_weekly_resets(
+        &self,
+        accounts: &[ProviderAccountId],
+    ) -> Result<BTreeMap<ProviderAccountId, SystemTime>, StoreError> {
+        self.planned_reset_reads.fetch_add(1, Ordering::SeqCst);
+        let plans = self.planned_weekly_resets.lock().unwrap();
+        Ok(accounts
+            .iter()
+            .filter_map(|id| plans.get(id).map(|&due| (id.clone(), due)))
+            .collect())
+    }
+
     async fn get_quotas(
         &self,
         accounts: &[ProviderAccountId],
@@ -1156,7 +1170,7 @@ impl ProviderLeasePort for TestLeaseCoordinator {
                                 recent_requests: 0,
                                 last_started_at: None,
                                 quota_reset_at: None,
-                                daily_used_percent: None,
+                                shift_usage: None,
                                 quota_reset_windows: None,
                                 quota_remaining_rank: None,
                                 cooldown: None,
@@ -1227,6 +1241,8 @@ impl ProviderLeasePort for TestLeaseCoordinator {
 
 #[derive(Default)]
 pub(crate) struct MemorySessionAffinity {
+    resources: Mutex<BTreeMap<String, TestResource>>,
+
     cursors: Mutex<BTreeMap<(ClientApiKeyId, ProviderKind), u64>>,
     operation_delay: Duration,
     initial_claim_barrier: Option<Arc<tokio::sync::Barrier>>,
@@ -1312,7 +1328,115 @@ impl MemorySessionAffinity {
     }
 }
 
+struct TestResource {
+    value: Vec<u8>,
+    ttl: Duration,
+    token: Option<String>,
+}
+
+impl MemorySessionAffinity {
+    pub(crate) fn resource_ttls(&self) -> Vec<Duration> {
+        self.resources
+            .lock()
+            .unwrap()
+            .values()
+            .map(|entry| entry.ttl)
+            .collect()
+    }
+
+    pub(crate) fn expire_resources(&self) {
+        self.resources.lock().unwrap().clear();
+    }
+}
+
+impl ProviderResourceStore for MemorySessionAffinity {
+    fn load_resource<'a>(
+        &'a self,
+        provider: &'a ProviderKind,
+        key: &'a ProviderSessionAffinityKey,
+    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, ProviderStoreError>> {
+        Box::pin(async move {
+            assert_eq!(provider.as_str(), "openai");
+            Ok(self
+                .resources
+                .lock()
+                .unwrap()
+                .get(key.expose_to_store())
+                .map(|entry| entry.value.clone()))
+        })
+    }
+
+    fn update_resource<'a>(
+        &'a self,
+        provider: &'a ProviderKind,
+        key: &'a ProviderSessionAffinityKey,
+        update: ResourceUpdate<'a>,
+    ) -> BoxFuture<'a, Result<bool, ProviderStoreError>> {
+        Box::pin(async move {
+            assert_eq!(provider.as_str(), "openai");
+            let mut resources = self.resources.lock().unwrap();
+            let key = key.expose_to_store();
+            let Some(entry) = resources.get_mut(key) else {
+                if let ResourceUpdate::Create { value, ttl } = update {
+                    resources.insert(
+                        key.to_owned(),
+                        TestResource {
+                            value: value.to_vec(),
+                            ttl,
+                            token: None,
+                        },
+                    );
+                    return Ok(true);
+                }
+                return Ok(false);
+            };
+            match update {
+                ResourceUpdate::Touch { expected, ttl } if expected == entry.value => {
+                    entry.ttl = ttl
+                }
+                ResourceUpdate::Replace { expected, value } if expected == entry.value => {
+                    entry.value = value.to_vec()
+                }
+                ResourceUpdate::Remove { expected } if expected == entry.value => {
+                    resources.remove(key);
+                }
+                ResourceUpdate::Claim {
+                    expected,
+                    ttl,
+                    token,
+                    ..
+                } if expected == entry.value && entry.token.is_none() => {
+                    entry.token = Some(token.to_owned());
+                    entry.ttl = ttl;
+                }
+                ResourceUpdate::Renew {
+                    expected,
+                    ttl,
+                    token,
+                    ..
+                } if expected == entry.value && entry.token.as_deref() == Some(token) => {
+                    entry.ttl = ttl
+                }
+                ResourceUpdate::Release {
+                    expected,
+                    ttl,
+                    token,
+                } if expected == entry.value && entry.token.as_deref() == Some(token) => {
+                    entry.token = None;
+                    entry.ttl = ttl;
+                }
+                _ => return Ok(false),
+            }
+            Ok(true)
+        })
+    }
+}
+
 impl ProviderSessionAffinityPort for MemorySessionAffinity {
+    fn resources(&self) -> &dyn ProviderResourceStore {
+        self
+    }
+
     fn load<'a>(
         &'a self,
         provider: &'a ProviderKind,

@@ -317,23 +317,27 @@ fn extract_sse_usage_should_ignore_non_json_control_events() {
 }
 
 #[test]
-fn retry_after_should_read_structured_response_delay() {
-    let body = json!({
-        "response": {"error": {"resets_in_seconds": 45}}
-    })
-    .to_string();
-
-    assert_eq!(retry_after_seconds_from_body(&body), Some(45));
-}
-
-#[test]
-fn retry_after_should_read_string_reset_delay() {
-    let body = json!({
-        "error": {"type": "usage_limit_reached", "resets_in_seconds": "46"}
-    })
-    .to_string();
-
-    assert_eq!(retry_after_seconds_from_body(&body), Some(46));
+fn retry_after_reads_structured_delays_from_nested_errors() {
+    for (body, expected) in [
+        (
+            json!({"response": {"error": {"resets_in_seconds": 45}}}),
+            45,
+        ),
+        (
+            json!({"error": {"type": "usage_limit_reached", "resets_in_seconds": "46"}}),
+            46,
+        ),
+        (
+            json!({"type": "error", "error": {"retry_after_seconds": "19"}}),
+            19,
+        ),
+    ] {
+        assert_eq!(
+            retry_after_seconds_from_body(&body.to_string()),
+            Some(expected),
+            "{body}"
+        );
+    }
 }
 
 #[test]
@@ -366,17 +370,6 @@ fn retry_after_should_ignore_elapsed_reset_timestamps_and_keep_later_advice() {
 }
 
 #[test]
-fn retry_after_should_read_nested_error_delay() {
-    let body = json!({
-        "type": "error",
-        "error": {"retry_after_seconds": "19"}
-    })
-    .to_string();
-
-    assert_eq!(retry_after_seconds_from_body(&body), Some(19));
-}
-
-#[test]
 fn retry_after_should_ignore_header_arrays() {
     let body = json!({
         "type": "error",
@@ -388,46 +381,33 @@ fn retry_after_should_ignore_header_arrays() {
 }
 
 #[test]
-fn retry_after_should_round_fractional_seconds_up() {
-    let body = json!({
-        "response": {
-            "error": {
-                "code": "rate_limit_exceeded",
-                "message": "Rate limit reached. Please try again in 11.054s."
-            }
-        }
-    })
-    .to_string();
-
-    assert_eq!(retry_after_seconds_from_body(&body), Some(12));
-}
-
-#[test]
-fn retry_after_should_round_milliseconds_up_to_one_second() {
-    let body = json!({
-        "error": {
-            "code": "rate_limit_exceeded",
-            "message": "Rate limit reached. Please try again in 28ms."
-        }
-    })
-    .to_string();
-
-    assert_eq!(retry_after_seconds_from_body(&body), Some(1));
-}
-
-#[test]
-fn retry_after_should_not_infer_retry_from_unrelated_error_message() {
-    let body = json!({
-        "response": {
-            "error": {
-                "code": "upstream_transient_error",
-                "message": "Try again in 35 seconds."
-            }
-        }
-    })
-    .to_string();
-
-    assert_eq!(retry_after_seconds_from_body(&body), None);
+fn retry_after_rounds_up_message_delays_only_for_rate_limits() {
+    for (body, expected) in [
+        (
+            json!({"response":{"error":{
+                "code":"rate_limit_exceeded", "message":"Rate limit reached. Please try again in 11.054s."
+            }}}),
+            Some(12),
+        ),
+        (
+            json!({"error":{
+                "code":"rate_limit_exceeded", "message":"Rate limit reached. Please try again in 28ms."
+            }}),
+            Some(1),
+        ),
+        (
+            json!({"response":{"error":{
+                "code":"upstream_transient_error", "message":"Try again in 35 seconds."
+            }}}),
+            None,
+        ),
+    ] {
+        assert_eq!(
+            retry_after_seconds_from_body(&body.to_string()),
+            expected,
+            "{body}"
+        );
+    }
 }
 
 #[test]
@@ -635,37 +615,57 @@ fn parse_rate_limit_headers_should_preserve_dynamic_limit_and_account_metadata()
 }
 
 #[test]
-fn image_headers_assign_generic_windows_to_the_active_limit_only_without_its_own_headers() {
-    let headers = [
-        ("x-codex-active-limit", "imagegen_premium"),
-        ("x-codex-primary-used-percent", "0"),
-        ("x-codex-primary-window-minutes", "1440"),
-        ("x-codex-primary-reset-at", "1900000000"),
-        ("x-codex-secondary-used-percent", "0"),
-        ("x-codex-secondary-window-minutes", "0"),
-        ("x-codex-secondary-reset-at", ""),
-    ]
-    .map(|(name, value)| (name.to_owned(), value.to_owned()));
+fn image_headers_keep_codex_windows_for_non_image_active_limits() {
+    for active in ["premium", "other"] {
+        let headers = [
+            ("x-codex-active-limit", active),
+            ("x-codex-primary-used-percent", "17"),
+            ("x-codex-primary-window-minutes", "10080"),
+            ("x-codex-primary-reset-at", "1900604800"),
+        ]
+        .map(|(name, value)| (name.to_owned(), value.to_owned()));
 
-    let parsed = parse_image_rate_limit_headers(&headers).expect("image rate-limit headers");
-    let image = parsed.limits.get("imagegen_premium").expect("image limit");
-    assert_eq!(image.limit_id, "imagegen_premium");
-    assert_eq!(image.key_source, RateLimitKeySource::LimitId);
-    assert_eq!(
-        image.primary,
-        Some(RateLimitWindow {
-            used_percent: 0.0,
-            window_minutes: Some(1440),
-            reset_at: Some(1_900_000_000),
-        })
-    );
-    assert!(!parsed.limits.contains_key("codex"));
-    let mut headers = rate_limits_to_header_pairs(&parsed);
-    headers.push(("x-codex-primary-used-percent".to_owned(), "89".to_owned()));
-    let separate =
-        parse_image_rate_limit_headers(&headers).expect("separate image and core limits");
-    assert_eq!(separate.limits["imagegen_premium"], *image);
-    assert_eq!(separate.limits["codex"].primary.unwrap().used_percent, 89.0);
+        let parsed = parse_image_rate_limit_headers(&headers).expect("weekly quota");
+        assert_eq!(parsed.active_limit.as_deref(), Some(active));
+        assert!(!parsed.limits.contains_key(active));
+        assert_eq!(parsed.limits["codex"].primary.unwrap().used_percent, 17.0);
+    }
+}
+
+#[test]
+fn image_headers_reassign_codex_windows_only_when_image_headers_are_missing() {
+    for active in ["image_gen", "imagegen_premium"] {
+        let headers = [
+            ("x-codex-active-limit", active),
+            ("x-codex-primary-used-percent", "0"),
+            ("x-codex-primary-window-minutes", "1440"),
+            ("x-codex-primary-reset-at", "1900000000"),
+            ("x-codex-secondary-used-percent", "0"),
+            ("x-codex-secondary-window-minutes", "0"),
+            ("x-codex-secondary-reset-at", ""),
+        ]
+        .map(|(name, value)| (name.to_owned(), value.to_owned()));
+
+        let parsed = parse_image_rate_limit_headers(&headers).expect("image rate-limit headers");
+        let image = parsed.limits.get(active).expect("image limit");
+        assert_eq!(image.limit_id, active);
+        assert_eq!(image.key_source, RateLimitKeySource::LimitId);
+        assert_eq!(
+            image.primary,
+            Some(RateLimitWindow {
+                used_percent: 0.0,
+                window_minutes: Some(1440),
+                reset_at: Some(1_900_000_000),
+            })
+        );
+        assert!(!parsed.limits.contains_key("codex"));
+        let mut headers = rate_limits_to_header_pairs(&parsed);
+        headers.push(("x-codex-primary-used-percent".to_owned(), "89".to_owned()));
+        let separate =
+            parse_image_rate_limit_headers(&headers).expect("separate image and core limits");
+        assert_eq!(separate.limits[active], *image);
+        assert_eq!(separate.limits["codex"].primary.unwrap().used_percent, 89.0);
+    }
 }
 
 #[test]

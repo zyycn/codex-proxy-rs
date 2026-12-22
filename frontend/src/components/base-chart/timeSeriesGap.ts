@@ -10,21 +10,18 @@ interface GapRun {
 interface GapBridgeOptions {
   name: string
   color: string
-  xAxisIndex?: number
   yAxisIndex?: number
   width?: number
   z?: number
-  maxGapBuckets?: number
 }
 
-const defaultShortGapBuckets = 2
+const maxGapBuckets = 2
 
 export function sampleGapBridgeSeries(
   values: TemporalValue[],
   options: GapBridgeOptions,
 ): LineSeriesOption[] {
   const data = values.map(normalizeValue)
-  const maxGapBuckets = options.maxGapBuckets ?? defaultShortGapBuckets
   const series: LineSeriesOption[] = []
 
   for (const [runIndex, run] of boundedGapRuns(data)
@@ -53,7 +50,7 @@ export function sampleGapBridgeSeries(
       smooth: false,
       showSymbol: false,
       silent: true,
-      xAxisIndex: options.xAxisIndex ?? 0,
+      xAxisIndex: 0,
       yAxisIndex: options.yAxisIndex ?? 0,
       z: Math.max(0, (options.z ?? 2) - 1),
       lineStyle: {
@@ -69,19 +66,6 @@ export function sampleGapBridgeSeries(
   }
 
   return series
-}
-
-export function requestActivityByBucket(
-  buckets: string[],
-  activity: Array<{ bucket: string, totalRequests: number }>,
-) {
-  const requestsByBucket = new Map(
-    activity.map(point => [
-      point.bucket,
-      Math.max(0, point.totalRequests),
-    ]),
-  )
-  return buckets.map(bucket => (requestsByBucket.get(bucket) ?? 0) > 0)
 }
 
 export function zeroInactiveValues(

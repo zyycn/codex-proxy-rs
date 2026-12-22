@@ -3,6 +3,36 @@
 use gateway_protocol::request::{request_facts, request_observation};
 
 #[test]
+fn string_digests_require_exact_bytes_even_after_chunk_splits_or_edits() {
+    use gateway_protocol::request::JsonBodyBuffer;
+    use sha2::{Digest, Sha256};
+
+    let original = "大".repeat(12_000);
+    let mut edited = original.clone();
+    edited.replace_range(120..123, "中");
+    let other = "y".repeat(16 * 1024);
+    let json =
+        serde_json::json!({"items":["short",original,other],"extra":"escaped\"value"}).to_string();
+    for width in [1, 37, 8192, 16_384, 32_768, json.len()] {
+        let mut body = JsonBodyBuffer::default();
+        for chunk in json.as_bytes().chunks(width) {
+            body.append(chunk, usize::MAX);
+        }
+        let (bytes, index) = body.finish();
+        assert_eq!(bytes, json);
+        let index = index.unwrap();
+        for s in [&original, &other] {
+            assert_eq!(
+                index.lookup(s.as_bytes()),
+                Some(Sha256::digest(s.as_bytes()).into())
+            );
+        }
+        assert_eq!(index.lookup(edited.as_bytes()), None);
+        assert_eq!(index.lookup(b"short"), None);
+    }
+}
+
+#[test]
 fn token_count_observation_uses_the_nested_generation_request() {
     for (body, expected) in [
         (
@@ -52,6 +82,25 @@ fn responses_facts_keep_native_continuation_separate_from_history() {
     assert_eq!(facts.max_output_tokens, Some(123));
     assert!(facts.native_continuation);
     assert!(!facts.tools && !facts.vision && !facts.reasoning && !facts.json_schema);
+}
+
+#[test]
+fn required_search_depends_on_the_protocol_and_tool_choice() {
+    let facts =
+        |protocol, body: serde_json::Value| request_facts(protocol, body.as_object().unwrap());
+    let declared = json!({"tools":[{"type":"web_search"}]});
+    assert!(!facts("openai", declared.clone()).requires_web_search);
+    let mut required = declared;
+    required["tool_choice"] = json!("required");
+    assert!(facts("openai", required).requires_web_search);
+    let chat = json!({"web_search_options":{}});
+    assert!(facts("chat_completions", chat.clone()).requires_web_search);
+    assert!(!facts("openai", chat).requires_web_search);
+    for options in [json!(null), json!(false)] {
+        assert!(
+            !facts("chat_completions", json!({"web_search_options":options})).requires_web_search
+        );
+    }
 }
 
 #[test]

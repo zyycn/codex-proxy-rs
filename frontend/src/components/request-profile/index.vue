@@ -49,9 +49,6 @@ const profile = computed<ProviderRequestProfile | null | undefined>({
   },
   set: (value) => {
     const id = provider.value
-    const previous = profile.value
-    if (value == null && previous)
-      drafts.value = { ...drafts.value, [id]: previous }
     if (updates.value !== undefined) {
       const next = { ...updates.value }
       if (value === undefined || isEqual(value, props.initialProfiles?.[id]))
@@ -70,8 +67,12 @@ const profile = computed<ProviderRequestProfile | null | undefined>({
     }
   },
 })
+function saveDraft(selection: ProviderRequestProfile) {
+  drafts.value = { ...drafts.value, [provider.value]: selection }
+}
+
 watch(() => props.active, (active) => {
-  if (!active)
+  if (!active && props.allowInherit)
     drafts.value = {}
 })
 </script>
@@ -89,6 +90,7 @@ watch(() => props.active, (active) => {
       :is="editors[provider]"
       v-model="profile"
       :draft="drafts[provider]"
+      :save-draft="saveDraft"
       :allow-inherit="allowInherit"
       :allow-preserve="updates !== undefined && initialProfiles?.[provider] === undefined"
       :active="active"

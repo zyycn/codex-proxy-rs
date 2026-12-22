@@ -3,18 +3,6 @@
 use super::*;
 use gateway_core::error::GatewayErrorKind;
 
-fn context() -> core::Context {
-    core::Context {
-        plugin_instance_id: None,
-        call_id: uuid::Uuid::new_v4().to_string(),
-        parent_call_id: None,
-        extensions: Default::default(),
-        plan: None,
-        request_id: uuid::Uuid::new_v4().to_string(),
-        cancellation: CancellationToken::new(),
-    }
-}
-
 fn plugin_request() -> core::Request {
     ::http::Request::builder()
         .uri("/v1/responses")

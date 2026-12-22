@@ -1,4 +1,4 @@
-//! 将自动 Git 上下文的客户端版本与本次请求画像同步，保留项目和会话状态
+//! 将 Responses 元数据和自动 Git 上下文中的客户端身份与请求画像同步
 
 use serde_json::Value;
 
@@ -6,7 +6,16 @@ use super::{CodexWireProfile, selection::ClientKind};
 use crate::automatic_context::{locate_contexts, rewrite_git_context};
 
 impl CodexWireProfile {
-    pub(crate) fn apply_context_versions(&self, body: &mut Value) {
+    pub(crate) fn apply_response_identity(&self, body: &mut Value) {
+        if self.passthrough {
+            return;
+        }
+        if let Some(Value::String(originator)) = body
+            .get_mut("client_metadata")
+            .and_then(|metadata| metadata.get_mut("originator"))
+        {
+            originator.clone_from(&self.originator);
+        }
         // 与隐私规则共享承载识别；不扫描普通对话、工具输出或嵌入的引用片段
         let Ok(targets) = locate_contexts(body, true, || Ok(())) else {
             return;

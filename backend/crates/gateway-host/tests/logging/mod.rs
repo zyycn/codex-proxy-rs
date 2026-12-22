@@ -45,9 +45,14 @@ fn logging_requires_at_least_one_sink() {
                 directory: PathBuf::from("logs"),
                 retention_days: 7,
                 max_file_size_mb: 100,
+                queue_capacity: 4096,
+                queue_size_mb: 64,
+                async_compression: false,
+                async_rotation: false,
             },
             oauth_recovery: false,
             request_dump: false,
+            request_dump_ingress: true,
             request_dump_retention_days: 1.0,
         },
         system_update: SystemUpdateConfig::default(),
@@ -155,6 +160,65 @@ fn sensitive_file_logging_is_separate_and_overrides_global_log_level() {
 }
 
 #[test]
+fn ingress_capture_can_be_disabled_without_filtering_model_dumps() {
+    const INGRESS_ENV: &str = "CPR_TEST_INGRESS";
+    if let Ok(value) = env::var(INGRESS_ENV) {
+        let dump_enabled = env::var(REQUEST_DUMP_ENABLED_ENV).unwrap() == "true";
+        let mut config = logging_config(
+            PathBuf::from(env::var_os(LOG_DIRECTORY_ENV).unwrap()),
+            dump_enabled,
+        );
+        config.logging.request_dump_ingress = value == "true";
+        with_logging(config, || {
+            let _request = tracing::info_span!("request").entered();
+            let capture = tracing::enabled!(target: "request_dump::ingress", tracing::Level::INFO);
+            assert_eq!(capture, dump_enabled && value == "true");
+            if capture {
+                tracing::info!(target: REQUEST_DUMP_LOG_TARGET, stage="ingress.request.body");
+            }
+            tracing::info!(target: REQUEST_DUMP_LOG_TARGET, stage="client.request.body");
+            tracing::info!(target: REQUEST_DUMP_LOG_TARGET, stage="upstream.request.body");
+        });
+        return;
+    }
+    for (dump_enabled, enabled) in [(false, true), (true, false), (true, true)] {
+        let directory = tempfile::tempdir().unwrap();
+        let output = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "logging::ingress_capture_can_be_disabled_without_filtering_model_dumps",
+                "--nocapture",
+            ])
+            .env(INGRESS_ENV, enabled.to_string())
+            .env(REQUEST_DUMP_ENABLED_ENV, dump_enabled.to_string())
+            .env(LOG_DIRECTORY_ENV, directory.path())
+            .env(
+                "RUST_LOG",
+                "info,request_dump::ingress=trace,[request]=debug",
+            )
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let application = read_log_file_set(directory.path(), APPLICATION_LOG_FILE_PREFIX);
+        assert!(!application.contains(&json_target_field(REQUEST_DUMP_LOG_TARGET)));
+        if dump_enabled {
+            let body = read_log_file_set(directory.path(), REQUEST_DUMP_LOG_FILE_PREFIX);
+            assert_eq!(body.contains("ingress.request.body"), enabled);
+            assert!(body.contains("client.request.body") && body.contains("upstream.request.body"));
+        } else {
+            assert!(!log_file_set_exists(
+                directory.path(),
+                REQUEST_DUMP_LOG_FILE_PREFIX
+            ));
+        }
+    }
+}
+
+#[test]
 fn shutdown_logs_remain_visible_on_stdout_with_file_logging_enabled() {
     const MARKER: &str = "shutdown-reason-test";
     if env::var_os(CHILD_PROCESS_ENV).is_some() {
@@ -208,7 +272,8 @@ fn oauth_recovery_switch_controls_only_its_dedicated_file() {
         config.logging.file.enabled = env::var(APPLICATION_ENABLED_ENV).unwrap() == "true";
         config.logging.stdout = true;
         with_logging(config, || {
-            tracing::info!(target: APPLICATION_LOG_TARGET, marker = APPLICATION_LOG_MARKER);
+            let _request = tracing::info_span!("request").entered();
+            tracing::debug!(target: APPLICATION_LOG_TARGET, marker = APPLICATION_LOG_MARKER);
             tracing::info!(target: OAUTH_RECOVERY_LOG_TARGET, access_token = TOKEN);
             tracing::info!(target: REQUEST_DUMP_LOG_TARGET, marker = REQUEST_DUMP_LOG_MARKER);
         });
@@ -227,7 +292,10 @@ fn oauth_recovery_switch_controls_only_its_dedicated_file() {
                 .env(LOG_DIRECTORY_ENV, directory.path())
                 .env(OAUTH_ENABLED_ENV, oauth_enabled.to_string())
                 .env(APPLICATION_ENABLED_ENV, application_enabled.to_string())
-                .env("RUST_LOG", "info,oauth_recovery=trace,request_dump=trace")
+                .env(
+                    "RUST_LOG",
+                    "info,oauth_recovery=trace,request_dump=trace,[request]=debug",
+                )
                 .output()
                 .unwrap();
             assert!(
@@ -235,7 +303,9 @@ fn oauth_recovery_switch_controls_only_its_dedicated_file() {
                 "{}",
                 String::from_utf8_lossy(&output.stderr)
             );
-            assert!(!String::from_utf8_lossy(&output.stdout).contains(TOKEN));
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(!stdout.contains(TOKEN));
+            assert!(!stdout.contains(REQUEST_DUMP_LOG_MARKER));
             assert!(!String::from_utf8_lossy(&output.stderr).contains(TOKEN));
             assert_eq!(
                 log_file_set_exists(directory.path(), OAUTH_RECOVERY_LOG_FILE_PREFIX),
@@ -255,8 +325,9 @@ fn oauth_recovery_switch_controls_only_its_dedicated_file() {
                 let body = read_log_file_set(directory.path(), APPLICATION_LOG_FILE_PREFIX);
                 assert!(body.contains(APPLICATION_LOG_MARKER));
                 assert!(!body.contains(TOKEN));
+                assert!(!body.contains(REQUEST_DUMP_LOG_MARKER));
             } else {
-                assert!(String::from_utf8_lossy(&output.stdout).contains(APPLICATION_LOG_MARKER));
+                assert!(stdout.contains(APPLICATION_LOG_MARKER));
             }
             let dump = read_log_file_set(directory.path(), REQUEST_DUMP_LOG_FILE_PREFIX);
             assert!(dump.contains(REQUEST_DUMP_LOG_MARKER));
@@ -373,9 +444,14 @@ fn logging_config(directory: PathBuf, request_dump: bool) -> HostConfig {
                 directory,
                 retention_days: 7,
                 max_file_size_mb: 1,
+                queue_capacity: 4096,
+                queue_size_mb: 64,
+                async_compression: false,
+                async_rotation: false,
             },
             oauth_recovery: true,
             request_dump,
+            request_dump_ingress: true,
             request_dump_retention_days: 1.0,
         },
         system_update: SystemUpdateConfig::default(),

@@ -110,7 +110,6 @@ pub(super) fn map_catalog_error(error: GrokCredentialCatalogError) -> ProviderAd
         Error::InvalidCredentialData => (Kind::Invalid, "查询模型的凭据无效，请检查账号授权"),
         Error::ConflictingModelFacts => (Kind::Invalid, "模型目录不一致，请重新查询"),
         Error::NoEligibleCredential => (Kind::NotFound, "没有可查询模型的账号"),
-        Error::StaleCredentialSnapshot => (Kind::Conflict, "凭据已更新，请刷新账号列表"),
         Error::Upstream => (Kind::Unavailable, "模型查询失败"),
         Error::Cache | Error::Store => (Kind::Unavailable, "模型查询暂不可用"),
         Error::Profile(source) => {

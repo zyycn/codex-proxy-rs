@@ -1,5 +1,6 @@
 //! Codex credential 的 Provider-owned 明文结构与安全运行时值对象
 
+use super::ResponsesTransport;
 use std::fmt;
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -312,49 +313,31 @@ impl fmt::Debug for CodexCookie {
     }
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ResponsesTransport {
-    #[default]
-    Http,
-    PreferWebsocket,
-}
-
-impl ResponsesTransport {
-    pub(crate) const fn oauth_default() -> Self {
-        Self::PreferWebsocket
-    }
-
-    fn is_oauth_default(&self) -> bool {
-        *self == Self::oauth_default()
-    }
-}
-
 pub const CODEX_AUTHENTICATION_KIND_OAUTH: &str = "oauth";
 
 /// Codex OAuth 对 `provider_credentials_json` 的完整明文 schema
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CodexOAuthCredentialData {
-    // 默认值不扩展旧凭据 JSON，恢复 WS 优先后仍可由旧版本读取
+    // 存储省略已知默认值，导出由账号文件单独展开
     #[serde(
         default = "ResponsesTransport::oauth_default",
         skip_serializing_if = "ResponsesTransport::is_oauth_default"
     )]
     pub transport: ResponsesTransport,
     pub schema_version: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub principal: Option<CodexCredentialPrincipal>,
     pub installation_id: String,
     pub access_token: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub refresh_token: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub id_token: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub oauth_client_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub oauth_scope: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scopes: Option<Vec<String>>,
     #[serde(default)]
     pub cookies: Vec<CodexCookie>,
 }
@@ -372,8 +355,8 @@ impl fmt::Debug for CodexOAuthCredentialData {
                 &self.refresh_token.as_ref().map(|_| "<redacted>"),
             )
             .field("id_token", &self.id_token.as_ref().map(|_| "<redacted>"))
-            .field("oauth_client_id", &self.oauth_client_id)
-            .field("oauth_scope", &self.oauth_scope)
+            .field("client_id", &self.client_id.as_ref().map(|_| "<redacted>"))
+            .field("scopes", &self.scopes.as_ref().map(|_| "<redacted>"))
             .field("cookies", &self.cookies)
             .finish()
     }

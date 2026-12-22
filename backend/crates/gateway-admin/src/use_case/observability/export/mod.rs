@@ -87,7 +87,7 @@ impl DefaultObservabilityService {
             // 事件导出已经持有选中记录，额外读取一个槽位用于去重后判断是否超限
             let read_limit = remaining_errors + 1 + u16::from(selected.is_some());
             let (detail, errors) = tokio::join!(
-                timeout_at(deadline, self.store.usage_record_detail(&id)),
+                timeout_at(deadline, self.load_usage_detail(&id)),
                 self.export_errors(&target, read_limit, deadline),
             );
             let (detail, detail_error) = match detail {

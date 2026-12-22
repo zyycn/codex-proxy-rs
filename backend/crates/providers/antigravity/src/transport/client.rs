@@ -12,7 +12,7 @@ use std::{collections::BTreeMap, time::Duration};
 use url::Url;
 
 use super::failure::{network, sent, successful, unsent};
-use crate::profile::ClientProfile;
+use crate::profile::{ClientKind, ClientProfile};
 use gateway_core::engine::middleware::MiddlewareHeader;
 // Desktop 独立搜索使用固定任务指令，常规生成与计数使用账号画像
 static SEARCH_INSTRUCTION: std::sync::LazyLock<&RawValue> = std::sync::LazyLock::new(|| {
@@ -123,6 +123,7 @@ impl From<bool> for GenerateMode {
 
 pub(crate) struct CloudCodeClient {
     client: Client,
+    pub(super) client_kind: ClientKind,
     origin: Url,
     system_instruction: Box<RawValue>,
     use_quota_credits: bool,
@@ -141,7 +142,7 @@ impl CloudCodeClient {
         proxy: Option<&OutboundProxy>,
         profile: &ClientProfile,
     ) -> Result<Client, ProviderError> {
-        gateway_egress::http_client(proxy)
+        let builder = gateway_egress::http_client(proxy)
             .map_err(|e| unsent(Kind::ProviderInfrastructureUnavailable).with_source(e))?
             // 官方 AGY 使用 HTTP/1.1；显式选择 TLS 后端，避免工作区 feature 合并切到系统 TLS
             .use_rustls_tls()
@@ -150,12 +151,15 @@ impl CloudCodeClient {
             .pool_max_idle_per_host(100)
             .read_timeout(GENERATION_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .user_agent(profile.user_agent())
-            .build()
-            .map_err(|e| {
-                unsent(Kind::ProviderInfrastructureUnavailable).with_source(e.without_url())
-            })
+            .retry(reqwest::retry::never());
+        let builder = if profile.passthrough {
+            builder
+        } else {
+            builder.user_agent(profile.user_agent())
+        };
+        builder.build().map_err(|e| {
+            unsent(Kind::ProviderInfrastructureUnavailable).with_source(e.without_url())
+        })
     }
 
     pub(super) fn with_client(
@@ -166,6 +170,7 @@ impl CloudCodeClient {
     ) -> Result<Self, ProviderError> {
         Ok(Self {
             client,
+            client_kind: profile.client,
             origin: origin.clone(),
             use_quota_credits,
             system_instruction: RawValue::from_string(
@@ -233,6 +238,8 @@ impl CloudCodeClient {
         #[derive(Serialize)]
         struct Envelope<'a> {
             project: &'a str,
+            #[serde(rename = "requestId", skip_serializing_if = "Option::is_none")]
+            request_id: Option<String>,
             model: &'a str,
             #[serde(rename = "userAgent")]
             user_agent: &'static str,
@@ -247,14 +254,14 @@ impl CloudCodeClient {
             GenerateMode::Chat { .. } => None,
             GenerateMode::Json | GenerateMode::Stream => Some(self.system_instruction.as_ref()),
         };
-        let request = super::request::request_body(body, instruction, false, Some(model))?;
+        let prepared = super::request::request_body(body, instruction, Some((mode, model)))?;
         let request = if matches!(mode, GenerateMode::Json | GenerateMode::Stream)
             && model.starts_with("claude-")
         {
-            super::tool_ids::repair(request)
+            super::tool_ids::repair(prepared.body)
                 .map_err(|error| unsent(Kind::InvalidRequest).with_source(error))?
         } else {
-            request
+            prepared.body
         };
         let (request_builder, media) = if matches!(
             mode,
@@ -275,6 +282,7 @@ impl CloudCodeClient {
         send(
             request_builder.json(&Envelope {
                 project,
+                request_id: prepared.request_id,
                 model,
                 user_agent: "antigravity",
                 request_type: if mode == GenerateMode::WebSearch {
@@ -302,7 +310,7 @@ impl CloudCodeClient {
     ) -> Result<Response, ProviderError> {
         // Desktop 的计数封套只接受 Vertex CountTokensRequest，没有项目和生成控制字段
         let request =
-            super::request::request_body(body, Some(&self.system_instruction), true, None)?;
+            super::request::request_body(body, Some(&self.system_instruction), None)?.body;
         #[derive(Serialize)]
         struct Envelope<'a> {
             request: &'a RawValue,
@@ -326,9 +334,6 @@ pub(super) async fn send(
     media: &str,
 ) -> Result<Response, ProviderError> {
     for header in headers {
-        if super::headers::managed_header(header.name()) {
-            continue;
-        }
         let name = reqwest::header::HeaderName::from_bytes(header.name().as_bytes())
             .map_err(|e| unsent(Kind::InvalidRequest).with_source(e))?;
         let value = reqwest::header::HeaderValue::from_bytes(header.value())

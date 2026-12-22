@@ -189,6 +189,7 @@ pub(super) struct RecordView {
     model: Option<String>,
     route: Option<String>,
     reasoning_effort: Option<String>,
+    reasoning_preset: Option<String>,
     client_transport: Option<String>,
     upstream_transport: Option<String>,
     token_details: Option<TokenDetailsView>,
@@ -212,6 +213,12 @@ struct OutputTimingView {
     upstream_api_overhead_ms: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     upstream_engine_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    upstream_model_ttft_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    upstream_model_generation_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    upstream_pre_visible_inference_ms: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     first_event_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -242,6 +249,10 @@ fn usage_record(value: UsageListRecord, time: crate::time::TimePresenter) -> Rec
         model: value.requested_model_id,
         route: Some(value.endpoint),
         reasoning_effort: value.reasoning_effort,
+        // Key 日志不公开子代理身份，子代理只展示自身的请求强度
+        reasoning_preset: value
+            .reasoning_preset
+            .filter(|_| value.subagent_kind.is_none()),
         client_transport: Some(value.client_transport),
         upstream_transport: value.upstream_transport,
         token_details,
@@ -252,6 +263,9 @@ fn usage_record(value: UsageListRecord, time: crate::time::TimePresenter) -> Rec
             upstream_response_ms: value.upstream_response_ms,
             upstream_api_overhead_ms: value.upstream_api_overhead_ms,
             upstream_engine_ms: value.upstream_engine_ms,
+            upstream_model_ttft_ms: value.upstream_model_ttft_ms,
+            upstream_model_generation_ms: value.upstream_model_generation_ms,
+            upstream_pre_visible_inference_ms: value.upstream_pre_visible_inference_ms,
             first_event_ms: value.first_event_ms,
             first_reasoning_ms: value.first_reasoning_ms,
             first_text_ms: value.first_text_ms,

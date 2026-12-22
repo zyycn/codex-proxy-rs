@@ -43,7 +43,7 @@ function selectKind(value: string) {
 </script>
 
 <template>
-  <ZCard as="article" :title="t('dashboard.trends.title')" class="min-h-95 w-full">
+  <ZCard as="article" :header="t('dashboard.trends.title')" class="@container/trend min-h-95 w-full">
     <template #actions>
       <ZSegmented
         :model-value="activeKind"
@@ -56,7 +56,10 @@ function selectKind(value: string) {
 
     <template #body>
       <div class="grid gap-3.5">
-        <div class="grid h-14.25 min-w-0 grid-cols-3 gap-1.5 rounded-xl bg-z-fill-quaternary/45 p-1.5">
+        <!-- 摘要未返回时，窄卡预留三行数值，宽卡预留一行标签和一行数值。 -->
+        <div
+          class="grid min-h-[calc(3*var(--z-font-size-xl)+4.5rem)] min-w-0 gap-1.5 rounded-xl bg-z-fill-quaternary/45 p-1.5 @sm/trend:min-h-[calc(var(--z-font-size-xl)+10px+2.125rem)] @sm/trend:grid-cols-3"
+        >
           <button
             v-for="item in series.summary"
             :key="item.metric"
@@ -80,12 +83,12 @@ function selectKind(value: string) {
                 },
               ]"
             />
-            <span class="grid min-w-0 gap-1.5">
-              <span class="truncate text-[10px] leading-none font-bold text-z-text-secondary">
+            <span class="flex min-w-0 items-center justify-between gap-1.5 @sm/trend:grid">
+              <span class="text-[10px] leading-none font-bold text-z-text-secondary">
                 {{ item.label }}
               </span>
               <strong
-                class="truncate font-mono text-z-xl leading-none font-heavy tabular-nums text-z-text"
+                class="font-mono text-z-xl leading-none font-heavy tabular-nums text-z-text"
               >
                 {{ item.value }}
               </strong>

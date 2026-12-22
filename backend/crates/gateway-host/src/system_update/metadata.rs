@@ -88,7 +88,6 @@ impl Metadata {
         let mut url =
             Url::parse(&config.github_api_base).map_err(|_| invalid("发行查询地址无效"))?;
         let prerelease = !version.pre.is_empty();
-        let version = version.to_string();
         let tag = format!("v{version}");
         url.path_segments_mut()
             .map_err(|()| invalid("发行查询地址无效"))?
@@ -100,7 +99,10 @@ impl Metadata {
             .await?
         else {
             // 当前运行版本可以没有公开说明；索引承诺的升级目标缺失属于短期查询失败
-            if config.version.trim_start_matches('v') == version {
+            if config
+                .running_version()
+                .is_ok_and(|current| &current == version)
+            {
                 return Ok(None);
             }
             return Err(upstream("发布索引指向的 Release 不存在"));
@@ -111,7 +113,7 @@ impl Metadata {
             return Err(upstream("GitHub 发行身份与发布索引不符"));
         }
         if has_update {
-            release.install_assets(&version, &config.github_api_base)?;
+            release.install_assets(&version.to_string(), &config.github_api_base)?;
         }
         Ok(Some(Arc::new(release)))
     }

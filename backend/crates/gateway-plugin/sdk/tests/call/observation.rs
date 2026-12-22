@@ -33,25 +33,13 @@ fn websocket_response_observation_keeps_payload_out_of_json_and_rejects_unknown_
     assert!(encoded.get("headers").is_none());
     assert!(encoded.get("body").is_none());
     assert_eq!(
-        serde_json::from_value::<WebSocketResponse>(encoded).unwrap(),
+        serde_json::from_value::<WebSocketResponse>(encoded.clone()).unwrap(),
         event
     );
 
-    assert!(
-        serde_json::from_value::<WebSocketResponse>(json!({
-            "event_id":"req_observed:websocket:2:7",
-            "request_id":"req_observed",
-            "config_revision":9,
-            "operation":"generate",
-            "protocol":"openai",
-            "provider":"openai",
-            "attempt_index":2,
-            "sequence":7,
-            "payload_included":false,
-            "content_hint":"must not be accepted"
-        }))
-        .is_err()
-    );
+    let mut extended = encoded;
+    extended["extra"] = json!(true);
+    assert!(serde_json::from_value::<WebSocketResponse>(extended).is_err());
 }
 
 fn observation() -> RequestCompleted {

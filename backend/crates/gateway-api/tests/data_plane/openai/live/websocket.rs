@@ -6,7 +6,7 @@ use std::sync::{
 };
 use std::time::Duration;
 
-use futures::{SinkExt, future::BoxFuture};
+use futures::{SinkExt, StreamExt, future::BoxFuture};
 use gateway_core::lifecycle::{
     CancellationToken, ConnectionDraining, ConnectionGuard, ConnectionLifecycle,
 };
@@ -25,11 +25,14 @@ use super::{LIVE_KEY, LiveCapture};
 #[derive(Default)]
 struct Trace {
     cancellation: CancellationToken,
+    claim_lost: CancellationToken,
     connections: AtomicUsize,
     claims: AtomicUsize,
     entered: Notify,
     released: Notify,
     block_close: bool,
+    upstream_close: bool,
+    allow_release: Notify,
 }
 
 struct Guard(Arc<Trace>);
@@ -41,7 +44,20 @@ impl Drop for Guard {
     }
 }
 struct Claim(Arc<Trace>);
-impl LiveRelayGuard for Claim {}
+impl LiveRelayGuard for Claim {
+    fn cancellation(&self) -> gateway_core::lifecycle::CancellationToken {
+        self.0.claim_lost.clone()
+    }
+
+    fn release(self: Box<Self>) -> BoxFuture<'static, ()> {
+        Box::pin(async move {
+            if self.0.upstream_close {
+                self.0.entered.notify_one();
+                self.0.allow_release.notified().await;
+            }
+        })
+    }
+}
 impl Drop for Claim {
     fn drop(&mut self) {
         self.0.claims.fetch_sub(1, Ordering::SeqCst);
@@ -62,9 +78,17 @@ impl ConnectionLifecycle for Lifecycle {
     }
 }
 
-struct PendingStream;
-impl LiveRelayStream for PendingStream {
+struct Stream(bool);
+impl LiveRelayStream for Stream {
     fn next_frame(&mut self) -> BoxFuture<'_, Option<LiveFrame>> {
+        if self.0 {
+            return Box::pin(async {
+                Some(LiveFrame::Close(Some(LiveClose {
+                    code: 1001,
+                    reason: "reconnect".into(),
+                })))
+            });
+        }
         Box::pin(std::future::pending())
     }
 }
@@ -108,14 +132,14 @@ impl LiveGateway for Gateway {
                     .collect::<Vec<_>>(),
                 [b"first".as_slice(), b"second".as_slice()]
             );
+            assert!(
+                request
+                    .protocol_headers
+                    .iter()
+                    .any(|h| h.name() == "originator" && h.value().as_ref() == b"foreign-client")
+            );
             assert!(request.protocol_headers.iter().all(|header| {
-                ![
-                    "authorization",
-                    "originator",
-                    "connection",
-                    "sec-websocket-key",
-                ]
-                .contains(&header.name())
+                !["authorization", "connection", "sec-websocket-key"].contains(&header.name())
             }));
             assert!(
                 request.account_scope.allows(
@@ -125,7 +149,7 @@ impl LiveGateway for Gateway {
             self.0.claims.fetch_add(1, Ordering::SeqCst);
             let mut relay = LiveRelay::new(
                 None,
-                Box::new(PendingStream),
+                Box::new(Stream(self.0.upstream_close)),
                 Box::new(PendingSink(self.0.clone())),
             );
             relay.with_guard(Box::new(Claim(self.0.clone())));
@@ -189,6 +213,9 @@ async fn blocked_relay(
         request.headers_mut().append(name, value.parse().unwrap());
     }
     let (mut socket, _) = connect_async(request).await.unwrap();
+    if trace.upstream_close {
+        return (socket, server);
+    }
     if trace.block_close {
         socket.send(Message::Close(None)).await.unwrap();
     } else {
@@ -206,6 +233,33 @@ async fn assert_released(trace: &Trace) {
         .expect("connection released promptly");
     assert_eq!(trace.connections.load(Ordering::SeqCst), 0);
     assert_eq!(trace.claims.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn upstream_close_waits_for_claim_release_before_notifying_client() {
+    let trace = Arc::new(Trace {
+        upstream_close: true,
+        ..Trace::default()
+    });
+    let (mut socket, server) = blocked_relay(&trace).await;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::select! {
+            frame = socket.next() => panic!("client notified before release: {frame:?}"),
+            () = trace.entered.notified() => {}
+        }
+        assert_eq!(trace.claims.load(Ordering::SeqCst), 1);
+        trace.allow_release.notify_one();
+        let Some(Ok(Message::Close(Some(close)))) = socket.next().await else {
+            panic!("missing upstream close frame");
+        };
+        assert_eq!(trace.claims.load(Ordering::SeqCst), 0);
+        assert_eq!(u16::from(close.code), 1001);
+        assert_eq!(close.reason.as_str(), "reconnect");
+    })
+    .await
+    .expect("relay shutdown");
+    assert_released(&trace).await;
+    server.abort();
 }
 
 #[tokio::test]
@@ -238,6 +292,15 @@ async fn live_close_deadline_releases_both_guards_without_shutdown() {
     let (_socket, server) = blocked_relay(&trace).await;
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(6)).await;
+    assert_released(&trace).await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn live_lease_loss_cancels_blocked_send_and_releases_guards() {
+    let trace = Arc::new(Trace::default());
+    let (_socket, server) = blocked_relay(&trace).await;
+    trace.claim_lost.cancel();
     assert_released(&trace).await;
     server.abort();
 }

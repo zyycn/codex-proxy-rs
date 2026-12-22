@@ -60,7 +60,7 @@ function updateCondition(index: number, condition: ProtectionCondition) {
       <ZButton
         class="justify-self-start"
         size="small"
-        variant="text"
+        text
         :disabled="disabled || rule.conditions.length >= protectionLimits.conditions"
         @click="update({ conditions: [...rule.conditions, createProtectionCondition()] })"
       >

@@ -104,12 +104,6 @@ impl AntigravityProvider {
             if ctx.deadline().is_elapsed() {
                 return Err(unsent(Kind::Timeout).into());
             }
-            let CandidatePool {
-                accounts,
-                mut projects,
-                mut quotas,
-                mut selection,
-            } = self.load_candidates(model, ctx, search, method).await?;
             let affinity = match affinity_key.filter(|_| !ctx.is_diagnostic_required_account()) {
                 Some(key) => Some(ProviderSessionAffinityState::new(
                     key,
@@ -121,6 +115,22 @@ impl AntigravityProvider {
                 )),
                 None => None,
             };
+            let CandidatePool {
+                accounts,
+                mut projects,
+                mut quotas,
+                mut selection,
+            } = self
+                .load_candidates(
+                    model,
+                    ctx,
+                    search,
+                    method,
+                    affinity
+                        .as_ref()
+                        .and_then(ProviderSessionAffinityState::bound_account),
+                )
+                .await?;
             if let Some(affinity) = &affinity {
                 affinity.apply_preference(&mut selection);
             }

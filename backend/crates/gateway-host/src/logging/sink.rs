@@ -1,7 +1,7 @@
 //! 非阻塞文件日志接收与后台批量写入，错误记录保留独立容量，关闭时排空
 
 use std::io::{self, Write};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 
@@ -9,69 +9,10 @@ use futures::future::BoxFuture;
 use gateway_core::health::{HealthProbe, HealthState};
 use tracing_subscriber::fmt::MakeWriter;
 
+use super::channel::{FileChannel, Rejection, Reservation};
 use super::writer::RotatingLogWriter;
 
-const QUEUE_CAPACITY: usize = 4_096;
-const QUEUE_BYTES: usize = 64 * 1024 * 1024;
-const ERROR_CAPACITY: usize = 512;
-const ERROR_BYTES: usize = 8 * 1024 * 1024;
 const WRITE_BATCH: usize = 64;
-
-// 通道不另设容量；预留在复制正文之前完成，并随记录释放，包含正在写入的记录
-struct Budget {
-    items: AtomicUsize,
-    bytes: AtomicUsize,
-    maximum_items: usize,
-    maximum_bytes: usize,
-}
-
-impl Budget {
-    fn new(maximum_items: usize, maximum_bytes: usize) -> Arc<Self> {
-        Arc::new(Self {
-            items: AtomicUsize::new(0),
-            bytes: AtomicUsize::new(0),
-            maximum_items,
-            maximum_bytes,
-        })
-    }
-
-    fn reserve(self: &Arc<Self>, bytes: usize) -> Option<Reservation> {
-        self.items
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |items| {
-                items
-                    .checked_add(1)
-                    .filter(|items| *items <= self.maximum_items)
-            })
-            .ok()?;
-        if self
-            .bytes
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
-                used.checked_add(bytes)
-                    .filter(|used| *used <= self.maximum_bytes)
-            })
-            .is_err()
-        {
-            self.items.fetch_sub(1, Ordering::AcqRel);
-            return None;
-        }
-        Some(Reservation {
-            budget: Arc::clone(self),
-            bytes,
-        })
-    }
-}
-
-struct Reservation {
-    budget: Arc<Budget>,
-    bytes: usize,
-}
-
-impl Drop for Reservation {
-    fn drop(&mut self) {
-        self.budget.bytes.fetch_sub(self.bytes, Ordering::AcqRel);
-        self.budget.items.fetch_sub(1, Ordering::AcqRel);
-    }
-}
 
 enum Command {
     Write(Vec<u8>, Reservation),
@@ -137,13 +78,13 @@ impl HealthProbe for LogHealth {
 #[derive(Clone)]
 pub(super) struct FileLogSink {
     sender: mpsc::Sender<Command>,
-    regular: Arc<Budget>,
-    errors: Arc<Budget>,
+    channel: Arc<FileChannel>,
     important: bool,
     health: Arc<LogHealth>,
 }
 
 pub(super) struct FileLogGuard {
+    pub(super) channel: Arc<FileChannel>,
     sender: mpsc::Sender<Command>,
     worker: Option<JoinHandle<()>>,
     health: Arc<LogHealth>,
@@ -154,6 +95,7 @@ impl FileLogSink {
         mut writer: RotatingLogWriter,
         name: &'static str,
         health: Arc<LogHealth>,
+        channel: Arc<FileChannel>,
     ) -> io::Result<(Self, FileLogGuard)> {
         let (sender, receiver) = mpsc::channel();
         let worker_health = Arc::clone(&health);
@@ -193,12 +135,12 @@ impl FileLogSink {
         Ok((
             Self {
                 sender: sender.clone(),
-                regular: Budget::new(QUEUE_CAPACITY, QUEUE_BYTES),
-                errors: Budget::new(ERROR_CAPACITY, ERROR_BYTES),
+                channel: Arc::clone(&channel),
                 important: false,
                 health: Arc::clone(&health),
             },
             FileLogGuard {
+                channel,
                 sender,
                 worker: Some(worker),
                 health,
@@ -224,19 +166,16 @@ impl<'a> MakeWriter<'a> for FileLogSink {
 impl Write for FileLogSink {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
         let bytes = buffer.len().saturating_add(std::mem::size_of::<Command>());
-        let reservation = self
-            .regular
-            .reserve(bytes)
-            .or_else(|| self.important.then(|| self.errors.reserve(bytes)).flatten());
-        if let Some(reservation) = reservation {
-            if self
-                .sender
-                .send(Command::Write(buffer.to_vec(), reservation))
-                .is_err()
-            {
-                self.health.rejected(self.important);
-            }
-        } else {
+        let result = self
+            .channel
+            .reserve(bytes, self.important)
+            .and_then(|reservation| {
+                self.sender
+                    .send(Command::Write(buffer.to_vec(), reservation))
+                    .map_err(|_| Rejection::Closed)
+            });
+        if let Err(reason) = result {
+            self.channel.rejected(reason);
             self.health.rejected(self.important);
         }
         // tracing 的 writer 失败回退可能同步写 stderr；缺口由独立健康状态报告

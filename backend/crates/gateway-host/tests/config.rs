@@ -6,6 +6,26 @@ use gateway_host::config::{FileLoggingConfig, HostConfig, ListenConfig, LoggingC
 use gateway_host::system_update::SystemUpdateConfig;
 
 #[test]
+fn host_config_validates_the_running_version_before_initialization() {
+    let mut config = valid_config();
+    config.system_update.version = "v1.2.3-beta.1".to_owned();
+    assert_eq!(
+        config.system_update.running_version().unwrap().to_string(),
+        "1.2.3-beta.1"
+    );
+    config.system_update.version = "latest".to_owned();
+    assert!(matches!(
+        config.resolve_and_validate(
+            std::path::Path::new("/srv/gateway/deploy"),
+            std::path::Path::new("/srv/gateway/web/dist"),
+        ),
+        Err(gateway_host::ConfigError::InvalidField(
+            "host.system_update.version"
+        ))
+    ));
+}
+
+#[test]
 fn host_config_should_default_update_assets_to_the_resolved_api_directory() {
     let mut config = valid_config();
     config.system_update.web_dist_dir = None;
@@ -116,15 +136,66 @@ fn file_logging_rejects_zero_retention() {
 }
 
 #[test]
-fn logging_defaults_to_time_retention() {
+fn logging_defaults_to_synchronous_compression_and_bounded_queues() {
     let value = serde_json::json!({
         "level": "info", "stdout": true,
         "file": { "enabled": true, "directory": "logs", "max_file_size_mb": 20 }
     });
     let config: LoggingConfig = serde_json::from_value(value).unwrap();
+    assert!(config.request_dump_ingress);
     assert_eq!(config.request_dump_retention_days, 1.0);
     assert_eq!(config.file.retention_days, 7);
+    assert!(!config.file.async_compression);
+    assert!(!config.file.async_rotation);
+    assert_eq!(config.file.queue_capacity, 4096);
+    assert_eq!(config.file.queue_size_mb, 64);
     assert!(!config.oauth_recovery);
+}
+
+#[test]
+fn file_logging_validates_queue_limits_from_yaml() {
+    let mut config = valid_config();
+    let yaml = "
+enabled: false
+directory: logs
+max_file_size_mb: 20
+async_compression: true
+async_rotation: true
+queue_capacity: 8192
+queue_size_mb: 128
+";
+    config.logging.file = config::Config::builder()
+        .add_source(config::File::from_str(yaml, config::FileFormat::Yaml))
+        .build()
+        .unwrap()
+        .try_deserialize()
+        .unwrap();
+    config.logging.request_dump = true;
+    let base = std::path::Path::new("/srv/gateway");
+    config.resolve_and_validate(base, base).unwrap();
+    assert!(config.logging.file.async_compression && config.logging.file.async_rotation);
+    config.logging.file.async_compression = false;
+    assert!(matches!(
+        config.resolve_and_validate(base, base),
+        Err(gateway_host::ConfigError::InvalidField(
+            "host.logging.file.async_rotation"
+        ))
+    ));
+    config.logging.file.async_compression = true;
+    assert_eq!(config.logging.file.queue_capacity, 8192);
+    assert_eq!(config.logging.file.queue_size_mb, 128);
+    for (capacity, size, field) in [
+        (0, 1, "host.logging.file.queue_capacity"),
+        (1, 0, "host.logging.file.queue_size_mb"),
+        (1, usize::MAX, "host.logging.file.queue_size_mb"),
+    ] {
+        config.logging.file.queue_capacity = capacity;
+        config.logging.file.queue_size_mb = size;
+        assert!(matches!(
+            config.resolve_and_validate(base, base),
+            Err(gateway_host::ConfigError::InvalidField(key)) if key == field
+        ));
+    }
 }
 
 #[test]
@@ -215,9 +286,14 @@ fn valid_config() -> HostConfig {
                 directory: PathBuf::from(".runtime/logs"),
                 retention_days: 7,
                 max_file_size_mb: 100,
+                queue_capacity: 4096,
+                queue_size_mb: 64,
+                async_compression: false,
+                async_rotation: false,
             },
             oauth_recovery: false,
             request_dump: false,
+            request_dump_ingress: true,
             request_dump_retention_days: 1.0,
         },
         system_update,

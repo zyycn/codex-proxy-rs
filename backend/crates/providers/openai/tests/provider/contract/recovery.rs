@@ -2,7 +2,7 @@
 
 use super::precommit::{next_client_event, stream_failure};
 use super::*;
-use gateway_core::error::TransientRetryPolicy;
+use gateway_core::error::{RetryAfterLimitPolicy, TransientRetryPolicy};
 
 #[tokio::test]
 async fn server_error_503_stream_recovery_requires_replayable_events() {
@@ -122,13 +122,12 @@ async fn server_error_503_stream_recovery_requires_replayable_events() {
                 assert!(!error.retry_is_prohibited());
                 assert!(
                     matches!(error.pre_delivery_retry(), Some(PreDeliveryRetry::SameAccountTransientRetry {
-                        max_retries,
                         initial_delay,
                         max_delay,
                         jitter,
                         policy: TransientRetryPolicy::RetryThenReturnError,
-                    }) if max_retries.get() == 5
-                        && initial_delay == Duration::from_millis(500)
+                        on_limit: RetryAfterLimitPolicy::Exhaust,
+                    }) if initial_delay == Duration::from_millis(500)
                         && max_delay == Duration::from_secs(2)
                         && jitter >= Duration::from_millis(50)
                         && jitter < Duration::from_millis(250))
@@ -198,6 +197,7 @@ async fn server_error_503_opening_rejections_request_bounded_retry_and_keep_resp
             error.pre_delivery_retry(),
             Some(PreDeliveryRetry::SameAccountTransientRetry {
                 policy: TransientRetryPolicy::RetryThenReturnError,
+                on_limit: RetryAfterLimitPolicy::Exhaust,
                 ..
             })
         ));
@@ -379,7 +379,13 @@ mod native_tls {
         error
     }
 
-    async fn rejected_handshake(alert: bool) -> gateway_core::error::ProviderError {
+    enum HandshakeFailure {
+        Eof,
+        Reset,
+        Alert,
+    }
+
+    async fn rejected_handshake(failure: HandshakeFailure) -> gateway_core::error::ProviderError {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!(
             "https://localhost:{}",
@@ -392,10 +398,15 @@ mod native_tls {
             assert_eq!(header[0], 22);
             let mut hello = vec![0; usize::from(u16::from_be_bytes([header[3], header[4]]))];
             socket.read_exact(&mut hello).await.unwrap();
-            if alert {
-                socket.write_all(&[21, 3, 3, 0, 2, 2, 40]).await.unwrap();
+            // 读完 ClientHello 再断开，确保故障发生在 TLS 握手期间
+            match failure {
+                HandshakeFailure::Eof => socket.shutdown().await.unwrap(),
+                HandshakeFailure::Reset => socket.set_zero_linger().unwrap(),
+                HandshakeFailure::Alert => {
+                    socket.write_all(&[21, 3, 3, 0, 2, 2, 40]).await.unwrap();
+                    socket.shutdown().await.unwrap();
+                }
             }
-            socket.shutdown().await.unwrap();
         });
         let error = failure_at(base).await;
         server.await.unwrap();
@@ -407,8 +418,23 @@ mod native_tls {
         if run_isolated_default_tls() {
             return;
         }
-        let error = rejected_handshake(false).await;
+        let error = rejected_handshake(HandshakeFailure::Eof).await;
         assert!(error.error_details().unwrap().contains("unexpected EOF"));
+        assert_eq!(
+            error.pre_delivery_retry(),
+            Some(PreDeliveryRetry::SameAccountConnectionRetry {
+                transport: AttemptTransport::Fallback
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn handshake_reset_requests_bounded_same_account_connection_recovery() {
+        if run_isolated_default_tls() {
+            return;
+        }
+        let error = rejected_handshake(HandshakeFailure::Reset).await;
+        assert_eq!(error.diagnostic().unwrap().code(), Some("tcp_reset"));
         assert_eq!(
             error.pre_delivery_retry(),
             Some(PreDeliveryRetry::SameAccountConnectionRetry {
@@ -422,7 +448,7 @@ mod native_tls {
         if run_isolated_default_tls() {
             return;
         }
-        let error = rejected_handshake(true).await;
+        let error = rejected_handshake(HandshakeFailure::Alert).await;
         assert!(error.error_details().unwrap().contains("handshake failure"));
         assert!(error.pre_delivery_retry().is_none());
     }
@@ -484,8 +510,11 @@ mod native_tls {
     }
 }
 
-fn overload_event(no_more_retry: bool) -> Value {
-    let mut headers = json!({"retry-after": "30", "retry-after-ms": "30000"});
+fn overload_event(wait_secs: u64, no_more_retry: bool) -> Value {
+    let mut headers = json!({
+        "retry-after": wait_secs.to_string(),
+        "retry-after-ms": (wait_secs * 1000).to_string()
+    });
     if no_more_retry {
         headers["x-retry-metadata"] = json!("NO_MORE_RETRY");
     }
@@ -501,13 +530,155 @@ fn overload_event(no_more_retry: bool) -> Value {
 }
 
 #[tokio::test]
+async fn native_overload_retry_reuses_only_the_previous_completed_response_on_the_same_socket() {
+    use gateway_core::engine::execution::{
+        ExecutionRequestMetadata, ExecutionService, StartExecution,
+    };
+    use gateway_core::engine::{CommitRequirement, EngineError};
+    use gateway_core::settings::OverloadWaitAction;
+
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_provider_contract").await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bundle = crate::admin::initialized_test_bundle(
+        store,
+        format!("http://{}", listener.local_addr().unwrap()),
+    )
+    .await;
+    let service = super::selection_retry::continuation_service(
+        bundle.core,
+        SettingsValues::new(3, "smart", Default::default(), None, None)
+            .with_max_account_rotations(0)
+            .with_max_same_account_retries(2)
+            .with_max_retry_after_seconds(240)
+            .with_overload_retry(OverloadWaitAction::RetrySameAccount, vec![1]),
+    );
+    let server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        drop(listener);
+        let mut ws = accept_codex_test_websocket(socket).await;
+        let mut rejected_at: Option<std::time::Instant> = None;
+        for (id, previous) in [
+            ("resp_first", None),
+            ("resp_rejected", Some("resp_first")),
+            ("resp_recovered", Some("resp_first")),
+            ("resp_blocked", Some("resp_recovered")),
+        ] {
+            let message = ws.next().await.unwrap().unwrap();
+            if let Some(rejected) = rejected_at.take() {
+                assert!(rejected.elapsed() >= Duration::from_secs(1));
+            }
+            let frame: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+            assert_eq!(
+                frame.get("previous_response_id"),
+                previous.map(Value::from).as_ref()
+            );
+            let created = json!({"type":"response.created","response":{"id":id,"status":"in_progress","output":[]}});
+            ws.send(Message::Text(created.to_string().into()))
+                .await
+                .unwrap();
+            let terminal = match id {
+                "resp_rejected" => {
+                    rejected_at = Some(std::time::Instant::now());
+                    let failure = overload_event(350, false);
+                    json!({"type":"response.failed","response":{"id":id,"error":failure["error"]}})
+                }
+                "resp_blocked" => overload_event(350, true),
+                _ => {
+                    json!({"type":"response.completed","response":{"id":id,"status":"completed","output":[]}})
+                }
+            };
+            ws.send(Message::Text(terminal.to_string().into()))
+                .await
+                .unwrap();
+        }
+        let next = timeout(Duration::from_secs(3), ws.next()).await.unwrap();
+        assert!(!matches!(next, Some(Ok(Message::Text(_)))));
+    });
+
+    // 只提交客户端可见的上一轮 ID，让执行服务记录并读回 Provider 产生的续接状态
+    let request = |previous: Option<&str>| {
+        let mut body = json!({"model":"gpt-5.4","input":"next","store":false});
+        if let Some(id) = previous {
+            body["previous_response_id"] = json!(id);
+        }
+        let payload = ProtocolPayload::json_object("openai", body.as_object().unwrap().clone())
+            .unwrap()
+            .with_context(Map::from_iter([
+                ("use_websocket".to_owned(), json!(true)),
+                ("session_id".to_owned(), json!("overload-session")),
+                (
+                    "downstream_websocket_connection_id".to_owned(),
+                    json!("ws_overload"),
+                ),
+            ]));
+        StartExecution {
+            client: service.authenticate("sk_openai_contract").unwrap(),
+            public_model: PublicModelId::new("gpt-5.4").unwrap(),
+            operation: Operation::Generate(GenerateRequest::from_protocol_payload(payload)),
+            metadata: ExecutionRequestMetadata {
+                protocol: "openai".to_owned(),
+                endpoint: "/v1/responses".to_owned(),
+                transport: ClientTransport::WebSocket,
+                stream: true,
+                client_ip: None,
+                user_agent: None,
+                previous_response_id: previous.map(PreviousResponseId::new),
+            },
+        }
+    };
+    for (previous, expected) in [(None, "resp_first"), (Some("resp_first"), "resp_recovered")] {
+        let mut session = service.start(request(previous)).await.unwrap().session;
+        let mut completed = Vec::new();
+        while let Some(batch) = session.next_event().await.unwrap() {
+            if batch.commit_requirement() == CommitRequirement::CommitBeforeDelivery {
+                session.commit_downstream(Some(200)).await.unwrap();
+            }
+            for event in batch.into_provider_events() {
+                if let Some(wire) = event.wire_event() {
+                    assert!(!matches!(
+                        wire.event_type(),
+                        Some("response.failed" | "error")
+                    ));
+                }
+                for fact in event.canonical_facts() {
+                    if let GatewayEvent::Completed(meta) = fact {
+                        completed.push(meta.response_id().to_owned());
+                    }
+                }
+            }
+        }
+        assert_eq!(completed, [expected]);
+        for header in session.response_headers() {
+            assert!(!header.name().eq_ignore_ascii_case("retry-after"));
+            assert!(!header.name().eq_ignore_ascii_case("retry-after-ms"));
+        }
+    }
+    let mut session = service
+        .start(request(Some("resp_recovered")))
+        .await
+        .unwrap()
+        .session;
+    let Err(EngineError::Provider(error)) = session.collect_uncommitted().await else {
+        panic!("expected NO_MORE_RETRY to stop recovery");
+    };
+    assert_eq!(error.retry_after(), Some(Duration::from_secs(350)));
+    assert!(error.same_account_retry_blocked());
+    assert_eq!(
+        error.continuation_recovery_disposition(),
+        Some(ContinuationRecoveryDisposition::ClientReplayRequired)
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn upstream_no_more_retry_blocks_same_account_recovery_for_a_short_retry_after() {
     for (name, websocket, status, body, content_type, blocked, policy, kind) in [
         (
             "sse-capacity",
             false,
             200,
-            format!("event: error\ndata: {}\n\n", overload_event(true)),
+            format!("event: error\ndata: {}\n\n", overload_event(30, true)),
             "text/event-stream",
             true,
             TransientRetryPolicy::RetryThenRotateAccount,
@@ -517,7 +688,7 @@ async fn upstream_no_more_retry_blocks_same_account_recovery_for_a_short_retry_a
             "sse-capacity-without-signal",
             false,
             200,
-            format!("event: error\ndata: {}\n\n", overload_event(false)),
+            format!("event: error\ndata: {}\n\n", overload_event(30, false)),
             "text/event-stream",
             false,
             TransientRetryPolicy::RetryThenRotateAccount,

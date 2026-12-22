@@ -12,7 +12,7 @@ const open = shallowRef(false)
 </script>
 
 <template>
-  <ZCard :title="t('settings.password.administratorPassword')" :description="t('settings.password.description')">
+  <ZCard :header="t('settings.password.administratorPassword')" :description="t('settings.password.description')">
     <template #actions>
       <ZButton @click="open = true">
         <template #icon>

@@ -6,6 +6,7 @@ import { ZButton, ZDialog, ZTag } from '@codex-proxy/ui'
 import { ArrowRight, Download, LoaderCircle } from '@lucide/vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { dialogBusyProps } from '@/utils/dialog'
 import { isNewerPluginVersion } from '../utils/updates'
 import PluginHelpPopover from './PluginHelpPopover.vue'
 
@@ -34,7 +35,7 @@ const status = computed(() => {
 </script>
 
 <template>
-  <ZDialog v-model="open" :title="t('plugins.updates.pluginUpdate')" :description="plugin?.artifact.metadata.displayName" width="36rem" :show-close="!upgrading" :close-on-click-modal="!upgrading" :close-on-press-escape="!upgrading">
+  <ZDialog v-model="open" :title="t('plugins.updates.pluginUpdate')" :description="plugin?.artifact.metadata.displayName" width="36rem" v-bind="dialogBusyProps(upgrading)">
     <div v-if="checking" role="status" class="flex items-center gap-2 py-4 text-z-sm text-z-text-secondary">
       <LoaderCircle class="size-4 animate-spin motion-reduce:animate-none" />
       {{ t('plugins.updates.checkingDescription') }}

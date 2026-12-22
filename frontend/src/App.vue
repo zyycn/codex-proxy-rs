@@ -41,7 +41,7 @@ watch(locale, applyLocale, { immediate: true })
 </script>
 
 <template>
-  <ZConfigProvider :locale="uiLocale">
+  <ZConfigProvider :locale="uiLocale" :table="{ showOverflowTooltip: true, tooltipOptions: { showAfter: 350 } }">
     <div class="pwa-titlebar hidden bg-z-bg-container" aria-hidden="true" />
     <RouterView />
   </ZConfigProvider>

@@ -10,6 +10,7 @@ use crate::{
         plugins::{
             InspectedPluginArtifact, PluginHostCompatibility, PluginSource,
             official::{OfficialPluginImport, OfficialPluginReleaseIdentity},
+            valid_artifact_sha256,
         },
     },
     ports::plugin_release::{
@@ -31,7 +32,7 @@ const MAXIMUM_ARCHIVE_NAME_BYTES: usize = 255;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SealedReleaseManifest {
+pub(crate) struct SealedReleaseManifest {
     schema_version: u32,
     sealed: bool,
     gateway_version: String,
@@ -166,26 +167,21 @@ fn validate_manifest(
     })
 }
 
-pub(crate) fn update_compatibility(
-    bytes: &[u8],
-    target_version: &str,
-) -> Result<PluginHostCompatibility, AdminError> {
-    let manifest = parse_manifest(bytes)?;
-    if manifest.gateway_version != target_version {
-        return Err(invalid_manifest());
+impl SealedReleaseManifest {
+    pub(crate) fn into_host_compatibility(self) -> Result<PluginHostCompatibility, AdminError> {
+        parse_host_compatibility(self.plugin_host)
     }
-    parse_host_compatibility(manifest.plugin_host)
 }
 
 pub(crate) fn validate_update_release(
     bytes: &[u8],
     target_version: &str,
-) -> Result<(), AdminError> {
+) -> Result<SealedReleaseManifest, AdminError> {
     let manifest = parse_manifest(bytes)?;
     if manifest.gateway_version != target_version {
         return Err(invalid_manifest());
     }
-    Ok(())
+    Ok(manifest)
 }
 
 fn parse_host_compatibility(
@@ -255,7 +251,7 @@ fn parse_manifest(bytes: &[u8]) -> Result<SealedReleaseManifest, AdminError> {
 fn valid_artifact(plugin: &OfficialPlugin, artifact: &OfficialArtifact) -> bool {
     supported_platform(artifact).is_some()
         && valid_archive_name(&artifact.archive)
-        && valid_sha256(&artifact.sha256)
+        && valid_artifact_sha256(&artifact.sha256)
         && artifact.archive
             == format!(
                 "{}-{}-{}-{}.tar.gz",
@@ -320,13 +316,6 @@ fn valid_text(value: &str, maximum: usize) -> bool {
 
 fn valid_git_sha(value: &str) -> bool {
     value.len() == 40
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
-}
-
-fn valid_sha256(value: &str) -> bool {
-    value.len() == 64
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))

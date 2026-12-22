@@ -20,6 +20,7 @@ mod prompt_rewrite;
 pub mod provider;
 mod recent_request_persistence;
 pub mod response_control;
+mod retry;
 pub mod upstream_adapter;
 
 use crate::lifecycle::{Deadline, LeaseGuard};
@@ -43,7 +44,7 @@ use crate::account::{
 };
 use crate::engine::continuation::{ContinuationBinding, NativeContinuationPin};
 use crate::error::{
-    GatewayError, ProviderConnectionObservation, ProviderError, ProviderErrorKind, StoreError,
+    self, GatewayError, ProviderConnectionObservation, ProviderError, ProviderErrorKind, StoreError,
 };
 use crate::event::ProviderEvent;
 use crate::identity::ProviderKind;
@@ -53,6 +54,7 @@ use crate::operation::OperationKind;
 use crate::operation::ProviderSessionState;
 use crate::policy::ClientApiKeyId;
 use crate::routing::{ConfigRevision, PublicModelId, UpstreamModelId};
+use crate::settings::OverloadWaitAction;
 use crate::upstream::UpstreamSendState;
 use crate::validation::{IdentifierError, validate_text};
 
@@ -258,7 +260,7 @@ impl ProviderAccountStateOwner {
 /// 只能由客户端携带完整历史恢复的换号原因
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClientReplayTrigger {
-    UpstreamCapacity,
+    RetryAfterExceeded,
     AccountQueueTimeout,
 }
 
@@ -618,6 +620,7 @@ pub struct AttemptContext {
     continuation: Option<ContinuationBinding>,
     continuation_attempt: ContinuationAttempt,
     transport: AttemptTransport,
+    continuation_retry_after_limit: Option<Duration>,
     cancellation: CancellationToken,
 }
 
@@ -715,7 +718,10 @@ impl AttemptContext {
     /// 原生响应可交付可替换前导事件；中间件可能改变其输出语义
     #[must_use]
     pub fn allows_replayable_prelude(&self) -> bool {
-        self.request.middleware.is_none()
+        self.request
+            .middleware
+            .as_ref()
+            .is_none_or(middleware::FrozenMiddlewarePlan::allows_replayable_prelude)
     }
 
     #[must_use]
@@ -795,6 +801,7 @@ impl AttemptContext {
             continuation,
             continuation_attempt,
             transport: AttemptTransport::Default,
+            continuation_retry_after_limit: None,
             cancellation,
         }
     }
@@ -809,6 +816,29 @@ impl AttemptContext {
         self
     }
 
+    /// 仅在原生续接还有同账号退避预算和配置间隔时传入等待上限
+    #[must_use]
+    pub const fn with_continuation_retry_after_limit(mut self, limit: Option<Duration>) -> Self {
+        self.continuation_retry_after_limit = limit;
+        self
+    }
+
+    #[must_use]
+    pub const fn continuation_backoff_enabled(&self) -> bool {
+        self.continuation_retry_after_limit.is_some()
+    }
+
+    /// 供 Provider 在释放续接资源前预判，最终仍须通过发送、交付和重试预算检查
+    #[must_use]
+    pub fn allows_continuation_backoff(&self, error: &ProviderError) -> bool {
+        self.continuation_retry_after_limit.is_some_and(|limit| {
+            !error.same_account_retry_blocked()
+                && !error.retry_is_prohibited()
+                && retry::retry_after_limit_policy(error, limit)
+                    == Some(error::RetryAfterLimitPolicy::UseOverloadAction)
+        })
+    }
+
     /// 覆盖本次 attempt 的 Provider 传输档位
     #[must_use]
     pub const fn with_transport(mut self, transport: AttemptTransport) -> Self {
@@ -819,6 +849,15 @@ impl AttemptContext {
     #[must_use]
     pub const fn request_id(&self) -> &ModelRequestId {
         self.request.request_id()
+    }
+
+    /// 使用入口记录的请求时间，避免跨尝试重建响应身份时发生漂移
+    #[must_use]
+    pub fn request_started_at(&self) -> SystemTime {
+        self.request
+            .lease_metadata
+            .as_ref()
+            .map_or_else(SystemTime::now, |metadata| metadata.started_at)
     }
 
     /// 返回隔离 Provider 会话与缓存身份的下游租户引用
@@ -1201,6 +1240,9 @@ pub struct ModelRequestTimings {
     pub upstream_response_ms: Option<u64>,
     pub upstream_api_overhead_ms: Option<f64>,
     pub upstream_engine_ms: Option<f64>,
+    pub upstream_model_ttft_ms: Option<f64>,
+    pub upstream_model_generation_ms: Option<f64>,
+    pub upstream_pre_visible_inference_ms: Option<f64>,
     pub latency_ms: Option<u64>,
 }
 
@@ -1225,6 +1267,7 @@ pub struct ModelRequestFinalization {
     pub upstream_request_id: Option<String>,
     pub upstream_response_id: Option<String>,
     pub upstream_transport: Option<String>,
+    pub session_transport_recovery: Option<observation::SessionTransportRecovery>,
     pub http_version: Option<String>,
     pub websocket_pool: Option<String>,
     pub service_tier: Option<String>,

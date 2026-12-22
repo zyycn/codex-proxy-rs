@@ -253,6 +253,47 @@ async fn effort_values_reach_upstream_before_and_after_middleware() {
 }
 
 #[tokio::test]
+async fn responses_preserve_affinity_headers_without_synthesizing_codex_identity() {
+    for empty_session in [false, true] {
+        let mut headers = vec![json!([
+            "x-conversation-id",
+            STANDARD.encode("conversation")
+        ])];
+        let mut context = Map::new();
+        if empty_session {
+            context.insert("session_id".into(), json!(""));
+            headers.push(json!(["session-id", STANDARD.encode("")]));
+            headers.push(json!(["x-session-id", STANDARD.encode("session")]));
+        }
+        context.insert("opaque_request_headers".into(), Value::Array(headers));
+        let sent = capture_scoped_http_request(
+            "req_affinity_headers",
+            "acct_scope_same",
+            "acct_scope_same",
+            json!({"model":"gpt-5.4", "input":"hello", "future_option":true})
+                .as_object()
+                .unwrap()
+                .clone(),
+            context,
+        )
+        .await;
+        assert_eq!(sent.headers["x-conversation-id"], "conversation");
+        if empty_session {
+            assert_eq!(sent.headers["x-session-id"], "session");
+        }
+        assert!(
+            sent.headers
+                .get("session-id")
+                .is_none_or(|value| value.is_empty())
+        );
+        let body = captured_request_body(&sent);
+        assert_eq!(body["future_option"], true);
+        assert!(body.get("prompt_cache_key").is_none());
+        assert!(body.get("session_id").is_none());
+    }
+}
+
+#[tokio::test]
 async fn independent_endpoints_send_opaque_headers_without_client_identity() {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_provider_contract").await;
@@ -265,6 +306,8 @@ async fn independent_endpoints_send_opaque_headers_without_client_identity() {
     let entries: Vec<_> = [
         ("x-future-business", "first"),
         ("x-future-business", "second"),
+        ("x-session-id", "external-session"),
+        ("x-conversation-id", "external-conversation"),
         ("x-codex-installation-id", "client-installation"),
         ("x-openai-account-routing-override", "client-route"),
         ("x-openai-fedramp", "true"),
@@ -328,6 +371,8 @@ async fn independent_endpoints_send_opaque_headers_without_client_identity() {
                 .contains_key("x-openai-account-routing-override")
         );
         for (name, expected) in [
+            ("x-session-id", "external-session"),
+            ("x-conversation-id", "external-conversation"),
             ("x-openai-fedramp", "true"),
             ("traceparent", "client-trace"),
             ("tracestate", "vendor=client"),
@@ -462,6 +507,101 @@ async fn none_effort_follows_the_selected_models_catalog_on_both_transports() {
                 assert_eq!(sent["input"], expected_input);
             }
         }
+    }
+}
+
+#[tokio::test]
+async fn default_cyber_follows_the_oauth_models_catalog_on_both_transports() {
+    for (programs, standard) in [
+        (None, false),
+        (Some(Value::Null), false),
+        (Some(json!({})), false),
+        (Some(json!({"cyber": null})), false),
+        (Some(json!({"cyber": []})), false),
+        (
+            Some(json!({"cyber": ["daybreak_blue", "daybreak_red"]})),
+            false,
+        ),
+        (Some(json!({"cyber": ["standard", "daybreak_blue"]})), true),
+    ] {
+        let mut model = json!({"slug":"gpt-5.4", "display_name":"target"});
+        if let Some(programs) = programs {
+            model["available_access_programs"] = programs;
+        }
+        let catalog = json!({"models":[
+            {"slug":"client-alias", "display_name":"alias",
+             "available_access_programs":{"cyber":["standard"]}},
+            model
+        ]});
+        for api_key in [false, true] {
+            for websocket in [false, true] {
+                let sent = capture_downstream_with_settings(
+                    json!({"model":"client-alias", "input":"hello"}),
+                    api_key,
+                    websocket,
+                    false,
+                    None,
+                    Default::default(),
+                    Some(catalog.clone()),
+                )
+                .await;
+                assert_eq!(sent["model"], "gpt-5.4");
+                assert_eq!(
+                    sent.get("access_programs"),
+                    (standard && !api_key).then_some(&json!({"cyber":"standard"})),
+                    "api_key={api_key}, websocket={websocket}, catalog={catalog}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn explicit_cyber_programs_are_preserved_on_both_transports() {
+    let catalog = json!({"models":[{"slug":"gpt-5.4", "display_name":"target",
+        "available_access_programs":{"cyber":["standard","daybreak_blue","daybreak_red"]}}]});
+    for programs in [
+        Value::Null,
+        json!({}),
+        json!({"cyber":"standard"}),
+        json!({"cyber":"daybreak_blue"}),
+        json!({"cyber":"daybreak_red"}),
+        json!({"cyber":"future", "other":{"enabled":true}}),
+    ] {
+        for api_key in [false, true] {
+            for websocket in [false, true] {
+                let sent = capture_downstream_with_settings(
+                    json!({"model":"gpt-5.4", "input":"hello", "access_programs":programs}),
+                    api_key,
+                    websocket,
+                    false,
+                    None,
+                    Default::default(),
+                    Some(catalog.clone()),
+                )
+                .await;
+                assert_eq!(sent["access_programs"], programs);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn prewarm_and_unknown_catalog_do_not_invent_cyber_programs() {
+    let catalog = json!({"models":[{"slug":"gpt-5.4", "display_name":"target",
+        "available_access_programs":{"cyber":["standard"]}}]});
+    for (generate, catalog) in [(false, Some(catalog)), (true, None)] {
+        let sent = capture_downstream_with_settings(
+            json!({"model":"gpt-5.4", "input":[], "generate":generate}),
+            false,
+            true,
+            false,
+            None,
+            Default::default(),
+            catalog,
+        )
+        .await;
+        assert!(sent.get("access_programs").is_none(), "generate={generate}");
     }
 }
 

@@ -6,7 +6,6 @@ mod response;
 use super::*;
 use crate::credential::{ApiKeyProtocol, CodexRuntimeAuthentication};
 use gateway_protocol::chat_completions::{ChatIdentity, messages, responses};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 impl CodexProvider {
     pub(super) async fn execute_selected_chat(
@@ -24,18 +23,14 @@ impl CodexProvider {
             return Err(request_error());
         }
         let original = generate.protocol_payload().body();
-        let identity = ChatIdentity {
-            id: format!("chatcmpl-{}", context.request_id().as_str()),
-            created: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs(),
-            model: original
+        let identity = ChatIdentity::from_request(
+            context.request_id().as_str(),
+            context.request_started_at(),
+            original
                 .get("model")
                 .and_then(Value::as_str)
-                .unwrap_or(model.as_str())
-                .to_owned(),
-        };
+                .unwrap_or(model.as_str()),
+        );
         let mut source_context = generate.protocol_payload().context().clone();
         let target = selected.lease.authentication().api_protocol();
         let mut translator = response::ChatResponseTranslator::new(target, identity, original);
@@ -77,14 +72,14 @@ impl CodexProvider {
                         .with_request_details(error.code(), error.parameter())
                         .with_source(error)
                 })?;
+                crate::compat::shorten_translated_call_ids(&mut body);
                 if matches!(
                     selected.lease.authentication(),
                     CodexRuntimeAuthentication::OAuth(_)
                 ) {
                     crate::compat::normalize_translated_codex_service_tier(&mut body);
-                    translator.tool_names =
-                        crate::compat::normalize_translated_codex_tools(&mut body);
                 }
+                translator.tool_names = crate::compat::normalize_translated_tool_names(&mut body);
                 let body = serde_json::to_vec(&body).map_err(|_| request_error())?;
                 let operation = operation
                     .translate_protocol_wire(OPENAI_PROTOCOL, body.into())
@@ -93,7 +88,14 @@ impl CodexProvider {
                     selected.frozen_requirements = generate.wire_capability_requirements();
                 }
                 let stream = self
-                    .execute_selected_generate(operation, headers, model, context, selected)
+                    .execute_selected_generate(
+                        operation,
+                        headers,
+                        model,
+                        context,
+                        selected,
+                        HistoryProtocol::Chat,
+                    )
                     .await?;
                 Ok(stream.with_native_response_translator(translator))
             }

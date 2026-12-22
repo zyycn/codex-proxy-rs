@@ -11,8 +11,9 @@ use futures::FutureExt;
 use crate::concurrency::{CapacityWait, ConcurrencyQueuePolicy, QueueRejection};
 use crate::identity::ProviderKind;
 
+use super::duty::ShiftUsage;
 use super::{
-    AccountConcurrency, AccountStatus, ProviderAccount, ProviderAccountId, ResetWindowWeights,
+    AccountConcurrency, AccountStatus, ProviderAccount, ProviderAccountId, QuotaResetConfig,
     SmartSchedulingConfig,
 };
 
@@ -48,9 +49,6 @@ impl RotationStrategy {
         }
     }
 }
-
-/// 单请求换号预算不能超过路由尝试总数减一
-pub const MAX_ACCOUNT_ROTATIONS: u32 = 31;
 
 /// 会话绑定与轮次关联共用的保留时长上限，单位小时
 pub const MAX_SESSION_AFFINITY_TTL_HOURS: u32 = 720;
@@ -91,11 +89,12 @@ impl AccountAffinity {
 pub struct AccountSelectionPolicy {
     strategy: RotationStrategy,
     smart_scheduling: SmartSchedulingConfig,
-    quota_reset_window_weights: ResetWindowWeights,
+    quota_reset_window_weights: QuotaResetConfig,
     max_concurrent_per_account: AccountConcurrency,
     queue_policy: ConcurrencyQueuePolicy,
     openai_guardian_reserved_concurrency: u32,
     account_affinity: AccountAffinity,
+    migrate_session_on_account_loss: bool,
     switch_account_on_queue_failure: bool,
     max_account_rotations: u32,
     session_affinity_ttl: Duration,
@@ -110,10 +109,11 @@ impl AccountSelectionPolicy {
         Self {
             strategy,
             smart_scheduling: SmartSchedulingConfig::default(),
-            quota_reset_window_weights: ResetWindowWeights::default(),
+            quota_reset_window_weights: QuotaResetConfig::default(),
             max_concurrent_per_account: max_concurrent_per_account.into(),
             openai_guardian_reserved_concurrency: 0,
             account_affinity: AccountAffinity::default(),
+            migrate_session_on_account_loss: true,
             switch_account_on_queue_failure: false,
             max_account_rotations: 3,
             session_affinity_ttl: Duration::from_secs(24 * 3600),
@@ -125,13 +125,13 @@ impl AccountSelectionPolicy {
     }
 
     #[must_use]
-    pub const fn with_quota_reset_window_weights(mut self, weights: ResetWindowWeights) -> Self {
+    pub const fn with_quota_reset_window_weights(mut self, weights: QuotaResetConfig) -> Self {
         self.quota_reset_window_weights = weights;
         self
     }
 
     #[must_use]
-    pub const fn quota_reset_window_weights(self) -> ResetWindowWeights {
+    pub const fn quota_reset_window_weights(self) -> QuotaResetConfig {
         self.quota_reset_window_weights
     }
 
@@ -139,6 +139,17 @@ impl AccountSelectionPolicy {
     pub const fn with_account_affinity(mut self, affinity: AccountAffinity) -> Self {
         self.account_affinity = affinity;
         self
+    }
+
+    #[must_use]
+    pub const fn with_migrate_session_on_account_loss(mut self, enabled: bool) -> Self {
+        self.migrate_session_on_account_loss = enabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn migrate_session_on_account_loss(self) -> bool {
+        self.migrate_session_on_account_loss
     }
 
     #[must_use]
@@ -261,7 +272,7 @@ pub struct AccountRuntimeSignals {
     pub recent_requests: u64,
     pub last_started_at: Option<SystemTime>,
     pub quota_reset_at: Option<SystemTime>,
-    pub daily_used_percent: Option<u8>,
+    pub shift_usage: Option<ShiftUsage>,
     pub quota_reset_windows: Option<Arc<[AccountQuotaResetWindow]>>,
     /// Provider 归一化的剩余额度基点：0 耗尽，10_000 全部可用
     pub quota_remaining_rank: Option<u64>,
@@ -550,7 +561,7 @@ impl AccountRuntimeSignals {
     pub fn with_provider_quota(mut self, quota: Option<AccountQuotaSignals>) -> Self {
         if let Some(quota) = quota {
             self.quota_reset_at = quota.reset_at;
-            self.daily_used_percent = quota.daily_used_percent();
+            self.shift_usage = quota.shift_usage();
             self.quota_reset_windows = quota.reset_windows;
             self.quota_remaining_rank = quota.remaining_rank;
         }
@@ -578,6 +589,8 @@ impl AccountRuntimeSignals {
 /// Provider 确认为账号通用且属于受支持周期的重置观测
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountQuotaResetWindow {
+    /// 同一窗口的剩余基点，不能用其他周期的最低余额替代
+    pub remaining_rank: Option<u64>,
     pub period: super::QuotaResetPeriod,
     pub reset_at: SystemTime,
 }
@@ -585,7 +598,7 @@ pub struct AccountQuotaResetWindow {
 /// Provider 从私有 quota JSON 投影出的中立调度事实
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountQuotaSignals {
-    daily_used_percent: Option<u8>,
+    shift_usage: Option<ShiftUsage>,
     reset_windows: Option<Arc<[AccountQuotaResetWindow]>>,
     reset_at: Option<SystemTime>,
     remaining_rank: Option<u64>,
@@ -598,19 +611,19 @@ impl AccountQuotaSignals {
         Self {
             reset_at,
             remaining_rank,
-            daily_used_percent: None,
+            shift_usage: None,
             reset_windows: None,
         }
     }
 
     #[must_use]
-    pub const fn daily_used_percent(&self) -> Option<u8> {
-        self.daily_used_percent
+    pub const fn shift_usage(&self) -> Option<ShiftUsage> {
+        self.shift_usage
     }
 
     #[must_use]
-    pub const fn with_daily_used_percent(mut self, percent: Option<u8>) -> Self {
-        self.daily_used_percent = percent;
+    pub const fn with_shift_usage(mut self, usage: Option<ShiftUsage>) -> Self {
+        self.shift_usage = usage;
         self
     }
 
@@ -636,8 +649,55 @@ impl AccountQuotaSignals {
 pub struct AccountCandidate {
     /// 本次选号已确认的上游默认上限，与本地可编辑覆盖独立
     pub inherited_concurrency: Option<super::AccountConcurrencyLimit>,
+    /// 本轮额度排序参考的计划用卡时间，独立于上游额度观测
+    pub planned_weekly_reset: Option<SystemTime>,
     pub account: ProviderAccount,
     pub signals: AccountRuntimeSignals,
+}
+
+impl AccountCandidate {
+    fn planned_weekly_window(&self, now: SystemTime) -> Option<AccountQuotaResetWindow> {
+        let planned = self.planned_weekly_reset.filter(|at| *at > now)?;
+        let period = super::QuotaResetPeriod::Weekly;
+        let weekly = self
+            .signals
+            .quota_reset_windows
+            .as_deref()?
+            .iter()
+            .filter(|window| window.period == period && window.reset_at > planned)
+            .min_by_key(|window| window.reset_at)?;
+        Some(AccountQuotaResetWindow {
+            period,
+            reset_at: planned,
+            remaining_rank: weekly.remaining_rank,
+        })
+    }
+
+    fn next_reset(
+        &self,
+        config: QuotaResetConfig,
+        now: SystemTime,
+    ) -> Option<(SystemTime, Option<u64>)> {
+        let all = !config.windows.enabled();
+        let planned = self.planned_weekly_window(now);
+        let window = self
+            .signals
+            .quota_reset_windows
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .chain(planned.as_ref())
+            .filter(|window| window.reset_at > now && (all || config.includes(window.period)))
+            .min_by_key(|window| window.reset_at);
+        // 全零模式还包括未划分为 5 小时、周、月的额度窗口
+        if all
+            && let Some(at) = self.signals.quota_reset_at.filter(|at| *at > now)
+            && window.is_none_or(|w| at < w.reset_at)
+        {
+            return Some((at, self.signals.quota_remaining_rank));
+        }
+        window.map(|w| (w.reset_at, w.remaining_rank))
+    }
 }
 
 /// 一次账号选择看到的可调度并发槽快照
@@ -703,7 +763,7 @@ impl AccountSelectionContext {
                 id,
                 directory.account(id)?,
                 self.now,
-                candidate.signals.daily_used_percent,
+                candidate.signals.shift_usage,
             )
             .filter(|duty| *duty != super::duty::ScheduleDuty::OnDuty)
             .map(|_| schedules.policy.off_shift_session)
@@ -947,36 +1007,7 @@ impl AccountSelector {
         eligible.retain(|candidate| candidate.account.weight() == highest_weight);
 
         let candidate = match context.policy.strategy() {
-            RotationStrategy::QuotaResetPriority => {
-                eligible.sort_by(|left, right| {
-                    let windows = context.policy.quota_reset_window_weights();
-                    if windows.enabled() {
-                        windows
-                            .score(&right.signals, context.now)
-                            .total_cmp(&windows.score(&left.signals, context.now))
-                    } else {
-                        (
-                            left.signals.quota_reset_at.is_none(),
-                            left.signals.quota_reset_at,
-                        )
-                            .cmp(&(
-                                right.signals.quota_reset_at.is_none(),
-                                right.signals.quota_reset_at,
-                            ))
-                    }
-                    .then_with(|| {
-                        capacity_utilization(left, context)
-                            .total_cmp(&capacity_utilization(right, context))
-                    })
-                    .then_with(|| {
-                        left.signals
-                            .last_started_at
-                            .cmp(&right.signals.last_started_at)
-                    })
-                    .then_with(|| left.account.id().cmp(right.account.id()))
-                });
-                eligible.first().copied()?
-            }
+            RotationStrategy::QuotaResetPriority => select_quota_candidate(&eligible, context)?,
             RotationStrategy::RoundRobin => {
                 eligible.sort_by_key(|candidate| candidate.account.id().clone());
                 let index = context.round_robin_cursor as usize % eligible.len();
@@ -1115,7 +1146,7 @@ impl AccountSelector {
 // 首输出 10 秒时延迟得分减半；固定尺度不随其他候选账号变化
 const SMART_LATENCY_HALF_SCORE_MS: f64 = 10_000.0;
 // 最近一分钟 10 次请求对应 0.5 的近期负载压力，固定尺度不代表上游 RPM 限额
-const SMART_RECENT_REQUEST_HALF_LOAD: f64 = 10.0;
+const RECENT_REQUEST_HALF_LOAD: f64 = 10.0;
 
 fn capacity_utilization(candidate: &AccountCandidate, context: &AccountSelectionContext) -> f64 {
     context
@@ -1124,6 +1155,84 @@ fn capacity_utilization(candidate: &AccountCandidate, context: &AccountSelection
         .map_or(0.0, |limit| {
             f64::from(candidate.signals.in_flight) / f64::from(limit.get())
         })
+}
+
+// 组内负载和剩余额度沿用 1:0.8 的默认比例，不受智能调度自定义系数影响
+const GROUP_QUOTA_WEIGHT: f64 = 0.8;
+// 组内得分在 -1 到 1.8 之间，容纳并发、近期负载和额度计算累积的浮点舍入误差
+const GROUP_SCORE_EPSILON: f64 = 4.0 * f64::EPSILON;
+
+fn select_quota_candidate<'a>(
+    candidates: &[&'a AccountCandidate],
+    context: &AccountSelectionContext,
+) -> Option<&'a AccountCandidate> {
+    let config = context.policy.quota_reset_window_weights();
+    let now = context.now;
+    let tie = |left: &AccountCandidate, right: &AccountCandidate| {
+        capacity_utilization(left, context)
+            .total_cmp(&capacity_utilization(right, context))
+            .then_with(|| {
+                left.signals
+                    .last_started_at
+                    .cmp(&right.signals.last_started_at)
+            })
+            .then_with(|| left.account.id().cmp(right.account.id()))
+    };
+    if let Some(tolerance) = config.tolerance() {
+        // 固定最早时刻，避免相邻账号逐个扩大分流范围
+        let timed = candidates.iter().copied().filter_map(|candidate| {
+            let (at, remaining) = candidate.next_reset(config, now)?;
+            Some((candidate, at, remaining))
+        });
+        if let Some(first) = timed.clone().map(|(_, at, _)| at).min() {
+            let scored = timed
+                .filter(|(_, at, _)| at.duration_since(first).is_ok_and(|gap| gap <= tolerance))
+                .map(|(candidate, at, remaining)| {
+                    let score = load_score(candidate, context)
+                        + GROUP_QUOTA_WEIGHT * quota_score(remaining);
+                    (candidate, at, score)
+                });
+            // 统一与最高分比较，避免两两近似相等导致结果依赖候选顺序
+            let best = scored
+                .clone()
+                .map(|(_, _, score)| score)
+                .max_by(f64::total_cmp)?;
+            return scored
+                .filter(|(_, _, score)| best - score <= GROUP_SCORE_EPSILON)
+                .min_by(|(left, a, _), (right, b, _)| a.cmp(b).then_with(|| tie(left, right)))
+                .map(|(candidate, _, _)| candidate);
+        }
+        return candidates
+            .iter()
+            .copied()
+            .min_by(|left, right| tie(left, right));
+    }
+
+    let windows = config.windows;
+    candidates.iter().copied().min_by(|left, right| {
+        if windows.enabled() {
+            let score = |candidate: &AccountCandidate| {
+                windows.score(
+                    &candidate.signals,
+                    now,
+                    candidate.planned_weekly_window(now),
+                )
+            };
+            score(right).total_cmp(&score(left))
+        } else {
+            let earliest = |candidate: &AccountCandidate| {
+                let reset_at = candidate
+                    .signals
+                    .quota_reset_at
+                    .into_iter()
+                    .chain(candidate.planned_weekly_window(now).map(|w| w.reset_at))
+                    .min();
+                (reset_at.is_none(), reset_at)
+            };
+            earliest(left).cmp(&earliest(right))
+        }
+        .then_with(|| tie(left, right))
+    })
 }
 
 fn select_smart_candidate<'a>(
@@ -1147,17 +1256,22 @@ fn select_smart_candidate<'a>(
     Some(ranked[index].0)
 }
 
+fn load_score(candidate: &AccountCandidate, context: &AccountSelectionContext) -> f64 {
+    // 两类压力独立扣分，近期热度不能稀释当前并发占用的代价
+    let recent_requests = candidate.signals.recent_requests as f64;
+    let recent_load = recent_requests / (RECENT_REQUEST_HALF_LOAD + recent_requests);
+    1.0 - capacity_utilization(candidate, context).clamp(0.0, 1.0) - recent_load
+}
+
+fn quota_score(remaining: Option<u64>) -> f64 {
+    remaining.map_or(0.5, |quota| quota.min(10_000) as f64 / 10_000.0)
+}
+
 pub(crate) fn smart_score(candidate: &AccountCandidate, context: &AccountSelectionContext) -> f64 {
     let config = context.policy.smart_scheduling();
     let now = context.now;
-    // 两类压力独立扣分，近期热度不能稀释当前并发占用的代价
-    let recent_requests = candidate.signals.recent_requests as f64;
-    let recent_load = recent_requests / (SMART_RECENT_REQUEST_HALF_LOAD + recent_requests);
-    let load = 1.0 - capacity_utilization(candidate, context).clamp(0.0, 1.0) - recent_load;
-    let quota = candidate
-        .signals
-        .quota_remaining_rank
-        .map_or(0.5, |quota| quota.min(10_000) as f64 / 10_000.0);
+    let load = load_score(candidate, context);
+    let quota = quota_score(candidate.signals.quota_remaining_rank);
     let failure = 1.0
         - f64::from(
             candidate

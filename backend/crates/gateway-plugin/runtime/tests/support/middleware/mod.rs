@@ -72,6 +72,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Capability::Middleware,
             ContributionDeclaration {
                 omit_body_at: Default::default(),
+                http_paths: Default::default(),
                 websocket_error_codes: Default::default(),
                 id: "test.example.middleware".into(),
                 version: 6,
@@ -134,6 +135,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Capability::Middleware,
         ContributionDeclaration {
             omit_body_at: Default::default(),
+            http_paths: configuration
+                .get("declared_http_paths")
+                .map(|paths| serde_json::from_value(paths.clone()))
+                .transpose()?
+                .unwrap_or_default(),
             websocket_error_codes: Default::default(),
             id: "test.example.middleware".into(),
             version: configuration["middleware_version"]
@@ -497,6 +503,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         return call.next.run(call.request).await;
                     }
                     if mode == "short" {
+                        if call.request.uri == "/v1/compress/blocked" {
+                            return std::future::pending().await;
+                        }
                         return Ok(HttpResponse::new(
                             418,
                             HttpBody::from_bytes(b"plugin route".to_vec()),

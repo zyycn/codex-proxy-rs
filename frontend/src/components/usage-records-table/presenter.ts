@@ -11,7 +11,7 @@ export type UsagePerformanceRecord = Pick<UsageCommonRecord, 'latencyDetails' | 
 }
 
 export type UsageModelRecord = Pick<UsageCommonRecord, 'model'> & Partial<Pick<UsageCommonRecord, 'requestedModel' | 'upstreamModel'>>
-export type UsageReasoningRecord = Pick<UsageCommonRecord, 'reasoningEffort'> & Partial<Pick<UsageCommonRecord, 'reasoningPreset' | 'subagentKind'>>
+export type UsageReasoningRecord = Pick<UsageCommonRecord, 'reasoningEffort' | 'reasoningPreset'> & Partial<Pick<UsageCommonRecord, 'subagentKind'>>
 
 interface UsageTimingItem {
   label: string
@@ -52,11 +52,14 @@ export function usageTransportType(transport?: string | null) {
     return 'SSE'
   if (transport === 'http' || transport === 'http_json')
     return 'HTTP'
+  if (transport === 'internal_plugin')
+    return 'Plugin'
+  if (transport === 'internal')
+    return 'Internal'
   return transport || '—'
 }
 
-export function usageTransportTypeClass(transport?: string | null) {
-  const type = usageTransportType(transport)
+export function usageTransportTypeClass(type: string) {
   if (type === 'WS')
     return 'bg-z-blue-container text-z-blue-on-container'
   if (type === 'SSE')
@@ -246,6 +249,18 @@ export function usageLatencyDetails(record: UsageLatencyRecord) {
     {
       label: t('usage.status.engineTime'),
       value: durationValue(latencyDetails?.upstreamEngineMs),
+    },
+    {
+      label: t('usage.status.modelTtft'),
+      value: durationValue(latencyDetails?.upstreamModelTtftMs),
+    },
+    {
+      label: t('usage.status.modelGeneration'),
+      value: durationValue(latencyDetails?.upstreamModelGenerationMs),
+    },
+    {
+      label: t('usage.status.preVisibleInference'),
+      value: durationValue(latencyDetails?.upstreamPreVisibleInferenceMs),
     },
   ]
   for (const item of performanceItems) {

@@ -195,55 +195,40 @@ fn validator_should_reject_duplicate_content_index() {
 }
 
 #[test]
-fn validator_should_reject_text_delta_for_reasoning_content() {
-    let mut validator = EventSequenceValidator::new();
-    validator
-        .observe(&GatewayEvent::Started(ResponseMeta::new(
-            "resp_1",
-            "smart-code",
-        )))
-        .expect("Started is valid");
-    validator
-        .observe(&GatewayEvent::ContentAdded(ContentItem::new(
-            2,
+fn validator_rejects_deltas_that_do_not_match_the_declared_content_kind() {
+    for (kind, delta) in [
+        (
             ContentKind::Reasoning,
-        )))
-        .expect("reasoning content is valid");
-
-    let error = validator
-        .observe(&GatewayEvent::TextDelta(TextDelta {
-            content_index: 2,
-            text: "not reasoning".to_owned(),
-        }))
-        .expect_err("delta kind must match the declared content");
-
-    assert_eq!(error, EventSequenceError::InvalidDeltaTarget { index: 2 });
-}
-
-#[test]
-fn validator_should_reject_reasoning_delta_for_text_content() {
-    let mut validator = EventSequenceValidator::new();
-    validator
-        .observe(&GatewayEvent::Started(ResponseMeta::new(
-            "resp_1",
-            "smart-code",
-        )))
-        .expect("Started is valid");
-    validator
-        .observe(&GatewayEvent::ContentAdded(ContentItem::new(
-            1,
+            GatewayEvent::TextDelta(TextDelta {
+                content_index: 2,
+                text: "not reasoning".to_owned(),
+            }),
+        ),
+        (
             ContentKind::Text,
-        )))
-        .expect("text content is valid");
+            GatewayEvent::ReasoningDelta(ReasoningDelta {
+                content_index: 2,
+                text: "not text".to_owned(),
+            }),
+        ),
+    ] {
+        let mut validator = EventSequenceValidator::new();
+        validator
+            .observe(&GatewayEvent::Started(ResponseMeta::new(
+                "resp_1",
+                "smart-code",
+            )))
+            .expect("Started is valid");
+        validator
+            .observe(&GatewayEvent::ContentAdded(ContentItem::new(2, kind)))
+            .expect("content is valid");
 
-    let error = validator
-        .observe(&GatewayEvent::ReasoningDelta(ReasoningDelta {
-            content_index: 1,
-            text: "not text".to_owned(),
-        }))
-        .expect_err("delta kind must match the declared content");
-
-    assert_eq!(error, EventSequenceError::InvalidDeltaTarget { index: 1 });
+        assert_eq!(
+            validator.observe(&delta),
+            Err(EventSequenceError::InvalidDeltaTarget { index: 2 }),
+            "{delta:?}"
+        );
+    }
 }
 
 #[test]

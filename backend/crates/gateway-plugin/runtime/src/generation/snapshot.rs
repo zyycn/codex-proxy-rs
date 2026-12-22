@@ -146,7 +146,7 @@ impl PluginRuntime {
                         .and_then(Weak::upgrade)
                         .filter(|instance| instance.session.is_ready())
                 };
-                let mut websocket_error_codes = BTreeSet::new();
+                let mut middleware = None;
                 let result = if let Some(instance) = reusable {
                     Ok(instance)
                 } else {
@@ -155,16 +155,15 @@ impl PluginRuntime {
                         snapshot.config_revision,
                         request_body_limit,
                         confirmation.is_some_and(|confirmed| confirmed.instance_id == instance.id),
-                        &mut websocket_error_codes,
+                        &mut middleware,
                     )
                     .await
                 };
-                (instance, identity, websocket_error_codes, result)
+                (instance, identity, middleware, result)
             },
         ))
         .buffered(super::runtime::MAXIMUM_PARALLEL_PREPARATIONS);
-        while let Some((instance, identity, websocket_error_codes, result)) = preparing.next().await
-        {
+        while let Some((instance, identity, middleware, result)) = preparing.next().await {
             match result {
                 Ok(candidate) => {
                     self.prepared_instances
@@ -208,25 +207,6 @@ impl PluginRuntime {
                     );
                 }
                 Err(InstancePreparationError::Failed(error)) => {
-                    // 目录没有拒绝请求用的 binding，不能在恢复失败时悄悄撤销仍启用的别名
-                    // 不复制其他候选的注册结果；让发布事务保留调用方持有的旧有效快照
-                    let has_retained_catalog = self
-                        .prepared
-                        .lock()
-                        .await
-                        .values()
-                        .filter_map(Weak::upgrade)
-                        .any(|set| {
-                            set.model_aliases
-                                .iter()
-                                .any(|alias| alias.owner == instance.id)
-                                || set.models.iter().any(|model| model.owner == instance.id)
-                        });
-                    if has_retained_catalog {
-                        return Err(AdminError::unavailable(
-                            "已启用的模型目录插件未就绪，请修复或停用后重试",
-                        ));
-                    }
                     // 恢复失败只隔离该实例；绑定的拒绝策略仍保留，不能绕过认证或必需处理
                     contributions
                         .policy_entries
@@ -234,7 +214,7 @@ impl PluginRuntime {
                     contributions.middleware_entries.extend(
                         crate::adapter::middleware::unavailable_entries(
                             &instance,
-                            &websocket_error_codes,
+                            middleware.as_ref(),
                         )?,
                     );
                     contributions.upstream_entries.extend(

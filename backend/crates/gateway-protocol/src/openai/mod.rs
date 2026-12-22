@@ -3,6 +3,21 @@
 /// OpenAI 线协议载荷与事件的协议标识
 pub const OPENAI_PROTOCOL: &str = "openai";
 
+/// 视频 MCP 工具名由本地工具发现与上游调用校验共用
+pub const VIDEO_METADATA_TOOL: &str = "video_understanding.get_metadata";
+/// 已确认文件的音轨与画面读取工具
+pub const VIDEO_VIEW_TOOL: &str = "video_understanding.video_view";
+
+/// 只读取原生图像生成的流式开关，其他字段和校验仍交给上游
+#[must_use]
+pub fn image_generation_stream(body: &[u8]) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Options {
+        stream: bool,
+    }
+    serde_json::from_slice::<Options>(body).is_ok_and(|options| options.stream)
+}
+
 /// 原生 Responses 客户端入口
 pub const RESPONSES_PATH: &str = "/v1/responses";
 
@@ -21,6 +36,7 @@ pub mod codex;
 pub mod events;
 mod guardian;
 mod headers;
+pub mod mcp;
 /// Server-Sent Events 帧的解析与编码
 pub mod sse;
 pub mod web_search;
@@ -38,3 +54,4 @@ pub use guardian::{
 };
 
 pub use headers::is_private_response_header;
+pub(crate) use headers::{INSTALLATION_ID_HEADER, is_private_request_header};

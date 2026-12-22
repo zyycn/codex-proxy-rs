@@ -3,21 +3,24 @@ import { useModalFocus, ZScrollbar } from '@codex-proxy/ui'
 import { useMediaQuery } from '@vueuse/core'
 
 import { storeToRefs } from 'pinia'
-import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import { nextTick, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { RouterView, useRoute } from 'vue-router'
-import { useSystemUpdateStore } from '@/stores/modules/system-update'
+import FestivalScene from '@/components/festival/index.vue'
+import { useThemeStore } from '@/stores/modules/theme'
 import { useUiStore } from '@/stores/modules/ui'
 
 import AppSidebar from './components/AppSidebar.vue'
 import FloatingSidebarToggle from './components/FloatingSidebarToggle.vue'
 import SystemUpdateModal from './components/system-update-modal/index.vue'
+import { useSystemUpdate } from './composables/useSystemUpdate'
 
 const { t } = useI18n({ useScope: 'global' })
 
+const themeStore = useThemeStore()
 const uiStore = useUiStore()
-const systemUpdateStore = useSystemUpdateStore()
+const { loadSidebarVersion } = useSystemUpdate()
 const { sidebarCollapsed } = storeToRefs(uiStore)
 const { toggleSidebar } = uiStore
 const route = useRoute()
@@ -48,11 +51,7 @@ watch(desktop, (isDesktop) => {
 })
 
 onMounted(() => {
-  void systemUpdateStore.loadSidebarVersion().catch(() => undefined)
-})
-
-onBeforeUnmount(() => {
-  systemUpdateStore.disconnectUpdateEvents()
+  void loadSidebarVersion().catch(() => undefined)
 })
 
 watch(
@@ -76,8 +75,9 @@ watch(
     />
     <FloatingSidebarToggle v-show="!mobileSidebarOpen" @open="openMobileSidebar" />
     <main class="relative isolate h-dvh min-w-0 flex-1 overflow-hidden">
-      <!-- 让主滚动区自身绘制不透明底色，浏览器可在合成线程滚动 -->
-      <ZScrollbar ref="pageScrollbarRef" class="[&>.z-scrollbar-hidden]:bg-z-bg-layout">
+      <FestivalScene v-if="themeStore.activeFestival" :festival="themeStore.activeFestival" />
+      <!-- 仅在显示节日背景时让滚动区透明，平时保留不透明底色以便在合成线程滚动 -->
+      <ZScrollbar ref="pageScrollbarRef" :class="{ '[&>.z-scrollbar-hidden]:bg-z-bg-layout': !themeStore.activeFestival }">
         <div class="page-content flex min-h-full min-w-0 flex-col p-(--page-padding)">
           <RouterView v-slot="{ Component }">
             <component :is="Component" class="min-h-0 flex-1" />
@@ -92,7 +92,7 @@ watch(
           <button
             type="button"
             tabindex="-1"
-            class="absolute inset-0 border-0 bg-black/32 backdrop-blur-[1px] cursor-default"
+            class="absolute inset-0 cursor-default border-0 bg-(--z-layout-sider-mask-bg) backdrop-filter-(--z-layout-sider-mask-filter) [@media(prefers-reduced-transparency:reduce)]:backdrop-filter-none"
             :aria-label="t('navigation.sidebar.close')"
             @click="closeMobileSidebar"
           />

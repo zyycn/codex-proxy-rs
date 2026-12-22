@@ -1,4 +1,4 @@
-import type { RequestProfilePreview } from '@/api'
+import type { RequestProfileOptions, RequestProfilePreview } from '@/api'
 
 export interface PresetSelection {
   mode?: undefined
@@ -26,9 +26,8 @@ export interface CustomSelection {
 
 export type ProfileSelection = PresetSelection | CustomSelection
 
-export interface ProfileOptions {
+export interface ProfileOptions extends RequestProfileOptions<ProfileSelection> {
   presets: ProfilePreset[]
-  globalConfiguration: ProfileSelection
   maxVersionLag: number
   recognizedUserAgentPrefixes: string[]
 }

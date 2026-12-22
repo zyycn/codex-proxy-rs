@@ -34,10 +34,10 @@ watch(() => props.text, recheckOpen, { flush: 'post' })
   <ZPopover
     :model-value="open"
     class="min-w-0 max-w-full"
-    trigger="hover-click"
+    :trigger="['hover', 'click']"
     placement="right"
     :offset="12"
-    :hover-delay="240"
+    :show-after="240"
     @update:model-value="updateOpen"
   >
     <template #reference>

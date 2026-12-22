@@ -67,6 +67,13 @@ async fn concurrent_price_edits_preserve_other_models_and_sync_preserves_manual_
         .replace_runtime_settings(draft.into(), &context)
         .await
         .expect("pricing edits preserve the runtime settings draft");
+    let fields: Vec<String> = sqlx::query_scalar(
+        "select changed_fields from admin_audit_events where action = 'settings.replace'",
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert!(fields.is_empty(), "价格变动不属于设置草稿的修改 {fields:?}");
     let stored = settings.load_pricing().await.unwrap();
     assert_eq!(stored.overrides["openai"].len(), 2);
 

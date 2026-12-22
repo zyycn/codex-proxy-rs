@@ -122,18 +122,6 @@ fn parser_should_convert_non_sse_json_error_to_a_safe_error_event() {
 }
 
 #[test]
-fn incremental_decoder_should_wait_for_a_complete_frame() {
-    let mut decoder = SseEventDecoder::default();
-
-    assert!(
-        decoder
-            .push(b"event: response.created\ndata: {\"type\":\"response.created\"}")
-            .expect("valid partial frame")
-            .is_empty()
-    );
-}
-
-#[test]
 fn incremental_decoder_should_decode_across_arbitrary_chunk_boundaries() {
     let mut decoder = SseEventDecoder::default();
     decoder
@@ -228,11 +216,15 @@ fn raw_frame_decoder_finish_should_preserve_unparseable_trailing_frame() {
 #[test]
 fn incremental_decoder_finish_should_decode_unterminated_final_frame() {
     let mut decoder = SseEventDecoder::default();
-    decoder
-        .push(b"event: response.completed\ndata: {\"type\":\"response.completed\"}")
-        .expect("partial final frame");
-
-    assert_eq!(decoder.finish().expect("finish frame").len(), 1);
+    assert!(
+        decoder
+            .push(b"event: response.completed\ndata: {\"type\":\"response.completed\"}")
+            .expect("partial final frame")
+            .is_empty()
+    );
+    let events = decoder.finish().expect("finish frame");
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].event.as_deref(), Some("response.completed"));
 }
 
 #[test]

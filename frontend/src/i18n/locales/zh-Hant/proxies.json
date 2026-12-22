@@ -36,7 +36,9 @@
       "saved": "代理已保存",
       "proxyEnabled": "代理已啓用",
       "disabled": "代理已禁用，關聯賬號已使用部署預設出口",
-      "deleted": "代理已刪除"
+      "deleted": "代理已刪除",
+      "deleteSummary": "已刪除 {removed} / {total} 個代理",
+      "refreshFailed": "清單重新整理失敗，請重新整理後核對"
     },
     "batchCreate": {
       "proxyList": "代理列表",
@@ -142,8 +144,7 @@
       "description": "管理賬號使用的代理，測試連接並查看出口 IP",
       "searchLabel": "搜索代理",
       "searchPlaceholder": "搜索代理名稱",
-      "batchTestAction": "批量測試代理",
-      "batchTest": "批量測試 ({count})",
+      "batchTest": "測試",
       "noMatches": "沒有找到匹配的代理，請嘗試其他名稱",
       "empty": "暫無代理",
       "selectCurrentPageProxy": "選擇當前頁代理",
@@ -155,7 +156,8 @@
       "disable": "確定禁用“{name}”嗎？",
       "disableDescription": "關聯賬號的新請求將使用部署預設出口，代理配置和綁定會保留，重新啓用後恢復使用",
       "delete": "確定刪除“{name}”嗎？",
-      "deleteDescription": "將自動解除關聯賬號，關聯賬號的新請求將使用部署預設出口"
+      "deleteSelected": "確定刪除選取的 {count} 個代理嗎？",
+      "deleteDescription": "將解除 {count} 個帳號的綁定，新請求將使用部署預設出口"
     },
     "assignment": {
       "title": "分配賬號",
@@ -167,7 +169,7 @@
       "alreadyAssigned": "已使用此代理",
       "selectionLimit": "一次最多分配 {count} 個賬號",
       "enableFirst": "啟用此代理後可分配賬號",
-      "assignAction": "分配 ({count})",
+      "assignAction": "分配",
       "assigned": "已將 {count} 個賬號分配至“{name}”"
     },
     "targets": {

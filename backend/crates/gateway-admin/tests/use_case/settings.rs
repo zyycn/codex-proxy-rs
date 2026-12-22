@@ -364,15 +364,18 @@ async fn settings_should_reject_zero_refresh_margin_before_store_call() {
                     key_queue_timeout_seconds: 30,
                     account_queue_timeout_seconds: 30,
                     switch_account_on_queue_failure: false,
+                    max_same_account_retries: 3,
                     max_retry_after_seconds: 240,
+                    overload_wait_action: gateway_core::settings::OverloadWaitAction::SwitchAccount,
+                    overload_retry_delays_seconds: vec![30, 60, 120],
                     openai_guardian_reserved_concurrency: 0,
                     account_affinity: gateway_core::account::AccountAffinity::Relaxed,
+                    migrate_session_on_account_loss: true,
                     max_account_rotations: 3,
                     session_affinity_ttl_hours: 24,
                     responses_max_decompressed_body_bytes: 64 * 1024 * 1024,
                     smart_scheduling: gateway_core::account::SmartSchedulingConfig::default(),
-                    quota_reset_window_weights: gateway_core::account::ResetWindowWeights::default(
-                    ),
+                    quota_reset_window_weights: gateway_core::account::QuotaResetConfig::default(),
                     min_codex_desktop_version: None,
                     min_codex_cli_version: None,
                     usage_retention_days: 31,
@@ -424,14 +427,14 @@ async fn external_reference_prices_project_to_exact_provider_ids_in_preview_and_
     let base = ExternalModelPrice {
         standard: rates,
         long_context: None,
-        has_audio_input_price: false,
+        has_distinct_audio_input_price: false,
     };
     let tiered = ExternalModelPrice {
         long_context: Some((200_000, base.standard.clone())),
         ..base.clone()
     };
     let audio = ExternalModelPrice {
-        has_audio_input_price: true,
+        has_distinct_audio_input_price: true,
         ..base.clone()
     };
     let source = Arc::new(ReferencePrices(Mutex::new(BTreeMap::from([(

@@ -142,7 +142,7 @@ impl SelectorFixture {
                     recent_requests: 0,
                     last_started_at: None,
                     quota_reset_at: None,
-                    daily_used_percent: None,
+                    shift_usage: None,
                     quota_reset_windows: None,
                     quota_remaining_rank: None,
                     cooldown: None,
@@ -490,7 +490,7 @@ async fn account_scoped_cooldown_survives_credential_rotation() {
 }
 
 #[tokio::test]
-async fn rate_limit_feedback_persists_the_grok2api_cooldown_state() {
+async fn rate_limit_cools_the_account_without_invalidating_credentials() {
     let fixture = SelectorFixture::new(&["rate-limit", "available"]).await;
     let session = fixture
         .selector
@@ -521,76 +521,16 @@ async fn rate_limit_feedback_persists_the_grok2api_cooldown_state() {
         .await
         .expect("runtime cooldown should leave the other account available");
     assert_ne!(next.account_id(), &selected);
-}
-
-#[tokio::test]
-async fn successful_request_clears_the_persisted_cooldown_state() {
-    let fixture = SelectorFixture::new(&["cooldown-success"]).await;
-    let session = fixture
-        .selector
-        .select(fixture.request(BTreeSet::new()))
-        .await
-        .expect("session");
-    fixture
-        .selector
-        .record_failure(
-            &session,
-            GrokCredentialFailure::RateLimited {
-                retry_after: Some(Duration::from_secs(5)),
-            },
-        )
-        .await;
 
     fixture.selector.record_success(&session).await;
-
-    let account = fixture
-        .store
-        .account(session.account_id())
-        .expect("account");
-    assert_eq!(account.credential_state(), CredentialState::Ready);
-}
-
-#[tokio::test]
-async fn payment_required_feedback_writes_short_account_cooldown_without_persisting_exhaustion() {
-    let fixture = SelectorFixture::new(&["payment-required", "available"]).await;
-    let session = fixture
-        .selector
-        .select(fixture.request(BTreeSet::new()))
-        .await
-        .expect("session");
-    let selected = session.account_id().clone();
-    fixture
-        .selector
-        .record_failure(
-            &session,
-            GrokCredentialFailure::PaymentRequired {
-                retry_after: Some(Duration::from_secs(5)),
-            },
-        )
-        .await;
-
-    // bare 402 无结构化 quota code：只写短期账号 runtime cooldown，
-    // 不持久化 QuotaExhausted（避免长期错误状态）
     assert_eq!(
         fixture
             .store
             .account(&selected)
-            .expect("selected account")
+            .expect("account")
             .credential_state(),
         CredentialState::Ready
     );
-    assert!(
-        fixture
-            .cooldowns
-            .cooldown(&selected)
-            .is_some_and(|cooldown| cooldown.until() > SystemTime::now())
-    );
-    let next = fixture
-        .selector
-        .select(fixture.request(BTreeSet::new()))
-        .await
-        .expect("another account remains available");
-    assert_ne!(next.account_id(), &selected);
 }
 
 #[tokio::test]
@@ -685,7 +625,60 @@ async fn model_access_feedback_reports_model_cooldown_without_blocking_the_accou
 }
 
 #[tokio::test]
-async fn interrupted_stream_feedback_persists_the_grok2api_cooldown_state() {
+async fn model_capacity_only_spares_other_models_for_multi_agent_requests() {
+    for (model, model_scoped) in [("grok-4.5", false), ("grok-4.5-multi-agent", true)] {
+        let fixture = SelectorFixture::new(&["capacity"]).await;
+        let account = fixture.store.account(&account_id("capacity")).unwrap();
+        fixture
+            .cache
+            .replace(GrokPlanCatalog::new(
+                GrokCatalogScope::for_account(&account).unwrap(),
+                Utc::now(),
+                GrokCredentialCatalogSeed::new([model, "grok-4.6"], None).unwrap(),
+            ))
+            .await
+            .unwrap();
+        let session = fixture
+            .selector
+            .select(fixture.request_for_model(model, None))
+            .await
+            .unwrap();
+        fixture
+            .selector
+            .record_failure(
+                &session,
+                GrokCredentialFailure::ModelCapacity {
+                    upstream_model: UpstreamModelId::new(model).unwrap(),
+                },
+            )
+            .await;
+        let blocked = fixture
+            .selector
+            .select(fixture.request_for_model(model, None))
+            .await;
+        let other = fixture
+            .selector
+            .select(fixture.request_for_model("grok-4.6", None))
+            .await;
+        if model_scoped {
+            assert!(matches!(
+                blocked,
+                Err(GrokSessionSelectorError::ModelCoolingDown { .. })
+            ));
+            assert_eq!(other.unwrap().account_id(), account.id());
+        } else {
+            for result in [blocked, other] {
+                assert!(matches!(
+                    result,
+                    Err(GrokSessionSelectorError::AccountCoolingDown { .. })
+                ));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn interrupted_stream_triggers_a_short_account_cooldown() {
     let fixture = SelectorFixture::new(&["stream-interrupted"]).await;
     let session = fixture
         .selector
@@ -718,29 +711,6 @@ async fn interrupted_stream_feedback_persists_the_grok2api_cooldown_state() {
     };
     let retry_after = retry_after.expect("retry_after");
     assert!(retry_after <= Duration::from_secs(30));
-}
-
-#[tokio::test]
-async fn quota_feedback_uses_common_quota_exhausted_state() {
-    let fixture = SelectorFixture::new(&["quota"]).await;
-    let session = fixture
-        .selector
-        .select(fixture.request(BTreeSet::new()))
-        .await
-        .expect("session");
-    fixture
-        .selector
-        .record_failure(&session, GrokCredentialFailure::QuotaExhausted)
-        .await;
-    assert_eq!(
-        fixture
-            .store
-            .account(session.account_id())
-            .expect("account")
-            .quota()
-            .access(),
-        QuotaAccessState::Exhausted
-    );
 }
 
 #[tokio::test]
@@ -792,28 +762,32 @@ async fn quota_feedback_should_follow_the_account_across_a_credential_rotation()
 }
 
 #[tokio::test]
-async fn ordinary_success_clears_confirmed_exhaustion() {
-    let fixture = SelectorFixture::new(&["quota-success"]).await;
-    let session = fixture
-        .selector
-        .select(fixture.request(BTreeSet::new()))
-        .await
-        .expect("session");
-    fixture
-        .selector
-        .record_failure(&session, GrokCredentialFailure::FreeQuotaExhausted)
-        .await;
-    fixture.selector.record_success(&session).await;
+async fn confirmed_quota_exhaustion_is_cleared_by_a_later_success() {
+    for failure in [
+        GrokCredentialFailure::QuotaExhausted,
+        GrokCredentialFailure::FreeQuotaExhausted,
+    ] {
+        let fixture = SelectorFixture::new(&["quota"]).await;
+        let session = fixture
+            .selector
+            .select(fixture.request(BTreeSet::new()))
+            .await
+            .expect("session");
+        let access = || {
+            fixture
+                .store
+                .account(session.account_id())
+                .expect("account")
+                .quota()
+                .access()
+        };
 
-    assert_eq!(
-        fixture
-            .store
-            .account(session.account_id())
-            .expect("account")
-            .quota()
-            .access(),
-        QuotaAccessState::Allowed
-    );
+        fixture.selector.record_failure(&session, failure).await;
+        assert_eq!(access(), QuotaAccessState::Exhausted);
+
+        fixture.selector.record_success(&session).await;
+        assert_eq!(access(), QuotaAccessState::Allowed);
+    }
 }
 
 #[tokio::test]
@@ -1142,8 +1116,6 @@ async fn quota_reset_strategy_uses_provider_reported_earliest_reset() {
 
 #[tokio::test]
 async fn bare_402_cooldown_expires_and_account_recovers_without_persisted_exhaustion() {
-    // bare 402 只写短期 account cooldown，不持久化
-    // QuotaExhausted；退避到期后账号自动恢复可选
     let fixture = SelectorFixture::new(&["payment-recover", "available"]).await;
     let session = fixture
         .selector
@@ -1161,15 +1133,14 @@ async fn bare_402_cooldown_expires_and_account_recovers_without_persisted_exhaus
         )
         .await;
 
-    // 退避活跃期间该账号被排除，另一账号可选
-    assert_eq!(
+    let account = fixture.store.account(&selected).expect("account");
+    assert_eq!(account.credential_state(), CredentialState::Ready);
+    assert_ne!(account.quota().access(), QuotaAccessState::Exhausted);
+    assert!(
         fixture
-            .store
-            .account(&selected)
-            .expect("account")
-            .credential_state(),
-        CredentialState::Ready,
-        "bare 402 must not persist QuotaExhausted"
+            .cooldowns
+            .cooldown(&selected)
+            .is_some_and(|cooldown| cooldown.until() > SystemTime::now())
     );
     let next = fixture
         .selector
@@ -1178,7 +1149,6 @@ async fn bare_402_cooldown_expires_and_account_recovers_without_persisted_exhaus
         .expect("another account available during cooldown");
     assert_ne!(next.account_id(), &selected);
 
-    // 等短 cooldown 到期
     tokio::time::sleep(Duration::from_millis(1_100)).await;
     let recovered = fixture
         .selector
@@ -1519,6 +1489,15 @@ fn affinity_request(
     mode: gateway_core::account::AccountAffinity,
     queue: bool,
 ) -> GrokSessionSelection {
+    affinity_request_with_migration(fixture, mode, queue, true)
+}
+
+fn affinity_request_with_migration(
+    fixture: &SelectorFixture,
+    mode: gateway_core::account::AccountAffinity,
+    queue: bool,
+    migrate: bool,
+) -> GrokSessionSelection {
     use gateway_core::operation::{GenerateRequest, ProtocolPayload};
     let request = fixture.request(BTreeSet::new());
     let body =
@@ -1543,6 +1522,7 @@ fn affinity_request(
         request
             .account_selection_policy()
             .with_account_affinity(mode)
+            .with_migrate_session_on_account_loss(migrate)
             .with_session_affinity_ttl(Duration::from_secs(7200))
             .with_queue(gateway_core::concurrency::ConcurrencyQueuePolicy {
                 max_waiting: u32::from(queue),
@@ -1692,6 +1672,12 @@ async fn unavailable_primary_migrates_binding_and_conflicted_claim_retries() {
         .set_enabled(first.account_id(), false)
         .await
         .unwrap();
+    let protected =
+        affinity_request_with_migration(&fixture, AccountAffinity::Preferred, false, false);
+    assert!(matches!(
+        fixture.selector.select(protected).await,
+        Err(GrokSessionSelectorError::SessionMigrationBlocked)
+    ));
     fixture
         .affinity
         .reject_next_claim

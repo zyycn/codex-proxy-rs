@@ -14,6 +14,7 @@ fn wire_profile_should_generate_bundled_core_app_server_user_agent() {
         os_version: "15.7.1".to_owned(),
         arch: "arm64".to_owned(),
         terminal: "unknown".to_owned(),
+        passthrough: false,
         exact_user_agent: None,
         installation_seed: None,
         residency: None,

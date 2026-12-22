@@ -13,7 +13,7 @@ use gateway_core::{
 };
 use reqwest::{Method, Url, header::HeaderMap};
 use sha2::{Digest, Sha256};
-use tungstenite::http;
+use tungstenite::{Utf8Bytes, http};
 
 use super::{
     client::{CodexBackendClient, CodexClientError, CodexClientResult},
@@ -109,7 +109,7 @@ impl CodexBackendClient {
         &self,
         connection: &mut CodexWebSocketConnection,
         frame: &CodexResponsesRequest,
-    ) -> CodexClientResult<(Option<String>, Option<String>)> {
+    ) -> CodexClientResult<(Option<Utf8Bytes>, Option<String>)> {
         let path = if self.peer_route.is_some()
             && self.protocol != super::client::OpenAiUpstreamProtocol::Codex
         {
@@ -129,7 +129,7 @@ impl CodexBackendClient {
         &self,
         connection: &mut CodexWebSocketConnection,
         frame: &CodexResponsesRequest,
-    ) -> CodexClientResult<(Option<String>, Option<String>)> {
+    ) -> CodexClientResult<(Option<Utf8Bytes>, Option<String>)> {
         let Some(pipeline) = &self.outbound_middleware else {
             return Ok((None, None));
         };
@@ -182,7 +182,7 @@ impl CodexBackendClient {
                 ))
             })
             .collect::<CodexClientResult<Vec<_>>>()?;
-        let payload = String::from_utf8(prepared.body.into()).map_err(|_| invalid_request())?;
+        let payload = Utf8Bytes::try_from(prepared.body).map_err(|_| invalid_request())?;
         // 只替换候选 opening 和正文；原请求的 continuation 归属不从插件正文重建
         connection.replace_outbound(endpoint, headers);
         connection

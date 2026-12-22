@@ -65,6 +65,12 @@
       "save": "保存",
       "disable": "禁用"
     },
+    "batch": {
+      "actions": "批量操作",
+      "selected": "已选 {count} 项",
+      "edit": "编辑",
+      "delete": "删除"
+    },
     "providers": {
       "all": "全部平台",
       "filter": "按平台筛选",

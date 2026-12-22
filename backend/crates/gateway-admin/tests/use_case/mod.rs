@@ -42,8 +42,9 @@ use gateway_admin::{
         auth::{AdminAuditEvent, AuthSession},
         client_distribution::CodexDesktopWindowsDownloads,
         client_keys::{
-            ClientKeyListQuery, ClientKeyPage, ClientKeyRecord, ClientKeySecret, DeleteClientKey,
-            NewClientKey, SetClientKeyEnabled, UpdateClientKey,
+            ClientKeyListQuery, ClientKeyOptionsPage, ClientKeyOptionsQuery, ClientKeyPage,
+            ClientKeyRecord, ClientKeySecret, DeleteClientKey, NewClientKey, SetClientKeyEnabled,
+            UpdateClientKey,
         },
         observability::{
             DashboardDesktopRelease, DashboardObservation, DashboardQuery, DashboardWireAttribute,
@@ -518,7 +519,7 @@ impl AccountStore for UnavailableStore {
     async fn list_accounts(
         &self,
         _: AccountListQuery,
-        _: AccountRuntimeSnapshot,
+        _: gateway_admin::ports::store::AccountListContext<'_>,
     ) -> AdminStoreResult<AccountPage> {
         Err(unavailable("accounts"))
     }
@@ -806,6 +807,13 @@ impl ClientKeyStore for UnavailableStore {
         Err(unavailable("client key"))
     }
 
+    async fn list_client_key_options(
+        &self,
+        _: ClientKeyOptionsQuery,
+    ) -> AdminStoreResult<ClientKeyOptionsPage> {
+        Err(unavailable("client key options"))
+    }
+
     async fn list_client_keys(&self, _: ClientKeyListQuery) -> AdminStoreResult<ClientKeyPage> {
         Err(unavailable("client key list"))
     }
@@ -1019,6 +1027,7 @@ impl SettingsStore for UnavailableStore {
 }
 
 struct UnavailableProvider {
+    installation_seed: bool,
     pricing_bands: &'static [&'static str],
     pricing_policy: gateway_admin::ports::pricing::PricingSourcePolicy,
     pricing_references: std::collections::BTreeMap<String, (String, String)>,
@@ -1046,6 +1055,7 @@ impl UnavailableProvider {
     fn new(kind: &str) -> Self {
         Self {
             kind: ProviderKind::new(kind).expect("provider kind"),
+            installation_seed: false,
             peer_enabled: false,
             pricing_policy: Default::default(),
             pricing_references: Default::default(),
@@ -1062,6 +1072,28 @@ pub(super) fn test_provider(kind: &str) -> Arc<dyn ProviderAdmin> {
 
 #[async_trait]
 impl ProviderAdmin for UnavailableProvider {
+    fn supports_installation_seed(&self) -> bool {
+        self.installation_seed
+    }
+
+    fn merge_batch_key_profile(
+        &self,
+        current: Option<&gateway_core::account::OpaqueProviderData>,
+        update: Option<&Option<gateway_core::account::OpaqueProviderData>>,
+        seed: Option<uuid::Uuid>,
+    ) -> Result<Option<gateway_core::account::OpaqueProviderData>, ProviderAdminError> {
+        let selection = update.map_or(current, Option::as_ref).cloned();
+        let Some(seed) = seed else {
+            return Ok(selection);
+        };
+        assert!(self.installation_seed);
+        let mut fields = selection
+            .map(gateway_core::account::OpaqueProviderData::into_inner)
+            .unwrap_or_default();
+        fields.insert("fixtureSeed".into(), seed.to_string().into());
+        Ok(Some(gateway_core::account::OpaqueProviderData::new(fields)))
+    }
+
     fn supported_pricing_bands(&self) -> &'static [&'static str] {
         self.pricing_bands
     }
@@ -1198,11 +1230,6 @@ impl ProviderAdmin for UnavailableProvider {
 
 pub(super) fn dashboard_profile_provider() -> Arc<dyn ProviderAdmin> {
     Arc::new(UnavailableProvider {
-        pricing_bands: &["standard"],
-        pricing_policy: Default::default(),
-        pricing_references: Default::default(),
-        peer_enabled: false,
-        kind: ProviderKind::new("openai").expect("provider kind"),
         dashboard_profile: Some(DashboardWireProfile {
             provider: "openai".to_owned(),
             product: "gateway-admin-test".to_owned(),
@@ -1234,7 +1261,7 @@ pub(super) fn dashboard_profile_provider() -> Arc<dyn ProviderAdmin> {
                 error: None,
             }),
         }),
-        calculated_billing: None,
+        ..UnavailableProvider::new("openai")
     })
 }
 
@@ -1245,12 +1272,6 @@ pub(super) fn calculated_billing_provider() -> Arc<dyn ProviderAdmin> {
             .expect("test billing amount"),
     };
     Arc::new(UnavailableProvider {
-        pricing_bands: &["standard"],
-        pricing_policy: Default::default(),
-        pricing_references: Default::default(),
-        peer_enabled: false,
-        kind: ProviderKind::new("openai").expect("provider kind"),
-        dashboard_profile: None,
         calculated_billing: Some(
             gateway_admin::model::observability::CalculatedBillingBreakdown {
                 long_context_billing_applied: false,
@@ -1270,6 +1291,7 @@ pub(super) fn calculated_billing_provider() -> Arc<dyn ProviderAdmin> {
                 multiplier_percent: 125,
             },
         ),
+        ..UnavailableProvider::new("openai")
     })
 }
 

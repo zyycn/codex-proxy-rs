@@ -240,6 +240,7 @@ async fn warmup_uses_global_profile_account_identity_and_lowest_reasoning_effort
         server.uri(),
         Arc::new(crate::support::MemoryCooldownPort::new()),
         policy.clone(),
+        Default::default(),
     );
 
     let summary = service.execute_warmup("test-model").await.expect("warmup");
@@ -253,6 +254,14 @@ async fn warmup_uses_global_profile_account_identity_and_lowest_reasoning_effort
             serde_json::from_slice(&decoded).expect("warmup body should be valid JSON");
         let account_id = request.headers["chatgpt-account-id"].to_str().unwrap();
         let installation_id = &identities[account_id];
+        assert_eq!(
+            request.headers["x-codex-exclude"],
+            "tools,usage.attribution"
+        );
+        assert_eq!(
+            request.headers["x-codex-exclude-stream-fields"],
+            "delta.sequence_number,reasoning.added.encrypted_content"
+        );
         assert_eq!(
             request.headers["x-codex-installation-id"],
             installation_id.as_str()

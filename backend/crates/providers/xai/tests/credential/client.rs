@@ -8,11 +8,11 @@ use gateway_core::account::CredentialState;
 use provider_xai::{
     AuthorizationCallback, FailClosedTokenVerifier, FailureClass, FormValue, GrokCredentialAdmin,
     GrokOAuthClient, GrokOAuthConfig, GrokOAuthImportCandidate, GrokOAuthImportMetadata,
-    GrokOAuthImportTokens, OAuthError, OAuthHttpRequest, OAuthHttpResponse, OAuthHttpTransport,
-    RedirectUriAllowlist, RefreshTokenGrant, SecretValue, TokenCandidate, TokenVerificationContext,
-    TokenVerifier, TransportFailure, TransportFailureKind, TransportFuture, VerificationEvidence,
-    VerificationFailure, VerificationFlow, VerificationFuture, VerificationMethod,
-    VerifiedGrokAccount,
+    GrokOAuthImportTokens, HttpMethod, OAuthError, OAuthHttpRequest, OAuthHttpResponse,
+    OAuthHttpTransport, RedirectUriAllowlist, RefreshTokenGrant, SecretValue, TokenCandidate,
+    TokenVerificationContext, TokenVerifier, TransportFailure, TransportFailureKind,
+    TransportFuture, VerificationEvidence, VerificationFailure, VerificationFlow,
+    VerificationFuture, VerificationMethod, VerifiedGrokAccount,
 };
 
 use crate::support::account_id;
@@ -75,7 +75,12 @@ async fn oauth_discovery_exchange_and_refresh_use_current_global_identity() {
     *policy.0.lock().unwrap() = selected("9.8.8");
     let grant = RefreshTokenGrant::new(SecretValue::new("refresh-test"));
     client.refresh(&discovery, &grant).await.unwrap();
-    for (request, version) in transport.requests().iter().zip(["9.8.7", "9.8.7", "9.8.8"]) {
+    for (request, (method, version)) in transport.requests().iter().zip([
+        (HttpMethod::Get, "9.8.7"),
+        (HttpMethod::Post, "9.8.7"),
+        (HttpMethod::Post, "9.8.8"),
+    ]) {
+        assert_eq!(request.method(), method);
         let header = |name| {
             request
                 .headers()
@@ -205,70 +210,145 @@ async fn credential_import_should_require_exact_metadata_and_official_userinfo()
         .expect("Provider projects verified token lifetime");
     assert_eq!(prepared.account.credential_state(), CredentialState::Ready);
     assert!(prepared.account.next_refresh_at().is_none());
-    assert!(
-        prepared
-            .credential
-            .expose_to_provider()
-            .contains_key("id_token")
-    );
+    let stored = prepared.credential.expose_to_provider();
+    assert!(stored["id_token"].is_string());
     assert_eq!(
-        prepared
-            .credential
-            .expose_to_provider()
-            .get("scope")
-            .and_then(serde_json::Value::as_str),
-        Some("openid offline_access grok-cli:access api:access")
+        stored["scopes"],
+        serde_json::json!(["openid", "offline_access", "grok-cli:access", "api:access"])
     );
 }
 
+fn file_account() -> serde_json::Value {
+    serde_json::json!({
+        "authenticationKind":"oauth",
+        "label":"fixture",
+        "email":"owner@example.test",
+        "connection":{"baseUrl":provider_xai::GROK_CLI_BASE_URL},
+        "credentials":{
+            "schemaVersion":2,
+            "clientId":provider_xai::OFFICIAL_CLIENT_ID,
+            "tokenType":"Bearer",
+            "accessToken":"expired-access-token",
+            "refreshToken":"import-refresh-token",
+            "scopes":provider_xai::OFFICIAL_SCOPES,
+            "accessTokenExpiresAt":chrono::Utc::now() - chrono::Duration::hours(1),
+            "refreshTokenExpiresAt":chrono::Utc::now() + chrono::Duration::days(7),
+            "nextRefreshAt":chrono::Utc::now() + chrono::Duration::minutes(5)
+        }
+    })
+}
+
+#[test]
+fn invalid_file_profile_is_removed_before_refresh_token_deduplication() {
+    use provider_xai::GrokOAuthImportDocument;
+    let valid = file_account();
+    for (key, value) in [
+        ("label", "x".repeat(513)),
+        ("label", " ".into()),
+        ("email", String::new()),
+        ("email", "x".repeat(2049)),
+        ("email", "a\nb".into()),
+    ] {
+        let mut bad = valid.clone();
+        bad[key] = value.into();
+        assert!(GrokOAuthImportDocument::parse_json(&serde_json::to_vec(&bad).unwrap()).is_err());
+        let batch = serde_json::json!({"accounts":[bad,valid]});
+        let entries = GrokOAuthImportDocument::parse_json(&serde_json::to_vec(&batch).unwrap())
+            .unwrap()
+            .into_entries();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name(), "fixture");
+        assert_eq!(entries[0].email(), Some("owner@example.test"));
+    }
+}
+
 #[tokio::test]
-async fn expired_import_should_refresh_then_require_authoritative_userinfo() {
-    let transport = Arc::new(FixtureTransport::new(vec![
-        response(200, DISCOVERY),
-        response(200, REFRESH_SUCCESS),
-    ]));
-    let client = GrokOAuthClient::new(
-        config(),
-        crate::support::xai_wire_profile(),
-        transport.clone(),
-        Arc::new(FixtureVerifier),
-        crate::support::runtime_policy(),
-    );
-    let discovery = client.discover().await.expect("discovery succeeds");
-    let now = chrono::Utc::now();
-    let candidate = GrokOAuthImportCandidate::new(
-        GrokOAuthImportTokens::new(
-            SecretValue::new("expired-access-token".to_owned()),
-            SecretValue::new("import-refresh-token".to_owned()),
-            SecretValue::new("expired.header.signature".to_owned()),
-        ),
-        GrokOAuthImportMetadata::new(
-            "Bearer".to_owned(),
-            client.config().client_id().to_owned(),
-            "openid offline_access grok-cli:access api:access".to_owned(),
-            provider_xai::GROK_CLI_BASE_URL.to_owned(),
-            now - chrono::Duration::hours(2),
-            now - chrono::Duration::seconds(1),
-        ),
-    );
-
-    let verified = client
-        .verify_imported_credential(&discovery, candidate)
-        .await
-        .expect("expired import refreshes and verifies");
-
-    assert_eq!(verified.evidence().method(), VerificationMethod::UserInfo);
-    assert!(verified.refresh_token().is_some());
-    let requests = transport.requests();
-    assert_eq!(requests.len(), 2);
-    assert!(matches!(
-        requests[1]
-            .form()
-            .iter()
-            .find(|field| field.name() == "refresh_token")
-            .map(|field| field.value()),
-        Some(FormValue::Secret(_))
-    ));
+async fn imported_schedule_follows_the_tokens_kept_after_userinfo_verification() {
+    for (refresh, rotate) in [(false, false), (true, false), (true, true)] {
+        let mut file = file_account();
+        let credentials = &mut file["credentials"];
+        let mut responses = vec![response(200, DISCOVERY)];
+        if refresh {
+            let mut result: serde_json::Value = serde_json::from_slice(REFRESH_SUCCESS).unwrap();
+            if !rotate {
+                // 原 RT 与新 AT 各自合法，合并后的凭据可能超过单个令牌上限
+                credentials["refreshToken"] = serde_json::json!("r".repeat(56 * 1024));
+                result["access_token"] = serde_json::json!("a".repeat(8 * 1024));
+                result.as_object_mut().unwrap().remove("refresh_token");
+            }
+            responses.push(response(200, &serde_json::to_vec(&result).unwrap()));
+        } else {
+            credentials["accessTokenExpiresAt"] =
+                serde_json::json!(chrono::Utc::now() + chrono::Duration::hours(1));
+        }
+        let transport = Arc::new(FixtureTransport::new(responses));
+        let client = GrokOAuthClient::new(
+            config(),
+            crate::support::xai_wire_profile(),
+            transport.clone(),
+            Arc::new(FixtureVerifier),
+            crate::support::runtime_policy(),
+        );
+        let entry =
+            provider_xai::GrokOAuthImportDocument::parse_json(&serde_json::to_vec(&file).unwrap())
+                .unwrap()
+                .into_entries()
+                .pop()
+                .unwrap();
+        let discovery = client.discover().await.unwrap();
+        let tokens = client
+            .verify_imported_credential(&discovery, entry.into_candidate())
+            .await
+            .unwrap();
+        assert_eq!(tokens.evidence().method(), VerificationMethod::UserInfo);
+        let prepared = GrokCredentialAdmin
+            .prepare_verified_account(&VerifiedGrokAccount {
+                account_id: account_id("verified-import"),
+                name: "fixture".into(),
+                email: None,
+                upstream_account_id: None,
+                plan_type: None,
+                tokens,
+                enabled: true,
+            })
+            .unwrap();
+        let stored = prepared.credential.expose_to_provider();
+        assert_eq!(transport.requests().len(), if refresh { 2 } else { 1 });
+        if refresh {
+            assert!(prepared.account.next_refresh_at().is_none());
+            let requests = transport.requests();
+            assert!(
+                requests[1]
+                    .form()
+                    .iter()
+                    .any(|field| field.name() == "refresh_token"
+                        && matches!(field.value(), FormValue::Secret(_)))
+            );
+        } else {
+            assert_eq!(
+                serde_json::json!(
+                    prepared
+                        .account
+                        .next_refresh_at()
+                        .map(chrono::DateTime::<chrono::Utc>::from)
+                ),
+                file["credentials"]["nextRefreshAt"]
+            );
+        }
+        if rotate {
+            assert_eq!(
+                stored["refresh_token"],
+                "fixture-rotated-refresh-token-not-usable"
+            );
+            assert!(stored["refresh_token_expires_at"].is_null());
+        } else {
+            assert_eq!(stored["refresh_token"], file["credentials"]["refreshToken"]);
+            assert_eq!(
+                stored["refresh_token_expires_at"],
+                file["credentials"]["refreshTokenExpiresAt"]
+            );
+        }
+    }
 }
 
 #[tokio::test]

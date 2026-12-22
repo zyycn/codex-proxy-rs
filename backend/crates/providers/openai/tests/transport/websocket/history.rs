@@ -73,6 +73,9 @@ async fn http_history_matches_official_item_replay_and_preserves_business_change
             let input = vec![user, replay, next.clone()];
             let expected = if field.is_empty() {
                 vec![next]
+            } else if field.ends_with("/prompt_cache_breakpoint") {
+                // 新增音频断点仍须全量重放，出站内容应与添加断点前的官方回填一致
+                vec![input[0].clone(), case["replay"].clone(), next]
             } else {
                 input.clone()
             };

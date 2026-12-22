@@ -35,24 +35,36 @@ const GUARDIAN_SUBAGENT_KIND: &str = "guardian";
 /// 分组显式覆盖后的档位；强制加速仅使用所选账号对该模型的目录声明
 pub(crate) fn fast_policy_tier(
     mode: FastMode,
-    current: Option<&str>,
+    current: Option<&Value>,
     advertises: impl Fn(&str) -> bool,
 ) -> Option<&'static str> {
-    let target = match mode {
-        FastMode::Enabled if advertises("priority") => "priority",
-        FastMode::Ultrafast if advertises("ultrafast") => "ultrafast",
-        FastMode::Disabled
-            if current.is_some_and(|tier| {
-                ["priority", "fast", "ultrafast"]
-                    .iter()
-                    .any(|name| tier.trim().eq_ignore_ascii_case(name))
-            }) =>
+    let target = match (mode, current) {
+        (FastMode::Ultrafast, _) if advertises("ultrafast") => "ultrafast",
+        (FastMode::Enabled | FastMode::Ultrafast, _) if advertises("priority") => "priority",
+        (FastMode::Enabled | FastMode::Ultrafast, Some(_)) => "default",
+        (FastMode::Disabled, Some(Value::String(tier)))
+            if ["priority", "fast", "ultrafast"]
+                .iter()
+                .any(|name| tier.trim().eq_ignore_ascii_case(name)) =>
         {
             "default"
         }
         _ => return None,
     };
-    (current != Some(target)).then_some(target)
+    (current.and_then(Value::as_str) != Some(target)).then_some(target)
+}
+
+/// 连接内历史按实际负责回填的协议匹配，中间件自行转换的请求沿用原生协议
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum HistoryProtocol {
+    Responses,
+    Chat,
+}
+
+/// 仅当前换号请求记录轮次头里省略的标识及其原位置，供本地 WS 匹配
+#[derive(Clone, Default)]
+pub(crate) struct AccountSwitch {
+    pub(crate) turn_ids: Vec<(usize, String, String)>,
 }
 
 /// Codex Responses 上游请求体
@@ -73,6 +85,7 @@ pub struct CodexResponsesRequest {
     pub(crate) passthrough_headers: HeaderMap,
     /// 原始请求的 Guardian 身份，保留 HTTP 两侧冲突和 WS 帧边界的判定结果
     pub(crate) guardian_role: Option<CodexGuardianRole>,
+    pub(crate) account_switch: Option<AccountSwitch>,
     /// 是否由客户端显式提供了 prompt cache key
     pub explicit_prompt_cache_key: bool,
     /// 客户端会话 ID
@@ -97,6 +110,8 @@ pub struct CodexResponsesRequest {
     pub client_user_agent: Option<String>,
     /// 已鉴权 Client Key 的稳定 ID，用于约束连接内的历史续接
     pub client_api_key_id: Option<String>,
+    pub(crate) history_protocol: HistoryProtocol,
+    pub(crate) string_digests: std::sync::Weak<gateway_protocol::request::StringDigests>,
     /// 是否偏好 WebSocket 传输
     pub use_websocket: bool,
     /// 是否强制 HTTP SSE
@@ -121,6 +136,8 @@ pub struct CodexResponsesRequest {
     pub parent_thread_id: Option<String>,
     /// 已知 previous response 的持久化范围，仅用于本地 transport 校验
     pub previous_response_scope: Option<PreviousResponseScope>,
+    /// 仅在 Core 允许原连接重试时，等待 Provider 判定失败帧能否安全重放
+    pub(crate) defer_failed_continuation: bool,
 }
 
 impl fmt::Debug for CodexResponsesRequest {
@@ -216,30 +233,32 @@ impl TransportRequirement {
     }
 }
 
-/// 将已完成 history preparation 的请求规范化为唯一 transport requirement
+/// 以出站请求实际使用的存储方式确定传输要求
 pub fn transport_requirement(request: &CodexResponsesRequest) -> TransportRequirement {
-    if !request.generate() && !request.store() {
-        return TransportRequirement::ExplicitWebSocketWarmup;
-    }
-    if request.force_http_sse {
+    let store = request.store();
+    let warmup = !request.generate() && !store;
+    if request.force_http_sse && !warmup {
         return TransportRequirement::HttpRequired;
     }
-    match request.previous_response_id() {
-        Some(_) => match request.previous_response_scope {
-            Some(PreviousResponseScope::Persisted) => TransportRequirement::PersistedContinuation,
-            Some(PreviousResponseScope::ConnectionLocal) => {
-                TransportRequirement::ExactWebSocketContinuation
-            }
-            Some(PreviousResponseScope::ExternalUnknown) | None => {
-                TransportRequirement::ExternalUnknown
-            }
-        },
+    match (
+        request.previous_response_id(),
+        request.previous_response_scope,
+    ) {
+        // 预热同样会使用已有历史，原连接约束优先于普通预热
+        (Some(_), Some(PreviousResponseScope::ConnectionLocal)) => {
+            TransportRequirement::ExactWebSocketContinuation
+        }
+        _ if warmup => TransportRequirement::ExplicitWebSocketWarmup,
+        (Some(_), Some(PreviousResponseScope::Persisted)) => {
+            TransportRequirement::PersistedContinuation
+        }
+        (Some(_), _) => TransportRequirement::ExternalUnknown,
         // HTTP store=false 的成功响应无法在池化 WebSocket 上续接，默认不走 HTTP 快路径；
         // Provider 的 OAuth 大新链预检例外通过客户端完整重放恢复后续请求
-        None if request.downstream_websocket_connection_id.is_some() && !request.store() => {
+        (None, _) if request.downstream_websocket_connection_id.is_some() && !store => {
             TransportRequirement::WebSocketNewChain
         }
-        None => TransportRequirement::NewChain,
+        (None, _) => TransportRequirement::NewChain,
     }
 }
 
@@ -288,6 +307,9 @@ pub(crate) fn response_duration_ms(value: &Value) -> Option<u64> {
 pub(crate) struct ResponseTimingMetrics {
     pub upstream_api_overhead_ms: Option<f64>,
     pub upstream_engine_ms: Option<f64>,
+    pub upstream_model_ttft_ms: Option<f64>,
+    pub upstream_model_generation_ms: Option<f64>,
+    pub upstream_pre_visible_inference_ms: Option<f64>,
 }
 
 impl ResponseTimingMetrics {
@@ -316,6 +338,7 @@ impl ResponseTimingMetrics {
             return Self {
                 upstream_api_overhead_ms: overhead,
                 upstream_engine_ms: milliseconds(path, "engine_wall_ms"),
+                ..Self::default()
             };
         }
         // 直接返回的专项指标保留原口径，明确标为整轮累计的值不能归入单次请求
@@ -331,6 +354,7 @@ impl ResponseTimingMetrics {
                 "responses_duration_excl_engine_and_client_tool_time_ms",
             ),
             upstream_engine_ms: milliseconds(metrics, "engine_service_total_ms"),
+            ..Self::default()
         }
     }
 
@@ -689,6 +713,7 @@ impl CodexResponsesRequest {
             body,
             passthrough_headers: HeaderMap::new(),
             guardian_role: None,
+            account_switch: None,
             explicit_prompt_cache_key: false,
             client_conversation_id: None,
             client_session_id: None,
@@ -701,6 +726,8 @@ impl CodexResponsesRequest {
             client_ip: None,
             client_user_agent: None,
             client_api_key_id: None,
+            history_protocol: HistoryProtocol::Responses,
+            string_digests: std::sync::Weak::new(),
             use_websocket: false,
             force_http_sse: false,
             turn_state: None,
@@ -713,6 +740,7 @@ impl CodexResponsesRequest {
             downstream_websocket_connection_id: None,
             parent_thread_id: None,
             previous_response_scope: None,
+            defer_failed_continuation: false,
         }
     }
 
@@ -823,7 +851,7 @@ impl CodexResponsesRequest {
 
     /// 提示缓存键
     pub fn prompt_cache_key(&self) -> Option<&str> {
-        self.body.get("prompt_cache_key").and_then(Value::as_str)
+        gateway_protocol::request::prompt_cache_key(&self.body)
     }
 
     /// client metadata（透传原值）

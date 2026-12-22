@@ -94,7 +94,7 @@ export function protectionRuleError(rule: ProtectionRule): string {
   return ''
 }
 
-export function protectionRulesError(policy: Pick<AccountErrorProtection, 'enabled' | 'rules'>): string {
+function protectionRulesError(policy: Pick<AccountErrorProtection, 'enabled' | 'rules'>): string {
   if (policy.enabled && !policy.rules.length)
     return t('settings.errorProtection.validation.required')
   if (policy.rules.length > protectionLimits.rules)

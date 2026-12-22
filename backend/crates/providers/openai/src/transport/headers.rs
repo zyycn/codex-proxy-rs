@@ -15,33 +15,27 @@ use super::client::{
 use super::protocol::responses::CodexResponsesRequest;
 use crate::profile::CodexWireProfile;
 
-/// 不透传下游携带的认证、账号及相关身份字段，避免影响网关选定的上游身份
-/// 上游需要的官方身份头由网关构造；这里也包含通用认证和 Cookie 字段
+impl CodexResponsesRequest {
+    /// Chat 转换与预热不消费这些字段，原生 Responses 则由调用方决定是否省略
+    pub(crate) fn apply_response_exclusion_defaults(&mut self) {
+        self.passthrough_headers
+            .entry("x-codex-exclude")
+            .or_insert(HeaderValue::from_static("tools,usage.attribution"));
+        self.passthrough_headers
+            .entry("x-codex-exclude-stream-fields")
+            .or_insert(HeaderValue::from_static(
+                "delta.sequence_number,reasoning.added.encrypted_content",
+            ));
+    }
+}
+
+/// 地域和账号路由由 OpenAI 运行设置接管
 pub(super) fn is_managed_identity_header(name: &str) -> bool {
-    matches!(
-        name,
-        "authorization"
-            | "x-api-key"
-            | "x-openai-actor-authorization"
-            | "cookie"
-            | "cookie2"
-            | "chatgpt-account-id"
-            | "chatgpt-project-id"
-            | "openai-organization"
-            | "openai-project"
-            // 安装身份由所选账号生成，不继承下游安装头
-            | "x-codex-installation-id"
-            // 画像和设备证明须属于选定账号，不能由下游覆盖
-            | "originator"
-            | "user-agent"
-            | "version"
-            // 地域和账号路由统一按运行设置生成
-            | "x-openai-internal-codex-residency"
-            | "x-openai-account-routing-override"
-            | "x-oai-attestation"
-            | "x-oai-is"
-            | "x-oai-is-update"
-    )
+    gateway_protocol::request::is_client_identity_header(name)
+        || matches!(
+            name,
+            "x-openai-internal-codex-residency" | "x-openai-account-routing-override"
+        )
 }
 
 /// 构造 Codex Core 为模型请求设置的稳定身份请求头
@@ -51,10 +45,12 @@ pub fn build_codex_model_headers(
     account_id: Option<&str>,
 ) -> CodexClientResult<HeaderMap> {
     let mut headers = build_codex_profile_headers(profile)?;
-    headers.insert(
-        HeaderName::from_static("version"),
-        HeaderValue::from_str(&profile.codex_version)?,
-    );
+    if !profile.passthrough {
+        headers.insert(
+            HeaderName::from_static("version"),
+            HeaderValue::from_str(&profile.codex_version)?,
+        );
+    }
     headers.insert(AUTHORIZATION, HeaderValue::from_str(authorization)?);
     insert_optional_header(&mut headers, "chatgpt-account-id", account_id)?;
     Ok(headers)
@@ -63,11 +59,13 @@ pub fn build_codex_model_headers(
 /// 客户端身份头供模型接口和服务端认证请求共用，不携带账号凭据
 pub fn build_codex_profile_headers(profile: &CodexWireProfile) -> CodexClientResult<HeaderMap> {
     let mut headers = HeaderMap::new();
-    headers.insert(
-        HeaderName::from_static("originator"),
-        HeaderValue::from_str(&profile.originator)?,
-    );
-    headers.insert(USER_AGENT, HeaderValue::from_str(&profile.user_agent())?);
+    if !profile.passthrough {
+        headers.insert(
+            HeaderName::from_static("originator"),
+            HeaderValue::from_str(&profile.originator)?,
+        );
+        headers.insert(USER_AGENT, HeaderValue::from_str(&profile.user_agent())?);
+    }
     insert_optional_header(
         &mut headers,
         "x-openai-internal-codex-residency",
@@ -120,21 +118,19 @@ impl CodexBackendClient {
         profile: &CodexWireProfile,
         context: CodexRequestContext<'_>,
     ) -> CodexClientResult<HeaderMap> {
-        if self.protocol == OpenAiUpstreamProtocol::MessagesApi {
-            let mut headers = HeaderMap::new();
-            let api_key = context
-                .authorization
-                .strip_prefix("Bearer ")
-                .unwrap_or(context.authorization);
-            headers.insert("x-api-key", HeaderValue::from_str(api_key)?);
-            headers.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
-            return Ok(headers);
-        }
-        // 客户端画像与认证方式无关；API Key 不携带 OAuth 账号身份和 Cookie
+        // Responses 共用客户端画像，只有 OAuth 携带账号身份和 Cookie
         let (account_id, cookie_header) = match self.protocol {
             OpenAiUpstreamProtocol::Codex => (context.account_id, context.cookie_header),
-            OpenAiUpstreamProtocol::ResponsesApi | OpenAiUpstreamProtocol::MessagesApi => {
-                (None, None)
+            OpenAiUpstreamProtocol::ResponsesApi => (None, None),
+            OpenAiUpstreamProtocol::MessagesApi => {
+                let mut headers = HeaderMap::new();
+                let api_key = context
+                    .authorization
+                    .strip_prefix("Bearer ")
+                    .unwrap_or(context.authorization);
+                headers.insert("x-api-key", HeaderValue::from_str(api_key)?);
+                headers.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
+                return Ok(headers);
             }
         };
         let mut headers = build_codex_model_headers(profile, context.authorization, account_id)?;
@@ -252,7 +248,7 @@ impl CodexBackendClient {
                 Some(&routing_hint),
             );
         }
-        append_passthrough_headers(&mut headers, &request.passthrough_headers);
+        append_passthrough_headers(&mut headers, &request.passthrough_headers, profile);
         Ok(headers)
     }
 
@@ -274,15 +270,26 @@ impl CodexBackendClient {
 }
 
 // OAuth 账号声明 FedRAMP 时，由选中凭据独占这个头；普通账号允许客户端多值透传
-pub(super) fn is_managed_model_header(name: &HeaderName, fedramp_routing: bool) -> bool {
-    is_managed_identity_header(name.as_str()) || (fedramp_routing && name == "x-openai-fedramp")
+pub(super) fn is_managed_model_header(
+    name: &HeaderName,
+    fedramp_routing: bool,
+    profile: &CodexWireProfile,
+) -> bool {
+    is_managed_identity_header(name.as_str())
+        || (!profile.passthrough
+            && matches!(name.as_str(), "originator" | "user-agent" | "version"))
+        || (fedramp_routing && name == "x-openai-fedramp")
 }
 
-pub(super) fn append_passthrough_headers(headers: &mut HeaderMap, passthrough: &HeaderMap) {
+pub(super) fn append_passthrough_headers(
+    headers: &mut HeaderMap,
+    passthrough: &HeaderMap,
+    profile: &CodexWireProfile,
+) {
     let fedramp_routing = headers.contains_key("x-openai-fedramp");
     for name in passthrough.keys() {
-        // 身份与传输字段只由画像/正文生成；其余协议头保留原始多值字节
-        if is_managed_model_header(name, fedramp_routing)
+        // 透传画像与业务扩展头保留原始多值字节，账号及传输字段仍由网关生成
+        if is_managed_model_header(name, fedramp_routing, profile)
             || matches!(
                 name.as_str(),
                 "openai-beta"

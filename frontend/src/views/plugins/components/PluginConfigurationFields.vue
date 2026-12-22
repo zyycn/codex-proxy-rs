@@ -241,7 +241,7 @@ defineExpose({ focusInvalid, validationMessage })
           >
             <template v-if="field.saved && !secretChange(field.name)" #suffix>
               <ZIconButton
-                variant="link"
+                link
                 class="size-4!"
                 :disabled="disabled"
                 :aria-label="secretChange(field.name) === null ? t('plugins.configuration.undoClearSecret', { name: field.schema.title || field.name }) : t('plugins.configuration.clearSecret', { name: field.schema.title || field.name })"

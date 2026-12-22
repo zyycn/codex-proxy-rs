@@ -1,9 +1,183 @@
-//! 验证日志压缩、轮转，以及重启后的自然日与小数天数保留窗口
+//! 验证日志压缩、轮转、进程隔离和重启后的保留窗口
 
 use super::*;
 use std::time::SystemTime;
 
 const ROTATION_RECORDS: usize = 3;
+
+#[tokio::test]
+async fn command_line_rotation_preserves_other_processes_active_logs() {
+    const NAME: &str =
+        "logging::writer::command_line_rotation_preserves_other_processes_active_logs";
+    let run = |directory: &Path, role: &str| {
+        let output = Command::new(env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture"])
+            .env(CHILD_PROCESS_ENV, role)
+            .env(LOG_DIRECTORY_ENV, directory)
+            .env("RUST_LOG", "off")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    let Ok(role) = env::var(CHILD_PROCESS_ENV) else {
+        let directory = tempfile::tempdir().unwrap();
+        run(directory.path(), "gateway");
+        run(directory.path(), "next");
+        for (relative, role) in [
+            ("", "gateway"),
+            ("cli/0", "first"),
+            ("cli/1", "second"),
+            ("cli/0", "next"),
+        ] {
+            let body = read_log_file_set(
+                &directory.path().join(relative),
+                REQUEST_DUMP_LOG_FILE_PREFIX,
+            );
+            for phase in ["before", "after"] {
+                let marker = format!("{phase}-{role}");
+                assert_eq!(body.matches(&marker).count(), 1, "{marker}");
+            }
+        }
+        return;
+    };
+
+    let directory = PathBuf::from(env::var_os(LOG_DIRECTORY_ENV).unwrap());
+    let mut config = logging_config(directory.clone(), true);
+    config.logging.file.enabled = false;
+    config.logging.oauth_recovery = false;
+    config.logging.file.async_compression = true;
+    let host = if role == "gateway" {
+        gateway_host::initialize(config).await.unwrap()
+    } else {
+        gateway_host::initialize_command_line(config).await.unwrap()
+    };
+    // 保持外层进程的分片打开，最内层命令完成轮转和归档后再追加记录
+    tracing::info!(target: REQUEST_DUMP_LOG_TARGET, "before-{role}");
+    match role.as_str() {
+        "gateway" => run(&directory, "first"),
+        "first" => run(&directory, "second"),
+        "second" => {
+            let payload = "x".repeat(1024 * 1024);
+            tracing::info!(target: REQUEST_DUMP_LOG_TARGET, payload, "rotate");
+        }
+        "next" => (),
+        _ => panic!("unknown role: {role}"),
+    }
+    tracing::info!(target: REQUEST_DUMP_LOG_TARGET, "after-{role}");
+    drop(host);
+}
+
+#[cfg(unix)]
+#[test]
+fn async_compression_keeps_writing_while_archive_output_is_blocked() {
+    if env::var_os(CHILD_PROCESS_ENV).is_some() {
+        let directory = PathBuf::from(env::var_os(LOG_DIRECTORY_ENV).unwrap());
+        let mut config = logging_config(directory.clone(), true);
+        config.logging.file.enabled = false;
+        config.logging.oauth_recovery = false;
+        config.logging.file.async_compression = true;
+        config.logging.file.async_rotation = env::var(CHILD_PROCESS_ENV).unwrap() == "deferred";
+        let date = config.timezone.local(chrono::Utc::now()).date_naive();
+        let first = directory.join(format!("{REQUEST_DUMP_LOG_FILE_PREFIX}{date}.log"));
+        let last = directory.join(format!("{REQUEST_DUMP_LOG_FILE_PREFIX}{date}.4.log"));
+        let fifo = first.with_extension("log.gz.tmp");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let bundle = runtime.block_on(gateway_host::initialize(config)).unwrap();
+        let health = bundle.logging_health_probe();
+        // 占用发布路径，避免依赖不同系统对管道同步的处理
+        let archive = first.with_extension("log.gz");
+        fs::create_dir(&archive).unwrap();
+        // 首卷只有一条小记录，临时归档在管道读端打开前不能写入
+        tracing::info!(target: REQUEST_DUMP_LOG_TARGET, "first segment");
+        let payload = "x".repeat(1024 * 1024);
+        for sequence in 0..3 {
+            tracing::info!(target: REQUEST_DUMP_LOG_TARGET, sequence, payload, "middle segment");
+        }
+        tracing::info!(target: REQUEST_DUMP_LOG_TARGET, "last segment");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let progressed = loop {
+            if fs::read_to_string(&last).is_ok_and(|body| body.contains("last segment")) {
+                break true;
+            }
+            if std::time::Instant::now() >= deadline {
+                break false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        // 放行后首卷归档失败应保留原件，其余分片仍应完成归档
+        let _reader = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&fifo)
+            .unwrap();
+        let system = bundle.system_operations();
+        drop(bundle);
+        let metrics = system.file_log_metrics();
+        let [dump] = &metrics[..] else {
+            panic!("expected only request dumps")
+        };
+        assert_eq!(dump.channel, "request-dump");
+        assert_eq!(dump.rotation.count, 4);
+        // 四次轮转和退出时的活动卷各同步一次，压缩文件不重复计数
+        assert_eq!((dump.sync.count, dump.sync_failures), (5, 0));
+        assert!(dump.sync.max_micros >= dump.sync.last_micros);
+        assert!(dump.rotation.max_micros >= dump.rotation.last_micros);
+        fs::remove_dir(archive).unwrap();
+        assert!(progressed, "new segment waited for compression");
+        assert!(matches!(
+            runtime.block_on(health.check()),
+            gateway_core::health::HealthState::Degraded(_)
+        ));
+        assert!(first.is_file() && last.is_file());
+        for index in 1..=3 {
+            assert!(
+                directory
+                    .join(format!(
+                        "{REQUEST_DUMP_LOG_FILE_PREFIX}{date}.{index}.log.gz"
+                    ))
+                    .is_file()
+            );
+        }
+        return;
+    }
+    for mode in ["inline", "deferred"] {
+        let directory = tempfile::tempdir().unwrap();
+        let output = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "logging::writer::async_compression_keeps_writing_while_archive_output_is_blocked",
+                "--nocapture",
+            ])
+            .env(CHILD_PROCESS_ENV, mode)
+            .env(LOG_DIRECTORY_ENV, directory.path())
+            .env("RUST_LOG", "off")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let body = read_log_file_set(directory.path(), REQUEST_DUMP_LOG_FILE_PREFIX);
+        assert_eq!(body.matches("first segment").count(), 1);
+        assert_eq!(body.matches("middle segment").count(), 3);
+        assert_eq!(body.matches("last segment").count(), 1);
+    }
+}
 
 #[test]
 fn retention_preserves_complete_dates_across_compression_rotation_and_restart() {
@@ -135,14 +309,71 @@ fn retention_preserves_complete_dates_across_compression_rotation_and_restart() 
     }
 }
 
+// Linux 对 /dev/null 的写入成功而 fsync 返回 EINVAL，可单独触发交接后的同步失败
+#[cfg(target_os = "linux")]
+#[test]
+fn failed_background_sync_keeps_original_and_writes_the_next_segment() {
+    if env::var_os(CHILD_PROCESS_ENV).is_some() {
+        let directory = PathBuf::from(env::var_os(LOG_DIRECTORY_ENV).unwrap());
+        let mut config = logging_config(directory.clone(), false);
+        config.logging.oauth_recovery = false;
+        config.logging.file.async_compression = true;
+        config.logging.file.async_rotation = true;
+        let date = config.timezone.local(chrono::Utc::now()).date_naive();
+        let first = directory.join(format!("{APPLICATION_LOG_FILE_PREFIX}{date}.log"));
+        std::os::unix::fs::symlink("/dev/null", &first).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let bundle = runtime.block_on(gateway_host::initialize(config)).unwrap();
+        let health = bundle.logging_health_probe();
+        let payload = "x".repeat(1024 * 1024);
+        tracing::info!(target: APPLICATION_LOG_TARGET, payload);
+        tracing::info!(target: APPLICATION_LOG_TARGET, payload, "after rotation");
+        tracing::info!(target: APPLICATION_LOG_TARGET, "still writing");
+        let system = bundle.system_operations();
+        drop(bundle);
+        assert_eq!(system.file_log_metrics()[0].sync_failures, 1);
+        assert!(matches!(
+            runtime.block_on(health.check()),
+            gateway_core::health::HealthState::Unhealthy(_)
+        ));
+        assert!(first.is_symlink());
+        assert!(!first.with_extension("log.gz").exists());
+        let body = read_log_file_set(&directory, APPLICATION_LOG_FILE_PREFIX);
+        assert!(body.contains("after rotation") && body.contains("still writing"));
+        return;
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let output = Command::new(env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "logging::writer::failed_background_sync_keeps_original_and_writes_the_next_segment",
+            "--nocapture",
+        ])
+        .env(CHILD_PROCESS_ENV, "1")
+        .env(LOG_DIRECTORY_ENV, directory.path())
+        .env("RUST_LOG", "info")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 #[test]
 fn request_dump_retention_uses_elapsed_time_across_compression_and_restart() {
     const RETENTION_ENV: &str = "CPR_LOGGING_TEST_RETENTION_DAYS";
-    if env::var_os(CHILD_PROCESS_ENV).is_some() {
+    if let Ok(mode) = env::var(CHILD_PROCESS_ENV) {
         let mut config =
             logging_config(PathBuf::from(env::var_os(LOG_DIRECTORY_ENV).unwrap()), true);
         config.logging.request_dump_retention_days =
             env::var(RETENTION_ENV).unwrap().parse().unwrap();
+        config.logging.file.async_compression = mode != "sync";
+        config.logging.file.async_rotation = mode == "async_rotation";
         with_logging(config, || {
             let payload = "x".repeat(1024 * 1024);
             for sequence in 0..ROTATION_RECORDS {
@@ -199,10 +430,13 @@ fn request_dump_retention_uses_elapsed_time_across_compression_and_restart() {
         let unrelated = directory.path().join("unmanaged.log");
         fs::write(&unrelated, "unmanaged\n").unwrap();
 
-        for run in 1..=2 {
+        for (index, mode) in ["sync", "async_compression", "async_rotation"]
+            .into_iter()
+            .enumerate()
+        {
             let output = Command::new(env::current_exe().unwrap())
                 .args(["--exact", "logging::writer::request_dump_retention_uses_elapsed_time_across_compression_and_restart"])
-                .env(CHILD_PROCESS_ENV, "1")
+                .env(CHILD_PROCESS_ENV, mode)
                 .env(LOG_DIRECTORY_ENV, directory.path())
                 .env(LOG_TIMEZONE_ENV, "America/New_York")
                 .env(RETENTION_ENV, days.to_string())
@@ -228,36 +462,39 @@ fn request_dump_retention_uses_elapsed_time_across_compression_and_restart() {
             assert!(body.contains("seed-1\n") && body.contains("seed-2\n"));
             assert_eq!(
                 body.matches("elapsed retention record").count(),
-                run * ROTATION_RECORDS
+                (index + 1) * ROTATION_RECORDS
             );
         }
     }
 }
 
-#[test]
-fn request_dump_rotates_small_files_when_the_time_window_elapses() {
+#[tokio::test]
+async fn request_dump_rotates_small_files_when_the_time_window_elapses() {
     if env::var_os(CHILD_PROCESS_ENV).is_some() {
         let directory = PathBuf::from(env::var_os(LOG_DIRECTORY_ENV).unwrap());
         let mut config = logging_config(directory.clone(), true);
         let retention = std::time::Duration::from_millis(100);
         config.logging.request_dump_retention_days = retention.as_secs_f64() / 86_400.0;
-        with_logging(config, || {
-            tracing::info!(target: REQUEST_DUMP_LOG_TARGET, "before retention window");
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            loop {
-                let body = read_log_file_set(&directory, REQUEST_DUMP_LOG_FILE_PREFIX);
-                if body.contains("before retention window") {
-                    break;
-                }
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "first record was not flushed"
-                );
-                std::thread::sleep(std::time::Duration::from_millis(10));
+        config.logging.file.enabled = false;
+        config.logging.oauth_recovery = false;
+        let bundle = gateway_host::initialize(config).await.unwrap();
+        let system = bundle.system_operations();
+        tracing::info!(target: REQUEST_DUMP_LOG_TARGET, "before retention window");
+        // 首次调度也可能触发空卷轮转，等写入归还额度后再读取，避免与归档和清理竞争
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while system.file_log_metrics()[0].regular.items != 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
-            std::thread::sleep(retention + std::time::Duration::from_millis(10));
-            tracing::info!(target: REQUEST_DUMP_LOG_TARGET, "after retention window");
-        });
+        })
+        .await
+        .expect("first record was not flushed");
+        assert!(
+            read_log_file_set(&directory, REQUEST_DUMP_LOG_FILE_PREFIX)
+                .contains("before retention window")
+        );
+        tokio::time::sleep(retention + std::time::Duration::from_millis(10)).await;
+        tracing::info!(target: REQUEST_DUMP_LOG_TARGET, "after retention window");
+        drop(bundle);
         return;
     }
     let directory = tempfile::tempdir().unwrap();
@@ -265,6 +502,7 @@ fn request_dump_rotates_small_files_when_the_time_window_elapses() {
         .args([
             "--exact",
             "logging::writer::request_dump_rotates_small_files_when_the_time_window_elapses",
+            "--nocapture",
         ])
         .env(CHILD_PROCESS_ENV, "1")
         .env(LOG_DIRECTORY_ENV, directory.path())

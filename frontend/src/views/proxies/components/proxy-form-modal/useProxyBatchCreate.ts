@@ -4,7 +4,8 @@ import { computed, onScopeDispose, ref, shallowRef } from 'vue'
 import { createProxy } from '@/api'
 import { t } from '@/i18n'
 import { useProxyBatchTest } from '../../composables/useProxyBatchTest'
-import { MAX_BATCH_INPUT_BYTES, parseProxyBatch, proxyBatchFailure, proxyBatchInputError, proxyRequestFailure } from '../../utils/batch'
+import { proxyBatchFailure, proxyRequestFailure } from '../../utils/batch'
+import { MAX_BATCH_INPUT_BYTES, parseProxyBatch, proxyBatchInputError } from './batchInput'
 
 interface CreateItem extends ProxyBatchItem {
   input: string

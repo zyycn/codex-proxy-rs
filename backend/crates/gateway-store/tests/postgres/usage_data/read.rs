@@ -121,10 +121,10 @@ async fn scan_delivers_ten_thousand_records_from_one_snapshot() {
     let mut baseline_batches = 0;
     loop {
         let page = store
-            .list_records(ListUsageRecords {
+            .list_records(UsagePageQuery {
                 filter: filter(),
                 cursor,
-                limit: Some(200),
+                limit: gateway_admin::model::PageSize::new(200).unwrap(),
             })
             .await
             .unwrap();
@@ -524,7 +524,7 @@ async fn admin_key_model_statistics_keep_local_days_and_missing_model_through_ro
     };
     let writer = PgUsageDataStore::new(db.pool.clone(), observability_query_budget());
     let reader =
-        PgAdminObservabilityStore::new(db.pool.clone(), None, None, observability_query_budget())
+        PgAdminObservabilityStore::new(db.pool.clone(), None, observability_query_budget())
             .with_timezone("America/New_York".parse().unwrap());
     let mut unassigned = data(6);
     unassigned.model = None;

@@ -61,6 +61,7 @@ async fn diagnostic_export_keeps_retry_evidence_and_original_errors_but_not_cred
         {"stage": "upstream.event", "data": {"truncated": true, "jsonValid": false}},
     ]});
     fixture.usage_detail.lock().unwrap().replace(UsageDetail {
+        replay: None,
         request: usage_record_with_account(
             "req_err",
             "acct_err",
@@ -224,6 +225,7 @@ async fn related_read_failures_and_limits_keep_primary_evidence() {
         ),
     );
     fixture.usage_detail.lock().unwrap().replace(UsageDetail {
+        replay: None,
         request: usage_record_with_account(
             "req_err",
             "acct_err",
@@ -283,7 +285,8 @@ async fn credential_schemas_are_redacted_without_guessing_business_field_names()
     });
     error.error_details = Some(json!({
         "business": business,
-        "account": {"accessToken": "fixture-access", "refreshToken": "fixture-refresh", "idToken": "fixture-id"},
+        "account": {"credentials": {"accessToken": "fixture-access", "refreshToken": "fixture-refresh", "idToken": "fixture-id",
+            "cookies": [{"name":"oai-did","value":"fixture-cookie-value"}]}},
         "auth": {"OPENAI_API_KEY": "fixture-key", "personal_access_token": "fixture-pat", "tokens": {
             "access_token": "fixture-official-access", "refresh_token": "fixture-official-refresh",
             "id_token": "fixture-official-id", "account_id": "account-correlation",
@@ -306,6 +309,7 @@ async fn export_budget_keeps_format_target_and_existing_gap_records() {
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
     fixture.usage_detail.lock().unwrap().replace(UsageDetail {
+        replay: None,
         request: usage_record_with_account(
             "req_err",
             "acct_err",

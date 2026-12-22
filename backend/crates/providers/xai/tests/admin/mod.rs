@@ -226,7 +226,7 @@ impl ProviderLeasePort for TestLeases {
                             recent_requests: 0,
                             last_started_at: None,
                             quota_reset_at: None,
-                            daily_used_percent: None,
+                            shift_usage: None,
                             quota_reset_windows: None,
                             quota_remaining_rank: None,
                             cooldown: None,
@@ -634,10 +634,10 @@ mod errors {
             if !expired {
                 account.upstream_user_id = Some("previous-subject".to_owned());
             }
-            let bundle = provider_xai::initialize(provider_ports_with(
-                store.clone(),
-                Arc::new(TestOAuthPending::default()),
-            ))
+            let bundle = provider_xai::initialize(
+                provider_ports_with(store.clone(), Arc::new(TestOAuthPending::default())),
+                Default::default(),
+            )
             .await
             .unwrap();
             let error = bundle
@@ -692,7 +692,9 @@ mod errors {
             Arc::new(TestOAuthPending::default()),
             Arc::new(RecordingDiagnostics::default()),
         );
-        let bundle = provider_xai::initialize(ports).await.unwrap();
+        let bundle = provider_xai::initialize(ports, Default::default())
+            .await
+            .unwrap();
         let error = bundle
             .admin
             .prepare_refresh(PrepareCredentialRefresh { account })
@@ -718,10 +720,10 @@ mod errors {
         let before = store.account(&input.account_id).unwrap();
         let mut account = account_record(&before);
         account.outbound_proxy = before.outbound_proxy().cloned();
-        let bundle = provider_xai::initialize(provider_ports_with(
-            store.clone(),
-            Arc::new(TestOAuthPending::default()),
-        ))
+        let bundle = provider_xai::initialize(
+            provider_ports_with(store.clone(), Arc::new(TestOAuthPending::default())),
+            Default::default(),
+        )
         .await
         .unwrap();
         let error = bundle

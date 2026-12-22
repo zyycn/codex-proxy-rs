@@ -6,7 +6,9 @@ use crate::{
 };
 use gateway_core::{
     account::{CredentialRevision, OutboundProxy, ProviderAccount, ProviderAccountId},
+    error::ProviderErrorKind,
     routing::ProviderKind,
+    upstream::UpstreamSendState,
 };
 use serde_json::{Value, json};
 use std::{
@@ -139,7 +141,7 @@ async fn generate(
     project: &str,
     token: &str,
 ) {
-    let client = pool.client(origin, account, profile).unwrap();
+    let client = pool.client(origin, account, profile, &[]).unwrap();
     tokio::time::timeout(Duration::from_secs(3), async {
         client
             .generate(
@@ -258,6 +260,48 @@ async fn proxy_routes_keep_independent_pools_and_preserve_the_direct_pool() {
     assert_eq!(direct.requests.lock().unwrap().len(), 2);
     assert_eq!(first_proxy.requests.lock().unwrap().len(), 1);
     assert_eq!(second_proxy.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn rejected_proxy_handshake_never_falls_back_to_the_origin() {
+    let direct = KeepAlivePeer::start().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy =
+        OutboundProxy::parse(&format!("https://{}", listener.local_addr().unwrap())).unwrap();
+    // 代理在收到 ClientHello 后明确拒绝握手，避免依赖本机对未监听端口的超时策略
+    let reject = async {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut header = [0; 5];
+        stream.read_exact(&mut header).await.unwrap();
+        assert_eq!(&header[..2], &[22, 3]);
+        let mut hello = vec![0; usize::from(u16::from_be_bytes([header[3], header[4]]))];
+        stream.read_exact(&mut hello).await.unwrap();
+        stream.write_all(&[21, 3, 3, 0, 2, 2, 40]).await.unwrap();
+    };
+    let account = account("acct_one", 1).with_outbound_proxy(Some(proxy));
+    let profile = Selection::default().resolve("2.34.0", None);
+    let client = ClientPool::default()
+        .client(&direct.origin, &account, &profile, &[])
+        .unwrap();
+    let ((), result) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(
+            reject,
+            client.generate(
+                "fixture-project",
+                "fixture-model",
+                "fixture-token",
+                br#"{"contents":[{"parts":[{"text":"ping"}]}]}"#,
+                false.into(),
+                &[],
+            )
+        )
+    })
+    .await
+    .unwrap();
+    let failure = result.unwrap_err();
+    assert_eq!(failure.kind(), ProviderErrorKind::Transport);
+    assert_eq!(failure.send_state(), UpstreamSendState::NotSent);
+    assert_eq!(direct.connection_count(), 0);
 }
 
 #[tokio::test]

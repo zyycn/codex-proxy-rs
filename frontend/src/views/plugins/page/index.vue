@@ -79,7 +79,7 @@ onMounted(() => {
       :description="page?.description || (view ? t('plugins.page.configurationDescription', { name: view.name }) : t('plugins.page.description'))"
     >
       <template #actions>
-        <ZIconButton :aria-label="t('plugins.refreshPage')" variant="solid" :loading="loading" @click="refreshDirectory">
+        <ZIconButton :aria-label="t('plugins.refreshPage')" :loading="loading" @click="refreshDirectory">
           <template #loading>
             <RefreshCw class="size-4 animate-spin motion-reduce:animate-none" />
           </template>

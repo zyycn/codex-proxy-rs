@@ -26,11 +26,11 @@ const { t } = useI18n({ useScope: 'global' })
 </script>
 
 <template>
-  <div class="flex items-center gap-0.5">
-    <ZIconButton size="small" :aria-label="t('proxies.actions.test')" :loading="testing && !batchTesting && !dialogActive" :disabled="batchTesting || testing || updating" @click="emit('test', proxy)">
+  <div class="table-actions">
+    <ZIconButton text size="small" :aria-label="t('proxies.actions.test')" :loading="testing && !batchTesting && !dialogActive" :disabled="batchTesting || testing || updating" @click="emit('test', proxy)">
       <Wifi class="size-3.5 text-z-link" />
     </ZIconButton>
-    <ZIconButton size="small" :aria-label="t('proxies.actions.edit')" :disabled="testing || updating" @click="emit('edit', proxy)">
+    <ZIconButton text size="small" :aria-label="t('proxies.actions.edit')" :disabled="testing || updating" @click="emit('edit', proxy)">
       <Pencil class="size-3.5 text-z-link" />
     </ZIconButton>
     <RowActionMenu :label="t('proxies.actions.moreActionsFor', { name: proxy.name })" menu-class="w-36 p-1.5" :disabled="testing || updating" :loading="updating && !dialogActive">
@@ -46,7 +46,7 @@ const { t } = useI18n({ useScope: 'global' })
         </template>
         {{ proxy.enabled ? t('proxies.actions.disableProxy') : t('proxies.actions.enableProxy') }}
       </ZMenuItem>
-      <ZMenuItem type="danger" :disabled="testing || updating" @click="emit('delete', proxy)">
+      <ZMenuItem type="danger" :disabled="batchTesting || testing || updating" @click="emit('delete', proxy)">
         <template #icon>
           <Trash2 class="size-3.5" />
         </template>

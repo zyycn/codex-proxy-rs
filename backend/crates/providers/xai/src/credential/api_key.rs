@@ -1,5 +1,6 @@
 //! API Key 凭据校验与无敏感字段的连接配置投影
 
+use gateway_admin::model::credential_file::{CREDENTIAL_SCHEMA_VERSION, FileAccount};
 use gateway_core::account::{OpaqueProviderData, PlaintextCredential};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -48,7 +49,7 @@ impl ApiKeyCredential {
         let mut wire: ApiKeyWire =
             serde_json::from_value(Value::Object(value.expose_to_provider().clone()))
                 .map_err(|_| GrokCredentialRepositoryError::InvalidCredentialData(None))?;
-        if wire.schema_version != 1 {
+        if wire.schema_version != CREDENTIAL_SCHEMA_VERSION {
             return Err(GrokCredentialRepositoryError::InvalidCredentialData(None));
         }
         Self::new(&wire.base_url, std::mem::take(&mut wire.api_key))
@@ -56,7 +57,7 @@ impl ApiKeyCredential {
 
     pub(crate) fn encode(&self) -> PlaintextCredential {
         let mut object = self.configuration().into_inner();
-        object.insert("schema_version".into(), json!(1));
+        object.insert("schema_version".into(), json!(CREDENTIAL_SCHEMA_VERSION));
         object.insert("api_key".into(), json!(self.api_key.expose()));
         PlaintextCredential::new(object)
     }
@@ -71,13 +72,11 @@ impl ApiKeyCredential {
 
 pub(crate) fn export(
     current: &gateway_core::account::LoadedCredential,
-) -> Result<Value, crate::credential::GrokCredentialRepositoryError> {
+) -> Result<FileAccount, crate::credential::GrokCredentialRepositoryError> {
     let material = ApiKeyCredential::decode(&current.credential)?;
-    let mut value = json!({"authentication_kind": XAI_AUTHENTICATION_KIND_API_KEY,
-        "name": current.account.name(), "base_url": material.base_url.as_str().trim_end_matches('/'),
-        "api_key": material.api_key.expose(), "modelAccess": current.account.model_access()});
-    if let Some(proxy) = current.account.outbound_proxy() {
-        value["outboundProxyUrl"] = json!(proxy.expose_url());
-    }
-    Ok(value)
+    Ok(FileAccount::new(
+        &current.account,
+        json!({"schemaVersion":CREDENTIAL_SCHEMA_VERSION,"apiKey":material.api_key.expose()}),
+        Some(json!({"baseUrl":material.base_url.as_str().trim_end_matches('/')})),
+    ))
 }

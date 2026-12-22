@@ -1,28 +1,24 @@
 //! 验证管理员认证请求脱敏、会话操作与审计失败处理
 
 use gateway_admin::model::auth::{LoginCommand, LoginError};
-use gateway_api::auth::LoginRequest;
+use gateway_api::auth::{ChangePasswordRequest, LoginRequest};
 use serde_json::json;
 
 use super::AdminTestFixture;
 
 #[test]
 fn password_change_request_rejects_unknown_fields_and_redacts_both_passwords() {
-    let request: gateway_api::auth::ChangePasswordRequest = serde_json::from_value(json!({
+    let mut body = json!({
         "currentPassword": "current-password-secret", "newPassword": "new-password-secret"
-    }))
-    .unwrap();
+    });
+    let request = serde_json::from_value::<ChangePasswordRequest>(body.clone()).unwrap();
     assert!(!format!("{request:?}").contains("password-secret"));
-    assert!(
-        serde_json::from_value::<gateway_api::auth::ChangePasswordRequest>(json!({
-            "currentPassword": "old", "newPassword": "new", "username": "another-admin"
-        }))
-        .is_err()
-    );
+    body["unknownField"] = json!(true);
+    assert!(serde_json::from_value::<ChangePasswordRequest>(body).is_err());
 }
 
 #[test]
-fn login_request_should_deny_unknown_fields_and_redact_password_debug() {
+fn admin_login_passes_credentials_to_the_command_and_redacts_password_debug() {
     let password = "admin-password-must-not-leak";
     let request = serde_json::from_value::<LoginRequest>(json!({
         "mode": "admin",
@@ -41,14 +37,6 @@ fn login_request_should_deny_unknown_fields_and_redact_password_debug() {
     };
     assert_eq!(username.as_deref(), Some("admin@example.invalid"));
     assert_eq!(parsed_password, password);
-    assert!(
-        serde_json::from_value::<LoginRequest>(json!({
-        "mode": "admin",
-            "password": password,
-            "rememberMe": true
-        }))
-        .is_err()
-    );
 }
 
 #[tokio::test]

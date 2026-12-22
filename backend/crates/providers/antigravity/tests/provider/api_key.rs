@@ -4,7 +4,7 @@ use crate::credential::catalog::CatalogQuery;
 use crate::support::{Fixture, context, request};
 use futures::{StreamExt, TryStreamExt};
 use gateway_core::{
-    account::{CredentialRevision, CredentialState, OpaqueProviderData, ProviderAccount},
+    account::{CredentialRevision, CredentialState, ProviderAccount},
     engine::provider::{Provider, ProviderRequest},
     error::ProviderErrorKind,
     event::GatewayEvent,
@@ -72,10 +72,7 @@ async fn json_and_sse_keep_native_bodies_signatures_and_usage() {
             .clone()
             .execute(
                 native_request(streaming, body),
-                context(
-                    OpaqueProviderData::new(Default::default()),
-                    CancellationToken::new(),
-                ),
+                context(super::execution::frozen_profile(), CancellationToken::new()),
             )
             .await
             .unwrap();
@@ -129,10 +126,7 @@ async fn native_count_keeps_generate_content_envelope_without_oauth_prompt() {
         .clone()
         .execute(
             count_request(body.clone()),
-            context(
-                OpaqueProviderData::new(Default::default()),
-                CancellationToken::new(),
-            ),
+            context(super::execution::frozen_profile(), CancellationToken::new()),
         )
         .await
         .unwrap()
@@ -265,10 +259,7 @@ async fn model_pages_preserve_native_metadata_and_filter_operation_support() {
         .clone()
         .execute(
             count,
-            context(
-                OpaqueProviderData::new(Default::default()),
-                CancellationToken::new(),
-            ),
+            context(super::execution::frozen_profile(), CancellationToken::new()),
         )
         .await
         .err()
@@ -304,10 +295,7 @@ async fn stale_catalog_cannot_admit_replaced_credentials() {
         .clone()
         .execute(
             request(false),
-            context(
-                OpaqueProviderData::new(Default::default()),
-                CancellationToken::new(),
-            ),
+            context(super::execution::frozen_profile(), CancellationToken::new()),
         )
         .await;
     assert!(matches!(result,Err(error) if error.kind()==ProviderErrorKind::NoEligibleAccount));
@@ -397,10 +385,7 @@ async fn unauthorized_key_is_invalidated_without_expiring_an_oauth_token() {
         .clone()
         .execute(
             request(false),
-            context(
-                OpaqueProviderData::new(Default::default()),
-                CancellationToken::new(),
-            ),
+            context(super::execution::frozen_profile(), CancellationToken::new()),
         )
         .await
         .unwrap()
@@ -437,10 +422,7 @@ async fn cancellation_releases_the_key_account_lease_without_sending() {
         .clone()
         .execute(
             request(true),
-            context(
-                OpaqueProviderData::new(Default::default()),
-                cancellation.clone(),
-            ),
+            context(super::execution::frozen_profile(), cancellation.clone()),
         )
         .await
         .unwrap();

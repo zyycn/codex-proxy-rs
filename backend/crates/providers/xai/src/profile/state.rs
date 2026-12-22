@@ -7,6 +7,8 @@ use std::sync::{Arc, RwLock};
 /// Grok CLI 运行时身份；默认值作为官方发布检查的内置基线
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct XaiWireProfile {
+    #[serde(default)]
+    pub passthrough: bool,
     pub client_identifier: String,
     pub client_version: String,
     pub client_mode: String,
@@ -18,6 +20,7 @@ pub struct XaiWireProfile {
 impl Default for XaiWireProfile {
     fn default() -> Self {
         Self {
+            passthrough: false,
             client_identifier: "grok-shell".to_owned(),
             client_version: "1.0.92".to_owned(),
             client_mode: "headless".to_owned(),
@@ -56,14 +59,23 @@ impl XaiWireProfileState {
         let Some(configuration) = policy.load_request_profile(&kind).await? else {
             return Ok(self.snapshot());
         };
-        super::selection::GrokClientProfileSelection::parse(&configuration)
-            .and_then(|selection| selection.resolve(self))
-            .map_err(Into::into)
+        use super::selection::RequestProfileSelection;
+        match RequestProfileSelection::parse(&configuration)? {
+            RequestProfileSelection::Grok(selection) => selection.resolve(self).map_err(Into::into),
+            RequestProfileSelection::Passthrough => Ok(self.snapshot()),
+        }
     }
 
     #[must_use]
     pub fn new(profile: XaiWireProfile) -> Self {
         Self(Arc::new(RwLock::new(profile)))
+    }
+
+    pub(crate) fn passthrough(&self) -> bool {
+        self.0
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .passthrough
     }
 
     #[must_use]

@@ -255,8 +255,8 @@ pub fn initialize(
                 .allow_headers([
                     axum::http::header::AUTHORIZATION,
                     axum::http::header::CONTENT_TYPE,
-                    HeaderName::from_static("x-api-key"),
-                    HeaderName::from_static("x-goog-api-key"),
+                    HeaderName::from_static(gateway_protocol::anthropic::API_KEY_HEADER),
+                    HeaderName::from_static(gateway_protocol::genai::API_KEY_HEADER),
                     HeaderName::from_static("anthropic-version"),
                     HeaderName::from_static("anthropic-beta"),
                     request_id_header.clone(),
@@ -319,6 +319,14 @@ pub fn initialize(
         timeout: config.request_timeout_seconds.map(Duration::from_secs),
         request_id_header,
     })
+}
+
+async fn no_store(mut response: axum::response::Response) -> axum::response::Response {
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store"),
+    );
+    response
 }
 
 async fn static_cache_control(mut response: axum::response::Response) -> axum::response::Response {

@@ -1,4 +1,4 @@
-import type { RequestProfilePreview } from '@/api'
+import type { RequestProfileOptions, RequestProfilePreview } from '@/api'
 
 export interface ProfileSelection {
   client: 'desktop' | 'cli'
@@ -9,14 +9,13 @@ export interface ProfileSelection {
   systemPrompt?: string | null
 }
 
-export interface ProfileOptions {
+export interface ProfileOptions extends RequestProfileOptions<ProfileSelection> {
   defaults: ProfileSelection
   presets: {
     configuration: ProfileSelection
     automaticAvailable: boolean
     reason: string | null
   }[]
-  globalConfiguration: ProfileSelection
 }
 
 export interface ProfilePreview extends RequestProfilePreview {

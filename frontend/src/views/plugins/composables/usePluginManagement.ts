@@ -15,6 +15,7 @@ import {
   getPluginSourceCredentials,
   getPluginUpdateSources,
 } from '@/api'
+import { useRequestState } from '@/composables/useRequestState'
 import { t } from '@/i18n'
 import { usePluginViewsStore } from '@/stores/modules/plugin-views'
 import { notifyPluginError } from '../utils/actions'
@@ -34,7 +35,7 @@ export function usePluginManagement() {
   const credentials = shallowRef<PluginSourceCredential[]>([])
   const extensionDirectory = usePluginViewsStore()
   const { views: extensions } = storeToRefs(extensionDirectory)
-  const loading = shallowRef(false)
+  const catalogRequest = useRequestState(error => notifyPluginError(t('plugins.management.pluginDataLoadingFailed'), error))
   const catalog = computed(() => groupInstalledPlugins(artifacts.value, instances.value, sources.value))
   const selectedPluginId = shallowRef('')
   const currentPlugin = computed(() => catalog.value.find(plugin => plugin.id === selectedPluginId.value) ?? null)
@@ -42,16 +43,10 @@ export function usePluginManagement() {
   const showDetail = shallowRef(false)
   const detailSection = shallowRef<'configurations' | 'versions'>('configurations')
 
-  let refreshController: AbortController | undefined
-
   async function refresh(silent = false, suppressErrors = false) {
-    refreshController?.abort()
-    const controller = new AbortController()
-    refreshController = controller
-    if (!silent)
-      loading.value = true
+    const id = catalogRequest.start(silent)
     try {
-      const options = { signal: controller.signal, silent: true }
+      const options = { signal: catalogRequest.signal, silent: true }
       const extensionRequest = extensionDirectory.refresh(true)
         .then(items => ({ ok: true as const, items }))
         .catch((error: unknown) => ({ ok: false as const, error }))
@@ -62,7 +57,7 @@ export function usePluginManagement() {
         getPluginSourceCredentials(options),
         extensionRequest,
       ])
-      if (refreshController !== controller)
+      if (!catalogRequest.isCurrent(id))
         return
       artifacts.value = artifactItems
       instances.value = instanceItems
@@ -72,14 +67,10 @@ export function usePluginManagement() {
         notifyPluginError(t('plugins.management.pageLoadFailed'), extensionResult.error)
     }
     catch (error) {
-      if (refreshController === controller && !suppressErrors)
-        notifyPluginError(t('plugins.management.pluginDataLoadingFailed'), error)
+      catalogRequest.fail(id, error, suppressErrors)
     }
     finally {
-      if (refreshController === controller) {
-        refreshController = undefined
-        loading.value = false
-      }
+      catalogRequest.finish(id)
     }
   }
 
@@ -196,7 +187,6 @@ export function usePluginManagement() {
   onScopeDispose(() => {
     disposed = true
     clearTimeout(pollTimer)
-    refreshController?.abort()
   })
 
   return {
@@ -218,7 +208,7 @@ export function usePluginManagement() {
     sources,
     credentials,
     extensions,
-    loading,
+    loading: catalogRequest.loading,
     refresh,
   }
 }

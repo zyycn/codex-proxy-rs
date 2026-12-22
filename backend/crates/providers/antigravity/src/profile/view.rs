@@ -1,6 +1,8 @@
 //! 管理端画像预览与仪表盘投影，不参与出站身份解析
 
-use super::{ClientKind, Platform, ReleaseService, Selection, VersionMode, object};
+use super::{
+    ClientKind, Platform, ReleaseService, RequestProfileSelection, Selection, VersionMode, object,
+};
 use gateway_admin::{
     model::observability::{
         DashboardDesktopRelease, DashboardWireAttribute, DashboardWireProfile, DashboardWireTarget,
@@ -13,9 +15,13 @@ use serde_json::{Value, json};
 
 pub(crate) fn options() -> OpaqueProviderData {
     let presets=[Platform::Macos,Platform::Linux,Platform::Windows].into_iter().flat_map(|platform|[ClientKind::Desktop,ClientKind::Cli].map(move|client|json!({"configuration":Selection {client,platform,..Selection::default()},"automaticAvailable":true,"reason":null}))).collect::<Vec<_>>();
-    object(
-        json!({"defaults":Selection::default(),"presets":presets,"defaultSystemPrompt":super::selection::DEFAULT_SYSTEM_PROMPT,"systemPromptSource":"Antigravity CLI 1.5.23"}),
-    )
+    object(json!({
+        "defaults": Selection::default(),
+        "presets": presets,
+        "passthroughConfiguration": {"mode":"passthrough"},
+        "defaultSystemPrompt": super::selection::DEFAULT_SYSTEM_PROMPT,
+        "systemPromptSource": "Antigravity CLI 1.6.1"
+    }))
 }
 pub(crate) fn dashboard(selection: &Selection, releases: &ReleaseService) -> DashboardWireProfile {
     let snapshot = releases.snapshot(selection.target());
@@ -78,7 +84,16 @@ pub(crate) fn preview(
     configuration: &OpaqueProviderData,
     releases: &ReleaseService,
 ) -> Result<OpaqueProviderData, ProviderAdminError> {
-    let selection = Selection::parse(configuration)?;
+    let selection = match RequestProfileSelection::parse(configuration)? {
+        RequestProfileSelection::Preset(selection) => selection,
+        RequestProfileSelection::Passthrough { .. } => {
+            return Ok(object(json!({
+                "configuration": configuration.expose_to_provider(),
+                "versionSource": "passthrough",
+                "userAgent": null,
+            })));
+        }
+    };
     let view = dashboard(&selection, releases);
     let fixed = selection.version_mode == VersionMode::Fixed;
     let checked = view.release.as_ref().and_then(|r| r.checked_at);

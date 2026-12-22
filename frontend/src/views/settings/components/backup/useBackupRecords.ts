@@ -1,5 +1,7 @@
 import type { BackupRecord, BackupStatus } from '@/api'
-import { computed, onScopeDispose, shallowRef } from 'vue'
+import type { PagedQueryExecution } from '@/composables/usePagedQuery'
+import { useDocumentVisibility, useTimeoutPoll } from '@vueuse/core'
+import { computed, shallowRef, watch } from 'vue'
 
 import {
   createBackup,
@@ -16,77 +18,52 @@ import { errorMessage } from '@/utils/operation'
 const ACTIVE_STATUSES: BackupStatus[] = ['queued', 'dumping', 'uploading']
 const POLL_INTERVAL_MS = 2000
 
-function isActive(status: BackupStatus): boolean {
-  return ACTIVE_STATUSES.includes(status)
-}
-
-/** 备份记录：分页、可见时轮询、手动创建、下载与请求删除。 */
-export function useBackupRecords() {
+export function useBackupRecords(isTabActive: () => boolean) {
   const creating = shallowRef(false)
   const refreshing = shallowRef(false)
   const deleting = shallowRef(false)
   const deleteTarget = shallowRef<BackupRecord | null>(null)
   const showDelete = shallowRef(false)
   const downloadStates = shallowRef<Record<string, boolean>>({})
+  // 创建已被接受但首次回读可能失败，确认列表前仍需防止重复创建
+  const awaitingCreatedBackup = shallowRef(false)
 
-  const paged = usePagedQuery<{
-    items: BackupRecord[]
-    page: { page: number, pageSize: number, total: number, totalPages: number }
-  }>({
+  const paged = usePagedQuery({
     initialPageSize: 10,
     load: ({ page, pageSize }, options) =>
       getBackupRecords({ page, pageSize }, options),
+    onSuccess() {
+      awaitingCreatedBackup.value = false
+    },
   })
 
-  const records = computed<BackupRecord[]>(() => paged.items.value as BackupRecord[])
+  const records = paged.items
   const activeBackup = computed(() =>
-    records.value.some(record => isActive(record.status)),
+    awaitingCreatedBackup.value || records.value.some(record => ACTIVE_STATUSES.includes(record.status)),
+  )
+  // 删除也由后台完成，但不占用备份任务名额
+  const needsPolling = computed(() =>
+    activeBackup.value || records.value.some(record => record.status === 'deleting'),
+  )
+  const visibility = useDocumentVisibility()
+  const poll = useTimeoutPoll(() => load({ silent: true }), POLL_INTERVAL_MS, { immediate: false })
+  // 轮询和手动查询共用请求序号，避免后台刷新取消翻页或操作后的回读
+  watch(
+    () => isTabActive() && visibility.value === 'visible' && needsPolling.value
+      && !paged.loading.value && !refreshing.value && !creating.value && !deleting.value,
+    (enabled) => {
+      if (enabled)
+        poll.resume()
+      else
+        poll.pause()
+    },
   )
 
-  let timer: number | undefined
-  let stopped = false
-
-  function stopPolling(): void {
-    stopped = true
-    if (timer !== undefined) {
-      window.clearTimeout(timer)
-      timer = undefined
-    }
-  }
-
-  function scheduleNextPoll(): void {
-    if (stopped)
-      return
-    if (!activeBackup.value || document.hidden)
-      return
-    timer = window.setTimeout(async () => {
-      timer = undefined
-      if (stopped)
-        return
-      await paged.execute({ silent: true })
-      scheduleNextPoll()
-    }, POLL_INTERVAL_MS)
-  }
-
-  function startPolling(): void {
-    stopped = false
-    scheduleNextPoll()
-  }
-
-  function onVisibilityChange(): void {
-    if (document.hidden) {
-      if (timer !== undefined) {
-        window.clearTimeout(timer)
-        timer = undefined
-      }
-    }
-    else {
-      scheduleNextPoll()
-    }
-  }
-
-  async function load(): Promise<void> {
-    await paged.execute()
+  async function load(options: Pick<PagedQueryExecution, 'background' | 'silent'> = {}) {
+    await paged.execute({
+      ...options,
+      page: awaitingCreatedBackup.value ? 1 : undefined,
+    })
   }
 
   async function refresh(): Promise<void> {
@@ -94,7 +71,7 @@ export function useBackupRecords() {
       return
     refreshing.value = true
     try {
-      await paged.execute({ background: true })
+      await load({ background: true })
     }
     finally {
       refreshing.value = false
@@ -110,15 +87,16 @@ export function useBackupRecords() {
   }
 
   async function create(): Promise<void> {
-    if (creating.value)
+    if (creating.value || activeBackup.value)
       return
     creating.value = true
     try {
       await createBackup()
+      awaitingCreatedBackup.value = true
       ZNotification.success({
         message: t('settings.backup.backupTaskCreated'),
       })
-      await paged.execute({ silent: true })
+      await load({ silent: true })
     }
     catch {}
     finally {
@@ -163,11 +141,14 @@ export function useBackupRecords() {
       return
     deleting.value = true
     try {
-      await deleteBackup({ backupId: target.id })
+      const updated = await deleteBackup({ backupId: target.id })
+      records.value = records.value.map(record => record.id === updated.id
+        ? updated
+        : record)
       ZNotification.success({
         message: t('settings.backup.backupDeletionRequested'),
       })
-      await paged.execute({ silent: true })
+      await load({ silent: true })
     }
     catch {}
     finally {
@@ -175,12 +156,6 @@ export function useBackupRecords() {
       showDelete.value = false
     }
   }
-
-  document.addEventListener('visibilitychange', onVisibilityChange)
-  onScopeDispose(() => {
-    document.removeEventListener('visibilitychange', onVisibilityChange)
-    stopPolling()
-  })
 
   return {
     records,
@@ -204,7 +179,5 @@ export function useBackupRecords() {
     downloadBackup,
     requestDelete,
     confirmDelete,
-    startPolling,
-    stopPolling,
   }
 }

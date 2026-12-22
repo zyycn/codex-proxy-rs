@@ -1,11 +1,429 @@
 //! OpenAI attempt 的选择、发送与响应流执行
 
-use gateway_core::metering::{CalculatedCost, Usage};
+use crate::transport::client::{EndpointBody, EndpointResponse, JsonEndpoint};
 
 use super::*;
 use crate::credential::CodexSelectionModel;
 use crate::transport::CodexTransportDecision;
 use gateway_core::operation::RawJsonPayload;
+
+const MAX_COOKIE_HEADER_BYTES: usize = 16 * 1024;
+
+impl CodexProvider {
+    pub(super) async fn execute_selected_generate(
+        self: Arc<Self>,
+        operation: Operation,
+        middleware_headers: Vec<MiddlewareHeader>,
+        upstream_model: UpstreamModelId,
+        context: AttemptContext,
+        selected: SelectedGenerate,
+        history_protocol: HistoryProtocol,
+    ) -> Result<ProviderStream, ProviderError> {
+        let SelectedGenerate {
+            mut lease,
+            account_selection_wait_ms,
+            frozen_requirements,
+            direct_model,
+        } = selected;
+        let Operation::Generate(generate) = operation else {
+            return Err(provider_error(
+                ProviderErrorKind::Protocol,
+                UpstreamSendState::NotSent,
+            ));
+        };
+        if generate.protocol_payload().protocol() != OPENAI_PROTOCOL
+            || generate.wire_capability_requirements() != frozen_requirements
+        {
+            return Err(provider_error(
+                ProviderErrorKind::InvalidRequest,
+                UpstreamSendState::NotSent,
+            ));
+        }
+        crate::transport::diagnostics::evidence::record_request(
+            &context.trace(),
+            "provider.request.input",
+            generate.protocol_payload().body(),
+            "provider_input",
+            None,
+        );
+        let mut upstream = encode_generate_payload(&generate, upstream_model.as_str(), || {
+            lease.should_replace_none_with_low(&upstream_model)
+        })
+        .map_err(map_request_error)?;
+        upstream.history_protocol = history_protocol;
+        if history_protocol == HistoryProtocol::Chat {
+            upstream.apply_response_exclusion_defaults();
+        }
+        upstream.client_account_follow_only = crate::request_identity::follows_session_with_headers(
+            generate.protocol_payload().body(),
+            generate.protocol_payload().context(),
+            &middleware_headers,
+        );
+        upstream.client_account_session_id = account_session_with_headers(
+            generate.protocol_payload().body(),
+            generate.protocol_payload().context(),
+            &middleware_headers,
+        );
+        let processed = self.prepare_generate_request(&generate, upstream, &context);
+        let native_scope = processed.checked_native_continuation_scope(&context, direct_model)?;
+        let mut upstream_request = processed.upstream;
+        upstream_request.client_api_key_id = Some(context.client_api_key_ref().as_str().to_owned());
+        let session_transport_key =
+            derive_codex_transport_key(&upstream_request, context.client_api_key_ref());
+        let previous_session = processed.previous_session;
+        let reviewer_model = (direct_model
+            || guardian::is_reviewer(&generate)
+            || previous_session
+                .as_ref()
+                .is_some_and(|state| state.reviewer_model.is_some()))
+        .then(|| upstream_model.as_str().to_owned());
+        let continuation_requested = processed.continuation_requested;
+        if !context.is_diagnostic_required_account() {
+            self.selector
+                .validate_selected_affinity(
+                    &mut lease,
+                    processed.session_affinity.as_ref(),
+                    processed.cyber_policy_session_key.as_ref(),
+                    context.account_selection_policy(),
+                )
+                .await
+                .map_err(map_selection_error)?;
+        }
+        self.remember_generate_turn(
+            &generate,
+            &middleware_headers,
+            &context,
+            processed.session_affinity.as_ref(),
+        )
+        .await?;
+        let lease = Arc::new(lease);
+        if previous_session.as_ref().is_some_and(|state| {
+            state
+                .credential_revision
+                .is_some_and(|revision| revision != lease.account().revision().get())
+        }) {
+            return Err(continuation_replay_required_error("scope_unavailable"));
+        }
+        let provider_kind = ProviderKind::new(PROVIDER_NAME)
+            .map_err(|_| provider_error(ProviderErrorKind::Protocol, UpstreamSendState::NotSent))?;
+        let oauth_identity = matches!(
+            lease.authentication(),
+            crate::credential::CodexRuntimeAuthentication::OAuth(_)
+        )
+        .then(|| crate::request_identity::oauth_identity_key(lease.account()));
+        let native_owner = context.continuation().and_then(ContinuationBinding::pinned);
+        let state_owner_cross_account = native_owner
+            .is_some_and(|owner| !owner.matches(&provider_kind, lease.account_id()))
+            || context
+                .account_state_owner()
+                .is_some_and(|owner| !owner.matches(&provider_kind, lease.account_id()))
+            || previous_session.as_ref().is_some_and(|state| {
+                state.account_id != lease.account_id().as_str()
+                    || state
+                        .oauth_identity
+                        .as_ref()
+                        .is_some_and(|identity| Some(identity) != oauth_identity.as_ref())
+            });
+        let has_explicit_state_owner = context.account_state_owner().is_some()
+            || previous_session.is_some()
+            || native_owner.is_some();
+        let account_scope =
+            if state_owner_cross_account || (!has_explicit_state_owner && lease.account_switch()) {
+                RequestAccountScope::Different
+            } else if has_explicit_state_owner {
+                RequestAccountScope::Same
+            } else {
+                RequestAccountScope::Unknown
+            };
+        if context.continuation_attempt() != ContinuationAttempt::None
+            && let Some(continuation) = context.continuation()
+        {
+            match continuation {
+                ContinuationBinding::Pinned(continuation) => {
+                    let previous_response_scope = match context.continuation_attempt() {
+                        ContinuationAttempt::Native => native_scope,
+                        ContinuationAttempt::ReplayOwner | ContinuationAttempt::ReplayAny => {
+                            PreviousResponseScope::ExternalUnknown
+                        }
+                        ContinuationAttempt::None
+                        | ContinuationAttempt::RotateForClientReplay(_) => {
+                            PreviousResponseScope::ExternalUnknown
+                        }
+                    };
+                    upstream_request.set_previous_response_id(Some(
+                        continuation.upstream_response_id().as_str().to_owned(),
+                    ));
+                    upstream_request.previous_response_scope = Some(previous_response_scope);
+                }
+                ContinuationBinding::External(previous_response_id) => {
+                    upstream_request
+                        .set_previous_response_id(Some(previous_response_id.as_str().to_owned()));
+                    upstream_request.previous_response_scope =
+                        Some(PreviousResponseScope::ExternalUnknown);
+                }
+            }
+        }
+        if upstream_request.previous_response_id().is_some()
+            && !account_scope.can_reuse_account_state()
+        {
+            return Err(continuation_replay_required_error("scope_unavailable"));
+        }
+        if upstream_request.previous_response_id().is_some()
+            && upstream_request.generate()
+            && previous_session.as_ref().is_some_and(|state| {
+                state.continuation_scope == OpenAiContinuationScope::ReplayRequired
+            })
+        {
+            // 上一轮已确认需要重放，只有客户端持有完整历史
+            return Err(continuation_replay_required_error("scope_unavailable"));
+        }
+        let trace = context.trace();
+        let state_before = trace
+            .is_enabled()
+            .then(|| crate::transport::diagnostics::evidence::request_state(&upstream_request));
+        let codex_oauth = oauth_identity.is_some();
+        let effective_guardian = upstream_request.effective_guardian_role(&middleware_headers);
+        let guardian_role = effective_guardian.filter(|_| codex_oauth);
+        let guardian_parent = (!state_owner_cross_account
+            && matches!(
+                guardian_role,
+                Some(CodexGuardianRole::Reviewer | CodexGuardianRole::Classifier)
+            ))
+        .then(|| {
+            upstream_request
+                .client_metadata()?
+                .get("parent_response_id")?
+                .as_str()
+        })
+        .flatten()
+        .and_then(|response_id| {
+            self.guardian_routing
+                .get(context.client_api_key_ref(), lease.account(), response_id)
+                .map(|affinity| (response_id.to_owned(), affinity))
+        });
+        let client = self.client_for_request(&context, lease.account())?;
+        let installation_id = client.profile_state().effective_installation_id(
+            context.client_api_key_ref(),
+            lease.account_id(),
+            lease.installation_id(),
+        );
+        scope_request_to_account(
+            &mut upstream_request,
+            &installation_id,
+            account_scope,
+            effective_guardian,
+        );
+        // 父响应的可信关联只恢复此字段，不把首次 Guardian 请求的其他账号状态视为可信
+        if guardian_role.is_some()
+            && let Some(Value::Object(metadata)) =
+                upstream_request.body_mut().get_mut("client_metadata")
+        {
+            metadata.remove("guardian_credits_requested");
+            if let Some((response_id, _)) = &guardian_parent {
+                metadata.insert(
+                    "parent_response_id".to_owned(),
+                    Value::String(response_id.clone()),
+                );
+            } else {
+                metadata.remove("parent_response_id");
+            }
+        }
+        if let Some(before) = state_before {
+            trace.record_evidence("provider.request.account_scope", serde_json::json!({
+                "scope": match account_scope {
+                    RequestAccountScope::Same => "same",
+                    RequestAccountScope::Different => "different",
+                    RequestAccountScope::Unknown => "unknown",
+                },
+                "explicitStateOwner": has_explicit_state_owner,
+                "ownerCrossAccount": state_owner_cross_account,
+                "accountSwitch": lease.account_switch(),
+                "accountStateReusable": account_scope.can_reuse_account_state(),
+                "before": before,
+                "after": crate::transport::diagnostics::evidence::request_state(&upstream_request),
+            }));
+        }
+        let location = lease
+            .account()
+            .request_location()
+            .or(context.request_location());
+        if codex_oauth {
+            // 对齐官方客户端未开启 Daybreak 的正式轮次；预热和显式选档保持原样
+            if upstream_request.generate()
+                && !upstream_request.body().contains_key("access_programs")
+                && lease.advertises_standard_cyber(&upstream_model)
+            {
+                upstream_request.body_mut().insert(
+                    "access_programs".to_owned(),
+                    serde_json::json!({"cyber": "standard"}),
+                );
+            }
+            if matches!(
+                guardian_role,
+                Some(CodexGuardianRole::Reviewer | CodexGuardianRole::Classifier)
+            ) {
+                upstream_request.body_mut().shift_remove("service_tier");
+            }
+            let responses_lite = upstream_request.responses_lite.as_deref() == Some("true");
+            crate::compat::normalize_selected_codex_downstream_body(
+                upstream_request.body_mut(),
+                responses_lite,
+                &middleware_headers,
+                context.request_id().as_str(),
+            );
+            apply_codex_request_country(
+                upstream_request.body_mut(),
+                location,
+                &context.openai_request_settings().request_country,
+            );
+        }
+        align_structured_location_fields(upstream_request.body_mut(), location);
+        let requirement = transport_requirement(&upstream_request);
+        let http_only = lease.transport() == crate::credential::ResponsesTransport::Http;
+        if http_only && requirement.requires_websocket() {
+            return Err(provider_error(
+                ProviderErrorKind::Unsupported,
+                UpstreamSendState::NotSent,
+            ));
+        }
+        let requested_transport = if http_only {
+            CodexProviderTransport::HttpOnly
+        } else {
+            selected_transport(&upstream_request, guardian_role)
+        };
+        let session_http_fallback = requested_transport == CodexProviderTransport::PreferWebSocket
+            && requirement.allows_pre_send_http_fallback()
+            && session_transport_key.as_ref().is_some_and(|key| {
+                self.session_transport_recovery.uses_http(
+                    key,
+                    context.attempt_index().get() == 1
+                        && context.transport() == AttemptTransport::Default,
+                )
+            });
+        let transport = if requirement.requires_websocket() {
+            CodexProviderTransport::PreferWebSocket
+        } else if context.transport() == AttemptTransport::Fallback || session_http_fallback {
+            CodexProviderTransport::HttpOnly
+        } else {
+            requested_transport
+        };
+        if transport == CodexProviderTransport::PreferWebSocket
+            && middleware_headers.iter().any(|header| {
+                match HeaderValue::from_bytes(header.value()) {
+                    Ok(value) => value.to_str().is_err(),
+                    Err(_) => true,
+                }
+            })
+        {
+            return Err(provider_error(
+                ProviderErrorKind::Protocol,
+                UpstreamSendState::NotSent,
+            ));
+        }
+        apply_transport(&mut upstream_request, transport);
+        let outbound_middleware = context.outbound_middleware(
+            provider_kind.clone(),
+            Some(upstream_model.as_str().to_owned()),
+            lease.account_id().clone(),
+        );
+        let metadata = ProviderCallMetadata::new(
+            provider_kind,
+            upstream_model.clone(),
+            lease.account_id().clone(),
+            UpstreamTransport::new(transport_name(transport)).map_err(|_| {
+                provider_error(ProviderErrorKind::Protocol, UpstreamSendState::NotSent)
+            })?,
+        )
+        .with_credential_revision(lease.account().revision())
+        .with_account_snapshot(Some(
+            gateway_core::account::AccountHistorySnapshot::from_account(lease.account()),
+        ))
+        .with_selection_observation(ProviderSelectionObservation::new(
+            account_selection_wait_ms,
+            lease.capacity_snapshot(),
+        ));
+        let response_store = upstream_request.store();
+        let session_capture =
+            (!continuation_requested || previous_session.is_some()).then(|| OpenAiSessionCapture {
+                account_id: lease.account_id().as_str().to_owned(),
+                reviewer_model,
+                oauth_identity,
+                credential_revision: matches!(
+                    lease.authentication(),
+                    crate::credential::CodexRuntimeAuthentication::ApiKey(_)
+                )
+                .then_some(lease.account().revision().get()),
+                conversation_id: upstream_request.local_conversation_id.clone(),
+                reasoning_effort_override: upstream_request
+                    .semantics(
+                        previous_session
+                            .as_ref()
+                            .and_then(|state| state.reasoning_effort_override.as_deref()),
+                    )
+                    .reasoning_effort_override,
+                response_store,
+                oversized_http: false,
+                continuation_scope: None,
+            });
+        let allows_account_state_mutation = lease.allows_account_state_mutation();
+        let session_transport_key_hash = session_transport_key
+            .as_ref()
+            .map(|key| key.expose_to_store().chars().take(12).collect());
+        let websocket_retry_count = match context.transport() {
+            AttemptTransport::Retry(retry_index) => retry_index.get(),
+            AttemptTransport::Default | AttemptTransport::Fallback => 0,
+        };
+        let events = cold_response_stream(ColdResponse {
+            installation_id,
+            client: lease
+                .authentication()
+                .model_client_for_account(&client, lease.account())
+                .map_err(|error| map_client_error(error, UpstreamSendState::NotSent, None).error)?
+                .with_routing_affinity(
+                    guardian_parent
+                        .filter(|_| guardian_role == Some(CodexGuardianRole::Reviewer))
+                        .and_then(|(_, parent)| parent.affinity),
+                )
+                .with_connection_budget(context.connection_budget().clone())
+                .with_middleware_headers(middleware_headers)
+                .with_outbound_middleware(outbound_middleware)
+                .with_account_privacy(
+                    context.privacy(),
+                    context.cancellation().clone(),
+                    lease.account(),
+                    processed
+                        .session_affinity
+                        .as_ref()
+                        .map(|affinity| affinity.persistence_hash()),
+                ),
+            response_origin: self.responses_url.clone(),
+            request: upstream_request,
+            upstream_model,
+            transport_policy: transport,
+            context,
+            selector: Arc::clone(&self.selector),
+            quota: Arc::clone(&self.quota),
+            catalog: Arc::clone(&self.catalog),
+            lease: Arc::clone(&lease),
+            session_transport_key,
+            session_transport_key_hash,
+            session_transport_recovery: self.session_transport_recovery.clone(),
+            guardian_routing: self.guardian_routing.clone(),
+            websocket_retry_count,
+            stream_max_retries: self.stream_max_retries,
+            session_capture,
+        });
+        let stream = ProviderStream::new(metadata, events, lease);
+        Ok(if allows_account_state_mutation {
+            stream.with_filtered_account_feedback(
+                Arc::clone(&self.account_feedback),
+                openai_failure_affects_account_score,
+            )
+        } else {
+            stream
+        })
+    }
+}
 
 impl CodexProvider {
     pub(super) async fn execute_image(
@@ -41,8 +459,7 @@ impl CodexProvider {
             RawJsonEndpointRequest {
                 operation: Operation::GenerateImage(image.clone()),
                 response_origin,
-                endpoint_path,
-                body: image.payload().body().clone(),
+                target: JsonTarget::Native(endpoint_path),
                 image_turn_id,
                 session_affinity,
             },
@@ -130,8 +547,34 @@ impl CodexProvider {
             RawJsonEndpointRequest {
                 operation: Operation::Search(search.clone()),
                 response_origin,
-                endpoint_path: CODEX_ALPHA_SEARCH_PATH,
-                body: search.payload().body().clone(),
+                target: JsonTarget::Native(CODEX_ALPHA_SEARCH_PATH),
+                image_turn_id: None,
+                session_affinity,
+            },
+        )
+        .await
+    }
+
+    pub(super) async fn execute_video(
+        self: Arc<Self>,
+        request: &gateway_core::operation::ProviderHttpRequest,
+        context: AttemptContext,
+    ) -> Result<ProviderStream, ProviderError> {
+        let video = self
+            .resources
+            .prepare_video(request, context.client_api_key_ref())
+            .await?;
+        let session_affinity = video.affinity(request, &[], context.client_api_key_ref());
+        let response_origin = self
+            .client
+            .video_url(&video.path)
+            .map_err(|_| provider_error(ProviderErrorKind::Protocol, UpstreamSendState::NotSent))?;
+        self.execute_raw_json_endpoint(
+            context,
+            RawJsonEndpointRequest {
+                operation: Operation::ProviderHttp(request.clone()),
+                response_origin,
+                target: JsonTarget::Video(Box::new(video)),
                 image_turn_id: None,
                 session_affinity,
             },
@@ -149,7 +592,9 @@ impl CodexProvider {
             Operation::Search(search) => endpoint_requested_model(search.payload()),
             _ => None,
         };
-        let model = if matches!(&request.operation, Operation::GenerateImage(_)) {
+        let model = if let JsonTarget::Video(video) = &request.target {
+            video.selection()
+        } else if matches!(&request.operation, Operation::GenerateImage(_)) {
             CodexSelectionModel::Image(requested_model.as_ref().map(|model| model.as_str()))
         } else {
             CodexSelectionModel::Search(requested_model.as_ref().map(|model| model.as_str()))
@@ -193,7 +638,7 @@ impl CodexProvider {
             .execute_middleware(
                 operation,
                 provider_kind,
-                requested_model.map(|model| model.as_str().to_owned()),
+                model.model().map(str::to_owned),
                 account_id,
                 Box::new(move |operation, middleware_headers| {
                     Box::pin(async move {
@@ -222,49 +667,7 @@ impl CodexProvider {
         mut lease: CodexCredentialLease,
         account_selection_wait_ms: u64,
     ) -> Result<ProviderStream, ProviderError> {
-        let affinity = match &operation {
-            Operation::GenerateImage(image) => {
-                let model = endpoint_requested_model(image.payload());
-                let selection =
-                    CodexSelectionModel::Image(model.as_ref().map(|model| model.as_str()));
-                // 中间件可改写正文，最终图片模型必须仍被当前租约账号允许
-                // 校验先于亲和变更和发送，不能在持有租约时重新选号
-                if !selection.allows_account(lease.account())
-                    || (!context.is_diagnostic_required_account()
-                        && !context
-                            .account_scope()
-                            .is_some_and(|scope| selection.allows(scope, lease.account_id())))
-                {
-                    return Err(provider_error(
-                        ProviderErrorKind::NoEligibleAccount,
-                        UpstreamSendState::NotSent,
-                    )
-                    .with_retry_prohibited());
-                }
-                self.image_session_affinity(image.payload(), &middleware_headers, &context)
-                    .await?
-            }
-            Operation::Search(search) => derive_endpoint_affinity_with_headers(
-                search.payload(),
-                context.client_api_key_ref(),
-                "id",
-                &middleware_headers,
-            ),
-            _ => None,
-        };
-        if !context.is_diagnostic_required_account() {
-            self.selector
-                .validate_selected_affinity(
-                    &mut lease,
-                    affinity.as_ref(),
-                    None,
-                    context.account_selection_policy(),
-                )
-                .await
-                .map_err(map_selection_error)?;
-        }
-        let lease = Arc::new(lease);
-        let payload = match &operation {
+        let (affinity, body, payload_context, model) = match &operation {
             Operation::GenerateImage(image) => {
                 let Operation::GenerateImage(original) = &request.operation else {
                     return Err(provider_error(
@@ -285,7 +688,32 @@ impl CodexProvider {
                     .get("image_turn_id")
                     .and_then(Value::as_str)
                     .map(str::to_owned);
-                image.payload()
+                let model = endpoint_requested_model(image.payload());
+                let selection =
+                    CodexSelectionModel::Image(model.as_ref().map(|model| model.as_str()));
+                // 中间件可改写正文，最终图片模型必须仍被当前租约账号允许
+                // 校验先于亲和变更和发送，不能在持有租约时重新选号
+                if !selection.allows_account(lease.account())
+                    || (!context.is_diagnostic_required_account()
+                        && !context
+                            .account_scope()
+                            .is_some_and(|scope| selection.allows(scope, lease.account_id())))
+                {
+                    return Err(provider_error(
+                        ProviderErrorKind::NoEligibleAccount,
+                        UpstreamSendState::NotSent,
+                    )
+                    .with_retry_prohibited());
+                }
+                let affinity = self
+                    .image_session_affinity(image.payload(), &middleware_headers, &context)
+                    .await?;
+                (
+                    affinity,
+                    image.payload().body().clone(),
+                    image.payload().context(),
+                    model,
+                )
             }
             Operation::Search(search) => {
                 if !matches!(&request.operation, Operation::Search(_))
@@ -296,7 +724,34 @@ impl CodexProvider {
                         UpstreamSendState::NotSent,
                     ));
                 }
-                search.payload()
+                (
+                    derive_endpoint_affinity_with_headers(
+                        search.payload(),
+                        context.client_api_key_ref(),
+                        "id",
+                        &middleware_headers,
+                    ),
+                    search.payload().body().clone(),
+                    search.payload().context(),
+                    endpoint_requested_model(search.payload()),
+                )
+            }
+            Operation::ProviderHttp(http) => {
+                let JsonTarget::Video(video) = &request.target else {
+                    return Err(ProviderError::invalid_request("Invalid video operation."));
+                };
+                // 文件和工具参数决定授权范围，attempt 不得在选号后替换这些参数
+                if operation != request.operation {
+                    return Err(ProviderError::invalid_request(
+                        "The video operation changed after account selection.",
+                    ));
+                }
+                (
+                    video.affinity(http, &middleware_headers, context.client_api_key_ref()),
+                    video.body.clone(),
+                    http.payload().context(),
+                    video.model.clone(),
+                )
             }
             _ => {
                 return Err(provider_error(
@@ -305,9 +760,20 @@ impl CodexProvider {
                 ));
             }
         };
-        request.body = payload.body().clone();
+        if !context.is_diagnostic_required_account() {
+            self.selector
+                .validate_selected_affinity(
+                    &mut lease,
+                    affinity.as_ref(),
+                    None,
+                    context.account_selection_policy(),
+                )
+                .await
+                .map_err(map_selection_error)?;
+        }
+        let lease = Arc::new(lease);
         let passthrough_headers =
-            crate::transport::request::decode_passthrough_headers(payload.context());
+            crate::transport::request::decode_passthrough_headers(payload_context);
         if !context.is_diagnostic_required_account()
             && let Some(affinity) = affinity.as_ref()
             && let Some(turn) = affinity.turn_alias()
@@ -326,15 +792,22 @@ impl CodexProvider {
             .map_err(|_| provider_error(ProviderErrorKind::Protocol, UpstreamSendState::NotSent))?;
         let outbound_middleware = context.outbound_middleware(
             provider_kind.clone(),
-            endpoint_requested_model(payload).map(|model| model.as_str().to_owned()),
+            model.map(|model| model.as_str().to_owned()),
             lease.account_id().clone(),
         );
+        let stream = matches!(
+            request.target,
+            JsonTarget::Native(CODEX_IMAGE_GENERATIONS_PATH)
+        ) && gateway_protocol::openai::image_generation_stream(&body);
         let metadata = ProviderCallMetadata::for_provider_endpoint(
             provider_kind,
             lease.account_id().clone(),
-            UpstreamTransport::new(HTTP_JSON_TRANSPORT).map_err(|_| {
-                provider_error(ProviderErrorKind::Protocol, UpstreamSendState::NotSent)
-            })?,
+            UpstreamTransport::new(if stream {
+                HTTP_SSE_TRANSPORT
+            } else {
+                HTTP_JSON_TRANSPORT
+            })
+            .map_err(|_| provider_error(ProviderErrorKind::Protocol, UpstreamSendState::NotSent))?,
         )
         .with_credential_revision(lease.account().revision())
         .with_account_snapshot(Some(
@@ -352,8 +825,7 @@ impl CodexProvider {
             lease.account_id(),
             lease.installation_id(),
         );
-        let turn_metadata = payload
-            .context()
+        let turn_metadata = payload_context
             .get("turn_metadata")
             .and_then(Value::as_str)
             .and_then(|metadata| {
@@ -380,8 +852,9 @@ impl CodexProvider {
                         .map(|affinity| affinity.persistence_hash()),
                 ),
             response_origin: request.response_origin,
-            endpoint_path: request.endpoint_path,
-            body: request.body,
+            target: request.target,
+            stream,
+            body,
             passthrough_headers,
             image_turn_id: request.image_turn_id,
             turn_metadata,
@@ -402,49 +875,54 @@ impl CodexProvider {
     }
 }
 
+enum JsonTarget {
+    Native(&'static str),
+    Video(Box<video::VideoRequest>),
+}
+
 struct RawJsonEndpointRequest {
     operation: Operation,
     response_origin: Url,
-    endpoint_path: &'static str,
-    body: Bytes,
+    target: JsonTarget,
     image_turn_id: Option<String>,
     session_affinity: Option<CodexSessionAffinity>,
 }
 
-pub(super) struct ColdResponse {
-    pub(super) client: CodexBackendClient,
-    pub(super) installation_id: String,
-    pub(super) response_origin: Url,
-    pub(super) request: CodexResponsesRequest,
-    pub(super) upstream_model: UpstreamModelId,
-    pub(super) transport_policy: CodexProviderTransport,
-    pub(super) context: AttemptContext,
-    pub(super) selector: Arc<CodexCredentialSelector>,
-    pub(super) quota: Arc<CodexCredentialQuotaService>,
-    pub(super) catalog: Arc<CodexCredentialCatalogService>,
-    pub(super) lease: Arc<CodexCredentialLease>,
-    pub(super) session_transport_key: Option<ProviderSessionAffinityKey>,
-    pub(super) session_transport_key_hash: Option<String>,
-    pub(super) session_transport_recovery: CodexSessionTransportRecovery,
-    pub(super) guardian_routing: guardian::GuardianRouting,
-    pub(super) websocket_retry_count: u32,
-    pub(super) stream_max_retries: u32,
-    pub(super) session_capture: Option<OpenAiSessionCapture>,
+struct ColdResponse {
+    client: CodexBackendClient,
+    installation_id: String,
+    response_origin: Url,
+    request: CodexResponsesRequest,
+    upstream_model: UpstreamModelId,
+    transport_policy: CodexProviderTransport,
+    context: AttemptContext,
+    selector: Arc<CodexCredentialSelector>,
+    quota: Arc<CodexCredentialQuotaService>,
+    catalog: Arc<CodexCredentialCatalogService>,
+    lease: Arc<CodexCredentialLease>,
+    session_transport_key: Option<ProviderSessionAffinityKey>,
+    session_transport_key_hash: Option<String>,
+    session_transport_recovery: CodexSessionTransportRecovery,
+    guardian_routing: guardian::GuardianRouting,
+    websocket_retry_count: u32,
+    stream_max_retries: u32,
+    session_capture: Option<OpenAiSessionCapture>,
 }
 
-pub(super) struct ColdJsonResponse {
-    pub(super) client: CodexBackendClient,
-    pub(super) installation_id: String,
-    pub(super) response_origin: Url,
-    pub(super) endpoint_path: &'static str,
-    pub(super) body: Bytes,
-    pub(super) passthrough_headers: reqwest::header::HeaderMap,
-    pub(super) image_turn_id: Option<String>,
-    pub(super) turn_metadata: Option<String>,
-    pub(super) context: AttemptContext,
-    pub(super) selector: Arc<CodexCredentialSelector>,
-    pub(super) quota: Arc<CodexCredentialQuotaService>,
-    pub(super) lease: Arc<CodexCredentialLease>,
+struct ColdJsonResponse {
+    stream: bool,
+    client: CodexBackendClient,
+    installation_id: String,
+    response_origin: Url,
+    target: JsonTarget,
+    body: Bytes,
+    passthrough_headers: reqwest::header::HeaderMap,
+    image_turn_id: Option<String>,
+    turn_metadata: Option<String>,
+    context: AttemptContext,
+    selector: Arc<CodexCredentialSelector>,
+    quota: Arc<CodexCredentialQuotaService>,
+    lease: Arc<CodexCredentialLease>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -470,16 +948,16 @@ pub(super) enum OpenAiContinuationScope {
     ReplayRequired,
 }
 
-pub(super) struct OpenAiSessionCapture {
-    pub(super) account_id: String,
-    pub(super) reviewer_model: Option<String>,
-    pub(super) credential_revision: Option<u64>,
-    pub(super) oauth_identity: Option<String>,
-    pub(super) conversation_id: Option<String>,
-    pub(super) reasoning_effort_override: Option<String>,
-    pub(super) response_store: bool,
-    pub(super) oversized_http: bool,
-    pub(super) continuation_scope: Option<OpenAiContinuationScope>,
+struct OpenAiSessionCapture {
+    account_id: String,
+    reviewer_model: Option<String>,
+    credential_revision: Option<u64>,
+    oauth_identity: Option<String>,
+    conversation_id: Option<String>,
+    reasoning_effort_override: Option<String>,
+    response_store: bool,
+    oversized_http: bool,
+    continuation_scope: Option<OpenAiContinuationScope>,
 }
 
 pub(super) fn decode_openai_session_state(request: &GenerateRequest) -> Option<OpenAiSessionState> {
@@ -488,7 +966,7 @@ pub(super) fn decode_openai_session_state(request: &GenerateRequest) -> Option<O
         .and_then(|state| serde_json::from_value(Value::Object(state.payload().clone())).ok())
 }
 
-pub(super) fn encode_openai_session_state(
+fn encode_openai_session_state(
     state: OpenAiSessionState,
 ) -> Result<ProviderSessionState, ProviderError> {
     let Value::Object(payload) = serde_json::to_value(state)
@@ -523,7 +1001,7 @@ fn encode_openai_session_capture(
     })
 }
 
-pub(super) fn attach_openai_session_update(
+fn attach_openai_session_update(
     events: &mut [ProviderEvent],
     capture: &mut Option<OpenAiSessionCapture>,
 ) {
@@ -548,7 +1026,7 @@ pub(super) fn attach_openai_session_update(
     terminal.attach_session_update(update);
 }
 
-pub(super) fn terminal_response_output(event: &ProviderEvent) -> Option<&[Value]> {
+fn terminal_response_output(event: &ProviderEvent) -> Option<&[Value]> {
     let wire = event.wire_event()?;
     if wire.protocol() != OPENAI_PROTOCOL {
         return None;
@@ -569,15 +1047,138 @@ pub(super) fn terminal_response_output(event: &ProviderEvent) -> Option<&[Value]
     .flatten()
 }
 
-pub(super) enum CodexHandshakeAttemptError {
-    Client(CodexClientError),
-    Cancelled,
-    Timeout,
+fn selected_transport(
+    request: &CodexResponsesRequest,
+    guardian_role: Option<CodexGuardianRole>,
+) -> CodexProviderTransport {
+    // Codex 后台压缩和专用 sampler 使用独立 HTTP 请求，可能没有显式传输标记
+    // 保留客户端的 HTTP 选择，显式 WS 和物理入站连接仍沿用原合同
+    let dedicated_http = !request.use_websocket
+        && !request.websocket_frame
+        && request.downstream_websocket_connection_id.is_none()
+        && (guardian_role.is_some_and(CodexGuardianRole::uses_sampler_transport)
+            || request.semantics(None).compact);
+    if request.force_http_sse || dedicated_http {
+        CodexProviderTransport::HttpOnly
+    } else {
+        CodexProviderTransport::PreferWebSocket
+    }
 }
 
-pub(super) async fn create_response_attempt(
+fn apply_transport(request: &mut CodexResponsesRequest, transport: CodexProviderTransport) {
+    match transport {
+        CodexProviderTransport::HttpOnly => {
+            request.force_http_sse = true;
+            request.use_websocket = false;
+        }
+        CodexProviderTransport::PreferWebSocket => {
+            request.force_http_sse = false;
+            request.use_websocket = true;
+        }
+    }
+}
+
+const fn transport_name(transport: CodexProviderTransport) -> &'static str {
+    match transport {
+        CodexProviderTransport::HttpOnly => HTTP_SSE_TRANSPORT,
+        CodexProviderTransport::PreferWebSocket => WEBSOCKET_TRANSPORT,
+    }
+}
+
+const fn accepts_backend_transport(
+    transport: CodexProviderTransport,
+    actual: CodexBackendTransport,
+) -> bool {
+    match transport {
+        CodexProviderTransport::HttpOnly => matches!(actual, CodexBackendTransport::HttpSse),
+        CodexProviderTransport::PreferWebSocket => true,
+    }
+}
+
+fn codex_request_context<'a>(
+    context: &'a AttemptContext,
+    account: &'a ProviderAccount,
+    installation_id: &'a str,
+    authorization: &'a SecretString,
+    cookie_header: Option<&'a SecretString>,
+    account_selection: CodexAccountSelectionTelemetry<'a>,
+) -> CodexRequestContext<'a> {
+    CodexRequestContext {
+        client_api_key_id: Some(context.client_api_key_ref()),
+        cookie_header: cookie_header.map(ExposeSecret::expose_secret),
+        account_selection,
+        ..CodexRequestContext::auxiliary(
+            authorization.expose_secret(),
+            account.upstream_account_id(),
+            context.request_id().as_str(),
+            Some(installation_id),
+        )
+    }
+}
+
+fn build_cookie_header(
+    cookies: &[RuntimeCodexCookie],
+) -> Result<Option<SecretString>, ProviderError> {
+    if cookies.is_empty() {
+        return Ok(None);
+    }
+    let mut header = String::new();
+    for cookie in cookies {
+        let value = cookie.value.expose_secret();
+        if !valid_cookie_name(&cookie.name)
+            || value.is_empty()
+            || value.chars().any(char::is_control)
+            || value.contains(';')
+        {
+            return Err(provider_error(
+                ProviderErrorKind::Protocol,
+                UpstreamSendState::NotSent,
+            ));
+        }
+        if !header.is_empty() {
+            header.push_str("; ");
+        }
+        header.push_str(&cookie.name);
+        header.push('=');
+        header.push_str(value);
+        if header.len() > MAX_COOKIE_HEADER_BYTES {
+            return Err(provider_error(
+                ProviderErrorKind::Protocol,
+                UpstreamSendState::NotSent,
+            ));
+        }
+    }
+    Ok(Some(SecretString::from(header)))
+}
+
+fn valid_cookie_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 256
+        && name.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || matches!(
+                    byte,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
+}
+
+async fn create_response_attempt(
     client: &CodexBackendClient,
-    request: &CodexResponsesRequest,
+    request: &mut CodexResponsesRequest,
     request_context: CodexRequestContext<'_>,
     account_id: &str,
     deadline: gateway_core::lifecycle::Deadline,
@@ -598,32 +1199,13 @@ pub(super) async fn create_response_attempt(
     }
 }
 
-pub(super) fn map_handshake_attempt_error(
-    error: CodexHandshakeAttemptError,
-    account: &ProviderAccount,
-) -> MappedProviderFailure {
-    match error {
-        CodexHandshakeAttemptError::Client(error) => {
-            map_client_error(error, UpstreamSendState::Ambiguous, Some(account))
-        }
-        CodexHandshakeAttemptError::Cancelled => MappedProviderFailure::plain(provider_error(
-            ProviderErrorKind::Cancelled,
-            UpstreamSendState::Ambiguous,
-        )),
-        CodexHandshakeAttemptError::Timeout => MappedProviderFailure::plain(provider_error(
-            ProviderErrorKind::Timeout,
-            UpstreamSendState::Ambiguous,
-        )),
-    }
-}
-
-pub(super) async fn create_json_attempt(
+async fn create_json_attempt(
     request: &ColdJsonResponse,
     account: &ProviderAccount,
     authorization: &SecretString,
     cookie_header: Option<&SecretString>,
     account_selection: CodexAccountSelectionTelemetry<'_>,
-) -> Result<CodexBackendJsonResponse, CodexHandshakeAttemptError> {
+) -> Result<EndpointResponse, CodexHandshakeAttemptError> {
     if request.context.deadline().is_elapsed() {
         return Err(CodexHandshakeAttemptError::Timeout);
     };
@@ -644,20 +1226,27 @@ pub(super) async fn create_json_attempt(
         biased;
         _ = request.context.cancellation().cancelled() => Err(CodexHandshakeAttemptError::Cancelled),
         _ = request.context.deadline().wait() => Err(CodexHandshakeAttemptError::Timeout),
-        response = request.client.post_raw_json(
-            request.endpoint_path,
-            request.body.clone(),
-            &request.passthrough_headers,
-            request.image_turn_id.as_deref(),
-            request_context,
-        ) => response.map_err(CodexHandshakeAttemptError::Client),
+        response = async {
+            let endpoint = match &request.target {
+                JsonTarget::Native(path) => JsonEndpoint::Native(path),
+                JsonTarget::Video(video) => {
+                    // 上传签名、工具参数和视频内容不进入上游正文诊断
+                    request_context.trace = None;
+                    video.endpoint()
+                }
+            };
+            request.client.post_raw_json(
+                endpoint, request.body.clone(), &request.passthrough_headers,
+                request.image_turn_id.as_deref(), request.stream, request_context,
+            ).await
+        } => response.map_err(CodexHandshakeAttemptError::Client),
     }
 }
 
-pub(super) fn cold_json_response_stream(request: ColdJsonResponse) -> EventStream {
+fn cold_json_response_stream(mut request: ColdJsonResponse) -> EventStream {
     Box::pin(async_stream::try_stream! {
         let allows_account_state_mutation = request.lease.allows_account_state_mutation();
-        let image_endpoint = matches!(request.endpoint_path, CODEX_IMAGE_GENERATIONS_PATH | CODEX_IMAGE_EDITS_PATH);
+        let image_endpoint = matches!(request.target, JsonTarget::Native(CODEX_IMAGE_GENERATIONS_PATH | CODEX_IMAGE_EDITS_PATH));
         let failure_context = OpenAiFailureContext {
             authentication: request.lease.authentication(),
             client: &request.client,
@@ -686,6 +1275,19 @@ pub(super) fn cold_json_response_stream(request: ColdJsonResponse) -> EventStrea
             request.lease.escape_reason(),
             request.lease.account_switch(),
         );
+        if let JsonTarget::Video(video) = &request.target {
+            let ttl = request.context.account_selection_policy().session_affinity_ttl();
+            tokio::select! {
+                biased;
+                _ = request.context.cancellation().cancelled() => Err(provider_error(
+                    ProviderErrorKind::Cancelled, UpstreamSendState::NotSent,
+                )),
+                _ = request.context.deadline().wait() => Err(provider_error(
+                    ProviderErrorKind::Timeout, UpstreamSendState::NotSent,
+                )),
+                result = video.admit(&active_account, ttl) => result,
+            }?;
+        }
         let response = create_json_attempt(
             &request,
             &active_account,
@@ -712,23 +1314,38 @@ pub(super) fn cold_json_response_stream(request: ColdJsonResponse) -> EventStrea
             }
         };
 
-        let mut metrics = response.transport_metrics.clone();
-        metrics.first_event_ms = Some(
+        let elapsed_ms = || {
             i64::try_from(request.context.timing_started_at().elapsed().as_millis())
-                .unwrap_or(i64::MAX),
-        );
-        if let Some(observation) = codex_response_observation(
-            CodexBackendTransport::HttpJson,
+                .unwrap_or(i64::MAX)
+        };
+        let mut metrics = response.transport_metrics;
+        let transport = match &response.body {
+            EndpointBody::Json(_) => CodexBackendTransport::HttpJson,
+            EndpointBody::Sse(_) => CodexBackendTransport::HttpSse,
+        };
+        let observation = |metrics: &CodexTransportMetrics| codex_response_observation(
+            transport,
             &response.diagnostics,
             &response.response_metadata,
-            &metrics,
+            metrics,
             None,
-            openai_response_timings(&metrics, &response.response_metadata),
-        ) {
-            yield ProviderEvent::observation(observation);
+            openai_response_timings(metrics, &response.response_metadata),
+        );
+        if transport == CodexBackendTransport::HttpJson {
+            metrics.first_event_ms = Some(elapsed_ms());
+        }
+        if let (JsonTarget::Video(video), EndpointBody::Json(body)) = (&mut request.target, &response.body) {
+            video.observe(
+                &active_account,
+                request.context.client_api_key_ref(),
+                request.context.account_selection_policy().session_affinity_ttl(),
+                body,
+            ).await?;
+        }
+        if let Some(snapshot) = observation(&metrics) {
+            yield ProviderEvent::observation(snapshot);
         }
         if allows_account_state_mutation {
-            request.selector.record_success(&active_account, request.lease.account().revision(), request.lease.authentication()).await;
             synchronize_passive_quota_headers(
                 &request.quota,
                 &active_account,
@@ -759,62 +1376,50 @@ pub(super) fn cold_json_response_stream(request: ColdJsonResponse) -> EventStrea
         let response_meta =
             ResponseMeta::for_provider_endpoint(request.context.request_id().as_str());
         yield ProviderEvent::canonical(GatewayEvent::Started(response_meta.clone()));
-        if image_endpoint
-            && let Some((usage, cost)) = image_response_metering(&request.body, &response.body, request.context.pricing())
-        {
-            yield ProviderEvent::canonical(GatewayEvent::Usage(usage));
-            if let Some(cost) = cost {
-                yield ProviderEvent::canonical(GatewayEvent::CalculatedCost(cost));
+        match response.body {
+            EndpointBody::Json(body) => {
+                if image_endpoint
+                    && let Some((usage, cost)) = images::json_metering(&request.body, &body, request.context.pricing())
+                {
+                    yield ProviderEvent::canonical(GatewayEvent::Usage(usage));
+                    if let Some(cost) = cost {
+                        yield ProviderEvent::canonical(GatewayEvent::CalculatedCost(cost));
+                    }
+                }
+                let wire = ProtocolWireEvent::raw_json(OPENAI_PROTOCOL, body).map_err(|_| {
+                    provider_error(ProviderErrorKind::Protocol, UpstreamSendState::Sent)
+                })?;
+                yield ProviderEvent::wire(wire);
+            }
+            EndpointBody::Sse(body) => {
+                let mut events = images::stream(body, &request.body, &request.context);
+                while let Some(event) = events.next().await {
+                    let event = event?;
+                    if metrics.first_event_ms.is_none() {
+                        metrics.first_event_ms = Some(elapsed_ms());
+                        if let Some(snapshot) = observation(&metrics) {
+                            yield ProviderEvent::observation(snapshot);
+                        }
+                    }
+                    yield event;
+                }
             }
         }
-        let wire = ProtocolWireEvent::raw_json(OPENAI_PROTOCOL, response.body).map_err(|_| {
-            provider_error(ProviderErrorKind::Protocol, UpstreamSendState::Sent)
-        })?;
-        yield ProviderEvent::wire(wire);
+        if allows_account_state_mutation {
+            request.selector.record_success(&active_account, request.lease.account().revision(), request.lease.authentication()).await;
+        }
         yield ProviderEvent::canonical(GatewayEvent::Completed(
             response_meta.with_finish_reason(FinishReason::Stop),
         ));
     })
 }
 
-fn image_response_metering(
-    request_body: &[u8],
-    body: &[u8],
-    prices: &gateway_core::metering::PricingOverrides,
-) -> Option<(Usage, Option<CalculatedCost>)> {
-    // 只保留 usage，跳过通常很大的 base64 图片；原始响应仍按字节透传
-    #[derive(Deserialize)]
-    struct ImageUsageEnvelope {
-        usage: Option<Value>,
-    }
-
-    let raw = serde_json::from_slice::<ImageUsageEnvelope>(body)
-        .ok()?
-        .usage?;
-    let mut usage = Usage::new();
-    usage.input_tokens = raw.get("input_tokens").and_then(Value::as_u64);
-    usage.output_tokens = raw.get("output_tokens").and_then(Value::as_u64);
-    usage.cached_input_tokens = raw
-        .pointer("/input_tokens_details/cached_tokens")
-        .and_then(Value::as_u64);
-    usage.image_input_tokens = raw
-        .pointer("/input_tokens_details/image_tokens")
-        .and_then(Value::as_u64);
-    usage.image_output_tokens = raw
-        .pointer("/output_tokens_details/image_tokens")
-        .and_then(Value::as_u64);
-    // 总量是上游独立报告的事实；图片明细是总输入/输出的子集，不能再次相加
-    usage.total_tokens = raw.get("total_tokens").and_then(Value::as_u64);
-    let cost = crate::billing::image_calculated_cost(request_body, &raw, prices);
-    (usage != Usage::default()).then_some((usage, cost))
-}
-
-pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
+fn cold_response_stream(response: ColdResponse) -> EventStream {
     let ColdResponse {
         client,
         installation_id,
         response_origin,
-        request,
+        mut request,
         upstream_model,
         transport_policy,
         context,
@@ -863,12 +1468,13 @@ pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
             lease.account_switch(),
         );
         let request_transport_requirement = transport_requirement(&request);
+        request.defer_failed_continuation = context.continuation_backoff_enabled()
+            && request_transport_requirement == TransportRequirement::ExactWebSocketContinuation;
         let trace = context.trace();
         let response = create_response_attempt(
             &client,
-            &request,
+            &mut request,
             codex_request_context(
-                &request,
                 &context,
                 &active_account,
                 &installation_id,
@@ -1215,6 +1821,11 @@ pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
                 .any(|event| matches!(event, GatewayEvent::Completed(_)));
             let terminal_changed = completed
                 && observation_state.mark_completed(terminal_response_is_incomplete(&events));
+            if completed && terminal_failure.is_none()
+                && let Some(final_chunk) = &response.final_chunk
+            {
+                final_chunk.finish(&mut body);
+            }
             if response_transport == CodexBackendTransport::WebSocket
                 && completed && terminal_failure.is_none()
                 && let Some(key) = session_transport_key.as_ref()
@@ -1282,11 +1893,25 @@ pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
                 } else if atomic_upstream_failure {
                     failure.error = with_atomic_failure_events(failure.error, events, &context);
                 }
-                Err(continuation_recovery_error(
+                let error = continuation_recovery_error(
                     failure.error,
                     &request,
                     ReplayBoundary::from_semantic_output(failure_after_commit),
-                ))?;
+                );
+                if request.defer_failed_continuation
+                    && let Some(updates) = &response_metadata_updates
+                {
+                    let held = updates.lock().await.failed_continuation.take();
+                    if let Some(held) = held {
+                        let retry = error.continuation_recovery_disposition() == Some(ContinuationRecoveryDisposition::ClientReplayRequired)
+                            && context.allows_continuation_backoff(&error);
+                        if held.resolve(retry).await {
+                            Err(error.with_continuation_recovery_disposition(ContinuationRecoveryDisposition::RetryExactConnection))?;
+                            return;
+                        }
+                    }
+                }
+                Err(error)?;
                 return;
             }
             let events = client_events.forward(events, timing_signals, completed);

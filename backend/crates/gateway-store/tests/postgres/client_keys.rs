@@ -5,9 +5,8 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use chrono::{TimeZone as _, Utc};
 use gateway_admin::{
     model::client_keys::{
-        ClientKeyListQuery as AdminClientKeyListQuery, ClientKeyPageSize,
-        ClientKeySort as AdminClientKeySort, ClientKeySortField as AdminClientKeySortField,
-        SortDirection as AdminSortDirection,
+        ClientKeyCursorValue, ClientKeyListQuery as AdminClientKeyListQuery, ClientKeyPageSize,
+        ClientKeySort, ClientKeySortField, SortDirection,
     },
     ports::store::ClientKeyStore as _,
 };
@@ -18,12 +17,16 @@ use gateway_core::{
     task::{DaemonTask as _, WorkerDaemonContext},
 };
 use gateway_store::postgres::{
-    ClientApiKeyCursor, ClientApiKeyCursorValue, ClientApiKeyListQuery, ClientApiKeyRepository,
-    ClientApiKeySort, ClientApiKeySortDirection, ClientApiKeySortField, NewClientApiKey,
+    ClientApiKeyCursor, ClientApiKeyListQuery, ClientApiKeyRepository, NewClientApiKey,
     PgAdminClientKeyStore, PgClientApiKeyRepository, PgClientApiKeyUsageSink,
 };
 
 use super::TestDatabase;
+
+const CREATED_DESC: ClientKeySort = ClientKeySort {
+    field: ClientKeySortField::CreatedAt,
+    direction: SortDirection::Desc,
+};
 
 #[tokio::test]
 async fn peer_sharing_persists_across_reads_and_cannot_lose_its_group_scope() {
@@ -31,7 +34,7 @@ async fn peer_sharing_persists_across_reads_and_cannot_lose_its_group_scope() {
         model::{
             MutationActor, MutationContext,
             account_groups::{AccountGroupColor, NewAccountGroup},
-            client_keys::{NewClientKey, UpdateClientKey},
+            client_keys::{NewClientKey, SetClientKeyEnabled, UpdateClientKey},
         },
         ports::store::{AccountGroupStore as _, AdminStoreErrorKind},
     };
@@ -155,12 +158,31 @@ async fn peer_sharing_persists_across_reads_and_cannot_lose_its_group_scope() {
         .unwrap_err();
     assert_eq!(error.kind(), AdminStoreErrorKind::Invalid);
     assert!(store.get_client_key(&id).await.unwrap().unwrap().enabled);
+    let (same_revision, _) = store
+        .set_client_key_enabled(
+            SetClientKeyEnabled {
+                id: id.clone(),
+                enabled: true,
+            },
+            &context,
+        )
+        .await
+        .unwrap();
     update.group_ids = vec![group];
-    let (_, updated) = store
+    let (rename_revision, updated) = store
         .update_client_key(update.clone(), &context)
         .await
         .unwrap();
     assert_eq!(updated.peer_sharing, sharing);
+    let changes: Vec<Vec<String>> = sqlx::query_scalar(
+        "select changed_fields from admin_audit_events where config_revision in ($1, $2) order by config_revision",
+    )
+    .bind(i64::try_from(same_revision.get()).unwrap())
+    .bind(i64::try_from(rename_revision.get()).unwrap())
+    .fetch_all(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(changes, [Vec::<String>::new(), vec!["name".to_owned()]]);
     update.group_ids.clear();
     update.peer_sharing = Some(ClientPeerSharing::default());
     let (_, updated) = store.update_client_key(update, &context).await.unwrap();
@@ -277,6 +299,15 @@ async fn batch_key_changes_preserve_unselected_fields_and_roll_back_the_whole_se
         .await
         .unwrap();
     assert_eq!(second_revision.get(), first_revision.get() + 1);
+    // 第二次仍提交同一份共享设置，真正变化的只有启用状态
+    let fields: Vec<String> = sqlx::query_scalar(
+        "select changed_fields from admin_audit_events where config_revision = $1",
+    )
+    .bind(i64::try_from(second_revision.get()).unwrap())
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(fields, ["enabled"]);
     assert_eq!(
         store
             .get_client_key(&ids[0])
@@ -492,24 +523,6 @@ async fn duplicate_custom_keys_conflict_atomically_without_extra_audits() {
     database.close().await;
 }
 
-#[test]
-fn generated_client_key_format_remains_valid() {
-    let key = NewClientApiKey {
-        validity: Default::default(),
-        peer_sharing: Default::default(),
-        request_profile_overrides: Default::default(),
-        budget: Default::default(),
-        id: "key-1".to_owned(),
-        name: "default".to_owned(),
-        label: None,
-        group_ids: Vec::new(),
-        key: format!("sk_{}", "a".repeat(43)),
-        max_concurrency: 0,
-        requests_per_minute: 0,
-    };
-    assert!(key.validate().is_ok());
-}
-
 #[tokio::test]
 async fn client_key_names_are_checked_atomically_on_create_and_rename() {
     use gateway_admin::{
@@ -613,7 +626,7 @@ async fn client_key_search_matches_names_and_labels_but_never_credential_values(
     let generated = format!("sk_{}", "K".repeat(43));
     for (id, name, key) in [
         ("key_generated", "Production", generated.as_str()),
-        ("key_custom", r"生产_%专用\测试", "legacy-token+/123"),
+        ("key_custom", r"生产_%专用\测试", "custom-token+/123"),
     ] {
         sqlx::query(
             "insert into client_api_keys (id, name, label, key, created_at, updated_at)
@@ -642,15 +655,15 @@ async fn client_key_search_matches_names_and_labels_but_never_credential_values(
         ("label", 2),
         (generated.as_str(), 0),
         (&generated[..10], 0),
-        ("legacy-token+/123", 0),
-        ("legacy-", 0),
+        ("custom-token+/123", 0),
+        ("custom-", 0),
     ] {
         let page = repository
             .list_client_api_keys(ClientApiKeyListQuery {
                 cursor: None,
                 page_size: 10,
                 search: Some(search.to_owned()),
-                sort: ClientApiKeySort::default(),
+                sort: CREATED_DESC,
             })
             .await
             .unwrap();
@@ -692,7 +705,7 @@ async fn client_key_list_uses_safe_keyset_search_and_filtered_total() {
             cursor: None,
             page_size: 2,
             search: None,
-            sort: ClientApiKeySort::default(),
+            sort: CREATED_DESC,
         })
         .await
         .expect("first client key page");
@@ -704,7 +717,7 @@ async fn client_key_list_uses_safe_keyset_search_and_filtered_total() {
             cursor: first.next_cursor,
             page_size: 2,
             search: None,
-            sort: ClientApiKeySort::default(),
+            sort: CREATED_DESC,
         })
         .await
         .expect("second client key page");
@@ -716,7 +729,7 @@ async fn client_key_list_uses_safe_keyset_search_and_filtered_total() {
             cursor: None,
             page_size: 10,
             search: Some("needle".to_owned()),
-            sort: ClientApiKeySort::default(),
+            sort: CREATED_DESC,
         })
         .await
         .expect("searched client key page");
@@ -728,7 +741,7 @@ async fn client_key_list_uses_safe_keyset_search_and_filtered_total() {
 
 #[test]
 fn client_key_cursor_is_bound_to_one_sort_contract() {
-    let created_sort = ClientApiKeySort::default();
+    let created_sort = CREATED_DESC;
     assert!(
         ClientApiKeyListQuery {
             cursor: None,
@@ -741,7 +754,7 @@ fn client_key_cursor_is_bound_to_one_sort_contract() {
     );
     let cursor = ClientApiKeyCursor::new(
         created_sort,
-        ClientApiKeyCursorValue::CreatedAt(chrono::Utc::now()),
+        ClientKeyCursorValue::CreatedAt(chrono::Utc::now()),
         "key-cursor",
     )
     .expect("valid cursor");
@@ -749,16 +762,16 @@ fn client_key_cursor_is_bound_to_one_sort_contract() {
         cursor: Some(cursor),
         page_size: 10,
         search: None,
-        sort: ClientApiKeySort {
-            field: ClientApiKeySortField::Name,
-            direction: ClientApiKeySortDirection::Asc,
+        sort: ClientKeySort {
+            field: ClientKeySortField::Name,
+            direction: SortDirection::Asc,
         },
     };
     assert!(query.validate().is_err());
     assert!(
         ClientApiKeyCursor::new(
             created_sort,
-            ClientApiKeyCursorValue::Enabled(true),
+            ClientKeyCursorValue::Enabled(true),
             "key-cursor",
         )
         .is_err()
@@ -775,9 +788,9 @@ async fn admin_client_key_adapter_should_preserve_the_full_nonzero_u16_page_size
             cursor: None,
             page_size: ClientKeyPageSize::new(u16::MAX).expect("maximum page size"),
             search: None,
-            sort: AdminClientKeySort {
-                field: AdminClientKeySortField::CreatedAt,
-                direction: AdminSortDirection::Desc,
+            sort: ClientKeySort {
+                field: ClientKeySortField::CreatedAt,
+                direction: SortDirection::Desc,
             },
         })
         .await
@@ -785,6 +798,75 @@ async fn admin_client_key_adapter_should_preserve_the_full_nonzero_u16_page_size
 
     assert_eq!(page.total, 0);
     assert!(page.items.is_empty());
+    database.close().await;
+}
+
+#[tokio::test]
+async fn client_key_options_filter_bindings_before_paging_with_tied_timestamps() {
+    use gateway_admin::model::client_keys::ClientKeyOptionsQuery;
+    use gateway_core::routing::AccountGroupId;
+
+    let Some(database) = TestDatabase::create("client_key_options").await else {
+        return;
+    };
+    let group = AccountGroupId::new(format!("grp_{}", "a".repeat(32))).unwrap();
+    sqlx::query(
+        "insert into account_groups (id, name, color, created_at, updated_at)
+         values ($1, 'Options', '#123456FF', now(), now())",
+    )
+    .bind(group.as_str())
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into client_api_keys (id, name, key, enabled, created_at, updated_at)
+         select 'key_' || lpad(n::text, 5, '0'), 'Name ' || n, 'test-' || n, n != 5, now(), now()
+         from generate_series(1, 10000) n",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into client_api_key_groups (client_api_key_id, account_group_id, created_at)
+         select id, $1, now() from client_api_keys where id in ('key_00001','key_00005','key_06230')",
+    )
+    .bind(group.as_str())
+    .execute(&database.pool)
+    .await
+    .unwrap();
+
+    let store = PgAdminClientKeyStore::new(database.pool.clone());
+    let mut query = ClientKeyOptionsQuery {
+        group_id: Some(group),
+        cursor: None,
+        page_size: ClientKeyPageSize::new(200).unwrap(),
+    };
+    let all = store.list_client_key_options(query.clone()).await.unwrap();
+    assert_eq!(
+        all.items
+            .iter()
+            .map(|item| item.id.as_str())
+            .collect::<Vec<_>>(),
+        ["key_06230", "key_00005", "key_00001"]
+    );
+    assert!(all.next_cursor.is_none());
+    assert!(!all.items[1].enabled);
+    assert_eq!(all.items[1].name, "Name 5");
+    assert_eq!(all.items[1].prefix, "tes");
+
+    query.page_size = ClientKeyPageSize::new(2).unwrap();
+    let first = store.list_client_key_options(query.clone()).await.unwrap();
+    assert_eq!(first.items, all.items[..2]);
+    query.cursor = first.next_cursor;
+    let last = store.list_client_key_options(query.clone()).await.unwrap();
+    assert_eq!(last.items, all.items[2..]);
+    assert!(last.next_cursor.is_none());
+
+    query.cursor = None;
+    query.group_id = None;
+    let global = store.list_client_key_options(query).await.unwrap();
+    assert_eq!(global.items[0].id.as_str(), "key_10000");
+    assert!(global.next_cursor.is_some());
     database.close().await;
 }
 
@@ -809,6 +891,7 @@ async fn client_key_database_sort_is_stable_and_keeps_null_last_used_at_last() {
             "2026-01-03T00:00:00Z",
             Some("2026-01-01T00:00:00Z"),
         ),
+        ("key_sort_d", "beta", true, "2026-01-03T00:00:00Z", None),
     ]
     .into_iter()
     .enumerate()
@@ -834,46 +917,23 @@ async fn client_key_database_sort_is_stable_and_keeps_null_last_used_at_last() {
         .expect("seed sorted client key");
     }
     let repository = PgClientApiKeyRepository::new(database.pool.clone());
-    for (sort, expected) in [
-        (
-            ClientApiKeySort {
-                field: ClientApiKeySortField::Name,
-                direction: ClientApiKeySortDirection::Asc,
-            },
-            vec!["key_sort_b", "key_sort_c", "key_sort_a"],
-        ),
-        (
-            ClientApiKeySort {
-                field: ClientApiKeySortField::Enabled,
-                direction: ClientApiKeySortDirection::Desc,
-            },
-            vec!["key_sort_b", "key_sort_c", "key_sort_a"],
-        ),
-        (
-            ClientApiKeySort {
-                field: ClientApiKeySortField::CreatedAt,
-                direction: ClientApiKeySortDirection::Desc,
-            },
-            vec!["key_sort_c", "key_sort_b", "key_sort_a"],
-        ),
-        (
-            ClientApiKeySort {
-                field: ClientApiKeySortField::LastUsedAt,
-                direction: ClientApiKeySortDirection::Asc,
-            },
-            vec!["key_sort_c", "key_sort_b", "key_sort_a"],
-        ),
-        (
-            ClientApiKeySort {
-                field: ClientApiKeySortField::LastUsedAt,
-                direction: ClientApiKeySortDirection::Desc,
-            },
-            vec!["key_sort_b", "key_sort_c", "key_sort_a"],
-        ),
+    use ClientKeySortField::{CreatedAt, Enabled, LastUsedAt, Name};
+    use SortDirection::{Asc, Desc};
+    let [a, b, c, d] = ["key_sort_a", "key_sort_b", "key_sort_c", "key_sort_d"];
+    for (field, direction, expected) in [
+        (Name, Asc, [b, c, d, a]),
+        (Name, Desc, [a, d, c, b]),
+        (Enabled, Asc, [a, c, b, d]),
+        (Enabled, Desc, [d, b, c, a]),
+        (CreatedAt, Asc, [a, b, c, d]),
+        (CreatedAt, Desc, [d, c, b, a]),
+        (LastUsedAt, Asc, [c, b, a, d]),
+        (LastUsedAt, Desc, [b, c, d, a]),
     ] {
+        let sort = ClientKeySort { field, direction };
         let mut cursor = None;
         let mut ids = Vec::new();
-        loop {
+        for _ in 0..expected.len() {
             let page = repository
                 .list_client_api_keys(ClientApiKeyListQuery {
                     cursor,
@@ -884,12 +944,13 @@ async fn client_key_database_sort_is_stable_and_keeps_null_last_used_at_last() {
                 .await
                 .expect("sorted client key page");
             ids.extend(page.items.into_iter().map(|item| item.id));
-            let Some(next) = page.next_cursor else {
+            cursor = page.next_cursor;
+            if cursor.is_none() {
                 break;
-            };
-            cursor = Some(next);
+            }
         }
-        assert_eq!(ids, expected);
+        assert_eq!(ids, expected, "{sort:?}");
+        assert!(cursor.is_none(), "unexpected extra page for {sort:?}");
     }
     database.close().await;
 }
@@ -1004,8 +1065,7 @@ async fn dedicated_reveal_returns_plaintext_without_debug_exposure() {
 }
 
 #[test]
-fn client_key_debug_redacts_plaintext() {
-    let secret = format!("sk_{}", "s".repeat(43));
+fn new_client_key_accepts_generated_format_and_redacts_plaintext() {
     let key = NewClientApiKey {
         validity: Default::default(),
         peer_sharing: Default::default(),
@@ -1015,11 +1075,12 @@ fn client_key_debug_redacts_plaintext() {
         name: "default".to_owned(),
         label: None,
         group_ids: Vec::new(),
-        key: secret.clone(),
+        key: format!("sk_{}", "s".repeat(43)),
         max_concurrency: 0,
         requests_per_minute: 0,
     };
-    assert!(!format!("{key:?}").contains(&secret));
+    key.validate().expect("generated client key");
+    assert!(!format!("{key:?}").contains(&key.key));
 }
 
 #[tokio::test]
@@ -1060,7 +1121,8 @@ async fn key_profile_override_roundtrips_and_explicit_clear_restores_inheritance
         MutationActor, MutationContext,
         client_keys::{NewClientKey, UpdateClientKey},
     };
-    use gateway_core::{account::OpaqueProviderData, policy::RateLimits};
+    use gateway_admin::ports::store::AdminStoreErrorKind;
+    use gateway_core::{account::OpaqueProviderData, policy::RateLimits, routing::ProviderKind};
     use gateway_store::postgres::{PgRuntimeSnapshotRepository, RuntimeSnapshotRepository};
     let Some(database) = TestDatabase::create("key_profiles").await else {
         return;
@@ -1077,8 +1139,8 @@ async fn key_profile_override_roundtrips_and_explicit_clear_restores_inheritance
             .clone(),
     );
     let id = ClientApiKeyId::new("key_profile").unwrap();
-    let openai = gateway_core::routing::ProviderKind::new("openai").unwrap();
-    let xai = gateway_core::routing::ProviderKind::new("xai").unwrap();
+    let openai = ProviderKind::new("openai").unwrap();
+    let xai = ProviderKind::new("xai").unwrap();
     let (_, record) = store
         .create_client_key(
             NewClientKey {
@@ -1119,10 +1181,34 @@ async fn key_profile_override_roundtrips_and_explicit_clear_restores_inheritance
             .map(|profile| BTreeMap::from([(openai.clone(), profile)]))
             .unwrap_or_default(),
     };
-    let (_, unchanged) = store
+    let mut over_limit = update(None);
+    for n in 0..255 {
+        over_limit.request_profile_override_updates.insert(
+            ProviderKind::new(format!("provider.{n}")).unwrap(),
+            Some(profile.clone()),
+        );
+    }
+    assert_eq!(
+        store
+            .update_client_key(over_limit, &context)
+            .await
+            .unwrap_err()
+            .kind(),
+        AdminStoreErrorKind::Invalid,
+    );
+    let (unchanged_revision, unchanged) = store
         .update_client_key(update(None), &context)
         .await
         .unwrap();
+    let unchanged_fields: Vec<String> = sqlx::query_scalar(
+        "select changed_fields from admin_audit_events where config_revision = $1",
+    )
+    .bind(i64::try_from(unchanged_revision.get()).unwrap())
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert!(unchanged_fields.is_empty());
+    assert_eq!(unchanged.request_profile_overrides.len(), 2);
     assert_eq!(
         unchanged.request_profile_overrides.get(&openai),
         Some(&profile)
@@ -1147,7 +1233,15 @@ async fn key_profile_override_roundtrips_and_explicit_clear_restores_inheritance
     clear_xai
         .request_profile_override_updates
         .insert(xai.clone(), None);
-    let (_, cleared_xai) = store.update_client_key(clear_xai, &context).await.unwrap();
+    let (revision, cleared_xai) = store.update_client_key(clear_xai, &context).await.unwrap();
+    let fields: Vec<String> = sqlx::query_scalar(
+        "select changed_fields from admin_audit_events where config_revision = $1",
+    )
+    .bind(i64::try_from(revision.get()).unwrap())
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(fields, ["provider_request_profiles_json"]);
     assert!(!cleared_xai.request_profile_overrides.contains_key(&xai));
     assert_eq!(
         cleared_xai.request_profile_overrides.get(&openai),

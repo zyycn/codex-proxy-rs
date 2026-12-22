@@ -59,6 +59,8 @@ export interface ApiKeyListResponse {
   total: number
 }
 
+export type ApiKeyOption = Pick<ApiKey, 'id' | 'name' | 'prefix' | 'enabled'>
+
 export interface ApiKeyCreateResponse {
   id: string
   prefix: string
@@ -116,6 +118,15 @@ interface ApiKeyResetBudgetParam extends ApiKeyIdParam {
 export function getApiKeys(data: ApiKeyListParams, options: RequestOptions = {}) {
   return request<ApiKeyListResponse>({
     url: '/api/admin/client-keys',
+    method: 'GET',
+    params: data,
+    ...options,
+  })
+}
+
+export function getApiKeyOptions(data: { groupId?: string, cursor?: string, limit?: number }, options: RequestOptions = {}) {
+  return request<{ items: ApiKeyOption[], nextCursor: string | null }>({
+    url: '/api/admin/client-keys/options',
     method: 'GET',
     params: data,
     ...options,

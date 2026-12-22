@@ -1,5 +1,6 @@
 {
   "keys": {
+    "repeatedCursor": "服务返回了重复的分页位置",
     "validity": {
       "noExpiry": "长期有效",
       "timeLimited": "限时有效",
@@ -98,7 +99,6 @@
       "apiKeyFilteringAndOperations": "API密钥筛选与操作",
       "searchPlaceholder": "搜索名称或标签",
       "searchLabel": "搜索 API密钥名称或标签",
-      "deleteSelected": "删除 ({count})",
       "createApiKey": "创建 API密钥"
     },
     "editor": {

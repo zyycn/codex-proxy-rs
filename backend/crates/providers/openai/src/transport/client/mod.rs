@@ -2,20 +2,25 @@
 
 mod backend;
 mod catalog;
+mod encoding;
 mod json;
 mod live;
 mod messages;
+mod projection;
 mod stream;
+mod video;
 
 pub use backend::{
-    CodexAccountSelectionTelemetry, CodexBackendClient, CodexBackendJsonResponse,
-    CodexBackendSseStream, CodexBackendStreamingResponse, CodexBackendTransport, CodexClientError,
-    CodexClientResult, CodexClientVisibleUpstreamResponse, CodexRateLimitUpdates,
-    CodexRequestContext, CodexResponseMetadataUpdates, CodexTransportDecision,
-    CodexTransportMetrics, build_account_http_client, build_reqwest_client,
+    CodexAccountSelectionTelemetry, CodexBackendClient, CodexBackendSseStream,
+    CodexBackendStreamingResponse, CodexBackendTransport, CodexClientError, CodexClientResult,
+    CodexClientVisibleUpstreamResponse, CodexRateLimitUpdates, CodexRequestContext,
+    CodexResponseMetadataUpdates, CodexTransportDecision, CodexTransportMetrics,
+    build_account_http_client, build_reqwest_client,
 };
+pub(crate) use backend::{EndpointBody, EndpointResponse};
 pub(super) use backend::{
     OpenAiUpstreamProtocol, openai_subagent_from_metadata, read_capped_response_body,
     retry_after_seconds, truncate_for_error,
 };
+pub(crate) use json::{JsonEndpoint, VideoMcp};
 pub use live::CodexLiveCallResponse;

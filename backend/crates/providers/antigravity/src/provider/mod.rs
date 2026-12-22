@@ -134,6 +134,7 @@ impl Provider for AntigravityProvider {
         protocol: &str,
         _client_version: &str,
         _peer_route: Option<&http::HeaderValue>,
+        _has_upstream_adapters: bool,
     ) -> Result<
         Option<Vec<gateway_core::routing::ProviderModelDescriptor>>,
         gateway_core::routing::ProviderCatalogUnavailable,

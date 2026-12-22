@@ -81,7 +81,7 @@ impl GenAiClient {
             let mut request = self
                 .client
                 .get(self.endpoint(None)?)
-                .header("x-goog-api-key", key);
+                .header(gateway_protocol::genai::API_KEY_HEADER, key);
             if let Some(token) = next {
                 request = request.query(&[("pageToken", token)]);
             }
@@ -142,7 +142,7 @@ impl GenAiClient {
         send(
             self.client
                 .post(url)
-                .header("x-goog-api-key", key)
+                .header(gateway_protocol::genai::API_KEY_HEADER, key)
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .header(reqwest::header::ACCEPT, media)
                 .body(body.to_vec()),

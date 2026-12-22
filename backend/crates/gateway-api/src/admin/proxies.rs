@@ -12,8 +12,8 @@ use axum::{
 use gateway_admin::model::{
     AdminError as ServiceError, PageSize, Revision,
     proxies::{
-        NewProxy, ProxyAccountListQuery, ProxyBatchResult, ProxyListQuery, ProxyMutation,
-        ProxyRecord, ProxyTestResult, ProxyTestTargets, TestProxy, UpdateProxy,
+        DeleteProxy, NewProxy, ProxyAccountListQuery, ProxyBatchResult, ProxyListQuery,
+        ProxyMutation, ProxyRecord, ProxyTestResult, ProxyTestTargets, TestProxy, UpdateProxy,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -99,7 +99,7 @@ where
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct IdRequest {
+struct DeleteRequest {
     id: String,
     revision: u64,
 }
@@ -529,27 +529,56 @@ where
     ))
 }
 
+fn decode_targets<T: serde::de::DeserializeOwned, C>(
+    requests: Vec<serde_json::Value>,
+    command: impl Fn(T) -> Result<C, ServiceError>,
+) -> Result<Vec<Result<C, ServiceError>>, AdminError> {
+    // 无效版本或多余字段也不能掩盖重复 ID，否则同一代理的另一项仍会生效
+    let mut ids = std::collections::HashSet::new();
+    for request in &requests {
+        if let Some(id) = request.get("id").and_then(serde_json::Value::as_str)
+            && !ids.insert(id)
+        {
+            return Err(AdminError::bad_request("批量操作不能包含重复代理"));
+        }
+    }
+    Ok(requests
+        .into_iter()
+        .map(|value| {
+            if !value.is_object() {
+                return Err(ServiceError::invalid("代理参数格式不正确"));
+            }
+            let request = serde_json::from_value(value)
+                .map_err(|_| ServiceError::invalid("代理参数格式不正确"))?;
+            command(request)
+        })
+        .collect())
+}
+
 async fn delete<S>(
     auth: AdminAuth,
     State(state): State<S>,
-    AdminJson(request): AdminJson<IdRequest>,
+    AdminJson(requests): AdminJson<Vec<serde_json::Value>>,
 ) -> Result<impl IntoResponse, AdminError>
 where
     S: SessionState + Send + Sync,
 {
-    let result = state
+    let commands = decode_targets(requests, |request: DeleteRequest| {
+        Ok(DeleteProxy {
+            id: request.id,
+            revision: revision(request.revision)
+                .map_err(|error| ServiceError::invalid(error.to_string()))?,
+        })
+    })?;
+    let results = state
         .admin_services()
         .proxies()
-        .delete(
-            &request.id,
-            revision(request.revision)?,
-            &auth.context().mutation_context(),
-        )
+        .delete_batch(commands, &auth.context().mutation_context())
         .await
         .map_err(map_error)?;
-    Ok(AdminResponse::new(
-        StatusCode::OK,
-        AdminEnvelope::ok(serde_json::json!({"configRevision": result.get()})),
+    Ok(batch_response(
+        results,
+        |revision| serde_json::json!({"configRevision": revision.get()}),
     ))
 }
 
@@ -662,19 +691,14 @@ where
     S: SessionState + Send + Sync,
 {
     let time = crate::time::TimePresenter::new(state.admin_services().timezone());
-    let commands = requests
-        .into_iter()
-        .map(|value| {
-            let request: TestRequest = serde_json::from_value(value)
-                .map_err(|_| ServiceError::invalid("代理参数格式不正确"))?;
-            Ok(TestProxy {
-                id: request.id,
-                revision: revision(request.revision)
-                    .map_err(|error| ServiceError::invalid(error.to_string()))?,
-                detect_location: request.detect_location,
-            })
+    let commands = decode_targets(requests, |request: TestRequest| {
+        Ok(TestProxy {
+            id: request.id,
+            revision: revision(request.revision)
+                .map_err(|error| ServiceError::invalid(error.to_string()))?,
+            detect_location: request.detect_location,
         })
-        .collect();
+    })?;
     let results = state
         .admin_services()
         .proxies()

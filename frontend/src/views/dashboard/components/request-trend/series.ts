@@ -1,5 +1,5 @@
-import type { MetricTone } from '../../constants'
 import type { DashboardTrendMetric, DashboardTrendPoint, DashboardTrendResponse } from '@/api'
+import type { MetricTone } from '@/utils/metric'
 import { computed } from 'vue'
 import { t } from '@/i18n'
 import { formatCompactNumber } from '@/utils/format'
@@ -44,7 +44,6 @@ function aggregateUsageTrend(points: DashboardTrendPoint[]) {
       sum(group, point => point.cachedInputTokensValue),
     )
     const uncachedInputTokensValue = inputTokensValue - cachedInputTokensValue
-    const effectiveTokensValue = uncachedInputTokensValue + outputTokensValue
     const cacheHitRateValue = inputTokensValue
       ? cachedInputTokensValue / inputTokensValue
       : 0
@@ -62,12 +61,7 @@ function aggregateUsageTrend(points: DashboardTrendPoint[]) {
       outputTokensValue,
       cachedInputTokens: formatCompactNumber(cachedInputTokensValue),
       cachedInputTokensValue,
-      uncachedInputTokens: formatCompactNumber(uncachedInputTokensValue),
       uncachedInputTokensValue,
-      effectiveTokens: formatCompactNumber(effectiveTokensValue),
-      effectiveTokensValue: effectiveTokensValue > 0
-        ? effectiveTokensValue
-        : null,
       cacheHitRate: formatDashboardRate(cacheHitRateValue),
       cacheHitRateValue,
       tokensValue: inputTokensValue + outputTokensValue,
@@ -150,7 +144,7 @@ const trendMetrics = computed(() => ({
     colorToken: 'color-green-solid',
   },
   requests: {
-    label: t('dashboard.metrics.totalRequests'),
+    label: t('dashboard.metrics.requests'),
     tone: 'info',
     colorToken: 'color-blue-solid',
   },

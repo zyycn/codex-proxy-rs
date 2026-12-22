@@ -44,11 +44,8 @@ type ProxyClientBuilder =
 
 impl Default for HttpProxyProbe {
     fn default() -> Self {
-        // 分别向 IPv4 和 IPv6 专用端点并发探测，以获取真实的双栈出口地址
-        Self::new_dual(
-            "https://api.ipify.org?format=json",
-            "https://api6.ipify.org?format=json",
-        )
+        // 双栈域名一次只能测到一个地址族的出口
+        Self::new_dual("https://ipv4.icanhazip.com/", "https://ipv6.icanhazip.com/")
     }
 }
 
@@ -130,13 +127,10 @@ impl HttpProxyProbe {
             );
         }
         let body = read_probe_body(response).await?;
-        #[derive(Deserialize)]
-        struct Response {
-            ip: IpAddr,
-        }
-        serde_json::from_slice::<Response>(&body)
-            .map(|response| response.ip)
-            .map_err(|_| "出口检测响应不合法")
+        std::str::from_utf8(&body)
+            .ok()
+            .and_then(|text| text.trim_ascii().parse().ok())
+            .ok_or("出口检测响应不合法")
     }
 }
 

@@ -1,13 +1,11 @@
 import type { OutboundProxyRecord } from '@/api'
 import { computed, shallowRef, watch } from 'vue'
-import { batchUpdateAccounts, getAccounts } from '@/api'
+import { batchUpdateAccounts, getAccounts, MAX_ACCOUNT_BATCH_UPDATE } from '@/api'
 import { useAsyncAction } from '@/composables/useAsyncAction'
 import { usePagedQuery } from '@/composables/usePagedQuery'
-import { usePageSelection } from '@/composables/usePageSelection'
+import { useTableSelection } from '@/composables/useTableSelection'
 import { t } from '@/i18n'
 import { notification as ZNotification } from '@/plugins/notification'
-
-const MAX_ASSIGNMENT_ACCOUNTS = 1000
 
 export function useProxyAccountAssignment(options: {
   isOpen: () => boolean
@@ -23,9 +21,8 @@ export function useProxyAccountAssignment(options: {
       search: search.value.trim() || undefined,
     }, requestOptions),
   })
-  const selectableAccounts = computed(() => query.items.value.filter(account => account.outboundProxyId !== options.proxy()?.id))
-  const selection = usePageSelection(selectableAccounts)
-  const tooManySelected = computed(() => selection.selectedIds.value.size > MAX_ASSIGNMENT_ACCOUNTS)
+  const selection = useTableSelection()
+  const tooManySelected = computed(() => selection.selectedIds.value.size > MAX_ACCOUNT_BATCH_UPDATE)
   const pagination = computed(() => ({
     currentPage: query.page.value,
     pageSize: query.pageSize.value,
@@ -91,7 +88,7 @@ export function useProxyAccountAssignment(options: {
     setPageSize,
     ...selection,
     tooManySelected,
-    maximumAccounts: MAX_ASSIGNMENT_ACCOUNTS,
+    maximumAccounts: MAX_ACCOUNT_BATCH_UPDATE,
     assigning: action.loading,
     assign,
   }

@@ -60,13 +60,27 @@ export function useAccountsQuery() {
   })
 
   const visibility = useDocumentVisibility()
-  const hasScheduledAccounts = computed(() => query.items.value.some(account => account.scheduleDuty))
-  function refreshDuty() {
-    if (visibility.value === 'visible' && hasScheduledAccounts.value && !query.loading.value)
+  let lastVisibleCheck = Date.now()
+  function refreshTimedAccounts() {
+    if (visibility.value !== 'visible' || query.loading.value)
+      return
+
+    // 给后台复查和一次重试留出时间，切回页面时也覆盖隐藏期间到期的窗口
+    const since = lastVisibleCheck - 10 * 60_000
+    const now = Date.now()
+    lastVisibleCheck = now
+    const shouldRefresh = query.items.value.some(account => account.scheduleDuty
+      || account.quota.windows.some((window) => {
+        if (!window.resetAt || (!window.limitReached && (window.usedPercent ?? 0) <= 0))
+          return false
+        const reset = Date.parse(window.resetAt)
+        return reset > since && reset <= now
+      }))
+    if (shouldRefresh)
       void query.execute({ background: true, silent: true })
   }
-  useIntervalFn(refreshDuty, 60_000)
-  watch(visibility, refreshDuty)
+  useIntervalFn(refreshTimedAccounts, 60_000)
+  watch(visibility, refreshTimedAccounts)
 
   function handlePageChange(page: number) {
     void query.execute({ page })
@@ -79,6 +93,15 @@ export function useAccountsQuery() {
   function handleSortChange(nextSort: TableSort | undefined) {
     sort.value = nextSort
     void query.reloadFromStart()
+  }
+
+  function refreshScheduling(accountIds: string[], enabled: boolean) {
+    // 先同步已保存的开关，实际可用状态、筛选和概览由列表回读校准
+    const updated = new Set(accountIds)
+    query.items.value = query.items.value.map(account => updated.has(account.id)
+      ? { ...account, enabled }
+      : account)
+    return query.execute({ background: true })
   }
 
   async function replaceAccount(updated: Account) {
@@ -110,9 +133,6 @@ export function useAccountsQuery() {
   })
 
   return {
-    page: query.page,
-    pageSize: query.pageSize,
-    totalAccounts: query.total,
     loading: query.loading,
     accounts: query.items,
     loadAccounts: query.execute,
@@ -124,6 +144,7 @@ export function useAccountsQuery() {
     sort,
     accountSummary,
     accountPagination,
+    refreshScheduling,
     replaceAccount,
     handlePageChange,
     handlePageSizeChange,

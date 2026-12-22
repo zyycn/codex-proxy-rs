@@ -1,5 +1,7 @@
 //! Core `ProviderAccountStore` 端口适配与 core 投影映射
 
+use std::{collections::BTreeMap, time::SystemTime};
+
 use super::*;
 use crate::core_store_error;
 use gateway_core::account::SessionDataRevision;
@@ -29,6 +31,13 @@ impl PgProviderAccountRepository {
 
 #[async_trait]
 impl ProviderAccountStore for PgProviderAccountRepository {
+    async fn planned_weekly_resets(
+        &self,
+        accounts: &[CoreProviderAccountId],
+    ) -> Result<BTreeMap<CoreProviderAccountId, SystemTime>, CoreStoreError> {
+        self.load_planned_weekly_resets(accounts).await
+    }
+
     async fn load_quota_warmup_state(
         &self,
         account: &CoreProviderAccount,
@@ -190,17 +199,11 @@ impl ProviderAccountStore for PgProviderAccountRepository {
         &self,
         query: CoreProviderRefreshQuery,
     ) -> Result<Vec<LoadedCredential>, CoreStoreError> {
-        let excluded_account_ids = query
-            .excluded_account_ids()
-            .iter()
-            .map(|account_id| account_id.as_str())
-            .collect::<Vec<_>>();
         let rows = sqlx::query(REFRESH_CANDIDATES_SELECT)
             .bind(query.provider().as_str())
             .bind(DateTime::<Utc>::from(query.refresh_due_before()))
             .bind(DateTime::<Utc>::from(query.force_due_before()))
             .bind(DateTime::<Utc>::from(query.observed_at()))
-            .bind(excluded_account_ids)
             .bind(i64::from(query.limit().get()))
             .fetch_all(&self.pool)
             .await

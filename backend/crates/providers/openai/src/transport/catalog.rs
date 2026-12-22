@@ -1,6 +1,6 @@
 //! Codex 官方模型目录 wire 与安全快照
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 
 use bytes::Bytes;
@@ -8,6 +8,7 @@ use gateway_core::operation::RawJsonPayload;
 use gateway_core::routing::{ModelServiceTier, UpstreamModelId};
 use gateway_protocol::anthropic::{ANTHROPIC_PROTOCOL, MessagesModelCapabilities};
 use gateway_protocol::openai::OPENAI_PROTOCOL;
+use gateway_protocol::request::Daybreak;
 use reqwest::header::{ETAG, HeaderMap};
 use serde::Deserialize;
 
@@ -192,9 +193,15 @@ pub struct CodexCatalogModel {
     limits: CodexCatalogLimits,
     metadata: CodexCatalogMetadata,
     messages: Option<MessagesModelCapabilities>,
+    standard_cyber: bool,
 }
 
 impl CodexCatalogModel {
+    /// 仅采信当前账号目录的明确声明，不根据套餐或模型名推断
+    pub(crate) const fn supports_standard_cyber(&self) -> bool {
+        self.standard_cyber
+    }
+
     /// Messages 上游明确提供的模型能力，不与其他账号的同名模型合并
     pub(crate) fn messages_capabilities(&self) -> Option<&MessagesModelCapabilities> {
         self.messages.as_ref()
@@ -240,6 +247,7 @@ impl CodexCatalogModel {
 /// 一次完整成功的 Codex 远端模型快照
 #[derive(Clone, PartialEq, Eq)]
 pub struct CodexModelCatalogSnapshot {
+    pub(crate) daybreak: BTreeMap<Daybreak, BTreeSet<String>>,
     pub(crate) document: Bytes,
     pub(crate) models: Vec<CodexCatalogModel>,
     pub(crate) etag: Option<String>,
@@ -390,6 +398,7 @@ fn parse_native_model_catalog(
     let etag = etag.map(validate_etag).transpose()?;
     let mut seen = BTreeSet::new();
     let mut models = Vec::with_capacity(wire.models.len());
+    let mut daybreak = BTreeMap::<Daybreak, BTreeSet<String>>::new();
     for model in wire.models {
         let wire =
             CodexModelWire::deserialize(&model).map_err(|_| CodexModelCatalogError::InvalidWire)?;
@@ -400,13 +409,29 @@ fn parse_native_model_catalog(
             ),
         )
         .map_err(|_| CodexModelCatalogError::InvalidWire)?;
-        let model = normalize_model(wire, document, protocol)?;
+        let cyber = model
+            .get("available_access_programs")
+            .and_then(|programs| programs.get("cyber"))
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str);
+        // 资格只来自明确的档位声明，daybreak_availability 不能代替逐模型授权
+        let mut standard_cyber = false;
+        for program in cyber {
+            standard_cyber |= program == "standard";
+            if let Some(tier) = Daybreak::parse(program) {
+                daybreak.entry(tier).or_default().insert(wire.slug.clone());
+            }
+        }
+        let model = normalize_model(wire, document, protocol, standard_cyber)?;
         if !seen.insert(model.request_model.as_str().to_owned()) {
             return Err(CodexModelCatalogError::DuplicateModelSlug);
         }
         models.push(model);
     }
     Ok(CodexModelCatalogSnapshot {
+        daybreak,
         generation_protocol: OPENAI_PROTOCOL,
         document,
         models,
@@ -430,6 +455,7 @@ fn normalize_model(
     wire: CodexModelWire,
     document: RawJsonPayload,
     protocol: OpenAiUpstreamProtocol,
+    standard_cyber: bool,
 ) -> Result<CodexCatalogModel, CodexModelCatalogError> {
     // 协商为 Codex 对象不改变 Responses API 的模型 ID 合同，命名空间和微调模型仍有效
     if wire.slug.trim() != wire.slug
@@ -476,6 +502,7 @@ fn normalize_model(
 
     Ok(CodexCatalogModel {
         messages: None,
+        standard_cyber,
         document,
         request_model,
         display_name: wire.display_name,
@@ -652,7 +679,7 @@ pub(super) fn parse_api_model_catalog(
         serde_json::from_slice(body).map_err(|_| CodexModelCatalogError::InvalidWire)?;
     // 部分 Responses 上游按客户端版本返回完整 Codex 目录；不能降格为只有 ID 的画像
     if protocol == OpenAiUpstreamProtocol::ResponsesApi && value.get("models").is_some() {
-        return parse_native_model_catalog(body, etag, OpenAiUpstreamProtocol::ResponsesApi);
+        return parse_native_model_catalog(body, etag, protocol);
     }
     if let Some(top) = value.as_object_mut() {
         top.retain(|key, _| key == "data");
@@ -714,6 +741,7 @@ pub(super) fn parse_api_model_catalog(
         }
         models.push(CodexCatalogModel {
             messages,
+            standard_cyber: false,
             document,
             request_model,
             display_name,
@@ -723,6 +751,7 @@ pub(super) fn parse_api_model_catalog(
         });
     }
     Ok(CodexModelCatalogSnapshot {
+        daybreak: BTreeMap::new(),
         generation_protocol: wire_protocol,
         document,
         models,

@@ -1,16 +1,16 @@
 {
   "dashboard": {
     "scheduling": {
-      "defaultConcurrency": "Default concurrency",
+      "defaultConcurrency": "Default slots",
       "totalSlots": "Total slots",
-      "freeSlots": "Available slots",
-      "smart": "Smart scheduling",
-      "quotaReset": "Quota scheduling",
+      "freeSlots": "Free slots",
+      "smart": "Smart",
+      "quotaReset": "Soonest reset",
       "sticky": "Sticky",
       "title": "Account scheduling",
-      "description": "Capacity, concurrency and allocation strategies",
+      "description": "Concurrency and selection",
       "occupiedSlots": "Slots in use",
-      "strategy": "Allocation strategy"
+      "strategy": "Selection strategy"
     },
     "accountPool": {
       "empty": "No account pool data",
@@ -18,50 +18,50 @@
       "rateLimited": "Rate limited",
       "pending": "Pending",
       "issueCountsEmpty": "Disabled: — · Errors: —",
-      "availableDescription": "Account is currently available",
-      "limitedQuotaDescription": "Quota exhausted or scheduling limit reached",
-      "limitedDescription": "Account requests are temporarily restricted",
+      "availableDescription": "Ready for requests",
+      "limitedQuotaDescription": "Quota or scheduling limit reached",
+      "limitedDescription": "Account or model limit",
       "issueCounts": "Disabled: {disabled} · Errors: {error}",
       "title": "Account status",
       "description": "Account pool health",
-      "healthyRate": "Healthy accounts",
-      "distribution": "State distribution",
+      "healthyRate": "Healthy",
+      "distribution": "By status",
       "unavailableCount": "Unavailable: {value}"
     },
     "activeAccounts": {
       "todayTokens": "Tokens",
       "requestCount": "Requests",
-      "title": "Active account usage",
-      "sortByRecent": "Sorted by last used",
+      "title": "Active accounts",
+      "sortByRecent": "Most recent first",
       "empty": "No recent account requests",
-      "recent": "Recently"
+      "recent": "Last used"
     },
-    "title": "System overview",
-    "today": "Today's statistics",
+    "title": "Overview",
+    "today": "Today",
     "refresh": {
       "action": "Refresh overview",
       "lastUpdated": "Refreshes every 30 seconds, last refreshed {updatedAt}",
       "waiting": "Refreshes every 30 seconds, waiting for the first update",
-      "interval": "Refreshes every 30 s"
+      "interval": "Refreshes every 30s"
     },
     "metrics": {
       "title": "Key metrics",
       "outputTokens": "Output",
       "inputTokens": "Input",
       "cachedInputTokens": "Cached input",
-      "cacheHits": "Cache hits",
+      "cacheHits": "Cache hit rate",
       "requests": "Requests",
       "firstTokenP95Ms": "TTFT P95",
       "latencyP95Ms": "Latency P95",
-      "outputThroughputP50": "Output throughput P50",
-      "errors": "Error count",
+      "outputThroughputP50": "Output rate P50",
+      "errors": "Errors",
       "successRate": "Success rate",
-      "totalRequests": "Total requests",
+      "totalRequests": "Total",
       "requestCount": "Requests",
-      "totalTokens": "Total tokens",
+      "totalTokens": "Total",
       "totalCharges": "Total cost",
-      "totalCacheHits": "Total cache hits",
-      "totalCache": "Total cache"
+      "totalCacheHits": "Overall",
+      "totalCache": "Cached"
     },
     "trends": {
       "title": "Trends",
@@ -86,15 +86,15 @@
       "updateAvailable": "Update available",
       "checkFailed": "Check failed",
       "pending": "Pending check",
-      "verifiedAt": "Profile verified: {verifiedAt}",
-      "checkedAt": "Release checked: {checkedAt}",
+      "verifiedAt": "Verified {verifiedAt}",
+      "checkedAt": "Release checked {checkedAt}",
       "clientId": "Client ID",
-      "title": "Default upstream identity",
+      "title": "Default identity",
       "provider": "Upstream platform",
       "empty": "No request identity available",
       "attributes": "Request identity details",
-      "authProtocol": "Authentication protocol",
-      "emulatedEnvironment": "Emulated environment",
+      "authProtocol": "Auth protocol",
+      "emulatedEnvironment": "Emulated system",
       "environment": "Environment"
     },
     "health": {

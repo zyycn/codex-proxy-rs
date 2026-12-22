@@ -3,6 +3,7 @@
 //! 本 crate 只处理 wire contract，不包含 Provider 认证、路由、重试或传输策略
 
 mod capabilities;
+mod string_digests;
 
 /// 跨协议 HTTP 传输头与重试时间
 pub mod http;

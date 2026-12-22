@@ -79,7 +79,7 @@ function focusSelection() {
   <ZPopover v-model="open" placement="bottom-end" :disabled="disabled" @opened="focusSelection" @closed="emit('closed')">
     <template #reference="{ id }">
       <ZIconButton
-        variant="plain"
+        plain
         :aria-label="t('accounts.modelAccess.cleanupModels')"
         :aria-expanded="open"
         :aria-controls="open ? id : undefined"

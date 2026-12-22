@@ -1,7 +1,7 @@
 import type { Ref } from 'vue'
-import { useConfirmDialog, useEventListener } from '@vueuse/core'
+import { useConfirmDialog } from '@vueuse/core'
 import { onScopeDispose, shallowRef } from 'vue'
-import { onBeforeRouteLeave } from 'vue-router'
+import { useAdminDraftGuard } from '@/composables/useAdminDraftGuard'
 
 export function useSettingsLeaveGuard(hasChanges: Readonly<Ref<boolean>>) {
   const showLeaveConfirm = shallowRef(false)
@@ -9,7 +9,7 @@ export function useSettingsLeaveGuard(hasChanges: Readonly<Ref<boolean>>) {
   let discardChanges = false
   let pending: Promise<boolean> | undefined
 
-  onBeforeRouteLeave((to) => {
+  useAdminDraftGuard(hasChanges, (to) => {
     if (to.matched.some(record => record.path === '/settings') || !hasChanges.value)
       return true
     pending ??= reveal().then(result => !result.isCanceled).finally(() => {
@@ -32,10 +32,6 @@ export function useSettingsLeaveGuard(hasChanges: Readonly<Ref<boolean>>) {
     discardChanges = false
   }
 
-  useEventListener(() => hasChanges.value ? window : undefined, 'beforeunload', (event: BeforeUnloadEvent) => {
-    event.preventDefault()
-    event.returnValue = ''
-  })
   onScopeDispose(cancel)
 
   return { showLeaveConfirm, confirmLeave, finishLeave }

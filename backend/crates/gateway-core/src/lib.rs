@@ -135,7 +135,7 @@ impl CoreStorePorts {
 
 pub struct CoreBundle {
     snapshots: RuntimeSnapshotHandle,
-    execution: Arc<dyn ExecutionService>,
+    execution: Arc<DefaultExecutionService>,
     client_key_verifier: Arc<dyn ClientKeyVerifier>,
     snapshot_control: Arc<dyn SnapshotControl>,
     account_probe: Arc<dyn AccountProbe>,
@@ -191,7 +191,7 @@ impl CoreStartup {
             self.execution_extensions,
             self.frontend_authentication,
         ));
-        let execution: Arc<dyn ExecutionService> = service.clone();
+        let execution = Arc::clone(&service);
         let client_key_verifier: Arc<dyn ClientKeyVerifier> = service.clone();
         let account_probe: Arc<dyn AccountProbe> = service.clone();
         let client_identity: Arc<dyn ClientIdentityPort> = service.clone();
@@ -266,7 +266,12 @@ impl CoreBundle {
     }
     #[must_use]
     pub fn execution_service(&self) -> Arc<dyn ExecutionService> {
-        Arc::clone(&self.execution)
+        self.execution.clone()
+    }
+
+    /// 由组合根在停止监听后、取消写入 Worker 前调用
+    pub async fn shutdown_executions(&self) {
+        self.execution.shutdown_executions().await;
     }
 
     #[must_use]
@@ -522,8 +527,11 @@ pub fn prepare_control_plane(
     providers: ProviderRegistry,
     extensions: Option<Arc<dyn routing::extensions::ExtensionPreparationPort>>,
 ) -> CoreControlPlaneStartup {
-    let mut compiler = RuntimeSnapshotCompiler::new(ports.snapshots, Arc::new(providers.clone()))
-        .with_privacy_compiler(Arc::new(providers));
+    let privacy_compiler = providers.privacy_compiler.clone();
+    let mut compiler = RuntimeSnapshotCompiler::new(ports.snapshots, Arc::new(providers));
+    if let Some(privacy) = privacy_compiler {
+        compiler = compiler.with_privacy_compiler(privacy);
+    }
     if let Some(extensions) = extensions {
         compiler = compiler.with_extensions(extensions);
     }

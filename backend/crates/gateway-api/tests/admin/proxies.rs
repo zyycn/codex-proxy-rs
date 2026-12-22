@@ -397,7 +397,7 @@ impl ProxyStore for MemoryProxies {
     async fn delete(
         &self,
         id: &str,
-        _: Revision,
+        revision: Revision,
         _: &MutationContext,
     ) -> AdminStoreResult<Revision> {
         let mut stored = self.0.lock().unwrap();
@@ -405,6 +405,13 @@ impl ProxyStore for MemoryProxies {
             .iter()
             .position(|record| record.id == id)
             .ok_or_else(missing)?;
+        if stored[index].revision != revision {
+            return Err(AdminStoreError::new(
+                AdminStoreErrorKind::Conflict,
+                "proxy",
+                "stale revision",
+            ));
+        }
         stored.remove(index);
         Ok(Revision::new(3).unwrap())
     }
@@ -623,14 +630,18 @@ async fn proxy_routes_save_reload_test_rename_and_delete_without_exposing_creden
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let (status, _) = request(
+    let (status, deleted) = request(
         &fixture,
         "/api/admin/proxies/delete",
-        Some(json!({"id": "proxy_test", "revision": 2})),
+        Some(json!([{"id": "proxy_test", "revision": 2}])),
         true,
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        deleted["data"],
+        json!([{"status":"succeeded","data":{"configRevision":3}}])
+    );
     let (_, listed) = request(&fixture, "/api/admin/proxies", None, true).await;
     assert_eq!(listed["data"]["page"]["total"], 0);
 }
@@ -1068,7 +1079,7 @@ async fn proxy_arrays_preserve_input_order_and_individual_failures() {
 }
 
 #[tokio::test]
-async fn proxy_arrays_reject_invalid_shape_size_and_duplicate_test_ids_before_execution() {
+async fn proxy_arrays_reject_invalid_shape_and_size_before_execution() {
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
     for (path, item) in [
@@ -1078,6 +1089,10 @@ async fn proxy_arrays_reject_invalid_shape_size_and_duplicate_test_ids_before_ex
         ),
         (
             "/api/admin/proxies/test",
+            json!({"id":"proxy_test", "revision":1}),
+        ),
+        (
+            "/api/admin/proxies/delete",
             json!({"id":"proxy_test", "revision":1}),
         ),
     ] {
@@ -1092,21 +1107,64 @@ async fn proxy_arrays_reject_invalid_shape_size_and_duplicate_test_ids_before_ex
             );
         }
     }
-    assert_eq!(
-        request(
-            &fixture,
-            "/api/admin/proxies/test",
-            Some(json!([
-                {"id":"proxy_test", "revision":1}, {"id":"proxy_test", "revision":1}
-            ])),
-            true
-        )
-        .await
-        .0,
-        StatusCode::BAD_REQUEST
-    );
     let (_, listed) = request(&fixture, "/api/admin/proxies", None, true).await;
     assert_eq!(listed["data"]["page"]["total"], 0);
+}
+
+#[tokio::test]
+async fn proxy_delete_rejects_duplicates_and_keeps_conflicts_in_input_order() {
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    let (_, created) = request(
+        &fixture,
+        "/api/admin/proxies/create",
+        Some(json!([
+            {"name":"Keep", "proxyUrl":"http://keep.example:8080"},
+            {"name":"Remove", "proxyUrl":"http://remove.example:8080"}
+        ])),
+        true,
+    )
+    .await;
+    let keep = &created["data"][0]["data"]["record"]["id"];
+    let remove = &created["data"][1]["data"]["record"]["id"];
+    let delete = "/api/admin/proxies/delete";
+    for path in ["/api/admin/proxies/test", delete] {
+        for duplicate in [json!({"id":remove,"revision":2}), json!({"id":remove})] {
+            let (status, _) = request(
+                &fixture,
+                path,
+                Some(json!([{"id":remove,"revision":1}, duplicate])),
+                true,
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+        }
+    }
+
+    let (status, deleted) = request(
+        &fixture,
+        delete,
+        Some(json!([
+            {"id":keep,"revision":2},
+            {"id":"invalid","revision":0},
+            {"id":"","revision":1},
+            [keep, 1],
+            {"id":remove,"revision":1}
+        ])),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let items = deleted["data"].as_array().unwrap();
+    assert_eq!(items.len(), 5);
+    assert_eq!(items[0]["httpStatus"], 409);
+    for item in &items[1..4] {
+        assert_eq!(item["httpStatus"], 400);
+    }
+    assert_eq!(items[4]["status"], "succeeded");
+    let (_, listed) = request(&fixture, "/api/admin/proxies", None, true).await;
+    assert_eq!(listed["data"]["page"]["total"], 1);
+    assert_eq!(&listed["data"]["items"][0]["id"], keep);
 }
 
 #[tokio::test]

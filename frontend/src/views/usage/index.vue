@@ -10,13 +10,11 @@ import IconHintPopover from '@/components/IconHintPopover.vue'
 import ProviderFilter from '@/components/ProviderFilter.vue'
 import UsageRecordsTable from '@/components/usage-records-table/index.vue'
 import UsageRecordStatusFilter from '@/components/UsageRecordStatusFilter.vue'
-import UsageErrorDetailModal from './components/UsageErrorDetailModal.vue'
+import UsageDetailModal from './components/UsageDetailModal.vue'
 import UsageFilters from './components/UsageFilters.vue'
 import UsageInsightsGrid from './components/UsageInsightsGrid.vue'
-import UsageRecordDetailModal from './components/UsageRecordDetailModal.vue'
 import UsageSummaryCards from './components/UsageSummaryCards.vue'
 import { useUsageRecordColumns } from './composables/useUsageRecordColumns'
-import { useUsageRecordDetail } from './composables/useUsageRecordDetail'
 import { useUsageRecordsTable } from './composables/useUsageRecordsTable'
 import { useUsageTimeRange } from './composables/useUsageTimeRange'
 import { isErrorUsageRecord } from './utils/detail'
@@ -41,14 +39,22 @@ const sourceOptions = computed(() => [
       label: t(`usage.error.origin.${value}`),
     })),
 ])
+const { width: pageWidth } = useElementSize(useTemplateRef<HTMLElement>('usagePage'))
 const { width } = useElementSize(useTemplateRef<HTMLElement>('tableArea'))
 const columns = useUsageRecordColumns(recordView, width)
 watch(recordView, () => {
   errorOrigin.value = 'all'
 }, { flush: 'sync' })
 
-const { timeRange, timeRangeParams, disabledDate, refreshTimeRangeEnd, latestTimeRangeParams }
-  = useUsageTimeRange()
+const {
+  timeRange,
+  timeRangeParams,
+  disabledDate,
+  handleCalendarChange,
+  handlePickerVisibility,
+  refreshTimeRangeEnd,
+  latestTimeRangeParams,
+} = useUsageTimeRange()
 
 const {
   filterField,
@@ -77,10 +83,7 @@ const {
   errorOrigin,
 })
 
-const { showDetailModal, selectedUsageRecord, detailIsError, detailLoading, detailError, handleViewDetail, reloadDetail, cancelDetail } = useUsageRecordDetail()
-const detailComponent = computed(() => detailIsError.value
-  ? UsageErrorDetailModal
-  : UsageRecordDetailModal)
+const detailModal = useTemplateRef('detailModal')
 
 watch(timeRange, () => {
   refreshTimeRangeEnd()
@@ -89,10 +92,10 @@ watch(timeRange, () => {
 </script>
 
 <template>
-  <div class="@container w-full">
+  <div ref="usagePage" class="@container/page w-full">
     <ZPageHeader class="justify-end" :title="t('navigation.usage')" :description="t('usage.page.description')">
       <template #actions>
-        <div class="flex w-[100cqw] max-w-[100cqw] flex-wrap items-center justify-end gap-2 @min-[21rem]:flex-nowrap @md:w-auto">
+        <div class="flex w-[100cqw] items-center justify-end gap-2 @md/page:w-auto">
           <ZDatePicker
             v-model="timeRange"
             type="daterange"
@@ -101,11 +104,14 @@ watch(timeRange, () => {
             :disabled-date="disabledDate"
             single-panel
             :aria-label="t('usage.page.dateRangeLabel')"
-            class="min-w-0 flex-1 basis-full @min-[21rem]:basis-auto @md:w-60 @md:flex-none @max-md:[&>div]:gap-1.5 @max-md:[&>div]:px-2"
+            class="min-w-0 flex-1 @md/page:w-60 @md/page:flex-none @max-xs/page:[&>div]:gap-1 @max-xs/page:[&>div]:px-2"
+            @calendar-change="handleCalendarChange"
+            @visible-change="handlePickerVisibility"
           />
           <ProviderFilter
             v-model="providerQuery"
             :disabled="refreshingList"
+            :compact="pageWidth < 400"
             class="shrink-0"
           />
         </div>
@@ -124,7 +130,7 @@ watch(timeRange, () => {
     />
 
     <ZCard
-      class="mt-5 flex flex-col"
+      class="mt-4 flex flex-col"
     >
       <template #header>
         <div>
@@ -177,13 +183,14 @@ watch(timeRange, () => {
               :empty-text="t('usage.page.noRequestsMatchTheseFilters')"
             >
               <template #actions="{ row }">
-                <div class="flex items-center justify-start">
+                <div class="table-actions">
                   <IconHintPopover :label="isErrorUsageRecord(row) ? t('usage.page.viewErrorDetails') : t('usage.page.viewUsageRecordDetails')">
                     <template #reference="{ label }">
                       <ZIconButton
+                        text
                         size="small"
                         :aria-label="label"
-                        @click="handleViewDetail(row)"
+                        @click="detailModal?.open(row)"
                       >
                         <Eye class="size-3.5" />
                       </ZIconButton>
@@ -195,7 +202,7 @@ watch(timeRange, () => {
             <ZPagination
               v-bind="usagePagination"
               :disabled="loading"
-              @current-change="handlePageChange"
+              @update:current-page="handlePageChange"
               @size-change="handlePageSizeChange"
             />
           </div>
@@ -203,6 +210,6 @@ watch(timeRange, () => {
       </template>
     </ZCard>
 
-    <component :is="detailComponent" v-model="showDetailModal" :record="selectedUsageRecord" :loading="detailLoading" :error="detailError" @retry="reloadDetail" @close="cancelDetail" />
+    <UsageDetailModal ref="detailModal" />
   </div>
 </template>

@@ -56,6 +56,7 @@ fn account_id(id: &str) -> ProviderAccountId {
 fn candidate(id: &str) -> AccountCandidate {
     AccountCandidate {
         inherited_concurrency: None,
+        planned_weekly_reset: None,
         account: ProviderAccount::new(
             account_id(id),
             ProviderKind::new("openai").unwrap(),
@@ -78,7 +79,7 @@ fn candidate(id: &str) -> AccountCandidate {
             recent_requests: 0,
             last_started_at: None,
             quota_reset_at: None,
-            daily_used_percent: None,
+            shift_usage: None,
             quota_reset_windows: None,
             quota_remaining_rank: None,
             cooldown: None,

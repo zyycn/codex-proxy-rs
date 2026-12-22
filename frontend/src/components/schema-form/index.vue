@@ -131,7 +131,7 @@ defineExpose({ focusField })
     <ZForm v-if="showJson">
       <ZFormItem :label="t('common.form.inputPlaceholder')" :error="error">
         <template #extra>
-          <ZIconButton v-if="fields !== null" :aria-label="t('common.form.useForm')" class="size-4!" variant="link" :disabled="disabled || !canUseForm" @click="jsonMode = false">
+          <ZIconButton v-if="fields !== null" :aria-label="t('common.form.useForm')" class="size-4!" link :disabled="disabled || !canUseForm" @click="jsonMode = false">
             <List class="size-3.5" />
           </ZIconButton>
         </template>
@@ -147,19 +147,19 @@ defineExpose({ focusField })
         :error="fieldErrors?.[field.key]"
       >
         <template v-if="field.description" #label-extra>
-          <ZPopover trigger="hover-click" placement="top-start">
+          <ZPopover :trigger="['hover', 'click']" placement="top-start">
             <template #reference>
-              <ZIconButton variant="link" :aria-label="t('common.form.fieldHelp', { label: field.label })" class="size-3.5!">
+              <ZIconButton link :aria-label="t('common.form.fieldHelp', { label: field.label })" class="size-3.5!">
                 <Info class="size-3.5" />
               </ZIconButton>
             </template>
-            <p class="m-0 max-w-72 p-3 text-z-xs leading-relaxed text-z-text-secondary">
+            <p class="max-w-72 p-3 text-z-xs leading-relaxed text-z-text-secondary">
               {{ field.description }}
             </p>
           </ZPopover>
         </template>
         <template v-if="index === 0" #extra>
-          <ZIconButton :aria-label="t('common.form.editJson')" class="size-4!" variant="link" :disabled="disabled" @click="jsonMode = true">
+          <ZIconButton :aria-label="t('common.form.editJson')" class="size-4!" link :disabled="disabled" @click="jsonMode = true">
             <Braces class="size-3.5" />
           </ZIconButton>
         </template>

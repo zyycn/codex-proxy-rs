@@ -669,7 +669,7 @@ async fn successful_refresh_rotates_plaintext_tokens_once() {
         Some("new-refresh")
     );
     assert!(
-        !credential_object(&credential).contains_key("refresh_token_expires_at"),
+        credential_object(&credential)["refresh_token_expires_at"].is_null(),
         "rotated RT has no authoritative expiry in the refresh response"
     );
     assert!(
@@ -869,7 +869,7 @@ async fn omitted_rotated_refresh_token_preserves_existing_rt() {
             .and_then(|value| value.as_str()),
         Some("refresh-preserve")
     );
-    assert!(credential_object(&credential).contains_key("refresh_token_expires_at"));
+    assert!(credential_object(&credential)["refresh_token_expires_at"].is_string());
 }
 
 #[tokio::test]

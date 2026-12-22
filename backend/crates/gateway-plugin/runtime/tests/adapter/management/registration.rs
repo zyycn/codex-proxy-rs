@@ -1,4 +1,4 @@
-//! 验证插件管理注册拒绝未声明资源、非法路由与缺失授权
+//! 验证插件管理注册中的资源声明、路由与页面描述
 
 use gateway_admin::ports::plugins::PluginPreparation;
 use serde_json::json;
@@ -6,7 +6,7 @@ use serde_json::json;
 use super::{Environment, install, registration};
 
 #[tokio::test]
-async fn candidate_rejects_undeclared_resources_invalid_routes_and_missing_public_grants() {
+async fn candidate_rejects_undeclared_resources_invalid_routes_and_invalid_pages() {
     let Some(environment) = Environment::create().await else {
         eprintln!("SKIP: plugin integration environment absent");
         return;

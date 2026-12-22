@@ -29,6 +29,7 @@ use tokio_tungstenite::{
 };
 
 use super::{AtomicFailureExecution, AtomicFailureTrace};
+use crate::data_plane::middleware::{RequestMiddleware, ResponseFrameAction};
 use crate::data_plane::{api_router, authenticated_client};
 
 type TestSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -599,8 +600,67 @@ async fn metadata_prefers_readable_upstream_aliases_before_the_model_id() {
 }
 
 #[tokio::test]
+async fn dropping_the_first_websocket_batch_only_releases_nonterminal_delivery() {
+    for (raw, status, expected_discards, reads) in [
+        (json!({"type": "response.future_metadata"}), 429, 1, 2),
+        (
+            json!({
+                "type": "response.completed",
+                "response": {"id": "resp_ws_atomic", "status": "completed", "output": []},
+            }),
+            500,
+            0,
+            1,
+        ),
+    ] {
+        let event = ProviderEvent::wire(
+            ProtocolWireEvent::json(
+                "openai",
+                Some(raw["type"].as_str().unwrap().to_owned()),
+                raw,
+            )
+            .unwrap(),
+        );
+        let middleware = Arc::new(
+            RequestMiddleware {
+                expected_operation: Some(gateway_core::operation::OperationKind::Generate),
+                ..Default::default()
+            }
+            .with_response_actions(vec![ResponseFrameAction::Drop]),
+        );
+        let trace = Arc::new(AtomicFailureTrace {
+            first_batch: Mutex::new(Some(CoordinatedEvent::single(
+                event,
+                CommitRequirement::CommitBeforeDelivery,
+            ))),
+            discards: Some(AtomicUsize::new(0)),
+            middleware: Some(middleware.frozen()),
+            ..Default::default()
+        });
+        let (mut socket, _server) = connect(Arc::clone(&trace), Vec::new()).await;
+        send_request(&mut socket).await;
+
+        // 非终态被过滤后仍需读取同一次执行的限流错误，终态被移除则拒绝交付
+        let error = next_event(&mut socket).await;
+        assert_eq!(error["type"], "error");
+        assert_eq!(error["status"], status);
+        assert_no_duplicate_failure(&mut socket).await;
+        assert_eq!(trace.starts.load(Ordering::Acquire), 1);
+        assert_eq!(trace.next_calls.load(Ordering::Acquire), reads);
+        assert_eq!(
+            trace.discards.as_ref().unwrap().load(Ordering::Acquire),
+            expected_discards
+        );
+        assert_eq!(trace.session_drops.load(Ordering::Acquire), 1);
+        assert!(!trace.committed.load(Ordering::Acquire));
+        assert!(trace.finalized.load(Ordering::Acquire));
+        socket.close(None).await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn header_only_request_middleware_updates_websocket_turn_context() {
-    let middleware = Arc::new(crate::data_plane::middleware::RequestMiddleware {
+    let middleware = Arc::new(RequestMiddleware {
         expected_operation: Some(gateway_core::operation::OperationKind::Generate),
         request_update: Some(|request| {
             let (protocol, mut headers, body) = request.clone().into_parts();
@@ -635,7 +695,7 @@ async fn header_only_request_middleware_updates_websocket_turn_context() {
 
 #[tokio::test]
 async fn request_middleware_cannot_reuse_decoded_facts_after_replacing_a_websocket_frame() {
-    let middleware = Arc::new(crate::data_plane::middleware::RequestMiddleware {
+    let middleware = Arc::new(RequestMiddleware {
         expected_operation: Some(gateway_core::operation::OperationKind::Generate),
         request_update: Some(|request| {
             let (protocol, headers, _) = request.clone().into_parts();

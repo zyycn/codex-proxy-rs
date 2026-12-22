@@ -8,7 +8,7 @@ defineProps<{ label: string, menuClass: string, disabled?: boolean, loading?: bo
 <template>
   <ZDropdown :menu-class="menuClass">
     <template #reference="{ trigger }">
-      <ZIconButton v-bind="trigger" size="small" :aria-label="label" :disabled="disabled" :loading="loading" :class="trigger['aria-expanded'] ? 'bg-z-bg-text-active text-z-text' : undefined">
+      <ZIconButton v-bind="trigger" text size="small" :aria-label="label" :disabled="disabled" :loading="loading" :class="trigger['aria-expanded'] ? 'bg-z-bg-text-active text-z-text' : undefined">
         <MoreHorizontal class="size-4" />
       </ZIconButton>
     </template>

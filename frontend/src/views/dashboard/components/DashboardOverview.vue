@@ -41,7 +41,7 @@ const emptyHealthTimeline = computed<DashboardHealthTimeline>(() => ({
 </script>
 
 <template>
-  <div class="w-full">
+  <div class="@container/page w-full">
     <ZPageHeader :title="t('dashboard.title')">
       <template #description>
         <span>{{ t('dashboard.today') }}</span>
@@ -49,6 +49,7 @@ const emptyHealthTimeline = computed<DashboardHealthTimeline>(() => ({
       </template>
       <template #actions>
         <ZIconButton
+          text
           class="text-z-primary-text"
           size="default"
           :aria-label="t('dashboard.refresh.action')"
@@ -68,7 +69,7 @@ const emptyHealthTimeline = computed<DashboardHealthTimeline>(() => ({
       <DashboardMetrics :cards="summary?.cards" :points="summary?.trend.points" />
 
       <section
-        class="mt-6 grid grid-cols-1 gap-6 2xl:grid-cols-[minmax(0,948fr)_minmax(0,608fr)] 2xl:gap-7"
+        class="mt-4 grid grid-cols-1 gap-4 wide-page:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]"
       >
         <RequestTrendCard
           v-model:kind="trendKind"
@@ -82,14 +83,15 @@ const emptyHealthTimeline = computed<DashboardHealthTimeline>(() => ({
       <AccountOverviewCard
         :accounts="summary?.accountUsage ?? []"
         :pool="summary?.poolSummary"
+        :unavailable="summary?.cards.credentials.unavailableValue"
         :capacity="summary?.capacityInfo"
         :rotation-strategy="summary?.rotationStrategy"
-        class="mt-6"
+        class="mt-4"
       />
 
-      <RequestHealthTimelineCard :timeline="summary?.healthTimeline ?? emptyHealthTimeline" class="mt-6" />
+      <RequestHealthTimelineCard :timeline="summary?.healthTimeline ?? emptyHealthTimeline" class="mt-4" />
 
-      <UsageRecordCard :rows="summary?.usageRecords ?? []" class="mt-6" />
+      <UsageRecordCard :rows="summary?.usageRecords ?? []" class="mt-4" />
     </template>
   </div>
 </template>

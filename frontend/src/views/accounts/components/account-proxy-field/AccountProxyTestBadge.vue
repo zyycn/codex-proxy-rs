@@ -10,17 +10,14 @@ const { t } = useI18n({ useScope: 'global' })
 </script>
 
 <template>
-  <ZPopover v-if="result?.success" class="shrink-0" :trigger="inOption ? 'hover' : 'hover-click'" placement="top-end">
+  <ZPopover v-if="result?.success" class="shrink-0" :trigger="inOption ? 'hover' : ['hover', 'click']" placement="top-end">
     <template #reference="{ open, id }">
       <!-- 下拉项本身是按钮，内部仅展示状态，避免嵌套按钮干扰选中操作 -->
       <span v-if="inOption" class="inline-flex items-center gap-1 text-z-xs whitespace-nowrap text-z-success-text tabular-nums" :aria-describedby="open ? id : undefined">
         <Wifi class="size-3.5" aria-hidden="true" />
         {{ result.latencyMs }} ms
       </span>
-      <ZButton v-else type="success" variant="link" size="small" class="gap-1! px-0! no-underline! tabular-nums" :aria-label="t('accounts.proxy.connected', { latencyMs: result.latencyMs })" :aria-expanded="open" :aria-controls="open ? id : undefined">
-        <template #icon>
-          <Wifi class="size-3.5" aria-hidden="true" />
-        </template>
+      <ZButton v-else type="success" link size="small" :icon="Wifi" class="tabular-nums" :aria-label="t('accounts.proxy.connected', { latencyMs: result.latencyMs })" :aria-expanded="open" :aria-controls="open ? id : undefined">
         {{ result.latencyMs }} ms
       </ZButton>
     </template>

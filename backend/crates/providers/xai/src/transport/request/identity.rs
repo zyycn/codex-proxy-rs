@@ -57,7 +57,7 @@ pub(super) fn explicit_session_seed(
 ) -> Option<String> {
     let body_seed = request
         .prompt_cache_key()
-        .or_else(|| body.get("prompt_cache_key").and_then(Value::as_str))
+        .or_else(|| gateway_protocol::request::prompt_cache_key(body))
         .map(str::trim)
         .filter(|value| !value.is_empty() && value.len() <= MAX_SESSION_SEED_BYTES)
         .map(str::to_owned);

@@ -36,7 +36,9 @@
       "saved": "代理已保存",
       "proxyEnabled": "代理已启用",
       "disabled": "代理已禁用，关联账号已使用部署默认出口",
-      "deleted": "代理已删除"
+      "deleted": "代理已删除",
+      "deleteSummary": "已删除 {removed} / {total} 个代理",
+      "refreshFailed": "列表刷新失败，请刷新后核对"
     },
     "batchCreate": {
       "proxyList": "代理列表",
@@ -142,8 +144,7 @@
       "description": "管理账号使用的代理，测试连接并查看出口 IP",
       "searchLabel": "搜索代理",
       "searchPlaceholder": "搜索代理名称",
-      "batchTestAction": "批量测试代理",
-      "batchTest": "批量测试 ({count})",
+      "batchTest": "测试",
       "noMatches": "没有找到匹配的代理，请尝试其他名称",
       "empty": "暂无代理",
       "selectCurrentPageProxy": "选择当前页代理",
@@ -155,7 +156,8 @@
       "disable": "确定禁用“{name}”吗？",
       "disableDescription": "关联账号的新请求将使用部署默认出口，代理配置和绑定会保留，重新启用后恢复使用",
       "delete": "确定删除“{name}”吗？",
-      "deleteDescription": "将自动解除关联账号，关联账号的新请求将使用部署默认出口"
+      "deleteSelected": "确定删除选中的 {count} 个代理吗？",
+      "deleteDescription": "将解绑 {count} 个账号，新请求将使用部署默认出口"
     },
     "assignment": {
       "title": "分配账号",
@@ -167,7 +169,7 @@
       "alreadyAssigned": "已使用此代理",
       "selectionLimit": "一次最多分配 {count} 个账号",
       "enableFirst": "启用此代理后可分配账号",
-      "assignAction": "分配 ({count})",
+      "assignAction": "分配",
       "assigned": "已将 {count} 个账号分配至“{name}”"
     },
     "targets": {

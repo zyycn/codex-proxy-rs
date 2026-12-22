@@ -1,6 +1,5 @@
 //! Codex AT/RT 刷新状态机；Redis lease + ProviderAccountStore CAS，无 SQL
 
-use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -23,6 +22,7 @@ use gateway_core::routing::ProviderKind;
 use secrecy::{ExposeSecret, SecretString};
 use thiserror::Error;
 
+use super::codec::{CodexRuntimeAuthentication, CodexRuntimeCredential};
 use super::recovery_log::{CodexOAuthRecoveryOperation, record_oauth_recovery};
 use super::repository::{CodexCredentialRepository, CredentialRepositoryError};
 use super::token_client::{RefreshFailure, RefreshUpstreamFailure, TokenPair, TokenRefresher};
@@ -228,25 +228,9 @@ impl CodexCredentialRefreshService {
         &self,
         cancellation: &CancellationToken,
     ) -> Result<Vec<CodexCredentialRefreshOutcome>, CodexCredentialRefreshError> {
-        self.refresh_batch(&BTreeSet::new(), cancellation).await
-    }
-
-    pub async fn refresh_due_excluding(
-        &self,
-        excluded: &BTreeSet<ProviderAccountId>,
-    ) -> Result<Vec<CodexCredentialRefreshOutcome>, CodexCredentialRefreshError> {
-        self.refresh_batch(excluded, &CancellationToken::new())
-            .await
-    }
-
-    async fn refresh_batch(
-        &self,
-        excluded: &BTreeSet<ProviderAccountId>,
-        cancellation: &CancellationToken,
-    ) -> Result<Vec<CodexCredentialRefreshOutcome>, CodexCredentialRefreshError> {
         let load_candidates = async {
             let policy = self.runtime_policy.load_refresh_policy().await?;
-            let (due, outcomes) = self.list_due_refresh(excluded, policy).await?;
+            let (due, outcomes) = self.list_due_refresh(policy).await?;
             Ok::<_, CodexCredentialRefreshError>((policy, due, outcomes))
         };
         let Some(batch) = cancellation.run_until_cancelled(load_candidates).await else {
@@ -461,7 +445,6 @@ impl CodexCredentialRefreshService {
 
     async fn list_due_refresh(
         &self,
-        excluded: &BTreeSet<ProviderAccountId>,
         policy: ProviderRefreshPolicy,
     ) -> Result<
         (Vec<DueCodexCredential>, Vec<CodexCredentialRefreshOutcome>),
@@ -482,7 +465,6 @@ impl CodexCredentialRefreshService {
             now.checked_sub(REFRESH_RECOVERY_WINDOW)
                 .unwrap_or(SystemTime::UNIX_EPOCH),
             now,
-            excluded.iter().cloned().collect(),
             limit,
         );
         let candidates = self.repository.list_refresh_candidates(query).await?;
@@ -503,18 +485,13 @@ impl CodexCredentialRefreshService {
             }
             let account_id = loaded.account.id().to_string();
             match self.repository.decode_runtime_credential(&loaded) {
-                Ok(runtime)
-                    if runtime
-                        .authentication
-                        .oauth()
-                        .is_some_and(|secret| secret.refresh_token.is_some()) =>
-                {
-                    let Some(secret) = runtime.authentication.oauth() else {
-                        unreachable!("OAuth runtime authentication was checked above")
-                    };
+                Ok(CodexRuntimeCredential {
+                    authentication: CodexRuntimeAuthentication::OAuth(secret),
+                    ..
+                }) if secret.refresh_token.is_some() => {
                     due.push(DueCodexCredential {
                         account: loaded.account,
-                        secret: secret.clone(),
+                        secret,
                     });
                 }
                 Ok(_) | Err(_) => {

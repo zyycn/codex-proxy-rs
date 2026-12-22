@@ -70,10 +70,9 @@ pub(crate) fn configured_settings() -> BackupSettings {
 
 /// 从 seed 构造 queued 记录
 pub(crate) fn queued_record(seed: &BackupRecordSeed) -> BackupRecord {
-    let now = Utc::now();
     BackupRecord {
         id: seed.id.clone(),
-        trigger_kind: seed.trigger_kind,
+        trigger_kind: seed.trigger_kind(),
         status: BackupStatus::Queued,
         scheduled_at: seed.scheduled_at,
         object_key: seed.object_key.clone(),
@@ -85,8 +84,8 @@ pub(crate) fn queued_record(seed: &BackupRecordSeed) -> BackupRecord {
         started_at: None,
         completed_at: None,
         expires_at: seed.expires_at,
-        created_at: now,
-        updated_at: now,
+        created_at: seed.created_at,
+        updated_at: seed.created_at,
     }
 }
 
@@ -229,6 +228,13 @@ impl BackupRepository for FakeBackupRepository {
         seed: BackupRecordSeed,
         context: &MutationContext,
     ) -> AdminStoreResult<BackupRecord> {
+        if self.settings.lock().expect("settings").storage_revision != seed.storage_revision {
+            return Err(AdminStoreError::new(
+                AdminStoreErrorKind::StaleRevision,
+                "backup",
+                "storage revision changed",
+            ));
+        }
         let mut records = self.records.lock().expect("records");
         if records.iter().any(|record| record.status.is_active()) {
             return Err(AdminStoreError::new(
@@ -256,9 +262,12 @@ impl BackupRepository for FakeBackupRepository {
         expected_cron: &str,
         expected_timezone: &str,
         expected_next_run_at: Option<DateTime<Utc>>,
+        expected_retention_days: u32,
     ) -> AdminStoreResult<bool> {
         let mut settings = self.settings.lock().expect("settings");
         if !settings.schedule_enabled
+            || settings.storage_revision != seed.storage_revision
+            || settings.retention_days != expected_retention_days
             || settings.cron_expression.as_deref() != Some(expected_cron)
             || settings.schedule_timezone.as_deref() != Some(expected_timezone)
             || settings.next_run_at != expected_next_run_at
@@ -349,8 +358,11 @@ impl BackupRepository for FakeBackupRepository {
             .collect())
     }
 
-    async fn list_expired_records(&self, _limit: u32) -> AdminStoreResult<Vec<BackupRecord>> {
-        let now = Utc::now();
+    async fn list_expired_records(
+        &self,
+        now: DateTime<Utc>,
+        limit: u32,
+    ) -> AdminStoreResult<Vec<BackupRecord>> {
         Ok(self
             .records
             .lock()
@@ -365,6 +377,7 @@ impl BackupRepository for FakeBackupRepository {
                         BackupStatus::Completed | BackupStatus::Failed
                     )
             })
+            .take(limit as usize)
             .cloned()
             .collect())
     }

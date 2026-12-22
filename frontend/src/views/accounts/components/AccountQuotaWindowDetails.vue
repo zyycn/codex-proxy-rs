@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { AccountQuotaWindow } from '@/api'
-import { ZEmpty } from '@codex-proxy/ui'
+import { ZEmpty, ZProgress } from '@codex-proxy/ui'
 import { useIntervalFn, useNow } from '@vueuse/core'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -46,8 +46,7 @@ const detailItems = computed(() => {
       label: quotaWindowLabel(window, false),
       usedPercent: window.usedPercent,
       percentTextClass: view.quota.percentTextClass,
-      barClass: view.quota.barClass,
-      barStyle: view.quota.barStyle,
+      progress: view.quota.progress,
     }
   })
 })
@@ -109,23 +108,15 @@ function quotaWindowCode(windowSeconds: number | null, role: AccountQuotaWindow[
           :bars="item.requestBars"
           :label="item.timelineTitle"
         />
-        <template v-else>
-          <div
-            class="mt-2 h-1 w-full overflow-hidden rounded-full bg-z-border-secondary"
-            role="progressbar"
-            :aria-label="item.label"
-            aria-valuemin="0"
-            aria-valuemax="100"
-            :aria-valuenow="item.stale ? undefined : item.usedPercent ?? undefined"
-            :aria-valuetext="item.ariaValueText"
-          >
-            <div
-              class="h-full rounded-full transition-[width,background-color] duration-200 motion-reduce:transition-none"
-              :class="item.barClass"
-              :style="item.barStyle"
-            />
-          </div>
-        </template>
+        <ZProgress
+          v-else
+          v-bind="item.progress"
+          class="mt-2"
+          :stroke-width="4"
+          :aria-label="item.label"
+          :aria-valuenow="item.stale ? undefined : item.usedPercent ?? undefined"
+          :aria-valuetext="item.ariaValueText"
+        />
 
         <dl class="mt-2.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-[10px] leading-4">
           <template v-if="item.local">

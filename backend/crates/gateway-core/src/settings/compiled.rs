@@ -89,6 +89,7 @@ impl CompiledSettings {
             settings.max_waiting_per_account,
             settings.key_queue_timeout_seconds,
             settings.account_queue_timeout_seconds,
+            settings.max_same_account_retries,
             settings.max_account_rotations,
             settings.session_affinity_ttl_hours,
         )
@@ -109,6 +110,7 @@ impl CompiledSettings {
         )
         .with_openai_guardian_reserved_concurrency(settings.openai_guardian_reserved_concurrency)
         .with_account_affinity(settings.account_affinity)
+        .with_migrate_session_on_account_loss(settings.migrate_session_on_account_loss)
         .with_max_account_rotations(settings.max_account_rotations)
         .with_session_affinity_ttl(Duration::from_secs(
             u64::from(settings.session_affinity_ttl_hours) * 3600,

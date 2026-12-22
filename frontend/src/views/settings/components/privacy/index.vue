@@ -73,7 +73,7 @@ function remove(rule: PrivacyRule) {
 </script>
 
 <template>
-  <ZCard id="privacy-policy" :title="t('settings.privacy.privacyPolicy')" :description="t('settings.privacy.description')">
+  <ZCard id="privacy-policy" :header="t('settings.privacy.privacyPolicy')" :description="t('settings.privacy.description')">
     <template #actions>
       <ZSwitch v-model="model.enabled" :aria-label="t('settings.privacy.enableRequestRules')" :active-text="t('common.values.on')" :inactive-text="t('common.values.off')" inline-prompt :width="56" :disabled="disabled" />
     </template>
@@ -88,8 +88,8 @@ function remove(rule: PrivacyRule) {
             </ZButton>
             <ZPopover v-model="presetOpen" placement="bottom-start">
               <template #reference>
-                <ZButton size="small" variant="text" :disabled="disabled || stepCount >= 32">
-                  {{ t('settings.privacy.addFromPreset') }}<ChevronDown class="ml-1 size-3" />
+                <ZButton size="small" text :icon="ChevronDown" icon-position="right" :disabled="disabled || stepCount >= 32">
+                  {{ t('settings.privacy.addFromPreset') }}
                 </ZButton>
               </template>
               <div class="w-48 p-1.5">
@@ -99,7 +99,7 @@ function remove(rule: PrivacyRule) {
               </div>
             </ZPopover>
           </div>
-          <ZButton size="small" variant="text" :disabled="disabled" @click="testOpen = true">
+          <ZButton size="small" text :disabled="disabled" @click="testOpen = true">
             <template #icon>
               <Play class="size-3.5" />
             </template>{{ t('settings.privacy.preview.testRules') }}
@@ -111,16 +111,17 @@ function remove(rule: PrivacyRule) {
           <div class="flex items-center gap-2">
             <span class="text-z-xs text-z-text-secondary">{{ t('settings.privacy.executionFailed') }}</span>
             <ZSelect v-model="model.onError" size="small" class="w-34" :options="failureOptions" :aria-label="t('settings.privacy.ruleExecutionFailed')" :disabled="disabled" />
-            <ZPopover trigger="hover-click" placement="top-end">
+            <ZPopover :trigger="['hover', 'click']" placement="top-end">
               <template #reference="{ open: helpOpen }">
-                <ZIconButton variant="link" size="small" :aria-label="t('settings.privacy.ruleExecutionInstructions')" :aria-expanded="helpOpen">
+                <ZIconButton link size="small" :aria-label="t('settings.privacy.ruleExecutionInstructions')" :aria-expanded="helpOpen">
                   <CircleHelp class="size-3.5" />
                 </ZIconButton>
               </template>
               <div class="max-w-72 space-y-2 p-3 text-z-sm text-z-text-secondary">
-                <p class="m-0">
+                <p>
                   {{ t('settings.privacy.skipHelp') }}
-                </p><p class="m-0">
+                </p>
+                <p>
                   {{ t('settings.privacy.overrideHelp') }}
                 </p>
               </div>

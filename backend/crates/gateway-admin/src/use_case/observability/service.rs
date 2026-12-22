@@ -14,7 +14,7 @@ use crate::model::observability::{
 };
 use crate::model::provider_credentials::ProviderQuotaRequest;
 use crate::ports::provider::ProviderAdminRegistry;
-use crate::ports::store::{AccountStore, ObservabilityStore, SettingsStore};
+use crate::ports::store::{AccountStore, AdminStoreResult, ObservabilityStore, SettingsStore};
 use crate::use_case::map_store_error;
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
@@ -110,6 +110,14 @@ impl DefaultObservabilityService {
         }
     }
 
+    pub(super) async fn load_usage_detail(&self, id: &str) -> AdminStoreResult<UsageDetail> {
+        let mut detail = self.store.usage_record_detail(id).await?;
+        if let Some(replay) = &mut detail.replay {
+            replay.compare_sent_attempts(&self.providers);
+        }
+        Ok(detail)
+    }
+
     async fn load_dashboard_summary(
         &self,
         range: TimeRange,
@@ -123,7 +131,7 @@ impl DefaultObservabilityService {
             self.settings.load_runtime_settings(),
         )
         .map_err(|error| map_store_error(error, "dashboard"))?;
-        let runtime_slots = observation.runtime_slots.as_ref();
+        let runtime_slots = &observation.runtime_slots;
         self.enrich_list_records(&mut observation.recent_requests)
             .await;
         self.enrich_dashboard_quotas(&mut observation.account_usage)
@@ -165,13 +173,11 @@ impl DefaultObservabilityService {
             .providers
             .dashboard_wire_profiles(&settings.request_profiles);
         let max_concurrent_per_account = u64::from(settings.values.max_concurrent_per_account);
-        let (mut inherited_accounts, mut overridden_slots) = runtime_slots
-            .map_or((observation.provider_accounts.normal, 0), |slots| {
-                (slots.inherited_accounts, slots.overridden_slots)
-            });
-        if let (Some(peer), Some(slots)) = (&self.upstream_info, runtime_slots) {
+        let mut inherited_accounts = runtime_slots.inherited_accounts;
+        let mut overridden_slots = runtime_slots.overridden_slots;
+        if let Some(peer) = &self.upstream_info {
             let now = std::time::SystemTime::now();
-            for version in &slots.inherited_versions {
+            for version in &runtime_slots.inherited_versions {
                 if let Some(limit) = peer.observed_concurrency_limit(version, now) {
                     inherited_accounts -= 1;
                     overridden_slots = overridden_slots.saturating_add(u64::from(limit.get()));
@@ -183,7 +189,7 @@ impl DefaultObservabilityService {
                 .saturating_mul(max_concurrent_per_account)
                 .saturating_add(overridden_slots)
         });
-        let used_slots = runtime_slots.and_then(|slots| slots.used_slots);
+        let used_slots = runtime_slots.used_slots;
         Ok(DashboardResult {
             capacity: DashboardCapacity {
                 max_concurrent_per_account,
@@ -263,8 +269,7 @@ impl ObservabilityService for DefaultObservabilityService {
             return Err(AdminError::invalid("用量记录 ID 不能为空"));
         }
         let mut detail = self
-            .store
-            .usage_record_detail(request_id)
+            .load_usage_detail(request_id)
             .await
             .map_err(|error| map_store_error(error, "usage record"))?;
         self.enrich_detail_billing(std::slice::from_mut(&mut detail.request));

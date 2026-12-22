@@ -12,11 +12,14 @@ name = "main"
 path = "tests/main.rs"
 
 [dependencies]
+bytes = "1.11.1"
 sha2 = "0.11.0"
 url = "2.5.8"
 http = "1.5.0"
 httpdate = "1.0.3"
 memchr = "2.8.3"
+# 与 Codex 0.179.0 的 MCP SDK 固定到同一提交，仅复用协议和版本协商，HTTP 出口由 Provider 持有
+rmcp = { git = "https://github.com/modelcontextprotocol/rust-sdk", rev = "3a03a8418e431cea9329c0956e4f680c99e6047b", version = "=3.14.0", default-features = false, features = ["client"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.150", features = ["arbitrary_precision", "preserve_order", "raw_value"] }
 thiserror = "2.0.18"

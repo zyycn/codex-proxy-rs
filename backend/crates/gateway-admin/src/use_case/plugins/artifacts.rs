@@ -21,6 +21,7 @@ use crate::{
                 ConfigurePluginInstance, PluginCapabilityBinding, PluginFailurePolicy,
                 PluginInstance,
             },
+            valid_artifact_sha256,
         },
     },
     ports::plugins::{
@@ -92,7 +93,7 @@ impl PluginsService {
         digest: &str,
         theme: PluginIconTheme,
     ) -> Result<PluginArtifactIconResource, AdminError> {
-        if !valid_digest(digest) {
+        if !valid_artifact_sha256(digest) {
             return Err(AdminError::invalid("插件制品摘要不合法"));
         }
         let artifact = self
@@ -143,7 +144,7 @@ impl PluginsService {
         digest: &str,
         context: &MutationContext,
     ) -> Result<PluginInstallResult, AdminError> {
-        if !valid_digest(digest) {
+        if !valid_artifact_sha256(digest) {
             return Err(AdminError::invalid("插件制品摘要不合法"));
         }
         let mutation = self
@@ -171,23 +172,6 @@ impl PluginsService {
     ) -> Result<PluginInstallResult, AdminError> {
         let metadata = mutation.artifact.metadata.clone();
         let creation_id = default_instance_id(&metadata.plugin_id);
-        let configuration = configuration_defaults(&metadata);
-        let bindings = default_bindings(&metadata);
-        let probe = default_instance(
-            &metadata,
-            &creation_id,
-            configuration.clone(),
-            bindings.clone(),
-            false,
-            mutation.config_revision,
-        );
-        let configuration_required = !self
-            .preparation
-            .configuration_ready(probe, &metadata)
-            .await?;
-
-        let status = self.package_status(&metadata.sha256).await?;
-        let compatible = status.warning.is_none() && status.load_error.is_none();
         // 其它管理员写入或同插件的并发安装可能推进全局 revision；稳定 creation ID
         // 配合每轮重新读取，既不会复制默认实例，也不会覆盖先完成的另一个版本
         for _ in 0..3 {
@@ -208,17 +192,25 @@ impl PluginsService {
                 });
             }
 
+            // 只有首次创建实例才需要推导默认配置，已有实例不会切换到本次接受的版本
+            let probe = default_instance(&metadata, &creation_id, snapshot.config_revision);
+            let configuration_required = !self
+                .preparation
+                .configuration_ready(probe.clone(), &metadata)
+                .await?;
+            let status = self.package_status(&metadata.sha256).await?;
+            let compatible = status.warning.is_none() && status.load_error.is_none();
             let input = ConfigurePluginInstance {
                 compatibility_confirmation: None,
                 replace_instances: Vec::new(),
                 creation_id: Some(creation_id.clone()),
                 expected_revision: None,
-                name: metadata.display_name.clone(),
+                name: probe.name,
                 artifact_sha256: metadata.sha256.clone(),
                 enabled: !configuration_required && compatible,
-                configuration: configuration.clone(),
+                configuration: probe.configuration,
                 secrets: Default::default(),
-                bindings: bindings.clone(),
+                bindings: probe.bindings,
             };
             match self.configure_instance(None, input, context).await {
                 Ok(configured) => {
@@ -302,13 +294,6 @@ impl PluginsService {
     }
 }
 
-fn valid_digest(digest: &str) -> bool {
-    digest.len() == 64
-        && digest
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
 fn default_instance_id(plugin_id: &str) -> String {
     let mut hash = Sha256::new();
     hash.update(b"codex-proxy-rs/plugin-default-instance/v1\0");
@@ -322,11 +307,17 @@ fn default_instance_id(plugin_id: &str) -> String {
     uuid::Uuid::from_bytes(bytes).to_string()
 }
 
-pub(super) fn configuration_defaults(metadata: &PluginArtifactMetadata) -> serde_json::Value {
-    let mut configuration = schema_default(&metadata.configuration_schema)
-        .filter(serde_json::Value::is_object)
-        .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
-    merge_property_defaults(&mut configuration, &metadata.configuration_schema);
+pub(super) fn configuration_defaults(
+    metadata: &PluginArtifactMetadata,
+    existing: &serde_json::Value,
+) -> serde_json::Value {
+    let schema = &metadata.configuration_schema;
+    let mut configuration = schema
+        .get("default")
+        .filter(|value| value.is_object())
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+    merge_property_defaults(&mut configuration, schema, existing);
     if let Some(configuration) = configuration.as_object_mut() {
         for secret in &metadata.secret_fields {
             configuration.remove(secret);
@@ -335,27 +326,11 @@ pub(super) fn configuration_defaults(metadata: &PluginArtifactMetadata) -> serde
     configuration
 }
 
-fn schema_default(schema: &serde_json::Value) -> Option<serde_json::Value> {
-    let mut value = if let Some(value) = schema.get("default") {
-        value.clone()
-    } else {
-        let properties = schema.get("properties")?.as_object()?;
-        let mut object = serde_json::Map::new();
-        for (name, property) in properties {
-            if let Some(value) = schema_default(property) {
-                object.insert(name.clone(), value);
-            }
-        }
-        if object.is_empty() {
-            return None;
-        }
-        serde_json::Value::Object(object)
-    };
-    merge_property_defaults(&mut value, schema);
-    Some(value)
-}
-
-fn merge_property_defaults(value: &mut serde_json::Value, schema: &serde_json::Value) {
+fn merge_property_defaults(
+    value: &mut serde_json::Value,
+    schema: &serde_json::Value,
+    existing: &serde_json::Value,
+) {
     let (Some(value), Some(properties)) = (
         value.as_object_mut(),
         schema
@@ -364,11 +339,27 @@ fn merge_property_defaults(value: &mut serde_json::Value, schema: &serde_json::V
     ) else {
         return;
     };
+    let required = schema
+        .get("required")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .collect::<BTreeSet<_>>();
     for (name, property) in properties {
+        let previous = &existing[name.as_str()];
         if let Some(current) = value.get_mut(name) {
-            merge_property_defaults(current, property);
-        } else if let Some(default) = schema_default(property) {
+            merge_property_defaults(current, property, previous);
+        } else if let Some(mut default) = property.get("default").cloned() {
+            merge_property_defaults(&mut default, property, previous);
             value.insert(name.clone(), default);
+        } else if previous.is_object() || required.contains(name.as_str()) {
+            // 子字段的默认值不能凭空启用可选对象。已有对象和必填对象仍需补齐嵌套值
+            let mut nested = serde_json::json!({});
+            merge_property_defaults(&mut nested, property, previous);
+            if nested.as_object().is_some_and(|object| !object.is_empty()) {
+                value.insert(name.clone(), nested);
+            }
         }
     }
 }
@@ -420,20 +411,22 @@ pub(super) fn default_bindings(metadata: &PluginArtifactMetadata) -> Vec<PluginC
 fn default_instance(
     metadata: &PluginArtifactMetadata,
     id: &str,
-    configuration: serde_json::Value,
-    bindings: Vec<PluginCapabilityBinding>,
-    enabled: bool,
     revision: Revision,
 ) -> PluginInstance {
+    let display_name = metadata.display_name.trim();
     PluginInstance {
         id: id.to_owned(),
-        name: metadata.display_name.clone(),
+        name: if display_name.len() <= 128 {
+            display_name.to_owned()
+        } else {
+            metadata.plugin_id.clone()
+        },
         artifact_sha256: metadata.sha256.clone(),
-        enabled,
+        enabled: false,
         trusted_process: true,
-        configuration,
+        configuration: configuration_defaults(metadata, &serde_json::Value::Null),
         secrets: Default::default(),
-        bindings,
+        bindings: default_bindings(metadata),
         revision,
     }
 }

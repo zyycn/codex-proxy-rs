@@ -1,8 +1,8 @@
 //! 账号调度参数与共享重置窗口评分；固定十分位保证快照可精确比较，浮点数只用于 wire 与评分
 
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
-use super::AccountRuntimeSignals;
+use super::{AccountQuotaResetWindow, AccountRuntimeSignals};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -63,6 +63,8 @@ pub enum SchedulingConfigError {
     InvalidWeight(&'static str),
     #[error("at least one smart scheduling weight must be positive")]
     EmptyWeights,
+    #[error("toleranceMinutes must be between 0 and 1440")]
+    InvalidTolerance,
 }
 
 impl SmartSchedulingConfig {
@@ -104,7 +106,7 @@ impl SmartSchedulingConfig {
         if !self.reset_enabled() {
             return 0.0;
         }
-        self.reset_windows.score(signals, now)
+        self.reset_windows.score(signals, now, None)
     }
 
     pub(crate) fn score_tolerance(self) -> f64 {
@@ -204,12 +206,23 @@ impl ResetWindowWeights {
         self.weights != [0; 3]
     }
 
-    pub(crate) fn score(self, signals: &AccountRuntimeSignals, now: SystemTime) -> f64 {
+    pub(crate) fn score(
+        self,
+        signals: &AccountRuntimeSignals,
+        now: SystemTime,
+        planned: Option<AccountQuotaResetWindow>,
+    ) -> f64 {
         if !self.enabled() {
             return 0.0;
         }
         let mut scores = [0.0_f64; 3];
-        for window in signals.quota_reset_windows.as_deref().unwrap_or_default() {
+        for window in signals
+            .quota_reset_windows
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .chain(planned.as_ref())
+        {
             let Ok(remaining) = window.reset_at.duration_since(now) else {
                 continue;
             };
@@ -252,5 +265,63 @@ impl From<ResetWindowWeights> for ResetWindowValues {
             weekly,
             monthly,
         }
+    }
+}
+
+/// 额度调度可对重置时刻相近的账号分流，智能调度仍只使用窗口系数
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaResetConfig {
+    #[serde(flatten)]
+    pub(crate) windows: ResetWindowWeights,
+    tolerance_minutes: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct QuotaResetValues {
+    five_hour: f64,
+    weekly: f64,
+    monthly: f64,
+    tolerance_minutes: u16,
+}
+
+impl QuotaResetConfig {
+    pub fn new(weights: [f64; 3], tolerance_minutes: u16) -> Result<Self, SchedulingConfigError> {
+        if tolerance_minutes > 1440 {
+            return Err(SchedulingConfigError::InvalidTolerance);
+        }
+        Ok(Self {
+            windows: ResetWindowWeights::new(weights)?,
+            tolerance_minutes,
+        })
+    }
+
+    #[must_use]
+    pub fn includes_weekly(self) -> bool {
+        !self.windows.enabled() || self.includes(QuotaResetPeriod::Weekly)
+    }
+
+    pub(crate) fn includes(self, period: QuotaResetPeriod) -> bool {
+        self.windows.weights[period as usize] > 0
+    }
+
+    pub(crate) fn tolerance(self) -> Option<Duration> {
+        // 多窗口综合分没有唯一的重置时刻
+        (self.tolerance_minutes > 0 && self.windows.weights.iter().filter(|w| **w > 0).count() <= 1)
+            .then(|| Duration::from_secs(u64::from(self.tolerance_minutes) * 60))
+    }
+}
+
+impl<'de> Deserialize<'de> for QuotaResetConfig {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let values =
+            serde_json::from_value::<QuotaResetValues>(value).map_err(serde::de::Error::custom)?;
+        Self::new(
+            [values.five_hour, values.weekly, values.monthly],
+            values.tolerance_minutes,
+        )
+        .map_err(serde::de::Error::custom)
     }
 }

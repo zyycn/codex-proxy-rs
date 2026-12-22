@@ -5,7 +5,7 @@ import { onScopeDispose, ref, shallowRef } from 'vue'
 import { t } from '@/i18n'
 import { proxyBatchFailure, proxyRequestFailure } from '../utils/batch'
 
-export type ProxyTestExecutor = (proxies: OutboundProxyRecord[], options: RequestOptions, detectLocation: boolean) => Promise<ProxyBatchResult<OutboundProxyRecord>[]>
+export type ProxyTestExecutor = (proxies: OutboundProxyRecord[], options: RequestOptions) => Promise<ProxyBatchResult<OutboundProxyRecord>[]>
 
 export function useProxyBatchTest(test: ProxyTestExecutor) {
   const items = ref<ProxyBatchItem[]>([])
@@ -49,7 +49,7 @@ export function useProxyBatchTest(test: ProxyTestExecutor) {
         for (const item of currentItems)
           item.status = 'running'
         try {
-          const results = await test(group, { silent: true, retry: false }, true)
+          const results = await test(group, { silent: true, retry: false })
           for (const [index, item] of currentItems.entries()) {
             const result = results[index]
             if (result?.status === 'succeeded' && result.data.lastTest) {

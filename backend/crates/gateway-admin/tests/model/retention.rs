@@ -1,6 +1,15 @@
 //! 验证历史保留窗口的有效范围与各类数据的独立配置
 
-use gateway_admin::model::retention::{RetentionPolicy, RetentionTarget};
+use chrono::{TimeDelta, Utc};
+use gateway_admin::model::retention::{RetentionPolicy, RetentionTarget, retention_cutoff};
+
+#[test]
+fn cutoff_preserves_utc_time_and_ignores_disabled_or_unbounded_windows() {
+    let now = Utc::now();
+    assert_eq!(retention_cutoff(now, 1), Some(now - TimeDelta::hours(24)));
+    assert_eq!(retention_cutoff(now, 0), None);
+    assert_eq!(retention_cutoff(now, u32::MAX), None);
+}
 
 #[test]
 fn retention_policy_rejects_zero_for_each_target() {

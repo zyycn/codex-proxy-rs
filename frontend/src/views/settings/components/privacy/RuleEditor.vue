@@ -173,7 +173,7 @@ async function apply() {
               </h3>
               <div class="flex items-center gap-2">
                 <span v-if="outcome" class="text-z-xs text-z-text-quaternary">{{ outcome.status === 'skipped' ? t('settings.privacy.rules.ruleSkipped') : t('settings.privacy.rules.matches', { matches: outcome.matches }) }}</span>
-                <ZButton size="small" variant="text" :loading="loading && previewAction === 'test'" :disabled="disabled || loading" :aria-label="t('settings.privacy.rules.testThisRule')" @click="test">
+                <ZButton size="small" text :loading="loading && previewAction === 'test'" :disabled="disabled || loading" :aria-label="t('settings.privacy.rules.testThisRule')" @click="test">
                   <template #icon>
                     <Play class="size-3.5" />
                   </template>{{ t('settings.privacy.rules.test') }}

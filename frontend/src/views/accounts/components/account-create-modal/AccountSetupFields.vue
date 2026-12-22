@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import type { AccountCreateForm } from '../../utils/accountCreate'
-
+import type { AccountCreateForm } from './accountCreate'
 import type { AccountGroupRef } from '@/api'
+import { LayoutGrid } from '@lucide/vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { accountCreateProvider } from '../../utils/accountCreate'
+import ProviderSelect from '@/components/ProviderSelect.vue'
+import { isBuiltinProvider } from '@/providers/catalog'
 import AccountSettingsFields from '../AccountSettingsFields.vue'
-import AccountProviderChooser from './AccountProviderChooser.vue'
+import { accountCreateProvider } from './accountCreate'
 
 defineProps<{
   groups: AccountGroupRef[]
@@ -17,6 +18,22 @@ defineProps<{
 const { t } = useI18n({ useScope: 'global' })
 
 const form = defineModel<AccountCreateForm>({ required: true })
+const source = computed({
+  get: () => form.value.source?.kind === 'provider'
+    ? form.value.source.id
+    : form.value.source?.kind ?? '',
+  set: (value: string) => {
+    if (value !== 'bundle' && !isBuiltinProvider(value))
+      return
+    form.value.source = value === 'bundle'
+      ? { kind: 'bundle' }
+      : {
+          kind: 'provider',
+          id: value,
+        }
+  },
+})
+
 const name = computed({
   get: () => form.value.source?.kind === 'provider'
     ? form.value.name
@@ -34,7 +51,15 @@ const name = computed({
       <legend class="mb-3 p-0 text-z font-medium text-z-text-secondary">
         {{ t('accounts.onboarding.accountPlatform') }}
       </legend>
-      <AccountProviderChooser v-model="form.source" :disabled="disabled" />
+      <ProviderSelect
+        v-model="source"
+        class="w-full"
+        :aria-label="t('accounts.onboarding.selectAccountPlatform')"
+        :leading-option="{ value: 'bundle', label: t('accounts.onboarding.batchImport'), icon: LayoutGrid }"
+        display="label"
+        :disabled="disabled"
+        size="large"
+      />
     </fieldset>
     <AccountSettingsFields
       v-model:name="name"

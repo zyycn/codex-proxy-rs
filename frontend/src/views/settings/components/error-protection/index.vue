@@ -8,6 +8,7 @@ import { Activity, CircleAlert, Gauge, Plus, Snowflake, Timer } from '@lucide/vu
 import { computed, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { generateRequestId } from '@/utils/operation'
+import { settingsLimits } from '../../constants'
 import { createProtectionCondition, protectionLimits } from './policy'
 import ProtectionRuleRow from './ProtectionRuleRow.vue'
 
@@ -83,7 +84,7 @@ function removeRule(id: string) {
 <template>
   <ZCard
     class="@container"
-    :title="t('settings.errorProtection.title')"
+    :header="t('settings.errorProtection.title')"
     :description="t('settings.errorProtection.description')"
   >
     <template #actions>
@@ -98,16 +99,16 @@ function removeRule(id: string) {
         @update:model-value="update({ enabled: $event })"
       />
     </template>
-    <div class="grid min-w-0 gap-4.5 @xl:grid-cols-2 @xl:items-end @3xl:grid-cols-4">
+    <div class="grid min-w-0 gap-4.5 @xl:grid-cols-2 @xl:items-end @5xl:grid-cols-4">
       <ZFormItem ref="rulesItem" prop="accountErrorProtection.rules" class="col-span-full">
         <section class="grid min-w-0 gap-3" :aria-label="t('settings.errorProtection.rules')">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex min-w-0 items-center gap-1">
               <span class="text-z-sm font-emphasis text-z-text-secondary">{{ t('settings.errorProtection.anyRule') }}</span>
-              <ZPopover trigger="hover-click" placement="top-start" :hover-delay="240">
+              <ZPopover :trigger="['hover', 'click']" placement="top-start" :show-after="240">
                 <template #reference="{ open }">
                   <ZIconButton
-                    variant="link"
+                    link
                     size="small"
                     :aria-label="t('settings.errorProtection.matchingHelpTitle')"
                     :aria-expanded="open"
@@ -117,13 +118,13 @@ function removeRule(id: string) {
                   </ZIconButton>
                 </template>
                 <div :id="helpId" class="grid max-w-80 gap-2 px-3 py-2 text-z-sm leading-relaxed text-z-text-secondary">
-                  <p class="m-0">
+                  <p>
                     {{ t('settings.errorProtection.matchingHelp') }}
                   </p>
-                  <p class="m-0">
+                  <p>
                     {{ t('settings.errorProtection.missingHelp') }}
                   </p>
-                  <p class="m-0">
+                  <p>
                     {{ t('settings.errorProtection.limitsHelp') }}
                   </p>
                 </div>
@@ -166,8 +167,7 @@ function removeRule(id: string) {
           :disabled="disabled || !policy.enabled"
           :aria-label="t('settings.errorProtection.failureCountThreshold')"
           type="number"
-          min="2"
-          max="1000"
+          v-bind="settingsLimits.accountErrorProtection.threshold"
           step="1"
         >
           <template #prefix>
@@ -189,8 +189,7 @@ function removeRule(id: string) {
           :disabled="disabled || !policy.enabled"
           :aria-label="t('settings.errorProtection.countValiditySeconds')"
           type="number"
-          min="60"
-          max="3600"
+          v-bind="settingsLimits.accountErrorProtection.windowSeconds"
           step="1"
         >
           <template #prefix>
@@ -212,8 +211,7 @@ function removeRule(id: string) {
           :disabled="disabled || !policy.enabled"
           :aria-label="t('settings.errorProtection.cooldownTimeInSeconds')"
           type="number"
-          min="300"
-          max="604800"
+          v-bind="settingsLimits.accountErrorProtection.durationSeconds"
           step="1"
         >
           <template #prefix>

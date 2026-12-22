@@ -183,7 +183,6 @@
       "invalidIdentity": "身份标识必须是 1–256 个 UTF-8 字节，且不能含首尾空白或控制字符",
       "duplicateIdentity": "同一身份标识只能配置一次",
       "keyRequired": "请为每个身份标识选择 API密钥",
-      "repeatedCursor": "服务返回了重复的分页位置",
       "failedToLoadClientKey": "加载 API密钥失败",
       "enableClientAuthentication": "启用客户端认证",
       "helpTitle": "客户端认证说明",
@@ -322,7 +321,6 @@
       "modelConcurrencyLimit": "模型请求已达并发上限",
       "duplicateModelRequest": "模型请求序号重复",
       "modelTimeout": "模型请求超过 10 分钟",
-      "unsupportedModelContentType": "模型接口返回了不受支持的内容类型",
       "modelRequestFailed": "模型请求失败",
       "invalidPullId": "模型响应拉取序号无效",
       "concurrentPull": "模型响应拉取发生重入",
@@ -425,8 +423,9 @@
       "unsupportedVersionHelp": "配置与数据保留，请安装可加载的插件版本",
       "restartHelp": "启用配置保留，可在插件详情中重新启动",
       "upgradeHelp": "请更新插件，或联系作者升级接口",
-      "unknown": "运行状态未知",
+      "unknown": "状态未知",
       "unknownDescription": "暂时无法读取运行状态，启用配置保持不变",
+      "incompatible": "版本不兼容",
       "incompatibleNotStarted": "未启动：版本不兼容"
     },
     "updates": {
@@ -512,6 +511,7 @@
       "maintenanceTasks": "维护任务",
       "httpRequest": "HTTP 请求",
       "allHttpRequests": "所有 HTTP 请求",
+      "httpPaths": "匹配路径 {paths}",
       "websocketMessages": "WebSocket 消息",
       "allWebsocketMessages": "所有 WebSocket 消息",
       "serviceCall": "服务调用",
@@ -524,7 +524,7 @@
       "retryDecision": "重试决策",
       "toBeConfigured": "待配置",
       "deactivated": "已停用",
-      "waitingForItToTakeEffect": "等待生效"
+      "waitingForItToTakeEffect": "待生效"
     },
     "validation": {
       "suppliedWithVersion": "随版本提供",

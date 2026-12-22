@@ -148,6 +148,93 @@ async fn generation_and_count_preserve_client_rules_and_instruction_metadata() {
 }
 
 #[tokio::test]
+async fn cli_agent_sessions_survive_multiple_steps_without_overwriting_client_values() {
+    let server = MockServer::start().await;
+    Mock::given(path("/v1internal:streamGenerateContent"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw("data: {}\n\n", "text/event-stream"))
+        .mount(&server)
+        .await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"response":{},"totalTokens":1})),
+        )
+        .with_priority(10)
+        .mount(&server)
+        .await;
+    let profile = profile::Selection {
+        client: profile::ClientKind::Cli,
+        ..Default::default()
+    }
+    .resolve("1.6.1", Some(1048171266));
+    let client = CloudCodeClient::new(&server.uri().parse().unwrap(), None, &profile).unwrap();
+    let cascade = "00000000-0000-4000-8000-000000000001";
+    let trajectory = "00000000-0000-4000-8000-000000000002";
+    let mut body = json!({"contents":[],"labels":{
+        "client":"gateway", "trajectory_source":"CORTEX_TRAJECTORY_SOURCE_CLI",
+        "cascade_id":cascade, "trajectory_id":trajectory
+    }});
+    let send = async |body: &serde_json::Value, mode| {
+        let bytes = serde_json::to_vec(body).unwrap();
+        if let Some(mode) = mode {
+            client
+                .generate("project", "model", "token", &bytes, mode, &[])
+                .await
+                .unwrap();
+        } else {
+            client.count_tokens("token", &bytes, &[]).await.unwrap();
+        }
+        let requests = server.received_requests().await.unwrap();
+        requests
+            .last()
+            .unwrap()
+            .body_json::<serde_json::Value>()
+            .unwrap()
+    };
+    use crate::transport::GenerateMode::{Json, Stream, WebSearch};
+    for (index, step) in [("0", "1"), ("2", "3"), ("4", "5")] {
+        body["labels"]["last_step_index"] = json!(index);
+        let before = chrono::Utc::now().timestamp_millis();
+        let envelope = send(&body, Some(Stream)).await;
+        let id = envelope["requestId"]
+            .as_str()
+            .unwrap()
+            .split('/')
+            .collect::<Vec<_>>();
+        let timestamp = id[2].parse::<i64>().unwrap();
+        assert!((before..=chrono::Utc::now().timestamp_millis()).contains(&timestamp));
+        assert_eq!(id, ["agent", cascade, id[2], trajectory, step]);
+        let request = &envelope["request"];
+        assert_eq!(request["sessionId"], "-2808184598273927518");
+        assert_eq!(request["labels"]["cascade_id"], cascade);
+        assert!(request["labels"].get("client").is_none());
+    }
+    for (field, other) in [("sessionId", "session_id"), ("session_id", "sessionId")] {
+        let mut supplied = body.clone();
+        supplied[field] = json!("original");
+        let envelope = send(&supplied, Some(Json)).await;
+        assert!(envelope["requestId"].is_string());
+        assert_eq!(envelope["request"][field], "original");
+        assert!(envelope["request"].get(other).is_none());
+    }
+    let no_ids = |envelope: serde_json::Value| {
+        assert!(envelope.get("requestId").is_none());
+        assert!(envelope["request"].get("sessionId").is_none());
+    };
+    no_ids(send(&body, None).await);
+    no_ids(send(&body, Some(WebSearch)).await);
+    for (field, invalid) in [
+        ("cascade_id", "bad/identifier"),
+        ("trajectory_id", ""),
+        ("last_step_index", "4294967295"),
+        ("trajectory_source", "other"),
+    ] {
+        let mut invalid_body = body.clone();
+        invalid_body["labels"][field] = json!(invalid);
+        no_ids(send(&invalid_body, Some(Json)).await);
+    }
+}
+
+#[tokio::test]
 async fn oauth_filters_local_fingerprint_state_without_changing_business_data_or_key_upstreams() {
     let server = MockServer::start().await;
     Mock::given(wiremock::matchers::any())

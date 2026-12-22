@@ -17,9 +17,11 @@ const OFFICIAL_FIXTURE: &[u8] = include_bytes!("fixtures/official_models_snapsho
 fn native_document_keeps_unknown_nested_fields_nulls_and_model_instructions() {
     let original = json!({
         "slug": "gpt-native", "display_name": "Native",
+        "input_modalities": ["text", "image", "audio"],
         "base_instructions": "original model instructions\nwith line breaks",
         "model_messages": {"future_instructions": {"template": "do not replace"}},
         "future_field": [null, {"new": true}], "explicit_null": null,
+        "available_access_programs": {"cyber":["standard", "future"], "daybreak_availability":"enrollment_required", "future":null},
         "service_tiers": [{"id":"priority", "name":"Fast", "description":"1.5x speed", "future":true}]
     });
     let body = serde_json::to_vec(&json!({"models":[original]})).expect("body");
@@ -411,6 +413,7 @@ fn profile() -> CodexWireProfileState {
         os_version: "6.8".to_owned(),
         arch: "x86_64".to_owned(),
         terminal: "xterm".to_owned(),
+        passthrough: false,
         exact_user_agent: None,
         installation_seed: None,
         residency: None,

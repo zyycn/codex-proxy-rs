@@ -2,6 +2,7 @@
 
 use bytes::Bytes;
 use gateway_core::event::{GatewayEvent, ProviderEvent};
+use gateway_protocol::chat_completions::{CHAT_PROTOCOL, is_assistant_role_chunk};
 use gateway_protocol::openai::sse::{parse_sse_events, sse_frame_is_done};
 use serde_json::Value;
 
@@ -37,6 +38,7 @@ pub(in crate::data_plane) fn validate_response(bytes: &[u8]) -> Result<(), ()> {
 #[derive(Default)]
 pub(in crate::data_plane) struct ChatEncoder {
     terminal: Vec<Bytes>,
+    replayable_role_sent: bool,
     pub(in crate::data_plane) completed: bool,
     pub(in crate::data_plane) failed: bool,
 }
@@ -46,8 +48,12 @@ impl ChatEncoder {
         let mut output = Vec::new();
         if let Some(wire) = event
             .wire_event()
-            .filter(|wire| wire.protocol() == gateway_protocol::chat_completions::CHAT_PROTOCOL)
+            .filter(|wire| wire.protocol() == CHAT_PROTOCOL)
+            // 重试会重建转换器，首个正文或工具帧前也可能自动补发角色帧
+            .filter(|wire| !self.replayable_role_sent || !is_assistant_role_chunk(wire.data()))
         {
+            self.replayable_role_sent =
+                event.is_replayable_prelude() && is_assistant_role_chunk(wire.data());
             self.failed |= wire.data().get("error").is_some_and(Value::is_object);
             let bytes = wire.raw_sse_frame().cloned().or_else(|| {
                 wire.has_json_data()

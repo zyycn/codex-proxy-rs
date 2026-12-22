@@ -4,7 +4,9 @@ use super::*;
 use gateway_core::routing::AccountGroupId;
 
 pub(crate) const ENTITY: &str = "provider account";
-pub(crate) const CREDENTIALS_MAX_BYTES: usize = 256 * 1024;
+// Store 不解释凭据字段，只限制紧凑 JSON 的物理大小
+// 单字符权限列表转为数组时体积最多翻倍，数据库另按账号类型限制实际载荷
+pub(crate) const CREDENTIALS_MAX_BYTES: usize = 512 * 1024;
 pub(crate) const QUOTA_MAX_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) const MAX_ADMIN_IMPORT_BATCH: usize = 200;
 pub(crate) const ADMIN_USAGE_CHUNK_SIZE: usize = 200;
@@ -378,9 +380,8 @@ pub(crate) const REFRESH_CANDIDATES_SELECT: &str = "select coalesce(proxy_enable
            and (next_refresh_at is null or next_refresh_at <= $4)
          )
        )
-       and not (id = any($5::text[]))
      order by access_token_expires_at, id
-     limit $6";
+     limit $5";
 
 pub(crate) fn account_record_from_row(
     row: sqlx::postgres::PgRow,

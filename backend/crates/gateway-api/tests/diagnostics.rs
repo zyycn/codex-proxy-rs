@@ -120,12 +120,17 @@ async fn authentication_unknown_routes_and_method_errors_are_observable() {
 #[derive(Clone)]
 struct Recorder {
     dump_enabled: bool,
+    ingress_enabled: bool,
     events: Arc<std::sync::Mutex<Vec<std::collections::BTreeMap<String, String>>>>,
 }
 
 impl tracing::Subscriber for Recorder {
     fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        metadata.target() != "request_dump" || self.dump_enabled
+        match metadata.target() {
+            "request_dump" => self.dump_enabled,
+            "request_dump::ingress" => self.dump_enabled && self.ingress_enabled,
+            _ => true,
+        }
     }
     fn register_callsite(
         &self,
@@ -163,14 +168,16 @@ impl tracing::Subscriber for Recorder {
 async fn original_rejected_request_is_dumped_only_when_explicitly_enabled() {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     use tracing::instrument::WithSubscriber as _;
-    for enabled in [false, true] {
+    for (dump_enabled, ingress_enabled) in [(false, true), (true, false), (true, true)] {
+        let enabled = dump_enabled && ingress_enabled;
         let recorder = Recorder {
-            dump_enabled: enabled,
+            dump_enabled,
+            ingress_enabled,
             events: Arc::default(),
         };
         let events = recorder.events.clone();
         async {
-            let (router, _) = fixture().await;
+            let (router, diagnostics) = fixture().await;
             let response = router
                 .clone()
                 .oneshot(
@@ -193,6 +200,7 @@ async fn original_rejected_request_is_dumped_only_when_explicitly_enabled() {
                 .unwrap();
             assert_eq!(response.status(), StatusCode::NOT_FOUND);
             to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            assert_eq!(diagnostics.0.lock().unwrap().len(), 2);
         }
         .with_subscriber(recorder)
         .await;
@@ -263,6 +271,7 @@ async fn responses_ingress_separates_body_receipt_from_decompression_and_decodin
 
     let recorder = Recorder {
         dump_enabled: false,
+        ingress_enabled: true,
         events: Arc::default(),
     };
     let events = recorder.events.clone();
@@ -307,15 +316,15 @@ async fn responses_ingress_separates_body_receipt_from_decompression_and_decodin
             .map(|event| event["stage"].as_str())
             .collect::<Vec<_>>(),
         [
-            "http.body.received",
             "http.auth.finished",
+            "http.body.received",
             "http.body.decompressed",
             "http.body.decoded",
         ]
     );
-    assert!(phases[0]["receive_ms"].parse::<u64>().unwrap() >= 30);
-    assert_eq!(phases[0]["encoded_bytes"], encoded_len.to_string());
-    assert_eq!(phases[0]["content_encoding"], "gzip");
+    assert!(phases[1]["receive_ms"].parse::<u64>().unwrap() >= 30);
+    assert_eq!(phases[1]["encoded_bytes"], encoded_len.to_string());
+    assert_eq!(phases[1]["content_encoding"], "gzip");
     assert_eq!(phases[2]["decoded_bytes"], decoded.len().to_string());
     assert_eq!(phases[2]["accepted"], "true");
     assert_eq!(phases[3]["accepted"], "false");

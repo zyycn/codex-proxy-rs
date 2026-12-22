@@ -2,6 +2,7 @@
 
 mod error;
 mod http;
+mod ingress;
 pub(in crate::data_plane) mod request;
 pub(in crate::data_plane) mod response;
 pub(in crate::data_plane) mod validation;

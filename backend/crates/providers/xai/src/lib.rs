@@ -72,18 +72,21 @@ pub use transport::{
     GrokModelCatalogRequest, GrokModelCatalogSession, GrokModelCatalogSessionError,
     GrokModelCatalogSnapshot, GrokModelCatalogTransport, GrokModelCatalogTransportError,
     GrokModelCatalogTransportErrorKind, GrokModelCatalogTransportFuture,
-    GrokModelCatalogTransportResponse, GrokProviderConfigError, GrokProviderTransport,
-    GrokRequestEncodeError, GrokReqwestTransportBuildError, GrokResponseDecoder,
-    GrokResponsesRequest, GrokSessionAffinityKey, GrokSessionBinding, GrokSessionDataError,
-    GrokSessionLeaseGuard, GrokSessionSelection, GrokSessionSelector, GrokSessionSelectorError,
-    GrokSessionSelectorFuture, MAX_GROK_BILLING_BYTES, MAX_GROK_MODEL_CATALOG_BYTES,
-    OfficialGrokEndpointPolicy, ReqwestGrokInferenceTransport, ReqwestGrokModelCatalogTransport,
-    ReqwestOAuthTransport, SelectedGrokSession, XAI_PROVIDER_NAME, build_grok_headers,
-    parse_grok_billing, parse_grok_model_catalog,
+    GrokModelCatalogTransportResponse, GrokProviderConfigError, GrokRequestEncodeError,
+    GrokReqwestTransportBuildError, GrokResponseDecoder, GrokResponsesRequest,
+    GrokSessionAffinityKey, GrokSessionBinding, GrokSessionDataError, GrokSessionLeaseGuard,
+    GrokSessionSelection, GrokSessionSelector, GrokSessionSelectorError, GrokSessionSelectorFuture,
+    MAX_GROK_BILLING_BYTES, MAX_GROK_MODEL_CATALOG_BYTES, OfficialGrokEndpointPolicy,
+    ReqwestGrokInferenceTransport, ReqwestGrokModelCatalogTransport, ReqwestOAuthTransport,
+    SelectedGrokSession, XAI_PROVIDER_NAME, build_grok_headers, parse_grok_billing,
+    parse_grok_model_catalog,
 };
 
 /// 构造 xAI 数据面、管理面准备器与 Provider-owned 后台任务
-pub async fn initialize(ports: ProviderStorePorts) -> Result<ProviderBundle, XaiInitializeError> {
+pub async fn initialize(
+    ports: ProviderStorePorts,
+    timezone: gateway_core::time::DeploymentTimeZone,
+) -> Result<ProviderBundle, XaiInitializeError> {
     let profile = XaiWireProfileState::new(XaiWireProfile::default());
     let oauth_config = GrokOAuthConfig::official().map_err(XaiInitializeError::Config)?;
     let cli_release = Arc::new(GrokCliReleaseService::new(
@@ -107,7 +110,7 @@ pub async fn initialize(ports: ProviderStorePorts) -> Result<ProviderBundle, Xai
         .initialize_request_profile(&provider_kind, initial_profile)
         .await
         .map_err(|_| XaiInitializeError::RuntimePolicy)?;
-    profile::selection::GrokClientProfileSelection::parse(&configured_profile)
+    profile::selection::RequestProfileSelection::parse(&configured_profile)
         .map_err(|_| XaiInitializeError::RuntimePolicy)?;
     let repository = GrokCredentialRepository::new(Arc::clone(&accounts));
     let endpoint_policy: Arc<dyn GrokEndpointPolicy> = Arc::new(OfficialGrokEndpointPolicy);
@@ -134,6 +137,7 @@ pub async fn initialize(ports: ProviderStorePorts) -> Result<ProviderBundle, Xai
         billing_transport,
         profile.clone(),
         Arc::clone(&runtime_policy),
+        timezone,
     ));
     let selector: Arc<dyn GrokSessionSelector> = Arc::new(GrokAccountSessionSelector::new(
         provider_kind.clone(),
@@ -232,8 +236,6 @@ pub enum XaiInitializeError {
     Transport,
     #[error("xAI model catalog could not initialize")]
     Catalog,
-    #[error("xAI credential refresh could not initialize")]
-    Refresh,
     #[error("xAI worker plan is invalid")]
     Worker,
 }

@@ -43,7 +43,7 @@ export function isTransientApiError(error: unknown): error is ApiError {
     && (error.kind === 'network' || error.kind === 'timeout' || [502, 503, 504].includes(error.status))
 }
 
-export function normalizeApiError(error: AxiosError<unknown>) {
+function normalizeApiError(error: AxiosError<unknown>) {
   const status = error.response?.status ?? 0
   const requestId = responseHeader(error.response?.headers, 'x-request-id')
 

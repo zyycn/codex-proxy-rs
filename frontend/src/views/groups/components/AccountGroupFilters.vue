@@ -4,6 +4,7 @@ import { ZButton, ZInput } from '@codex-proxy/ui'
 import { Plus, Search, Trash2 } from '@lucide/vue'
 
 import { useI18n } from 'vue-i18n'
+import SelectionBadge from '@/components/SelectionBadge.vue'
 
 defineProps<{
   batchDeleting: boolean
@@ -33,17 +34,14 @@ const search = defineModel<string>('search', { required: true })
       </template>
     </ZInput>
     <div class="flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2 sm:ml-auto">
-      <ZButton
-        v-if="selectedCount > 0"
-        type="danger" variant="plain"
-        :disabled="batchDeleting"
-        @click="emit('deleteSelected')"
-      >
-        <template #icon>
-          <Trash2 class="size-4" />
-        </template>
-        {{ t('groups.filters.deleteSelected', { count: selectedCount }) }}
-      </ZButton>
+      <SelectionBadge v-if="selectedCount > 0" v-slot="{ descriptionId }" class="me-2" :count="selectedCount">
+        <ZButton type="danger" plain :disabled="batchDeleting" :aria-describedby="descriptionId" @click="emit('deleteSelected')">
+          <template #icon>
+            <Trash2 class="size-4" />
+          </template>
+          {{ t('common.batch.delete') }}
+        </ZButton>
+      </SelectionBadge>
       <ZButton type="primary" @click="emit('create')">
         <template #icon>
           <Plus class="size-4" />

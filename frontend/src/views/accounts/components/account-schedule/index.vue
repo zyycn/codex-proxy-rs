@@ -4,9 +4,9 @@ import type { ShiftEdit } from './useScheduleDraft'
 import type { AccountSchedulePolicy } from '@/api'
 import { ZButton, ZConfirmDialog, ZDialog, ZEmpty, ZIconButton, ZInput, ZPagination, ZPopover, ZSegmented, ZSelect, ZSwitch } from '@codex-proxy/ui'
 import { CircleAlert, Plus, Search, Settings2 } from '@lucide/vue'
-import { useConfirmDialog, useEventListener, useIntervalFn, useTimestamp } from '@vueuse/core'
+import { useConfirmDialog, useIntervalFn, useTimestamp } from '@vueuse/core'
 import { computed, nextTick, onScopeDispose, ref, shallowRef, useTemplateRef, watch } from 'vue'
-import { onBeforeRouteLeave } from 'vue-router'
+import { useAdminDraftGuard } from '@/composables/useAdminDraftGuard'
 import { locale, t } from '@/i18n'
 import { notification } from '@/plugins/notification'
 import { coverage, DAY, duration, hm, intervalLabel, occurrences } from './intervals'
@@ -36,12 +36,8 @@ function beforeClose() {
   })
   return pendingClose
 }
-onBeforeRouteLeave(beforeClose)
+useAdminDraftGuard(dirty, beforeClose)
 onScopeDispose(discard.cancel)
-useEventListener(() => dirty.value ? window : undefined, 'beforeunload', (event: BeforeUnloadEvent) => {
-  event.preventDefault()
-  event.returnValue = ''
-})
 
 const memberIds = computed(() => new Set(rulesByAccount.value.keys()))
 const targetCount = computed(() => summary.value?.targetCount ?? 0)
@@ -298,17 +294,17 @@ function confirmAction() {
             <ZSegmented :model-value="view.label" :aria-label="t('accounts.schedule.range')" :options="presetOptions" size="small" @update:model-value="changePreset" />
           </div>
           <div class="ml-auto flex flex-wrap items-center justify-end gap-2" role="group" :aria-label="t('accounts.schedule.actions')">
-            <ZPopover v-model="detailsOpen" trigger="hover-click" placement="bottom-start" role="tooltip" :hover-delay="240">
+            <ZPopover v-model="detailsOpen" :trigger="['hover', 'click']" placement="bottom-start" role="tooltip" :show-after="240">
               <template #reference="{ id }">
                 <ZIconButton
-                  size="small" variant="link" :aria-label="t('accounts.schedule.help')" :aria-expanded="detailsOpen" :aria-describedby="detailsOpen ? id : undefined"
+                  size="small" link :aria-label="t('accounts.schedule.help')" :aria-expanded="detailsOpen" :aria-describedby="detailsOpen ? id : undefined"
                   @keydown.esc="(event: KeyboardEvent) => { if (detailsOpen) { event.preventDefault(); event.stopPropagation(); detailsOpen = false } }"
                 >
                   <CircleAlert :size="16" aria-hidden="true" />
                 </ZIconButton>
               </template>
               <div class="grid max-h-[min(32rem,65dvh)] w-104 max-w-[calc(100vw-2rem)] gap-3 overflow-y-auto overscroll-contain p-4 text-z-xs leading-relaxed">
-                <p class="m-0 text-z-text-secondary">
+                <p class="text-z-text-secondary">
                   {{ t('accounts.schedule.guide.intro') }}
                 </p>
                 <dl class="m-0 grid gap-2">
@@ -321,12 +317,12 @@ function confirmAction() {
                     </dd>
                   </div>
                 </dl>
-                <div v-if="total">
+                <div v-if="total" class="grid gap-2">
                   <b>{{ t('accounts.schedule.viewGaps') }}</b>
-                  <p class="m-0 text-z-text-secondary">
+                  <p class="text-z-text-secondary">
                     {{ gaps.length ? gaps.map(g => `${describeTime(g.start)} – ${describeTime(g.end)}`).join('、') : t('accounts.schedule.noGaps') }}
                   </p>
-                  <p v-if="gaps.length" class="m-0 text-z-text-secondary">
+                  <p v-if="gaps.length" class="text-z-text-secondary">
                     {{ t('accounts.schedule.gapHelp') }}
                   </p>
                 </div>
@@ -341,13 +337,13 @@ function confirmAction() {
               :inactive-text="t('accounts.schedule.disable')"
               @update:model-value="policy && (policy = { ...policy, enabled: $event })"
             />
-            <ZButton size="small" type="danger" variant="plain" :disabled="!targetCount || loading" @click="pending = { kind: 'all' }">
+            <ZButton size="small" type="danger" plain :disabled="!targetCount || loading" @click="pending = { kind: 'all' }">
               {{ t('accounts.schedule.clearAll') }}
             </ZButton>
-            <ZButton size="small" variant="plain" @click="policyOpen = true">
+            <ZButton size="small" plain @click="policyOpen = true">
               <Settings2 :size="15" />{{ t('accounts.schedule.policy') }}
             </ZButton>
-            <ZButton size="small" variant="plain" @click="addingSchedule = true">
+            <ZButton size="small" plain @click="addingSchedule = true">
               <Plus :size="15" />{{ t('accounts.schedule.addSchedule') }}
             </ZButton>
             <ZButton size="small" type="primary" :loading="saving" :disabled="!dirty" @click="saveSchedule">

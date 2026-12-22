@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use gateway_core::runtime::SnapshotControl;
+use gateway_core::settings::privacy::PrivacyError;
 use rand_core::{OsRng, RngCore as _};
 
 use crate::{
@@ -92,6 +93,14 @@ pub(crate) struct DefaultSettingsService {
 }
 
 impl DefaultSettingsService {
+    fn privacy_policy(
+        &self,
+    ) -> Result<&dyn crate::ports::provider::PrivacyPolicyAdmin, AdminError> {
+        self.providers
+            .privacy_policy()
+            .map_err(|error| super::map_provider_error(error, "provider registry"))
+    }
+
     fn registered_provider(
         &self,
         provider: &str,
@@ -120,6 +129,10 @@ impl DefaultSettingsService {
 }
 
 fn validate_settings(command: &ReplaceRuntimeSettings) -> Result<(), AdminError> {
+    crate::model::settings::validate_request_profiles(
+        command.request_profile_updates.values().map(Option::as_ref),
+    )
+    .map_err(AdminError::invalid)?;
     crate::model::settings::validate_model_mappings(
         command
             .model_mappings
@@ -148,21 +161,23 @@ fn validate_settings(command: &ReplaceRuntimeSettings) -> Result<(), AdminError>
     })
 }
 
+fn privacy_error(error: PrivacyError) -> AdminError {
+    AdminError::invalid(format!(
+        "第 {} 条规则：{}",
+        error.rule_index + 1,
+        error.reason
+    ))
+}
+
 #[async_trait]
 impl SettingsService for DefaultSettingsService {
     async fn preview_privacy_policy(
         &self,
         request: gateway_core::settings::privacy::PrivacyPreviewRequest,
     ) -> Result<gateway_core::settings::privacy::PrivacyPreviewResult, AdminError> {
-        self.registered_provider("openai")?
-            .preview_privacy_policy(request)
-            .map_err(|error| {
-                AdminError::invalid(format!(
-                    "第 {} 条规则：{}",
-                    error.rule_index + 1,
-                    error.reason
-                ))
-            })
+        self.privacy_policy()?
+            .preview(request)
+            .map_err(privacy_error)
     }
 
     async fn preview_pricing_sync(
@@ -402,15 +417,9 @@ impl SettingsService for DefaultSettingsService {
     ) -> Result<RuntimeSettings, AdminError> {
         validate_settings(&command)?;
         if command.values.codex_privacy_policy != Default::default() {
-            self.registered_provider("openai")?
-                .compile_privacy_policy(&command.values.codex_privacy_policy)
-                .map_err(|error| {
-                    AdminError::invalid(format!(
-                        "第 {} 条规则：{}",
-                        error.rule_index + 1,
-                        error.reason
-                    ))
-                })?;
+            self.privacy_policy()?
+                .compile(&command.values.codex_privacy_policy)
+                .map_err(privacy_error)?;
         }
         if !command.request_profile_updates.is_empty()
             || !command.values.provider_settings.is_empty()

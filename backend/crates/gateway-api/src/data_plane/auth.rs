@@ -130,8 +130,8 @@ fn client_authentication_request(
     } else {
         let header = match accepted {
             ClientKeyHeaders::Bearer => None,
-            ClientKeyHeaders::Anthropic => Some("x-api-key"),
-            ClientKeyHeaders::GenAi => Some("x-goog-api-key"),
+            ClientKeyHeaders::Anthropic => Some(gateway_protocol::anthropic::API_KEY_HEADER),
+            ClientKeyHeaders::GenAi => Some(gateway_protocol::genai::API_KEY_HEADER),
         };
         let key = header
             .and_then(|name| headers.get(name))

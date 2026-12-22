@@ -22,7 +22,7 @@ const modes = computed(() => [
 </script>
 
 <template>
-  <ZCard :title="t('settings.antigravityQueries.title')" :description="t('settings.antigravityQueries.description')">
+  <ZCard :header="t('settings.antigravityQueries.title')" :description="t('settings.antigravityQueries.description')">
     <ZFormItem
       :show-message="false"
       :label="t('settings.antigravityQueries.mode')"
@@ -31,7 +31,7 @@ const modes = computed(() => [
       <template #label-extra>
         <HelpPopover wide :label="t('common.form.fieldHelp', { label: t('settings.antigravityQueries.mode') })">
           <div class="grid gap-3">
-            <p class="m-0">
+            <p>
               {{ t('settings.antigravityQueries.help.initial') }}
             </p>
             <dl class="m-0 grid gap-2">

@@ -2,11 +2,15 @@
 
 mod identity;
 mod outbound;
+use gateway_core::engine::extensions::{ExecutionExtensionIndex, ExecutionExtensionPlans};
 use gateway_core::engine::probe::AccountProbeTarget;
+use gateway_core::engine::upstream_adapter::{UpstreamAdapterPlan, UpstreamAdapterSelection};
+use gateway_core::operation::Feature;
 use gateway_core::routing::{
     ContributedModel, ContributedModelAlias,
     extensions::{ExtensionSetId, ExtensionSetLease, ExtensionSetReference},
 };
+use gateway_protocol::request::Daybreak;
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -1079,6 +1083,8 @@ fn detached_early_failure_resumes_cancelled_store_write_and_settles_once_for_all
                 assert_eq!(admissions.releases.load(Ordering::SeqCst), 0);
                 assert!(admissions.active.load(Ordering::SeqCst));
 
+                let mut shutdown = std::pin::pin!(service.shutdown_executions());
+                assert!(futures::poll!(shutdown.as_mut()).is_pending());
                 let mut detached = started.session.detach_finalize();
                 assert!(futures::poll!(detached.as_mut()).is_pending());
                 assert_eq!(store.creates.load(Ordering::SeqCst), 1);
@@ -1087,6 +1093,7 @@ fn detached_early_failure_resumes_cancelled_store_write_and_settles_once_for_all
                     usize::from(!suspend_create)
                 );
                 // receiver 已从 Store 替身取走；只有延续原 future 才能继续接收此信号
+                assert!(futures::poll!(shutdown.as_mut()).is_pending());
                 complete_write
                     .send(())
                     .expect("detached cleanup retains the original store write");
@@ -1097,6 +1104,7 @@ fn detached_early_failure_resumes_cancelled_store_write_and_settles_once_for_all
                 assert_eq!(admissions.releases.load(Ordering::SeqCst), 0);
                 assert!(admissions.active.load(Ordering::SeqCst));
 
+                assert!(futures::poll!(shutdown.as_mut()).is_pending());
                 complete_settlement.send(()).expect("original settlement");
                 assert!(futures::poll!(detached.as_mut()).is_pending());
                 assert_eq!(budget.settlements.load(Ordering::SeqCst), 1);
@@ -1107,10 +1115,12 @@ fn detached_early_failure_resumes_cancelled_store_write_and_settles_once_for_all
                 }
                 assert_eq!(admissions.releases.load(Ordering::SeqCst), 1);
                 assert!(admissions.active.load(Ordering::SeqCst));
+                assert!(futures::poll!(shutdown.as_mut()).is_pending());
                 complete_release
                     .send(())
                     .expect("original admission release");
                 detached.await;
+                assert!(futures::poll!(shutdown.as_mut()).is_ready());
                 assert_early_failure_recorded(&store, &started.request_id, transport);
                 assert_zero_cleanup_completed(&admissions, &budget, &store, &started.request_id);
             }
@@ -1668,6 +1678,7 @@ fn completed_parent_rejects_new_nested_execution_and_cancels_an_active_child() {
         let _owner = policy_index
             .register(generation.id().clone(), Arc::new(NestedRoutingPolicy))
             .unwrap();
+        let admissions = Arc::new(Admissions::default());
         let service = DefaultExecutionService::new(
             RuntimeSnapshotHandle::new(request_policy_snapshot(
                 generation,
@@ -1678,7 +1689,7 @@ fn completed_parent_rejects_new_nested_execution_and_cancels_an_active_child() {
             )),
             Arc::new(TrackingExecutionStore::default()),
             provider_index.clone(),
-            Arc::new(Admissions::default()),
+            admissions.clone(),
             Arc::new(UnusedContinuation),
             Arc::new(RecordingClientApiKeyUsage::default()),
             Arc::new(crate::RecordingDiagnostics::default()),
@@ -1741,6 +1752,8 @@ fn completed_parent_rejects_new_nested_execution_and_cancels_an_active_child() {
         );
         child.session.detach_finalize().await;
         parent.session.detach_finalize().await;
+        assert_eq!(admissions.limits.lock().unwrap().len(), 1);
+        assert_eq!(admissions.releases.load(Ordering::SeqCst), 1);
     });
 }
 
@@ -1781,10 +1794,19 @@ impl NativeResponseTranslator for TestNativeResponseTranslator {
     }
 }
 
-struct NativeResponseBoundaryProvider;
+struct NativeResponseBoundaryProvider {
+    observed_transport: Option<&'static str>,
+}
 
 #[async_trait]
 impl Provider for NativeResponseBoundaryProvider {
+    fn recovered_session_transport(
+        &self,
+        transport: &UpstreamTransport,
+    ) -> Option<UpstreamTransport> {
+        (transport.as_str() == "http_sse").then(|| UpstreamTransport::new("previous").unwrap())
+    }
+
     fn name(&self) -> &'static str {
         "xai"
     }
@@ -1814,12 +1836,18 @@ impl Provider for NativeResponseBoundaryProvider {
                 ProviderEvent::canonical_with_wire(facts, wire)
             }
         };
+        let mut created = event(
+            "response.created",
+            json!({"type":"response.created","future":{"nested":true}}),
+            vec![GatewayEvent::Started(response.clone())],
+        );
+        if let Some(transport) = self.observed_transport {
+            created.attach_observation(gateway_core::event::ProviderResponseObservation::new(
+                UpstreamTransport::new(transport).unwrap(),
+            ));
+        }
         let events = futures::stream::iter([
-            Ok(event(
-                "response.created",
-                json!({"type":"response.created","future":{"nested":true}}),
-                vec![GatewayEvent::Started(response.clone())],
-            )),
+            Ok(created),
             Ok(event(
                 "response.internal",
                 json!({"type":"response.internal","drop":true}),
@@ -1853,11 +1881,28 @@ impl Provider for NativeResponseBoundaryProvider {
 
 #[test]
 fn native_response_processing_uses_the_real_translation_boundary() {
+    check_native_response_observations(None, 4, None);
+}
+
+#[test]
+fn actual_http_response_links_transport_recovery_without_websocket_events() {
+    check_native_response_observations(Some("http_sse"), 0, Some(("xai", "previous")));
+}
+
+fn check_native_response_observations(
+    observed_transport: Option<&'static str>,
+    expected_websocket_events: usize,
+    expected_recovery: Option<(&str, &str)>,
+) {
     block_on(async {
         let provider_index =
-            ProviderRegistry::new([Arc::new(NativeResponseBoundaryProvider) as Arc<dyn Provider>])
-                .unwrap();
+            ProviderRegistry::new([
+                Arc::new(NativeResponseBoundaryProvider { observed_transport })
+                    as Arc<dyn Provider>,
+            ])
+            .unwrap();
         let generation = super::extensions::reference("native-response");
+        let store = Arc::new(TrackingExecutionStore::default());
         let observer_index = RequestObserverExtensionIndex::default();
         let observer = Arc::new(RecordingRequestObserver::default());
         let _observer_owner = observer_index
@@ -1868,7 +1913,7 @@ fn native_response_processing_uses_the_real_translation_boundary() {
                 generation,
                 &[ProviderKind::new("xai").unwrap()],
             )),
-            Arc::new(TrackingExecutionStore::default()),
+            store.clone(),
             provider_index.clone(),
             Arc::new(Admissions::default()),
             Arc::new(UnusedContinuation),
@@ -1931,7 +1976,7 @@ fn native_response_processing_uses_the_real_translation_boundary() {
 
         {
             let websocket = observer.websocket_observations.lock().unwrap();
-            assert_eq!(websocket.len(), 4);
+            assert_eq!(websocket.len(), expected_websocket_events);
             assert!(websocket.iter().all(|observation| {
                 observation.wire().protocol() == "xai"
                     && observation.wire().data().get("native_translated").is_none()
@@ -1939,6 +1984,12 @@ fn native_response_processing_uses_the_real_translation_boundary() {
         }
         started.session.commit_downstream(Some(200)).await.unwrap();
         started.session.detach_finalize().await;
+        let finalizations = store.finalizations.lock().unwrap();
+        let recovery = finalizations[0].session_transport_recovery.as_ref();
+        assert_eq!(
+            recovery.map(|value| (value.provider.as_str(), value.failed_transport.as_str())),
+            expected_recovery,
+        );
     });
 }
 
@@ -2300,6 +2351,11 @@ fn model_routing_reject_stops_before_provider_execution() {
         let _owner = policy_index
             .register(generation.id().clone(), policy)
             .unwrap();
+        let admissions = Arc::new(Admissions::default());
+        let budget = Arc::new(Budget {
+            active: admissions.active.clone(),
+            ..Default::default()
+        });
         let service = DefaultExecutionService::new(
             RuntimeSnapshotHandle::new(request_policy_snapshot(
                 generation,
@@ -2307,17 +2363,23 @@ fn model_routing_reject_stops_before_provider_execution() {
             )),
             Arc::new(TrackingExecutionStore::default()),
             provider_index.clone(),
-            Arc::new(Admissions::default()),
+            admissions.clone(),
             Arc::new(UnusedContinuation),
             Arc::new(RecordingClientApiKeyUsage::default()),
             Arc::new(crate::RecordingDiagnostics::default()),
         )
-        .with_request_policies(policy_index);
+        .with_request_policies(policy_index)
+        .with_budget(budget.clone());
         assert!(matches!(
             service.start(request(&service, ClientTransport::HttpJson)).await,
             Err(error) if error.kind() == GatewayErrorKind::PolicyDenied
         ));
         assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(admissions.limits.lock().unwrap().len(), 1);
+        assert_eq!(admissions.releases.load(Ordering::SeqCst), 1);
+        let charges = budget.charges.lock().unwrap();
+        assert_eq!(charges.len(), 1);
+        assert_eq!(charges[0].amount_usd, Decimal::ZERO);
     });
 }
 
@@ -2467,13 +2529,14 @@ impl Provider for PolicySelectingProvider {
         .with_scheduling(None, AccountWeight::new(100).unwrap());
         let candidates = [AccountCandidate {
             inherited_concurrency: None,
+            planned_weekly_reset: None,
             account,
             signals: AccountRuntimeSignals {
                 in_flight: 0,
                 recent_requests: 0,
                 last_started_at: None,
                 quota_reset_at: None,
-                daily_used_percent: None,
+                shift_usage: None,
                 quota_reset_windows: None,
                 quota_remaining_rank: None,
                 cooldown: None,
@@ -3173,6 +3236,35 @@ fn assert_cleanup_completed(admissions: &Admissions, budget: &Budget, request_id
 }
 
 #[test]
+fn shutdown_cancels_charged_execution_and_rejects_new_admission() {
+    block_on(async {
+        let admissions = Arc::new(Admissions::default());
+        let budget = Arc::new(Budget {
+            active: admissions.active.clone(),
+            ..Default::default()
+        });
+        let service = charged_service(admissions.clone(), Some(budget.clone()), false);
+        let transport = ClientTransport::HttpSse;
+        let mut started = service.start(request(&service, transport)).await.unwrap();
+        consume_charged_prefix(started.session.as_mut()).await;
+
+        let mut shutdown = std::pin::pin!(service.shutdown_executions());
+        assert!(futures::poll!(shutdown.as_mut()).is_pending());
+        let late = service.start(request(&service, transport)).await;
+        assert!(matches!(late, Err(error) if error.kind() == GatewayErrorKind::Cancelled));
+        assert_eq!(admissions.limits.lock().unwrap().len(), 1);
+        assert!(matches!(
+            started.session.next_event().await,
+            Err(EngineError::Cancelled)
+        ));
+        assert_cleanup_completed(&admissions, &budget, &started.request_id);
+        drop(started);
+        assert!(futures::poll!(shutdown.as_mut()).is_ready());
+        assert!(futures::poll!(std::pin::pin!(service.shutdown_executions())).is_ready());
+    });
+}
+
+#[test]
 fn normal_completion_settles_known_charge_once_for_all_transports() {
     block_on(async {
         for transport in [
@@ -3772,6 +3864,7 @@ impl Provider for CatalogProvider {
         protocol: &str,
         version: &str,
         _peer_route: Option<&http::HeaderValue>,
+        _has_upstream_adapters: bool,
     ) -> Result<
         Option<Vec<gateway_core::routing::ProviderModelDescriptor>>,
         gateway_core::routing::ProviderCatalogUnavailable,
@@ -3788,6 +3881,16 @@ impl Provider for CatalogProvider {
         let mut models = ["gpt-new", "gpt-start"]
             .into_iter()
             .map(|id| gateway_core::routing::ProviderModelDescriptor {
+                feature_sources: BTreeMap::from([
+                    (
+                        Feature::Daybreak(Daybreak::Blue),
+                        vec![ProviderAccountId::new("acct_start").unwrap()],
+                    ),
+                    (
+                        Feature::Daybreak(Daybreak::Red),
+                        vec![ProviderAccountId::new("acct_start").unwrap()],
+                    ),
+                ]),
                 model: UpstreamModelId::new(id).expect("id"),
                 content: gateway_core::routing::ProviderModelContent::Native(
                     RawJsonPayload::new(
@@ -3803,6 +3906,7 @@ impl Provider for CatalogProvider {
         if matches!(self, Self::Generic) {
             models.extend(["shared-model", "z-last"].map(|id| {
                 gateway_core::routing::ProviderModelDescriptor {
+                    feature_sources: BTreeMap::new(),
                     model: UpstreamModelId::new(id).unwrap(),
                     content: gateway_core::routing::ProviderModelContent::Adapted(
                         gateway_core::routing::ModelPresentation::new(
@@ -3838,6 +3942,120 @@ impl ExtensionSetLease for CatalogContributions {
     }
     fn models(&self) -> &[ContributedModel] {
         &self.models
+    }
+}
+
+#[derive(Debug)]
+struct AliasAdapter;
+
+impl gateway_core::engine::upstream_adapter::UpstreamAdapter for AliasAdapter {
+    fn execute(
+        self: Arc<Self>,
+        _: gateway_core::engine::upstream_adapter::UpstreamAdapterInvocation,
+    ) -> gateway_core::engine::provider::EventStream {
+        panic!("catalog lookup cannot execute an adapter")
+    }
+    fn transport(&self) -> &str {
+        "http_sse"
+    }
+    fn supports_authentication(&self, _: &str) -> bool {
+        true
+    }
+}
+
+impl UpstreamAdapterPlan for AliasAdapter {
+    fn select(
+        &self,
+        route: gateway_core::engine::ModelRouteScope<'_>,
+        _: &ProviderKind,
+        account: Option<&ProviderAccountId>,
+    ) -> Result<UpstreamAdapterSelection, ProviderError> {
+        assert_eq!(route.client_api_key.as_str(), "key_start_test");
+        assert_eq!(account.unwrap().as_str(), "acct_start");
+        if route.model == "alias" {
+            return Ok(UpstreamAdapterSelection::Adapter(Arc::new(Self)));
+        }
+        Ok(UpstreamAdapterSelection::Native)
+    }
+}
+
+#[test]
+fn client_catalog_limits_live_features_to_published_routes_and_native_accounts_by_alias() {
+    let original = start_snapshot();
+    let provider = ProviderKind::new("openai").unwrap();
+    let extensions = ExecutionExtensionIndex::default();
+    let id = ExtensionSetId::new("catalog-adapter".into()).unwrap();
+    let _plans = extensions
+        .register(
+            id.clone(),
+            Arc::new(ExecutionExtensionPlans {
+                upstream_adapters: Some(Arc::new(AliasAdapter)),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let blue = Feature::Daybreak(Daybreak::Blue);
+    let red = Feature::Daybreak(Daybreak::Red);
+    for published in [vec![red], vec![blue, red]] {
+        let mut capabilities = ModelCapabilities::new([OperationKind::Generate].into(), None)
+            .with_upstream_feature_validation();
+        for &feature in &published {
+            capabilities =
+                capabilities.with_feature(feature, gateway_core::routing::SupportLevel::Native);
+        }
+        let snapshot = RuntimeSnapshot::new(
+            ConfigRevision::new(1).unwrap(),
+            original
+                .settings()
+                .clone()
+                .with_model_mappings(BTreeMap::from([(
+                    "alias".to_owned(),
+                    "gpt-start".to_owned(),
+                )])),
+            vec![provider.clone()],
+            vec![ProviderModel::new(
+                provider.clone(),
+                UpstreamModelId::new("gpt-start").unwrap(),
+                capabilities,
+            )],
+            original.client_policies().cloned().collect(),
+        )
+        .unwrap()
+        .with_extensions(Some(ExtensionSetReference::new(
+            id.clone(),
+            Arc::new(CatalogContributions {
+                aliases: vec![],
+                models: vec![],
+            }),
+        )));
+        let service = DefaultExecutionService::new(
+            RuntimeSnapshotHandle::new(snapshot),
+            Arc::new(TrackingExecutionStore::default()),
+            ProviderRegistry::new([Arc::new(CatalogProvider::Native) as Arc<dyn Provider>])
+                .unwrap(),
+            Arc::new(UnusedAdmissions),
+            Arc::new(UnusedContinuation),
+            Arc::new(RecordingClientApiKeyUsage::default()),
+            Arc::new(crate::RecordingDiagnostics::default()),
+        )
+        .with_execution_extensions(extensions.clone());
+        let client = service.authenticate("sk_start_test").unwrap();
+        let entries =
+            block_on(service.client_model_catalog(&client, "openai", "0.154.0", None)).unwrap();
+        assert_eq!(entries.len(), 2);
+        for entry in entries {
+            let gateway_core::routing::PublicModelDescriptor::Native {
+                model, features, ..
+            } = entry
+            else {
+                panic!("native")
+            };
+            match model.as_str() {
+                "alias" => assert!(features.is_empty()),
+                "gpt-start" => assert_eq!(features, published.iter().copied().collect()),
+                _ => panic!("unknown model"),
+            }
+        }
     }
 }
 
@@ -3939,7 +4157,8 @@ fn client_catalog_forwards_scope_maps_whole_objects_and_omits_unroutable_models(
                 )
             })
             .map(|entry| {
-                let gateway_core::routing::PublicModelDescriptor::Native { model, payload } = entry
+                let gateway_core::routing::PublicModelDescriptor::Native { model, payload, .. } =
+                    entry
                 else {
                     panic!("native required")
                 };
@@ -5141,6 +5360,30 @@ fn disabled_key_queue_reports_the_concurrency_limit() {
         assert_eq!(rejected.kind(), GatewayErrorKind::KeyConcurrencyLimited);
         assert_eq!(admissions.granted.load(Ordering::SeqCst), 1);
         drop(running);
+    });
+}
+
+#[test]
+fn shutdown_waits_for_both_pending_admission_and_running_execution() {
+    block_on(async {
+        let (service, admissions) = queue_service(2, 0, Duration::from_secs(1));
+        let running = service
+            .start(request(&service, ClientTransport::HttpJson))
+            .await
+            .unwrap();
+        admissions.hold_acquisition.store(true, Ordering::SeqCst);
+        let mut pending = service.start(request(&service, ClientTransport::HttpSse));
+        assert!(futures::poll!(pending.as_mut()).is_pending());
+        assert_eq!(admissions.active.lock().unwrap().len(), 2);
+
+        let mut shutdown = std::pin::pin!(service.shutdown_executions());
+        assert!(futures::poll!(shutdown.as_mut()).is_pending());
+        assert!(matches!(pending.await, Err(error) if error.kind() == GatewayErrorKind::Cancelled));
+        assert_eq!(admissions.active.lock().unwrap().len(), 1);
+        assert!(futures::poll!(shutdown.as_mut()).is_pending());
+        drop(running);
+        assert!(futures::poll!(shutdown.as_mut()).is_ready());
+        assert!(admissions.active.lock().unwrap().is_empty());
     });
 }
 

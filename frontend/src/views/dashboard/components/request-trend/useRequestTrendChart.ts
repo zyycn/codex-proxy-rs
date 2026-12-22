@@ -25,21 +25,7 @@ interface LineSeriesOptions {
   stack?: string
   width?: number
   z?: number
-  symbol?: string
-  symbolSize?: number
-  showSymbol?: boolean
-  xAxisIndex?: number
   yAxisIndex?: number
-}
-
-interface BarSeriesOptions {
-  maxWidth?: number
-  xAxisIndex?: number
-  yAxisIndex?: number
-  silent?: boolean
-  z?: number
-  opacity?: number
-  borderRadius?: number | [number, number, number, number]
 }
 
 const tabs = computed(() => ([
@@ -382,11 +368,11 @@ export function useRequestTrendChart(options: {
       data,
       connectNulls: false,
       smooth: lineOptions.smooth ?? true,
-      symbol: lineOptions.symbol ?? (isSparseTrend.value ? 'circle' : 'none'),
-      symbolSize: lineOptions.symbolSize ?? 5,
-      showSymbol: lineOptions.showSymbol ?? isSparseTrend.value,
+      symbol: isSparseTrend.value ? 'circle' : 'none',
+      symbolSize: 5,
+      showSymbol: isSparseTrend.value,
       stack: lineOptions.stack,
-      xAxisIndex: lineOptions.xAxisIndex ?? 0,
+      xAxisIndex: 0,
       yAxisIndex: lineOptions.yAxisIndex ?? 0,
       z: lineOptions.z ?? 2,
       lineStyle: {
@@ -432,7 +418,6 @@ export function useRequestTrendChart(options: {
         name: metric,
         color,
         width: lineOptions.width,
-        xAxisIndex: lineOptions.xAxisIndex,
         yAxisIndex: lineOptions.yAxisIndex,
         z: lineOptions.z,
       }),
@@ -443,7 +428,6 @@ export function useRequestTrendChart(options: {
     metric: DashboardTrendMetric,
     data: (number | null)[],
     color: string,
-    barOptions: BarSeriesOptions = {},
   ): BarSeriesOption {
     const muted = isSeriesMuted(metric)
     return {
@@ -451,17 +435,17 @@ export function useRequestTrendChart(options: {
       name: trendMetricView(metric).label,
       type: 'bar',
       data,
-      barMaxWidth: barOptions.maxWidth ?? 16,
-      xAxisIndex: barOptions.xAxisIndex ?? 0,
-      yAxisIndex: barOptions.yAxisIndex ?? 0,
-      silent: barOptions.silent ?? false,
-      z: barOptions.z ?? 2,
+      barMaxWidth: 16,
+      xAxisIndex: 0,
+      yAxisIndex: 0,
+      silent: false,
+      z: 2,
       itemStyle: {
         color,
         opacity: muted
           ? 0.14
-          : (barOptions.opacity ?? 0.72),
-        borderRadius: barOptions.borderRadius ?? [3, 3, 0, 0],
+          : 0.72,
+        borderRadius: [3, 3, 0, 0],
       },
       emphasis: { disabled: true },
     }

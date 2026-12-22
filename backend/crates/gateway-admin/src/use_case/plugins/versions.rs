@@ -242,7 +242,8 @@ impl PluginsService {
         }
         let mut configuration = instance.configuration.clone();
         // 只补充缺失的默认值，保留显式值及未知字段，让不兼容项由校验反馈给用户
-        merge_missing_defaults(&mut configuration, configuration_defaults(&target.metadata));
+        let defaults = configuration_defaults(&target.metadata, &configuration);
+        merge_missing_defaults(&mut configuration, defaults);
         Ok((
             PluginVersionConfiguration {
                 configuration,

@@ -157,13 +157,28 @@ pub struct LoggingConfig {
     /// 请求报文的留存窗口由 request_dump_retention_days 独立控制
     #[serde(default)]
     pub request_dump: bool,
+    /// 入口原始 HTTP 镜像从属于请求转储，默认随总开关开启
+    #[serde(default = "default_request_dump_ingress")]
+    pub request_dump_ingress: bool,
     /// 完整报文的最少保留天数；支持小数，每天按 24 小时换算，默认 1 天
     #[serde(default = "default_request_dump_retention_days")]
     pub request_dump_retention_days: f64,
 }
 
+fn default_request_dump_ingress() -> bool {
+    true
+}
+
 fn default_file_retention_days() -> usize {
     7
+}
+
+fn default_log_queue_capacity() -> usize {
+    4096
+}
+
+fn default_log_queue_size_mb() -> usize {
+    64
 }
 
 fn default_request_dump_retention_days() -> f64 {
@@ -171,10 +186,14 @@ fn default_request_dump_retention_days() -> f64 {
 }
 
 impl LoggingConfig {
+    pub(crate) fn has_file_output(&self) -> bool {
+        self.file.enabled || self.oauth_recovery || self.request_dump
+    }
+
     fn resolve_and_validate(&mut self, source_dir: &Path) -> Result<(), ConfigError> {
         EnvFilter::try_new(&self.level)
             .map_err(|_| ConfigError::InvalidField("host.logging.level"))?;
-        if !self.stdout && !self.file.enabled && !self.oauth_recovery && !self.request_dump {
+        if !self.stdout && !self.has_file_output() {
             return Err(ConfigError::InvalidField("host.logging"));
         }
         if self.file.directory.as_os_str().is_empty() {
@@ -190,6 +209,12 @@ impl LoggingConfig {
                 "host.logging.file.max_file_size_mb",
             ));
         }
+        if self.file.async_rotation && !self.file.async_compression {
+            return Err(ConfigError::InvalidField(
+                "host.logging.file.async_rotation",
+            ));
+        }
+        self.file.queue_limits()?;
         self.request_dump_retention()?;
         resolve_relative_path(source_dir, &mut self.file.directory);
         Ok(())
@@ -214,6 +239,33 @@ pub struct FileLoggingConfig {
     #[serde(default = "default_file_retention_days")]
     pub retention_days: usize,
     pub max_file_size_mb: u64,
+    /// 每个文件通道独立计算普通额度，正在写入的记录也占用额度
+    #[serde(default = "default_log_queue_capacity")]
+    pub queue_capacity: usize,
+    #[serde(default = "default_log_queue_size_mb")]
+    pub queue_size_mb: usize,
+    /// 由独立线程压缩已关闭的分片并清理过期文件
+    #[serde(default)]
+    pub async_compression: bool,
+    /// 在归档前由独立线程按顺序同步已关闭的原始分片
+    #[serde(default)]
+    pub async_rotation: bool,
+}
+
+impl FileLoggingConfig {
+    pub(crate) fn queue_limits(&self) -> Result<(usize, usize), ConfigError> {
+        if self.queue_capacity == 0 {
+            return Err(ConfigError::InvalidField(
+                "host.logging.file.queue_capacity",
+            ));
+        }
+        let bytes = self
+            .queue_size_mb
+            .checked_mul(1024 * 1024)
+            .filter(|bytes| *bytes > 0)
+            .ok_or(ConfigError::InvalidField("host.logging.file.queue_size_mb"))?;
+        Ok((self.queue_capacity, bytes))
+    }
 }
 
 fn optional_environment_value(name: &'static str) -> Result<Option<String>, ConfigError> {

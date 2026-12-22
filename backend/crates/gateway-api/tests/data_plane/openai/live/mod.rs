@@ -26,22 +26,22 @@ use crate::data_plane::api_router;
 use crate::data_plane::authenticated_client;
 use crate::data_plane::models::ModelsExecution;
 
-const LIVE_KEY: &str = "sk_live_test";
+pub(super) const LIVE_KEY: &str = "sk_live_test";
 
 /// 捕获 start_provider_endpoint 请求的执行器；语音引导路径的行为断言入口。
 #[derive(Clone, Default)]
-struct LiveCapture {
+pub(super) struct LiveCapture {
     captured: Arc<Mutex<Option<StartProviderExecution>>>,
     gateway: Option<Arc<dyn gateway_core::live::LiveGateway>>,
     response_headers: Option<Vec<ProviderResponseHeader>>,
 }
 
 impl LiveCapture {
-    fn new() -> Arc<Self> {
+    pub(super) fn new() -> Arc<Self> {
         Arc::new(Self::default())
     }
 
-    fn operation(&self) -> Option<(Operation, ExecutionRequestMetadata)> {
+    pub(super) fn operation(&self) -> Option<(Operation, ExecutionRequestMetadata)> {
         let captured = self.captured.lock().expect("capture").take()?;
         Some((captured.operation, captured.metadata))
     }
@@ -548,7 +548,7 @@ async fn live_post_only_accepts_declared_methods() {
 }
 
 #[tokio::test]
-async fn live_should_preserve_business_headers_without_downstream_identity_or_transport() {
+async fn live_should_preserve_client_profile_but_strip_account_and_transport_headers() {
     let capture = LiveCapture::new();
     api_router(Arc::clone(&capture) as Arc<dyn ExecutionService>)
         .await
@@ -576,13 +576,18 @@ async fn live_should_preserve_business_headers_without_downstream_identity_or_tr
     let (Operation::ProviderHttp(request), _) = capture.operation().unwrap() else {
         panic!("operation");
     };
+    assert!(
+        request
+            .headers()
+            .iter()
+            .any(|h| h.name() == "originator" && h.value().as_ref() == b"downstream-client")
+    );
     let leaked: Vec<_> = request
         .headers()
         .iter()
         .map(|h| h.name())
         .filter(|h| {
             [
-                "originator",
                 "openai-organization",
                 "openai-project",
                 "x-oai-attestation",

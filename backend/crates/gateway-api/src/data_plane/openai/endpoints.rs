@@ -1,4 +1,4 @@
-//! OpenAI Provider 原生非流式 JSON 端点的公共交付边界
+//! OpenAI Provider 原生端点的请求与响应交付边界
 
 use std::{
     future::Future,
@@ -11,14 +11,14 @@ use std::{
 
 use axum::{
     body::{Body, Bytes},
-    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header::CONTENT_TYPE},
+    http::{HeaderMap, HeaderValue, StatusCode, header::CONTENT_TYPE},
     response::{IntoResponse, Response},
 };
 use gateway_core::{
     engine::{
         execution::{
-            AuthenticatedClient, ClientTransport, ExecutionRequestMetadata, PreparedRootExecution,
-            StartedExecution,
+            AuthenticatedClient, ClientTransport, ExecutionRequestMetadata, ExecutionSession,
+            PreparedRootExecution, StartedExecution,
         },
         middleware::{MiddlewareError, MiddlewareFrame, MiddlewareFraming, MiddlewareResponse},
     },
@@ -34,10 +34,11 @@ use crate::data_plane::middleware::{
     into_http_response, invoke_request, pending_execution_response, request_parts,
 };
 use crate::middleware::headers::encode_headers;
-use gateway_core::event::{ProviderEvent, ProviderResponseHeader};
+use gateway_core::event::ProviderEvent;
 
 use crate::data_plane::{
     error::{engine_error_response, gateway_error_response, protocol_error_response},
+    headers::forwardable_response_headers,
     service::DataPlaneService,
 };
 
@@ -47,9 +48,9 @@ impl DataPlaneService {
         prepared: PreparedRootExecution,
         operation: gateway_core::operation::Operation,
         upstream_model: Option<UpstreamModelId>,
-        client_ip: Option<IpAddr>,
-        user_agent: Option<String>,
+        (client_ip, user_agent): (Option<IpAddr>, Option<String>),
         endpoint: String,
+        transport: ClientTransport,
     ) -> Result<StartedExecution, GatewayError> {
         let provider = ProviderKind::new("openai").map_err(|_| {
             GatewayError::new(
@@ -66,8 +67,8 @@ impl DataPlaneService {
                 ExecutionRequestMetadata {
                     protocol: OPENAI_PROTOCOL.to_owned(),
                     endpoint,
-                    transport: ClientTransport::HttpJson,
-                    stream: false,
+                    transport,
+                    stream: transport == ClientTransport::HttpSse,
                     client_ip,
                     user_agent,
                     previous_response_id: None,
@@ -97,6 +98,7 @@ where
     };
     let request_id = prepared.request_id().clone();
     let endpoint = input.endpoint.clone();
+    let transport = input.transport;
     let execution_entered = Arc::new(AtomicBool::new(false));
     let terminal_entered = Arc::clone(&execution_entered);
     let result = invoke_request(
@@ -113,9 +115,13 @@ where
                 terminal_entered.store(true, Ordering::Relaxed);
                 let started = match service
                     .start_openai_endpoint(
-                        prepared, operation,
+                        prepared,
+                        operation,
                         // 原生端点的模型语义由 Provider 从正文提取并检查账号政策
-                        None, client_ip, user_agent, endpoint,
+                        None,
+                        (client_ip, user_agent),
+                        endpoint,
+                        transport,
                     )
                     .await
                 {
@@ -125,14 +131,28 @@ where
                             .await;
                     }
                 };
-                collect_raw_json_response(started).await
+                if started.stream {
+                    super::images::image_stream_response(started).await
+                } else {
+                    collect_raw_json_response(started).await
+                }
             })
         }),
     )
     .await;
     let response = match result {
         Ok(response) => {
-            into_http_response(response, ExpectedBody::SingleJson, OPENAI_PROTOCOL).await
+            let expected = if transport == ClientTransport::HttpSse
+                && response.headers().iter().any(|header| {
+                    header.name().eq_ignore_ascii_case("content-type")
+                        && std::str::from_utf8(header.value())
+                            .is_ok_and(gateway_protocol::http::is_event_stream)
+                }) {
+                ExpectedBody::Sse { keep_alive: false }
+            } else {
+                ExpectedBody::SingleJson
+            };
+            into_http_response(response, expected, OPENAI_PROTOCOL).await
         }
         Err(error) => error_response(error),
     };
@@ -164,19 +184,20 @@ async fn collect_raw_json_response(
         .is_ok_and(|events| events.iter().any(ProviderEvent::middleware_transformed));
     let response = match events {
         Ok(events) => match raw_json_body(events) {
-            Some(body) => {
-                let status = session
-                    .response_status_code()
-                    .and_then(|status| StatusCode::from_u16(status).ok())
-                    .filter(StatusCode::is_success)
-                    .unwrap_or(StatusCode::OK);
-                json_body_response(body, status, session.response_headers())
-            }
+            Some(body) => endpoint_http_response(session, Body::from(body), "application/json"),
             None => invalid_upstream_response(),
         },
         Err(error) => engine_error_response(&error),
     };
     let response = crate::data_plane::with_model_request_id(response, &started.request_id);
+    buffered_endpoint_response(response, transformed, execution).await
+}
+
+pub(super) async fn buffered_endpoint_response(
+    response: Response,
+    transformed: bool,
+    execution: PendingExecution,
+) -> Result<MiddlewareResponse, MiddlewareError> {
     let (parts, body) = response.into_parts();
     let framing = if parts.status.is_success() {
         MiddlewareFraming::JsonDocument
@@ -212,38 +233,21 @@ fn raw_json_body(events: Vec<ProviderEvent>) -> Option<Bytes> {
     body
 }
 
-fn json_body_response(
-    body: Bytes,
-    status: StatusCode,
-    response_headers: &[ProviderResponseHeader],
+pub(super) fn endpoint_http_response(
+    session: &dyn ExecutionSession,
+    body: Body,
+    content_type: &'static str,
 ) -> Response {
-    let mut response = Response::new(Body::from(body));
-    *response.status_mut() = status;
+    let mut response = Response::new(body);
+    *response.status_mut() = session
+        .response_status_code()
+        .and_then(|status| StatusCode::from_u16(status).ok())
+        .filter(StatusCode::is_success)
+        .unwrap_or(StatusCode::OK);
     response
         .headers_mut()
-        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    apply_response_headers(response, response_headers)
-}
-
-fn apply_response_headers(
-    mut response: Response,
-    response_headers: &[ProviderResponseHeader],
-) -> Response {
-    let connection_options =
-        crate::data_plane::headers::response_connection_options(response_headers);
-    for header in response_headers {
-        if !crate::data_plane::headers::response_header_is_forwardable(
-            header.name(),
-            &connection_options,
-        ) {
-            continue;
-        }
-        let Ok(name) = HeaderName::from_bytes(header.name().as_bytes()) else {
-            continue;
-        };
-        let Ok(value) = HeaderValue::from_bytes(header.value()) else {
-            continue;
-        };
+        .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+    for (_, name, value) in forwardable_response_headers(session.response_headers()) {
         response.headers_mut().append(name, value);
     }
     response

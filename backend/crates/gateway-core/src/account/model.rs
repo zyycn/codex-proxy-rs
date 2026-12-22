@@ -605,7 +605,7 @@ impl QuotaState {
     }
 }
 
-/// 对外唯一的账号状态
+/// 账号状态分类，整号状态不包含模型维度的冷却
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AccountStatus {
     Normal,
@@ -758,7 +758,7 @@ impl From<SystemTime> for AccountCooldown {
     }
 }
 
-/// 唯一状态解析器的完整输入事实
+/// 整号状态的输入事实
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountStatusFacts {
     pub quota_paused: bool,
@@ -771,7 +771,7 @@ pub struct AccountStatusFacts {
     pub last_error_message: Option<String>,
 }
 
-/// 唯一状态解析器的输出
+/// 账号状态及其错误或整号冷却详情
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountStatusProjection {
     pub status: AccountStatus,
@@ -781,7 +781,7 @@ pub struct AccountStatusProjection {
     pub cooldown: Option<AccountCooldown>,
 }
 
-/// 从独立事实派生唯一、互斥的对外状态
+/// 从独立事实派生整号状态，模型限制由具体请求或管理视图另行判断
 #[must_use]
 pub fn resolve_account_status(
     facts: &AccountStatusFacts,
@@ -1118,6 +1118,16 @@ impl ProviderAccount {
     }
 
     #[must_use]
+    pub fn can_retain_session(&self, provider: &ProviderKind) -> bool {
+        self.provider() == provider
+            && self.enabled()
+            && !matches!(
+                self.credential_state(),
+                CredentialState::Expired | CredentialState::Banned | CredentialState::Invalid
+            )
+    }
+
+    #[must_use]
     pub const fn credential_state(&self) -> CredentialState {
         self.credential_state
     }
@@ -1216,7 +1226,6 @@ pub struct ProviderRefreshQuery {
     refresh_due_before: SystemTime,
     force_due_before: SystemTime,
     observed_at: SystemTime,
-    excluded_account_ids: Vec<ProviderAccountId>,
     limit: NonZeroU32,
 }
 
@@ -1227,7 +1236,6 @@ impl ProviderRefreshQuery {
         refresh_due_before: SystemTime,
         force_due_before: SystemTime,
         observed_at: SystemTime,
-        excluded_account_ids: Vec<ProviderAccountId>,
         limit: NonZeroU32,
     ) -> Self {
         Self {
@@ -1235,7 +1243,6 @@ impl ProviderRefreshQuery {
             refresh_due_before,
             force_due_before,
             observed_at,
-            excluded_account_ids,
             limit,
         }
     }
@@ -1261,11 +1268,6 @@ impl ProviderRefreshQuery {
     }
 
     #[must_use]
-    pub fn excluded_account_ids(&self) -> &[ProviderAccountId] {
-        &self.excluded_account_ids
-    }
-
-    #[must_use]
     pub const fn limit(&self) -> NonZeroU32 {
         self.limit
     }
@@ -1279,7 +1281,6 @@ impl ProviderRefreshQuery {
                 account.credential_state(),
                 CredentialState::Unknown | CredentialState::Ready
             )
-            && !self.excluded_account_ids.contains(account.id())
             && account.access_token_expires_at().is_some_and(|expires_at| {
                 expires_at <= self.force_due_before
                     || (expires_at <= self.refresh_due_before

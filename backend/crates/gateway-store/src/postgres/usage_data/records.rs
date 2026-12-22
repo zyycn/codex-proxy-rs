@@ -27,9 +27,9 @@ pub(super) async fn get(tx: &mut Transaction<'_, Postgres>, id: &str) -> StoreRe
 }
 pub(super) async fn list(
     tx: &mut Transaction<'_, Postgres>,
-    request: ListUsageRecords,
+    request: UsagePageQuery,
 ) -> StoreResult<UsageRecordPage> {
-    let limit = request.limit.unwrap_or(100).min(USAGE_DATA_MAX_PAGE_SIZE);
+    let limit = request.limit.get();
     let mut q = QueryBuilder::new(SELECT);
     q.push(" where started_at >= ")
         .push_bind(at(request.filter.start_ms)?)

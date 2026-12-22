@@ -1,36 +1,39 @@
-//! 验证插件管理与命令行合同的正文分离、类型及权限字段约束
+//! 验证管理请求头、页面目录与命令行参数的序列化合同
 
-use gateway_plugin_sdk::call::management::{CommandRegistration, CommandResult, CommandValue};
+use gateway_plugin_sdk::call::management::{
+    CommandRegistration, CommandResult, CommandValue, ManagementPage, ManagementRegistration,
+    ManagementRequest, ManagementResponse,
+};
 use serde_json::json;
 
 #[test]
-fn management_contract_keeps_http_bodies_separate_and_rejects_authority_headers() {
-    use gateway_plugin_sdk::call::management::{
-        ManagementRegistration, ManagementRequest, ManagementResponse,
-    };
-    let registration: ManagementRegistration = serde_json::from_value(json!({
-        "routes":[{"method":"POST","path":"report","response_content_types":["application/json"]}],
-        "resources":[{"path":"index.html"}],"pages":[{"id":"report","title":"报告","entry":"index.html"}],
-    })).unwrap();
-    assert!(!registration.resources[0].public);
-    assert!(registration.pages[0].description.is_none());
-    let request =
+fn management_headers_default_to_empty_and_use_byte_lists() {
+    let mut request =
         json!({"method":"POST","path":"report","query":"","content_type":"application/json"});
-    assert!(serde_json::from_value::<ManagementRequest>(request.clone()).is_ok());
-    let mut forged = request;
-    forged["headers"] = json!({"Cookie":"must-not-cross-wire"});
-    assert!(serde_json::from_value::<ManagementRequest>(forged).is_err());
+    let parsed: ManagementRequest = serde_json::from_value(request.clone()).unwrap();
+    assert!(parsed.headers.is_empty());
+    request["headers"] = json!([{"name":"cookie","value":[97,61,49]}]);
+    let parsed: ManagementRequest = serde_json::from_value(request.clone()).unwrap();
+    assert_eq!(parsed.headers[0].name, "cookie");
+    assert_eq!(parsed.headers[0].value, b"a=1");
+    request["headers"] = json!({"cookie":"a=1"});
+    assert!(serde_json::from_value::<ManagementRequest>(request).is_err());
+
     let response = serde_json::from_value::<ManagementResponse>(
-        json!({"status":200,"content_type":"text/html","set_cookie":"forged"}),
+        json!({"status":200,"content_type":"text/html","extra":true}),
     )
     .unwrap();
     assert!(response.headers.is_empty());
 }
 
 #[test]
-fn management_page_description_round_trips_with_the_directory() {
-    use gateway_plugin_sdk::call::management::ManagementPage;
-
+fn management_directory_defaults_and_page_description_round_trip() {
+    let registration: ManagementRegistration = serde_json::from_value(json!({
+        "routes":[{"method":"POST","path":"report","response_content_types":["application/json"]}],
+        "resources":[{"path":"index.html"}],"pages":[{"id":"report","title":"报告","entry":"index.html"}],
+    })).unwrap();
+    assert!(!registration.resources[0].public);
+    assert!(registration.pages[0].description.is_none());
     let page = json!({
         "id":"report", "title":"报告", "description":"查看请求处理状态",
         "entry":"index.html", "icon":null
@@ -63,33 +66,28 @@ fn command_values_preserve_types_and_portable_numeric_boundaries() {
 }
 
 #[test]
-fn command_registration_and_result_ignore_extra_fields_without_granting_authority() {
+fn command_descriptors_values_and_results_ignore_extra_fields() {
     let registration = json!({"commands":[{
-        "name":"login", "description":"登录", "parameters":[{
+        "name":"login", "description":"登录", "extra":true, "parameters":[{
             "name":"timeout", "description":"等待时长", "value_type":"duration",
             "default":{"type":"duration","value":30_000_000_000_i64}
         }]
     }]});
-    let value: CommandRegistration = serde_json::from_value(registration.clone()).unwrap();
+    let value: CommandRegistration = serde_json::from_value(registration).unwrap();
     assert_eq!(value.commands[0].name, "login");
-    let mut invalid = registration;
-    invalid["commands"][0]["admin_id"] = json!("forged");
-    assert_eq!(
-        serde_json::from_value::<CommandRegistration>(invalid)
-            .unwrap()
-            .commands[0]
-            .name,
-        "login"
-    );
+    assert!(matches!(
+        value.commands[0].parameters[0].default,
+        Some(CommandValue::Duration(30_000_000_000))
+    ));
     assert!(
         serde_json::from_value::<CommandValue>(
-            json!({"type":"string","value":"test","authority":"admin"})
+            json!({"type":"string","value":"test","extra":true})
         )
         .unwrap()
             == CommandValue::String("test".into())
     );
     let result: CommandResult = serde_json::from_value(
-        json!({"stdout":"out\n","stderr":"err\n","exit_code":17,"admin_id":"ignored"}),
+        json!({"stdout":"out\n","stderr":"err\n","exit_code":17,"extra":true}),
     )
     .unwrap();
     assert_eq!(result.exit_code, 17);

@@ -55,7 +55,7 @@ function update(field: typeof fields.value[number], value: string) {
         <span class="text-z-xs text-z-text-secondary">{{ t('keys.batch.mixed') }}</span>
       </template>
       <template v-if="mixed?.includes(field.key)" #extra>
-        <ZButton variant="link" size="small" :disabled="disabled" @click="update(field, '')">
+        <ZButton text size="small" :disabled="disabled" @click="update(field, '')">
           {{ t('keys.batch.clearLimit') }}
         </ZButton>
       </template>

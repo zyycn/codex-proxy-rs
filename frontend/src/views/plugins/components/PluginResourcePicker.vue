@@ -2,26 +2,27 @@
 import { ZEmpty, ZSelect } from '@codex-proxy/ui'
 import { LoaderCircle } from '@lucide/vue'
 
-import { computed, onScopeDispose, shallowRef, watch } from 'vue'
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { getAccountGroups, getApiKeys } from '@/api'
-import { notification as ZNotification } from '@/plugins/notification'
-import { errorMessage } from '@/utils/operation'
 
-const props = withDefaults(defineProps<{ kind: 'keys' | 'groups', disabled?: boolean, active?: boolean, maxCollapseTags?: number }>(), { active: true, maxCollapseTags: 1 })
+const props = withDefaults(defineProps<{
+  kind: 'keys' | 'groups'
+  options: { id: string, label: string, disabled: boolean }[]
+  loading: boolean
+  error: string
+  disabled?: boolean
+  maxCollapseTags?: number
+}>(), { maxCollapseTags: 1 })
 
 const { t } = useI18n({ useScope: 'global' })
-
 const selected = defineModel<string[]>({ required: true })
-const options = shallowRef<{ id: string, label: string, disabled: boolean }[]>([])
-const loading = shallowRef(false)
-const error = shallowRef('')
 const label = computed(() => props.kind === 'keys'
   ? t('plugins.bindings.clientKey')
   : t('plugins.bindings.accountGrouping'))
-let controller: AbortController | undefined
 const choices = computed(() => {
-  const known = new Set(options.value.map(option => option.id))
+  if (props.loading || props.error)
+    return []
+  const known = new Set(props.options.map(option => option.id))
   const unavailable = selected.value.filter(id => !known.has(id)).map(id => ({
     id,
     label: t('plugins.resources.unavailable', { id }),
@@ -29,7 +30,7 @@ const choices = computed(() => {
   }))
   return [
     ...unavailable,
-    ...options.value,
+    ...props.options,
   ].map(option => ({
     value: option.id,
     label: option.label,
@@ -40,58 +41,6 @@ const choices = computed(() => {
     disabled: option.disabled && !selected.value.includes(option.id),
   }))
 })
-async function load() {
-  controller?.abort()
-  const current = new AbortController()
-  controller = current
-  loading.value = true
-  error.value = ''
-  const items: typeof options.value = []
-  try {
-    const requestOptions = { signal: current.signal, silent: true }
-    if (props.kind === 'keys') {
-      let cursor: string | undefined
-      do {
-        const result = await getApiKeys({ limit: 200, cursor }, requestOptions)
-        items.push(...result.items.map(item => ({ id: item.id, label: `${item.name} · ${item.prefix}`, disabled: !item.enabled })))
-        cursor = result.nextCursor ?? undefined
-      } while (cursor)
-    }
-    else {
-      let page = 1
-      let totalPages = 1
-      do {
-        const result = await getAccountGroups({ page, pageSize: 100 }, requestOptions)
-        items.push(...result.items.map(item => ({ id: item.id, label: item.name, disabled: !item.enabled })))
-        totalPages = result.page.totalPages
-        page++
-      } while (page <= totalPages)
-    }
-    if (controller === current)
-      options.value = items
-  }
-  catch (cause) {
-    if (!current.signal.aborted) {
-      error.value = errorMessage(cause)
-      // 同一弹窗可能挂载多个范围选择器，只显示一份相同错误。
-      ZNotification.error({ message: error.value, deduplicate: true })
-    }
-  }
-  finally {
-    if (controller === current)
-      loading.value = false
-  }
-}
-watch([
-  () => props.kind,
-  () => props.active,
-], ([, active]) => {
-  controller?.abort()
-  controller = undefined
-  if (active)
-    void load()
-}, { immediate: true, flush: 'sync' })
-onScopeDispose(() => controller?.abort())
 </script>
 
 <template>

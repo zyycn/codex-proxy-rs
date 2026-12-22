@@ -183,7 +183,6 @@
       "invalidIdentity": "Identity must be 1–256 UTF-8 bytes without surrounding whitespace or control characters",
       "duplicateIdentity": "Each identity can be mapped only once",
       "keyRequired": "Select a client API key for each identity",
-      "repeatedCursor": "The service returned a repeated pagination cursor",
       "failedToLoadClientKey": "Failed to load client Key",
       "enableClientAuthentication": "Enable client authentication",
       "helpTitle": "About client authentication",
@@ -207,7 +206,7 @@
       "removeIdentityMapping": "Remove identity mapping {value}"
     },
     "installation": {
-      "uploadPackage": "Upload package",
+      "uploadPackage": "Upload",
       "enterDigitHexadecimalDigest": "Please enter a 64-digit hexadecimal digest",
       "installNewVersion": "Install new version",
       "pluginPackageCannotExceedMib": "Plugin package cannot exceed 32 MiB",
@@ -322,7 +321,6 @@
       "modelConcurrencyLimit": "Model request concurrency limit reached",
       "duplicateModelRequest": "Duplicate model request ID",
       "modelTimeout": "Model request exceeded 10 minutes",
-      "unsupportedModelContentType": "Model endpoint returned an unsupported content type",
       "modelRequestFailed": "Model request failed",
       "invalidPullId": "Invalid model response pull ID",
       "concurrentPull": "A model response pull is already in progress",
@@ -425,8 +423,9 @@
       "unsupportedVersionHelp": "Configuration and data are kept, install a supported plugin version",
       "restartHelp": "The enabled configuration is kept, restart it in plugin details",
       "upgradeHelp": "Update the plugin or ask its author to upgrade the API",
-      "unknown": "Runtime status unknown",
+      "unknown": "Unknown",
       "unknownDescription": "Runtime status is unavailable, the enabled configuration is unchanged",
+      "incompatible": "Incompatible",
       "incompatibleNotStarted": "Not started: incompatible version"
     },
     "updates": {
@@ -512,6 +511,7 @@
       "maintenanceTasks": "Maintenance tasks",
       "httpRequest": "HTTP request",
       "allHttpRequests": "All HTTP requests",
+      "httpPaths": "Matches {paths}",
       "websocketMessages": "WebSocket messages",
       "allWebsocketMessages": "All WebSocket messages",
       "serviceCall": "Service call",
@@ -524,7 +524,7 @@
       "retryDecision": "Retry decision",
       "toBeConfigured": "To be configured",
       "deactivated": "Deactivated",
-      "waitingForItToTakeEffect": "Waiting for it to take effect"
+      "waitingForItToTakeEffect": "Pending"
     },
     "validation": {
       "suppliedWithVersion": "Supplied with version",

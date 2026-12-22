@@ -11,11 +11,11 @@ pub use lease::{
 mod affinity;
 mod session_affinity;
 pub use affinity::{
-    ProviderAccountAdmission, ProviderSessionAffinityKey, ProviderSessionAffinityPort,
-    ProviderSessionAlias, ProviderSessionBinding, ProviderSessionClaim,
-    ProviderSessionExclusionPort, ProviderSessionExclusions,
+    ProviderAccountAdmission, ProviderResourceStore, ProviderSessionAffinityKey,
+    ProviderSessionAffinityPort, ProviderSessionAlias, ProviderSessionBinding,
+    ProviderSessionClaim, ProviderSessionExclusionPort, ProviderSessionExclusions, ResourceUpdate,
 };
-pub use session_affinity::ProviderSessionAffinityState;
+pub use session_affinity::{ProviderSessionAffinityState, session_migration_blocked};
 mod catalog;
 pub use catalog::{
     ProviderArtifactProfile, ProviderArtifactProfileCachePort, ProviderCatalogCacheKey,

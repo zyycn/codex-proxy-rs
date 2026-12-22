@@ -10,12 +10,12 @@
 | --- | --- | --- |
 | `GetRecord` | `usage.records.get` | 按 `id` 读取原生请求明细，包含费用快照与 Provider 观测 |
 | `ListRecords` | `usage.records.list` | 按时间、Provider、模型、账号、Key 筛选，返回明细与下一页游标 |
-| `WriteRecords` | `usage.records.write` | 批量 `put`、`update`、`delete`，返回实际变更的 ID |
+| [`WriteRecords`](#明细维护) | `usage.records.write` | 批量 `put`、`update`、`delete`，返回实际变更的 ID |
 | `ListAggregates` | `usage.aggregates.list` | 分页读取调用方维护的聚合贡献，支持同样的时间与维度筛选 |
-| `WriteAggregates` | `usage.aggregates.write` | 按聚合键批量覆盖或删除统计贡献 |
-| `EvaluatePricing` | `pricing.evaluate` | 根据当前价目或指定价格试算，逐项返回 `estimated` 或 `not_estimable` |
+| [`WriteAggregates`](#聚合维护) | `usage.aggregates.write` | 按聚合键批量覆盖或删除统计贡献 |
+| [`EvaluatePricing`](#费用试算与写回) | `pricing.evaluate` | 根据当前价目或指定价格试算，逐项返回 `estimated` 或 `not_estimable` |
 
-请求列表只含明细。全局与分组统计包含聚合贡献，趋势由统计查询提供
+请求列表只含明细。全局与分组统计包含聚合贡献，趋势由[统计查询](#完整扫描与分组统计)提供。批量写入前先核对[限制与重试规则](#批量错误与重试)
 
 ## 完整扫描与分组统计
 
@@ -106,6 +106,8 @@ async fn read_statistics(
 ## 费用试算与写回
 
 `EvaluatePricing` 将上游模型、Token 用量、服务档位及当前或指定价格交给对应 Provider 的单请求公式。每项独立返回 `estimated` 或 `not_estimable`，试算不会写入请求记录。
+
+在 `request` 中间件中调用 `EvaluatePricing` 时，若冻结计划没有挂载 `service` 中间件，试算本身不会阻止后续换号重试。要保留流式前导交付后的重试资格，计划只能挂载 `request` 中间件，并须直接透传未读取的响应正文。
 
 - OpenAI、xAI 的文本试算要求明确提供输入、输出、缓存读取和缓存写入 Token。图像输入、图像输出都必须是已知的 `"0"`，缺失或非零时无法按文本公式试算
 - Antigravity 按模型价带计算，要求已知输入和输出 Token。有图像价带时还需提供图像输出 Token。图文输入单价不同时，须提供图像输入 Token，缓存用量也须能按模态唯一拆分

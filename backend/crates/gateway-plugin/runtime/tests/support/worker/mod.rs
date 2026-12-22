@@ -785,17 +785,6 @@ impl Peer {
             "management.callback" => {
                 let request: gateway_plugin_sdk::call::management::ManagementRequest =
                     serde_json::from_value(params).unwrap();
-                for method in [
-                    "host.auth.list",
-                    "host.auth.save",
-                    "host.http.do",
-                    "host.state.get",
-                    "host.log",
-                ] {
-                    assert!(
-                        !matches!(self.callback(id, method, json!({})).await, Err(error) if error.code == ErrorCode::PermissionDenied)
-                    );
-                }
                 self.send(
                     Message::Result {
                         id,
@@ -807,14 +796,6 @@ impl Peer {
                 return;
             }
             "command_line.register" => {
-                if self.configuration["command_registration_probe"] == true {
-                    for method in ["host.http.do", "host.auth.save", "host.state.put"] {
-                        let reply = self.callback(id, method, json!({})).await;
-                        assert!(
-                            !matches!(reply, Err(ref error) if error.code == ErrorCode::PermissionDenied)
-                        );
-                    }
-                }
                 self.send(
                     Message::Result {
                         id,
@@ -1074,6 +1055,17 @@ impl Peer {
                         "body":String::from_utf8_lossy(&payload),
                     }),
                 );
+                if let Some(request) = self.configuration.get("middleware_service_request") {
+                    let (result, _) = self
+                        .callback(
+                            id,
+                            gateway_plugin_sdk::call::services::CALL_METHOD,
+                            request.clone(),
+                        )
+                        .await
+                        .unwrap();
+                    assert!(result.get("Ok").is_some(), "middleware service failed");
+                }
                 if let Some(url) = self.configuration["middleware_http_url"].as_str() {
                     self.callback(id, "host.http.do", json!({"method":"GET", "url":url}))
                         .await

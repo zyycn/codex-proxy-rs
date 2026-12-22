@@ -2,7 +2,7 @@
 
 use crate::{
     model::{
-        accounts::AccountRecord,
+        accounts::{AccountRecord, ProviderAccountCapabilities},
         provider_credentials::{ProviderQuota, ProviderQuotaReadRequest, ProviderQuotaRequest},
     },
     ports::provider::{ProviderAdmin, ProviderAdminError, ProviderAdminErrorKind},
@@ -29,6 +29,20 @@ pub(crate) fn store_error(error: gateway_core::error::StoreError) -> ProviderAdm
         _ => ProviderAdminErrorKind::Internal,
     };
     ProviderAdminError::new(kind).with_source(error)
+}
+
+/// 互联账号通过公共端口刷新，首次探测不要求已有快照
+pub(crate) fn account_capabilities(
+    peer: Option<&dyn crate::ports::peer::PeerUpstreamService>,
+    provider: &dyn ProviderAdmin,
+    account_id: &ProviderAccountId,
+    account: &AccountRecord,
+) -> ProviderAccountCapabilities {
+    let mut capabilities = provider.account_capabilities(account_id, &account.authentication_kind);
+    if peer.is_some() && provider.supports_peer_connection(&account.authentication_kind) {
+        capabilities.quota_refresh = account.enabled;
+    }
+    capabilities
 }
 
 pub(crate) async fn read_quota(

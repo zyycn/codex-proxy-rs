@@ -127,7 +127,7 @@ async fn restored_catalog_is_account_scoped_and_keeps_original_objects() {
         ),
     ] {
         let models = service
-            .client_model_catalog(&client_scope(&accounts), OPENAI_PROTOCOL)
+            .client_model_catalog(&client_scope(&accounts), OPENAI_PROTOCOL, false)
             .await
             .expect("catalog");
         assert_eq!(
@@ -149,7 +149,7 @@ async fn restored_catalog_is_account_scoped_and_keeps_original_objects() {
     }
     assert!(
         service
-            .client_model_catalog(&client_scope(&[]), OPENAI_PROTOCOL)
+            .client_model_catalog(&client_scope(&[]), OPENAI_PROTOCOL, false)
             .await
             .is_err()
     );
@@ -181,7 +181,7 @@ async fn client_catalog_cache_does_not_survive_credential_rotation() {
     let service = service_with_catalog_cache(&store, server.uri(), catalog_cache());
     service.refresh_catalogs().await.unwrap();
     let first = service
-        .client_model_catalog(&scope, OPENAI_PROTOCOL)
+        .client_model_catalog(&scope, OPENAI_PROTOCOL, false)
         .await
         .expect("old");
     store
@@ -191,7 +191,7 @@ async fn client_catalog_cache_does_not_survive_credential_rotation() {
         .expect("rotate");
     assert!(
         service
-            .client_model_catalog(&scope, OPENAI_PROTOCOL)
+            .client_model_catalog(&scope, OPENAI_PROTOCOL, false)
             .await
             .is_err()
     );
@@ -203,7 +203,7 @@ async fn client_catalog_cache_does_not_survive_credential_rotation() {
     ));
     service.refresh_catalogs().await.unwrap();
     let second = service
-        .client_model_catalog(&scope, OPENAI_PROTOCOL)
+        .client_model_catalog(&scope, OPENAI_PROTOCOL, false)
         .await
         .expect("new");
     assert_ne!(first, second);
@@ -270,7 +270,7 @@ async fn failed_client_catalog_never_falls_back_to_an_out_of_scope_account_or_ca
     for _ in 0..2 {
         assert!(
             service
-                .client_model_catalog(&scope, OPENAI_PROTOCOL)
+                .client_model_catalog(&scope, OPENAI_PROTOCOL, false)
                 .await
                 .is_err()
         );
@@ -350,10 +350,10 @@ async fn disabled_account_refresh_discovers_models_with_the_pinned_account() {
         .respond_with(
             ResponseTemplate::new(200)
                 .insert_header("content-type", "application/json")
-                .set_body_raw(
-                    br#"{"models":[{"slug":"gpt-5.4","display_name":"GPT-5.4"}]}"#.to_vec(),
-                    "application/json",
-                ),
+                .set_body_json(serde_json::json!({"models":[
+                    {"slug":"gpt-5.4","display_name":"GPT-5.4","available_access_programs":{"cyber":["standard","daybreak_blue","daybreak_red"]}},
+                    {"slug":"gpt-5.5","display_name":"GPT-5.5","available_access_programs":{"cyber":["standard"]}}
+                ]})),
         )
         .expect(1)
         .mount(&server)
@@ -365,7 +365,15 @@ async fn disabled_account_refresh_discovers_models_with_the_pinned_account() {
         .await
         .expect("disabled account refresh still discovers models");
 
-    assert_eq!(catalog.models(), ["gpt-5.4"]);
+    use gateway_protocol::request::Daybreak;
+    assert_eq!(catalog.models(), ["gpt-5.4", "gpt-5.5"]);
+    assert_eq!(catalog.daybreak("gpt-5.4"), [Daybreak::Blue, Daybreak::Red]);
+    assert!(catalog.daybreak("gpt-5.5").is_empty());
+    let cached = service
+        .cached_or_refresh_account_catalog(&account)
+        .await
+        .unwrap();
+    assert_eq!(cached, catalog);
     server.verify().await;
 }
 
@@ -478,7 +486,11 @@ async fn failed_oauth_catalog_does_not_hide_healthy_peers_or_borrow_their_models
     let service = service_with_catalog_cache(&store, server.uri(), catalog_cache());
     service.refresh_catalogs().await.unwrap();
     let models = service
-        .client_model_catalog(&client_scope(&[failed.clone(), healthy]), OPENAI_PROTOCOL)
+        .client_model_catalog(
+            &client_scope(&[failed.clone(), healthy]),
+            OPENAI_PROTOCOL,
+            false,
+        )
         .await
         .unwrap();
     assert_eq!(models.len(), 1);
@@ -673,7 +685,11 @@ async fn api_key_catalogs_are_isolated_and_join_oauth_without_claiming_native_me
         ["api-second"]
     );
     let combined = service
-        .client_model_catalog(&client_scope(&[oauth_account, a.clone()]), OPENAI_PROTOCOL)
+        .client_model_catalog(
+            &client_scope(&[oauth_account, a.clone()]),
+            OPENAI_PROTOCOL,
+            false,
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -794,6 +810,7 @@ async fn api_key_client_catalog_distinguishes_filtered_empty_from_fetch_failure(
             .client_model_catalog(
                 &client_scope(&[store.account("acct_api").unwrap()]),
                 OPENAI_PROTOCOL,
+                false,
             )
             .await;
         if status == 200 {
@@ -860,7 +877,7 @@ async fn api_key_client_catalog_keeps_native_sources_stable_and_account_scoped()
         (&accounts[2..], "Second native"),
     ] {
         let models = service
-            .client_model_catalog(&client_scope(scope_accounts), OPENAI_PROTOCOL)
+            .client_model_catalog(&client_scope(scope_accounts), OPENAI_PROTOCOL, false)
             .await
             .unwrap();
         assert_eq!(models.len(), 1);
@@ -900,13 +917,13 @@ async fn api_key_client_catalog_cache_is_invalidated_by_credential_revision() {
             .await;
         assert!(
             service
-                .client_model_catalog(&scope, OPENAI_PROTOCOL)
+                .client_model_catalog(&scope, OPENAI_PROTOCOL, false)
                 .await
                 .is_err()
         );
         service.refresh_catalogs().await.unwrap();
         let models = service
-            .client_model_catalog(&scope, OPENAI_PROTOCOL)
+            .client_model_catalog(&scope, OPENAI_PROTOCOL, false)
             .await
             .unwrap();
         assert_eq!(models[0].model.as_str(), model);
@@ -976,7 +993,7 @@ async fn client_catalog_chooses_same_named_models_within_protocol_and_account_sc
             &accounts[1 - matching..=1 - matching],
         ] {
             let models = service
-                .client_model_catalog(&client_scope(scope), protocol)
+                .client_model_catalog(&client_scope(scope), protocol, false)
                 .await
                 .unwrap();
             let ids: Vec<_> = models.iter().map(|entry| entry.model.as_str()).collect();
@@ -1044,7 +1061,7 @@ async fn api_key_catalog_hides_only_known_specialized_models_in_codex_picker() {
     }
     let account = store.account("acct_api").expect("API account");
     let models = service
-        .client_model_catalog(&client_scope(&[account]), OPENAI_PROTOCOL)
+        .client_model_catalog(&client_scope(&[account]), OPENAI_PROTOCOL, false)
         .await
         .expect("client catalog");
     let actual_visibility = models.iter().map(|model| {
@@ -1145,6 +1162,7 @@ async fn api_key_catalog_does_not_replace_native_metadata_for_shared_models() {
         .client_model_catalog(
             &client_scope(&[oauth_account, api_account.clone()]),
             OPENAI_PROTOCOL,
+            false,
         )
         .await
         .expect("mixed client catalog");
@@ -1157,6 +1175,7 @@ async fn api_key_catalog_does_not_replace_native_metadata_for_shared_models() {
         .client_model_catalog(
             &client_scope(std::slice::from_ref(&api_account)),
             OPENAI_PROTOCOL,
+            false,
         )
         .await
         .expect("API client catalog");
@@ -1368,7 +1387,7 @@ async fn ten_thousand_restored_accounts_serve_concurrent_native_reads_while_upst
             tokio::spawn(async move {
                 let started = Instant::now();
                 let models = catalog
-                    .client_model_catalog(&scope, OPENAI_PROTOCOL)
+                    .client_model_catalog(&scope, OPENAI_PROTOCOL, false)
                     .await
                     .unwrap();
                 assert!(!models.is_empty());
@@ -1435,7 +1454,9 @@ async fn observed_plan_changes_do_not_carry_the_previous_catalog() {
             .await
             .unwrap();
         assert!(matches!(
-            catalog.client_model_catalog(&scope, OPENAI_PROTOCOL).await,
+            catalog
+                .client_model_catalog(&scope, OPENAI_PROTOCOL, false)
+                .await,
             Err(CodexCredentialCatalogError::NoEligibleCredential)
         ));
         catalog.refresh_catalogs().await.unwrap();
@@ -1474,7 +1495,7 @@ async fn client_catalog_keeps_peer_models_when_the_representatives_catalog_chang
     let service = service_with_catalog_cache(&store, server.uri(), catalog_cache());
     service.refresh_catalogs().await.unwrap();
     let (reading, resume) = store.before_scoped_read.hold();
-    let read = service.client_model_catalog(&scope, OPENAI_PROTOCOL);
+    let read = service.client_model_catalog(&scope, OPENAI_PROTOCOL, false);
     let refresh = async {
         reading.await.unwrap();
         service.refresh_account_catalog(first.id()).await.unwrap();

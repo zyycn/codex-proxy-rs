@@ -27,6 +27,8 @@ import { usePreferredDark, usePreferredReducedMotion, useTimeoutFn } from '@vueu
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef, watch } from 'vue'
 
+import { useFestival } from '@/composables/useFestival'
+
 interface ThemeTransitionOrigin {
   x: number
   y: number
@@ -52,6 +54,7 @@ type ViewTransitionDocument = Document & {
 export const useThemeStore = defineStore(
   'theme',
   () => {
+    const activeFestival = useFestival()
     const themeMode = shallowRef<ThemeMode>(defaultThemeMode)
     const themePreset = shallowRef<ThemePresetId>(defaultThemePresetId)
     const themeColor = shallowRef<ThemeColorId>(defaultThemeColorId)
@@ -299,6 +302,7 @@ export const useThemeStore = defineStore(
     }
 
     return {
+      activeFestival,
       themeMode,
       themePreset,
       themeColor,
@@ -306,6 +310,7 @@ export const useThemeStore = defineStore(
       themeCustomization,
       themeRevision,
       themeTransitioning,
+      preferredDark,
       effectiveTheme,
       initializeTheme,
       setThemeMode,

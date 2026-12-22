@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import type { ResetWindowWeights } from '@/api'
-import { ZFormItem, ZIconButton, ZInput, ZPopover } from '@codex-proxy/ui'
-import { CircleHelp } from '@lucide/vue'
+import { ZFormItem, ZInput } from '@codex-proxy/ui'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import HelpPopover from '@/components/HelpPopover.vue'
 import { schedulingWeightRule } from '../utils/scheduling'
 
 defineProps<{ submitted: boolean, help: string }>()
@@ -32,16 +32,7 @@ const periods = computed(() => [
       <h3 class="m-0 text-z font-emphasis">
         {{ t('settings.scheduling.windowMode') }}
       </h3>
-      <ZPopover trigger="hover-click" placement="top-start">
-        <template #reference="{ open: helpOpen }">
-          <ZIconButton variant="link" :aria-label="t('settings.scheduling.about', { label: t('settings.scheduling.windowMode') })" :aria-expanded="helpOpen" class="size-6!">
-            <CircleHelp class="size-3.5" />
-          </ZIconButton>
-        </template>
-        <p class="m-0 max-w-64 px-3 py-2 text-z-sm leading-relaxed">
-          {{ help }}
-        </p>
-      </ZPopover>
+      <HelpPopover icon="question" :label="t('common.form.fieldHelp', { label: t('settings.scheduling.windowMode') })" :content="help" />
     </div>
     <div class="grid grid-cols-3 gap-3">
       <ZFormItem v-for="period in periods" :key="period.key" class="min-w-0" :label="period.label" :prop="`resetWindowWeights.${period.key}`" :rules="weightRule">

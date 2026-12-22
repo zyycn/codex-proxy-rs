@@ -3,21 +3,29 @@ import type { TableColumn } from '@codex-proxy/ui'
 
 import type { PricingRow } from './model'
 
-import { ZCheckbox, ZIconButton, ZTable } from '@codex-proxy/ui'
+import { ZIconButton, ZTable, ZText } from '@codex-proxy/ui'
 import { Pencil, Trash2 } from '@lucide/vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { actionColumn } from '@/utils/table'
 import { effectivePrice, multiplierText, sourceLabels } from './model'
 import PricingUnit from './PricingUnit.vue'
 
-defineProps<{ rows: PricingRow[], selected: string[], loading: boolean, disabled: boolean }>()
+const props = defineProps<{ rows: PricingRow[], loading: boolean, disabled: boolean }>()
 
-defineEmits<{ toggle: [model: string, checked: boolean], togglePage: [checked: boolean], edit: [row: PricingRow], delete: [row: PricingRow] }>()
-
+defineEmits<{ edit: [row: PricingRow], delete: [row: PricingRow] }>()
+const selected = defineModel<string[]>('selected', { required: true })
 const { t } = useI18n({ useScope: 'global' })
 
 const columns = computed<TableColumn<PricingRow>[]>(() => ([
-  { key: 'select', kind: 'selection' },
+  {
+    key: 'select',
+    type: 'selection',
+    reserveSelection: true,
+    selectable: () => !props.disabled,
+    label: t('settings.pricing.selectModelOnThisPage'),
+    formatter: (_, row) => t('settings.pricing.select', { model: row.model }),
+  },
   {
     key: 'model',
     label: t('settings.pricing.model'),
@@ -44,11 +52,9 @@ const columns = computed<TableColumn<PricingRow>[]>(() => ([
     kind: 'numeric',
     align: 'center',
   },
-  {
-    key: 'actions',
-    label: t('common.fields.actions'),
-    kind: 'actions',
-  },
+  actionColumn(props.rows.some(row => row.canDelete)
+    ? 2
+    : 1),
 ]))
 
 function summaryBand(row: PricingRow) {
@@ -57,23 +63,19 @@ function summaryBand(row: PricingRow) {
 </script>
 
 <template>
-  <ZTable class="[--z-table-row-height:50px]" :columns="columns" :data="rows" row-key="model" :loading="loading" :selected-row-keys="selected" :empty-text="t('settings.pricing.noMatchingModel')" show-header-when-empty>
-    <template #header-select>
-      <ZCheckbox :aria-label="t('settings.pricing.selectModelOnThisPage')" :disabled="disabled || !rows.length" :model-value="!!rows.length && rows.every(row => selected.includes(row.model))" :indeterminate="rows.some(row => selected.includes(row.model)) && !rows.every(row => selected.includes(row.model))" @update:model-value="$emit('togglePage', $event)" />
-    </template>
+  <ZTable class="[--z-table-row-height:50px]" :columns="columns" :data="rows" row-key="model" :loading="loading" :selected-row-keys="selected" :empty-text="t('settings.pricing.noMatchingModel')" show-header-when-empty @update:selected-row-keys="selected = $event.map(String)">
     <template #header-model>
-      <div class="flex items-center gap-3">
+      <div class="flex items-center">
         <span>{{ t('settings.pricing.model') }}</span>
         <PricingUnit />
       </div>
     </template>
-    <template #select="{ row }">
-      <ZCheckbox :aria-label="t('settings.pricing.select', { model: row.model })" :disabled="disabled" :model-value="selected.includes(row.model)" @update:model-value="$emit('toggle', row.model, $event)" />
-    </template>
     <template #model="{ row }">
       <div class="min-w-0 py-1.5">
         <div class="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
-          <span class="truncate font-mono font-semibold">{{ row.model }}</span>
+          <ZText truncated class="font-mono font-semibold">
+            {{ row.model }}
+          </ZText>
           <span class="shrink-0 text-z-xs" :class="row.source === 'custom' ? 'text-z-primary-text' : 'text-z-text-tertiary'">
             {{ sourceLabels[row.source] }}<span v-if="row.effective.bands.image"> {{ t('settings.pricing.image') }}</span>
           </span>
@@ -98,11 +100,11 @@ function summaryBand(row: PricingRow) {
       <span class="font-mono tabular-nums">{{ multiplierText(row.effective.multiplierBps) }}</span>
     </template>
     <template #actions="{ row }">
-      <div class="flex items-center gap-1">
-        <ZIconButton size="small" :aria-label="t('settings.pricing.editPrice')" :disabled="disabled" @click="$emit('edit', row)">
+      <div class="table-actions">
+        <ZIconButton text size="small" :aria-label="t('settings.pricing.editPrice')" :disabled="disabled" @click="$emit('edit', row)">
           <Pencil class="size-3.5 text-z-link" aria-hidden="true" />
         </ZIconButton>
-        <ZIconButton v-if="row.canDelete" size="small" :aria-label="t('settings.pricing.deletePriceList')" :disabled="disabled" @click="$emit('delete', row)">
+        <ZIconButton v-if="row.canDelete" text size="small" :aria-label="t('settings.pricing.deletePriceList')" :disabled="disabled" @click="$emit('delete', row)">
           <Trash2 class="size-3.5 text-z-error" aria-hidden="true" />
         </ZIconButton>
       </div>

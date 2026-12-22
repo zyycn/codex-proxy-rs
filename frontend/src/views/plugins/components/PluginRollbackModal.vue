@@ -6,6 +6,7 @@ import { ZButton, ZDialog, ZForm, ZFormItem, ZSelect } from '@codex-proxy/ui'
 import { computed, shallowRef, watch } from 'vue'
 
 import { useI18n } from 'vue-i18n'
+import { dialogBusyProps } from '@/utils/dialog'
 import { shortDigest } from '../utils/model'
 import PluginHelpPopover from './PluginHelpPopover.vue'
 
@@ -38,7 +39,7 @@ watch(() => props.plan, () => {
 </script>
 
 <template>
-  <ZDialog v-model="open" destroy-on-close :title="t('plugins.rollback.rollBackPluginVersion')" :description="t('plugins.rollback.description')" width="36rem" :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving">
+  <ZDialog v-model="open" destroy-on-close :title="t('plugins.rollback.rollBackPluginVersion')" :description="t('plugins.rollback.description')" width="36rem" v-bind="dialogBusyProps(saving)">
     <ZForm class="grid gap-4">
       <ZFormItem :label="t('plugins.catalog.currentVersion')">
         <p class="m-0 break-all text-z-sm text-z-text">
@@ -48,10 +49,10 @@ watch(() => props.plan, () => {
       <ZFormItem v-if="loading || options.length" :label="t('plugins.rollback.targetVersion')" required>
         <template #label-extra>
           <PluginHelpPopover :label="t('plugins.rollback.fallbackInstructions')">
-            <p class="m-0">
+            <p>
               {{ t('plugins.rollback.restoreHelp') }}
             </p>
-            <p v-if="selected" class="m-0 break-all font-mono">
+            <p v-if="selected" class="break-all font-mono">
               SHA-256 {{ selected }}
             </p>
           </PluginHelpPopover>

@@ -49,6 +49,11 @@ fn messages_operation(stream: bool) -> Operation {
                     ["anthropic-version", STANDARD.encode("2026-10-21")],
                     ["anthropic-beta", STANDARD.encode("native-feature")],
                     ["anthropic-workspace-id", STANDARD.encode("workspace-test")],
+                    ["x-session-id", STANDARD.encode("external-session")],
+                    [
+                        "x-conversation-id",
+                        STANDARD.encode("external-conversation")
+                    ],
                     ["x-business-extension", STANDARD.encode("keep")]
                 ]),
             )])),
@@ -183,6 +188,8 @@ async fn native_messages_preserve_json_sse_headers_and_real_signatures() {
             .and(header("x-api-key", "sk-api-test-only"))
             .and(header("anthropic-version", "2026-10-21"))
             .and(header("anthropic-beta", "native-feature"))
+            .and(header("x-session-id", "external-session"))
+            .and(header("x-conversation-id", "external-conversation"))
             .respond_with(ResponseTemplate::new(200).set_body_raw(
                 raw,
                 if streaming {

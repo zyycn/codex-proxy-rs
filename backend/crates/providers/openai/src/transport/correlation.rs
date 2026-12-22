@@ -1,5 +1,6 @@
 //! 按 Client Key 稳定映射出站会话标识，后台请求和 Live 使用账号安装身份
 
+use bytes::Bytes;
 use gateway_core::policy::ClientApiKeyId;
 use gateway_protocol::openai::CodexGuardianRole;
 use reqwest::header::{HeaderMap, HeaderValue};
@@ -35,6 +36,7 @@ const ID_FIELDS: &[&str] = &[
     "context_window_id",
     "parent_thread_id",
     "guardian_classifier_source_thread_id",
+    "prediction_source_thread_id",
     "forked_from_thread_id",
     "conversation_id",
     "x-codex-window-id",
@@ -55,7 +57,7 @@ const ID_HEADERS: &[&str] = &[
 
 fn scoped_id(scope: CorrelationScope<'_>, original: &str) -> String {
     let mut digest = Sha256::new();
-    // 会话与缓存跟随调用方，换号只改变认证和安装身份；后台请求保留账号域
+    // 出站保留的关联标识与缓存键跟随调用方，后台请求保留账号域
     match scope {
         CorrelationScope::ClientKey(key) => {
             digest.update(b"codex-client-key-correlation-v1\0");
@@ -88,8 +90,10 @@ fn scoped_id(scope: CorrelationScope<'_>, original: &str) -> String {
 
 fn scoped_field_id(scope: CorrelationScope<'_>, field: &str, original: &str) -> String {
     // context_window_id 是独立标识，仅官方复合窗口字段引用 thread_id
-    if matches!(field, "window_id" | "x-codex-window-id" | "codexWindowId")
-        && let Some((thread_id, number)) = original.split_once(':')
+    if matches!(
+        field,
+        "window_id" | "x-codex-window-id" | "codexWindowId" | "windowId"
+    ) && let Some((thread_id, number)) = original.split_once(':')
         && uuid::Uuid::parse_str(thread_id).is_ok()
         && number
             .parse::<u64>()
@@ -125,9 +129,26 @@ pub(super) fn scope_search_body(
     if original.is_empty() {
         return body;
     }
-    // from_slice 返回的 RawValue 借用原始正文，跨度不包含相邻键或分隔符
+    replace_body_id(&body, raw, &original, scope)
+}
+
+pub(crate) fn scope_file_thread(
+    body: &Bytes,
+    raw: &serde_json::value::RawValue,
+    original: &str,
+    key: &ClientApiKeyId,
+) -> Bytes {
+    replace_body_id(body, raw.get(), original, CorrelationScope::ClientKey(key))
+}
+
+fn replace_body_id(body: &[u8], raw: &str, original: &str, scope: CorrelationScope<'_>) -> Bytes {
+    let replacement = format!("\"{}\"", scoped_id(scope, original));
+    replace_body_fragment(body, raw, &replacement)
+}
+
+// raw 必须借用自 body，按位置替换，避免误改内容相同的其他字段
+pub(crate) fn replace_body_fragment(body: &[u8], raw: &str, replacement: &str) -> Bytes {
     let offset = raw.as_ptr() as usize - body.as_ptr() as usize;
-    let replacement = format!("\"{}\"", scoped_id(scope, &original));
     let mut scoped = Vec::with_capacity(body.len() - raw.len() + replacement.len());
     scoped.extend_from_slice(&body[..offset]);
     scoped.extend_from_slice(replacement.as_bytes());
@@ -152,6 +173,14 @@ fn map_fields(
     changed
 }
 
+pub(crate) fn scope_mcp_metadata(meta: &mut Map<String, Value>, key: &ClientApiKeyId) {
+    let scope = CorrelationScope::ClientKey(key);
+    map_fields(meta, scope, &["threadId", "sessionId", "windowId"]);
+    if let Some(turn) = meta.get_mut("x-codex-turn-metadata") {
+        scope_metadata(turn, scope);
+    }
+}
+
 fn scope_metadata(value: &mut Value, scope: CorrelationScope<'_>) {
     match value {
         Value::Object(object) => {
@@ -167,6 +196,34 @@ fn scope_metadata(value: &mut Value, scope: CorrelationScope<'_>) {
         }
         _ => {}
     }
+}
+
+// 隐私规则改写过的轮次头参与 WS 连接匹配
+// 仅在本地摘要里补回首包省略的标识，工作区、轮次和隐私改写结果仍须匹配
+pub(super) fn switched_turn_metadata_profile(
+    value: &HeaderValue,
+    switch: &super::protocol::responses::AccountSwitch,
+    scope: CorrelationScope<'_>,
+) -> Option<String> {
+    if switch.turn_ids.is_empty() {
+        return None;
+    }
+    let mut metadata = serde_json::from_slice::<Map<String, Value>>(value.as_bytes()).ok()?;
+    for (index, name, id) in &switch.turn_ids {
+        if !metadata.contains_key(name) {
+            let id = if id.is_empty() {
+                String::new()
+            } else {
+                scoped_field_id(scope, name, id)
+            };
+            metadata.shift_insert(
+                (*index).min(metadata.len()),
+                name.clone(),
+                Value::String(id),
+            );
+        }
+    }
+    serialize_ascii_turn_metadata(&Value::Object(metadata))
 }
 
 pub(super) fn scope_headers(headers: &mut HeaderMap, scope: Option<CorrelationScope<'_>>) {
@@ -240,6 +297,7 @@ pub(super) fn scope_request(
     body: &mut Value,
     headers: &mut HeaderMap,
     scope: Option<CorrelationScope<'_>>,
+    omit_session_ids: bool,
     guardian: Option<CodexGuardianRole>,
 ) {
     scope_headers(headers, scope);
@@ -249,10 +307,8 @@ pub(super) fn scope_request(
     if let Some(object) = body.as_object_mut() {
         map_fields(object, scope, ID_FIELDS);
         // 官方 Guardian 的复合缓存键引用父线程；自定义键仍作为一个整体隔离
-        if let Some(cache) = object
-            .get("prompt_cache_key")
-            .and_then(Value::as_str)
-            .filter(|v| !v.is_empty())
+        if let Some(cache) =
+            gateway_protocol::request::prompt_cache_key(object).filter(|v| !v.is_empty())
         {
             let mapped = guardian
                 .and_then(|role| {
@@ -275,6 +331,19 @@ pub(super) fn scope_request(
             }
         }
     }
+    scope_git_context(body, (!omit_session_ids).then_some(scope));
+}
+
+// 只有 WS 增量续接需要先比较完整的 Git 上下文，再从待发送的尾部移除会话标识
+pub(super) fn omit_git_session_ids(fields: &mut Map<String, Value>) {
+    let mut body = Value::Object(std::mem::take(fields));
+    scope_git_context(&mut body, None);
+    if let Value::Object(restored) = body {
+        *fields = restored;
+    }
+}
+
+fn scope_git_context(body: &mut Value, scope: Option<CorrelationScope<'_>>) {
     // 只处理官方自动 Git 上下文的关联字段，不扫描普通用户输入和工具输出
     let Ok(targets) = locate_contexts(body, true, || Ok(())) else {
         return;
@@ -288,7 +357,14 @@ pub(super) fn scope_request(
         }
         let _ = rewrite_git_context(text, 1024 * 1024, |value| {
             Ok(value.as_object_mut().map_or(0, |object| {
-                map_fields(object, scope, &["sessionId", "threadId"])
+                if let Some(scope) = scope {
+                    map_fields(object, scope, &["sessionId", "threadId"])
+                } else {
+                    let before = object.len();
+                    object.remove("sessionId");
+                    object.remove("threadId");
+                    before - object.len()
+                }
             }))
         });
     }

@@ -40,7 +40,7 @@ tower-http = { version = "0.7.0", features = ["compression-gzip", "cors", "fs", 
 tracing = "0.1.44"
 url = "2.5.8"
 uuid = { version = "1.23.3", features = ["v7"] }
-zstd = "=0.14.3"
+zstd = "=0.14.5"
 zip = { version = "9.0.4", default-features = false, features = ["deflate-flate2"] }
 
 [dev-dependencies]

@@ -1,6 +1,8 @@
 //! 验证 xAI OIDC 发现文档的来源、必要字段与签名算法限制
 
-use provider_xai::{DiscoveryDocument, FailureClass, GrokOAuthConfig, OAuthError};
+use provider_xai::{
+    DiscoveryDocument, FailureClass, GrokOAuthConfig, OAuthError, ProtocolViolation,
+};
 
 const VALID_DISCOVERY: &str = include_str!("fixtures/discovery.json");
 
@@ -16,54 +18,45 @@ fn discovery_should_accept_official_origin_fixture() {
 }
 
 #[test]
-fn discovery_should_reject_cross_origin_token_endpoint() {
+fn discovery_rejects_cross_origin_endpoints() {
     let config = GrokOAuthConfig::official().expect("fixture config is valid");
-    let malicious = VALID_DISCOVERY.replace(
-        "https://auth.x.ai/oauth2/token",
-        "https://attacker.example/oauth2/token",
-    );
+    for field in [
+        "authorization_endpoint",
+        "token_endpoint",
+        "jwks_uri",
+        "userinfo_endpoint",
+    ] {
+        let mut document: serde_json::Value = serde_json::from_str(VALID_DISCOVERY).unwrap();
+        document[field] = serde_json::json!("https://attacker.example/endpoint");
 
-    let error = DiscoveryDocument::parse(&config, malicious.as_bytes())
-        .expect_err("cross-origin endpoint must fail");
+        let error = DiscoveryDocument::parse(&config, &serde_json::to_vec(&document).unwrap())
+            .expect_err("cross-origin endpoint must fail");
 
-    assert_eq!(error.class(), FailureClass::Security);
+        assert_eq!(error.class(), FailureClass::Security, "{field}");
+    }
 }
 
 #[test]
-fn discovery_should_reject_none_signing_algorithm() {
+fn discovery_rejects_insecure_or_missing_signing_algorithms() {
+    const FIELD: &str = "id_token_signing_alg_values_supported";
     let config = GrokOAuthConfig::official().expect("fixture config is valid");
-    let insecure = VALID_DISCOVERY.replace("\"ES256\"", "\"none\"");
-
-    let error = DiscoveryDocument::parse(&config, insecure.as_bytes())
-        .expect_err("none algorithm must fail");
-
-    assert!(matches!(error, OAuthError::Protocol { .. }));
-}
-
-#[test]
-fn discovery_should_reject_missing_signing_algorithms() {
-    let config = GrokOAuthConfig::official().expect("fixture config is valid");
-    let incomplete = VALID_DISCOVERY.replace(
-        "\"id_token_signing_alg_values_supported\": [\"ES256\"]",
-        "\"id_token_signing_alg_values_supported\": []",
-    );
-
-    let error = DiscoveryDocument::parse(&config, incomplete.as_bytes())
-        .expect_err("missing algorithms must fail");
-
-    assert!(matches!(error, OAuthError::Protocol { .. }));
-}
-
-#[test]
-fn discovery_should_require_same_origin_userinfo_endpoint() {
-    let config = GrokOAuthConfig::official().expect("fixture config is valid");
-    let malicious = VALID_DISCOVERY.replace(
-        "https://auth.x.ai/oauth2/userinfo",
-        "https://attacker.example/oauth2/userinfo",
-    );
-
-    let error = DiscoveryDocument::parse(&config, malicious.as_bytes())
-        .expect_err("cross-origin userinfo endpoint must fail");
-
-    assert_eq!(error.class(), FailureClass::Security);
+    for (algorithms, expected) in [
+        (
+            serde_json::json!(["none"]),
+            ProtocolViolation::InsecureSigningAlgorithm,
+        ),
+        (
+            serde_json::json!([]),
+            ProtocolViolation::MissingField(FIELD),
+        ),
+    ] {
+        let mut document: serde_json::Value = serde_json::from_str(VALID_DISCOVERY).unwrap();
+        document[FIELD] = algorithms;
+        let error = DiscoveryDocument::parse(&config, &serde_json::to_vec(&document).unwrap())
+            .expect_err("invalid signing algorithms must fail");
+        assert!(
+            matches!(error, OAuthError::Protocol { violation, .. } if violation == expected),
+            "{error:?}"
+        );
+    }
 }

@@ -30,11 +30,6 @@ pub(crate) fn api_endpoint(base_url: &url::Url, operation: &str) -> url::Url {
     endpoint
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GrokProviderTransport {
-    HttpSse,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GrokProviderConfigError {
     #[error("official Grok Build Responses URL is invalid")]

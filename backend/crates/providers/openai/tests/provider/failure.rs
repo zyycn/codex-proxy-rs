@@ -1,6 +1,5 @@
 //! 验证 OpenAI 上游失败分类与账号评分反馈规则
 
-use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -206,7 +205,6 @@ fn openai_feedback_should_penalize_capacity_rejections_even_with_transient_retry
         let error = sent_error(ProviderErrorKind::UpstreamCapacityUnavailable, Some(code))
             .with_replay_safe()
             .with_transient_retry(
-                NonZeroU32::new(3).expect("retry count"),
                 Duration::from_millis(500),
                 Duration::from_secs(8),
                 Duration::ZERO,

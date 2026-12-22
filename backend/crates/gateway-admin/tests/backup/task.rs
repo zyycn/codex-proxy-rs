@@ -25,8 +25,9 @@ async fn backup_task_runs_full_dump_upload_verify_pipeline() {
     let object_store = Arc::new(FakeObjectStore::new());
 
     let seed = BackupRecordSeed {
+        storage_revision: 1,
+        created_at: Utc::now(),
         id: backup_id("manual"),
-        trigger_kind: BackupTriggerKind::Manual,
         scheduled_at: None,
         object_key: "codex/2026/08/01/manual.dump".to_owned(),
         expires_at: None,
@@ -66,8 +67,9 @@ async fn backup_task_marks_failed_when_dump_port_fails() {
     let object_store = Arc::new(FakeObjectStore::new());
 
     let seed = BackupRecordSeed {
+        storage_revision: 1,
+        created_at: Utc::now(),
         id: backup_id("fail"),
-        trigger_kind: BackupTriggerKind::Manual,
         scheduled_at: None,
         object_key: "codex/2026/08/01/fail.dump".to_owned(),
         expires_at: None,
@@ -98,8 +100,9 @@ async fn backup_task_marks_failed_with_the_upload_error() {
     let object_store =
         Arc::new(FakeObjectStore::new().fail_upload(code::S3_UPLOAD_FAILED, "对象存储拒绝上传"));
     let seed = BackupRecordSeed {
+        storage_revision: 1,
+        created_at: Utc::now(),
         id: backup_id("upload-failure"),
-        trigger_kind: BackupTriggerKind::Manual,
         scheduled_at: None,
         object_key: "codex/2026/08/01/upload-failure.dump".to_owned(),
         expires_at: None,
@@ -131,8 +134,9 @@ async fn backup_task_recovery_marks_failed_with_the_upload_error() {
     let object_store =
         Arc::new(FakeObjectStore::new().fail_upload(code::S3_UPLOAD_FAILED, "对象存储拒绝上传"));
     let seed = BackupRecordSeed {
+        storage_revision: 1,
+        created_at: Utc::now(),
         id: backup_id("recovered-upload-failure"),
-        trigger_kind: BackupTriggerKind::Manual,
         scheduled_at: None,
         object_key: "codex/2026/08/01/recovered-upload-failure.dump".to_owned(),
         expires_at: None,
@@ -169,18 +173,20 @@ async fn retention_cleans_expired_scheduled_backups() {
     let dump = Arc::new(FakeDumpPort::new());
     let object_store = Arc::new(FakeObjectStore::new());
 
-    // 造一条旧 completed 计划备份（超过 retention_days）与一条新备份
+    let now = Utc::now();
     let old_seed = BackupRecordSeed {
+        storage_revision: 1,
+        created_at: now - Duration::days(40),
         id: backup_id("old"),
-        trigger_kind: BackupTriggerKind::Scheduled,
-        scheduled_at: Some(Utc::now() - Duration::days(40)),
+        scheduled_at: Some(now - Duration::days(40)),
         object_key: "codex/2026/06/01/old.dump".to_owned(),
         expires_at: None,
     };
     let new_seed = BackupRecordSeed {
+        storage_revision: 1,
+        created_at: now - Duration::days(1),
         id: backup_id("new"),
-        trigger_kind: BackupTriggerKind::Scheduled,
-        scheduled_at: Some(Utc::now() - Duration::days(1)),
+        scheduled_at: Some(now - Duration::days(1)),
         object_key: "codex/2026/07/01/new.dump".to_owned(),
         expires_at: None,
     };
@@ -189,7 +195,6 @@ async fn retention_cleans_expired_scheduled_backups() {
         .await
         .expect("insert old");
     // 旧备份 40 天前完成（释放活跃名额），再插入新备份
-    let now = Utc::now();
     repository.set_completed(&backup_id("old"), now - Duration::days(40));
     repository
         .insert_backup_record(new_seed.clone(), &system_context())
@@ -262,8 +267,9 @@ async fn retention_scans_all_pages_and_deletes_only_one_batch_per_cycle() {
                 now - Duration::minutes(index)
             };
             let seed = BackupRecordSeed {
+                storage_revision: 1,
+                created_at: completed_at,
                 id: backup_id(&format!("retention-{index}")),
-                trigger_kind: BackupTriggerKind::Scheduled,
                 scheduled_at: Some(completed_at),
                 object_key: format!("codex/retention-{index}.dump"),
                 expires_at: None,
@@ -310,6 +316,73 @@ async fn retention_scans_all_pages_and_deletes_only_one_batch_per_cycle() {
 }
 
 #[tokio::test]
+async fn overdue_schedule_uses_creation_time_for_expiration() {
+    let mut settings = configured_settings();
+    settings.schedule_enabled = true;
+    settings.cron_expression = Some("0 2 * * *".to_owned());
+    settings.schedule_timezone = Some("UTC".to_owned());
+    settings.next_run_at = Some(Utc::now() - Duration::days(1));
+    settings.retention_days = 3;
+    let repository = Arc::new(FakeBackupRepository::new(settings));
+    let task = BackupTask::new(
+        repository.clone(),
+        Arc::new(FakeDumpPort::new()),
+        Arc::new(FakeObjectStore::new()),
+    )
+    .with_timezone("UTC".parse().unwrap());
+    task.run_cycle(&CancellationToken::new()).await.unwrap();
+    let records = repository.all_records();
+    assert_eq!(records.len(), 1);
+    let record = &records[0];
+    assert_eq!(record.trigger_kind, BackupTriggerKind::Scheduled);
+    assert!(record.scheduled_at.unwrap() <= record.created_at);
+    assert_eq!(
+        record.expires_at,
+        Some(record.created_at + Duration::days(3))
+    );
+}
+
+#[tokio::test]
+async fn invalid_existing_schedule_does_not_block_queued_manual_backups() {
+    let mut settings = configured_settings();
+    let due = Utc::now() - Duration::days(1);
+    settings.schedule_enabled = true;
+    settings.cron_expression = Some("0 2 * * *".to_owned());
+    settings.schedule_timezone = Some("UTC".to_owned());
+    settings.next_run_at = Some(due);
+    settings.retention_days = u32::MAX;
+    let seed = BackupRecordSeed {
+        storage_revision: settings.storage_revision,
+        created_at: Utc::now(),
+        id: backup_id("manual"),
+        scheduled_at: None,
+        object_key: "codex/manual.dump".to_owned(),
+        expires_at: None,
+    };
+    let repository = Arc::new(FakeBackupRepository::new(settings));
+    repository
+        .insert_backup_record(seed, &system_context())
+        .await
+        .unwrap();
+    let task = BackupTask::new(
+        repository.clone(),
+        Arc::new(FakeDumpPort::new()),
+        Arc::new(FakeObjectStore::new()),
+    )
+    .with_timezone("UTC".parse().unwrap());
+    let error = task.run_cycle(&CancellationToken::new()).await.unwrap_err();
+    assert_eq!(error.as_safe_str(), "备份保留天数过大");
+    assert_eq!(
+        repository.load_settings().await.unwrap().next_run_at,
+        Some(due)
+    );
+    let records = repository.all_records();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].trigger_kind, BackupTriggerKind::Manual);
+    assert_eq!(records[0].status, BackupStatus::Completed);
+}
+
+#[tokio::test]
 async fn timezone_change_rebases_future_cursor_without_running_old_due_backup() {
     let mut settings = configured_settings();
     settings.schedule_enabled = true;
@@ -343,8 +416,9 @@ async fn completed_recovery_removes_staging_for_dumping_and_uploading_tasks() {
         let dump = Arc::new(FakeDumpPort::new());
         let object_store = Arc::new(FakeObjectStore::new());
         let seed = BackupRecordSeed {
+            storage_revision: 1,
+            created_at: Utc::now(),
             id: backup_id("recovery-cleanup"),
-            trigger_kind: BackupTriggerKind::Manual,
             scheduled_at: None,
             object_key: "recovery.dump".to_owned(),
             expires_at: None,
@@ -411,8 +485,9 @@ async fn manual_backup_preserves_primary_and_final_delete_failures() {
             store.fail_head(code::REMOTE_VERIFICATION_FAILED)
         });
         let seed = BackupRecordSeed {
+            storage_revision: 1,
+            created_at: Utc::now(),
             id: backup_id("cleanup-failure"),
-            trigger_kind: BackupTriggerKind::Manual,
             scheduled_at: None,
             object_key: "codex/cleanup-failure.dump".into(),
             expires_at: expiring.then(|| Utc::now() + Duration::hours(1)),

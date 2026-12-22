@@ -6,11 +6,27 @@
   height: var(--page-height);
 }
 
+/* 四项指标保持成对换行，60rem 可容纳四张 14.25rem 的卡片和三道间距。 */
+@custom-variant wide-page {
+  @container page (width >= 60rem) {
+    @slot;
+  }
+}
+
+@utility metric-grid {
+  @apply mt-4 grid shrink-0 grid-cols-1 gap-4 @lg/page:grid-cols-2 wide-page:grid-cols-4;
+}
+
+@utility table-actions {
+  @apply flex items-center justify-start gap-1;
+}
+
 /* 浏览器移交标签页时不会重新挂载应用，标题栏留白直接跟随当前窗口模式 */
 @media (display-mode: standalone), (display-mode: window-controls-overlay) {
   .supports-titlebar-overlay {
     --app-height: var(--settled-app-height, calc(100dvh - env(titlebar-area-y, 0px) - env(titlebar-area-height, 0px)));
     --app-titlebar-inset: max(0px, 100dvh - var(--app-height));
+    --z-modal-inset-top: var(--app-titlebar-inset);
   }
 
   .supports-titlebar-overlay,

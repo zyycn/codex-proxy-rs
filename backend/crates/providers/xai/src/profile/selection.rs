@@ -38,6 +38,50 @@ impl Default for GrokClientProfileSelection {
     }
 }
 
+pub(crate) enum RequestProfileSelection {
+    Grok(GrokClientProfileSelection),
+    Passthrough,
+}
+
+impl RequestProfileSelection {
+    pub(crate) fn parse(document: &OpaqueProviderData) -> Result<Self, ClientProfileError> {
+        let fields = document.expose_to_provider();
+        if fields.len() == 1 && fields.get("mode").and_then(Value::as_str) == Some("passthrough") {
+            Ok(Self::Passthrough)
+        } else {
+            GrokClientProfileSelection::parse(document).map(Self::Grok)
+        }
+    }
+
+    pub(crate) fn resolve(
+        &self,
+        state: &XaiWireProfileState,
+    ) -> Result<XaiWireProfile, ClientProfileError> {
+        match self {
+            Self::Grok(selection) => selection.resolve(state),
+            Self::Passthrough => Ok(XaiWireProfile {
+                passthrough: true,
+                ..state.snapshot()
+            }),
+        }
+    }
+
+    pub(crate) fn preview(
+        &self,
+        state: &XaiWireProfileState,
+        status: &super::GrokCliReleaseSnapshot,
+    ) -> Result<OpaqueProviderData, ClientProfileError> {
+        match self {
+            Self::Grok(selection) => selection.preview(state, status),
+            Self::Passthrough => object(&json!({
+                "configuration": {"mode": "passthrough"},
+                "versionSource": "passthrough",
+                "userAgent": null,
+            })),
+        }
+    }
+}
+
 impl GrokClientProfileSelection {
     pub fn parse(document: &OpaqueProviderData) -> Result<Self, ClientProfileError> {
         let selection: Self =

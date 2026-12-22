@@ -60,6 +60,39 @@ async fn returns_chat_sse_with_one_terminal_and_one_done() {
 }
 
 #[tokio::test]
+async fn replayed_chat_stream_delivers_one_role_and_preserves_the_next_output() {
+    for role in [
+        created().with_replayable_prelude(),
+        created(),
+        chunk(
+            json!({"role":"assistant","content":"","refusal":null}),
+            Value::Null,
+        ),
+    ] {
+        let fixture = Fixture::new(
+            Session::new(vec![
+                created().with_replayable_prelude(),
+                created().with_replayable_prelude(),
+            ])
+            .with_batch(vec![
+                role,
+                chunk(json!({"content":"Hello"}), Value::Null),
+                completed("!"),
+            ]),
+        )
+        .await;
+        let (_, chunks) = sse_body(fixture.post(chat_request(true)).await).await;
+        assert_eq!(chunks.len(), 3, "{chunks:?}");
+        assert_eq!(
+            chunks[0]["choices"][0]["delta"],
+            json!({"role":"assistant"})
+        );
+        assert_eq!(chunks[1]["choices"][0]["delta"]["content"], "Hello");
+        assert_eq!(chunks[2]["choices"][0]["finish_reason"], "stop");
+    }
+}
+
+#[tokio::test]
 async fn truncation_produces_error_without_success_finish() {
     let fixture = Fixture::new(Session::new(vec![
         created(),

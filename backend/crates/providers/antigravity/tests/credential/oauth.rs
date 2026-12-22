@@ -240,7 +240,7 @@ fn new_grants_require_offline_access_and_explicit_resource_scope() {
 
 #[test]
 fn refresh_handles_rotation_inheritance_and_reduced_grants() {
-    let previous:oauth::Material=serde_json::from_value(json!({"registration":"client","subject":"sub","access_token":"old-at","refresh_token":"old-rt","scopes":["openid","fixture-resource"]})).unwrap();
+    let previous:oauth::Material=serde_json::from_value(json!({"schema_version":2, "registration":"client","subject":"sub","access_token":"old-at","refresh_token":"old-rt","scopes":["openid","fixture-resource"]})).unwrap();
     let required = vec!["fixture-resource".to_owned()];
     let response = json!({"access_token":"new-at","expires_in":3600,"token_type":"bearer"});
     let mut token: oauth::TokenResponse = serde_json::from_value(response.clone()).unwrap();

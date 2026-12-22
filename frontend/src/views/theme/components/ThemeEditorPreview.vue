@@ -1,39 +1,24 @@
 <script setup lang="ts">
-import type { ThemeScheme } from '@codex-proxy/ui/theme'
-
-import type { CSSProperties } from 'vue'
-
-import type { ThemeEditorPreview } from '../composables/useThemeEditor'
-import { ZCard, ZSegmented } from '@codex-proxy/ui'
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, shallowRef } from 'vue'
-
-import { useI18n } from 'vue-i18n'
-
-import ThemePreviewCanvas from './theme-preview-canvas/index.vue'
+import type { ThemeEditorPreview } from '@codex-proxy/ui/theme-editor'
+import type { Festival } from '@/composables/useFestival'
+import { computed, defineAsyncComponent } from 'vue'
+import FestivalScene from '@/components/festival/index.vue'
+import { provideThemeColorTokens } from '@/composables/useThemeColor'
 import ThemePreviewError from './ThemePreviewError.vue'
 
-defineProps<{
-  theme: ThemeScheme
-  style: CSSProperties
+const props = defineProps<{
+  festival?: Festival
+  scene: ThemeEditorPreview
+  variables: Record<string, string>
 }>()
-const previewReady = shallowRef(false)
-const stylesRevision = shallowRef(0)
-let paintFrame = 0
+const emit = defineEmits<{ loaded: [] }>()
 
-// 先绘制画布和控件，再挂载预览；缓存命中时也不阻塞外框首帧
-onMounted(() => {
-  paintFrame = requestAnimationFrame(() => {
-    paintFrame = requestAnimationFrame(() => {
-      previewReady.value = true
-    })
-  })
-})
-onBeforeUnmount(() => cancelAnimationFrame(paintFrame))
+provideThemeColorTokens(computed(() => props.variables))
 
 const ThemeDashboardPreview = defineAsyncComponent({
   loader: async () => {
     const component = await import('./ThemeDashboardPreview.vue')
-    stylesRevision.value++
+    emit('loaded')
     return component
   },
   errorComponent: ThemePreviewError,
@@ -42,49 +27,16 @@ const ThemeDashboardPreview = defineAsyncComponent({
 const ThemeComponentPreview = defineAsyncComponent({
   loader: async () => {
     const component = await import('./ThemeComponentPreview.vue')
-    stylesRevision.value++
+    emit('loaded')
     return component
   },
   errorComponent: ThemePreviewError,
   timeout: 30000,
 })
-
-const { t } = useI18n({ useScope: 'global' })
-
-const preview = defineModel<ThemeEditorPreview>({ required: true })
-
-const previewOptions = computed(() => ([
-  {
-    label: t('appearance.preview.homeArtboard'),
-    value: 'page',
-  },
-  {
-    label: t('appearance.preview.components.componentOverview'),
-    value: 'components',
-  },
-]))
 </script>
 
 <template>
-  <section class="grid h-full min-h-0 grid-rows-[auto_minmax(0,1fr)] gap-3 overflow-hidden" :aria-label="t('appearance.preview.themeRealTimePreview')">
-    <ZCard as="header" padding="none" class="shrink-0 flex flex-wrap items-center justify-between gap-3 px-3 py-2.5">
-      <div>
-        <strong class="block text-z-sm font-heavy text-z-text">{{ t('appearance.preview.livePreview') }}</strong>
-        <span class="mt-0.5 block text-[9px] font-emphasis text-z-text-quaternary">{{ t('appearance.preview.description') }}</span>
-      </div>
-      <ZSegmented v-model="preview" :aria-label="t('appearance.preview.previewType')" size="small" :options="previewOptions" />
-    </ZCard>
-
-    <ThemePreviewCanvas
-      class="h-full min-h-0"
-      :theme="theme"
-      :style="style"
-      :styles-revision="stylesRevision"
-    >
-      <template v-if="previewReady">
-        <ThemeDashboardPreview v-if="preview === 'page'" />
-        <ThemeComponentPreview v-else />
-      </template>
-    </ThemePreviewCanvas>
-  </section>
+  <FestivalScene v-if="festival" :festival="festival" />
+  <ThemeDashboardPreview v-if="scene === 'page'" />
+  <ThemeComponentPreview v-else />
 </template>

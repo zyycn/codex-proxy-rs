@@ -74,7 +74,7 @@ pub(super) fn import(document: ProviderDocument) -> PrepareCredentialImport {
 }
 
 fn file() -> Value {
-    json!({"provider":"antigravity","version":1,"accounts":[{"label":"Local name","refreshToken":"fixture-refresh"}]})
+    json!({"accounts":[{"authenticationKind":"oauth","label":"Local name","credentials":{"schemaVersion":2,"refreshToken":"fixture-refresh"}}]})
 }
 
 async fn token(server: &MockServer, response: Value) {
@@ -113,7 +113,7 @@ async fn expired_access_exports_as_refreshable_file_and_reimports_with_local_nam
     record.email = Some("previous@example.org".into());
     record.plan_type = Some("Google AI Pro".into());
     let material = document(json!({
-        "registration":credentials.oauth.registration(), "subject":"fixture-subject",
+        "schema_version":2, "registration":credentials.oauth.registration(), "subject":"fixture-subject",
         "access_token":"expired-access", "refresh_token":"fixture-refresh", "scopes":["untrusted-scope"],
     }));
     let exported = credentials
@@ -127,21 +127,26 @@ async fn expired_access_exports_as_refreshable_file_and_reimports_with_local_nam
     let mut exported_file = Value::Object(exported.document.into_provider_data().into_inner());
     let entry = &exported_file["accounts"][0];
     assert_eq!(entry["label"], record.name);
-    assert_eq!(entry["accessToken"], "expired-access");
-    assert_eq!(entry["refreshToken"], "fixture-refresh");
+    assert_eq!(entry["credentials"]["accessToken"], "expired-access");
+    assert_eq!(entry["credentials"]["refreshToken"], "fixture-refresh");
     assert_eq!(
-        entry["accessTokenExpiresAt"],
+        entry["credentials"]["accessTokenExpiresAt"],
         json!(record.access_token_expires_at)
     );
     assert_eq!(entry["email"], "previous@example.org");
     assert_eq!(entry["userId"], "fixture-subject");
     assert_eq!(entry["planType"], "Google AI Pro");
-    assert_eq!(entry["scopes"], json!(["untrusted-scope"]));
-    assert_eq!(entry["createdAt"], json!(record.created_at));
-    assert_eq!(entry["updatedAt"], json!(record.updated_at));
+    assert_eq!(entry["credentials"]["scopes"], json!(["untrusted-scope"]));
+    assert_eq!(
+        entry["credentials"]["registration"],
+        credentials.oauth.registration()
+    );
+    assert_eq!(entry["credentials"]["subject"], "fixture-subject");
+    assert!(entry.get("createdAt").is_none());
     // 文件中的历史观测不能替代本次导入的身份、权限和有效期验证
     exported_file["accounts"][0]["userId"] = json!("forged-subject");
-    exported_file["accounts"][0]["accessTokenExpiresAt"] = json!(Utc::now() + Duration::days(90));
+    exported_file["accounts"][0]["credentials"]["accessTokenExpiresAt"] =
+        json!(Utc::now() + Duration::days(90));
     token(&server, token_response()).await;
     identity(&server, "fixture-subject").await;
     let result = credentials
@@ -178,15 +183,14 @@ async fn unnamed_account_exports_and_reimports_with_verified_identity() {
         .export_credentials(vec![ProviderExportCredentialInput {
             account: unnamed,
             provider_material: document(json!({
-                "registration":credentials.oauth.registration(), "subject":"fixture-subject",
+                "schema_version":2, "registration":credentials.oauth.registration(), "subject":"fixture-subject",
                 "access_token":"expired-access", "refresh_token":"fixture-refresh", "scopes":[],
             })),
         }])
         .unwrap();
-    assert!(
-        exported.document.expose_to_provider().expose_to_provider()["accounts"][0]
-            .get("label")
-            .is_none()
+    assert_eq!(
+        exported.document.expose_to_provider().expose_to_provider()["accounts"][0]["label"],
+        ""
     );
     token(&server, token_response()).await;
     identity(&server, "fixture-subject").await;
@@ -215,16 +219,19 @@ async fn malformed_files_fail_before_any_refresh() {
         input[key] = value;
         inputs.push(input);
     }
-    let mut unknown = file();
-    unknown["accounts"][0]["unknownField"] = json!(true);
-    inputs.push(unknown);
     for (key, value) in [
+        ("unknownField", json!(true)),
+        ("refreshToken", json!("")),
         ("accessTokenExpiresAt", json!("not-a-timestamp")),
         ("scopes", json!("not-an-array")),
         ("userId", json!({})),
     ] {
         let mut malformed = file();
-        malformed["accounts"][0][key] = value;
+        if key == "userId" {
+            malformed["accounts"][0][key] = value;
+        } else {
+            malformed["accounts"][0]["credentials"][key] = value;
+        }
         inputs.push(malformed);
     }
     let mut duplicate = file();
@@ -233,9 +240,6 @@ async fn malformed_files_fail_before_any_refresh() {
         .unwrap()
         .push(file()["accounts"][0].clone());
     inputs.push(duplicate);
-    let mut missing_offline = file();
-    missing_offline["accounts"][0]["refreshToken"] = json!("");
-    inputs.push(missing_offline);
     for input in inputs {
         assert_eq!(
             credentials
@@ -253,7 +257,7 @@ async fn malformed_files_fail_before_any_refresh() {
 async fn imported_grants_cannot_inherit_missing_or_reduced_scopes() {
     let (server, credentials, _) = fixture().await;
     let mut input = file();
-    input["accounts"][0]["scopes"] = json!(["email", "fixture-resource"]);
+    input["accounts"][0]["credentials"]["scopes"] = json!(["email", "fixture-resource"]);
     for scope in [Value::Null, json!("openid email")] {
         server.reset().await;
         let mut response = token_response();
@@ -394,7 +398,7 @@ async fn a_later_failed_grant_rejects_the_whole_import_without_exposing_tokens()
     let (server, credentials, _) = fixture().await;
     let mut input = file();
     input["accounts"].as_array_mut().unwrap().push(json!({
-        "label":"Second account", "refreshToken":"revoked-refresh",
+        "label":"Second account","authenticationKind":"oauth", "credentials":{"schemaVersion":2,"refreshToken":"revoked-refresh"},
     }));
     Mock::given(method("POST"))
         .and(path("/token"))
@@ -427,7 +431,7 @@ async fn different_refresh_tokens_cannot_import_the_same_google_subject_twice() 
     let (server, credentials, _) = fixture().await;
     let mut input = file();
     input["accounts"].as_array_mut().unwrap().push(json!({
-        "label":"Duplicate account", "refreshToken":"another-refresh",
+        "label":"Duplicate account", "authenticationKind":"oauth","credentials":{"schemaVersion":2,"refreshToken":"another-refresh"},
     }));
     Mock::given(method("POST"))
         .and(path("/token"))
@@ -458,7 +462,7 @@ async fn rotation_keeps_subject_and_holds_leases_until_commit() {
     identity(&server, "another-subject").await;
     let request = || PrepareCredentialRotation {
         account: account(),
-        provider_material: document(file()["accounts"][0].clone()),
+        provider_material: document(json!({"refreshToken":"fixture-refresh"})),
     };
     assert_eq!(
         credentials
@@ -494,7 +498,7 @@ async fn export_rejects_foreign_registration_or_mismatched_subject() {
         (credentials.oauth.registration(), "wrong-subject"),
     ] {
         let result = credentials.export_credentials(vec![ProviderExportCredentialInput {
-            account: account(), provider_material: document(json!({"registration":registration,"subject":subject,"access_token":"access","refresh_token":"refresh","scopes":[]})),
+            account: account(), provider_material: document(json!({"schema_version":2, "registration":registration,"subject":subject,"access_token":"access","refresh_token":"refresh","scopes":[]})),
         }]);
         assert_eq!(result.unwrap_err().kind(), Kind::Invalid);
     }

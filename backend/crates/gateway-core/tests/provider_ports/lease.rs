@@ -12,7 +12,7 @@ fn scheduling_state_preserves_provider_neutral_signals() {
             recent_requests: 0,
             last_started_at: None,
             quota_reset_at: None,
-            daily_used_percent: None,
+            shift_usage: None,
             quota_reset_windows: None,
             quota_remaining_rank: Some(7),
             cooldown: None,
@@ -28,8 +28,4 @@ fn scheduling_state_preserves_provider_neutral_signals() {
         Some(125)
     );
     assert_eq!(state.round_robin_cursor(), 9);
-    assert_eq!(
-        CredentialRevision::new(1).expect("positive revision").get(),
-        1
-    );
 }

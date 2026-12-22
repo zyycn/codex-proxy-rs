@@ -1,10 +1,12 @@
 //! 启动模式共享的基础设施与 Provider 组装，不启动 HTTP 或 Worker
 
-use std::{path::PathBuf, sync::Arc};
+use std::sync::Arc;
 
+use gateway_admin::model::AdminError;
 use gateway_admin::ports::provider::ProviderAdminRegistry;
 use gateway_core::{engine::provider::ProviderRegistry, time::DeploymentTimeZone};
 use gateway_host::{HostBundle, HostConfig, outbound::HttpClient};
+use gateway_plugin_runtime::{PackageLimits, PluginRuntimeConfig, RpcLimits};
 use gateway_store::{StoreBundle, StoreConfig};
 
 use super::BootstrapError;
@@ -19,8 +21,7 @@ pub(super) struct Environment {
     pub(super) host: HostBundle,
     pub(super) store: StoreBundle,
     pub(super) timezone: DeploymentTimeZone,
-    pub(super) plugin_cache: PathBuf,
-    pub(super) version: String,
+    pub(super) plugin_config: PluginRuntimeConfig,
     pub(super) plugin_http: Arc<HttpClient>,
 }
 
@@ -32,9 +33,14 @@ impl Environment {
     ) -> Result<Self, BootstrapError> {
         let timezone = host.timezone;
         let store = store.with_timezone(timezone);
-        let plugin_cache = host.runtime_data_dir().join("plugins");
         // 插件兼容检查只需本地运行版本，管理端版本查询还会等待远端发行服务
-        let version = host.system_update.version.clone();
+        let plugin_config = PluginRuntimeConfig {
+            cache_directory: host.runtime_data_dir().join("plugins"),
+            host_version: host.system_update.running_version()?,
+            package_limits: PackageLimits::default(),
+            rpc_limits: RpcLimits::default(),
+            restart_circuit: Default::default(),
+        };
         let host = match mode {
             Mode::Server => gateway_host::initialize(host).await?,
             Mode::Command | Mode::Help => gateway_host::initialize_command_line(host).await?,
@@ -51,8 +57,7 @@ impl Environment {
             host,
             store,
             timezone,
-            plugin_cache,
-            version,
+            plugin_config,
             plugin_http,
         })
     }
@@ -87,13 +92,13 @@ impl Providers {
         environment
             .host
             .report_startup_ready("Antigravity Provider");
-        let xai = provider_xai::initialize(ports).await?;
+        let xai = provider_xai::initialize(ports, environment.timezone).await?;
         environment.host.report_startup_ready("xAI Provider");
         let bundles = [openai, xai, antigravity];
-        let core = ProviderRegistry::new(bundles.iter().map(|bundle| bundle.core.clone()))?;
-        let admin =
-            ProviderAdminRegistry::new(bundles.iter().map(|bundle| bundle.admin.clone()))
-                .map_err(|_| gateway_admin::model::AdminError::invalid("Provider 管理身份冲突"))?;
+        let admin = ProviderAdminRegistry::new(bundles.iter().map(|bundle| bundle.admin.clone()))
+            .map_err(|_| AdminError::invalid("Provider 管理身份或能力重复注册"))?;
+        let core = ProviderRegistry::new(bundles.iter().map(|bundle| bundle.core.clone()))?
+            .with_privacy_compiler(admin.privacy_compiler());
         let workers = bundles
             .into_iter()
             .flat_map(|bundle| bundle.workers)
@@ -105,10 +110,10 @@ impl Providers {
                 provider_openai::build_reqwest_client_with_custom_ca,
             )),
         )
-        .map_err(|_| gateway_admin::model::AdminError::invalid("互联后台任务配置无效"))?;
+        .map_err(|_| AdminError::invalid("互联后台任务配置无效"))?;
         upstream_reader
             .bind(&peer.scheduling_source())
-            .map_err(|_| gateway_admin::model::AdminError::invalid("互联观测端口重复绑定"))?;
+            .map_err(|_| AdminError::invalid("互联观测端口重复绑定"))?;
         Ok(Self {
             peer,
             workers,

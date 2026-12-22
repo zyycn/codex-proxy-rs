@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { rotationOptions } from '../constants'
 
-import type { ResetWindowWeights, SmartSchedulingConfig } from '@/api'
+import type { QuotaResetConfig, SmartSchedulingConfig } from '@/api'
 import { ZCard, ZIconButton } from '@codex-proxy/ui'
 import { Settings2 } from '@lucide/vue'
 import { isEqual } from 'es-toolkit'
@@ -13,7 +13,7 @@ import SmartSchedulingModal from './SmartSchedulingModal.vue'
 const props = defineProps<{
   options: readonly RotationOption[]
   smartDefaults?: SmartSchedulingConfig
-  quotaResetDefaults?: ResetWindowWeights
+  quotaResetDefaults?: QuotaResetConfig
   disabled: boolean
 }>()
 
@@ -24,7 +24,7 @@ type RotationStrategy = RotationOption['value']
 
 const model = defineModel<RotationStrategy | ''>({ required: true })
 const smartScheduling = defineModel<SmartSchedulingConfig | undefined>('smartScheduling', { required: true })
-const quotaResetWindowWeights = defineModel<ResetWindowWeights | undefined>('quotaResetWindowWeights', { required: true })
+const quotaResetWindowWeights = defineModel<QuotaResetConfig | undefined>('quotaResetWindowWeights', { required: true })
 const settingsOpen = shallowRef<RotationStrategy>()
 const strategySettings = computed<Partial<Record<RotationStrategy, { label: string, ready: boolean, customized: boolean }>>>(() => ({
   smart: {
@@ -41,7 +41,7 @@ const strategySettings = computed<Partial<Record<RotationStrategy, { label: stri
 </script>
 
 <template>
-  <ZCard :title="t('settings.rotation.title')" :description="t('settings.rotation.description')" class="@container">
+  <ZCard :header="t('settings.rotation.title')" :description="t('settings.rotation.description')" class="@container">
     <div class="grid gap-3 @md:grid-cols-2 @4xl:grid-cols-4">
       <div
         v-for="option in options"
@@ -50,11 +50,11 @@ const strategySettings = computed<Partial<Record<RotationStrategy, { label: stri
       >
         <button
           type="button"
-          class="flex w-full cursor-pointer flex-col rounded-z border-0 px-4 py-3.5 text-left shadow-z-input outline-none transition-[background-color,box-shadow,color] duration-160 focus-visible:ring-2 focus-visible:ring-z-control-outline"
+          class="flex w-full cursor-pointer flex-col rounded-z border-0 px-4 py-3.5 text-left outline-none transition-[background-color,box-shadow,color] duration-160 focus-visible:ring-2 focus-visible:ring-z-control-outline disabled:cursor-not-allowed motion-reduce:transition-none"
           :class="
             model === option.value
-              ? 'bg-z-control-item-bg-active text-z-primary-text shadow-z-tertiary'
-              : 'bg-(--z-input-bg,var(--z-input-bg)) text-z-text hover:bg-(--z-input-hover-bg,var(--z-input-hover-bg)) hover:shadow-z-input-hover'
+              ? 'bg-z-option-card-selected text-z-primary-on-container shadow-z-tertiary'
+              : 'bg-z-option-card text-z-text enabled:hover:bg-z-option-card-hover enabled:hover:text-z-primary-on-container'
           "
           :aria-pressed="model === option.value"
           :disabled="disabled"
@@ -80,6 +80,7 @@ const strategySettings = computed<Partial<Record<RotationStrategy, { label: stri
         </button>
         <ZIconButton
           v-if="strategySettings[option.value]"
+          text
           class="absolute top-3 right-3 size-6! rounded-z-sm p-0"
           :aria-label="strategySettings[option.value]?.label"
           size="small"

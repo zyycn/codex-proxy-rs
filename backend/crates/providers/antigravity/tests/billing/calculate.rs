@@ -88,8 +88,8 @@ fn explicit_zero_multiplier_remains_an_observed_zero_cost() {
 #[test]
 fn builtin_prices_cover_public_models_and_reference_mappings_without_prefix_guessing() {
     let defaults = crate::billing::defaults();
-    assert_eq!(defaults.len(), 32);
-    assert_eq!(crate::billing::source_models().len(), defaults.len());
+    let sources = crate::billing::source_models();
+    assert!(defaults.keys().eq(sources.keys()));
     for (model, price) in defaults {
         price.validate().unwrap();
         assert_eq!(price.multiplier_bps, 10_000);
@@ -115,17 +115,17 @@ fn builtin_prices_cover_public_models_and_reference_mappings_without_prefix_gues
         "claude-opus-5-5-unknown",
         "gemini-4-neon-future",
     ] {
-        assert!(!defaults.contains_key(model));
-        assert!(!crate::billing::source_models().contains_key(model));
+        assert!(!defaults.contains_key(model), "{model}");
     }
-    assert_eq!(
-        crate::billing::source_models()["gemini-3-flash"].model,
-        "gemini-3-flash-preview"
-    );
-    assert_eq!(
-        crate::billing::source_models()["gpt-oss-120b-medium"].provider,
-        "google-vertex"
-    );
+    assert_eq!(sources["gemini-3-flash"].model, "gemini-3-flash-preview");
+    assert_eq!(sources["gpt-oss-120b-medium"].provider, "google-vertex");
+    for (base, tier) in [("claude-opus-5-5", "high"), ("gemini-4-neon", "xhigh")] {
+        let low = format!("{base}-low");
+        let high = format!("{base}-{tier}");
+        assert_eq!(sources[&low].model, base);
+        assert_eq!(sources[&high].model, base);
+        assert_eq!(defaults[&low], defaults[&high], "{base}");
+    }
 }
 
 #[test]

@@ -66,10 +66,10 @@ function handleRetentionKeydown(event: KeyboardEvent) {
     </div>
     <template #footer>
       <div class="flex w-full flex-wrap items-center justify-between gap-3">
-        <ZPopover v-model="retentionOpen" trigger="hover-click" placement="top-start" :hover-delay="240">
+        <ZPopover v-model="retentionOpen" :trigger="['hover', 'click']" placement="top-start" :show-after="240">
           <template #reference>
             <ZIconButton
-              variant="link"
+              link
               :aria-label="t('accounts.importTasks.taskRetentionInstructions')"
               size="small"
               :aria-expanded="retentionOpen"
@@ -80,10 +80,10 @@ function handleRetentionKeydown(event: KeyboardEvent) {
             </ZIconButton>
           </template>
           <div :id="retentionId" role="tooltip" class="grid w-72 max-w-[calc(100vw-2rem)] gap-2 p-4 text-z-xs leading-relaxed text-z-text-secondary">
-            <p class="m-0">
+            <p>
               {{ t('accounts.importTasks.resultsRetainedForHour') }}
             </p>
-            <p class="m-0">
+            <p>
               {{ t('accounts.importTasks.retentionHelp') }}
             </p>
           </div>

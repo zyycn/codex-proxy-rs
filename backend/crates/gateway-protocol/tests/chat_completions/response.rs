@@ -1,10 +1,30 @@
 //! Chat 聚合器只聚合当前协议且要求显式终态
 
-use gateway_protocol::chat_completions::{ChatAccumulator, ChatError};
+use gateway_protocol::chat_completions::{ChatAccumulator, ChatError, is_assistant_role_chunk};
 use serde_json::{Value, json};
 
 fn frame(delta: Value, reason: Value) -> Value {
     json!({"id":"c","model":"m","created":1,"object":"chat.completion.chunk","choices":[{"index":0,"delta":delta,"finish_reason":reason}]})
+}
+
+#[test]
+fn assistant_role_with_output_is_never_a_replaceable_role_chunk() {
+    let role = frame(json!({"role":"assistant"}), Value::Null);
+    assert!(is_assistant_role_chunk(&role));
+    for delta in [
+        json!({"role":"assistant","content":"hello"}),
+        json!({"role":"assistant","reasoning_content":"thinking"}),
+        json!({"role":"assistant","tool_calls":[{"index":0}]}),
+        json!({"role":"assistant","refusal":"declined"}),
+    ] {
+        assert!(!is_assistant_role_chunk(&frame(delta, Value::Null)));
+    }
+    let mut usage = role.clone();
+    usage["usage"] = json!({"total_tokens":3});
+    assert!(!is_assistant_role_chunk(&usage));
+    let mut terminal = role;
+    terminal["choices"][0]["finish_reason"] = json!("stop");
+    assert!(!is_assistant_role_chunk(&terminal));
 }
 
 #[test]

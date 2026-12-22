@@ -41,7 +41,7 @@ impl UsageDataStore for PgUsageDataStore {
             .await
             .map_err(public_error)
     }
-    async fn list_records(&self, request: ListUsageRecords) -> UsageDataResult<UsageRecordPage> {
+    async fn list_records(&self, request: UsagePageQuery) -> UsageDataResult<UsageRecordPage> {
         self.budget
             .run(&self.pool, "usage records", |mut connection| async move {
                 let mut tx = begin(&mut connection).await?;
@@ -75,7 +75,7 @@ impl UsageDataStore for PgUsageDataStore {
     }
     async fn list_aggregates(
         &self,
-        request: ListUsageAggregates,
+        request: UsagePageQuery,
     ) -> UsageDataResult<UsageAggregatePage> {
         self.budget
             .run(

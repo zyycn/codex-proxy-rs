@@ -9,6 +9,8 @@ import AccountPlanBadge from '@/components/account-plan-badge/index.vue'
 import AccountGroupMarks from '@/components/AccountGroupMarks.vue'
 import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
 import { stablePresetVisualToneClass } from '@/utils/color'
+import { dialogBusyProps } from '@/utils/dialog'
+import { actionColumn } from '@/utils/table'
 import ProxyAssignAccountsModal from './ProxyAssignAccountsModal.vue'
 import { useProxyAccounts } from './useProxyAccounts'
 
@@ -58,13 +60,7 @@ const columns = computed(() => (defineTableColumns<OutboundProxyAccount>([
     size: 'lg',
     align: 'center',
   },
-  {
-    key: 'actions',
-    label: t('common.fields.actions'),
-    kind: 'actions',
-    size: 'xs',
-    align: 'center',
-  },
+  actionColumn(1),
 ])))
 const rows = computed(() => accounts.value.map(account => ({
   ...account,
@@ -116,7 +112,7 @@ watch([
 </script>
 
 <template>
-  <ZDialog v-model="open" :title="t('proxies.accounts.linkAccount')" :description="description" width="48rem" :show-close="!removing" :close-on-click-modal="!removing" :close-on-press-escape="!removing">
+  <ZDialog v-model="open" :title="t('proxies.accounts.linkAccount')" :description="description" width="48rem" v-bind="dialogBusyProps(removing)">
     <div class="flex min-h-0 flex-col">
       <div class="mb-4 flex shrink-0 flex-wrap items-center gap-3">
         <ZInput v-model="search" class="min-w-0 flex-1 sm:max-w-80" :disabled="removing" :aria-label="t('proxies.accounts.searchAssociatedAccounts')" :placeholder="t('proxies.accounts.searchAccountNameOrEmail')">
@@ -163,6 +159,7 @@ watch([
         </template>
         <template #actions="{ row }">
           <ZIconButton
+            text
             size="small"
             :aria-label="t('proxies.accounts.removeAction')"
             :disabled="removing"

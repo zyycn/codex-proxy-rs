@@ -1,19 +1,44 @@
 //! 管理账号目录的数据库分页 read model
 
 use super::*;
+use gateway_admin::model::proxies::AccountProxySummary;
+use gateway_admin::ports::provider::{AccountPlan, AccountPlanSort};
+
+pub(crate) struct AdminAccountRow {
+    pub(crate) summary: ProviderAccountSummary,
+    pub(crate) platform_icon: Option<String>,
+    pub(crate) outbound_proxy_summary: Option<AccountProxySummary>,
+}
 
 pub(crate) struct AdminAccountPageRows {
     pub(crate) config_revision: AdminRevision,
     pub(crate) default_concurrency: u64,
-    pub(crate) accounts: Vec<(ProviderAccountSummary, Option<String>)>,
+    pub(crate) accounts: Vec<AdminAccountRow>,
     pub(crate) total: u64,
     pub(crate) summary: AccountSummary,
 }
 
-// 目录筛选同时用于普通分页和用量排序的候选账号，分页前按相同条件确定集合
+pub(super) fn account_proxy_summary(
+    row: &sqlx::postgres::PgRow,
+) -> StoreResult<Option<AccountProxySummary>> {
+    let Some(name) = get(row, "proxy_name")? else {
+        return Ok(None);
+    };
+    Ok(Some(AccountProxySummary {
+        name,
+        enabled: get(row, "outbound_proxy_enabled")?,
+        detected_location: super::super::proxies::detected_location_from_row(row)?,
+        last_test_success: get(row, "last_test_success")?,
+        exit_ipv4: get(row, "last_test_ipv4")?,
+        exit_ipv6: get(row, "last_test_ipv6")?,
+        location_status: get(row, "location_status")?,
+    }))
+}
+
+// 目录筛选同时用于普通分页和需要额外事实的排序，分页前按相同条件确定集合
 const DIRECTORY_CTES: &str = "
 with account_statuses as (
-  select a.id, a.provider_kind, a.name, a.email, a.upstream_account_id, a.plan_type, a.access_token_expires_at,
+  select a.id, a.provider_kind, a.name, a.email, a.upstream_account_id, a.created_at, a.access_token_expires_at,
          case
            when not a.enabled then 'disabled'
            when a.credential_state <> 'ready'
@@ -51,10 +76,25 @@ filtered as (
           )))
 )";
 
+// 按 Provider 声明的路径读取两个标量，不把候选账号的额度正文带出数据库
+const PLAN_CANDIDATES: &str = "
+, fields as (
+    select p.key as provider_kind, f.*
+    from jsonb_each($10::jsonb) p
+    cross join lateral jsonb_to_record(p.value) f(authentication text, plan text[], display text[])
+)
+select a.id, a.provider_kind, a.authentication_kind, a.plan_type,
+       a.provider_quota_json #>> f.plan as observed_type,
+       a.provider_quota_json #>> f.display as observed_display
+  from filtered join provider_accounts a using (id)
+  left join fields f on f.provider_kind = a.provider_kind
+       and f.authentication = a.authentication_kind and a.quota_observed_at is not null";
+
 pub(crate) async fn load_admin_account_page(
     pool: &PgPool,
     budget: &crate::postgres::ObservabilityQueryBudget,
     query: &AdminAccountListQuery,
+    plans: Option<&dyn AccountPlanSort>,
     now: DateTime<Utc>,
     active_rate_limited_ids: Vec<String>,
     active_model_revisions: Vec<(String, i64)>,
@@ -80,20 +120,29 @@ pub(crate) async fn load_admin_account_page(
     let page_size = i64::from(query.page_size.get());
     let offset = i64::from(query.page - 1).saturating_mul(page_size);
     let order_by = admin_account_order(query.sort);
-    let needs_usage = query.sort.is_some_and(|sort| {
-        matches!(
-            sort.field,
-            AdminAccountSortField::Usage | AdminAccountSortField::LastUsedAt
-        )
-    });
-    let candidates = if needs_usage {
-        "usage_values"
-    } else {
-        "filtered"
+    let sort_field = query.sort.map(|sort| sort.field);
+    let needs_usage = sort_field.is_some_and(AdminAccountSortField::uses_retained_usage);
+    let candidates = match sort_field {
+        Some(AdminAccountSortField::PlanType) => "plan_values",
+        Some(AdminAccountSortField::Groups) => "group_values",
+        _ if needs_usage => "usage_values",
+        _ => "filtered",
     };
     let page_sql = format!(
         ", usage_values as (
            select * from unnest($12::text[],$13::bigint[],$14::timestamptz[]) as usage(id,total_tokens,last_used_at)
+         ),
+         plan_values as (
+           select id, created_at, label from filtered
+             join unnest($12::text[], $15::text[]) as plans(id, label) using (id)
+         ),
+         group_values as (
+           select a.id, a.created_at,
+                  array_agg(lower(g.name) order by lower(g.name)) filter (where g.id is not null) as label
+             from filtered a
+             left join account_group_accounts m on m.provider_account_id = a.id
+             left join account_groups g on g.id = m.account_group_id
+            group by a.id, a.created_at
          ),
          global_summary as (
            select count(*)::bigint as summary_total,
@@ -112,11 +161,13 @@ pub(crate) async fn load_admin_account_page(
            select count(*)::bigint as filtered_total from {candidates}
          ),
          settings as (
-           select config_revision, usage_retention_days, max_concurrent_per_account
+           select config_revision, max_concurrent_per_account
              from runtime_settings
             where id = 1
          )
          select coalesce(p.enabled, true) as outbound_proxy_enabled, coalesce(p.max_websocket_connections, 0) as outbound_proxy_max_websocket_connections, p.auto_location, p.detected_location_json, p.location_country, p.location_region, p.location_city, p.location_timezone, a.outbound_proxy_id, a.outbound_proxy_url, a.id, a.provider_kind, a.name, a.notes, a.platform_icon as platform_icon, a.email, a.upstream_user_id,
+                p.name as proxy_name, p.last_test_success, p.last_test_ipv4, p.last_test_ipv6,
+                p.last_location_detection_json->>'status' as location_status,
                 a.upstream_account_id, a.plan_type, a.authentication_kind,
                 a.credential_revision, a.has_refresh_token, a.access_token_expires_at,
                 a.next_refresh_at, a.enabled, a.quota_settings, a.quota_paused, a.auto_use_quota_credits, a.concurrency_limit, a.weight, a.model_access_json,
@@ -167,7 +218,8 @@ pub(crate) async fn load_admin_account_page(
                         .bind(&model_account_ids)
                         .bind(&model_revisions)
                 };
-                let (usage_ids, usage_tokens, usage_latest) = if needs_usage {
+                let mut labels = Vec::new();
+                let (sort_ids, usage_tokens, usage_latest) = if needs_usage {
                     let ids: Vec<String> = directory(" select id from filtered")
                         .try_map(|row| row.try_get("id"))
                         .fetch_all(&mut *snapshot.tx)
@@ -183,15 +235,38 @@ pub(crate) async fn load_admin_account_page(
                         )
                         .await?;
                     (ids, tokens, latest)
+                } else if sort_field == Some(AdminAccountSortField::PlanType) {
+                    let plans = plans.ok_or_else(|| invalid("missing account plan resolver"))?;
+                    let candidates = directory(PLAN_CANDIDATES)
+                        .bind(sqlx::types::Json(plans.quota_fields()))
+                        .fetch_all(&mut *snapshot.tx)
+                        .await
+                        .map_err(|error| {
+                            postgres_unavailable("read account plan sort candidates", error)
+                        })?;
+                    let mut ids = Vec::with_capacity(candidates.len());
+                    labels.reserve(candidates.len());
+                    for row in candidates {
+                        ids.push(get::<String>(&row, "id")?);
+                        labels.push(plans.label(AccountPlan {
+                            provider: get(&row, "provider_kind")?,
+                            authentication: get(&row, "authentication_kind")?,
+                            plan_type: get(&row, "plan_type")?,
+                            observed_type: get(&row, "observed_type")?,
+                            observed_display: get(&row, "observed_display")?,
+                        }));
+                    }
+                    (ids, Vec::new(), Vec::new())
                 } else {
                     (Vec::new(), Vec::new(), Vec::new())
                 };
                 let rows = directory(&page_sql)
                     .bind(page_size)
                     .bind(offset)
-                    .bind(usage_ids)
+                    .bind(sort_ids)
                     .bind(usage_tokens)
                     .bind(usage_latest)
+                    .bind(labels)
                     .fetch_all(&mut *snapshot.tx)
                     .await
                     .map_err(|source| postgres_unavailable("load admin account page", source))?;
@@ -229,8 +304,11 @@ pub(crate) async fn load_admin_account_page(
                 .map(|_| row)
         })
         .map(|row| {
-            let icon = get(&row, "platform_icon")?;
-            Ok((account_summary_from_row(row)?, icon))
+            Ok(AdminAccountRow {
+                platform_icon: get(&row, "platform_icon")?,
+                outbound_proxy_summary: account_proxy_summary(&row)?,
+                summary: account_summary_from_row(row)?,
+            })
         })
         .collect::<StoreResult<Vec<_>>>()
         .map_err(|error| admin_store_error(ENTITY, error))?;
@@ -277,7 +355,7 @@ async fn validate_group_filter(
 
 fn admin_account_order(sort: Option<AdminAccountSort>) -> String {
     let Some(sort) = sort else {
-        return "a.id asc".to_owned();
+        return "a.created_at asc, a.id asc".to_owned();
     };
     let expression = match sort.field {
         AdminAccountSortField::Name => {
@@ -286,7 +364,16 @@ fn admin_account_order(sort: Option<AdminAccountSort>) -> String {
         AdminAccountSortField::Status => {
             "case a.admin_status when 'normal' then 0 when 'rate_limited' then 1 when 'quota_exhausted' then 2 when 'quota_paused' then 3 when 'error' then 4 else 5 end"
         }
-        AdminAccountSortField::PlanType => "a.plan_type",
+        AdminAccountSortField::PlanType | AdminAccountSortField::Groups => {
+            return match sort.direction {
+                AdminSortDirection::Asc => {
+                    "a.label asc nulls first, a.created_at asc, a.id asc".to_owned()
+                }
+                AdminSortDirection::Desc => {
+                    "a.label desc nulls last, a.created_at desc, a.id desc".to_owned()
+                }
+            };
+        }
         AdminAccountSortField::Usage => "a.total_tokens",
         AdminAccountSortField::LastUsedAt => "a.last_used_at",
         AdminAccountSortField::ExpiresAt => "a.access_token_expires_at",

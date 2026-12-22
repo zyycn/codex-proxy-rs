@@ -2,7 +2,10 @@
 
 use std::sync::Arc;
 
-use gateway_admin::model::backup::BackupStatus;
+use gateway_admin::model::{
+    AdminErrorKind,
+    backup::{BackupStatus, UpdateBackupScheduleCommand},
+};
 use gateway_admin::ports::backup::BackupStorePorts;
 
 use crate::backup::support::{
@@ -32,10 +35,14 @@ async fn backup_service_creates_downloads_and_deletes_with_audit() {
     // 创建手动备份 → queued + 审计
     let created = services
         .backups()
-        .create_backup(&system_context(), None)
+        .create_backup(&system_context(), Some(7))
         .await
         .expect("create backup");
     assert_eq!(created.status, BackupStatus::Queued);
+    assert_eq!(
+        created.expires_at,
+        Some(created.created_at + chrono::Duration::days(7))
+    );
     assert!(created.object_key.starts_with("codex/"));
     assert!(
         repository
@@ -75,6 +82,69 @@ async fn backup_service_creates_downloads_and_deletes_with_audit() {
                 && event.entity_ref == created.id
                 && event.changed_fields == ["status"])
     );
+}
+
+#[tokio::test]
+async fn manual_backup_without_ttl_ignores_scheduled_retention() {
+    for days in [None, Some(0)] {
+        let mut settings = configured_settings();
+        settings.retention_days = 7;
+        let services = AdminHarness::new()
+            .backup(BackupStorePorts::new(
+                Arc::new(FakeBackupRepository::new(settings)),
+                Arc::new(FakeDumpPort::new()),
+                Arc::new(FakeObjectStore::new()),
+            ))
+            .build()
+            .await;
+        let record = services
+            .backups()
+            .create_backup(&system_context(), days)
+            .await
+            .unwrap();
+        assert_eq!(record.expires_at, None);
+    }
+}
+
+#[tokio::test]
+async fn invalid_backup_lifetime_is_rejected_before_queue_or_schedule_changes() {
+    use gateway_admin::ports::backup::BackupRepository as _;
+
+    let settings = configured_settings();
+    let storage_revision = settings.storage_revision;
+    let repository = Arc::new(FakeBackupRepository::new(settings));
+    let services = AdminHarness::new()
+        .backup(BackupStorePorts::new(
+            repository.clone(),
+            Arc::new(FakeDumpPort::new()),
+            Arc::new(FakeObjectStore::new()),
+        ))
+        .build()
+        .await;
+    let error = services
+        .backups()
+        .create_backup(&system_context(), Some(u32::MAX))
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), AdminErrorKind::Invalid);
+    assert!(repository.all_records().is_empty());
+    assert!(repository.audit_events().is_empty());
+    let error = services
+        .backups()
+        .update_schedule(
+            &system_context(),
+            UpdateBackupScheduleCommand {
+                storage_revision,
+                schedule_enabled: true,
+                cron_expression: "0 2 * * *".to_owned(),
+                retention_days: u32::MAX,
+                retention_count: 1,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), AdminErrorKind::Invalid);
+    assert!(!repository.load_settings().await.unwrap().schedule_enabled);
 }
 
 #[tokio::test]

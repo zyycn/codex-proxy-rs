@@ -1,13 +1,14 @@
 //! 互联请求复用账号出口和证书策略，重定向不会携带密钥跨站点转发
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use futures::StreamExt as _;
-use gateway_core::account::{ProviderAccount, UpstreamInfoFailure};
+use gateway_admin::ports::peer::{PeerConnection, PeerFetchFailure, PeerTransport};
+use gateway_core::account::ProviderAccount;
+use gateway_protocol::peer::MAX_RESPONSE_BYTES as BODY_LIMIT;
 use secrecy::ExposeSecret as _;
 
-use gateway_admin::ports::peer::{PeerConnection, PeerFetchFailure, PeerTransport};
-use std::sync::Arc;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 type ClientBuilder = dyn Fn(reqwest::ClientBuilder) -> Result<reqwest::Client, ()> + Send + Sync;
 
@@ -27,9 +28,6 @@ impl HttpPeerTransport {
     }
 }
 
-use gateway_protocol::peer::MAX_RESPONSE_BYTES as BODY_LIMIT;
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
-
 #[async_trait::async_trait]
 impl PeerTransport for HttpPeerTransport {
     async fn fetch(
@@ -38,11 +36,11 @@ impl PeerTransport for HttpPeerTransport {
         authentication: &PeerConnection,
     ) -> Result<Vec<u8>, PeerFetchFailure> {
         let builder = gateway_egress::http_client(account.outbound_proxy())
-            .map_err(|_| UpstreamInfoFailure::Unavailable)?
+            .map_err(|_| PeerFetchFailure::Unavailable)?
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(REQUEST_TIMEOUT)
             .timeout(REQUEST_TIMEOUT);
-        let client = (self.build_client)(builder).map_err(|_| UpstreamInfoFailure::Unavailable)?;
+        let client = (self.build_client)(builder).map_err(|_| PeerFetchFailure::Unavailable)?;
         let response = client
             .get(format!(
                 "{}/cpr/link",
@@ -53,54 +51,43 @@ impl PeerTransport for HttpPeerTransport {
             .timeout(REQUEST_TIMEOUT)
             .send()
             .await
-            .map_err(|_| UpstreamInfoFailure::Unavailable)?;
+            .map_err(|_| PeerFetchFailure::Unavailable)?;
         if !response.status().is_success() {
+            let status = response.status();
             let retry_after = response
                 .headers()
                 .get(reqwest::header::RETRY_AFTER)
                 .and_then(|value| value.to_str().ok())
                 .and_then(gateway_protocol::http::parse_retry_after_seconds)
-                .map(|seconds| Duration::from_secs(seconds.min(24 * 60 * 60)));
-            let kind = match response.status().as_u16() {
-                401 => UpstreamInfoFailure::Unauthorized,
-                403 => forbidden_reason(response).await,
-                404 | 405 | 501 => UpstreamInfoFailure::Unsupported,
-                429 => UpstreamInfoFailure::RateLimited,
-                _ => UpstreamInfoFailure::Unavailable,
+                .map(Duration::from_secs);
+            let body = if status == reqwest::StatusCode::FORBIDDEN {
+                read_body(response).await.unwrap_or_default()
+            } else {
+                Vec::new()
             };
-            return Err(PeerFetchFailure { kind, retry_after });
+            return Err(PeerFetchFailure::Http {
+                status: status.as_u16(),
+                retry_after,
+                body,
+            });
         }
-        read_body(response).await.map_err(Into::into)
+        read_body(response).await
     }
 }
 
-// 普通 403 只说明当前请求失权，上游明确关闭共享才清除互联身份
-async fn forbidden_reason(response: reqwest::Response) -> UpstreamInfoFailure {
-    if let Ok(bytes) = read_body(response).await
-        && let Ok(body) = serde_json::from_slice::<serde_json::Value>(&bytes)
-        && body
-            .pointer("/error/code")
-            .and_then(serde_json::Value::as_str)
-            == Some(gateway_protocol::peer::SHARING_DISABLED_CODE)
-    {
-        return UpstreamInfoFailure::SharingDisabled;
-    }
-    UpstreamInfoFailure::Unauthorized
-}
-
-async fn read_body(response: reqwest::Response) -> Result<Vec<u8>, UpstreamInfoFailure> {
+async fn read_body(response: reqwest::Response) -> Result<Vec<u8>, PeerFetchFailure> {
     if response
         .content_length()
         .is_some_and(|length| length > BODY_LIMIT as u64)
     {
-        return Err(UpstreamInfoFailure::InvalidResponse);
+        return Err(PeerFetchFailure::ResponseTooLarge);
     }
     let mut bytes = Vec::new();
     let mut stream = response.bytes_stream();
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|_| UpstreamInfoFailure::Unavailable)?;
+        let chunk = chunk.map_err(|_| PeerFetchFailure::Unavailable)?;
         if bytes.len().saturating_add(chunk.len()) > BODY_LIMIT {
-            return Err(UpstreamInfoFailure::InvalidResponse);
+            return Err(PeerFetchFailure::ResponseTooLarge);
         }
         bytes.extend_from_slice(&chunk);
     }

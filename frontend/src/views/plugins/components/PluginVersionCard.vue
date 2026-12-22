@@ -50,15 +50,18 @@ const detailsId = useId()
       <ZButton
         v-if="isCurrent"
         type="primary"
-        variant="link"
+        link
         size="small"
-        class="h-auto! rounded-z! p-0! text-z-xs! leading-normal! font-normal! no-underline! [&>span]:gap-1"
+        icon-position="right"
+        class="text-z-xs! font-normal!"
         :aria-expanded="detailsOpen"
         :aria-controls="detailsId"
         @click="detailsOpen = !detailsOpen"
       >
+        <template #icon>
+          <ChevronDown class="size-3.5 transition-transform motion-reduce:transition-none" :class="detailsOpen ? 'rotate-180' : undefined" aria-hidden="true" />
+        </template>
         {{ t('plugins.versionDetails') }}
-        <ChevronDown class="size-3.5 transition-transform motion-reduce:transition-none" :class="detailsOpen ? 'rotate-180' : undefined" aria-hidden="true" />
       </ZButton>
     </div>
     <ZTag v-if="!artifact.acceptedAt" type="warning" size="small">
@@ -94,16 +97,16 @@ const detailsId = useId()
       </div>
     </dl>
     <div class="flex shrink-0 items-center gap-1" :class="isCurrent ? 'justify-self-end' : undefined">
-      <ZIconButton v-if="!isCurrent" :aria-label="t('plugins.versions.detailsLabel', { version: artifact.metadata.version })" variant="solid" size="small" :aria-expanded="detailsOpen" :aria-controls="detailsId" @click="detailsOpen = !detailsOpen">
+      <ZIconButton v-if="!isCurrent" :aria-label="t('plugins.versions.detailsLabel', { version: artifact.metadata.version })" size="small" :aria-expanded="detailsOpen" :aria-controls="detailsId" @click="detailsOpen = !detailsOpen">
         <ChevronDown class="size-4 transition-transform motion-reduce:transition-none" :class="detailsOpen ? 'rotate-180' : undefined" />
       </ZIconButton>
-      <ZIconButton v-if="!artifact.acceptedAt" :aria-label="t('plugins.install', { version: artifact.metadata.version })" size="small" type="primary" variant="solid" :disabled="busy" @click="$emit('accept', artifact)">
+      <ZIconButton v-if="!artifact.acceptedAt" :aria-label="t('plugins.install', { version: artifact.metadata.version })" size="small" type="primary" :disabled="busy" @click="$emit('accept', artifact)">
         <ArrowDownToLine class="size-4" />
       </ZIconButton>
-      <ZIconButton v-else :aria-label="t('plugins.configuration.switchTo', { version: artifact.metadata.version })" size="small" variant="solid" :disabled="busy || !current || isCurrent" @click="$emit('switchVersion', artifact)">
+      <ZIconButton v-else :aria-label="t('plugins.configuration.switchTo', { version: artifact.metadata.version })" size="small" :disabled="busy || !current || isCurrent" @click="$emit('switchVersion', artifact)">
         <Play class="size-4" />
       </ZIconButton>
-      <ZIconButton v-if="artifact.acceptedAt" :aria-label="t('plugins.deleteVersion', { version: artifact.metadata.version })" size="small" variant="solid" class="group" :disabled="busy || uses.length > 0 || artifact.source.kind === 'builtin'" @click="$emit('deleteVersion', artifact)">
+      <ZIconButton v-if="artifact.acceptedAt" :aria-label="t('plugins.deleteVersion', { version: artifact.metadata.version })" size="small" class="group" :disabled="busy || uses.length > 0 || artifact.source.kind === 'builtin'" @click="$emit('deleteVersion', artifact)">
         <Trash2 class="size-4 text-z-error-text group-disabled:text-z-text-disabled" />
       </ZIconButton>
     </div>

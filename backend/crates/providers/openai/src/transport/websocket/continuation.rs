@@ -1,12 +1,16 @@
 //! 物理 WS 的响应归属与 HTTP 全量输入的增量续接
 
+use std::hash::Hash;
+
+use gateway_protocol::request::StringDigests;
 use serde_json::Value;
 
 use crate::transport::protocol::{
-    responses::CodexResponsesRequest, websocket::websocket_response_completed_id,
+    responses::{CodexResponsesRequest, HistoryProtocol},
+    websocket::websocket_response_completed_id,
 };
 
-use super::history::{HistoryItem, fingerprint};
+use super::history::{ChatItem, HistoryItem, fingerprint};
 
 #[derive(Default)]
 pub(super) struct WebSocketContinuationState {
@@ -15,11 +19,19 @@ pub(super) struct WebSocketContinuationState {
 }
 
 impl WebSocketContinuationState {
+    pub(super) fn clear_http_history(&mut self) {
+        self.history = None;
+    }
+
     pub(super) fn latest_response_id(&self) -> Option<&str> {
         self.latest_response_id.as_deref()
     }
 
-    pub(super) fn begin_http_request(self, request: &mut CodexResponsesRequest) -> Self {
+    pub(super) fn begin_http_request(
+        self,
+        request: &mut CodexResponsesRequest,
+        prefix: &mut Vec<Value>,
+    ) -> Self {
         let body = request.body();
         let Some(owner) = request.client_api_key_id.as_deref() else {
             return Self::default();
@@ -43,9 +55,12 @@ impl WebSocketContinuationState {
             "text",
         ]
         .map(|field| body.get(field).unwrap_or(&Value::Null));
+        let protocol = request.history_protocol;
+        let strings = request.string_digests.upgrade();
+        let strings = strings.as_deref();
         let mut input = Prefix {
             count: 0,
-            digest: fingerprint((owner, properties)),
+            digest: fingerprint((owner, protocol, properties), strings),
         };
         let Some(Value::Array(items)) = request.body_mut().get_mut("input") else {
             return Self::default();
@@ -54,11 +69,13 @@ impl WebSocketContinuationState {
             .history
             .as_ref()
             .map_or(0, |last| last.total.count.min(items.len()));
-        input.extend(items[..cut].iter().map(HistoryItem::Input));
+        input.extend_input(&items[..cut], protocol, strings);
         let reuse = self.history.is_some_and(|last| last.total == input);
-        input.extend(items[cut..].iter().map(HistoryItem::Input));
+        input.extend_input(&items[cut..], protocol, strings);
         if reuse && let Some(id) = self.latest_response_id.filter(|id| !id.is_empty()) {
-            items.drain(..cut);
+            // WS 只发送尾部，前缀交还给本次请求以备 HTTP 回退
+            let tail = items.split_off(cut);
+            *prefix = std::mem::replace(items, tail);
             request.set_previous_response_id(Some(id));
         }
         Self {
@@ -67,47 +84,19 @@ impl WebSocketContinuationState {
                 input,
                 total: input,
                 added: 0,
+                protocol,
             }),
         }
     }
 
     pub(super) fn observe(&mut self, event: Option<&str>, value: &Value) {
-        if let Some(history) = &mut self.history {
-            match event {
-                Some("response.output_item.added") => history.added += 1,
-                Some("response.output_item.done") => {
-                    let index = history.total.count - history.input.count;
-                    if let Some(item) = value.get("item").filter(|i| i.is_object())
-                        && value["output_index"].as_u64() == Some(index as u64)
-                    {
-                        history.total.push(HistoryItem::Output(item));
-                    } else {
-                        self.history = None;
-                    }
-                }
-                Some("response.completed") => {
-                    // 完整终态优先；省略输出的终态只采用连续完成的流式项
-                    if let Some(output) =
-                        value.pointer("/response/output").and_then(Value::as_array)
-                        && !output.is_empty()
-                    {
-                        let observed = history.total.count - history.input.count;
-                        if output.len() < history.added.max(observed) {
-                            self.history = None;
-                        } else {
-                            history.total = history.input;
-                            history.total.extend(output.iter().map(HistoryItem::Output));
-                        }
-                    } else if history.total.count - history.input.count < history.added {
-                        self.history = None;
-                    }
-                }
-                Some("response.incomplete") => self.history = None,
-                _ => {}
-            }
+        if let Some(history) = &mut self.history
+            && history.observe(event, value).is_none()
+        {
+            self.history = None;
         }
-        if let Some(id) = websocket_response_completed_id(value) {
-            self.latest_response_id = Some(id);
+        if matches!(event, Some("response.completed" | "response.incomplete")) {
+            self.latest_response_id = websocket_response_completed_id(value);
         }
     }
 }
@@ -116,6 +105,56 @@ struct HttpHistory {
     input: Prefix,
     total: Prefix,
     added: usize,
+    protocol: HistoryProtocol,
+}
+
+impl HttpHistory {
+    fn observe(&mut self, event: Option<&str>, value: &Value) -> Option<()> {
+        let observed = self.total.count - self.input.count;
+        match event {
+            Some("response.output_item.added") => self.added += 1,
+            Some("response.output_item.done") => {
+                if value["output_index"].as_u64()? != observed as u64 {
+                    return None;
+                }
+                self.push_output(value.get("item").filter(|i| i.is_object())?)?;
+            }
+            Some("response.completed") => {
+                // 完整终态优先，省略输出的终态只采用连续完成的流式项
+                if let Some(output) = value.pointer("/response/output").and_then(Value::as_array)
+                    && !output.is_empty()
+                {
+                    if output.len() < self.added.max(observed) {
+                        return None;
+                    }
+                    self.total = self.input;
+                    for item in output {
+                        self.push_output(item)?;
+                    }
+                } else if observed < self.added
+                    || (self.protocol == HistoryProtocol::Chat && observed == 0)
+                {
+                    return None;
+                }
+            }
+            Some("response.incomplete") => return None,
+            _ => {}
+        }
+        Some(())
+    }
+
+    fn push_output(&mut self, item: &Value) -> Option<()> {
+        match self.protocol {
+            HistoryProtocol::Responses => self.total.push(HistoryItem::Output(item), None),
+            HistoryProtocol::Chat => {
+                if self.total.count != self.input.count {
+                    return None;
+                }
+                self.total.push(ChatItem::replay(item)?, None);
+            }
+        }
+        Some(())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -125,14 +164,27 @@ struct Prefix {
 }
 
 impl Prefix {
-    fn extend<'a>(&mut self, items: impl IntoIterator<Item = HistoryItem<'a>>) {
+    fn extend_input(
+        &mut self,
+        items: &[Value],
+        protocol: HistoryProtocol,
+        strings: Option<&StringDigests>,
+    ) {
         for item in items {
-            self.push(item);
+            if protocol == HistoryProtocol::Chat {
+                // 用户消息、工具结果等原样比较，保留缓存断点等扩展字段
+                self.push(
+                    ChatItem::replay(item).unwrap_or(ChatItem::Input(item)),
+                    strings,
+                );
+            } else {
+                self.push(HistoryItem::Input(item), strings);
+            }
         }
     }
 
-    fn push(&mut self, item: HistoryItem<'_>) {
-        self.digest = fingerprint((self.digest, item));
+    fn push(&mut self, item: impl Hash, strings: Option<&StringDigests>) {
+        self.digest = fingerprint((self.digest, item), strings);
         self.count += 1;
     }
 }

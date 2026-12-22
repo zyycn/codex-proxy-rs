@@ -110,21 +110,22 @@ fn model_price(model: &Value) -> Option<ExternalModelPrice> {
     } else {
         cost.get("context_over_200k").map(|tier| (200_000, tier))
     };
-    let mut has_audio_input_price = cost.get("input_audio").is_some();
+    let (standard, mut has_distinct_audio_input_price) = rates(cost)?;
     let long_context = if let Some((threshold, tier)) = long {
-        has_audio_input_price |= tier.get("input_audio").is_some();
-        Some((threshold, rates(tier)?))
+        let (rates, distinct_audio) = rates(tier)?;
+        has_distinct_audio_input_price |= distinct_audio;
+        Some((threshold, rates))
     } else {
         None
     };
     Some(ExternalModelPrice {
-        standard: rates(cost)?,
+        standard,
         long_context,
-        has_audio_input_price,
+        has_distinct_audio_input_price,
     })
 }
 
-fn rates(cost: &Value) -> Option<TokenPriceOverride> {
+fn rates(cost: &Value) -> Option<(TokenPriceOverride, bool)> {
     if cost.get("reasoning").is_some() || cost.get("output_audio").is_some() {
         return None;
     }
@@ -132,7 +133,9 @@ fn rates(cost: &Value) -> Option<TokenPriceOverride> {
         cost.get(key)?.as_number()?.to_string().try_into().ok()
     };
     let input = price("input")?;
-    Some(TokenPriceOverride {
+    // 音频与文本同价时可共用输入价，解析失败不能视为同价
+    let distinct_audio = cost.get("input_audio").is_some() && price("input_audio") != Some(input);
+    let rates = TokenPriceOverride {
         input,
         output: price("output")?,
         // 没有缓存折扣的模型按普通输入价；不能把缺项解释成免费
@@ -146,5 +149,6 @@ fn rates(cost: &Value) -> Option<TokenPriceOverride> {
         } else {
             input
         },
-    })
+    };
+    Some((rates, distinct_audio))
 }

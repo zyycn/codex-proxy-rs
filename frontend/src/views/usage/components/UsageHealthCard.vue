@@ -146,9 +146,9 @@ function formatTooltip(params: unknown) {
 <template>
   <ZCard
     as="article"
-    :title="t('usage.health.title')"
+    :header="t('usage.health.title')"
     :description="description"
-    class="min-h-90 xl:h-full"
+    class="min-h-90 wide-page:h-full"
   >
     <template #body>
       <div class="grid min-h-66" :class="hasData ? 'gap-3' : 'h-full'">

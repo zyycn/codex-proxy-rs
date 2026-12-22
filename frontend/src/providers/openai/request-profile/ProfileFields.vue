@@ -208,7 +208,7 @@ function updateCompanion(key: 'originator' | 'codexVersion', value: string) {
       {{ currentPreset.reason }}
     </p>
     <div v-if="!custom" class="grid gap-4 sm:grid-cols-2">
-      <ZFormItem :label="t('settings.clientProfile.versionLag')" :error="versionLagError">
+      <ZFormItem :label="t('settings.clientProfile.versionLag')" :error="disabled ? undefined : versionLagError">
         <ZInput
           v-model="versionLag"
           :aria-label="t('settings.clientProfile.versionLag')"
@@ -260,7 +260,7 @@ function updateCompanion(key: 'originator' | 'codexVersion', value: string) {
         class="font-mono"
       />
       <div v-if="model?.mode === 'custom' && needsCompanionHeaders(model.userAgent, options)" class="grid gap-4 sm:grid-cols-2">
-        <ZFormItem v-for="field in companionFields" :key="field.key" :label="field.label" required>
+        <ZFormItem v-for="field in companionFields" :key="field.key" :label="field.label" :required="!disabled">
           <ZInput
             :model-value="model[field.key] ?? ''"
             :aria-label="field.label"

@@ -27,6 +27,22 @@ pub(crate) fn locate_contexts(
     };
     for (item_index, item) in items.iter().enumerate() {
         visit()?;
+        // Codex 将不受信任的附加上下文作为独立输出发送，有 call_id 的真实工具结果不参与改写
+        if desktop
+            && item["type"] == "function_call_output"
+            && item["namespace"] == "agent"
+            && item["name"] == "codex_git_state"
+            && item.get("call_id").is_none()
+            && item["output"].is_string()
+        {
+            targets.push(ContextTarget {
+                path: format!("/input/{item_index}/output"),
+                open: "<environment_context>",
+                close: "</environment_context>",
+                identified: true,
+            });
+            continue;
+        }
         let role = item.get("role").and_then(Value::as_str).unwrap_or("");
         if !(role == "user" || (!desktop && role == "developer")) {
             continue;
@@ -87,7 +103,10 @@ pub(crate) fn rewrite_git_context(
 ) -> Result<usize, &'static str> {
     let document = parse_xml(text)?;
     let root = document.root_element();
-    if root.tag_name().name() != "external_codex_git_state" {
+    if !matches!(
+        root.tag_name().name(),
+        "external_codex_git_state" | "environment_context"
+    ) {
         return Err("Desktop Git 包裹不匹配");
     }
     let nodes: Vec<_> = root

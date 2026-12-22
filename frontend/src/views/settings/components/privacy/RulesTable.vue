@@ -7,6 +7,7 @@ import { usePreferredReducedMotion } from '@vueuse/core'
 import { moveArrayElement, useSortable } from '@vueuse/integrations/useSortable'
 import { computed, nextTick, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { actionColumn } from '@/utils/table'
 import { actions, scopes } from './presets'
 
 const props = defineProps<{ rules: PrivacyRule[], disabled: boolean }>()
@@ -112,11 +113,8 @@ const columns = computed(() => (defineTableColumns<PrivacyRule>([
     size: '2xl',
   },
   {
-    key: 'actions',
+    ...actionColumn(3),
     label: '',
-    kind: 'actions',
-    size: 'lg',
-    fixedWidth: true,
   },
 ])))
 </script>
@@ -148,14 +146,15 @@ const columns = computed(() => (defineTableColumns<PrivacyRule>([
         {{ [...new Set(row.steps.map(step => actions.find(item => item.value === step.action)?.label))].join('、') }}
       </template>
       <template #actions="{ row }">
-        <div class="flex items-center justify-end gap-1">
-          <ZIconButton size="small" :disabled="disabled" :aria-label="t('settings.privacy.rules.edit', { name: row.name })" @click="emit('edit', row)">
+        <div class="table-actions">
+          <ZIconButton text size="small" :disabled="disabled" :aria-label="t('settings.privacy.rules.edit', { name: row.name })" @click="emit('edit', row)">
             <Pencil class="size-3.5" />
           </ZIconButton>
-          <ZIconButton size="small" :disabled="disabled" :aria-label="t('settings.privacy.rules.delete', { name: row.name })" @click="emit('remove', row)">
+          <ZIconButton text size="small" :disabled="disabled" :aria-label="t('settings.privacy.rules.delete', { name: row.name })" @click="emit('remove', row)">
             <Trash2 class="size-3.5" />
           </ZIconButton>
           <ZIconButton
+            text
             size="small"
             :disabled="sortingDisabled"
             :aria-label="t('settings.privacy.rules.dragToReorder', { name: row.name })"

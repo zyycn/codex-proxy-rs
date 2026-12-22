@@ -374,6 +374,7 @@ async fn backend_http_should_send_codex_context_without_browser_headers() {
         "content-type",
         "cookie",
         "accept",
+        "accept-encoding",
         "x-client-request-id",
         "session-id",
         "x-codex-window-id",
@@ -524,6 +525,15 @@ async fn backend_http_should_zstd_compress_codex_responses_request_body() {
     let head = std::str::from_utf8(head).expect("HTTP head is UTF-8");
     assert_eq!(read_header_value(head, "content-encoding"), Some("zstd"));
     assert_eq!(
+        read_header_value(head, "accept-encoding"),
+        Some("zstd,gzip")
+    );
+    assert_eq!(read_header_value(head, "x-codex-exclude"), None);
+    assert_eq!(
+        read_header_value(head, "x-codex-exclude-stream-fields"),
+        None
+    );
+    assert_eq!(
         read_header_value(head, "content-type"),
         Some("application/json")
     );
@@ -551,7 +561,18 @@ fn queued_compression_yields_to_cancellation_and_releases_capacity() {
             write_completed_sse_response(&mut stream).await;
             request
         });
-        let mut request = codex_request("gpt-test", "compress after cancellation", Vec::new());
+        let mut body = codex_request_body(
+            "gpt-test",
+            "compress after cancellation",
+            vec![json!({
+                "role":"user",
+                "content":[{"type":"input_text","prompt_cache_breakpoint":null,"text":"hello"}],
+                "extension":{"untouched":true}
+            })],
+        );
+        body.insert("tools".into(), json!([{"type":"function","name":"echo"}]));
+        let original = serde_json::to_vec(&body).unwrap();
+        let mut request = CodexResponsesRequest::from_body(body);
         request.force_http_sse = true;
         let client = CodexBackendClient::new(
             reqwest::Client::builder().no_proxy().build().unwrap(),
@@ -570,11 +591,16 @@ fn queued_compression_yields_to_cancellation_and_releases_capacity() {
         assert!(
             timeout(
                 Duration::from_millis(50),
-                client.create_response(&request, request_context("req_cancel_compression", None)),
+                client.create_response_stream_with_pool_account(
+                    &mut request,
+                    request_context("req_cancel_compression", None),
+                    None,
+                ),
             )
             .await
             .is_err()
         );
+        assert_eq!(serde_json::to_vec(request.body()).unwrap(), original);
         assert!(
             !server.is_finished(),
             "cancelled preparation must not send upstream"
@@ -582,23 +608,31 @@ fn queued_compression_yields_to_cancellation_and_releases_capacity() {
         drop(release);
         blocker.await.unwrap();
 
-        timeout(
+        let response = timeout(
             Duration::from_secs(5),
-            client.create_response(
-                &request,
+            client.create_response_stream_with_pool_account(
+                &mut request,
                 request_context("req_after_compression_cancel", None),
+                None,
             ),
         )
         .await
         .unwrap()
         .unwrap();
+        collect_backend_response(response, Instant::now())
+            .await
+            .unwrap();
+        assert_eq!(serde_json::to_vec(request.body()).unwrap(), original);
         let raw = server.await.unwrap();
         let separator = raw.windows(4).position(|part| part == b"\r\n\r\n").unwrap();
         let body = zstd::stream::decode_all(&raw[separator + 4..]).unwrap();
-        assert_eq!(
-            serde_json::from_slice::<Value>(&body).unwrap()["instructions"],
-            "compress after cancellation"
-        );
+        let mut expected = request.body().clone();
+        expected.insert("stream".into(), json!(true));
+        expected["input"][0]["content"][0]
+            .as_object_mut()
+            .unwrap()
+            .shift_remove("prompt_cache_breakpoint");
+        assert_eq!(body, serde_json::to_vec(&expected).unwrap());
     });
 }
 
@@ -816,6 +850,15 @@ async fn websocket_should_keep_an_exact_chain_while_new_connections_adopt_the_la
 
 #[tokio::test]
 async fn custom_core_version_change_reconnects_new_chains_and_keeps_exact_continuations() {
+    assert_custom_profile_rotation("custom-agent", "1.2.4").await;
+}
+
+#[tokio::test]
+async fn exact_websocket_continuation_uses_the_current_request_originator() {
+    assert_custom_profile_rotation("another-agent", "1.2.3").await;
+}
+
+async fn assert_custom_profile_rotation(originator: &'static str, version: &'static str) {
     use gateway_core::account::OpaqueProviderData;
     use provider_openai::profile::identity::RequestProfileSelection;
 
@@ -830,12 +873,17 @@ async fn custom_core_version_change_reconnects_new_chains_and_keeps_exact_contin
             assert_eq!(request.headers()["version"], "1.2.3");
         })
         .await;
-        for response_id in ["resp_custom_first", "resp_custom_continued"] {
-            timeout(Duration::from_secs(2), first.next())
+        for (response_id, expected) in [
+            ("resp_custom_first", "custom-agent"),
+            ("resp_custom_continued", originator),
+        ] {
+            let frame = timeout(Duration::from_secs(2), first.next())
                 .await
                 .expect("exact continuation uses the original connection")
                 .unwrap()
                 .unwrap();
+            let body: serde_json::Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+            assert_eq!(body["client_metadata"]["originator"], expected);
             first
                 .send(Message::Text(
                     completed_websocket_response(response_id, 1, 1).into(),
@@ -845,15 +893,17 @@ async fn custom_core_version_change_reconnects_new_chains_and_keeps_exact_contin
         }
         let (stream, _) = timeout(Duration::from_secs(2), listener.accept())
             .await
-            .expect("a Core version change requires a new connection for a new chain")
+            .expect("a profile change requires a new connection for a new chain")
             .unwrap();
         let mut second = accept_codex_test_websocket_with(stream, |request, _response| {
             assert_eq!(request.headers()["user-agent"], USER_AGENT);
-            assert_eq!(request.headers()["originator"], "custom-agent");
-            assert_eq!(request.headers()["version"], "1.2.4");
+            assert_eq!(request.headers()["originator"], originator);
+            assert_eq!(request.headers()["version"], version);
         })
         .await;
-        second.next().await.unwrap().unwrap();
+        let frame = second.next().await.unwrap().unwrap();
+        let body: serde_json::Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+        assert_eq!(body["client_metadata"]["originator"], originator);
         second
             .send(Message::Text(
                 completed_websocket_response("resp_custom_second", 1, 1).into(),
@@ -869,11 +919,11 @@ async fn custom_core_version_change_reconnects_new_chains_and_keeps_exact_contin
         state.clone(),
     )
     .with_websocket_pool(Arc::new(CodexWebSocketPool::new(Duration::from_mins(1))));
-    let with_version = |version| {
+    let with_profile = |originator: &str, version: &str| {
         let configuration = json!({
             "mode": "custom",
             "userAgent": USER_AGENT,
-            "originator": "custom-agent",
+            "originator": originator,
             "codexVersion": version,
         });
         let profile = RequestProfileSelection::parse(&OpaqueProviderData::new(
@@ -886,13 +936,14 @@ async fn custom_core_version_change_reconnects_new_chains_and_keeps_exact_contin
     };
     let mut request = codex_request("gpt-test", "", Vec::new());
     request.use_websocket = true;
+    request.set_client_metadata(Some(json!({"originator":"codex_exec"})));
     request.local_conversation_id = Some("custom-profile-rotation".to_owned());
     let context = request_context("req_custom_profile", Some("acct-custom-profile"));
-    with_version("1.2.3")
+    with_profile("custom-agent", "1.2.3")
         .create_response(&request, context)
         .await
         .unwrap();
-    let updated = with_version("1.2.4");
+    let updated = with_profile(originator, version);
     let mut continuation = request.clone();
     continuation.set_previous_response_id(Some("resp_custom_first".to_owned()));
     continuation.previous_response_scope = Some(PreviousResponseScope::ConnectionLocal);

@@ -122,7 +122,6 @@ async fn completed_usage_projections_should_accept_statusless_websocket_but_reje
         (1, Some(10), 1, 1, "1.25"),
     );
 
-    super::drain_analytics(&database.pool).await;
     let diagnostics = repository
         .usage_diagnostics(
             range_around(started_at),
@@ -615,24 +614,24 @@ async fn diagnostics_should_fallback_to_name_then_ref_for_missing_snapshots() {
     finalize_request(&database.pool, "req_snap_c", started_at).await;
     store
         .insert_model_request_with_first_attempt(
-            new_request("req_snap_legacy", started_at + chrono::Duration::seconds(1)),
+            new_request("req_no_snapshot", started_at + chrono::Duration::seconds(1)),
             ModelRequestAttemptStart {
                 account_selection_wait_ms: None,
                 capacity_used_slots: None,
                 capacity_total_slots: None,
-                model_request_id: "req_snap_legacy".to_owned(),
+                model_request_id: "req_no_snapshot".to_owned(),
                 attempt_count: 1,
                 provider_kind: "openai".to_owned(),
                 account_snapshot: None,
-                provider_account_ref: Some("acct_legacy_deleted".to_owned()),
-                upstream_model_id: Some("legacy-model".to_owned()),
+                provider_account_ref: Some("acct_no_snapshot".to_owned()),
+                upstream_model_id: Some("test-model".to_owned()),
                 upstream_transport: "http_sse".to_owned(),
                 http_version: None,
             },
         )
         .await
-        .expect("insert legacy request without live account");
-    finalize_request(&database.pool, "req_snap_legacy", started_at).await;
+        .expect("insert request without account snapshot");
+    finalize_request(&database.pool, "req_no_snapshot", started_at).await;
 
     sqlx::query("update provider_accounts set platform_icon='Adobe' where id='acct_snap_c'")
         .execute(&database.pool)
@@ -662,10 +661,7 @@ async fn diagnostics_should_fallback_to_name_then_ref_for_missing_snapshots() {
         .map(|item| (item.key.as_str(), item.name.as_str()))
         .collect::<std::collections::HashMap<_, _>>();
     assert_eq!(by_key.get("acct_snap_c"), Some(&"Snapshot Charlie"));
-    assert_eq!(
-        by_key.get("acct_legacy_deleted"),
-        Some(&"acct_legacy_deleted")
-    );
+    assert_eq!(by_key.get("acct_no_snapshot"), Some(&"acct_no_snapshot"));
 
     database.close().await;
 }
@@ -741,7 +737,7 @@ async fn diagnostics_should_use_only_the_latest_historical_snapshot() {
     assert_eq!(diagnostics.len(), 1);
     assert_eq!(diagnostics[0].key, "acct_snapshot_history");
     assert_eq!(diagnostics[0].name, "Newer Name");
-    // 最新快照缺失时保留稳定引用，不再让更早快照覆盖最新请求的未知值
+    // 最新快照缺失时保留稳定引用，不能用更早快照补齐最新请求的未知值
     sqlx::query("update model_requests set request_observation_json=request_observation_json #- '{account,name}' #- '{account,email}' where id='req_snapshot_history_new'")
         .execute(&database.pool).await.expect("clear latest account snapshot");
     super::drain_analytics(&database.pool).await;
@@ -1008,7 +1004,6 @@ async fn diagnostics_should_keep_filtered_totals_before_limiting_groups() {
         ("model_000", 2)
     );
 
-    super::drain_analytics(&database.pool).await;
     let filtered = repository
         .usage_diagnostics(
             range_around(now),
@@ -1022,7 +1017,6 @@ async fn diagnostics_should_keep_filtered_totals_before_limiting_groups() {
         .await
         .expect("filtered denominator");
     assert_eq!((filtered.total_request_count, filtered.items.len()), (2, 1));
-    super::drain_analytics(&database.pool).await;
     let empty = repository
         .usage_diagnostics(
             range_around(now),

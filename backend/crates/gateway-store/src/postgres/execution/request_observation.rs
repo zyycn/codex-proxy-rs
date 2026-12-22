@@ -3,6 +3,7 @@
 use serde::Serialize;
 use serde_json::value::RawValue;
 
+use super::super::timing_extensions::UpstreamTimingExtensions;
 use super::{ModelRequestFinalization, NewModelRequest, StoreResult, invalid};
 
 #[derive(Default, Serialize)]
@@ -105,6 +106,8 @@ struct UpstreamTimings {
     api_overhead_ms: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     engine_ms: Option<f64>,
+    #[serde(skip_serializing_if = "UpstreamTimingExtensions::is_empty")]
+    extensions: UpstreamTimingExtensions,
 }
 
 #[derive(Default, Serialize)]
@@ -212,9 +215,15 @@ impl RequestObservation {
             value.retry_after_ms,
         ])?;
         // serde_json 会把非有限浮点数写成 null，先拒绝以免把非法指标伪装成缺失
-        for value in [timings.upstream_api_overhead_ms, timings.upstream_engine_ms]
-            .into_iter()
-            .flatten()
+        for value in [
+            timings.upstream_api_overhead_ms,
+            timings.upstream_engine_ms,
+            timings.upstream_model_ttft_ms,
+            timings.upstream_model_generation_ms,
+            timings.upstream_pre_visible_inference_ms,
+        ]
+        .into_iter()
+        .flatten()
         {
             if !value.is_finite() || value < 0.0 || value >= i64::MAX as f64 {
                 return Err(invalid(
@@ -239,6 +248,11 @@ impl RequestObservation {
                     response_ms: timings.upstream_response_ms,
                     api_overhead_ms: timings.upstream_api_overhead_ms,
                     engine_ms: timings.upstream_engine_ms,
+                    extensions: UpstreamTimingExtensions {
+                        model_ttft_ms: timings.upstream_model_ttft_ms,
+                        model_generation_ms: timings.upstream_model_generation_ms,
+                        pre_visible_inference_ms: timings.upstream_pre_visible_inference_ms,
+                    },
                 }),
             }),
             transport: Some(TransportObservation {

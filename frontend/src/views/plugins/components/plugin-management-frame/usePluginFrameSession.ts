@@ -74,6 +74,17 @@ export function usePluginFrameSession(options: {
     current.revoke()
   }
 
+  // 只有宿主的版本冲突会抛出 ApiError，插件返回的 409 仍交给页面
+  function handleStale(error: unknown) {
+    if (!(error instanceof ApiError) || error.status !== 409)
+      return false
+    loadError.value = t('plugins.frame.versionChanged')
+    loading.value = false
+    disposeSession()
+    options.onStale()
+    return true
+  }
+
   async function loadPage() {
     disposeSession()
     loading.value = true
@@ -114,6 +125,7 @@ export function usePluginFrameSession(options: {
         models: createPluginModelStreams({
           target: view.target,
           requestIds,
+          handleStale,
           post: (...args) => postModelMessage(current, ...args),
         }),
         loaded: false,
@@ -125,13 +137,8 @@ export function usePluginFrameSession(options: {
       if (!controller.signal.aborted) {
         // 一个资源加载失败时，同时停止仍在运行的其他资源请求。
         controller.abort()
-        if (error instanceof ApiError && error.status === 409) {
-          loadError.value = t('plugins.frame.versionChanged')
-          options.onStale()
-        }
-        else {
+        if (!handleStale(error))
           loadError.value = errorMessage(error)
-        }
       }
     }
     finally {
@@ -366,13 +373,8 @@ export function usePluginFrameSession(options: {
     catch (error) {
       if (session.value !== current || current.controller.signal.aborted)
         return
-      if (error instanceof ApiError && error.status === 409) {
-        loadError.value = t('plugins.frame.versionChanged')
-        options.onStale()
-        disposeSession()
-        return
-      }
-      postResult(current, frame, event.data.id, false, undefined, errorMessage(error))
+      if (!handleStale(error))
+        postResult(current, frame, event.data.id, false, undefined, errorMessage(error))
     }
     finally {
       current.requestIds.delete(event.data.id)

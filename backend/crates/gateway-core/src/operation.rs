@@ -7,10 +7,10 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use bytes::Bytes;
-use gateway_protocol::request::{RequestFacts, request_facts};
+use gateway_protocol::request::{Daybreak, RequestFacts, StringDigests, request_facts};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -60,6 +60,8 @@ pub enum Feature {
     JsonSchema,
     /// Provider 原生延续
     NativeContinuation,
+    /// 只能由声明对应原生档位的 Provider 执行
+    Daybreak(Daybreak),
 }
 
 /// 从 operation 推导出的请求能力约束
@@ -417,9 +419,17 @@ impl fmt::Debug for RawHttpPayload {
 }
 
 /// 通用生成请求
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 pub struct GenerateRequest {
     payload: Arc<GeneratePayload>,
+    string_digests: Weak<StringDigests>,
+}
+
+// 传输时的计算结果不属于请求语义，也不延长中间件正文的生命周期
+impl PartialEq for GenerateRequest {
+    fn eq(&self, other: &Self) -> bool {
+        self.payload == other.payload
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -462,6 +472,17 @@ impl ClientTurn {
 }
 
 impl GenerateRequest {
+    /// 绑定当前入站正文的候选索引，使用方须按最终字节查找
+    pub fn set_string_digests(&mut self, digests: &Arc<StringDigests>) {
+        self.string_digests = Arc::downgrade(digests);
+    }
+
+    /// 请求准备结束后允许索引失效，不能据此判定是否续接
+    #[must_use]
+    pub fn string_digests(&self) -> Weak<StringDigests> {
+        self.string_digests.clone()
+    }
+
     /// 只在命中后对共享请求执行写时复制，重试持有的原请求仍可独立使用
     pub(crate) fn apply_prompt_edit(&mut self, edit: gateway_protocol::prompt_rewrite::PromptEdit) {
         let wire = match self.protocol_payload().raw_json_body() {
@@ -495,6 +516,7 @@ impl GenerateRequest {
     #[must_use]
     pub fn from_protocol_payload(protocol_payload: ProtocolPayload) -> Self {
         Self {
+            string_digests: Weak::new(),
             payload: Arc::new(GeneratePayload {
                 source_protocol: None,
                 requires_native_protocol: false,
@@ -518,7 +540,12 @@ impl GenerateRequest {
 
     #[must_use]
     pub fn requires_native_protocol(&self) -> bool {
-        self.payload.requires_native_protocol
+        self.payload.requires_native_protocol || self.daybreak().is_some()
+    }
+
+    #[must_use]
+    pub fn daybreak(&self) -> Option<Daybreak> {
+        self.payload.wire_facts.daybreak
     }
 
     #[must_use]
@@ -552,9 +579,7 @@ impl GenerateRequest {
     /// 返回客户端提供的 prompt cache 路由键
     #[must_use]
     pub fn prompt_cache_key(&self) -> Option<&str> {
-        self.body()
-            .get("prompt_cache_key")
-            .and_then(Value::as_str)
+        gateway_protocol::request::prompt_cache_key(self.protocol_payload().body())
             .filter(|key| !key.trim().is_empty())
     }
 
@@ -604,6 +629,9 @@ impl GenerateRequest {
         let facts = self.payload.wire_facts;
         let mut requirements = CapabilityRequirements::new(OperationKind::Generate)
             .with_requested_output_tokens(facts.max_output_tokens);
+        if let Some(tier) = facts.daybreak {
+            requirements = requirements.require(Feature::Daybreak(tier));
+        }
         for (requested, feature) in [
             (facts.tools, Feature::Tools),
             (facts.vision, Feature::Vision),
@@ -616,10 +644,6 @@ impl GenerateRequest {
             }
         }
         requirements
-    }
-
-    fn body(&self) -> &Map<String, Value> {
-        self.protocol_payload().body()
     }
 }
 
@@ -943,14 +967,7 @@ impl Operation {
     /// 请求强制执行托管搜索时，按账号目录选择搜索目标
     #[must_use]
     pub fn requires_web_search(&self) -> bool {
-        matches!(self, Self::Generate(request) if {
-            let payload = request.protocol_payload();
-            match payload.protocol() {
-                gateway_protocol::openai::OPENAI_PROTOCOL => gateway_protocol::openai::web_search::is_required(payload.body()),
-                gateway_protocol::chat_completions::CHAT_PROTOCOL => payload.body().get("web_search_options").is_some_and(serde_json::Value::is_object),
-                _ => false,
-            }
-        })
+        matches!(self, Self::Generate(request) if request.payload.wire_facts.requires_web_search)
     }
 
     /// 原生单次搜索可通过账号的搜索目标解析未选档的模型组
@@ -1150,6 +1167,7 @@ impl Operation {
                 }
                 Ok(Self::Generate(GenerateRequest {
                     payload: Arc::new(payload),
+                    string_digests: request.string_digests,
                 }))
             }
             Self::GenerateImage(request) => {

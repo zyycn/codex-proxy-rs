@@ -2,7 +2,8 @@
 
 use super::*;
 use gateway_core::account::duty::{
-    AccountSchedules, DailyShift, OffShiftSession, ScheduleDuty, SchedulePolicy,
+    AccountSchedules, DailyShift, OffShiftSession, ScheduleDuty, SchedulePolicy, ShiftUsage,
+    WeeklyQuotaProgress,
 };
 use gateway_core::routing::AccountGroupId;
 
@@ -113,7 +114,11 @@ fn disabled_schedule_bypasses_empty_shifts_and_quota_without_removing_them() {
         ..Default::default()
     };
     let now = std::time::UNIX_EPOCH;
-    assert_eq!(schedules.duty(id, &account, now, Some(100)), None);
+    let usage = Some(ShiftUsage {
+        observed_at: now.into(),
+        used_percent: 100,
+    });
+    assert_eq!(schedules.duty(id, &account, now, usage), None);
     schedules.policy.enabled = true;
     assert_eq!(
         schedules.duty(id, &account, now, None),
@@ -125,15 +130,15 @@ fn disabled_schedule_bypasses_empty_shifts_and_quota_without_removing_them() {
         .unwrap()
         .push(shift(0, 0));
     assert_eq!(
-        schedules.duty(id, &account, now, Some(100)),
+        schedules.duty(id, &account, now, usage),
         Some(ScheduleDuty::QuotaReached)
     );
     schedules.policy.enabled = false;
-    assert_eq!(schedules.duty(id, &account, now, Some(100)), None);
+    assert_eq!(schedules.duty(id, &account, now, usage), None);
 }
 
 #[test]
-fn daily_quota_and_empty_members_only_restrict_new_work() {
+fn weekly_quota_and_empty_members_respect_off_shift_session_policy() {
     let mut managed = candidate("acct_managed", 0, None);
     let mut context = context(RotationStrategy::Smart);
     let default_session = SchedulePolicy::default().off_shift_session;
@@ -169,8 +174,18 @@ fn daily_quota_and_empty_members_only_restrict_new_work() {
             OffShiftSession::Keep,
             true,
         ),
+        (
+            vec![shift(0, 0)],
+            Some(80),
+            true,
+            OffShiftSession::Rebind,
+            false,
+        ),
     ] {
-        managed.signals.daily_used_percent = percent;
+        managed.signals.shift_usage = percent.map(|used_percent| ShiftUsage {
+            observed_at: context.now.into(),
+            used_percent,
+        });
         context.bound_session_account = bound.then(|| managed.account.id().clone());
         let retained = bound
             && session_policy == OffShiftSession::Keep
@@ -214,5 +229,119 @@ fn daily_quota_and_empty_members_only_restrict_new_work() {
         );
         assert!(AccountSelector.select(pool, &context).is_none());
         context.busy_accounts.clear();
+    }
+}
+
+#[test]
+fn scheduled_daily_share_resets_at_local_midnight_without_carrying_unused_quota() {
+    let mut managed = candidate("acct_managed", 0, None);
+    let id = managed.account.id().clone();
+    let account = RuntimeAccount::new(managed.account.provider().clone(), BTreeSet::new());
+    let schedules = AccountSchedules {
+        timezone: "America/New_York".parse().unwrap(),
+        accounts: BTreeMap::from([(id.as_str().to_owned(), vec![shift(0, 0)])]),
+        policy: SchedulePolicy {
+            early_finish: true,
+            limit_percent: 25,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let directory = RuntimeAccountDirectory::new(BTreeMap::from([(id.clone(), account.clone())]))
+        .with_schedules(schedules.clone());
+    let mut ctx = context(RotationStrategy::Smart);
+    ctx.account_scope = Some(Arc::new(FrozenAccountScope::new(
+        Arc::new(directory),
+        ClientRoutingScope::AllAccounts,
+    )));
+    let start = "2026-03-08T05:00:00Z"
+        .parse::<chrono::DateTime<chrono::Utc>>()
+        .unwrap();
+    let midnight = start + chrono::Duration::hours(23);
+    for first in [10.0, 25.0, 8.3] {
+        let mut progress = None;
+        for (at, reading, allowed) in [
+            (start, Some(0.0), true),
+            (
+                midnight - chrono::Duration::seconds(1),
+                Some(first),
+                first < 25.0,
+            ),
+            (midnight, None, true),
+            (
+                midnight + chrono::Duration::minutes(1),
+                Some(first + 24.9),
+                true,
+            ),
+            (
+                midnight + chrono::Duration::minutes(2),
+                Some(first + 25.0),
+                false,
+            ),
+        ] {
+            if let Some(used) = reading {
+                progress = Some(WeeklyQuotaProgress::observe(
+                    progress,
+                    at,
+                    used,
+                    Some(start),
+                    schedules.timezone,
+                ));
+            }
+            ctx.now = at.into();
+            managed.signals.shift_usage = progress.map(WeeklyQuotaProgress::usage);
+            let pool = std::slice::from_ref(&managed);
+            assert_eq!(
+                schedules.duty(&id, &account, ctx.now, managed.signals.shift_usage),
+                Some(if allowed {
+                    ScheduleDuty::OnDuty
+                } else {
+                    ScheduleDuty::QuotaReached
+                })
+            );
+            assert_eq!(AccountSelector.select(pool, &ctx).is_some(), allowed);
+            ctx.busy_accounts.insert(id.clone());
+            assert_eq!(
+                AccountSelector.wait_candidates(pool, &ctx).contains(&id),
+                allowed
+            );
+            ctx.busy_accounts.clear();
+        }
+    }
+    // 排班在零点恢复不解除账号栏的独立暂停
+    ctx.now = (midnight + chrono::Duration::days(1)).into();
+    assert_eq!(
+        schedules.duty(&id, &account, ctx.now, managed.signals.shift_usage),
+        Some(ScheduleDuty::OnDuty)
+    );
+    managed.account = managed.account.with_quota_settings(
+        serde_json::from_value(serde_json::json!({"codex:604800s":{"limitPercent":25}})).unwrap(),
+        true,
+    );
+    assert!(AccountSelector.select(&[managed], &ctx).is_none());
+}
+
+#[test]
+fn weekly_reset_does_not_refund_usage_from_the_same_day() {
+    let at = "2026-06-01T01:00:00Z"
+        .parse::<chrono::DateTime<chrono::Utc>>()
+        .unwrap();
+    let mut progress = None;
+    for (minute, used, start, expected) in [
+        (0, 51.5, None, 0),
+        (1, 71.5, None, 20),
+        (3, 4.9, Some(2), 24),
+        (4, 5.0, Some(2), 25),
+    ] {
+        let time = |n| at + chrono::Duration::minutes(n);
+        let next = WeeklyQuotaProgress::observe(
+            progress,
+            time(minute),
+            used,
+            start.map(time),
+            Default::default(),
+        );
+        assert_eq!(next.usage().used_percent, expected);
+        progress = Some(next);
     }
 }

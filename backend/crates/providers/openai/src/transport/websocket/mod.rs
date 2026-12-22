@@ -12,6 +12,7 @@ mod history;
 mod live;
 mod model;
 mod pool;
+mod progress;
 mod pump;
 mod upload;
 

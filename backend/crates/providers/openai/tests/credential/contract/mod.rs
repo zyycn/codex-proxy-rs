@@ -113,6 +113,17 @@ fn attempt_with_required(
 }
 
 fn round_robin_attempt() -> AttemptContext {
+    attempt_with_rotation(RotationStrategy::RoundRobin)
+}
+
+fn attempt_with_rotation(strategy: RotationStrategy) -> AttemptContext {
+    attempt_with_policy(AccountSelectionPolicy::new(
+        strategy,
+        NonZeroU32::new(2).expect("concurrency"),
+    ))
+}
+
+fn attempt_with_policy(policy: AccountSelectionPolicy) -> AttemptContext {
     AttemptContext::new(
         RequestAttemptContext::new(
             ModelRequestId::new("req_codex_round_robin").expect("request id"),
@@ -120,15 +131,87 @@ fn round_robin_attempt() -> AttemptContext {
         ),
         NonZeroU32::new(1).expect("attempt"),
         SystemTime::now() + Duration::from_secs(30),
-        AccountSelectionPolicy::new(
-            RotationStrategy::RoundRobin,
-            NonZeroU32::new(2).expect("concurrency"),
-        ),
+        policy,
         AccountAttemptContext::new(BTreeSet::new(), None, None)
             .with_account_scope(contract_account_scope()),
         None,
         CancellationToken::new(),
     )
+}
+
+#[tokio::test]
+async fn quota_selection_uses_the_current_planned_credit_deadline() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let now = SystemTime::now();
+    let hour = Duration::from_secs(3600);
+    for (id, token, reset) in [
+        ("acct_first", "at-first", now + hour * 4),
+        ("acct_second", "at-second", now + hour * 2),
+    ] {
+        create_account(&store, id, token);
+        let account = store.account(id).unwrap();
+        let document = json!({"rate_limit": {
+            "allowed": true,
+            "primary_window": {
+                "limit_window_seconds": 604800,
+                "reset_at": reset.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs(),
+                "used_percent": if id == "acct_first" {80} else {10},
+            },
+            "secondary_window": {
+                "limit_window_seconds": 18000,
+                "reset_at": (now + hour).duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs(),
+                "used_percent": if id == "acct_first" {10} else {99},
+            }
+        }});
+        store
+            .compare_and_swap_quota(QuotaObservation {
+                merge_base: None,
+                quota_pause: None,
+                expected_connection: None,
+                plan_type: None,
+                account_id: account.id().clone(),
+                expected_revision: account.revision(),
+                quota: OpaqueProviderData::new(document.as_object().unwrap().clone()),
+                observed_at: now,
+                state: QuotaState::allowed(now),
+            })
+            .await
+            .unwrap();
+    }
+    let selector = selector(&store, Arc::new(TestLeaseCoordinator::default()));
+    let request_url = Url::parse("https://chatgpt.com/backend-api/codex/responses").unwrap();
+    for (deadline, minutes, expected) in [
+        (now + hour, 0, "acct_first"),
+        (now - hour, 0, "acct_second"),
+        (now + hour, 30, "acct_first"),
+        (now + hour, 90, "acct_second"),
+    ] {
+        store
+            .planned_weekly_resets
+            .lock()
+            .unwrap()
+            .insert(ProviderAccountId::new("acct_first").unwrap(), deadline);
+        let config =
+            gateway_core::account::QuotaResetConfig::new([0.0, 1.0, 0.0], minutes).unwrap();
+        let attempt = attempt_with_policy(
+            AccountSelectionPolicy::new(
+                RotationStrategy::QuotaResetPriority,
+                NonZeroU32::new(2).unwrap(),
+            )
+            .with_quota_reset_window_weights(config),
+        );
+        let lease = selector
+            .select(&SelectCodexCredential {
+                protocol: gateway_protocol::openai::OPENAI_PROTOCOL,
+                upstream_model: "gpt-5.4",
+                request_url: &request_url,
+                attempt: &attempt,
+                session_affinity_key: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(lease.account_id().as_str(), expected);
+    }
 }
 
 #[tokio::test]
@@ -146,14 +229,15 @@ async fn smart_reselection_respects_native_and_required_account_boundaries() {
         .bind(&provider, &key, &original_id, Duration::from_secs(60))
         .await
         .unwrap();
-    let selector =
-        selector_with_affinity(&store, Arc::new(TestLeaseCoordinator::default()), affinity);
+    let leases = Arc::new(TestLeaseCoordinator::default());
+    let selector = selector_with_affinity(&store, leases.clone(), affinity);
     let request_url = Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap();
-    for binding in ["soft", "required", "native"] {
+    for binding in ["soft", "required", "native", "conflict", "excluded"] {
+        leases.requests.lock().unwrap().clear();
         if binding != "soft" {
             store.fail_provider_listing();
         }
-        let continuation = (binding == "native").then(|| {
+        let continuation = matches!(binding, "native" | "conflict" | "excluded").then(|| {
             ContinuationBinding::Pinned(NativeContinuationPin::new(
                 PreviousResponseId::new("client_response"),
                 PreviousResponseId::new("upstream_response"),
@@ -162,6 +246,16 @@ async fn smart_reselection_respects_native_and_required_account_boundaries() {
                 original_id.clone(),
             ))
         });
+        let required = match binding {
+            "required" => Some(original_id.clone()),
+            "conflict" => Some(ProviderAccountId::new("acct_primary").unwrap()),
+            _ => None,
+        };
+        let excluded = if binding == "excluded" {
+            BTreeSet::from([original_id.clone()])
+        } else {
+            BTreeSet::new()
+        };
         let attempt = AttemptContext::new(
             RequestAttemptContext::new(
                 ModelRequestId::new("req_smart_scope").unwrap(),
@@ -173,12 +267,8 @@ async fn smart_reselection_respects_native_and_required_account_boundaries() {
                 gateway_core::account::SmartSchedulingConfig::new([1.0, 0.8, 1.0, 0.5, 1.0, 1.0])
                     .unwrap(),
             ),
-            AccountAttemptContext::new(
-                BTreeSet::new(),
-                (binding == "required").then(|| original_id.clone()),
-                None,
-            )
-            .with_account_scope(contract_account_scope()),
+            AccountAttemptContext::new(excluded, required, None)
+                .with_account_scope(contract_account_scope()),
             continuation,
             CancellationToken::new(),
         );
@@ -190,9 +280,19 @@ async fn smart_reselection_respects_native_and_required_account_boundaries() {
                 attempt: &attempt,
                 session_affinity_key: Some(&key),
             })
-            .await
-            .unwrap();
-        assert_eq!(selected.account_id().as_str(), "acct_original", "{binding}");
+            .await;
+        if matches!(binding, "conflict" | "excluded") {
+            assert!(
+                matches!(
+                    selected,
+                    Err(CredentialSelectionError::NoEligibleCredential)
+                ),
+                "{binding}: {selected:?}"
+            );
+            assert!(leases.requests.lock().unwrap().is_empty(), "{binding}");
+        } else {
+            assert_eq!(selected.unwrap().account_id(), &original_id, "{binding}");
+        }
     }
 }
 
@@ -205,7 +305,7 @@ pub(super) fn selector(
 
 fn selector_with_affinity(
     store: &Arc<MemoryAccountStore>,
-    leases: Arc<TestLeaseCoordinator>,
+    leases: Arc<impl gateway_core::provider_ports::ProviderLeasePort + 'static>,
     session_affinity: Arc<MemorySessionAffinity>,
 ) -> CodexCredentialSelector {
     selector_with_runtime(
@@ -219,7 +319,7 @@ fn selector_with_affinity(
 
 fn selector_with_runtime(
     store: &Arc<MemoryAccountStore>,
-    leases: Arc<TestLeaseCoordinator>,
+    leases: Arc<impl gateway_core::provider_ports::ProviderLeasePort + 'static>,
     session_affinity: Arc<MemorySessionAffinity>,
     account_feedback: Arc<AccountFeedbackStats>,
     cooldowns: Arc<dyn ProviderCooldownPort>,
@@ -234,6 +334,7 @@ fn selector_with_runtime(
         os_version: "6.8".to_owned(),
         arch: "x86_64".to_owned(),
         terminal: "selector-contract".to_owned(),
+        passthrough: false,
         exact_user_agent: None,
         installation_seed: None,
         residency: None,
@@ -258,6 +359,7 @@ fn selector_with_runtime(
         OFFICIAL_CODEX_BASE_URL.to_owned(),
         cooldowns.clone(),
         crate::support::runtime_policy(),
+        Default::default(),
     ));
     CodexCredentialSelector::new(
         ProviderKind::new("openai").expect("provider"),
@@ -329,117 +431,108 @@ fn codec_persists_tokens_as_plaintext_provider_json() {
             .and_then(serde_json::Value::as_str),
         Some("rt-literal-access-token")
     );
-    let mut keys = encoded
-        .expose_to_provider()
-        .keys()
-        .map(String::as_str)
-        .collect::<Vec<_>>();
-    keys.sort_unstable();
+    let stored = encoded.expose_to_provider();
+    assert_eq!(stored["schema_version"], 2);
+    let decoded = CodexCredentialCodec::decode_complete(&encoded).unwrap();
+    let oauth = decoded.oauth().unwrap();
     assert_eq!(
-        keys,
-        [
-            "access_token",
-            "cookies",
-            "installation_id",
-            "principal",
-            "refresh_token",
-            "schema_version",
-        ]
+        oauth.transport,
+        provider_openai::credential::ResponsesTransport::PreferWebsocket
     );
+    assert!(oauth.client_id.is_none());
+    assert!(oauth.scopes.is_none());
+    assert_eq!(stored["cookies"], json!([]));
 }
 
 #[test]
-fn api_key_codec_reads_persisted_settings_without_restoring_manual_discovery() {
+fn scope_array_overhead_does_not_consume_the_oauth_payload_budget() {
     use gateway_core::account::PlaintextCredential;
+    use provider_openai::credential::CodexCredentialDataError;
 
-    for enabled in [false, true] {
-        let value = serde_json::json!({
-            "schema_version": 1,
-            "installation_id": "00000000-0000-4000-8000-000000000001",
-            "base_url": "https://relay.example/v1",
-            "api_key": "sk-test-only",
-            "transport": "http",
-            "upstream_info_enabled": enabled,
-        });
-        let credential = PlaintextCredential::new(value.as_object().unwrap().clone());
-        let runtime = CodexCredentialCodec::decode(&credential).unwrap();
-        assert!(matches!(
-            runtime.authentication,
-            provider_openai::credential::CodexRuntimeAuthentication::ApiKey(_)
-        ));
-        let decoded = CodexCredentialCodec::decode_complete(&credential).unwrap();
-        let encoded = CodexCredentialCodec::encode_complete(decoded).unwrap();
-        assert!(
-            !encoded
-                .expose_to_provider()
-                .contains_key("upstream_info_enabled")
+    let mut input = json!({
+        "schema_version": 2,
+        "installation_id": "00000000-0000-4000-8000-000000000001",
+        "access_token": "a".repeat(256 * 1024 - 1024),
+        "refresh_token": "fixture-rt",
+        "scopes": (0..200).map(|n| n.to_string()).collect::<Vec<_>>(),
+        "cookies": []
+    });
+    assert!(serde_json::to_vec(&input).unwrap().len() > 256 * 1024);
+    let credential = PlaintextCredential::new(input.as_object().unwrap().clone());
+    let decoded = CodexCredentialCodec::decode_complete(&credential).unwrap();
+    assert_eq!(
+        CodexCredentialCodec::encode_complete(decoded).unwrap(),
+        credential
+    );
+
+    input["access_token"] = json!("a".repeat(256 * 1024));
+    let too_large = PlaintextCredential::new(input.as_object().unwrap().clone());
+    assert!(matches!(
+        CodexCredentialCodec::decode_complete(&too_large),
+        Err(CodexCredentialDataError::TooLarge)
+    ));
+}
+
+#[test]
+fn api_key_codec_validates_schema_and_fields() {
+    use gateway_core::account::PlaintextCredential;
+    let value = json!({
+        "schema_version": 2,
+        "installation_id": "00000000-0000-4000-8000-000000000001",
+        "base_url": "https://relay.example/v1",
+        "api_key": "sk-test-only",
+        "transport": "http",
+    });
+    let baseline = PlaintextCredential::new(value.as_object().unwrap().clone());
+    assert!(matches!(
+        CodexCredentialCodec::decode(&baseline)
+            .unwrap()
+            .authentication,
+        CodexRuntimeAuthentication::ApiKey(_)
+    ));
+    let mut invalid_version = baseline.expose_to_provider().clone();
+    invalid_version.insert("schema_version".into(), json!(99));
+    assert!(CodexCredentialCodec::decode(&PlaintextCredential::new(invalid_version)).is_err());
+
+    let mut invalid = baseline.expose_to_provider().clone();
+    invalid.insert("unknown_field".into(), json!(true));
+    let invalid = PlaintextCredential::new(invalid);
+    assert!(CodexCredentialCodec::decode(&invalid).is_err());
+    assert!(CodexCredentialCodec::decode_complete(&invalid).is_err());
+}
+
+#[test]
+fn oauth_reimport_keeps_the_installation_id_and_uses_the_incoming_token_across_principals() {
+    let existing = CodexCredentialCodec::encode_new(
+        &secret("existing-access-token"),
+        &profile("chatgpt-existing"),
+        Vec::new(),
+    )
+    .expect("existing credential");
+    let existing_data = CodexCredentialCodec::decode_complete(&existing).unwrap();
+
+    for principal in ["chatgpt-existing", "chatgpt-other"] {
+        let incoming = CodexCredentialCodec::encode_new(
+            &secret("incoming-access-token"),
+            &profile(principal),
+            Vec::new(),
+        )
+        .expect("incoming credential");
+        let preserved = CodexCredentialCodec::preserve_installation_id(&incoming, &existing)
+            .expect("preserve installation ID");
+        let preserved = CodexCredentialCodec::decode_complete(&preserved).expect("preserved data");
+
+        assert_eq!(
+            preserved.installation_id(),
+            existing_data.installation_id(),
+            "{principal}"
         );
-        let mut invalid = encoded.expose_to_provider().clone();
-        invalid.insert("unknown_field".into(), serde_json::json!(true));
-        let invalid = PlaintextCredential::new(invalid);
-        assert!(CodexCredentialCodec::decode(&invalid).is_err());
-        assert!(CodexCredentialCodec::decode_complete(&invalid).is_err());
+        assert_eq!(
+            preserved.oauth().expect("OAuth data").access_token,
+            "incoming-access-token",
+            "{principal}"
+        );
     }
-}
-
-#[test]
-fn codec_reimport_preserves_existing_installation_id_for_the_same_principal() {
-    let existing = CodexCredentialCodec::encode_new(
-        &secret("existing-access-token"),
-        &profile("chatgpt-stable-installation"),
-        Vec::new(),
-    )
-    .expect("existing credential");
-    let incoming = CodexCredentialCodec::encode_new(
-        &secret("incoming-access-token"),
-        &profile("chatgpt-stable-installation"),
-        Vec::new(),
-    )
-    .expect("incoming credential");
-    let existing_id = CodexCredentialCodec::decode_complete(&existing)
-        .expect("existing data")
-        .installation_id()
-        .to_owned();
-
-    let preserved = CodexCredentialCodec::preserve_installation_id(&incoming, &existing)
-        .expect("preserve installation ID");
-    let preserved = CodexCredentialCodec::decode_complete(&preserved).expect("preserved data");
-
-    assert_eq!(preserved.installation_id(), existing_id);
-    assert_eq!(
-        preserved.oauth().expect("OAuth data").access_token,
-        "incoming-access-token"
-    );
-}
-
-#[test]
-fn codec_reimport_preserves_installation_id_without_principal_validation() {
-    let existing = CodexCredentialCodec::encode_new(
-        &secret("existing-access-token"),
-        &profile("chatgpt-existing-principal"),
-        Vec::new(),
-    )
-    .expect("existing credential");
-    let incoming = CodexCredentialCodec::encode_new(
-        &secret("incoming-access-token"),
-        &profile("chatgpt-incoming-principal"),
-        Vec::new(),
-    )
-    .expect("incoming credential");
-
-    let existing_id = CodexCredentialCodec::decode_complete(&existing)
-        .expect("existing data")
-        .installation_id()
-        .to_owned();
-    let preserved = CodexCredentialCodec::preserve_installation_id(&incoming, &existing)
-        .expect("preserve installation ID");
-    let preserved = CodexCredentialCodec::decode_complete(&preserved).expect("preserved data");
-
-    assert_eq!(preserved.installation_id(), existing_id);
-    assert_eq!(
-        preserved.oauth().expect("OAuth data").access_token,
-        "incoming-access-token"
-    );
 }
 
 #[test]
@@ -641,6 +734,52 @@ fn selector_rejects_quota_exhaustion_observed_after_selection() {
     assert!(matches!(error, CredentialSelectionError::QuotaExhausted));
     assert_eq!(store.credential_loads(), 1);
     assert!(leases.requests.lock().expect("lease requests").is_empty());
+}
+
+#[tokio::test]
+async fn selector_rechecks_token_expiry_after_reloading_an_unchanged_credential() {
+    use futures::FutureExt;
+
+    let store = Arc::new(MemoryAccountStore::default());
+    let leases = Arc::new(TestLeaseCoordinator::default());
+    let selector = selector(&store, leases.clone());
+    let expires_at = SystemTime::now() + Duration::from_secs(1);
+    let mut verified = profile("chatgpt-acct_primary");
+    verified.access_token_expires_at = Some(expires_at.into());
+    store
+        .seed_oauth_credential(ImportCodexOAuthCredential {
+            account_id: "acct_primary".to_owned(),
+            name: "acct_primary".to_owned(),
+            secret: secret("at-primary"),
+            verified_account: verified,
+            next_refresh_at: None,
+            enabled: true,
+        })
+        .await;
+    let attempt = attempt(BTreeSet::new());
+    let request = SelectCodexCredential {
+        protocol: gateway_protocol::openai::OPENAI_PROTOCOL,
+        upstream_model: "gpt-5.4",
+        request_url: &Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap(),
+        attempt: &attempt,
+        session_affinity_key: None,
+    };
+    let resume = store.hold_next_current_credential_read();
+    let mut selection = Box::pin(selector.select(&request));
+    assert!(selection.as_mut().now_or_never().is_none());
+    assert_eq!(store.credential_loads(), 1);
+    tokio::time::sleep(
+        expires_at
+            .duration_since(SystemTime::now())
+            .unwrap_or_default(),
+    )
+    .await;
+    resume.send(()).unwrap();
+    assert!(matches!(
+        selection.await,
+        Err(CredentialSelectionError::NoEligibleCredential)
+    ));
+    assert!(leases.requests.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -2645,6 +2784,10 @@ fn account_queue_is_bounded_and_resumes_after_capacity_is_released() {
         attempt: &attempt,
         session_affinity_key: None,
     };
+    // 先开始重读凭据的请求尚未入队，恢复后也要让位给此时已在等待的队首
+    let resume = store.hold_next_current_credential_read();
+    let mut delayed = Box::pin(selector.select(&request));
+    assert!(delayed.as_mut().now_or_never().is_none());
     let mut first = Box::pin(selector.select(&request));
     assert!(first.as_mut().now_or_never().is_none());
     let rejected = block_on(selector.select(&request)).unwrap_err();
@@ -2653,6 +2796,14 @@ fn account_queue_is_bounded_and_resumes_after_capacity_is_released() {
         CredentialSelectionError::QueueRejected(gateway_core::concurrency::QueueRejection::Full)
     ));
     *leases.busy.lock().unwrap() = false;
+    resume.send(()).unwrap();
+    assert!(matches!(
+        block_on(delayed),
+        Err(CredentialSelectionError::QueueRejected(
+            gateway_core::concurrency::QueueRejection::Full
+        ))
+    ));
+    assert_eq!(leases.requests.lock().unwrap().len(), 1);
     let selected = block_on(first).unwrap();
     assert_eq!(selected.account_id().as_str(), "acct_primary");
 }
@@ -2873,7 +3024,7 @@ fn model_access_queue_waits_for_allowed_account_without_using_free_forbidden_acc
 }
 
 #[test]
-fn legacy_oauth_defaults_to_websocket_and_reimport_preserves_http() {
+fn oauth_defaults_to_websocket_and_reimport_preserves_http() {
     use gateway_core::account::PlaintextCredential;
     use provider_openai::credential::ResponsesTransport;
     let incoming = CodexCredentialCodec::encode_new(
@@ -2882,12 +3033,11 @@ fn legacy_oauth_defaults_to_websocket_and_reimport_preserves_http() {
         Vec::new(),
     )
     .unwrap();
-    let mut legacy = incoming.expose_to_provider().clone();
-    legacy.remove("transport");
-    let runtime = CodexCredentialCodec::decode(&PlaintextCredential::new(legacy.clone())).unwrap();
+    let runtime = CodexCredentialCodec::decode(&incoming).unwrap();
     assert_eq!(runtime.transport, ResponsesTransport::PreferWebsocket);
-    legacy.insert("transport".to_owned(), json!("http"));
-    let existing = PlaintextCredential::new(legacy);
+    let mut existing = incoming.expose_to_provider().clone();
+    existing.insert("transport".to_owned(), json!("http"));
+    let existing = PlaintextCredential::new(existing);
     let preserved = CodexCredentialCodec::preserve_installation_id(&incoming, &existing).unwrap();
     assert_eq!(
         CodexCredentialCodec::decode(&preserved).unwrap().transport,

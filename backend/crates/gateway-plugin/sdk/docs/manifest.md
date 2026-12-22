@@ -9,11 +9,11 @@
 | `publisher` + `name` | 发布者命名空间与机器短名；`plugin_id()` 派生唯一 ID，如 `acme.echo` |
 | `displayName` / `author` | 人类可读名称 / 可选作者文字，不参与身份与授权 |
 | `version` / `engines` | 插件业务版本 / 宿主版本范围；安装包不能使用全版本通配 `*` |
-| `contributes` | 插件提供的扩展能力；作者可省略可推导字段 |
+| [`contributes`](#扩展项简写) | 插件提供的扩展能力；作者可省略可推导字段 |
 | `configurationSchema` / `secretFields` | 普通设置的 schema / 单独保存的敏感字段 |
-| `main` / `resources` | 包内可执行文件 / 资源路径与 MIME 类型 |
+| `main` / `resources` | 可执行文件与资源的[包内路径](#包内路径)、资源的 MIME 类型 |
 | `state` | [私有状态](capabilities.md#状态日志与迁移)的命名空间、schema 与配额 |
-| `package` | 作者清单须省略。CLI 填入协议版本、目标平台与文件摘要 |
+| `package` | 作者清单须省略。[打包 CLI](../../../../apps/plugin-cli/README.md#打包) 填入协议版本、目标平台与文件摘要 |
 
 直接反序列化 `Manifest` 只应用可选字段默认值。需要推导 ID 和固定阶段时使用作者清单入口。
 
@@ -46,7 +46,7 @@ CLI 按 SDK 合同校验声明。安装包清单拒绝未知字段，并校验�
 
 ## 接口弃用
 
-当前支持范围由[宿主兼容声明](../../runtime/plugin-host-compatibility.json)给出，弃用状态、剩余兼容窗口及作者说明以[弃用清单](../../runtime/plugin-api-deprecations.json)为准，管理端和加载日志展示同一提示
+[弃用清单](../../runtime/plugin-api-deprecations.json)列出接口的弃用状态、剩余兼容窗口和作者说明。管理端和加载日志展示同一提示
 
 兼容窗口自替代合同首次正式发布起至少覆盖 7 个后续正式版本；主版本、次版本和补丁版本各计一次，预发行与同标签重试不计。
 窗口内提供适配，窗口外不保证兼容；是否使用过特定字段不改变判断，版本号差值也不能代替清单中的计数
@@ -97,20 +97,26 @@ capability 固定并由工具生成：
 `middleware` 必须从 `http`、`websocket`、`service`、`request`、`attempt`、`outbound` 中显式选择挂载；同一处理器可覆盖多个边界，协议格式等真实业务选择也不能省略。
 安装清单若携带不同的固定阶段会被拒绝，而不是在加载时静默改写
 
-在 `contributes.middleware` 中可以按阶段省略请求正文，也可以订阅指定的原生 Responses WebSocket 下行错误。例如，以下声明在 `request` 读取正文，在 `attempt` 只接收请求元数据，在 WebSocket 上只接收排队超时错误：
+`contributes.middleware` 可分别限定 HTTP 路径、模型请求正文和 WebSocket 错误。下面的插件只处理 `/v1/compress` 及其子路径上的 HTTP 请求，在 `request` 读取正文，在 `attempt` 只接收请求元数据，在 WebSocket 上只接收排队超时错误
 
 ```json
 {
   "version": 6,
-  "stages": ["request", "attempt", "websocket"],
-  "inputFormats": ["openai", "websocket"],
-  "outputFormats": ["openai", "websocket"],
+  "stages": ["http", "request", "attempt", "websocket"],
+  "inputFormats": ["http", "openai", "websocket"],
+  "outputFormats": ["http", "openai", "websocket"],
+  "httpPaths": ["/v1/compress", "/v1/compress/*"],
   "omitBodyAt": ["attempt"],
   "websocketErrorCodes": ["concurrency_queue_timeout"]
 }
 ```
 
-两个字段都可省略，空数组也沿用默认的完整投递。插件进程注册的声明须与清单一致。使用这些字段时，SDK、打包工具和 `engines.codex-proxy-rs` 指定的宿主均须支持对应清单字段。调用语义见[模型请求与 attempt](capabilities.md#模型请求与-attempt)和[下游 WebSocket 消息](capabilities.md#下游-websocket-消息)
+- `httpPaths` 仅用于 `http` 挂载。省略时接收全部 HTTP 请求，填写时数组不能为空。每项为完整路径或通配符表达式，最长 4096 字节，见 [HTTP 入口](capabilities.md#http-入口)
+- `omitBodyAt` 和 `websocketErrorCodes` 省略或填写空数组均沿用完整投递，见[模型请求与 attempt](capabilities.md#模型请求与-attempt)和[下游 WebSocket 消息](capabilities.md#下游-websocket-消息)
+
+插件进程注册的声明须与清单一致。使用这些字段时，SDK、打包工具和 `engines.codex-proxy-rs` 指定的宿主均须支持对应清单字段
+
+已安装且未声明路径的插件无需重新打包。升级 Rust SDK 后，若手动构造 `ContributionDeclaration`，可用 `http_paths: Default::default()` 保持原有行为，序列化时会省略该字段
 
 ## 完整信任
 

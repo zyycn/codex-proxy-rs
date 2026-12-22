@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { MetricTone } from '../../constants'
 import type { DashboardAccountUsage, DashboardCapacityInfo, DashboardPoolSummary } from '@/api'
+import type { MetricTone } from '@/utils/metric'
 
 import { ZCard, ZEmpty } from '@codex-proxy/ui'
 import { CircleCheck, RefreshCw, ShieldAlert, TriangleAlert } from '@lucide/vue'
@@ -9,13 +9,14 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AccountUsageWindow from '@/components/account-usage-window/index.vue'
 import { formatCompactNumber } from '@/utils/format'
+import { metricToneIconClasses, metricToneValueClasses } from '@/utils/metric'
 import { formatRelativeTime } from '@/utils/relative-time'
-import { metricToneIconClasses, metricToneValueClasses } from '../../constants'
 import DashboardAccountIdentity from './DashboardAccountIdentity.vue'
 
 const props = defineProps<{
   accounts: DashboardAccountUsage[]
   pool?: DashboardPoolSummary
+  unavailable?: number
   capacity?: DashboardCapacityInfo
   rotationStrategy?: string | null
 }>()
@@ -32,21 +33,18 @@ const scheduleStats = computed(() => {
   return [
     {
       label: t('dashboard.scheduling.defaultConcurrency'),
-      value: cap?.maxConcurrentPerAccount === 0
-        ? t('common.values.unlimited')
-        : display(cap?.maxConcurrentPerAccount),
+      unlimited: cap?.maxConcurrentPerAccount === 0,
+      value: display(cap?.maxConcurrentPerAccount),
     },
     {
       label: t('dashboard.scheduling.totalSlots'),
-      value: unlimitedCapacity.value
-        ? t('common.values.unlimited')
-        : display(cap?.totalSlots),
+      unlimited: unlimitedCapacity.value,
+      value: display(cap?.totalSlots),
     },
     {
       label: t('dashboard.scheduling.freeSlots'),
-      value: unlimitedCapacity.value
-        ? t('common.values.unlimited')
-        : display(cap?.availableSlots),
+      unlimited: unlimitedCapacity.value,
+      value: display(cap?.availableSlots),
     },
   ]
 })
@@ -115,7 +113,6 @@ const accountStatusCounts = computed(() => {
     rateLimited,
     disabled,
     error,
-    unavailable: quotaLimited + rateLimited + disabled + error,
   }
 })
 
@@ -207,11 +204,11 @@ const statusBars = computed(() => {
 </script>
 
 <template>
-  <ZCard as="article" class="w-full xl:min-h-112.5">
+  <ZCard as="article" class="w-full wide-page:min-h-112.5">
     <div
-      class="grid xl:grid-cols-[minmax(0,0.9fr)_minmax(0,1.28fr)_minmax(280px,0.9fr)] xl:gap-7"
+      class="grid wide-page:grid-cols-[minmax(0,0.9fr)_minmax(0,1.28fr)_minmax(280px,0.9fr)] wide-page:gap-6"
     >
-      <section class="min-w-0 w-full pb-6 xl:h-100.5 xl:pb-0">
+      <section class="min-w-0 w-full pb-6 wide-page:h-100.5 wide-page:pb-0">
         <h2 class="m-0 text-xl leading-[1.15] font-heavy text-z-text">
           {{ t('dashboard.scheduling.title') }}
         </h2>
@@ -219,8 +216,8 @@ const statusBars = computed(() => {
           {{ t('dashboard.scheduling.description') }}
         </p>
 
-        <div class="mt-6.75 grid gap-4 xl:h-82.5 xl:grid-rows-[122px_90px_minmax(0,1fr)]">
-          <div class="grid h-30.5 content-between rounded-z-lg bg-z-fill-alter/70 p-4 xl:h-auto">
+        <div class="mt-6.75 grid gap-4 wide-page:h-82.5 wide-page:grid-rows-[122px_90px_minmax(0,1fr)]">
+          <div class="grid h-30.5 content-between rounded-z-lg bg-z-fill-alter/70 p-4 wide-page:h-auto">
             <span class="block h-3.5 text-xs leading-[1.15] font-emphasis text-z-text-secondary">{{ t('dashboard.scheduling.occupiedSlots') }}</span>
             <div>
               <div class="h-8.5">
@@ -240,19 +237,25 @@ const statusBars = computed(() => {
           </div>
 
           <div
-            class="grid h-22.5 grid-cols-3 gap-4 rounded-z-lg bg-z-fill-alter/70 p-4 xl:h-auto"
+            class="grid min-h-22.5 grid-cols-3 gap-2 rounded-z-lg bg-z-fill-alter/70 p-4 wide-page:h-auto"
           >
-            <div v-for="stat in scheduleStats" :key="stat.label" class="grid content-between">
+            <div v-for="stat in scheduleStats" :key="stat.label" class="grid min-w-0 content-between">
               <span class="text-xs leading-[1.15] font-emphasis text-z-text-secondary">{{ stat.label }}</span>
               <strong
                 class="block font-mono text-[21px] leading-[1.1] font-heavy tabular-nums text-z-text"
               >
-                {{ stat.value }}
+                <template v-if="stat.unlimited">
+                  <span aria-hidden="true">∞</span>
+                  <span class="sr-only">{{ t('common.values.unlimited') }}</span>
+                </template>
+                <template v-else>
+                  {{ stat.value }}
+                </template>
               </strong>
             </div>
           </div>
 
-          <div class="grid h-20.5 content-between rounded-z-lg bg-z-fill-alter/70 p-4 xl:h-auto">
+          <div class="grid h-20.5 content-between rounded-z-lg bg-z-fill-alter/70 p-4 wide-page:h-auto">
             <span class="text-xs leading-[1.15] font-emphasis text-z-text-secondary">{{ t('dashboard.scheduling.strategy') }}</span>
             <strong class="block text-[17px] leading-[1.15] font-emphasis text-z-text">
               {{ strategyLabel }}
@@ -270,32 +273,32 @@ const statusBars = computed(() => {
         </p>
 
         <div
-          class="mt-5 flex w-full flex-col gap-2 overflow-hidden xl:mt-6.75 xl:gap-2.5 xl:@lg:h-82.5"
+          class="mt-5 flex w-full flex-col gap-2 overflow-hidden wide-page:mt-6.75 wide-page:gap-2.5 wide-page:@lg:h-82.5"
         >
           <ZEmpty
             v-if="accounts.length === 0"
             :title="t('dashboard.activeAccounts.empty')"
             surface="inset"
-            class="min-h-40 place-content-center xl:min-h-82.5"
+            class="min-h-40 place-content-center wide-page:min-h-82.5"
           />
           <TransitionGroup
             v-else
             name="account-usage"
             tag="div"
-            class="relative flex w-full flex-col gap-2 xl:gap-2.5"
+            class="relative flex w-full flex-col gap-2 wide-page:gap-2.5"
           >
             <article
               v-for="account in accounts"
               :key="account.id"
-              class="grid w-full shrink-0 grid-cols-1 gap-3 rounded-xl bg-z-fill-alter/70 px-3.5 py-3.5 transition-colors xl:@lg:h-18.75 xl:@lg:grid-cols-[minmax(0,1.32fr)_minmax(64px,0.4fr)_minmax(66px,0.42fr)_minmax(96px,0.7fr)] xl:@lg:items-center xl:@lg:px-4 xl:@lg:py-0"
+              class="grid w-full shrink-0 grid-cols-1 gap-3 rounded-xl bg-z-fill-alter/70 px-3.5 py-3.5 transition-colors wide-page:@lg:h-18.75 wide-page:@lg:grid-cols-[minmax(0,1.32fr)_minmax(64px,0.4fr)_minmax(66px,0.42fr)_minmax(96px,0.7fr)] wide-page:@lg:items-center wide-page:@lg:px-4 wide-page:@lg:py-0"
             >
               <DashboardAccountIdentity
                 :account="account"
-                class="min-w-0 xl:@lg:pr-4"
+                class="min-w-0 wide-page:@lg:pr-4"
               />
 
               <span
-                class="grid min-w-0 grid-cols-[minmax(0,0.82fr)_minmax(0,0.64fr)_minmax(104px,1fr)] items-start gap-3 xl:@lg:contents"
+                class="grid min-w-0 grid-cols-[minmax(0,0.82fr)_minmax(0,0.64fr)_minmax(104px,1fr)] items-start gap-3 wide-page:@lg:contents"
               >
                 <span class="grid min-w-0 gap-1">
                   <span class="text-z-xs leading-none font-bold text-z-text-quaternary">
@@ -311,7 +314,7 @@ const statusBars = computed(() => {
                 <span class="grid min-w-0 gap-1">
                   <span class="text-z-xs leading-none font-bold text-z-text-quaternary">{{ t('dashboard.activeAccounts.recent') }}</span>
                   <span
-                    class="min-w-0 truncate text-xs leading-[1.15] font-bold text-z-text-secondary"
+                    class="min-w-0 text-xs leading-[1.15] font-bold text-z-text-secondary"
                   >
                     {{ formatRelativeTime(account.lastUsedRelative) }}
                   </span>
@@ -329,7 +332,7 @@ const statusBars = computed(() => {
         </div>
       </section>
 
-      <section class="min-w-0 w-full pt-6 xl:h-100.5 xl:pt-0">
+      <section class="min-w-0 w-full pt-6 wide-page:h-100.5 wide-page:pt-0">
         <header class="flex h-12.5 items-start justify-between">
           <div>
             <h2 class="m-0 text-xl leading-[1.15] font-heavy text-z-text">
@@ -352,7 +355,7 @@ const statusBars = computed(() => {
         <div class="mt-5.5 h-10.5 w-full">
           <div class="flex h-4 items-center justify-between">
             <span class="text-xs leading-[1.15] font-emphasis text-z-text-secondary">{{ t('dashboard.accountPool.distribution') }}</span>
-            <span class="text-xs leading-[1.15] font-emphasis text-z-error-text">{{ t('dashboard.accountPool.unavailableCount', { value: accountStatusCounts?.unavailable ?? '—' }) }}</span>
+            <span class="text-xs leading-[1.15] font-emphasis text-z-error-text">{{ t('dashboard.accountPool.unavailableCount', { value: unavailable ?? '—' }) }}</span>
           </div>
           <div class="mt-2.5 flex h-3 w-full overflow-hidden rounded-full bg-z-fill-tertiary">
             <i

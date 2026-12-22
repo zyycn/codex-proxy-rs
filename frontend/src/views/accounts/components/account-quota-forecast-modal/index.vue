@@ -9,7 +9,7 @@ import { computed, ref, toRef, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AccountPlanBadge from '@/components/account-plan-badge/index.vue'
 import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
-import { accountIdentityLabel } from '../../utils/accountIdentity'
+import { accountIdentityLabel } from '@/utils/accountIdentity'
 import ForecastCapacity from './ForecastCapacity.vue'
 import ForecastSkeleton from './Skeleton.vue'
 import { useAccountQuotaForecast } from './useAccountQuotaForecast'
@@ -24,8 +24,8 @@ const open = defineModel<boolean>({ default: false })
 const period = ref('weekly')
 const explanationOpen = ref(false)
 const explanationId = useId()
-const { report, loading, refreshing, refresh } = useAccountQuotaForecast(
-  toRef(() => props.account.id),
+const { report, loading, refreshing, canRefresh, refresh } = useAccountQuotaForecast(
+  toRef(() => props.account),
   open,
   account => emit('accountUpdated', account),
 )
@@ -108,10 +108,10 @@ function handleExplanationKeydown(event: KeyboardEvent) {
         <span v-if="forecast?.source?.observedAt" class="hidden text-z-xs text-z-text-tertiary sm:block">
           {{ t('accounts.quotaForecast.updated', { observedAtDisplay: forecast.source.observedAtDisplay }) }}
         </span>
-        <ZPopover v-model="explanationOpen" trigger="hover-click" placement="top-start" :hover-delay="240">
+        <ZPopover v-model="explanationOpen" :trigger="['hover', 'click']" placement="top-start" :show-after="240">
           <template #reference>
             <ZIconButton
-              variant="link"
+              link
               :aria-label="t('accounts.quotaForecast.forecastDescription')"
               size="small"
               :aria-expanded="explanationOpen"
@@ -125,19 +125,19 @@ function handleExplanationKeydown(event: KeyboardEvent) {
             <h4 class="m-0 font-heavy text-z-text">
               {{ t('accounts.quotaForecast.forReferenceOnly') }}
             </h4>
-            <p class="m-0">
+            <p>
               {{ t('accounts.quotaForecast.methodDescription') }}
             </p>
-            <p class="m-0">
+            <p>
               {{ t('accounts.quotaForecast.limitations') }}
             </p>
-            <p v-if="forecast?.lowSample" class="m-0">
+            <p v-if="forecast?.lowSample">
               {{ t('accounts.quotaForecast.limitedData') }}
             </p>
-            <p v-if="forecast?.extrapolated" class="m-0">
+            <p v-if="forecast?.extrapolated">
               {{ t('accounts.quotaForecast.forecastCalculatedByOverDays', { value: forecast.source?.label ?? t('accounts.quotaForecast.currentPeriod'), targetDays: forecast.targetDays }) }}
             </p>
-            <p class="m-0">
+            <p>
               {{ t('accounts.quotaForecast.equivalentCostHelp') }}
             </p>
           </section>
@@ -146,7 +146,7 @@ function handleExplanationKeydown(event: KeyboardEvent) {
       <ZButton @click="open = false">
         {{ t('common.actions.close') }}
       </ZButton>
-      <ZButton type="primary" :loading="refreshing" :disabled="loading" @click="refresh">
+      <ZButton v-if="canRefresh" type="primary" :loading="refreshing" :disabled="loading" @click="refresh">
         <template #loading>
           <RefreshCw class="size-3.5 motion-safe:animate-spin" />
         </template>

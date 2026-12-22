@@ -9,6 +9,7 @@ import { computed, shallowRef, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import RequestLocationDetectButton from '@/components/RequestLocationDetectButton.vue'
 import RequestLocationFields from '@/components/RequestLocationFields.vue'
+import { dialogBusyProps } from '@/utils/dialog'
 import ProxyBatchCreateFields from './ProxyBatchCreateFields.vue'
 import ProxyBatchResults from './ProxyBatchResults.vue'
 import { useProxyBatchCreate } from './useProxyBatchCreate'
@@ -84,8 +85,8 @@ const modeOptions = computed(() => ([
   },
 ]))
 const batch = useProxyBatchCreate({
-  test: (proxy, options, detectLocation) => props.testSavedProxies(proxy, options, detectLocation),
-  reload: () => props.reloadAfterCreate(),
+  test: props.testSavedProxies,
+  reload: props.reloadAfterCreate,
 })
 const {
   text: batchText,
@@ -146,7 +147,7 @@ function clearForm() {
 </script>
 
 <template>
-  <ZDialog v-model="open" destroy-on-close :title="title" :description="proxy ? undefined : t('proxies.editor.createDescription')" width="42rem" :show-close="!busy" :close-on-click-modal="!busy" :close-on-press-escape="!busy" @open="initializeForm" @closed="clearForm">
+  <ZDialog v-model="open" destroy-on-close :title="title" :description="proxy ? undefined : t('proxies.editor.createDescription')" width="42rem" v-bind="dialogBusyProps(busy)" @open="initializeForm" @closed="clearForm">
     <ZSegmented v-if="!proxy" v-model="mode" :options="modeOptions" :disabled="busy" :aria-label="t('proxies.editor.methodLabel')" class="mb-5 w-full" />
     <ZForm v-if="single" ref="formElement" :model="form" :rules="rules" scroll-to-error focus-on-error novalidate @submit="requestSave">
       <ZFormItem prop="name" :show-message="false" :label="t('proxies.editor.nameLabel')" required>

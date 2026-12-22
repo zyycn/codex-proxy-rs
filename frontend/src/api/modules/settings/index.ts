@@ -22,12 +22,18 @@ export function detectRequestLocation() {
 
 export type AccountAffinity = 'relaxed' | 'preferred' | 'strict'
 
+export type OverloadWaitAction = 'return_error' | 'switch_account' | 'retry_same_account'
+
 export type RotationStrategy = 'smart' | 'quota_reset_priority' | 'round_robin' | 'sticky'
 
 export interface ResetWindowWeights {
   fiveHour: number
   weekly: number
   monthly: number
+}
+
+export interface QuotaResetConfig extends ResetWindowWeights {
+  toleranceMinutes: number
 }
 
 export interface SmartSchedulingConfig {
@@ -80,8 +86,8 @@ export interface RuntimeSettings {
   configRevision: number
   smartScheduling: SmartSchedulingConfig
   smartSchedulingDefaults: SmartSchedulingConfig
-  quotaResetWindowWeights: ResetWindowWeights
-  quotaResetWindowWeightsDefaults: ResetWindowWeights
+  quotaResetWindowWeights: QuotaResetConfig
+  quotaResetWindowWeightsDefaults: QuotaResetConfig
   providerRequestProfiles: ProviderRequestProfiles
 
   codexPrivacyPolicy: CodexPrivacyPolicy
@@ -99,7 +105,9 @@ export interface RuntimeSettings {
   maxConcurrentPerAccount: number
   openaiGuardianReservedConcurrency: number
   accountAffinity: AccountAffinity
+  migrateSessionOnAccountLoss: boolean
   maxAccountRotations: number
+  maxSameAccountRetries: number
   sessionAffinityTtlHours: number
   maxWaitingPerKey: number
   maxWaitingPerAccount: number
@@ -107,6 +115,8 @@ export interface RuntimeSettings {
   accountQueueTimeoutSeconds: number
   switchAccountOnQueueFailure: boolean
   maxRetryAfterSeconds: number
+  overloadWaitAction: OverloadWaitAction
+  overloadRetryDelaysSeconds: number[]
   responsesMaxDecompressedBodyBytes: number
   rotationStrategy: RotationStrategy
   minCodexDesktopVersion: string | null

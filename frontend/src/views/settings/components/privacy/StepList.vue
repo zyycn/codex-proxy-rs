@@ -114,26 +114,26 @@ function moveWithKeyboard(index: number, offset: -1 | 1) {
         <h3 class="m-0 text-z leading-none font-medium text-z-text-secondary">
           {{ t('settings.privacy.steps.processingSteps') }}
         </h3>
-        <ZPopover trigger="hover-click">
+        <ZPopover :trigger="['hover', 'click']">
           <template #reference="{ open: helpOpen }">
-            <ZIconButton variant="link" size="small" :aria-label="t('settings.privacy.steps.helpTitle')" class="size-5!" :aria-expanded="helpOpen">
+            <ZIconButton link size="small" :aria-label="t('settings.privacy.steps.helpTitle')" class="size-5!" :aria-expanded="helpOpen">
               <CircleHelp class="size-3.5" />
             </ZIconButton>
           </template>
           <div class="max-w-72 space-y-2 p-3 text-z-sm text-z-text-secondary">
-            <p class="m-0">
+            <p>
               {{ t('settings.privacy.steps.executionOrderHelp') }}
             </p>
-            <p class="m-0">
+            <p>
               {{ t('settings.privacy.steps.eachStepCanSetScopeFieldsAnd') }}
             </p>
-            <p class="m-0">
+            <p>
               {{ t('settings.privacy.steps.failureHelp') }}
             </p>
           </div>
         </ZPopover>
       </div>
-      <ZIconButton size="small" :aria-label="t('settings.privacy.steps.addSteps')" class="bg-z-fill-quaternary! hover:bg-z-fill-tertiary!" :disabled="!canAdd" @click="emit('add')">
+      <ZIconButton text size="small" :aria-label="t('settings.privacy.steps.addSteps')" class="bg-z-fill-quaternary! hover:bg-z-fill-tertiary!" :disabled="!canAdd" @click="emit('add')">
         <Plus class="size-3.5" />
       </ZIconButton>
     </div>
@@ -153,6 +153,7 @@ function moveWithKeyboard(index: number, offset: -1 | 1) {
               :class="selected === index ? 'bg-z-primary-container text-z-primary-on-container hover:bg-z-primary-container-hover' : 'bg-z-fill-quaternary text-z-text hover:bg-z-bg-text-hover'"
             >
               <ZIconButton
+                text
                 size="small" :disabled="sortingDisabled"
                 :aria-label="t('settings.privacy.steps.dragStep', { value: index + 1, field: item.field })" :aria-describedby="reorderHelpId"
                 data-step-handle class="absolute top-1.5 left-1.5 size-6! touch-none cursor-grab p-0 active:cursor-grabbing disabled:cursor-not-allowed"
@@ -172,7 +173,7 @@ function moveWithKeyboard(index: number, offset: -1 | 1) {
                 <span class="truncate text-z-xs leading-4" :class="selected === index ? 'text-z-primary-on-container' : 'text-z-text-secondary'">{{ item.scope }} · {{ item.action }}</span>
                 <span class="truncate font-mono text-z-xs leading-4" :class="selected === index ? 'text-z-primary-on-container' : 'text-z-text-tertiary'">{{ item.effect }}</span>
               </button>
-              <ZIconButton size="small" class="absolute top-1.5 right-1.5 size-6! p-0" :disabled="steps.length === 1" :aria-label="t('settings.privacy.steps.deleteStep', { value: index + 1, field: item.field })" @click="emit('remove', index)">
+              <ZIconButton text size="small" class="absolute top-1.5 right-1.5 size-6! p-0" :disabled="steps.length === 1" :aria-label="t('settings.privacy.steps.deleteStep', { value: index + 1, field: item.field })" @click="emit('remove', index)">
                 <Trash2 class="size-3.5" />
               </ZIconButton>
             </li>

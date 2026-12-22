@@ -8,6 +8,7 @@ import { useI18n } from 'vue-i18n'
 import { batchUpdateAccounts, getAccountModels, getAccountQuota } from '@/api'
 import { quotaWindowLabel } from '@/components/account-usage-window/presenter'
 import { useAsyncAction } from '@/composables/useAsyncAction'
+import { dialogBusyProps } from '@/utils/dialog'
 import QuotaActionButton from './QuotaActionButton.vue'
 
 interface BucketDraft {
@@ -114,7 +115,7 @@ async function save() {
   <QuotaActionButton :label="t('accounts.quotaSettings.title')" aria-haspopup="dialog" :pressed="open" @click="edit">
     <SlidersHorizontal class="size-3.5" />
   </QuotaActionButton>
-  <ZDialog v-model="open" :title="t('accounts.quotaSettings.title')" :description="t('accounts.quotaSettings.subtitle')" width="32rem" :close-on-click-modal="!loading" :close-on-press-escape="!loading" :show-close="!loading">
+  <ZDialog v-model="open" :title="t('accounts.quotaSettings.title')" :description="t('accounts.quotaSettings.subtitle')" width="32rem" v-bind="dialogBusyProps(loading)">
     <ZForm :id="formId" ref="formElement" :model="draft" :validate-on-rule-change="false" :show-message="false" class="gap-4" scroll-to-error focus-on-error novalidate @submit="save">
       <p v-if="!draft.length" class="m-0 text-z-sm text-z-text-secondary">
         {{ t('accounts.quotaSettings.empty') }}
@@ -145,7 +146,7 @@ async function save() {
             </ZInput>
           </ZFormItem>
           <ZFormItem v-if="row.warmup" :label="t('accounts.quotaSettings.model')" :prop="`${index}.model`" :rules="modelRule">
-            <ZSelect v-model="row.model" :validate-event="false" class="w-full" :options="modelOptions" :aria-label="`${row.label} · ${t('accounts.quotaSettings.model')}`" :placeholder="t('accounts.quotaSettings.modelPlaceholder')" :empty-text="t('accounts.connectionTest.noModels')" :disabled="loading || loadingModels" @update:model-value="formRef?.clearValidate(`${index}.model`)" />
+            <ZSelect v-model="row.model" :validate-event="false" class="w-full" :options="modelOptions" :aria-label="`${row.label} · ${t('accounts.quotaSettings.model')}`" :placeholder="t('accounts.quotaSettings.modelPlaceholder')" :no-data-text="t('accounts.connectionTest.noModels')" :disabled="loading || loadingModels" @update:model-value="formRef?.clearValidate(`${index}.model`)" />
           </ZFormItem>
         </div>
       </section>

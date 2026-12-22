@@ -658,17 +658,35 @@ async fn cooperative_shutdown_propagates_cancel_before_dropping_all_guards() {
     };
     let leases = Arc::new(FakeLeasePort::default());
     let supervisor = supervisor();
+    let mut plan = all_active_plan(task.clone());
+    // 本地快照对账与带租约的任务共享关闭信号，但不参与租约竞争
+    let local = registration_value(
+        WorkerKind::RuntimeSnapshotReconciliation,
+        "local_snapshot",
+        task.clone(),
+        test_schedule(),
+        false,
+    );
+    let local_id = local.id.clone();
+    plan.push(WorkerContribution::Registration(local));
     supervisor
         .start(
-            all_active_plan(task.clone()),
+            plan,
             leases.clone(),
             Arc::new(RecordingDiagnostics::default()),
         )
         .expect("complete plan");
-    wait_until(|| task.entered.load(Ordering::SeqCst) == ACTIVE_KINDS.len()).await;
+    let expected = ACTIVE_KINDS.len() + 1;
+    wait_until(|| task.entered.load(Ordering::SeqCst) == expected).await;
     supervisor.shutdown(Duration::from_secs(1)).await;
 
-    assert_eq!(task.observed.load(Ordering::SeqCst), ACTIVE_KINDS.len());
+    assert_eq!(task.observed.load(Ordering::SeqCst), expected);
+    assert!(
+        leases
+            .requests()
+            .iter()
+            .all(|request| request.worker() != &local_id)
+    );
     assert!(lock_unpoisoned(&leases.active_guards).is_empty());
 }
 

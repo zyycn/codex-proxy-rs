@@ -1,12 +1,14 @@
 <script setup lang="ts">
+import type { TableInstance } from '@codex-proxy/ui'
 import type { TargetTestProxy } from './composables/useProxyTargetTest'
 import type { OutboundProxyRecord } from '@/api'
 
-import { ZButton, ZCard, ZCheckbox, ZConfirmDialog, ZInput, ZPageHeader, ZPagination, ZTable, ZTag } from '@codex-proxy/ui'
-import { LockKeyhole, Plus, Search, Users, Wifi } from '@lucide/vue'
-import { shallowRef, watch } from 'vue'
+import { ZButton, ZCard, ZConfirmDialog, ZInput, ZMenuItem, ZPageHeader, ZPagination, ZTable, ZTag } from '@codex-proxy/ui'
+import { LockKeyhole, Plus, Search, Trash2, Users, Wifi } from '@lucide/vue'
+import { computed, shallowRef, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { usePageSelection } from '@/composables/usePageSelection'
+import BatchActionMenu from '@/components/BatchActionMenu.vue'
+import { useTableSelection } from '@/composables/useTableSelection'
 import ProxyAccountsModal from './components/proxy-accounts-modal/index.vue'
 import ProxyFormModal from './components/proxy-form-modal/index.vue'
 import ProxyActions from './components/ProxyActions.vue'
@@ -14,7 +16,8 @@ import ProxyRegion from './components/ProxyRegion.vue'
 import ProxyTargetDialog from './components/ProxyTargetDialog.vue'
 import { useProxies } from './composables/useProxies'
 import { useProxyBatchTesting } from './composables/useProxyBatchTesting'
-import { proxyColumns } from './constants'
+import { useProxyDeletion } from './composables/useProxyDeletion'
+import { useProxyColumns } from './constants'
 
 const { t } = useI18n({ useScope: 'global' })
 
@@ -30,9 +33,6 @@ const {
   form,
   formTestResult,
   saving,
-  showDelete,
-  pendingDelete,
-  deleting,
   testingIds,
   updatingIds,
   showDisable,
@@ -48,19 +48,27 @@ const {
   testConnection,
   detectLocation,
   save,
-  requestDelete,
-  confirmDelete,
   setPage,
   setPageSize,
   clearCredentials,
 } = useProxies()
 const showAccounts = shallowRef(false)
 const inspected = shallowRef<OutboundProxyRecord | null>(null)
-const { selectedIds, selectedRowKeys, allSelected, indeterminate, toggleSelection, toggleAll } = usePageSelection(proxies)
+const { selectedIds, selectedRowKeys } = useTableSelection()
 const { busy: batchTesting, start: testSelectedProxies } = useProxyBatchTesting({
   test: testSavedProxies,
   reload: () => loadProxies({ silent: true }),
 })
+const table = useTemplateRef<TableInstance<OutboundProxyRecord>>('table')
+const { showDelete, pendingDelete, linkedAccounts, deleting, requestDelete, confirmDelete } = useProxyDeletion({
+  selectedIds,
+  selectedRows: () => table.value?.getSelectionRows() ?? [],
+  reload: () => loadProxies({ silent: true }),
+})
+const batchBusy = computed(() => batchTesting.value || deleting.value)
+const batchDisabled = computed(() => loading.value || batchBusy.value
+  || selectedRowKeys.value.some(id => testingIds.value.has(id) || updatingIds.value.has(id)))
+const proxyColumns = useProxyColumns(() => batchBusy.value)
 
 const targetTest = shallowRef<{ proxy: OutboundProxyRecord, selectedProxies: TargetTestProxy[] }>()
 
@@ -86,16 +94,26 @@ watch(search, () => {
     <ZCard class="mt-5 flex min-h-125 flex-1 basis-0 flex-col">
       <template #header>
         <div class="flex w-full flex-col gap-3 sm:flex-row sm:items-center">
-          <ZInput v-model="search" :disabled="batchTesting" class="sm:w-80" :aria-label="t('proxies.page.searchLabel')" :placeholder="t('proxies.page.searchPlaceholder')">
+          <ZInput v-model="search" :disabled="batchBusy" class="sm:w-80" :aria-label="t('proxies.page.searchLabel')" :placeholder="t('proxies.page.searchPlaceholder')">
             <template #prefix>
               <Search class="size-4.5 text-z-text-tertiary" />
             </template>
           </ZInput>
           <div class="flex shrink-0 flex-wrap items-center justify-end gap-2 sm:ml-auto">
-            <ZButton v-if="selectedIds.size" :loading="batchTesting" :disabled="loading" :aria-label="t('proxies.page.batchTestAction')" @click="testSelectedProxies(selectedRowKeys)">
-              <Wifi class="size-4" />
-              {{ t('proxies.page.batchTest', { count: selectedIds.size }) }}
-            </ZButton>
+            <BatchActionMenu :count="selectedIds.size">
+              <ZMenuItem :disabled="batchDisabled" :loading="batchTesting" @click="testSelectedProxies(selectedRowKeys)">
+                <template #icon>
+                  <Wifi class="size-3.5 text-z-text-quaternary" />
+                </template>
+                {{ t('proxies.page.batchTest') }}
+              </ZMenuItem>
+              <ZMenuItem type="danger" :disabled="batchDisabled" @click="requestDelete()">
+                <template #icon>
+                  <Trash2 class="size-3.5" />
+                </template>
+                {{ t('common.batch.delete') }}
+              </ZMenuItem>
+            </BatchActionMenu>
             <ZButton type="primary" @click="openForm()">
               <template #icon>
                 <Plus class="size-4" />
@@ -107,13 +125,7 @@ watch(search, () => {
       </template>
       <template #body>
         <div class="flex h-full min-h-0 flex-col">
-          <ZTable class="min-h-0 flex-1" :columns="proxyColumns" :data="proxies" :loading="loading" :selected-row-keys="selectedRowKeys" :empty-text="search.trim() ? t('proxies.page.noMatches') : t('proxies.page.empty')">
-            <template #header-selection>
-              <ZCheckbox :model-value="allSelected" :indeterminate="indeterminate" :disabled="batchTesting" :aria-label="t('proxies.page.selectCurrentPageProxy')" @update:model-value="toggleAll" />
-            </template>
-            <template #selection="{ row }">
-              <ZCheckbox :model-value="selectedIds.has(row.id)" :disabled="batchTesting" :aria-label="t('proxies.page.selectProxy', { name: row.name })" @update:model-value="toggleSelection(row.id)" />
-            </template>
+          <ZTable ref="table" v-model:selected-row-keys="selectedRowKeys" class="min-h-0 flex-1" :columns="proxyColumns" :data="proxies" :loading="loading" :empty-text="search.trim() ? t('proxies.page.noMatches') : t('proxies.page.empty')">
             <template #name="{ row }">
               <strong class="block truncate text-z text-z-text">{{ row.name }}</strong>
             </template>
@@ -158,8 +170,7 @@ watch(search, () => {
               <span v-else class="text-z-text-quaternary">{{ t('proxies.page.notTested') }}</span>
             </template>
             <template #accounts="{ row }">
-              <ZButton variant="link" size="small" class="h-auto! w-fit rounded-sm! p-0! text-z-sm! leading-normal! font-normal! no-underline! hover:text-z-primary-text! [&>span]:gap-1.5" :aria-label="t('proxies.page.viewAccountsAssociatedWith', { name: row.name, count: row.accountCount })" @click="inspected = row; showAccounts = true">
-                <Users class="size-3.5" aria-hidden="true" />
+              <ZButton link size="small" :icon="Users" class="w-fit text-z-sm! font-normal! hover:text-z-primary-text!" :aria-label="t('proxies.page.viewAccountsAssociatedWith', { name: row.name, count: row.accountCount })" @click="inspected = row; showAccounts = true">
                 <span class="font-mono tabular-nums">{{ row.accountCount }}</span>
               </ZButton>
             </template>
@@ -216,10 +227,10 @@ watch(search, () => {
     </ZConfirmDialog>
     <ZConfirmDialog v-model="showDelete" :title="t('proxies.actions.deleteProxy')" :confirm-text="t('proxies.actions.deleteProxy')" destructive :loading="deleting" @confirm="confirmDelete">
       <p class="m-0">
-        {{ t('proxies.page.delete', { name: pendingDelete?.name }) }}
+        {{ pendingDelete.length === 1 ? t('proxies.page.delete', { name: pendingDelete[0]?.name }) : t('proxies.page.deleteSelected', { count: pendingDelete.length }) }}
       </p>
       <p class="mt-3 mb-0 text-z-text-secondary">
-        {{ t('proxies.page.deleteDescription') }}
+        {{ t('proxies.page.deleteDescription', { count: linkedAccounts }) }}
       </p>
     </ZConfirmDialog>
     <ProxyAccountsModal v-model="showAccounts" :proxy="inspected" @changed="loadProxies({ silent: true })" />

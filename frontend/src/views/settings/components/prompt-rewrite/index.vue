@@ -41,7 +41,7 @@ function apply(rule: PromptRewriteRule) {
 </script>
 
 <template>
-  <ZCard :title="t('settings.promptRewrite.title')" :description="t('settings.promptRewrite.description')">
+  <ZCard :header="t('settings.promptRewrite.title')" :description="t('settings.promptRewrite.description')">
     <template #actions>
       <ZButton :disabled="disabled" @click="edit(null)">
         <template #icon>
@@ -65,10 +65,10 @@ function apply(rule: PromptRewriteRule) {
             <span class="truncate text-z-sm font-emphasis text-z-text">{{ row.title }}</span>
           </div>
           <div class="flex shrink-0 items-center gap-1">
-            <ZIconButton :disabled="disabled" :aria-label="t('settings.promptRewrite.editNamedRule', { name: row.title })" @click="edit(index)">
+            <ZIconButton text :disabled="disabled" :aria-label="t('settings.promptRewrite.editNamedRule', { name: row.title })" @click="edit(index)">
               <Pencil class="size-4" />
             </ZIconButton>
-            <ZIconButton :disabled="disabled" :aria-label="t('settings.promptRewrite.deleteRule', { name: row.title })" @click="rules = rules.filter((_, i) => i !== index)">
+            <ZIconButton text :disabled="disabled" :aria-label="t('settings.promptRewrite.deleteRule', { name: row.title })" @click="rules = rules.filter((_, i) => i !== index)">
               <Trash2 class="size-4 text-z-error" />
             </ZIconButton>
           </div>

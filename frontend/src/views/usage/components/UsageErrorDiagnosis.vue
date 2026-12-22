@@ -70,7 +70,7 @@ const clientSseStarted = computed(() => props.record.clientTransport === 'http_s
         {{ errorMessage }}
       </p>
       <UsageDetailFieldGrid v-if="errorItems.length" :items="errorItems" />
-      <p v-if="record.recovered" class="mt-3 mb-0 text-z-sm text-z-success-text">
+      <p v-if="record.recovered && !record.replay" class="mt-3 mb-0 text-z-sm text-z-success-text">
         {{ t('usage.error.recoveryExplanation') }}
       </p>
     </section>

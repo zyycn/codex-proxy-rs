@@ -323,6 +323,7 @@ impl fmt::Debug for AuthorizationCodeGrant {
 pub struct AuthorizationTokenSet {
     pub secret: crate::credential::CodexOAuthSecret,
     pub id_token: SecretString,
+    pub scopes: Option<Vec<String>>,
 }
 
 impl fmt::Debug for AuthorizationTokenSet {
@@ -404,13 +405,7 @@ impl OpenAiTokenClient {
         let Some(proxy) = proxy else {
             return Ok(self.clone());
         };
-        let builder = gateway_egress::http_client(Some(proxy))
-            .map_err(|_| TokenClientBuildError)?
-            .redirect(Policy::none())
-            .connect_timeout(TOKEN_CONNECT_TIMEOUT)
-            .timeout(TOKEN_REQUEST_TIMEOUT);
-        let client =
-            build_reqwest_client_with_custom_ca(builder).map_err(|_| TokenClientBuildError)?;
+        let client = token_http_client(Some(proxy))?;
         Ok(Self {
             client,
             ..self.clone()
@@ -514,13 +509,7 @@ pub fn openai_token_client(
     profile: CodexWireProfileState,
     runtime_policy: Arc<dyn ProviderRuntimePolicyPort>,
 ) -> Result<OpenAiTokenClient, TokenClientBuildError> {
-    ensure_rustls_provider();
-    let builder = gateway_egress::http_client(None)
-        .map_err(|_| TokenClientBuildError)?
-        .redirect(Policy::none())
-        .connect_timeout(TOKEN_CONNECT_TIMEOUT)
-        .timeout(TOKEN_REQUEST_TIMEOUT);
-    let client = build_reqwest_client_with_custom_ca(builder).map_err(|_| TokenClientBuildError)?;
+    let client = token_http_client(None)?;
     Ok(OpenAiTokenClient::new(
         client,
         config,
@@ -592,6 +581,7 @@ impl RefreshErrorResponse {
 
 #[derive(Deserialize)]
 struct AuthorizationCodeResponse {
+    scope: Option<String>,
     access_token: String,
     refresh_token: String,
     id_token: String,
@@ -727,8 +717,24 @@ impl AuthorizationCodeExchanger for OpenAiTokenClient {
                 id_token: None,
             },
             id_token,
+            // 仅记录上游确认的范围，不能把请求范围当成授权结果
+            scopes: tokens
+                .scope
+                .map(|scope| scope.split_ascii_whitespace().map(str::to_owned).collect()),
         })
     }
+}
+
+fn token_http_client(
+    proxy: Option<&gateway_core::account::OutboundProxy>,
+) -> Result<Client, TokenClientBuildError> {
+    ensure_rustls_provider();
+    let builder = gateway_egress::http_client(proxy)
+        .map_err(|_| TokenClientBuildError)?
+        .redirect(Policy::none())
+        .connect_timeout(TOKEN_CONNECT_TIMEOUT)
+        .timeout(TOKEN_REQUEST_TIMEOUT);
+    build_reqwest_client_with_custom_ca(builder).map_err(|_| TokenClientBuildError)
 }
 
 async fn read_bounded_response(
@@ -803,17 +809,6 @@ fn classify_refresh_failure(status: StatusCode, body: &[u8]) -> RefreshFailure {
         .as_ref()
         .and_then(RefreshErrorResponse::code)
         .map(str::to_ascii_lowercase);
-    // 生产策略故意与官方 Codex 的“任意 401 立即终态”不同：
-    // 显式 401 先进入有界恢复退避，避免瞬时授权故障直接失效账号
-    if status == StatusCode::UNAUTHORIZED {
-        return RefreshFailure::Transport {
-            redacted: false,
-            source: None,
-            message,
-            upstream: upstream(),
-        };
-    }
-    // 非 401 响应仍与官方一致：三个明确的 RT 原因是永久失败
     if matches!(
         normalized_code.as_deref(),
         Some("refresh_token_expired" | "refresh_token_reused" | "refresh_token_invalidated")
@@ -823,11 +818,14 @@ fn classify_refresh_failure(status: StatusCode, body: &[u8]) -> RefreshFailure {
             upstream: upstream(),
         };
     }
-    if message.as_deref().is_some_and(|message| {
-        message
-            .to_ascii_lowercase()
-            .contains("account has been deactivated")
-    }) {
+    // 其余 401 保留有界退避，避免仅凭授权失败文案将账号误判为停用
+    if status != StatusCode::UNAUTHORIZED
+        && message.as_deref().is_some_and(|message| {
+            message
+                .to_ascii_lowercase()
+                .contains("account has been deactivated")
+        })
+    {
         return RefreshFailure::Banned {
             message,
             upstream: upstream(),

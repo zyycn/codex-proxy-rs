@@ -150,9 +150,15 @@ pub(crate) fn decode_request_with_body(
         decoded_bytes = decompressed.as_ref().ok().map(|body| body.len()),
         accepted = decompressed.is_ok(), "HTTP request body decompressed");
     let body = decompressed?;
+    decode_decompressed(&body, headers).map(|decoded| (decoded, Bytes::from(body.into_owned())))
+}
+
+pub(super) fn decode_decompressed(
+    body: &[u8],
+    headers: &HeaderMap,
+) -> Result<DecodedGenerationRequest, RequestDecodeError> {
     let started = std::time::Instant::now();
-    let decoded = decode_request_inner(&body, &OpenAiRequestHeaders::from_headers(headers))
-        .map(|decoded| (decoded, Bytes::copy_from_slice(&body)));
+    let decoded = decode_request_inner(body, &OpenAiRequestHeaders::from_headers(headers));
     tracing::info!(target: "request_trace", stage = "http.body.decoded",
         decode_ms = started.elapsed().as_millis(), accepted = decoded.is_ok(),
         "HTTP request body decoded");

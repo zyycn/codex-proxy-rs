@@ -144,7 +144,8 @@ impl ConnectionBudget {
         let hash = request_id.bytes().fold(u64::from(retries), |hash, byte| {
             hash.wrapping_mul(31).wrapping_add(u64::from(byte))
         });
-        let delay = Duration::from_millis((500_u64 << retries) * (80 + hash % 41) / 100);
+        let jitter_per_mille = 900 + hash % 200;
+        let delay = Duration::from_millis((200_u64 << retries) * jitter_per_mille / 1_000);
         (delay < remaining).then_some(delay)
     }
 }

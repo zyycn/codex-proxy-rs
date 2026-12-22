@@ -13,6 +13,17 @@ pub fn body_fingerprint(bytes: &[u8]) -> Value {
     json!({"bytes": bytes.len(), "sha256": fingerprint_hex(bytes)})
 }
 
+/// 将原始 response ID 投影为客户端作用域的不可逆关联值
+#[must_use]
+pub fn response_id_hash(response_id: &[u8], client_api_key_id: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"codex-previous-response-observation-v1\0");
+    hasher.update(client_api_key_id.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(response_id);
+    digest_hex(&hasher.finalize())
+}
+
 fn fingerprint_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     digest_hex(&digest)

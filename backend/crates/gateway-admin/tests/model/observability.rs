@@ -1,9 +1,20 @@
 //! 验证观测查询和数值类型在 HTTP、管理及持久化边界共用的约束
 
-use gateway_admin::model::{
-    PageSize,
-    observability::{DecimalAmount, ObservabilityPageSize, PercentileMilliseconds},
+use chrono::{TimeDelta, Utc};
+use gateway_admin::model::observability::{
+    DecimalAmount, ObservabilityPageSize, PercentileMilliseconds, TimeRange,
 };
+
+#[test]
+fn explicit_time_range_requires_a_positive_duration_of_at_most_366_days() {
+    let end = Utc::now();
+    let start = end - TimeDelta::days(366);
+    let range = TimeRange::new(start, end).unwrap();
+    assert_eq!((range.start, range.end), (start, end));
+    assert!(TimeRange::new(start - TimeDelta::seconds(1), end).is_err());
+    assert!(TimeRange::new(end, end).is_err());
+    assert!(TimeRange::new(end + TimeDelta::seconds(1), end).is_err());
+}
 
 #[test]
 fn observability_page_size_has_its_own_limit() {
@@ -13,7 +24,6 @@ fn observability_page_size_has_its_own_limit() {
     for value in [0, 101, 150, 200, u16::MAX] {
         assert!(ObservabilityPageSize::new(value).is_err(), "{value}");
     }
-    assert!(PageSize::new(200).is_ok());
 }
 
 #[test]
@@ -25,7 +35,9 @@ fn decimal_amount_preserves_numeric_precision_and_normalization() {
         ("9999999999.9999999999", "9999999999.9999999999"),
         ("0.0000000001", "0.0000000001"),
     ] {
-        assert_eq!(input.parse::<DecimalAmount>().unwrap().as_str(), expected);
+        let amount = input.parse::<DecimalAmount>().unwrap();
+        assert_eq!(amount.as_str(), expected);
+        assert_eq!(amount.to_string(), expected);
     }
     for input in [
         "",

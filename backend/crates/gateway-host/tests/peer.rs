@@ -1,17 +1,17 @@
-//! 验证互联上游的限流等待提示
+//! 验证互联传输保留 HTTP 状态、限流提示和有界错误正文
 
 use std::time::Duration;
 
-use gateway_admin::ports::peer::{PeerConnection, PeerTransport};
+use gateway_admin::ports::peer::{PeerConnection, PeerFetchFailure, PeerTransport};
 use gateway_core::{
-    account::{CredentialRevision, ProviderAccount, ProviderAccountId, UpstreamInfoFailure},
+    account::{CredentialRevision, ProviderAccount, ProviderAccountId},
     routing::ProviderKind,
 };
 use gateway_host::peer::HttpPeerTransport;
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
 #[tokio::test]
-async fn peer_rate_limit_preserves_elapsed_dates_and_bounds_long_delays() {
+async fn peer_transport_preserves_retry_after_and_bounded_forbidden_body() {
     let account = ProviderAccount::new(
         ProviderAccountId::new("acct_peer").unwrap(),
         ProviderKind::new("test").unwrap(),
@@ -22,10 +22,40 @@ async fn peer_rate_limit_preserves_elapsed_dates_and_bounds_long_delays() {
         None,
     );
     let transport = HttpPeerTransport::with_client_builder(|builder| builder.no_proxy().build());
-    for (header, seconds) in [("Sun Nov  6 08:49:37 1994", 0), ("100000", 86400)] {
+    let forbidden = br#"{"error":{"code":"peer_sharing_disabled"}}"#;
+    for (response, expected_status, seconds, expected_body) in [
+        (
+            ResponseTemplate::new(429).insert_header("retry-after", "Sun Nov  6 08:49:37 1994"),
+            429,
+            Some(0),
+            &[][..],
+        ),
+        (
+            ResponseTemplate::new(429).insert_header("retry-after", "100000"),
+            429,
+            Some(100000),
+            &[],
+        ),
+        (
+            ResponseTemplate::new(403).set_body_bytes(forbidden.to_vec()),
+            403,
+            None,
+            forbidden.as_slice(),
+        ),
+        (
+            ResponseTemplate::new(403).set_body_bytes(vec![
+                0;
+                gateway_protocol::peer::MAX_RESPONSE_BYTES
+                    + 1
+            ]),
+            403,
+            None,
+            &[],
+        ),
+    ] {
         let server = MockServer::start().await;
         Mock::given(path("/cpr/link"))
-            .respond_with(ResponseTemplate::new(429).insert_header("retry-after", header))
+            .respond_with(response)
             .expect(1)
             .mount(&server)
             .await;
@@ -39,7 +69,16 @@ async fn peer_rate_limit_preserves_elapsed_dates_and_bounds_long_delays() {
             )
             .await
             .unwrap_err();
-        assert_eq!(failure.kind, UpstreamInfoFailure::RateLimited);
-        assert_eq!(failure.retry_after, Some(Duration::from_secs(seconds)));
+        let PeerFetchFailure::Http {
+            status,
+            retry_after,
+            body,
+        } = failure
+        else {
+            panic!("应保留 HTTP 错误状态");
+        };
+        assert_eq!(status, expected_status);
+        assert_eq!(retry_after, seconds.map(Duration::from_secs));
+        assert_eq!(body, expected_body);
     }
 }

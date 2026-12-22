@@ -92,6 +92,7 @@ async fn fixture(sharing: ClientPeerSharing, plaintext: &str) -> (AdminTestFixtu
     };
     *fixture.account.lock().unwrap() = Some(AccountPageItem {
         model_cooldowns: Vec::new(),
+        outbound_proxy_summary: None,
         platform_icon: None,
         protection_rules: Vec::new(),
         capacity: AccountCapacity {
@@ -134,7 +135,7 @@ async fn fixture(sharing: ClientPeerSharing, plaintext: &str) -> (AdminTestFixtu
         },
     });
     *fixture.provider_quota.lock().unwrap() = Some(ProviderQuota {
-        daily_used_percent: None,
+        shift_usage: None,
         paused_windows: Vec::new(),
         upstream: None,
         plan_type: Some("pro".into()),

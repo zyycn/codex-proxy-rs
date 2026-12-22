@@ -102,6 +102,11 @@ async fn consume_warmup_sse(
         }
         let events = decoder.push(&chunk).map_err(|_| "invalid_sse")?;
         observe_warmup_events(events, &mut terminal);
+        if terminal == WarmupTerminal::Completed
+            && let Some(final_chunk) = &response.final_chunk
+        {
+            final_chunk.finish(&mut response.body);
+        }
         if terminal != WarmupTerminal::Missing {
             break;
         }
@@ -242,7 +247,8 @@ impl CodexCredentialQuotaService {
             serde_json::json!({"x-codex-installation-id": credential.installation_id}),
         );
 
-        let upstream_request = CodexResponsesRequest::from_body(body);
+        let mut upstream_request = CodexResponsesRequest::from_body(body);
+        upstream_request.apply_response_exclusion_defaults();
         let request_id = format!("warmup_{}", Uuid::now_v7().simple());
         let client_for_account = match credential
             .authentication
@@ -264,7 +270,7 @@ impl CodexCredentialQuotaService {
         // HTTP 200 只确认响应头；必须消费 SSE 直到终态才能确认预热结果和额度事件
         let attempt = tokio::time::timeout(WARMUP_REQUEST_TIMEOUT, async {
             let mut response = client_for_account
-                .create_response_stream_http_sse(&upstream_request, context)
+                .create_response_stream_http_sse(&mut upstream_request, context)
                 .await
                 .map_err(|_| "request_rejected")?;
             let terminal = consume_warmup_sse(&mut response).await;

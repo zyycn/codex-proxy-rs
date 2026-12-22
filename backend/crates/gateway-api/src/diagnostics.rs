@@ -42,7 +42,8 @@ pub(crate) async fn record_ingress(
         .get::<MatchedPath>()
         .map(|path| path.as_str().to_owned());
     let method = request.method().clone();
-    let dump = if tracing::enabled!(target: "request_dump", tracing::Level::INFO) {
+    // 入口单独探测，关闭时连请求和响应正文的包装及编码一起跳过
+    let dump = if tracing::enabled!(target: "request_dump::ingress", tracing::Level::INFO) {
         let trace = TraceContext::new(correlation_id.as_deref().unwrap_or("ingress"));
         trace.dump(
             "ingress.request",

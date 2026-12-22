@@ -84,6 +84,7 @@ async fn fetch_should_use_wham_usage_headers_only() {
         ("authorization", "Bearer oauth-access"),
         ("chatgpt-account-id", "acct_123"),
         ("accept", "*/*"),
+        ("accept-encoding", "zstd,gzip"),
         ("cookie", "session=old"),
     ] {
         assert_eq!(
@@ -101,12 +102,13 @@ async fn fetch_should_use_wham_usage_headers_only() {
     let quota_header_names = headers
         .keys()
         .map(|name| name.as_str())
-        .filter(|name| !matches!(*name, "accept-encoding" | "host"))
+        .filter(|name| *name != "host")
         .collect::<BTreeSet<_>>();
     assert_eq!(
         quota_header_names,
         BTreeSet::from([
             "accept",
+            "accept-encoding",
             "authorization",
             "chatgpt-account-id",
             "cookie",
@@ -203,6 +205,30 @@ async fn content_length_over_limit_error_body_should_keep_only_safe_metadata() {
         .await
         .expect_err("over-limit error body");
 
+    assert_oversized_error(error, StatusCode::TOO_MANY_REQUESTS, Some(7));
+}
+
+#[tokio::test]
+async fn compressed_error_body_uses_the_decoded_limit_and_preserves_retry_after() {
+    let server = MockServer::start().await;
+    let body =
+        zstd::stream::encode_all(&vec![b'x'; MAX_CODEX_USAGE_BODY_BYTES + 1][..], 1).unwrap();
+    assert!(body.len() < MAX_CODEX_USAGE_BODY_BYTES);
+    Mock::given(method("GET"))
+        .and(path("/api/codex/usage"))
+        .respond_with(
+            ResponseTemplate::new(429)
+                .insert_header("retry-after", "7")
+                .insert_header("content-encoding", "zstd")
+                .set_body_bytes(body),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let error = client(&server.uri())
+        .fetch_usage(context())
+        .await
+        .unwrap_err();
     assert_oversized_error(error, StatusCode::TOO_MANY_REQUESTS, Some(7));
 }
 
@@ -438,6 +464,7 @@ fn profile() -> CodexWireProfileState {
         os_version: "6.8".to_owned(),
         arch: "x86_64".to_owned(),
         terminal: "xterm".to_owned(),
+        passthrough: false,
         exact_user_agent: None,
         installation_seed: None,
         residency: None,

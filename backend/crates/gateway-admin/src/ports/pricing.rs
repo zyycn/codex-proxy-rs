@@ -10,7 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct ExternalModelPrice {
     pub standard: TokenPriceOverride,
     pub long_context: Option<(u64, TokenPriceOverride)>,
-    pub has_audio_input_price: bool,
+    /// 音频输入需要独立费率；同价音频可直接使用文本输入单价
+    pub has_distinct_audio_input_price: bool,
 }
 
 /// 外层键为来源目录，内层键为模型；无法解析为文本参考价的条目保留为 None
@@ -25,7 +26,7 @@ pub struct PricingSourcePolicy {
 
 impl PricingSourcePolicy {
     fn accepts(self, source: &ExternalModelPrice) -> bool {
-        (!source.has_audio_input_price || self.text_only_input)
+        (!source.has_distinct_audio_input_price || self.text_only_input)
             && source
                 .long_context
                 .as_ref()

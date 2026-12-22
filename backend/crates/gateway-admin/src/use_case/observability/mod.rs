@@ -6,6 +6,7 @@ mod errors;
 mod export;
 mod insights;
 mod metrics;
+mod replay;
 mod service;
 mod store_cache;
 

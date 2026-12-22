@@ -46,6 +46,10 @@ const DOWNSTREAM_CLIENT_HEADERS: &[(&str, &str)] = &[
 
 const BUSINESS_EXTENSION_HEADERS: &[(&str, &str)] = &[
     ("Accept-Language", "zh-CN"),
+    ("x-codex-exclude", "tools"),
+    ("x-codex-exclude-stream-fields", "delta.sequence_number"),
+    ("x-session-id", "external-session"),
+    ("x-conversation-id", "external-conversation"),
     ("x-openai-fedramp", "true"),
     ("x-grok-turn-idx", "7"),
     ("X-Grok-Model-Override", "synthetic-model"),
@@ -54,7 +58,10 @@ const BUSINESS_EXTENSION_HEADERS: &[(&str, &str)] = &[
     ("x-xai-future-field", "future"),
 ];
 
-fn request_with_opaque_headers(use_websocket: bool) -> CodexResponsesRequest {
+fn request_with_opaque_headers(
+    use_websocket: bool,
+    session_id: Option<&str>,
+) -> CodexResponsesRequest {
     let mut context = Map::from_iter([
         (
             "opaque_request_headers".to_owned(),
@@ -104,6 +111,7 @@ fn request_with_opaque_headers(use_websocket: bool) -> CodexResponsesRequest {
                 ],
                 ["x-openai-project", STANDARD.encode(b"unclassified-project")],
                 ["authorization", STANDARD.encode(b"Bearer client-secret")],
+                ["X-Goog-Api-Key", STANDARD.encode(b"downstream-key")],
                 [
                     "X-OpenAI-Actor-Authorization",
                     STANDARD.encode(b"proxy-managed")
@@ -123,8 +131,10 @@ fn request_with_opaque_headers(use_websocket: bool) -> CodexResponsesRequest {
             ]),
         ),
         ("turn_state".to_owned(), json!("typed-turn-state")),
-        ("session_id".to_owned(), json!("synthetic-alias")),
     ]);
+    if let Some(id) = session_id {
+        context.insert("session_id".to_owned(), json!(id));
+    }
     context
         .get_mut("opaque_request_headers")
         .and_then(Value::as_array_mut)
@@ -207,7 +217,7 @@ async fn backend_http_should_preserve_business_headers_without_downstream_transp
         request
     });
     // 不经 API 解码，直接构造协议上下文，验证 Provider 自身的过滤边界
-    let request = request_with_opaque_headers(false);
+    let request = request_with_opaque_headers(false, Some("synthetic-alias"));
     let mut configured_profile = test_wire_profile().snapshot();
     configured_profile.account_routing_override = Some("configured-route".into());
     let profile = provider_openai::profile::CodexWireProfileState::new(configured_profile);
@@ -254,9 +264,11 @@ async fn backend_http_should_preserve_business_headers_without_downstream_transp
         assert!(raw_header_values(&raw, name).is_empty(), "leaked {name}");
     }
     for &(name, _) in DOWNSTREAM_TRANSPORT_HEADERS {
-        // HTTP 正文由 transport 重编码为 zstd，不能沿用下游 Content-Encoding
+        // 请求与响应的压缩各自协商，两个头都不能沿用下游的值
         if name == "content-encoding" {
             assert_eq!(raw_header_values(&raw, name), vec![b"zstd".to_vec()]);
+        } else if name == "accept-encoding" {
+            assert_eq!(raw_header_values(&raw, name), vec![b"zstd,gzip".to_vec()]);
         } else {
             assert!(
                 raw_header_values(&raw, name).is_empty(),
@@ -315,6 +327,7 @@ async fn backend_http_should_preserve_business_headers_without_downstream_transp
     );
     for dropped in [
         "openai-beta",
+        "x-goog-api-key",
         "x-openai-actor-authorization",
         "x-oai-attestation",
         "x-oai-is",
@@ -343,6 +356,12 @@ async fn backend_http_should_preserve_business_headers_without_downstream_transp
 
 #[tokio::test]
 async fn backend_websocket_should_preserve_business_headers_without_downstream_transport_headers() {
+    for session in [Some("synthetic-alias"), None] {
+        check_websocket_business_headers(session).await;
+    }
+}
+
+async fn check_websocket_business_headers(session_id: Option<&str>) {
     let received = Arc::new(Mutex::new(WsHeaderMap::new()));
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -364,11 +383,14 @@ async fn backend_websocket_should_preserve_business_headers_without_downstream_t
             *received_for_server.lock().expect("opaque headers lock") = request.headers().clone();
         })
         .await;
-        let _ = websocket
+        let message = websocket
             .next()
             .await
             .expect("opaque response.create")
             .expect("valid opaque response.create");
+        let body: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+        assert!(body.get("prompt_cache_key").is_none());
+        assert!(body.get("session_id").is_none());
         websocket
             .send(Message::Text(
                 completed_websocket_response("resp_opaque_headers", 1, 1).into(),
@@ -376,7 +398,7 @@ async fn backend_websocket_should_preserve_business_headers_without_downstream_t
             .await
             .expect("send opaque terminal event");
     });
-    let request = request_with_opaque_headers(true);
+    let request = request_with_opaque_headers(true, session_id);
     let mut profile = test_wire_profile().snapshot();
     profile.account_routing_override = Some("configured-route".into());
     let client = CodexBackendClient::new(
@@ -452,6 +474,7 @@ async fn backend_websocket_should_preserve_business_headers_without_downstream_t
     assert_eq!(values("version"), vec![b"1.2.3".to_vec()]);
     assert!(values("x-openai-internal-codex-residency").is_empty());
     for dropped in [
+        "x-goog-api-key",
         "x-openai-actor-authorization",
         "x-oai-attestation",
         "x-oai-is",
@@ -493,6 +516,10 @@ async fn backend_websocket_should_preserve_business_headers_without_downstream_t
         [b"lease-installation".as_slice()]
     );
     let session = values("session-id");
-    assert!(uuid::Uuid::parse_str(std::str::from_utf8(&session[0]).unwrap()).is_ok());
+    if session_id.is_some() {
+        assert!(uuid::Uuid::parse_str(std::str::from_utf8(&session[0]).unwrap()).is_ok());
+    } else {
+        assert!(session.is_empty());
+    }
     assert!(values("x-codex-turn-state").is_empty());
 }

@@ -14,7 +14,7 @@ use tower::ServiceExt as _;
 use super::response::{ops_error_record, usage_record_with_account};
 use crate::admin::{AdminTestFixture, AdminTestState};
 
-async fn export(
+pub(super) async fn export(
     fixture: &AdminTestFixture,
     query: &str,
     authenticated: bool,

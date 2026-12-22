@@ -2,6 +2,7 @@ import type { AccountGroup } from '@/api'
 import { defineTableColumns } from '@codex-proxy/ui'
 import { computed } from 'vue'
 import { t } from '@/i18n'
+import { actionColumn } from '@/utils/table'
 
 export const DEFAULT_ACCOUNT_GROUP_COLOR = '#60A5FA80'
 
@@ -17,7 +18,13 @@ export const ACCOUNT_GROUP_COLOR_PRESETS = [
 ] as const
 
 export const accountGroupColumns = computed(() => (defineTableColumns<AccountGroup>([
-  { key: 'selection', kind: 'selection' },
+  {
+    key: 'selection',
+    type: 'selection',
+    reserveSelection: true,
+    label: t('groups.page.selectCurrentPageGroup'),
+    formatter: () => t('groups.page.selectGroup'),
+  },
   {
     key: 'identity',
     label: t('groups.group'),
@@ -55,10 +62,5 @@ export const accountGroupColumns = computed(() => (defineTableColumns<AccountGro
     label: t('common.fields.updatedAt'),
     kind: 'datetime',
   },
-  {
-    key: 'actions',
-    label: t('common.fields.actions'),
-    kind: 'actions',
-    size: 'lg',
-  },
+  actionColumn(3),
 ])))

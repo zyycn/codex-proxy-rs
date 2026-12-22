@@ -3,6 +3,7 @@
 mod accounts;
 mod dashboard;
 mod ops;
+mod replay;
 mod usage;
 
 pub(crate) use accounts::*;

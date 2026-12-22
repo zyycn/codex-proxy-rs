@@ -2,12 +2,13 @@
 
 use std::fmt;
 
+use gateway_admin::model::credential_file::CREDENTIAL_SCHEMA_VERSION;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 
 pub(super) use crate::CODEX_AUTHENTICATION_KIND_API_KEY;
 
-use super::types::ResponsesTransport;
+use super::ResponsesTransport;
 
 /// API Key 账号采用的上游推理协议
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,7 +63,7 @@ impl ApiKeyCredentialData {
     }
 
     pub(crate) fn validate(&self) -> bool {
-        self.schema_version == 1
+        self.schema_version == CREDENTIAL_SCHEMA_VERSION
             && self.configuration().validate()
             && !self.api_key.is_empty()
             && self.api_key.len() <= 16 * 1024

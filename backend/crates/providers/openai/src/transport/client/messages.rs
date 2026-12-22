@@ -30,8 +30,13 @@ impl CodexBackendClient {
         passthrough_headers: &HeaderMap,
         context: CodexRequestContext<'_>,
     ) -> CodexClientResult<MessagesHttpResponse> {
-        let mut headers = self.model_request_headers(&self.profile.snapshot(), context)?;
-        super::super::headers::append_passthrough_headers(&mut headers, passthrough_headers);
+        let profile = self.profile.snapshot();
+        let mut headers = self.model_request_headers(&profile, context)?;
+        super::super::headers::append_passthrough_headers(
+            &mut headers,
+            passthrough_headers,
+            &profile,
+        );
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         headers.insert(
             ACCEPT,
@@ -99,12 +104,7 @@ impl CodexBackendClient {
             .headers()
             .get(CONTENT_TYPE)
             .and_then(|header| header.to_str().ok())
-            .is_some_and(|value| {
-                value
-                    .split(';')
-                    .next()
-                    .is_some_and(|value| value.trim().eq_ignore_ascii_case("text/event-stream"))
-            });
+            .is_some_and(gateway_protocol::http::is_event_stream);
         let diagnostics =
             response_meta::diagnostics(Some(response.status().as_u16()), response.headers())
                 .with_response_origin(Some(response.url().clone()));

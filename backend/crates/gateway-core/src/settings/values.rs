@@ -4,6 +4,36 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use crate::identity::ProviderKind;
 
+/// Provider 明确支持的过载等待超限处理方式
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverloadWaitAction {
+    ReturnError,
+    SwitchAccount,
+    RetrySameAccount,
+}
+
+impl OverloadWaitAction {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ReturnError => "return_error",
+            Self::SwitchAccount => "switch_account",
+            Self::RetrySameAccount => "retry_same_account",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "return_error" => Some(Self::ReturnError),
+            "switch_account" => Some(Self::SwitchAccount),
+            "retry_same_account" => Some(Self::RetrySameAccount),
+            _ => None,
+        }
+    }
+}
+
 /// 请求可覆盖的运行设置事实；编译产物不能反向改写本值
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -25,17 +55,21 @@ pub struct SettingsValues {
     pub(crate) key_queue_timeout_seconds: u32,
     pub(crate) account_queue_timeout_seconds: u32,
     pub(crate) switch_account_on_queue_failure: bool,
+    pub(crate) max_same_account_retries: u32,
     pub(crate) max_retry_after_seconds: u32,
+    pub(crate) overload_wait_action: OverloadWaitAction,
+    pub(crate) overload_retry_delays_seconds: Arc<[u32]>,
     pub(crate) openai_guardian_reserved_concurrency: u32,
     pub(crate) openai_websocket_pool: crate::settings::OpenAiWebSocketPoolSettings,
     pub(crate) openai_request_settings: crate::settings::OpenAiRequestSettings,
     pub(crate) account_affinity: crate::account::AccountAffinity,
+    pub(crate) migrate_session_on_account_loss: bool,
     pub(crate) max_account_rotations: u32,
     pub(crate) session_affinity_ttl_hours: u32,
     pub(crate) responses_max_decompressed_body_bytes: u64,
     pub(crate) smart_scheduling: crate::account::SmartSchedulingConfig,
     #[serde(default)]
-    pub(crate) quota_reset_window_weights: crate::account::ResetWindowWeights,
+    pub(crate) quota_reset_window_weights: crate::account::QuotaResetConfig,
     pub(crate) rotation_strategy: String,
     pub(crate) model_mappings: Arc<BTreeMap<String, String>>,
     pub(crate) min_codex_desktop_version: Option<String>,
@@ -102,7 +136,30 @@ impl SettingsValues {
         self
     }
 
-    /// 网关接受的单次服务器建议等待上限，超过时交由既有换号或错误出口处理
+    #[must_use]
+    pub const fn with_migrate_session_on_account_loss(mut self, enabled: bool) -> Self {
+        self.migrate_session_on_account_loss = enabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_max_same_account_retries(mut self, retries: u32) -> Self {
+        self.max_same_account_retries = retries;
+        self
+    }
+
+    #[must_use]
+    pub fn with_overload_retry(
+        mut self,
+        action: OverloadWaitAction,
+        delays_seconds: Vec<u32>,
+    ) -> Self {
+        self.overload_wait_action = action;
+        self.overload_retry_delays_seconds = delays_seconds.into();
+        self
+    }
+
+    /// 网关接受的单次服务器建议等待上限
     #[must_use]
     pub const fn with_max_retry_after_seconds(mut self, seconds: u32) -> Self {
         self.max_retry_after_seconds = seconds;
@@ -157,7 +214,7 @@ impl SettingsValues {
     #[must_use]
     pub const fn with_quota_reset_window_weights(
         mut self,
-        weights: crate::account::ResetWindowWeights,
+        weights: crate::account::QuotaResetConfig,
     ) -> Self {
         self.quota_reset_window_weights = weights;
         self
@@ -247,16 +304,20 @@ impl SettingsValues {
             key_queue_timeout_seconds: 30,
             account_queue_timeout_seconds: 30,
             switch_account_on_queue_failure: false,
+            max_same_account_retries: 3,
             max_retry_after_seconds: 240,
+            overload_wait_action: OverloadWaitAction::SwitchAccount,
+            overload_retry_delays_seconds: Arc::from([30, 60, 120]),
             openai_guardian_reserved_concurrency: 0,
             openai_websocket_pool: Default::default(),
             openai_request_settings: Default::default(),
             account_affinity: crate::account::AccountAffinity::default(),
+            migrate_session_on_account_loss: true,
             max_account_rotations: 3,
             session_affinity_ttl_hours: 24,
             responses_max_decompressed_body_bytes: 64 * 1024 * 1024,
             smart_scheduling: crate::account::SmartSchedulingConfig::default(),
-            quota_reset_window_weights: crate::account::ResetWindowWeights::default(),
+            quota_reset_window_weights: crate::account::QuotaResetConfig::default(),
             rotation_strategy: rotation_strategy.into(),
             model_mappings: Arc::new(model_mappings),
             min_codex_desktop_version,
@@ -281,12 +342,13 @@ impl SettingsValues {
     }
 }
 
-/// 请求排队与账号选择的数值约束；返回不合法的设置字段
+/// 请求排队、重试和账号选择的数值约束，返回不合法的设置字段
 pub fn validate_request_limits(
     max_waiting_per_key: u32,
     max_waiting_per_account: u32,
     key_timeout_seconds: u32,
     account_timeout_seconds: u32,
+    max_same_account_retries: u32,
     max_account_rotations: u32,
     affinity_ttl_hours: u32,
 ) -> Result<(), &'static str> {
@@ -302,7 +364,11 @@ pub fn validate_request_limits(
             "account_queue_timeout_seconds",
         ),
         (
-            max_account_rotations <= crate::account::MAX_ACCOUNT_ROTATIONS,
+            max_same_account_retries < super::MAX_REQUEST_ATTEMPTS,
+            "max_same_account_retries",
+        ),
+        (
+            max_account_rotations < super::MAX_REQUEST_ATTEMPTS,
             "max_account_rotations",
         ),
         (

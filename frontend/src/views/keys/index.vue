@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import type { ApiKey } from '@/api'
 
-import { ZCard, ZCheckbox, ZConfirmDialog, ZPageHeader, ZPagination, ZTable } from '@codex-proxy/ui'
+import { ZCard, ZConfirmDialog, ZPageHeader, ZPagination, ZTable } from '@codex-proxy/ui'
 import { ref, shallowRef, watch } from 'vue'
 
 import { useI18n } from 'vue-i18n'
+import AccountGroupMarks from '@/components/AccountGroupMarks.vue'
 import ApiKeyConfigModal from '@/components/api-key-config-modal/index.vue'
 import ClientImportModal from '@/components/ClientImportModal.vue'
 import LastUsedAtCell from '@/components/LastUsedAtCell.vue'
 import { useAccountGroupCatalog } from '@/composables/useAccountGroupCatalog'
-import { usePageSelection } from '@/composables/usePageSelection'
+import { useTableSelection } from '@/composables/useTableSelection'
 import ApiKeyActions from './components/ApiKeyActions.vue'
 import ApiKeyBatchEditModal from './components/ApiKeyBatchEditModal.vue'
 import ApiKeyBudgetCell from './components/ApiKeyBudgetCell.vue'
@@ -17,9 +18,7 @@ import ApiKeyBudgetResetModal from './components/ApiKeyBudgetResetModal.vue'
 import ApiKeyCreatedModal from './components/ApiKeyCreatedModal.vue'
 import ApiKeyFilters from './components/ApiKeyFilters.vue'
 import ApiKeyFormModal from './components/ApiKeyFormModal.vue'
-import ApiKeyIdentityCell from './components/ApiKeyIdentityCell.vue'
 import ApiKeyPrefixCell from './components/ApiKeyPrefixCell.vue'
-import ApiKeyScopeCell from './components/ApiKeyScopeCell.vue'
 import ApiKeyStatisticsModal from './components/ApiKeyStatisticsModal.vue'
 import ApiKeyStatusBadge from './components/ApiKeyStatusBadge.vue'
 import { useApiKeyEditor } from './composables/useApiKeyEditor'
@@ -104,10 +103,7 @@ const {
   handleToggleStatus,
 } = useApiKeyMutations({ selectedIds, reload: loadApiKeys })
 
-const { allSelected, indeterminate, selectedRowKeys, toggleSelection, toggleAll } = usePageSelection(
-  apiKeys,
-  selectedIds,
-)
+const { selectedRowKeys } = useTableSelection(selectedIds)
 
 // 翻页后仍可批量编辑，保留每个勾选项最近一次载入的配置。
 const selectedKeys = new Map<string, ApiKey>()
@@ -174,32 +170,24 @@ watch([showFormModal, showBatchEdit], ([editor, batch]) => {
       <template #body>
         <div class="flex h-full min-h-0 flex-col">
           <ZTable
+            v-model:selected-row-keys="selectedRowKeys"
             class="min-h-0 flex-1"
             :columns="apiKeyColumns"
             :data="apiKeys"
             :loading="loading"
-            :selected-row-keys="selectedRowKeys"
             :sort="sort"
             :empty-text="t('keys.page.noApiKeyYet')"
             @sort-change="handleSortChange"
           >
-            <template #header-selection>
-              <ZCheckbox
-                :model-value="allSelected"
-                :indeterminate="indeterminate"
-                :aria-label="t('keys.page.selectCurrentPageKey')"
-                @update:model-value="toggleAll"
-              />
-            </template>
-            <template #selection="{ row }">
-              <ZCheckbox
-                :model-value="selectedIds.has(row.id)"
-                :aria-label="t('keys.page.selectKey')"
-                @update:model-value="toggleSelection(row.id)"
-              />
-            </template>
             <template #identity="{ row }">
-              <ApiKeyIdentityCell :api-key="row" />
+              <div class="grid min-w-0 gap-1">
+                <strong class="truncate text-z text-z-text">
+                  {{ row.name }}
+                </strong>
+                <span v-if="row.label" class="truncate text-z-xs font-emphasis text-z-text-quaternary">
+                  {{ row.label }}
+                </span>
+              </div>
             </template>
             <template #prefix="{ row }">
               <ApiKeyPrefixCell
@@ -210,7 +198,14 @@ watch([showFormModal, showBatchEdit], ([editor, batch]) => {
               />
             </template>
             <template #scope="{ row }">
-              <ApiKeyScopeCell :api-key="row" />
+              <div class="grid w-full justify-items-center gap-1.5">
+                <div v-if="row.routingScope === 'all'" class="flex items-center justify-center gap-2">
+                  <span class="inline-flex h-6 items-center rounded-lg bg-z-warning-container px-2 text-z-xs font-bold text-z-warning-on-container">
+                    {{ t('keys.fields.allAccounts') }}
+                  </span>
+                </div>
+                <AccountGroupMarks v-else :groups="row.groups" />
+              </div>
             </template>
             <template #budget="{ row }">
               <ApiKeyBudgetCell :api-key="row" />
@@ -257,7 +252,7 @@ watch([showFormModal, showBatchEdit], ([editor, batch]) => {
           <ZPagination
             v-bind="apiKeyPagination"
             :disabled="loading"
-            @current-change="handlePageChange"
+            @update:current-page="handlePageChange"
             @size-change="handlePageSizeChange"
           />
         </div>

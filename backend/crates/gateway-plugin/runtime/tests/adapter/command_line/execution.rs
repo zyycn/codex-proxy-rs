@@ -390,7 +390,6 @@ async fn command_accounts_use_admin_cas_audit_and_report_partial_commit_without_
     let facts = json!({"name":"CLI created account","authentication_kind":"api_key","material":{"key":"cli-test-only"}});
     let config = json!({
         "command_registration":{"commands":[{"name":"login","description":"提交账号"}]},
-        "command_registration_probe":true,
         "command_result":{"stdout":"saved\n","stderr":"","exit_code":0,"accounts":[
             {"action":"create","provider_id":"openai","facts":facts},
             {"action":"replace","account_id":existing.as_str(),"credential_revision":999,"facts":facts}
@@ -468,7 +467,7 @@ async fn command_accounts_use_admin_cas_audit_and_report_partial_commit_without_
 }
 
 #[tokio::test]
-async fn command_accounts_domain_does_not_need_separate_login_or_write_grants() {
+async fn successful_login_command_creates_and_audits_one_account() {
     let Some(environment) = Environment::create().await else {
         eprintln!("SKIP: plugin integration environment absent");
         return;

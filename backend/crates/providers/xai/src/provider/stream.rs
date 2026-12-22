@@ -124,7 +124,7 @@ pub(super) fn cold_http_sse_stream(
                 headers,
                 body,
                 session.binding().clone(),
-            ).with_request_headers(request_headers, middleware_headers, account_switch)
+            ).with_request_headers(request_headers, middleware_headers, account_switch, wire_profile.passthrough())
                 .with_trace(context.trace());
             let inference_request = super::outbound::prepare_request(
                 inference_request, &context, &session, &upstream_model,

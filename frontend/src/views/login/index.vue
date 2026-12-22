@@ -5,6 +5,7 @@ import { useRoute, useRouter } from 'vue-router'
 
 import AppLanguageMenu from '@/components/AppLanguageMenu.vue'
 import { useAuthStore } from '@/stores/modules/auth'
+import { useThemeStore } from '@/stores/modules/theme'
 
 import LoginBackground from './components/LoginBackground.vue'
 import LoginPanel from './components/LoginPanel.vue'
@@ -15,6 +16,14 @@ const { t } = useI18n({ useScope: 'global' })
 type LoginRealm = 'admin' | 'key'
 
 const route = useRoute()
+const themeStore = useThemeStore()
+// 登录链接只预览品牌挂饰，不向浏览器偏好写入路由参数。
+const festival = computed(() => {
+  const preview = route.query.festival
+  return preview === 'christmas' || preview === 'spring'
+    ? preview
+    : themeStore.activeFestival
+})
 const router = useRouter()
 const authStore = useAuthStore()
 
@@ -83,7 +92,7 @@ function resolveDestination(): string {
     <LoginBackground />
 
     <div class="absolute top-5 right-5 z-20 flex items-center gap-2 max-[560px]:top-4 max-[560px]:right-4">
-      <AppLanguageMenu size="default" class="[&>button:hover]:bg-z-bg-text-hover" />
+      <AppLanguageMenu text size="default" class="[&>button:hover]:bg-z-bg-text-hover" />
       <LoginThemeToggle />
     </div>
 
@@ -97,6 +106,7 @@ function resolveDestination(): string {
           v-model:username="username"
           v-model:password="password"
           v-model:api-key="apiKey"
+          :festival="festival"
           :loading="loginLoading"
           :submit-disabled="submitDisabled"
           @submit="handleSubmit"

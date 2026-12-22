@@ -1,6 +1,6 @@
 # 执行、恢复与验收
 
-只在实际发布、恢复失败步骤或验收发行时读取对应章节，先核对[入口](../SKILL.md)中的范围与授权
+只在实际发布、更新已发布页面、恢复失败步骤或验收发行时读取对应章节，先核对[入口](../SKILL.md)中的范围与授权
 
 ## 发行通道核对
 
@@ -32,6 +32,8 @@ release/publish "$release_version"
 
 该命令会创建上述版本提交与 annotated tag，原子推送分支和 tag，再从长期分支手动触发 `release.yml`。
 只读预检使用 `release/publish --check "$release_version"`。发布工作流读取 tag 中的手写说明，为常规版本追加安装入口、文档和 GitHub 变更列表。
+
+## 更新已发布页面
 
 只调整已发布页面的标题或正文时，编辑对应 GitHub Release 的 `name` 或 `body` 并回读核对；
 保持已有 tag、源码提交、附件和预发行状态，不重新执行发布入口。

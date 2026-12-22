@@ -342,6 +342,13 @@ async fn in_flight_quota_query_keeps_newer_rejections_until_a_later_query() {
     assert!(f.quota.read(account.id()).await.unwrap().limit_reached);
     f.quota.refresh(account.id()).await.unwrap();
     assert!(!f.quota.read(account.id()).await.unwrap().limit_reached);
+    // 更新的全量观测已覆盖迟到的拒绝，反馈端也不应再回退到单模型冷却
+    assert!(
+        f.quota
+            .record_group_rejection(&account, "neon-low", at, until)
+            .await
+            .unwrap()
+    );
     assert!(
         !f.quota
             .scheduling(std::slice::from_ref(&account), "neon-low")
@@ -516,6 +523,98 @@ async fn background_refresh_requires_new_generation_and_an_aged_snapshot() {
     assert_eq!(queries().await, 3);
 }
 
+async fn gemini_reset(server: &MockServer, remaining: Option<f64>, ago: u64) {
+    let reset = chrono::DateTime::<chrono::Utc>::from(SystemTime::now() - Duration::from_secs(ago));
+    let summary = json!({"groups":[
+        {"displayName":"Gemini","description":"Models within this group: Gemini Neon","buckets":[
+            {"bucketId":"g-5h","displayName":"5h","window":"5h","remainingFraction":remaining,"resetTime":reset}
+        ]},
+        {"displayName":"Claude","description":"Models within this group: Claude","buckets":[
+            {"bucketId":"c-weekly","displayName":"weekly","window":"weekly","remainingFraction":0.8,"resetTime":"2099-01-01T00:00:00Z"}
+        ]}
+    ]});
+    Mock::given(path("/v1internal:retrieveUserQuotaSummary"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(summary))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn used_group_windows_refresh_after_reset_without_generation() {
+    use std::sync::atomic::Ordering;
+
+    let server = MockServer::start().await;
+    two_groups(&server, Duration::ZERO).await;
+    let f = Fixture::new(&server.uri());
+    let account = f.store.primary();
+    let current = account.loaded.lock().unwrap().account.clone();
+    let last_observed = || account.quota.lock().unwrap().as_ref().unwrap().observed_at;
+    let cancel = CancellationToken::new();
+    for (remaining, ago, due) in [
+        (Some(0.0), 30, false),
+        (Some(0.0), 180, true),
+        (Some(0.5), 180, true),
+        (Some(1.0), 180, false),
+        (None, 180, false),
+    ] {
+        gemini_reset(&server, remaining, ago).await;
+        f.quota.refresh(current.id()).await.unwrap();
+        // 刚查过的上游即使仍返回旧窗口，也不立即重复查询
+        let fresh = last_observed();
+        f.quota.reconcile(&cancel).await.unwrap();
+        assert_eq!(last_observed(), fresh);
+        // 模拟重置前已保存的快照，其他额度组可用，之后没有生成请求
+        let observed = fresh - Duration::from_secs(900);
+        {
+            let mut quota = account.quota.lock().unwrap();
+            let snapshot = quota.as_mut().unwrap();
+            assert!(!snapshot.state.is_exhausted());
+            snapshot.observed_at = observed;
+        }
+        f.store.background_refresh.store(false, Ordering::SeqCst);
+        f.quota.reconcile(&cancel).await.unwrap();
+        assert_eq!(last_observed(), observed);
+        f.store.background_refresh.store(true, Ordering::SeqCst);
+        f.quota.reconcile(&cancel).await.unwrap();
+        let after = last_observed();
+        assert_eq!(after > observed, due);
+        if due {
+            let quota = f.quota.read(current.id()).await.unwrap();
+            assert!((quota.windows[0].used_percent.unwrap() - 20.0).abs() < 0.01);
+        }
+        f.quota.reconcile(&cancel).await.unwrap();
+        assert_eq!(last_observed(), after);
+    }
+}
+
+#[tokio::test]
+async fn failed_window_refresh_preserves_quota_and_defers_retry() {
+    let server = MockServer::start().await;
+    two_groups(&server, Duration::ZERO).await;
+    gemini_reset(&server, Some(0.0), 180).await;
+    let f = Fixture::new(&server.uri());
+    let account = f.store.primary();
+    let cancel = CancellationToken::new();
+    f.quota.reconcile(&cancel).await.unwrap();
+    let observed = SystemTime::now() - Duration::from_secs(900);
+    account.quota.lock().unwrap().as_mut().unwrap().observed_at = observed;
+    Mock::given(path("/v1internal:retrieveUserQuotaSummary"))
+        .respond_with(ResponseTemplate::new(503))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    assert!(f.quota.reconcile(&cancel).await.is_err());
+    let requests = server.received_requests().await.unwrap().len();
+    f.quota.reconcile(&cancel).await.unwrap();
+    assert_eq!(server.received_requests().await.unwrap().len(), requests);
+    assert_eq!(
+        account.quota.lock().unwrap().as_ref().unwrap().observed_at,
+        observed
+    );
+}
+
 #[tokio::test]
 async fn exhausted_quota_is_rechecked_when_due_even_without_generation() {
     use gateway_core::account::QuotaEvidence;
@@ -563,7 +662,7 @@ async fn quota_and_catalog_refresh_use_current_global_identity() {
     upstream(&server, json!(0.5), Duration::ZERO).await;
     let f = Fixture::new(&server.uri());
     let account = f.store.primary().loaded.lock().unwrap().account.clone();
-    for (version, changelist) in [("9.8.7", ""), ("1.5.23", "")] {
+    for version in ["9.8.7", "1.6.1"] {
         *f.store.request_profile.lock().unwrap() = Some(crate::profile::object(
             json!({"client":"cli","platform":"linux","versionMode":"fixed","clientVersion":version,"arch":null}),
         ));
@@ -576,10 +675,18 @@ async fn quota_and_catalog_refresh_use_current_global_identity() {
         let requests = server.received_requests().await.unwrap();
         assert_eq!(requests.len() - before, 5);
         for request in &requests[before..] {
+            let expected = match request.url.path() {
+                "/v1internal:loadCodeAssist" => json!({"metadata":{"ideType":"ANTIGRAVITY"}}),
+                "/v1internal:retrieveUserQuotaSummary" | "/v1internal:fetchAvailableModels" => {
+                    json!({"project":"p"})
+                }
+                other => panic!("unexpected path {other}"),
+            };
+            assert_eq!(request.body_json::<serde_json::Value>().unwrap(), expected);
             assert_eq!(
                 request.headers["user-agent"],
                 format!(
-                    "antigravity/cli/{version} (aidev_client; os_type=linux; arch=amd64{changelist}; auth_method=consumer)"
+                    "antigravity/cli/{version} (aidev_client; os_type=linux; arch=amd64; auth_method=consumer)"
                 )
             );
         }
@@ -597,7 +704,7 @@ async fn quota_and_catalog_refresh_use_current_global_identity() {
 }
 
 #[tokio::test]
-async fn account_and_request_plans_use_the_desktop_description_for_every_tier() {
+async fn account_and_request_plans_prefer_paid_description_then_known_team_tiers() {
     use crate::support::{context, request};
     use gateway_core::engine::provider::Provider as _;
 
@@ -605,14 +712,22 @@ async fn account_and_request_plans_use_the_desktop_description_for_every_tier() 
     upstream(&server, json!(1.0), Duration::ZERO).await;
     let f = Fixture::new(&server.uri());
     let account = f.store.primary().loaded.lock().unwrap().account.clone();
-    for (paid_id, description) in [
-        (Some("free-tier"), Some("Google's free plan")),
-        (Some("g1-pro-tier"), Some("Pro subscription")),
-        (Some("g1-ultra-tier"), Some("Ultra subscription")),
-        (Some("future-tier"), Some("A future plan")),
-        (Some("future-tier"), Some("Updated description")),
-        (Some("future-tier"), None),
-        (None, None),
+    let standard = "ws-gemini-teams-standard-tier";
+    let premium = "ws-gemini-teams-premium-tier";
+    let described = |id, text| (Some(id), "free-tier", Some(text), Some(text));
+    for (paid_id, current_id, description, expected) in [
+        described("free-tier", "Google's free plan"),
+        described("g1-pro-tier", "Pro subscription"),
+        described("g1-ultra-tier", "Ultra subscription"),
+        described("future-tier", "A future plan"),
+        described("future-tier", "Updated description"),
+        (Some("future-tier"), "free-tier", None, None),
+        (None, "free-tier", None, None),
+        described(standard, "Google Team plan"),
+        (Some(standard), "free-tier", None, Some("Team Standard")),
+        (Some(premium), standard, Some("  "), Some("Team Premium")),
+        (None, premium, None, Some("Team Premium")),
+        (Some("ws-paygo-standard-tier"), standard, None, None),
     ] {
         let paid = paid_id.map(|id| {
             json!({
@@ -623,7 +738,7 @@ async fn account_and_request_plans_use_the_desktop_description_for_every_tier() 
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "cloudaicompanionProject": "p",
                 "paidTier": paid,
-                "currentTier": {"id":"free-tier","description":"Current tier only"}
+                "currentTier": {"id":current_id,"description":"Current tier only"}
             })))
             .with_priority(1)
             .up_to_n_times(1)
@@ -631,8 +746,8 @@ async fn account_and_request_plans_use_the_desktop_description_for_every_tier() 
             .await;
         f.quota.refresh(account.id()).await.unwrap();
         let view = f.quota.read(account.id()).await.unwrap();
-        assert_eq!(view.plan_type.as_deref(), paid_id.or(Some("free-tier")));
-        assert_eq!(view.plan_type_display.as_deref(), description);
+        assert_eq!(view.plan_type.as_deref(), paid_id.or(Some(current_id)));
+        assert_eq!(view.plan_type_display.as_deref(), expected);
         let stream = f
             .provider
             .clone()
@@ -649,8 +764,49 @@ async fn account_and_request_plans_use_the_desktop_description_for_every_tier() 
             .unwrap();
         let snapshot = stream.metadata().account_snapshot().unwrap();
         assert_eq!(snapshot.plan_type_snapshot, view.plan_type);
-        assert_eq!(snapshot.plan_type_display_snapshot.as_deref(), description);
+        assert_eq!(snapshot.plan_type_display_snapshot.as_deref(), expected);
     }
+}
+
+#[tokio::test]
+async fn informational_workspace_group_keeps_the_plan_without_inventing_windows() {
+    let server = MockServer::start().await;
+    let id = "ws-gemini-teams-standard-tier";
+    Mock::given(path("/v1internal:loadCodeAssist"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "cloudaicompanionProject":"p", "paidTier":{}, "currentTier":{"id":id}
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(path("/v1internal:retrieveUserQuotaSummary"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "groups":[{"displayName":"Team","description":"Informational plan"}]
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(path("/v1internal:fetchAvailableModels"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"models":{}})))
+        .mount(&server)
+        .await;
+    let f = Fixture::new(&server.uri());
+    let account = f.store.primary().loaded.lock().unwrap().account.clone();
+    f.quota.refresh(account.id()).await.unwrap();
+    let view = f.quota.read(account.id()).await.unwrap();
+    assert_eq!(view.plan_type.as_deref(), Some(id));
+    assert_eq!(view.plan_type_display.as_deref(), Some("Team Standard"));
+    assert!(view.windows.is_empty());
+    assert!(!view.limit_reached);
+
+    let bundle = provider_antigravity::initialize(f.store.ports(), std::env::temp_dir())
+        .await
+        .unwrap();
+    assert_eq!(bundle.admin.plan_type_display(id), view.plan_type_display);
+    assert_eq!(
+        bundle
+            .admin
+            .plan_type_display("ws-gemini-teams-future-tier"),
+        None
+    );
 }
 
 #[tokio::test]

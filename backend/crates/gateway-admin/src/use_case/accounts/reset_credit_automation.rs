@@ -6,7 +6,6 @@ use crate::model::{MutationActor, reset_credit_automation::*, settings::RuntimeS
 use chrono::{DateTime, Utc};
 use gateway_core::time::DeploymentTimeZone;
 use rand_core::{OsRng, RngCore as _};
-use sha2::{Digest as _, Sha256};
 
 #[derive(Clone, Copy)]
 enum Trigger {
@@ -58,7 +57,7 @@ impl Trigger {
     }
 
     fn expiry_due(self, account_id: &str, credit: &PlannedResetCredit, now: DateTime<Utc>) -> bool {
-        matches!(self, Self::Expiry { lead, .. } if consume_at(account_id, credit, lead) <= now)
+        matches!(self, Self::Expiry { lead, .. } if credit.consume_at(account_id, lead) <= now)
     }
 }
 
@@ -148,10 +147,11 @@ impl DefaultAccountsService {
                 .as_ref()
                 .filter(|r| r.enabled && weekly_trigger_remaining_percent.is_none())
                 .and_then(|r| {
-                    next_consumption(r, lead_minutes)
+                    r.state
+                        .next_consumption(&r.account_id, lead_minutes)
                         .or_else(|| {
                             r.state.pending.as_ref().map(|pending| {
-                                consume_at(&r.account_id, &pending.credit, lead_minutes)
+                                pending.credit.consume_at(&r.account_id, lead_minutes)
                             })
                         })
                         .map(|due| r.state.retry_at.map_or(due, |retry| due.max(retry)))
@@ -320,6 +320,50 @@ impl DefaultAccountsService {
             now,
         );
         self.save_automation(&mut record, None).await
+    }
+
+    pub(super) async fn forget_redeemed_credit(
+        &self,
+        account_id: &ProviderAccountId,
+        credit_id: Option<&str>,
+    ) -> Result<(), AdminError> {
+        // 只重试本地清理；上游消费已经确认，不能因计划版本冲突再次发送
+        let mut retries = 2;
+        loop {
+            let Some(mut record) = self
+                .accounts
+                .reset_credit_automation(account_id.as_str())
+                .await
+                .map_err(|e| map_store_error(e, "reset-credit automation"))?
+            else {
+                return Ok(());
+            };
+            let now = Utc::now();
+            if let Some(id) = credit_id {
+                let count = record.state.credits.len();
+                record.state.credits.retain(|credit| credit.id != id);
+                if record.state.credits.len() == count {
+                    return Ok(());
+                }
+            } else {
+                // 上游未指明用掉的卡片，先撤销基于旧库存的计划并重新发现
+                record.state.credits.clear();
+                record.state.next_discovery_at = now;
+            }
+            reschedule(
+                &mut record,
+                Trigger::from_settings(&self.automation_settings().await?),
+                now,
+            );
+            match self.save_automation(&mut record, None).await {
+                Err(error)
+                    if error.kind() == crate::model::AdminErrorKind::Conflict && retries > 0 =>
+                {
+                    retries -= 1;
+                }
+                result => return result,
+            }
+        }
     }
 
     async fn automation_failed(
@@ -663,28 +707,6 @@ fn next_discovery(
     ))
 }
 
-/// 提前窗口的前 10% 用于账号错峰，最多一分钟，其余时间保留给网络失败恢复
-fn consume_at(account_id: &str, credit: &PlannedResetCredit, lead_minutes: u32) -> DateTime<Utc> {
-    let lead_seconds = i64::from(lead_minutes) * 60;
-    let mut hash = Sha256::new();
-    hash.update(account_id.as_bytes());
-    hash.update([0]);
-    hash.update(credit.id.as_bytes());
-    let digest = hash.finalize();
-    let offset =
-        i64::from(u16::from_be_bytes([digest[0], digest[1]])) % (lead_seconds / 10).clamp(1, 60);
-    credit.expires_at - chrono::Duration::seconds(lead_seconds - offset)
-}
-
-fn next_consumption(record: &ResetCreditAutomation, lead_minutes: u32) -> Option<DateTime<Utc>> {
-    record
-        .state
-        .credits
-        .iter()
-        .map(|credit| consume_at(&record.account_id, credit, lead_minutes))
-        .min()
-}
-
 fn reschedule(record: &mut ResetCreditAutomation, trigger: Trigger, now: DateTime<Utc>) {
     record.next_run_at = if let Some(retry) = record.state.retry_at {
         retry
@@ -692,7 +714,7 @@ fn reschedule(record: &mut ResetCreditAutomation, trigger: Trigger, now: DateTim
         now
     } else {
         let scheduled = match trigger {
-            Trigger::Expiry { lead, .. } => next_consumption(record, lead),
+            Trigger::Expiry { lead, .. } => record.state.next_consumption(&record.account_id, lead),
             Trigger::Weekly { .. } if needs_weekly_observation(&record.state) => {
                 Some(record.state.next_weekly_check_at.unwrap_or(now))
             }

@@ -25,9 +25,7 @@ use crate::support::host::{configuration, run_in_child};
 
 #[test]
 fn host_bundle_serve_is_a_consuming_process_entrypoint() {
-    let _serve = HostBundle::serve;
-
-    assert_eq!(std::mem::size_of_val(&_serve), 0);
+    let _: fn(HostBundle, Router, std::future::Ready<()>) -> _ = HostBundle::serve;
 }
 
 #[tokio::test]
@@ -112,7 +110,15 @@ async fn shutdown_with_pending_request(trigger: ShutdownTrigger) {
     let probe = start_workers(&host, true);
     probe.started.cancelled().await;
     let (router, entered, _finish_request) = request_router(&host, &probe);
-    let server = tokio::spawn(host.serve(router));
+    let writer = Arc::clone(&probe);
+    let shutdown = cancellation.clone();
+    let server = tokio::spawn(host.serve(router, async move {
+        assert!(shutdown.is_cancelled());
+        // 执行任务收到取消后仍需异步提交终态，写入队列必须保持开放
+        tokio::task::yield_now().await;
+        assert!(!writer.cancelled.is_cancelled());
+        writer.sender.send(8).unwrap();
+    }));
     let client = connect_request(address).await;
     entered.cancelled().await;
     probe.sender.send(7).unwrap();
@@ -151,7 +157,7 @@ async fn shutdown_with_pending_request(trigger: ShutdownTrigger) {
     );
     probe.finish_shutdown.add_permits(1);
     server.await.unwrap().unwrap();
-    assert_eq!(*probe.writes.lock().unwrap(), [7]);
+    assert_eq!(*probe.writes.lock().unwrap(), [7, 8]);
     assert!(probe.finished.is_cancelled());
     // 请求仍未结束，独立进程退出时终止连接和挂起 handler
     drop(client);
@@ -168,7 +174,7 @@ fn shutdown_aborts_workers_that_exceed_the_cleanup_budget() {
             let probe = start_workers(&host, true);
             probe.started.cancelled().await;
             let (router, entered, _finish_request) = request_router(&host, &probe);
-            let server = tokio::spawn(host.serve(router));
+            let server = tokio::spawn(host.serve(router, std::future::pending()));
             let client = connect_request(address).await;
             entered.cancelled().await;
             cancellation.cancel();
@@ -208,7 +214,7 @@ fn bind_failure_cancels_and_joins_workers_before_returning() {
             let probe = start_workers(&host, false);
             probe.started.cancelled().await;
 
-            let result = host.serve(Router::new()).await;
+            let result = host.serve(Router::new(), std::future::ready(())).await;
 
             assert!(matches!(
                 result,
@@ -232,7 +238,7 @@ fn dropping_serve_cancels_public_operations_and_aborts_workers() {
             let cancellation = host.cancellation();
             let probe = start_workers(&host, true);
             probe.started.cancelled().await;
-            let server = tokio::spawn(host.serve(Router::new()));
+            let server = tokio::spawn(host.serve(Router::new(), std::future::ready(())));
             let client = connect_request(address).await;
 
             server.abort();
@@ -256,7 +262,7 @@ fn dropping_serve_during_worker_shutdown_aborts_the_joined_worker() {
             let cancellation = host.cancellation();
             let probe = start_workers(&host, true);
             probe.started.cancelled().await;
-            let server = tokio::spawn(host.serve(Router::new()));
+            let server = tokio::spawn(host.serve(Router::new(), std::future::ready(())));
             let client = connect_request(address).await;
 
             cancellation.cancel();

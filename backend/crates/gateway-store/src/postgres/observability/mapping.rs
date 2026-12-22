@@ -1,5 +1,6 @@
 //! Store 与 Admin 领域之间的无格式化转换及 row 解析
 
+use super::super::timing_extensions::UpstreamTimingExtensions;
 use super::*;
 
 pub(crate) fn store_range(
@@ -83,7 +84,7 @@ pub(crate) fn admin_dashboard_observation(
         totals,
         yesterday,
         provider_accounts,
-        runtime_slots: Some(runtime_slots),
+        runtime_slots,
         trend: trend.into_iter().map(admin_request_metric_point).collect(),
         account_usage: account_usage
             .into_iter()
@@ -212,7 +213,6 @@ pub(crate) fn admin_calculated_usage_billing_fact(
             .billing_snapshot_json
             .as_ref()
             .and_then(super::super::pricing::decode_billing_snapshot),
-        bucket_start: fact.bucket_start,
         provider_kind: fact.provider_kind,
         upstream_model_id: fact.upstream_model_id,
         service_tier: fact.service_tier,
@@ -356,6 +356,17 @@ fn usage_upstream_error(
     .then_some(details)
 }
 
+fn upstream_timing_extensions(
+    row: &sqlx::postgres::PgRow,
+) -> StoreResult<UpstreamTimingExtensions> {
+    Ok(get::<Option<sqlx::types::Json<UpstreamTimingExtensions>>>(
+        row,
+        "upstream_timing_extensions",
+    )?
+    .map(|json| json.0)
+    .unwrap_or_default())
+}
+
 pub(crate) fn usage_list_record_from_row(
     row: &sqlx::postgres::PgRow,
 ) -> StoreResult<UsageListRecord> {
@@ -368,6 +379,7 @@ pub(crate) fn usage_list_record_from_row(
         cost_amount.as_ref(),
         cost_currency.as_deref(),
     )?;
+    let extensions = upstream_timing_extensions(row)?;
     Ok(UsageListRecord {
         rate_limit_headers: get(row, "rate_limit_headers")?,
         quota_credits_used: false,
@@ -427,6 +439,9 @@ pub(crate) fn usage_list_record_from_row(
         upstream_response_ms: optional_unsigned(row, "upstream_response_ms")?,
         upstream_api_overhead_ms: get(row, "upstream_api_overhead_ms")?,
         upstream_engine_ms: get(row, "upstream_engine_ms")?,
+        upstream_model_ttft_ms: extensions.model_ttft_ms,
+        upstream_model_generation_ms: extensions.model_generation_ms,
+        upstream_pre_visible_inference_ms: extensions.pre_visible_inference_ms,
         latency_ms: optional_unsigned(row, "latency_ms")?,
         admission_decision_ms: optional_unsigned(row, "admission_decision_ms")?,
         account_selection_wait_ms: optional_unsigned(row, "account_selection_wait_ms")?,
@@ -454,6 +469,7 @@ pub(crate) fn usage_record_from_row(row: &sqlx::postgres::PgRow) -> StoreResult<
     )?;
     let upstream_error =
         saved_upstream_error(get::<Option<String>>(row, "error_details")?.as_deref());
+    let extensions = upstream_timing_extensions(row)?;
     Ok(UsageRecord {
         billing,
         id: get(row, "id")?,
@@ -525,6 +541,9 @@ pub(crate) fn usage_record_from_row(row: &sqlx::postgres::PgRow) -> StoreResult<
         upstream_response_ms: optional_unsigned(row, "upstream_response_ms")?,
         upstream_api_overhead_ms: get(row, "upstream_api_overhead_ms")?,
         upstream_engine_ms: get(row, "upstream_engine_ms")?,
+        upstream_model_ttft_ms: extensions.model_ttft_ms,
+        upstream_model_generation_ms: extensions.model_generation_ms,
+        upstream_pre_visible_inference_ms: extensions.pre_visible_inference_ms,
         latency_ms: optional_unsigned(row, "latency_ms")?,
         admission_decision_ms: optional_unsigned(row, "admission_decision_ms")?,
         account_selection_wait_ms: optional_unsigned(row, "account_selection_wait_ms")?,
@@ -617,7 +636,6 @@ pub(crate) fn calculated_usage_billing_fact_from_row(
 ) -> StoreResult<CalculatedUsageBillingFact> {
     Ok(CalculatedUsageBillingFact {
         billing_snapshot_json: get(row, "billing_snapshot_json")?,
-        bucket_start: get(row, "bucket_start")?,
         provider_kind: get(row, "provider_kind")?,
         upstream_model_id: get(row, "upstream_model_id")?,
         service_tier: get(row, "service_tier")?,

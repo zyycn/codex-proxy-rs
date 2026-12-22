@@ -1,6 +1,6 @@
 //! xAI 显式账号出口传输，禁用自动重定向与业务重试
 
-use gateway_core::diagnostics::{StreamCapture, StreamFormat, TraceContext};
+use gateway_core::diagnostics::{StreamCapture, TraceContext};
 use std::fmt;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -13,7 +13,6 @@ use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE, ETAG, RETRY_AFTER};
 use reqwest::redirect::Policy;
 use reqwest::{Client, Response, StatusCode};
 use serde::Deserialize;
-use serde_json::Value;
 use url::Url;
 
 use crate::oauth_http::MAX_OAUTH_RESPONSE_BYTES;
@@ -29,14 +28,12 @@ use crate::{
     HttpMethod, MAX_GROK_BILLING_BYTES, MAX_GROK_MODEL_CATALOG_BYTES, OAuthHttpRequest,
     OAuthHttpResponse, OAuthHttpTransport, TransportFailure, TransportFailureKind, TransportFuture,
 };
-use gateway_core::error::{ClientVisibleUpstreamError, OpaqueUpstreamValue, ProviderDiagnostic};
+use gateway_core::error::{OpaqueUpstreamValue, ProviderDiagnostic};
 use gateway_core::event::UpstreamHttpVersion;
 use gateway_core::upstream::UpstreamSendState;
 
 use super::egress::{EgressCache, MAX_CACHED_EGRESS_STATES};
-use super::upstream_error::{
-    GrokQuotaFailureKind, classify_grok_quota_failure, scrub_account_fingerprints,
-};
+use super::upstream_error::{classify_inference_error, redact_key};
 use gateway_core::account::OutboundProxy;
 
 pub(crate) const OFFICIAL_OAUTH_HOST: &str = "auth.x.ai";
@@ -465,7 +462,7 @@ impl GrokInferenceTransport for ReqwestGrokInferenceTransport {
                     })
                     .and_then(|header| std::str::from_utf8(header.value()).ok())
                     .and_then(|value| value.strip_prefix("Bearer "));
-                return Err(classify_inference_status(
+                return Err(inference_response_error(
                     response,
                     &trace,
                     api_key,
@@ -502,7 +499,7 @@ impl GrokInferenceTransport for ReqwestGrokInferenceTransport {
                 });
             let body = async_stream::stream! {
                 let mut body = Box::pin(body);
-                let mut capture = StreamCapture::new(trace.clone(), StreamFormat::Sse);
+                let mut capture = StreamCapture::new(trace.clone());
                 while let Some(chunk) = body.next().await {
                     match &chunk {
                         Ok(bytes) => capture.push(bytes),
@@ -1189,7 +1186,7 @@ fn classify_inference_stream_error(error: reqwest::Error) -> GrokInferenceTransp
     with_inference_reqwest_source(failure, error)
 }
 
-async fn classify_inference_status(
+async fn inference_response_error(
     response: Response,
     trace: &TraceContext,
     api_key: Option<&str>,
@@ -1199,7 +1196,6 @@ async fn classify_inference_status(
     let retry_after = retry_after(&response);
     let http_version = upstream_http_version(response.version());
     let request_id = upstream_request_id(&response);
-    let status_code = status.as_u16();
     let (body, body_error) = match collect_bounded(response, MAX_ERROR_BODY_BYTES).await {
         Ok(BoundedBody::Body(body)) => (Some(body), None),
         Ok(BoundedBody::TooLarge) => {
@@ -1218,7 +1214,7 @@ async fn classify_inference_status(
         }
     };
     let body = body.map(|body| match api_key {
-        Some(key) => super::upstream_error::redact_key(&body, key),
+        Some(key) => redact_key(&body, key),
         None => body,
     });
     let raw = body.as_ref().map(|body| {
@@ -1226,83 +1222,12 @@ async fn classify_inference_status(
     });
     let body = body.unwrap_or_default();
     trace.capture("upstream.error.body", &body);
-    let metadata = inference_error_metadata(&body);
-    let body_failure = classify_grok_body_failure(&metadata, &body);
-    let kind = match status {
-        StatusCode::BAD_REQUEST => match body_failure {
-            Some(GrokBodyFailure::RateLimit) | None => {
-                GrokInferenceTransportErrorKind::InvalidRequest
-            }
-            Some(failure) => failure.transport_kind(),
-        },
-        StatusCode::NOT_FOUND | StatusCode::CONFLICT | StatusCode::UNPROCESSABLE_ENTITY => {
-            GrokInferenceTransportErrorKind::InvalidRequest
-        }
-        StatusCode::UNAUTHORIZED => GrokInferenceTransportErrorKind::Unauthorized,
-        StatusCode::PAYMENT_REQUIRED => body_failure
-            .map(GrokBodyFailure::transport_kind)
-            .unwrap_or_else(|| classify_payment_required(&metadata)),
-        StatusCode::FORBIDDEN => classify_forbidden(&metadata, &body, body_failure),
-        StatusCode::REQUEST_TIMEOUT => GrokInferenceTransportErrorKind::Timeout,
-        StatusCode::TOO_MANY_REQUESTS => body_failure
-            .map(GrokBodyFailure::transport_kind)
-            .unwrap_or_else(|| classify_too_many_requests(&metadata)),
-        _ if status_code == 529 => body_failure
-            .map(GrokBodyFailure::transport_kind)
-            .unwrap_or(GrokInferenceTransportErrorKind::Unavailable),
-        status if status.is_server_error() => body_failure
-            .map(GrokBodyFailure::transport_kind)
-            .unwrap_or(GrokInferenceTransportErrorKind::Unavailable),
-        _ => GrokInferenceTransportErrorKind::Protocol,
-    };
-    let credential_recovery_required =
-        oauth && kind == GrokInferenceTransportErrorKind::Unauthorized;
-    let mut error = GrokInferenceTransportError::new(kind, UpstreamSendState::Sent)
-        .with_status(status_code)
-        .with_response_facts(http_version, request_id);
+    let mut error =
+        classify_inference_error(status, &body).with_response_facts(http_version, request_id);
     if let Some(raw) = raw {
         error = error.with_raw_upstream_error(raw);
     }
-    let (code, message) = if status == StatusCode::BAD_REQUEST && reasoning_decode_failed(&metadata)
-    {
-        ("reasoning_decode_failed", "上游无法解码加密的推理内容")
-    } else {
-        let message = match (body_failure, kind) {
-            (
-                Some(GrokBodyFailure::ModelCapacity),
-                GrokInferenceTransportErrorKind::RateLimited,
-            ) => "上游模型容量不足",
-            (
-                Some(GrokBodyFailure::EmptyUpstream),
-                GrokInferenceTransportErrorKind::Unavailable,
-            ) => "上游未返回模型响应",
-            _ => kind.diagnostic_message(),
-        };
-        (
-            body_failure.map_or("upstream_failure", GrokBodyFailure::marker),
-            message,
-        )
-    };
-    error = error
-        .with_diagnostic(ProviderDiagnostic::new(message).with_classification("upstream", code));
-    error = error.with_upstream_failure_fields(gateway_core::upstream::UpstreamFailureFields {
-        status: Some(status_code),
-        code: metadata.original_code,
-        error_type: metadata.original_error_type,
-        message: metadata.original_message,
-    });
-    let upstream_code = metadata.code;
-    if let Some(message) = metadata.client_message.as_deref() {
-        error = error.with_client_visible_upstream_error(ClientVisibleUpstreamError::new(
-            scrub_account_fingerprints(message),
-            upstream_code.clone(),
-            metadata.error_type.clone(),
-        ));
-    }
-    if let Some(code) = upstream_code {
-        error = error.with_upstream_code(OpaqueUpstreamValue::new(code));
-    }
-    if credential_recovery_required {
+    if oauth && error.kind() == GrokInferenceTransportErrorKind::Unauthorized {
         error = error.with_credential_recovery();
     }
     if let Some(retry_after) = retry_after {
@@ -1312,332 +1237,6 @@ async fn classify_inference_status(
         error = with_inference_reqwest_source(error, source);
     }
     error
-}
-
-#[derive(Default)]
-struct InferenceErrorMetadata {
-    original_code: Option<String>,
-    original_error_type: Option<String>,
-    original_message: Option<String>,
-    code: Option<String>,
-    error_type: Option<String>,
-    message: Option<String>,
-    // 仅结构化 JSON 的 message 可进入客户端协议；纯文本正文只参与内部分类
-    client_message: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GrokBodyFailure {
-    Quota(GrokQuotaFailureKind),
-    Billing,
-    EmptyUpstream,
-    ModelCapacity,
-    RateLimit,
-}
-
-impl GrokBodyFailure {
-    fn transport_kind(self) -> GrokInferenceTransportErrorKind {
-        match self {
-            Self::Quota(failure) => GrokInferenceTransportErrorKind::from_quota(failure),
-            Self::Billing => GrokInferenceTransportErrorKind::PaymentRequired,
-            Self::EmptyUpstream => GrokInferenceTransportErrorKind::Unavailable,
-            Self::ModelCapacity | Self::RateLimit => GrokInferenceTransportErrorKind::RateLimited,
-        }
-    }
-
-    const fn marker(self) -> &'static str {
-        match self {
-            Self::Quota(GrokQuotaFailureKind::Account) => "quota_exhausted",
-            Self::Quota(GrokQuotaFailureKind::FreeAccount) => "free_usage_exhausted",
-            Self::Quota(GrokQuotaFailureKind::FreeModelUsage) => "model_quota_exhausted",
-            Self::Billing => "billing_quota",
-            Self::EmptyUpstream => "empty_upstream",
-            Self::ModelCapacity => "model_capacity",
-            Self::RateLimit => "rate_limit",
-        }
-    }
-}
-
-fn classify_grok_body_failure(
-    metadata: &InferenceErrorMetadata,
-    body: &[u8],
-) -> Option<GrokBodyFailure> {
-    let text = format!(
-        "{} {}",
-        inference_metadata_text(metadata),
-        String::from_utf8_lossy(body).to_ascii_lowercase()
-    );
-    let quota_failure = classify_grok_quota_failure(
-        metadata.code.as_deref(),
-        metadata.error_type.as_deref(),
-        Some(&text),
-    );
-    if let Some(
-        failure @ (GrokQuotaFailureKind::FreeAccount | GrokQuotaFailureKind::FreeModelUsage),
-    ) = quota_failure
-    {
-        return Some(GrokBodyFailure::Quota(failure));
-    }
-    if contains_any(
-        &text,
-        &[
-            "billing quota",
-            "insufficient_quota",
-            "payment required",
-            "payment failed",
-            "spending limit",
-            "run out of credits",
-            "out of credits",
-            "余额不足",
-            "欠费",
-            "需要付费",
-        ],
-    ) {
-        return Some(GrokBodyFailure::Billing);
-    }
-    if let Some(failure) = quota_failure {
-        return Some(GrokBodyFailure::Quota(failure));
-    }
-    if contains_any(
-        &text,
-        &[
-            "empty model output",
-            "no content/tool_calls",
-            "no client-visible content",
-            "empty_upstream",
-            "empty upstream",
-        ],
-    ) {
-        return Some(GrokBodyFailure::EmptyUpstream);
-    }
-    if contains_any(
-        &text,
-        &[
-            "capacity",
-            "overloaded",
-            "server_busy",
-            "too many concurrent",
-            "engine_overloaded",
-        ],
-    ) {
-        return Some(GrokBodyFailure::ModelCapacity);
-    }
-    contains_any(
-        &text,
-        &[
-            "rate limit",
-            "rate_limit",
-            "too many requests",
-            "请求过于频繁",
-            "速率限制",
-        ],
-    )
-    .then_some(GrokBodyFailure::RateLimit)
-}
-
-fn inference_error_metadata(body: &[u8]) -> InferenceErrorMetadata {
-    let Ok(value) = serde_json::from_slice::<Value>(body) else {
-        let message = String::from_utf8_lossy(body).trim().to_owned();
-        return InferenceErrorMetadata {
-            message: (!message.is_empty()).then_some(message),
-            ..InferenceErrorMetadata::default()
-        };
-    };
-    let Some(root) = value.as_object() else {
-        return InferenceErrorMetadata::default();
-    };
-    let nested = root.get("error").and_then(Value::as_object);
-    let message = nested
-        .and_then(|error| first_string(error, &["message", "error"]))
-        .or_else(|| first_string(root, &["message", "error"]));
-    InferenceErrorMetadata {
-        original_code: nested
-            .and_then(|error| first_raw_string(error, &["code", "error_code"]))
-            .or_else(|| first_raw_string(root, &["code", "error_code"])),
-        original_error_type: nested
-            .and_then(|error| first_raw_string(error, &["type", "error_type"]))
-            .or_else(|| first_raw_string(root, &["type", "error_type"])),
-        original_message: nested
-            .and_then(|error| first_raw_string(error, &["message", "error"]))
-            .or_else(|| first_raw_string(root, &["message", "error"])),
-        code: nested
-            .and_then(|error| first_string(error, &["code", "error_code"]))
-            .or_else(|| first_string(root, &["code", "error_code"])),
-        error_type: nested
-            .and_then(|error| first_string(error, &["type", "error_type"]))
-            .or_else(|| first_string(root, &["type", "error_type"])),
-        client_message: message.clone(),
-        message,
-    }
-}
-
-fn first_raw_string(object: &serde_json::Map<String, Value>, fields: &[&str]) -> Option<String> {
-    fields
-        .iter()
-        .find_map(|field| object.get(*field).and_then(Value::as_str))
-        .map(str::to_owned)
-}
-
-fn first_string(object: &serde_json::Map<String, Value>, fields: &[&str]) -> Option<String> {
-    fields
-        .iter()
-        .find_map(|field| object.get(*field).and_then(Value::as_str))
-        .filter(|value| !value.trim().is_empty())
-        .map(ToOwned::to_owned)
-}
-
-fn classify_payment_required(metadata: &InferenceErrorMetadata) -> GrokInferenceTransportErrorKind {
-    quota_failure(metadata).map_or(
-        GrokInferenceTransportErrorKind::PaymentRequired,
-        GrokInferenceTransportErrorKind::from_quota,
-    )
-}
-
-fn classify_forbidden(
-    metadata: &InferenceErrorMetadata,
-    body: &[u8],
-    body_failure: Option<GrokBodyFailure>,
-) -> GrokInferenceTransportErrorKind {
-    let text = inference_metadata_text(metadata);
-    let body_text = String::from_utf8_lossy(body).to_ascii_lowercase();
-    if account_access_rejected(&text) || account_access_rejected(&body_text) {
-        GrokInferenceTransportErrorKind::PermissionDenied
-    } else if safety_rejected(&text) || safety_rejected(&body_text) {
-        GrokInferenceTransportErrorKind::SafetyRejected
-    } else if credential_rejected(&text) {
-        GrokInferenceTransportErrorKind::Unauthorized
-    } else if let Some(failure) = body_failure {
-        failure.transport_kind()
-    } else if let Some(failure) = quota_failure(metadata) {
-        GrokInferenceTransportErrorKind::from_quota(failure)
-    } else if model_access_denied(metadata) {
-        GrokInferenceTransportErrorKind::ModelAccessDenied
-    } else {
-        GrokInferenceTransportErrorKind::PermissionDenied
-    }
-}
-
-fn classify_too_many_requests(
-    metadata: &InferenceErrorMetadata,
-) -> GrokInferenceTransportErrorKind {
-    quota_failure(metadata).map_or(
-        GrokInferenceTransportErrorKind::RateLimited,
-        GrokInferenceTransportErrorKind::from_quota,
-    )
-}
-
-fn reasoning_decode_failed(metadata: &InferenceErrorMetadata) -> bool {
-    let code = metadata.code.as_deref().map(str::trim).unwrap_or_default();
-    let message = metadata
-        .message
-        .as_deref()
-        .map(str::trim)
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    if message.contains("could not decode the compaction blob") {
-        return true;
-    }
-    if code.eq_ignore_ascii_case("invalid_encrypted_content") {
-        return !message.is_empty();
-    }
-    if !code.is_empty() && !code.eq_ignore_ascii_case("invalid-argument") {
-        return false;
-    }
-    if code.is_empty() && !message.contains("decrypt") {
-        return false;
-    }
-    message.contains("encrypted_content")
-        && (message.contains("decrypt") || message.contains("unmodified"))
-}
-
-fn quota_failure(metadata: &InferenceErrorMetadata) -> Option<GrokQuotaFailureKind> {
-    classify_grok_quota_failure(
-        metadata.code.as_deref(),
-        metadata.error_type.as_deref(),
-        metadata.message.as_deref(),
-    )
-}
-
-fn model_access_denied(metadata: &InferenceErrorMetadata) -> bool {
-    metadata.message.as_deref().is_some_and(|message| {
-        let message = message.to_ascii_lowercase();
-        message.contains("access to the chat endpoint is denied")
-            || message.trim_matches([' ', '.', '!', '\t', '\r', '\n']) == "access denied"
-    })
-}
-
-fn safety_rejected(text: &str) -> bool {
-    contains_any(
-        text,
-        &[
-            "content violates usage guidelines",
-            "safety_check_type_",
-            "content_filter",
-            "content_policy",
-            "content moderation",
-            "cyber_policy",
-            "new_sensitive",
-            "moderation feature is not available",
-            "image is sensitive",
-            "text is sensitive",
-            "prohibited content",
-            "forbidden content",
-            "request blocked by policy",
-            "request rejected by policy",
-            "request violates policy",
-            "prompt violates policy",
-            "input violates policy",
-        ],
-    )
-}
-
-fn account_access_rejected(text: &str) -> bool {
-    contains_any(
-        text,
-        &[
-            "account_suspended",
-            "account_disabled",
-            "user_suspended",
-            "user_disabled",
-            "subscription_required",
-            "entitlement_required",
-            "not_entitled",
-            "plan_required",
-            "permission_denied",
-            "account suspended",
-            "account disabled",
-            "user suspended",
-            "subscription required",
-            "entitlement required",
-            "not entitled",
-        ],
-    )
-}
-
-fn inference_metadata_text(metadata: &InferenceErrorMetadata) -> String {
-    [
-        metadata.code.as_deref().unwrap_or_default(),
-        metadata.error_type.as_deref().unwrap_or_default(),
-        metadata.message.as_deref().unwrap_or_default(),
-    ]
-    .join(" ")
-    .to_ascii_lowercase()
-}
-
-fn credential_rejected(value: &str) -> bool {
-    contains_any(
-        value,
-        &[
-            "authentication",
-            "unauthorized",
-            "invalid token",
-            "token expired",
-        ],
-    )
-}
-
-fn contains_any(value: &str, signals: &[&str]) -> bool {
-    signals.iter().any(|signal| value.contains(signal))
 }
 
 fn upstream_http_version(version: reqwest::Version) -> UpstreamHttpVersion {

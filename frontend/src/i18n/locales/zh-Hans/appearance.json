@@ -2,38 +2,17 @@
   "appearance": {
     "switchToLight": "切换浅色模式",
     "switchToDark": "切换暗黑模式",
-    "themePresets": {
-      "material": "表面材质",
-      "title": "主题预设",
-      "default": {
-        "label": "默认"
-      },
-      "soft": {
-        "label": "柔光"
-      }
+    "festival": {
+      "play": "播放节日特效"
     },
     "settings": {
-      "global": "全局",
-      "components": "组件",
       "invalidTheme": "主题设置无效，请检查编辑值",
       "themeSavedAndApplied": "主题已保存并应用",
       "description": "自定义当前浏览器中的管理端主题",
       "pendingChanges": "{count} 处修改待应用",
       "synced": "已同步",
-      "themeEditingLevel": "主题编辑层级",
-      "undoDraft": "撤销草稿",
-      "restoreDefault": "恢复默认",
       "saveAndApply": "保存并应用",
-      "saved": "已保存",
-      "themeEditor": "主题编辑器",
-      "themeTokenEditingPanel": "主题 Token 编辑面板",
-      "searchToken": "搜索 Token",
-      "searchPlaceholder": "搜索 Seed、Alias 或 Component Token"
-    },
-    "color": {
-      "modified": "已修改",
-      "edit": "编辑 {label}",
-      "restoreDerivedValue": "恢复派生值"
+      "saved": "已保存"
     },
     "preview": {
       "components": {
@@ -81,9 +60,9 @@
         "automaticRotation": "自动轮换",
         "selectCurrentPage": "选择当前页",
         "partialSelection": "部分选择",
-        "equilibrium": "均衡",
-        "sticky": "粘性",
-        "manual": "手动",
+        "optionSelected": "已选中",
+        "optionHover": "悬停",
+        "optionNormal": "常态",
         "feedbackSemantics": "反馈语义",
         "themeSettingsSaved": "主题设置已保存",
         "quotaOfAccountsIsCloseToUpper": "3 个账号额度接近上限",
@@ -112,12 +91,9 @@
         "deactivateAccount": "停用账号",
         "overlayHelp": "浮层始终使用独立 Surface 与 Shadow Token",
         "eyebrow": "组件预览",
-        "count": "{count} 个基础组件",
         "buttonLabel": "按钮 / 操作",
         "feedbackTypes": "成功 · 警告 · 错误 · 信息",
-        "tagComponents": "ZTag · 进度 Token",
-        "loadingComponents": "ZSkeleton · ZButton 加载态",
-        "overlayComponents": "ZPopover · ZMenuItem · 浮层表面"
+        "loadingComponents": "ZSkeleton · ZButton 加载态"
       },
       "dashboard": {
         "justUpdated": "刚刚更新",
@@ -128,100 +104,7 @@
         "requests": "08-23 {value}:00–{value2}:00 · {count} 次请求",
         "dailyLimit": "日限额"
       },
-      "homeArtboard": "首页画板",
-      "themeRealTimePreview": "主题实时预览",
-      "livePreview": "实时预览",
-      "description": "真实组件在影子环境隔离渲染，拖动画板并缩放检查细节",
-      "previewType": "预览类型",
-      "canvas": {
-        "homeThemePreviewArtboard": "首页主题预览画板",
-        "dragBlankSpaceToPanUseScroll": "拖动空白处平移 · 滚轮缩放",
-        "reduceArtboard": "缩小画板",
-        "recovery": "恢复 100%",
-        "enlargeArtboard": "放大画板",
-        "adaptToArtboard": "适应画板"
-      },
-      "open": "预览",
-      "edit": "编辑",
       "loadFailed": "预览加载失败"
-    },
-    "componentTokens": {
-      "cardsAndContainers": "卡片与容器",
-      "dataDisplay": "数据展示",
-      "navigation": "导航",
-      "layoutAndScrolling": "布局与滚动",
-      "mainButtonText": "主按钮文字",
-      "mainButtonBackground": "主按钮背景",
-      "mainButtonHover": "主按钮 Hover",
-      "mainButtonActive": "主按钮 Active",
-      "secondaryButtonBackground": "次要按钮背景",
-      "secondaryButtonHover": "次要按钮 Hover",
-      "secondaryButtonActive": "次要按钮 Active",
-      "secondaryIconButtonBackground": "次要图标按钮背景",
-      "secondaryIconButtonHover": "次要图标按钮 Hover",
-      "secondaryIconButtonActive": "次要图标按钮 Active",
-      "inputBoxBackground": "输入框背景",
-      "inputBoxHover": "输入框 Hover",
-      "inputBoxActive": "输入框 Active",
-      "inputBoxShadow": "输入框阴影",
-      "inputBoxHoverShadow": "输入框 Hover 阴影",
-      "inputBoxFocusOuterCircle": "输入框焦点外圈",
-      "cardBackground": "卡片背景",
-      "popUpBackground": "弹窗背景",
-      "floatingTitleBackground": "浮层标题背景",
-      "cardRoundedCorners": "卡片圆角",
-      "cardShadow": "卡片阴影",
-      "tableRowHeight": "表格行高",
-      "headerBackground": "表头背景",
-      "lineBackground": "行背景",
-      "zebraPatternBackground": "斑马纹背景",
-      "rowHover": "行 Hover",
-      "selectedRowBackground": "选中行背景",
-      "selectRowHover": "选中行 Hover",
-      "progressTrack": "进度轨道",
-      "menuSelectionBackground": "菜单选中背景",
-      "sidebarBackground": "侧栏背景",
-      "sidebarShadow": "侧栏阴影",
-      "scrollBarSlider": "滚动条滑块",
-      "scrollBarHover": "滚动条 Hover",
-      "componentTokenComponentFamily": "Component Token 组件族",
-      "noMatchingComponentToken": "没有匹配的 Component Token",
-      "kindLabel": "组件 Token"
-    },
-    "globalTokens": {
-      "size": "尺寸",
-      "style": "风格",
-      "systemMode": "跟随系统",
-      "lightColor": "浅色",
-      "dark": "深色",
-      "successColor": "成功色",
-      "successFeedbackAndStatus": "成功反馈与状态",
-      "warningColor": "警告色",
-      "limitAndRiskReminder": "额度与风险提醒",
-      "wrongColor": "错误色",
-      "dangerHelp": "失败与破坏性操作",
-      "informationColor": "信息色",
-      "systemAndRequestInformation": "系统与请求信息",
-      "linkColor": "链接色",
-      "linksAndJumps": "链接与跳转",
-      "basicTextColor": "基础文本色",
-      "textAndInformationLevels": "正文与信息层级",
-      "basicBackgroundColor": "基础背景色",
-      "pageAndContainerBase": "页面与容器基底",
-      "themeMode": "主题模式",
-      "globalTokenClassification": "全局 Token 分类",
-      "brandColorLabel": "预置主题 品牌色 colorPrimary",
-      "brandMainColor": "品牌主色",
-      "paletteDescription": "完整色阶与界面基调",
-      "semanticColorsTitle": "功能色与中性色",
-      "derivedVariablesMapAliasToken": "派生变量 Map / Alias Token",
-      "sizeToken": "尺寸 Token",
-      "basicFontSize": "基础字号",
-      "basicSpacing": "基础间距",
-      "sizeStep": "尺寸步长",
-      "styleToken": "风格 Token",
-      "universalFillet": "通用圆角",
-      "shadowIntensity": "阴影强度"
     }
   }
 }

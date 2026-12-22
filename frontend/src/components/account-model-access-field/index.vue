@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { AccountModelAccess } from '@/api'
+import type { AccountModelAccess, AccountModelsResponse } from '@/api'
 
 import { ZButton, ZEmpty, ZFormItem, ZIconButton, ZInput, ZPopover, ZSegmented } from '@codex-proxy/ui'
 
@@ -26,6 +26,7 @@ const props = withDefaults(defineProps<{
   imageModelPresets: () => [],
 })
 
+const emit = defineEmits<{ refreshed: [] }>()
 const { t } = useI18n({ useScope: 'global' })
 
 const model = defineModel<AccountModelAccess | undefined>({ required: true })
@@ -33,7 +34,7 @@ const formItem = useTemplateRef<InstanceType<typeof ZFormItem>>('modelAccessItem
 const refreshButton = useTemplateRef<InstanceType<typeof ZIconButton>>('refreshButton')
 watch(model, () => formItem.value?.clearValidate())
 // 未取得目录时不能判断缺失，成功返回空目录则可以
-const catalog = ref<Array<{ id: string, label: string }>>()
+const catalog = ref<AccountModelsResponse['models']>()
 const catalogObservedAtDisplay = ref<string>()
 const search = ref('')
 const searchInput = useTemplateRef<InstanceType<typeof ZInput>>('searchInput')
@@ -90,10 +91,8 @@ const allImageModelsSelected = computed(() => props.imageModelPresets.every(id =
 // 候选项保留到本次编辑结束，取消勾选只修改待保存的模型限制。
 const availableIds = ref<string[]>([])
 const catalogReady = computed(() => catalog.value !== undefined && !loading.value && !error.value)
-const extraIds = computed(() => {
-  const ids = new Set(catalog.value?.map(item => item.id))
-  return availableIds.value.filter(id => !ids.has(id))
-})
+const catalogById = computed(() => new Map(catalog.value?.map(item => [item.id, item])))
+const extraIds = computed(() => availableIds.value.filter(id => !catalogById.value.has(id)))
 // 目录已就绪且非空时才能按目录清理白名单
 const missingModels = computed(() => mode.value === 'allowlist' && catalogReady.value && catalog.value?.length
   ? extraIds.value.filter(id => selectedIds.value.has(id))
@@ -213,6 +212,8 @@ async function load(refresh = false) {
       if (request.isCurrent(requestId)) {
         catalog.value = result.models
         catalogObservedAtDisplay.value = result.observedAt ? result.observedAtDisplay : undefined
+        if (refresh)
+          emit('refreshed')
       }
     }
   }
@@ -269,10 +270,10 @@ watch(search, () => {
         </span>
       </template>
       <template v-if="restricted && !groupCatalog" #label-extra>
-        <ZPopover class="-my-1 -ml-1.5 shrink-0" trigger="hover-click" placement="top-start" role="tooltip">
+        <ZPopover class="-my-1 -ml-1.5 shrink-0" :trigger="['hover', 'click']" placement="top-start" role="tooltip">
           <template #reference="{ open, id, close }">
             <ZIconButton
-              variant="link"
+              link
               class="size-6!"
               :aria-label="t('accounts.modelAccess.catalogHelpTitle')"
               :aria-describedby="open ? id : undefined"
@@ -283,10 +284,10 @@ watch(search, () => {
             </ZIconButton>
           </template>
           <div class="max-w-72 space-y-2 px-3 py-2 text-z-sm leading-relaxed text-z-text-secondary">
-            <p class="m-0">
+            <p>
               {{ t('accounts.modelAccess.catalogObservedAtHelp') }}
             </p>
-            <p class="m-0">
+            <p>
               {{ t('accounts.modelAccess.catalogDescription') }}
             </p>
           </div>
@@ -296,7 +297,7 @@ watch(search, () => {
         <ZSegmented v-model="mode" :class="{ 'w-80': !groupCatalog }" :aria-label="t('accounts.modelAccess.modelRestrictionMode')" :options="modes" :disabled="disabled" />
         <div v-if="restricted && catalogOwner" class="flex shrink-0 items-center gap-1">
           <AccountModelCleanupPopover v-if="mode === 'allowlist'" :models="missingModels" :model-count="model?.models.length ?? 0" :disabled="disabled || !missingModels.length" @remove="removeMissingModels" @closed="restoreCleanupFocus" />
-          <ZIconButton ref="refreshButton" :aria-label="t('accounts.modelAccess.refreshModel')" variant="plain" :loading="loading" :disabled="disabled" @click="load(true)">
+          <ZIconButton ref="refreshButton" :aria-label="t('accounts.modelAccess.refreshModel')" plain :loading="loading" :disabled="disabled" @click="load(true)">
             <template #loading>
               <RefreshCw class="size-3.5 animate-spin motion-reduce:animate-none" />
             </template>
@@ -318,7 +319,7 @@ watch(search, () => {
         </ZButton>
         <ZIconButton
           v-if="mode === 'allowlist' && imageModelPresets.length"
-          variant="plain"
+          plain
           :aria-label="t('accounts.modelAccess.addImageModels')"
           :disabled="disabled || allImageModelsSelected"
           @click="addModels(imageModelPresets)"
@@ -336,7 +337,7 @@ watch(search, () => {
             <ZIconButton
               v-if="group.key === 'catalog'"
               type="primary"
-              variant="link"
+              link
               size="small"
               class="-my-1 size-6!"
               :aria-label="allResultsSelected ? t('accounts.modelAccess.deselectAll') : t('accounts.modelAccess.selectAll')"
@@ -354,7 +355,13 @@ watch(search, () => {
               class="flex min-w-0 items-center rounded-z transition-colors duration-150 motion-reduce:transition-none"
               :class="selectedIds.has(id) ? 'bg-z-primary-container text-z-primary-on-container' : 'bg-z-fill-quaternary text-z-text-secondary hover:bg-z-fill-tertiary hover:text-z-text'"
             >
-              <AccountModelOption :model-value="selectedIds.has(id)" :label="id" :disabled="disabled" @update:model-value="select([id], $event)" />
+              <AccountModelOption
+                :model-value="selectedIds.has(id)"
+                :label="id"
+                :daybreak="catalogById.get(id)?.daybreak"
+                :disabled="disabled"
+                @update:model-value="select([id], $event)"
+              />
             </div>
           </div>
         </div>

@@ -135,19 +135,6 @@ impl ReqwestOidcTokenVerifier {
         candidate: TokenCandidate<'_>,
         egress: &OidcEgress,
     ) -> Result<VerificationEvidence, VerificationFailure> {
-        let subject = self
-            .verify_signed_id_token(context, &candidate, true, egress)
-            .await?;
-        Ok(VerificationEvidence::id_token(subject))
-    }
-
-    async fn verify_signed_id_token(
-        &self,
-        context: &TokenVerificationContext<'_>,
-        candidate: &TokenCandidate<'_>,
-        require_nonce: bool,
-        egress: &OidcEgress,
-    ) -> Result<String, VerificationFailure> {
         let token = candidate
             .id_token()
             .ok_or(VerificationFailure::MissingIdToken)?
@@ -178,15 +165,10 @@ impl ReqwestOidcTokenVerifier {
         let claims = decode::<IdTokenClaims>(token, &key, &validation)
             .map_err(|_| VerificationFailure::Rejected)?
             .claims;
-        let nonce_matches = match (
-            require_nonce,
-            context.expected_nonce(),
-            claims.nonce.as_deref(),
-        ) {
-            (true, Some(expected), Some(actual)) => {
+        let nonce_matches = match (context.expected_nonce(), claims.nonce.as_deref()) {
+            (Some(expected), Some(actual)) => {
                 constant_time_eq(actual.as_bytes(), expected.expose().as_bytes())
             }
-            (false, None, _) => true,
             _ => false,
         };
         if claims.iss != OFFICIAL_ISSUER
@@ -198,7 +180,7 @@ impl ReqwestOidcTokenVerifier {
             return Err(VerificationFailure::Rejected);
         }
 
-        Ok(claims.sub)
+        Ok(VerificationEvidence::id_token(claims.sub))
     }
 
     async fn verify_userinfo(

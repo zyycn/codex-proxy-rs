@@ -1,8 +1,8 @@
-//! OpenAI 上游失败分类、恢复决策与稳定错误投影
+//! OpenAI 选号、请求与上游失败的分类、恢复决策与错误映射
 
 use super::*;
 use crate::transport::protocol::responses::is_replaceable_response_prelude;
-use gateway_core::error::{ProxyConnectionHint, TransientRetryPolicy};
+use gateway_core::error::{ProxyConnectionHint, RetryAfterLimitPolicy, TransientRetryPolicy};
 use gateway_core::provider_ports::{ProviderCooldownScope, ProviderScopedCooldown};
 use gateway_protocol::http::preferred_response_request_id;
 
@@ -73,6 +73,8 @@ impl ModelCooldown {
 pub(super) struct MappedProviderFailure {
     pub(super) error: ProviderError,
     pub(super) websocket_transport_retryable: bool,
+    /// 仅限制后续请求重新使用 WS 的时间，不改变本轮连接寿命拒绝的重试语义
+    websocket_cooldown_hint: Option<Duration>,
     pub(super) account_failure: Option<CodexAccountFailure>,
     /// 原始上游错误描述，仅在凭据错误状态下持久化
     pub(super) error_message: Option<String>,
@@ -91,6 +93,7 @@ impl MappedProviderFailure {
         Self {
             error,
             websocket_transport_retryable: false,
+            websocket_cooldown_hint: None,
             account_failure: None,
             error_message: None,
             cyber_policy_failure: false,
@@ -559,25 +562,29 @@ pub(super) fn websocket_client_failure_policy(
 }
 
 fn transient_websocket_connect(error: &CodexWebSocketExchangeError) -> bool {
-    use std::io::ErrorKind;
     match error.classified() {
         CodexWebSocketExchangeError::ConnectTimeout { .. } => true,
         CodexWebSocketExchangeError::Connect {
             source: tungstenite::Error::Io(io),
             ..
-        } => matches!(
-            io.kind(),
-            ErrorKind::ConnectionRefused
-                | ErrorKind::NetworkUnreachable
-                | ErrorKind::HostUnreachable
-                | ErrorKind::ConnectionReset
-                | ErrorKind::ConnectionAborted
-                | ErrorKind::BrokenPipe
-                | ErrorKind::UnexpectedEof
-                | ErrorKind::TimedOut
-        ),
+        } => transient_connect_io(io),
         _ => false,
     }
+}
+
+fn transient_connect_io(io: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    matches!(
+        io.kind(),
+        ErrorKind::ConnectionRefused
+            | ErrorKind::NetworkUnreachable
+            | ErrorKind::HostUnreachable
+            | ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::BrokenPipe
+            | ErrorKind::UnexpectedEof
+            | ErrorKind::TimedOut
+    )
 }
 
 pub(super) fn apply_websocket_recovery_policy(
@@ -617,9 +624,24 @@ pub(super) fn apply_websocket_recovery_policy(
     // close 1009 只拒绝当前请求，不代表会话的 WS 传输不可用
     let session_budget_exhausted = failure.error.kind() != ProviderErrorKind::MessageTooBig
         && context.session_transport_key.is_some_and(|key| {
-            context
-                .session_transport_recovery
-                .record_websocket_failure(key, context.max_retries)
+            if context.policy == WebSocketFailurePolicy::ImmediateFallback {
+                context.session_transport_recovery.disable_websocket(key);
+                return true;
+            }
+            // 当前执行的重试预算和跨请求的连续失败预算，先耗尽的一方触发冷却
+            let max_retries = if context.retry_count >= context.max_retries {
+                0
+            } else {
+                context.max_retries
+            };
+            context.session_transport_recovery.record_websocket_failure(
+                key,
+                max_retries,
+                failure
+                    .error
+                    .retry_after()
+                    .max(failure.websocket_cooldown_hint),
+            )
         });
     // 已交付响应只影响后续请求的会话传输选择，不能重放当前请求
     if matches!(context.replay_boundary, ReplayBoundary::AfterSemanticOutput) {
@@ -684,9 +706,6 @@ pub(super) fn apply_websocket_recovery_policy(
     }
 
     failure.error.set_pre_delivery_transport_fallback();
-    if let Some(key) = context.session_transport_key {
-        context.session_transport_recovery.disable_websocket(key);
-    }
     tracing::warn!(
         request_id = context.request_id,
         attempt_index = context.attempt_index,
@@ -814,6 +833,165 @@ fn continuation_replay_response(
         Bytes::from(body.to_string()),
     )
     .with_headers(headers)
+}
+
+pub(super) fn map_request_error(error: CodexRequestEncodeError) -> ProviderError {
+    let kind = match error {
+        CodexRequestEncodeError::InvalidProtocolPayload => ProviderErrorKind::InvalidRequest,
+    };
+    provider_error(kind, UpstreamSendState::NotSent)
+}
+
+pub(super) fn map_selection_error(error: CredentialSelectionError) -> ProviderError {
+    selection_failure(&error).with_source(error)
+}
+
+fn selection_failure(error: &CredentialSelectionError) -> ProviderError {
+    let diagnostic_code = match error {
+        CredentialSelectionError::InvalidCredential(_) => Some("account_credential_invalid"),
+        CredentialSelectionError::RevisionConflict(_) => {
+            Some("account_credential_revision_conflict")
+        }
+        CredentialSelectionError::Store(_) => Some("account_store_unavailable"),
+        CredentialSelectionError::Coordinator(_) => Some("account_coordinator_unavailable"),
+        CredentialSelectionError::CookiePolicy(_) => Some("account_cookie_policy_rejected"),
+        CredentialSelectionError::PolicyUnavailable => Some("account_policy_unavailable"),
+        CredentialSelectionError::PolicyFiltered => Some("account_policy_filtered"),
+        _ => None,
+    };
+    // 这些变体只含固定文案，不格式化可能承载外部正文的其他错误
+    let diagnostic = diagnostic_code.map(|code| {
+        ProviderDiagnostic::new(error.to_string()).with_classification("account_selection", code)
+    });
+    let mapped = match error {
+        CredentialSelectionError::Cancelled => {
+            provider_error(ProviderErrorKind::Cancelled, UpstreamSendState::NotSent)
+                .with_retry_prohibited()
+        }
+        CredentialSelectionError::ContinuationOwnerChanged => {
+            continuation_replay_required_error("scope_unavailable")
+        }
+        CredentialSelectionError::SessionBound(error) => {
+            selection_failure(error).with_retry_prohibited()
+        }
+        CredentialSelectionError::QueueRejected(error) => {
+            provider_error(error.provider_kind(), UpstreamSendState::NotSent)
+        }
+        CredentialSelectionError::IneligibleSessionAccountTimeout(_) => provider_error(
+            ProviderErrorKind::ConcurrencyQueueTimeout,
+            UpstreamSendState::NotSent,
+        )
+        .with_client_visible_upstream_error(ClientVisibleUpstreamError::new(
+            error.to_string(),
+            None,
+            None,
+        )),
+        CredentialSelectionError::CapacityUnavailable { retry_after } => {
+            let error = provider_error(
+                ProviderErrorKind::AccountCapacityUnavailable,
+                UpstreamSendState::NotSent,
+            );
+            match retry_after {
+                Some(retry) => error.with_retry_after(*retry),
+                None => error,
+            }
+        }
+        CredentialSelectionError::SessionMigrationBlocked => ProviderError::session_migration_blocked(),
+        CredentialSelectionError::SessionPolicyRestricted => provider_error(
+            ProviderErrorKind::SessionPolicyRestricted,
+            UpstreamSendState::NotSent,
+        )
+        .with_retry_prohibited()
+        .with_client_visible_upstream_error(ClientVisibleUpstreamError::new(
+            "The gateway found no eligible account for this session after an upstream cyber policy rejection.",
+            Some("cyber_policy".to_owned()),
+            Some("invalid_request_error".to_owned()),
+        )),
+        CredentialSelectionError::NoEligibleCredential => provider_error(
+            ProviderErrorKind::NoEligibleAccount,
+            UpstreamSendState::NotSent,
+        ),
+        CredentialSelectionError::WebSocketUnavailable { quota_exhausted } => provider_error(
+            ProviderErrorKind::NoEligibleAccount,
+            UpstreamSendState::NotSent,
+        )
+        .with_diagnostic(
+            ProviderDiagnostic::new(if *quota_exhausted {
+                "WebSocket 账号额度耗尽，HTTP/SSE 账号不符合本次传输要求"
+            } else {
+                "请求需要上游 WebSocket，HTTP/SSE 账号不符合本次传输要求"
+            })
+            .with_classification("account_selection", "websocket_account_unavailable"),
+        )
+        .with_client_visible_upstream_error(ClientVisibleUpstreamError::new(
+            if *quota_exhausted {
+                "WebSocket-compatible accounts have exhausted their quota; HTTP/SSE-only accounts cannot serve this request. Enable WebSocket on an available account or use HTTP/SSE in the client."
+            } else {
+                "This request requires an upstream WebSocket, but no compatible account is available. Enable WebSocket on an available account or use HTTP/SSE in the client."
+            },
+            Some("websocket_account_unavailable".to_owned()),
+            None,
+        )),
+        CredentialSelectionError::QuotaExhausted => provider_error(
+            ProviderErrorKind::AccountPoolQuotaExhausted,
+            UpstreamSendState::NotSent,
+        )
+        .with_diagnostic(ProviderDiagnostic::new("网关可选账号的额度均已用完")),
+        CredentialSelectionError::AccountSnapshotChanged => provider_error(
+            ProviderErrorKind::ProviderInfrastructureUnavailable,
+            UpstreamSendState::NotSent,
+        )
+        .with_diagnostic(
+            ProviderDiagnostic::new("OpenAI account changed repeatedly during selection")
+                .with_classification("account_selection", "account_snapshot_conflict"),
+        ),
+        CredentialSelectionError::InvalidCredential(_)
+        | CredentialSelectionError::RevisionConflict(_)
+        | CredentialSelectionError::Store(_)
+        | CredentialSelectionError::Coordinator(_)
+        | CredentialSelectionError::CookiePolicy(_) => provider_error(
+            ProviderErrorKind::ProviderInfrastructureUnavailable,
+            UpstreamSendState::NotSent,
+        ),
+        CredentialSelectionError::PolicyRejected | CredentialSelectionError::PolicyFiltered => {
+            provider_error(
+                ProviderErrorKind::RequestPolicyDenied,
+                UpstreamSendState::NotSent,
+            )
+        }
+        CredentialSelectionError::PolicyUnavailable => {
+            provider_error(ProviderErrorKind::Unavailable, UpstreamSendState::NotSent)
+        }
+    };
+    match diagnostic {
+        Some(diagnostic) => mapped.with_diagnostic(diagnostic),
+        None => mapped,
+    }
+}
+
+pub(super) enum CodexHandshakeAttemptError {
+    Client(CodexClientError),
+    Cancelled,
+    Timeout,
+}
+
+pub(super) fn map_handshake_attempt_error(
+    error: CodexHandshakeAttemptError,
+    account: &ProviderAccount,
+) -> MappedProviderFailure {
+    match error {
+        CodexHandshakeAttemptError::Client(error) => {
+            map_client_error(error, UpstreamSendState::Ambiguous, Some(account))
+        }
+        CodexHandshakeAttemptError::Cancelled => MappedProviderFailure::plain(provider_error(
+            ProviderErrorKind::Cancelled,
+            UpstreamSendState::Ambiguous,
+        )),
+        CodexHandshakeAttemptError::Timeout => MappedProviderFailure::plain(provider_error(
+            ProviderErrorKind::Timeout,
+            UpstreamSendState::Ambiguous,
+        )),
+    }
 }
 
 pub(super) fn map_stream_error(error: CodexClientError) -> MappedProviderFailure {
@@ -1037,6 +1215,8 @@ pub(super) fn map_client_error(
                 error.classified()
             {
                 failure.error = failure.error.with_replay_safe();
+                failure.websocket_cooldown_hint =
+                    upstream.retry_after_seconds.map(Duration::from_secs);
                 if let Some(code) = upstream.upstream_code.as_ref() {
                     failure.error = failure
                         .error
@@ -1526,24 +1706,32 @@ pub(super) fn websocket_client_visible_error(
     ))
 }
 
-/// OpenAI 瞬态重试场景的策略归类入口
-///
-/// 新增场景在此选择重试后换号或返回错误，不在 Core 重新识别上游错误码
-/// 此处只选择策略，重放资格、次数与等待仍由现有 Provider 证明和 Core 门禁约束
-fn transient_retry_policy(
-    category: CodexFailureCategory,
+/// OpenAI 按拒绝场景选择退避、超限和耗尽策略，等待与次数由 Core 统一裁决
+fn apply_transient_retry_policy(
+    error: ProviderError,
     failure: &CodexUpstreamFailure,
-) -> Option<TransientRetryPolicy> {
-    match category {
-        // 明确容量拒绝沿用既有恢复范围，同账号重试耗尽后仍可尝试其他账号
-        CodexFailureCategory::CapacityUnavailable => {
-            Some(TransientRetryPolicy::RetryThenRotateAccount)
-        }
-        // 通用服务故障不足以证明账号异常，503/server_error 仅在原账号内恢复
-        _ if failure.is_retryable_server_error() => {
-            Some(TransientRetryPolicy::RetryThenReturnError)
-        }
-        _ => None,
+) -> ProviderError {
+    if !error.replay_is_safe() {
+        return error;
+    }
+    if error.kind() == ProviderErrorKind::UpstreamCapacityUnavailable {
+        error.with_transient_retry_and_limit_policy(
+            Duration::from_millis(500),
+            Duration::from_secs(8),
+            Duration::ZERO,
+            TransientRetryPolicy::RetryThenRotateAccount,
+            RetryAfterLimitPolicy::UseOverloadAction,
+        )
+    } else if failure.is_retryable_server_error() {
+        // 普通 503 只在原账号内恢复，超限直接返回错误
+        error.with_transient_retry(
+            Duration::from_millis(500),
+            Duration::from_secs(2),
+            crate::jitter::server_error_retry_jitter(crate::jitter::random_u64()),
+            TransientRetryPolicy::RetryThenReturnError,
+        )
+    } else {
+        error
     }
 }
 
@@ -1553,7 +1741,6 @@ pub(super) fn map_upstream_failure(
     replay_boundary: ReplayBoundary,
 ) -> MappedProviderFailure {
     let category = failure.category();
-    let retry_policy = transient_retry_policy(category, &failure);
     let cyber_policy_failure = failure
         .status
         .is_some_and(|status| status.is_client_error())
@@ -1567,6 +1754,9 @@ pub(super) fn map_upstream_failure(
     };
     let mut error = provider_error(error_kind, send_state)
         .with_upstream_failure_fields(failure.upstream_fields.clone());
+    if category == CodexFailureCategory::ModelUnsupported {
+        error = error.with_account_model_unsupported();
+    }
     let replay_safe = failure.replay_is_safe() || cyber_policy_failure;
     // WS opening 的 426 是明确的传输切换信号；普通拒绝不能仅凭 NotSent 触发换号
     let upgrade_required = failure.send_phase == CodexUpstreamSendPhase::BeforePayload
@@ -1618,28 +1808,7 @@ pub(super) fn map_upstream_failure(
     if let Some(retry_after) = failure.retry_after_seconds.map(Duration::from_secs) {
         error = error.with_retry_after(retry_after);
     }
-    if let Some(policy) = retry_policy
-        && error.replay_is_safe()
-    {
-        let (max_retries, max_delay, jitter) = match policy {
-            TransientRetryPolicy::RetryThenRotateAccount => {
-                (3, Duration::from_secs(8), Duration::ZERO)
-            }
-            // 服务故障只在原账号恢复，以较短的等待上限控制总延迟，并逐次采样分散重试
-            TransientRetryPolicy::RetryThenReturnError => (
-                5,
-                Duration::from_secs(2),
-                crate::jitter::server_error_retry_jitter(crate::jitter::random_u64()),
-            ),
-        };
-        error = error.with_transient_retry(
-            NonZeroU32::new(max_retries).unwrap_or(NonZeroU32::MIN),
-            Duration::from_millis(500),
-            max_delay,
-            jitter,
-            policy,
-        );
-    }
+    error = apply_transient_retry_policy(error, &failure);
     if failure.no_more_retry {
         // 保留耗尽策略供 Core 决定换号或返回错误，但不再对当前账号退避
         error = error.with_same_account_retry_blocked();
@@ -1661,6 +1830,7 @@ pub(super) fn map_upstream_failure(
     MappedProviderFailure {
         error,
         websocket_transport_retryable: false,
+        websocket_cooldown_hint: None,
         account_failure: account_failure(&failure),
         error_message: failure.client_message,
         cyber_policy_failure,
@@ -1740,6 +1910,9 @@ fn upstream_failure_summary(
         CodexFailureCategory::TurnRateLimited => {
             (ProviderErrorKind::RateLimited, "当前账号的模型请求频率受限")
         }
+        CodexFailureCategory::ToolRateLimited => {
+            (ProviderErrorKind::RateLimited, "上游工具请求频率受限")
+        }
         CodexFailureCategory::CloudflareChallenge => {
             (ProviderErrorKind::Unavailable, "Cloudflare 要求验证请求")
         }
@@ -1814,6 +1987,7 @@ fn account_failure(failure: &CodexUpstreamFailure) -> Option<CodexAccountFailure
         }
         CodexFailureCategory::ModelUnsupported
         | CodexFailureCategory::TurnRateLimited
+        | CodexFailureCategory::ToolRateLimited
         | CodexFailureCategory::InvalidRequest
         | CodexFailureCategory::PermissionDenied
         | CodexFailureCategory::Timeout
@@ -1948,13 +2122,16 @@ fn transient_http_connect(error: &reqwest::Error) -> bool {
     }
     let mut source = std::error::Error::source(error);
     while let Some(cause) = source {
-        // native-tls 的 source() 不暴露 OpenSSL 错误本体，无底层 cause 的握手 EOF 需精确匹配文本
-        // 仅在类型化 native TLS 错误且 HTTP 尚未发送时放行，其他 TLS 错误仍不重试
-        if cause
-            .downcast_ref::<native_tls::Error>()
-            .is_some_and(|error| error.to_string() != "unexpected EOF")
-            || cause.is::<rustls::Error>()
-        {
+        // 优先识别 native-tls 包装的网络错误，OpenSSL 握手 EOF 没有底层错误时才匹配文本
+        if let Some(tls) = cause.downcast_ref::<native_tls::Error>() {
+            return match cause.source() {
+                Some(source) => source
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(transient_connect_io),
+                None => tls.to_string() == "unexpected EOF",
+            };
+        }
+        if cause.is::<rustls::Error>() {
             return false;
         }
         if let Some(io) = cause.downcast_ref::<std::io::Error>()

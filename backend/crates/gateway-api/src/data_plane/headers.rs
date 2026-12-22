@@ -4,6 +4,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gateway_core::event::ProviderResponseHeader;
 use gateway_protocol::http::is_transport_managed_request_header;
+use gateway_protocol::request::is_client_credential_header;
 use serde_json::{Map, Value};
 
 /// 出口统一剥离已知账号身份，过滤范围不随客户端选择的协议变化
@@ -24,6 +25,21 @@ pub(crate) fn response_connection_options(headers: &[ProviderResponseHeader]) ->
         .collect()
 }
 
+/// 中间件保留原始头名与字节，HTTP 和 WebSocket 使用同一次校验得到的 HTTP 值
+pub(super) fn forwardable_response_headers(
+    headers: &[ProviderResponseHeader],
+) -> impl Iterator<Item = (&ProviderResponseHeader, HeaderName, HeaderValue)> {
+    let connection_options = response_connection_options(headers);
+    headers.iter().filter_map(move |header| {
+        if !response_header_is_forwardable(header.name(), &connection_options) {
+            return None;
+        }
+        let name = HeaderName::from_bytes(header.name().as_bytes()).ok()?;
+        let value = HeaderValue::from_maybe_shared(header.value().clone()).ok()?;
+        Some((header, name, value))
+    })
+}
+
 pub(crate) fn passthrough_headers(headers: &HeaderMap) -> Vec<Value> {
     passthrough_request_headers(headers)
         .map(|(name, value)| {
@@ -35,7 +51,7 @@ pub(crate) fn passthrough_headers(headers: &HeaderMap) -> Vec<Value> {
         .collect()
 }
 
-/// HTTP 与 Live 入站共用的身份、传输边界；保留业务头原始多值字节
+/// HTTP 与 Live 保留客户端画像头，由所选 Provider 按本次请求的配置决定是否透传
 pub(crate) fn passthrough_request_headers(
     headers: &HeaderMap,
 ) -> impl Iterator<Item = (&HeaderName, &HeaderValue)> {
@@ -55,39 +71,11 @@ pub(crate) fn passthrough_request_headers(
 }
 
 fn passthrough_header_name(name: &str, connection_headers: &[String]) -> bool {
-    if connection_headers
+    !connection_headers
         .iter()
         .any(|connection_header| connection_header.eq_ignore_ascii_case(name))
-        || is_transport_managed_request_header(name)
-    {
-        return false;
-    }
-
-    !matches!(
-        name,
-        // 下游鉴权和账号 cookie 绝不能成为上游账号身份
-        "authorization"
-            | "x-api-key"
-            | "x-goog-api-key"
-            // Codex 的服务端托管认证标记只用于客户端能力判断，不代表上游身份
-            | "x-openai-actor-authorization"
-            | "cookie"
-            | "cookie2"
-            | "chatgpt-account-id"
-            | "chatgpt-project-id"
-            | "openai-organization"
-            | "openai-project"
-            // 上游指纹必须由运行时画像统一生成，客户端 originator/User-Agent/version
-            // 不能作为不透明头透传覆盖，避免不同下游客户端暴露不一致的设备指纹
-            | "originator"
-            | "user-agent"
-            | "version"
-            // 设备 attestation/integrity 头只能由官方客户端或网关自身生成，
-            // 客户端注入的 x-oai-attestation / X-OAI-IS 不得透传上游
-            | "x-oai-attestation"
-            | "x-oai-is"
-            | "x-oai-is-update"
-    )
+        && !is_transport_managed_request_header(name)
+        && !is_client_credential_header(name)
 }
 
 pub(crate) fn header_string(headers: &HeaderMap, name: &str) -> Option<String> {

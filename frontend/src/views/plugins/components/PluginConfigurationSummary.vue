@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import type { PluginArtifactMetadata, PluginCapabilityBinding, PluginInstance } from '@/api'
 
-import { ZScrollbar } from '@codex-proxy/ui'
+import { ZCollapse, ZCollapseItem, ZScrollbar } from '@codex-proxy/ui'
 import { ChevronDown } from '@lucide/vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { PLUGIN_OBSERVER_EVENT_LABELS, PLUGIN_REQUEST_STAGES } from '../constants'
-import { pluginCapabilityForContribution, pluginCapabilityLabel } from '../utils/model'
+import { pluginCapabilityForContribution, pluginCapabilityLabel, pluginHttpPathScope } from '../utils/model'
 
 const props = defineProps<{
   instance: Pick<PluginInstance, 'name' | 'bindings'> & { id?: string }
@@ -84,7 +84,8 @@ const groups = computed(() => {
 })
 
 function hasScope(binding: PluginCapabilityBinding) {
-  return Boolean(binding.clientKeyIds.length || binding.accountGroupIds.length || binding.providerIds.length || binding.models.length)
+  return Boolean(pluginHttpPathScope(props.metadata, binding.stage)
+    || binding.clientKeyIds.length || binding.accountGroupIds.length || binding.providerIds.length || binding.models.length)
 }
 
 const summary = computed(() => {
@@ -106,6 +107,7 @@ const summary = computed(() => {
 
 function scopeLabel(binding: PluginCapabilityBinding) {
   const scope = [
+    pluginHttpPathScope(props.metadata, binding.stage),
     binding.clientKeyIds.length && t('plugins.configuration.apiKeys', { count: binding.clientKeyIds.length }),
     binding.accountGroupIds.length && t('plugins.configuration.groups', { count: binding.accountGroupIds.length }),
     binding.providerIds.length && t('plugins.configuration.providers', { count: binding.providerIds.length }),
@@ -125,34 +127,35 @@ function scopeLabel(binding: PluginCapabilityBinding) {
 </script>
 
 <template>
-  <details v-if="groups.length || showCommand" class="group text-z-xs text-z-text-secondary">
-    <summary class="flex cursor-pointer list-none flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-z py-1 outline-none focus-visible:ring-2 focus-visible:ring-z-control-outline [&::-webkit-details-marker]:hidden">
-      <span class="min-w-0 wrap-break-word">{{ summary }}</span>
-      <span class="inline-flex shrink-0 items-center gap-1 text-z-primary-text">
-        {{ t('plugins.configuration.featureDetails') }}
-        <ChevronDown class="size-3.5 transition-transform group-open:rotate-180 motion-reduce:transition-none" aria-hidden="true" />
-      </span>
-    </summary>
-    <ZScrollbar class="mt-4 -mr-3" max-height="min(22rem, 38dvh)" role="region" :aria-label="t('plugins.configuration.capabilitiesOf', { name: instance.name })">
-      <div class="grid gap-5 pr-6">
-        <dl v-if="groups.length" class="m-0 grid grid-cols-1 gap-x-8 gap-y-4 sm:grid-cols-2">
-          <div v-for="group in groups" :key="group.id" class="grid min-w-0 content-start gap-1">
-            <dt class="wrap-break-word text-z-sm font-emphasis text-z-text">
-              {{ group.label }}
-            </dt>
-            <dd class="m-0 grid min-w-0 gap-1 leading-relaxed">
-              <div v-for="scope in group.scopes" :key="scope.key" class="wrap-break-word">
-                <span v-if="scope.stages">{{ scope.stages }} · </span>
-                <span>{{ scope.label }}</span>
-              </div>
-            </dd>
+  <ZCollapse v-if="groups.length || showCommand" class="text-z-xs text-z-text-secondary">
+    <ZCollapseItem :title="summary">
+      <template #icon="{ isActive }">
+        <span class="inline-flex items-center gap-1 text-z-primary-text">
+          {{ t('plugins.configuration.featureDetails') }}
+          <ChevronDown class="size-3.5 transition-transform duration-z-base motion-reduce:transition-none" :class="{ 'rotate-180': isActive }" aria-hidden="true" />
+        </span>
+      </template>
+      <ZScrollbar class="-mr-2" max-height="min(22rem, 38dvh)" role="region" :aria-label="t('plugins.configuration.capabilitiesOf', { name: instance.name })">
+        <div class="grid gap-5 pr-3">
+          <dl v-if="groups.length" class="m-0 grid grid-cols-1 gap-x-8 gap-y-4 sm:grid-cols-2">
+            <div v-for="group in groups" :key="group.id" class="grid min-w-0 content-start gap-1">
+              <dt class="wrap-break-word text-z-sm font-emphasis text-z-text">
+                {{ group.label }}
+              </dt>
+              <dd class="m-0 grid min-w-0 gap-1 leading-relaxed">
+                <div v-for="scope in group.scopes" :key="scope.key" class="wrap-anywhere">
+                  <span v-if="scope.stages">{{ scope.stages }} · </span>
+                  <span>{{ scope.label }}</span>
+                </div>
+              </dd>
+            </div>
+          </dl>
+          <div v-if="showCommand" class="grid gap-1.5">
+            <span class="text-z-sm font-emphasis text-z-text">{{ t('plugins.configuration.terminalCommands') }}</span>
+            <code class="break-all">codex-proxy-rs plugin {{ instance.id }} --help</code>
           </div>
-        </dl>
-        <div v-if="showCommand" class="grid gap-1.5">
-          <span class="text-z-sm font-emphasis text-z-text">{{ t('plugins.configuration.terminalCommands') }}</span>
-          <code class="break-all">codex-proxy-rs plugin {{ instance.id }} --help</code>
         </div>
-      </div>
-    </ZScrollbar>
-  </details>
+      </ZScrollbar>
+    </ZCollapseItem>
+  </ZCollapse>
 </template>

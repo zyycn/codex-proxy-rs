@@ -331,6 +331,7 @@ async fn authorization_code_exchange_should_require_bounded_oidc_token_set_and_p
             "access_token": "header.access.signature",
             "refresh_token": "refresh-token",
             "id_token": "header.id.signature",
+            "scope": "openid  email",
             "token_type": "Bearer",
             "expires_in": 3600
         })))
@@ -353,6 +354,7 @@ async fn authorization_code_exchange_should_require_bounded_oidc_token_set_and_p
         "header.access.signature"
     );
     assert_eq!(tokens.id_token.expose_secret(), "header.id.signature");
+    assert_eq!(tokens.scopes.unwrap(), ["openid", "email"]);
     assert!(body.contains("grant_type=authorization_code"));
     assert!(body.contains("client_id=test-public-client"));
     assert!(body.contains("code=authorization+code"));
@@ -510,7 +512,7 @@ async fn refresh_token_reuse_should_be_classified_as_invalid_grant() {
 }
 
 #[tokio::test]
-async fn generic_invalid_grant_should_remain_transient_like_official_codex() {
+async fn generic_invalid_grant_should_remain_transient() {
     let body = r#"{"error":"invalid_grant","error_description":"not the official refresh error message field"}"#;
     let failure = refresh_failure(400, body).await;
     let diagnostic = format!("{failure:?} {failure}");
@@ -519,7 +521,7 @@ async fn generic_invalid_grant_should_remain_transient_like_official_codex() {
         message, upstream, ..
     } = failure
     else {
-        panic!("unknown official refresh code must remain transient");
+        panic!("generic invalid_grant must remain transient");
     };
     assert_eq!(message, None);
     let upstream = upstream.expect("complete upstream failure");
@@ -529,7 +531,7 @@ async fn generic_invalid_grant_should_remain_transient_like_official_codex() {
 }
 
 #[tokio::test]
-async fn unauthorized_should_preserve_upstream_details_and_remain_retryable() {
+async fn unauthorized_with_unknown_code_should_preserve_details_and_remain_retryable() {
     let body = r#"{
         "error": {
             "message": "Invalid refresh token.",
@@ -544,7 +546,7 @@ async fn unauthorized_should_preserve_upstream_details_and_remain_retryable() {
         message, upstream, ..
     } = failure
     else {
-        panic!("production policy gives every 401 a bounded recovery window");
+        panic!("a 401 without a terminal refresh code must remain retryable");
     };
     assert_eq!(message.as_deref(), Some("Invalid refresh token."));
     let upstream = upstream.expect("complete upstream failure");
@@ -552,22 +554,6 @@ async fn unauthorized_should_preserve_upstream_details_and_remain_retryable() {
     assert_eq!(upstream.code(), Some("invalid_refresh_token"));
     assert_eq!(upstream.error_type(), Some("invalid_request_error"));
     assert_eq!(upstream.body(), body);
-}
-
-#[tokio::test]
-async fn unauthorized_should_back_off_even_with_a_recognized_refresh_code() {
-    let failure = refresh_failure(
-        401,
-        r#"{"error":{"code":"refresh_token_expired","message":"Refresh token expired."}}"#,
-    )
-    .await;
-
-    assert_transport_failure(
-        &failure,
-        401,
-        Some("Refresh token expired."),
-        r#"{"error":{"code":"refresh_token_expired","message":"Refresh token expired."}}"#,
-    );
 }
 
 #[tokio::test]
@@ -586,45 +572,39 @@ async fn deactivated_account_should_be_classified_as_banned() {
 }
 
 #[tokio::test]
-async fn generic_banned_text_should_not_impersonate_the_deactivation_contract() {
-    let failure = refresh_failure(403, "account is banned").await;
-
-    assert_transport_failure(&failure, 403, None, "account is banned");
+async fn unstructured_account_and_token_errors_remain_transient_refresh_failures() {
+    for (status, body) in [
+        (401, "Unauthorized"),
+        (403, "account is banned"),
+        (400, "account disabled"),
+        (400, "quota exceeded"),
+        (400, "token_revoked"),
+    ] {
+        let failure = refresh_failure(status, body).await;
+        assert_transport_failure(&failure, status, None, body);
+    }
 }
 
 #[tokio::test]
-async fn unregistered_disabled_account_text_should_remain_a_transport_failure() {
-    let failure = refresh_failure(400, "account disabled").await;
-
-    assert_transport_failure(&failure, 400, None, "account disabled");
-}
-
-#[tokio::test]
-async fn quota_text_should_not_disable_the_oauth_credential() {
-    let failure = refresh_failure(400, "quota exceeded").await;
-
-    assert_transport_failure(&failure, 400, None, "quota exceeded");
-}
-
-#[tokio::test]
-async fn token_revoked_text_without_invalid_grant_should_remain_temporary() {
-    let failure = refresh_failure(400, "token_revoked").await;
-
-    assert_transport_failure(&failure, 400, None, "token_revoked");
-}
-
-#[tokio::test]
-async fn recognized_refresh_code_should_be_permanent_on_non_unauthorized_status() {
-    for status in [500, 502, 503, 429] {
-        let failure = refresh_failure(
-            status,
-            r#"{"error":{"code":"refresh_token_expired","message":"Refresh token expired."}}"#,
-        )
-        .await;
-        assert!(
-            matches!(failure, RefreshFailure::InvalidGrant { .. }),
-            "official refresh code must take precedence for status {status}"
-        );
+async fn recognized_refresh_codes_should_take_precedence_over_http_status() {
+    let expired =
+        r#"{"error":{"code":"refresh_token_expired","message":"Refresh token expired."}}"#;
+    for (status, body) in [
+        (401, expired),
+        (401, r#"{"error":"refresh_token_reused"}"#),
+        (401, r#"{"code":"refresh_token_invalidated"}"#),
+        (429, expired),
+        (500, expired),
+        (502, expired),
+        (503, expired),
+    ] {
+        let failure = refresh_failure(status, body).await;
+        let RefreshFailure::InvalidGrant { upstream, .. } = failure else {
+            panic!("explicit refresh-token rejection must be terminal for HTTP {status}");
+        };
+        let upstream = upstream.expect("complete upstream failure");
+        assert_eq!(upstream.status(), status);
+        assert_eq!(upstream.body(), body);
     }
 }
 

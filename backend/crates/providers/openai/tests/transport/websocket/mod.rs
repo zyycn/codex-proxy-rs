@@ -449,97 +449,74 @@ async fn websocket_exchange_should_deliver_large_upstream_frames() {
 }
 
 #[tokio::test]
-async fn websocket_execute_response_create_request_should_return_business_coded_response_failed_as_terminal_sse_fact()
- {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        let mut websocket = accept_codex_test_websocket(stream).await;
-        let _message = websocket.next().await.unwrap().unwrap();
-        websocket
-            .send(Message::Text(
-                json!({
-                    "type": "response.failed",
-                    "response": {
-                        "error": {
-                            "code": "rate_limit_exceeded",
-                            "message": "Rate limit reached. Please try again in 11.054s."
-                        }
-                    }
-                })
-                .to_string()
-                .into(),
-            ))
-            .await
-            .unwrap();
-        websocket.close(None).await.unwrap();
-    });
-    let request = codex_request("gpt-5.5", "be brief", Vec::new());
-    let prepared = CodexWebSocketConnection::responses_create_request(
-        &format!("http://{addr}"),
-        "dGhlIHNhbXBsZSBub25jZQ==",
-        vec![(
-            "authorization".to_string(),
-            "Bearer access-token".to_string(),
-        )],
-        &request,
-    )
-    .expect("payload should serialize");
-
-    let response = execute_response_create_request(&prepared)
-        .await
-        .expect("response.failed should remain a terminal SSE fact");
-    server.await.unwrap();
-
-    assert!(response.body.contains("event: response.failed"));
-    assert!(response.body.contains("\"code\":\"rate_limit_exceeded\""));
-    assert!(
-        response
-            .body
-            .contains("Rate limit reached. Please try again in 11.054s.")
-    );
+async fn websocket_forwards_failure_frames_with_their_upstream_details() {
+    for frame in [
+        json!({"type": "response.failed", "response": {
+            "error": {
+                "code": "rate_limit_exceeded",
+                "message": "Rate limit reached. Please try again in 11.054s."
+            }
+        }}),
+        json!({"type": "response.failed", "response": {
+            "id": "resp_model_refusal",
+            "status": "failed",
+            "error": {"code": "model_refusal", "message": "The model refused the request"}
+        }}),
+        json!({"type": "response.failed", "response": {
+            "id": "resp_connection_limit",
+            "error": {
+                "code": "websocket_connection_limit_reached",
+                "message": "connection limit reached"
+            }
+        }}),
+        json!({
+            "type": "error",
+            "status": 409,
+            "headers": {"retry-after": ["17"]},
+            "error": {"code": "conflict", "message": "wrapped conflict"}
+        }),
+        json!({
+            "type": "error",
+            "status": 200,
+            "error": {
+                "code": "invalid_request",
+                "message": "No tool output found for function call call_missing"
+            }
+        }),
+    ] {
+        assert_forwarded_terminal_frame(frame).await;
+    }
 }
 
-#[tokio::test]
-async fn websocket_execute_response_create_request_should_return_unknown_response_failed_as_terminal_sse_fact()
- {
+async fn assert_forwarded_terminal_frame(frame: Value) -> CollectedBackendResponse {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let message = Message::Text(frame.to_string().into());
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
         let mut websocket = accept_codex_test_websocket(stream).await;
-        let _message = websocket.next().await.unwrap().unwrap();
-        websocket
-            .send(Message::Text(
-                json!({
-                    "type": "response.failed",
-                    "response": {
-                        "id": "resp_model_refusal",
-                        "status": "failed",
-                        "error": {
-                            "code": "model_refusal",
-                            "message": "The model refused the request"
-                        }
-                    }
-                })
-                .to_string()
-                .into(),
-            ))
-            .await
-            .unwrap();
+        websocket.next().await.unwrap().unwrap();
+        websocket.send(message).await.unwrap();
         websocket.close(None).await.unwrap();
     });
     let prepared = prepared_websocket_request(&format!("http://{addr}"));
-
     let response = execute_response_create_request(&prepared)
         .await
-        .expect("unknown response.failed should remain a terminal SSE fact");
+        .expect("forward terminal WebSocket frame");
     server.await.unwrap();
 
-    assert!(response.body.contains("event: response.failed"));
-    assert!(response.body.contains("\"id\":\"resp_model_refusal\""));
-    assert!(response.body.contains("\"code\":\"model_refusal\""));
+    let events = gateway_protocol::openai::sse::parse_sse_events(&response.body).unwrap();
+    assert_eq!(events.len(), 1, "{frame}");
+    assert_eq!(
+        events[0].event.as_deref(),
+        frame["type"].as_str(),
+        "{frame}"
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&events[0].data).unwrap(),
+        frame
+    );
+    response
 }
 
 #[tokio::test]
@@ -786,87 +763,6 @@ async fn websocket_execute_response_create_request_should_reject_binary_event() 
         *source,
         CodexWebSocketExchangeError::UnexpectedBinaryEvent
     ));
-}
-
-#[tokio::test]
-async fn websocket_execute_response_create_request_should_return_wrapped_error_as_terminal_sse_fact()
- {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        let mut websocket = accept_codex_test_websocket(stream).await;
-        let _message = websocket.next().await.unwrap().unwrap();
-        websocket
-            .send(Message::Text(
-                json!({
-                    "type": "error",
-                    "status": 409,
-                    "headers": {
-                        "retry-after": ["17"]
-                    },
-                    "error": {
-                        "code": "conflict",
-                        "message": "wrapped conflict"
-                    }
-                })
-                .to_string()
-                .into(),
-            ))
-            .await
-            .unwrap();
-        websocket.close(None).await.unwrap();
-    });
-    let prepared = prepared_websocket_request(&format!("http://{addr}"));
-
-    let response = execute_response_create_request(&prepared)
-        .await
-        .expect("wrapped error should remain a terminal SSE fact");
-    server.await.unwrap();
-
-    assert!(response.body.contains("event: error"));
-    assert!(response.body.contains("\"status\":409"));
-    assert!(response.body.contains("\"retry-after\":[\"17\"]"));
-    assert!(response.body.contains("wrapped conflict"));
-}
-
-#[tokio::test]
-async fn websocket_execute_response_create_request_should_return_connection_limit_as_terminal_sse_fact()
- {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        let mut websocket = accept_codex_test_websocket(stream).await;
-        let _message = websocket.next().await.unwrap().unwrap();
-        websocket
-            .send(Message::Text(
-                json!({
-                    "type": "response.failed",
-                    "response": {
-                        "id": "resp_connection_limit",
-                        "error": {
-                            "code": "websocket_connection_limit_reached",
-                            "message": "connection limit reached"
-                        }
-                    }
-                })
-                .to_string()
-                .into(),
-            ))
-            .await
-            .unwrap();
-        websocket.close(None).await.unwrap();
-    });
-    let prepared = prepared_websocket_request(&format!("http://{addr}"));
-
-    let response = execute_response_create_request(&prepared)
-        .await
-        .expect("connection limit should remain a terminal SSE fact");
-    server.await.unwrap();
-
-    assert!(response.body.contains("event: response.failed"));
-    assert!(response.body.contains("websocket_connection_limit_reached"));
 }
 
 #[tokio::test]
@@ -1266,190 +1162,22 @@ async fn codex_backend_client_should_not_reuse_websocket_rate_limit_headers() {
 }
 
 #[tokio::test]
-async fn websocket_execute_response_create_request_should_forward_incomplete_response() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        let mut websocket = accept_codex_test_websocket(stream).await;
-        let _message = websocket.next().await.unwrap().unwrap();
-        websocket
-            .send(Message::Text(
-                json!({
-                    "type": "response.incomplete",
-                    "response": {
-                        "id": "resp_incomplete",
-                        "incomplete_details": {
-                            "reason": "max_output_tokens"
-                        }
-                    }
-                })
-                .to_string()
-                .into(),
-            ))
-            .await
-            .unwrap();
-        websocket.close(None).await.unwrap();
-    });
-    let request = codex_request("gpt-5.5", "be brief", Vec::new());
-    let prepared = CodexWebSocketConnection::responses_create_request(
-        &format!("http://{addr}"),
-        "dGhlIHNhbXBsZSBub25jZQ==",
-        vec![(
-            "authorization".to_string(),
-            "Bearer access-token".to_string(),
-        )],
-        &request,
-    )
-    .expect("payload should serialize");
-
-    let exchange = execute_response_create_request(&prepared)
-        .await
-        .expect("response.incomplete should remain a terminal Responses event");
-    server.await.unwrap();
-
-    assert!(exchange.body.contains("event: response.incomplete"));
-    assert!(exchange.body.contains("max_output_tokens"));
-}
-
-#[tokio::test]
-async fn websocket_execute_response_create_request_should_forward_invalid_completed_response() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        let mut websocket = accept_codex_test_websocket(stream).await;
-        let _message = websocket.next().await.unwrap().unwrap();
-        websocket
-            .send(Message::Text(
-                json!({
-                    "type": "response.completed",
-                    "response": {
-                        "id": "resp_invalid_completed",
-                        "object": "response",
-                        "usage": {
-                            "input_tokens": "bad",
-                            "output_tokens": 1,
-                            "total_tokens": 1
-                        }
-                    }
-                })
-                .to_string()
-                .into(),
-            ))
-            .await
-            .unwrap();
-        websocket.close(None).await.unwrap();
-    });
-    let request = codex_request("gpt-5.5", "be brief", Vec::new());
-    let prepared = CodexWebSocketConnection::responses_create_request(
-        &format!("http://{addr}"),
-        "dGhlIHNhbXBsZSBub25jZQ==",
-        vec![(
-            "authorization".to_string(),
-            "Bearer access-token".to_string(),
-        )],
-        &request,
-    )
-    .expect("payload should serialize");
-
-    let exchange = execute_response_create_request(&prepared)
-        .await
-        .expect("invalid response.completed must remain forwardable");
-    server.await.unwrap();
-
-    assert!(exchange.body.contains("event: response.completed"));
-    assert!(exchange.body.contains("\"input_tokens\":\"bad\""));
-    assert!(!exchange.body.contains("response.failed"));
-}
-
-#[tokio::test]
-async fn websocket_execute_response_create_request_should_forward_completed_without_response() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        let mut websocket = accept_codex_test_websocket(stream).await;
-        let _message = websocket.next().await.unwrap().unwrap();
-        websocket
-            .send(Message::Text(
-                json!({
-                    "type": "response.completed"
-                })
-                .to_string()
-                .into(),
-            ))
-            .await
-            .unwrap();
-        websocket.close(None).await.unwrap();
-    });
-    let request = codex_request("gpt-5.5", "be brief", Vec::new());
-    let prepared = CodexWebSocketConnection::responses_create_request(
-        &format!("http://{addr}"),
-        "dGhlIHNhbXBsZSBub25jZQ==",
-        vec![(
-            "authorization".to_string(),
-            "Bearer access-token".to_string(),
-        )],
-        &request,
-    )
-    .expect("payload should serialize");
-
-    let exchange = execute_response_create_request(&prepared)
-        .await
-        .expect("completion without response must remain forwardable");
-    server.await.unwrap();
-
-    assert!(exchange.body.contains("event: response.completed"));
-    assert!(exchange.usage.is_none());
-    assert!(!exchange.body.contains("response.failed"));
-}
-
-#[tokio::test]
-async fn websocket_execute_response_create_request_should_return_error_terminal_as_sse_fact() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        let mut websocket = accept_codex_test_websocket(stream).await;
-        let _message = websocket.next().await.unwrap().unwrap();
-        websocket
-            .send(Message::Text(
-                json!({
-                    "type": "error",
-                    "status": 200,
-                    "error": {
-                        "code": "invalid_request",
-                        "message": "No tool output found for function call call_missing"
-                    }
-                })
-                .to_string()
-                .into(),
-            ))
-            .await
-            .unwrap();
-        websocket.close(None).await.unwrap();
-    });
-    let request = codex_request("gpt-5.5", "be brief", Vec::new());
-    let prepared = CodexWebSocketConnection::responses_create_request(
-        &format!("http://{addr}"),
-        "dGhlIHNhbXBsZSBub25jZQ==",
-        vec![(
-            "authorization".to_string(),
-            "Bearer access-token".to_string(),
-        )],
-        &request,
-    )
-    .expect("payload should serialize");
-
-    let response = execute_response_create_request(&prepared)
-        .await
-        .expect("error frame should remain a terminal SSE fact");
-    server.await.unwrap();
-
-    assert!(response.body.contains("event: error"));
-    assert!(response.body.contains("invalid_request"));
-    assert!(response.body.contains("No tool output found"));
+async fn websocket_forwards_incomplete_responses_and_partial_completions() {
+    for frame in [
+        json!({"type": "response.incomplete", "response": {
+            "id": "resp_incomplete",
+            "incomplete_details": {"reason": "max_output_tokens"}
+        }}),
+        json!({"type": "response.completed", "response": {
+            "id": "resp_invalid_completed",
+            "object": "response",
+            "usage": {"input_tokens": "bad", "output_tokens": 1, "total_tokens": 1}
+        }}),
+    ] {
+        assert_forwarded_terminal_frame(frame).await;
+    }
+    let response = assert_forwarded_terminal_frame(json!({"type": "response.completed"})).await;
+    assert!(response.usage.is_none());
 }
 
 #[tokio::test]

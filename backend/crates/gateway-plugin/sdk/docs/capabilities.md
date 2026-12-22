@@ -7,8 +7,8 @@
 | 开发任务 | 入口 |
 | --- | --- |
 | 组合处理器 | [作者入口](#类型化作者入口) · [请求上下文](#请求上下文) · [能力与方法](#能力与方法) |
-| 使用宿主资源 | [基础事实](#基础事实) · [额度刷新](#额度观测刷新) · [账号](#账号与凭据) · [自有资源](#自有资源与维护) · [Key 预算](#client-key-预算) · [模型](#key模型与模型调用) · [网络](#网络) |
-| 扩展请求链 | [中间件](#洋葱中间件) · [上游适配器](upstream-adapters.md) · [模型目录](#模型目录) · [重试](#重试决策) · [路由、调度与观察](#路由调度与观察) · [入口认证](#数据面入口认证) |
+| 使用宿主资源 | [基础事实](#基础事实) · [额度刷新](#额度观测刷新) · [账号](#账号与凭据) · [自有资源](#自有资源与维护) · [Key 预算](#client-key-预算) · [用量与计价](usage-data.md) · [模型](#key模型与模型调用) · [网络](#网络) |
+| 扩展请求链 | [中间件](#洋葱中间件) · [上游适配器](upstream-adapters.md) · [组合边界](#扩展的组合边界) · [模型目录](#模型目录) · [重试](#重试决策) · [路由、调度与观察](#路由调度与观察) · [入口认证](#数据面入口认证) |
 | 管理与交互 | [状态、日志与迁移](#状态日志与迁移) · [管理页面](#管理页面公开入口与-cli) · [页面宿主桥](#页面宿主桥-v2) · [命令行](#命令行) |
 
 ## 类型化作者入口
@@ -290,6 +290,7 @@ HTTP 和 request 中间件使用有效请求设置。attempt、outbound、路由
 `collect` 只返回正文，需要尾部头时使用 `read`；底层非流式回复携带 `trailers`，流式回复在 `stream_read` 中交付尾部头
 
 `host.http.do/do_stream` 和流读取／关闭方法提供受管 HTTP。正文使用独立二进制载荷，Host 统一执行代理、超时和背压，不按插件身份限制目标地址段。DNS 由宿主解析，连接保留目标 Host 与 TLS 域名校验；重定向不会自动跟随。
+受管 HTTP 等待响应头、上游 WebSocket 握手及单次收发各自最多 120 秒，调用剩余时间更短时取更短的期限。
 受管 HTTP（包括 `host.http.account`、`host.http.proxy` 和 `host.upstream.http.do[_stream]`）的请求正文按有效设置
 `responses_max_decompressed_body_bytes` 检查。HTTP/request 中间件使用有效请求设置；
 attempt、outbound、路由、调度、重试和上游适配器使用执行冻结预算，其余调用读取当前发布配置。
@@ -311,12 +312,12 @@ attempt、outbound、路由、调度、重试和上游适配器使用执行冻�
 
 | 挂载 | SDK 视图 | 默认终端 |
 | --- | --- | --- |
-| `http` | `HttpCall` | 路由匹配、认证、正文解析与既有 HTTP handler |
-| `websocket` | `WebSocketCall` | 入站业务消息分派／出站连接写入 |
-| `service` | `ServiceCall` / `TypedServiceCall<O>` | 已登记的公开业务服务 |
-| `request` | `RequestCall` | 一次逻辑模型请求 |
-| `attempt` | `RequestCall` | 本次已选 Provider 和账号的执行 |
-| `outbound` | `OutboundCall` | 原样返回准备结果，不发送网络 |
+| [`http`](#http-入口) | `HttpCall` | 路由匹配、认证、正文解析与既有 HTTP handler |
+| [`websocket`](#下游-websocket-消息) | `WebSocketCall` | 入站业务消息分派／出站连接写入 |
+| [`service`](#公开服务) | `ServiceCall` / `TypedServiceCall<O>` | 已登记的公开业务服务 |
+| [`request`](#模型请求与-attempt) | `RequestCall` | 一次逻辑模型请求 |
+| [`attempt`](#模型请求与-attempt) | `RequestCall` | 本次已选 Provider 和账号的执行 |
+| [`outbound`](#上游出站准备) | `OutboundCall` | 原样返回准备结果，不发送网络 |
 
 `PluginBuilder::middleware` 与 `MiddlewarePlugin::new` 共用 `MiddlewareInput` / `MiddlewareOutput`。
 `next.run(input)` 消费自身，最多执行一次；结果按相反顺序经过外层。重试或独立子请求通过宿主执行服务发起
@@ -325,8 +326,8 @@ attempt、outbound、路由、调度、重试和上游适配器使用执行冻�
 父处理任务挂起时释放执行名额，取得恢复授权后继续同一次调用。仅等待 `next` 时暂停处理预算，并行等待普通回调时继续计时。排队、容量与过载规则见[并发与期限](../README.md#并发与期限)。
 请求总期限、下游操作超时和取消信号独立生效，客户端取消或插件退出会结束等待并回收资源
 
-HTTP 总入口统一包裹原生路由，`dispatch_http` 复用同一路由与组合能力；无需为每个 HTTP 接口登记新的挂载点。
-`service` 用于不经过 HTTP 的类型化主动调用，具体公开范围见下节
+[HTTP 入口](#http-入口)统一包裹原生路由，`dispatch_http` 复用同一路由与组合能力；无需为每个 HTTP 接口登记新的挂载点。
+`service` 用于不经过 HTTP 的类型化主动调用，具体公开范围见[公开服务](#公开服务)
 
 #### 公开服务
 
@@ -346,7 +347,7 @@ HTTP 总入口统一包裹原生路由，`dispatch_http` 复用同一路由与�
 
 写入时，用 `ReplaceRuntimeSettings::from(settings)` 从读取结果构造完整命令，再调用 `Replace`，参数为 `(MutationContext, ReplaceRuntimeSettings)`。构造器将 `config_revision` 带入 `expected_revision`，写入时版本过期返回 `conflict`。`provider_settings` 只替换提交的 Provider 对象，由所属 Provider 校验。画像更新在 `request_profile_updates` 中按 Provider 指定，省略保留，显式 `null` 删除已保存值。
 
-命令中的必填设置须完整保留，包括 `openai_request_settings`、`openai_websocket_pool`、`reset_credit_on_low_weekly_quota` 和 `prompt_rewrite_rules`。要清空提示词改写规则，提交空数组。`Replace` 提交设置及审计后发布配置。中间件改写服务返回值只影响调用方看到的结果，不会持久化该改写或回滚已提交的事务。规则范围与顺序见[提示词改写](../../../../../docs/api.md#提示词改写)。
+命令中的必填设置须完整保留，包括[过载等待超限处理](../../../../../docs/api.md#容量拒绝与重试) `overload_wait_action`（`return_error`、`switch_account` 或 `retry_same_account`）、`overload_retry_delays_seconds`、`openai_request_settings`、`openai_websocket_pool`、`reset_credit_on_low_weekly_quota` 和 `prompt_rewrite_rules`。要清空提示词改写规则，提交空数组。`Replace` 提交设置及审计后发布配置。中间件改写服务返回值只影响调用方看到的结果，不会持久化该改写或回滚已提交的事务。规则范围与顺序见[提示词改写](../../../../../docs/api.md#提示词改写)。
 
 `accounts::GetResetCreditAutomation` 接收账号 ID，返回 `ResetCreditAutomationStatus`：开关、全局提前分钟数、
 生效的周额度触发值（临期模式为 `None`）、下次发现与使用时间、最近结果；时间为 RFC 3339 字符串，无计划时为 `None`。
@@ -366,6 +367,17 @@ let status = host.service::<SetResetCreditAutomation>((account_id, true)).await?
 原生业务方法保留类型化调用，不为服务组合增加 JSON 编解码
 
 #### HTTP 入口
+
+省略 [`contributes.middleware.httpPaths`](manifest.md#扩展项简写) 时，HTTP 挂载接收所有请求。声明后，宿主只调用命中任一规则的插件。宿主用 [wildmatch](https://docs.rs/wildmatch/2.7.0/wildmatch/) 匹配整个原始路径，区分大小写，不解码百分号转义，也不比较查询参数。规则中的 `*` 匹配任意数量的字符，包括 `/` 和空串，`?` 匹配一个字符。其他字符按字面匹配
+
+| 规则 | 命中示例 | 跳过示例 |
+| --- | --- | --- |
+| `/v1/compress` | `/v1/compress?debug=1` | `/v1/compress/`、`/v1/compression` |
+| `/v1/compress/*` | `/v1/compress/`、`/v1/compress/chat/completions` | `/v1/compress`、`/v1/models` |
+| `/aaa/*/bbb` | `/aaa/x/y/bbb`、`/aaa//bbb` | `/aaa/x/bbb/extra` |
+| `/v?/models` | `/v1/models` | `/v10/models` |
+
+宿主在每次进入 HTTP 链时选定插件。未命中的请求跳过该插件的 RPC 和故障策略。插件可改写路径、正文后调用 `next`，继续执行已选中的后续中间件和宿主路由，目标接口照常鉴权。链内改写不会重新选择插件，`dispatch_http` 发起的子请求按自己的路径选择。该字段只限定 `http` 挂载，其他阶段各自匹配
 
 `HttpCall.request` 提供 method、URI（含 query）、HTTP version、完整多值 headers、`settings`、`timeout_ms` 和 `HttpBody`。
 调用发生在路由匹配之前，管理接口、模型接口和未知路径都可参与。`settings` 是同一请求快照中的宿主运行设置，
@@ -602,6 +614,7 @@ let plugin = PluginBuilder::from_json(include_bytes!("../plugin.json"))?
 
 有效目录、路由和目标能力随同一个不可变快照发布，`/v1/models`、详情、原生目录和 `host.models.list` 共用该事实及现有 Key／账号模型范围。
 目标存在时，别名复用目标的可公开对象；禁用后新请求不再使用该别名，在途请求持有旧代次。
+已启用的目录实例恢复失败时，宿主暂时隐藏并拒绝本进程上次发布时归属该实例的模型名和别名，直到实例恢复或停用。
 别名仅表达直接映射，动态选择可组合 `model_router`；实际路由仍须通过宿主的权限和能力校验，不提供多目标虚拟模型注册合同
 
 `models` 的每条 `AdaptedModel { id, adapter_id, features, max_output_tokens, presentation }`
@@ -745,6 +758,8 @@ keep、replace 或 delete；全部完成后宿主才原子提交新配置与状�
 Promise 成功只表示宿主已接受确认请求，不代表链接已打开；无用户操作、地址无效或已有链接待确认时，请求会被拒绝。
 切换页面会关闭确认框。插件需要适配缺少此方法的宿主时，先检查 `typeof window.codexProxyPlugin.openExternal === 'function'`
 
+沙箱禁止原生表单提交。点击提交按钮后，宿主在表单校验通过时派发页内 `submit` 事件。插件在点击处理器中调用 `preventDefault()` 可取消这次提交。
+
 普通模型请求使用标准 `Response` 接口：
 
 ```ts
@@ -786,7 +801,8 @@ for await (const chunk of response.body!) {
 observer 也按常规计划执行；它不是插件执行期间的嵌套 `host.model` 回调。正文最多 8 MiB，每页最多 4 个并发模型
 请求，总时限 10 分钟；响应以不超过 64 KiB 的单块 pull/ack 传输。页面 30 秒不继续消费响应、调用
 `AbortController.abort()` / `ReadableStream.cancel()`，或页面被切换、停用、换版时，宿主都会取消请求。桥不接受
-任意 URL、header 或 Key 原文；转交响应状态、浏览器 `Headers` 可读取的完整响应头以及原生 JSON / SSE 正文。
+任意 URL、header 或 Key 原文。模型响应按原状态、浏览器 `Headers` 可读取的响应头和正文字节交付，不限制内容类型。
+插件按 `response.ok` 判断成功与否，包括自行处理模型返回的 409。宿主发现页面版本过期时会关闭旧会话，请求不会自动重放。
 这些页面辅助方法不限制插件进程在统一 HTTP 中间件中读取、改写请求，或通过 `dispatch_http` 调用其他宿主接口
 
 ### 命令行
