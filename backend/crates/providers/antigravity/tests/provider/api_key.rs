@@ -237,10 +237,10 @@ async fn model_pages_preserve_native_metadata_and_filter_operation_support() {
         vec![],
     )
     .unwrap();
-    // API Key 的目录只声明生成，另一个 OAuth 账号的计数能力应限于获授权的范围
+    // API Key 的目录只声明生成，AICode OAuth 也不提供计数能力
     for (scope, can_count) in [
         (generate.candidate().account_scope().clone(), false),
-        (fixture.store.account_scope(), true),
+        (fixture.store.account_scope(), false),
     ] {
         assert!(
             snapshot

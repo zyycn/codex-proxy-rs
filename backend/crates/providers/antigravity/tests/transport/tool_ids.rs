@@ -2,29 +2,26 @@
 
 use crate::{
     profile,
-    transport::{CloudCodeClient, GenerateMode},
+    transport::{AiCodeClient, GenerateMode},
 };
 use serde_json::{Value, json, value::RawValue};
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
-async fn client() -> (MockServer, CloudCodeClient) {
+async fn client() -> (MockServer, AiCodeClient) {
     let server = MockServer::start().await;
-    Mock::given(path("/v1internal:generateContent"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"response":{}})))
+    Mock::given(path("/v1alpha:generateContent"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
         .mount(&server)
         .await;
-    Mock::given(path("/v1internal:streamGenerateContent"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_raw("data: {\"response\":{}}\n\n", "text/event-stream"),
-        )
+    Mock::given(path("/v1alpha:streamGenerateContent"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw("data: {}\n\n", "text/event-stream"))
         .mount(&server)
         .await;
-    Mock::given(path("/v1internal:countTokens"))
+    Mock::given(path("/v1alpha:countTokens"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"totalTokens":42})))
         .mount(&server)
         .await;
-    let client = CloudCodeClient::new(
+    let client = AiCodeClient::new(
         &server.uri().parse().unwrap(),
         None,
         &profile::Selection::default().resolve("2.34.0", None),
@@ -35,7 +32,7 @@ async fn client() -> (MockServer, CloudCodeClient) {
 
 async fn generate(
     server: &MockServer,
-    client: &CloudCodeClient,
+    client: &AiCodeClient,
     body: &str,
     model: &str,
     mode: GenerateMode,
@@ -45,9 +42,8 @@ async fn generate(
         .await
         .unwrap();
     let requests = server.received_requests().await.unwrap();
-    let envelope: std::collections::BTreeMap<String, Box<RawValue>> =
-        serde_json::from_slice(&requests.last().unwrap().body).unwrap();
-    envelope["request"].clone()
+    let envelope: Box<RawValue> = serde_json::from_slice(&requests.last().unwrap().body).unwrap();
+    envelope
 }
 
 fn call(name: &str, id: Option<&str>) -> Value {
@@ -312,11 +308,14 @@ async fn compatibility_is_limited_to_native_claude_generation() {
         let outgoing: Value = serde_json::from_str(outgoing.get()).unwrap();
         assert_eq!(outgoing["contents"], body["contents"]);
     }
-    client
+    let before = server.received_requests().await.unwrap().len();
+    let error = client
         .count_tokens("token", body.to_string().as_bytes(), &[])
         .await
-        .unwrap();
-    let requests = server.received_requests().await.unwrap();
-    let envelope: Value = serde_json::from_slice(&requests.last().unwrap().body).unwrap();
-    assert_eq!(envelope["request"]["contents"], body["contents"]);
+        .unwrap_err();
+    assert_eq!(
+        error.kind(),
+        gateway_core::error::ProviderErrorKind::Unsupported
+    );
+    assert_eq!(server.received_requests().await.unwrap().len(), before);
 }

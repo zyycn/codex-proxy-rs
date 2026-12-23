@@ -107,6 +107,7 @@ impl MemoryPorts {
         let mut catalog = entry.catalog.lock().unwrap();
         let (observation, body) = catalog.as_mut().unwrap();
         observation.etag = Some("genai_api_key_v1".into());
+        observation.plan = None;
         *body = serde_json::to_vec(&json!({"models":{"fixture-model":{"name":"models/fixture-model","displayName":"Fixture Model","supportedGenerationMethods":["generateContent","countTokens"]}}})).unwrap().into();
     }
 
@@ -202,10 +203,11 @@ impl Fixture {
                     None,
                     None,
                 );
+                let account = account.with_profile(None, None, Some(format!("{name}-tier")));
                 let observation = AccountCatalogObservation {
                     account_id: id.clone(),
                     revision: account.revision(),
-                    plan: None,
+                    plan: Some(format!("{name}-tier")),
                     etag: Some(oauth.registration()),
                     observed_at: SystemTime::now(),
                 };
@@ -217,8 +219,8 @@ impl Fixture {
                     "scopes": ["fixture-resource"]
                 });
                 let catalog = json!({
-                    "project": format!("{name}-project"),
-                    "models": {"fixture-model": {"displayName": "Fixture Model"}}
+
+                    "models": {"fixture-model": {"displayName": "Fixture Model","supportedGenerationMethods":["generateContent"]}}
                 });
                 (
                     id,
@@ -440,4 +442,47 @@ pub(crate) fn account_record() -> gateway_admin::model::accounts::AccountRecord 
         created_at: chrono::Utc::now(),
         updated_at: chrono::Utc::now(),
     }
+}
+
+/// Build the native AICode experience array from concise fixture model entries.
+pub(crate) fn aicode_config(catalog: impl serde::Serialize) -> serde_json::Value {
+    let mut catalog = serde_json::to_value(catalog).unwrap();
+    let models = catalog["models"].as_object_mut().unwrap();
+    let experiences: Vec<_> = models
+        .iter_mut()
+        .map(|(id, model)| {
+            model.as_object_mut().unwrap().remove("quotaInfo");
+            if model.get("modelId").is_none() {
+                model["modelId"] = serde_json::Value::String(id.clone());
+            }
+            serde_json::json!({"name":id, "model":model})
+        })
+        .collect();
+    let mut surface = serde_json::Map::new();
+    if let Some(sorts) = catalog
+        .get("agentModelSorts")
+        .and_then(serde_json::Value::as_array)
+    {
+        let ids: Vec<_> = sorts
+            .iter()
+            .filter_map(|sort| sort.get("groups")?.as_array())
+            .flatten()
+            .filter_map(|group| group.get("modelIds")?.as_array())
+            .flatten()
+            .cloned()
+            .collect();
+        surface.insert(
+            "agentExperiences".into(),
+            serde_json::json!({"experienceNames":ids}),
+        );
+    }
+    for (from, to) in [
+        ("imageGenerationModelIds", "imageGenerationExperiences"),
+        ("webSearchModelIds", "webSearchExperiences"),
+    ] {
+        if let Some(ids) = catalog.get(from) {
+            surface.insert(to.into(), serde_json::json!({"experienceNames":ids}));
+        }
+    }
+    serde_json::json!({"availableExperiences":experiences, "agySurfaceConfig":surface})
 }

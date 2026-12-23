@@ -10,7 +10,7 @@ async fn missing_catalog_is_retried_and_published_after_transient_failure() {
     let upstream = MockServer::start().await;
     let fixture = Fixture::new(&upstream.uri());
     *fixture.store.primary().catalog.lock().unwrap() = None;
-    let failed = Mock::given(path("/v1internal:loadCodeAssist"))
+    let failed = Mock::given(path("/v1alpha:fetchConfig"))
         .respond_with(ResponseTemplate::new(500))
         .expect(1)
         .mount_as_scoped(&upstream)
@@ -31,18 +31,12 @@ async fn missing_catalog_is_retried_and_published_after_transient_failure() {
             .is_empty()
     );
     drop(failed);
-    Mock::given(path("/v1internal:loadCodeAssist"))
+
+    Mock::given(path("/v1alpha:fetchConfig"))
         .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"cloudaicompanionProject":"fixture-project"})),
-        )
-        .expect(1)
-        .mount(&upstream)
-        .await;
-    Mock::given(path("/v1internal:fetchAvailableModels"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"models":{"fixture-model":{"displayName":"Fixture Model"}}})),
+            ResponseTemplate::new(200).set_body_json(crate::support::aicode_config(
+                json!({"models":{"fixture-model":{"displayName":"Fixture Model"}}}),
+            )),
         )
         .expect(1)
         .mount(&upstream)
@@ -119,18 +113,12 @@ async fn credential_revision_change_replaces_the_cached_catalog() {
             None,
         );
     }
-    Mock::given(path("/v1internal:loadCodeAssist"))
+
+    Mock::given(path("/v1alpha:fetchConfig"))
         .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"cloudaicompanionProject":"rotated-project"})),
-        )
-        .expect(1)
-        .mount(&upstream)
-        .await;
-    Mock::given(path("/v1internal:fetchAvailableModels"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"models":{"rotated-model":{"displayName":"Rotated Model"}}})),
+            ResponseTemplate::new(200).set_body_json(crate::support::aicode_config(
+                json!({"models":{"rotated-model":{"displayName":"Rotated Model"}}}),
+            )),
         )
         .expect(1)
         .mount(&upstream)
@@ -146,7 +134,7 @@ async fn credential_revision_change_replaces_the_cached_catalog() {
         let (observation, catalog) = stored.as_ref().unwrap();
         assert_eq!(observation.revision, CredentialRevision::new(2).unwrap());
         let catalog: serde_json::Value = serde_json::from_slice(catalog).unwrap();
-        assert_eq!(catalog["project"], "rotated-project");
+        assert!(catalog.get("project").is_none());
         assert!(catalog["models"].get("rotated-model").is_some());
         assert!(catalog["models"].get("fixture-model").is_none());
     }
@@ -175,16 +163,11 @@ async fn native_catalog_preserves_upstream_objects_without_chat_menu_filtering()
         "webSearchModelIds":["gemini-3.5-flash-lite"],
         "futureCatalogField":{"values":[1,2,3]}
     });
-    Mock::given(path("/v1internal:loadCodeAssist"))
+
+    Mock::given(path("/v1alpha:fetchConfig"))
         .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"cloudaicompanionProject":"fixture-project"})),
+            ResponseTemplate::new(200).set_body_json(crate::support::aicode_config(&document)),
         )
-        .expect(1)
-        .mount(&upstream)
-        .await;
-    Mock::given(path("/v1internal:fetchAvailableModels"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(&document))
         .expect(1)
         .mount(&upstream)
         .await;
@@ -193,19 +176,19 @@ async fn native_catalog_preserves_upstream_objects_without_chat_menu_filtering()
         .reconcile(&CancellationToken::new())
         .await
         .unwrap();
-    let mut expected = document;
-    expected["models"]["chat-model"]
-        .as_object_mut()
-        .unwrap()
-        .remove("quotaInfo");
+    let native = crate::support::aicode_config(&document);
+    let mut expected =
+        json!({"models":{}, "agySurfaceConfig":native["agySurfaceConfig"],"availableModels":[]});
+    for experience in native["availableExperiences"].as_array().unwrap() {
+        let id = experience["name"].as_str().unwrap();
+        let mut model = experience["model"].clone();
+        model["supportedGenerationMethods"] = json!(["generateContent"]);
+        expected["models"][id] = model;
+    }
     {
         let stored = fixture.store.primary().catalog.lock().unwrap();
-        let mut actual: serde_json::Value =
+        let actual: serde_json::Value =
             serde_json::from_slice(&stored.as_ref().unwrap().1).unwrap();
-        assert_eq!(
-            actual.as_object_mut().unwrap().remove("project"),
-            Some(json!("fixture-project"))
-        );
         assert_eq!(actual, expected);
     }
     let entries = fixture

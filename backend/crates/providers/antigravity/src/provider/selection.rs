@@ -1,9 +1,6 @@
 //! 协调 Antigravity 账号选择、并发排队和租约，取得租约后复核凭据
 
-use super::{
-    AntigravityProvider,
-    candidates::{CandidatePool, Project},
-};
+use super::{AntigravityProvider, candidates::CandidatePool};
 use crate::{credential::Authentication, transport::unsent};
 use gateway_admin::model::provider_credentials::resolve_observed_plan;
 use gateway_core::{
@@ -31,7 +28,6 @@ pub(super) struct SelectedAccount {
     pub(super) capacity: Option<AccountCapacitySnapshot>,
     pub(super) material: Authentication,
     pub(super) snapshot: AccountHistorySnapshot,
-    pub(super) project: Project,
     pub(super) lease: Box<dyn ProviderLeaseGuard>,
     pub(super) account_switch: bool,
 }
@@ -117,7 +113,6 @@ impl AntigravityProvider {
             };
             let CandidatePool {
                 accounts,
-                mut projects,
                 mut quotas,
                 mut selection,
             } = self
@@ -236,9 +231,6 @@ impl AntigravityProvider {
                     .map_err(super::unavailable)?
                 {
                     ProviderLeaseAcquisition::Acquired(lease) => {
-                        let (_, project) = projects
-                            .remove(account.id())
-                            .ok_or_else(|| unsent(Kind::NoEligibleAccount))?;
                         let capacity = AccountSelector
                             .capacity_snapshot(&accounts, &selection)
                             .map(AccountCapacitySnapshot::with_acquired_request);
@@ -298,7 +290,6 @@ impl AntigravityProvider {
                             snapshot,
                             capacity,
                             material,
-                            project,
                             lease,
                             account_switch,
                         });

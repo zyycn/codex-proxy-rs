@@ -143,17 +143,11 @@ async fn missing_catalog_after_token_renewal_is_repaired_only_by_the_scheduled_c
     catalog.reconcile(&cancellation).await.unwrap();
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
     store.background_refresh.store(true, Ordering::SeqCst);
-    Mock::given(path("/v1internal:loadCodeAssist"))
+    Mock::given(path("/v1alpha:fetchConfig"))
         .respond_with(
-            ResponseTemplate::new(200).set_body_json(json!({"cloudaicompanionProject":"project"})),
-        )
-        .expect(1)
-        .mount(&server)
-        .await;
-    Mock::given(path("/v1internal:fetchAvailableModels"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"models":{"model":{"displayName":"Model"}}})),
+            ResponseTemplate::new(200).set_body_json(crate::support::aicode_config(
+                json!({"models":{"model":{"displayName":"Model"}}}),
+            )),
         )
         .expect(1)
         .mount(&server)

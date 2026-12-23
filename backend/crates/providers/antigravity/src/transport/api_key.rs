@@ -1,4 +1,4 @@
-//! GenAI API Key 上游仅使用公开模型路径，不携带 Cloud Code 身份和封套
+//! GenAI API Key 上游仅使用公开模型路径，不携带 OAuth 资源身份
 
 use super::{
     Catalog, Model,
@@ -112,7 +112,6 @@ impl GenAiClient {
             next = page.next_page_token.filter(|token| !token.is_empty());
             let Some(token) = &next else {
                 return Ok(Catalog {
-                    project: None,
                     models,
                     metadata: Default::default(),
                 });

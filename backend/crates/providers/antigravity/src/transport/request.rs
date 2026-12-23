@@ -19,12 +19,11 @@ pub(crate) fn upstream_session_id(session: &str) -> String {
 }
 
 pub(super) struct PreparedRequest {
-    pub(super) request_id: Option<String>,
     pub(super) body: Box<RawValue>,
 }
 
 // agy 1.6.1 Gateway 保留了轨迹标签，个人 OAuth 还用它们关联同一轮的请求和会话
-fn cli_agent_ids(fields: &Fields<'_>) -> Option<(String, String)> {
+fn cli_session_id(fields: &Fields<'_>) -> Option<String> {
     #[derive(Deserialize)]
     struct Labels<'a> {
         trajectory_source: &'a str,
@@ -47,28 +46,23 @@ fn cli_agent_ids(fields: &Fields<'_>) -> Option<(String, String)> {
     {
         return None;
     }
-    let step = labels.last_step_index.parse::<u32>().ok()?.checked_add(1)?;
-    let timestamp = chrono::Utc::now().timestamp_millis();
-    Some((
-        format!("agent/{cascade}/{timestamp}/{trajectory}/{step}"),
-        upstream_session_id(cascade),
-    ))
+    labels.last_step_index.parse::<u32>().ok()?;
+    Some(upstream_session_id(cascade))
 }
 
 pub(super) fn request_body(
     body: &[u8],
     instruction: Option<&RawValue>,
-    generation: Option<(GenerateMode, &str)>,
+    generation: (GenerateMode, &str),
 ) -> Result<PreparedRequest, ProviderError> {
     let rewrite = || -> Result<_, serde_json::Error> {
         let raw: &RawValue = serde_json::from_slice(body)?;
         let fields: Fields<'_> = serde_json::from_str(raw.get())?;
-        let (request_id, session) = match generation {
-            Some((GenerateMode::Json | GenerateMode::Stream, _)) => cli_agent_ids(&fields).unzip(),
-            _ => (None, None),
+        let session = match generation {
+            (GenerateMode::Json | GenerateMode::Stream, _) => cli_session_id(&fields),
+            _ => None,
         };
-        let count = generation.is_none();
-        let model = generation.map(|(_, model)| model);
+        let model = Some(generation.1);
         let session = session
             .filter(|_| {
                 !fields
@@ -93,20 +87,8 @@ pub(super) fn request_body(
                 if name == "contents" {
                     return super::signatures::prepare_contents(value, model);
                 }
-                if (instruction.is_some()
-                    && matches!(name, "systemInstruction" | "system_instruction"))
-                    || (count
-                        && matches!(
-                            name,
-                            "model"
-                                | "safetySettings"
-                                | "safety_settings"
-                                | "toolConfig"
-                                | "tool_config"
-                                | "labels"
-                                | "sessionId"
-                                | "session_id"
-                        ))
+                if instruction.is_some()
+                    && matches!(name, "systemInstruction" | "system_instruction")
                 {
                     return Ok(Edit::Remove);
                 }
@@ -121,6 +103,9 @@ pub(super) fn request_body(
                                     "client"
                                         | "goog-originating-logical-product-id"
                                         | "goog-originating-service-id"
+                                        | "inbound_edges"
+                                        | "fork_source_cascade_id"
+                                        | "fork_boundary_step_index"
                                 ) {
                                     Edit::Remove
                                 } else {
@@ -140,7 +125,7 @@ pub(super) fn request_body(
                 .into_iter()
                 .chain(session.as_deref().map(|value| ("sessionId", value))),
         )?;
-        Ok(PreparedRequest { request_id, body })
+        Ok(PreparedRequest { body })
     };
     rewrite().map_err(|error| unsent(ProviderErrorKind::InvalidRequest).with_source(error))
 }
@@ -181,4 +166,60 @@ fn prepend_system_prompt(
         },
         Some(("parts", &parts)),
     )
+}
+
+/// AICode 将业务请求直接作为正文，体验与额度开关由当前选型和账号设置决定。
+pub(super) fn aicode_body(
+    body: &RawValue,
+    experience: &str,
+    user_tier: &str,
+    credits: bool,
+) -> Result<Box<RawValue>, ProviderError> {
+    let rewrite = || -> Result<_, serde_json::Error> {
+        let fields: Fields<'_> = serde_json::from_str(body.get())?;
+        let empty: &RawValue = serde_json::from_str("{}")?;
+        let existing = fields
+            .0
+            .iter()
+            .rev()
+            .find(|(name, _)| name == "aicode")
+            .map(|(_, value)| *value)
+            .filter(|value| value.get() != "null")
+            .unwrap_or(empty);
+        let experience = serde_json::value::to_raw_value(experience)?;
+        let credits = credits
+            .then(|| serde_json::value::to_raw_value(&[super::account::GOOGLE_ONE_AI]))
+            .transpose()?;
+        let aicode = edit_fields(
+            existing,
+            serde_json::from_str(existing.get())?,
+            |name, _| {
+                Ok(if matches!(name, "experience" | "enabledCredits") {
+                    Edit::Remove
+                } else {
+                    Edit::Keep
+                })
+            },
+            std::iter::once(("experience", experience.as_ref()))
+                .chain(credits.as_deref().map(|value| ("enabledCredits", value))),
+        )?;
+        let entitlement =
+            serde_json::value::to_raw_value(&serde_json::json!({"userTier": user_tier}))?;
+        edit_fields(
+            body,
+            fields,
+            |name, _| {
+                Ok(if matches!(name, "model" | "aicode" | "entitlement") {
+                    Edit::Remove
+                } else {
+                    Edit::Keep
+                })
+            },
+            [
+                ("aicode", aicode.as_ref()),
+                ("entitlement", entitlement.as_ref()),
+            ],
+        )
+    };
+    rewrite().map_err(|error| unsent(ProviderErrorKind::InvalidRequest).with_source(error))
 }

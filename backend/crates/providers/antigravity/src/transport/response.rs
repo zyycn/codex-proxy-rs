@@ -1,6 +1,6 @@
-//! 去除资源服务响应外层，协议正文与候选完成、用量观测独立处理
+//! AICode 与 GenAI 原生响应、候选完成与用量观测
 
-use crate::transport::{sent, unwrap_frame};
+use crate::transport::sent;
 use bytes::Bytes;
 use futures::{Stream, TryStreamExt};
 use gateway_core::{
@@ -55,13 +55,6 @@ pub(crate) struct ResponseContext {
     pub(crate) token: String,
     pub(crate) pricing: Option<ModelPriceOverride>,
     pub(crate) started_at: Instant,
-}
-
-pub(crate) fn events(
-    response: Response,
-    context: ResponseContext,
-) -> impl Stream<Item = Result<ProviderEvent, ProviderError>> + Send + 'static {
-    response_events(response, context, unwrap_frame)
 }
 
 pub(crate) fn genai_events(

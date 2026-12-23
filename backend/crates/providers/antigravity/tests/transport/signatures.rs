@@ -2,7 +2,7 @@
 
 use crate::{
     profile,
-    transport::{self, CloudCodeClient},
+    transport::{self, AiCodeClient},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures::TryStreamExt;
@@ -51,27 +51,24 @@ fn gemini_signature() -> String {
     STANDARD.encode(gemini_envelope())
 }
 
-async fn fixture(reply: &str) -> (MockServer, CloudCodeClient) {
+async fn fixture(reply: &str) -> (MockServer, AiCodeClient) {
     let server = MockServer::start().await;
-    Mock::given(path("/v1internal:generateContent"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_raw(format!(r#"{{"response":{reply}}}"#), "application/json"),
-        )
+    Mock::given(path("/v1alpha:generateContent"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(reply.to_owned(), "application/json"))
         .mount(&server)
         .await;
-    Mock::given(path("/v1internal:streamGenerateContent"))
+    Mock::given(path("/v1alpha:streamGenerateContent"))
         .respond_with(ResponseTemplate::new(200).set_body_raw(
-            format!("id: signature-frame\ndata: {{\"response\":{reply}}}\n\n"),
+            format!("id: signature-frame\ndata: {reply}\n\n"),
             "text/event-stream",
         ))
         .mount(&server)
         .await;
-    Mock::given(path("/v1internal:countTokens"))
+    Mock::given(path("/v1alpha:countTokens"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"totalTokens":42})))
         .mount(&server)
         .await;
-    let client = CloudCodeClient::new(
+    let client = AiCodeClient::new(
         &server.uri().parse().unwrap(),
         None,
         &profile::Selection::default().resolve("2.34.0", None),
@@ -80,7 +77,7 @@ async fn fixture(reply: &str) -> (MockServer, CloudCodeClient) {
     (server, client)
 }
 
-async fn response(client: &CloudCodeClient, model: &str, stream: bool) -> (String, Value) {
+async fn response(client: &AiCodeClient, model: &str, stream: bool) -> (String, Value) {
     let response = client
         .generate(
             "project",
@@ -92,7 +89,7 @@ async fn response(client: &CloudCodeClient, model: &str, stream: bool) -> (Strin
         )
         .await
         .unwrap();
-    let events = transport::events(
+    let events = transport::genai_events(
         response,
         transport::ResponseContext {
             stream,
@@ -126,7 +123,7 @@ async fn response(client: &CloudCodeClient, model: &str, stream: bool) -> (Strin
 
 async fn sent(server: &MockServer) -> Value {
     let requests = server.received_requests().await.unwrap();
-    serde_json::from_slice::<Value>(&requests.last().unwrap().body).unwrap()["request"].clone()
+    serde_json::from_slice::<Value>(&requests.last().unwrap().body).unwrap()
 }
 
 #[tokio::test]
@@ -209,20 +206,6 @@ async fn native_signature_round_trip_preserves_own_thoughts_and_removes_foreign_
                     assert_eq!(parts, &json!([{"text":"answer"}]));
                 }
             }
-            client
-                .count_tokens("token", body.as_bytes(), &[])
-                .await
-                .unwrap();
-            let request = sent(&server).await;
-            assert!(request.get("labels").is_none());
-            assert_eq!(
-                request["contents"][1]["parts"][0],
-                history["contents"][1]["parts"][0]
-            );
-            assert_eq!(
-                request["contents"][1]["parts"][1]["thoughtSignature"],
-                original
-            );
         }
         assert_eq!(response(&client, "other-model", true).await.0, reply);
     }
@@ -297,8 +280,7 @@ async fn unknown_or_malformed_history_is_not_reinterpreted() {
         let requests = server.received_requests().await.unwrap();
         let envelope: std::collections::BTreeMap<String, &RawValue> =
             serde_json::from_slice(&requests.last().unwrap().body).unwrap();
-        let request: std::collections::BTreeMap<String, &RawValue> =
-            serde_json::from_str(envelope["request"].get()).unwrap();
+        let request = envelope;
         let original: std::collections::BTreeMap<String, &RawValue> =
             serde_json::from_str(body).unwrap();
         assert_eq!(request["contents"].get(), original["contents"].get());

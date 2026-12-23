@@ -1,6 +1,6 @@
 //! 冻结账号事实后返回惰性出站流，等待 Core 完成范围检查再发送
 
-use super::{AntigravityProvider, candidates::Project};
+use super::AntigravityProvider;
 use crate::transport::unsent;
 use futures::StreamExt;
 use gateway_core::{
@@ -19,7 +19,7 @@ use gateway_protocol::{chat_completions::CHAT_PROTOCOL, genai::GENAI_PROTOCOL};
 use std::{sync::Arc, time::Instant};
 
 enum Resource {
-    CloudCode(crate::transport::CloudCodeClient),
+    AiCode(crate::transport::AiCodeClient),
     GenAi(crate::transport::GenAiClient),
 }
 
@@ -110,12 +110,8 @@ impl AntigravityProvider {
                     (operation, None, translator)
                 } else {
                     let session = affinity.as_ref().filter(|_| !native_api);
-                    let replay = match (&selected.project, session) {
-                        (Project::Catalog(project), Some(session)) if operation.protocol() == CHAT_PROTOCOL && model.as_str().starts_with("gemini-") && !search => {
-                            Some(super::chat_replay::Replay::new(feedback.replay.clone(), session, &selected.account, project))
-                        }
-                        _ => None,
-                    };
+                    let replay = session.filter(|_| operation.protocol() == CHAT_PROTOCOL && model.as_str().starts_with("gemini-") && !search)
+                        .map(|session| super::chat_replay::Replay::new(feedback.replay.clone(), session, &selected.account, feedback.origin.as_str()));
                     let (operation, translator) = super::chat::prepare(operation, &terminal_context, session, replay)?;
                     (operation, translator, None)
                 };
@@ -124,7 +120,7 @@ impl AntigravityProvider {
                 );
                 let resource = match &selected.material {
                     crate::credential::Authentication::OAuth(_) => {
-                        Resource::CloudCode(feedback.clients.client(&feedback.origin, &selected.account, &profile, &headers)?)
+                        Resource::AiCode(feedback.clients.client(&feedback.origin, &selected.account, &profile, &headers)?)
                     }
                     crate::credential::Authentication::ApiKey(material) => Resource::GenAi(
                         feedback.clients.genai(material.base_url.clone(), &selected.account, &headers)?,
@@ -153,6 +149,7 @@ impl AntigravityProvider {
                         Err(unsent(Kind::Timeout))?;
                     }
                     let error_token = selected.material.token().to_owned();
+                    let quota_started_at = std::time::SystemTime::now();
                     let record_failure = async |error| {
                         let error = match terminal_context.account_eligibility() {
                             AccountEligibilityPolicy::BypassForDiagnostic => crate::transport::connection_test_error(error, &error_token),
@@ -172,16 +169,18 @@ impl AntigravityProvider {
                                     let action = if counted { "countTokens" } else if stream { "streamGenerateContent" } else { "generateContent" };
                                     return resource.execute(model.as_str(), token, &body, action, &headers).await;
                                 }
-                                Resource::CloudCode(resource) => resource,
+                                Resource::AiCode(resource) => resource,
                             };
                             if counted {
                                 return resource.count_tokens(token, &body, &headers).await;
                             }
-                            let project = match selected.project {
-                                Project::Catalog(project) => project,
-                                // 固定探测使用该账号实际授权的项目，包括尚无公开目录的停用账号
-                                Project::Discover => resource.account_info(token).await?.project,
-                                Project::GenAi => return Err(unsent(Kind::ProviderInfrastructureUnavailable)),
+                            let license;
+                            let user_tier = match selected.account.plan_type().filter(|tier| !tier.trim().is_empty()) {
+                                Some(tier) => tier,
+                                None => {
+                                    license = resource.license(token).await?;
+                                    &license.user_tier
+                                }
                             };
                             let mode = if search {
                                 crate::transport::GenerateMode::WebSearch
@@ -190,7 +189,7 @@ impl AntigravityProvider {
                             } else {
                                 crate::transport::GenerateMode::from(stream)
                             };
-                            resource.generate(&project, model.as_str(), token, &body, mode, &headers).await
+                            resource.generate(user_tier, model.as_str(), token, &body, mode, &headers).await
                         } => response,
                     };
                     let response = match response {
@@ -203,16 +202,23 @@ impl AntigravityProvider {
                         };
                     let mut events: gateway_core::engine::provider::EventStream = if counted {
                         Box::pin(crate::transport::count_events(response, context))
-                    } else if native_api {
-                        Box::pin(crate::transport::genai_events(response, context))
                     } else {
-                        Box::pin(crate::transport::events(response, context))
+                        Box::pin(crate::transport::genai_events(response, context))
                     };
                     while let Some(event) = events.next().await {
                         let event = match event {
                             Ok(event) => event,
                             Err(error) => Err(record_failure(error).await)?,
                         };
+                        if records_account_feedback && !native_api
+                            && let Some(credit) = crate::transport::account::remaining_credit(&event)
+                        {
+                            // 余额记录失败不改变已经成功的生成；请求开始时间隔离迟到响应
+                            let _ = tokio::time::timeout(
+                                std::time::Duration::from_millis(100),
+                                feedback.quota.record_credit(&selected.account, &credit, quota_started_at),
+                            ).await;
+                        }
                         yield event;
                     }
                 };

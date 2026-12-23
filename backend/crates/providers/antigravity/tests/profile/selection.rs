@@ -11,12 +11,12 @@ fn client_presets_resolve_platform_and_frozen_version() {
         ("windows", "windows", "amd64"),
     ] {
         for (client, subclient, version, cl, auth) in [
-            ("desktop", "hub", "2.37.0", "1033035865", ""),
+            ("desktop", "hub", "2.43.0", "1051015951", ""),
             (
                 "cli",
                 "cli",
-                "1.6.1",
-                "1048171266",
+                "1.6.3",
+                "1050865876",
                 "; auth_method=consumer",
             ),
         ] {

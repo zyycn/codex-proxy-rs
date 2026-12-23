@@ -72,13 +72,13 @@ impl Replay {
         cache: Arc<ReplayCache>,
         session: &ProviderSessionAffinityKey,
         account: &ProviderAccount,
-        project: &str,
+        resource_origin: &str,
     ) -> Self {
         let scope = (
             session.expose_to_store(),
             account.id().as_str(),
             account.revision().get(),
-            project,
+            resource_origin,
         );
         Self {
             cache,

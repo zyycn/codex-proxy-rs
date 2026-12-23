@@ -12,46 +12,42 @@ pub(super) fn collect(
     catalog: &Catalog,
     accounts: &[AccountCatalogObservation],
 ) {
-    let Some(declarations) = catalog
-        .metadata
-        .get("groupedModels")
-        .and_then(serde_json::Value::as_object)
-    else {
-        return;
-    };
-    for (group, description) in declarations {
+    for (experience, model) in &catalog.models {
+        let Some(group) = model.0.get("modelId").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        // 体验声明实际档位；supportedThinkingLevels 只是模型能力，不能据此拼接体验 ID
+        let Some(level) = model
+            .0
+            .get("generationConfig")
+            .and_then(|config| config.pointer("/thinkingConfig/thinkingLevel"))
+            .and_then(serde_json::Value::as_str)
+            .filter(|level| matches!(*level, "MINIMAL" | "LOW" | "MEDIUM" | "HIGH" | "XHIGH"))
+        else {
+            continue;
+        };
+        if group == experience {
+            continue;
+        }
         let Ok(group_id) = UpstreamModelId::new(group) else {
             continue;
         };
-        let Some(levels) = description["supportedThinkingLevels"].as_array() else {
+        let Ok(target) = UpstreamModelId::new(experience) else {
             continue;
         };
-        for level in levels {
-            let Some(suffix) = level["thinkingSuffix"].as_str() else {
-                continue;
-            };
-            if !suffix
-                .split('-')
-                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric()))
-            {
-                continue;
-            }
-            let level = suffix.to_ascii_lowercase();
-            let target = format!("{group}-{level}");
-            if catalog.models.contains_key(&target)
-                && let Ok(target) = UpstreamModelId::new(target)
-            {
-                groups
-                    .entry(group_id.clone())
-                    .or_default()
-                    .entry(level)
-                    .or_insert_with(|| ReasoningModelVariant {
-                        model: target,
-                        accounts: Default::default(),
-                    })
-                    .accounts
-                    .extend(accounts.iter().map(|account| account.account_id.clone()));
-            }
+        let variant = groups
+            .entry(group_id)
+            .or_default()
+            .entry(level.to_ascii_lowercase())
+            .or_insert_with(|| ReasoningModelVariant {
+                model: target.clone(),
+                accounts: Default::default(),
+            });
+        // 不将同档位的另一体验来源账号附到当前目标上
+        if variant.model == target {
+            variant
+                .accounts
+                .extend(accounts.iter().map(|account| account.account_id.clone()));
         }
     }
 }

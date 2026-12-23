@@ -268,13 +268,13 @@ Responses 和 Messages 按协议中的消息内容和工具结果识别图片输
 
 ### Antigravity 客户端原生生成
 
-客户端用 `Authorization: Bearer <Client Key>` 或 `x-goog-api-key: <Client Key>` 访问以下 GenAI 短路径。模型名取自 URL，入口只在当前 Key 的账号范围内选择声明 GenAI 协议的原生模型。Antigravity 支持 OAuth 和 GenAI API Key 账号，目录均与账号凭据版本绑定。OAuth 查询授权项目并发送 Cloud Code 封套；API Key 从配置的 API 前缀读取模型，直接发送公开 GenAI 请求。个人账号授权见 [Antigravity OAuth](#antigravity-oauth)
+客户端用 `Authorization: Bearer <Client Key>` 或 `x-goog-api-key: <Client Key>` 访问以下 GenAI 短路径。模型名取自 URL，入口只在当前 Key 的账号范围内选择声明 GenAI 协议的原生模型。Antigravity 支持 OAuth 和 GenAI API Key 账号，目录均与账号凭据版本绑定。OAuth 从 AICode 读取许可证、可用体验和额度，直接发送生成正文；API Key 从配置的 API 前缀读取模型，直接发送公开 GenAI 请求。个人账号授权见 [Antigravity OAuth](#antigravity-oauth)
 
-上游目录声明的模型分组支持使用基础模型名，并通过 `generationConfig.thinkingConfig.thinkingLevel` 指定档位，例如 `gemini-4-hydrogen` 配合 `MEDIUM`。网关只选择该账号目录明确列出的分组成员，账号和分组模型限制按最终型号校验，输出上限按所选账号对应型号的 `maxOutputTokens`（或 `outputTokenLimit`）检查。目录中至少有一个可访问档位时才显示基础模型名。普通生成和计数缺少或不支持的档位时返回 400。显式完整型号及指向完整型号的模型映射保持原目标。分组能力随上游目录刷新。账号目录未声明分组时，只提供完整型号
+模型分组取自可用体验中的 `model.modelId` 与 `model.generationConfig.thinkingConfig.thinkingLevel`，实际目标使用该体验的 `name`，不按后缀拼接。分组支持使用基础模型名，并通过 `generationConfig.thinkingConfig.thinkingLevel` 指定档位，例如 `gemini-4-hydrogen` 配合 `MEDIUM`。网关只选择该账号目录明确列出的分组成员，账号和分组模型限制按最终型号校验，输出上限按所选账号对应型号的 `outputTokenLimit`检查。目录中至少有一个可访问档位时才显示基础模型名。普通生成缺少或不支持的档位时返回 400。显式完整型号及指向完整型号的模型映射保持原目标。分组能力随上游目录刷新。账号目录未声明分组时，只提供完整型号
 
-使用分组名调用 `generateContent` 时，若唯一工具为 `googleSearch` 且未指定 `thinkingConfig`，网关使用所选账号目录中 `webSearchModelIds` 的首个搜索型号，保留搜索选项。同一账号及授权分组须同时允许至少一个具体分组成员和该搜索型号
+使用分组名调用 `generateContent` 时，若唯一工具为 `googleSearch` 且未指定 `thinkingConfig`，网关使用所选账号目录中 `agySurfaceConfig.webSearchExperiences.experienceNames` 的首个搜索型号，保留搜索选项。同一账号及授权分组须同时允许至少一个具体分组成员和该搜索型号
 
-AGY 在 API Key 模式下使用 `gemini-3.1-flash-lite-preview` 发起同样的独立搜索。网关优先使用显式映射、别名和已有的 GenAI 原生型号。缺少对应型号时，网关使用各 OAuth 账号目录中 `webSearchModelIds` 的第一项，账号和授权分组都必须允许该型号
+AGY 在 API Key 模式下使用 `gemini-3.1-flash-lite-preview` 发起同样的独立搜索。网关优先使用显式映射、别名和已有的 GenAI 原生型号。缺少对应型号时，网关使用各 OAuth 账号目录中 `agySurfaceConfig.webSearchExperiences.experienceNames` 的第一项，账号和授权分组都必须允许该型号
 
 | 方法 | 路径 | 交付 |
 | --- | --- | --- |
@@ -286,11 +286,11 @@ AGY 在 API Key 模式下使用 `gemini-3.1-flash-lite-preview` 发起同样的�
 
 流式请求必须提供一个 `alt=sse`。非流式生成和计数可省略 `alt` 或使用 `alt=json`。重复或不匹配的 `alt` 返回 400
 
-OAuth 普通生成从上游 JSON 的 `response` 中取出原生正文，流式生成逐个解开 Cloud Code SSE 数据帧。API Key 直接保留 GenAI JSON 和 SSE 数据正文。等待首帧和后续帧时，网关保持静默。首帧前的失败保留 HTTP 错误状态。原生正文保留工具参数、结果和未知字段；OAuth 的思考签名按下述来源规则处理，API Key 不改写签名。客户端归属读取 `User-Agent`、`X-Goog-Api-Client`。网关错误使用 Google RPC 风格的 `error.code`、`error.status` 和 `error.message`。[Google 原生生成协议](https://ai.google.dev/api/generate-content)
+OAuth 与 API Key 均直接保留上游 GenAI JSON 和 SSE 数据正文。等待首帧和后续帧时，网关保持静默。首帧前的失败保留 HTTP 错误状态。原生正文保留工具参数、结果和未知字段；OAuth 的思考签名按下述来源规则处理，API Key 不改写签名。客户端归属读取 `User-Agent`、`X-Goog-Api-Client`。网关错误使用 Google RPC 风格的 `error.code`、`error.status` 和 `error.message`。[Google 原生生成协议](https://ai.google.dev/api/generate-content)
 
 上游结构化拒绝保留 HTTP 状态、`ErrorInfo.reason` 和重试时间；HTTP 200 中的 RPC 错误按同一规则处理。已开始交付的原生流通过 SSE 错误帧结束，不重放已输出内容。账号验证链接及其他错误 metadata 仅保留在受控诊断中，不发送给模型客户端
 
-CPR 在 AGY 的原生与转换入口透传未被过滤的 HTTP 扩展头，保留同名多值的原始字节。下游鉴权、Cookie、账号身份（含 `X-Aicode-Account-Track`）、HTTP 传输头和 Gateway 的 `X-Goog-Ext-525006001-Bin` 不透传。OAuth 的认证与项目取自所选账号。API Key 仅使用所选账号的 `x-goog-api-key`，不附带 Google 项目。默认由 OAuth 画像生成 UA 并过滤 `X-Goog-Api-Client`。选择[客户端身份透传](#provider-客户端身份)时，两种认证方式都保留入站 UA 和 `X-Goog-Api-Client`。`X-Goog-User-Project` 属于调用方指定的计费项目，不能覆盖所选账号的项目，见 [Google 系统参数](https://docs.cloud.google.com/apis/docs/system-parameters)
+CPR 在 AGY 的原生与转换入口透传未被过滤的 HTTP 扩展头，保留同名多值的原始字节。下游鉴权、Cookie、账号身份（含 `X-Aicode-Account-Track`）、HTTP 传输头和 Gateway 的 `X-Goog-Ext-525006001-Bin` 不透传。OAuth 的认证与许可证等级取自所选账号，并设置 `X-Aicode-Account-Track: consumer`。API Key 仅使用所选账号的 `x-goog-api-key`，不附带 Google 项目。默认由 OAuth 画像生成 UA 并过滤 `X-Goog-Api-Client`。选择[客户端身份透传](#provider-客户端身份)时，两种认证方式都保留入站 UA 和 `X-Goog-Api-Client`。`X-Goog-User-Project` 属于调用方指定的计费项目，不会透传给个人 OAuth 或覆盖所选账号身份，见 [Google 系统参数](https://docs.cloud.google.com/apis/docs/system-parameters)
 
 OAuth 请求即使开启客户端身份透传，也会过滤以下入站信息
 
@@ -298,9 +298,9 @@ OAuth 请求即使开启客户端身份透传，也会过滤以下入站信息
 - 额外的鉴权与账号标识，包括 `api-key`、`apikey`、`X-Serverless-Authorization`、[Google IAP 身份头](https://docs.cloud.google.com/iap/docs/identity-howto)、`X-Goog-AuthUser` 和 `X-Goog-Quota-User`
 - 本地会话头 `X-Http-Session-Id` 和 `X-Session-Id`。网关仍可使用它们绑定账号
 
-以下提示词、工具 ID 和签名处理只适用于 OAuth Cloud Code 上游，API Key 保留调用方原生正文。请求头过滤不会清除客户端在系统指令中提供的本地路径或其他工作区上下文
+以下提示词、工具 ID 和签名处理只适用于 OAuth AICode 上游，API Key 保留调用方原生正文。请求头过滤不会清除客户端在系统指令中提供的本地路径或其他工作区上下文
 
-Cloud Code 生成封套使用 `userAgent: "antigravity"` 与 `requestType: "agent"`，独立搜索使用 `web_search`。原生正文在 `systemInstruction.parts` 前添加画像提示词。普通 Chat 转换只发送调用方系统指令及其配置的改写结果。网关移除 `labels` 中 Gateway 添加的 `client`、`goog-originating-logical-product-id`、`goog-originating-service-id`。系统指令也接受 `system_instruction`，两者同时提供时以 `systemInstruction` 为准，出站统一使用驼峰名称。其余字段保留原始 JSON 表达与顺序，不经 Chat 或 canonical 请求重建
+AICode 直接提交生成正文，`aicode.experience` 来自当前账号可用体验，`entitlement.userTier` 来自 `fetchLicenses` 的首个许可证。开启额度积分时使用 `aicode.enabledCredits`。不再发送旧封套的 `project`、`requestType` 或 `userAgent`。原生正文在 `systemInstruction.parts` 前添加画像提示词。普通 Chat 转换只发送调用方系统指令及其配置的改写结果。网关移除 `labels` 中 Gateway 添加的 `client`、`goog-originating-logical-product-id`、`goog-originating-service-id`，以及 CLI 的 `inbound_edges`、`fork_source_cascade_id`、`fork_boundary_step_index`。系统指令也接受 `system_instruction`，两者同时提供时以 `systemInstruction` 为准，出站统一使用驼峰名称。其余字段保留原始 JSON 表达与顺序，不经 Chat 或 canonical 请求重建
 
 Claude 原生生成在相邻 `model`／`user` 轮次中补齐缺失的工具 `id`，按工具名配对。同名调用和结果各只有一个时，一侧已有 ID 就沿用，两侧均缺失时生成确定性配对 ID。同名并行调用要求调用与结果数量一致、两侧全部缺失 ID，按各自的出现顺序配对，遵循 [GenAI 并行函数调用规则](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/tools/function-calling#parallel_function_calling)
 
@@ -308,23 +308,25 @@ Claude 原生生成在相邻 `model`／`user` 轮次中补齐缺失的工具 `id
 
 原生响应的思考签名保持上游原值，不添加网关标记。Claude／Gemini 生成根据已知原生封套识别来源，只移除可识别的异家族签名及对应思考内容，保留普通文本、工具调用和结果。导入 Gemini 的工具历史中，各轮首个工具调用缺少签名时使用官方 `skip_thought_signature_validator` 占位
 
-原生 GenAI 的签名处理不依赖服务端会话缓存。同家族、输入计数及无法识别的签名保持原样；封套识别不验证签名真伪，也不保证跨账号或项目复用。会话历史中含有无法识别的签名时，切换模型可能遭上游拒绝。此时需新建会话或执行 `/clear`
+原生 GenAI 的签名处理不依赖服务端会话缓存。同家族及无法识别的签名保持原样；封套识别不验证签名真伪，也不保证跨账号复用。会话历史中含有无法识别的签名时，切换模型可能遭上游拒绝。此时需新建会话或执行 `/clear`
 
 同账号及归属未知时保留追踪头；会话绑定或本次执行的已有账号归属明确发生切换时，CPR 清理入站或中间件带入的 `traceparent`、`tracestate`、`sentry-trace`、`baggage`。该清理作用于本次出站请求，不修改工具结果、思考签名或业务正文
 
 原生生成依次使用 `X-Http-Session-Id`、`X-Session-Id`、正文 `sessionId`／`session_id` 识别会话，绑定按 Client Key、模型和入站协议隔离。会话识别只用于本地调度，保留客户端正文中的原值
 
-AGY CLI 的原生 OAuth 生成请求通过 `labels.trajectory_source` 标识 CLI 轨迹。当 `cascade_id`、`trajectory_id` 和 `last_step_index` 有效时，网关按照 CLI 的格式生成 Cloud Code 外层 `requestId`，其中包含发送时间和从 1 开始的步骤号。正文同时缺少 `sessionId` 和 `session_id` 时，网关从 `cascade_id` 派生 `sessionId`。补齐的字段仅用于出站请求，不改变本地账号绑定。计数和独立搜索不补齐这些字段
+AGY CLI 的原生 OAuth 生成请求通过 `labels.trajectory_source` 标识 CLI 轨迹。当 `cascade_id`、`trajectory_id` 和 `last_step_index` 有效，且正文同时缺少 `sessionId` 和 `session_id` 时，网关从 `cascade_id` 派生 `sessionId`。补齐的字段仅用于出站请求，不改变本地账号绑定；独立搜索不补齐。AICode 不生成旧 Cloud Code 外层 `requestId`
 
-`countTokens` 接受 `contents` 或完整的 `generateContentRequest`。OAuth 优先使用后者的内容，与生成使用相同的 AGY 系统提示词配置，调用 Cloud Code 的独立计数接口。API Key 调用 `models/{model}:countTokens`，保留公开 GenAI 封套，内部模型与本轮实际选型一致，不附加 AGY 系统提示词。计数不生成助手输出、不记为生成用量，也不在失败时回退到本地估算。该入口仅返回 JSON
+`countTokens` 仅对上游目录明确支持计数的 API Key 账号开放，接受 `contents` 或完整的 `generateContentRequest`，调用公开 GenAI 的 `models/{model}:countTokens`，内部模型与本轮实际选型一致。AICode OAuth 不声明计数能力，不回退旧接口或本地估算。计数不生成助手输出，不记为生成用量，仅返回 JSON
 
-Cloud Code 上游计数与生成响应的 `usageMetadata.promptTokenCount` 口径不完全一致：系统提示、工具定义及工具结果未完整计入计数返回值。原生计数保留这一上游口径，不能作为完整上下文占用或计费用量的精确值
+生成用量与预先计数独立。JSON 和 SSE 响应中的 `usageMetadata` 仍提供输入、输出、思考及缓存 token；流式正文结束后的用量帧也会被读取。上游未提供的字段保持未知。账号额度进度来自 `fetchQuotaStatus` 的剩余比例和重置时间，不能用本地 token 累加推算；套餐原名来自 `fetchLicenses`，不根据 Google One 订阅名称推断 AGY 权益
+
+AICode 生成响应若携带 `creditUsageMetadata.remainingCredits`，会被动更新对应账号的 Google One AI 积分余额；`consumedCredits` 只表示本次消耗，不从旧余额重复扣减。缺失或无效的余额字段不覆盖已有值。积分反馈按账号凭据版本和请求开始时间合并，不刷新 5 小时、周额度快照的时间。生成响应没有对应窗口的剩余比例时，仍通过定时、到期或手动查询刷新窗口进度
 
 Antigravity 模型也可通过 `/v1/chat/completions` 调用，支持 JSON 与 SSE；不接受 Responses 或 Messages 的内置跨协议调用。
 Chat 直接映射文本、图片／文档、函数与 custom 工具历史、生成参数和 JSON Schema。未知内容块或无法表达的语义返回请求错误，模型参数的实际支持范围由上游校验。
-原生入口保留工具结果；OAuth 的思考签名和系统指令按上述规则处理，API Key 不继承 Cloud Code 的修补和画像
+原生入口保留工具结果；OAuth 的思考签名和系统指令按上述规则处理，API Key 不继承 AICode 的修补和画像
 
-Chat 多轮请求须携带完整消息历史，工具结果须与调用 ID 配对。通过 Antigravity OAuth 使用 Gemini 普通生成时，各轮使用同一 `X-Http-Session-Id` 或 `X-Session-Id`，网关可为历史中的助手正文及工具调用补回原始思考签名。签名回放要求同一网关进程、Client Key、上游模型、账号凭据版本及项目，并匹配系统指令和此前消息。记录不可用时沿用普通 Chat 转换，工具历史使用 Google 的 `skip_thought_signature_validator` 标记。缓存读取量取自上游用量
+Chat 多轮请求须携带完整消息历史，工具结果须与调用 ID 配对。通过 Antigravity OAuth 使用 Gemini 普通生成时，各轮使用同一 `X-Http-Session-Id` 或 `X-Session-Id`，网关可为历史中的助手正文及工具调用补回原始思考签名。签名回放要求同一网关进程、Client Key、上游模型、账号凭据版本及资源端点，并匹配系统指令和此前消息。记录不可用时沿用普通 Chat 转换，工具历史使用 Google 的 `skip_thought_signature_validator` 标记。缓存读取量取自上游用量
 
 原生 GenAI 按上述来源规则保留真实签名，不以占位值替换同家族签名，见 [Google 签名规则](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/thinking/thought-signatures)
 
@@ -933,7 +935,7 @@ Codex 专用目录中的 `context_window` 与 `max_context_window` 分别表示�
 | 请求 | 结果 |
 | --- | --- |
 | 普通列表 | 按模型 ID 排序。支持生成时列出 `generateContent` 和 `streamGenerateContent`，仅支持计数时只列 `countTokens` |
-| AGY 列表（User-Agent 以 `antigravity/hub/` 或 `antigravity/cli/` 开头） | 返回生成模型选择器，按上游声明顺序展示聊天与生图型号。Cloud Code 的顺序来自 `agentModelSorts` 和 `imageGenerationModelIds` |
+| AGY 列表（User-Agent 以 `antigravity/hub/` 或 `antigravity/cli/` 开头） | 返回生成模型选择器，按上游声明顺序展示聊天与生图型号。AICode 的顺序来自 `agySurfaceConfig` 中的 agent、tieredFlashLite、tieredFlash、tieredPro 和 imageGeneration 体验组，禁用的体验不参与路由 |
 | 详情 | 重新检查当前 Key 的账号和模型范围。选择器隐藏的辅助型号仍可按 ID 查询和调用。未找到或不可见时返回 Google RPC 格式的 404 |
 
 列表支持 `pageSize` 和 `pageToken`，也接受 `page_size` 和 `page_token`。页大小默认 50，0 使用默认值，超过 1000 按 1000 处理。沿用相同页大小和上一页的 `nextPageToken`，末页省略该字段。负页大小、无效游标、页大小改变或游标对应的模型已不可见时返回 400
@@ -1297,7 +1299,7 @@ CPR 默认路径为 `/v1/cpr/link`，使用同一数据面入口认证，不接�
 | `sharePlans` | 已公开账号池中的 `pool.plans` |
 | `shareQuota` | `quota_windows` 与 `model_availability` |
 
-套餐分布使用账号页的套餐展示名。账号已有套餐 ID 但缺少展示名时，也会读取已保存的额度快照。例如 Antigravity 优先使用 Google 返回的套餐描述，Gemini Team 缺少描述时按套餐 ID 显示档位。启用共享后，公开套餐构成只需 `sharePool` 和 `sharePlans`，无需公开额度明细。套餐未知的账号只计入总数
+套餐分布使用账号页的套餐展示名。账号已有套餐 ID 但缺少展示名时，也会读取已保存的额度快照。Antigravity 使用 Google 返回的 `tierDisplayName`；缺少描述时保持未知，不按套餐 ID 推断档位。启用共享后，公开套餐构成只需 `sharePool` 和 `sharePlans`，无需公开额度明细。套餐未知的账号只计入总数
 
 账号池和额度明细仅导出当前 Key 获准共享的本地直连账号。OpenAI 支持 Codex OAuth，Antigravity 支持 OAuth，xAI 支持 OAuth 和 API Key；查询不会递归读取其他节点。互联 Key 推理仍可使用授权分组中有相应模型能力的账号。
 某个模型还有未纳入观测的候选账号时，其覆盖为 `partial`，不能据此断定该模型已耗尽。
@@ -1704,7 +1706,7 @@ OpenAI OAuth 账号的 `capabilities.quotaSettingsSupported` 为真。通过 `PO
 - 开启后，上游确认 `hasCredits=true` 或 `unlimited=true` 且没有支出限制时，允许靠点数继续请求；余额数字本身不能证明可用
 - 对已耗尽账号开启时复查额度；关闭时立即撤销仅靠点数的放行
 
-Antigravity OAuth 账号开启后，生成请求携带 `enabledCreditTypes: ["GOOGLE_ONE_AI"]`。套餐额度耗尽时，调度同时检查 Google 返回的点数余额和最低使用门槛。计数调用不使用点数
+Antigravity OAuth 账号开启后，生成请求携带 `aicode.enabledCredits: ["GOOGLE_ONE_AI"]`。套餐额度耗尽时，调度同时检查 Google 返回的点数余额和最低使用门槛。计数调用不使用点数
 
 点数不解除凭据错误、停用或冷却，也不触发对已被上游拒绝请求的重发
 
@@ -2234,7 +2236,7 @@ OAuth start 使用：
 }
 ```
 
-`start` 成功返回 HTTP 201，`data` 为 `{ flowId, authorizationUrl, expiresAt }`。打开 `authorizationUrl` 完成登录，将同一 `provider`、原样的 `flowId` 和完整 `callbackUrl` 提交到 `complete`。完成后也返回 HTTP 201，`data` 为 `{ accountId }`。未完成且已过期时重新发起授权
+`start` 成功返回 HTTP 201，`data` 为 `{ flowId, authorizationUrl, expiresAt }`。打开 `authorizationUrl` 完成登录，将同一 `provider`、原样的 `flowId` 和平台要求的回调地址或授权码作为 `callbackUrl` 提交到 `complete`。完成后也返回 HTTP 201，`data` 为 `{ accountId }`。未完成且已过期时重新发起授权
 
 `name` 必填，可传空字符串使用上游邮箱展示；非空名称按[账号名称规则](#查询与账号字段)校验。重新授权时只在 `start` 中指定目标 `accountId`，无需传凭据版本或旧令牌。仅发起流程的管理员可完成授权。首次授权可提交[导入设置](#账号能力导入与-oauth)，重新授权保留原设置
 
@@ -2242,17 +2244,21 @@ OAuth start 使用：
 
 #### Antigravity OAuth
 
-Antigravity 使用 Desktop 个人账号的内置 OAuth 注册，授权请求携带 PKCE S256、离线访问和个人账号权限范围。身份通过 Google OAuth2 userinfo 验证；首次授权或导入的令牌响应未返回范围时，通过 tokeninfo 查询获授权限。凭据保存后按现有 OAuth 策略自动续期，部署配置无需提供 Google OAuth 参数
+Antigravity 使用官方统一登录的内置 OAuth 注册，授权请求携带 PKCE S256、离线访问和 `https://www.googleapis.com/auth/flexible-api`。取得刷新令牌后，按个人账号的 consumer 权限范围换取业务访问令牌，再通过 Google OAuth2 userinfo 验证身份。续期和导入同样显式申请业务范围，首次授权或导入的令牌响应未返回范围时，通过 tokeninfo 查询获授权限。部署配置无需提供 Google OAuth 参数
 
 OAuth 服务端请求使用 HTTP/1.1。同一轮 token、userinfo 和 tokeninfo 请求使用同一[全局客户端画像](#antigravity-上游客户端身份)
 
-Google 授权后，将浏览器中的完整 `http://localhost:8085/auth/callback?…` 地址粘贴回账号页。CPR 不监听此本机端口，浏览器提示无法连接时仍可复制地址。回调地址和 `state` 必须与当前流程匹配，不接受单独的授权码
+Google 授权后跳转至 `https://antigravity.google/oauth-callback`，将页面显示的授权码粘贴回账号页。`complete.callbackUrl` 接受该授权码，也接受包含 `code` 和匹配 `state` 的完整官方回调地址。授权码通过当前管理员的 `flowId` 和对应 PKCE verifier 交换，不能跨流程使用
+
+凭据绑定 OAuth 注册身份，使用其他 Client ID 取得的刷新令牌不能用于当前注册。已有账号显示需要重新授权时，从账号页重新授权以更新凭据
 
 [CPR 账号文件](#cpr-账号文件)的 OAuth 条目必须提供非空 `credentials.refreshToken`。导入时用它换取新 AT，重新验证 Google 身份和权限，套餐由上游重新发现。重复凭据或重复 Google 账号会被拒绝。未设置 `label` 时使用已验证的邮箱展示
 
-Antigravity 的 `planType` 优先取非空的 `paidTier.id`，缺失时使用 `currentTier.id`。刷新额度后，展示名优先使用 Google 返回的 `paidTier.description`。缺少描述时，[Gemini Team](https://antigravity.google/docs/teams/) 的 `ws-gemini-teams-standard-tier` 和 `ws-gemini-teams-premium-tier` 分别显示为 Team Standard 和 Team Premium，其他档位在账号页显示“未知套餐”
+Antigravity 的 `planType` 取 `fetchLicenses.licenses` 首项的 `userTier`，展示名使用同项的 `tierDisplayName`。不按套餐价格重新排序许可证，也不从 Google One 订阅或旧 tier ID 推断 AGY 权益。许可证缺失或等级为空时查询失败并保留最后一次成功观测；名称缺失时保持未知
 
-`quota.windows` 返回上游模型组的 5 小时与周额度、已用百分比及重置时间，同组窗口共享 `limitId`，`accountWide` 为 `false`。仅含说明、没有 `buckets` 的分组不产生额度窗口。缺失的上游百分比保持未知。网关从额度分组的成员名单与同次模型目录确定模型 ID，按各窗口重置时间与时长汇总本地请求的 `localUsage`。无匹配请求时总 Token 为 0，成员或窗口边界无法确认时 `localUsage` 为空。账号 `usage` 单独返回近一周的本地用量，分组窗口不参与整号周/月容量预测
+OAuth 资源服务统一使用 `https://aicode.googleapis.com` 的 `v1alpha`，不回退旧 Cloud Code 接口。资源端点参与凭据注册校验；旧注册的凭据须重新授权，或通过正常账号导入重新验证 refresh token 和 Google 身份
+
+`quota.windows` 返回上游模型组的 5 小时与周额度、已用百分比及重置时间，同组窗口共享 `limitId`，`accountWide` 为 `false`。仅含说明、没有 `buckets` 的分组不产生额度窗口。已返回额度桶中的比例按 ProtoJSON 规则解析，省略或 null 表示剩余为零；没有返回额度桶的模型保持未知。网关使用已确认的 Gemini、第三方额度桶标识和同次目录的 `modelProvider` 归属实际 experience，按各窗口重置时间与时长汇总本地请求的 `localUsage`。无匹配请求时总 Token 为 0，分组、模型提供方或窗口边界无法确认时 `localUsage` 为空。账号 `usage` 单独返回近一周的本地用量，分组窗口不参与整号周/月容量预测
 
 #### OpenAI Codex OAuth 错误
 
@@ -2827,7 +2833,7 @@ HTTP 返回 `429`，`error.code` 为 `key_daily_budget_exceeded` 或 `key_weekly
 
 「定时刷新」会在有用量的窗口重置 2 分钟后安排复查。即使其他组仍可用、期间没有新请求，也会复查。整号耗尽时按账号恢复时间复查。账号页自动读取已保存的额度，实际用量以上游查询结果为准
 
-该开关不影响 OAuth 凭据续期、GenAI API Key 账号的目录刷新或模型调度。OAuth 账号按上游额度分组调度，同组模型共享 5 小时、周等窗口。任一窗口耗尽即暂停该组，所有组都耗尽时账号显示「配额耗尽」，首个组恢复后账号可重新参与调度。上游未提供期限时等待 5 分钟
+该开关不影响 OAuth 凭据续期、生成响应中的被动积分余额更新、GenAI API Key 账号的目录刷新或模型调度。OAuth 账号按上游额度分组调度，同组模型共享 5 小时、周等窗口。任一窗口耗尽即暂停该组，所有组都耗尽时账号显示「配额耗尽」，首个组恢复后账号可重新参与调度。上游未提供期限时等待 5 分钟
 
 ### 模型映射
 
@@ -3399,11 +3405,11 @@ Grok CLI 通用身份默认使用 `grok-shell / headless / linux / x86_64`，版
 
 - `client` 为 `desktop` 或 `cli`，`platform` 为 `macos`、`linux` 或 `windows`。可显式选择 `arm64`、`amd64`；`arch: null` 时 macOS 使用 `arm64`，Linux 和 Windows 使用 `amd64`
 - `versionMode: "latest"` 使用已核验发布包的版本与 CL。同版本发布新构建时重新核验安装包，成功后切换，失败沿用上次已核验的画像。启动时恢复缓存，无可用画像时先使用内置版本并省略 CL。`"fixed"` 要求 `clientVersion` 为三段数字版本，有对应制品的核验结果时附带 CL。[Google 官方下载](https://antigravity.google/download)
-- `systemPrompt` 最长 16 KiB。省略、`null` 或空白时使用默认提示词，选项响应通过 `defaultSystemPrompt` 和 `systemPromptSource` 返回默认模板及其来源（AGY CLI 1.6.1 的个人 OAuth 模式）。原生 OAuth 生成和计数在客户端系统指令前加入该提示词，普通 Chat 使用[提示词改写规则](#提示词改写)
+- `systemPrompt` 最长 16 KiB。省略、`null` 或空白时使用默认提示词，选项响应通过 `defaultSystemPrompt` 和 `systemPromptSource` 返回默认模板及其来源（AGY CLI 1.6.3 的个人 OAuth 模式）。原生 OAuth 生成在客户端系统指令前加入该提示词，普通 Chat 使用[提示词改写规则](#提示词改写)
 
-透传可同时设置 `systemPrompt`，Cloud Code 请求封装保持不变。指定身份时，OAuth 模型请求按选中的画像重建 User-Agent，同一请求的重试沿用首次画像。Desktop 使用 `hub`，CLI 使用 `cli` 并携带 `auth_method=consumer`。两者均不继承入站 UA 或 ACP 的 `host_path`。CLI 画像调用 `loadCodeAssist` 时设置 `metadata.ideType` 为 `ANTIGRAVITY`。个人 OAuth 画像省略 `datacollection_opt_in`，不修改 Google 账号的遥测设置。授权码交换、导入和续期各自固定当轮的全局画像
+透传可同时设置 `systemPrompt`，AICode 的体验与账号许可证仍由所选账号确定。指定身份时，OAuth 模型请求按选中的画像重建 User-Agent，同一请求的重试沿用首次画像。Desktop 使用 `hub`，CLI 使用 `cli` 并携带 `auth_method=consumer`。两者均不继承入站 UA 或 ACP 的 `host_path`。管理查询使用 `fetchLicenses`、`fetchConfig` 和 `fetchQuotaStatus`，统一携带个人账号通道头。个人 OAuth 画像省略 `datacollection_opt_in`，不修改 Google 账号的遥测设置。授权码交换、导入和续期各自固定当轮的全局画像
 
-OAuth 生成和计数移除入站顶层 `hasFingerprintSet`、`has_fingerprint_set`，保留工具参数及 schema 内的同名字段。Cloud Code 使用 HTTP/1.1 和 `Accept-Encoding: gzip`，响应上限作用于解压后的内容。预览展示应用层身份，TLS 握手和请求头顺序可能与官方客户端不同。GenAI API Key 上游使用公开模型路径，不应用个人 OAuth 画像
+OAuth 生成移除入站顶层 `hasFingerprintSet`、`has_fingerprint_set`，保留工具参数及 schema 内的同名字段。AICode 使用 HTTP/1.1 和 `Accept-Encoding: gzip`，响应上限作用于解压后的内容。预览展示应用层身份，TLS 握手和请求头顺序可能与官方客户端不同。GenAI API Key 上游使用公开模型路径，不应用个人 OAuth 画像
 
 ### 账号错误保护
 
@@ -3738,7 +3744,7 @@ Client Key 的频率、并发和费用预算限制分别为 `key_rate_limited`�
 #### 账号与密钥快照
 
 使用记录列表和错误排查列表的 `accountPlanType` / `accountPlanTypeDisplay` 来自记录保存的账号订阅快照。
-Antigravity 在请求时记录已观测到的 Google 套餐描述。缺少描述时，已识别的 Gemini Team 档位使用对应展示名，其他档位为 `null`
+Antigravity 在请求时记录已观测到的官方 `tierDisplayName`，缺少描述时为 `null`，不根据历史等级 ID 补写套餐名称
 账号维度诊断按账号 ID 分组，`name` 依次取最近请求快照的账号名称、邮箱和账号 ID，`accountEmail` 返回快照邮箱，其他维度为 `null`。
 账号维度诊断使用该账号最近请求的订阅快照，并通过 `authenticationKind` 返回同一请求的认证类型快照；未保存的字段为 `null`，非账号维度的认证类型为 `null`
 

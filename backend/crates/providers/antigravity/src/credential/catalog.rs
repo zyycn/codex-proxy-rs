@@ -1,8 +1,8 @@
-//! 将资源服务确认的项目与模型绑定到授权注册和账号凭据版本
+//! 将资源服务确认的模型绑定到授权注册和账号凭据版本
 
 use crate::{
     credential::{CredentialService, oauth::error},
-    transport::{Catalog, CloudCodeClient, Model, unsent},
+    transport::{AiCodeClient, Catalog, Model, unsent},
 };
 use gateway_admin::{
     model::provider_credentials::{ProviderModel, ProviderModels},
@@ -189,7 +189,7 @@ impl CatalogService {
                 ProviderModelCapabilities::new(
                     id,
                     capabilities(ModelCapabilities::new(
-                        [OperationKind::Generate, OperationKind::CountTokens].into(),
+                        [OperationKind::Generate].into(),
                         None,
                     ))
                     .with_reasoning_variants(variants),
@@ -325,7 +325,7 @@ impl CatalogService {
             .material(&current)
             .map_err(|e| error(AdminKind::CredentialRefreshRequired).with_source(e))?;
         let profile = self.credentials.request_profile().await?;
-        let client = CloudCodeClient::new(&self.origin, current.account.outbound_proxy(), &profile)
+        let client = AiCodeClient::new(&self.origin, current.account.outbound_proxy(), &profile)
             .map_err(|e| error(AdminKind::Unavailable).with_source(e))?;
         let observed_at = SystemTime::now();
         let result = client.catalog(&material.access_token).await;
@@ -335,7 +335,7 @@ impl CatalogService {
         let catalog = result.map_err(|e| match e.kind() {
             Kind::Unauthorized => error(AdminKind::CredentialRefreshRequired).with_source(e),
             _ => error(AdminKind::Unavailable)
-                .with_public_message("Antigravity 项目或模型目录查询失败")
+                .with_public_message("Antigravity 模型目录查询失败")
                 .with_source(e),
         })?;
         self.publish(

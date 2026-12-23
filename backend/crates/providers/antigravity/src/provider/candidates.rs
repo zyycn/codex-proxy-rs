@@ -14,15 +14,8 @@ use gateway_core::{
 };
 use std::{collections::BTreeMap, time::SystemTime};
 
-pub(super) enum Project {
-    Catalog(String),
-    Discover,
-    GenAi,
-}
-
 pub(super) struct CandidatePool {
     pub(super) accounts: Vec<AccountCandidate>,
-    pub(super) projects: BTreeMap<ProviderAccountId, (CredentialRevision, Project)>,
     pub(super) quotas: BTreeMap<ProviderAccountId, CandidateQuota>,
     pub(super) selection: AccountSelectionContext,
 }
@@ -38,7 +31,7 @@ impl AntigravityProvider {
     ) -> Result<CandidatePool, ProviderError> {
         let required = ctx.required_account();
         let diagnostic = ctx.is_diagnostic_required_account();
-        let (accounts, projects) = if diagnostic {
+        let (accounts, revisions) = if diagnostic {
             if search {
                 return Err(ProviderError::invalid_request(
                     "Web search requires an account model catalog.",
@@ -52,11 +45,11 @@ impl AntigravityProvider {
                 .map_err(super::unavailable)?
                 .filter(|account| account.provider() == &self.kind)
                 .ok_or_else(|| unsent(Kind::NoEligibleAccount))?;
-            let projects = BTreeMap::from([(id.clone(), (account.revision(), Project::Discover))]);
-            (vec![account], projects)
+            let revisions = BTreeMap::from([(id.clone(), account.revision())]);
+            (vec![account], revisions)
         } else {
-            let projects = self.catalog_projects(model, ctx, search, method).await?;
-            let ids: Vec<_> = projects.keys().cloned().collect();
+            let revisions = self.catalog_revisions(model, ctx, search, method).await?;
+            let ids: Vec<_> = revisions.keys().cloned().collect();
             let accounts = self
                 .accounts
                 .list_for_provider_accounts(&self.kind, &ids)
@@ -82,7 +75,7 @@ impl AntigravityProvider {
             if ids.is_empty() {
                 return Err(unsent(Kind::NoEligibleAccount));
             }
-            (accounts, projects)
+            (accounts, revisions)
         };
         let ids: Vec<_> = accounts
             .iter()
@@ -132,9 +125,9 @@ impl AntigravityProvider {
         let mut candidates = Vec::new();
         let mut model_exhausted = false;
         for account in accounts {
-            if projects
+            if revisions
                 .get(account.id())
-                .is_none_or(|(revision, _)| *revision != account.revision())
+                .is_none_or(|revision| *revision != account.revision())
                 || (!diagnostic && !account.model_access().allows(model.as_str()))
                 || ctx.excludes_proxy(account.outbound_proxy())
             {
@@ -188,21 +181,20 @@ impl AntigravityProvider {
         };
         Ok(CandidatePool {
             accounts: candidates,
-            projects,
             quotas,
             selection,
         })
     }
 
-    async fn catalog_projects(
+    async fn catalog_revisions(
         &self,
         model: &UpstreamModelId,
         ctx: &AttemptContext,
         search: bool,
         method: &'static str,
-    ) -> Result<BTreeMap<ProviderAccountId, (CredentialRevision, Project)>, ProviderError> {
+    ) -> Result<BTreeMap<ProviderAccountId, CredentialRevision>, ProviderError> {
         let required = ctx.required_account();
-        let mut projects = BTreeMap::new();
+        let mut revisions = BTreeMap::new();
         for (observations, catalog) in self.catalog.catalogs().await? {
             let supports = if search {
                 catalog
@@ -224,19 +216,10 @@ impl AntigravityProvider {
                         scope.allows_model(&account_id, model.as_str())
                     })
                 {
-                    projects.insert(
-                        account_id,
-                        (
-                            observation.revision,
-                            catalog
-                                .project
-                                .clone()
-                                .map_or(Project::GenAi, Project::Catalog),
-                        ),
-                    );
+                    revisions.insert(account_id, observation.revision);
                 }
             }
         }
-        Ok(projects)
+        Ok(revisions)
     }
 }

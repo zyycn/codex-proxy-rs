@@ -175,7 +175,7 @@ async fn repeated_account_reuses_tcp_without_caching_token_project_or_prompt() {
             &peer.origin,
             &account,
             &profile,
-            &format!("fixture-project-{index}"),
+            &format!("fixture-tier-{index}"),
             &format!("fixture-token-{index}"),
         )
         .await;
@@ -188,13 +188,16 @@ async fn repeated_account_reuses_tcp_without_caching_token_project_or_prompt() {
             request.headers["authorization"],
             format!("Bearer fixture-token-{index}")
         );
-        assert_eq!(request.body["project"], format!("fixture-project-{index}"));
         assert_eq!(
-            request.body["request"]["systemInstruction"],
+            request.body["entitlement"]["userTier"],
+            format!("fixture-tier-{index}")
+        );
+        assert_eq!(
+            request.body["systemInstruction"],
             json!({"parts": [{"text": format!("fixture prompt {index}")}]}),
         );
         assert_eq!(
-            request.body["request"]["contents"][0]["parts"][0]["thoughtSignature"],
+            request.body["contents"][0]["parts"][0]["thoughtSignature"],
             "fixture-signature"
         );
     }
@@ -218,7 +221,7 @@ async fn account_revision_and_user_agent_isolate_connection_pools() {
             &peer.origin,
             &account(id, revision),
             profile,
-            "fixture-project",
+            "fixture-tier",
             "fixture-token",
         )
         .await;
@@ -249,7 +252,7 @@ async fn proxy_routes_keep_independent_pools_and_preserve_the_direct_pool() {
             &direct.origin,
             &account,
             &profile,
-            "fixture-project",
+            "fixture-tier",
             "fixture-token",
         )
         .await;
@@ -287,7 +290,7 @@ async fn rejected_proxy_handshake_never_falls_back_to_the_origin() {
         tokio::join!(
             reject,
             client.generate(
-                "fixture-project",
+                "fixture-tier",
                 "fixture-model",
                 "fixture-token",
                 br#"{"contents":[{"parts":[{"text":"ping"}]}]}"#,
@@ -315,7 +318,7 @@ async fn cache_evicts_the_least_recently_used_client_after_sixty_four_identities
             &peer.origin,
             &account(&format!("acct_{index}"), 1),
             &profile,
-            "fixture-project",
+            "fixture-tier",
             "fixture-token",
         )
         .await;

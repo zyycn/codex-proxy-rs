@@ -2,14 +2,11 @@
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures::TryStreamExt;
-use gateway_core::{
-    engine::provider::{Provider, ProviderRequest},
-    operation::{Operation, RawJsonPayload, TokenCountRequest},
-};
+use gateway_core::engine::provider::Provider;
 use serde_json::json;
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
-use crate::support::{Fixture, context, request};
+use crate::support::{Fixture, context};
 
 #[tokio::test]
 async fn native_and_translated_requests_forward_business_headers_with_account_identity() {
@@ -27,7 +24,7 @@ async fn native_and_translated_requests_forward_business_headers_with_account_id
             gateway_core::lifecycle::CancellationToken::new(),
         )
     };
-    let reply = json!({"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}});
+    let reply = json!({"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]});
     for (route, body, media) in [
         ("generateContent", reply.to_string(), "application/json"),
         (
@@ -41,7 +38,7 @@ async fn native_and_translated_requests_forward_business_headers_with_account_id
             "application/json",
         ),
     ] {
-        Mock::given(path(format!("/v1internal:{route}")))
+        Mock::given(path(format!("/v1alpha:{route}")))
             .respond_with(ResponseTemplate::new(200).set_body_raw(body, media))
             .mount(&server)
             .await;
@@ -117,32 +114,12 @@ async fn native_and_translated_requests_forward_business_headers_with_account_id
             .await
             .unwrap();
     }
-    let input = ProviderRequest::new(
-        Operation::CountTokens(TokenCountRequest::from_raw_json(
-            RawJsonPayload::new(
-                gateway_protocol::genai::GENAI_PROTOCOL,
-                br#"{"contents":[],"hasFingerprintSet":true}"#.as_slice().into(),
-            )
-            .unwrap()
-            .with_context(metadata.as_object().unwrap().clone()),
-        )),
-        request(false).candidate().clone(),
-    );
-    fixture
-        .provider
-        .clone()
-        .execute(input, ctx())
-        .await
-        .unwrap()
-        .try_collect::<Vec<_>>()
-        .await
-        .unwrap();
     let requests = server.received_requests().await.unwrap();
-    assert_eq!(requests.len(), 3);
+    assert_eq!(requests.len(), 2);
     for request in requests {
         let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
-        assert!(body["request"].get("hasFingerprintSet").is_none());
-        assert!(body["request"].get("has_fingerprint_set").is_none());
+        assert!(body.get("hasFingerprintSet").is_none());
+        assert!(body.get("has_fingerprint_set").is_none());
         let values: Vec<_> = request
             .headers
             .get_all("x-business-extension")
@@ -159,7 +136,10 @@ async fn native_and_translated_requests_forward_business_headers_with_account_id
             "antigravity/cli/1.6.1 (aidev_client; os_type=linux; arch=amd64; cl=1048171266; auth_method=consumer)"
         );
         for name in forbidden {
-            if !matches!(name, "authorization" | "content-length") {
+            if !matches!(
+                name,
+                "authorization" | "content-length" | "x-aicode-account-track"
+            ) {
                 assert!(!request.headers.contains_key(name), "unexpected {name}");
             }
         }
@@ -192,7 +172,7 @@ async fn passthrough_forwards_only_supplied_client_headers_and_keeps_account_cre
                 .use_api_key(&format!("{}/v1beta/", server.uri()));
             ("/v1beta/models/fixture-model:generateContent", reply)
         } else {
-            ("/v1internal:generateContent", json!({"response":reply}))
+            ("/v1alpha:generateContent", json!(reply))
         };
         Mock::given(path(route))
             .respond_with(ResponseTemplate::new(200).set_body_json(body))
@@ -244,11 +224,12 @@ async fn passthrough_forwards_only_supplied_client_headers_and_keeps_account_cre
         assert!(!requests[1].headers.contains_key("x-goog-api-client"));
         for req in requests {
             assert!(!req.headers.contains_key("x-goog-user-project"));
-            assert!(!req.headers.contains_key("x-aicode-account-track"));
             if api_key {
+                assert!(!req.headers.contains_key("x-aicode-account-track"));
                 assert_eq!(req.headers["x-goog-api-key"], "fixture-key");
                 assert!(!req.headers.contains_key("authorization"));
             } else {
+                assert_eq!(req.headers["x-aicode-account-track"], "consumer");
                 assert_eq!(req.headers["authorization"], "Bearer fixture-access");
                 assert!(!req.headers.contains_key("x-forwarded-for"));
                 assert!(!req.headers.contains_key("x-goog-authuser"));

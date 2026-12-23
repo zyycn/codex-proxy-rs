@@ -369,12 +369,14 @@ async fn strict_session_waits_for_its_primary_while_another_session_uses_the_spa
 async fn preferred_session_can_send_with_the_spare_then_returns_to_its_primary() {
     let upstream = MockServer::start().await;
     for name in ["fixture", "standby"] {
-        Mock::given(path("/v1internal:generateContent"))
+        Mock::given(path("/v1alpha:generateContent"))
             .and(header("authorization", format!("Bearer {name}-access")))
-            .and(body_partial_json(json!({"project": format!("{name}-project")})))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "response": {"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}
-            })))
+            .and(body_partial_json(
+                json!({"entitlement":{"userTier": format!("{name}-tier")}}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                json!({"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}),
+            ))
             .expect(1)
             .mount(&upstream)
             .await;
@@ -429,10 +431,10 @@ async fn preferred_session_can_send_with_the_spare_then_returns_to_its_primary()
 #[tokio::test]
 async fn disabled_primary_migrates_the_session_binding() {
     let upstream = MockServer::start().await;
-    Mock::given(path("/v1internal:generateContent"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "response": {"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}
-        })))
+    Mock::given(path("/v1alpha:generateContent"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}),
+        ))
         .expect(2)
         .mount(&upstream)
         .await;
@@ -487,10 +489,10 @@ async fn disabled_primary_migrates_the_session_binding() {
 #[tokio::test]
 async fn sessionless_retry_strips_trace_only_for_a_different_known_state_owner() {
     let upstream = MockServer::start().await;
-    Mock::given(path("/v1internal:generateContent"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "response": {"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}
-        })))
+    Mock::given(path("/v1alpha:generateContent"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}),
+        ))
         .expect(3)
         .mount(&upstream)
         .await;

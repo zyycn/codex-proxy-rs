@@ -38,7 +38,7 @@ pub(crate) fn count_events(
         if super::failure::google_error(&value).is_some_and(Value::is_object) {
             Err(super::failure::body_error(None, &String::from_utf8_lossy(&body), &context.token))?;
         }
-        // Cloud Code 的 protobuf JSON 会省略零值；公开计数接口显式交付 totalTokens
+        // GenAI 的 protobuf JSON 会省略零值；公开计数接口显式交付 totalTokens
         if value.as_object().is_some_and(serde_json::Map::is_empty) {
             body = br#"{"totalTokens":0}"#.to_vec();
         } else if value.get("totalTokens").and_then(Value::as_u64).is_none() {

@@ -2,7 +2,7 @@
 
 use crate::transport::{
     Catalog,
-    account::{AccountInfo, Credit, ModelQuota, QuotaGroup, QuotaSummary, Tier},
+    account::{Credit, License, ModelQuota, QuotaGroup, QuotaStatus, QuotaSummary, Tier},
 };
 use chrono::{DateTime, Utc};
 use gateway_admin::model::provider_credentials::{
@@ -19,6 +19,8 @@ use std::{
 pub(super) struct Document {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) sampled_at: Option<SystemTime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) credits_sampled_at: Option<SystemTime>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) group_denials: BTreeMap<String, super::groups::GroupDenial>,
     pub(super) tier: Option<Tier>,
@@ -30,44 +32,50 @@ pub(super) struct Document {
     pub(super) bucket_models: BTreeMap<String, BTreeSet<String>>,
 }
 
-// 只剥离与模型 ID 一致的推理档位，Orchestrator (Carbon) 等名称中的括号属于成员名
-fn model_member_name<'a>(id: &str, name: &'a str) -> &'a str {
-    if let Some((member, level)) = name
-        .strip_suffix(')')
-        .and_then(|name| name.rsplit_once(" ("))
-        && matches!(level, "Low" | "Medium" | "High" | "XHigh")
-        && id
-            .rsplit_once('-')
-            .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case(level))
-    {
-        return member;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QuotaFamily {
+    Gemini,
+    ThirdParty,
+}
+
+impl QuotaFamily {
+    fn bucket(id: &str) -> Option<Self> {
+        match id {
+            "gemini-5h" | "gemini-weekly" => Some(Self::Gemini),
+            "3p-5h" | "3p-weekly" => Some(Self::ThirdParty),
+            _ => None,
+        }
     }
-    name
+
+    fn model(model: &crate::transport::Model) -> Option<Self> {
+        let provider = model.0.get("modelProvider")?;
+        match (provider.as_str(), provider.as_u64()) {
+            (Some("GOOGLE"), _) | (_, Some(1)) => Some(Self::Gemini),
+            (Some("ANTHROPIC" | "OPENAI"), _) | (_, Some(2 | 4)) => Some(Self::ThirdParty),
+            _ => None,
+        }
+    }
 }
 
 impl QuotaGroup {
-    // 上游在描述里逐项列出额度成员，名单不完整时无法给出可信的本地总量
+    // AICode 分组文案是模型家族说明，不是 experience 成员清单。
+    // 用已确认的桶标识和原生 provider 枚举归属，未知或混合分组不推断。
     fn usage_models(&self, catalog: &Catalog) -> Option<BTreeSet<String>> {
-        let members = self
-            .description
-            .as_deref()?
-            .strip_prefix("Models within this group: ")?;
-        let mut ids = BTreeSet::new();
-        for member in members.split(',').map(str::trim) {
-            if member.is_empty() {
-                return None;
-            }
-            let mut matches = catalog
-                .models
-                .iter()
-                .filter(|(id, model)| {
-                    model.name() == member || model_member_name(id, model.name()) == member
-                })
-                .peekable();
-            matches.peek()?;
-            ids.extend(matches.map(|(id, _)| id.clone()));
+        let family = QuotaFamily::bucket(&self.buckets.first()?.bucket_id)?;
+        if self
+            .buckets
+            .iter()
+            .any(|bucket| QuotaFamily::bucket(&bucket.bucket_id) != Some(family))
+        {
+            return None;
         }
-        Some(ids)
+        let ids: BTreeSet<_> = catalog
+            .models
+            .iter()
+            .filter(|(_, model)| QuotaFamily::model(model) == Some(family))
+            .map(|(id, _)| id.clone())
+            .collect();
+        (!ids.is_empty()).then_some(ids)
     }
 }
 
@@ -133,41 +141,47 @@ impl Document {
             .min()
     }
 
-    pub(super) fn from_upstream(
-        info: AccountInfo,
-        catalog: &Catalog,
-        summary: QuotaSummary,
-    ) -> Result<Self, serde_json::Error> {
-        let (tier, plan_description) = match (info.paid_tier, info.current_tier) {
-            (Some(paid), Some(current))
-                if paid.tier.id.trim().is_empty() && !current.id.trim().is_empty() =>
-            {
-                (Some(current), None)
-            }
-            (Some(paid), _) => (Some(paid.tier), paid.description),
-            (None, current) => (current, None),
-        };
-        Ok(Self {
+    pub(super) fn from_upstream(license: License, catalog: &Catalog, quota: QuotaStatus) -> Self {
+        let models = quota
+            .buckets
+            .into_iter()
+            .map(|bucket| (bucket.model.model_id, bucket.quota))
+            .collect::<BTreeMap<_, _>>();
+        let mut summary = quota.quota_summary;
+        for group in &mut summary.groups {
+            group.buckets.retain(|bucket| !bucket.disabled);
+        }
+        Self {
             sampled_at: None,
+            credits_sampled_at: None,
             group_denials: BTreeMap::new(),
-            tier,
-            plan_description,
+            tier: Some(Tier {
+                id: license.user_tier,
+                name: license.tier_display_name.clone(),
+                available_credits: quota.available_credits,
+            }),
+            plan_description: Some(license.tier_display_name),
             bucket_models: bucket_models(&summary, catalog),
             summary,
             models: catalog
                 .models
                 .iter()
                 .map(|(id, model)| {
-                    Ok((
+                    let quota_id = model
+                        .0
+                        .get("modelId")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or(id);
+                    (
                         id.clone(),
-                        model.quota()?.unwrap_or(ModelQuota {
+                        models.get(quota_id).cloned().unwrap_or(ModelQuota {
                             remaining_fraction: None,
                             reset_time: None,
                         }),
-                    ))
+                    )
                 })
-                .collect::<Result<_, serde_json::Error>>()?,
-        })
+                .collect(),
+        }
     }
 
     fn credit(&self) -> Option<&Credit> {
@@ -176,6 +190,24 @@ impl Document {
             .available_credits
             .iter()
             .find(|c| c.is_google_one())
+    }
+
+    pub(super) fn replace_credit(&mut self, credit: Credit, at: SystemTime) -> bool {
+        let Some(tier) = &mut self.tier else {
+            return false;
+        };
+        tier.available_credits.retain(|c| !c.is_google_one());
+        tier.available_credits.push(credit);
+        self.credits_sampled_at = Some(at);
+        true
+    }
+
+    pub(super) fn retain_newer_credits(&mut self, previous: &Self, at: SystemTime) {
+        if let Some(sampled) = previous.credits_sampled_at.filter(|sampled| *sampled > at)
+            && let Some(credit) = previous.credit()
+        {
+            self.replace_credit(credit.clone(), sampled);
+        }
     }
 
     pub(super) fn can_use_credits(&self, enabled: bool) -> bool {
@@ -243,7 +275,6 @@ impl Document {
         self.plan_description
             .as_deref()
             .filter(|value| !value.trim().is_empty())
-            .or_else(|| super::team_plan_display(&self.tier.as_ref()?.id))
     }
 
     pub(super) fn plan_type(&self) -> Option<String> {

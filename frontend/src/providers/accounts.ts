@@ -88,7 +88,11 @@ const providers: Record<BuiltinProvider, ProviderAccounts> = {
       authenticationKinds: ['api_key'],
       component: ApiKeyConnectionEditor,
     },
-    callback: fullCallback,
+    callback: () => ({
+      callbackLabel: t('accounts.onboarding.authorizationCode'),
+      callbackPlaceholder: t('accounts.onboarding.authorizationCodePlaceholder'),
+      description: t('accounts.onboarding.antigravityCallbackHelp'),
+    }),
   },
 }
 

@@ -78,8 +78,9 @@ impl ProviderAdmin for AntigravityAdmin {
             ..Default::default()
         }
     }
-    fn plan_type_display(&self, plan: &str) -> Option<String> {
-        crate::credential::quota::team_plan_display(plan).map(str::to_owned)
+    fn plan_type_display(&self, _: &str) -> Option<String> {
+        // 套餐名称只使用许可证观测，不从内部 tier ID 格式化猜测
+        None
     }
     fn supported_pricing_bands(&self) -> &'static [&'static str] {
         crate::billing::SUPPORTED_PRICING_BANDS

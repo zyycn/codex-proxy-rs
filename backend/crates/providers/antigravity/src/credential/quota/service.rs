@@ -4,7 +4,7 @@ use super::document::Document;
 use crate::{
     credential::catalog::CatalogService,
     credential::{Authentication, CredentialService, oauth::error},
-    transport::CloudCodeClient,
+    transport::AiCodeClient,
 };
 use futures::{StreamExt, stream};
 use gateway_admin::{
@@ -33,6 +33,7 @@ use std::{
 enum Observation<'a> {
     Full(&'a Document),
     Rejected { model: &'a str, until: SystemTime },
+    Credit(&'a crate::transport::account::Credit),
 }
 
 pub(crate) struct CandidateQuota {
@@ -45,6 +46,7 @@ pub(crate) struct CandidateQuota {
 struct WindowRefresh {
     version: QuotaObservationVersion,
     due_at: Option<SystemTime>,
+    sampled_at: SystemTime,
 }
 
 impl WindowRefresh {
@@ -193,28 +195,25 @@ impl QuotaService {
             .material(&current)
             .map_err(|e| error(Kind::CredentialRefreshRequired).with_source(e))?;
         let profile = self.credentials.request_profile().await?;
-        let client = CloudCodeClient::new(&self.origin, current.account.outbound_proxy(), &profile)
+        let client = AiCodeClient::new(&self.origin, current.account.outbound_proxy(), &profile)
             .map_err(upstream)?;
         // 用查询开始时间隔离交错返回的旧结果，失败不覆盖已有快照
         let observed_at = SystemTime::now();
         let info = self
             .upstream_result(
                 &current.account,
-                client.account_info(&material.access_token).await,
+                client.license(&material.access_token).await,
             )
             .await?;
         let (catalog, summary) = tokio::join!(
-            client.catalog_for_project(&material.access_token, info.project.clone()),
-            client.quota_summary(&material.access_token, &info.project),
+            client.catalog(&material.access_token),
+            client.quota(&material.access_token),
         );
         let catalog = self.upstream_result(&current.account, catalog).await?;
         let doc = self
             .upstream_result(&current.account, summary)
             .await
-            .and_then(|summary| {
-                Document::from_upstream(info, &catalog, summary)
-                    .map_err(|e| error(Kind::Unavailable).with_source(e))
-            });
+            .map(|summary| Document::from_upstream(info, &catalog, summary));
         let doc = match doc {
             Ok(doc) => doc,
             Err(failure) => {
@@ -260,6 +259,16 @@ impl QuotaService {
             .await
     }
 
+    pub(crate) async fn record_credit(
+        &self,
+        account: &ProviderAccount,
+        credit: &crate::transport::account::Credit,
+        at: SystemTime,
+    ) -> Result<bool, ProviderAdminError> {
+        self.merge_observation(account, at, Observation::Credit(credit))
+            .await
+    }
+
     async fn merge_observation(
         &self,
         account: &ProviderAccount,
@@ -292,6 +301,7 @@ impl QuotaService {
                     let mut doc = fresh.clone();
                     if let Some(previous) = previous {
                         doc.retain_newer_denials(&previous, at);
+                        doc.retain_newer_credits(&previous, at);
                     }
                     doc
                 }
@@ -303,6 +313,19 @@ impl QuotaService {
                         return Ok(true);
                     }
                     if !doc.record_rejection(model, at, until) {
+                        return Ok(false);
+                    }
+                    doc.sampled_at = sampled;
+                    doc
+                }
+                Observation::Credit(credit) => {
+                    let Some(mut doc) = previous else {
+                        return Ok(false);
+                    };
+                    if sampled.is_some_and(|s| s > at)
+                        || doc.credits_sampled_at.is_some_and(|s| s > at)
+                        || !doc.replace_credit(credit.clone(), at)
+                    {
                         return Ok(false);
                     }
                     doc.sampled_at = sampled;
@@ -435,13 +458,16 @@ impl QuotaService {
                 {
                     continue;
                 }
-                let due_at = match parse(&observation) {
-                    Ok(doc) => doc.next_window_refresh(version.observed_at),
+                let (due_at, sampled_at) = match parse(&observation) {
+                    Ok(doc) => (
+                        doc.next_window_refresh(version.observed_at),
+                        doc.sampled_at(version.observed_at),
+                    ),
                     Err(e) => {
                         outcome =
                             Err(WorkerTaskError::safe("解析 Antigravity 额度窗口失败")
                                 .with_source(e));
-                        None
+                        (None, version.observed_at)
                     }
                 };
                 refreshes.insert(
@@ -449,6 +475,7 @@ impl QuotaService {
                     WindowRefresh {
                         version: version.clone(),
                         due_at,
+                        sampled_at,
                     },
                 );
             }
@@ -511,7 +538,14 @@ impl QuotaService {
                 {
                     due.push(account.id().clone())
                 }
-                Some(s) if !account.quota().is_exhausted() && s.observed_at <= stale_before => {
+                Some(mut s)
+                    if !account.quota().is_exhausted()
+                        && refreshes
+                            .get(account.id())
+                            .is_some_and(|entry| entry.sampled_at <= stale_before) =>
+                {
+                    // 积分余额与拒绝反馈不会刷新窗口百分比，使用记录应与全量查询时间比较
+                    s.observed_at = refreshes[account.id()].sampled_at;
                     stale.push(s)
                 }
                 Some(_) => {}

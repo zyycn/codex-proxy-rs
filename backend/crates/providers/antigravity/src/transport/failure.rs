@@ -377,7 +377,7 @@ fn retry_info(failure: &Value) -> Option<Duration> {
     Some(Duration::new(seconds.parse().ok()?, nanos))
 }
 
-/// Cloud Code 在 ErrorInfo 中给出 RFC3339 重置时刻或带时分秒单位的延迟
+/// Google RPC 在 ErrorInfo 中给出 RFC3339 重置时刻或带时分秒单位的延迟
 fn quota_reset_after(info: &Value) -> Option<Duration> {
     let metadata = &info["metadata"];
     let reset = metadata["quotaResetTimeStamp"]

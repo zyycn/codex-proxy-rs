@@ -35,7 +35,7 @@ pub(super) async fn fixture() -> (MockServer, CredentialService, Arc<MemoryPorts
     let config: OAuthRegistration = serde_json::from_value(json!({
         "client_id":"fixture-client", "client_secret":"fixture-secret",
         "redirect_uri":"http://127.0.0.1:8020/callback",
-        "resource_scopes":["fixture-resource"], "resource_origin":origin,
+        "authorization_scopes":["fixture-login"],"resource_scopes":["fixture-resource"], "resource_origin":origin,
     }))
     .unwrap();
     let store = Fixture::new(&origin).store;

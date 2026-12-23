@@ -70,11 +70,11 @@ async fn middleware_business_headers_survive_without_overriding_frozen_authentic
         &ReleaseService::new(crate::support::profile::cache(), std::env::temp_dir()).unwrap(),
     )
     .unwrap();
-    Mock::given(path("/v1internal:generateContent"))
+    Mock::given(path("/v1alpha:generateContent"))
         .and(header("x-fixture-business", "preserved"))
         .and(header("authorization", "Bearer fixture-access"))
         .and(header("user-agent", profile.user_agent().as_str()))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]})))
         .expect(1)
         .mount(&upstream).await;
     let middleware = Arc::new(Headers);
@@ -194,9 +194,9 @@ async fn explicit_native_rewrites_run_without_borrowing_the_builtin_chat_convert
     };
     let upstream = MockServer::start().await;
     let fixture = Fixture::new(&upstream.uri());
-    Mock::given(path("/v1internal:generateContent"))
-        .and(wiremock::matchers::body_partial_json(json!({"request":{"contents":[{"role":"user","parts":[{"text":"plugin converted"}]}]}})))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}}))).expect(2).mount(&upstream).await;
+    Mock::given(path("/v1alpha:generateContent"))
+        .and(wiremock::matchers::body_partial_json(json!({"contents":[{"role":"user","parts":[{"text":"plugin converted"}]}]})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}))).expect(2).mount(&upstream).await;
     for in_attempt in [false, true] {
         let source = Operation::Generate(GenerateRequest::from_protocol_payload(
             ProtocolPayload::json_object(

@@ -3,7 +3,7 @@
 use crate::{
     credential::refreshed_credential,
     profile::{self, ReleaseService},
-    transport::{self, CloudCodeClient},
+    transport::{self, AiCodeClient},
 };
 use futures::{StreamExt, TryStreamExt};
 use gateway_core::{
@@ -17,19 +17,19 @@ use wiremock::{
     matchers::{header, method, path, query_param},
 };
 
-fn cloud_code_client(origin: &url::Url) -> CloudCodeClient {
+fn aicode_client(origin: &url::Url) -> AiCodeClient {
     let profile = profile::default_profile(
         &ReleaseService::new(crate::support::profile::cache(), std::env::temp_dir()).unwrap(),
     );
-    CloudCodeClient::new(origin, None, &profile).unwrap()
+    AiCodeClient::new(origin, None, &profile).unwrap()
 }
 
 #[tokio::test]
 async fn oauth_refresh_and_native_generate_preserve_grant_profile_and_wire_payload() {
     let server = MockServer::start().await;
     let (origin, access_token) = refreshed_credential(&server).await;
-    let user_agent = "antigravity/hub/2.37.0 (aidev_client; os_type=darwin; arch=arm64)";
-    let client = cloud_code_client(&origin);
+    let user_agent = "antigravity/hub/2.43.0 (aidev_client; os_type=darwin; arch=arm64)";
+    let client = aicode_client(&origin);
     let post = |p| {
         Mock::given(method("POST"))
             .and(path(p))
@@ -38,26 +38,14 @@ async fn oauth_refresh_and_native_generate_preserve_grant_profile_and_wire_paylo
             .and(header("accept", "*/*"))
             .and(header("accept-encoding", "gzip"))
     };
-    post("/v1internal:loadCodeAssist")
-        .and(wiremock::matchers::body_json(json!({"metadata":{}})))
+    Mock::given(method("GET"))
+        .and(path("/v1alpha:fetchConfig"))
+        .and(header("authorization", "Bearer renewed-access"))
+        .and(header("x-aicode-account-track", "consumer"))
         .respond_with(
-            compressed_response(
-                200,
-                br#"{"cloudaicompanionProject":"project-1"}"#,
-                "application/json",
-            )
-            .await,
-        )
-        .expect(1)
-        .mount(&server)
-        .await;
-    post("/v1internal:fetchAvailableModels")
-        .and(wiremock::matchers::body_json(
-            json!({"project":"project-1"}),
-        ))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"models":{"fixture-model":{"displayName":"Fixture Model"}}})),
+            ResponseTemplate::new(200).set_body_json(crate::support::aicode_config(
+                json!({"models":{"fixture-model":{"displayName":"Fixture Model"}}}),
+            )),
         )
         .expect(1)
         .mount(&server)
@@ -69,8 +57,7 @@ async fn oauth_refresh_and_native_generate_preserve_grant_profile_and_wire_paylo
     let received_body = move |r: &wiremock::Request| {
         let envelope: std::collections::BTreeMap<String, &serde_json::value::RawValue> =
             serde_json::from_slice(&r.body).unwrap();
-        let request: std::collections::BTreeMap<String, &serde_json::value::RawValue> =
-            serde_json::from_str(envelope["request"].get()).unwrap();
+        let request = envelope;
         let original: std::collections::BTreeMap<String, &serde_json::value::RawValue> =
             serde_json::from_slice(body).unwrap();
         let system: serde_json::Value =
@@ -85,26 +72,21 @@ async fn oauth_refresh_and_native_generate_preserve_grant_profile_and_wire_paylo
             && system["parts"][1]["text"] == "You are Claude Code."
             && system["parts"].as_array().unwrap().len() == 2
     };
-    post("/v1internal:generateContent")
+    post("/v1alpha:generateContent")
         .and(received_body)
         .respond_with(
-            compressed_response(
-                200,
-                format!(r#"{{"response":{reply}}}"#).as_bytes(),
-                "application/json",
-            )
-            .await,
+            compressed_response(200, reply.to_owned().as_bytes(), "application/json").await,
         )
         .expect(1)
         .mount(&server)
         .await;
-    post("/v1internal:streamGenerateContent")
+    post("/v1alpha:streamGenerateContent")
         .and(query_param("alt", "sse"))
         .and(received_body)
         .respond_with(
             compressed_response(
                 200,
-                format!("id: evt-1\ndata: {{\"response\":{reply}}}\n\n").as_bytes(),
+                format!("id: evt-1\ndata: {reply}\n\n").as_bytes(),
                 "text/event-stream",
             )
             .await,
@@ -115,7 +97,7 @@ async fn oauth_refresh_and_native_generate_preserve_grant_profile_and_wire_paylo
     for stream in [false, true] {
         let res = client
             .generate(
-                catalog.project.as_deref().unwrap(),
+                "fixture-tier",
                 "fixture-model",
                 &access_token,
                 body,
@@ -124,7 +106,7 @@ async fn oauth_refresh_and_native_generate_preserve_grant_profile_and_wire_paylo
             )
             .await
             .unwrap();
-        let events = transport::events(
+        let events = transport::genai_events(
             res,
             transport::ResponseContext {
                 stream,
@@ -177,7 +159,7 @@ async fn oauth_refresh_and_native_generate_preserve_grant_profile_and_wire_paylo
 #[tokio::test]
 async fn streamed_text_is_projected_once_across_native_frames() {
     let server = MockServer::start().await;
-    let client = cloud_code_client(&server.uri().parse().unwrap());
+    let client = aicode_client(&server.uri().parse().unwrap());
     let frames = [
         json!({"candidates":[{"content":{"parts":[{"text":""}]}}]}),
         json!({"responseId":"r","candidates":[{"content":{"parts":[{"text":"hidden","thought":true}]}}]}),
@@ -187,9 +169,9 @@ async fn streamed_text_is_projected_once_across_native_frames() {
     ];
     let body: String = frames
         .iter()
-        .map(|frame| format!("data: {{\"response\":{frame}}}\n\n"))
+        .map(|frame| format!("data: {frame}\n\n"))
         .collect();
-    Mock::given(path("/v1internal:streamGenerateContent"))
+    Mock::given(path("/v1alpha:streamGenerateContent"))
         .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
         .expect(1)
         .mount(&server)
@@ -198,7 +180,7 @@ async fn streamed_text_is_projected_once_across_native_frames() {
         .generate("p", "m", "fixture", b"{}", true.into(), &[])
         .await
         .unwrap();
-    let events = transport::events(
+    let events = transport::genai_events(
         response,
         transport::ResponseContext {
             stream: true,
@@ -253,9 +235,9 @@ async fn streamed_text_is_projected_once_across_native_frames() {
 #[tokio::test]
 async fn generation_rejects_redirects_before_forwarding_credentials() {
     let server = MockServer::start().await;
-    let client = cloud_code_client(&server.uri().parse().unwrap());
+    let client = aicode_client(&server.uri().parse().unwrap());
     let other = MockServer::start().await;
-    Mock::given(path("/v1internal:generateContent"))
+    Mock::given(path("/v1alpha:generateContent"))
         .respond_with(ResponseTemplate::new(307).insert_header("Location", other.uri()))
         .expect(1)
         .mount(&server)
@@ -272,17 +254,16 @@ async fn generation_rejects_redirects_before_forwarding_credentials() {
 #[tokio::test]
 async fn incomplete_stream_fails_without_charging_even_with_usage() {
     let server = MockServer::start().await;
-    let client = cloud_code_client(&server.uri().parse().unwrap());
+    let client = aicode_client(&server.uri().parse().unwrap());
     for has_usage in [false, true] {
-        let mut frame = json!({"response":{
+        let mut frame = json!({
             "candidates":[{"content":{"parts":[{"text":"partial"}]}}]
-        }});
+        });
         if has_usage {
-            frame["response"]["usageMetadata"] =
-                json!({"promptTokenCount":100,"candidatesTokenCount":20});
+            frame["usageMetadata"] = json!({"promptTokenCount":100,"candidatesTokenCount":20});
         }
         Mock::given(method("POST"))
-            .and(path("/v1internal:streamGenerateContent"))
+            .and(path("/v1alpha:streamGenerateContent"))
             .respond_with(
                 ResponseTemplate::new(200)
                     .set_body_raw(format!("data: {frame}\n\n"), "text/event-stream"),
@@ -294,7 +275,7 @@ async fn incomplete_stream_fails_without_charging_even_with_usage() {
             .generate("p", "fixture-model", "fixture", b"{}", true.into(), &[])
             .await
             .unwrap();
-        let mut events = transport::events(
+        let mut events = transport::genai_events(
             response,
             transport::ResponseContext {
                 stream: true,
@@ -345,8 +326,8 @@ async fn compressed_response(status: u16, body: &[u8], media: &str) -> ResponseT
 async fn compressed_control_responses_keep_errors_and_decoded_size_limits() {
     use gateway_core::error::ProviderErrorKind;
     let server = MockServer::start().await;
-    let client = cloud_code_client(&server.uri().parse().unwrap());
-    Mock::given(path("/v1internal:loadCodeAssist"))
+    let client = aicode_client(&server.uri().parse().unwrap());
+    Mock::given(path("/v1alpha:fetchConfig"))
         .respond_with(
             compressed_response(
                 429,
@@ -361,7 +342,7 @@ async fn compressed_control_responses_keep_errors_and_decoded_size_limits() {
     assert_eq!(error.kind(), ProviderErrorKind::RateLimited);
     assert_eq!(error.upstream_status(), Some(429));
     server.reset().await;
-    Mock::given(path("/v1internal:loadCodeAssist"))
+    Mock::given(path("/v1alpha:fetchConfig"))
         .respond_with(
             compressed_response(200, &vec![b' '; 8 * 1024 * 1024 + 1], "application/json").await,
         )
@@ -370,7 +351,7 @@ async fn compressed_control_responses_keep_errors_and_decoded_size_limits() {
     let error = client.catalog("fixture").await.err().unwrap();
     assert_eq!(error.kind(), ProviderErrorKind::MessageTooBig);
     server.reset().await;
-    Mock::given(path("/v1internal:loadCodeAssist"))
+    Mock::given(path("/v1alpha:fetchConfig"))
         .respond_with(
             ResponseTemplate::new(200)
                 .insert_header("content-encoding", "gzip")

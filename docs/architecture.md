@@ -71,7 +71,7 @@ flowchart TB
 | `gateway-plugin/runtime`（包名 `gateway-plugin-runtime`） | 插件包校验、能力适配、双向 RPC 与发布集合；通过 Host 管理子进程和受管 HTTP |
 | `providers/openai` | OpenAI Codex OAuth、API Key 凭据、账号选择、目录、额度和 Responses/Messages/Images/Search、视频和 Live 传输 |
 | `providers/xai` | xAI OAuth session、API Key、账号选择、目录、额度和原生 Responses 传输 |
-| `providers/antigravity` | 个人账号 OAuth、GenAI API Key 与凭据文件、项目与模型目录、套餐和模型分组额度、原生生成与人工计费，以及 Desktop／CLI 发布资料和请求身份 |
+| `providers/antigravity` | 个人账号 OAuth、GenAI API Key 与凭据文件、体验与模型目录、套餐和模型分组额度、原生生成与人工计费，以及 Desktop／CLI 发布资料和请求身份 |
 | `frontend` | Vue 管理端与 Key 用量页，仅通过各自身份允许的控制面 API 访问状态 |
 | 独立仓库 `codex-proxy-ui` | 管理端与插件页面共用的 Vue 基础组件、纯主题算法和样式，不依赖宿主业务状态、路由或 API |
 | 独立仓库 `codex-proxy-plugins` | 官方维护综合示例，依赖公开 SDK，Rust 处理器和已构建页面合成一个可安装包，不随宿主构建发版 |
@@ -450,9 +450,9 @@ Chat 的 finish 与 usage 等待执行终态确认，终结失败不得先交付
 
 GenAI 入口从 URL 解码模型与方法，按[账号模型目录](#账号模型目录)中的通用规则取得获准条目与可执行方法。Antigravity 提供原生对象。API 负责外层列表、分页，以及桌面端和 CLI 发现请求的筛选及排序。发现界面的过滤不改变模型详情或直接调用的授权范围
 
-OAuth 由 Antigravity transport 把请求封装为 Cloud Code 调用，选择已授权项目与冻结画像。API Key 直接调用已配置的 GenAI 服务，保留公开协议，不注入 OAuth 项目或会话字段。Cloud Code 原生字段修补和切号追踪由对应 transport 处理。推理客户端按账号、凭据版本、代理及 UA 隔离，流式解压服从原请求的大小限制和取消
+OAuth 由 Antigravity transport 调用 AICode，使用账号获准的 experience、许可证与冻结画像，按原生 GenAI 合同交付请求和响应。API Key 直接调用已配置的 GenAI 服务，保留公开协议，不注入 OAuth 资源身份。原生字段修补和切号追踪由对应 transport 处理。推理客户端按账号、凭据版本、代理及 UA 隔离，流式解压服从原请求的大小限制和取消
 
-Antigravity Provider 为有会话标识的 OAuth Gemini Chat 请求在进程内暂存已完成助手轮次的签名、思考块和分块位置。普通正文与工具参数从客户端历史恢复。记录按会话亲和键、账号、凭据版本、项目及历史摘要隔离，每轮最多 256 KiB，每个 Provider 实例最多 128 轮，有效期一小时。相同历史与输出对应多个签名版本时跳过回放
+Antigravity Provider 为有会话标识的 OAuth Gemini Chat 请求在进程内暂存已完成助手轮次的签名、思考块和分块位置。普通正文与工具参数从客户端历史恢复。记录按会话亲和键、账号、凭据版本、资源服务地址及历史摘要隔离，每轮最多 256 KiB，每个 Provider 实例最多 128 轮，有效期一小时。相同历史与输出对应多个签名版本时跳过回放
 
 生成与输入计数共用选号、中间件和释放流程。计数访问所选账号支持的原生方法，不产生生成用量或费用，也不因失败改用本地估算。方法、传输和请求字段见 [Antigravity 客户端原生生成](api.md#antigravity-客户端原生生成)
 
@@ -728,7 +728,7 @@ Provider 发布模型、协议、操作与来源账号。Core 从当前快照取
 | --- | --- |
 | OpenAI | PostgreSQL 保存账号最近成功的目录、凭据版本、观测时间和 ETag。启动可复用相同正文并保留独立归属。只更新 OAuth Cookie 时，当前套餐的已确认目录随凭据版本结转；令牌轮换或套餐不匹配不结转。确认已有 ETag 可续期，新 ETag 或缺失目录触发后台查询。失败按账号凭据和套餐退避。原生 Responses 核对账号目录，管理员明确放行的账号白名单模型可交上游验证 |
 | xAI | OAuth 按套餐读取目录，API Key 按账号和凭据版本隔离。同名模型合并只保留各来源一致的元数据，选号仍核对账号目录。缺少对应目录时可交上游验证 |
-| Antigravity | OAuth 从项目发现模型、推理分组和搜索目标，API Key 从配置的 GenAI 目录取得模型和方法。同名模型由账号 A 提供生成、账号 B 提供计数时，只能使用 A 的 Key 只获得生成能力 |
+| Antigravity | OAuth 从 AICode 的 experience 目录发现模型、推理分组和搜索目标，API Key 从配置的 GenAI 目录取得模型和方法。同名模型由账号 A 提供生成、账号 B 提供计数时，只能使用 A 的 Key 只获得生成能力 |
 
 OpenAI 解析或恢复原生目录时按档位缓存 Daybreak 模型集合，随账号目录的凭据版本、套餐与刷新结果一起更新。Core 只选择声明相应原生能力的候选。Provider 在评分和租约前按账号与实际模型复核，管理端从相同快照读取资格。Core 在公开模型映射后按冻结的路由能力与适配器绑定过滤档位来源，API 将可用档位写入原生目录
 

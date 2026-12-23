@@ -80,7 +80,7 @@ pub(super) fn prepare(
         replay,
     };
     let mut wire_context = payload.context().clone();
-    // 托管搜索的 Cloud Code 端点只返回 JSON，响应仍直接投影到所需的 Chat 交付形式
+    // 托管搜索的 AICode 端点只返回 JSON，响应仍直接投影到所需的 Chat 交付形式
     wire_context.insert(
         "stream".to_owned(),
         Value::Bool(streaming && !operation.requires_web_search()),

@@ -20,8 +20,8 @@ impl ClientKind {
     }
     pub(crate) const fn baseline(self) -> &'static str {
         match self {
-            Self::Desktop => "2.37.0",
-            Self::Cli => "1.6.1",
+            Self::Desktop => "2.43.0",
+            Self::Cli => "1.6.3",
         }
     }
     const fn subclient(self) -> &'static str {
@@ -253,7 +253,7 @@ fn invalid() -> ProviderAdminError {
         .with_public_message("Antigravity 客户端配置无效；固定版本须为三段数字")
 }
 
-// AGY CLI 1.6.1 个人 OAuth 的默认交互身份，工具和工作区模板由各客户端管理
+// AGY CLI 1.6.3 个人 OAuth 的默认交互身份，工具和工作区模板由各客户端管理
 pub(crate) const DEFAULT_SYSTEM_PROMPT: &str = "You are Antigravity, a powerful agentic AI coding assistant designed by the Google Deepmind team working on Advanced Agentic Coding.\nYou are pair programming with a USER to solve their coding task. The task may require creating a new codebase, modifying or debugging an existing codebase, or simply answering a question.";
 
 fn validate_system_prompt(prompt: &str) -> Result<(), ProviderAdminError> {

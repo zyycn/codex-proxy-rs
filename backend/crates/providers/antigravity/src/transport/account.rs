@@ -1,25 +1,36 @@
-//! Cloud Code 账号套餐、分组额度与模型额度的原生合同
+//! AICode 账号套餐与额度的原生合同
 
-use super::{CloudCodeClient, client::control, failure::sent};
-use gateway_core::error::{ProviderError, ProviderErrorKind};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct AccountInfo {
-    #[serde(rename = "cloudaicompanionProject")]
-    pub(crate) project: String,
-    pub(crate) paid_tier: Option<PaidTier>,
-    pub(crate) current_tier: Option<Tier>,
+pub(crate) struct License {
+    pub(crate) user_tier: String,
+    #[serde(default)]
+    pub(crate) tier_display_name: String,
 }
 
-// Desktop 将 paidTier 投影为 userStatus.userTier，显示其中的 description
 #[derive(Deserialize)]
-pub(crate) struct PaidTier {
+#[serde(rename_all = "camelCase")]
+pub(crate) struct QuotaStatus {
+    pub(crate) quota_summary: QuotaSummary,
+    #[serde(default)]
+    pub(crate) buckets: Vec<ModelBucket>,
+    #[serde(default)]
+    pub(crate) available_credits: Vec<Credit>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ModelBucket {
+    pub(crate) model: QuotaModel,
     #[serde(flatten)]
-    pub(crate) tier: Tier,
-    pub(crate) description: Option<String>,
+    pub(crate) quota: ModelQuota,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct QuotaModel {
+    pub(crate) model_id: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -43,10 +54,40 @@ pub(crate) const GOOGLE_ONE_AI: &str = "GOOGLE_ONE_AI";
 pub(crate) struct Credit {
     #[serde(default)]
     credit_type: serde_json::Value,
-    #[serde(default)]
+    #[serde(default = "zero_credit_amount")]
     credit_amount: serde_json::Value,
     #[serde(default)]
-    minimum_credit_amount_for_usage: serde_json::Value,
+    minimum_usable_credit_amount: serde_json::Value,
+}
+
+fn zero_credit_amount() -> serde_json::Value {
+    // proto3 JSON 可以省略值为零的 int64 字段
+    serde_json::Value::String("0".into())
+}
+
+pub(crate) fn remaining_credit(event: &gateway_core::event::ProviderEvent) -> Option<Credit> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Usage {
+        remaining_credits: Vec<Credit>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Response {
+        credit_usage_metadata: Usage,
+    }
+    let wire = event.wire_event()?;
+    let usage: Usage = if wire.has_json_data() {
+        serde_json::from_value(wire.data().get("creditUsageMetadata")?.clone()).ok()?
+    } else {
+        serde_json::from_slice::<Response>(wire.raw_json_body()?)
+            .ok()?
+            .credit_usage_metadata
+    };
+    usage
+        .remaining_credits
+        .into_iter()
+        .find(|credit| credit.is_google_one() && credit.balance().is_some())
 }
 
 impl Credit {
@@ -62,10 +103,10 @@ impl Credit {
         Self::amount(&self.credit_amount)
     }
     pub(crate) fn usable(&self) -> bool {
-        let minimum = if self.minimum_credit_amount_for_usage.is_null() {
+        let minimum = if self.minimum_usable_credit_amount.is_null() {
             Some(0)
         } else {
-            Self::amount(&self.minimum_credit_amount_for_usage)
+            Self::amount(&self.minimum_usable_credit_amount)
         };
         self.balance()
             .zip(minimum)
@@ -82,14 +123,13 @@ pub(crate) struct ModelQuota {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct QuotaSummary {
+    #[serde(default)]
     pub(crate) groups: Vec<QuotaGroup>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct QuotaGroup {
-    #[serde(skip_serializing)]
-    pub(crate) description: Option<String>,
     pub(crate) display_name: String,
     // Workspace 的说明性分组可以没有额度桶
     #[serde(default)]
@@ -101,43 +141,10 @@ pub(crate) struct QuotaGroup {
 pub(crate) struct QuotaBucket {
     pub(crate) bucket_id: String,
     pub(crate) display_name: String,
+    #[serde(rename = "refreshWindowLabel")]
     pub(crate) window: String,
+    #[serde(default)]
+    pub(crate) disabled: bool,
     #[serde(flatten)]
     pub(crate) quota: ModelQuota,
-}
-
-impl CloudCodeClient {
-    pub(crate) async fn account_info(&self, token: &str) -> Result<AccountInfo, ProviderError> {
-        let metadata = match self.client_kind {
-            crate::profile::ClientKind::Cli => json!({"ideType":"ANTIGRAVITY"}),
-            crate::profile::ClientKind::Desktop => json!({}),
-        };
-        let info: AccountInfo = control(
-            self.post("loadCodeAssist", token)
-                .timeout(std::time::Duration::from_secs(15))
-                .json(&json!({"metadata":metadata})),
-            token,
-        )
-        .await?;
-        let project = &info.project;
-        if project.trim().is_empty() || project.len() > 255 || project.chars().any(char::is_control)
-        {
-            return Err(sent(ProviderErrorKind::Protocol));
-        }
-        Ok(info)
-    }
-
-    pub(crate) async fn quota_summary(
-        &self,
-        token: &str,
-        project: &str,
-    ) -> Result<QuotaSummary, ProviderError> {
-        control(
-            self.post("retrieveUserQuotaSummary", token)
-                .timeout(std::time::Duration::from_secs(15))
-                .json(&json!({"project":project})),
-            token,
-        )
-        .await
-    }
 }

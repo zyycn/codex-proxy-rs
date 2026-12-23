@@ -77,7 +77,7 @@ async fn last_contents(server: &MockServer) -> Value {
         .last()
         .unwrap()
         .body_json::<Value>()
-        .unwrap()["request"]["contents"]
+        .unwrap()["contents"]
         .take()
 }
 
@@ -86,9 +86,8 @@ async fn first_followup_replays_signed_native_parts_in_their_original_positions(
     let server = MockServer::start().await;
     let fixture = setup(&server.uri());
     let parts = json!([{"thought":true,"text":"reason"},{"text":"你"},{"text":"好","thoughtSignature":"signed-text"},{"text":"","thoughtSignature":"signed-tail"}]);
-    let reply =
-        json!({"response":{"candidates":[{"content":{"parts":parts},"finishReason":"STOP"}]}});
-    Mock::given(path("/v1internal:generateContent"))
+    let reply = json!({"candidates":[{"content":{"parts":parts},"finishReason":"STOP"}]});
+    Mock::given(path("/v1alpha:generateContent"))
         .respond_with(ResponseTemplate::new(200).set_body_json(reply))
         .mount(&server)
         .await;
@@ -96,11 +95,11 @@ async fn first_followup_replays_signed_native_parts_in_their_original_positions(
     for part in parts.as_array().unwrap() {
         frames.push_str(&format!(
             "data: {}\n\n",
-            json!({"response":{"candidates":[{"content":{"parts":[part]}}]}})
+            json!({"candidates":[{"content":{"parts":[part]}}]})
         ));
     }
-    frames.push_str("data: {\"response\":{\"candidates\":[{\"finishReason\":\"STOP\"}]}}\n\n");
-    Mock::given(path("/v1internal:streamGenerateContent"))
+    frames.push_str("data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n");
+    Mock::given(path("/v1alpha:streamGenerateContent"))
         .respond_with(ResponseTemplate::new(200).set_body_raw(frames, "text/event-stream"))
         .mount(&server)
         .await;
@@ -159,16 +158,25 @@ async fn tool_replay_matches_arguments_and_the_delivered_call_ids() {
     for (stream, endpoint) in [(false, "generateContent"), (true, "streamGenerateContent")] {
         let calls = parts.clone();
         let text = final_parts.clone();
-        Mock::given(path(format!("/v1internal:{endpoint}"))).respond_with(move |request: &wiremock::Request| {
-            let body:Value=request.body_json().unwrap();
-            let parts=if body["request"]["contents"].as_array().unwrap().len()==1 { &calls } else { &text };
-            let reply=json!({"response":{"candidates":[{"content":{"parts":parts},"finishReason":"STOP"}]}});
-            if stream {
-                ResponseTemplate::new(200).set_body_raw(format!("data: {reply}\n\n"),"text/event-stream")
-            } else {
-                ResponseTemplate::new(200).set_body_json(reply)
-            }
-        }).mount(&server).await;
+        Mock::given(path(format!("/v1alpha:{endpoint}")))
+            .respond_with(move |request: &wiremock::Request| {
+                let body: Value = request.body_json().unwrap();
+                let parts = if body["contents"].as_array().unwrap().len() == 1 {
+                    &calls
+                } else {
+                    &text
+                };
+                let reply =
+                    json!({"candidates":[{"content":{"parts":parts},"finishReason":"STOP"}]});
+                if stream {
+                    ResponseTemplate::new(200)
+                        .set_body_raw(format!("data: {reply}\n\n"), "text/event-stream")
+                } else {
+                    ResponseTemplate::new(200).set_body_json(reply)
+                }
+            })
+            .mount(&server)
+            .await;
     }
     for stream in [false, true] {
         let answer = turn(&fixture, std::slice::from_ref(&first), stream, "tools")
@@ -223,8 +231,8 @@ async fn interrupted_stream_does_not_publish_signed_history() {
     let server = MockServer::start().await;
     let fixture = setup(&server.uri());
     let first = json!({"role":"user","content":"hello"});
-    let candidate = json!({"response":{"candidates":[{"content":{"parts":[{"text":"partial","thoughtSignature":"lost"}]}}]}});
-    Mock::given(path("/v1internal:streamGenerateContent"))
+    let candidate = json!({"candidates":[{"content":{"parts":[{"text":"partial","thoughtSignature":"lost"}]}}]});
+    Mock::given(path("/v1alpha:streamGenerateContent"))
         .respond_with(
             ResponseTemplate::new(200)
                 .set_body_raw(format!("data: {candidate}\n\n"), "text/event-stream"),
@@ -255,8 +263,8 @@ async fn identical_text_with_conflicting_signatures_keeps_the_followup_unsigned(
     let first = json!({"role":"user","content":"Hello"});
     for signature in ["first", "second", "third"] {
         server.reset().await;
-        let reply = json!({"response":{"candidates":[{"content":{"parts":[{"text":"Hi","thoughtSignature":signature}]},"finishReason":"STOP"}]}});
-        Mock::given(path("/v1internal:generateContent"))
+        let reply = json!({"candidates":[{"content":{"parts":[{"text":"Hi","thoughtSignature":signature}]},"finishReason":"STOP"}]});
+        Mock::given(path("/v1alpha:generateContent"))
             .respond_with(ResponseTemplate::new(200).set_body_json(reply))
             .mount(&server)
             .await;
@@ -271,10 +279,7 @@ async fn identical_text_with_conflicting_signatures_keeps_the_followup_unsigned(
         if signature == "third" {
             let received = server.received_requests().await.unwrap();
             let sent: Value = serde_json::from_slice(&received[0].body).unwrap();
-            assert_eq!(
-                sent["request"]["contents"][1]["parts"],
-                json!([{"text":"Hi"}])
-            );
+            assert_eq!(sent["contents"][1]["parts"], json!([{"text":"Hi"}]));
         }
     }
 }

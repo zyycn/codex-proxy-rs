@@ -18,9 +18,9 @@ async fn a_late_stream_denial_finishes_with_an_error_frame_and_disables_the_acco
     let rejection = json!({"error":{"code":7,"status":"PERMISSION_DENIED","message":"Verify account.","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"VALIDATION_REQUIRED"}]}});
     let body = format!(
         "data: {}\n\ndata: {rejection}\n\n",
-        json!({"response":{"candidates":[{"content":{"parts":[{"text":"partial"}]}}]}})
+        json!({"candidates":[{"content":{"parts":[{"text":"partial"}]}}]})
     );
-    Mock::given(path("/v1internal:streamGenerateContent"))
+    Mock::given(path("/v1alpha:streamGenerateContent"))
         .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
         .expect(1)
         .mount(&server)
@@ -72,14 +72,17 @@ async fn a_late_stream_denial_finishes_with_an_error_frame_and_disables_the_acco
 }
 
 #[tokio::test]
-async fn count_tokens_recognizes_a_success_status_containing_an_rpc_denial() {
+async fn api_key_count_recognizes_a_success_status_containing_an_rpc_denial() {
     use gateway_core::{
         engine::provider::ProviderRequest,
         operation::{Operation, RawJsonPayload, TokenCountRequest},
     };
     let server = MockServer::start().await;
-    Mock::given(path("/v1internal:countTokens")).respond_with(ResponseTemplate::new(200).set_body_json(json!({"error":{"code":7,"status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"VALIDATION_REQUIRED"}]}}))).expect(1).mount(&server).await;
+    Mock::given(path("/v1beta/models/fixture-model:countTokens")).respond_with(ResponseTemplate::new(200).set_body_json(json!({"error":{"code":7,"status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"VALIDATION_REQUIRED"}]}}))).expect(1).mount(&server).await;
     let fixture = Fixture::new(&server.uri());
+    fixture
+        .store
+        .use_api_key(&format!("{}/v1beta", server.uri()));
     let input = ProviderRequest::new(
         Operation::CountTokens(TokenCountRequest::from_raw_json(
             RawJsonPayload::new("genai", br#"{"contents":[]}"#.as_slice().into()).unwrap(),
@@ -179,7 +182,7 @@ async fn structured_denials_preserve_protocol_and_only_suspend_the_confirmed_acc
         } else if reason == "AI_POLICY_REQUIRED" {
             body["error"]["details"].as_array_mut().unwrap().push(json!({"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"PROJECT_DISABLED"}));
         }
-        Mock::given(path("/v1internal:generateContent"))
+        Mock::given(path("/v1alpha:generateContent"))
             .respond_with(ResponseTemplate::new(status).set_body_json(body))
             .expect(1)
             .mount(&server)
@@ -270,9 +273,9 @@ async fn not_found_preserves_the_upstream_error_without_penalizing_the_account()
         let server = MockServer::start().await;
         let body = json!({"error":{"code":404,"status":"NOT_FOUND","message":"Requested entity was not found."}});
         Mock::given(path(if stream {
-            "/v1internal:streamGenerateContent"
+            "/v1alpha:streamGenerateContent"
         } else {
-            "/v1internal:generateContent"
+            "/v1alpha:generateContent"
         }))
         .respond_with(ResponseTemplate::new(404).set_body_json(&body))
         .expect(1)
@@ -317,7 +320,7 @@ async fn not_found_preserves_the_upstream_error_without_penalizing_the_account()
 async fn untyped_and_sensitive_denials_cannot_change_account_state_or_escape_diagnostics() {
     for (typed, message) in [(false, "VALIDATION_REQUIRED"), (true, "fixture-access")] {
         let server = MockServer::start().await;
-        Mock::given(path("/v1internal:generateContent"))
+        Mock::given(path("/v1alpha:generateContent"))
             .respond_with(ResponseTemplate::new(403).set_body_json(json!({"error":{"status":"PERMISSION_DENIED","message":message,"details":[{"@type":if typed {"type.googleapis.com/google.rpc.ErrorInfo"} else {"unknown"},"reason":"VALIDATION_REQUIRED"}]}})))
             .expect(1).mount(&server).await;
         let fixture = Fixture::new(&server.uri());
@@ -362,7 +365,7 @@ async fn untyped_and_sensitive_denials_cannot_change_account_state_or_escape_dia
 async fn resource_queries_share_denial_state_and_background_queries_stop() {
     for (quota, api_key) in [(false, false), (true, false), (false, true)] {
         let server = MockServer::start().await;
-        Mock::given(path(if api_key {"/v1beta/models"} else {"/v1internal:loadCodeAssist"}))
+        Mock::given(path(if api_key {"/v1beta/models"} else if quota {"/v1alpha:fetchLicenses"} else {"/v1alpha:fetchConfig"}))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"error":{"code":7,"status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"VALIDATION_REQUIRED"}]}})))
             .expect(1).mount(&server).await;
         let fixture = Fixture::new(&server.uri());
@@ -468,7 +471,7 @@ async fn quota_capacity_and_symbolic_rpc_errors_keep_distinct_facts() {
         ),
     ] {
         let server = MockServer::start().await;
-        Mock::given(path("/v1internal:generateContent"))
+        Mock::given(path("/v1alpha:generateContent"))
             .respond_with(ResponseTemplate::new(status).set_body_json(json!({"error":{"code":code,"status":rpc,"message":"Rejected.","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":reason},{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"30s"}]}})))
             .expect(1).mount(&server).await;
         let fixture = Fixture::new(&server.uri());
@@ -603,7 +606,7 @@ async fn confirmed_model_quota_uses_reset_metadata_or_bounded_oauth_fallback() {
         let server = MockServer::start().await;
         let fixture = Fixture::new(&server.uri());
         let endpoint = if oauth {
-            "/v1internal:generateContent"
+            "/v1alpha:generateContent"
         } else {
             fixture
                 .store
