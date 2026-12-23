@@ -7421,11 +7421,29 @@ async fn request_evidence_matches_each_stage_after_normalization() {
         )
         .mount(&server)
         .await;
-    let mut history = (0..65).map(|index| json!({
-        "role":"user", "content":format!("中文\n{index}\""), "extension":[null, 9007199254740993_u64]
-    })).collect::<Vec<_>>();
-    history[16]["prompt_cache_breakpoint"] = json!({"mode":"explicit"});
-    for input in [json!("private-input"), Value::Array(history)] {
+
+    let build_history = |len: usize, breakpoint_at: usize| {
+        let mut items = (0..len)
+            .map(|index| {
+                json!({
+                    "role": "user",
+                    "content": format!("中文\n{index}\""),
+                    "extension": [null, 9007199254740993_u64]
+                })
+            })
+            .collect::<Vec<_>>();
+        items[breakpoint_at]["prompt_cache_breakpoint"] = json!({"mode": "explicit"});
+        Value::Array(items)
+    };
+
+    for (input, expect_changed) in [
+        (json!("private-input"), false),
+        (json!([]), false),
+        (build_history(15, 14), true),
+        (build_history(16, 15), true),
+        (build_history(33, 20), true),
+        (build_history(82, 81), true),
+    ] {
         let trace = gateway_core::diagnostics::TraceContext::new("req_evidence");
         let payload = ProtocolPayload::json_object(
             "openai",
@@ -7455,7 +7473,9 @@ async fn request_evidence_matches_each_stage_after_normalization() {
             event.unwrap();
         }
         let sent = captured_request_body(server.received_requests().await.unwrap().last().unwrap());
-        assert_ne!(sent["input"], input);
+        if expect_changed {
+            assert_ne!(sent["input"], input);
+        }
         let snapshot = trace.snapshot().unwrap();
         for (stage, expected) in [
             ("provider.request.input", &input),
@@ -7468,6 +7488,183 @@ async fn request_evidence_matches_each_stage_after_normalization() {
                 .find(|event| event["stage"] == stage)
                 .unwrap();
             assert_input_fingerprints(&event["data"]["input"], expected);
+        }
+    }
+
+    // 跨账号切换移除未引用的加密 reasoning 后，移位项与后续完整块摘要仍与实际出站一致
+    let mut switched_history = (0..50)
+        .map(|index| json!({"role": "user", "content": format!("turn-{index}")}))
+        .collect::<Vec<_>>();
+    switched_history.insert(
+        2,
+        json!({
+            "type": "reasoning",
+            "id": "rs_unreferenced",
+            "summary": [],
+            "encrypted_content": "switched-ciphertext"
+        }),
+    );
+    let switched_input = Value::Array(switched_history);
+    let switched_trace = gateway_core::diagnostics::TraceContext::new("req_switched_evidence");
+    let switched_payload = ProtocolPayload::json_object(
+        "openai",
+        Map::from_iter([
+            ("model".to_owned(), json!("gpt-5.4")),
+            ("input".to_owned(), switched_input.clone()),
+        ]),
+    )
+    .unwrap()
+    .with_context(Map::from_iter([("use_websocket".to_owned(), json!(false))]));
+    let switched_owner = ProviderAccountStateOwner::new(
+        ProviderKind::new("openai").unwrap(),
+        ProviderAccountId::new("acct_previous_owner").unwrap(),
+    );
+    let switched_ctx = AttemptContext::new(
+        RequestAttemptContext::new(
+            ModelRequestId::new("req_switched_evidence").unwrap(),
+            ClientApiKeyId::new("key_openai_contract").unwrap(),
+        )
+        .with_trace(switched_trace.clone()),
+        NonZeroU32::new(1).unwrap(),
+        SystemTime::now() + Duration::from_secs(30),
+        account_policy(),
+        AccountAttemptContext::new(BTreeSet::new(), None, Some(switched_owner))
+            .with_account_scope(contract_account_scope()),
+        None,
+        CancellationToken::new(),
+    );
+    let switched_operation =
+        Operation::Generate(GenerateRequest::from_protocol_payload(switched_payload));
+    let mut stream = provider_with_base_url(&store, server.uri())
+        .execute(planned_request("openai", switched_operation), switched_ctx)
+        .await
+        .unwrap();
+    while let Some(event) = stream.next().await {
+        event.unwrap();
+    }
+    let switched_sent =
+        captured_request_body(server.received_requests().await.unwrap().last().unwrap());
+    assert_eq!(switched_sent["input"].as_array().unwrap().len(), 50);
+    let switched_snapshot = switched_trace.snapshot().unwrap();
+    for (stage, expected) in [
+        ("provider.request.input", &switched_input),
+        ("provider.request.outbound", &switched_sent["input"]),
+    ] {
+        let event = switched_snapshot["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|event| event["stage"] == stage)
+            .unwrap();
+        assert_input_fingerprints(&event["data"]["input"], expected);
+    }
+
+    // 连接池增量续接裁掉历史前缀后，入站与出站阶段分别对应完整输入和增量尾部
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ws_base = format!("http://{}", listener.local_addr().unwrap());
+    let ws_server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut socket = accept_codex_test_websocket(stream).await;
+        let first_msg = socket.next().await.unwrap().unwrap();
+        let first_frame: Value = serde_json::from_str(first_msg.to_text().unwrap()).unwrap();
+        socket
+            .send(Message::Text(
+                json!({
+                    "type": "response.completed",
+                    "response": {"id": "resp_ws_turn_1", "model": "gpt-5.4", "status": "completed", "output": []}
+                })
+                .to_string()
+                .into(),
+            ))
+            .await
+            .unwrap();
+        let second_msg = socket.next().await.unwrap().unwrap();
+        let second_frame: Value = serde_json::from_str(second_msg.to_text().unwrap()).unwrap();
+        socket
+            .send(Message::Text(
+                json!({
+                    "type": "response.completed",
+                    "response": {"id": "resp_ws_turn_2", "model": "gpt-5.4", "status": "completed", "output": []}
+                })
+                .to_string()
+                .into(),
+            ))
+            .await
+            .unwrap();
+        (first_frame, second_frame)
+    });
+    let ws_provider = provider_with_base_url(&store, ws_base);
+    let full_items = (0..36)
+        .map(|index| json!({"role": "user", "content": format!("ws-item-{index}")}))
+        .collect::<Vec<_>>();
+    let session_state = ProviderSessionState::new(
+        "openai",
+        Map::from_iter([
+            ("account_id".to_owned(), json!("acct_provider_contract")),
+            ("conversation_id".to_owned(), json!("conv_ws_evidence")),
+            ("continuation_scope".to_owned(), json!("persisted")),
+        ]),
+    )
+    .unwrap();
+    for (req_id, turn_items, trace) in [
+        (
+            "req_ws_turn_1",
+            Value::Array(full_items[..16].to_vec()),
+            gateway_core::diagnostics::TraceContext::new("req_ws_turn_1"),
+        ),
+        (
+            "req_ws_turn_2",
+            Value::Array(full_items.clone()),
+            gateway_core::diagnostics::TraceContext::new("req_ws_turn_2"),
+        ),
+    ] {
+        let payload = ProtocolPayload::json_object(
+            "openai",
+            Map::from_iter([
+                ("model".to_owned(), json!("gpt-5.4")),
+                ("stream".to_owned(), json!(true)),
+                ("store".to_owned(), json!(false)),
+                ("input".to_owned(), turn_items.clone()),
+            ]),
+        )
+        .unwrap();
+        let operation = Operation::Generate(
+            GenerateRequest::from_protocol_payload(payload)
+                .with_provider_session_state(session_state.clone()),
+        );
+        let ctx = context_for_request(
+            RequestAttemptContext::new(
+                ModelRequestId::new(req_id).unwrap(),
+                ClientApiKeyId::new("key_openai_contract").unwrap(),
+            )
+            .with_trace(trace.clone()),
+            CancellationToken::new(),
+        );
+        let mut stream = Arc::clone(&ws_provider)
+            .execute(planned_request("openai", operation), ctx)
+            .await
+            .unwrap();
+        while let Some(event) = stream.next().await {
+            event.unwrap();
+        }
+        if req_id == "req_ws_turn_2" {
+            let (_, second_frame) = ws_server.await.unwrap();
+            assert_eq!(second_frame["previous_response_id"], "resp_ws_turn_1");
+            assert_eq!(second_frame["input"].as_array().unwrap(), &full_items[16..]);
+            let snapshot = trace.snapshot().unwrap();
+            for (stage, expected) in [
+                ("provider.request.input", &turn_items),
+                ("provider.request.outbound", &second_frame["input"]),
+            ] {
+                let event = snapshot["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|event| event["stage"] == stage)
+                    .unwrap();
+                assert_input_fingerprints(&event["data"]["input"], expected);
+            }
+            break;
         }
     }
 }
