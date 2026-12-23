@@ -4,8 +4,8 @@ use gateway_protocol::openai::events::{
     RateLimitKeySource, RateLimitWindow, TokenUsage, billable_usage_is_complete, extract_sse_usage,
     extract_usage, is_codex_quota_header_name, is_rate_limit_header_name,
     parse_image_rate_limit_headers, parse_rate_limit_headers, parse_rate_limits_event,
-    rate_limits_to_header_pairs, retry_after_seconds_from_body, upstream_no_more_retry,
-    upstream_no_more_retry_from_body,
+    parse_rate_limits_event_raw, rate_limits_to_header_pairs, retry_after_seconds_from_body,
+    upstream_no_more_retry, upstream_no_more_retry_from_body,
 };
 use serde_json::json;
 
@@ -798,6 +798,18 @@ fn parse_rate_limits_event_should_preserve_name_keyed_additional_limit() {
         })
     );
     assert!(!parsed.limits.contains_key("codex"));
+}
+
+#[test]
+fn raw_rate_limits_accept_escaped_types_and_ignore_mentions_in_output() {
+    let raw = r#"{"type":"codex.rate_limits","rate_limits":{"primary":{"used_percent":50}}}"#;
+    let expected = parse_rate_limits_event_raw(raw).unwrap();
+    let escaped = raw.replace("codex.rate_limits", r"codex\u002erate_limits");
+    assert_eq!(parse_rate_limits_event_raw(&escaped), Some(expected));
+    for delta in ["normal output", "codex.rate_limits"] {
+        let event = json!({"type":"response.output_text.delta","delta":delta});
+        assert_eq!(parse_rate_limits_event_raw(&event.to_string()), None);
+    }
 }
 
 #[test]

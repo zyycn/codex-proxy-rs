@@ -4,7 +4,7 @@ use crate::transport::client::{EndpointBody, EndpointResponse, JsonEndpoint};
 
 use super::*;
 use crate::credential::CodexSelectionModel;
-use crate::transport::CodexTransportDecision;
+use crate::transport::{CodexTransportDecision, ResponseChunk};
 use gateway_core::operation::RawJsonPayload;
 
 const MAX_COOKIE_HEADER_BYTES: usize = 16 * 1024;
@@ -1486,6 +1486,7 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
         .await;
         // 发送及可能的 HTTP 回退已结束，响应流不再持有入站请求
         request.input_evidence = None;
+        let has_previous_response = request.previous_response_id().is_some();
         let websocket_failure_policy = match &response {
             Err(CodexHandshakeAttemptError::Client(error))
                 if transport_policy == CodexProviderTransport::PreferWebSocket =>
@@ -1529,7 +1530,7 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
                 .await;
                 Err(continuation_recovery_error(
                     failure.error,
-                    &request,
+                    has_previous_response,
                     ReplayBoundary::BeforeSemanticOutput,
                 ))?;
                 return;
@@ -1563,6 +1564,14 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
             &response,
             &request,
         );
+        let mut decoder = CodexCanonicalDecoder::new(upstream_model.as_str())
+            .with_trace(trace.clone())
+            .with_pricing(context.pricing().get("openai").and_then(|models| models.get(upstream_model.as_str())).cloned())
+            .with_requested_service_tier(request.service_tier())
+            .with_request_tool_pricing(upstream_model.as_str(), request.tools());
+        // 流内恢复只依赖续接标记，在首次交付前释放已发送的完整请求副本
+        let defer_failed_continuation = request.defer_failed_continuation;
+        drop(request);
         if let Some(observation) = observation_state.observation(None) {
             yield ProviderEvent::observation(observation);
         }
@@ -1628,16 +1637,8 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
             OpenAiPassiveQuotaObservation::new(response.rate_limit_headers, response.diagnostics.headers_observed_at);
         let rate_limit_updates = response.rate_limit_updates;
         let response_metadata_updates = response.response_metadata_updates;
-        // 同协议保留原始帧；canonical 解析只提取计费、续接和状态事实
-        let websocket_transport = response.transport == CodexBackendTransport::WebSocket;
-        let mut decoder = CodexCanonicalDecoder::new(upstream_model.as_str())
-            .with_trace(trace.clone())
-            .with_pricing(context.pricing().get("openai").and_then(|models| models.get(upstream_model.as_str())).cloned())
-            .with_requested_service_tier(request.service_tier())
-            .with_request_tool_pricing(upstream_model.as_str(), request.tools())
-            .with_raw_sse_passthrough();
         let mut client_events = ClientEventDelivery::new(context.allows_replayable_prelude());
-        loop {
+        let tail = loop {
             if context.deadline().is_elapsed() {
                 if allows_account_state_mutation {
                     synchronize_passive_quota(
@@ -1661,7 +1662,7 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
                     ProviderErrorKind::Timeout,
                     UpstreamSendState::Sent,
                 ))),
-                chunk = body.next() => match chunk {
+                chunk = body.next_chunk() => match chunk {
                     Some(Ok(chunk)) => Ok(Some(chunk)),
                     Some(Err(error)) => {
                         log_client_upstream_error(
@@ -1736,13 +1737,17 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
                     .await;
                     Err(continuation_recovery_error(
                         failure.error,
-                        &request,
+                        has_previous_response,
                         ReplayBoundary::from_semantic_output(client_events.replay_closed()),
                     ))?;
                     return;
                 }
             };
-            let Some(chunk) = next else { break; };
+            let chunk = match next {
+                Some(ResponseChunk::HttpEnd(frames)) => break frames,
+                Some(chunk) => chunk,
+                None => break Vec::new(),
+            };
             let updates = take_rate_limit_updates(rate_limit_updates.as_ref()).await;
             let rate_limits_changed = if updates.is_empty() {
                 false
@@ -1751,13 +1756,8 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
                 observation_state.merge_rate_limit_headers(&rate_limit_update_headers(&updates))
             };
             let first_event_changed =
-                observation_state.observe_stream_chunk(&chunk, context.timing_started_at());
-            let decoded = if websocket_transport {
-                let text = std::str::from_utf8(&chunk).map_err(|_| provider_error(ProviderErrorKind::Protocol, UpstreamSendState::Sent))?;
-                decoder.push_websocket(text)
-            } else {
-                decoder.push(&chunk)
-            };
+                observation_state.observe_stream_chunk(chunk.bytes(), context.timing_started_at());
+            let decoded = decoder.push_chunk(chunk);
             let (mut events, canonical_failure) = match decoded {
                 CodexCanonicalOutcome::Events(events) => (events, None),
                 CodexCanonicalOutcome::Failed(failure) => {
@@ -1894,10 +1894,10 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
                 }
                 let error = continuation_recovery_error(
                     failure.error,
-                    &request,
+                    has_previous_response,
                     ReplayBoundary::from_semantic_output(failure_after_commit),
                 );
-                if request.defer_failed_continuation
+                if defer_failed_continuation
                     && let Some(updates) = &response_metadata_updates
                 {
                     let held = updates.lock().await.failed_continuation.take();
@@ -1920,8 +1920,8 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
             if completed {
                 return;
             }
-        }
-        let (mut events, canonical_failure) = match decoder.finish() {
+        };
+        let (mut events, canonical_failure) = match decoder.decode_frames(tail) {
             CodexCanonicalOutcome::Events(events) => (events, None),
             CodexCanonicalOutcome::Failed(failure) => {
                 let (events, error, semantic_output_seen) = failure.into_parts();
@@ -2037,7 +2037,7 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
             }
             Err(continuation_recovery_error(
                 failure.error,
-                &request,
+                has_previous_response,
                 ReplayBoundary::from_semantic_output(failure_after_commit),
             ))?;
             return;

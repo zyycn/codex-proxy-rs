@@ -649,7 +649,7 @@ pub struct CodexBackendStreamingResponse {
     pub(crate) routing_affinity: Option<super::super::routing_affinity::ChatGptRoutingAffinity>,
     pub(crate) final_chunk: Option<super::stream::HttpFinalChunk>,
     /// HTTP 为 SSE 字节块，WebSocket 为完整 UTF-8 文本消息
-    pub body: CodexBackendSseStream,
+    pub body: crate::transport::response_stream::ResponseStream<CodexClientError>,
     /// 实际使用的上游传输
     pub transport: CodexBackendTransport,
     /// WebSocket 响应所绑定的连接；HTTP transport 为 `None`

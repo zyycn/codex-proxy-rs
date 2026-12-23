@@ -223,43 +223,83 @@ impl TraceContext {
 
     /// 已转储原始数据时，只提取完整事件的安全摘要
     pub fn capture_named_event(&self, stage: &'static str, bytes: &[u8], name: Option<&str>) {
-        if self.state.is_none() {
-            return;
+        if self.inspect_body(stage, bytes) {
+            let parsed = serde_json::from_slice::<Value>(bytes).ok();
+            self.record_event(stage, bytes, parsed.as_ref(), name);
         }
-        let fingerprint = body_fingerprint(bytes);
+    }
+
+    /// 复用传输层对同一帧的解析结果，解析失败时仍按原始字节记录
+    pub fn capture_parsed(&self, stage: &'static str, bytes: &[u8], parsed: Option<&Value>) {
+        self.dump(stage, bytes);
+        if self.inspect_body(stage, bytes) {
+            self.record_event(stage, bytes, parsed, None);
+        }
+    }
+
+    fn inspect_body(&self, stage: &'static str, bytes: &[u8]) -> bool {
+        if !self.is_enabled() {
+            return false;
+        }
         if bytes.len() > 128 * 1024 {
-            self.record("capture.gap", json!({"reason": "json_inspection_size_limit", "stage": stage, "body": fingerprint}));
-            return;
+            self.record("capture.gap", json!({"reason": "json_inspection_size_limit", "stage": stage, "body": body_fingerprint(bytes)}));
+            return false;
         }
-        let parsed = serde_json::from_slice::<Value>(bytes).ok();
+        true
+    }
+
+    fn record_event(
+        &self,
+        stage: &'static str,
+        bytes: &[u8],
+        parsed: Option<&Value>,
+        name: Option<&str>,
+    ) {
         let event_type = parsed
-            .as_ref()
             .and_then(|v| v.get("type"))
             .and_then(Value::as_str)
             .or(name);
-        // 后缀只用于观测合并，不授予明文权限；未知事件用摘要区分，避免合并成同一类
+        // 后缀只用于观测合并，不授予明文权限，未知事件用摘要区分
         let delta = event_type.is_some_and(|kind| kind.ends_with(".delta"));
+        let kind = event_type.map(diagnostic_event_type);
+        if delta && self.merge_delta(stage, kind.as_ref()) {
+            return;
+        }
         let data = json!({
-            "body": fingerprint,
-            "eventType": event_type.map(diagnostic_event_type),
+            "body": body_fingerprint(bytes),
+            "eventType": kind,
             "jsonValid": parsed.is_some(),
-            "metadata": parsed.as_ref().filter(|_| !delta)
+            "metadata": parsed.filter(|_| !delta)
                 .map(|value| diagnostic_event_json(value, stage)),
         });
         self.push(stage, data, delta);
     }
 
-    /// 只记录业务解析边界；metadata 已由 transport 在解析前捕获
+    /// 只记录业务解析边界，metadata 已由 transport 在解析前捕获
     pub fn wire_event(&self, protocol: &str, event_type: Option<&str>) {
+        if !self.is_enabled() {
+            return;
+        }
         let delta = event_type.is_some_and(|kind| kind.ends_with(".delta"));
+        let kind = event_type.map(diagnostic_event_type);
+        if delta && self.merge_delta("provider.event", kind.as_ref()) {
+            return;
+        }
         self.push(
             "provider.event",
-            json!({
-                "protocol": protocol,
-                "eventType": event_type.map(diagnostic_event_type),
-            }),
+            json!({"protocol": protocol, "eventType": kind}),
             delta,
         );
+    }
+
+    // 合并只保留首帧证据，命中时跳过后续帧的正文哈希和记录序列化
+    fn merge_delta(&self, stage: &'static str, kind: Option<&Value>) -> bool {
+        self.state.as_ref().is_some_and(|state| {
+            state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .merge_delta(self, stage, kind)
+        })
     }
 
     /// 完整报文捕获与摘要使用相同 request / attempt / exchange ID
@@ -330,14 +370,10 @@ impl TraceContext {
         let Some(state) = &self.state else { return };
         let mut encoded = serde_json::to_vec(&data).unwrap_or_default();
         if encoded.len() > data_limit {
-            let mut summary = json!({"truncated": true, "summary": body_fingerprint(&encoded),
-                "eventType": data.get("eventType"), "body": data.get("body"),
-                "jsonValid": data.get("jsonValid"),
-            });
+            let mut summary = json!({"truncated": true, "summary": body_fingerprint(&encoded)});
             if stage == "attempt.failed" {
                 // 过长诊断的指纹不能挤掉已经由 Provider 分类的失败原因
                 // 保持有界，完整诊断仍由终态错误记录保存
-                summary = json!({"truncated": true, "summary": body_fingerprint(&encoded)});
                 for key in ["kind", "sendState"] {
                     if let Some(value) = data.get(key).and_then(Value::as_str) {
                         summary[key] = json!(bounded(value, 64));
@@ -379,6 +415,10 @@ impl TraceContext {
                     }
                     summary["diagnostic"] = kept;
                 }
+            } else {
+                for key in ["eventType", "body", "jsonValid"] {
+                    summary[key] = data[key].clone();
+                }
             }
             data = summary;
             encoded = serde_json::to_vec(&data).unwrap_or_default();
@@ -386,31 +426,11 @@ impl TraceContext {
         let mut state = state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.sequence += 1;
-        if state.stage_counts.contains_key(stage) || state.stage_counts.len() < 64 {
-            *state.stage_counts.entry(stage).or_default() += 1;
-        } else {
-            state.stage_count_overflow += 1;
-        }
-        let sequence = state.sequence;
-        let elapsed_ms = u64::try_from(state.started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        if coalesce
-            && let Some(last) = state.events.iter_mut().rev().find(|event| {
-                !event.evidence
-                    && event.stage == stage
-                    && event.attempt_index == self.attempt_index
-                    && event.exchange_id == self.exchange_id
-            })
-            && last.stage == stage
-            && last.attempt_index == self.attempt_index
-            && last.exchange_id == self.exchange_id
-            && last.data.get("eventType") == data.get("eventType")
-        {
-            last.count += 1;
-            last.last_sequence = sequence;
-            last.last_elapsed_ms = elapsed_ms;
+        // 准备首帧期间其他任务仍可能写入同一时间线
+        if coalesce && state.merge_delta(self, stage, data.get("eventType")) {
             return;
         }
+        let (sequence, elapsed_ms) = state.advance(stage);
         // 普通日志只输出有界安全事实；进程意外退出时仍可按 ID 检索已发生阶段
         tracing::info!(target: "request_trace", request_id = %state.request_id,
             attempt_index = self.attempt_index, exchange_id = self.exchange_id,
@@ -459,6 +479,42 @@ impl TraceContext {
 }
 
 impl TraceState {
+    fn advance(&mut self, stage: &'static str) -> (u64, u64) {
+        self.sequence += 1;
+        if self.stage_counts.contains_key(stage) || self.stage_counts.len() < 64 {
+            *self.stage_counts.entry(stage).or_default() += 1;
+        } else {
+            self.stage_count_overflow += 1;
+        }
+        let elapsed_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        (self.sequence, elapsed_ms)
+    }
+
+    fn merge_delta(
+        &mut self,
+        context: &TraceContext,
+        stage: &'static str,
+        kind: Option<&Value>,
+    ) -> bool {
+        let Some(index) = self.events.iter().rposition(|event| {
+            !event.evidence
+                && event.stage == stage
+                && event.attempt_index == context.attempt_index
+                && event.exchange_id == context.exchange_id
+        }) else {
+            return false;
+        };
+        if self.events[index].data.get("eventType") != kind {
+            return false;
+        }
+        let (sequence, elapsed_ms) = self.advance(stage);
+        let last = &mut self.events[index];
+        last.count += 1;
+        last.last_sequence = sequence;
+        last.last_elapsed_ms = elapsed_ms;
+        true
+    }
+
     fn snapshot(&self) -> Value {
         json!({
             "schemaVersion": 3, "requestId": self.request_id, "turnHash": self.turn_hash,

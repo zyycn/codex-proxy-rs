@@ -36,6 +36,9 @@ impl StreamCapture {
     }
 
     pub fn push(&mut self, bytes: &[u8]) {
+        if !self.trace.is_enabled() {
+            return;
+        }
         self.trace.dump("upstream.chunk", bytes);
         for byte in bytes {
             if self.previous_cr && *byte == b'\n' {

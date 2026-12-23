@@ -200,10 +200,12 @@ fn shared_attempts_and_exchanges_coalesce_delta_without_losing_metadata() {
     trace
         .attempt(1)
         .wire_event("openai", Some("codex.response.metadata"));
-    for _ in 0..1000 {
-        ws.capture(
+    for index in 0..1000 {
+        let parsed = json!({"type":"response.output_text.delta","delta":format!("secret-{index}")});
+        ws.capture_parsed(
             "upstream.event",
-            br#"{"type":"response.output_text.delta","delta":"secret"}"#,
+            &serde_json::to_vec(&parsed).unwrap(),
+            Some(&parsed),
         );
         trace
             .attempt(1)
@@ -214,13 +216,21 @@ fn shared_attempts_and_exchanges_coalesce_delta_without_losing_metadata() {
     let snapshot = trace.snapshot().unwrap();
     let events = snapshot["events"].as_array().unwrap();
     assert_eq!(snapshot["droppedEvents"], 0);
+    let first = events
+        .iter()
+        .find(|e| e["data"]["eventType"] == "response.output_text.delta")
+        .unwrap();
+    assert_eq!(first["count"], 1000);
     assert_eq!(
-        events
-            .iter()
-            .find(|e| e["data"]["eventType"] == "response.output_text.delta")
-            .unwrap()["count"],
-        1000
+        first["data"]["body"],
+        body_fingerprint(br#"{"type":"response.output_text.delta","delta":"secret-0"}"#)
     );
+    assert_eq!(
+        first["lastSequence"],
+        first["sequence"].as_u64().unwrap() + 2 * 999
+    );
+    assert_eq!(snapshot["stageCounts"]["upstream.event"], 1002);
+    assert_eq!(snapshot["stageCounts"]["provider.event"], 1001);
     assert_eq!(events.last().unwrap()["exchangeId"], 2);
     assert!(
         events

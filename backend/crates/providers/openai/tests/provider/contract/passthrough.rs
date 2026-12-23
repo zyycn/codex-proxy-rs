@@ -416,6 +416,7 @@ async fn websocket_messages_preserve_text_and_metadata_despite_unrecognized_json
         "{ \"type\" : \"future.event\", \"extension\" : { \"escaped\" : \"\\u0061\", \"number\" : 1e3 } }\r\n".to_owned(),
         json!({"type":"response.metadata","headers":{"x-codex-turn-state":"synthetic-state"},"metadata":{"type":"safety_buffering","use_cases":["cyber"],"reasons":["user_risk"],"future":true}}).to_string(),
         format!("{{\"type\":\"future.deep\",\"extension\":{}0{}}}", "[".repeat(140), "]".repeat(140)),
+        json!({"type":"future.large","extension":"z".repeat(64 * 1024)}).to_string(),
         "future non-JSON text".to_owned(), "[DONE]".to_owned(),
         r#"{"type":42,"future":true}"#.to_owned(),
     ];
@@ -445,16 +446,67 @@ async fn websocket_messages_preserve_text_and_metadata_despite_unrecognized_json
             .canonical_facts()
             .iter()
             .any(|event| matches!(event, GatewayEvent::Completed(_)));
-        if let Some(raw) = event
-            .wire_event()
-            .and_then(|wire| wire.raw_websocket_message())
+        if let Some(wire) = event.wire_event()
+            && let Some(raw) = wire.raw_websocket_message()
         {
+            if let Ok(value) = serde_json::from_str::<Value>(raw) {
+                assert_eq!(wire.data(), &value);
+            } else {
+                assert!(!wire.has_json_data());
+            }
             delivered.push(raw.to_owned());
         }
     }
     server.await.unwrap();
     assert!(completed);
     assert_eq!(&delivered[1..delivered.len() - 1], messages);
+}
+
+#[tokio::test]
+async fn http_preserves_raw_frames_and_delivers_unterminated_completion_once() {
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_provider_contract").await;
+    let upstream = MockServer::start().await;
+    let created = "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_tail\",\"model\":\"gpt-5.4\"}}\n\n";
+    let future =
+        "id: 7\r\ndata: { \"type\": \"future.event\", \"extension\": \"\\u0061\" }\r\n\r\n";
+    let completed = r#"data: {"type":"response.completed","response":{"id":"resp_tail","model":"gpt-5.4","status":"completed","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}"#;
+    let limits =
+        r#"data: {"type":"codex\u002erate_limits","rate_limits":{"primary":{"used_percent":50}}}"#;
+    Mock::given(method("POST"))
+        .and(path("/codex/responses"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            format!("{created}{future}{limits}\n\n{completed}"),
+            "text/event-stream",
+        ))
+        .expect(1)
+        .mount(&upstream)
+        .await;
+    let mut stream = provider_with_base_url(&store, upstream.uri())
+        .execute(
+            planned_request("openai", http_generate_operation()),
+            context("req_tail", CancellationToken::new()),
+        )
+        .await
+        .unwrap();
+    let mut delivered = Vec::new();
+    let mut completions = 0;
+    while let Some(event) = stream.next().await {
+        let event = event.unwrap();
+        completions += event
+            .canonical_facts()
+            .iter()
+            .filter(|fact| matches!(fact, GatewayEvent::Completed(_)))
+            .count();
+        if let Some(raw) = event.wire_event().and_then(|wire| wire.raw_sse_frame()) {
+            delivered.push(raw.clone());
+        }
+    }
+    assert_eq!(
+        delivered,
+        [created.as_bytes(), future.as_bytes(), completed.as_bytes()]
+    );
+    assert_eq!(completions, 1);
 }
 
 #[tokio::test]

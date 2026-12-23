@@ -108,15 +108,16 @@ pub(crate) const WEBSOCKET_CONNECTION_LIMIT_REACHED_CODE: &str =
     "websocket_connection_limit_reached";
 
 /// 若首个可投递 WebSocket 帧是连接寿命限制错误，保留原始失败事实而不改变恢复分类
-pub(crate) fn websocket_connection_limit_failure(frame: &[u8]) -> Option<ResponsesSseFailure> {
-    let text = std::str::from_utf8(frame).ok()?;
-    let value = serde_json::from_str::<Value>(text).ok()?;
-    if websocket_event_type(&value) != Some("error") {
+pub(crate) fn websocket_connection_limit_failure(
+    text: &str,
+    value: &Value,
+) -> Option<ResponsesSseFailure> {
+    if websocket_event_type(value) != Some("error") {
         return None;
     }
     let code = value.pointer("/error/code").and_then(Value::as_str)?;
     (code == WEBSOCKET_CONNECTION_LIMIT_REACHED_CODE).then(|| {
-        let mut failure = ResponsesSseFailure::from_raw_event("error", text, &value);
+        let mut failure = ResponsesSseFailure::from_raw_event("error", text, value);
         if value
             .pointer("/error/message")
             .and_then(Value::as_str)

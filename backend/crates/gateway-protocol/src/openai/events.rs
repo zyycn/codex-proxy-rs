@@ -543,6 +543,10 @@ pub fn parse_rate_limits_event(value: &Value) -> Option<ParsedRateLimits> {
 
 /// 从原始 JSON 文本中解析内部 `codex.rate_limits` 事件
 pub fn parse_rate_limits_event_raw(raw: &str) -> Option<ParsedRateLimits> {
+    // 无 event 行时也要观察额度；类型名只能以原文或 Unicode 转义出现
+    if !raw.contains("codex.rate_limits") && !raw.contains("\\u") {
+        return None;
+    }
     serde_json::from_str::<Value>(raw)
         .ok()
         .and_then(|value| parse_rate_limits_event(&value))
