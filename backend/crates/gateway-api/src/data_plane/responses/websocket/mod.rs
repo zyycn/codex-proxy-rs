@@ -217,7 +217,11 @@ async fn serve_responses_websocket(socket: Socket, session: ResponsesWebSocketSe
             break;
         }
         let correlation_id = Arc::<str>::from(service.next_request_id());
-        if !is_response_create(&payload) {
+        let create = protocol::parse_create_body(&payload);
+        // 无法构造完整对象时保留原有的轻量分类，避免把创建帧误当成控制消息
+        if matches!(create, Err(ResponseCreateFrameError::UnsupportedType))
+            || (create.is_err() && !is_response_create(&payload))
+        {
             if send_control(
                 &mut connection,
                 &response_control,
@@ -235,7 +239,9 @@ async fn serve_responses_websocket(socket: Socket, session: ResponsesWebSocketSe
         let original_headers = raw_headers.clone();
         let request_headers = OpenAiRequestHeaders::from_headers(&original_headers)
             .with_downstream_websocket_connection_id(connection.id().to_owned());
-        let decoded = match decode_response_create_with_context(&payload, &request_headers) {
+        let decoded = match create
+            .and_then(|body| protocol::decode_response_create_body(body, &request_headers))
+        {
             Ok(decoded) => decoded,
             Err(error) => {
                 trace_rejected_request(

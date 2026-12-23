@@ -13,6 +13,11 @@ use serde_json::{Map, Value};
 const MAX_TRACKED_OUTPUT_ITEMS: usize = 4_096;
 const MAX_IDENTIFIER_BYTES: usize = 1_024;
 
+pub(super) struct WebSocketDelivery {
+    pub(super) error_code: Option<Arc<str>>,
+    pub(super) check_created_id: bool,
+}
+
 /// 插件输出不能安全投递为 OpenAI Responses 协议
 #[derive(Debug, Clone, Copy)]
 pub(in crate::data_plane) struct ResponseValidationError;
@@ -199,16 +204,21 @@ impl ResponsesDeliveryValidator {
     }
 
     /// WebSocket JSON message 与 SSE 共用同一响应顺序和关联校验
-    pub(in crate::data_plane) fn validate_websocket_frame(
+    pub(super) fn validate_websocket_frame(
         &mut self,
         delivered: &[u8],
         transformed: bool,
         facts: &ResponseValidationFacts,
-    ) -> Result<Option<Arc<str>>, ResponseValidationError> {
+    ) -> Result<WebSocketDelivery, ResponseValidationError> {
         let parsed = ParsedFrame::parse_json(delivered);
-        let error_code = parsed.as_ref().ok().and_then(ParsedFrame::error_code);
+        let delivery = WebSocketDelivery {
+            error_code: parsed.as_ref().ok().and_then(ParsedFrame::error_code),
+            // 未知深层扩展可超出完整解析预算，仍允许轻量身份投影核对 created
+            check_created_id: parsed.is_err()
+                || matches!(&parsed, Ok(ParsedFrame::Event { event_type, .. }) if event_type == "response.created"),
+        };
         self.validate_parsed(parsed, transformed, facts)?;
-        Ok(error_code)
+        Ok(delivery)
     }
 
     fn validate_parsed(
