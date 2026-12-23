@@ -95,17 +95,22 @@ impl CodexSessionAffinity {
     }
 
     #[must_use]
+    pub(crate) fn is_selection_hint(&self) -> bool {
+        PREFERENCE_HEADERS.contains(&self.anchor_source) || self.is_cache_preference()
+    }
+
+    /// 不同会话可以共用缓存键或相同的开场内容
+    #[must_use]
     pub(crate) fn is_cache_preference(&self) -> bool {
-        PREFERENCE_HEADERS.contains(&self.anchor_source)
-            || matches!(
-                self.anchor_source,
-                CLIENT_CACHE_PREFERENCE | CONTENT_PREFERENCE
-            )
+        matches!(
+            self.anchor_source,
+            CLIENT_CACHE_PREFERENCE | CONTENT_PREFERENCE
+        )
     }
 
     #[must_use]
     pub(crate) fn anchor(&self) -> &str {
-        if self.is_cache_preference() {
+        if self.is_selection_hint() {
             return self.key_hash();
         }
         self.session_id.as_deref().unwrap_or_default()

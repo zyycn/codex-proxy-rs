@@ -15,6 +15,27 @@ struct Filter {
     seen: Arc<Mutex<Vec<AccountScheduleInput>>>,
 }
 
+fn filter_policy(
+    id: &ModelRequestId,
+    key: &ClientApiKeyId,
+    all: bool,
+    seen: &Arc<Mutex<Vec<AccountScheduleInput>>>,
+) -> RequestPolicyContext {
+    RequestPolicyContext::new(
+        Arc::new(Filter {
+            all,
+            seen: seen.clone(),
+        }),
+        ExtensionSetReference::new(
+            ExtensionSetId::new("filter-test".into()).unwrap(),
+            Arc::new(TestExtensionLease),
+        ),
+        id.clone(),
+        key.clone(),
+        vec![],
+    )
+}
+
 impl RequestPolicyPlan for Filter {
     fn route_model(
         &self,
@@ -311,19 +332,7 @@ async fn filtered_scheduling_covers_lease_retry_waiting_and_pinned_terminal_reje
         let id = ModelRequestId::new("req_xai_filter").unwrap();
         let key = ClientApiKeyId::new("key_xai_contract").unwrap();
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let policy = RequestPolicyContext::new(
-            Arc::new(Filter {
-                all: mode == "all",
-                seen: seen.clone(),
-            }),
-            ExtensionSetReference::new(
-                ExtensionSetId::new("filter-test".into()).unwrap(),
-                Arc::new(TestExtensionLease),
-            ),
-            id.clone(),
-            key.clone(),
-            vec![],
-        );
+        let policy = filter_policy(&id, &key, mode == "all", &seen);
         let continuation = (mode == "pin").then(|| {
             ContinuationBinding::Pinned(NativeContinuationPin::new(
                 PreviousResponseId::new("client_response"),
@@ -552,7 +561,12 @@ async fn account_scoped_adapter_filters_candidates_by_adapter_and_native_request
 }
 
 #[tokio::test]
-async fn prompt_cache_key_spillover_clears_tracing_only_when_the_bound_account_changes() {
+async fn spillover_clears_tracing_for_both_affinity_sources_but_only_explicit_sessions_are_bound() {
+    assert_spillover(Some("shared-session")).await;
+    assert_spillover(None).await;
+}
+
+async fn assert_spillover(session: Option<&str>) {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     let leases = Arc::new(Leases::default());
     let transport = StubInferenceTransport::sequence([
@@ -569,27 +583,28 @@ async fn prompt_cache_key_spillover_clears_tracing_only_when_the_bound_account_c
     let mut primary = None;
     for (index, deny_primary) in [false, true, false].into_iter().enumerate() {
         *leases.denied.lock().unwrap() = if deny_primary { primary.clone() } else { None };
+        let body = match session {
+            Some(session) => {
+                json!({"model":MODEL, "input":format!("turn {index}"), "prompt_cache_key":session})
+            }
+            None => json!({"model":MODEL, "input":"hello"}),
+        };
         let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
-            ProtocolPayload::json_object(
-                "openai",
-                object(json!({
-                    "model": MODEL,
-                    "input": format!("turn {index}"),
-                    "prompt_cache_key": "shared-session"
-                })),
-            )
-            .unwrap()
-            .with_context(object(json!({"opaque_request_headers": [
-                ["traceparent", STANDARD.encode(b"trace")],
-                ["baggage", STANDARD.encode(b"account")],
-                ["x-compactions-remaining", STANDARD.encode(b"1")]
-            ]}))),
+            ProtocolPayload::json_object("openai", object(body))
+                .unwrap()
+                .with_context(object(json!({"opaque_request_headers": [
+                    ["traceparent", STANDARD.encode(b"trace")],
+                    ["baggage", STANDARD.encode(b"account")],
+                    ["x-compactions-remaining", STANDARD.encode(b"1")]
+                ]}))),
         ));
+        let id = ModelRequestId::new(format!("req_affinity_{index}")).unwrap();
+        let key = ClientApiKeyId::new("key_xai_contract").unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let policy = filter_policy(&id, &key, false, &seen);
         let attempt = AttemptContext::new(
-            gateway_core::engine::RequestAttemptContext::new(
-                ModelRequestId::new(format!("req_affinity_{index}")).unwrap(),
-                ClientApiKeyId::new("key_xai_contract").unwrap(),
-            ),
+            gateway_core::engine::RequestAttemptContext::new(id, key)
+                .with_request_policy(Some(policy)),
             NonZeroU32::MIN,
             SystemTime::now() + Duration::from_secs(5),
             selection_policy()
@@ -606,6 +621,13 @@ async fn prompt_cache_key_spillover_clears_tracing_only_when_the_bound_account_c
             .await
             .unwrap();
         let selected = stream.metadata().provider_account_id();
+        let owner = primary.as_ref().filter(|_| session.is_some());
+        for candidate in seen.lock().unwrap()[0].candidates() {
+            assert_eq!(
+                candidate.session_bound(),
+                Some(candidate.account_id()) == owner
+            );
+        }
         assert_eq!(
             selected == primary.get_or_insert_with(|| selected.clone()),
             !deny_primary
