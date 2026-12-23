@@ -542,6 +542,18 @@ fn coalesced_known_deltas_do_not_allocate_and_probe_matches_full_value_parsing()
         ),
         (br#"{"type":"response.output_text.delta","broken":}"#, None),
         (
+            br#"{"type":"response.output_text.delta","extension":"\ud800"}"#,
+            None,
+        ),
+        (
+            b"{\"type\":\"response.output_text.delta\",\"extension\":\"\xff\"}",
+            None,
+        ),
+        (
+            br#"{"$serde_json::private::Number":"1","type":"response.output_text.delta"}"#,
+            None,
+        ),
+        (
             br#"{"type":"response.output_text.delta","broken":}"#,
             Some("response.output_text.delta"),
         ),
@@ -613,6 +625,42 @@ fn coalesced_known_deltas_do_not_allocate_and_probe_matches_full_value_parsing()
     for (left, right) in probed_events.iter().zip(&baseline_events) {
         assert_eq!(left["count"], right["count"]);
         assert_eq!(left["data"], right["data"]);
+    }
+}
+
+#[test]
+fn delta_probe_preserves_nested_json_validation_and_event_counts() {
+    use serde_json::Value;
+
+    for depth in [1, 8, 126, 127, 128, 140] {
+        for (open, close) in [("[", "]"), ("{\"extension\":", "}")] {
+            let nested = format!("{}null{}", open.repeat(depth), close.repeat(depth));
+            let frame =
+                format!("{{\"type\":\"response.output_text.delta\",\"extension\":{nested}}}");
+            let parsed = serde_json::from_str::<Value>(&frame).ok();
+            let trace = TraceContext::new("req_nested_probe");
+            let baseline = TraceContext::new("req_nested_full");
+            let first = br#"{"type":"response.output_text.delta","delta":"ok"}"#;
+            trace.capture("upstream.event", first);
+            baseline.capture("upstream.event", first);
+            trace.capture("upstream.event", frame.as_bytes());
+            baseline.capture_parsed("upstream.event", frame.as_bytes(), parsed.as_ref());
+            let actual = trace.snapshot().unwrap();
+            let expected = baseline.snapshot().unwrap();
+            let facts = |snapshot: &Value| {
+                snapshot["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|event| (event["count"].clone(), event["data"].clone()))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                facts(&actual),
+                facts(&expected),
+                "depth {depth}, container {open}"
+            );
+        }
     }
 }
 
