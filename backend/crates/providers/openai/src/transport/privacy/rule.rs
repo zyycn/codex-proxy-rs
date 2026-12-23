@@ -76,13 +76,38 @@ impl CompiledStep {
         })
     }
 
+    pub(super) fn stage_body(
+        &self,
+        body: &Value,
+        changes: &mut super::changes::BodyChanges,
+        budget: &mut Budget<'_>,
+    ) -> Result<usize, &'static str> {
+        let remove = self.rule.action == PrivacyAction::RemoveField;
+        let Some((path, remaining)) = selector::staging_path(body, &self.path, remove, budget)?
+        else {
+            return Ok(0);
+        };
+        changes.stage(body, &path, budget, |next, budget| {
+            self.apply_path(next, remaining, budget)
+        })
+    }
+
     pub(super) fn apply(
         &self,
         value: &mut Value,
         budget: &mut Budget<'_>,
     ) -> Result<usize, &'static str> {
+        self.apply_path(value, &self.path, budget)
+    }
+
+    fn apply_path(
+        &self,
+        value: &mut Value,
+        path: &[selector::Segment],
+        budget: &mut Budget<'_>,
+    ) -> Result<usize, &'static str> {
         let mut count = 0;
-        let removed = selector::visit(value, &self.path, budget, &mut |value, budget| {
+        let removed = selector::visit(value, path, budget, &mut |value, budget| {
             self.apply_value(value, budget, &mut count)
         })?;
         if removed {

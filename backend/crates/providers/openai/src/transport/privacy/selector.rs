@@ -63,6 +63,42 @@ pub(super) fn parse(source: &str) -> Result<Vec<Segment>, &'static str> {
     Ok(segments)
 }
 
+/// 固定路径只暂存目标子树，删除需要父容器，通配需要保留原有遍历顺序
+pub(super) fn staging_path<'a>(
+    mut value: &Value,
+    mut segments: &'a [Segment],
+    remove: bool,
+    budget: &mut super::Budget<'_>,
+) -> Result<Option<(String, &'a [Segment])>, &'static str> {
+    let mut pointer = String::new();
+    while let Some((first, rest)) = segments.split_first() {
+        let (child, token) = match (first, value) {
+            (Segment::Wildcard, _) => break,
+            (Segment::Key(key), Value::Object(object)) => {
+                (object.get(key), key.replace('~', "~0").replace('/', "~1"))
+            }
+            (Segment::Index(index), Value::Array(items)) => (items.get(*index), index.to_string()),
+            _ => {
+                budget.step()?;
+                return Err("目标结构不符合字段路径");
+            }
+        };
+        // 只读定位的每一层与 visit 共用一次访问预算，保留的父节点由 visit 计数
+        if remove && rest.is_empty() && child.is_some() {
+            break;
+        }
+        budget.step()?;
+        let Some(child) = child else {
+            return Ok(None);
+        };
+        pointer.push('/');
+        pointer.push_str(&token);
+        value = child;
+        segments = rest;
+    }
+    Ok(Some((pointer, segments)))
+}
+
 /// 从后向前访问数组，删除匹配项不会改变尚未访问的索引
 pub(super) fn visit(
     value: &mut Value,

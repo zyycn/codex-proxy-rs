@@ -128,6 +128,16 @@ pub fn compile(
 }
 
 impl CompiledPrivacyPolicy for Policy {
+    fn may_modify_fields(&self, fields: &[&str]) -> bool {
+        self.enabled
+            && self
+                .rules
+                .iter()
+                .filter(|rule| rule.enabled)
+                .flat_map(|rule| &rule.steps)
+                .any(|step| carrier::may_modify_fields(step, fields))
+    }
+
     fn apply(
         &self,
         body: &mut Value,

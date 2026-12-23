@@ -122,7 +122,10 @@ impl CodexBackendClient {
         }
         // 在异步压缩与发送前归还借用字段，重试只读取原始请求
         let (body, trace) = {
-            let mut projection = BodyProjection::new(upstream_request, self.privacy.is_some());
+            let mut projection = BodyProjection::new(
+                upstream_request,
+                self.privacy.as_ref().map(|(policy, ..)| policy.as_ref()),
+            );
             // 下游非流式响应由 API 层收集，Codex 上游始终要求 SSE
             projection.body["stream"] = serde_json::Value::Bool(true);
             self.apply_response_context(
@@ -335,7 +338,10 @@ impl CodexBackendClient {
         let WebSocketProjection {
             projection,
             frame: websocket_request,
-        } = &mut WebSocketProjection::new(request, self.privacy.is_some());
+        } = &mut WebSocketProjection::new(
+            request,
+            self.privacy.as_ref().map(|(policy, ..)| policy.as_ref()),
+        );
         let request = &*projection.original;
         let context = context.with_request(request);
         project_websocket_request(websocket_request, &initial_start_ms);
@@ -357,9 +363,10 @@ impl CodexBackendClient {
             && request.downstream_websocket_connection_id.is_none();
         self.apply_response_context(&profile, request, context, &mut body, &mut headers);
         let original_headers = self.privacy.as_ref().map(|_| headers.clone());
-        self.apply_privacy(&mut body, &mut headers)?;
-        // 正文已归当前请求所有，移回对象避免再次复制完整对话
+        let privacy_result = self.apply_privacy(&mut body, &mut headers);
+        // 先移回对象再传播错误，确保拒绝时也能归还借用的输入
         let serde_json::Value::Object(body) = body else {
+            privacy_result?;
             return Err(CodexClientError::Privacy(
                 gateway_core::settings::privacy::PrivacyError {
                     rule_index: 0,
@@ -368,6 +375,7 @@ impl CodexBackendClient {
             ));
         };
         *websocket_request.body_mut() = body;
+        privacy_result?;
         let trace = context.trace.cloned().unwrap_or_default();
         let record_body = |stage, request: &CodexResponsesRequest| {
             super::super::diagnostics::evidence::record_request(

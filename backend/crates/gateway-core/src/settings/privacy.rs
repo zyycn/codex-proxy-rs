@@ -113,6 +113,11 @@ pub struct PrivacyRuleOutcome {
 
 /// 已编译策略随快照冻结，调用方提供独立的本次出站副本
 pub trait CompiledPrivacyPolicy: fmt::Debug + Send + Sync {
+    /// 只有能确认规则不会改写指定顶层字段时，出站编码才可临时借用这些字段
+    fn may_modify_fields(&self, _fields: &[&str]) -> bool {
+        true
+    }
+
     /// 会话作用域由调用方冻结，不能从已改写的出站身份重新派生
     fn apply(
         &self,

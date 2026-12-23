@@ -280,3 +280,80 @@ fn cancellation_after_staging_leaves_every_carrier_unchanged() {
     }
     assert!(successful);
 }
+
+#[test]
+fn targeted_body_steps_preserve_unrelated_large_inputs_and_escaped_keys() {
+    let mut grouped = rule(
+        PrivacyScope::RequestBody,
+        r#"$["a/b~c"].items[0].private"#,
+        PrivacyAction::RemoveField,
+    );
+    grouped.steps.push(super::step(
+        PrivacyScope::RequestBody,
+        "$.missing",
+        PrivacyAction::RemoveField,
+    ));
+    let mut replace = super::step(
+        PrivacyScope::RequestBody,
+        r#"$["a/b~c"].items[0].label"#,
+        PrivacyAction::SetValue,
+    );
+    replace.value = json!("visible");
+    grouped.steps.push(replace);
+    let compiled = compile(&policy(vec![grouped])).unwrap();
+    assert!(!compiled.may_modify_fields(&["input", "tools", "instructions"]));
+    assert!(compiled.may_modify_fields(&["a/b~c"]));
+    let mut body = json!({
+        "input":["x".repeat(2 * 1024 * 1024)],
+        "a/b~c":{"items":[{"private":true, "label":"old", "extension":7}]}
+    });
+    let allocations = allocation_counter::measure(|| {
+        let outcomes = compiled
+            .apply(&mut body, &mut Default::default(), &mut None, None, &|| {
+                false
+            })
+            .unwrap();
+        assert_eq!(outcomes[0].matches, 2);
+    });
+    assert!(
+        allocations.bytes_max < 1024 * 1024,
+        "unrelated input was copied"
+    );
+    assert_eq!(body["input"][0].as_str().unwrap().len(), 2 * 1024 * 1024);
+    assert_eq!(
+        body["a/b~c"]["items"][0],
+        json!({"label":"visible","extension":7})
+    );
+}
+
+#[test]
+fn targeted_body_rollback_restores_children_after_parent_removal_and_failure() {
+    let mut grouped = rule(
+        PrivacyScope::RequestBody,
+        "$.input[0].secret",
+        PrivacyAction::RemoveField,
+    );
+    grouped.steps.extend([
+        super::step(
+            PrivacyScope::RequestBody,
+            "$.input[0]",
+            PrivacyAction::RemoveField,
+        ),
+        super::step(
+            PrivacyScope::RequestBody,
+            "$.input[0].invalid",
+            PrivacyAction::RemoveField,
+        ),
+    ]);
+    let original = json!({"input":[{"secret":true,"public":1},42]});
+    let mut request = sample(vec![grouped], original.clone());
+    request.policy.on_error = PrivacyFailureMode::SkipRule;
+    assert!(
+        compile(&request.policy)
+            .unwrap()
+            .may_modify_fields(&["input"])
+    );
+    let result = preview(request).unwrap();
+    assert_eq!(result.outcomes[0].status, "skipped");
+    assert_eq!(result.body, original);
+}
