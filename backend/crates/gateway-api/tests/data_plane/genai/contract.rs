@@ -24,6 +24,7 @@ async fn google_api_key_authenticates_native_endpoints_without_changing_wire() {
             ProviderEvent::wire(ProtocolWireEvent::raw_json(GENAI_PROTOCOL, raw.clone()).unwrap())
         };
         let execution = Arc::new(Execution {
+            client: Some(super::models::client()),
             session: Mutex::new(Some(Session::new(vec![event]))),
             ..Default::default()
         });

@@ -601,7 +601,7 @@
       "restrictionsDescription": "Clients below the minimum version must upgrade",
       "requireCodexClient": "Official only",
       "official": "Official",
-      "officialHelp": "With “Official” selected, all providers accept model requests only from recognized Codex clients",
+      "officialHelp": "With “Official” selected, only recognized Codex clients can use OpenAI",
       "allHelp": "With “All” selected, configured minimum versions still apply",
       "identificationHelp": "The gateway identifies clients by request headers, which can be forged",
       "openGuide": "View installation and upgrade instructions",

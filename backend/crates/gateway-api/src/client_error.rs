@@ -114,11 +114,19 @@ pub fn gateway_error_response(error: &GatewayError) -> Response {
         error.client_error_type().unwrap_or(default_type),
         error.client_error_code().unwrap_or(default_code),
     );
+    if let Some(rejection) = error.client_version_rejection() {
+        body["error"]["client"] = rejection.client.into();
+        body["error"]["current_version"] = json!(rejection.current);
+        body["error"]["min_version"] = json!(rejection.minimum);
+    }
     if let Some(parameter) = error.client_error_parameter() {
         body["error"]["param"] = parameter.into();
     }
     let mut response = (status, Json(body)).into_response();
     response.extensions_mut().insert(error.clone());
+    if let Some(code) = error.client_access_code() {
+        response.extensions_mut().insert(AccessRejection(code));
+    }
     if let Some(seconds) = retry_after_seconds(error) {
         response
             .headers_mut()

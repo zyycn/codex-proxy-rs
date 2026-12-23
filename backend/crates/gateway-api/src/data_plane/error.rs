@@ -8,11 +8,11 @@ use axum::{
 };
 use gateway_core::{
     engine::EngineError,
-    error::ProviderErrorKind,
+    error::{ClientVersionDetails, GatewayError, GatewayErrorKind, ProviderErrorKind},
     policy::{ClientVersionRejection, CodexClientKind},
 };
 use gateway_protocol::http::preferred_response_request_id;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 pub use gateway_core::engine::execution::gateway_error_from_engine;
 
@@ -50,44 +50,40 @@ pub fn runtime_unavailable_response() -> (StatusCode, Json<Value>) {
 }
 
 /// 已识别 Codex 客户端不满足最低版本要求
-pub fn client_version_rejection_response(
-    rejection: &ClientVersionRejection,
-) -> (StatusCode, Json<Value>) {
+pub(super) fn client_version_rejection_error(rejection: ClientVersionRejection) -> GatewayError {
     let client_label = match rejection.kind() {
         CodexClientKind::Desktop => "Codex Desktop",
         CodexClientKind::Cli => "Codex CLI",
         CodexClientKind::ChatGptRemote => "ChatGPT remote",
     };
-    let (message, code, current_version) = match rejection.current() {
+    let (message, code) = match rejection.current() {
         Some(current) => (
             format!(
                 "{client_label} {current} is outdated. Upgrade to {} or later.",
                 rejection.min()
             ),
             "client_version_too_old",
-            Some(current.to_string()),
         ),
         None => (
             format!(
                 "Cannot read the {client_label} version. Check the User-Agent and version headers."
             ),
             "client_version_unavailable",
-            None,
         ),
     };
     // Codex 将 400 视为不可重试的请求错误，426 则会触发 WS 回退和 HTTP 重试
-    (
-        StatusCode::BAD_REQUEST,
-        Json(json!({
-            "error": {
-                "message": message,
-                "type": "invalid_request_error",
-                "code": code,
-                "client": rejection.kind().as_str(),
-                "current_version": current_version,
-                "min_version": rejection.min().to_string()
-            }
-        })),
+    GatewayError::new(
+        GatewayErrorKind::InvalidRequest,
+        "Codex client version check failed.",
+    )
+    .with_client_access_error("invalid_request_error", code)
+    .with_client_version_rejection(
+        ClientVersionDetails {
+            client: rejection.kind().as_str(),
+            current: rejection.current().map(ToString::to_string),
+            minimum: rejection.min().to_string(),
+        },
+        message,
     )
 }
 

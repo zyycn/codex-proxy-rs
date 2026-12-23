@@ -6,7 +6,35 @@ mod live;
 mod search;
 mod video;
 
-use axum::{Router, routing::post};
+use axum::{Router, http::HeaderMap, routing::post};
+use gateway_core::{
+    engine::execution::AuthenticatedClient,
+    error::{GatewayError, GatewayErrorKind},
+    routing::ProviderKind,
+};
+
+use super::{
+    auth::{ClientAccessError, authenticate_provider_client},
+    service::DataPlaneService,
+};
+
+pub(super) const PROVIDER: &str = "openai";
+
+pub(super) fn provider_kind() -> Result<ProviderKind, GatewayError> {
+    ProviderKind::new(PROVIDER).map_err(|_| {
+        GatewayError::new(
+            GatewayErrorKind::Internal,
+            "OpenAI provider identifier is invalid.",
+        )
+    })
+}
+
+async fn authenticate_openai_client(
+    service: &DataPlaneService,
+    headers: &HeaderMap,
+) -> Result<AuthenticatedClient, ClientAccessError> {
+    authenticate_provider_client(service, headers, PROVIDER).await
+}
 
 pub(crate) const IMAGE_GENERATIONS_PATH: &str = "/v1/images/generations";
 pub(crate) const IMAGE_EDITS_PATH: &str = "/v1/images/edits";

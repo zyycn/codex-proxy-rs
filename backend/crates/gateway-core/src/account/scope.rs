@@ -454,6 +454,12 @@ impl FrozenAccountScope {
         restricted
     }
 
+    pub(crate) fn excluding_provider(&self, provider: &ProviderKind) -> Self {
+        let mut restricted = self.clone();
+        Arc::make_mut(&mut restricted.provider_kinds).remove(provider);
+        restricted
+    }
+
     /// 排除父 attempt 当前已经持有的账号，避免嵌套调用形成账号 lease 自等待
     #[must_use]
     pub fn excluding_account(&self, account: ProviderAccountId) -> Self {

@@ -17,10 +17,8 @@ use gateway_protocol::openai::OPENAI_PROTOCOL;
 use crate::ApiState;
 use crate::data_plane::middleware::RequestInput;
 use crate::data_plane::{
-    auth::{ClientKeyHeaders, authenticate_client, client_access_error_response},
-    headers::session_context,
-    openai::SEARCH_PATH,
-    openai::endpoints::provider_endpoint_response,
+    auth::client_access_error_response, headers::session_context, openai::SEARCH_PATH,
+    openai::authenticate_openai_client, openai::endpoints::provider_endpoint_response,
 };
 use crate::middleware::headers::encode_headers;
 
@@ -32,7 +30,7 @@ pub(crate) async fn standalone_search(
     body: Bytes,
 ) -> Response {
     let service = state.data_plane();
-    let client = match authenticate_client(service, &headers, ClientKeyHeaders::Bearer).await {
+    let client = match authenticate_openai_client(service, &headers).await {
         Ok(client) => client,
         Err(error) => return client_access_error_response(error),
     };

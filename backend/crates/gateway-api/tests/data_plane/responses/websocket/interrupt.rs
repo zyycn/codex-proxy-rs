@@ -422,7 +422,7 @@ impl Provider for InterruptProvider {
 }
 
 #[derive(Default)]
-struct InterruptAdmissions {
+pub(super) struct InterruptAdmissions {
     active: AtomicUsize,
     release_started: tokio::sync::Notify,
     release_gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,

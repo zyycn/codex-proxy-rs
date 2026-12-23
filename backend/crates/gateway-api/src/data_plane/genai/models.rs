@@ -143,7 +143,7 @@ async fn catalog(
         .requiring_native_protocol(),
     );
     let snapshot = client.snapshot();
-    let scope = client.policy().account_scope();
+    let scope = &client.catalog_scope();
     let counted = snapshot.public_models_for_operation(scope, &count);
     let generated = snapshot.public_models_for_operation(scope, &generate);
     let menu = agent_menu.then(|| {

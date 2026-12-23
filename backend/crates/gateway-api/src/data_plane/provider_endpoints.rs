@@ -28,7 +28,7 @@ use gateway_core::{
 use crate::{
     ApiState,
     data_plane::{
-        auth::{ClientKeyHeaders, authenticate_client, client_access_error_response},
+        auth::{authenticate_provider_client, client_access_error_response},
         error::{engine_error_response, gateway_error_response, openai_error_response},
         middleware::PendingExecution,
         with_model_request_id,
@@ -67,7 +67,7 @@ async fn count_tokens(
     body: Bytes,
 ) -> Response {
     let service = state.data_plane();
-    let client = match authenticate_client(service, &headers, ClientKeyHeaders::Bearer).await {
+    let client = match authenticate_provider_client(service, &headers, &provider).await {
         Ok(client) => client,
         Err(error) => return client_access_error_response(error),
     };
@@ -132,7 +132,7 @@ async fn provider_http(
         _ => return invalid_request("Provider HTTP method is unsupported."),
     };
     let service = state.data_plane();
-    let client = match authenticate_client(service, &headers, ClientKeyHeaders::Bearer).await {
+    let client = match authenticate_provider_client(service, &headers, &provider).await {
         Ok(client) => client,
         Err(error) => return client_access_error_response(error),
     };

@@ -601,7 +601,7 @@
       "restrictionsDescription": "低於最低版本的客戶端須先升級",
       "requireCodexClient": "官方客戶端",
       "official": "官方",
-      "officialHelp": "選擇「官方」後，所有平台僅允許已識別的 Codex 客戶端呼叫模型",
+      "officialHelp": "選擇「官方」後，僅允許已識別的 Codex 客戶端呼叫 OpenAI",
       "allHelp": "選擇「全部」後，仍會檢查已設定的最低版本",
       "identificationHelp": "閘道根據請求標頭識別客戶端，無法防止偽造",
       "openGuide": "查看安裝與升級說明",

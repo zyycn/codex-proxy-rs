@@ -1,17 +1,19 @@
 //! 数据面客户端 Bearer 与 x-api-key 认证
 
 use axum::{
-    http::{HeaderMap, StatusCode, header::AUTHORIZATION},
+    http::{HeaderMap, header::AUTHORIZATION},
     response::{IntoResponse, Response},
 };
 use gateway_core::engine::{
     authentication::ClientAuthenticationRequest, execution::AuthenticatedClient,
 };
-use gateway_core::policy::{ClientVersionRejection, CodexClientKind, CodexClientVersion};
+use gateway_core::error::{GatewayError, GatewayErrorKind};
+use gateway_core::policy::{CodexClientKind, CodexClientVersion};
+use gateway_core::routing::{ProviderKind, RuntimeSnapshot};
 
 use super::{
     error::{
-        client_version_rejection_response, missing_client_api_key_response, openai_error_response,
+        client_version_rejection_error, gateway_error_response, missing_client_api_key_response,
         runtime_unavailable_response,
     },
     service::DataPlaneService,
@@ -33,22 +35,15 @@ pub enum ClientApiKeyAuthError {
 }
 
 /// Client API Key 鉴权或客户端准入失败
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum ClientAccessError {
     Authentication(ClientApiKeyAuthError),
-    CodexClientRequired,
-    Version(ClientVersionRejection),
+    Rejected(GatewayError),
 }
 
 impl From<ClientApiKeyAuthError> for ClientAccessError {
     fn from(error: ClientApiKeyAuthError) -> Self {
         Self::Authentication(error)
-    }
-}
-
-impl From<ClientVersionRejection> for ClientAccessError {
-    fn from(error: ClientVersionRejection) -> Self {
-        Self::Version(error)
     }
 }
 
@@ -85,6 +80,7 @@ impl ClientApiKeyAuthError {
     }
 }
 
+/// 模型入口可跨平台，未确定上游时只记录 OpenAI 的准入限制
 pub(crate) async fn authenticate_client(
     service: &DataPlaneService,
     headers: &HeaderMap,
@@ -92,15 +88,69 @@ pub(crate) async fn authenticate_client(
 ) -> Result<AuthenticatedClient, ClientAccessError> {
     let request = client_authentication_request(headers, accepted)?;
     let client = service.authenticate(request).await?;
-    if let Some(identified) = identify_codex_client(headers) {
-        client
-            .snapshot()
-            .min_codex_client_versions()
-            .enforce(identified.kind(), identified.version())?;
-    } else if client.snapshot().settings().require_codex_client() {
-        return Err(ClientAccessError::CodexClientRequired);
+    let denial =
+        provider_denial(client.snapshot(), headers).map_err(ClientAccessError::Rejected)?;
+    if let Some((provider, error)) = &denial {
+        let providers = client.policy().account_scope().provider_kinds();
+        // GenAI 只按原生协议能力选路，不能仅因 Key 绑定了 OpenAI 就在入口拦截
+        if !matches!(accepted, ClientKeyHeaders::GenAi)
+            && providers.len() == 1
+            && providers.contains(provider)
+        {
+            return Err(ClientAccessError::Rejected(error.clone()));
+        }
+    }
+    Ok(client.with_provider_denial(denial))
+}
+
+pub(super) fn provider_denial(
+    snapshot: &RuntimeSnapshot,
+    headers: &HeaderMap,
+) -> Result<Option<(ProviderKind, GatewayError)>, GatewayError> {
+    openai_client_rejection(snapshot, headers)
+        .map(|error| Ok((super::openai::provider_kind()?, error)))
+        .transpose()
+}
+
+/// 固定平台的端点在解析正文、升级连接或访问原生服务前完成校验
+pub(crate) async fn authenticate_provider_client(
+    service: &DataPlaneService,
+    headers: &HeaderMap,
+    provider: &str,
+) -> Result<AuthenticatedClient, ClientAccessError> {
+    let request = client_authentication_request(headers, ClientKeyHeaders::Bearer)?;
+    let client = service.authenticate(request).await?;
+    if provider == super::openai::PROVIDER
+        && let Some(error) = openai_client_rejection(client.snapshot(), headers)
+    {
+        return Err(ClientAccessError::Rejected(error));
     }
     Ok(client)
+}
+
+fn openai_client_rejection(
+    snapshot: &RuntimeSnapshot,
+    headers: &HeaderMap,
+) -> Option<GatewayError> {
+    let versions = snapshot.min_codex_client_versions();
+    let required = snapshot.settings().require_codex_client();
+    if !required && versions.desktop().is_none() && versions.cli().is_none() {
+        return None;
+    }
+    match identify_codex_client(headers) {
+        Some(identified) => versions
+            .enforce(identified.kind(), identified.version())
+            .err()
+            .map(client_version_rejection_error),
+        None if required => Some(
+            GatewayError::new(
+                GatewayErrorKind::PolicyDenied,
+                "OpenAI requests require a recognized Codex client.",
+            )
+            .with_client_access_error("permission_error", "codex_client_required"),
+        ),
+        None => None,
+    }
 }
 
 /// 复用数据面入口认证计划，但不记录 Key 使用事实或执行推理准入
@@ -157,42 +207,21 @@ fn client_authentication_request(
 }
 
 pub(crate) fn client_access_error_response(error: ClientAccessError) -> Response {
-    let code = match &error {
-        ClientAccessError::Authentication(error) => error.reason(),
-        ClientAccessError::CodexClientRequired => "codex_client_required",
-        ClientAccessError::Version(error) if error.current().is_some() => "client_version_too_old",
-        ClientAccessError::Version(_) => "client_version_unavailable",
-    };
-    let mut response = match error {
+    match error {
         ClientAccessError::Authentication(error) => {
             log_client_api_key_auth_failure(error);
-            if error == ClientApiKeyAuthError::RuntimeUnavailable {
+            let mut response = if error == ClientApiKeyAuthError::RuntimeUnavailable {
                 runtime_unavailable_response().into_response()
             } else {
                 missing_client_api_key_response().into_response()
-            }
+            };
+            response
+                .extensions_mut()
+                .insert(crate::client_error::AccessRejection(error.reason()));
+            response
         }
-        ClientAccessError::CodexClientRequired => openai_error_response(
-            StatusCode::FORBIDDEN,
-            "This gateway only allows recognized Codex clients.",
-            "permission_error",
-            code,
-        )
-        .into_response(),
-        ClientAccessError::Version(error) => {
-            tracing::info!(
-                client = error.kind().as_str(),
-                current_version = error.current().map(ToString::to_string),
-                min_version = %error.min(),
-                "Codex client version requirement rejected request"
-            );
-            client_version_rejection_response(&error).into_response()
-        }
-    };
-    response
-        .extensions_mut()
-        .insert(crate::client_error::AccessRejection(code));
-    response
+        ClientAccessError::Rejected(error) => gateway_error_response(&error),
+    }
 }
 
 /// 识别 Desktop、CLI/Core 和手机远控，仅未知客户端返回 `None`

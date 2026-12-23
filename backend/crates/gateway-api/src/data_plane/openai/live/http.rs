@@ -25,9 +25,10 @@ use super::{
 use crate::{
     ApiState,
     data_plane::{
-        auth::{ClientKeyHeaders, authenticate_client, client_access_error_response},
+        auth::client_access_error_response,
         error::{engine_error_response, gateway_error_response},
         middleware::PendingExecution,
+        openai::authenticate_openai_client,
         with_model_request_id,
     },
 };
@@ -40,7 +41,7 @@ pub(crate) async fn live_call(
     request: Request,
 ) -> Response {
     let service = state.data_plane();
-    let client = match authenticate_client(service, &headers, ClientKeyHeaders::Bearer).await {
+    let client = match authenticate_openai_client(service, &headers).await {
         Ok(client) => client,
         Err(error) => return client_access_error_response(error),
     };
@@ -114,7 +115,7 @@ pub(crate) async fn hangup(
     body: Bytes,
 ) -> Response {
     let service = state.data_plane();
-    let client = match authenticate_client(service, &headers, ClientKeyHeaders::Bearer).await {
+    let client = match authenticate_openai_client(service, &headers).await {
         Ok(client) => client,
         Err(error) => return client_access_error_response(error),
     };

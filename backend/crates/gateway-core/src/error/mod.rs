@@ -1474,9 +1474,19 @@ pub struct GatewayError {
     source: Option<ErrorSource>,
 }
 
+/// 客户端准入失败时可公开的版本信息
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientVersionDetails {
+    pub client: &'static str,
+    pub current: Option<String>,
+    pub minimum: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct GatewayClientErrorDetails {
     message: Option<String>,
+    access_error_type: Option<&'static str>,
+    version: Option<ClientVersionDetails>,
     code: Option<&'static str>,
     parameter: Option<String>,
     retry_after: Option<Duration>,
@@ -1531,6 +1541,42 @@ impl GatewayError {
             .get_or_insert_with(Default::default)
             .message = Some(message);
         error
+    }
+
+    #[must_use]
+    pub fn with_client_access_error(
+        mut self,
+        error_type: &'static str,
+        code: &'static str,
+    ) -> Self {
+        let details = self.client_details.get_or_insert_with(Default::default);
+        details.access_error_type = Some(error_type);
+        details.code = Some(code);
+        self
+    }
+
+    /// 诊断只记录宿主定义的准入码，不使用上游返回的任意字符串
+    #[must_use]
+    pub fn client_access_code(&self) -> Option<&'static str> {
+        let details = self.client_details.as_ref()?;
+        details.access_error_type.and(details.code)
+    }
+
+    #[must_use]
+    pub fn with_client_version_rejection(
+        mut self,
+        rejection: ClientVersionDetails,
+        message: String,
+    ) -> Self {
+        let details = self.client_details.get_or_insert_with(Default::default);
+        details.version = Some(rejection);
+        details.message = Some(message);
+        self
+    }
+
+    #[must_use]
+    pub fn client_version_rejection(&self) -> Option<&ClientVersionDetails> {
+        self.client_details.as_ref()?.version.as_ref()
     }
 
     #[must_use]
@@ -1729,12 +1775,13 @@ impl GatewayError {
             .unwrap_or(self.message)
     }
 
-    /// 返回原上游结构化 error type；没有时调用方应回退稳定网关 type
+    /// 优先返回上游结构化 error type，再使用本地拒绝类型
     #[must_use]
     pub fn client_error_type(&self) -> Option<&str> {
         self.client_visible_upstream_error
             .as_deref()
             .and_then(ClientVisibleUpstreamError::error_type)
+            .or_else(|| self.client_details.as_ref()?.access_error_type)
     }
 
     /// 返回原上游结构化 error code；没有时调用方应回退稳定网关 code

@@ -491,7 +491,7 @@ metrics_exporter = "none"
   先备份并区分本地真实账号文件与代理密钥文件，不要直接删除全部登录状态
 - 已调用生图但失败：查看服务端账号的凭据、权限、额度和请求错误，不能只凭文本对话成功判断
 - `401`：检查代理密钥是否正确、是否启用；Actor 标记不能代替密钥
-- 收到 `403 codex_client_required` 时，检查反向代理是否保留 `User-Agent` 和 `originator`。如需接入其他客户端，在「系统设置」的 OpenAI 客户端版本限制卡片中将「官方」切换为「全部」并保存。该开关影响所有平台
+- 收到 `403 codex_client_required` 时，检查反向代理是否保留 `User-Agent` 和 `originator`。如需接入其他客户端，在「系统设置」的 OpenAI 客户端版本限制卡片中将「官方」切换为「全部」并保存。开关和最低版本仅对 OpenAI 生效
 - `400` 且错误码为 `client_version_too_old` 或 `client_version_unavailable`：检查客户端版本及反向代理是否保留版本头，
   低于管理员设置的最低版本时需要更新客户端
   手机远程控制的版本识别范围见 [版本检查规则](../docs/api.md#codex-客户端版本检查)

@@ -60,6 +60,7 @@ enum AccountSelection {
 }
 
 pub(super) struct CoordinationExtensions {
+    provider_denial: Option<Arc<super::ProviderDenial>>,
     session_protection: Option<SessionGuard>,
     response_control: Option<super::response_control::ResponseControl>,
     continuation: Option<ContinuationBinding>,
@@ -76,6 +77,14 @@ pub(super) struct CoordinationExtensions {
 }
 
 impl CoordinationExtensions {
+    pub(super) fn with_provider_denial(
+        mut self,
+        denial: Option<Arc<super::ProviderDenial>>,
+    ) -> Self {
+        self.provider_denial = denial;
+        self
+    }
+
     pub(super) fn with_session_protection(mut self, guard: Option<SessionGuard>) -> Self {
         self.session_protection = guard;
         self
@@ -103,6 +112,7 @@ impl CoordinationExtensions {
     ) -> Self {
         Self {
             continuation,
+            provider_denial: None,
             session_protection: None,
             response_control: None,
             observation,
@@ -265,6 +275,7 @@ where
         cancellation: CancellationToken,
     ) -> Result<ResponseExecutionSession<S>, EngineError> {
         let CoordinationExtensions {
+            provider_denial,
             session_protection,
             response_control,
             continuation,
@@ -361,6 +372,7 @@ where
             response_control,
             operation,
             plan,
+            provider_denial,
             request_policy,
             execution_effects,
             execution_effects_baseline,
@@ -515,6 +527,7 @@ pub struct ResponseExecutionSession<S: ?Sized> {
     response_control: Option<super::response_control::ResponseControl>,
     operation: Operation,
     plan: RoutingPlan,
+    provider_denial: Option<Arc<super::ProviderDenial>>,
     request_policy: Option<super::policy::RequestPolicyContext>,
     execution_effects: Option<Arc<ExecutionEffects>>,
     execution_effects_baseline: usize,
@@ -1184,6 +1197,12 @@ where
             .await?;
             return Err(EngineError::EmptyRoutingPlan);
         };
+        // 首次请求、续接和重试都按实际候选检查，拒绝时不触发上游故障重试
+        if let Some(denial) = &self.provider_denial
+            && candidate.provider() == &denial.provider
+        {
+            return Err(EngineError::ClientAccess(denial.error.clone()));
+        }
         let provider = self
             .engine
             .providers()
@@ -2370,6 +2389,7 @@ where
         // 结算 I/O 可能继续等待，先冻结交付事实以保持终态与实际 HTTP 状态一致
         self.delivery.transport.finish();
         let (outcome, gateway_error) = match error {
+            EngineError::ClientAccess(error) => (ExecutionOutcome::Failed, error.clone()),
             EngineError::Cancelled => (
                 ExecutionOutcome::Cancelled,
                 GatewayError::new(
