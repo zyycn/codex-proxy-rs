@@ -22,8 +22,9 @@ use super::LiveErrorShape;
 use crate::{
     ApiState,
     data_plane::{
-        auth::{ClientKeyHeaders, authenticate_client, client_access_error_response},
+        auth::client_access_error_response,
         error::runtime_unavailable_response,
+        openai::authenticate_openai_client,
         openai::live::{
             filter_protocol_headers, live_error_response, offered_subprotocols,
             realtime_unsupported_response,
@@ -110,7 +111,7 @@ async fn open_sideband(
         return upgrade_required_response();
     };
     let service = state.data_plane();
-    let client = match authenticate_client(service, &headers, ClientKeyHeaders::Bearer).await {
+    let client = match authenticate_openai_client(service, &headers).await {
         Ok(client) => client,
         Err(error) => return client_access_error_response(error),
     };

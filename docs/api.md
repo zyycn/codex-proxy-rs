@@ -46,10 +46,13 @@ Client Key 通过账号分组限定路由范围：未绑定分组时可使用全
 
 #### Codex 客户端版本检查
 
-Client Key 鉴权成功后，网关在访问上游前检查客户端。规则适用于所有平台的 `/v1/*` 模型请求和新 WebSocket 握手，
-以及 GenAI 模型列表、详情、生成和计数。只读查询 `/v1/usage`、`/v1/cpr/link` 仍按各自权限处理
+客户端识别和最低版本限制仅适用于 OpenAI 平台。其他平台即使共用同一个 Client Key、模型名或请求入口，也不受影响。
+网关在 Client Key 鉴权后检查请求头。OpenAI 专属端点和仅能使用 OpenAI 的 Key 在入口检查，包括新的 Responses WebSocket 握手。
+Key 可使用多个平台时，模型目录仅展示获准平台的模型。共享入口按原有规则选路，WebSocket 每轮单独选路。
+首次请求、续接或重试选中 OpenAI 时，网关在调用上游前检查客户端。不符合要求时直接返回错误，即使其他平台提供同名模型也不会改道。
+选中其他平台时按原有规则执行。只读查询 `/v1/usage`、`/v1/cpr/link` 仍按各自权限处理
 
-- `requireCodexClient` 是全局布尔开关，默认 `false`。开启后，即使两个最低版本均为 `null`，无法识别为 Codex 的请求也会收到 `403 Forbidden`。OpenAI 格式返回错误码 `codex_client_required`，Messages 返回错误类型 `permission_error`，GenAI 返回状态 `PERMISSION_DENIED`。关闭后未知客户端不受此限制
+- `requireCodexClient` 默认为 `false`。开启后，若请求选中 OpenAI 且客户端无法识别为 Codex，网关返回 `403 Forbidden`，即使两个最低版本均为 `null` 也会检查。OpenAI 格式返回错误码 `codex_client_required`，Messages 返回错误类型 `permission_error`。关闭后未知客户端不受此限制
 - `minCodexDesktopVersion` 和 `minCodexCliVersion` 独立于开关，只对识别到的对应客户端生效。取值为 SemVer 或 `null`（不限制），比较时忽略 `+` 后的构建元数据。要求版本时，版本缺失、非法或过低均返回不可重试的 `400 Bad Request`
 
 网关通过 `User-Agent` 中的产品名识别客户端，也接受值为 `Codex Desktop` 的 `originator` 头。

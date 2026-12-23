@@ -79,6 +79,7 @@ pub fn gateway_error_from_engine(error: &EngineError) -> GatewayError {
         EngineError::Deadline => {
             GatewayError::new(GatewayErrorKind::Timeout, "Request deadline elapsed.")
         }
+        EngineError::ClientAccess(error) => error.clone(),
         EngineError::Provider(provider) => GatewayError::from_provider(provider),
         EngineError::EmptyRoutingPlan | EngineError::ProviderNotRegistered { .. } => {
             GatewayError::new(

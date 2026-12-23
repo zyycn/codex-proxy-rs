@@ -22,9 +22,8 @@ use gateway_protocol::openai::{OPENAI_PROTOCOL, mcp};
 use crate::{
     ApiState,
     data_plane::{
-        auth::{ClientKeyHeaders, authenticate_client, client_access_error_response},
-        headers::session_context,
-        middleware::RequestInput,
+        auth::client_access_error_response, headers::session_context, middleware::RequestInput,
+        openai::authenticate_openai_client,
     },
     middleware::headers::encode_headers,
     request_context::request_client_context,
@@ -52,7 +51,7 @@ async fn video(
     body: Bytes,
 ) -> Response {
     let service = state.data_plane();
-    let client = match authenticate_client(service, &headers, ClientKeyHeaders::Bearer).await {
+    let client = match authenticate_openai_client(service, &headers).await {
         Ok(client) => client,
         Err(error) => return client_access_error_response(error),
     };

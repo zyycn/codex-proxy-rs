@@ -382,7 +382,7 @@ let status = host.service::<SetResetCreditAutomation>((account_id, true)).await?
 `HttpCall.request` 提供 method、URI（含 query）、HTTP version、完整多值 headers、`settings`、`timeout_ms` 和 `HttpBody`。
 调用发生在路由匹配之前，管理接口、模型接口和未知路径都可参与。`settings` 是同一请求快照中的宿主运行设置，
 插件改写后的设置用于认证、[客户端识别与版本检查](../../../../../docs/api.md#codex-客户端版本检查)、正文解压及执行。
-`require_codex_client` 控制是否拒绝无法识别的客户端，与两个最低版本设置相互独立。`timeout_ms` 默认取宿主 HTTP 超时，
+`require_codex_client` 和两个最低版本设置仅对 OpenAI 生效。开关控制是否拒绝无法识别的客户端，最低版本独立生效。`timeout_ms` 默认取宿主 HTTP 超时，
 插件可改写或用 `None` 清除；终端按有效值执行，不恢复宿主默认值。宿主快照不可用时 `settings` 为 `null`
 
 `POST /v1/chat/completions` 在 HTTP 挂载中保留 Chat 请求与 Chat JSON/SSE 响应视图，目标协议转换由选中的 Provider 处理。自行按 URI 筛选、改写或分派模型请求的 HTTP 插件，

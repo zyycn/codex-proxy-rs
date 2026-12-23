@@ -1412,8 +1412,16 @@ impl CoordinatedEvent {
     }
 }
 
+/// 仅在当前请求实际选中对应平台时生效
+struct ProviderDenial {
+    provider: ProviderKind,
+    error: GatewayError,
+}
+
 #[derive(Debug, Error)]
 pub enum EngineError {
+    #[error("client access denied for the selected provider")]
+    ClientAccess(GatewayError),
     #[error("execution store failed")]
     Store(#[from] StoreError),
     #[error("provider `{provider}` is not registered")]

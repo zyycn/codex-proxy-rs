@@ -22,9 +22,9 @@ use gateway_core::{
         },
         middleware::{MiddlewareError, MiddlewareFrame, MiddlewareFraming, MiddlewareResponse},
     },
-    error::{GatewayError, GatewayErrorKind},
+    error::GatewayError,
     operation::Operation,
-    routing::{ProviderKind, UpstreamModelId},
+    routing::UpstreamModelId,
 };
 use gateway_protocol::openai::OPENAI_PROTOCOL;
 
@@ -52,12 +52,7 @@ impl DataPlaneService {
         endpoint: String,
         transport: ClientTransport,
     ) -> Result<StartedExecution, GatewayError> {
-        let provider = ProviderKind::new("openai").map_err(|_| {
-            GatewayError::new(
-                GatewayErrorKind::Internal,
-                "OpenAI provider identifier is invalid.",
-            )
-        })?;
+        let provider = super::provider_kind()?;
         self.execution()
             .start_prepared_provider_endpoint(
                 prepared,

@@ -10,11 +10,11 @@ use gateway_core::{
     },
 };
 
-fn client() -> AuthenticatedClient {
+pub(super) fn client() -> AuthenticatedClient {
     use OperationKind::{CountTokens, Generate};
 
-    let source = authenticated_client(KEY);
-    let provider = ProviderKind::new("openai").unwrap();
+    let source = super::super::authenticated_client_for_provider(KEY, "antigravity");
+    let provider = ProviderKind::new("antigravity").unwrap();
     let allowed = ProviderAccountId::new("acct_api_test").unwrap();
     let other = ProviderAccountId::new("acct_other").unwrap();
     let models = [
@@ -41,7 +41,11 @@ fn client() -> AuthenticatedClient {
     });
     let snapshot = RuntimeSnapshot::new(
         ConfigRevision::new(1).unwrap(),
-        source.snapshot().settings().clone(),
+        source
+            .snapshot()
+            .settings()
+            .clone()
+            .with_require_codex_client(true),
         vec![provider],
         models.into(),
         vec![source.policy().clone()],

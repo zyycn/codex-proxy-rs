@@ -1,5 +1,6 @@
 //! Responses WebSocket 测试入口，以及请求帧与轮次元数据解析测试
 
+mod client_access;
 mod connection;
 mod forward;
 mod interrupt;

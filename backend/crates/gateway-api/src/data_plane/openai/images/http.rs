@@ -20,8 +20,9 @@ use serde_json::Value;
 use crate::ApiState;
 use crate::data_plane::middleware::RequestInput;
 use crate::data_plane::{
-    auth::{ClientKeyHeaders, authenticate_client, client_access_error_response},
+    auth::client_access_error_response,
     headers::session_context,
+    openai::authenticate_openai_client,
     openai::endpoints::provider_endpoint_response,
     openai::{IMAGE_EDITS_PATH, IMAGE_GENERATIONS_PATH},
 };
@@ -74,7 +75,7 @@ async fn handle_image_request(
     endpoint: &'static str,
 ) -> Response {
     let service = state.data_plane();
-    let client = match authenticate_client(service, &headers, ClientKeyHeaders::Bearer).await {
+    let client = match authenticate_openai_client(service, &headers).await {
         Ok(client) => client,
         Err(error) => return client_access_error_response(error),
     };

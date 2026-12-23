@@ -2,7 +2,7 @@
 
 use crate::{
     engine::{
-        CoordinatedEvent, EngineError, ModelRequestId,
+        CoordinatedEvent, EngineError, ModelRequestId, ProviderDenial,
         authentication::ClientAuthenticationRequest,
         continuation::PreviousResponseId,
         extensions::ExtensionCallScope,
@@ -87,9 +87,35 @@ pub struct AuthenticatedClient {
     pub(super) snapshot: Arc<RuntimeSnapshot>,
     pub(super) policy: ClientPolicy,
     pub(super) authentication: Option<ClientAuthenticationRequest>,
+    pub(super) provider_denial: Option<Arc<ProviderDenial>>,
 }
 
 impl AuthenticatedClient {
+    /// 保存特定平台的客户端准入结果，不改变候选顺序
+    #[must_use]
+    pub fn with_provider_denial(mut self, denial: Option<(ProviderKind, GatewayError)>) -> Self {
+        self.provider_denial =
+            denial.map(|(provider, error)| Arc::new(ProviderDenial { provider, error }));
+        self
+    }
+
+    pub(super) fn provider_denial(&self) -> Option<&ProviderDenial> {
+        let providers = self.policy.account_scope().provider_kinds();
+        self.provider_denial
+            .as_deref()
+            .filter(|rule| providers.contains(&rule.provider))
+    }
+
+    /// 查询目录前先收窄来源，避免请求受限平台的原生目录或遮蔽其他平台的同名模型
+    #[must_use]
+    pub fn catalog_scope(&self) -> Arc<crate::routing::FrozenAccountScope> {
+        let scope = self.policy.account_scope();
+        match self.provider_denial() {
+            Some(denial) => Arc::new(scope.excluding_provider(&denial.provider)),
+            None => Arc::clone(scope),
+        }
+    }
+
     pub(super) fn execution_timeout(&self) -> Option<Duration> {
         self.settings
             .as_ref()
