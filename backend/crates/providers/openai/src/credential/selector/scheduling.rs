@@ -1387,12 +1387,18 @@ impl CodexCredentialSelector {
                         return Err(CredentialSelectionError::PolicyUnavailable);
                     }
                 };
-                let mut wait_candidates = AccountSelector.wait_candidates(&candidates, &context);
+                // 绑定和排队只查目标账号，普通选号成功时无需构建和排序全池等待列表
+                let can_wait_for = |id: &ProviderAccountId| {
+                    candidates.iter().any(|candidate| {
+                        candidate.account.id() == id
+                            && AccountSelector.can_wait_for(candidate, &context)
+                    })
+                };
                 if let Some(queued) = queued_account.as_ref() {
                     if waiting.can_try(queued) && selection.is_some() {
                         // 目标已有空位，恢复完整容量观测后再尝试准入
                         refresh_candidates = true;
-                    } else if follow_only || wait_candidates.contains(queued) {
+                    } else if follow_only || can_wait_for(queued) {
                         waiting
                             .wait(std::slice::from_ref(queued))
                             .await
@@ -1406,11 +1412,8 @@ impl CodexCredentialSelector {
                     !diagnostic
                         && (affinity_mode == AccountAffinity::Strict || pinned_account.is_some())
                         && queue_policy.max_waiting > 0
-                        && wait_candidates.contains(account)
+                        && can_wait_for(account)
                 });
-                if let Some(preferred) = preferred_wait {
-                    wait_candidates.retain(|account| account == preferred);
-                }
                 let capacity = AccountSelector.capacity_snapshot(&candidates, &context);
                 let selection = affinity.apply_preference(
                     selection,
@@ -1466,7 +1469,16 @@ impl CodexCredentialSelector {
                             .map_err(binding_wait_error)?;
                         continue 'capacity;
                     }
-                    if !diagnostic && queue_policy.max_waiting > 0 && !wait_candidates.is_empty() {
+                    let queue_enabled = !diagnostic && queue_policy.max_waiting > 0;
+                    let wait_candidates = if queue_enabled {
+                        preferred_wait.map_or_else(
+                            || AccountSelector.wait_candidates(&candidates, &context),
+                            |preferred| vec![preferred.clone()],
+                        )
+                    } else {
+                        Vec::new()
+                    };
+                    if !wait_candidates.is_empty() {
                         AccountSelector
                             .wait_for_capacity(
                                 &mut waiting,
@@ -1492,7 +1504,10 @@ impl CodexCredentialSelector {
                         &context,
                         &model_rate_limited_accounts,
                         shortest_retry,
-                        !wait_candidates.is_empty(),
+                        !queue_enabled
+                            && candidates
+                                .iter()
+                                .any(|candidate| AccountSelector.can_wait_for(candidate, &context)),
                         websocket_rejected,
                         session_exclusions,
                     ));
