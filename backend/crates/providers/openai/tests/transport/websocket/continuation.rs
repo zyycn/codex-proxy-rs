@@ -150,6 +150,11 @@ async fn http_history_follows_completed_output_on_its_own_connection() {
             .iter()
             .find(|event| event["stage"] == "provider.request.outbound")
             .unwrap()["data"];
+        assert_eq!(
+            outbound["input"]["fingerprint"],
+            gateway_core::diagnostics::json_fingerprint(&sent["input"]),
+            "turn {turn}"
+        );
         if matches!(turn, 1 | 2 | 4 | 8 | 9 | 10 | 12 | 15) {
             assert_eq!(sent["previous_response_id"], format!("resp_{}", turn - 1));
             let delta = if turn == 12 {

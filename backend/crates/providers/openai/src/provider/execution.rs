@@ -39,13 +39,8 @@ impl CodexProvider {
                 UpstreamSendState::NotSent,
             ));
         }
-        crate::transport::diagnostics::evidence::record_request(
-            &context.trace(),
-            "provider.request.input",
-            generate.protocol_payload().body(),
-            "provider_input",
-            None,
-        );
+        let evidence =
+            crate::transport::diagnostics::evidence::record_input(&context.trace(), &generate);
         let mut upstream = encode_generate_payload(&generate, upstream_model.as_str(), || {
             lease.should_replace_none_with_low(&upstream_model)
         })
@@ -67,6 +62,7 @@ impl CodexProvider {
         let processed = self.prepare_generate_request(&generate, upstream, &context);
         let native_scope = processed.checked_native_continuation_scope(&context, direct_model)?;
         let mut upstream_request = processed.upstream;
+        upstream_request.input_evidence = evidence;
         upstream_request.client_api_key_id = Some(context.client_api_key_ref().as_str().to_owned());
         let session_transport_key =
             derive_codex_transport_key(&upstream_request, context.client_api_key_ref());
@@ -1488,6 +1484,8 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
             &cancellation,
         )
         .await;
+        // 发送及可能的 HTTP 回退已结束，响应流不再持有入站请求
+        request.input_evidence = None;
         let websocket_failure_policy = match &response {
             Err(CodexHandshakeAttemptError::Client(error))
                 if transport_policy == CodexProviderTransport::PreferWebSocket =>

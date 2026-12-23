@@ -42,34 +42,63 @@ fn digest_hex(digest: &[u8]) -> String {
         .collect()
 }
 
+/// 逐段累积同一份序列化结果，可同时供整体和局部指纹使用
+#[derive(Default)]
+pub struct JsonFingerprint {
+    digest: Sha256,
+    bytes: usize,
+    failed: bool,
+}
+
+impl JsonFingerprint {
+    pub fn update(&mut self, bytes: &[u8]) {
+        self.digest.update(bytes);
+        self.bytes = self.bytes.saturating_add(bytes.len());
+    }
+
+    /// 只编码一次，任何序列化失败都会使本次写入涉及的所有摘要失效
+    pub fn write_json<T: Serialize + ?Sized, const N: usize>(
+        value: &T,
+        targets: [Option<&mut Self>; N],
+    ) {
+        struct Writers<'a, const N: usize>([Option<&'a mut JsonFingerprint>; N]);
+
+        impl<const N: usize> Write for Writers<'_, N> {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                for target in self.0.iter_mut().flatten() {
+                    target.update(bytes);
+                }
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut writers = Writers(targets);
+        if serde_json::to_writer(&mut writers, value).is_err() {
+            for target in writers.0.into_iter().flatten() {
+                target.failed = true;
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn finish(self) -> Value {
+        if self.failed {
+            return json!({"omitted": true, "reason": "fingerprint_serialization_failed"});
+        }
+        json!({"bytes": self.bytes, "sha256": digest_hex(&self.digest.finalize())})
+    }
+}
+
 /// 从已解析对象流式计算 JSON 指纹，不复制或保留序列化正文
 #[must_use]
 pub fn json_fingerprint<T: Serialize + ?Sized>(value: &T) -> Value {
-    struct FingerprintWriter {
-        digest: Sha256,
-        bytes: usize,
-    }
-
-    impl Write for FingerprintWriter {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.digest.update(bytes);
-            self.bytes = self.bytes.saturating_add(bytes.len());
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    let mut writer = FingerprintWriter {
-        digest: Sha256::new(),
-        bytes: 0,
-    };
-    if serde_json::to_writer(&mut writer, value).is_err() {
-        return json!({"omitted": true, "reason": "fingerprint_serialization_failed"});
-    }
-    json!({"bytes": writer.bytes, "sha256": digest_hex(&writer.digest.finalize())})
+    let mut writer = JsonFingerprint::default();
+    JsonFingerprint::write_json(value, [Some(&mut writer)]);
+    writer.finish()
 }
 
 /// 仅保留有限协议骨架；任意 JSON（包括 headers 和 metadata）不能声明自己可信

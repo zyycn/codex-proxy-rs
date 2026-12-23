@@ -1,8 +1,12 @@
 //! 从已解析的 Responses 对象提取安全证据，不改变正文或协议处理
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use gateway_core::diagnostics::{TraceContext, body_fingerprint, json_fingerprint};
+use gateway_core::diagnostics::{
+    JsonFingerprint, TraceContext, body_fingerprint, json_fingerprint,
+};
+use gateway_core::operation::GenerateRequest;
 use gateway_protocol::openai::events::extract_usage;
 use serde_json::{Map, Value, json};
 
@@ -12,17 +16,100 @@ const INPUT_ITEM_SAMPLE: usize = 64;
 const INPUT_BLOCK_SIZE: usize = 16;
 const MAX_INPUT_BLOCKS: usize = 32;
 
-pub(crate) fn record_request(
+/// 只在同一次发送和回退期间共享原请求，诊断记录只接收脱敏后的摘要
+pub(crate) struct RequestEvidence {
+    original: GenerateRequest,
+    fields: Map<String, Value>,
+    input: Value,
+}
+
+impl RequestEvidence {
+    fn original_field(&self, key: &str) -> Option<&Value> {
+        self.original.protocol_payload().body().get(key)
+    }
+}
+
+pub(crate) fn record_input(
+    trace: &TraceContext,
+    request: &GenerateRequest,
+) -> Option<Arc<RequestEvidence>> {
+    if !trace.is_enabled() {
+        return None;
+    }
+    let body = request.protocol_payload().body();
+    let fields = field_fingerprints(body, None);
+    let input = input_evidence(body.get("input"), None);
+    trace.record_evidence(
+        "provider.request.input",
+        json!({
+            "transport": "provider_input",
+            "correlation": null,
+            "fields": fields,
+            "input": input,
+        }),
+    );
+    Some(Arc::new(RequestEvidence {
+        original: request.clone(),
+        fields,
+        input,
+    }))
+}
+
+pub(crate) fn record_outbound(
     trace: &TraceContext,
     stage: &'static str,
     body: &Map<String, Value>,
     transport: &'static str,
-    headers: Option<&reqwest::header::HeaderMap>,
+    headers: &reqwest::header::HeaderMap,
+    source: Option<&RequestEvidence>,
 ) {
     if !trace.is_enabled() {
         return;
     }
-    let fields = [
+    let correlation = [
+        "session_id", "thread_id", "x-codex-session-id", "x-codex-thread-id",
+        "x-codex-window-id", "x-codex-turn-state", "x-codex-client-metadata",
+    ].into_iter().map(|name| {
+        let values = headers.get_all(name);
+        (name.to_owned(), json!({
+            "values": values.iter().take(4).map(|value| body_fingerprint(value.as_bytes())).collect::<Vec<_>>(),
+            "omittedValues": values.iter().count().saturating_sub(4),
+        }))
+    }).collect::<Map<_, _>>();
+    trace.record_evidence(
+        stage,
+        json!({
+            "transport": transport,
+            "correlation": correlation,
+            "fields": field_fingerprints(body, source),
+            "input": input_evidence(body.get("input"), source),
+        }),
+    );
+}
+
+// JSON 对象相等不保证键顺序相同，指纹必须与实际序列化顺序一致
+fn same_json(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|((ka, va), (kb, vb))| ka == kb && same_json(va, vb))
+        }
+        (Value::Array(a), Value::Array(b)) => same_items(a, b),
+        _ => left == right,
+    }
+}
+
+fn same_items(left: &[Value], right: &[Value]) -> bool {
+    left.len() == right.len() && left.iter().zip(right).all(|(a, b)| same_json(a, b))
+}
+
+fn field_fingerprints(
+    body: &Map<String, Value>,
+    source: Option<&RequestEvidence>,
+) -> Map<String, Value> {
+    [
         "model",
         "client_metadata",
         "prompt_cache_key",
@@ -37,13 +124,30 @@ pub(crate) fn record_request(
     ]
     .into_iter()
     .map(|key| {
-        (
-            key.to_owned(),
-            body.get(key).map_or(Value::Null, json_fingerprint),
-        )
+        let fingerprint = body.get(key).map_or(Value::Null, |value| {
+            source
+                .filter(|prior| {
+                    prior
+                        .original_field(key)
+                        .is_some_and(|old| same_json(value, old))
+                })
+                .map_or_else(
+                    || json_fingerprint(value),
+                    |prior| prior.fields[key].clone(),
+                )
+        });
+        (key.to_owned(), fingerprint)
     })
-    .collect::<Map<_, _>>();
-    let input = body.get("input");
+    .collect()
+}
+
+fn input_evidence(input: Option<&Value>, source: Option<&RequestEvidence>) -> Value {
+    if let (Some(prior), Some(current)) = (source, input)
+        && let Some(old) = prior.original_field("input")
+        && same_json(old, current)
+    {
+        return prior.input.clone();
+    }
     let items = input.and_then(Value::as_array);
     // 统计当前阶段的完整数组，增量出站时不补回已省略的历史
     let mut reasoning_items = 0_usize;
@@ -72,46 +176,85 @@ pub(crate) fn record_request(
             _ => "item",
         })
         .collect::<Vec<_>>();
-    let item_hashes = items
+    let (fingerprint, item_hashes, block_hashes) = match items {
+        Some(items) => input_hashes(items, source),
+        None => (
+            input.map_or(Value::Null, json_fingerprint),
+            Vec::new(),
+            Vec::new(),
+        ),
+    };
+    json!({
+        "fingerprint": fingerprint,
+        "items": items.map(Vec::len),
+        "reasoningItems": items.map(|_| reasoning_items),
+        "firstReasoningIndex": first_reasoning_index,
+        "itemHashes": item_hashes,
+        "itemKinds": item_kinds,
+        "blockSize": INPUT_BLOCK_SIZE,
+        "blockHashes": block_hashes,
+        "omittedItems": items.map(|items| items.len().saturating_sub(INPUT_BLOCK_SIZE * MAX_INPUT_BLOCKS)),
+    })
+}
+
+// 数组与块使用紧凑 JSON 的分隔符，成员只交给 serde_json 编码一次
+fn input_hashes(
+    items: &[Value],
+    source: Option<&RequestEvidence>,
+) -> (Value, Vec<Value>, Vec<Value>) {
+    let mut full = JsonFingerprint::default();
+    let mut item_hashes = Vec::new();
+    let mut block_hashes = Vec::new();
+    let mut previous = source
+        .and_then(|prior| prior.original_field("input"))
+        .and_then(Value::as_array)
         .into_iter()
-        .flatten()
-        .take(INPUT_ITEM_SAMPLE)
-        .map(json_fingerprint)
-        .collect::<Vec<_>>();
-    let block_hashes = items
-        .into_iter()
-        .flat_map(|items| items.chunks(INPUT_BLOCK_SIZE))
-        .take(MAX_INPUT_BLOCKS)
-        .map(json_fingerprint)
-        .collect::<Vec<_>>();
-    let correlation = headers.map(|headers| {
-        [
-            "session_id", "thread_id", "x-codex-session-id", "x-codex-thread-id",
-            "x-codex-window-id", "x-codex-turn-state", "x-codex-client-metadata",
-        ].into_iter().map(|name| {
-            let values = headers.get_all(name);
-            (name.to_owned(), json!({
-                "values": values.iter().take(4).map(|value| body_fingerprint(value.as_bytes())).collect::<Vec<_>>(),
-                "omittedValues": values.iter().count().saturating_sub(4),
-            }))
-        }).collect::<Map<_, _>>()
-    });
-    trace.record_evidence(stage, json!({
-        "transport": transport,
-        "correlation": correlation,
-        "fields": fields,
-        "input": {
-            "fingerprint": input.map(json_fingerprint),
-            "items": items.map(Vec::len),
-            "reasoningItems": items.map(|_| reasoning_items),
-            "firstReasoningIndex": first_reasoning_index,
-            "itemHashes": item_hashes,
-            "itemKinds": item_kinds,
-            "blockSize": INPUT_BLOCK_SIZE,
-            "blockHashes": block_hashes,
-            "omittedItems": items.map(|items| items.len().saturating_sub(INPUT_BLOCK_SIZE * MAX_INPUT_BLOCKS)),
-        },
-    }));
+        .flat_map(|values| values.chunks(INPUT_BLOCK_SIZE));
+    full.update(b"[");
+    for (index, block) in items.chunks(INPUT_BLOCK_SIZE).enumerate() {
+        let old = previous.next().unwrap_or_default();
+        let sampled = index < MAX_INPUT_BLOCKS && items.len() > INPUT_BLOCK_SIZE;
+        let unchanged = sampled && same_items(block, old);
+        let mut group = (sampled && !unchanged).then(JsonFingerprint::default);
+        if let Some(group) = &mut group {
+            group.update(b"[");
+        }
+        for (offset, item) in block.iter().enumerate() {
+            let i = index * INPUT_BLOCK_SIZE + offset;
+            if i > 0 {
+                full.update(b",");
+            }
+            if offset > 0
+                && let Some(group) = &mut group
+            {
+                group.update(b",");
+            }
+            let cached = source.filter(|_| {
+                i < INPUT_ITEM_SAMPLE
+                    && (unchanged || old.get(offset).is_some_and(|prior| same_json(item, prior)))
+            });
+            let mut single =
+                (i < INPUT_ITEM_SAMPLE && cached.is_none()).then(JsonFingerprint::default);
+            JsonFingerprint::write_json(item, [Some(&mut full), group.as_mut(), single.as_mut()]);
+            if let Some(single) = single {
+                item_hashes.push(single.finish());
+            } else if let Some(cached) = cached {
+                item_hashes.push(cached.input["itemHashes"][i].clone());
+            }
+        }
+        if let Some(mut group) = group {
+            group.update(b"]");
+            block_hashes.push(group.finish());
+        } else if unchanged && let Some(prior) = source {
+            block_hashes.push(prior.input["blockHashes"][index].clone());
+        }
+    }
+    full.update(b"]");
+    let fingerprint = full.finish();
+    if !items.is_empty() && items.len() <= INPUT_BLOCK_SIZE {
+        block_hashes.push(fingerprint.clone());
+    }
+    (fingerprint, item_hashes, block_hashes)
 }
 
 pub(crate) fn request_state(request: &CodexResponsesRequest) -> Value {

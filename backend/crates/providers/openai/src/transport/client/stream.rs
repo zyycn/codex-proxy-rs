@@ -153,7 +153,7 @@ impl CodexBackendClient {
                 .unwrap_or_default()
                 .exchange("http_sse");
             if let Some(body) = projection.body.as_object() {
-                super::super::diagnostics::evidence::record_request(
+                super::super::diagnostics::evidence::record_outbound(
                     &trace,
                     if self.outbound_middleware.is_some() {
                         "provider.request.native"
@@ -162,7 +162,8 @@ impl CodexBackendClient {
                     },
                     body,
                     "http_sse",
-                    Some(&headers),
+                    &headers,
+                    projection.original.input_evidence.as_deref(),
                 );
             }
             (encoded, trace)
@@ -378,12 +379,13 @@ impl CodexBackendClient {
         privacy_result?;
         let trace = context.trace.cloned().unwrap_or_default();
         let record_body = |stage, request: &CodexResponsesRequest| {
-            super::super::diagnostics::evidence::record_request(
+            super::super::diagnostics::evidence::record_outbound(
                 &trace,
                 stage,
                 request.body(),
                 "websocket",
-                Some(&headers),
+                &headers,
+                request.input_evidence.as_deref(),
             );
         };
         // 出站插件接管完整帧，原生帧则在连接内历史匹配后再改写

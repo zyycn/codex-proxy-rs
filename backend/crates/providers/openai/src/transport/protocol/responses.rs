@@ -106,6 +106,8 @@ pub struct CodexResponsesRequest {
     pub client_api_key_id: Option<String>,
     pub(crate) history_protocol: HistoryProtocol,
     pub(crate) string_digests: std::sync::Weak<gateway_protocol::request::StringDigests>,
+    pub(crate) input_evidence:
+        Option<std::sync::Arc<crate::transport::diagnostics::evidence::RequestEvidence>>,
     /// 是否偏好 WebSocket 传输
     pub use_websocket: bool,
     /// 是否强制 HTTP SSE
@@ -722,6 +724,7 @@ impl CodexResponsesRequest {
             client_api_key_id: None,
             history_protocol: HistoryProtocol::Responses,
             string_digests: std::sync::Weak::new(),
+            input_evidence: None,
             use_websocket: false,
             force_http_sse: false,
             turn_state: None,

@@ -7388,6 +7388,90 @@ async fn missing_affinity_continuation_should_require_client_replay_without_an_u
     assert!(requests.is_empty());
 }
 
+fn assert_input_fingerprints(evidence: &Value, input: &Value) {
+    use gateway_core::diagnostics::body_fingerprint;
+    let items = input.as_array().map_or(&[][..], Vec::as_slice);
+    let fingerprint = |value: &Value| body_fingerprint(&serde_json::to_vec(value).unwrap());
+    assert_eq!(evidence["fingerprint"], fingerprint(input));
+    assert_eq!(
+        evidence["itemHashes"],
+        json!(items.iter().take(64).map(fingerprint).collect::<Vec<_>>())
+    );
+    assert_eq!(
+        evidence["blockHashes"],
+        json!(
+            items
+                .chunks(16)
+                .take(32)
+                .map(|block| body_fingerprint(&serde_json::to_vec(block).unwrap()))
+                .collect::<Vec<_>>()
+        )
+    );
+}
+
+#[tokio::test]
+async fn request_evidence_matches_each_stage_after_normalization() {
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_provider_contract").await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/codex/responses"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(CAPTURE_COMPLETED_SSE, "text/event-stream"),
+        )
+        .mount(&server)
+        .await;
+    let mut history = (0..65).map(|index| json!({
+        "role":"user", "content":format!("中文\n{index}\""), "extension":[null, 9007199254740993_u64]
+    })).collect::<Vec<_>>();
+    history[16]["prompt_cache_breakpoint"] = json!({"mode":"explicit"});
+    for input in [json!("private-input"), Value::Array(history)] {
+        let trace = gateway_core::diagnostics::TraceContext::new("req_evidence");
+        let payload = ProtocolPayload::json_object(
+            "openai",
+            Map::from_iter([
+                ("model".to_owned(), json!("gpt-5.4")),
+                ("input".to_owned(), input.clone()),
+            ]),
+        )
+        .unwrap()
+        .with_context(Map::from_iter([("use_websocket".to_owned(), json!(false))]));
+        let request = RequestAttemptContext::new(
+            ModelRequestId::new("req_evidence").unwrap(),
+            ClientApiKeyId::new("key_openai_contract").unwrap(),
+        )
+        .with_trace(trace.clone());
+        let mut stream = provider_with_base_url(&store, server.uri())
+            .execute(
+                planned_request(
+                    "openai",
+                    Operation::Generate(GenerateRequest::from_protocol_payload(payload)),
+                ),
+                context_for_request(request, CancellationToken::new()),
+            )
+            .await
+            .unwrap();
+        while let Some(event) = stream.next().await {
+            event.unwrap();
+        }
+        let sent = captured_request_body(server.received_requests().await.unwrap().last().unwrap());
+        assert_ne!(sent["input"], input);
+        let snapshot = trace.snapshot().unwrap();
+        for (stage, expected) in [
+            ("provider.request.input", &input),
+            ("provider.request.outbound", &sent["input"]),
+        ] {
+            let event = snapshot["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|event| event["stage"] == stage)
+                .unwrap();
+            assert_input_fingerprints(&event["data"]["input"], expected);
+        }
+    }
+}
+
 #[tokio::test]
 async fn missing_affinity_full_request_should_preserve_client_turn_state() {
     let trace = gateway_core::diagnostics::TraceContext::new("req_unknown_turn_state");
@@ -7468,6 +7552,7 @@ async fn missing_affinity_full_request_should_preserve_client_turn_state() {
     let before = evidence("provider.request.input");
     let outbound = evidence("provider.request.outbound");
     assert_eq!(before["input"], outbound["input"]);
+    assert_input_fingerprints(&before["input"], &input);
     assert_eq!(before["input"]["omittedItems"], 8);
     assert_eq!(outbound["input"]["itemKinds"][0], "message");
     assert_eq!(outbound["input"]["reasoningItems"], 2);
