@@ -36,7 +36,7 @@ const overloadOptions = computed(() => [
 
 <template>
   <ZCard :header="t('settings.concurrency.retryTitle')" :description="t('settings.concurrency.retryDescription')" class="@container">
-    <div class="grid min-w-0 gap-4.5 @md:grid-cols-2 @md:items-end @3xl:grid-cols-3 @5xl:grid-cols-[repeat(3,minmax(0,1fr))_minmax(15rem,1fr)_repeat(2,minmax(0,1fr))]">
+    <div class="grid min-w-0 gap-4.5 @lg:grid-cols-2 @lg:items-end @3xl:grid-cols-3 @min-[96rem]:grid-cols-6">
       <ZFormItem class="col-span-full @3xl:col-span-1" :show-message="Boolean(maxAccountRotations.trim())" prop="maxAccountRotations" :label="t('settings.affinity.maxAccountSwitches')" :description="t('settings.affinity.switchLimitHelp')">
         <template #label-extra>
           <HelpPopover :label="t('settings.affinity.switchLimitTitle')">

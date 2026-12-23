@@ -1,0 +1,151 @@
+{
+  "common": {
+    "errors": {
+      "canceled": "リクエストをキャンセルしました",
+      "timeout": "リクエストがタイムアウトしました",
+      "network": "サービスに接続できません",
+      "invalidParameters": "リクエストのパラメーターが無効です",
+      "signInRequired": "ログインが必要です",
+      "forbidden": "この操作を行う権限がありません",
+      "notFound": "指定されたエンドポイントが見つかりません",
+      "conflict": "現在のリソースの状態では操作できません",
+      "payloadTooLarge": "リクエストのサイズが大きすぎます",
+      "unsupportedFormat": "サポートされていないリクエスト形式です",
+      "invalidContent": "リクエストの内容が無効です",
+      "rateLimited": "リクエストが多すぎます",
+      "internal": "サーバー内部エラー",
+      "upstreamFailure": "上流サービスへのリクエストに失敗しました",
+      "unavailable": "サービスを一時的に利用できません",
+      "upstreamTimeout": "上流サービスの応答がタイムアウトしました",
+      "http": "リクエストに失敗しました（HTTP {status}）",
+      "request": "リクエストに失敗しました",
+      "responseTooLarge": "レスポンスがサイズの上限を超えています",
+      "unsupportedResponse": "サポートされていない形式のレスポンスです",
+      "sessionExpired": "セッションの有効期限が切れました。再度ログインしてください",
+      "operation": "操作に失敗しました",
+      "copy": "クリップボードに書き込めません",
+      "nothingToCopy": "コピーする内容がありません",
+      "malformedJson": "リクエスト本文が有効な JSON ではありません",
+      "invalidTimeRange": "時間範囲が無効です",
+      "invalidCredentials": "ログイン情報が正しくありません",
+      "invalidAdminApiKey": "管理者 API キーが無効です",
+      "tooManyLoginAttempts": "ログインの試行回数が多すぎます",
+      "upstreamResultUnknown": "上流の処理結果が不明です。状態を更新してから再試行が必要か確認してください"
+    },
+    "status": {
+      "disabled": "無効",
+      "disabledName": "{name}（無効）",
+      "success": "成功",
+      "error": "異常",
+      "pending": "待機中",
+      "failed": "失敗",
+      "healthy": "正常",
+      "all": "全ての状態",
+      "available": "利用可能",
+      "unavailable": "利用不可",
+      "enabled": "有効",
+      "loading": "読み込み中",
+      "running": "実行中",
+      "completed": "完了",
+      "rateLimited": "レート制限"
+    },
+    "actions": {
+      "copy": "コピー",
+      "close": "閉じる",
+      "cancel": "キャンセル",
+      "previous": "前へ",
+      "reset": "リセット",
+      "back": "戻る",
+      "delete": "削除する",
+      "create": "作成",
+      "enable": "有効にする",
+      "next": "次へ",
+      "confirm": "確定",
+      "refresh": "更新",
+      "save": "保存",
+      "disable": "無効にする"
+    },
+    "batch": {
+      "actions": "一括操作",
+      "selected": "{count} 件選択中",
+      "edit": "編集",
+      "delete": "削除"
+    },
+    "providers": {
+      "all": "すべてのプラットフォーム",
+      "filter": "プラットフォームで絞り込み",
+      "unknown": "不明なプラットフォーム",
+      "customAuth": "カスタム認証 · {normalized}",
+      "unknownAuth": "不明な認証方式",
+      "settings": "プラットフォーム設定",
+      "select": "プラットフォームを選択"
+    },
+    "location": {
+      "resolving": "出口の所在地を取得中",
+      "detect": "出口の所在地を取得してフォームに入力",
+      "countryCode": "国コード",
+      "countryCodePlaceholder": "2 文字の国コードを入力してください",
+      "region": "地域",
+      "regionPlaceholder": "地域を入力してください",
+      "city": "都市",
+      "cityPlaceholder": "都市を入力してください",
+      "timeZone": "IANA タイムゾーン",
+      "timeZonePlaceholder": "IANA タイムゾーンを入力してください",
+      "required": "2 文字の国コード、地域、都市、IANA タイムゾーンを入力してください"
+    },
+    "values": {
+      "yes": "はい",
+      "no": "いいえ",
+      "unspecified": "未入力",
+      "all": "すべて",
+      "unknown": "不明",
+      "unlimited": "制限なし",
+      "default": "デフォルト",
+      "on": "オン",
+      "none": "なし",
+      "off": "オフ"
+    },
+    "form": {
+      "inputPlaceholder": "内容を入力",
+      "useForm": "フォームを使用",
+      "fieldHelp": "{label}の説明",
+      "editJson": "JSON を編集"
+    },
+    "fields": {
+      "actions": "操作",
+      "notes": "メモ",
+      "status": "状態",
+      "color": "色",
+      "updatedAt": "更新日時",
+      "name": "名前",
+      "createdAt": "作成日時",
+      "baseUrl": "ベース URL",
+      "apiKey": "API キー",
+      "build": "ビルド"
+    },
+    "language": "表示言語",
+    "validation": {
+      "invalidJson": "有効な JSON オブジェクトを入力してください",
+      "jsonObject": "JSON オブジェクトを入力してください",
+      "sizeLimit": "入力できるのは {value} KiB までです"
+    },
+    "feedback": {
+      "deleted": "削除しました",
+      "copied": "コピーしました"
+    },
+    "time": {
+      "justNow": "たった今",
+      "minutesAgo": "{count} 分前",
+      "hoursAgo": "{count} 時間前",
+      "daysAgo": "{count} 日前"
+    },
+    "units": {
+      "tokens": "Token"
+    },
+    "sizes": {
+      "small": "小",
+      "medium": "中",
+      "large": "大"
+    }
+  }
+}

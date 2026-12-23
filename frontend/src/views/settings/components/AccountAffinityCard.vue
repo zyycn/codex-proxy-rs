@@ -39,8 +39,8 @@ const affinityOptions = computed(() => [
 
 <template>
   <ZCard :header="t('settings.affinity.title')" :description="t('settings.affinity.description')" class="@container">
-    <div class="grid min-w-0 gap-4.5 @md:grid-cols-2 @md:items-end @3xl:grid-cols-3 @5xl:grid-cols-[repeat(3,minmax(0,1fr))_minmax(15rem,1fr)_repeat(2,minmax(0,1fr))]">
-      <ZFormItem class="col-span-full @3xl:col-span-1" :show-message="false" prop="accountAffinity" :label="t('settings.affinity.mode')" :description="t('settings.affinity.policyHelp')">
+    <div class="grid min-w-0 gap-4.5 @md:grid-cols-2 @md:items-end @lg:grid-cols-3">
+      <ZFormItem class="col-span-full @lg:col-span-1" :show-message="false" prop="accountAffinity" :label="t('settings.affinity.mode')" :description="t('settings.affinity.policyHelp')">
         <template #label-extra>
           <HelpPopover :label="t('settings.affinity.accountAffinityInstructions')">
             <div class="space-y-2">
@@ -72,7 +72,7 @@ const affinityOptions = computed(() => [
           :aria-label="t('settings.affinity.accountLoss')"
           :options="migrationOptions"
           :disabled="props.disabled"
-          class="w-full"
+          class="w-full [&>button]:px-2"
           @update:model-value="migrateSessionOnAccountLoss = $event === 'migrate'"
         />
       </ZFormItem>

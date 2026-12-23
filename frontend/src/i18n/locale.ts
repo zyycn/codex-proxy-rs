@@ -1,9 +1,10 @@
-export type Locale = 'en' | 'zh-Hans' | 'zh-Hant'
+export type Locale = 'en' | 'ja' | 'zh-Hans' | 'zh-Hant'
 
 export const localeOptions = [
   { label: '简体中文', value: 'zh-Hans' },
   { label: '繁體中文', value: 'zh-Hant' },
   { label: 'English', value: 'en' },
+  { label: '日本語', value: 'ja' },
 ] satisfies { label: string, value: Locale }[]
 
 const storageKey = 'codex-proxy-rs-locale'

@@ -258,7 +258,7 @@ Provider 执行按 continuation、stream、failure、observation 和 worker 等�
 | `views/<页面>/composables/`、`views/<页面>/utils/` | 页面查询、协调及多个组件共享的流程；页面内共享的纯函数 |
 | `components/*.vue`、`components/<组件>/index.vue` | 跨页面共享的单文件或多文件组件，如用量表格、健康时间线、额度窗口和模型限制编辑器；辅助计算及局部交互随组件放置 |
 | `composables/` | 请求取消与过期结果隔离、分页、选择、异步动作、目录加载等共享机制 |
-| `i18n/` | Vue I18n 实例、三语资源和应用语言策略；从全局 Composer 派生 UI 库语言，不翻译用户数据或远端自由文本 |
+| `i18n/` | Vue I18n 实例、多语言资源和应用语言策略；从全局 Composer 派生 UI 库语言，不翻译用户数据或远端自由文本 |
 | `utils/` | 跨页面使用的数据判断、数字／金额／时长格式化、位置校验、颜色和通用操作辅助；业务专用逻辑放回所属页面或组件 |
 
 页面（`views/<页面>/`）和应用布局（`layout/`）采用同一套目录规则，以页面为例，目录按需创建：

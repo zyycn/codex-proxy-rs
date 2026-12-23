@@ -522,7 +522,7 @@
       "upstreamCall": "Upstream call",
       "accountScheduling": "Account scheduling",
       "retryDecision": "Retry decision",
-      "toBeConfigured": "To be configured",
+      "toBeConfigured": "Needs setup",
       "deactivated": "Deactivated",
       "waitingForItToTakeEffect": "Pending"
     },

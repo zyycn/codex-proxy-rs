@@ -68,13 +68,13 @@ const groupOptions = computed(() => [
     :aria-label="t('accounts.filters.label')"
   >
     <div
-      class="grid w-full min-w-0 grid-cols-2 items-center gap-2 @xl/page:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_10.25rem] wide-page:flex wide-page:max-w-210 wide-page:flex-[1_1_42.5rem] wide-page:gap-3"
+      class="grid w-full min-w-0 grid-cols-1 items-center gap-2 @min-[21rem]/page:grid-cols-2 @xl/page:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_10.25rem] wide-page:flex wide-page:max-w-210 wide-page:flex-[1_1_42.5rem] wide-page:gap-3"
     >
       <ZInput
         v-model="search"
         :aria-label="t('accounts.filters.searchLabel')"
         :placeholder="t('accounts.filters.searchLabel')"
-        class="col-span-2 min-w-0 @xl/page:col-span-3 wide-page:flex-1"
+        class="col-span-full min-w-0 wide-page:flex-1"
       >
         <template #prefix>
           <Search class="size-4.5 text-z-text-tertiary" />
@@ -98,7 +98,7 @@ const groupOptions = computed(() => [
 
       <ProviderFilter
         v-model="provider"
-        class="col-span-2 w-full @xl/page:col-span-1 wide-page:w-auto wide-page:shrink-0"
+        class="col-span-full w-full @xl/page:col-span-1 wide-page:w-auto wide-page:shrink-0"
       />
     </div>
 
