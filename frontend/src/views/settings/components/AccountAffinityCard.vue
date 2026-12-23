@@ -72,7 +72,7 @@ const affinityOptions = computed(() => [
           :aria-label="t('settings.affinity.accountLoss')"
           :options="migrationOptions"
           :disabled="props.disabled"
-          class="w-full"
+          class="w-full [&>button]:px-2"
           @update:model-value="migrateSessionOnAccountLoss = $event === 'migrate'"
         />
       </ZFormItem>

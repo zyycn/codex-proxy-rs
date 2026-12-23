@@ -106,7 +106,7 @@ export function pricingRows(catalog: PricingCatalog, provider: string): PricingR
 }
 export const sourceLabels = computed(() => ({
   builtin: t('settings.pricing.builtInPriceList'),
-  synced: t('settings.pricing.syncPriceList'),
+  synced: t('settings.pricing.syncedSource'),
   custom: t('settings.pricing.manualCoverage'),
 }))
 export function parseMultiplier(value: string): number | undefined {

@@ -4,6 +4,7 @@ import type { Locale } from '@/i18n'
 import { ZIconButton, ZMenuItem, ZPopover } from '@codex-proxy/ui'
 import { Check, Languages, LoaderCircle } from '@lucide/vue'
 import chineseFlag from 'circle-flags/flags/cn.svg?url&no-inline'
+import japaneseFlag from 'circle-flags/flags/jp.svg?url&no-inline'
 import englishFlag from 'circle-flags/flags/us.svg?url&no-inline'
 import { computed, shallowRef, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -20,6 +21,7 @@ const localeFlags: Record<Locale, string> = {
   'zh-Hans': chineseFlag,
   'zh-Hant': chineseFlag,
   'en': englishFlag,
+  'ja': japaneseFlag,
 }
 const choices = useTemplateRef<HTMLElement>('choices')
 const label = computed(() => t('navigation.switchLanguage', {

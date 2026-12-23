@@ -1,0 +1,105 @@
+{
+  "dashboard": {
+    "scheduling": {
+      "defaultConcurrency": "標準の同時実行数",
+      "totalSlots": "総スロット数",
+      "freeSlots": "空きスロット数",
+      "smart": "自動振り分け",
+      "quotaReset": "利用枠に基づく振り分け",
+      "sticky": "固定",
+      "title": "アカウントの振り分け",
+      "description": "容量、同時実行数、割り当て方法",
+      "occupiedSlots": "スロット使用状況",
+      "strategy": "割り当て方法"
+    },
+    "accountPool": {
+      "empty": "アカウントプールの観測データがありません",
+      "quotaLimited": "利用枠の制限あり",
+      "rateLimited": "レート制限中",
+      "pending": "対応待ち",
+      "issueCountsEmpty": "停止 — · エラー —",
+      "availableDescription": "現在利用できるアカウント",
+      "limitedQuotaDescription": "利用枠を使い切ったか、振り分け上限に到達",
+      "limitedDescription": "アカウント全体または一部のモデルに制限あり",
+      "issueCounts": "停止 {disabled} · エラー {error}",
+      "title": "アカウントの状態",
+      "description": "アカウントプールの稼働状況",
+      "healthyRate": "正常率",
+      "distribution": "状態の内訳",
+      "unavailableCount": "利用不可 {value}"
+    },
+    "activeAccounts": {
+      "todayTokens": "Token",
+      "requestCount": "回数",
+      "title": "アクティブなアカウントの使用量",
+      "sortByRecent": "最終利用順",
+      "empty": "アカウントのリクエスト履歴がありません",
+      "recent": "直近"
+    },
+    "title": "システム概要",
+    "today": "本日の統計",
+    "refresh": {
+      "action": "概要を更新",
+      "lastUpdated": "30 秒ごとに自動更新、最終更新 {updatedAt}",
+      "waiting": "30 秒ごとに自動更新、初回更新待ち",
+      "interval": "30 秒ごとに自動更新"
+    },
+    "metrics": {
+      "title": "主要指標",
+      "outputTokens": "出力",
+      "inputTokens": "入力",
+      "cachedInputTokens": "キャッシュ",
+      "cacheHits": "キャッシュヒット率",
+      "requests": "リクエスト",
+      "firstTokenP95Ms": "TTFT P95",
+      "latencyP95Ms": "総所要時間 P95",
+      "outputThroughputP50": "速度 P50",
+      "errors": "エラー数",
+      "successRate": "成功率",
+      "totalRequests": "総リクエスト数",
+      "requestCount": "リクエスト数",
+      "totalTokens": "総トークン数",
+      "totalCharges": "合計料金",
+      "totalCacheHits": "総キャッシュヒット数",
+      "totalCache": "総キャッシュ量"
+    },
+    "trends": {
+      "title": "利用状況の推移",
+      "metric": "推移の指標",
+      "highlight": "{label}の折れ線を強調表示",
+      "empty": "推移データがありません",
+      "latency": "遅延",
+      "errors": "エラー"
+    },
+    "recentRequests": {
+      "title": "利用履歴",
+      "description": "直近の成功リクエスト 10 件",
+      "empty": "成功したリクエストはありません"
+    },
+    "clientIdentity": {
+      "clientMode": "動作モード",
+      "versionPolicy": "バージョン設定",
+      "customVersion": "指定値に固定",
+      "active": "現在の適用値",
+      "upToDate": "ビルド成果物が一致",
+      "versionUpToDate": "バージョンが一致",
+      "updateAvailable": "新しいバージョンあり",
+      "checkFailed": "確認に失敗",
+      "pending": "未確認",
+      "verifiedAt": "プロファイル検証 {verifiedAt}",
+      "checkedAt": "リリース確認 {checkedAt}",
+      "clientId": "クライアント ID",
+      "title": "共通の上流向け識別情報",
+      "provider": "上流プラットフォーム",
+      "empty": "リクエストの識別情報がありません",
+      "attributes": "リクエストの識別情報の内訳",
+      "authProtocol": "認証プロトコル",
+      "emulatedEnvironment": "実行環境のシミュレーション",
+      "environment": "実行環境"
+    },
+    "health": {
+      "title": "リクエストの稼働状況の推移",
+      "description": "有効なリクエストの可用性"
+    }
+  }
+}

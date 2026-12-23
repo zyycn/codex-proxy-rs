@@ -170,6 +170,7 @@
       "setMultiplier": "设置倍率",
       "clearOverwrite": "清除覆盖",
       "syncPriceList": "同步价目",
+      "syncedSource": "已同步",
       "addModel": "添加模型",
       "unitHelp": "价格单位：USD / 百万 Token，查看定价说明",
       "unitPriceUnitUsdMTokens": "单价单位：USD / 1M Tokens",

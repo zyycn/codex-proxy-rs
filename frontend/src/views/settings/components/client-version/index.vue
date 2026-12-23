@@ -12,7 +12,7 @@ defineProps<{ disabled: boolean }>()
 
 const showGuide = shallowRef(false)
 
-const { t, locale } = useI18n({ useScope: 'global' })
+const { t } = useI18n({ useScope: 'global' })
 
 const clientHelp = computed(() => [
   t('settings.clientVersion.officialHelp'),
@@ -57,7 +57,7 @@ const minCodexCliVersion = defineModel<string>('minCodexCliVersion', { required:
           :active-text="t('settings.clientVersion.official')"
           :inactive-text="t('common.values.all')"
           inline-prompt
-          :width="locale === 'en' ? 68 : 56"
+          :width="68"
           :disabled="disabled"
         />
       </div>

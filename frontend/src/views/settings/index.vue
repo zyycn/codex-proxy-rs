@@ -200,7 +200,7 @@ watch(() => !loading.value && route.hash === '#reset-credits', async (ready) => 
       <ZSegmented
         :model-value="section"
         :aria-label="t('settings.page.sectionsLabel')"
-        class="w-full @lg/settings:w-auto @max-sm/settings:h-auto! @max-sm/settings:grid-cols-4! @max-sm/settings:[&>button]:px-1 @max-sm/settings:[&>button]:py-1 @max-sm/settings:[&>button>span]:leading-tight @max-sm/settings:[&>button>span]:whitespace-normal"
+        class="w-full @lg/settings:w-auto @max-sm/settings:[&>button]:px-1"
         :options="sectionOptions"
         @update:model-value="switchSection"
       />

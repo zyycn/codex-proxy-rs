@@ -1,0 +1,29 @@
+{
+  "navigation": {
+    "overview": "概要",
+    "accounts": "アカウント管理",
+    "proxies": "プロキシ管理",
+    "groups": "グループ管理",
+    "apiKeys": "API キー",
+    "usage": "利用分析",
+    "plugins": "プラグイン",
+    "appearance": "テーマ設定",
+    "settings": "システム設定",
+    "update": {
+      "available": "新しいバージョンがあります。システム更新を開く",
+      "open": "システム更新を開く"
+    },
+    "switchLanguage": "言語を切り替え（{value}）",
+    "languageLoadFailed": "言語を読み込めませんでした。ページを再読み込みしてお試しください",
+    "mainLabel": "メインナビゲーション",
+    "pluginManagement": "プラグイン管理",
+    "online": "接続中",
+    "sidebar": {
+      "close": "サイドバーを閉じる",
+      "expand": "サイドバーを展開",
+      "collapse": "サイドバーを折りたたむ",
+      "open": "サイドバーを開く"
+    },
+    "missingEntryPoint": "{role} の初期ページが設定されていません"
+  }
+}

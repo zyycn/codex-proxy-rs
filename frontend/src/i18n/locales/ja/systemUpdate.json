@@ -1,0 +1,108 @@
+{
+  "systemUpdate": {
+    "channels": {
+      "stable": {
+        "label": "Stable · 安定版",
+        "description": "安定版のみ"
+      },
+      "rc": {
+        "label": "RC · リリース候補版",
+        "description": "RC と安定版"
+      },
+      "beta": {
+        "label": "Beta · ベータ版",
+        "description": "Beta、RC、安定版"
+      },
+      "alpha": {
+        "label": "Alpha · アルファ版",
+        "description": "通常のプレリリース版すべてと安定版"
+      },
+      "experimental": {
+        "label": "Exp · 実験版",
+        "description": "現在の実験版系列のみ"
+      },
+      "loading": "実行中のチャンネルを取得中",
+      "label": "更新チャンネル",
+      "help": "更新チャンネルの説明",
+      "description": "選択は今回の確認にのみ適用されます。次に開くときは実行中のバージョンに応じてチャンネルが選ばれます。自動インストールやダウングレードは行いません"
+    },
+    "feedback": {
+      "available": "利用可能な更新が見つかりました",
+      "noUpdates": "現在、利用可能な更新はありません",
+      "started": "更新を開始しました"
+    },
+    "errors": {
+      "preRestartCheck": "再起動前の確認に失敗しました",
+      "unconfirmed": "更新タスクを確認できていません。状態を確認してから再試行してください",
+      "updateFailed": "更新に失敗しました",
+      "startTimeout": "v{version} の再起動確認がタイムアウトしました。ページを再読み込みして実行中のバージョンを確認してください",
+      "activationTargetMissing": "再起動後のバージョンを特定できません"
+    },
+    "title": "システム更新",
+    "description": "バージョンとリリースノートを確認し、オンラインで更新できます",
+    "application": "アプリパッケージの更新",
+    "releasePage": "リリースページ",
+    "status": {
+      "warning": "警告",
+      "unconfirmedVersion": "未確認",
+      "checkingVersion": "バージョンを確認中",
+      "lastFailed": "前回の操作に失敗しました",
+      "updating": "更新中",
+      "restarting": "再起動中",
+      "checking": "確認中",
+      "restartRequired": "再起動待ち",
+      "pendingVersion": "再起動待ち · v{version}",
+      "available": "更新あり",
+      "upToDate": "更新なし",
+      "notChecked": "未チェック",
+      "retrying": "更新状況を確認できないため再試行しています",
+      "confirmingStart": "更新が開始されたか確認しています"
+    },
+    "targetVersion": "更新先 v{version}",
+    "releaseNotes": "リリースノート",
+    "progress": "更新の進捗",
+    "retryAt": "再試行可能な時刻",
+    "actions": {
+      "check": "更新を確認",
+      "install": "更新をダウンロード",
+      "continueRestart": "再起動する",
+      "restart": "サービスを再起動"
+    },
+    "plugins": {
+      "description": "互換性のないプラグインは再起動後も停止したままになります",
+      "incompatible": "互換性のないプラグイン",
+      "requestErrorHelp": "設定とデータは保持されます。プラグイン画面から起動を試せます"
+    },
+    "versionAfterRestart": "再起動後のバージョン",
+    "logs": {
+      "live": "リアルタイム",
+      "disconnectedState": "切断",
+      "waiting": "接続待ち",
+      "disconnected": "更新ログへの接続が切れました",
+      "parseFailed": "更新ログを解析できませんでした",
+      "unsupported": "このブラウザーは更新ログのリアルタイム表示に対応していません",
+      "timeout": "更新ログへの接続がタイムアウトしました"
+    },
+    "currentVersion": "現在のバージョン",
+    "latestVersion": "チャンネルの最新版",
+    "build": "ビルド",
+    "deployment": "デプロイ",
+    "buildTypes": {
+      "release": "正式ビルド",
+      "source": "ソースビルド",
+      "dev": "開発ビルド",
+      "experimental": "実験ビルド"
+    },
+    "deploymentModes": {
+      "docker": "Docker",
+      "binary": "バイナリ",
+      "source": "ソースから実行"
+    },
+    "restart": {
+      "title": "サービスを再起動しますか？",
+      "description": "再起動中はサービスを利用できません",
+      "unsupported": "この環境ではオンライン再起動が無効です",
+      "requestImpact": "処理中のリクエストは中断されます。サービスが復旧するとページが自動で再読み込みされます"
+    }
+  }
+}

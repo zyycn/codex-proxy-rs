@@ -12,6 +12,7 @@ interface LocaleMessages {
 
 export const localeLoaders = {
   'en': () => import('./locales/en'),
+  'ja': () => import('./locales/ja'),
   'zh-Hans': () => import('./locales/zh-Hans'),
   'zh-Hant': () => import('./locales/zh-Hant'),
 } satisfies Record<Locale, () => Promise<LocaleMessages>>
