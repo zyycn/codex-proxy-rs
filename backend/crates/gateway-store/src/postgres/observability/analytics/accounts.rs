@@ -12,6 +12,44 @@ use gateway_admin::model::{
 
 type AccountStates = BTreeMap<(String, String), MetricState>;
 
+#[derive(Clone, Copy)]
+enum QuotaBoundary {
+    Start,
+    End,
+}
+
+fn push_quota_boundary(
+    query: &mut QueryBuilder<Postgres>,
+    range: ObservabilityRange,
+    account_ids: &[String],
+    boundary: QuotaBoundary,
+) {
+    query
+        .push(" where mr.provider_account_ref=any(")
+        .push_bind(account_ids)
+        .push("::text[]) and mr.outcome <> 'running' and mr.completed_at is not null");
+    match boundary {
+        QuotaBoundary::Start => {
+            query
+                .push(" and mr.started_at < ")
+                .push_bind(range.start)
+                .push(" and mr.completed_at >= ")
+                .push_bind(range.start)
+                .push(" and mr.completed_at < ")
+                .push_bind(range.end);
+        }
+        QuotaBoundary::End => {
+            query
+                .push(" and mr.started_at >= ")
+                .push_bind(range.start)
+                .push(" and mr.started_at < ")
+                .push_bind(range.end)
+                .push(" and mr.completed_at >= ")
+                .push_bind(range.end);
+        }
+    }
+}
+
 impl AnalyticsSnapshot<'_> {
     pub(crate) async fn account_usage_states(
         &mut self,
@@ -30,6 +68,17 @@ impl AnalyticsSnapshot<'_> {
         let native = self
             .native_account_states(range, account_ids, by_model)
             .await?;
+        self.merge_account_contributions(range, account_ids, by_model, native)
+            .await
+    }
+
+    async fn merge_account_contributions(
+        &mut self,
+        range: ObservabilityRange,
+        account_ids: &[String],
+        by_model: bool,
+        native: AccountStates,
+    ) -> StoreResult<AccountStates> {
         let mut states = BTreeMap::new();
         for (key, value) in native {
             states.insert(
@@ -71,6 +120,88 @@ impl AnalyticsSnapshot<'_> {
                 ))
             })
             .collect()
+    }
+
+    async fn quota_window_states(
+        &mut self,
+        range: ObservabilityRange,
+        account_ids: &[String],
+    ) -> StoreResult<AccountStates> {
+        let mut states = self.native_account_states(range, account_ids, true).await?;
+        // 时间桶按请求开始时间构建，额度窗口只校正跨边界的已完成请求
+        let incoming = self
+            .quota_boundary_states(range, account_ids, QuotaBoundary::Start)
+            .await?;
+        merge_account_states(&mut states, incoming)?;
+        let outgoing = self
+            .quota_boundary_states(range, account_ids, QuotaBoundary::End)
+            .await?;
+        for ((account, model), previous) in outgoing {
+            let state = states
+                .get_mut(&(account.clone(), model.clone()))
+                .ok_or_else(|| invalid("quota boundary state is missing"))?;
+            let rebuild = incremental::subtract(state, &previous, &MetricState::default())?;
+            if state.count("request_count") == 0 {
+                *state = MetricState::default();
+            } else if rebuild {
+                // 极值和币种存在性不能相减，只重读发生撤销的账号模型
+                let statement = format!(
+                    "select max(mr.started_at) as last_used_at,array_agg(distinct mr.cost_currency) filter(where mr.cost_currency is not null and mr.cost_amount is not null) as currencies
+                     from model_requests mr where mr.provider_account_ref=$1 and coalesce(mr.upstream_model_id,mr.requested_model_id,'')=$2
+                     and mr.completed_at >= $3 and mr.completed_at < $4 and mr.recovered_at is null and {}",
+                    completed_usage_fact_predicate("mr")
+                );
+                let row = sqlx::query(sqlx::AssertSqlSafe(statement))
+                    .bind(&account)
+                    .bind(&model)
+                    .bind(range.start)
+                    .bind(range.end)
+                    .fetch_one(&mut *self.tx)
+                    .await
+                    .map_err(|error| postgres_unavailable("repair quota window extrema", error))?;
+                state.last_used_at = get(&row, "last_used_at")?;
+                let currencies =
+                    get::<Option<Vec<String>>>(&row, "currencies")?.unwrap_or_default();
+                state
+                    .costs
+                    .retain(|currency, _| currencies.contains(currency));
+            }
+        }
+        states.retain(|_, state| state.count("request_count") > 0);
+        self.merge_account_contributions(range, account_ids, true, states)
+            .await
+    }
+
+    async fn quota_boundary_states(
+        &mut self,
+        range: ObservabilityRange,
+        account_ids: &[String],
+        boundary: QuotaBoundary,
+    ) -> StoreResult<AccountStates> {
+        let mut query = QueryBuilder::<Postgres>::new("");
+        let indexed = !self.status.building && self.projection_covers(range);
+        if indexed {
+            // 完整投影用完成时间索引定位跨界 ID，再合并尚未投影的新版本
+            // 源表只按 ID 回读，避免每个额度窗口重新扫描账号的全部历史
+            query.push("with boundary_requests as (select mr.id from request_analytics_facts mr");
+            push_quota_boundary(&mut query, range, account_ids, boundary);
+            query.push(" union select request_id from request_analytics_pending_requests) ");
+        }
+        query.push(usage_fact_aggregate_sql("model_requests", true));
+        if indexed {
+            query.push(" join boundary_requests b on b.id=mr.id");
+        }
+        push_quota_boundary(&mut query, range, account_ids, boundary);
+        push_unrecovered_request_filter(&mut query, "mr");
+        query.push(" group by mr.provider_account_ref,mr.cost_currency,coalesce(mr.upstream_model_id,mr.requested_model_id,'')");
+        let rows = query
+            .build()
+            .fetch_all(&mut *self.tx)
+            .await
+            .map_err(|error| postgres_unavailable("read quota completion boundaries", error))?;
+        let mut states = BTreeMap::new();
+        merge_account_rows(&mut states, rows)?;
+        Ok(states)
     }
 
     async fn native_account_states(
@@ -581,7 +712,7 @@ pub(crate) async fn account_usage_windows(
     for ((start, end), accounts) in grouped {
         let ids = accounts.into_iter().collect::<Vec<_>>();
         let states = snapshot
-            .account_usage_states(ObservabilityRange { start, end }, &ids)
+            .quota_window_states(ObservabilityRange { start, end }, &ids)
             .await?;
         for window in windows
             .iter()
