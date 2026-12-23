@@ -26,6 +26,71 @@ async fn upstream(server: &MockServer) {
 }
 
 #[tokio::test]
+async fn stream_delivers_credit_frames_before_one_terminal_balance_write() {
+    use futures::StreamExt;
+    use std::sync::atomic::Ordering;
+    let server = MockServer::start().await;
+    upstream(&server).await;
+    let f = Fixture::new(&server.uri());
+    let id = f
+        .store
+        .primary()
+        .loaded
+        .lock()
+        .unwrap()
+        .account
+        .id()
+        .clone();
+    f.quota.refresh(&id).await.unwrap();
+    let mut body = String::new();
+    for balance in [90, 80, 70] {
+        let frame = json!({"candidates":[{"content":{"parts":[{"text":"OK"}]},"finishReason":"STOP"}],
+            "creditUsageMetadata":{"remainingCredits":[{"creditType":"GOOGLE_ONE_AI","creditAmount":balance.to_string()}]}});
+        body.push_str(&format!("data: {frame}\n\n"));
+    }
+    Mock::given(path("/v1alpha:streamGenerateContent"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    f.store.quota_writes.store(0, Ordering::SeqCst);
+    let mut events = f
+        .provider
+        .clone()
+        .execute(
+            request(true),
+            context(
+                crate::profile::Selection::default()
+                    .resolve("2.43.0", None)
+                    .frozen(),
+                CancellationToken::new(),
+            ),
+        )
+        .await
+        .unwrap();
+    let mut frames = 0;
+    while let Some(event) = events.next().await {
+        if event.unwrap().wire_event().is_some() {
+            frames += 1;
+            assert_eq!(f.store.quota_writes.load(Ordering::SeqCst), 0);
+        }
+    }
+    assert_eq!(frames, 3);
+    assert_eq!(f.store.quota_writes.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        f.quota
+            .read(&id)
+            .await
+            .unwrap()
+            .credits
+            .unwrap()
+            .balance
+            .as_deref(),
+        Some("70")
+    );
+}
+
+#[tokio::test]
 async fn json_and_trailing_sse_credit_balances_persist_without_refreshing_quota_windows() {
     for stream in [false, true] {
         let server = MockServer::start().await;

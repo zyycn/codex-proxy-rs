@@ -8,6 +8,7 @@ mod failure;
 pub(crate) use failure::record_account_failure;
 mod model_groups;
 pub(crate) mod oauth;
+mod query;
 pub(crate) mod quota;
 mod refresh;
 mod service;

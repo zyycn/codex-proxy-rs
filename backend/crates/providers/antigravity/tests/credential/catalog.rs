@@ -82,6 +82,85 @@ async fn passive_worker_observes_catalog_changes_from_another_instance() {
 }
 
 #[tokio::test]
+async fn parsed_catalog_follows_body_changes_and_live_account_eligibility() {
+    let fixture = Fixture::new("http://127.0.0.1:1");
+    let scope = fixture.store.account_scope();
+    assert_eq!(
+        fixture
+            .catalog
+            .client_model_catalog(&scope)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    let generation = fixture.provider.catalog_generation();
+    {
+        let mut stored = fixture.store.primary().catalog.lock().unwrap();
+        stored.as_mut().unwrap().1 =
+            serde_json::to_vec(&json!({"models":{"replacement":{"displayName":"Replacement"}}}))
+                .unwrap()
+                .into();
+    }
+    let models = fixture.catalog.client_model_catalog(&scope).await.unwrap();
+    assert_eq!(models[0].model.as_str(), "replacement");
+    assert!(fixture.provider.catalog_generation() > generation);
+    {
+        let mut loaded = fixture.store.primary().loaded.lock().unwrap();
+        loaded.account = loaded.account.clone().with_account_facts(
+            false,
+            gateway_core::account::CredentialState::Ready,
+            gateway_core::account::QuotaState::unknown(),
+            None,
+            None,
+        );
+    }
+    assert!(
+        fixture
+            .catalog
+            .client_model_catalog(&scope)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn simultaneous_catalog_queries_share_one_upstream_request() {
+    let server = MockServer::start().await;
+    Mock::given(path("/v1alpha:fetchConfig"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(std::time::Duration::from_millis(50))
+                .set_body_json(crate::support::aicode_config(
+                    json!({"models":{"shared":{"displayName":"Shared"}}}),
+                )),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let fixture = Fixture::new(&server.uri());
+    let id = fixture
+        .store
+        .primary()
+        .loaded
+        .lock()
+        .unwrap()
+        .account
+        .id()
+        .clone();
+    for result in futures::future::join_all((0..8).map(|_| {
+        fixture
+            .catalog
+            .account_models(&id, crate::credential::catalog::CatalogQuery::Refresh)
+    }))
+    .await
+    {
+        assert_eq!(result.unwrap().models[0].id.as_str(), "shared");
+    }
+}
+
+#[tokio::test]
 async fn credential_revision_change_replaces_the_cached_catalog() {
     use gateway_core::account::{CredentialRevision, CredentialState, ProviderAccount, QuotaState};
     let upstream = MockServer::start().await;
@@ -213,7 +292,7 @@ async fn native_catalog_selects_whole_objects_only_from_authorized_sources() {
     let upstream = MockServer::start().await;
     let fixture = Fixture::with_two_accounts(&upstream.uri());
     for (accounts, catalog) in fixture.catalog.catalogs().await.unwrap() {
-        let mut document = serde_json::to_value(catalog).unwrap();
+        let mut document = serde_json::to_value(catalog.as_ref()).unwrap();
         document["models"]["fixture-model"] = if accounts[0].account_id.as_str() == "acct_fixture" {
             json!({"displayName":"Primary","primaryOnly":true})
         } else {

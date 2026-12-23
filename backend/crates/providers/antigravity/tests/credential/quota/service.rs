@@ -22,6 +22,170 @@ async fn upstream(server: &MockServer, remaining: serde_json::Value, delay: Dura
 }
 
 #[tokio::test]
+async fn concurrent_refreshes_share_queries_and_reuse_confirmed_catalog() {
+    let server = MockServer::start().await;
+    upstream(&server, json!(0.5), Duration::from_millis(100)).await;
+    let f = Fixture::new(&server.uri());
+    let id = f
+        .store
+        .primary()
+        .loaded
+        .lock()
+        .unwrap()
+        .account
+        .id()
+        .clone();
+    for result in futures::future::join_all((0..8).map(|_| f.quota.refresh(&id))).await {
+        result.unwrap();
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), 3);
+    f.quota.refresh(&id).await.unwrap();
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 5);
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|r| r.url.path() == "/v1alpha:fetchConfig")
+            .count(),
+        1
+    );
+    assert_eq!(
+        f.quota.read(&id).await.unwrap().plan_type.as_deref(),
+        Some("g1-pro-tier")
+    );
+}
+
+#[tokio::test]
+async fn cancelling_refresh_owner_allows_waiter_to_finish() {
+    let server = MockServer::start().await;
+    upstream(&server, json!(0.5), Duration::from_millis(150)).await;
+    let f = Fixture::new(&server.uri());
+    let id = f
+        .store
+        .primary()
+        .loaded
+        .lock()
+        .unwrap()
+        .account
+        .id()
+        .clone();
+    let run = || {
+        let quota = f.quota.clone();
+        let id = id.clone();
+        tokio::spawn(async move { quota.refresh(&id).await })
+    };
+    let owner = run();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.url.path() == "/v1alpha:fetchQuotaStatus")
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let waiter = run();
+    tokio::task::yield_now().await;
+    owner.abort();
+    assert!(owner.await.unwrap_err().is_cancelled());
+    tokio::time::timeout(Duration::from_secs(3), waiter)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(!f.quota.read(&id).await.unwrap().windows.is_empty());
+}
+
+#[tokio::test]
+async fn rate_limited_account_does_not_block_other_accounts_and_respects_retry_after() {
+    let server = MockServer::start().await;
+    upstream(&server, json!(0.5), Duration::ZERO).await;
+    Mock::given(path("/v1alpha:fetchLicenses"))
+        .and(wiremock::matchers::header(
+            "authorization",
+            "Bearer fixture-access",
+        ))
+        .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "1200"))
+        .with_priority(1)
+        .expect(1)
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    let f = Fixture::with_two_accounts(&server.uri());
+    let id = f
+        .store
+        .primary()
+        .loaded
+        .lock()
+        .unwrap()
+        .account
+        .id()
+        .clone();
+    f.quota.reconcile(&CancellationToken::new()).await.unwrap();
+    assert!(f.store.primary().quota.lock().unwrap().is_none());
+    assert!(
+        !f.quota
+            .read(&gateway_core::account::ProviderAccountId::new("acct_standby").unwrap())
+            .await
+            .unwrap()
+            .windows
+            .is_empty()
+    );
+    let count = server.received_requests().await.unwrap().len();
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(1199)).await;
+    tokio::time::resume();
+    assert!(f.quota.refresh(&id).await.is_err());
+    assert_eq!(server.received_requests().await.unwrap().len(), count);
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(2)).await;
+    tokio::time::resume();
+    f.quota.refresh(&id).await.unwrap();
+    assert!(!f.quota.read(&id).await.unwrap().windows.is_empty());
+}
+
+#[tokio::test]
+async fn configuration_failure_preserves_successful_quota_and_can_recover() {
+    let server = MockServer::start().await;
+    upstream(&server, json!(0.5), Duration::ZERO).await;
+    Mock::given(path("/v1alpha:fetchConfig"))
+        .respond_with(ResponseTemplate::new(503))
+        .with_priority(1)
+        .expect(1)
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    let f = Fixture::new(&server.uri());
+    let id = f
+        .store
+        .primary()
+        .loaded
+        .lock()
+        .unwrap()
+        .account
+        .id()
+        .clone();
+    f.quota.refresh(&id).await.unwrap();
+    let quota = f.quota.read(&id).await.unwrap();
+    assert_eq!(quota.plan_type.as_deref(), Some("g1-pro-tier"));
+    assert!(!quota.windows.is_empty());
+    assert!(f.catalog.catalogs().await.unwrap().is_empty());
+    f.catalog
+        .account_models(&id, CatalogQuery::Refresh)
+        .await
+        .unwrap();
+    assert!(!f.catalog.catalogs().await.unwrap().is_empty());
+    assert_eq!(
+        f.quota.read(&id).await.unwrap().observed_at,
+        quota.observed_at
+    );
+}
+
+#[tokio::test]
 async fn windows_attribute_native_providers_and_experience_aliases_without_parsing_names() {
     use gateway_admin::model::provider_credentials::QuotaLocalUsageAttribution::{
         Models, Unavailable,
@@ -631,7 +795,7 @@ async fn failed_window_refresh_preserves_quota_and_defers_retry() {
         .with_priority(1)
         .mount(&server)
         .await;
-    assert!(f.quota.reconcile(&cancel).await.is_err());
+    f.quota.reconcile(&cancel).await.unwrap();
     let requests = server.received_requests().await.unwrap().len();
     f.quota.reconcile(&cancel).await.unwrap();
     assert_eq!(server.received_requests().await.unwrap().len(), requests);
@@ -688,9 +852,28 @@ async fn quota_and_catalog_refresh_use_current_global_identity() {
     upstream(&server, json!(0.5), Duration::ZERO).await;
     let f = Fixture::new(&server.uri());
     let account = f.store.primary().loaded.lock().unwrap().account.clone();
-    for version in ["9.8.7", "1.6.1"] {
+    for (client, platform, version, user_agent) in [
+        (
+            "desktop",
+            "macos",
+            "2.43.0",
+            "antigravity/hub/2.43.0 (aidev_client; os_type=darwin; arch=arm64)",
+        ),
+        (
+            "cli",
+            "linux",
+            "9.8.7",
+            "antigravity/cli/9.8.7 (aidev_client; os_type=linux; arch=amd64; auth_method=consumer)",
+        ),
+        (
+            "cli",
+            "linux",
+            "1.6.1",
+            "antigravity/cli/1.6.1 (aidev_client; os_type=linux; arch=amd64; auth_method=consumer)",
+        ),
+    ] {
         *f.store.request_profile.lock().unwrap() = Some(crate::profile::object(
-            json!({"client":"cli","platform":"linux","versionMode":"fixed","clientVersion":version,"arch":null}),
+            json!({"client":client,"platform":platform,"versionMode":"fixed","clientVersion":version,"arch":null}),
         ));
         let before = server.received_requests().await.unwrap().len();
         f.quota.refresh(account.id()).await.unwrap();
@@ -699,7 +882,7 @@ async fn quota_and_catalog_refresh_use_current_global_identity() {
             .await
             .unwrap();
         let requests = server.received_requests().await.unwrap();
-        assert_eq!(requests.len() - before, 4);
+        assert_eq!(requests.len() - before, if before == 0 { 4 } else { 3 });
         for request in &requests[before..] {
             assert_eq!(request.method, "GET");
             assert!(matches!(
@@ -708,12 +891,11 @@ async fn quota_and_catalog_refresh_use_current_global_identity() {
             ));
             assert!(request.body.is_empty());
             assert_eq!(request.headers["x-aicode-account-track"], "consumer");
-            assert_eq!(
-                request.headers["user-agent"],
-                format!(
-                    "antigravity/cli/{version} (aidev_client; os_type=linux; arch=amd64; auth_method=consumer)"
-                )
-            );
+            assert_eq!(request.headers["user-agent"], user_agent);
+            assert_eq!(request.headers["accept-encoding"], "gzip");
+            for header in ["content-type", "x-goog-api-client", "x-goog-user-project"] {
+                assert!(!request.headers.contains_key(header), "{header}");
+            }
         }
     }
     *f.store.request_profile.lock().unwrap() =
@@ -725,7 +907,7 @@ async fn quota_and_catalog_refresh_use_current_global_identity() {
             .await
             .is_err()
     );
-    assert_eq!(server.received_requests().await.unwrap().len(), 8);
+    assert_eq!(server.received_requests().await.unwrap().len(), 10);
 }
 
 #[tokio::test]
@@ -957,6 +1139,10 @@ async fn failed_or_stale_refresh_preserves_persisted_quota() {
         f.store.primary().quota.lock().unwrap().clone().unwrap(),
         first
     );
+    // 退避到期后再验证实际在途请求的凭据版本隔离
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(31)).await;
+    tokio::time::resume();
     server.reset().await;
     upstream(&server, json!(0.0), Duration::from_millis(150)).await;
     let service = f.quota.clone();

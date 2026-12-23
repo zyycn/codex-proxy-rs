@@ -21,7 +21,7 @@ static SEARCH_INSTRUCTION: std::sync::LazyLock<&RawValue> = std::sync::LazyLock:
 const GENERATION_TIMEOUT: Duration = Duration::from_secs(600);
 const MAX_CONTROL_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Catalog {
     pub(crate) models: BTreeMap<String, Model>,
     #[serde(flatten)]
@@ -131,14 +131,6 @@ pub(crate) struct AiCodeClient {
 }
 
 impl AiCodeClient {
-    pub(crate) fn new(
-        origin: &Url,
-        proxy: Option<&OutboundProxy>,
-        profile: &ClientProfile,
-    ) -> Result<Self, ProviderError> {
-        Self::with_client(origin, Self::build_client(proxy, profile)?, profile, false)
-    }
-
     pub(super) fn build_client(
         proxy: Option<&OutboundProxy>,
         profile: &ClientProfile,

@@ -73,10 +73,11 @@ pub(crate) fn contributions(
     let quota = WorkerRegistration::try_new(
         quota_id.clone(),
         WorkerRunnable::Scheduled {
+            // 单账号上游失败独立退避，共享依赖故障仍交宿主监督
             schedule: WorkerSchedule::try_new(
                 Duration::from_secs(30),
-                Duration::from_secs(3),
-                Duration::from_secs(60),
+                crate::credential::quota::QUERY_RETRY_INITIAL,
+                crate::credential::quota::QUERY_RETRY_MAX,
                 ttl,
                 Duration::from_secs(300),
             )?,

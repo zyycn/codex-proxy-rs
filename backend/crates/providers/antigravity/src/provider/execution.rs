@@ -221,20 +221,26 @@ impl AntigravityProvider {
                     } else {
                         Box::pin(crate::transport::genai_events(response, context))
                     };
+                    let mut pending_credit = None;
                     while let Some(event) = events.next().await {
-                        let event = match event {
-                            Ok(event) => event,
-                            Err(error) => Err(record_failure(error).await)?,
-                        };
-                        if records_account_feedback && !native_api
-                            && let Some(credit) = crate::transport::account::remaining_credit(&event)
+                        if let Ok(event) = &event
+                            && records_account_feedback && !native_api
+                            && let Some(credit) = crate::transport::account::remaining_credit(event)
                         {
-                            // 余额记录失败不改变已经成功的生成；请求开始时间隔离迟到响应
+                            pending_credit = Some(credit);
+                        }
+                        let terminal = event.as_ref().map_or(true, |event| event.canonical_facts().iter().any(|fact| matches!(fact, gateway_core::event::GatewayEvent::Completed(_))));
+                        if terminal && let Some(credit) = pending_credit.take() {
+                            // 正文立即交付，只在终态前合并一次余额写入，不创建脱离请求的任务
                             let _ = tokio::time::timeout(
                                 std::time::Duration::from_millis(100),
                                 feedback.quota.record_credit(&selected.account, &credit, quota_started_at),
                             ).await;
                         }
+                        let event = match event {
+                            Ok(event) => event,
+                            Err(error) => Err(record_failure(error).await)?,
+                        };
                         yield event;
                     }
                 };

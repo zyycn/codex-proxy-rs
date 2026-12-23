@@ -97,7 +97,9 @@ async fn serve_connection(
             .filter_map(|line| line.split_once(':'))
             .map(|(key, value)| (key.to_ascii_lowercase(), value.trim().to_owned()))
             .collect::<BTreeMap<_, _>>();
-        let length = headers["content-length"].parse().unwrap();
+        let length = headers
+            .get("content-length")
+            .map_or(0, |value| value.parse().unwrap());
         let mut body = vec![0; length];
         if socket.read_exact(&mut body).await.is_err() {
             return;
@@ -105,9 +107,18 @@ async fn serve_connection(
         requests.lock().unwrap().push(RecordedRequest {
             connection,
             headers,
-            body: serde_json::from_slice(&body).unwrap(),
+            body: if body.is_empty() {
+                Value::Null
+            } else {
+                serde_json::from_slice(&body).unwrap()
+            },
         });
-        let body = br#"{"response":{"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}}"#;
+        let body: &[u8] = match raw.lines().next().unwrap().split_whitespace().nth(1).unwrap() {
+            "/v1alpha:fetchLicenses" => br#"{"licenses":[{"userTier":"fixture-tier","tierDisplayName":"Fixture"}]}"#,
+            "/v1alpha:fetchConfig" => br#"{"availableExperiences":[{"name":"fixture-model","model":{"modelId":"fixture-model","displayName":"Fixture"}}]}"#,
+            "/v1alpha:fetchQuotaStatus" => br#"{"quotaSummary":{"groups":[]}}"#,
+            _ => br#"{"response":{"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}}"#,
+        };
         let headers = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
             body.len()
@@ -119,6 +130,31 @@ async fn serve_connection(
             return;
         }
     }
+}
+
+#[tokio::test]
+async fn quota_and_catalog_services_reuse_account_connections() {
+    let peer = KeepAlivePeer::start().await;
+    let fixture = crate::support::Fixture::new(peer.origin.as_str());
+    let id = fixture
+        .store
+        .primary()
+        .loaded
+        .lock()
+        .unwrap()
+        .account
+        .id()
+        .clone();
+    fixture.quota.refresh(&id).await.unwrap();
+    let connections = peer.connection_count();
+    fixture.quota.refresh(&id).await.unwrap();
+    fixture
+        .catalog
+        .account_models(&id, crate::credential::catalog::CatalogQuery::Refresh)
+        .await
+        .unwrap();
+    assert_eq!(peer.requests.lock().unwrap().len(), 6);
+    assert_eq!(peer.connection_count(), connections);
 }
 
 fn account(id: &str, revision: u64) -> ProviderAccount {

@@ -2,7 +2,7 @@
 
 use crate::{
     credential::{CredentialService, oauth::error},
-    transport::{AiCodeClient, Catalog, Model, unsent},
+    transport::{Catalog, Model, unsent},
 };
 use gateway_admin::{
     model::provider_credentials::{ProviderModel, ProviderModels},
@@ -32,6 +32,8 @@ pub(crate) enum CatalogQuery {
     Refresh,
 }
 
+const REFRESH_INTERVAL: Duration = Duration::from_secs(3600);
+
 pub(crate) struct CatalogService {
     credentials: Arc<CredentialService>,
     kind: gateway_core::routing::ProviderKind,
@@ -42,6 +44,8 @@ pub(crate) struct CatalogService {
     observed:
         Mutex<BTreeMap<ProviderAccountId, (gateway_core::account::CredentialRevision, SystemTime)>>,
     refresh_cursor: AtomicUsize,
+    parsed: Mutex<BTreeMap<bytes::Bytes, Arc<Catalog>>>,
+    queries: super::query::Queries<(Arc<Catalog>, SystemTime)>,
 }
 
 impl CatalogService {
@@ -61,6 +65,8 @@ impl CatalogService {
             generation: AtomicU64::new(0),
             observed: Mutex::default(),
             refresh_cursor: AtomicUsize::new(0),
+            parsed: Default::default(),
+            queries: Default::default(),
         }
     }
 
@@ -69,13 +75,20 @@ impl CatalogService {
     }
     pub(crate) async fn catalogs(
         &self,
-    ) -> Result<Vec<(Vec<AccountCatalogObservation>, Catalog)>, ProviderError> {
+    ) -> Result<Vec<(Vec<AccountCatalogObservation>, Arc<Catalog>)>, ProviderError> {
         let registration = &self.registration;
         let docs = self
             .accounts
             .load_account_catalogs(&self.kind)
             .await
             .map_err(|e| unsent(Kind::ProviderInfrastructureUnavailable).with_source(e))?;
+        let mut parsed = self
+            .parsed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // 每次仍读取 Store 的实时归属，只复用未变正文的解析结果
+        let mut retained: BTreeMap<bytes::Bytes, Arc<Catalog>> = BTreeMap::new();
+        let mut changed = false;
         let mut result = Vec::new();
         for StoredAccountCatalog { accounts, document } in docs {
             let accounts: Vec<_> = accounts
@@ -86,11 +99,20 @@ impl CatalogService {
                 })
                 .collect();
             if !accounts.is_empty() {
-                let catalog = serde_json::from_slice(&document)
-                    .map_err(|e| unsent(Kind::ProviderInfrastructureUnavailable).with_source(e))?;
+                let catalog = match retained.get(&document).or_else(|| parsed.get(&document)) {
+                    Some(catalog) => catalog.clone(),
+                    None => {
+                        changed = true;
+                        Arc::new(serde_json::from_slice::<Catalog>(&document).map_err(|e| {
+                            unsent(Kind::ProviderInfrastructureUnavailable).with_source(e)
+                        })?)
+                    }
+                };
+                retained.insert(document, catalog.clone());
                 result.push((accounts, catalog));
             }
         }
+        *parsed = retained;
         let observations = result
             .iter()
             .flat_map(|(accounts, _)| accounts.iter())
@@ -100,7 +122,7 @@ impl CatalogService {
             .observed
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if *observed != observations {
+        if changed || *observed != observations {
             *observed = observations;
             self.invalidate();
         }
@@ -131,8 +153,8 @@ impl CatalogService {
                 );
             }
             let discovery_order = catalog.discovery_order();
-            for (key, model) in catalog.models {
-                let id = UpstreamModelId::new(key).map_err(|_| unsent(Kind::Protocol))?;
+            for (key, model) in &catalog.models {
+                let id = UpstreamModelId::new(key.clone()).map_err(|_| unsent(Kind::Protocol))?;
                 let member = members.entry(id.clone()).or_default();
                 for (method, operation) in [
                     ("generateContent", OperationKind::Generate),
@@ -210,24 +232,25 @@ impl CatalogService {
         };
         let mut selected = BTreeMap::new();
         for (accounts, catalog) in self.catalogs().await? {
-            for (id, mut model) in catalog.models {
+            for (id, model) in &catalog.models {
                 let Some(account) = accounts
                     .iter()
-                    .filter(|account| scope.allows_model(&account.account_id, &id))
+                    .filter(|account| scope.allows_model(&account.account_id, id))
                     .min_by_key(|account| &account.account_id)
                 else {
                     continue;
                 };
                 // 同名模型选择一个完整的授权来源，不跨账号拼接字段
                 if selected
-                    .get(&id)
+                    .get(id)
                     .is_some_and(|(source, _)| source <= &account.account_id)
                 {
                     continue;
                 }
+                let mut model = model.clone();
                 model.0.remove("quotaInfo");
                 let body = serde_json::to_vec(&model).map_err(|_| unsent(Kind::Protocol))?;
-                selected.insert(id, (account.account_id.clone(), body));
+                selected.insert(id.clone(), (account.account_id.clone(), body));
             }
         }
         selected
@@ -282,7 +305,7 @@ impl CatalogService {
                     .iter()
                     .find(|a| &a.account_id == id && a.revision == current.account.revision())
                 {
-                    return admin_models(cat, a.observed_at);
+                    return admin_models(&cat, a.observed_at);
                 }
             }
             if matches!(
@@ -300,11 +323,11 @@ impl CatalogService {
         }
         if current.account.authentication_kind() == super::api_key::API_KEY {
             let material = super::api_key::ApiKeyMaterial::load(&current)?;
-            let client = crate::transport::GenAiClient::new(
-                material.base_url,
-                current.account.outbound_proxy(),
-            )
-            .map_err(|e| error(AdminKind::Unavailable).with_source(e))?;
+            let client = self
+                .credentials
+                .clients
+                .genai(material.base_url, &current.account, &[])
+                .map_err(|e| error(AdminKind::Unavailable).with_source(e))?;
             let observed_at = SystemTime::now();
             let result = client.catalog(&material.api_key).await;
             if let Err(failure) = &result {
@@ -320,31 +343,81 @@ impl CatalogService {
                 .publish(&current.account, None, catalog, observed_at)
                 .await;
         }
-        let material = self
-            .credentials
-            .material(&current)
-            .map_err(|e| error(AdminKind::CredentialRefreshRequired).with_source(e))?;
         let profile = self.credentials.request_profile().await?;
-        let client = AiCodeClient::new(&self.origin, current.account.outbound_proxy(), &profile)
-            .map_err(|e| error(AdminKind::Unavailable).with_source(e))?;
-        let observed_at = SystemTime::now();
-        let result = client.catalog(&material.access_token).await;
-        if let Err(error) = &result {
-            super::record_account_failure(self.accounts.as_ref(), &current.account, error).await;
-        }
-        let catalog = result.map_err(|e| match e.kind() {
-            Kind::Unauthorized => error(AdminKind::CredentialRefreshRequired).with_source(e),
-            _ => error(AdminKind::Unavailable)
-                .with_public_message("Antigravity 模型目录查询失败")
-                .with_source(e),
-        })?;
+        let (catalog, observed_at) = self.fetch(&current, &profile).await?;
         self.publish(
             &current.account,
             current.account.plan_type().map(str::to_owned),
-            catalog,
+            (*catalog).clone(),
             observed_at,
         )
         .await
+    }
+
+    pub(super) async fn fetch(
+        &self,
+        current: &gateway_core::account::LoadedCredential,
+        profile: &crate::profile::ClientProfile,
+    ) -> Result<(Arc<Catalog>, SystemTime), ProviderAdminError> {
+        self.queries
+            .run(
+                super::query::QueryIdentity::new(&current.account, profile),
+                async {
+                    let material = self
+                        .credentials
+                        .material(current)
+                        .map_err(|e| error(AdminKind::CredentialRefreshRequired).with_source(e))?;
+                    let client = self
+                        .credentials
+                        .clients
+                        .client(&self.origin, &current.account, profile, &[])
+                        .map_err(|e| error(AdminKind::Unavailable).with_source(e))?;
+                    let observed_at = SystemTime::now();
+                    let result = client.catalog(&material.access_token).await;
+                    if let Err(failure) = &result {
+                        super::record_account_failure(
+                            self.accounts.as_ref(),
+                            &current.account,
+                            failure,
+                        )
+                        .await;
+                    }
+                    result
+                        .map(|catalog| (Arc::new(catalog), observed_at))
+                        .map_err(|e| match e.kind() {
+                            Kind::Unauthorized => {
+                                error(AdminKind::CredentialRefreshRequired).with_source(e)
+                            }
+                            _ => error(AdminKind::Unavailable)
+                                .with_public_message("Antigravity 模型目录查询失败")
+                                .with_source(e),
+                        })
+                },
+            )
+            .await
+    }
+
+    pub(super) async fn fresh(
+        &self,
+        account: &gateway_core::account::ProviderAccount,
+        plan: &str,
+    ) -> Result<Option<Arc<Catalog>>, ProviderAdminError> {
+        Ok(self
+            .catalogs()
+            .await
+            .map_err(|e| error(AdminKind::Unavailable).with_source(e))?
+            .into_iter()
+            .find_map(|(owners, catalog)| {
+                owners
+                    .iter()
+                    .any(|owner| {
+                        &owner.account_id == account.id()
+                            && owner.revision == account.revision()
+                            && owner.plan.as_deref() == Some(plan)
+                            && owner.observed_at.elapsed().unwrap_or_default() < REFRESH_INTERVAL
+                    })
+                    .then_some(catalog)
+            }))
     }
 
     pub(crate) async fn publish(
@@ -381,13 +454,13 @@ impl CatalogService {
             return Err(error(AdminKind::Conflict));
         }
         self.generation.fetch_add(1, Ordering::Relaxed);
-        admin_models(catalog, observed_at)
+        admin_models(&catalog, observed_at)
     }
 }
 
 fn account_metadata(
     id: &UpstreamModelId,
-    model: Model,
+    model: &Model,
     agent_order: Option<&BTreeMap<String, usize>>,
 ) -> AccountModelMetadata {
     let agent_listing = match agent_order {
@@ -411,12 +484,12 @@ fn account_metadata(
 }
 
 fn admin_models(
-    catalog: Catalog,
+    catalog: &Catalog,
     observed: SystemTime,
 ) -> Result<ProviderModels, ProviderAdminError> {
     let models = catalog
         .models
-        .into_iter()
+        .iter()
         .map(|(id, m)| {
             Ok(ProviderModel {
                 daybreak: Vec::new(),
@@ -425,7 +498,7 @@ fn admin_models(
                 } else {
                     m.name().to_owned()
                 },
-                id: UpstreamModelId::new(id).map_err(|_| error(AdminKind::Invalid))?,
+                id: UpstreamModelId::new(id.clone()).map_err(|_| error(AdminKind::Invalid))?,
             })
         })
         .collect::<Result<_, _>>()?;
@@ -481,8 +554,7 @@ impl CatalogService {
             ) && matches!(account.authentication_kind(), "oauth" | "api_key")
                 && observations.get(account.id()).is_none_or(|observation| {
                     observation.revision != account.revision()
-                        || observation.observed_at.elapsed().unwrap_or_default()
-                            >= Duration::from_secs(3600)
+                        || observation.observed_at.elapsed().unwrap_or_default() >= REFRESH_INTERVAL
                 })
         });
 

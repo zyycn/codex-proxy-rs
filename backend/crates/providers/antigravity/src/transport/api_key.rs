@@ -24,10 +24,6 @@ pub(crate) struct GenAiClient {
 }
 
 impl GenAiClient {
-    pub(crate) fn new(base_url: Url, proxy: Option<&OutboundProxy>) -> Result<Self, ProviderError> {
-        Ok(Self::with_client(base_url, Self::build_client(proxy)?))
-    }
-
     pub(super) fn build_client(proxy: Option<&OutboundProxy>) -> Result<Client, ProviderError> {
         gateway_egress::http_client(proxy)
             .map_err(|e| unsent(Kind::ProviderInfrastructureUnavailable).with_source(e))?

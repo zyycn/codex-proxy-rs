@@ -612,6 +612,7 @@ impl ProviderAccountStore for MemoryPorts {
         &self,
         observation: QuotaObservation,
     ) -> Result<QuotaWriteOutcome, StoreError> {
+        self.quota_writes.fetch_add(1, Ordering::SeqCst);
         let Some(account) = self.accounts.get(&observation.account_id) else {
             return Ok(QuotaWriteOutcome::Conflict);
         };

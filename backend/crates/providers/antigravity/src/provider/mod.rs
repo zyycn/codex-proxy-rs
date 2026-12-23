@@ -42,7 +42,7 @@ pub(crate) struct AntigravityProvider {
     catalog: Arc<CatalogService>,
     release: Arc<ReleaseService>,
     origin: url::Url,
-    clients: crate::transport::ClientPool,
+    clients: Arc<crate::transport::ClientPool>,
     replay: Arc<chat_replay::ReplayCache>,
     feedback: Arc<AccountFeedbackStats>,
 }
@@ -58,6 +58,7 @@ impl AntigravityProvider {
         origin: url::Url,
     ) -> Self {
         Self {
+            clients: credentials.clients.clone(),
             credentials,
             quota,
             accounts: ports.accounts(),
@@ -69,7 +70,6 @@ impl AntigravityProvider {
             catalog,
             release,
             origin,
-            clients: Default::default(),
             replay: Default::default(),
             feedback: ports.account_feedback(),
         }

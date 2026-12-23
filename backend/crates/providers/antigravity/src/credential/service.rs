@@ -57,6 +57,7 @@ impl Authentication {
 }
 
 pub(crate) struct CredentialService {
+    pub(crate) clients: Arc<crate::transport::ClientPool>,
     pub(super) kind: ProviderKind,
     pub(super) accounts: Arc<dyn ProviderAccountStore>,
     pub(super) leases: Arc<dyn ProviderLeasePort>,
@@ -73,6 +74,7 @@ impl CredentialService {
         release: Arc<crate::profile::ReleaseService>,
     ) -> Self {
         Self {
+            clients: Default::default(),
             kind,
             accounts: ports.accounts(),
             leases: ports.leases(),
