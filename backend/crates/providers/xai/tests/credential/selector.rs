@@ -1489,7 +1489,7 @@ fn affinity_request(
     mode: gateway_core::account::AccountAffinity,
     queue: bool,
 ) -> GrokSessionSelection {
-    affinity_request_with_migration(fixture, mode, queue, true)
+    affinity_request_with_migration(fixture, mode, queue, true, Some("same-session"))
 }
 
 fn affinity_request_with_migration(
@@ -1497,11 +1497,14 @@ fn affinity_request_with_migration(
     mode: gateway_core::account::AccountAffinity,
     queue: bool,
     migrate: bool,
+    session: Option<&str>,
 ) -> GrokSessionSelection {
     use gateway_core::operation::{GenerateRequest, ProtocolPayload};
     let request = fixture.request(BTreeSet::new());
-    let body =
-        serde_json::json!({"model":"grok-4.5", "input":"hello", "prompt_cache_key":"same-session"});
+    let mut body = serde_json::json!({"model":"grok-4.5", "input":"hello"});
+    if let Some(session) = session {
+        body["prompt_cache_key"] = serde_json::json!(session);
+    }
     let generate = GenerateRequest::from_protocol_payload(
         ProtocolPayload::json_object(
             gateway_protocol::openai::OPENAI_PROTOCOL,
@@ -1655,6 +1658,31 @@ async fn strict_affinity_without_queue_rebinds_when_primary_is_busy() {
 }
 
 #[tokio::test]
+async fn matching_opening_messages_do_not_prevent_reselection_after_account_loss() {
+    use gateway_core::account::AccountAffinity::{Preferred, Strict};
+
+    for mode in [Preferred, Strict] {
+        let fixture = SelectorFixture::new(&["affinity-a", "affinity-b"]).await;
+        let select = || {
+            fixture.selector.select(affinity_request_with_migration(
+                &fixture, mode, false, false, None,
+            ))
+        };
+        let first = select().await.unwrap();
+        let primary = first.account_id().clone();
+        drop(first);
+        assert_eq!(fixture.affinity.bindings.lock().unwrap().len(), 1);
+        fixture.store.set_enabled(&primary, false).await.unwrap();
+        let next = select().await.unwrap();
+        let spare = next.account_id().clone();
+        assert_ne!(spare, primary);
+        drop(next);
+        fixture.store.set_enabled(&primary, true).await.unwrap();
+        assert_eq!(select().await.unwrap().account_id(), &spare);
+    }
+}
+
+#[tokio::test]
 async fn unavailable_primary_migrates_binding_and_conflicted_claim_retries() {
     use gateway_core::account::AccountAffinity;
     let fixture = SelectorFixture::new(&["affinity-a", "affinity-b"]).await;
@@ -1672,8 +1700,13 @@ async fn unavailable_primary_migrates_binding_and_conflicted_claim_retries() {
         .set_enabled(first.account_id(), false)
         .await
         .unwrap();
-    let protected =
-        affinity_request_with_migration(&fixture, AccountAffinity::Preferred, false, false);
+    let protected = affinity_request_with_migration(
+        &fixture,
+        AccountAffinity::Preferred,
+        false,
+        false,
+        Some("same-session"),
+    );
     assert!(matches!(
         fixture.selector.select(protected).await,
         Err(GrokSessionSelectorError::SessionMigrationBlocked)

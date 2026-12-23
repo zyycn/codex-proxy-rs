@@ -108,7 +108,7 @@ pub(super) fn resolve_session_identity(
         );
         return Some((
             digest_uuid(&upstream_source),
-            GrokSessionAffinityKey::from_digest(Sha256::digest(affinity_source).into()),
+            GrokSessionAffinityKey::from_session(Sha256::digest(affinity_source).into()),
         ));
     }
     let (system, first_user) = message_anchors(body);
@@ -125,7 +125,7 @@ pub(super) fn resolve_session_identity(
     );
     Some((
         digest_uuid(&upstream_source),
-        GrokSessionAffinityKey::from_digest(Sha256::digest(affinity_source).into()),
+        GrokSessionAffinityKey::from_content(Sha256::digest(affinity_source).into()),
     ))
 }
 

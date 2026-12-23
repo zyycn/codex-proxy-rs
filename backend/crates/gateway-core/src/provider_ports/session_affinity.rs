@@ -56,11 +56,8 @@ impl<'a> ProviderSessionAffinityState<'a> {
             .map(ProviderSessionBinding::account_id)
     }
 
-    /// 原生续接的固定账号由调用方优先设置，不以软亲和覆盖
+    /// 只设置选号偏好，原生续接与会话归属由 Provider 根据请求身份确认
     pub fn apply_preference(&self, context: &mut AccountSelectionContext) {
-        if context.bound_session_account.is_none() {
-            context.bound_session_account = self.bound_account().cloned();
-        }
         if context.preferred_account.is_none() {
             context.preferred_account = self.bound_account().cloned();
             context.preferred_account_overrides_weight =

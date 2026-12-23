@@ -249,7 +249,7 @@ impl<'a> AffinitySelection<'a> {
     fn telemetry(
         &self,
         selected_account: &ProviderAccountId,
-        cache_preference: bool,
+        selection_hint: bool,
     ) -> AffinityTelemetry {
         AffinityTelemetry {
             affinity_hit: self.preferred_account() == Some(selected_account),
@@ -257,8 +257,8 @@ impl<'a> AffinitySelection<'a> {
                 Self::Escaped(_, reason) => Some(*reason),
                 _ => None,
             },
-            // 仅因缓存偏好而分流时，客户端的轮次状态仍没有已知归属
-            account_switch: !cache_preference
+            // 仅凭选号提示分流时，客户端的轮次状态仍没有已知归属
+            account_switch: !selection_hint
                 && self
                     .bound_account()
                     .is_some_and(|bound| bound != selected_account),
@@ -815,12 +815,27 @@ impl CodexCredentialSelector {
         };
         let eligibility = request.attempt.account_eligibility();
         let diagnostic = eligibility.bypasses_local_eligibility();
-        let mut binding_key = request.session_affinity_key.filter(|_| !diagnostic);
+        let selection_hint = request
+            .session_affinity_observation
+            .is_some_and(CodexSessionAffinity::is_selection_hint);
         let cache_preference = request
             .session_affinity_observation
             .is_some_and(CodexSessionAffinity::is_cache_preference);
+        // 固定账号时无需用缓存选号，也不应改写普通请求的缓存偏好
+        let mut binding_key = request.session_affinity_key.filter(|_| {
+            !diagnostic && (!cache_preference || request.attempt.required_account().is_none())
+        });
         let policy = request.attempt.account_selection_policy();
         let affinity_mode = policy.account_affinity();
+        // 缓存命中不能证明是旧会话，选号和取得租约后的复核须使用同一迁移规则
+        let binding_policy = if cache_preference {
+            policy.with_migrate_session_on_account_loss(true)
+        } else {
+            policy
+        };
+        let optional_cache_binding = selection_hint
+            && affinity_mode == AccountAffinity::Preferred
+            && binding_policy.migrate_session_on_account_loss();
         if follow_only {
             // 关闭普通账号排队不能放开后代线程换号，沿用队列时间设置并保留有界人数
             queue_policy.max_waiting = if queue_policy.max_waiting == 0 {
@@ -900,12 +915,7 @@ impl CodexCredentialSelector {
             let binding = if let Some(key) = binding_key {
                 match self.lookup_session_affinity(key).await {
                     Ok(binding) => binding,
-                    Err(error)
-                        if cache_preference
-                            && affinity_mode == AccountAffinity::Preferred
-                            && policy.migrate_session_on_account_loss() =>
-                    {
-                        // 只有优先模式且允许迁移时才能跳过不可读的缓存偏好
+                    Err(error) if optional_cache_binding => {
                         tracing::warn!(%error, "OpenAI cache preference lookup unavailable");
                         binding_key = None;
                         None
@@ -961,7 +971,7 @@ impl CodexCredentialSelector {
                 .await?;
             let bound_account = binding.as_ref().map(ProviderSessionBinding::account_id);
             if session_migration_blocked(
-                policy,
+                binding_policy,
                 &self.provider_kind,
                 bound_account,
                 &accounts,
@@ -1288,7 +1298,7 @@ impl CodexCredentialSelector {
                 .await;
             let follow_account = bound_account.filter(|_| follow_only);
             let ownership = AccountScheduleOwnership {
-                bound_account: bound_account.filter(|_| !cache_preference),
+                bound_account: bound_account.filter(|_| !selection_hint),
                 follow_only,
                 pinned_account,
             };
@@ -1552,7 +1562,7 @@ impl CodexCredentialSelector {
                             .preferred_primary_needs_migration(
                                 primary,
                                 queue_policy.timeout,
-                                policy,
+                                binding_policy,
                             )
                             .await?)
                 {
@@ -1582,9 +1592,7 @@ impl CodexCredentialSelector {
                     && !self
                         .admit_selected_account(
                             admission,
-                            cache_preference
-                                && affinity_mode == AccountAffinity::Preferred
-                                && policy.migrate_session_on_account_loss(),
+                            optional_cache_binding,
                             request.attempt,
                             queue_rejection,
                         )
@@ -1596,7 +1604,7 @@ impl CodexCredentialSelector {
                     }
                     continue 'capacity;
                 }
-                let affinity_telemetry = affinity.telemetry(account.id(), cache_preference);
+                let affinity_telemetry = affinity.telemetry(account.id(), selection_hint);
                 let affinity_observation = request.session_affinity_observation;
                 tracing::info!(
                     request_id = %request.attempt.request_id(),
@@ -1656,7 +1664,7 @@ impl CodexCredentialSelector {
                     cyber_policy_scope,
                     allows_account_state_mutation,
                     affinity_telemetry,
-                    admitted_session: binding_key.filter(|_| !cache_preference).cloned(),
+                    admitted_session: binding_key.filter(|_| !selection_hint).cloned(),
                     capacity: capacity.map(AccountCapacitySnapshot::with_acquired_request),
                     guard,
                 });
