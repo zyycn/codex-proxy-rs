@@ -41,6 +41,7 @@ pub(super) async fn fixture() -> (MockServer, CredentialService, Arc<MemoryPorts
     let store = Fixture::new(&origin).store;
     let credentials = CredentialService {
         clients: Default::default(),
+        refreshes: Default::default(),
         kind: ProviderKind::new("antigravity").unwrap(),
         accounts: store.clone(),
         leases: store.clone(),

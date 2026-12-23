@@ -5,6 +5,7 @@ use gateway_core::account::{
     AccountErrorReason, CredentialState, LoadedCredential, PlaintextCredential,
 };
 use serde_json::json;
+use std::{sync::Arc, time::Duration};
 use wiremock::{Mock, ResponseTemplate, matchers::path};
 
 fn attach_registration(
@@ -16,6 +17,44 @@ fn attach_registration(
     material.insert("registration".into(), json!(registration));
     loaded.credential = PlaintextCredential::new(material);
     loaded.clone()
+}
+
+#[tokio::test]
+async fn cancelling_the_request_during_exchange_still_commits_the_rotated_token() {
+    let (server, credentials, store) = fixture().await;
+    let credentials = Arc::new(credentials);
+    let loaded = attach_registration(&store, &credentials.oauth.registration());
+    Mock::given(path("/token"))
+        .respond_with(
+            ResponseTemplate::new(200).set_delay(Duration::from_millis(150)).set_body_json(json!({
+                "access_token":"renewed","refresh_token":"rotated","token_type":"Bearer","expires_in":3600
+            })),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let request = tokio::spawn(async move {
+        credentials
+            .recover_unauthorized(&loaded.account, "fixture-access")
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while server.received_requests().await.unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        request.abort();
+        assert!(request.await.unwrap_err().is_cancelled());
+        while store.active_leases() != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let current = store.primary().loaded.lock().unwrap();
+    assert_eq!(
+        current.credential.expose_to_provider()["refresh_token"],
+        "rotated"
+    );
 }
 
 #[tokio::test]

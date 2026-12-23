@@ -8,17 +8,20 @@ use wiremock::{
     matchers::{header, method, path},
 };
 
-pub(crate) async fn refreshed_credential(server: &MockServer) -> (Url, String) {
-    let origin = server.uri();
-    let profile = crate::profile::Selection::default().resolve("2.34.0", None);
+pub(crate) fn local_oauth(origin: &str) -> GoogleOAuth {
     let config:OAuthRegistration=serde_json::from_value(json!({"client_id":"fixture-cpr","client_secret":"fixture-secret","redirect_uri":"http://127.0.0.1:8020/callback","authorization_scopes":["fixture-login"],"resource_scopes":["fixture-resource"],"resource_origin":origin})).unwrap();
     config.validate().unwrap();
-    let oauth = GoogleOAuth::with_endpoints(
+    GoogleOAuth::with_endpoints(
         config,
         &format!("{origin}/token"),
         &format!("{origin}/userinfo"),
         &format!("{origin}/tokeninfo"),
-    );
+    )
+}
+
+pub(crate) async fn refreshed_credential(server: &MockServer) -> (Url, String) {
+    let oauth = local_oauth(&server.uri());
+    let profile = crate::profile::Selection::default().resolve("2.34.0", None);
     let link = oauth.authorize_url("fixture-state", "verifier").unwrap();
     assert!(link.contains("code_challenge_method=S256"));
     let code = oauth

@@ -166,13 +166,19 @@ impl AntigravityProvider {
                     }
                     let error_token = selected.material.token().to_owned();
                     let quota_started_at = std::time::SystemTime::now();
-                    let record_failure = async |error| {
+                    let record_failure = async |error, before_output: bool| {
                         let error = match terminal_context.account_eligibility() {
                             AccountEligibilityPolicy::BypassForDiagnostic => crate::transport::connection_test_error(error, &error_token),
                             AccountEligibilityPolicy::Enforce => crate::transport::client_error(error, &error_token, native_error),
                             _ => error,
                         };
-                        feedback.record_failure(&selected.account, &model, records_account_feedback, error).await
+                        let recover = before_output && !native_api
+                            && terminal_context.account_eligibility() == AccountEligibilityPolicy::Enforce
+                            && !terminal_context.credential_recovery_attempted()
+                            && !terminal_context.cancellation().is_cancelled()
+                            && !deadline.is_elapsed();
+                        feedback.record_failure(&selected.account, &model, records_account_feedback,
+                            recover.then_some(error_token.as_str()), error).await
                     };
                     let response = tokio::select! {
                         biased;
@@ -213,7 +219,7 @@ impl AntigravityProvider {
                     };
                     let response = match response {
                         Ok(response) => response,
-                        Err(error) => Err(record_failure(error).await)?,
+                        Err(error) => Err(record_failure(error, true).await)?,
                     };
                     let context = crate::transport::ResponseContext {
                             stream, model: model.clone(), deadline, cancel: cancellation,
@@ -221,6 +227,7 @@ impl AntigravityProvider {
                         };
                     let mut events = response.events(context);
                     let mut pending_credit = None;
+                    let mut before_output = true;
                     while let Some(event) = events.next().await {
                         if let Ok(event) = &event
                             && records_account_feedback && !native_api
@@ -238,8 +245,9 @@ impl AntigravityProvider {
                         }
                         let event = match event {
                             Ok(event) => event,
-                            Err(error) => Err(record_failure(error).await)?,
+                            Err(error) => Err(record_failure(error, before_output).await)?,
                         };
+                        before_output = false;
                         yield event;
                     }
                 };

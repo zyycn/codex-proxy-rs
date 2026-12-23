@@ -595,6 +595,11 @@ impl ProviderAccountStore for MemoryPorts {
             },
         )
         .with_account_facts(previous.enabled(), state, previous.quota(), reason, message)
+        .with_profile(
+            previous.email().map(str::to_owned),
+            previous.upstream_account_id().map(str::to_owned),
+            update.profile.plan_type,
+        )
         .with_refresh_schedule(update.has_refresh_token, update.next_refresh_at);
         loaded.credential = update.credential;
         Ok(CredentialCasOutcome::Updated(revision))

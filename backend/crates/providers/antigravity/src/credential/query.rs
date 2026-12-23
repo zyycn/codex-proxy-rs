@@ -29,11 +29,11 @@ impl QueryIdentity {
 
 type ResultSlot<T> = tokio::sync::Mutex<Option<Result<T, ProviderAdminError>>>;
 
-pub(super) struct Queries<T> {
-    entries: Mutex<Vec<(QueryIdentity, Weak<ResultSlot<T>>)>>,
+pub(super) struct Queries<T, K = QueryIdentity> {
+    entries: Mutex<Vec<(K, Weak<ResultSlot<T>>)>>,
 }
 
-impl<T> Default for Queries<T> {
+impl<T, K> Default for Queries<T, K> {
     fn default() -> Self {
         Self {
             entries: Mutex::default(),
@@ -41,10 +41,10 @@ impl<T> Default for Queries<T> {
     }
 }
 
-impl<T: Clone> Queries<T> {
+impl<T: Clone, K: Eq> Queries<T, K> {
     pub(super) async fn run(
         &self,
-        identity: QueryIdentity,
+        identity: K,
         query: impl Future<Output = Result<T, ProviderAdminError>>,
     ) -> Result<T, ProviderAdminError> {
         let slot = {

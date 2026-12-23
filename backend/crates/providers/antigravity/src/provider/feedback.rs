@@ -16,6 +16,7 @@ impl AntigravityProvider {
         account: &ProviderAccount,
         model: &UpstreamModelId,
         records_account_feedback: bool,
+        recovery_token: Option<&str>,
         error: ProviderError,
     ) -> ProviderError {
         if error.send_state() != UpstreamSendState::Sent {
@@ -38,6 +39,15 @@ impl AntigravityProvider {
             return error;
         }
         crate::credential::record_account_failure(self.accounts.as_ref(), account, &error).await;
+        if error.kind() == Kind::Unauthorized
+            && error.upstream_status() == Some(401)
+            && !error.retry_is_prohibited()
+            && !error.same_account_retry_blocked()
+            && let Some(token) = recovery_token
+            && self.credentials.recover_unauthorized(account, token).await
+        {
+            return error.with_credential_recovery().with_same_account_retry();
+        }
         if !matches!(
             error.kind(),
             Kind::RateLimited | Kind::QuotaExhausted | Kind::UpstreamCapacityUnavailable

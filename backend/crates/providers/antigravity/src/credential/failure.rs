@@ -54,7 +54,7 @@ pub(crate) async fn record_account_failure(
                 })
                 .await?;
         } else if error.kind() == ProviderErrorKind::Unauthorized {
-            // 资源服务拒绝 AT 不能证明 RT 失效，续期由 OAuth worker 负责
+            // 拒绝 AT 不能证明 RT 失效；请求内未能恢复时仍由 OAuth worker 续期
             accounts
                 .expire_access_token(account, SystemTime::now())
                 .await?;
