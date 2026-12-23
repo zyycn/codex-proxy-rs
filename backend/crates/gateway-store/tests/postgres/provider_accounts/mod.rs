@@ -15,7 +15,7 @@ mod quota;
 mod timestamps;
 mod usage_projection;
 
-use chrono::{TimeDelta, Utc};
+use chrono::{SubsecRound, TimeDelta, Utc};
 use gateway_admin::{
     model::{
         MutationActor, MutationContext, PageSize,
@@ -1536,7 +1536,7 @@ async fn terminal_admin_quota_windows_assign_crossing_requests_by_completion() {
         .insert_provider_account(account("acct_completion", "quota-completion"))
         .await
         .unwrap();
-    let start = Utc::now() - TimeDelta::hours(3);
+    let start = Utc::now().trunc_subsecs(6) - TimeDelta::hours(3);
     let end = start + TimeDelta::hours(1);
     for (id, model, time, tokens, amount) in [
         ("before", "gemini", start - TimeDelta::seconds(2), 5, "0.05"),
@@ -3664,7 +3664,6 @@ async fn quota_exhaustion_survives_rotation_only_for_the_same_upstream_identity(
 
 #[tokio::test]
 async fn xai_quota_exhaustion_preserves_evidence_and_optional_reset_time() {
-    use chrono::SubsecRound;
     let Some(database) = TestDatabase::create("provider_account_xai_quota").await else {
         return;
     };
