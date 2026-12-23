@@ -1,10 +1,11 @@
 import type { ApiKey } from '@/api'
+import { defineTableColumns } from '@codex-proxy/ui'
 import { computed } from 'vue'
 
 import { t } from '@/i18n'
-import { actionColumn, defineResizableColumns } from '@/utils/table'
+import { actionColumn } from '@/utils/table'
 
-export const apiKeyColumns = computed(() => (defineResizableColumns<ApiKey>([
+export const apiKeyColumns = computed(() => (defineTableColumns<ApiKey>([
   {
     key: 'selection',
     type: 'selection',

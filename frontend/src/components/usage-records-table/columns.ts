@@ -1,9 +1,10 @@
 import type { TableColumn } from '@codex-proxy/ui'
 import type { UsageListRecord } from '@/api'
+import { defineTableColumns } from '@codex-proxy/ui'
 import { computed } from 'vue'
 import { t } from '@/i18n'
 import { formatProviderLabel } from '@/providers/catalog'
-import { actionColumn, defineResizableColumns } from '@/utils/table'
+import { actionColumn } from '@/utils/table'
 
 export const usageDataColumns = computed(() => ([
   {
@@ -87,7 +88,7 @@ export const usageDataColumns = computed(() => ([
   },
 ] satisfies TableColumn[]))
 
-export const usageRecordColumns = computed(() => (defineResizableColumns<UsageListRecord>([
+export const usageRecordColumns = computed(() => (defineTableColumns<UsageListRecord>([
   {
     key: 'clientApiKeyName',
     label: t('usage.fields.keyName'),
@@ -121,7 +122,5 @@ export const usageRecordColumns = computed(() => (defineResizableColumns<UsageLi
   {
     ...actionColumn(1),
     hideable: false,
-    resizable: true,
-    minWidth: 64,
   },
 ])))

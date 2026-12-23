@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { Account } from '@/api'
 
-import { useTableColumns, ZCard, ZConfirmDialog, ZIconButton, ZPageHeader, ZPagination, ZTable, ZTableColumnSettings, ZTooltip } from '@codex-proxy/ui'
+import { ZCard, ZConfirmDialog, ZIconButton, ZPageHeader, ZPagination, ZTable, ZTableColumnSettings, ZTooltip } from '@codex-proxy/ui'
 
 import { CalendarClock, ChevronRight } from '@lucide/vue'
 import { useElementSize } from '@vueuse/core'
@@ -12,6 +12,7 @@ import AccountGroupMarks from '@/components/AccountGroupMarks.vue'
 import LastUsedAtCell from '@/components/LastUsedAtCell.vue'
 import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
 import { useAccountGroupCatalog } from '@/composables/useAccountGroupCatalog'
+import { useTableColumnSettings } from '@/composables/useTableColumnSettings'
 import { accountIdentityLabel } from '@/utils/accountIdentity'
 import AccountConcurrencyModal from './components/account-concurrency-modal/index.vue'
 import AccountConnectionTestModal from './components/account-connection-test-modal/index.vue'
@@ -51,7 +52,7 @@ const usageHeading = useTemplateRef<HTMLElement>('usageHeading')
 const usageSortButton = computed(() => usageHeading.value?.closest('button'))
 const editingAccount = shallowRef<Account>()
 const batchAccounts = shallowRef<Account[]>()
-const { visibleColumns, columnOptions, setColumnVisible, setColumnOrder, resetColumns } = useTableColumns(accountColumns, 'accounts')
+const { visibleColumns, columnOptions, setColumnVisible, setColumnOrder, resetColumns } = useTableColumnSettings(accountColumns, 'accounts')
 const { width: tableWidth } = useElementSize(useTemplateRef<HTMLElement>('tableArea'))
 const tableColumns = computed(() => {
   const columns = visibleColumns.value

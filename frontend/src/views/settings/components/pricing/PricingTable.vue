@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import type { PricingRow } from './model'
 
-import { ZIconButton, ZTable, ZText } from '@codex-proxy/ui'
+import { defineTableColumns, ZIconButton, ZTable, ZText } from '@codex-proxy/ui'
 import { Pencil, Trash2 } from '@lucide/vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { actionColumn, defineResizableColumns } from '@/utils/table'
+import { actionColumn } from '@/utils/table'
 import { effectivePrice, multiplierText, sourceLabels } from './model'
 import PricingUnit from './PricingUnit.vue'
 
@@ -15,7 +15,7 @@ defineEmits<{ edit: [row: PricingRow], delete: [row: PricingRow] }>()
 const selected = defineModel<string[]>('selected', { required: true })
 const { t } = useI18n({ useScope: 'global' })
 
-const columns = computed(() => defineResizableColumns<PricingRow>([
+const columns = computed(() => defineTableColumns<PricingRow>([
   {
     key: 'select',
     type: 'selection',

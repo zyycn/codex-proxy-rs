@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import type { InstalledPlugin } from '../utils/catalog'
 
-import { ZButton, ZCard, ZEmpty, ZIconButton, ZInput, ZPagination, ZScrollbar, ZSegmented, ZSelect, ZTable, ZTag } from '@codex-proxy/ui'
+import { defineTableColumns, ZButton, ZCard, ZEmpty, ZIconButton, ZInput, ZPagination, ZScrollbar, ZSegmented, ZSelect, ZTable, ZTag } from '@codex-proxy/ui'
 import { LayoutGrid, List, Puzzle, Search, Settings2 } from '@lucide/vue'
 import { computed, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { actionColumn, defineResizableColumns } from '@/utils/table'
+import { actionColumn } from '@/utils/table'
 import { PLUGIN_STATUS_LABELS } from '../constants'
 import { currentPluginInstance, pluginStatus, pluginStatusType } from '../utils/catalog'
 import PluginCapabilityTags from './PluginCapabilityTags.vue'
@@ -75,7 +75,7 @@ watch([search, status, pageSize], () => {
 watch(() => filtered.value.length, (total) => {
   page.value = Math.min(page.value, Math.max(1, Math.ceil(total / pageSize.value)))
 })
-const columns = computed(() => (defineResizableColumns<(typeof rows.value)[number]>([
+const columns = computed(() => (defineTableColumns<(typeof rows.value)[number]>([
   {
     key: 'plugin',
     label: t('navigation.plugins'),

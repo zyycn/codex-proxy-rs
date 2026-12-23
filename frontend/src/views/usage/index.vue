@@ -173,10 +173,10 @@ watch(timeRange, () => {
               />
               <UsageRecordStatusFilter v-model="recordView" show-labels />
               <ZTableColumnSettings
-                :options="columns.columnOptions.value"
-                @change="columns.setColumnVisible"
-                @reorder="columns.setColumnOrder"
-                @reset="columns.resetColumns"
+                :options="tableColumns.columnOptions.value"
+                @change="tableColumns.setColumnVisible"
+                @reorder="tableColumns.setColumnOrder"
+                @reset="tableColumns.resetColumns"
               />
             </template>
           </UsageFilters>

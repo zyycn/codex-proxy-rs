@@ -1,9 +1,10 @@
 import type { Account, AccountErrorReason, AccountQuotaWindow, AccountStatus, AccountUsage } from '@/api'
+import { defineTableColumns } from '@codex-proxy/ui'
 import { computed } from 'vue'
 import { quotaLimitLabel } from '@/components/account-usage-window/presenter'
 import { t } from '@/i18n'
 import { formatProviderLabel } from '@/providers/catalog'
-import { actionColumn, defineResizableColumns } from '@/utils/table'
+import { actionColumn } from '@/utils/table'
 
 export interface AccountQuotaWindowEntry {
   key: string
@@ -26,7 +27,7 @@ const quotaGroupOrder = new Map([
   ['other', 2],
 ])
 
-export const accountColumns = computed(() => (defineResizableColumns<Account>([
+export const accountColumns = computed(() => (defineTableColumns<Account>([
   { key: 'expander', kind: 'expander', hideable: false },
   {
     key: 'selection',

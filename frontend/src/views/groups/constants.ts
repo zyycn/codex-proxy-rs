@@ -1,7 +1,8 @@
 import type { AccountGroup } from '@/api'
+import { defineTableColumns } from '@codex-proxy/ui'
 import { computed } from 'vue'
 import { t } from '@/i18n'
-import { actionColumn, defineResizableColumns } from '@/utils/table'
+import { actionColumn } from '@/utils/table'
 
 export const DEFAULT_ACCOUNT_GROUP_COLOR = '#60A5FA80'
 
@@ -16,7 +17,7 @@ export const ACCOUNT_GROUP_COLOR_PRESETS = [
   '#94A3B880',
 ] as const
 
-export const accountGroupColumns = computed(() => (defineResizableColumns<AccountGroup>([
+export const accountGroupColumns = computed(() => (defineTableColumns<AccountGroup>([
   {
     key: 'selection',
     type: 'selection',

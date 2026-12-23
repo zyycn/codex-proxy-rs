@@ -1,10 +1,11 @@
 import type { OutboundProxyRecord } from '@/api'
+import { defineTableColumns } from '@codex-proxy/ui'
 import { computed } from 'vue'
 import { t } from '@/i18n'
-import { actionColumn, defineResizableColumns } from '@/utils/table'
+import { actionColumn } from '@/utils/table'
 
 export function useProxyColumns(isBatchBusy: () => boolean) {
-  return computed(() => (defineResizableColumns<OutboundProxyRecord>([
+  return computed(() => (defineTableColumns<OutboundProxyRecord>([
     {
       key: 'selection',
       type: 'selection',
