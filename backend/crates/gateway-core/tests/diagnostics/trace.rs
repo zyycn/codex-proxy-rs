@@ -441,6 +441,10 @@ fn coalesced_known_deltas_do_not_allocate_and_probe_matches_full_value_parsing()
     let trace = TraceContext::new("req_zero_alloc_delta");
     let exchange = trace.attempt(1).exchange("websocket");
     let delta_frame = br#"{"type":"response.output_text.delta","sequence_number":7,"output_index":0,"content_index":0,"delta":"PRIVATE_CHUNK"}"#;
+    let long_delta_frame = format!(
+        r#"{{"type":"response.output_text.delta","sequence_number":8,"output_index":0,"content_index":0,"delta":"PRIVATE_{}"}}"#,
+        "x".repeat(512)
+    );
     let parsed_delta: serde_json::Value = serde_json::from_slice(delta_frame).unwrap();
 
     exchange.capture_named_event(
@@ -455,6 +459,7 @@ fn coalesced_known_deltas_do_not_allocate_and_probe_matches_full_value_parsing()
     let allocations = allocation_counter::measure(|| {
         for _ in 0..200 {
             exchange.capture("upstream.event", delta_frame);
+            exchange.capture("upstream.event", long_delta_frame.as_bytes());
             exchange.capture_named_event(
                 "upstream.event",
                 delta_frame,
@@ -478,7 +483,7 @@ fn coalesced_known_deltas_do_not_allocate_and_probe_matches_full_value_parsing()
                 && event["data"]["eventType"] == "response.output_text.delta"
         })
         .unwrap();
-    assert_eq!(upstream_delta["count"], 601);
+    assert_eq!(upstream_delta["count"], 801);
     let wire_delta = events
         .iter()
         .find(|event| {
@@ -488,10 +493,31 @@ fn coalesced_known_deltas_do_not_allocate_and_probe_matches_full_value_parsing()
         .unwrap();
     assert_eq!(wire_delta["count"], 201);
 
-    let deep_invalid = format!(
+    let deep_array_invalid = format!(
         "{}\"response.output_text.delta\"{}",
         "[".repeat(140),
         "]".repeat(140)
+    );
+    let deep_delta_at_limit_ok = format!(
+        r#"{{"type":"response.output_text.delta","nested":{}{}}}"#,
+        "[".repeat(126),
+        "]".repeat(126)
+    );
+    let deep_delta_over_limit_128 = format!(
+        r#"{{"type":"response.output_text.delta","nested":{}{}}}"#,
+        "[".repeat(127),
+        "]".repeat(127)
+    );
+    let deep_delta_over_limit_140 = format!(
+        r#"{{"type":"response.output_text.delta","nested":{}{}}}"#,
+        "[".repeat(140),
+        "]".repeat(140)
+    );
+    let deep_type_field_over_limit =
+        format!(r#"{{"type":{}{}}}"#, "[".repeat(127), "]".repeat(127));
+    let string_brackets_ok = format!(
+        r#"{{"type":"response.output_text.delta","delta":"PRIVATE_\\\"{}"}}"#,
+        "[".repeat(200)
     );
     let cases: &[(&[u8], Option<&str>)] = &[
         (
@@ -519,7 +545,19 @@ fn coalesced_known_deltas_do_not_allocate_and_probe_matches_full_value_parsing()
             br#"{"type":"response.output_text.delta","broken":}"#,
             Some("response.output_text.delta"),
         ),
-        (deep_invalid.as_bytes(), None),
+        (deep_array_invalid.as_bytes(), None),
+        (deep_delta_at_limit_ok.as_bytes(), None),
+        (deep_delta_over_limit_128.as_bytes(), None),
+        (deep_delta_over_limit_140.as_bytes(), None),
+        (
+            deep_delta_over_limit_140.as_bytes(),
+            Some("response.output_text.delta"),
+        ),
+        (
+            deep_type_field_over_limit.as_bytes(),
+            Some("response.output_text.delta"),
+        ),
+        (string_brackets_ok.as_bytes(), None),
     ];
 
     for &(raw, sse_name) in cases {
@@ -549,6 +587,15 @@ fn coalesced_known_deltas_do_not_allocate_and_probe_matches_full_value_parsing()
 
     let probed_trace = TraceContext::new("req_probe_parity");
     let baseline_trace = TraceContext::new("req_value_parity");
+    probed_trace.capture(
+        "upstream.event",
+        br#"{"type":"response.output_text.delta","delta":"seed"}"#,
+    );
+    baseline_trace.capture_parsed(
+        "upstream.event",
+        br#"{"type":"response.output_text.delta","delta":"seed"}"#,
+        Some(&json!({"type":"response.output_text.delta","delta":"seed"})),
+    );
     for &(raw, _) in cases.iter().filter(|(_, name)| name.is_none()) {
         probed_trace.capture("upstream.event", raw);
         let parsed = serde_json::from_slice::<serde_json::Value>(raw).ok();

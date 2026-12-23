@@ -819,5 +819,46 @@ fn probe_json_event_type(bytes: &[u8]) -> Result<Option<Cow<'_, str>>, serde_jso
         }
     }
 
-    serde_json::from_slice::<EventProbe<'_>>(bytes).map(|probe| probe.0)
+    let probed = serde_json::from_slice::<EventProbe<'_>>(bytes).map(|probe| probe.0)?;
+    if exceeds_json_recursion_limit(bytes) {
+        return Err(serde::de::Error::custom("recursion limit exceeded"));
+    }
+    Ok(probed)
+}
+
+// IgnoredAny 走迭代跳过路径不计递归深度，补齐与 serde_json::Value 一致的 128 层上限且保持数字字段零分配
+fn exceeds_json_recursion_limit(mut bytes: &[u8]) -> bool {
+    const JSON_RECURSION_LIMIT: usize = 128;
+    if bytes.len() < JSON_RECURSION_LIMIT * 2 {
+        return false;
+    }
+    let mut depth = 0_usize;
+    while let Some((&byte, rest)) = bytes.split_first() {
+        bytes = rest;
+        match byte {
+            b'"' => loop {
+                let Some(pos) = bytes.iter().position(|b| matches!(*b, b'"' | b'\\')) else {
+                    return false;
+                };
+                let marker = bytes[pos];
+                bytes = &bytes[pos + 1..];
+                if marker == b'"' {
+                    break;
+                }
+                let Some((_, after_escape)) = bytes.split_first() else {
+                    return false;
+                };
+                bytes = after_escape;
+            },
+            b'[' | b'{' => {
+                depth += 1;
+                if depth >= JSON_RECURSION_LIMIT {
+                    return true;
+                }
+            }
+            b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    false
 }
