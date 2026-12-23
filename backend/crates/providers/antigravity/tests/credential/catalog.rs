@@ -1,4 +1,4 @@
-//! 首次目录查询失败后的周期恢复与能力发布
+//! 目录查询恢复、缓存更新、分组与能力发布
 
 use crate::support::Fixture;
 use gateway_core::{engine::provider::Provider, lifecycle::CancellationToken};
@@ -8,6 +8,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 #[tokio::test]
 async fn missing_catalog_is_retried_and_published_after_transient_failure() {
     let upstream = MockServer::start().await;
+    crate::support::projectless(&upstream).await;
     let fixture = Fixture::new(&upstream.uri());
     *fixture.store.primary().catalog.lock().unwrap() = None;
     let failed = Mock::given(path("/v1alpha:fetchConfig"))
@@ -128,6 +129,7 @@ async fn parsed_catalog_follows_body_changes_and_live_account_eligibility() {
 #[tokio::test]
 async fn simultaneous_catalog_queries_share_one_upstream_request() {
     let server = MockServer::start().await;
+    crate::support::projectless(&server).await;
     Mock::given(path("/v1alpha:fetchConfig"))
         .respond_with(
             ResponseTemplate::new(200)
@@ -164,6 +166,7 @@ async fn simultaneous_catalog_queries_share_one_upstream_request() {
 async fn credential_revision_change_replaces_the_cached_catalog() {
     use gateway_core::account::{CredentialRevision, CredentialState, ProviderAccount, QuotaState};
     let upstream = MockServer::start().await;
+    crate::support::projectless(&upstream).await;
     let fixture = Fixture::new(&upstream.uri());
     fixture
         .catalog
@@ -228,6 +231,7 @@ async fn credential_revision_change_replaces_the_cached_catalog() {
 async fn native_catalog_preserves_upstream_objects_without_chat_menu_filtering() {
     use gateway_core::routing::ProviderModelContent;
     let upstream = MockServer::start().await;
+    crate::support::projectless(&upstream).await;
     let fixture = Fixture::new(&upstream.uri());
     *fixture.store.primary().catalog.lock().unwrap() = None;
     let document = json!({
@@ -283,6 +287,74 @@ async fn native_catalog_preserves_upstream_objects_without_chat_menu_filtering()
         let actual: serde_json::Value = serde_json::from_slice(payload.body()).unwrap();
         assert_eq!(actual, expected["models"][entry.model.as_str()]);
     }
+}
+
+#[tokio::test]
+async fn reasoning_groups_bind_each_level_to_accounts_declaring_the_same_target() {
+    use gateway_core::account::ProviderAccountStore;
+
+    let fixture = Fixture::with_two_accounts("http://127.0.0.1:1");
+    let aicode = json!({
+        "agySurfaceConfig": {},
+        "models": {
+            "family-reasoned": {"modelId":"family","generationConfig":{"thinkingConfig":{"thinkingLevel":"MEDIUM"}}},
+            "family-high": {"modelId":"family","generationConfig":{"thinkingConfig":{"thinkingLevel":"HIGH"}}},
+            "family-minimal": {"modelId":"family","generationConfig":{"thinkingConfig":{"thinkingLevel":"MINIMAL"}}}
+        }
+    });
+    let cloud_code = json!({
+        "groupedModels": {
+            "family": {"supportedThinkingLevels": [
+                {"thinkingSuffix":"LOW"}, {"thinkingSuffix":"medium"}, {"thinkingSuffix":"high"},
+                {"thinkingSuffix":"minimal"}, {"thinkingSuffix":"bad--level"}
+            ]}
+        },
+        "models": {
+            "family-low": {}, "family-medium": {}, "family-high": {},
+            "family-bad--level": {}, "family-undeclared": {}
+        }
+    });
+    for (accounts, _) in fixture.catalog.catalogs().await.unwrap() {
+        let account = &accounts[0];
+        let document = if account.account_id.as_str() == "acct_fixture" {
+            &aicode
+        } else {
+            &cloud_code
+        };
+        assert!(
+            fixture
+                .store
+                .save_account_catalog(account, &serde_json::to_vec(document).unwrap())
+                .await
+                .unwrap()
+        );
+    }
+    let models = fixture.provider.query_model_capabilities().await.unwrap();
+    let family = models
+        .iter()
+        .find(|m| m.upstream_model().as_str() == "family")
+        .unwrap();
+    let variants = family.capabilities().reasoning_variants();
+    assert_eq!(
+        variants
+            .iter()
+            .map(|(level, variant)| (
+                level.as_str(),
+                variant.model.as_str(),
+                variant
+                    .accounts
+                    .iter()
+                    .map(|id| id.as_str())
+                    .collect::<Vec<_>>(),
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("high", "family-high", vec!["acct_fixture", "acct_standby"]),
+            ("low", "family-low", vec!["acct_standby"]),
+            ("medium", "family-reasoned", vec!["acct_fixture"]),
+            ("minimal", "family-minimal", vec!["acct_fixture"]),
+        ]
+    );
 }
 
 #[tokio::test]

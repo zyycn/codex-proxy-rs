@@ -114,6 +114,7 @@ async fn serve_connection(
             },
         });
         let body: &[u8] = match raw.lines().next().unwrap().split_whitespace().nth(1).unwrap() {
+            "/v1internal:loadCodeAssist" => br#"{"allowedTiers":[]}"#,
             "/v1alpha:fetchLicenses" => br#"{"licenses":[{"userTier":"fixture-tier","tierDisplayName":"Fixture"}]}"#,
             "/v1alpha:fetchConfig" => br#"{"availableExperiences":[{"name":"fixture-model","model":{"modelId":"fixture-model","displayName":"Fixture"}}]}"#,
             "/v1alpha:fetchQuotaStatus" => br#"{"quotaSummary":{"groups":[]}}"#,
@@ -153,7 +154,7 @@ async fn quota_and_catalog_services_reuse_account_connections() {
         .account_models(&id, crate::credential::catalog::CatalogQuery::Refresh)
         .await
         .unwrap();
-    assert_eq!(peer.requests.lock().unwrap().len(), 6);
+    assert_eq!(peer.requests.lock().unwrap().len(), 9);
     assert_eq!(peer.connection_count(), connections);
 }
 
@@ -177,7 +178,7 @@ async fn generate(
     project: &str,
     token: &str,
 ) {
-    let client = pool.client(origin, account, profile, &[]).unwrap();
+    let client = pool.client(origin, account, profile, &[]).unwrap().aicode;
     tokio::time::timeout(Duration::from_secs(3), async {
         client
             .generate(
@@ -325,7 +326,7 @@ async fn rejected_proxy_handshake_never_falls_back_to_the_origin() {
     let ((), result) = tokio::time::timeout(Duration::from_secs(3), async {
         tokio::join!(
             reject,
-            client.generate(
+            client.aicode.generate(
                 "fixture-tier",
                 "fixture-model",
                 "fixture-token",

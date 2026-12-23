@@ -5,6 +5,7 @@ mod client;
 mod count;
 mod pool;
 mod request;
+mod routing;
 mod signatures;
 mod tool_ids;
 
@@ -15,7 +16,9 @@ impl crate::transport::AiCodeClient {
         proxy: Option<&gateway_core::account::OutboundProxy>,
         profile: &crate::profile::ClientProfile,
     ) -> Result<Self, gateway_core::error::ProviderError> {
-        crate::transport::ClientPool::default().client(origin, &client_account(proxy), profile, &[])
+        crate::transport::ClientPool::default()
+            .client(origin, &client_account(proxy), profile, &[])
+            .map(|client| client.aicode)
     }
 }
 impl crate::transport::GenAiClient {

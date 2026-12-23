@@ -1,4 +1,4 @@
-//! AICode 原生 HTTP 请求与公共模型目录
+//! 共享 OAuth HTTP 传输、生成素材与模型能力读取
 
 use gateway_core::{
     account::OutboundProxy,
@@ -8,7 +8,6 @@ use reqwest::{Client, Response};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{json, value::RawValue};
 use std::{collections::BTreeMap, time::Duration};
-use url::Url;
 
 use super::failure::{network, sent, successful, unsent};
 use crate::profile::ClientProfile;
@@ -18,11 +17,17 @@ static SEARCH_INSTRUCTION: std::sync::LazyLock<&RawValue> = std::sync::LazyLock:
     serde_json::from_str(r#"{"parts":[{"text":"Search the web for the query and return a concise answer grounded in the sources."}]}"#).expect("valid static search instruction")
 });
 
-const GENERATION_TIMEOUT: Duration = Duration::from_secs(600);
+pub(super) const GENERATION_TIMEOUT: Duration = Duration::from_secs(600);
 const MAX_CONTROL_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Catalog {
+    #[serde(
+        default,
+        rename = "_cprRoute",
+        skip_serializing_if = "super::Route::is_projectless"
+    )]
+    pub(crate) route: super::Route,
     pub(crate) models: BTreeMap<String, Model>,
     #[serde(flatten)]
     pub(crate) metadata: serde_json::Map<String, serde_json::Value>,
@@ -30,6 +35,30 @@ pub(crate) struct Catalog {
 
 impl Catalog {
     pub(crate) fn discovery_order(&self) -> Option<BTreeMap<String, usize>> {
+        if self.metadata.contains_key("agentModelSorts") {
+            let sorts = self.metadata.get("agentModelSorts")?.as_array()?;
+            let mut order = BTreeMap::new();
+            for id in sorts
+                .iter()
+                .filter_map(|sort| sort.get("groups")?.as_array())
+                .flatten()
+                .filter_map(|group| group.get("modelIds")?.as_array())
+                .flatten()
+                .chain(
+                    self.metadata
+                        .get("imageGenerationModelIds")
+                        .and_then(serde_json::Value::as_array)
+                        .into_iter()
+                        .flatten(),
+                )
+                .filter_map(serde_json::Value::as_str)
+            {
+                // AGY 用同一次发现获取聊天和生图模型，不能把生图入口按聊天菜单隐藏
+                let index = order.len();
+                order.entry(id.to_owned()).or_insert(index);
+            }
+            return Some(order);
+        }
         let surface = self.metadata.get("agySurfaceConfig")?;
         let mut order = BTreeMap::new();
         for group in [
@@ -56,6 +85,13 @@ impl Catalog {
     }
 
     pub(crate) fn web_search_model(&self) -> Option<&str> {
+        if let Some(ids) = self.metadata.get("webSearchModelIds") {
+            return ids
+                .as_array()?
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .find(|id| self.models.contains_key(*id));
+        }
         self.metadata
             .get("agySurfaceConfig")?
             .get("webSearchExperiences")?
@@ -93,7 +129,8 @@ impl Model {
 
     pub(crate) fn max_output_tokens(&self) -> Option<u64> {
         self.0
-            .get("outputTokenLimit")
+            .get("maxOutputTokens")
+            .or_else(|| self.0.get("outputTokenLimit"))
             .and_then(serde_json::Value::as_u64)
             .filter(|n| *n > 0)
     }
@@ -123,47 +160,60 @@ impl From<bool> for GenerateMode {
     }
 }
 
-pub(crate) struct AiCodeClient {
-    pub(super) client: Client,
-    pub(super) origin: Url,
-    system_instruction: Box<RawValue>,
-    use_quota_credits: bool,
+pub(super) struct GenerationSettings {
+    pub(super) system_instruction: Box<RawValue>,
+    pub(super) use_quota_credits: bool,
 }
 
-impl AiCodeClient {
-    pub(super) fn build_client(
-        proxy: Option<&OutboundProxy>,
-        profile: &ClientProfile,
-    ) -> Result<Client, ProviderError> {
-        let builder = gateway_egress::http_client(proxy)
-            .map_err(|e| unsent(Kind::ProviderInfrastructureUnavailable).with_source(e))?
-            // 官方 AGY 使用 HTTP/1.1；显式选择 TLS 后端，避免工作区 feature 合并切到系统 TLS
-            .use_rustls_tls()
-            .http1_only()
-            .http1_title_case_headers()
-            .pool_max_idle_per_host(100)
-            .read_timeout(GENERATION_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never());
-        let builder = if profile.passthrough {
-            builder
-        } else {
-            builder.user_agent(profile.user_agent())
-        };
-        builder.build().map_err(|e| {
-            unsent(Kind::ProviderInfrastructureUnavailable).with_source(e.without_url())
-        })
-    }
+pub(super) fn build_client(
+    proxy: Option<&OutboundProxy>,
+    profile: &ClientProfile,
+) -> Result<Client, ProviderError> {
+    let builder = gateway_egress::http_client(proxy)
+        .map_err(|e| unsent(Kind::ProviderInfrastructureUnavailable).with_source(e))?
+        // 官方 AGY 使用 HTTP/1.1；显式选择 TLS 后端，避免工作区 feature 合并切到系统 TLS
+        .use_rustls_tls()
+        .http1_only()
+        .http1_title_case_headers()
+        .pool_max_idle_per_host(100)
+        .read_timeout(GENERATION_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never());
+    let builder = if profile.passthrough {
+        builder
+    } else {
+        builder.user_agent(profile.user_agent())
+    };
+    builder
+        .build()
+        .map_err(|e| unsent(Kind::ProviderInfrastructureUnavailable).with_source(e.without_url()))
+}
 
-    pub(super) fn with_client(
-        origin: &Url,
-        client: Client,
+impl GenerateMode {
+    pub(super) fn build(
+        self,
+        post: impl FnOnce(&str) -> reqwest::RequestBuilder,
+    ) -> (reqwest::RequestBuilder, &'static str) {
+        if matches!(self, Self::Stream | Self::Chat { stream: true }) {
+            (
+                post("streamGenerateContent").query(&[("alt", "sse")]),
+                "text/event-stream",
+            )
+        } else {
+            (
+                post("generateContent").timeout(GENERATION_TIMEOUT),
+                "application/json",
+            )
+        }
+    }
+}
+
+impl GenerationSettings {
+    pub(super) fn new(
         profile: &ClientProfile,
         use_quota_credits: bool,
     ) -> Result<Self, ProviderError> {
         Ok(Self {
-            client,
-            origin: origin.clone(),
             use_quota_credits,
             system_instruction: RawValue::from_string(
                 json!({"parts":[{"text":profile.system_prompt}]}).to_string(),
@@ -172,31 +222,18 @@ impl AiCodeClient {
         })
     }
 
-    pub(super) fn post(&self, action: &str, token: &str) -> reqwest::RequestBuilder {
-        let mut url = self.origin.clone();
-        url.set_path(&format!("/v1alpha:{action}"));
-        self.client
-            .post(url)
-            .bearer_auth(token)
-            .header(reqwest::header::ACCEPT_ENCODING, "gzip")
-            .header("x-aicode-account-track", "consumer")
-    }
-
-    pub(crate) async fn generate(
+    pub(super) fn prepare(
         &self,
-        user_tier: &str,
-        model: &str,
-        token: &str,
         body: &[u8],
         mode: GenerateMode,
-        headers: &[MiddlewareHeader],
-    ) -> Result<Response, ProviderError> {
+        model: &str,
+    ) -> Result<super::request::PreparedRequest, ProviderError> {
         let instruction = match mode {
             GenerateMode::WebSearch => Some(*SEARCH_INSTRUCTION),
             GenerateMode::Chat { .. } => None,
             GenerateMode::Json | GenerateMode::Stream => Some(self.system_instruction.as_ref()),
         };
-        let prepared = super::request::request_body(body, instruction, (mode, model))?;
+        let prepared = super::request::request_body(body, instruction, Some((mode, model)))?;
         let request = if matches!(mode, GenerateMode::Json | GenerateMode::Stream)
             && model.starts_with("claude-")
         {
@@ -205,48 +242,10 @@ impl AiCodeClient {
         } else {
             prepared.body
         };
-        let (request_builder, media) = if matches!(
-            mode,
-            GenerateMode::Stream | GenerateMode::Chat { stream: true }
-        ) {
-            (
-                self.post("streamGenerateContent", token)
-                    .query(&[("alt", "sse")]),
-                "text/event-stream",
-            )
-        } else {
-            (
-                self.post("generateContent", token)
-                    .timeout(GENERATION_TIMEOUT),
-                "application/json",
-            )
-        };
-        send(
-            request_builder
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(
-                    super::request::aicode_body(
-                        &request,
-                        model,
-                        user_tier,
-                        self.use_quota_credits,
-                    )?
-                    .get()
-                    .to_owned(),
-                ),
-            token,
-            headers,
-            media,
-        )
-        .await
-    }
-    pub(crate) async fn count_tokens(
-        &self,
-        _token: &str,
-        _body: &[u8],
-        _headers: &[MiddlewareHeader],
-    ) -> Result<Response, ProviderError> {
-        Err(unsent(Kind::Unsupported))
+        Ok(super::request::PreparedRequest {
+            body: request,
+            request_id: prepared.request_id,
+        })
     }
 }
 

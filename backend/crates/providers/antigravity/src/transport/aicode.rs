@@ -1,17 +1,26 @@
-//! AICode 管理接口；使用官方许可证和体验目录，不推断订阅等级
+//! AICode 个人许可证、体验目录、额度与原生生成
 
 use super::{
-    AiCodeClient, Catalog, Model,
+    Catalog, GenerateMode, Model,
     account::{License, QuotaStatus},
-    client::control,
-    sent,
+    client::{GenerationSettings, control, send},
+    sent, unsent,
 };
 use gateway_core::{
+    engine::middleware::MiddlewareHeader,
     error::{ProviderError, ProviderErrorKind},
     routing::UpstreamModelId,
 };
+use reqwest::{Client, Response};
 use serde::Deserialize;
 use std::{collections::BTreeMap, time::Duration};
+use url::Url;
+
+pub(crate) struct AiCodeClient {
+    pub(super) client: Client,
+    pub(super) origin: Url,
+    pub(super) settings: std::sync::Arc<GenerationSettings>,
+}
 
 #[derive(Deserialize)]
 struct Licenses {
@@ -110,6 +119,7 @@ impl AiCodeClient {
             }
         }
         Ok(Catalog {
+            route: Default::default(),
             models,
             metadata: serde_json::Map::from_iter([
                 ("agySurfaceConfig".into(), config.agy_surface_config.into()),
@@ -120,5 +130,73 @@ impl AiCodeClient {
                 ),
             ]),
         })
+    }
+
+    pub(super) async fn experiments(
+        &self,
+        token: &str,
+    ) -> Result<super::routing::Flags, ProviderError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Experiments {
+            experiment_config: super::routing::Flags,
+        }
+        let config: Experiments = control(
+            self.get("fetchConfig", token)
+                .timeout(Duration::from_secs(10)),
+            token,
+        )
+        .await?;
+        Ok(config.experiment_config)
+    }
+
+    fn post(&self, action: &str, token: &str) -> reqwest::RequestBuilder {
+        let mut url = self.origin.clone();
+        url.set_path(&format!("/v1alpha:{action}"));
+        self.client
+            .post(url)
+            .bearer_auth(token)
+            .header(reqwest::header::ACCEPT_ENCODING, "gzip")
+            .header("x-aicode-account-track", "consumer")
+    }
+
+    pub(crate) async fn generate(
+        &self,
+        user_tier: &str,
+        model: &str,
+        token: &str,
+        body: &[u8],
+        mode: GenerateMode,
+        headers: &[MiddlewareHeader],
+    ) -> Result<Response, ProviderError> {
+        let request = self.settings.prepare(body, mode, model)?.body;
+        let (request_builder, media) = mode.build(|action| self.post(action, token));
+        send(
+            request_builder
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(
+                    super::request::aicode_body(
+                        &request,
+                        model,
+                        user_tier,
+                        self.settings.use_quota_credits,
+                    )?
+                    .get()
+                    .to_owned(),
+                ),
+            token,
+            headers,
+            media,
+        )
+        .await
+    }
+
+    pub(crate) async fn count_tokens(
+        &self,
+        _token: &str,
+        _body: &[u8],
+        _headers: &[MiddlewareHeader],
+    ) -> Result<Response, ProviderError> {
+        Err(unsent(ProviderErrorKind::Unsupported))
     }
 }

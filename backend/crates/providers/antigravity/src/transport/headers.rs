@@ -60,7 +60,7 @@ pub(crate) fn request_headers(
     headers
 }
 
-// 反代鉴权、Google 账号选择和本地会话头只属于入站链路，不能随个人 OAuth 发往 AICode
+// 反代鉴权、Google 账号选择和本地会话头只属于入站链路，不能随个人 OAuth 发往上游
 fn oauth_private_header(name: &str) -> bool {
     is_downstream_environment_request_header(name)
         || name.starts_with("x-goog-authenticated-")

@@ -1,4 +1,4 @@
-//! AICode 与 GenAI 原生响应、候选完成与用量观测
+//! 按通道解开生成响应，共用候选完成与用量观测
 
 use crate::transport::sent;
 use bytes::Bytes;
@@ -21,7 +21,8 @@ use gateway_protocol::{
     },
 };
 use reqwest::Response;
-use serde_json::Value;
+use serde::Deserialize;
+use serde_json::{Value, value::RawValue};
 use std::time::Instant;
 
 /// 仅 AGY 声明 gzip，解压后的字节继续受各消费方的大小限制和取消约束
@@ -55,6 +56,25 @@ pub(crate) struct ResponseContext {
     pub(crate) token: String,
     pub(crate) pricing: Option<ModelPriceOverride>,
     pub(crate) started_at: Instant,
+}
+
+pub(crate) enum UpstreamResponse {
+    Native(Response),
+    Cloud(Response),
+    Count(Response),
+}
+
+impl UpstreamResponse {
+    pub(crate) fn events(
+        self,
+        context: ResponseContext,
+    ) -> gateway_core::engine::provider::EventStream {
+        match self {
+            Self::Native(response) => Box::pin(super::genai_events(response, context)),
+            Self::Cloud(response) => Box::pin(response_events(response, context, unwrap_frame)),
+            Self::Count(response) => Box::pin(super::count::count_events(response, context)),
+        }
+    }
 }
 
 pub(crate) fn genai_events(
@@ -261,5 +281,27 @@ fn finish_reason(ending: GenerationFinish<'_>) -> FinishReason {
             ..
         } => FinishReason::ContentFilter,
         _ => FinishReason::Other,
+    }
+}
+
+#[derive(Deserialize)]
+struct Reply<'a> {
+    #[serde(borrow)]
+    response: Option<&'a RawValue>,
+    #[serde(borrow)]
+    error: Option<&'a RawValue>,
+}
+
+fn unwrap_frame(data: &str) -> Result<Bytes, ProviderError> {
+    let envelope: Reply =
+        serde_json::from_str(data).map_err(|e| sent(Kind::Protocol).with_source(e))?;
+    match (envelope.response, envelope.error) {
+        (None, Some(err)) if err.get().starts_with('{') => {
+            Ok(Bytes::copy_from_slice(data.as_bytes()))
+        }
+        (Some(body), None) if body.get().starts_with('{') => {
+            Ok(Bytes::copy_from_slice(body.get().as_bytes()))
+        }
+        _ => Err(sent(Kind::Protocol)),
     }
 }

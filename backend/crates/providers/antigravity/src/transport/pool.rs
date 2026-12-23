@@ -10,7 +10,7 @@ use gateway_core::{
 use reqwest::Client;
 use url::Url;
 
-use super::{AiCodeClient, GenAiClient, unsent};
+use super::{GenAiClient, OAuthClient, routing::ScopeCooldown, unsent};
 use crate::profile::ClientProfile;
 
 const MAX_CACHED_CLIENTS: usize = 64;
@@ -30,9 +30,15 @@ enum ClientIdentity {
     Passthrough(Vec<bytes::Bytes>),
 }
 
+#[derive(Clone)]
+struct PooledClient {
+    http: Client,
+    cooldown: ScopeCooldown,
+}
+
 #[derive(Default)]
 pub(crate) struct ClientPool {
-    clients: Mutex<VecDeque<(Identity, Client)>>,
+    clients: Mutex<VecDeque<(Identity, PooledClient)>>,
 }
 
 impl ClientPool {
@@ -42,10 +48,16 @@ impl ClientPool {
         account: &ProviderAccount,
         profile: &ClientProfile,
         headers: &[MiddlewareHeader],
-    ) -> Result<AiCodeClient, ProviderError> {
+    ) -> Result<OAuthClient, ProviderError> {
         let client = self.http_client(account, Some(profile), headers)?;
         // 系统提示不缓存，画像只修改提示词时也立即使用本次冻结值
-        AiCodeClient::with_client(origin, client, profile, account.auto_use_quota_credits())
+        OAuthClient::new(
+            origin,
+            client.http,
+            profile,
+            account.auto_use_quota_credits(),
+            client.cooldown,
+        )
     }
 
     pub(crate) fn genai(
@@ -56,7 +68,7 @@ impl ClientPool {
     ) -> Result<GenAiClient, ProviderError> {
         Ok(GenAiClient::with_client(
             base_url,
-            self.http_client(account, None, headers)?,
+            self.http_client(account, None, headers)?.http,
         ))
     }
 
@@ -65,7 +77,7 @@ impl ClientPool {
         account: &ProviderAccount,
         profile: Option<&ClientProfile>,
         headers: &[MiddlewareHeader],
-    ) -> Result<Client, ProviderError> {
+    ) -> Result<PooledClient, ProviderError> {
         let incoming_user_agent = || {
             headers
                 .iter()
@@ -96,9 +108,13 @@ impl ClientPool {
         let client = if let Some((_, client)) = existing {
             client
         } else {
-            match profile {
-                Some(profile) => AiCodeClient::build_client(account.outbound_proxy(), profile)?,
+            let http = match profile {
+                Some(profile) => super::client::build_client(account.outbound_proxy(), profile)?,
                 None => GenAiClient::build_client(account.outbound_proxy())?,
+            };
+            PooledClient {
+                http,
+                cooldown: ScopeCooldown::default(),
             }
         };
         clients.push_back((identity, client.clone()));

@@ -354,7 +354,7 @@ impl CatalogService {
         .await
     }
 
-    pub(super) async fn fetch(
+    async fn fetch(
         &self,
         current: &gateway_core::account::LoadedCredential,
         profile: &crate::profile::ClientProfile,
@@ -373,7 +373,13 @@ impl CatalogService {
                         .client(&self.origin, &current.account, profile, &[])
                         .map_err(|e| error(AdminKind::Unavailable).with_source(e))?;
                     let observed_at = SystemTime::now();
-                    let result = client.catalog(&material.access_token).await;
+                    let result = async {
+                        let discovery = client.discover(&material.access_token, false).await?;
+                        client
+                            .catalog(&material.access_token, &discovery.route)
+                            .await
+                    }
+                    .await;
                     if let Err(failure) = &result {
                         super::record_account_failure(
                             self.accounts.as_ref(),
@@ -417,6 +423,7 @@ impl CatalogService {
                             && owner.observed_at.elapsed().unwrap_or_default() < REFRESH_INTERVAL
                     })
                     .then_some(catalog)
+                    .filter(|catalog| catalog.route.is_projectless())
             }))
     }
 

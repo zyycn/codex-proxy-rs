@@ -24,6 +24,7 @@ use gateway_core::{
 use std::time::Duration;
 
 pub(super) struct SelectedAccount {
+    pub(super) route: Option<crate::transport::Route>,
     pub(super) reasoning_effort: Option<String>,
     pub(super) account: ProviderAccount,
     pub(super) capacity: Option<AccountCapacitySnapshot>,
@@ -287,10 +288,12 @@ impl AntigravityProvider {
                             tokio::task::yield_now().await;
                             continue 'refresh;
                         }
+                        let model = models
+                            .remove(account.id())
+                            .ok_or_else(|| unsent(Kind::NoEligibleAccount))?;
                         return Ok(SelectedAccount {
-                            reasoning_effort: models
-                                .remove(account.id())
-                                .and_then(|model| model.reasoning_effort),
+                            reasoning_effort: model.reasoning_effort,
+                            route: model.route,
                             account: current,
                             snapshot,
                             capacity,

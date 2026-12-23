@@ -143,6 +143,7 @@ async fn missing_catalog_after_token_renewal_is_repaired_only_by_the_scheduled_c
     catalog.reconcile(&cancellation).await.unwrap();
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
     store.background_refresh.store(true, Ordering::SeqCst);
+    crate::support::projectless(&server).await;
     Mock::given(path("/v1alpha:fetchConfig"))
         .respond_with(
             ResponseTemplate::new(200).set_body_json(crate::support::aicode_config(

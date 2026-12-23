@@ -19,11 +19,12 @@ pub(crate) fn upstream_session_id(session: &str) -> String {
 }
 
 pub(super) struct PreparedRequest {
+    pub(super) request_id: Option<String>,
     pub(super) body: Box<RawValue>,
 }
 
 // agy 1.6.1 Gateway 保留了轨迹标签，个人 OAuth 还用它们关联同一轮的请求和会话
-fn cli_session_id(fields: &Fields<'_>) -> Option<String> {
+fn cli_agent_ids(fields: &Fields<'_>) -> Option<(String, String)> {
     #[derive(Deserialize)]
     struct Labels<'a> {
         trajectory_source: &'a str,
@@ -46,23 +47,28 @@ fn cli_session_id(fields: &Fields<'_>) -> Option<String> {
     {
         return None;
     }
-    labels.last_step_index.parse::<u32>().ok()?;
-    Some(upstream_session_id(cascade))
+    let step = labels.last_step_index.parse::<u32>().ok()?.checked_add(1)?;
+    let timestamp = chrono::Utc::now().timestamp_millis();
+    Some((
+        format!("agent/{cascade}/{timestamp}/{trajectory}/{step}"),
+        upstream_session_id(cascade),
+    ))
 }
 
 pub(super) fn request_body(
     body: &[u8],
     instruction: Option<&RawValue>,
-    generation: (GenerateMode, &str),
+    generation: Option<(GenerateMode, &str)>,
 ) -> Result<PreparedRequest, ProviderError> {
     let rewrite = || -> Result<_, serde_json::Error> {
         let raw: &RawValue = serde_json::from_slice(body)?;
         let fields: Fields<'_> = serde_json::from_str(raw.get())?;
-        let session = match generation {
-            (GenerateMode::Json | GenerateMode::Stream, _) => cli_session_id(&fields),
-            _ => None,
+        let (request_id, session) = match generation {
+            Some((GenerateMode::Json | GenerateMode::Stream, _)) => cli_agent_ids(&fields).unzip(),
+            _ => (None, None),
         };
-        let model = Some(generation.1);
+        let count = generation.is_none();
+        let model = generation.map(|(_, model)| model);
         let session = session
             .filter(|_| {
                 !fields
@@ -87,8 +93,20 @@ pub(super) fn request_body(
                 if name == "contents" {
                     return super::signatures::prepare_contents(value, model);
                 }
-                if instruction.is_some()
-                    && matches!(name, "systemInstruction" | "system_instruction")
+                if (instruction.is_some()
+                    && matches!(name, "systemInstruction" | "system_instruction"))
+                    || (count
+                        && matches!(
+                            name,
+                            "model"
+                                | "safetySettings"
+                                | "safety_settings"
+                                | "toolConfig"
+                                | "tool_config"
+                                | "labels"
+                                | "sessionId"
+                                | "session_id"
+                        ))
                 {
                     return Ok(Edit::Remove);
                 }
@@ -125,7 +143,7 @@ pub(super) fn request_body(
                 .into_iter()
                 .chain(session.as_deref().map(|value| ("sessionId", value))),
         )?;
-        Ok(PreparedRequest { body })
+        Ok(PreparedRequest { request_id, body })
     };
     rewrite().map_err(|error| unsent(ProviderErrorKind::InvalidRequest).with_source(error))
 }
@@ -168,7 +186,7 @@ fn prepend_system_prompt(
     )
 }
 
-/// AICode 将业务请求直接作为正文，体验与额度开关由当前选型和账号设置决定。
+/// AICode 将业务请求直接作为正文，体验与额度开关由当前选型和账号设置决定
 pub(super) fn aicode_body(
     body: &RawValue,
     experience: &str,

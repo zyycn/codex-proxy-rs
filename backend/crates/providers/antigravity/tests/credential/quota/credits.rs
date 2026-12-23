@@ -30,6 +30,7 @@ async fn stream_delivers_credit_frames_before_one_terminal_balance_write() {
     use futures::StreamExt;
     use std::sync::atomic::Ordering;
     let server = MockServer::start().await;
+    crate::support::projectless(&server).await;
     upstream(&server).await;
     let f = Fixture::new(&server.uri());
     let id = f
@@ -94,6 +95,7 @@ async fn stream_delivers_credit_frames_before_one_terminal_balance_write() {
 async fn json_and_trailing_sse_credit_balances_persist_without_refreshing_quota_windows() {
     for stream in [false, true] {
         let server = MockServer::start().await;
+        crate::support::projectless(&server).await;
         upstream(&server).await;
         let f = Fixture::new(&server.uri());
         let account = f.store.primary().loaded.lock().unwrap().account.clone();
@@ -186,6 +188,7 @@ async fn json_and_trailing_sse_credit_balances_persist_without_refreshing_quota_
 #[tokio::test]
 async fn credit_feedback_cannot_postpone_window_refresh_or_replace_newer_credits() {
     let server = MockServer::start().await;
+    crate::support::projectless(&server).await;
     upstream(&server).await;
     let f = Fixture::new(&server.uri());
     let primary = f.store.primary();
@@ -259,6 +262,7 @@ async fn credit_feedback_cannot_postpone_window_refresh_or_replace_newer_credits
 #[tokio::test]
 async fn in_flight_full_refresh_keeps_later_credit_observation() {
     let server = MockServer::start().await;
+    crate::support::projectless(&server).await;
     upstream(&server).await;
     let f = Fixture::new(&server.uri());
     let account = f.store.primary().loaded.lock().unwrap().account.clone();

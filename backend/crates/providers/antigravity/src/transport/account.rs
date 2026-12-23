@@ -1,4 +1,4 @@
-//! AICode 账号套餐与额度的原生合同
+//! Antigravity 账号套餐与额度的原生合同
 
 use serde::{Deserialize, Serialize};
 
@@ -56,7 +56,7 @@ pub(crate) struct Credit {
     credit_type: serde_json::Value,
     #[serde(default = "zero_credit_amount")]
     credit_amount: serde_json::Value,
-    #[serde(default)]
+    #[serde(default, alias = "minimumCreditAmountForUsage")]
     minimum_usable_credit_amount: serde_json::Value,
 }
 
@@ -130,6 +130,8 @@ pub(crate) struct QuotaSummary {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct QuotaGroup {
+    #[serde(skip_serializing)]
+    pub(crate) description: Option<String>,
     pub(crate) display_name: String,
     // Workspace 的说明性分组可以没有额度桶
     #[serde(default)]
@@ -141,7 +143,7 @@ pub(crate) struct QuotaGroup {
 pub(crate) struct QuotaBucket {
     pub(crate) bucket_id: String,
     pub(crate) display_name: String,
-    #[serde(rename = "refreshWindowLabel")]
+    #[serde(rename = "refreshWindowLabel", alias = "window")]
     pub(crate) window: String,
     #[serde(default)]
     pub(crate) disabled: bool,

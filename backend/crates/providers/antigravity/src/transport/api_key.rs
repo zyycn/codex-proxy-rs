@@ -108,6 +108,7 @@ impl GenAiClient {
             next = page.next_page_token.filter(|token| !token.is_empty());
             let Some(token) = &next else {
                 return Ok(Catalog {
+                    route: Default::default(),
                     models,
                     metadata: Default::default(),
                 });

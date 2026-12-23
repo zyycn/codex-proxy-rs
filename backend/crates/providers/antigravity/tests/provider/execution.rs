@@ -276,6 +276,7 @@ async fn catalog_metadata_and_groups_preserve_declared_members_for_generation() 
         settings::SettingsValues,
     };
     let upstream = MockServer::start().await;
+    crate::support::projectless(&upstream).await;
     let fixture = Fixture::new(&upstream.uri());
     *fixture.store.primary().catalog.lock().unwrap() = None;
     Mock::given(path("/v1alpha:fetchConfig"))
@@ -463,6 +464,7 @@ async fn catalog_metadata_and_groups_preserve_declared_members_for_generation() 
 #[tokio::test]
 async fn disabled_account_probe_uses_its_own_license_on_first_poll() {
     let upstream = MockServer::start().await;
+    crate::support::projectless(&upstream).await;
     mock_license(&upstream).await;
     Mock::given(path("/v1alpha:generateContent"))
         .and(header("authorization", "Bearer fixture-access"))
@@ -550,6 +552,7 @@ async fn connection_probe_reports_google_rejection_without_verification_links() 
         ),
     ] {
         let upstream = MockServer::start().await;
+        crate::support::projectless(&upstream).await;
         Mock::given(path("/v1alpha:fetchLicenses"))
             .respond_with(ResponseTemplate::new(status).set_body_json(body))
             .expect(1)
@@ -602,6 +605,7 @@ async fn recovery_probe_does_not_mutate_credentials_cooldowns_or_scheduling_feed
         (429, ProviderErrorKind::RateLimited),
     ] {
         let upstream = MockServer::start().await;
+        crate::support::projectless(&upstream).await;
         mock_license(&upstream).await;
         Mock::given(path("/v1alpha:generateContent"))
             .and(body_partial_json(json!({"entitlement":{"userTier":"fixture-tier"}})))

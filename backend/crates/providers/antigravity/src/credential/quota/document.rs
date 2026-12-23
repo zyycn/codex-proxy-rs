@@ -57,10 +57,52 @@ impl QuotaFamily {
     }
 }
 
+// 只剥离与模型 ID 一致的推理档位，Orchestrator (Carbon) 等名称中的括号属于成员名
+fn model_member_name<'a>(id: &str, name: &'a str) -> &'a str {
+    if let Some((member, level)) = name
+        .strip_suffix(')')
+        .and_then(|name| name.rsplit_once(" ("))
+        && matches!(level, "Low" | "Medium" | "High" | "XHigh")
+        && id
+            .rsplit_once('-')
+            .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case(level))
+    {
+        return member;
+    }
+    name
+}
+
 impl QuotaGroup {
+    // 上游在描述里逐项列出额度成员，名单不完整时无法给出可信的本地总量
+    fn listed_models(&self, catalog: &Catalog) -> Option<BTreeSet<String>> {
+        let members = self
+            .description
+            .as_deref()?
+            .strip_prefix("Models within this group: ")?;
+        let mut ids = BTreeSet::new();
+        for member in members.split(',').map(str::trim) {
+            if member.is_empty() {
+                return None;
+            }
+            let mut matches = catalog
+                .models
+                .iter()
+                .filter(|(id, model)| {
+                    model.name() == member || model_member_name(id, model.name()) == member
+                })
+                .peekable();
+            matches.peek()?;
+            ids.extend(matches.map(|(id, _)| id.clone()));
+        }
+        Some(ids)
+    }
+
     // AICode 分组文案是模型家族说明，不是 experience 成员清单。
     // 用已确认的桶标识和原生 provider 枚举归属，未知或混合分组不推断。
     fn usage_models(&self, catalog: &Catalog) -> Option<BTreeSet<String>> {
+        if !catalog.route.is_projectless() {
+            return self.listed_models(catalog);
+        }
         let family = QuotaFamily::bucket(&self.buckets.first()?.bucket_id)?;
         if self
             .buckets
@@ -139,6 +181,44 @@ impl Document {
             })
             .filter(|due| *due > sampled)
             .min()
+    }
+
+    pub(super) fn from_cloud(
+        (tier, plan_description): (Option<Tier>, Option<String>),
+        catalog: &Catalog,
+        mut summary: QuotaSummary,
+    ) -> Result<Self, serde_json::Error> {
+        for group in &mut summary.groups {
+            group.buckets.retain(|bucket| !bucket.disabled);
+        }
+        let models = catalog
+            .models
+            .iter()
+            .map(|(id, model)| {
+                let quota = model
+                    .0
+                    .get("quotaInfo")
+                    .filter(|v| !v.is_null())
+                    .cloned()
+                    .map(serde_json::from_value)
+                    .transpose()?
+                    .unwrap_or(ModelQuota {
+                        remaining_fraction: None,
+                        reset_time: None,
+                    });
+                Ok((id.clone(), quota))
+            })
+            .collect::<Result<_, serde_json::Error>>()?;
+        Ok(Self {
+            sampled_at: None,
+            credits_sampled_at: None,
+            group_denials: BTreeMap::new(),
+            tier,
+            plan_description,
+            bucket_models: bucket_models(&summary, catalog),
+            summary,
+            models,
+        })
     }
 
     pub(super) fn from_upstream(license: License, catalog: &Catalog, quota: QuotaStatus) -> Self {

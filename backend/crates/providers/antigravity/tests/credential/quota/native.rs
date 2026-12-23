@@ -7,6 +7,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 #[tokio::test]
 async fn omitted_fractions_exhaust_returned_buckets_without_exhausting_missing_models() {
     let server = MockServer::start().await;
+    crate::support::projectless(&server).await;
     for (action, body) in [
         (
             "fetchLicenses",

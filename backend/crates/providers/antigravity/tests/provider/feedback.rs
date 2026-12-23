@@ -365,6 +365,7 @@ async fn untyped_and_sensitive_denials_cannot_change_account_state_or_escape_dia
 async fn resource_queries_share_denial_state_and_background_queries_stop() {
     for (quota, api_key) in [(false, false), (true, false), (false, true)] {
         let server = MockServer::start().await;
+        crate::support::projectless(&server).await;
         Mock::given(path(if api_key {"/v1beta/models"} else if quota {"/v1alpha:fetchLicenses"} else {"/v1alpha:fetchConfig"}))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"error":{"code":7,"status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"VALIDATION_REQUIRED"}]}})))
             .expect(1).mount(&server).await;
@@ -422,7 +423,10 @@ async fn resource_queries_share_denial_state_and_background_queries_stop() {
             .account_models(account.id(), CatalogQuery::Read)
             .await
             .unwrap();
-        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            if api_key { 1 } else { 2 }
+        );
     }
 }
 

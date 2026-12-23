@@ -243,67 +243,109 @@ impl QuotaService {
             .clients
             .client(&self.origin, &current.account, profile, &[])
             .map_err(upstream)?;
-        // 许可证每次核验套餐，目录只在缺失、过期或套餐变化后重查
         let observed_at = SystemTime::now();
-        let info = self
+        let token = &material.access_token;
+        let discovery = self
             .upstream_result(
                 &current.account,
                 observed_at,
-                client.license(&material.access_token).await,
+                client.discover(token, true).await,
             )
             .await?;
-        let previous = self
-            .accounts
-            .get_quotas(std::slice::from_ref(current.account.id()))
-            .await
-            .map_err(unavailable)?;
-        let confirmed = previous.iter().any(|quota| {
-            quota.expected_revision == current.account.revision()
-                && quota.plan_type.as_deref() == Some(info.user_tier.as_str())
-        });
-        let cached = if confirmed {
-            self.catalog
-                .fresh(&current.account, &info.user_tier)
-                .await?
+        let route = discovery.route;
+        let (doc, fetched) = if let Some(project) = route.project() {
+            // Cloud Code 的逐模型额度随目录返回，持久目录已剥离这些短期值
+            let (fetched, summary) = tokio::join!(
+                client.catalog(token, &route),
+                client.cloud.quota_summary(token, project)
+            );
+            // 项目目录也属于额度查询，限流或解析失败须遵守同一账号的退避
+            let catalog = self
+                .upstream_result(&current.account, observed_at, fetched)
+                .await?;
+            let result = summary.and_then(|summary| {
+                Document::from_cloud(discovery.plan, &catalog, summary).map_err(|e| {
+                    crate::transport::sent(gateway_core::error::ProviderErrorKind::Protocol)
+                        .with_source(e)
+                })
+            });
+            let doc = self
+                .upstream_result(&current.account, observed_at, result)
+                .await;
+            (doc, Some(catalog))
         } else {
-            None
-        };
-        let (fetched, summary) = tokio::join!(
-            async {
-                if cached.is_none() {
-                    Some(self.catalog.fetch(current, profile).await)
-                } else {
+            // AICode 提供独立额度桶，目录只在缺失、过期或套餐变化后重查
+            let info = self
+                .upstream_result(
+                    &current.account,
+                    observed_at,
+                    client.aicode.license(token).await,
+                )
+                .await?;
+            let previous = self
+                .accounts
+                .get_quotas(std::slice::from_ref(current.account.id()))
+                .await
+                .map_err(unavailable)?;
+            let confirmed = previous.iter().any(|quota| {
+                quota.expected_revision == current.account.revision()
+                    && quota.plan_type.as_deref() == Some(info.user_tier.as_str())
+            });
+            let cached = if confirmed {
+                self.catalog
+                    .fresh(&current.account, &info.user_tier)
+                    .await?
+            } else {
+                None
+            };
+            let (fetched, summary) = tokio::join!(
+                async {
+                    if cached.is_none() {
+                        Some(client.catalog(token, &route).await)
+                    } else {
+                        None
+                    }
+                },
+                client.aicode.quota(token)
+            );
+            let summary = self
+                .upstream_result(&current.account, observed_at, summary)
+                .await;
+            let fetched = match fetched {
+                Some(Ok(catalog)) => Some(catalog),
+                Some(Err(failure)) => {
+                    // 体验目录失败仍可使用独立的额度桶，目录由后台任务恢复
+                    super::super::record_account_failure(
+                        self.accounts.as_ref(),
+                        &current.account,
+                        &failure,
+                    )
+                    .await;
+                    tracing::warn!(account_id = %current.account.id(), error_kind = ?failure.kind(), "Antigravity 模型目录刷新失败");
                     None
                 }
-            },
-            client.quota(&material.access_token)
-        );
-        let summary = self
-            .upstream_result(&current.account, observed_at, summary)
-            .await;
-        let empty = crate::transport::Catalog {
-            models: Default::default(),
-            metadata: Default::default(),
+                None => None,
+            };
+            let empty = crate::transport::Catalog {
+                route: Default::default(),
+                models: Default::default(),
+                metadata: Default::default(),
+            };
+            let catalog = cached.as_deref().or(fetched.as_ref()).unwrap_or(&empty);
+            let doc = summary.map(|summary| Document::from_upstream(info, catalog, summary));
+            (doc, fetched)
         };
-        let catalog = cached
-            .as_deref()
-            .or_else(|| {
-                fetched
-                    .as_ref()
-                    .and_then(|value| value.as_ref().ok().map(|(catalog, _)| catalog.as_ref()))
-            })
-            .unwrap_or(&empty);
-        let doc = match summary {
-            Ok(summary) => Document::from_upstream(info, catalog, summary),
+        let doc = match doc {
+            Ok(doc) => doc,
             Err(failure) => {
-                if let Some(Ok((catalog, at))) = fetched {
+                if let Some(catalog) = fetched {
                     let _ = self
                         .catalog
                         .publish(
                             &current.account,
                             current.account.plan_type().map(str::to_owned),
-                            (*catalog).clone(),
-                            at,
+                            catalog,
+                            observed_at,
                         )
                         .await;
                 }
@@ -326,17 +368,10 @@ impl QuotaService {
                 retries.remove(current.account.id());
             }
         }
-        match fetched {
-            Some(Ok((catalog, at))) => {
-                self.catalog
-                    .publish(&current.account, plan, (*catalog).clone(), at)
-                    .await?;
-            }
-            Some(Err(failure)) => {
-                // 配置失败不丢弃已确认的套餐和额度，目录由独立刷新任务恢复
-                tracing::warn!(account_id = %current.account.id(), error_kind = ?failure.kind(), "Antigravity 额度已更新，模型目录刷新失败");
-            }
-            None => {}
+        if let Some(catalog) = fetched {
+            self.catalog
+                .publish(&current.account, plan, catalog, observed_at)
+                .await?;
         }
         Ok(())
     }

@@ -301,7 +301,9 @@ impl Fixture {
     }
 }
 
-fn account_scope(accounts: impl IntoIterator<Item = ProviderAccountId>) -> Arc<FrozenAccountScope> {
+pub(crate) fn account_scope(
+    accounts: impl IntoIterator<Item = ProviderAccountId>,
+) -> Arc<FrozenAccountScope> {
     let kind = ProviderKind::new("antigravity").unwrap();
     Arc::new(FrozenAccountScope::new(
         Arc::new(RuntimeAccountDirectory::new(
@@ -487,4 +489,16 @@ pub(crate) fn aicode_config(catalog: impl serde::Serialize) -> serde_json::Value
         }
     }
     serde_json::json!({"availableExperiences":experiences, "agySurfaceConfig":surface})
+}
+
+/// 未分配 Cloud Code 项目的个人账号，沿用已授权的 AICode 服务
+pub(crate) async fn projectless(server: &wiremock::MockServer) {
+    wiremock::Mock::given(wiremock::matchers::path("/v1internal:loadCodeAssist"))
+        .and(wiremock::matchers::method("POST"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200)
+                .set_body_json(json!({"allowedTiers":[{"id":"standard-tier"}]})),
+        )
+        .mount(server)
+        .await;
 }

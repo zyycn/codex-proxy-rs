@@ -23,6 +23,7 @@ pub(super) struct CandidatePool {
 
 pub(super) struct CatalogModel {
     revision: CredentialRevision,
+    pub(super) route: Option<crate::transport::Route>,
     pub(super) reasoning_effort: Option<String>,
 }
 
@@ -56,6 +57,7 @@ impl AntigravityProvider {
                 CatalogModel {
                     revision: account.revision(),
                     reasoning_effort: None,
+                    route: None,
                 },
             )]);
             (vec![account], revisions)
@@ -238,6 +240,7 @@ impl AntigravityProvider {
                         account_id,
                         CatalogModel {
                             revision: observation.revision,
+                            route: Some(catalog.route.clone()),
                             reasoning_effort: reasoning_effort.clone(),
                         },
                     );
