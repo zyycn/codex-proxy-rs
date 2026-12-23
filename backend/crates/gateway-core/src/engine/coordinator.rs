@@ -2237,17 +2237,15 @@ where
         event: &ProviderEvent,
         attempt: Option<WebSocketResponseAttempt>,
     ) {
-        let Some(observer) = self.request_observation.clone() else {
-            return;
-        };
-        let Some(wire) = event.wire_event().cloned() else {
-            return;
-        };
-        let Some(attempt) = attempt else {
+        let (Some(attempt), Some(observer), Some(wire)) = (
+            attempt,
+            self.request_observation.as_ref(),
+            event.wire_event(),
+        ) else {
             return;
         };
         self.websocket_observation_sequence = self.websocket_observation_sequence.saturating_add(1);
-        observer.websocket_response(attempt, self.websocket_observation_sequence, wire);
+        observer.websocket_response(attempt, self.websocket_observation_sequence, wire.clone());
     }
 
     fn reset_uncommitted_observations(&mut self) {
