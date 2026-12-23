@@ -111,15 +111,19 @@ fn builtin_prices_cover_public_models_and_reference_mappings_without_prefix_gues
         "tab_flash_lite_preview",
         "gemini-4-hydrogen-sonar",
         "gemini-4-hydrogen-tiered-high",
-        "gemini-3.8-flash-tiered",
         "claude-opus-5-5-unknown",
         "gemini-4-neon-future",
     ] {
         assert!(!defaults.contains_key(model), "{model}");
     }
     assert_eq!(sources["gemini-3-flash"].model, "gemini-3-flash-preview");
+    assert_eq!(sources["gemini-3.8-flash-tiered"].model, "gemini-3.8-flash");
     assert_eq!(sources["gpt-oss-120b-medium"].provider, "google-vertex");
-    for (base, tier) in [("claude-opus-5-5", "high"), ("gemini-4-neon", "xhigh")] {
+    for (base, tier) in [
+        ("claude-opus-5-5", "high"),
+        ("gemini-4-neon", "xhigh"),
+        ("gemini-3.8-flash", "tiered"),
+    ] {
         let low = format!("{base}-low");
         let high = format!("{base}-{tier}");
         assert_eq!(sources[&low].model, base);
@@ -153,6 +157,19 @@ fn builtin_prices_are_used_without_manual_configuration_and_preserve_multiplier_
             .canonical(),
         "0.0002492"
     );
+}
+
+#[test]
+fn flash_experience_prices_observed_cache_usage_without_double_counting_thinking() {
+    let usage = Usage {
+        input_tokens: Some(8_534),
+        output_tokens: Some(35),
+        cached_input_tokens: Some(6_487),
+        reasoning_output_tokens: Some(34),
+        ..Usage::new()
+    };
+    let cost = crate::billing::calculate("gemini-3.8-flash-tiered", &usage, None).unwrap();
+    assert_eq!(cost.total_amount().amount().canonical(), "0.002153025");
 }
 
 #[test]

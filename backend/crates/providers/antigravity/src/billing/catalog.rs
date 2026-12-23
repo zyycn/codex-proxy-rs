@@ -1,9 +1,10 @@
 //! 内置参考价与外部来源映射共用一份明确的模型登记
-// 2026-11-24 核验，USD / 百万 Token：
+// 2026-12-23 核验，USD / 百万 Token：
 // https://aistudio.google.com/docs/pricing
 // https://platform.claude.com/docs/en/about-claude/pricing
+// https://cloud.google.com/model-garden/pricing
 // https://cloud.google.com/model-garden/partner-models/pricing
-// 仅登记公开基础模型及其思考档位；Tab、sonar、tiered 等内部型号不猜测对应关系
+// 仅登记公开模型及已确认基础模型的体验；Tab、sonar 等未确认型号不猜测对应关系
 
 pub(crate) const SUPPORTED_PRICING_BANDS: &[&str] = &["standard", "long_standard", "image"];
 
@@ -100,7 +101,10 @@ const FAMILIES: &[Family] = &[
             "gemini-3.8-flash-low",
             "gemini-3.8-flash-medium",
             "gemini-3.8-flash-high",
+            // fetchConfig 中该体验的 modelId 和 baseModelId 均为 gemini-3.8-flash
+            "gemini-3.8-flash-tiered",
         ],
+        // 官方优惠持续至 2026-12-31，外部同步价可能已使用下一阶段标准价
         standard: ["0.75", "3.75", "0.075", "0.75"],
         long: None,
         image: None,
@@ -113,7 +117,7 @@ const FAMILIES: &[Family] = &[
             "gemini-4-argon-medium",
             "gemini-4-argon-high",
         ],
-        standard: ["2", "10", "0.1", "2"],
+        standard: ["4", "20", "0.2", "4"],
         long: None,
         image: None,
     },
@@ -125,7 +129,7 @@ const FAMILIES: &[Family] = &[
             "gemini-4-carbon-medium",
             "gemini-4-carbon-high",
         ],
-        standard: ["2", "10", "0.1", "2"],
+        standard: ["4", "20", "0.2", "4"],
         long: None,
         image: None,
     },
