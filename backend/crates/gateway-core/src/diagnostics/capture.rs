@@ -43,7 +43,7 @@ fn digest_hex(digest: &[u8]) -> String {
 }
 
 /// 逐段累积同一份序列化结果，可同时供整体和局部指纹使用
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct JsonFingerprint {
     digest: Sha256,
     bytes: usize,
@@ -327,7 +327,7 @@ pub(super) fn diagnostic_event_type(value: &str) -> Value {
 }
 
 /// 这里只决定诊断可明文展示的阶段，不校验协议；未知事件仍采集摘要，不能按字符形状放行
-fn known_event_type(value: &str) -> bool {
+pub(super) fn known_event_type(value: &str) -> bool {
     matches!(
         value,
         "error"

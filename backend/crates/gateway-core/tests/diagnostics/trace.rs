@@ -437,6 +437,139 @@ fn size_gaps_and_truncated_events_do_not_reintroduce_user_content() {
 }
 
 #[test]
+fn coalesced_known_deltas_do_not_allocate_and_probe_matches_full_value_parsing() {
+    let trace = TraceContext::new("req_zero_alloc_delta");
+    let exchange = trace.attempt(1).exchange("websocket");
+    let delta_frame = br#"{"type":"response.output_text.delta","sequence_number":7,"output_index":0,"content_index":0,"delta":"PRIVATE_CHUNK"}"#;
+    let parsed_delta: serde_json::Value = serde_json::from_slice(delta_frame).unwrap();
+
+    exchange.capture_named_event(
+        "upstream.event",
+        delta_frame,
+        Some("response.output_text.delta"),
+    );
+    trace
+        .attempt(1)
+        .wire_event("openai", Some("response.output_text.delta"));
+
+    let allocations = allocation_counter::measure(|| {
+        for _ in 0..200 {
+            exchange.capture("upstream.event", delta_frame);
+            exchange.capture_named_event(
+                "upstream.event",
+                delta_frame,
+                Some("response.output_text.delta"),
+            );
+            exchange.capture_parsed("upstream.event", delta_frame, Some(&parsed_delta));
+            trace
+                .attempt(1)
+                .wire_event("openai", Some("response.output_text.delta"));
+        }
+    });
+    assert_eq!(allocations.count_total, 0, "{allocations:?}");
+    assert_eq!(allocations.bytes_total, 0, "{allocations:?}");
+
+    let snapshot = trace.snapshot().unwrap();
+    let events = snapshot["events"].as_array().unwrap();
+    let upstream_delta = events
+        .iter()
+        .find(|event| {
+            event["stage"] == "upstream.event"
+                && event["data"]["eventType"] == "response.output_text.delta"
+        })
+        .unwrap();
+    assert_eq!(upstream_delta["count"], 601);
+    let wire_delta = events
+        .iter()
+        .find(|event| {
+            event["stage"] == "provider.event"
+                && event["data"]["eventType"] == "response.output_text.delta"
+        })
+        .unwrap();
+    assert_eq!(wire_delta["count"], 201);
+
+    let deep_invalid = format!(
+        "{}\"response.output_text.delta\"{}",
+        "[".repeat(140),
+        "]".repeat(140)
+    );
+    let cases: &[(&[u8], Option<&str>)] = &[
+        (
+            br#"{"type":"response.output_text.delta","type":"response.completed"}"#,
+            Some("response.output_text.delta"),
+        ),
+        (
+            br#"{"type":"response.output_text.delta","type":42}"#,
+            Some("response.output_text.delta"),
+        ),
+        (
+            br#"{"\u0074ype":"response.output_text\u002edelta","delta":"PRIVATE_ESCAPED"}"#,
+            None,
+        ),
+        (
+            br#"{"\u0074ype":"response.completed","item":{"type":"response.output_text.delta"}}"#,
+            Some("response.output_text.delta"),
+        ),
+        (
+            br#"{"n":1e9999,"type":"response.output_text.delta","delta":"PRIVATE_BIG"}"#,
+            None,
+        ),
+        (br#"{"type":"response.output_text.delta","broken":}"#, None),
+        (
+            br#"{"type":"response.output_text.delta","broken":}"#,
+            Some("response.output_text.delta"),
+        ),
+        (deep_invalid.as_bytes(), None),
+    ];
+
+    for &(raw, sse_name) in cases {
+        let single = TraceContext::new("req_single_case");
+        single.capture_named_event("upstream.event", raw, sse_name);
+        let parsed = serde_json::from_slice::<serde_json::Value>(raw).ok();
+        let effective_type = parsed
+            .as_ref()
+            .and_then(|value| value.get("type"))
+            .and_then(serde_json::Value::as_str)
+            .or(sse_name);
+        let event = &single.snapshot().unwrap()["events"][0];
+        assert_eq!(
+            event["data"]["jsonValid"],
+            json!(parsed.is_some()),
+            "jsonValid mismatch for {}",
+            String::from_utf8_lossy(raw)
+        );
+        assert_eq!(
+            event["data"]["eventType"],
+            json!(effective_type),
+            "eventType mismatch for {}",
+            String::from_utf8_lossy(raw)
+        );
+        assert!(!single.snapshot().unwrap().to_string().contains("PRIVATE_"));
+    }
+
+    let probed_trace = TraceContext::new("req_probe_parity");
+    let baseline_trace = TraceContext::new("req_value_parity");
+    for &(raw, _) in cases.iter().filter(|(_, name)| name.is_none()) {
+        probed_trace.capture("upstream.event", raw);
+        let parsed = serde_json::from_slice::<serde_json::Value>(raw).ok();
+        baseline_trace.capture_parsed("upstream.event", raw, parsed.as_ref());
+    }
+    let probed_events = probed_trace.snapshot().unwrap()["events"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let baseline_events = baseline_trace.snapshot().unwrap()["events"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(probed_events.len(), baseline_events.len());
+    for (left, right) in probed_events.iter().zip(&baseline_events) {
+        assert_eq!(left["count"], right["count"]);
+        assert_eq!(left["data"], right["data"]);
+    }
+}
+
+#[test]
 fn ordinary_trace_logs_and_serialized_snapshots_share_the_sanitized_capture_boundary() {
     // tracing 的 callsite 缓存是进程级的；隔离并行测试的注册，不修改生产日志或全局 subscriber
     const CHILD: &str = "GATEWAY_CORE_DIAGNOSTICS_LOG_TEST";

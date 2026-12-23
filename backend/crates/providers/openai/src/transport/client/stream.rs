@@ -36,7 +36,7 @@ use crate::transport::{
         },
         websocket::{
             websocket_audit_artifact_from_attempt, websocket_connection_limit_failure,
-            websocket_payload_audit_snapshot, websocket_response_create_payload_text,
+            websocket_payload_audit_snapshot, websocket_response_create_payload_text_with_capacity,
         },
     },
     response_meta,
@@ -146,14 +146,12 @@ impl CodexBackendClient {
                     projection.input_edits.as_mut(),
                 );
             }
-            let encoded = serde_json::to_vec(&projection.body)
-                .map_err(CodexClientError::RequestBodyEncode)?;
             let trace = context
                 .trace
                 .cloned()
                 .unwrap_or_default()
                 .exchange("http_sse");
-            if let Some(body) = projection.body.as_object() {
+            let capacity = projection.body.as_object().map_or(0, |body| {
                 super::super::diagnostics::evidence::record_outbound(
                     &trace,
                     if self.outbound_middleware.is_some() {
@@ -165,8 +163,10 @@ impl CodexBackendClient {
                     "http_sse",
                     &headers,
                     projection.original.input_evidence.as_deref(),
-                );
-            }
+                )
+            });
+            let encoded = encode_json_body(&projection.body, capacity)
+                .map_err(CodexClientError::RequestBodyEncode)?;
             (encoded, trace)
         };
         let body = if compress {
@@ -387,7 +387,7 @@ impl CodexBackendClient {
                 "websocket",
                 &headers,
                 request.input_evidence.as_deref(),
-            );
+            )
         };
         // 出站插件接管完整帧，原生帧则在连接内历史匹配后再改写
         let mut prepare_input = |frame: &mut CodexResponsesRequest| {
@@ -401,7 +401,7 @@ impl CodexBackendClient {
         };
         if self.outbound_middleware.is_some() {
             prepare_input(websocket_request);
-            record_body("provider.request.native", websocket_request);
+            let _ = record_body("provider.request.native", websocket_request);
         }
         let mut opening = CodexWebSocketConnection::response_create_opening_for_path(
             &self.base_url,
@@ -602,8 +602,11 @@ impl CodexBackendClient {
                 {
                     *stamp = serde_json::Value::String(now_unix_timestamp_millis().to_string());
                 }
-                record_body("provider.request.outbound", websocket_request);
-                match websocket_response_create_payload_text(websocket_request) {
+                let capacity = record_body("provider.request.outbound", websocket_request);
+                match websocket_response_create_payload_text_with_capacity(
+                    websocket_request,
+                    capacity,
+                ) {
                     Ok(payload) => payload.into(),
                     Err(error) => {
                         prepared.discard().await;
@@ -1043,6 +1046,18 @@ fn observe_http_sse_rate_limits(
             yield Ok(ResponseChunk::HttpEnd(tail));
         }
     })
+}
+
+fn encode_json_body(
+    body: &serde_json::Value,
+    capacity: usize,
+) -> Result<Vec<u8>, serde_json::Error> {
+    if capacity <= 128 {
+        return serde_json::to_vec(body);
+    }
+    let mut encoded = Vec::with_capacity(capacity);
+    serde_json::to_writer(&mut encoded, body)?;
+    Ok(encoded)
 }
 
 async fn compress_request_body(body: Vec<u8>) -> std::io::Result<Vec<u8>> {
