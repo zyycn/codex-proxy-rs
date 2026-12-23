@@ -367,6 +367,7 @@ where
                 client_ip: request.client_ip,
                 started_at: request.started_at,
             }),
+            request_reasoning_effort: request.reasoning_effort.clone(),
             pending_request: Some(request),
             request_persisted: false,
             response_control,
@@ -522,6 +523,7 @@ pub struct ResponseExecutionSession<S: ?Sized> {
     deadline_timer: Fuse<BoxFuture<'static, ()>>,
     lease_metadata: Arc<crate::provider_ports::ProviderLeaseMetadata>,
     pending_request: Option<NewModelRequest>,
+    request_reasoning_effort: Option<String>,
     requested_model: Option<crate::routing::PublicModelId>,
     request_persisted: bool,
     response_control: Option<super::response_control::ResponseControl>,
@@ -1530,6 +1532,10 @@ where
             ));
         }
         let attempt_record = AttemptRecord {
+            reasoning_effort: self
+                .request_reasoning_effort
+                .clone()
+                .or_else(|| metadata.default_reasoning_effort().map(str::to_owned)),
             account_snapshot: metadata.account_snapshot().cloned(),
             request_id: self.request_id.clone(),
             attempt_count: next_attempt,

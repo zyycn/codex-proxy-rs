@@ -79,6 +79,22 @@ impl AntigravityProvider {
         )
         .with_credential_revision(selected.account.revision())
         .with_selection_observation(selection)
+        .with_default_reasoning_effort(selected.reasoning_effort.filter(|_| {
+            let Operation::Generate(generate) = request.operation() else {
+                return false;
+            };
+            let body = generate.protocol_payload().body();
+            // 自定义思考配置（包括只给 budget）不再继承体验的默认档位
+            !["generationConfig", "generation_config"]
+                .into_iter()
+                .any(|key| {
+                    body.get(key).is_some_and(|config| {
+                        config.get("thinkingConfig").is_some()
+                            || config.get("thinking_config").is_some()
+                    })
+                })
+                && !native_api
+        }))
         .with_account_snapshot(Some(selected.snapshot));
         let cancellation = ctx.cancellation().clone();
         let deadline = ctx.deadline();

@@ -748,6 +748,7 @@ enum Script {
 }
 
 struct ScriptedProvider {
+    reasoning_efforts: Mutex<VecDeque<Option<String>>>,
     provider_name: &'static str,
     profile_generation: AtomicUsize,
     default_profile_calls: AtomicUsize,
@@ -776,6 +777,7 @@ impl ScriptedProvider {
     fn named(provider_name: &'static str, scripts: Vec<Script>) -> Self {
         Self {
             provider_name,
+            reasoning_efforts: Mutex::default(),
             profile_generation: AtomicUsize::new(1),
             default_profile_calls: AtomicUsize::new(0),
             default_profile: Mutex::new(None),
@@ -864,9 +866,13 @@ impl Provider for ScriptedProvider {
                     UpstreamTransport::new("http_sse").expect("transport"),
                 )
                 .with_upstream_request_id(OpaqueUpstreamValue::new("upstream-request"));
-                let metadata = metadata.with_credential_revision(
-                    gateway_core::account::CredentialRevision::new(7).unwrap(),
-                );
+                let metadata = metadata
+                    .with_credential_revision(
+                        gateway_core::account::CredentialRevision::new(7).unwrap(),
+                    )
+                    .with_default_reasoning_effort(
+                        self.reasoning_efforts.lock().unwrap().pop_front().flatten(),
+                    );
                 let stream = ProviderStream::new(
                     metadata,
                     Box::pin(futures::stream::iter(
@@ -1402,6 +1408,49 @@ fn terminal_non_idempotent_failure(
         gateway_core::engine::EngineError::Provider(_)
     ));
     (store, provider)
+}
+
+#[test]
+fn attempt_reasoning_effort_preserves_explicit_values_and_replaces_catalog_defaults() {
+    for explicit in [None, Some("high")] {
+        let operation = generate_operation();
+        let route_plan = plan(&operation);
+        let (coordinator, store, provider) = coordinator(vec![
+            Script::Stream {
+                account_id: "acct_one",
+                items: vec![Err(ProviderError::new(
+                    ProviderErrorKind::Unauthorized,
+                    UpstreamSendState::Sent,
+                )
+                .with_replay_safe())],
+            },
+            Script::Stream {
+                account_id: "acct_two",
+                items: complete_stream(Some(12)),
+            },
+        ]);
+        *provider.reasoning_efforts.lock().unwrap() = VecDeque::from([Some("low".into()), None]);
+        let mut request = model_request(&operation, SystemTime::now() + Duration::from_secs(30));
+        request.reasoning_effort = explicit.map(str::to_owned);
+        let mut session = block_on(coordinator.start(
+            request,
+            operation,
+            route_plan,
+            None,
+            None,
+            CancellationToken::new(),
+        ))
+        .unwrap();
+        block_on(session.collect_uncommitted()).unwrap();
+        block_on(session.commit_downstream(Some(200))).unwrap();
+        let state = store.state.lock().unwrap();
+        assert_eq!(state.attempts.len(), 2);
+        assert_eq!(
+            state.attempts[0].reasoning_effort.as_deref(),
+            explicit.or(Some("low"))
+        );
+        assert_eq!(state.attempts[1].reasoning_effort.as_deref(), explicit);
+    }
 }
 
 #[test]

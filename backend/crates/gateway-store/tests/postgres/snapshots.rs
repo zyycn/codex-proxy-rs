@@ -616,6 +616,7 @@ async fn diagnostics_should_fallback_to_name_then_ref_for_missing_snapshots() {
         .insert_model_request_with_first_attempt(
             new_request("req_no_snapshot", started_at + chrono::Duration::seconds(1)),
             ModelRequestAttemptStart {
+                reasoning_effort: None,
                 account_selection_wait_ms: None,
                 capacity_used_slots: None,
                 capacity_total_slots: None,
@@ -1101,6 +1102,7 @@ async fn api_key_diagnostics_preserve_historical_key_name_after_deletion() {
         request.client_api_key_name_snapshot = Some("My Key".to_owned());
         request.client_api_key_ref = "key_diag".to_owned();
         let attempt = ModelRequestAttemptStart {
+            reasoning_effort: None,
             account_selection_wait_ms: None,
             capacity_used_slots: None,
             capacity_total_slots: None,
@@ -1273,6 +1275,7 @@ async fn attempt(
     account_id: &str,
 ) -> ModelRequestAttemptStart {
     ModelRequestAttemptStart {
+        reasoning_effort: None,
         account_selection_wait_ms: None,
         capacity_used_slots: None,
         capacity_total_slots: None,

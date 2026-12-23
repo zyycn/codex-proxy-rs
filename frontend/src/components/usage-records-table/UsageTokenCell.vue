@@ -31,6 +31,10 @@ const tokenItems = computed(() => [
     value: tokenDetails.value.cachedInputTokensDisplay,
   },
   {
+    label: t('usage.request.cacheWrites'),
+    value: tokenDetails.value.cacheWriteInputTokensDisplay,
+  },
+  {
     label: t('usage.tokens.reasoningToken'),
     value: tokenDetails.value.reasoningOutputTokensDisplay,
   },

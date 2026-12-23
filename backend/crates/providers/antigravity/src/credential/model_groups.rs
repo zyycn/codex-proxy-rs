@@ -17,13 +17,7 @@ pub(super) fn collect(
             continue;
         };
         // 体验声明实际档位；supportedThinkingLevels 只是模型能力，不能据此拼接体验 ID
-        let Some(level) = model
-            .0
-            .get("generationConfig")
-            .and_then(|config| config.pointer("/thinkingConfig/thinkingLevel"))
-            .and_then(serde_json::Value::as_str)
-            .filter(|level| matches!(*level, "MINIMAL" | "LOW" | "MEDIUM" | "HIGH" | "XHIGH"))
-        else {
+        let Some(level) = model.thinking_level() else {
             continue;
         };
         if group == experience {

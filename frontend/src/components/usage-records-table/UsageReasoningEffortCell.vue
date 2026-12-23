@@ -37,4 +37,5 @@ const { t } = useI18n({ useScope: 'global' })
       <SquareDashedBottomCode class="size-3.25" stroke-width="2.2" aria-hidden="true" />
     </IconHintPopover>
   </span>
+  <span v-else class="text-z-sm text-z-text-tertiary">—</span>
 </template>

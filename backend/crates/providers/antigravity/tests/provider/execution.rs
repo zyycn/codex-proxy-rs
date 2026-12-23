@@ -65,6 +65,76 @@ async fn returning_and_dropping_unpolled_stream_never_sends_and_releases_lease()
 }
 
 #[tokio::test]
+async fn reasoning_effort_uses_selected_experience_without_inventing_defaults() {
+    use gateway_core::engine::provider::ProviderRequest;
+    use gateway_core::operation::{GenerateRequest, Operation, ProtocolPayload};
+    for (level, config, api_key, expected) in [
+        (json!("LOW"), json!({}), false, Some("low")),
+        (json!("XHIGH"), json!({}), false, Some("xhigh")),
+        (
+            json!("FUTURE_LEVEL"),
+            json!({}),
+            false,
+            Some("future_level"),
+        ),
+        (json!(null), json!({}), false, None),
+        (
+            json!("LOW"),
+            json!({"thinkingConfig":{"thinkingBudget":100}}),
+            false,
+            None,
+        ),
+        (
+            json!("LOW"),
+            json!({"thinkingConfig":{"thinkingLevel":"HIGH"}}),
+            false,
+            None,
+        ),
+        (json!("LOW"), json!({}), true, None),
+    ] {
+        let upstream = MockServer::start().await;
+        let fixture = Fixture::new(&upstream.uri());
+        if api_key {
+            fixture.store.use_api_key(&upstream.uri());
+        }
+        {
+            let mut catalog = fixture.store.primary().catalog.lock().unwrap();
+            let (_, body) = catalog.as_mut().unwrap();
+            let mut value: serde_json::Value = serde_json::from_slice(body).unwrap();
+            value["models"]["fixture-model"]["generationConfig"] =
+                json!({"thinkingConfig":{"thinkingLevel":level}});
+            *body = serde_json::to_vec(&value).unwrap().into();
+        }
+        let original = request(false);
+        let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
+            ProtocolPayload::json_object(
+                "genai",
+                json!({
+                    "contents":[{"parts":[{"text":"hello"}]}], "generationConfig":config,
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            )
+            .unwrap(),
+        ));
+        let stream = fixture
+            .provider
+            .clone()
+            .execute(
+                ProviderRequest::new(operation, original.candidate().clone()),
+                context(frozen_profile(), CancellationToken::new()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stream.metadata().default_reasoning_effort(), expected);
+        drop(stream);
+        released(&fixture).await;
+        assert!(upstream.received_requests().await.unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
 async fn polling_sends_the_frozen_profile_and_authorized_credential() {
     let upstream = MockServer::start().await;
     Mock::given(method("POST")).and(path("/v1alpha:generateContent"))
@@ -670,6 +740,8 @@ async fn native_json_and_sse_meter_final_usage_with_requested_model_prices() {
         )
         .unwrap();
         assert_eq!(costs[0].total(), recalculated.total_amount());
+        assert_eq!(observed.unwrap().cached_input_tokens, Some(20));
+        assert_eq!(observed.unwrap().total_tokens, Some(150));
         assert_eq!(observed.unwrap().reasoning_output_tokens, Some(30));
         assert_eq!(observed.unwrap().output_tokens, Some(40));
         released(&fixture).await;

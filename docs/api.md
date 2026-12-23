@@ -3806,6 +3806,8 @@ OpenAI 推理强度 `reasoningEffort` 优先取 `input` 中最后一条 `type: "
 原生续接未再次更新时沿用已关联响应的配置，否则取请求顶层 `reasoning.effort`。
 网关未持有的续接历史无法用于推断档位
 
+Antigravity 的 `reasoningEffort` 优先记录客户端显式档位；请求没有自定义思考配置时，使用实际选中账号的体验目录 `generationConfig.thinkingConfig.thinkingLevel`，不按模型名称或后缀推断。目录新增的有效档位保留并统一为小写，缺失时保持未知；换号或换模型重试按本次目录重新确定默认值。只给思考预算的请求不虚构对应档位。历史请求不以当前目录回填。
+
 管理端和 Key 用量日志优先展示 Codex 主线程的 `reasoningPreset`，子代理和无预设的请求展示 `reasoningEffort`。
 预设取自 `x-codex-turn-metadata` 的 `reasoning_effort`，识别 `ultra` 和 `persistent`，WebSocket 优先取当前帧。
 缺少或无法识别所选档位时，预设为 `null`，不从请求强度或历史消息推断

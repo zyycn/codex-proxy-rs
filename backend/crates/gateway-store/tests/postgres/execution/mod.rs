@@ -167,6 +167,7 @@ async fn merged_model_less_first_attempt_should_match_sequential_semantics() {
         lease_expires_at: started_at + Duration::seconds(30),
     };
     let attempt = ModelRequestAttemptStart {
+        reasoning_effort: Some("low".into()),
         account_selection_wait_ms: None,
         capacity_used_slots: None,
         capacity_total_slots: None,
@@ -212,6 +213,13 @@ async fn merged_model_less_first_attempt_should_match_sequential_semantics() {
         (1, "not_sent", "openai", "running", None, None)
     );
 
+    let effort: Option<String> =
+        sqlx::query_scalar("select request_observation_json #>> '{request,reasoningEffort}' from model_requests where id = 'req_merged'")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+    assert_eq!(effort.as_deref(), Some("low"));
+
     // 后续 attempt 沿用常规 CAS 递增路径；已持久化的 sent 水位不被重试重置
     repository
         .mark_upstream_send_state("req_merged", UpstreamSendState::Sent)
@@ -219,6 +227,7 @@ async fn merged_model_less_first_attempt_should_match_sequential_semantics() {
         .expect("mark sent before retry");
     let second = repository
         .begin_model_request_attempt(ModelRequestAttemptStart {
+            reasoning_effort: Some("high".into()),
             account_selection_wait_ms: None,
             capacity_used_slots: None,
             capacity_total_slots: None,
@@ -234,6 +243,36 @@ async fn merged_model_less_first_attempt_should_match_sequential_semantics() {
         .await
         .expect("second attempt");
     assert_eq!(second, 2);
+    let effort: Option<String> =
+        sqlx::query_scalar("select request_observation_json #>> '{request,reasoningEffort}' from model_requests where id = 'req_merged'")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+    assert_eq!(effort.as_deref(), Some("high"));
+    repository
+        .begin_model_request_attempt(ModelRequestAttemptStart {
+            reasoning_effort: None,
+            model_request_id: "req_merged".into(),
+            attempt_count: 3,
+            provider_kind: "openai".into(),
+            account_snapshot: None,
+            provider_account_ref: Some("acct_merged".into()),
+            upstream_model_id: None,
+            upstream_transport: "http_json".into(),
+            http_version: None,
+            account_selection_wait_ms: None,
+            capacity_used_slots: None,
+            capacity_total_slots: None,
+        })
+        .await
+        .unwrap();
+    let effort: Option<String> =
+        sqlx::query_scalar("select request_observation_json #>> '{request,reasoningEffort}' from model_requests where id = 'req_merged'")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+    assert_eq!(effort, None);
+
     let send_state: String = sqlx::query_scalar(
         "select upstream_send_state from model_requests where id = 'req_merged'",
     )
@@ -696,6 +735,7 @@ async fn clock_rollback_preserves_terminal_outcomes_and_errors_after_recovery() 
             .expect("create request before clock rollback");
         store
             .begin_model_request_attempt(ModelRequestAttemptStart {
+                reasoning_effort: None,
                 account_selection_wait_ms: None,
                 capacity_used_slots: None,
                 capacity_total_slots: None,
@@ -2636,6 +2676,7 @@ async fn retry_after_transport_commit_preserves_delivery_facts_and_attempt_order
         request.client_transport = transport.to_owned();
         store.create_model_request(request).await.unwrap();
         let mut attempt = ModelRequestAttemptStart {
+            reasoning_effort: None,
             model_request_id: id.clone(),
             attempt_count: 1,
             provider_kind: "openai".to_owned(),
@@ -2747,6 +2788,7 @@ async fn concurrent_retry_updates_keep_request_context_and_clear_previous_transp
     store.create_model_request(request.clone()).await.unwrap();
     let before = stored_row(&database.pool, request.id.as_str()).await;
     let mut attempt = ModelRequestAttemptStart {
+        reasoning_effort: None,
         model_request_id: request.id.as_str().to_owned(),
         attempt_count: 1,
         provider_kind: "openai".to_owned(),

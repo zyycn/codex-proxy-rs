@@ -68,11 +68,22 @@ impl Catalog {
 }
 
 /// 模型对象完整保存，业务读取必要事实时不改变目录正文
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(transparent)]
 pub(crate) struct Model(pub(crate) serde_json::Map<String, serde_json::Value>);
 
 impl Model {
+    pub(crate) fn thinking_level(&self) -> Option<&str> {
+        self.0
+            .get("generationConfig")?
+            .pointer("/thinkingConfig/thinkingLevel")?
+            .as_str()
+            .map(str::trim)
+            .filter(|level| {
+                !level.is_empty() && level.len() <= 64 && !level.chars().any(char::is_control)
+            })
+    }
+
     pub(crate) fn name(&self) -> &str {
         self.0
             .get("displayName")

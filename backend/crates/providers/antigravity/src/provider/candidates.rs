@@ -18,6 +18,12 @@ pub(super) struct CandidatePool {
     pub(super) accounts: Vec<AccountCandidate>,
     pub(super) quotas: BTreeMap<ProviderAccountId, CandidateQuota>,
     pub(super) selection: AccountSelectionContext,
+    pub(super) models: BTreeMap<ProviderAccountId, CatalogModel>,
+}
+
+pub(super) struct CatalogModel {
+    revision: CredentialRevision,
+    pub(super) reasoning_effort: Option<String>,
 }
 
 impl AntigravityProvider {
@@ -31,7 +37,7 @@ impl AntigravityProvider {
     ) -> Result<CandidatePool, ProviderError> {
         let required = ctx.required_account();
         let diagnostic = ctx.is_diagnostic_required_account();
-        let (accounts, revisions) = if diagnostic {
+        let (accounts, models) = if diagnostic {
             if search {
                 return Err(ProviderError::invalid_request(
                     "Web search requires an account model catalog.",
@@ -45,7 +51,13 @@ impl AntigravityProvider {
                 .map_err(super::unavailable)?
                 .filter(|account| account.provider() == &self.kind)
                 .ok_or_else(|| unsent(Kind::NoEligibleAccount))?;
-            let revisions = BTreeMap::from([(id.clone(), account.revision())]);
+            let revisions = BTreeMap::from([(
+                id.clone(),
+                CatalogModel {
+                    revision: account.revision(),
+                    reasoning_effort: None,
+                },
+            )]);
             (vec![account], revisions)
         } else {
             let revisions = self.catalog_revisions(model, ctx, search, method).await?;
@@ -125,9 +137,9 @@ impl AntigravityProvider {
         let mut candidates = Vec::new();
         let mut model_exhausted = false;
         for account in accounts {
-            if revisions
+            if models
                 .get(account.id())
-                .is_none_or(|revision| *revision != account.revision())
+                .is_none_or(|model| model.revision != account.revision())
                 || (!diagnostic && !account.model_access().allows(model.as_str()))
                 || ctx.excludes_proxy(account.outbound_proxy())
             {
@@ -183,6 +195,7 @@ impl AntigravityProvider {
             accounts: candidates,
             quotas,
             selection,
+            models,
         })
     }
 
@@ -192,7 +205,7 @@ impl AntigravityProvider {
         ctx: &AttemptContext,
         search: bool,
         method: &'static str,
-    ) -> Result<BTreeMap<ProviderAccountId, CredentialRevision>, ProviderError> {
+    ) -> Result<BTreeMap<ProviderAccountId, CatalogModel>, ProviderError> {
         let required = ctx.required_account();
         let mut revisions = BTreeMap::new();
         for (observations, catalog) in self.catalog.catalogs().await? {
@@ -209,6 +222,11 @@ impl AntigravityProvider {
             if !supports {
                 continue;
             }
+            let reasoning_effort = catalog
+                .models
+                .get(model.as_str())
+                .and_then(crate::transport::Model::thinking_level)
+                .map(str::to_ascii_lowercase);
             for observation in observations {
                 let account_id = observation.account_id;
                 if required.is_none_or(|id| id == &account_id)
@@ -216,7 +234,13 @@ impl AntigravityProvider {
                         scope.allows_model(&account_id, model.as_str())
                     })
                 {
-                    revisions.insert(account_id, observation.revision);
+                    revisions.insert(
+                        account_id,
+                        CatalogModel {
+                            revision: observation.revision,
+                            reasoning_effort: reasoning_effort.clone(),
+                        },
+                    );
                 }
             }
         }

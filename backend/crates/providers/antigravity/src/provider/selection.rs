@@ -24,6 +24,7 @@ use gateway_core::{
 use std::time::Duration;
 
 pub(super) struct SelectedAccount {
+    pub(super) reasoning_effort: Option<String>,
     pub(super) account: ProviderAccount,
     pub(super) capacity: Option<AccountCapacitySnapshot>,
     pub(super) material: Authentication,
@@ -115,6 +116,7 @@ impl AntigravityProvider {
                 accounts,
                 mut quotas,
                 mut selection,
+                mut models,
             } = self
                 .load_candidates(
                     model,
@@ -286,6 +288,9 @@ impl AntigravityProvider {
                             continue 'refresh;
                         }
                         return Ok(SelectedAccount {
+                            reasoning_effort: models
+                                .remove(account.id())
+                                .and_then(|model| model.reasoning_effort),
                             account: current,
                             snapshot,
                             capacity,
