@@ -243,6 +243,7 @@ async fn backend_http_should_preserve_business_headers_without_downstream_transp
                 account_id: Some("lease-account"),
                 installation_id: Some("lease-installation"),
                 client_api_key_id: None,
+                provider_account_id: None,
                 turn_state: request.turn_state.as_deref(),
                 version: Some("26.825.51511"),
                 session_id: request.client_session_id.as_deref(),
@@ -311,7 +312,7 @@ async fn backend_http_should_preserve_business_headers_without_downstream_transp
         [b"lease-installation".as_slice()]
     );
     let session = raw_header_values(&raw, "session-id");
-    assert!(uuid::Uuid::parse_str(std::str::from_utf8(&session[0]).unwrap()).is_ok());
+    assert_eq!(hex::decode(&session[0]).unwrap().len(), 32);
     // 指纹头由运行时画像生成，不透传客户端值
     assert_eq!(
         raw_header_values(&raw, "user-agent"),
@@ -421,6 +422,7 @@ async fn check_websocket_business_headers(session_id: Option<&str>) {
                 account_id: Some("lease-account"),
                 installation_id: Some("lease-installation"),
                 client_api_key_id: None,
+                provider_account_id: None,
                 turn_state: request.turn_state.as_deref(),
                 version: Some("26.825.51511"),
                 session_id: request.client_session_id.as_deref(),
@@ -517,7 +519,7 @@ async fn check_websocket_business_headers(session_id: Option<&str>) {
     );
     let session = values("session-id");
     if session_id.is_some() {
-        assert!(uuid::Uuid::parse_str(std::str::from_utf8(&session[0]).unwrap()).is_ok());
+        assert_eq!(hex::decode(&session[0]).unwrap().len(), 32);
     } else {
         assert!(session.is_empty());
     }

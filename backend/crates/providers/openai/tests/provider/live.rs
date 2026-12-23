@@ -465,7 +465,7 @@ fn assert_live_correlation(headers: &reqwest::header::HeaderMap) -> uuid::Uuid {
     assert_eq!(headers["x-session-id"], "realtime-api-session");
     let session = headers["session-id"].to_str().unwrap();
     assert_ne!(session, "client-session");
-    uuid::Uuid::parse_str(session).unwrap();
+    assert_eq!(hex::decode(session).unwrap().len(), 32);
     assert_eq!(headers["thread-id"], session);
     assert_eq!(headers["openai-alpha"], "live-test");
     assert_eq!(headers["x-openai-fedramp"], "true");

@@ -1,7 +1,7 @@
-//! 按 Client Key 稳定映射出站会话标识，后台请求和 Live 使用账号安装身份
+//! 按 Client Key 与账号稳定映射出站会话标识，后台请求和 Live 使用账号安装身份
 
 use bytes::Bytes;
-use gateway_core::policy::ClientApiKeyId;
+use gateway_core::{account::ProviderAccountId, policy::ClientApiKeyId};
 use gateway_protocol::openai::CodexGuardianRole;
 use reqwest::header::{HeaderMap, HeaderValue};
 use serde_json::{Map, Value};
@@ -10,20 +10,22 @@ use sha2::{Digest, Sha256};
 use super::request::serialize_ascii_turn_metadata;
 use crate::automatic_context::{locate_contexts, rewrite_git_context};
 
-/// 模型会话按 Client Key 隔离；无调用方的后台请求及固定账号的 Live 沿用安装身份
+/// 模型会话按 Client Key 与账号隔离，后台请求及固定账号的 Live 沿用安装身份
 #[derive(Clone, Copy)]
 pub(super) enum CorrelationScope<'a> {
-    ClientKey(&'a ClientApiKeyId),
+    ClientAccount(&'a ClientApiKeyId, &'a ProviderAccountId),
     AccountInstallation(&'a str),
 }
 
 impl<'a> CorrelationScope<'a> {
     pub(super) fn for_request(
         client_api_key_id: Option<&'a ClientApiKeyId>,
+        provider_account_id: Option<&'a ProviderAccountId>,
         installation_id: Option<&'a str>,
     ) -> Option<Self> {
         client_api_key_id
-            .map(Self::ClientKey)
+            .zip(provider_account_id)
+            .map(|(key, account)| Self::ClientAccount(key, account))
             .or_else(|| installation_id.map(Self::AccountInstallation))
     }
 }
@@ -55,13 +57,22 @@ const ID_HEADERS: &[&str] = &[
     "x-client-request-id",
 ];
 
+fn uuid_v7(original: &str) -> Option<uuid::Uuid> {
+    uuid::Uuid::parse_str(original).ok().filter(|id| {
+        id.get_version() == Some(uuid::Version::SortRand)
+            && id.get_variant() == uuid::Variant::RFC4122
+    })
+}
+
 fn scoped_id(scope: CorrelationScope<'_>, original: &str) -> String {
     let mut digest = Sha256::new();
-    // 出站保留的关联标识与缓存键跟随调用方，后台请求保留账号域
+    // 使用稳定的账号记录 ID，凭据刷新和画像变化不改变会话与缓存归属
     match scope {
-        CorrelationScope::ClientKey(key) => {
-            digest.update(b"codex-client-key-correlation-v1\0");
+        CorrelationScope::ClientAccount(key, account) => {
+            digest.update(b"codex-client-account-correlation-v1\0");
             digest.update(key.as_str().as_bytes());
+            digest.update(b"\0");
+            digest.update(account.as_str().as_bytes());
         }
         CorrelationScope::AccountInstallation(installation_id) => {
             digest.update(b"codex-account-correlation-v1\0");
@@ -71,19 +82,15 @@ fn scoped_id(scope: CorrelationScope<'_>, original: &str) -> String {
     digest.update(b"\0");
     digest.update(original.as_bytes());
     let hash = digest.finalize();
+    let Some(id) = uuid_v7(original) else {
+        // 自定义缓存键等不透明标识按普通字符串处理，不补造 UUID 或创建时间
+        return hex::encode(hash);
+    };
     let mut bytes = [0_u8; 16];
     bytes.copy_from_slice(&hash[..16]);
-    if let Some(id) = uuid::Uuid::parse_str(original).ok().filter(|id| {
-        id.get_version() == Some(uuid::Version::SortRand)
-            && id.get_variant() == uuid::Variant::RFC4122
-    }) {
-        // 官方线程与会话使用 UUIDv7；保留毫秒时间，仅按作用域映射随机部分
-        bytes[..6].copy_from_slice(&id.as_bytes()[..6]);
-        bytes[6] = (bytes[6] & 0x0f) | 0x70;
-    } else {
-        // 自定义缓存键及非 v7 标识沿用稳定映射，不为它们补造创建时间
-        bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    }
+    // 官方线程与会话使用 UUIDv7；保留毫秒时间，仅按作用域映射随机部分
+    bytes[..6].copy_from_slice(&id.as_bytes()[..6]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x70;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     uuid::Uuid::from_bytes(bytes).to_string()
 }
@@ -94,7 +101,7 @@ fn scoped_field_id(scope: CorrelationScope<'_>, field: &str, original: &str) -> 
         field,
         "window_id" | "x-codex-window-id" | "codexWindowId" | "windowId"
     ) && let Some((thread_id, number)) = original.split_once(':')
-        && uuid::Uuid::parse_str(thread_id).is_ok()
+        && uuid_v7(thread_id).is_some()
         && number
             .parse::<u64>()
             .is_ok_and(|value| value.to_string() == number)
@@ -137,8 +144,14 @@ pub(crate) fn scope_file_thread(
     raw: &serde_json::value::RawValue,
     original: &str,
     key: &ClientApiKeyId,
+    account: &ProviderAccountId,
 ) -> Bytes {
-    replace_body_id(body, raw.get(), original, CorrelationScope::ClientKey(key))
+    replace_body_id(
+        body,
+        raw.get(),
+        original,
+        CorrelationScope::ClientAccount(key, account),
+    )
 }
 
 fn replace_body_id(body: &[u8], raw: &str, original: &str, scope: CorrelationScope<'_>) -> Bytes {
@@ -162,8 +175,15 @@ fn map_fields(
     fields: &[&str],
 ) -> usize {
     let mut changed = 0;
-    for key in fields {
-        if let Some(Value::String(value)) = object.get_mut(*key)
+    for (name, value) in object.iter_mut() {
+        let key = match name.strip_prefix("ws_request_header_") {
+            Some("session-id") => "session_id",
+            Some("thread-id") => "thread_id",
+            Some(header) => header,
+            None => name,
+        };
+        if fields.contains(&key)
+            && let Value::String(value) = value
             && !value.is_empty()
         {
             *value = scoped_field_id(scope, key, value);
@@ -173,8 +193,12 @@ fn map_fields(
     changed
 }
 
-pub(crate) fn scope_mcp_metadata(meta: &mut Map<String, Value>, key: &ClientApiKeyId) {
-    let scope = CorrelationScope::ClientKey(key);
+pub(crate) fn scope_mcp_metadata(
+    meta: &mut Map<String, Value>,
+    key: &ClientApiKeyId,
+    account: &ProviderAccountId,
+) {
+    let scope = CorrelationScope::ClientAccount(key, account);
     map_fields(meta, scope, &["threadId", "sessionId", "windowId"]);
     if let Some(turn) = meta.get_mut("x-codex-turn-metadata") {
         scope_metadata(turn, scope);
@@ -196,34 +220,6 @@ fn scope_metadata(value: &mut Value, scope: CorrelationScope<'_>) {
         }
         _ => {}
     }
-}
-
-// 隐私规则改写过的轮次头参与 WS 连接匹配
-// 仅在本地摘要里补回首包省略的标识，工作区、轮次和隐私改写结果仍须匹配
-pub(super) fn switched_turn_metadata_profile(
-    value: &HeaderValue,
-    switch: &super::protocol::responses::AccountSwitch,
-    scope: CorrelationScope<'_>,
-) -> Option<String> {
-    if switch.turn_ids.is_empty() {
-        return None;
-    }
-    let mut metadata = serde_json::from_slice::<Map<String, Value>>(value.as_bytes()).ok()?;
-    for (index, name, id) in &switch.turn_ids {
-        if !metadata.contains_key(name) {
-            let id = if id.is_empty() {
-                String::new()
-            } else {
-                scoped_field_id(scope, name, id)
-            };
-            metadata.shift_insert(
-                (*index).min(metadata.len()),
-                name.clone(),
-                Value::String(id),
-            );
-        }
-    }
-    serialize_ascii_turn_metadata(&Value::Object(metadata))
 }
 
 pub(super) fn scope_headers(headers: &mut HeaderMap, scope: Option<CorrelationScope<'_>>) {
@@ -271,22 +267,27 @@ pub(super) fn scope_headers(headers: &mut HeaderMap, scope: Option<CorrelationSc
     }
 }
 
-fn guardian_cache_key(
+fn internal_cache_key(
     metadata: &Value,
-    role: CodexGuardianRole,
+    role: Option<CodexGuardianRole>,
     cache: &str,
     scope: CorrelationScope<'_>,
 ) -> Option<String> {
     let (prefix, original) = cache.split_once(':')?;
-    uuid::Uuid::parse_str(original).ok()?;
+    uuid_v7(original)?;
     let source = match (role, prefix) {
-        (CodexGuardianRole::Reviewer, "guardian") => {
+        (Some(CodexGuardianRole::Reviewer), "guardian") => {
             metadata.get("x-codex-parent-thread-id")?.as_str()? == original
         }
-        (CodexGuardianRole::Classifier, "guardian-v2") => {
+        (Some(CodexGuardianRole::Classifier), "guardian-v2") => {
             let turn: Value =
                 serde_json::from_str(metadata.get("x-codex-turn-metadata")?.as_str()?).ok()?;
             turn.get("guardian_classifier_source_thread_id")?.as_str()? == original
+        }
+        (None, "memory_consolidation")
+            if metadata.get("x-openai-subagent")?.as_str()? == "memory_consolidation" =>
+        {
+            metadata.get("x-codex-parent-thread-id")?.as_str()? == original
         }
         _ => return None,
     };
@@ -297,7 +298,6 @@ pub(super) fn scope_request(
     body: &mut Value,
     headers: &mut HeaderMap,
     scope: Option<CorrelationScope<'_>>,
-    omit_session_ids: bool,
     guardian: Option<CodexGuardianRole>,
 ) {
     scope_headers(headers, scope);
@@ -306,14 +306,13 @@ pub(super) fn scope_request(
     };
     if let Some(object) = body.as_object_mut() {
         map_fields(object, scope, ID_FIELDS);
-        // 官方 Guardian 的复合缓存键引用父线程；自定义键仍作为一个整体隔离
+        // 官方内部任务的复合缓存键引用来源线程；自定义键仍作为一个整体隔离
         if let Some(cache) =
             gateway_protocol::request::prompt_cache_key(object).filter(|v| !v.is_empty())
         {
-            let mapped = guardian
-                .and_then(|role| {
-                    guardian_cache_key(object.get("client_metadata")?, role, cache, scope)
-                })
+            let mapped = object
+                .get("client_metadata")
+                .and_then(|metadata| internal_cache_key(metadata, guardian, cache, scope))
                 .unwrap_or_else(|| scoped_id(scope, cache));
             object.insert("prompt_cache_key".into(), Value::from(mapped));
         }
@@ -331,19 +330,10 @@ pub(super) fn scope_request(
             }
         }
     }
-    scope_git_context(body, (!omit_session_ids).then_some(scope));
+    scope_git_context(body, scope);
 }
 
-// 只有 WS 增量续接需要先比较完整的 Git 上下文，再从待发送的尾部移除会话标识
-pub(super) fn omit_git_session_ids(fields: &mut Map<String, Value>) {
-    let mut body = Value::Object(std::mem::take(fields));
-    scope_git_context(&mut body, None);
-    if let Value::Object(restored) = body {
-        *fields = restored;
-    }
-}
-
-fn scope_git_context(body: &mut Value, scope: Option<CorrelationScope<'_>>) {
+fn scope_git_context(body: &mut Value, scope: CorrelationScope<'_>) {
     // 只处理官方自动 Git 上下文的关联字段，不扫描普通用户输入和工具输出
     let Ok(targets) = locate_contexts(body, true, || Ok(())) else {
         return;
@@ -357,14 +347,7 @@ fn scope_git_context(body: &mut Value, scope: Option<CorrelationScope<'_>>) {
         }
         let _ = rewrite_git_context(text, 1024 * 1024, |value| {
             Ok(value.as_object_mut().map_or(0, |object| {
-                if let Some(scope) = scope {
-                    map_fields(object, scope, &["sessionId", "threadId"])
-                } else {
-                    let before = object.len();
-                    object.remove("sessionId");
-                    object.remove("threadId");
-                    before - object.len()
-                }
+                map_fields(object, scope, &["sessionId", "threadId"])
             }))
         });
     }

@@ -875,7 +875,6 @@ impl CodexCredentialSelector {
                 if !diagnostic
                     && pinned_account.is_none()
                     && binding_key.is_some()
-                    && affinity_mode != AccountAffinity::Relaxed
                     && request.attempt.request_policy_context().is_none()
                     && adapter_model.as_ref().is_none_or(|model| {
                         matches!(
@@ -1273,17 +1272,17 @@ impl CodexCredentialSelector {
                         planned_resets.get(candidate.account.id()).copied();
                 }
             }
-            let mut affinity = binding
-                .as_ref()
-                .filter(|_| affinity_mode != AccountAffinity::Relaxed)
-                .map_or_else(AffinitySelection::default, |binding| {
-                    AffinitySelection::for_binding(
-                        binding.account_id(),
-                        &candidates,
-                        SystemTime::now(),
-                        pinned_account,
-                    )
-                });
+            let mut affinity =
+                binding
+                    .as_ref()
+                    .map_or_else(AffinitySelection::default, |binding| {
+                        AffinitySelection::for_binding(
+                            binding.account_id(),
+                            &candidates,
+                            SystemTime::now(),
+                            pinned_account,
+                        )
+                    });
             let cyber_policy_scope = self
                 .prepare_cyber_policy_scope(cyber_policy_session_key)
                 .await;

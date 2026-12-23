@@ -748,7 +748,7 @@ impl CodexProvider {
                 }
                 (
                     video.affinity(http, &middleware_headers, context.client_api_key_ref()),
-                    video.body.clone(),
+                    video.scoped_body(context.client_api_key_ref(), lease.account_id())?,
                     http.payload().context(),
                     video.model.clone(),
                 )
@@ -1105,6 +1105,7 @@ fn codex_request_context<'a>(
 ) -> CodexRequestContext<'a> {
     CodexRequestContext {
         client_api_key_id: Some(context.client_api_key_ref()),
+        provider_account_id: Some(account.id()),
         cookie_header: cookie_header.map(ExposeSecret::expose_secret),
         account_selection,
         ..CodexRequestContext::auxiliary(

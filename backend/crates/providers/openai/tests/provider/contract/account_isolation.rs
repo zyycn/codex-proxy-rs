@@ -141,7 +141,7 @@ fn assert_isolated_request(
         ("x-codex-window-id", "window_id", "codexWindowId"),
     ] {
         let value = headers.get(header).map(|v| v.to_str().unwrap());
-        assert_eq!(value.is_some(), !switched, "{header}, owner={owner:?}");
+        assert!(value.is_some(), "{header}, owner={owner:?}");
         assert_eq!(body.get(alias), value.map(Value::from).as_ref());
         assert_eq!(body["client_metadata"].get(key), body.get(alias));
     }
@@ -153,9 +153,7 @@ fn assert_isolated_request(
         body["client_metadata"].get("x-client-request-id"),
         body.get("thread_id")
     );
-    if !switched {
-        assert_eq!(headers["x-client-request-id"], headers["thread-id"]);
-    }
+    assert_eq!(headers["x-client-request-id"], headers["thread-id"]);
     for metadata in [body, &body["client_metadata"]] {
         assert_eq!(
             metadata.get(CLIENT_SESSION_KEY),
@@ -202,6 +200,10 @@ fn assert_isolated_request(
     } else {
         client_account_metadata()
     };
+    expected_turn_metadata.insert(
+        "ws_request_header_thread-id".into(),
+        json!(headers["thread-id"].to_str().unwrap()),
+    );
     expected_turn_metadata.insert("parent_response_id".to_owned(), json!("client-correlation"));
     expected_turn_metadata.insert("workspace".to_owned(), json!("/工作区"));
     expected_turn_metadata.insert("future".to_owned(), json!({"traceparent":"business-value"}));

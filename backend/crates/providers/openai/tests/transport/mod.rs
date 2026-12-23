@@ -164,6 +164,7 @@ pub(crate) fn request_context<'a>(
         cookie_header: None,
         installation_id: None,
         client_api_key_id: None,
+        provider_account_id: None,
         session_id: None,
         thread_id: None,
         client_request_id: None,

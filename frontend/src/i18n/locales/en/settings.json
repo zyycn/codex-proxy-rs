@@ -227,10 +227,8 @@
     },
     "affinity": {
       "modes": {
-        "relaxed": "Relaxed",
         "preferred": "Preferred",
         "strict": "Strict",
-        "relaxedHelp": "Relaxed: use the scheduling policy without preferring the session's primary account",
         "preferredHelp": "Preferred mode favors the primary account and allows temporary spillover when busy",
         "strictHelp": "Strict mode reuses the same account and waits when queuing is enabled"
       },

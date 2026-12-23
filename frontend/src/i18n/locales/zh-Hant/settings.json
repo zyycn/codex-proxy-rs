@@ -227,10 +227,8 @@
     },
     "affinity": {
       "modes": {
-        "relaxed": "寬鬆",
         "preferred": "優先",
         "strict": "嚴格",
-        "relaxedHelp": "寬鬆：會話內請求直接按調度策略選號，不優先主賬號",
         "preferredHelp": "優先：優先使用主賬號，繁忙時可暫時分流",
         "strictHelp": "嚴格：優先沿用同一賬號，啟用排隊時等待繁忙賬號"
       },

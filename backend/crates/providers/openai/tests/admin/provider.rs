@@ -484,7 +484,8 @@ async fn initialized_provider_keeps_thread_spawn_transport_conversations_distinc
             enabled: true,
         })
         .await;
-    let server = MockServer::start().await;
+    // 独立端口避免复用其他测试 runtime 留在共享 HTTP 连接池中的连接
+    let server = MockServer::builder().start().await;
     Mock::given(method("POST"))
         .and(path("/codex/responses"))
         .respond_with(

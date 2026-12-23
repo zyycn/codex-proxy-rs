@@ -185,11 +185,7 @@ async fn images_and_live_never_fall_back_to_free_when_plus_is_excluded_or_free_i
 
 #[tokio::test]
 async fn images_and_live_escape_free_session_bindings_while_search_remains_available() {
-    for mode in [
-        AccountAffinity::Strict,
-        AccountAffinity::Preferred,
-        AccountAffinity::Relaxed,
-    ] {
+    for mode in [AccountAffinity::Strict, AccountAffinity::Preferred] {
         let server = MockServer::start().await;
         let store = Arc::new(MemoryAccountStore::default());
         oauth_account(&store, PLUS, Some("plus")).await;

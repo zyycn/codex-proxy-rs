@@ -1,6 +1,7 @@
 //! 直传视频的文件归属、可调用工具和上游参数边界
 
 use gateway_core::{
+    account::ProviderAccountId,
     operation::{ProviderHttpMethod, ProviderHttpRequest},
     policy::ClientApiKeyId,
     provider_ports::ResourceUpdate,
@@ -163,20 +164,18 @@ impl ResourceBindings {
                     .map(PublicModelId::new)
                     .transpose()
                     .map_err(|_| invalid())?;
-                let (thread, wire) = match context.codex_thread_id {
-                    Some(raw) => {
-                        let thread: String =
-                            serde_json::from_str(raw.get()).map_err(|_| invalid())?;
-                        if thread.is_empty() {
-                            (None, body.clone())
-                        } else {
-                            let wire = crate::transport::scope_file_thread(body, raw, &thread, key);
-                            (Some(thread), wire)
-                        }
-                    }
-                    None => (None, body.clone()),
-                };
-                (Action::Create { thread }, "/files".to_owned(), model, wire)
+                let thread = context
+                    .codex_thread_id
+                    .map(|raw| serde_json::from_str::<String>(raw.get()))
+                    .transpose()
+                    .map_err(|_| invalid())?
+                    .filter(|thread| !thread.is_empty());
+                (
+                    Action::Create { thread },
+                    "/files".to_owned(),
+                    model,
+                    body.clone(),
+                )
             }
             "video-uploaded" => {
                 let id = request
@@ -252,7 +251,7 @@ impl ResourceBindings {
             Some(raw) => serde_json::from_str(raw.get()).map_err(|_| invalid())?,
             None => Map::new(),
         };
-        crate::transport::scope_mcp_metadata(&mut meta, key);
+        crate::transport::scope_mcp_metadata(&mut meta, key, &owner.account);
         meta.insert(
             "_codex_apps".into(),
             json!({
@@ -274,6 +273,25 @@ impl ResourceBindings {
 }
 
 impl VideoRequest {
+    pub(super) fn scoped_body(
+        &self,
+        key: &ClientApiKeyId,
+        account: &ProviderAccountId,
+    ) -> Result<Bytes, ProviderError> {
+        let Action::Create {
+            thread: Some(thread),
+        } = &self.action
+        else {
+            return Ok(self.body.clone());
+        };
+        // 创建文件的账号在选号后才确定，与该账号的模型请求使用同一线程映射
+        let context: FileContext<'_> = serde_json::from_slice(&self.body).map_err(|_| invalid())?;
+        let raw = context.codex_thread_id.ok_or_else(invalid)?;
+        Ok(crate::transport::scope_file_thread(
+            &self.body, raw, thread, key, account,
+        ))
+    }
+
     pub(super) fn selection(&self) -> CodexSelectionModel<'_> {
         CodexSelectionModel::Video(
             self.model.as_ref().map(PublicModelId::as_str),

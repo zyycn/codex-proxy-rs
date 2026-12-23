@@ -17,9 +17,7 @@ use gateway_core::engine::provider::{
     ProviderRequestObservation, ProviderSelectionObservation, ProviderStream,
 };
 use gateway_core::engine::upstream_adapter::UpstreamAdapterSelection;
-use gateway_core::engine::{
-    AttemptContext, AttemptTransport, ClientReplayTrigger, ContinuationAttempt,
-};
+use gateway_core::engine::{AttemptContext, AttemptTransport, ContinuationAttempt};
 use gateway_core::error::{
     ClientVisibleUpstreamError, ClientVisibleUpstreamResponse, ContinuationFailure,
     ContinuationRecoveryDisposition, OpaqueUpstreamValue, ProviderConnectionObservation,
@@ -810,10 +808,8 @@ impl Provider for CodexProvider {
         if let Some(prepared) = preselection.as_ref() {
             prepared.checked_native_continuation_scope(&context, direct_model)?;
         }
-        let allow_preference = context.account_selection_policy().account_affinity()
-            != AccountAffinity::Relaxed
-            && context.continuation_attempt() == ContinuationAttempt::None
-            && !guardian;
+        let allow_preference =
+            context.continuation_attempt() == ContinuationAttempt::None && !guardian;
         let cache_preference = preselection
             .as_ref()
             .filter(|prepared| {
@@ -840,13 +836,10 @@ impl Provider for CodexProvider {
                     requires_websocket,
                 )
             });
-        if let ContinuationAttempt::RotateForClientReplay(trigger) = context.continuation_attempt()
-            && (selection_session_affinity.is_none()
-                || (trigger == ClientReplayTrigger::RetryAfterExceeded
-                    && context.account_selection_policy().account_affinity()
-                        == AccountAffinity::Relaxed))
+        if let ContinuationAttempt::RotateForClientReplay(_) = context.continuation_attempt()
+            && selection_session_affinity.is_none()
         {
-            // 上游过载时宽松亲和无法固定替代账号；本地排队超时则可按实时空位调度完整请求
+            // 客户端重放前的换号须有会话绑定，后续完整请求才能使用新账号
             return Err(provider_error(
                 ProviderErrorKind::NoEligibleAccount,
                 UpstreamSendState::NotSent,

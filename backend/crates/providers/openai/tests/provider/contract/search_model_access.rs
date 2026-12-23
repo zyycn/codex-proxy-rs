@@ -359,11 +359,7 @@ async fn unresolved_search_models_only_use_unrestricted_accounts_and_preserve_wi
 
 #[tokio::test]
 async fn search_model_policy_overrides_existing_session_affinity() {
-    for affinity in [
-        AccountAffinity::Strict,
-        AccountAffinity::Preferred,
-        AccountAffinity::Relaxed,
-    ] {
+    for affinity in [AccountAffinity::Strict, AccountAffinity::Preferred] {
         let server = MockServer::start().await;
         let store = Arc::new(MemoryAccountStore::default());
         create_account(&store, FIRST).await;

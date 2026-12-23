@@ -62,7 +62,11 @@ impl CodexBackendClient {
         let body = if endpoint_path == super::super::endpoints::CODEX_ALPHA_SEARCH_PATH {
             super::super::correlation::scope_search_body(
                 body,
-                CorrelationScope::for_request(context.client_api_key_id, context.installation_id),
+                CorrelationScope::for_request(
+                    context.client_api_key_id,
+                    context.provider_account_id,
+                    context.installation_id,
+                ),
             )
         } else {
             body
@@ -95,7 +99,11 @@ impl CodexBackendClient {
         self.append_middleware_headers(&mut headers)?;
         super::super::correlation::scope_headers(
             &mut headers,
-            CorrelationScope::for_request(context.client_api_key_id, context.installation_id),
+            CorrelationScope::for_request(
+                context.client_api_key_id,
+                context.provider_account_id,
+                context.installation_id,
+            ),
         );
         let url = endpoint_url(&self.base_url, endpoint_path);
         if !matches!(endpoint, JsonEndpoint::Native(_)) {

@@ -224,8 +224,8 @@ async fn concurrent_first_claims_commit_only_the_winning_snapshot() {
 }
 
 #[tokio::test]
-async fn relaxed_and_sessionless_requests_rotate_only_after_admission() {
-    for key in [None, Some("session-a")] {
+async fn sessionless_requests_rotate_only_after_admission() {
+    for mode in [AccountAffinity::Strict, AccountAffinity::Preferred] {
         let fixture = Fixture::with_two_accounts("http://127.0.0.1:1");
         fixture
             .store
@@ -235,16 +235,13 @@ async fn relaxed_and_sessionless_requests_rotate_only_after_admission() {
             .iter()
             .enumerate()
         {
-            let stream = select(&fixture, key, AccountAffinity::Relaxed).await;
+            let stream = select(&fixture, None, mode).await;
             assert_eq!(stream.metadata().provider_account_id().as_str(), *expected);
             assert_eq!(cursor(&fixture), index as u64 + 1);
             drop(stream);
         }
         assert_eq!(fixture.store.claims.load(Ordering::SeqCst), 4);
-        assert_eq!(
-            fixture.store.bindings.lock().unwrap().len(),
-            usize::from(key.is_some())
-        );
+        assert!(fixture.store.bindings.lock().unwrap().is_empty());
         assert_eq!(fixture.store.active_leases(), 0);
     }
 }

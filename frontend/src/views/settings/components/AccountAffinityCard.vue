@@ -27,10 +27,6 @@ const migrationOptions = computed(() => [
 ])
 const affinityOptions = computed(() => [
   {
-    label: t('settings.affinity.modes.relaxed'),
-    value: 'relaxed',
-  },
-  {
     label: t('settings.affinity.modes.preferred'),
     value: 'preferred',
   },
@@ -43,12 +39,11 @@ const affinityOptions = computed(() => [
 
 <template>
   <ZCard :header="t('settings.affinity.title')" :description="t('settings.affinity.description')" class="@container">
-    <div class="grid min-w-0 gap-4.5 @lg:grid-cols-[minmax(13.5rem,1.35fr)_0.8fr_1fr] @lg:items-end">
-      <ZFormItem :show-message="false" prop="accountAffinity" :label="t('settings.affinity.mode')" :description="t('settings.affinity.policyHelp')">
+    <div class="grid min-w-0 gap-4.5 @md:grid-cols-2 @md:items-end @3xl:grid-cols-3 @5xl:grid-cols-[repeat(3,minmax(0,1fr))_minmax(15rem,1fr)_repeat(2,minmax(0,1fr))]">
+      <ZFormItem class="col-span-full @3xl:col-span-1" :show-message="false" prop="accountAffinity" :label="t('settings.affinity.mode')" :description="t('settings.affinity.policyHelp')">
         <template #label-extra>
           <HelpPopover :label="t('settings.affinity.accountAffinityInstructions')">
             <div class="space-y-2">
-              <p>{{ t('settings.affinity.modes.relaxedHelp') }}</p>
               <p>{{ t('settings.affinity.modes.preferredHelp') }}</p>
               <p>{{ t('settings.affinity.modes.strictHelp') }}</p>
             </div>

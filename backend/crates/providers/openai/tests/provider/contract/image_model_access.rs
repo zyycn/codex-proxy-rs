@@ -211,11 +211,7 @@ async fn unresolved_image_models_only_use_unrestricted_accounts_without_rewritin
 
 #[tokio::test]
 async fn image_model_access_overrides_existing_session_affinity() {
-    for mode in [
-        AccountAffinity::Strict,
-        AccountAffinity::Preferred,
-        AccountAffinity::Relaxed,
-    ] {
+    for mode in [AccountAffinity::Strict, AccountAffinity::Preferred] {
         let server = MockServer::start().await;
         let store = Arc::new(MemoryAccountStore::default());
         create_account(&store, CPA_ACCOUNT).await;

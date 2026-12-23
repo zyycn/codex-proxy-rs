@@ -91,7 +91,7 @@ fn update_body() -> Value {
         "maxWaitingPerKey": 0,
         "maxWaitingPerAccount": 0,
         "openaiGuardianReservedConcurrency": 0,
-        "accountAffinity": "relaxed",
+        "accountAffinity": "strict",
         "maxAccountRotations": 3,
         "sessionAffinityTtlHours": 24,
         "keyQueueTimeoutSeconds": 30,
@@ -1792,7 +1792,7 @@ async fn account_affinity_and_retry_limits_round_trip_and_reject_invalid_values(
     fixture.auth.insert_session("valid-session");
     let mut body = update_body();
     for (mode, rotations, retries, ttl, action, delays) in [
-        ("relaxed", 0, 31, 1, "return_error", vec![231; 40]),
+        ("strict", 0, 31, 1, "return_error", vec![231; 40]),
         (
             "preferred",
             3,
@@ -1846,6 +1846,11 @@ async fn account_affinity_and_retry_limits_round_trip_and_reject_invalid_values(
         (
             "accountAffinity",
             json!("unknown"),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            "accountAffinity",
+            json!("relaxed"),
             StatusCode::UNPROCESSABLE_ENTITY,
         ),
         (

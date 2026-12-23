@@ -61,9 +61,7 @@ impl<'a> ProviderSessionAffinityState<'a> {
         if context.bound_session_account.is_none() {
             context.bound_session_account = self.bound_account().cloned();
         }
-        if self.policy.account_affinity() != AccountAffinity::Relaxed
-            && context.preferred_account.is_none()
-        {
+        if context.preferred_account.is_none() {
             context.preferred_account = self.bound_account().cloned();
             context.preferred_account_overrides_weight =
                 self.policy.account_affinity() == AccountAffinity::Strict;

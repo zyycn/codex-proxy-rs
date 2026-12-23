@@ -2101,7 +2101,7 @@ fn test_runtime_settings() -> RuntimeSettings {
             overload_wait_action: gateway_core::settings::OverloadWaitAction::SwitchAccount,
             overload_retry_delays_seconds: vec![30, 60, 120],
             openai_guardian_reserved_concurrency: 0,
-            account_affinity: gateway_core::account::AccountAffinity::Relaxed,
+            account_affinity: gateway_core::account::AccountAffinity::Strict,
             migrate_session_on_account_loss: true,
             max_account_rotations: 3,
             session_affinity_ttl_hours: 24,

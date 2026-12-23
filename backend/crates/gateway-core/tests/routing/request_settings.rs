@@ -314,7 +314,7 @@ fn affinity_and_rotation_settings_are_validated_without_mutating_the_snapshot() 
     assert_eq!(facts["account_affinity"], "strict");
     assert_eq!(facts["max_account_rotations"], 3);
     for (mode, rotations) in [
-        (AccountAffinity::Relaxed, 0),
+        (AccountAffinity::Strict, 0),
         (AccountAffinity::Preferred, 3),
         (AccountAffinity::Strict, 31),
     ] {

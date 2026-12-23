@@ -137,12 +137,13 @@ fn preferred_spillover_renews_primary_but_ineligible_binding_can_migrate() {
 }
 
 #[test]
-fn relaxed_does_not_prefer_primary_and_admits_the_scheduled_account() {
+fn strict_prefers_primary_and_commits_a_replacement() {
     let key = ProviderSessionAffinityKey::try_new("session").unwrap();
-    let mut context = context(AccountAffinity::Relaxed);
+    let mut context = context(AccountAffinity::Strict);
     let state = ProviderSessionAffinityState::new(&key, Some(binding()), context.policy);
     state.apply_preference(&mut context);
-    assert!(context.preferred_account.is_none());
+    assert_eq!(context.preferred_account.as_ref(), state.bound_account());
+    assert!(context.preferred_account_overrides_weight);
     let selected = ProviderAccountId::new("acct_backup").unwrap();
     assert_eq!(state.claim(&selected, true, false).account, &selected);
 }

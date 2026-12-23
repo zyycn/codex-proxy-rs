@@ -1619,12 +1619,12 @@ async fn strict_affinity_waits_for_busy_primary_instead_of_using_a_free_account(
 }
 
 #[tokio::test]
-async fn relaxed_affinity_follows_scheduling_and_updates_binding() {
+async fn strict_affinity_without_queue_rebinds_when_primary_is_busy() {
     use gateway_core::account::AccountAffinity;
     let fixture = SelectorFixture::new(&["affinity-a", "affinity-b"]).await;
     let first = fixture
         .selector
-        .select(affinity_request(&fixture, AccountAffinity::Relaxed, false))
+        .select(affinity_request(&fixture, AccountAffinity::Strict, false))
         .await
         .unwrap();
     fixture
@@ -1635,7 +1635,7 @@ async fn relaxed_affinity_follows_scheduling_and_updates_binding() {
         .insert(first.account_id().clone());
     let next = fixture
         .selector
-        .select(affinity_request(&fixture, AccountAffinity::Relaxed, false))
+        .select(affinity_request(&fixture, AccountAffinity::Strict, false))
         .await
         .unwrap();
     assert_ne!(first.account_id(), next.account_id());

@@ -4,7 +4,7 @@ use super::*;
 
 #[tokio::test]
 async fn client_headers_select_accounts_without_creating_codex_sessions() {
-    use gateway_core::account::AccountAffinity::{Preferred, Relaxed, Strict};
+    use gateway_core::account::AccountAffinity::{Preferred, Strict};
     use gateway_protocol::chat_completions::CHAT_PROTOCOL;
 
     let store = Arc::new(MemoryAccountStore::default());
@@ -69,9 +69,6 @@ async fn client_headers_select_accounts_without_creating_codex_sessions() {
         select("openai", Strict, "one", "two", "").await,
         Some(native)
     );
-    for protocol in ["openai", CHAT_PROTOCOL] {
-        assert_eq!(select(protocol, Relaxed, "", "one", "two").await, None);
-    }
 }
 
 #[tokio::test]

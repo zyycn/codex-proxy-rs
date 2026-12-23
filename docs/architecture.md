@@ -462,8 +462,8 @@ API 持有下游 WebSocket 的心跳、套接字和连接级取消，Core 通过
 
 OpenAI Provider 的连接池持有上游 socket。精确续接接手原连接时转移归属，撤销旧控制句柄。回收先移出可复用集合，再在锁外有界关闭，物理容量随 socket 释放。心跳不延长业务空闲寿命，已失效的 reservation 不能归池。连接初始化依实际发送的首个请求确定，后续请求与已有搜索声明不兼容时按新链或原生续接分别处理
 
-OpenAI Responses、Images 与 Search 的会话与缓存标识按 Client Key 稳定映射。
-Responses 明确换号时，仅本次出站省略会话、线程与窗口 ID，缓存键映射和本地选号逻辑不变，详见[会话标识与请求隔离](api.md#会话标识与请求隔离)。
+OpenAI Responses、Images 与 Search 的会话与缓存标识按 Client Key、账号记录 ID 和原始值稳定派生，无需 ID 映射缓存。
+Responses 换号首单使用新账号对应的会话、线程、窗口 ID 和缓存键，本地选号仍使用客户端原始身份，详见[会话标识与请求隔离](api.md#会话标识与请求隔离)。
 Codex OAuth 的换号请求在出站时过滤未被引用的旧加密推理。WS 先按完整输入计算续接摘要，后续请求照常处理，详见[历史匹配与连接续接](api.md#历史匹配与连接续接)。
 账号安装身份由所选账号与 Key 画像决定，独立于会话标识；后台请求和 Live 的关联标识沿用账号安装身份。
 OAuth 连接与续接状态按本地账号、上游用户和工作区隔离。Guardian 可按 Client Key、OAuth 账号和父响应 ID 获取有界、短期的路由 Cookie 快照，transport 复核来源和路径，缺失时按普通路由执行。Cookie 不参与选号或凭据写回。协议合同见 [WebSocket 与上游传输](api.md#websocket-与上游传输)

@@ -2299,7 +2299,8 @@ async fn paused_chunked_sse_server(
     let (first_chunk_sender, first_chunk_sent) = oneshot::channel();
     let server = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.expect("accept chunked SSE request");
-        read_http_request(&mut stream).await;
+        // 读完正文再正常结束 SSE，避免关闭时因未读请求数据触发连接重置
+        crate::transport::read_http_request_with_body(&mut stream).await;
         stream
             .write_all(
                 b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n",
@@ -6602,7 +6603,7 @@ async fn runtime_routing_headers_override_request_identity_and_clear_when_unset(
 const KEY_INSTALLATION_SEED: &str = "3b11bc82-c666-417d-b9ff-2a34fd040385";
 
 #[tokio::test]
-async fn installation_seed_scopes_account_identity_while_cache_follows_client_key() {
+async fn installation_seed_changes_preserve_client_account_cache_identity() {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_scope_same").await;
     create_account(&store, "acct_scope_new").await;
@@ -6740,13 +6741,14 @@ async fn installation_seed_scopes_account_identity_while_cache_follows_client_ke
             .len(),
         6
     );
-    for index in [1, 2, 5, 6, 7, 8] {
+    for index in [1, 5, 6, 7, 8] {
         assert_eq!(
             bodies[0]["prompt_cache_key"],
             bodies[index]["prompt_cache_key"]
         );
     }
-    assert_eq!(bodies[3]["prompt_cache_key"], bodies[4]["prompt_cache_key"]);
+    assert_ne!(bodies[0]["prompt_cache_key"], bodies[2]["prompt_cache_key"]);
+    assert_ne!(bodies[3]["prompt_cache_key"], bodies[4]["prompt_cache_key"]);
     assert_ne!(bodies[0]["prompt_cache_key"], bodies[3]["prompt_cache_key"]);
 }
 
@@ -7730,41 +7732,6 @@ async fn account_selection_log_should_include_affinity_observation_fields() {
 }
 
 #[tokio::test]
-async fn relaxed_mode_skips_cache_preferences() {
-    let store = Arc::new(MemoryAccountStore::default());
-    create_account(&store, "acct_affinity").await;
-    let affinity = Arc::new(MemorySessionAffinity::default());
-    let generation = GenerateRequest::from_protocol_payload(
-        ProtocolPayload::json_object(
-            "openai",
-            Map::from_iter([
-                ("model".to_owned(), json!("gpt-5.4")),
-                ("input".to_owned(), json!("hello")),
-                ("prompt_cache_key".to_owned(), json!("raw-prompt-cache-key")),
-            ]),
-        )
-        .expect("OpenAI payload"),
-    );
-
-    let stream = provider_with_affinity(&store, Arc::clone(&affinity))
-        .execute(
-            planned_request("openai", Operation::Generate(generation)),
-            session_binding::context_with_affinity_policy(
-                "req_affinity_key",
-                contract_account_scope(),
-                account_policy()
-                    .with_account_affinity(gateway_core::account::AccountAffinity::Relaxed),
-            ),
-        )
-        .await
-        .expect("prepare provider stream");
-    drop(stream);
-
-    assert!(affinity.lookup_keys().is_empty());
-    assert_eq!(affinity.binding_count(), 0);
-}
-
-#[tokio::test]
 async fn subagent_requests_should_share_the_root_session_account_affinity_key() {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_subagent_a").await;
@@ -8030,9 +7997,12 @@ async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_st
             .get("ws_request_header_oai_client_session")
             .is_none()
     );
-    assert_eq!(body["prompt_cache_key"], first_body["prompt_cache_key"]);
-    assert!(body.get("session_id").is_none());
-    assert!(!second_request.headers.contains_key("session-id"));
+    assert_ne!(body["prompt_cache_key"], first_body["prompt_cache_key"]);
+    assert_eq!(body["session_id"], body["prompt_cache_key"]);
+    assert_eq!(
+        second_request.headers["session-id"],
+        body["session_id"].as_str().unwrap()
+    );
     assert_ne!(
         second_request.headers["x-client-request-id"],
         first_body["session_id"].as_str().unwrap()
@@ -8042,7 +8012,7 @@ async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_st
     for request in &requests[1..] {
         assert_eq!(request.headers["chatgpt-account-id"], expected_account_id);
     }
-    // 下一次仍由 B 处理，客户端重发的标识和缓存键恢复正常映射
+    // 下一次仍由 B 处理，沿用 B 首次请求的会话标识和缓存键
     let third_body = captured_request_body(&requests[2]);
     assert_eq!(
         third_body["input"],
@@ -8052,11 +8022,8 @@ async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_st
             {"type":"reasoning","summary":[],"encrypted_content":"second-cipher"}
         ])
     );
-    assert_eq!(third_body["session_id"], first_body["session_id"]);
-    assert_eq!(
-        third_body["prompt_cache_key"],
-        first_body["prompt_cache_key"]
-    );
+    assert_eq!(third_body["session_id"], body["session_id"]);
+    assert_eq!(third_body["prompt_cache_key"], body["prompt_cache_key"]);
     assert_eq!(
         third_body["client_metadata"]["ws_request_header_oai_client_session"],
         "old-client-session"
@@ -13377,9 +13344,9 @@ async fn late_quota_continuation_rejection_requires_client_replay_before_output(
 
 #[tokio::test]
 async fn native_queue_recovery_checks_an_immediate_spare_in_each_affinity_mode() {
-    use gateway_core::account::AccountAffinity::{Preferred, Relaxed, Strict};
+    use gateway_core::account::AccountAffinity::{Preferred, Strict};
     use gateway_core::concurrency::ConcurrencyQueuePolicy;
-    for mode in [Strict, Preferred, Relaxed] {
+    for mode in [Strict, Preferred] {
         let store = Arc::new(MemoryAccountStore::default());
         let owner = ProviderAccountId::new("acct_provider_contract").unwrap();
         create_account(&store, owner.as_str()).await;
@@ -14591,10 +14558,18 @@ async fn public_catalog_filters_each_api_account_before_union_and_preserves_rout
 
 fn assert_scoped_id(actual: &str, original: &str) {
     assert_ne!(actual, original);
-    assert!(
-        uuid::Uuid::parse_str(actual).is_ok(),
-        "scoped ID must retain UUID format"
-    );
+    if let Ok(original) = uuid::Uuid::parse_str(original)
+        && original.get_version() == Some(uuid::Version::SortRand)
+    {
+        let actual = uuid::Uuid::parse_str(actual).expect("scoped UUIDv7");
+        assert_eq!(actual.get_version(), Some(uuid::Version::SortRand));
+        assert_eq!(actual.get_variant(), uuid::Variant::RFC4122);
+        assert_eq!(actual.get_timestamp(), original.get_timestamp());
+    } else {
+        assert_eq!(actual.len(), 64, "opaque IDs use a fixed length string");
+        assert!(actual.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert!(uuid::Uuid::parse_str(actual).is_err());
+    }
 }
 
 fn assert_scoped_search_body(actual: &[u8], original: &[u8]) {

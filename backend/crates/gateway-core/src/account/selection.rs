@@ -57,7 +57,6 @@ pub const MAX_SESSION_AFFINITY_TTL_HOURS: u32 = 720;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AccountAffinity {
-    Relaxed,
     Preferred,
     #[default]
     Strict,
@@ -67,7 +66,6 @@ impl AccountAffinity {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Relaxed => "relaxed",
             Self::Preferred => "preferred",
             Self::Strict => "strict",
         }
@@ -76,7 +74,6 @@ impl AccountAffinity {
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
         match value {
-            "relaxed" => Some(Self::Relaxed),
             "preferred" => Some(Self::Preferred),
             "strict" => Some(Self::Strict),
             _ => None,

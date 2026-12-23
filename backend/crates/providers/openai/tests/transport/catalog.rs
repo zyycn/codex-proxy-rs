@@ -440,6 +440,7 @@ fn context() -> CodexRequestContext<'static> {
         cookie_header: None,
         installation_id: Some("installation-123"),
         client_api_key_id: None,
+        provider_account_id: None,
         session_id: None,
         thread_id: None,
         client_request_id: None,

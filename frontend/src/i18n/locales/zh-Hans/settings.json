@@ -227,10 +227,8 @@
     },
     "affinity": {
       "modes": {
-        "relaxed": "宽松",
         "preferred": "优先",
         "strict": "严格",
-        "relaxedHelp": "宽松：会话内请求直接按调度策略选号，不优先主账号",
         "preferredHelp": "优先：优先使用主账号，繁忙时可临时分流",
         "strictHelp": "严格：优先沿用同一账号，启用排队时等待繁忙账号"
       },

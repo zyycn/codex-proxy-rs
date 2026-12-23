@@ -48,9 +48,9 @@ async fn official_websocket_wire_fingerprint_should_remain_aligned() {
         turn_metadata: request.turn_metadata.as_deref(),
         version: request.version.as_deref(),
         codex_window_id: request.codex_window_id.as_deref(),
-        session_id: Some("session-fingerprint"),
-        thread_id: Some("thread-fingerprint"),
-        client_request_id: Some("request-fingerprint"),
+        session_id: Some("019b1234-5678-7abc-8def-0123456789ab"),
+        thread_id: Some("019b1234-5679-7abc-8def-0123456789ab"),
+        client_request_id: Some("019b1234-5678-7abc-8def-0123456789ab"),
         installation_id: Some("3b11bc82-c666-417d-b9ff-2a34fd040385"),
         ..request_context("req_wire_fingerprint", Some("account-fingerprint"))
     };
@@ -116,8 +116,12 @@ async fn official_websocket_wire_fingerprint_should_remain_aligned() {
         )
     );
     let request_id = read_header_value(&opening, "x-client-request-id").unwrap();
-    assert_ne!(request_id, "request-fingerprint");
-    assert!(uuid::Uuid::parse_str(request_id).is_ok());
+    assert_ne!(request_id, "019b1234-5678-7abc-8def-0123456789ab");
+    assert_eq!(read_header_value(&opening, "session-id"), Some(request_id));
+    assert_eq!(
+        uuid::Uuid::parse_str(request_id).unwrap().get_version(),
+        Some(uuid::Version::SortRand)
+    );
     assert_eq!(
         STANDARD
             .decode(websocket_key)

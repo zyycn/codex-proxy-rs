@@ -198,6 +198,7 @@ async fn backend_websocket_should_forward_context_headers_and_preserve_payload_f
                 cookie_header: None,
                 installation_id: Some("install-123"),
                 client_api_key_id: None,
+                provider_account_id: None,
                 session_id: Some("cp_derived"),
                 thread_id: None,
                 client_request_id: None,
@@ -210,7 +211,12 @@ async fn backend_websocket_should_forward_context_headers_and_preserve_payload_f
 
     assert!(response.body.contains("resp_ws_security"));
     assert_ne!(payload["prompt_cache_key"], "client-thread");
-    assert!(uuid::Uuid::parse_str(payload["prompt_cache_key"].as_str().unwrap()).is_ok());
+    assert_eq!(
+        hex::decode(payload["prompt_cache_key"].as_str().unwrap())
+            .unwrap()
+            .len(),
+        32
+    );
     let metadata = payload["client_metadata"]
         .as_object()
         .expect("client metadata");
@@ -246,7 +252,7 @@ async fn backend_websocket_should_forward_context_headers_and_preserve_payload_f
             "session-id" | "x-client-request-id" | "x-codex-window-id" | "x-codex-parent-thread-id"
         ) {
             assert_ne!(value, expected);
-            assert!(uuid::Uuid::parse_str(value).is_ok());
+            assert_eq!(hex::decode(value).unwrap().len(), 32);
         } else {
             assert_eq!(value, expected);
         }
@@ -321,6 +327,7 @@ async fn backend_http_should_send_codex_context_without_browser_headers() {
                 cookie_header: Some("cf_clearance=old"),
                 installation_id: Some("3b11bc82-c666-417d-b9ff-2a34fd040385"),
                 client_api_key_id: None,
+                provider_account_id: None,
                 session_id: Some("session-1"),
                 thread_id: None,
                 client_request_id: None,
@@ -360,7 +367,7 @@ async fn backend_http_should_send_codex_context_without_browser_headers() {
     );
     let scoped_session = read_header_value(&raw_request, "session-id").unwrap();
     assert_ne!(scoped_session, "session-1");
-    assert!(uuid::Uuid::parse_str(scoped_session).is_ok());
+    assert_eq!(hex::decode(scoped_session).unwrap().len(), 32);
     assert_eq!(
         read_header_value(&raw_request, "x-codex-installation-id"),
         Some("3b11bc82-c666-417d-b9ff-2a34fd040385")

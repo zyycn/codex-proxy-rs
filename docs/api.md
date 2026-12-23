@@ -622,37 +622,39 @@ Responses 明确换号时清理 `traceparent`、`tracestate`、`sentry-trace`、
 
 ##### 会话标识与请求隔离
 
-Responses、Images 和 Search 的会话、线程及父子线程引用在出站时按 Client Key 记录 ID 稳定映射。
+Responses、Images 和 Search 的会话、线程及父子线程引用在出站时按 Client Key 记录 ID、所选账号记录 ID 与原始标识稳定派生，无需保存 ID 映射表。
 预测请求的 `prediction_source_thread_id` 与 `forked_from_thread_id` 指向同一线程时使用同一映射。
-UUIDv7 输入保留原始毫秒时间戳和版本，
-随机部分按 Client Key 改写；其他标识映射为 UUIDv4 形状，不补造创建时间。
+UUID 仅按 v7 处理，保留原始毫秒时间戳和版本，随机部分按 Client Key 与账号改写。
+自定义缓存键等非 v7 标识按完整原值派生为 64 位十六进制字符串，不生成 v4 UUID 或补造创建时间。
 官方格式的窗口 ID 保留 `{映射后的 thread_id}:{原窗口序号}` 结构，`context_window_id` 作为独立标识处理；
 非官方格式的窗口 ID 按普通标识映射。
-同一 Client Key 内的原始标识在安装种子或画像变化后保持相同映射，不同 Client Key 使用独立的会话域。
+同一 Client Key、同一账号内的原始标识在安装种子、画像或凭据刷新后保持相同映射。
+不同会话、Client Key 或账号分别派生标识，切回原账号恢复其原映射，进程重启不改变结果。
 
-Responses 明确换号时，仅本次出站省略 `session_id`、`thread_id`、`window_id` 及对应的
-`session-id`、`thread-id`、`x-codex-window-id` 请求头。清理覆盖正文、`client_metadata`、turn metadata、
-WS 副本和已识别的 Desktop 自动 Git 上下文中的 `sessionId`、`threadId`。
-如果 `x-client-request-id` 复用了上述标识，网关移除该副本，请求头回退到本次网关请求 ID 的映射值。
-独立的请求 ID、`context_window_id` 和父线程引用沿用原映射。后续同账号请求再次携带这些会话字段时，网关照常映射。
+Responses 换号首单即发送新账号对应的 `session_id`、`thread_id`、窗口 ID 和对应请求头。
+请求头、正文、`client_metadata`、turn metadata、已识别的 WS 请求头副本及 Desktop 自动 Git 上下文使用同一映射。
+`x-client-request-id` 复用会话或线程 ID 时使用同一派生值，缺失时沿用网关请求 ID 的映射。
+换号本次仍清理跨账号追踪头及 `ws_request_header_oai_client_session`，原账号的路由 token 和续接状态遵守原有归属规则。
 
 安装身份仍按选中账号和 Key 安装种子生成，用于账号身份字段。无 Client Key 的后台请求按账号安装身份映射会话标识。
 HTTP 请求头、正文 metadata、WS 副本及已识别的 Desktop 自动 Git 上下文使用一致映射，UUIDv7 的创建时间仍可见。
 轮次及父子轮次引用保留客户端原值，包括输入项的 `internal_chat_message_metadata_passthrough.turn_id`、
 请求 metadata 中的 `turn_id`、`parent_turn_id`、`root_turn_id`、`prediction_source_turn_id`，以及 `x-client-turn-id`、
 Images 的 `x-codex-image-turn-id` 和 Desktop 自动 Git 上下文的 `clientUserMessageId`。
-输入项元数据保持不变。Search 的会话 `id` 按同一 Client Key 域映射，只替换该值的原始字节，其余正文保持不变。
-同一 Client Key 下，换号前后的 `prompt_cache_key` 映射保持一致，即使原值与会话 ID 相同也会保留。未提供时不补造。
-同一会话换号并提交完整历史时，上游可复用仍有效的匹配前缀缓存，实际命中以返回用量为准。
-官方 Guardian 缓存键中的 UUID 与本次父线程或分类来源线程匹配时，保留 `guardian:` 或
-`guardian-v2:` 前缀并映射同一线程 UUID。其他缓存键按整个值映射。
+输入项元数据保持不变。Search 的会话 `id` 按同一 Client Key 与账号域映射，只替换该值的原始字节，其余正文保持不变。
+`prompt_cache_key` 按同一 Client Key 与账号域独立派生，换号首单使用新账号的缓存键。
+原值与会话 ID 相同时派生结果相同，同账号下显式共享的缓存键仍保持共享，未提供时不补造。
+同账号续聊保留缓存复用机会，换号后不保证缓存命中，实际命中以返回用量为准。
+官方普通对话默认以会话 ID 作为缓存键。内部任务的缓存键引用 UUIDv7，且与本次任务身份和来源线程匹配时，
+保留 `guardian:`、`guardian-v2:` 或 `memory_consolidation:` 前缀并映射同一线程 UUID。
+自定义缓存键按整个值映射，保留其独立于会话 ID 的共享语义。
 受信任插件可读取原始请求，自行生成身份并在 `outbound` 改写完整请求与关联字段；宿主不重新派生或补回业务字段，
 实际选号与计费归属保持不变，详见 [SDK 出站请求准备](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#上游出站准备)。
-续接 response ID、历史 item/call ID、业务正文和未知扩展不参与映射，
-上游可以通过稳定标识关联同一 Client Key 下跨账号的会话；原生 response ID、连接和账号状态仍遵守各自续接归属
+续接 response ID、历史 item/call ID、业务正文和未知扩展不参与映射。
+原生 response ID、连接和账号状态仍遵守各自续接归属
 
 `x-codex-turn-metadata` 请求头与 `client_metadata` 内的同名字段分别处理并转发，
-其中安装身份按账号生成，会话关联标识遵循上述 Client Key 映射规则。
+其中安装身份按账号生成，会话关联标识遵循上述 Client Key 与账号映射规则。
 WS 握手的轮次元数据头只随首次请求转发，后续帧在正文中携带本轮元数据。网关优先按当前帧识别普通对话和压缩请求。
 `x-codex-beta-features` 和 `x-responsesapi-include-timing-metrics` 按原始请求头透传
 
@@ -757,9 +759,9 @@ Codex OAuth 的 Responses SSE 和 Chat Completions（JSON、SSE）请求可以�
 接收分块的未压缩或 zstd Responses 请求时，网关可提前计算长字符串摘要。
 历史匹配会逐字节核对当前字段与本次上传的内容。字段改写、转义解码或找不到相同内容时，
 按最终字段重新计算。上传时的索引只供本次请求使用，不写入上游请求或连接池。
-换到新账号后的首次请求，网关先在本地计算历史内容的指纹，再从发往上游的输入中省略未被引用的旧加密推理和自动 Desktop Git 上下文中的会话与线程标识。
+换到新账号后的首次请求，网关先在本地计算历史内容的指纹，再从发往上游的输入中省略未被引用的旧加密推理。自动 Desktop Git 上下文中的会话与线程标识按新账号映射。
 客户端下次回传相同历史时，网关仍能识别相同的前缀。计算指纹不会调用模型。
-隐私规则改写轮次头时，网关在本地匹配连接时仍计入会话标识的映射值。换号时的实际握手省略这些标识。
+隐私规则改写轮次头时，改写后的握手头参与本地连接匹配，换号首单同样使用当前账号映射后的会话标识。
 若本次输入前缀匹配上一轮已完成的输入和输出，网关使用 `previous_response_id` 和剩余输入续接。
 剩余输入可以为空，每轮元数据及额外的请求属性随本轮转发。换连接或历史不匹配时发送本次完整输入。
 此优化用于 `store=false` 的生成请求。显式续接和出站插件接管的帧沿用各自的传输合同
@@ -1370,7 +1372,7 @@ CPR 默认路径为 `/v1/cpr/link`，使用同一数据面入口认证，不接�
 }
 ```
 
-创建文件、确认上传和调用工具时，网关保留上游业务参数及扩展字段。网关按 Client Key 隔离线程和会话标识，管理上游 MCP 会话并生成 `params._meta._codex_apps`。客户端无需填写这个字段。
+创建文件、确认上传和调用工具时，网关保留上游业务参数及扩展字段。网关按 Client Key 与资源所属账号隔离线程和会话标识，管理上游 MCP 会话并生成 `params._meta._codex_apps`。客户端无需填写这个字段。
 
 文件接口默认不添加 `User-Agent`、`originator` 和 `version`。MCP 默认使用画像的 `originator` 和 `codex-mcp-client/<Core 版本>`，握手沿用该版本，不另加 `version` 头。
 选择[透传模式](#provider-客户端身份)时，三个接口都保留客户端已有的身份头。上游要求填写表单或打开链接确认时，网关回复 `cancel`。
@@ -3057,7 +3059,6 @@ Guardian 以 `subagent_kind` 或 `client_metadata.x-openai-subagent` 值 `guardi
 `accountAffinity` 是通用账号亲和设置，作用于 OpenAI、xAI 和 Antigravity，默认 `strict`（严格）
 各 Provider 负责识别会话、投影账号资格和遵守原生续接约束，模式与 `sessionAffinityTtlHours` 随请求冻结
 
-- `relaxed` 按普通调度选号，成功准入后更新绑定
 - `preferred` 优先主账号，容量不足可临时分流并保留仍可用的主绑定
 - `strict` 优先同一账号，启用账号排队时等待繁忙的绑定账号，关闭排队或绑定账号不可用时，按迁移和换号设置决定是否重新绑定
 
@@ -3074,7 +3075,7 @@ OpenAI 在上述模式下还保留以下协议规则，包括带明确 Claude Co
   原生续接仍固定其状态归属账号
 - `strict`（严格）：同一会话共用账号，后代请求等待当前账号并跟随根请求换号；[原生 Images](#images-请求) 可按生图资格临时借号
 
-插件显式选号及原生续写的状态归属约束在三种模式下仍然生效。
+插件显式选号及原生续写的状态归属约束在两种模式下仍然生效。
 [视频文件](#视频直传与读取)和 [Live 通话](#codex-live-语音通话)创建后固定在原 OAuth 账号，即使会话后来换号，已有文件和通话也不会迁移。Redis 读取失败时拒绝请求，避免将资源交给其他账号。
 
 Chat Completions 和 Responses 通过原生 OpenAI Provider 选号时，优先使用已有的 Codex 会话身份。Chat Completions 支持 `x-codex-turn-metadata` 中的会话与线程身份，以及 `session-id` 或 `session_id` 请求头。严格模式下，根请求可在绑定账号受模型限制时迁移，后代线程跟随根请求的账号
@@ -3084,7 +3085,7 @@ Chat Completions 和 Responses 通过原生 OpenAI Provider 选号时，优先�
 1. Chat Completions 和 Responses 先读取 `X-Session-ID`，再读取 `X-Conversation-ID`，跳过空值和纯空白值。同一 Client Key 下，两个接口按相同的头名和值共享绑定。头名不同则分别绑定
 2. 仅 Responses 继续匹配客户端显式提供的 `prompt_cache_key`，缺少缓存键时按上游模型、开头的指令和首条用户消息的文本匹配。后续消息和工具列表不参与匹配
 
-这些提示只用于选号，沿用当前模式的等待、分流和迁移规则。两个扩展头按业务头透传，网关不会用它们生成 `session-id`、`prompt_cache_key` 或原生续接身份。没有可用提示或使用 `relaxed` 模式时按普通调度选号
+这些提示只用于选号，沿用当前模式的等待、分流和迁移规则。两个扩展头按业务头透传，网关不会用它们生成 `session-id`、`prompt_cache_key` 或原生续接身份。没有可用提示时按普通调度选号
 
 `sessionAffinityTtlHours` 是账号绑定及其会话关联的滑动保留时长，单位小时，默认 24，取值 1～720。
 各类请求统一在发送前成功准入时按请求冻结值续期。

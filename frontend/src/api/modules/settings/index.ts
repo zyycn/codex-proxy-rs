@@ -20,7 +20,7 @@ export function detectRequestLocation() {
   })
 }
 
-export type AccountAffinity = 'relaxed' | 'preferred' | 'strict'
+export type AccountAffinity = 'preferred' | 'strict'
 
 export type OverloadWaitAction = 'return_error' | 'switch_account' | 'retry_same_account'
 
