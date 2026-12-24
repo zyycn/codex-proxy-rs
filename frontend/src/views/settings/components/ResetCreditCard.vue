@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import type { ResetCreditMode } from '../composables/useSettingsForm'
-import { ZCard, ZFormItem, ZInput, ZSegmented } from '@codex-proxy/ui'
+import { ZCard, ZFormItem, ZIconButton, ZInput, ZPopover, ZSegmented } from '@codex-proxy/ui'
 
+import { CircleAlert } from '@lucide/vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { settingsLimits } from '../constants'
@@ -15,14 +16,17 @@ const modes = computed(() => [
   {
     value: 'expiry',
     label: t('settings.quotaReset.expiryMode'),
+    help: t('settings.quotaReset.expiryModeHelp'),
   },
   {
     value: 'weekly',
     label: t('settings.quotaReset.weeklyMode'),
+    help: t('settings.quotaReset.weeklyModeHelp'),
   },
   {
     value: 'combined',
     label: t('settings.quotaReset.combinedMode'),
+    help: t('settings.quotaReset.combinedModeHelp'),
   },
 ])
 </script>
@@ -30,12 +34,29 @@ const modes = computed(() => [
 <template>
   <ZCard id="reset-credits" :header="t('settings.quotaReset.title')" :description="t('settings.quotaReset.enableHelp')" class="@container">
     <template #actions>
-      <ZSegmented
-        v-model="mode"
-        size="small"
-        :options="modes"
-        :aria-label="t('settings.quotaReset.timing')"
-      />
+      <div class="flex min-w-0 items-center gap-1">
+        <ZPopover :trigger="['hover', 'click']" placement="bottom-end">
+          <template #reference="{ open }">
+            <ZIconButton link :aria-label="t('settings.quotaReset.timingHelp')" :aria-expanded="open" class="size-6!">
+              <CircleAlert class="size-3.5" aria-hidden="true" />
+            </ZIconButton>
+          </template>
+          <dl class="max-w-80 space-y-2 px-3 py-2 text-z-sm leading-relaxed text-z-text-secondary">
+            <div v-for="item in modes" :key="item.value">
+              <dt class="font-medium text-z-text-primary">
+                {{ item.label }}
+              </dt>
+              <dd>{{ item.help }}</dd>
+            </div>
+          </dl>
+        </ZPopover>
+        <ZSegmented
+          v-model="mode"
+          size="small"
+          :options="modes"
+          :aria-label="t('settings.quotaReset.timing')"
+        />
+      </div>
     </template>
     <div class="grid min-w-0 gap-4.5 @md:grid-cols-2 @md:items-end">
       <ZFormItem v-if="mode !== 'weekly'" :show-message="Boolean(leadMinutes.trim())" prop="resetCreditLeadMinutes" :label="t('settings.advanceUsageTimeMinutes')" :description="mode === 'combined' ? t('settings.quotaReset.combinedHelp') : t('settings.quotaReset.description')">
