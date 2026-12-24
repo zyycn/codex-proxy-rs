@@ -390,6 +390,74 @@ async fn disconnected_stream_preserves_quota_facts_without_marking_usage() {
 }
 
 #[tokio::test]
+async fn exhausted_pool_reports_the_earliest_complete_reset_in_scope() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let server = MockServer::start().await;
+    let (provider, quota) = provider_and_quota_with_affinity_and_base_url_and_leases(
+        &store,
+        Arc::new(MemorySessionAffinity::default()),
+        server.uri(),
+        Arc::new(TestLeaseCoordinator::default()),
+        0,
+    );
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let at = |seconds: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(now + seconds);
+    for (id, short, short_used, weekly_used, weekly_reset) in [
+        ("acct_provider_contract", 60, 100, 100, Some(now + 7200)),
+        ("acct_scope_new", 3600, 100, 40, Some(now + 7200)),
+        ("acct_outside_scope", 30, 100, 40, Some(now + 7200)),
+        // 只有整号拒绝，两个窗口均未触顶
+        ("acct_scope_old", 120, 40, 40, Some(now + 7200)),
+        // 两个窗口均已耗尽，其中一个缺少重置时间
+        ("acct_scope_same", 180, 100, 100, None),
+    ] {
+        create_account(&store, id).await;
+        let account = store.account(id).unwrap();
+        let mut weekly = json!({"used_percent": weekly_used, "limit_window_seconds": 604800});
+        if let Some(reset) = weekly_reset {
+            weekly["reset_at"] = reset.into();
+        }
+        let _usage = Mock::given(method("GET"))
+            .and(path("/api/codex/usage"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "rate_limit": {
+                    "allowed": false,
+                    "primary_window": {"used_percent": short_used, "limit_window_seconds": 18000, "reset_at": now + short},
+                    "secondary_window": weekly
+                }
+            })))
+            .expect(1)
+            .mount_as_scoped(&server)
+            .await;
+        quota.refresh_account(account.id()).await.unwrap();
+        // 复查照常从第一个到期窗口开始，不跟随客户端的重试建议
+        assert_eq!(
+            store.account(id).unwrap().quota().reset_at(),
+            Some(at(short))
+        );
+    }
+    // 同时验证热缓存和重新从持久化额度恢复的投影
+    for provider in [provider, provider_with_base_url(&store, server.uri())] {
+        let Err(error) = provider
+            .execute(
+                planned_request("openai", http_generate_operation()),
+                context("req_exhausted_pool_reset", CancellationToken::new()),
+            )
+            .await
+        else {
+            panic!("exhausted pool must fail before opening an upstream stream");
+        };
+        assert_eq!(error.kind(), ProviderErrorKind::AccountPoolQuotaExhausted);
+        assert!(error.retry_after().is_some());
+        let gateway = gateway_core::error::GatewayError::from_provider(&error);
+        assert_eq!(gateway.quota_reset_at(), Some(at(3600)));
+    }
+}
+
+#[tokio::test]
 async fn duration_only_usage_limit_tracks_the_window_named_by_the_denial() {
     for (minutes, other_minutes, other_used, active_limit, recovers) in [
         (300, 10080, 45, "codex", true),

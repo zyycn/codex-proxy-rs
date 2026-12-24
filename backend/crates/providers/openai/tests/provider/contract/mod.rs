@@ -2859,6 +2859,8 @@ async fn exhausted_account_pool_returns_usage_limit_before_http_or_websocket_net
         assert_eq!(error.upstream_status(), None);
         let gateway = gateway_core::error::GatewayError::from_provider(&error);
         assert_eq!(gateway.kind().as_str(), "account_pool_quota_exhausted");
+        assert_eq!(gateway.quota_reset_at(), None);
+        assert_eq!(gateway.retry_after(), None);
         assert_eq!(
             gateway.diagnostic().map(|diagnostic| diagnostic.as_str()),
             Some("网关可选账号的额度均已用完")

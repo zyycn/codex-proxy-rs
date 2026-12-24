@@ -603,7 +603,7 @@ impl CodexCredentialSelector {
                             CredentialSelectionError::CapacityUnavailable { .. }
                                 | CredentialSelectionError::NoEligibleCredential
                                 | CredentialSelectionError::WebSocketUnavailable { .. }
-                                | CredentialSelectionError::QuotaExhausted
+                                | CredentialSelectionError::QuotaExhausted { .. }
                         )
                     },
                 )
@@ -1504,10 +1504,7 @@ impl CodexCredentialSelector {
                         &context,
                         &model_rate_limited_accounts,
                         shortest_retry,
-                        !queue_enabled
-                            && candidates
-                                .iter()
-                                .any(|candidate| AccountSelector.can_wait_for(candidate, &context)),
+                        &self.quota,
                         websocket_rejected,
                         session_exclusions,
                     ));
@@ -2039,7 +2036,7 @@ fn no_candidate_error(
     context: &AccountSelectionContext,
     model_rate_limited_accounts: &BTreeSet<ProviderAccountId>,
     shortest_retry: Option<Duration>,
-    has_wait_candidates: bool,
+    quota: &super::CodexCredentialQuotaService,
     websocket_rejected: bool,
     session_exclusions: Option<&ProviderSessionExclusions>,
 ) -> CredentialSelectionError {
@@ -2068,13 +2065,17 @@ fn no_candidate_error(
         .filter_map(|cooldown| cooldown.until.duration_since(context.now).ok())
         .min();
     let shortest_retry = minimum_duration(shortest_retry, cooldown_retry);
-    if has_wait_candidates || shortest_retry.is_some() {
+    if shortest_retry.is_some()
+        || candidates
+            .iter()
+            .any(|candidate| AccountSelector.can_wait_for(candidate, context))
+    {
         return CredentialSelectionError::CapacityUnavailable {
             retry_after: shortest_retry,
         };
     }
     // 空池和策略排除不能判成额度耗尽
-    let mut statuses = remaining.map(|candidate| {
+    let mut statuses = remaining.clone().map(|candidate| {
         candidate
             .account
             .status_projection(context.now, candidate.signals.cooldown)
@@ -2084,7 +2085,18 @@ fn no_candidate_error(
         && statuses.next() == Some(AccountStatus::QuotaExhausted)
         && statuses.all(|status| status == AccountStatus::QuotaExhausted);
     if quota_exhausted && !websocket_rejected {
-        CredentialSelectionError::QuotaExhausted
+        let reset_at = remaining
+            .filter(|candidate| context.allows_shift(candidate))
+            .filter(|candidate| {
+                context
+                    .account_scope
+                    .as_ref()
+                    .is_none_or(|scope| scope.allows(candidate.account.id()))
+            })
+            .filter_map(|candidate| quota.exhausted_reset_at(&candidate.account))
+            .filter(|at| *at > context.now)
+            .min();
+        CredentialSelectionError::QuotaExhausted { reset_at }
     } else if session_exclusions.is_some_and(|state| {
         !candidates.is_empty()
             && candidates

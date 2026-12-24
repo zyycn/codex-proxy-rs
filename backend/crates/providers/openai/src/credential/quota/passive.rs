@@ -162,7 +162,7 @@ impl CodexCredentialQuotaService {
                 continue;
             }
             if has_quota_facts {
-                self.scheduling.observe(&snapshot);
+                self.scheduling.observe(&snapshot.with_quota_state(state));
             }
             return Ok(true);
         }

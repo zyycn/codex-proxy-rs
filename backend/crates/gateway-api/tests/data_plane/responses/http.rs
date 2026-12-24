@@ -1408,6 +1408,42 @@ async fn streaming_error_after_initial_keepalive_should_be_a_terminal_sse_failur
 }
 
 #[tokio::test(start_paused = true)]
+async fn exhausted_pool_keeps_the_reset_hint_after_sse_keepalive() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let reset = SystemTime::now() + Duration::from_secs(3600);
+    let error = ProviderError::new(
+        ProviderErrorKind::AccountPoolQuotaExhausted,
+        UpstreamSendState::NotSent,
+    )
+    .with_quota_reset_at(reset);
+    let session = FakeSession::streaming(
+        Arc::new(Trace::default()),
+        vec![NextStep::DelayedError(
+            Duration::from_secs(30),
+            EngineError::Provider(error),
+        )],
+    );
+    let response = execute_session(Box::new(session), true).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let events = parse_sse_events(std::str::from_utf8(&bytes).unwrap()).unwrap();
+    let failed = events
+        .iter()
+        .find(|event| event.event.as_deref() == Some("response.failed"))
+        .unwrap();
+    let payload: Value = serde_json::from_str(&failed.data).unwrap();
+    let detail = &payload["response"]["error"];
+    assert_eq!(detail["type"], "usage_limit_reached");
+    assert_eq!(
+        detail["resets_at"],
+        reset.duration_since(UNIX_EPOCH).unwrap().as_secs()
+    );
+    let seconds = detail["resets_in_seconds"].as_u64().unwrap();
+    assert_eq!(detail["headers"]["retry-after"], seconds.to_string());
+}
+
+#[tokio::test(start_paused = true)]
 async fn streaming_bad_request_preserves_extended_error_fields_before_and_after_keepalive() {
     let mut error = json!({
         "type": "invalid_request_error", "code": "misalignment_policy_violation",

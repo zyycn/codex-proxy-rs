@@ -191,6 +191,70 @@ fn exhaustion_time(state: QuotaState) -> i64 {
     DateTime::<Utc>::from(state.observed_at().unwrap_or(SystemTime::UNIX_EPOCH)).timestamp_micros()
 }
 
+/// 后台按最早窗口逐个复核，客户端需要等所有阻塞窗口都重置
+/// 耗尽时间随持久化精确到微秒，同一凭据的新一次拒绝不能沿用旧提示
+#[derive(Debug, Clone, Copy)]
+pub(super) struct QuotaResetHint {
+    exhausted_at_micros: i64,
+    reset_at: Option<SystemTime>,
+}
+
+impl QuotaResetHint {
+    pub(super) fn from_snapshot(snapshot: &CodexAccountQuotaSnapshot) -> Option<Self> {
+        let state = snapshot.quota();
+        if !state.is_exhausted() {
+            return None;
+        }
+        Some(Self {
+            exhausted_at_micros: exhaustion_time(state),
+            reset_at: Self::latest_reset(snapshot, state),
+        })
+    }
+
+    fn latest_reset(snapshot: &CodexAccountQuotaSnapshot, state: QuotaState) -> Option<SystemTime> {
+        let exhausted = snapshot
+            .windows()
+            .iter()
+            .filter(|w| w.is_account_wide() && w.limit_reached());
+        // 仅有 allowed=false 时，后台可能用未触顶窗口安排复查，不能据此承诺恢复时间
+        if state.evidence() != Some(QuotaEvidence::UsageLimitReached)
+            && exhausted.clone().next().is_none()
+        {
+            return None;
+        }
+        if let Some(recovery) = snapshot
+            .recovery
+            .as_ref()
+            .filter(|r| r.exhausted_at_micros == exhaustion_time(state))
+        {
+            let mut latest = recovery.unmatched.as_ref().map(|reset| reset.reset_at);
+            for reset in recovery.pending.values() {
+                latest = latest.max(Some((*reset)?));
+            }
+            return latest.map(SystemTime::from);
+        }
+        // 被动快照没有恢复记录，直接拒绝给出的时间或明确指出的窗口也可作为依据
+        let mut latest = state.reset_at().or_else(|| {
+            snapshot
+                .denied_window(state)?
+                .reset_at()
+                .map(SystemTime::from)
+        });
+        for window in exhausted {
+            latest = latest.max(Some(window.reset_at()?.into()));
+        }
+        latest
+    }
+
+    pub(super) fn for_state(&self, state: QuotaState) -> Option<SystemTime> {
+        if self.exhausted_at_micros == exhaustion_time(state) {
+            self.reset_at
+        } else {
+            state.reset_at()
+        }
+    }
+}
+
 /// 统一手动刷新和 worker 的恢复规则
 /// 已记录的耗尽窗口全部到期后，允许新的明确放行观察解除，兼容用量百分比滞后
 pub(super) fn reconcile_refresh(
