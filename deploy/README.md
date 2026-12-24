@@ -439,6 +439,21 @@ V2 远程压缩通过 Responses 接口发送 `compaction_trigger`，网关和上
 Codex OAuth 账号的上游传输方式默认 WS；固定为 SSE 的账号不承接必须依赖 WS 的预热及连接内续接。
 仅使用这类账号时，客户端保持 `supports_websockets = false`，避免先尝试 WS 再回退
 
+### Sound 和视频工具
+
+只配置自定义模型 Provider 时，Codex CLI 不会自动连接网关的 MCP 入口。要使用 Sound 或视频工具，
+在启动 Codex 的环境中将 `CPR_KEY` 设为客户端密钥，在 `config.toml` 增加一个独立的服务表并重启客户端
+
+```toml
+[mcp_servers.cpr]
+url = "http://127.0.0.1:8080/v1/openai/backend-api/ps/mcp"
+bearer_token_env_var = "CPR_KEY"
+```
+
+把地址换成实际网关地址，远程连接使用 HTTPS。在 `/mcp` 中查看 `cpr` 返回的工具。
+Sound 需要有权限的付费 OAuth 账号，生成内容可能保存在上游账号中。工具范围和文件上传方式见
+[Sound 声音生成](../docs/api.md#sound-声音生成)和[视频直传与读取](../docs/api.md#视频直传与读取)
+
 ### 语音通话
 
 使用 `/voice` 时，将 Provider 的 `base_url`（创建通话）和顶层 `experimental_realtime_ws_base_url`（控制连接）

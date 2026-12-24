@@ -1834,6 +1834,14 @@ fn context_with_pricing(
     )
 }
 
+pub(super) fn context_with_session_ttl(ttl: Duration) -> AttemptContext {
+    session_binding::context_with_affinity_policy(
+        "req_affinity_ttl",
+        contract_account_scope(),
+        account_policy().with_session_affinity_ttl(ttl),
+    )
+}
+
 pub(super) fn context_for_request(
     request: RequestAttemptContext,
     cancellation: CancellationToken,

@@ -1,4 +1,4 @@
-//! Images 与 Live 的账号资格、混合池、亲和和失败换号回归
+//! Images、Sound 与 Live 的账号资格、混合池、亲和和失败换号回归
 
 use super::*;
 use gateway_core::account::{AccountAffinity, ProviderAccountUpdate};
@@ -421,5 +421,72 @@ async fn successful_images_and_live_rearm_oauth_recovery() {
         let account = store.account(PLUS).unwrap();
         assert_eq!(account.credential_state(), CredentialState::Ready);
         assert!(account.access_token_expires_at().unwrap() <= SystemTime::now());
+    }
+}
+
+#[tokio::test]
+async fn discovery_prefers_paid_oauth_and_sound_is_denied_without_it() {
+    use super::super::media::{call, handshake, request, send};
+    let server = MockServer::start().await;
+    handshake(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/ps/mcp"))
+        .and(wiremock::matchers::body_partial_json(
+            json!({"method":"tools/list"}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"jsonrpc":"2.0","id":1,"result":{"tools":[
+                {"name":"video_understanding.get_metadata","inputSchema":{"type":"object"}},
+                {"name":"sound.generate_audio","inputSchema":{"type":"object"}}
+            ]}}),
+        ))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let store = Arc::new(MemoryAccountStore::default());
+    for (id, plan) in FREE.into_iter().zip([Some("free"), None, Some("unknown")]) {
+        oauth_account(&store, id, plan).await;
+        store.set_scheduling(id, None, AccountWeight::new(100).unwrap());
+    }
+    let provider = provider_with_base_url(&store, server.uri());
+    let list = || {
+        request(
+            "video-mcp",
+            json!({"jsonrpc":"2.0","id":7,"method":"tools/list"}),
+        )
+    };
+    let sound = || {
+        call(
+            "sound.generate_audio",
+            json!({"seconds":1,"caption":{"description":"rain"}}),
+        )
+    };
+    let key = "key_eligibility";
+    let reply = send(&provider, list(), key).await.unwrap();
+    assert_eq!(reply["result"]["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        send(&provider, sound(), key).await.unwrap_err().kind(),
+        ProviderErrorKind::NoEligibleAccount
+    );
+    oauth_account(&store, PLUS, Some("plus")).await;
+    let reply = send(&provider, list(), key).await.unwrap();
+    assert_eq!(reply["result"]["tools"].as_array().unwrap().len(), 2);
+    Mock::given(method("POST"))
+        .and(path("/ps/mcp"))
+        .and(wiremock::matchers::body_partial_json(
+            json!({"method":"tools/call"}),
+        ))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"jsonrpc":"2.0","id":7,"result":{"content":[]}})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    send(&provider, sound(), key).await.unwrap();
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 9);
+    for req in &requests[3..] {
+        assert_eq!(req.headers["chatgpt-account-id"], format!("chatgpt-{PLUS}"));
     }
 }

@@ -69,7 +69,7 @@ flowchart TB
 | `gateway-host` | 配置加载、日志、HTTP 生命周期、Worker 监督与历史保留任务、系统更新、互联 HTTP 与外部价格源适配 |
 | `gateway-plugin/sdk`（包名 `gateway-plugin-sdk`） | 公开插件清单与线协议，独立于网关领域；异步收发通过可选 `io` feature 提供 |
 | `gateway-plugin/runtime`（包名 `gateway-plugin-runtime`） | 插件包校验、能力适配、双向 RPC 与发布集合；通过 Host 管理子进程和受管 HTTP |
-| `providers/openai` | OpenAI Codex OAuth、API Key 凭据、账号选择、目录、额度和 Responses/Messages/Images/Search、视频和 Live 传输 |
+| `providers/openai` | OpenAI Codex OAuth、API Key 凭据、账号选择、目录、额度和 Responses/Messages/Images/Search、视频、Sound 和 Live 传输 |
 | `providers/xai` | xAI OAuth session、API Key、账号选择、目录、额度和原生 Responses 传输 |
 | `providers/antigravity` | 个人账号 OAuth、GenAI API Key 与凭据文件、体验与模型目录、套餐和模型分组额度、原生生成与人工计费，以及 Desktop／CLI 发布资料和请求身份 |
 | `frontend` | Vue 管理端与 Key 用量页，仅通过各自身份允许的控制面 API 访问状态 |
@@ -413,6 +413,12 @@ Core 独占路由、重试、交付事实与结算，只理解 `Operation`、能
 
 OpenAI 将[候选资格](../backend/crates/providers/openai/src/credential/eligibility.rs)、[排队与租约准入](../backend/crates/providers/openai/src/credential/selector/scheduling.rs)和[账号反馈](../backend/crates/providers/openai/src/credential/selector/feedback.rs)分开。资格判断只读取请求与账号事实，等待后由调度路径复核账号，反馈路径按凭据版本处理迟到的响应
 
+OpenAI 的 [MCP 白名单](../backend/crates/providers/openai/src/provider/media/allowlist.rs) 集中登记工具、连接器、套餐要求和校验规则。
+[准入策略](../backend/crates/providers/openai/src/provider/media/policy.rs) 在工具发现和直接调用时查询同一张表，未登记的工具默认拒绝。
+新增工具须指定规则。文件确认和下载地址由 [files](../backend/crates/providers/openai/src/provider/media/files.rs) 校验，
+任务归属、公共音色目录和生成重放限制由 [sound](../backend/crates/providers/openai/src/provider/media/sound.rs) 处理。
+[传输层](../backend/crates/providers/openai/src/transport/client/mcp.rs) 在同一账号和 MCP 会话内执行策略要求的预检，验证成功后才发送实际调用
+
 xAI 的 [transport](../backend/crates/providers/xai/src/transport/upstream_error.rs) 统一识别模型容量不足、空响应等上游信号。[失败处理](../backend/crates/providers/xai/src/provider/failure.rs)根据这些信号生成账号反馈和重试建议，选择器复核凭据版本后更新冷却状态
 
 数据面入口位于 `gateway-api/src/data_plane`，按协议、客户端扩展和平台专属端点划分职责：
@@ -423,7 +429,7 @@ xAI 的 [transport](../backend/crates/providers/xai/src/transport/upstream_error
 - SSE 与 Responses WebSocket 共用 [StreamDelivery](../backend/crates/gateway-api/src/data_plane/middleware/session.rs) 跟踪待提交批次。中间件过滤整批输出后，读取下一批前先通知 Core 放弃待交付状态。各协议独立校验结束事件和流结束信号
 - `codex` 拥有客户端模型目录投影、Guardian、子代理与轮次身份解析，Responses 入口组合这些扩展；Responses 同时服务 OpenAI 与 xAI，不绑定某个 Provider
 - `antigravity` 识别桌面端和 CLI 的模型发现请求，按上游声明筛选聊天和生图模型并排序；Core 提供权限范围内的目录来源，GenAI 入口保留原生模型对象并分页
-- `openai` 聚合当前绑定 OpenAI Provider 的 Images、独立 Search、视频与 Live 入口，通过 Core 端口调用上游能力；账号认证和上游传输仍由 Provider 拥有
+- `openai` 聚合当前绑定 OpenAI Provider 的 Images、独立 Search、视频、Sound 与 Live 入口，通过 Core 端口调用上游能力；账号认证和上游传输仍由 Provider 拥有
 - `headers` 控制数据面入站业务头和响应头的透传范围。`gateway-protocol/http` 定义跨协议 HTTP 规则和重试时间解析。`gateway-protocol/openai/headers` 识别 OpenAI/Codex 私有请求头与响应头。`gateway-protocol/request` 汇总各协议的客户端凭据，供 API 入站和各 Provider 出站共用。入站上下文保留安装 ID，出站时由所选账号接管
 
 ### 生成协议与转换
@@ -476,7 +482,7 @@ Provider 在选定账号后验证认证方式、套餐、协议和传输资格�
 | --- | --- |
 | OpenAI Responses | Codex OAuth 与支持 Responses 的 API Key 复用 HTTP/SSE 和 WebSocket 传输。Provider 在出站副本上应用兼容、安装身份、关联标识和隐私规则。本地选号与诊断保留原身份。SSE/WS 保留原始事件，API 负责非流式响应聚合。原生续接在所属账号和连接执行 |
 | OpenAI Messages | 使用所选 API Key 的认证与 Anthropic 协议头，原生 SSE 透传并旁路采集用量和终态。输入计数由 Provider 选择原生计数或本地 tokenizer，本地路径不产生上游发送或生成费用。见 [Messages 输入计数](api.md#messages-输入计数) |
-| OpenAI 平台端点 | Images、standalone Search、视频与 Live 由约定该平台的入口发起。图片模型从图片请求取值，按账号模型政策检查，attempt 改写后再校验。模型无需出现在文本目录中。[视频直传与读取](api.md#视频直传与读取)由客户端直传文件。视频文件和 Live 通话的归属由 Provider 通过[会话亲和存储](#原生续接与会话亲和)共享。见 [Provider 自有操作](api.md#provider-自有操作) |
+| OpenAI 平台端点 | Images、standalone Search、视频、Sound 与 Live 由约定该平台的入口发起。图片模型从图片请求取值，按账号模型政策检查，attempt 改写后再校验。模型无需出现在文本目录中。[视频直传与读取](api.md#视频直传与读取)由客户端直传文件。视频与 [Sound](api.md#sound-声音生成) 共用 MCP 入口。媒体文件、Sound 任务和 Live 通话的归属由 Provider 通过[会话亲和存储](#原生续接与会话亲和)共享。见 [Provider 自有操作](api.md#provider-自有操作) |
 | xAI Responses | HTTP/SSE 保留原始响应，由 Provider 旁路提取用量、费用及时间。Chat 从原始事件直接转换。认证、会话、TLS 与出站协议由 xAI transport 处理，原生续接见[原生续接与会话亲和](#原生续接与会话亲和) |
 
 API 与 `gateway-protocol/http` 分别持有入站业务头和通用 HTTP 规则，Provider 解释上游身份、下游环境及兼容条件。OpenAI 的 `compat` 模块处理有依据的客户端适配和上游缺陷补偿，不持有连接或会话。临时补偿须注明依据、范围和移除条件

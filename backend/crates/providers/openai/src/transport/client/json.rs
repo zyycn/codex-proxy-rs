@@ -1,4 +1,4 @@
-//! Images、视频和独立搜索的 JSON 请求及原生响应传输
+//! Images、媒体和独立搜索的 JSON 请求及原生响应传输
 
 use std::time::Instant;
 
@@ -16,17 +16,29 @@ use super::super::{
     headers::insert_optional_protocol_header, response_meta,
 };
 
+/// 需要上游信息的准入检查在当前 MCP 会话内完成，策略由 Provider 持有
+pub(crate) trait McpPreflight: Sync {
+    fn request(&self, id: i64) -> serde_json::Value;
+    fn validate(&self, body: &[u8]) -> Result<(), gateway_core::error::ProviderError>;
+}
+
 #[derive(Clone, Copy)]
-pub(crate) enum VideoMcp<'a> {
-    Discover(&'a gateway_protocol::openai::mcp::Discovery),
-    Call(&'a serde_json::Value),
+pub(crate) enum AppsMcp<'a> {
+    Discover(
+        &'a gateway_protocol::openai::mcp::Discovery,
+        gateway_protocol::openai::mcp::ToolFilter,
+    ),
+    Call {
+        id: &'a serde_json::Value,
+        preflight: Option<&'a dyn McpPreflight>,
+    },
 }
 
 #[derive(Clone, Copy)]
 pub(crate) enum JsonEndpoint<'a> {
     Native(&'a str),
-    VideoFile(&'a str),
-    VideoMcp(&'a str, VideoMcp<'a>),
+    MediaFile(&'a str),
+    AppsMcp(&'a str, AppsMcp<'a>),
 }
 
 impl CodexBackendClient {
@@ -45,16 +57,16 @@ impl CodexBackendClient {
         // 先按端点选用官方身份，再合并透传头和插件的显式改写
         let endpoint_path = match endpoint {
             JsonEndpoint::Native(path) => path,
-            JsonEndpoint::VideoFile(path) => {
+            JsonEndpoint::MediaFile(path) => {
                 for name in ["version", "user-agent", "originator"] {
                     headers.remove(name);
                 }
                 path
             }
-            JsonEndpoint::VideoMcp(path, _) => {
+            JsonEndpoint::AppsMcp(path, _) => {
                 headers.remove("version");
                 if !profile.passthrough {
-                    headers.insert(USER_AGENT, super::video::mcp_user_agent(&profile)?);
+                    headers.insert(USER_AGENT, super::mcp::mcp_user_agent(&profile)?);
                 }
                 path
             }
@@ -107,9 +119,9 @@ impl CodexBackendClient {
         );
         let url = endpoint_url(&self.base_url, endpoint_path);
         if !matches!(endpoint, JsonEndpoint::Native(_)) {
-            super::video::clear_video_transport_headers(&mut headers);
-            if let JsonEndpoint::VideoMcp(_, request) = endpoint {
-                return self.video_mcp(&url, request, body, headers, &profile).await;
+            super::mcp::clear_media_transport_headers(&mut headers);
+            if let JsonEndpoint::AppsMcp(_, request) = endpoint {
+                return self.apps_mcp(&url, request, body, headers, &profile).await;
             }
         }
         let body = if self.privacy.is_some() {

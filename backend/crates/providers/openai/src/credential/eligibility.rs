@@ -147,14 +147,32 @@ pub(crate) enum CodexSelectionModel<'a> {
     Requested(&'a str),
     Image(Option<&'a str>),
     Live(&'a str),
-    Video(Option<&'a str>, Option<&'a ProviderAccountId>),
+    McpDiscovery,
+    Media(Option<&'a str>, Option<&'a ProviderAccountId>, MediaAccess),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MediaAccess {
+    OAuth,
+    PaidOAuth,
+}
+
+impl MediaAccess {
+    pub(crate) fn allows(self, account: &ProviderAccount) -> bool {
+        account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
+            && (self == Self::OAuth
+                || account
+                    .plan_type()
+                    .is_some_and(super::types::known_paid_plan))
+    }
 }
 
 impl<'a> CodexSelectionModel<'a> {
     pub(crate) const fn model(self) -> Option<&'a str> {
         match self {
             Self::Requested(model) | Self::Live(model) => Some(model),
-            Self::Image(model) | Self::Search(model) | Self::Video(model, _) => model,
+            Self::Image(model) | Self::Search(model) | Self::Media(model, _, _) => model,
+            Self::McpDiscovery => None,
         }
     }
 
@@ -171,11 +189,14 @@ impl<'a> CodexSelectionModel<'a> {
 
     pub(crate) fn allows_account(self, account: &ProviderAccount) -> bool {
         if account.authentication_kind() != CODEX_AUTHENTICATION_KIND_OAUTH {
-            // Live 和视频绑定 ChatGPT OAuth 身份；API Key 不套用 ChatGPT 套餐资格
-            return !matches!(self, Self::Live(_) | Self::Video(..));
+            // Live、文件与 MCP 绑定 ChatGPT OAuth 身份；API Key 不套用 ChatGPT 套餐资格
+            return !matches!(self, Self::Live(_) | Self::Media(..) | Self::McpDiscovery);
         }
         if self.requires_api_key() {
             return false;
+        }
+        if let Self::Media(_, _, access) = self {
+            return access.allows(account);
         }
         // Images 与 Live 只排除明确的 Free，不把未知套餐推断为 Free
         // Images 对齐官方 Codex 的 image_generation_available
@@ -191,12 +212,13 @@ impl<'a> CodexSelectionModel<'a> {
             Self::Requested(model)
             | Self::Live(model)
             | Self::Image(Some(model))
-            | Self::Video(Some(model), _)
+            | Self::Media(Some(model), _, _)
             | Self::Search(Some(model)) => scope.allows_model(account, model),
             // 缺失、重复或不可解析的模型不能绕过黑白名单；不猜上游默认值
-            Self::Image(None) | Self::Search(None) | Self::Video(None, _) => {
-                scope.allows_unidentified_model(account)
-            }
+            Self::Image(None)
+            | Self::Search(None)
+            | Self::Media(None, _, _)
+            | Self::McpDiscovery => scope.allows_unidentified_model(account),
         }
     }
 }

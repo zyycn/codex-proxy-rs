@@ -1,4 +1,4 @@
-//! 视频路由与下游无状态 MCP 控制消息
+//! 媒体路由与下游无状态 MCP 控制消息
 
 use axum::{
     body::{Body, to_bytes},
@@ -31,6 +31,12 @@ async fn video_requests_keep_client_identity_for_provider_selection_without_cred
             }}),
         ),
         (MCP, json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})),
+        (
+            MCP,
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{
+                "name":"sound.generate_audio","arguments":{"caption":{"description":"rain"},"seconds":1},"extension":true
+            }}),
+        ),
         (
             MCP,
             json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"video_understanding.video_view","arguments":{"source_ref":"sediment://file_demo"}}}),

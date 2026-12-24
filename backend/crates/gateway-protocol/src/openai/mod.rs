@@ -3,11 +3,6 @@
 /// OpenAI 线协议载荷与事件的协议标识
 pub const OPENAI_PROTOCOL: &str = "openai";
 
-/// 视频 MCP 工具名由本地工具发现与上游调用校验共用
-pub const VIDEO_METADATA_TOOL: &str = "video_understanding.get_metadata";
-/// 已确认文件的音轨与画面读取工具
-pub const VIDEO_VIEW_TOOL: &str = "video_understanding.video_view";
-
 /// 只读取原生图像生成的流式开关，其他字段和校验仍交给上游
 #[must_use]
 pub fn image_generation_stream(body: &[u8]) -> bool {

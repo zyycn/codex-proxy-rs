@@ -1,4 +1,4 @@
-//! 视频 MCP 的控制消息和透明转发边界
+//! Codex Apps MCP 的控制消息和透明转发边界
 
 use rmcp::model::{
     CallToolRequestMethod, ClientCapabilities, ConstString, ElicitResult, ElicitationAction,
@@ -12,11 +12,8 @@ use rmcp::model::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json, value::RawValue};
 
-use super::{VIDEO_METADATA_TOOL, VIDEO_VIEW_TOOL};
-
 // Codex Apps 默认走 initialize，不能跟随 SDK 的 LATEST 切到无握手协议
 const PREFERRED_VERSION: ProtocolVersion = ProtocolVersion::V_2025_06_18;
-const VIDEO_TOOLS: &[&str] = &[VIDEO_METADATA_TOOL, VIDEO_VIEW_TOOL];
 pub const CLIENT_NAME: &str = "codex-mcp-client";
 pub const INITIALIZE_ID: i64 = 0;
 
@@ -133,7 +130,7 @@ pub fn control_response(body: &[u8]) -> Option<ControlResponse> {
         .then(|| ControlResponse::Reply(reply(&id, ServerResult::empty(()))))
 }
 
-/// 上游身份和版本来自本次握手，能力只声明当前无状态视频入口实际提供的部分
+/// 上游身份和版本来自本次握手，能力只声明当前无状态 MCP 入口实际提供的部分
 pub fn initialize_reply(id: &Value, body: &[u8]) -> serde_json::Result<Value> {
     let response: JsonRpcResponse<InitializeResult> = serde_json::from_slice(body)?;
     let upstream = response.result;
@@ -158,26 +155,44 @@ pub fn list_tools(id: i64, cursor: Option<String>) -> impl Serialize {
     JsonRpcRequest::new(RequestId::Number(id), request)
 }
 
-/// 跨页收集视频工具，保留工具定义，分页游标仅在当前上游会话内使用
+/// 只把工具名、上游连接器标记和输入结构交给 Provider 的发现策略
+pub struct ToolDefinition<'a> {
+    pub name: &'a str,
+    pub connector: Option<&'a Value>,
+    pub schema: &'a mut serde_json::Map<String, Value>,
+}
+
+pub type ToolFilter = fn(ToolDefinition<'_>) -> bool;
+
+/// 跨页收集开放的工具，保留工具定义，分页游标仅在当前上游会话内使用
 #[derive(Default)]
-pub struct VideoTools {
+pub struct ToolPages {
     tools: Vec<Tool>,
 }
 
-impl VideoTools {
-    pub fn read_page(&mut self, body: &[u8]) -> serde_json::Result<Option<String>> {
+impl ToolPages {
+    pub fn read_page(
+        &mut self,
+        body: &[u8],
+        filter: ToolFilter,
+    ) -> serde_json::Result<Option<String>> {
         let response: JsonRpcResponse<ListToolsResult> = serde_json::from_slice(body)?;
-        for tool in response.result.tools {
-            if VIDEO_TOOLS.contains(&tool.name.as_ref())
-                && !self.tools.iter().any(|known| known.name == tool.name)
+        for mut tool in response.result.tools {
+            if self.tools.iter().any(|known| known.name == tool.name)
+                || !filter(ToolDefinition {
+                    name: &tool.name,
+                    connector: tool.meta.as_ref().and_then(|meta| meta.get("connector_id")),
+                    schema: std::sync::Arc::make_mut(&mut tool.input_schema),
+                })
             {
-                self.tools.push(tool);
+                continue;
             }
+            self.tools.push(tool);
         }
         Ok(response
             .result
             .next_cursor
-            .filter(|cursor| !cursor.is_empty() && self.tools.len() < VIDEO_TOOLS.len()))
+            .filter(|cursor| !cursor.is_empty()))
     }
 
     pub fn into_reply(self, id: &Value) -> Value {
@@ -187,7 +202,63 @@ impl VideoTools {
     }
 }
 
-/// 只判定消息方向和关联 ID，不反序列化视频内容或重建工具结果
+/// 只读取工具结果中与准入相关的字段，不复制音频、图片或签名地址
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolOutput<'a> {
+    #[serde(default)]
+    is_error: bool,
+    #[serde(borrow)]
+    structured_content: Option<&'a RawValue>,
+    #[serde(default)]
+    content: Vec<Block>,
+}
+
+#[derive(Deserialize)]
+struct Block {
+    #[serde(rename = "type")]
+    kind: String,
+    text: Option<String>,
+}
+
+pub fn tool_output(body: &[u8]) -> Option<ToolOutput<'_>> {
+    #[derive(Deserialize)]
+    struct Response<'a> {
+        #[serde(borrow)]
+        result: ToolOutput<'a>,
+        error: Option<serde::de::IgnoredAny>,
+    }
+    let response = serde_json::from_slice::<Response<'_>>(body).ok()?;
+    (response.error.is_none() && !response.result.is_error).then_some(response.result)
+}
+
+impl ToolOutput<'_> {
+    fn texts(&self) -> impl Iterator<Item = &str> {
+        self.content
+            .iter()
+            .filter(|block| block.kind == "text")
+            .filter_map(|block| block.text.as_deref())
+    }
+
+    pub fn document<T: serde::de::DeserializeOwned>(&self) -> Option<T> {
+        self.structured_content
+            .and_then(|raw| serde_json::from_str(raw.get()).ok())
+            .or_else(|| {
+                self.texts()
+                    .find_map(|text| serde_json::from_str(text).ok())
+            })
+    }
+
+    /// 资源链接可同时附带使用说明和任务标签
+    pub fn linked_texts(&self) -> Option<impl Iterator<Item = &str>> {
+        self.content
+            .iter()
+            .any(|block| block.kind == "resource_link")
+            .then(|| self.texts())
+    }
+}
+
+/// 只判定消息方向和关联 ID，不反序列化媒体内容或重建工具结果
 pub enum ServerMessage {
     Reply,
     Elicitation(Value),
