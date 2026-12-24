@@ -3,6 +3,7 @@ import { clamp } from 'es-toolkit'
 import { shallowRef } from 'vue'
 
 import { useRequestState } from './useRequestState'
+import { useTablePageSize } from './useTablePageSize'
 
 interface PageResult {
   items: unknown[]
@@ -22,21 +23,25 @@ export interface PagedQueryExecution {
 }
 
 export function usePagedQuery<Result extends PageResult>(options: {
+  tableId?: string
   initialPageSize: number
   load: (pagination: { page: number, pageSize: number }, options: RequestOptions) => Promise<Result>
   onSuccess?: (result: Result) => void
 }) {
   const page = shallowRef(1)
-  const pageSize = shallowRef(options.initialPageSize)
+  const confirmedPageSize = options.tableId
+    ? useTablePageSize(options.tableId, options.initialPageSize)
+    : shallowRef(options.initialPageSize)
+  const pageSize = shallowRef(confirmedPageSize.value)
   const total = shallowRef(0)
   const items = shallowRef<Result['items'][number][]>([])
   const request = useRequestState()
   const { loading, error } = request
-  let confirmedPagination = { page: page.value, pageSize: pageSize.value }
+  let confirmedPage = page.value
 
   function restorePagination() {
-    page.value = confirmedPagination.page
-    pageSize.value = confirmedPagination.pageSize
+    page.value = confirmedPage
+    pageSize.value = confirmedPageSize.value
   }
 
   function invalidate(options?: Parameters<typeof request.invalidate>[0]) {
@@ -73,7 +78,8 @@ export function usePagedQuery<Result extends PageResult>(options: {
       page.value = result.page.page
       pageSize.value = result.page.pageSize
       total.value = result.page.total
-      confirmedPagination = { page: page.value, pageSize: pageSize.value }
+      confirmedPage = page.value
+      confirmedPageSize.value = pageSize.value
       options.onSuccess?.(result)
       return true
     }
@@ -92,8 +98,8 @@ export function usePagedQuery<Result extends PageResult>(options: {
     // 筛选条件已改变，旧结果不能继续对应当前查询，也不能在失败时恢复旧页。
     items.value = []
     total.value = 0
-    confirmedPagination = { page: 1, pageSize: confirmedPagination.pageSize }
-    return execute(confirmedPagination)
+    confirmedPage = 1
+    return execute({ page: confirmedPage, pageSize: confirmedPageSize.value })
   }
 
   return {

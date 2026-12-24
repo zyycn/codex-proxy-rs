@@ -2,6 +2,7 @@ import type { PricingCatalog, PricingChange, PricingSyncPreview } from '@/api'
 import { computed, onMounted, ref, shallowRef, watch } from 'vue'
 import { getPricing, previewPricingSync, syncPricing, updatePricing } from '@/api'
 import { useAsyncAction } from '@/composables/useAsyncAction'
+import { useTablePageSize } from '@/composables/useTablePageSize'
 import { t } from '@/i18n'
 import { notification as ZNotification } from '@/plugins/notification'
 import { errorMessage } from '@/utils/operation'
@@ -20,7 +21,7 @@ export function usePricing() {
   const search = ref('')
   const source = ref('all')
   const page = ref(1)
-  const pageSize = ref(20)
+  const pageSize = useTablePageSize('pricing', 20)
   const selected = ref<string[]>([])
   const error = ref('')
   const loadAction = useAsyncAction()

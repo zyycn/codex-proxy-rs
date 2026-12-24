@@ -13,6 +13,7 @@ export function useApiKeysQuery() {
   // 游标按页连续取得，第一页不传游标
   const cursors: (string | undefined)[] = [undefined]
   const table = useStablePagedQuery({
+    tableId: 'api-keys',
     initialPageSize: 20,
     async load({ currentPage, pageSize }, options) {
       const query = {

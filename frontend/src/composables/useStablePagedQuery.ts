@@ -2,6 +2,7 @@ import type { RequestOptions } from '@/api/request'
 import { shallowRef } from 'vue'
 
 import { useRequestState } from './useRequestState'
+import { useTablePageSize } from './useTablePageSize'
 
 interface PageResult {
   items: unknown[]
@@ -16,11 +17,13 @@ interface PageRequest {
 }
 
 export function useStablePagedQuery<Result extends PageResult>(options: {
+  tableId: string
   initialPageSize: number
   load: (pagination: PageRequest, options: RequestOptions) => Promise<Result>
 }) {
   const currentPage = shallowRef(1)
-  const pageSize = shallowRef(options.initialPageSize)
+  const confirmedPageSize = useTablePageSize(options.tableId, options.initialPageSize)
+  const pageSize = shallowRef(confirmedPageSize.value)
   const total = shallowRef(0)
   const items = shallowRef<Result['items'][number][]>([])
   const request = useRequestState()
@@ -49,6 +52,7 @@ export function useStablePagedQuery<Result extends PageResult>(options: {
       currentPage.value = result.currentPage
       confirmedPage = result.currentPage
       pageSize.value = result.pageSize
+      confirmedPageSize.value = result.pageSize
       total.value = result.total
       error.value = ''
       return true

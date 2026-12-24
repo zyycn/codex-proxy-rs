@@ -5,6 +5,7 @@ import { defineTableColumns, ZButton, ZCard, ZEmpty, ZIconButton, ZInput, ZPagin
 import { LayoutGrid, List, Puzzle, Search, Settings2 } from '@lucide/vue'
 import { computed, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useTablePageSize } from '@/composables/useTablePageSize'
 import { actionColumn } from '@/utils/table'
 import { PLUGIN_STATUS_LABELS } from '../constants'
 import { currentPluginInstance, pluginStatus, pluginStatusType } from '../utils/catalog'
@@ -22,7 +23,7 @@ const search = shallowRef('')
 const status = shallowRef('all')
 const display = shallowRef('cards')
 const page = shallowRef(1)
-const pageSize = shallowRef(20)
+const pageSize = useTablePageSize('plugins', 20)
 const statusOptions = computed(() => ([
   {
     label: t('common.status.all'),

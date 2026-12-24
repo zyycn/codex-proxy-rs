@@ -25,6 +25,7 @@ export function useAccountsQuery() {
   })
 
   const query = usePagedQuery({
+    tableId: 'accounts',
     initialPageSize: 20,
     load: ({ page, pageSize }, options) =>
       getAccounts({

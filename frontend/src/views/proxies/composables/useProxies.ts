@@ -15,6 +15,7 @@ import { proxyResultData, ProxyTestBusyError } from '../utils/batch'
 export function useProxies() {
   const search = shallowRef('')
   const query = usePagedQuery({
+    tableId: 'proxies',
     initialPageSize: 20,
     load: (pagination, options) => getProxies({ ...pagination, search: search.value.trim() || undefined }, options),
   })

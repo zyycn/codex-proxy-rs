@@ -23,6 +23,7 @@ export function useKeyUsage() {
     }
   })
   const records = useStablePagedQuery({
+    tableId: 'key-usage-records',
     initialPageSize: 20,
     load: (pagination, options) => getKeyUsageRecords({
       ...query.value,
