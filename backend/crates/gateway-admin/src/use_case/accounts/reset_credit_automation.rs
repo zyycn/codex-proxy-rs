@@ -73,6 +73,21 @@ impl Trigger {
         self.expiry_lead()
             .is_some_and(|lead| credit.consume_at(account_id, lead) <= now)
     }
+
+    // 切换到混合触发或增大提前量后，临期用卡只跳过周额度检查造成的等待
+    fn expiry_overrides_retry(self, state: &ResetCreditAutomationState) -> bool {
+        matches!(
+            self,
+            Self::Weekly {
+                expiry_lead: Some(_),
+                ..
+            }
+        ) && state.pending.is_none()
+            && matches!(
+                state.last_result.as_deref(),
+                Some("weekly_quota_above_threshold" | "weekly_quota_unavailable")
+            )
+    }
 }
 
 impl DefaultAccountsService {
@@ -170,7 +185,12 @@ impl DefaultAccountsService {
                                 pending.credit.consume_at(&r.account_id, lead_minutes)
                             })
                         })
-                        .map(|due| r.state.retry_at.map_or(due, |retry| due.max(retry)))
+                        .map(|due| {
+                            r.state
+                                .retry_at
+                                .filter(|_| !trigger.expiry_overrides_retry(&r.state))
+                                .map_or(due, |retry| due.max(retry))
+                        })
                 }),
             last_result: record.and_then(|r| {
                 if r.state
@@ -498,7 +518,14 @@ impl DefaultAccountsService {
             record.state.last_result = Some("expired_unknown".to_owned());
             record.state.awaiting_weekly_recovery_since = Some(now);
         }
-        if record.state.retry_at.is_some_and(|retry| retry > now) {
+        let due_credit = record
+            .state
+            .credits
+            .iter()
+            .any(|credit| trigger.expiry_due(account_id.as_str(), credit, now));
+        if record.state.retry_at.is_some_and(|retry| retry > now)
+            && !(due_credit && trigger.expiry_overrides_retry(&record.state))
+        {
             reschedule(&mut record, trigger, now);
             return self.save_automation(&mut record, None).await;
         }
@@ -506,11 +533,6 @@ impl DefaultAccountsService {
             actor: MutationActor::System,
             request_id: "reset-credit-automation".to_owned(),
         };
-        let due_credit = record
-            .state
-            .credits
-            .iter()
-            .any(|credit| trigger.expiry_due(account_id.as_str(), credit, now));
         let early_limit = trigger.weekly_trigger();
         // 错峰读取本地快照，等待恢复期间不因卡片用完而漏过下一轮额度
         record.state.next_weekly_check_at = early_limit

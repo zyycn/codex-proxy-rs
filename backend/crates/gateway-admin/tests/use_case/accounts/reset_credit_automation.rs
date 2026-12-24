@@ -1317,6 +1317,71 @@ async fn combined_use_wakes_at_expiry_before_weekly_poll_or_retry() {
 }
 
 #[tokio::test]
+async fn enabling_expiry_during_weekly_backoff_rechecks_the_credit_before_it_expires() {
+    let provider = FakeProviderAdmin::new("openai", events());
+    let store = FakeAccountStore::new("openai", events());
+    enable_capability(&provider);
+    let id = ProviderAccountId::new("acct_test").unwrap();
+    let expiry = Utc::now() + TimeDelta::seconds(25);
+    provider.reset_credits.lock().unwrap().push(card(expiry));
+    let weekly = threshold_services(provider.clone(), store.clone(), Some(10), true).await;
+    let combined = automation_services(
+        provider.clone(),
+        store.clone(),
+        StaticSettingsStore {
+            reset_credit_on_low_weekly_quota: true,
+            reset_credit_also_on_expiry: true,
+            reset_credit_max_weekly_remaining_percent: Some(10),
+        },
+    )
+    .await;
+
+    // 切换模式时 Store 会立即唤醒账号，但保留上一次检查的重试状态
+    for (reason, should_consume) in [
+        ("discovery_failed", false),
+        ("nothing_to_reset", false),
+        ("weekly_quota_above_threshold", true),
+        ("weekly_quota_unavailable", true),
+    ] {
+        let mut record = plan(expiry);
+        record.state.retry_at = Some(expiry);
+        record.state.last_result = Some(reason.into());
+        store
+            .automations
+            .lock()
+            .unwrap()
+            .insert("acct_test".into(), record);
+        let before = provider.reset_credit_commands().len();
+        weekly
+            .accounts()
+            .reconcile_reset_credit_automation(id.clone())
+            .await
+            .unwrap();
+        assert_eq!(provider.reset_credit_commands().len(), before);
+        let status = combined
+            .accounts()
+            .reset_credit_automation_status(id.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            status.next_consume_at.unwrap() < expiry,
+            should_consume,
+            "{reason}"
+        );
+        combined
+            .accounts()
+            .reconcile_reset_credit_automation(id.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            provider.reset_credit_commands().len(),
+            before + usize::from(should_consume),
+            "{reason}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn combined_use_rechecks_expiry_when_weekly_refresh_finishes() {
     for refresh_fails in [false, true] {
         let provider = FakeProviderAdmin::new("openai", events());
