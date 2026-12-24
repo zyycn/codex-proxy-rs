@@ -3509,7 +3509,12 @@ fn pre_commit_failure_excludes_account_and_retries_same_target() {
 #[test]
 fn recovered_credential_retries_the_same_account_exactly_once() {
     let operation = generate_operation();
-    let route_plan = plan(&operation);
+    // 同账号凭据恢复不依赖换号预算
+    let route_plan = plan_with_policy(
+        &operation,
+        AccountSelectionPolicy::new(RotationStrategy::Smart, NonZeroU32::MIN)
+            .with_max_account_rotations(0),
+    );
     let (coordinator, store, provider) = coordinator(vec![
         Script::Stream {
             account_id: "acct_first",

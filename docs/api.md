@@ -2254,6 +2254,8 @@ Google 授权后跳转至 `https://antigravity.google/oauth-callback`，将页�
 
 凭据绑定 OAuth 注册身份，使用其他 Client ID 取得的刷新令牌不能用于当前注册。已有账号显示需要重新授权时，从账号页重新授权以更新凭据
 
+生成或计数请求在首个输出前收到上游 `401` 时，网关优先复用该账号并发续期得到的新访问令牌，否则按刷新租约和退避策略尝试续期。仅在取得不同且可用的访问令牌、请求仍允许安全重放时，才在原账号重试一次。恢复失败或再次被拒绝时沿用原有换号与错误返回策略。API Key 和账号探测不触发这项恢复
+
 [CPR 账号文件](#cpr-账号文件)的 OAuth 条目必须提供非空 `credentials.refreshToken`。导入时用它换取新 AT，重新验证 Google 身份和权限，套餐由上游重新发现。重复凭据或重复 Google 账号会被拒绝。未设置 `label` 时使用已验证的邮箱展示
 
 刷新目录或额度时，网关通过 Cloud Code 的 `loadCodeAssist` 查询当前账号项目。资源服务使用 `https://daily-cloudcode-pa.googleapis.com` 的 `v1internal` 和 `https://aicode.googleapis.com` 的 `v1alpha`

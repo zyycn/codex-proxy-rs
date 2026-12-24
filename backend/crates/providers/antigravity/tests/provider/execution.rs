@@ -225,6 +225,21 @@ async fn upstream_rejections_preserve_status_without_exposing_sensitive_diagnost
             .expect_err("upstream rejection");
         assert_eq!(error.kind(), kind);
         assert_eq!(fixture.store.expired.load(Ordering::SeqCst), status == 401);
+        if status == 401 {
+            // 未配置的令牌端点拒绝刷新，写回退避不能误判为已有新凭据
+            assert!(!error.retries_same_account());
+            assert!(
+                fixture
+                    .store
+                    .primary()
+                    .loaded
+                    .lock()
+                    .unwrap()
+                    .account
+                    .next_refresh_at()
+                    .is_some()
+            );
+        }
         assert_eq!(error.upstream_status(), Some(status));
         assert_eq!(error.send_state(), UpstreamSendState::Sent);
         let ordinary = format!("{error:?} {error}");
@@ -235,6 +250,136 @@ async fn upstream_rejections_preserve_status_without_exposing_sensitive_diagnost
         assert!(!details.contains("fixture-access"));
         released(&fixture).await;
     }
+}
+
+#[tokio::test]
+async fn overlapping_unauthorized_requests_reuse_one_rotation_and_retry_with_the_new_token() {
+    let upstream = MockServer::start().await;
+    let fixture = Fixture::new(&upstream.uri());
+    Mock::given(path("/v1alpha:generateContent"))
+        .and(header("authorization", "Bearer fixture-access"))
+        .respond_with(ResponseTemplate::new(401))
+        .expect(3)
+        .mount(&upstream)
+        .await;
+    Mock::given(path("/token"))
+        .and(wiremock::matchers::body_string_contains(
+            "refresh_token=fixture-refresh",
+        ))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_millis(100))
+                .set_body_json(json!({
+                    "access_token":"renewed","token_type":"Bearer","expires_in":3600
+                })),
+        )
+        .expect(1)
+        .mount(&upstream)
+        .await;
+    Mock::given(path("/v1alpha:generateContent"))
+        .and(header("authorization", "Bearer renewed"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]
+        })))
+        .expect(1)
+        .mount(&upstream)
+        .await;
+
+    let id = fixture
+        .store
+        .primary()
+        .loaded
+        .lock()
+        .unwrap()
+        .account
+        .id()
+        .clone();
+    let attempt = |recovered: bool, stream: bool| {
+        let ctx = AttemptContext::new(
+            RequestAttemptContext::new(
+                ModelRequestId::new("req_fixture").unwrap(),
+                ClientApiKeyId::new("key_fixture").unwrap(),
+            )
+            .with_request_profile(Some(frozen_profile())),
+            NonZeroU32::MIN,
+            SystemTime::now() + Duration::from_secs(30),
+            AccountSelectionPolicy::new(RotationStrategy::Smart, NonZeroU32::new(3).unwrap()),
+            AccountAttemptContext::new(Default::default(), recovered.then(|| id.clone()), None)
+                .with_account_scope(fixture.store.account_scope())
+                .with_credential_recovery_attempted(recovered),
+            None,
+            CancellationToken::new(),
+        );
+        fixture.provider.clone().execute(request(stream), ctx)
+    };
+    // 前两个拒绝并发到达，最后一个请求在续期提交后才返回旧版本的 401
+    let first = attempt(false, false).await.unwrap();
+    let second = attempt(false, false).await.unwrap();
+    let late = attempt(false, false).await.unwrap();
+    let (a, b) = futures::join!(
+        first.try_collect::<Vec<_>>(),
+        second.try_collect::<Vec<_>>()
+    );
+    for result in [a, b, late.try_collect::<Vec<_>>().await] {
+        let error = result.unwrap_err();
+        assert_eq!(error.upstream_status(), Some(401));
+        assert!(error.replay_is_safe() && error.retries_same_account());
+    }
+    let events = attempt(true, false)
+        .await
+        .unwrap()
+        .try_collect::<Vec<_>>()
+        .await
+        .unwrap();
+    assert!(events.iter().any(|event| event.has_client_event()));
+    Mock::given(path("/v1alpha:streamGenerateContent"))
+        .and(header("authorization", "Bearer renewed"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            "data: {\"error\":{\"code\":401,\"status\":\"UNAUTHENTICATED\"}}\n\n",
+            "text/event-stream",
+        ))
+        .expect(1)
+        .mount(&upstream)
+        .await;
+    let rejected = attempt(true, true)
+        .await
+        .unwrap()
+        .try_collect::<Vec<_>>()
+        .await
+        .unwrap_err();
+    assert_eq!(rejected.upstream_status(), Some(401));
+    assert!(!rejected.retries_same_account());
+    released(&fixture).await;
+}
+
+#[tokio::test]
+async fn unauthorized_after_output_does_not_exchange_or_replay() {
+    let upstream = MockServer::start().await;
+    let fixture = Fixture::new(&upstream.uri());
+    let body = format!(
+        "data: {}\n\ndata: {}\n\n",
+        json!({"candidates":[{"content":{"parts":[{"text":"partial"}]}}]}),
+        json!({"error":{"code":401,"status":"UNAUTHENTICATED"}})
+    );
+    Mock::given(path("/v1alpha:streamGenerateContent"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+        .expect(1)
+        .mount(&upstream)
+        .await;
+    let mut stream = fixture
+        .provider
+        .clone()
+        .execute(
+            request(true),
+            context(frozen_profile(), CancellationToken::new()),
+        )
+        .await
+        .unwrap();
+    assert!(stream.try_next().await.unwrap().unwrap().has_client_event());
+    let error = stream.try_next().await.unwrap_err();
+    assert_eq!(error.upstream_status(), Some(401));
+    assert!(!error.retries_same_account());
+    assert_eq!(upstream.received_requests().await.unwrap().len(), 1);
 }
 
 fn diagnostic_context(target: AccountProbeTarget) -> AttemptContext {

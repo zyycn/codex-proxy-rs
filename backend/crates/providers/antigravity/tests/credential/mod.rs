@@ -32,7 +32,7 @@ mod documents_tests;
 mod fixture;
 #[path = "oauth.rs"]
 mod oauth_tests;
-pub(crate) use fixture::refreshed_credential;
+pub(crate) use fixture::{local_oauth, refreshed_credential};
 
 #[path = "../../src/credential/catalog.rs"]
 pub(crate) mod catalog;
