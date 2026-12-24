@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 pub struct ResetCreditAutomationStatus {
     pub enabled: bool,
     pub lead_minutes: u32,
+    #[serde(default)]
     pub also_on_expiry: bool,
     pub weekly_trigger_remaining_percent: Option<u32>,
     pub next_discovery_at: Option<String>,

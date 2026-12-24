@@ -355,6 +355,9 @@ attempt、outbound、路由、调度、重试和上游适配器使用执行冻�
 两者复用原生账号校验和自动重置用例，不立即查询或消费上游卡片。使用时机、提前时间与剩余周额度上限通过 `settings::Load` / `Replace` 的
 `reset_credit_on_low_weekly_quota`、`reset_credit_also_on_expiry`、`reset_credit_lead_minutes` 和可选的 `reset_credit_max_weekly_remaining_percent` 读取和设置，范围见[主动额度重置卡](../../../../../docs/api.md#主动额度重置卡)
 
+设置中的 `reset_credit_also_on_expiry` 和账号状态中的 `also_on_expiry` 缺省为 `false`。设置为 `false` 时，`Load` 和 `Replace` 沿用旧格式，省略 `reset_credit_also_on_expiry`。
+启用「混合触发」前，请用支持该字段的 SDK 重新构建读写运行设置的插件。旧版 SDK 会拒绝带有此字段的设置
+
 ```rust,ignore
 use gateway_plugin_sdk::call::services::accounts::{GetResetCreditAutomation, SetResetCreditAutomation};
 

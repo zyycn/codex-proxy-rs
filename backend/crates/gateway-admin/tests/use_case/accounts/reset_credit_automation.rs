@@ -57,6 +57,38 @@ impl MiddlewarePlan for ServiceForwarder {
 }
 
 #[tokio::test]
+async fn reset_credit_service_keeps_the_legacy_wire_format_until_combined_mode_is_enabled() {
+    let status: ResetCreditAutomationStatus = serde_json::from_value(json!({
+        "enabled": true, "lead_minutes": 10, "weekly_trigger_remaining_percent": 10
+    }))
+    .unwrap();
+    assert!(!status.also_on_expiry);
+
+    for (weekly, combined) in [(false, false), (true, false), (true, true)] {
+        let settings = StaticSettingsStore {
+            reset_credit_on_low_weekly_quota: weekly,
+            reset_credit_also_on_expiry: combined,
+            ..Default::default()
+        }
+        .load_runtime_settings()
+        .await
+        .unwrap();
+        let wire = serde_json::to_value(&settings).unwrap();
+        let field = "reset_credit_also_on_expiry";
+        assert_eq!(wire.get(field), combined.then_some(&json!(true)));
+        let loaded: RuntimeSettings = serde_json::from_value(wire).unwrap();
+        assert_eq!(loaded, settings);
+        let command = ReplaceRuntimeSettings::from(loaded);
+        let wire = serde_json::to_value(&command).unwrap();
+        assert_eq!(wire.get(field), combined.then_some(&json!(true)));
+        assert_eq!(
+            serde_json::from_value::<ReplaceRuntimeSettings>(wire).unwrap(),
+            command
+        );
+    }
+}
+
+#[tokio::test]
 async fn public_service_reads_and_updates_reset_credit_automation_with_host_identity() {
     use gateway_admin::{
         model::usage_data::UsageActor,

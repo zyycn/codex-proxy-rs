@@ -248,7 +248,7 @@ pub struct RuntimeSettings {
     pub account_warmup_cron: String,
     pub account_warmup_model: Option<String>,
     pub reset_credit_on_low_weekly_quota: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reset_credit_also_on_expiry: bool,
     pub reset_credit_lead_minutes: u32,
     pub reset_credit_max_weekly_remaining_percent: Option<u32>,
@@ -302,7 +302,7 @@ pub struct ReplaceRuntimeSettings {
     pub account_warmup_cron: String,
     pub account_warmup_model: Option<String>,
     pub reset_credit_on_low_weekly_quota: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reset_credit_also_on_expiry: bool,
     pub reset_credit_lead_minutes: u32,
     pub reset_credit_max_weekly_remaining_percent: Option<u32>,
