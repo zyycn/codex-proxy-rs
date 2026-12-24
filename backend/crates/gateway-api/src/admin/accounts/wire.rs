@@ -1276,6 +1276,7 @@ pub struct AccountResetCreditAutomationRequest {
 pub struct AccountResetCreditAutomationData {
     pub enabled: bool,
     pub lead_minutes: u32,
+    pub also_on_expiry: bool,
     pub weekly_trigger_remaining_percent: Option<u32>,
     pub next_discovery_at_display: Option<String>,
     pub next_consume_at_display: Option<String>,
@@ -1297,6 +1298,7 @@ impl
         Self {
             enabled: status.enabled,
             lead_minutes: status.lead_minutes,
+            also_on_expiry: status.also_on_expiry,
             weekly_trigger_remaining_percent: status.weekly_trigger_remaining_percent,
             next_discovery_at_display: status
                 .next_discovery_at

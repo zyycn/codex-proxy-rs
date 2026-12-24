@@ -2122,6 +2122,7 @@ fn test_runtime_settings() -> RuntimeSettings {
             account_warmup_model: None,
             reset_credit_lead_minutes: 10,
             reset_credit_on_low_weekly_quota: false,
+            reset_credit_also_on_expiry: false,
             reset_credit_max_weekly_remaining_percent: None,
         },
     }

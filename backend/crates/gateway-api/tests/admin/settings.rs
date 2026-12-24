@@ -119,6 +119,7 @@ fn update_body() -> Value {
         "resetCreditLeadMinutes": 10,
         "resetCreditMaxWeeklyRemainingPercent": null
     });
+    body["resetCreditAlsoOnExpiry"] = json!(false);
     body["sessionErrorProtection"] =
         json!(gateway_core::account::SessionErrorProtection::default());
     body["migrateSessionOnAccountLoss"] = json!(true);
@@ -661,6 +662,7 @@ fn settings_service_contract_flattens_values_and_rejects_unknown_fields() {
 
     let current = super::test_runtime_settings();
     let mut record = serde_json::to_value(&current).unwrap();
+    assert_eq!(record["reset_credit_also_on_expiry"], false);
     assert_eq!(
         record["refresh_margin_seconds"],
         current.values.refresh_margin_seconds
@@ -685,6 +687,7 @@ fn settings_service_contract_flattens_values_and_rejects_unknown_fields() {
     for field in [
         "openai_request_settings",
         "reset_credit_on_low_weekly_quota",
+        "reset_credit_also_on_expiry",
     ] {
         let mut incomplete = wire.clone();
         incomplete.as_object_mut().unwrap().remove(field);
@@ -1647,6 +1650,7 @@ async fn runtime_settings_reject_incomplete_and_stale_replacements() {
         ))
     };
     let initial = response_json(read().await.unwrap()).await["data"].clone();
+    assert_eq!(initial["resetCreditAlsoOnExpiry"], false);
     assert_eq!(
         initial["openaiRequestSettings"]["oauthGuardianReviewModel"],
         true
@@ -1662,16 +1666,22 @@ async fn runtime_settings_reject_incomplete_and_stale_replacements() {
     body["openaiRequestSettings"]["residency"] = json!("us");
     body["openaiRequestSettings"]["accountRoutingOverride"] = json!("us_cr");
     body["resetCreditOnLowWeeklyQuota"] = json!(true);
+    body["resetCreditAlsoOnExpiry"] = json!(true);
     let response = save(body.clone()).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let saved = response_json(response).await["data"].clone();
     assert_eq!(saved["resetCreditOnLowWeeklyQuota"], true);
+    assert_eq!(saved["resetCreditAlsoOnExpiry"], true);
     assert_eq!(
         saved["openaiRequestSettings"],
         body["openaiRequestSettings"]
     );
 
-    for field in ["openaiRequestSettings", "resetCreditOnLowWeeklyQuota"] {
+    for field in [
+        "openaiRequestSettings",
+        "resetCreditOnLowWeeklyQuota",
+        "resetCreditAlsoOnExpiry",
+    ] {
         let mut incomplete = update_body();
         incomplete["configRevision"] = saved["configRevision"].clone();
         incomplete.as_object_mut().unwrap().remove(field);
@@ -1959,6 +1969,14 @@ fn reset_credit_weekly_threshold_accepts_unset_and_zero_to_one_hundred() {
             .is_none()
     );
     assert!(!request.values.reset_credit_on_low_weekly_quota);
+    assert!(!request.values.reset_credit_also_on_expiry);
+    let mut invalid = update_body();
+    invalid["resetCreditAlsoOnExpiry"] = json!(true);
+    let request: UpdateRuntimeSettingsRequest = serde_json::from_value(invalid).unwrap();
+    assert_eq!(
+        request.validate().unwrap_err().field(),
+        "resetCreditAlsoOnExpiry"
+    );
     for value in [json!(null), json!(0), json!(70), json!(100)] {
         let mut body = update_body();
         body["resetCreditOnLowWeeklyQuota"] = json!(true);

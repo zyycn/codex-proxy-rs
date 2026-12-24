@@ -693,6 +693,7 @@
       "automaticallyUseResetCard": "自动使用重置卡",
       "automaticUsageRules": "自动使用规则",
       "setTiming": "设置用卡时机",
+      "combinedTiming": "剩余周额度 ≤ {percent}%\n或到期前 {leadMinutes} 分钟",
       "weeklyThreshold": "剩余周额度 ≤ {percent}%",
       "minutesInAdvance": "提前 {leadMinutes} 分钟",
       "nextUse": "临期用卡时间 {nextConsumeAtDisplay}",

@@ -132,6 +132,7 @@ export interface RuntimeSettings {
   accountWarmupCron: string
   accountWarmupModel: string | null
   resetCreditOnLowWeeklyQuota: boolean
+  resetCreditAlsoOnExpiry: boolean
   resetCreditLeadMinutes: number
   resetCreditMaxWeeklyRemainingPercent: number | null
   updatedAt: string

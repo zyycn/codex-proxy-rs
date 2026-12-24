@@ -84,6 +84,7 @@ pub struct ResetCreditAutomation {
 pub struct ResetCreditAutomationStatus {
     pub enabled: bool,
     pub lead_minutes: u32,
+    pub also_on_expiry: bool,
     pub weekly_trigger_remaining_percent: Option<u32>,
     pub next_discovery_at: Option<DateTime<Utc>>,
     pub next_consume_at: Option<DateTime<Utc>>,

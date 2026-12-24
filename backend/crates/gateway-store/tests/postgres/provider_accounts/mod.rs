@@ -332,6 +332,14 @@ async fn planned_weekly_reset_reads_future_unconditional_automation_only() {
                 .is_empty()
         );
     }
+    sqlx::query("update runtime_settings set reset_credit_also_on_expiry = true, reset_credit_max_weekly_remaining_percent = 10")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        repository.planned_weekly_resets(&accounts).await.unwrap(),
+        result
+    );
     database.close().await;
 }
 

@@ -63,6 +63,7 @@ pub(super) fn settings_with_margin(refresh_margin_seconds: u64) -> RuntimeSettin
             account_warmup_model: None,
             reset_credit_lead_minutes: 10,
             reset_credit_on_low_weekly_quota: false,
+            reset_credit_also_on_expiry: false,
             reset_credit_max_weekly_remaining_percent: None,
         },
     }
@@ -1430,13 +1431,16 @@ async fn reset_credit_weekly_threshold_defaults_unset_and_round_trips() {
         None
     );
     assert!(!settings.values.reset_credit_on_low_weekly_quota);
+    assert!(!settings.values.reset_credit_also_on_expiry);
     for threshold in [Some(70), Some(0), Some(100), None] {
         let mut update = settings_with_margin(600);
         update.values.reset_credit_on_low_weekly_quota = true;
+        update.values.reset_credit_also_on_expiry = threshold != Some(0);
         update.values.reset_credit_max_weekly_remaining_percent = threshold;
         repository.update_runtime_settings(update).await.unwrap();
         let values = repository.load_runtime_settings().await.unwrap().values;
         assert!(values.reset_credit_on_low_weekly_quota);
+        assert_eq!(values.reset_credit_also_on_expiry, threshold != Some(0));
         assert_eq!(values.reset_credit_max_weekly_remaining_percent, threshold);
     }
     for threshold in [-1, 101] {

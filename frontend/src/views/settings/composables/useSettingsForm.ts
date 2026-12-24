@@ -14,6 +14,7 @@ import { normalizeRequestLocation } from '@/utils/location'
 import { errorMessage } from '@/utils/operation'
 import { trimProtectionText } from '../components/error-protection/policy'
 
+export type ResetCreditMode = 'expiry' | 'weekly' | 'combined'
 type RotationStrategy = (typeof rotationOptions.value)[number]['value']
 
 const MIB = 1024 * 1024
@@ -103,7 +104,7 @@ export function useSettingsForm() {
     accountWarmupEnabled: false,
     accountWarmupCron: [] as string[],
     accountWarmupModel: '',
-    resetCreditOnLowWeeklyQuota: false,
+    resetCreditMode: 'expiry' as ResetCreditMode,
     resetCreditLeadMinutes: 10 as number | null,
     resetCreditMaxWeeklyRemainingPercent: null as number | null,
   })
@@ -213,7 +214,9 @@ export function useSettingsForm() {
       ? data.accountWarmupCron.split(';')
       : []
     form.accountWarmupModel = data.accountWarmupModel ?? ''
-    form.resetCreditOnLowWeeklyQuota = data.resetCreditOnLowWeeklyQuota
+    form.resetCreditMode = data.resetCreditAlsoOnExpiry
+      ? 'combined'
+      : data.resetCreditOnLowWeeklyQuota ? 'weekly' : 'expiry'
     form.resetCreditLeadMinutes = data.resetCreditLeadMinutes
     form.resetCreditMaxWeeklyRemainingPercent = data.resetCreditMaxWeeklyRemainingPercent
     mappings.value = Object.entries(data.modelMappings).map(([requestedModel, upstreamModel]) => ({
@@ -384,8 +387,11 @@ export function useSettingsForm() {
         accountWarmupEnabled: form.accountWarmupEnabled,
         accountWarmupCron: form.accountWarmupCron.join(';'),
         accountWarmupModel: form.accountWarmupModel.trim() || null,
-        resetCreditOnLowWeeklyQuota: form.resetCreditOnLowWeeklyQuota,
-        resetCreditLeadMinutes: (form.resetCreditOnLowWeeklyQuota ? savedSettings.form.resetCreditLeadMinutes : resetCreditLeadMinutes)!,
+        resetCreditOnLowWeeklyQuota: form.resetCreditMode !== 'expiry',
+        resetCreditAlsoOnExpiry: form.resetCreditMode === 'combined',
+        resetCreditLeadMinutes: (form.resetCreditMode === 'weekly'
+          ? savedSettings.form.resetCreditLeadMinutes
+          : resetCreditLeadMinutes)!,
         resetCreditMaxWeeklyRemainingPercent,
       })
       applySettings(result)

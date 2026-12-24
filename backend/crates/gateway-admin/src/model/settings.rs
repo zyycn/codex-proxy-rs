@@ -115,6 +115,7 @@ pub struct RuntimeSettingsValues {
     pub account_warmup_cron: String,
     pub account_warmup_model: Option<String>,
     pub reset_credit_on_low_weekly_quota: bool,
+    pub reset_credit_also_on_expiry: bool,
     pub reset_credit_lead_minutes: u32,
     pub reset_credit_max_weekly_remaining_percent: Option<u32>,
 }
@@ -233,6 +234,9 @@ impl RuntimeSettingsValues {
     pub fn validate(&self) -> Result<(), &'static str> {
         for rule in &self.prompt_rewrite_rules {
             rule.validate().map_err(|_| "prompt_rewrite_rules")?;
+        }
+        if self.reset_credit_also_on_expiry && !self.reset_credit_on_low_weekly_quota {
+            return Err("reset_credit_also_on_expiry");
         }
         if !(1..=1440).contains(&self.reset_credit_lead_minutes) {
             return Err("reset_credit_lead_minutes");
