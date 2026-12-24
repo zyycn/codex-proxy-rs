@@ -73,6 +73,7 @@ pub(crate) struct OpenAiAdminProvider {
     accounts: Arc<dyn ProviderAccountStore>,
     credentials: Arc<CodexCredentialAdminService>,
     oauth: Arc<dyn CodexOAuthAdmin>,
+    devices: Arc<crate::credential::CodexCredentialDevicesService>,
     profile_statistics: Arc<CodexCredentialProfileService>,
     quota: Arc<CodexCredentialQuotaService>,
     catalog: Arc<CodexCredentialCatalogService>,
@@ -83,6 +84,7 @@ pub(crate) struct OpenAiAdminProvider {
 pub(crate) struct OpenAiAdminServices {
     pub(crate) credentials: Arc<CodexCredentialAdminService>,
     pub(crate) oauth: Arc<dyn CodexOAuthAdmin>,
+    pub(crate) devices: Arc<crate::credential::CodexCredentialDevicesService>,
     pub(crate) profile_statistics: Arc<CodexCredentialProfileService>,
     pub(crate) quota: Arc<CodexCredentialQuotaService>,
     pub(crate) catalog: Arc<CodexCredentialCatalogService>,
@@ -104,6 +106,7 @@ impl OpenAiAdminProvider {
             accounts,
             credentials: services.credentials,
             oauth: services.oauth,
+            devices: services.devices,
             profile_statistics: services.profile_statistics,
             quota: services.quota,
             catalog: services.catalog,
@@ -233,6 +236,7 @@ impl ProviderAdmin for OpenAiAdminProvider {
             quota: oauth,
             quota_refresh: oauth,
             quota_forecast: oauth,
+            devices: oauth,
             profile: oauth,
             subscription: oauth,
             avatar: oauth,
@@ -924,6 +928,23 @@ impl ProviderAdmin for OpenAiAdminProvider {
                 })
             })
             .map_err(map_profile_statistics_error)
+    }
+
+    async fn devices(
+        &self,
+        account_id: &ProviderAccountId,
+    ) -> Result<gateway_admin::model::account_devices::AccountDevices, ProviderAdminError> {
+        self.devices.list(account_id).await
+    }
+
+    async fn sign_out_devices(
+        &self,
+        account_id: &ProviderAccountId,
+        version: &str,
+        operation: gateway_admin::model::account_devices::DeviceSignOut,
+    ) -> Result<gateway_admin::model::account_devices::DeviceSignOutResult, ProviderAdminError>
+    {
+        self.devices.sign_out(account_id, version, operation).await
     }
 
     async fn profile_statistics(

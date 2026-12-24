@@ -824,6 +824,26 @@
       "morePlans": "View {count} more plans",
       "nodeQuota": "Node quota",
       "quota": "Upstream quota"
+    },
+    "devices": {
+      "title": "Signed-in devices",
+      "description": "Trusted devices can receive security notifications such as sign-in approval requests",
+      "loading": "Loading signed-in devices",
+      "empty": "No signed-in devices to display",
+      "unknown": "Unknown device",
+      "current": "Current device",
+      "credentialSession": "CPR session",
+      "trusted": "Trusted",
+      "signedIn": "Signed in {time}",
+      "checked": "Checked {time}",
+      "signOut": "Log out",
+      "signOutAll": "Log out all devices",
+      "currentProtected": "Use “Log out all devices” to log out the current device",
+      "confirmAll": "You’ll need to sign in again on all devices, including this one",
+      "allRequested": "Logging out of all devices may take up to 30 minutes",
+      "completed": "Logged out of {count} device | Logged out of {count} devices",
+      "requestUnconfirmed": "{message}\nCould not confirm logout, please refresh the list before trying again",
+      "confirmAllTitle": "Log out of all devices?"
     }
   }
 }

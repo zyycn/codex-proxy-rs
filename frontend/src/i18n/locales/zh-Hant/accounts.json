@@ -824,6 +824,26 @@
       "morePlans": "查看其餘 {count} 種套餐",
       "nodeQuota": "節點額度",
       "quota": "上游額度"
+    },
+    "devices": {
+      "title": "登錄設備",
+      "description": "受信任設備可接收登錄批准請求等安全通知",
+      "loading": "正在查詢登錄設備",
+      "empty": "沒有可顯示的登錄設備",
+      "unknown": "未知設備",
+      "current": "當前設備",
+      "credentialSession": "CPR 會話",
+      "trusted": "受信任",
+      "signedIn": "登錄於 {time}",
+      "checked": "查詢於 {time}",
+      "signOut": "登出",
+      "signOutAll": "登出全部設備",
+      "currentProtected": "當前設備不能單獨登出，請使用“登出全部設備”",
+      "confirmAll": "當前設備和其他設備都需重新登錄",
+      "allRequested": "已提交全部設備登出請求，最多需要 30 分鐘生效",
+      "completed": "已確認登出 {count} 臺設備",
+      "requestUnconfirmed": "{message}\n無法確認登出結果，請刷新列表核對後再操作",
+      "confirmAllTitle": "登出全部設備？"
     }
   }
 }

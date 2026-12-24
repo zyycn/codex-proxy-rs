@@ -824,6 +824,26 @@
       "morePlans": "查看其余 {count} 种套餐",
       "nodeQuota": "节点额度",
       "quota": "上游额度"
+    },
+    "devices": {
+      "title": "登录设备",
+      "description": "受信任设备可接收登录批准请求等安全通知",
+      "loading": "正在查询登录设备",
+      "empty": "没有可显示的登录设备",
+      "unknown": "未知设备",
+      "current": "当前设备",
+      "credentialSession": "CPR 会话",
+      "trusted": "受信任",
+      "signedIn": "登录于 {time}",
+      "checked": "查询于 {time}",
+      "signOut": "登出",
+      "signOutAll": "登出全部设备",
+      "currentProtected": "当前设备不能单独登出，请使用“登出全部设备”",
+      "confirmAll": "当前设备和其他设备都需重新登录",
+      "allRequested": "已提交全部设备登出请求，最多需要 30 分钟生效",
+      "completed": "已确认登出 {count} 台设备",
+      "requestUnconfirmed": "{message}\n无法确认登出结果，请刷新列表核对后再操作",
+      "confirmAllTitle": "登出全部设备？"
     }
   }
 }

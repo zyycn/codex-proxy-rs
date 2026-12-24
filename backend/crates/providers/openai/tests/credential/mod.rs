@@ -4,6 +4,7 @@ mod admin;
 mod catalog;
 mod contract;
 mod cookie;
+mod devices;
 mod oauth;
 mod profile_statistics;
 mod quota;

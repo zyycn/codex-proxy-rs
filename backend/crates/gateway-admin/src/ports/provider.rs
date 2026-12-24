@@ -499,6 +499,22 @@ pub trait ProviderAdmin: Send + Sync {
         Err(ProviderAdminError::new(ProviderAdminErrorKind::Unsupported))
     }
 
+    async fn devices(
+        &self,
+        _account_id: &ProviderAccountId,
+    ) -> Result<crate::model::account_devices::AccountDevices, ProviderAdminError> {
+        Err(ProviderAdminError::new(ProviderAdminErrorKind::Unsupported))
+    }
+
+    async fn sign_out_devices(
+        &self,
+        _account_id: &ProviderAccountId,
+        _version: &str,
+        _operation: crate::model::account_devices::DeviceSignOut,
+    ) -> Result<crate::model::account_devices::DeviceSignOutResult, ProviderAdminError> {
+        Err(ProviderAdminError::new(ProviderAdminErrorKind::Unsupported))
+    }
+
     async fn profile_statistics(
         &self,
         _account_id: &ProviderAccountId,

@@ -824,6 +824,26 @@
       "morePlans": "残り {count} 種類のプランを表示",
       "nodeQuota": "ノードの利用枠",
       "quota": "上流の利用枠"
+    },
+    "devices": {
+      "title": "ログイン中のデバイス",
+      "description": "信頼済みのデバイスではログイン承認リクエストなどのセキュリティ通知を受け取れます",
+      "loading": "デバイスを読み込み中",
+      "empty": "表示できるデバイスはありません",
+      "unknown": "不明なデバイス",
+      "current": "現在のデバイス",
+      "credentialSession": "CPR セッション",
+      "trusted": "信頼済み",
+      "signedIn": "ログイン日時：{time}",
+      "checked": "確認日時：{time}",
+      "signOut": "ログアウト",
+      "signOutAll": "すべてのデバイスをログアウト",
+      "currentProtected": "現在のデバイスは「すべてのデバイスをログアウト」からログアウトできます",
+      "confirmAll": "このデバイスを含むすべてのデバイスで再ログインが必要になります",
+      "allRequested": "すべてのデバイスからのログアウトが反映されるまで最大 30 分かかります",
+      "completed": "{count} 台のログアウトを確認しました",
+      "requestUnconfirmed": "{message}\nログアウトを確認できないため、一覧を更新してご確認ください",
+      "confirmAllTitle": "すべてのデバイスからログアウトしますか？"
     }
   }
 }

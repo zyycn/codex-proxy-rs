@@ -1,0 +1,96 @@
+import type { Ref } from 'vue'
+import type { AccountDevices, DeviceSignOut } from '@/api'
+import { shallowRef, watch } from 'vue'
+import { getAccountDevices, signOutAccountDevices } from '@/api'
+import { useRequestState } from '@/composables/useRequestState'
+import { t } from '@/i18n'
+import { notification } from '@/plugins/notification'
+
+export function useAccountDevices(accountId: Ref<string>, open: Ref<boolean>) {
+  const devices = shallowRef<AccountDevices | null>(null)
+  const request = useRequestState()
+  const action = useRequestState()
+  const confirmAll = shallowRef(false)
+
+  async function load() {
+    if (!open.value || request.loading.value)
+      return
+    const version = request.start()
+    try {
+      const result = await getAccountDevices({ accountId: accountId.value }, { signal: request.signal })
+      if (request.isCurrent(version))
+        devices.value = result
+    }
+    catch (cause) {
+      request.fail(version, cause)
+      if (request.isCurrent(version))
+        devices.value = null
+    }
+    finally {
+      request.finish(version)
+    }
+  }
+
+  async function signOut(operation: DeviceSignOut) {
+    if (!open.value || !devices.value || action.loading.value || request.loading.value)
+      return
+    const version = action.start()
+    confirmAll.value = false
+    try {
+      const result = await signOutAccountDevices({ accountId: accountId.value, version: devices.value.version, ...operation }, { signal: action.signal, silent: true })
+      if (!action.isCurrent(version))
+        return
+      if (result.problem) {
+        notification.warning({ message: result.problem.message })
+        if (result.problem.code === 'cpr_voided_early' || result.problem.code === 'account_changed') {
+          devices.value = null
+          return
+        }
+      }
+      else if (result.allRequested) {
+        notification.success({
+          message: t('accounts.devices.allRequested'),
+        })
+        open.value = false
+        return
+      }
+      else {
+        notification.success({
+          message: t('accounts.devices.completed', { count: result.completed }),
+        })
+      }
+      await load()
+    }
+    catch (cause) {
+      action.fail(version, cause)
+      if (action.isCurrent(version) && action.error.value) {
+        notification.warning({
+          message: t('accounts.devices.requestUnconfirmed', { message: action.error.value }),
+        })
+        devices.value = null
+      }
+    }
+    finally {
+      action.finish(version)
+    }
+  }
+
+  watch([open, accountId], ([isOpen]) => {
+    request.invalidate({ resetLoading: isOpen })
+    action.invalidate({ resetLoading: isOpen })
+    confirmAll.value = false
+    if (!isOpen)
+      return
+    devices.value = null
+    void load()
+  }, { immediate: true })
+
+  return {
+    devices,
+    loading: request.loading,
+    busy: action.loading,
+    confirmAll,
+    load,
+    signOut,
+  }
+}

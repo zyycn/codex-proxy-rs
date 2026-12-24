@@ -1,0 +1,224 @@
+//! 单台登出前后核对、会话保护和官方全局接口验证
+
+use super::{row, service};
+use gateway_admin::model::account_devices::DeviceSignOut;
+use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
+use wiremock::{
+    Mock, MockServer, ResponseTemplate,
+    matchers::{method, path},
+};
+
+#[tokio::test]
+async fn individual_rechecks_before_and_after_and_sends_desktop_headers() {
+    let server = MockServer::start().await;
+    let devices = Arc::new(Mutex::new(vec![
+        row("session-current", true),
+        row("session-other", false),
+    ]));
+    let state = devices.clone();
+    Mock::given(path("/backend-api/accounts/sessions"))
+        .and(method("GET"))
+        .respond_with(move |_: &wiremock::Request| {
+            ResponseTemplate::new(200).set_body_json(json!({"devices":*state.lock().unwrap()}))
+        })
+        .expect(3)
+        .mount(&server)
+        .await;
+    let state = devices.clone();
+    Mock::given(path("/backend-api/accounts/sessions/revoke"))
+        .and(method("POST"))
+        .respond_with(move |request: &wiremock::Request| {
+            assert_eq!(
+                request.body_json::<Value>().unwrap(),
+                json!({"session_id":"session-other"})
+            );
+            state
+                .lock()
+                .unwrap()
+                .retain(|row| row["session_id"] != "session-other");
+            ResponseTemplate::new(200).set_body_json(json!({}))
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+    let (service, id) = service(&server, "fixture-token").await;
+    let list = service.devices(&id).await.unwrap();
+    let result = service
+        .sign_out_devices(
+            &id,
+            &list.version,
+            DeviceSignOut::One(list.devices[1].id.clone()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.completed, 1);
+    assert!(result.problem.is_none());
+    let requests = server.received_requests().await.unwrap();
+    let headers = &requests[0].headers;
+    assert_eq!(headers["authorization"], "Bearer fixture-token");
+    assert_eq!(headers["chatgpt-account-id"], "upstream-devices");
+    assert_eq!(headers["originator"], "Codex Desktop");
+    assert_eq!(headers["x-openai-web-frontend"], "codex_webview");
+    assert_eq!(headers["x-openai-codex-window-type"], "electron");
+    assert!(!headers.contains_key("content-type"));
+    assert!(!headers.contains_key("x-openai-attach-auth"));
+    assert!(headers.contains_key("x-openai-codex-desktop-version"));
+    let device_id = &headers["oai-did"];
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.headers["oai-did"] == device_id)
+    );
+}
+
+#[tokio::test]
+async fn current_missing_and_changed_credential_never_post() {
+    let server = MockServer::start().await;
+    Mock::given(path("/backend-api/accounts/sessions"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"devices":[row("current",true)]})),
+        )
+        .mount(&server)
+        .await;
+    let (service, id) = service(&server, "fixture-token").await;
+    let list = service.devices(&id).await.unwrap();
+    for (version, operation, code) in [
+        (
+            list.version.as_str(),
+            DeviceSignOut::One(list.devices[0].id.clone()),
+            "current_protected",
+        ),
+        (
+            list.version.as_str(),
+            DeviceSignOut::One("unknown-hash".into()),
+            "device_missing",
+        ),
+        ("stale-version", DeviceSignOut::All, "account_changed"),
+    ] {
+        let result = service
+            .sign_out_devices(&id, version, operation)
+            .await
+            .unwrap();
+        assert_eq!(result.completed, 0);
+        assert_eq!(result.problem.unwrap().code, code);
+    }
+    assert!(
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|request| request.method == "GET")
+    );
+}
+
+#[tokio::test]
+async fn individual_does_not_retry_when_upstream_rejects_credential() {
+    let server = MockServer::start().await;
+    Mock::given(path("/backend-api/accounts/sessions"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"devices":[row("other",false)]})),
+        )
+        .expect(2)
+        .mount(&server)
+        .await;
+    Mock::given(path("/backend-api/accounts/sessions/revoke"))
+        .and(method("POST"))
+        .respond_with(ResponseTemplate::new(401))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let (service, id) = service(&server, "fixture-token").await;
+    let list = service.devices(&id).await.unwrap();
+    let result = service
+        .sign_out_devices(
+            &id,
+            &list.version,
+            DeviceSignOut::One(list.devices[0].id.clone()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.completed, 0);
+    assert_eq!(result.problem.unwrap().code, "cpr_voided_early");
+}
+
+#[tokio::test]
+async fn all_uses_single_bodyless_official_request_and_does_not_relist() {
+    let server = MockServer::start().await;
+    Mock::given(path("/backend-api/accounts/sessions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"devices":[]})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(path("/backend-api/accounts/logout_all"))
+        .and(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let (service, id) = service(&server, "fixture-token").await;
+    let list = service.devices(&id).await.unwrap();
+    let result = service
+        .sign_out_devices(&id, &list.version, DeviceSignOut::All)
+        .await
+        .unwrap();
+    assert!(result.all_requested);
+    assert!(result.problem.is_none());
+    assert_eq!(result.completed, 0);
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].body.is_empty());
+    assert!(!requests[1].headers.contains_key("content-type"));
+}
+
+#[tokio::test]
+async fn html_success_and_unconfirmed_removal_are_not_reported_as_signed_out() {
+    for html in [true, false] {
+        let server = MockServer::start().await;
+        Mock::given(path("/backend-api/accounts/sessions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"devices":[row("current",true),row("other",false)]})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(path(if html {
+            "/backend-api/accounts/logout_all"
+        } else {
+            "/backend-api/accounts/sessions/revoke"
+        }))
+        .respond_with(if html {
+            ResponseTemplate::new(200).set_body_raw("<html>Unavailable</html>", "text/html")
+        } else {
+            ResponseTemplate::new(200).set_body_json(json!({}))
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+        let (service, id) = service(&server, "fixture-token").await;
+        let list = service.devices(&id).await.unwrap();
+        let result = service
+            .sign_out_devices(
+                &id,
+                &list.version,
+                if html {
+                    DeviceSignOut::All
+                } else {
+                    DeviceSignOut::One(list.devices[1].id.clone())
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.completed, 0);
+        assert!(!result.all_requested);
+        assert_eq!(
+            result.problem.unwrap().code,
+            if html {
+                "request_unconfirmed"
+            } else {
+                "sign_out_unconfirmed"
+            }
+        );
+    }
+}

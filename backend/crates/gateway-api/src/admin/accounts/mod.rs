@@ -64,6 +64,7 @@ const MAX_AVATAR_VERSION_BYTES: usize = 32;
 
 mod concurrency;
 mod credentials;
+mod devices;
 mod handlers;
 mod import_tasks;
 mod presenter;

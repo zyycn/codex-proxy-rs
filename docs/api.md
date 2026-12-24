@@ -1560,6 +1560,8 @@ config 返回 `{ name, plaintextKey }`，仅读取服务端会话绑定的当前
 | `GET` | `/api/admin/accounts/quota-forecast` | `accountId` | 按需读取周/月容量预测、源窗口剩余估算与采样依据，不刷新上游额度 |
 | `POST` | `/api/admin/accounts/quota/refresh` | `{ accountId }` | 按账号来源刷新原生或互联额度，同时同步额度所属状态 |
 | `GET` | `/api/admin/accounts/personal-info` | `accountId` | 按需汇聚 Provider 上游个人资料、累计活动与订阅信息，不更新额度或 credential |
+| `GET` | `/api/admin/accounts/devices` | `accountId` | 点击后查询登录设备，仅支持声明 `devices` 能力的账号 |
+| `POST` | `/api/admin/accounts/devices/sign-out` | `{ accountId, version, scope, deviceId?, confirmed? }` | 登出单台或全部设备，全部登出必须确认 |
 | `GET` | `/api/admin/accounts/profile-avatar` | `accountId`、可选 `version` | 返回头像字节流，支持私有缓存 1 小时；`version` 仅区分浏览器缓存 |
 | `GET` | `/api/admin/accounts/reset-credits` | `accountId` | 查询支持该能力的 Provider 重置卡，不读取本地库存 |
 | `POST` | `/api/admin/accounts/reset-credits` | `{ accountId, creditId?, redeemRequestId }` | 使用 UUIDv4 幂等键消费一张 Provider 重置卡 |
@@ -2402,11 +2404,39 @@ OpenAI 授权码交换与令牌刷新请求的连接超时为 30 秒，单次上
 
 ### Codex 账号辅助请求
 
-OAuth 账号的额度、个人资料、订阅与重置卡请求先使用 `openai.api.base_url`。自定义上游明确返回 HTTP 404 时，
+OAuth 账号的额度、个人资料、订阅、登录设备与重置卡请求先使用 `openai.api.base_url`。自定义上游明确返回 HTTP 404 时，
 仅回退一次到官方账号接口，沿用当前账号凭据与出站代理；其他状态码、解析错误或传输失败不触发回退。
 部署者需允许账号请求访问官方端点；回退不绕过账号出站代理，也不保证官方可达。
 回退后的响应或错误作为最终结果，不以原来的 404 覆盖。重置卡消费回退复用原始请求体和幂等键，
 传输失败仍按消费结果不明确处理。API Key 账号不会因此获得 OAuth 账号能力，也不会改变推理请求的目标地址
+
+### 登录设备
+
+账号能力 `devices` 仅对 OpenAI OAuth 账号启用。额度卡片中的设备图标打开弹窗时才查询，不预取或定时刷新。
+接口使用管理鉴权，响应禁止缓存；上游会话 ID 留在 Provider 内，页面只收到按账号隔离的 SHA-256 标识。
+
+`GET /api/admin/accounts/devices?accountId=...` 返回 `version`、`devices`、
+`checkedAt` 和 `checkedAtDisplay`。每台设备包含 `id`、`name`、`platform`、`apps`、`current`、
+`credentialSession`、`trusted`、`canSignOut`、`location`、`signedInAt` 和 `signedInAtDisplay`。
+当前设备以上游 `is_current_device` 为准；令牌的 `session_id` 仅用于额外保护，不用未验证 claims 授权操作。
+分页、重复或非法会话 ID、缺少当前设备标记等响应会使查询失败，不猜测或补齐设备列表。
+
+`POST /api/admin/accounts/devices/sign-out` 始终携带本次列表的 `version`：
+
+- `scope: "one"` 同时携带 `deviceId`。操作前重新查询并按哈希匹配，禁止单独登出当前设备或凭据所属会话，操作后再次查询确认
+- `scope: "all"` 必须携带 `confirmed: true`，前端使用应用内二次确认。一次调用官方 `POST /backend-api/accounts/logout_all`，不逐台撤销，也不在之后使用可能失效的令牌查询
+
+返回 `completed`（仅单台登出经查询确认后为 1，其余为 0）、`allRequested`（上游已接受全局登出）以及可空的
+`problem: { code, message }`。`cpr_voided_early` 表示上游返回 401。
+全局登出可能需要最多 30 分钟生效。若 CPR 凭据失效需重新授权，
+不直接改写账号状态或自动刷新令牌重放登出。[官方设备管理说明](https://help.openai.com/en/articles/20001257-managing-active-sessions-in-chatgpt)指出列表不包含 Codex CLI 会话。
+
+端点和客户端头参考本机 Desktop `26.1218.51550` 的 Security → CodexRequest → 主进程 HTTP fetch 调用链：
+设备列表使用 `GET /backend-api/accounts/sessions`，单台使用 `POST /backend-api/accounts/sessions/revoke`，请求体为 `{ session_id }`。
+Bearer、账号头、代理取自同一 CPR 账号快照，`oai-did` 使用该账号持久化的 installation ID；语言为 `en`。
+WebView 标识为 `codex_webview`、窗口类型为 `electron`，版本和稳定桌面 UA 沿用运行时请求画像。
+Electron 自动产生的浏览器 UA、Client Hints 与 Cookie 不在服务端伪造，内部 `X-OpenAI-Attach-Auth` 指令不发送到上游。
+这是服务端传输与 Electron 的已知差异；没有自动刷新凭据后的 401 重试。
 
 ### 账号个人信息
 

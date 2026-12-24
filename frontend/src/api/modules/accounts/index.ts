@@ -9,7 +9,6 @@ export {
   startAccountOAuth,
   stopAccountImportTask,
 } from './credentials'
-
 export type {
   AccountImportParam,
   AccountImportResponse,
@@ -21,6 +20,10 @@ export type {
   AccountOAuthStartResponse,
   ImportItemStatus,
 } from './credentials'
+
+export { getAccountDevices, signOutAccountDevices } from './devices'
+
+export type { AccountDevice, AccountDevices, DeviceSignOut, DeviceSignOutResult } from './devices'
 
 export {
   batchUpdateAccounts,
