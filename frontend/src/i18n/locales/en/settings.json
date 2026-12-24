@@ -367,7 +367,7 @@
         "switchHelp": "The gateway skips the wait and tries another account, returning the error if it cannot switch",
         "retryHelp": "The gateway retries on the same account at the specified intervals and tries switching if the list is empty or retries are exhausted or blocked",
         "retry": "Retry",
-        "delays": "Same-account delays for overloads",
+        "delays": "Same-account retry delays",
         "delaysHelp": "Use delays in order and repeat the last one as needed",
         "delaysTitle": "About same-account retry delays",
         "conditionsTitle": "When delays apply",

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { BuiltinProvider } from '@/providers/catalog'
-import { ZButton, ZConfirmDialog, ZForm, ZIconButton, ZPageHeader, ZSegmented } from '@codex-proxy/ui'
+import { ZButton, ZConfigProvider, ZConfirmDialog, ZForm, ZIconButton, ZPageHeader, ZSegmented } from '@codex-proxy/ui'
 
 import { Save, Undo2 } from '@lucide/vue'
 
@@ -193,181 +193,183 @@ watch(() => !loading.value && route.hash === '#reset-credits', async (ready) => 
 </script>
 
 <template>
-  <div class="@container/settings w-full" :class="section === 'pricing' ? 'flex h-page flex-none! flex-col' : undefined">
-    <ZPageHeader :title="t('navigation.settings')" :description="t('settings.page.description')" />
+  <ZConfigProvider :form="{ showDescriptionOverflowTooltip: true }">
+    <div class="@container/settings w-full" :class="section === 'pricing' ? 'flex h-page flex-none! flex-col' : undefined">
+      <ZPageHeader :title="t('navigation.settings')" :description="t('settings.page.description')" />
 
-    <div class="mt-4 flex min-h-z-control shrink-0 flex-wrap items-center justify-between gap-3">
-      <ZSegmented
-        :model-value="section"
-        :aria-label="t('settings.page.sectionsLabel')"
-        class="w-full @lg/settings:w-auto @max-sm/settings:[&>button]:px-1"
-        :options="sectionOptions"
-        @update:model-value="switchSection"
-      />
-      <ProviderSelect v-if="section === 'upstream'" :model-value="provider" display="label" class="w-full @sm/settings:w-auto @max-sm/settings:[&>button]:px-2" :aria-label="t('settings.page.providerLabel')" :disabled="disabled" @update:model-value="switchProvider" />
-      <div v-if="isBasicSection || hasChanges" class="ml-auto flex items-center justify-end gap-2">
-        <span v-if="hasChanges" class="mr-1 size-1.5 shrink-0 rounded-full bg-z-warning" aria-hidden="true" />
-        <ZIconButton v-if="hasChanges" :aria-label="t('settings.page.undoAllBasicSettingsChanges')" :disabled="saving || loading || detectingLocation" @click="resetForm">
-          <Undo2 class="size-4" />
-        </ZIconButton>
-        <ZButton type="primary" :loading="saving" :disabled="disabled || !hasChanges" @click="requestSave">
-          <template #icon>
-            <Save class="size-4" />
-          </template>
-          {{ saving ? t('settings.backup.schedule.saving') : t('settings.page.saveChanges') }}
-        </ZButton>
+      <div class="mt-4 flex min-h-z-control shrink-0 flex-wrap items-center justify-between gap-3">
+        <ZSegmented
+          :model-value="section"
+          :aria-label="t('settings.page.sectionsLabel')"
+          class="w-full @lg/settings:w-auto @max-sm/settings:[&>button]:px-1"
+          :options="sectionOptions"
+          @update:model-value="switchSection"
+        />
+        <ProviderSelect v-if="section === 'upstream'" :model-value="provider" display="label" class="w-full @sm/settings:w-auto @max-sm/settings:[&>button]:px-2" :aria-label="t('settings.page.providerLabel')" :disabled="disabled" @update:model-value="switchProvider" />
+        <div v-if="isBasicSection || hasChanges" class="ml-auto flex items-center justify-end gap-2">
+          <span v-if="hasChanges" class="mr-1 size-1.5 shrink-0 rounded-full bg-z-warning" aria-hidden="true" />
+          <ZIconButton v-if="hasChanges" :aria-label="t('settings.page.undoAllBasicSettingsChanges')" :disabled="saving || loading || detectingLocation" @click="resetForm">
+            <Undo2 class="size-4" />
+          </ZIconButton>
+          <ZButton type="primary" :loading="saving" :disabled="disabled || !hasChanges" @click="requestSave">
+            <template #icon>
+              <Save class="size-4" />
+            </template>
+            {{ saving ? t('settings.backup.schedule.saving') : t('settings.page.saveChanges') }}
+          </ZButton>
+        </div>
       </div>
-    </div>
 
-    <ZForm v-if="settingsVisited" v-show="isBasicSection" ref="formElement" :model="formModel" :rules="rules" :validate-on-rule-change="false" novalidate class="mt-5 w-full gap-5" @submit="requestSave">
-      <fieldset :disabled="disabled" class="m-0 grid min-w-0 gap-5 border-0 p-0" :aria-label="t('settings.page.basicSettings')">
-        <div
+      <ZForm v-if="settingsVisited" v-show="isBasicSection" ref="formElement" :model="formModel" :rules="rules" :validate-on-rule-change="false" novalidate class="mt-5 w-full gap-5" @submit="requestSave">
+        <fieldset :disabled="disabled" class="m-0 grid min-w-0 gap-5 border-0 p-0" :aria-label="t('settings.page.basicSettings')">
+          <div
+            v-if="visited.has('runtime')"
+            v-show="section === 'runtime'"
+            data-settings-section="runtime"
+            class="grid min-w-0 gap-5"
+          >
+            <RotationStrategyCard
+              v-model="form.rotationStrategy"
+              v-model:smart-scheduling="form.smartScheduling"
+              v-model:quota-reset-window-weights="form.quotaResetWindowWeights"
+              :smart-defaults="smartSchedulingDefaults"
+              :quota-reset-defaults="quotaResetWindowWeightsDefaults"
+              :disabled="disabled"
+              :options="rotationOptions"
+            />
+            <div class="grid min-w-0 gap-5 @6xl/settings:grid-cols-2">
+              <ConcurrencyPolicyCard
+                v-model:max-concurrent-per-account="maxConcurrentPerAccountValue"
+                v-model:max-waiting-per-key="maxWaitingPerKeyValue"
+                v-model:max-waiting-per-account="maxWaitingPerAccountValue"
+                v-model:key-queue-timeout-seconds="keyQueueTimeoutSecondsValue"
+                v-model:account-queue-timeout-seconds="accountQueueTimeoutSecondsValue"
+                v-model:switch-account-on-queue-failure="form.switchAccountOnQueueFailure"
+                class="col-span-full"
+              />
+              <RetryPolicyCard
+                v-model:max-retry-after-seconds="maxRetryAfterSecondsValue"
+                v-model:overload-wait-action="form.overloadWaitAction"
+                v-model:overload-retry-delays-seconds="form.overloadRetryDelaysSeconds"
+                v-model:max-account-rotations="maxAccountRotationsValue"
+                v-model:max-same-account-retries="maxSameAccountRetriesValue"
+                class="col-span-full"
+              />
+              <AccountAffinityCard
+                v-model="form.accountAffinity"
+                v-model:migrate-session-on-account-loss="form.migrateSessionOnAccountLoss"
+                v-model:ttl-hours="sessionAffinityTtlHoursValue"
+                :disabled="disabled"
+              />
+              <TokenRefreshCard v-model:refresh-margin-seconds="refreshMarginSecondsValue" v-model:refresh-concurrency="refreshConcurrencyValue" />
+              <ErrorProtectionCard
+                ref="protectionCard"
+                v-model:account="form.accountErrorProtection"
+                v-model:session="form.sessionErrorProtection"
+                class="col-span-full"
+                :disabled="disabled"
+              />
+              <PromptRewriteRulesCard v-model="form.promptRewriteRules" :ready="!loading && !error" :disabled="disabled" class="col-span-full" />
+              <ModelAliasesCard
+                :mappings="mappings"
+                :loading="loading"
+                class="col-span-full"
+                @add-mapping="addMapping"
+                @update-mapping="updateMapping"
+                @remove-mapping="removeMapping"
+              />
+              <RequestHistoryCard v-model="usageRetentionDaysValue" />
+              <ResponseBodyLimitCard v-model="responsesMaxDecompressedBodyMiBValue" />
+            </div>
+          </div>
+
+          <div
+            v-if="visited.has('upstream')"
+            v-show="section === 'upstream'"
+            data-settings-section="upstream"
+            class="grid min-w-0 gap-5"
+          >
+            <template v-for="providerId in PROVIDER_IDS" :key="providerId">
+              <div
+                v-show="provider === providerId"
+                :data-settings-provider="providerId"
+                class="grid min-w-0 gap-5"
+                :class="providerId === 'antigravity' ? '@3xl/settings:grid-cols-2' : '@6xl/settings:grid-cols-2'"
+              >
+                <ProviderRequestProfilesEditor
+                  v-model="form.providerRequestProfiles"
+                  class="col-span-full"
+                  :provider="providerId"
+                  :active="section === 'upstream' && provider === providerId"
+                  :disabled="disabled"
+                />
+                <AntigravityQueryCard
+                  v-if="providerId === 'antigravity'"
+                  v-model="form.antigravityBackgroundRefresh"
+                  :disabled="disabled"
+                />
+                <template v-if="providerId === 'openai'">
+                  <RequestLocationCard
+                    v-model="form.requestLocation"
+                    v-model:enabled="form.requestLocationEnabled"
+                    :disabled="disabled"
+                    :detecting-location="detectingLocation"
+                    @detect-location="detectLocation"
+                  />
+                  <OpenAiRequestCard
+                    v-model:request-country="form.openaiRequestSettings.requestCountry"
+                    v-model:residency="form.openaiRequestSettings.residency"
+                    v-model:account-routing-override="form.openaiRequestSettings.accountRoutingOverride"
+                    :disabled="disabled"
+                  />
+                  <WebSocketPoolCard v-model="form.openaiWebsocketPool" :disabled="disabled" class="col-span-full" />
+                  <GuardianReviewCard
+                    v-model="form.openaiRequestSettings.oauthGuardianReviewModel"
+                    v-model:reserved-concurrency="openaiGuardianReservedConcurrencyValue"
+                    :disabled="disabled"
+                  />
+                  <ResetCreditCard
+                    v-model="resetCreditLeadMinutesValue"
+                    v-model:on-low-weekly-quota="form.resetCreditOnLowWeeklyQuota"
+                    v-model:max-weekly-remaining-percent="resetCreditMaxWeeklyRemainingPercentValue"
+                  />
+                  <AccountWarmupCard
+                    v-model:enabled="form.accountWarmupEnabled"
+                    v-model:cron="form.accountWarmupCron"
+                    v-model:model="form.accountWarmupModel"
+                  />
+                  <ClientVersionSettings
+                    v-model:require-codex-client="form.requireCodexClient"
+                    v-model:min-codex-desktop-version="form.minCodexDesktopVersion"
+                    v-model:min-codex-cli-version="form.minCodexCliVersion"
+                    :disabled="disabled"
+                  />
+                  <div class="col-span-full min-w-0">
+                    <PrivacyPolicyCard v-model="form.codexPrivacyPolicy" :disabled="disabled" />
+                  </div>
+                </template>
+              </div>
+            </template>
+          </div>
+        </fieldset>
+        <SettingsAccessSection
           v-if="visited.has('runtime')"
           v-show="section === 'runtime'"
           data-settings-section="runtime"
-          class="grid min-w-0 gap-5"
-        >
-          <RotationStrategyCard
-            v-model="form.rotationStrategy"
-            v-model:smart-scheduling="form.smartScheduling"
-            v-model:quota-reset-window-weights="form.quotaResetWindowWeights"
-            :smart-defaults="smartSchedulingDefaults"
-            :quota-reset-defaults="quotaResetWindowWeightsDefaults"
-            :disabled="disabled"
-            :options="rotationOptions"
-          />
-          <div class="grid min-w-0 gap-5 @6xl/settings:grid-cols-2">
-            <ConcurrencyPolicyCard
-              v-model:max-concurrent-per-account="maxConcurrentPerAccountValue"
-              v-model:max-waiting-per-key="maxWaitingPerKeyValue"
-              v-model:max-waiting-per-account="maxWaitingPerAccountValue"
-              v-model:key-queue-timeout-seconds="keyQueueTimeoutSecondsValue"
-              v-model:account-queue-timeout-seconds="accountQueueTimeoutSecondsValue"
-              v-model:switch-account-on-queue-failure="form.switchAccountOnQueueFailure"
-              class="col-span-full"
-            />
-            <RetryPolicyCard
-              v-model:max-retry-after-seconds="maxRetryAfterSecondsValue"
-              v-model:overload-wait-action="form.overloadWaitAction"
-              v-model:overload-retry-delays-seconds="form.overloadRetryDelaysSeconds"
-              v-model:max-account-rotations="maxAccountRotationsValue"
-              v-model:max-same-account-retries="maxSameAccountRetriesValue"
-              class="col-span-full"
-            />
-            <AccountAffinityCard
-              v-model="form.accountAffinity"
-              v-model:migrate-session-on-account-loss="form.migrateSessionOnAccountLoss"
-              v-model:ttl-hours="sessionAffinityTtlHoursValue"
-              :disabled="disabled"
-            />
-            <TokenRefreshCard v-model:refresh-margin-seconds="refreshMarginSecondsValue" v-model:refresh-concurrency="refreshConcurrencyValue" />
-            <ErrorProtectionCard
-              ref="protectionCard"
-              v-model:account="form.accountErrorProtection"
-              v-model:session="form.sessionErrorProtection"
-              class="col-span-full"
-              :disabled="disabled"
-            />
-            <PromptRewriteRulesCard v-model="form.promptRewriteRules" :ready="!loading && !error" :disabled="disabled" class="col-span-full" />
-            <ModelAliasesCard
-              :mappings="mappings"
-              :loading="loading"
-              class="col-span-full"
-              @add-mapping="addMapping"
-              @update-mapping="updateMapping"
-              @remove-mapping="removeMapping"
-            />
-            <RequestHistoryCard v-model="usageRetentionDaysValue" />
-            <ResponseBodyLimitCard v-model="responsesMaxDecompressedBodyMiBValue" />
-          </div>
-        </div>
+        />
+      </ZForm>
 
-        <div
-          v-if="visited.has('upstream')"
-          v-show="section === 'upstream'"
-          data-settings-section="upstream"
-          class="grid min-w-0 gap-5"
-        >
-          <template v-for="providerId in PROVIDER_IDS" :key="providerId">
-            <div
-              v-show="provider === providerId"
-              :data-settings-provider="providerId"
-              class="grid min-w-0 gap-5"
-              :class="providerId === 'antigravity' ? '@3xl/settings:grid-cols-2' : '@6xl/settings:grid-cols-2'"
-            >
-              <ProviderRequestProfilesEditor
-                v-model="form.providerRequestProfiles"
-                class="col-span-full"
-                :provider="providerId"
-                :active="section === 'upstream' && provider === providerId"
-                :disabled="disabled"
-              />
-              <AntigravityQueryCard
-                v-if="providerId === 'antigravity'"
-                v-model="form.antigravityBackgroundRefresh"
-                :disabled="disabled"
-              />
-              <template v-if="providerId === 'openai'">
-                <RequestLocationCard
-                  v-model="form.requestLocation"
-                  v-model:enabled="form.requestLocationEnabled"
-                  :disabled="disabled"
-                  :detecting-location="detectingLocation"
-                  @detect-location="detectLocation"
-                />
-                <OpenAiRequestCard
-                  v-model:request-country="form.openaiRequestSettings.requestCountry"
-                  v-model:residency="form.openaiRequestSettings.residency"
-                  v-model:account-routing-override="form.openaiRequestSettings.accountRoutingOverride"
-                  :disabled="disabled"
-                />
-                <WebSocketPoolCard v-model="form.openaiWebsocketPool" :disabled="disabled" class="col-span-full" />
-                <GuardianReviewCard
-                  v-model="form.openaiRequestSettings.oauthGuardianReviewModel"
-                  v-model:reserved-concurrency="openaiGuardianReservedConcurrencyValue"
-                  :disabled="disabled"
-                />
-                <ResetCreditCard
-                  v-model="resetCreditLeadMinutesValue"
-                  v-model:on-low-weekly-quota="form.resetCreditOnLowWeeklyQuota"
-                  v-model:max-weekly-remaining-percent="resetCreditMaxWeeklyRemainingPercentValue"
-                />
-                <AccountWarmupCard
-                  v-model:enabled="form.accountWarmupEnabled"
-                  v-model:cron="form.accountWarmupCron"
-                  v-model:model="form.accountWarmupModel"
-                />
-                <ClientVersionSettings
-                  v-model:require-codex-client="form.requireCodexClient"
-                  v-model:min-codex-desktop-version="form.minCodexDesktopVersion"
-                  v-model:min-codex-cli-version="form.minCodexCliVersion"
-                  :disabled="disabled"
-                />
-                <div class="col-span-full min-w-0">
-                  <PrivacyPolicyCard v-model="form.codexPrivacyPolicy" :disabled="disabled" />
-                </div>
-              </template>
-            </div>
-          </template>
-        </div>
-      </fieldset>
-      <SettingsAccessSection
-        v-if="visited.has('runtime')"
-        v-show="section === 'runtime'"
-        data-settings-section="runtime"
+      <SettingsBackupSection v-if="visited.has('backup')" v-show="section === 'backup'" ref="backupSection" class="mt-5" :active="section === 'backup'" />
+      <PricingSection v-if="visited.has('pricing')" v-show="section === 'pricing'" class="mt-5 min-h-0 flex-1" />
+      <ZConfirmDialog
+        v-model="showLeaveConfirm"
+        :title="t('settings.page.unsavedChanges.title')"
+        :description="t('settings.page.unsavedChanges.description')"
+        :confirm-text="t('settings.page.unsavedChanges.leave')"
+        :cancel-text="t('settings.page.unsavedChanges.stay')"
+        @confirm="confirmLeave"
+        @closed="finishLeave"
       />
-    </ZForm>
-
-    <SettingsBackupSection v-if="visited.has('backup')" v-show="section === 'backup'" ref="backupSection" class="mt-5" :active="section === 'backup'" />
-    <PricingSection v-if="visited.has('pricing')" v-show="section === 'pricing'" class="mt-5 min-h-0 flex-1" />
-    <ZConfirmDialog
-      v-model="showLeaveConfirm"
-      :title="t('settings.page.unsavedChanges.title')"
-      :description="t('settings.page.unsavedChanges.description')"
-      :confirm-text="t('settings.page.unsavedChanges.leave')"
-      :cancel-text="t('settings.page.unsavedChanges.stay')"
-      @confirm="confirmLeave"
-      @closed="finishLeave"
-    />
-  </div>
+    </div>
+  </ZConfigProvider>
 </template>
