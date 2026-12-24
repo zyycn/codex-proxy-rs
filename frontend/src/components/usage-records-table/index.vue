@@ -29,9 +29,11 @@ withDefaults(
     rows: UsageListRecord[]
     loading?: boolean
     emptyText?: string
+    showAccountAvatar?: boolean
   }>(),
   {
     loading: false,
+    showAccountAvatar: true,
   },
 )
 
@@ -73,6 +75,7 @@ const { t } = useI18n({ useScope: 'global' })
           planType: row.accountPlanType,
           planTypeDisplay: row.accountPlanTypeDisplay ?? '',
         }"
+        :show-avatar="showAccountAvatar"
         show-notes
       />
       <span v-else>—</span>

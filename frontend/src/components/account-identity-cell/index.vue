@@ -21,11 +21,13 @@ const props = withDefaults(
     size?: 'md' | 'lg'
     scheduleDuty?: Account['scheduleDuty']
     daybreak?: Account['daybreak']
+    showAvatar?: boolean
     showPlan?: boolean
     showNotes?: boolean
   }>(),
   {
     size: 'md',
+    showAvatar: true,
     showPlan: false,
     showNotes: false,
   },
@@ -81,6 +83,7 @@ const avatarToneClass = computed(() => {
 <template>
   <div class="flex min-w-0 items-center gap-3 @max-md/table:gap-1.5">
     <div
+      v-if="showAvatar"
       class="relative inline-flex shrink-0 items-center justify-center rounded-lg font-extrabold"
       :class="[avatarSizeClass, avatarToneClass]"
     >

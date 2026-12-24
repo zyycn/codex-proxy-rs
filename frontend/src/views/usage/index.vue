@@ -187,6 +187,7 @@ watch(timeRange, () => {
               class="min-h-0 flex-1"
               :columns="tableColumns.visibleColumns.value"
               :rows="records"
+              :show-account-avatar="false"
               :loading="loading"
               :empty-text="t('usage.page.noRequestsMatchTheseFilters')"
             >
