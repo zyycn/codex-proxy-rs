@@ -31,7 +31,8 @@ use super::{
         ConnectionEvent, FramePhase, ResponsesWebSocketConnection, WriteContext, WriteOutcome,
     },
     protocol::{
-        error_event, initial_engine_error_event, is_response_create, response_metadata_event,
+        error_event, gateway_error_event, initial_engine_error_event, is_response_create,
+        response_metadata_event,
     },
 };
 
@@ -623,20 +624,8 @@ impl WebSocketExecutionBody {
         error: GatewayError,
         headers: serde_json::Map<String, serde_json::Value>,
     ) {
-        let (status, default_type, default_code) = gateway_error_contract(error.kind());
         self.pending.push_back(MiddlewareFrame::new(
-            Bytes::from(
-                error_event(
-                    status,
-                    error.client_error_type().unwrap_or(default_type),
-                    error.client_error_code().unwrap_or(default_code),
-                    error.client_message(),
-                    None,
-                    Some(&self.request_id),
-                    headers,
-                )
-                .to_string(),
-            ),
+            Bytes::from(gateway_error_event(&error, None, &self.request_id, headers).to_string()),
             MiddlewareFraming::JsonDocument,
             true,
         ));
@@ -702,20 +691,7 @@ pub(super) async fn send_gateway_error(
     error: &GatewayError,
     request_id: &Arc<str>,
 ) -> ForwardOutcome {
-    let (status, default_type, default_code) = gateway_error_contract(error.kind());
-    let mut headers = serde_json::Map::new();
-    if let Some(seconds) = crate::client_error::retry_after_seconds(error) {
-        headers.insert("retry-after".to_owned(), seconds.to_string().into());
-    }
-    let event = error_event(
-        status,
-        error.client_error_type().unwrap_or(default_type),
-        error.client_error_code().unwrap_or(default_code),
-        error.client_message(),
-        error.client_error_parameter(),
-        Some(request_id),
-        headers,
-    );
+    let event = gateway_error_event(error, None, request_id, serde_json::Map::new());
     send_request_error(connection, event, request_id).await
 }
 

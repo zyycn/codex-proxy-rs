@@ -5,7 +5,7 @@ mod scheduling;
 
 use std::fmt;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use gateway_core::account::{AccountFeedbackStats, CredentialRevision, ProviderAccountId};
 use gateway_core::concurrency::{ConcurrencyWaitQueue, QueueRejection};
@@ -138,7 +138,7 @@ pub enum CredentialSelectionError {
     #[error("the original session account is unavailable and migration is disabled")]
     SessionMigrationBlocked,
     #[error("all eligible Codex accounts have exhausted their quota")]
-    QuotaExhausted,
+    QuotaExhausted { reset_at: Option<SystemTime> },
     #[error("Codex account capacity is unavailable")]
     CapacityUnavailable { retry_after: Option<Duration> },
     #[error("Codex account data is invalid")]

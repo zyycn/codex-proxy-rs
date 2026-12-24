@@ -932,11 +932,17 @@ fn selection_failure(error: &CredentialSelectionError) -> ProviderError {
             Some("websocket_account_unavailable".to_owned()),
             None,
         )),
-        CredentialSelectionError::QuotaExhausted => provider_error(
-            ProviderErrorKind::AccountPoolQuotaExhausted,
-            UpstreamSendState::NotSent,
-        )
-        .with_diagnostic(ProviderDiagnostic::new("网关可选账号的额度均已用完")),
+        CredentialSelectionError::QuotaExhausted { reset_at } => {
+            let error = provider_error(
+                ProviderErrorKind::AccountPoolQuotaExhausted,
+                UpstreamSendState::NotSent,
+            )
+            .with_diagnostic(ProviderDiagnostic::new("网关可选账号的额度均已用完"));
+            match reset_at {
+                Some(at) => error.with_quota_reset_at(*at),
+                None => error,
+            }
+        }
         CredentialSelectionError::AccountSnapshotChanged => provider_error(
             ProviderErrorKind::ProviderInfrastructureUnavailable,
             UpstreamSendState::NotSent,

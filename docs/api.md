@@ -1113,9 +1113,14 @@ Client Key 日周预算超限返回 `429`，`error.type` 为官方额度耗尽�
 下游按官方错误类型确认额度耗尽，由互联预算同步确认恢复，不写普通限流冷却；普通 429 限流仍独立处理
 
 OpenAI 选号阶段确认本次可选账号全部额度耗尽时，HTTP 返回 `429`，WebSocket 错误帧返回
-`status: 429`，两者的 `error.type` 与 `error.code` 均为 `usage_limit_reached`，提示客户端停止
-本轮自动重试，等待额度恢复或补充可用账号。空账号池、认证失效、临时容量不足，以及仍有正常账号因
-HTTP/SSE 配置无法承接 WS 请求的混合原因，不按整个账号池额度耗尽处理；
+`status: 429`，两者的 `error.type` 与 `error.code` 均为 `usage_limit_reached`。Codex 停止本轮自动重试，
+按 `error.resets_at`（Unix 秒）显示本地重试时间。HTTP 的 `Retry-After` 和 WebSocket 的
+`headers["retry-after"]` 与 `error.resets_in_seconds` 一致，均为向上取整的剩余秒数
+
+同一账号有多个额度窗口耗尽时，取最后一个阻塞窗口的重置时间，再取本次可选账号中最早的已知恢复时间。
+无法确定未来重置时间时省略这些时间字段。错误消息不包含账号、套餐或路由信息
+
+空账号池、认证失效、临时容量不足，以及仍有正常账号因 HTTP/SSE 配置无法承接 WS 请求的混合原因，不按整个账号池额度耗尽处理。
 仍有其他可用 Provider 或可安全恢复的续写时，网关先按现有路由规则尝试恢复
 
 带 `previous_response_id` 的 OpenAI 原生续写仍绑定原账号。若该账号明确拒绝请求且额度已耗尽，

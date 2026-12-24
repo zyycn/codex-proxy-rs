@@ -7,7 +7,7 @@ use crate::data_plane::headers::forwardable_response_headers;
 
 use axum::http::{HeaderValue, StatusCode};
 use gateway_core::engine::EngineError;
-use gateway_core::error::ProviderErrorKind;
+use gateway_core::error::{GatewayError, ProviderError, ProviderErrorKind};
 use gateway_core::event::ProviderResponseHeader;
 use gateway_protocol::http::{RESPONSE_REQUEST_ID_HEADERS, preferred_response_request_id};
 use serde_json::{Map, Value, json};
@@ -164,7 +164,6 @@ pub(super) fn initial_engine_error_event(
     response_headers: &[ProviderResponseHeader],
 ) -> String {
     let gateway = gateway_error_from_engine(error);
-    let (default_status, default_type, default_code) = gateway_error_contract(gateway.kind());
     let provider = match error {
         EngineError::Provider(provider) => Some(provider),
         _ => None,
@@ -179,27 +178,11 @@ pub(super) fn initial_engine_error_event(
         response_event_headers(response_headers)
     };
     if upstream.is_none() {
-        if let Some(seconds) = crate::client_error::retry_after_seconds(&gateway) {
-            headers.insert("retry-after".to_owned(), Value::String(seconds.to_string()));
-        }
         // 会话 opening 身份不证明当前失败属于该请求；仅保留其他允许的会话头
         for name in RESPONSE_REQUEST_ID_HEADERS {
             headers.remove(name);
         }
     }
-    let status = if provider
-        .is_some_and(|error| error.kind() == ProviderErrorKind::UpstreamCapacityUnavailable)
-        && gateway.client_error_code() != Some("previous_response_not_found")
-    {
-        StatusCode::SERVICE_UNAVAILABLE
-    } else {
-        upstream
-            .map(|response| response.status())
-            .or_else(|| provider.and_then(|error| error.upstream_status()))
-            .and_then(|value| StatusCode::from_u16(value).ok())
-            .filter(|value| !value.is_success() && !value.is_informational())
-            .unwrap_or(default_status)
-    };
     // 无原响应关联头时使用 Provider 的失败事实；不能让旧会话 ID 遮住当前失败
     if !has_request_id(&headers)
         && let Some(request_id) = provider.and_then(|error| error.upstream_request_id())
@@ -210,16 +193,44 @@ pub(super) fn initial_engine_error_event(
         headers.insert("x-request-id".to_owned(), Value::String(value.to_owned()));
     }
     // 只桥接 Provider 已提取的结构化错误；原始 HTML/文本正文不成为安全 fallback 的 message
-    error_event(
-        status,
+    gateway_error_event(&gateway, provider, request_id, headers).to_string()
+}
+
+pub(super) fn gateway_error_event(
+    gateway: &GatewayError,
+    provider: Option<&ProviderError>,
+    request_id: &str,
+    headers: Map<String, Value>,
+) -> Value {
+    let (default_status, default_type, default_code) = gateway_error_contract(gateway.kind());
+    let upstream = provider.and_then(|error| error.client_visible_upstream_response());
+    let status = if provider
+        .is_some_and(|error| error.kind() == ProviderErrorKind::UpstreamCapacityUnavailable)
+        && gateway.client_error_code() != Some("previous_response_not_found")
+    {
+        Some(StatusCode::SERVICE_UNAVAILABLE)
+    } else {
+        upstream
+            .map(|response| response.status())
+            .or_else(|| provider.and_then(|error| error.upstream_status()))
+            .and_then(|value| StatusCode::from_u16(value).ok())
+            .filter(|value| !value.is_success() && !value.is_informational())
+    };
+    let mut event = error_event(
+        status.unwrap_or(default_status),
         gateway.client_error_type().unwrap_or(default_type),
         gateway.client_error_code().unwrap_or(default_code),
         gateway.client_message(),
-        None,
+        gateway.client_error_parameter(),
         Some(request_id),
         headers,
-    )
-    .to_string()
+    );
+    if upstream.is_none()
+        && let Some(seconds) = crate::client_error::apply_retry_advice(gateway, &mut event["error"])
+    {
+        event["headers"]["retry-after"] = seconds.to_string().into();
+    }
+    event
 }
 
 fn has_request_id(headers: &Map<String, Value>) -> bool {

@@ -8,7 +8,7 @@ pub use source::ErrorSource;
 
 use std::fmt;
 use std::num::NonZeroU32;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
 use thiserror::Error;
@@ -565,6 +565,7 @@ struct ProviderErrorUpstreamValues {
 
 #[derive(Clone, Default)]
 struct ProviderErrorFailureObservation {
+    quota_reset_at: Option<SystemTime>,
     invalid_request_message: Option<&'static str>,
     invalid_request_details: Option<RequestErrorDetails>,
     unreachable_proxy: Option<crate::upstream::ProxyEndpoint>,
@@ -714,6 +715,17 @@ impl ProviderError {
     fn upstream_values_mut(&mut self) -> &mut ProviderErrorUpstreamValues {
         self.upstream_values
             .get_or_insert_with(|| Box::new(ProviderErrorUpstreamValues::default()))
+    }
+
+    /// 本地选号确认额度耗尽时保留绝对时刻，路由回退耗时不延后客户端重试
+    #[must_use]
+    pub fn with_quota_reset_at(mut self, at: SystemTime) -> Self {
+        self.failure_observation_mut().quota_reset_at = Some(at);
+        self
+    }
+
+    fn quota_reset_at(&self) -> Option<SystemTime> {
+        self.failure_observation.as_ref()?.quota_reset_at
     }
 
     /// 附加 Provider 建议的冷却时间
@@ -1042,8 +1054,9 @@ impl ProviderError {
 
     /// 返回 Provider 建议的冷却时间
     #[must_use]
-    pub const fn retry_after(&self) -> Option<Duration> {
-        self.retry_after
+    pub fn retry_after(&self) -> Option<Duration> {
+        self.quota_reset_at()
+            .map_or(self.retry_after, remaining_until)
     }
 
     /// 返回 previous-response 的恢复语义
@@ -1484,12 +1497,19 @@ pub struct ClientVersionDetails {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct GatewayClientErrorDetails {
+    quota_reset_at: Option<SystemTime>,
     message: Option<String>,
     access_error_type: Option<&'static str>,
     version: Option<ClientVersionDetails>,
     code: Option<&'static str>,
     parameter: Option<String>,
     retry_after: Option<Duration>,
+}
+
+fn remaining_until(at: SystemTime) -> Option<Duration> {
+    at.duration_since(SystemTime::now())
+        .ok()
+        .filter(|delay| !delay.is_zero())
 }
 
 impl GatewayError {
@@ -1597,9 +1617,16 @@ impl GatewayError {
 
     #[must_use]
     pub fn retry_after(&self) -> Option<Duration> {
-        self.client_details
-            .as_ref()
-            .and_then(|details| details.retry_after)
+        let details = self.client_details.as_ref()?;
+        details
+            .quota_reset_at
+            .map_or(details.retry_after, remaining_until)
+    }
+
+    /// 本地额度拒绝可公开的重置时刻，普通退避不推算重置时间
+    #[must_use]
+    pub fn quota_reset_at(&self) -> Option<SystemTime> {
+        self.client_details.as_ref()?.quota_reset_at
     }
 
     /// 将 Provider 错误归一为客户端无关错误
@@ -1659,7 +1686,7 @@ impl GatewayError {
             ),
             ProviderErrorKind::AccountPoolQuotaExhausted => Self::new(
                 GatewayErrorKind::AccountPoolQuotaExhausted,
-                "No eligible gateway account has quota for this request.",
+                "The usage limit has been reached.",
             ),
             ProviderErrorKind::ConcurrencyQueueFull => Self::concurrency_queue_full(),
             ProviderErrorKind::ConcurrencyQueueTimeout => Self::concurrency_queue_timeout(),
@@ -1711,6 +1738,14 @@ impl GatewayError {
             && let Some(delay) = error.retry_after()
         {
             gateway = gateway.with_retry_after(delay);
+        }
+        if gateway.kind() == GatewayErrorKind::AccountPoolQuotaExhausted
+            && let Some(at) = error.quota_reset_at()
+        {
+            gateway
+                .client_details
+                .get_or_insert_with(Default::default)
+                .quota_reset_at = Some(at);
         }
         if gateway.kind() == GatewayErrorKind::InvalidRequest
             && let Some(details) = error

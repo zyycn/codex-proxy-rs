@@ -1,5 +1,6 @@
 //! 请求级额度投影、首查与周期刷新排程
 
+use super::recovery::QuotaResetHint;
 use super::*;
 use tokio::time::Instant as TokioInstant;
 
@@ -35,7 +36,7 @@ impl CodexCredentialQuotaService {
                 .filter(|observation| observation.expected_revision == target.account.revision())
                 .and_then(quota_snapshot_from_observation);
             if !snapshot
-                .is_some_and(|snapshot| self.scheduling.observe_if_unchanged(&target, &snapshot))
+                .is_some_and(|snapshot| self.scheduling.observe_snapshot(&snapshot, Some(&target)))
             {
                 self.scheduling
                     .mark_unknown_if_unchanged(&target, QUOTA_SCHEDULING_TTL);
@@ -45,7 +46,15 @@ impl CodexCredentialQuotaService {
 
     #[must_use]
     pub fn scheduling_signals(&self, account: &ProviderAccount) -> Option<AccountQuotaSignals> {
-        self.scheduling.signals(account)
+        self.scheduling
+            .read_entry(account, |entry| entry.signals.clone())
+    }
+
+    pub(crate) fn exhausted_reset_at(&self, account: &ProviderAccount) -> Option<SystemTime> {
+        let state = account.quota();
+        self.scheduling
+            .read_entry(account, |entry| entry.reset_hint)
+            .map_or_else(|| state.reset_at(), |hint| hint.for_state(state))
     }
 
     pub(crate) fn invalidate_scheduling(&self, account_ids: &[ProviderAccountId]) {
@@ -78,6 +87,7 @@ struct CodexQuotaSchedulingEntry {
     revision: CredentialRevision,
     expires_at: Instant,
     signals: Option<AccountQuotaSignals>,
+    reset_hint: Option<QuotaResetHint>,
 }
 
 #[derive(Clone)]
@@ -122,16 +132,7 @@ impl CodexQuotaSchedulingProjection {
     }
 
     pub(super) fn observe(&self, snapshot: &CodexAccountQuotaSnapshot) -> bool {
-        let Some(remaining_ttl) = quota_projection_ttl(snapshot) else {
-            return false;
-        };
-        self.replace(
-            snapshot.account_id().clone(),
-            snapshot.credential_revision(),
-            remaining_ttl,
-            scheduling_signals_from_snapshot(snapshot),
-        );
-        true
+        self.observe_snapshot(snapshot, None)
     }
 
     fn mark_unknown_if_unchanged(&self, target: &CodexQuotaHydrationTarget, ttl: Duration) {
@@ -153,26 +154,30 @@ impl CodexQuotaSchedulingProjection {
             target.account.revision(),
             ttl,
             None,
+            None,
         );
     }
 
-    fn observe_if_unchanged(
+    fn observe_snapshot(
         &self,
-        target: &CodexQuotaHydrationTarget,
         snapshot: &CodexAccountQuotaSnapshot,
+        target: Option<&CodexQuotaHydrationTarget>,
     ) -> bool {
         let Some(remaining_ttl) = quota_projection_ttl(snapshot) else {
             return false;
         };
+        let signals = scheduling_signals_from_snapshot(snapshot);
+        let reset_hint = QuotaResetHint::from_snapshot(snapshot);
         let mut state = self
             .state
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state
-            .entries
-            .get(target.account.id())
-            .map(|entry| entry.version)
-            != target.expected_version
+        if let Some(target) = target
+            && state
+                .entries
+                .get(target.account.id())
+                .map(|entry| entry.version)
+                != target.expected_version
         {
             return true;
         }
@@ -181,26 +186,17 @@ impl CodexQuotaSchedulingProjection {
             snapshot.account_id().clone(),
             snapshot.credential_revision(),
             remaining_ttl,
-            scheduling_signals_from_snapshot(snapshot),
+            signals,
+            reset_hint,
         );
         true
     }
 
-    fn replace(
+    fn read_entry<T>(
         &self,
-        account_id: ProviderAccountId,
-        revision: CredentialRevision,
-        ttl: Duration,
-        signals: Option<AccountQuotaSignals>,
-    ) {
-        let mut state = self
-            .state
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        insert_projection_entry(&mut state, account_id, revision, ttl, signals);
-    }
-
-    fn signals(&self, account: &ProviderAccount) -> Option<AccountQuotaSignals> {
+        account: &ProviderAccount,
+        read: impl FnOnce(&CodexQuotaSchedulingEntry) -> Option<T>,
+    ) -> Option<T> {
         let state = self
             .state
             .read()
@@ -211,7 +207,7 @@ impl CodexQuotaSchedulingProjection {
             .filter(|entry| {
                 entry.revision == account.revision() && Instant::now() < entry.expires_at
             })
-            .and_then(|entry| entry.signals.clone())
+            .and_then(read)
     }
 
     pub(super) fn reserve_periodic_refreshes(
@@ -419,6 +415,7 @@ fn insert_projection_entry(
     revision: CredentialRevision,
     ttl: Duration,
     signals: Option<AccountQuotaSignals>,
+    reset_hint: Option<QuotaResetHint>,
 ) {
     state.next_version = state.next_version.saturating_add(1);
     state.entries.insert(
@@ -428,6 +425,7 @@ fn insert_projection_entry(
             revision,
             expires_at: Instant::now() + ttl,
             signals,
+            reset_hint,
         },
     );
 }
