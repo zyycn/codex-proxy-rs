@@ -2502,7 +2502,7 @@ revision 变化时丢弃结果
 GET 和 POST 均返回 `enabled`、`leadMinutes`、`alsoOnExpiry`、`weeklyTriggerRemainingPercent`、`nextDiscoveryAtDisplay`、`nextConsumeAtDisplay`、`lastResult`，
 时间展示沿用部署时区，无计划时为 `null`。运行设置 `resetCreditLeadMinutes` 默认 10，范围 1～1440 分钟
 
-更新运行设置时必须提交布尔值 `resetCreditOnLowWeeklyQuota`。仅当它为 `true` 时，才能将 `resetCreditAlsoOnExpiry` 设为 `true`（省略默认为 `false`）。设置对已开启自动使用的账号生效。三种模式共用可选的剩余周额度上限 `resetCreditMaxWeeklyRemainingPercent`（整数 0～100），只认账号级周窗口，不采用短期、月度或模型专属额度：
+更新运行设置时必须同时提交两个布尔值 `resetCreditOnLowWeeklyQuota` 和 `resetCreditAlsoOnExpiry`。只有前者为 `true` 时，后者才能为 `true`。设置对已开启自动使用的账号生效。三种模式共用可选的剩余周额度上限 `resetCreditMaxWeeklyRemainingPercent`（整数 0～100），只认账号级周窗口，不采用短期、月度或模型专属额度：
 
 | 模式 | 按周额度 / 同时临期 | 触发条件 | 上限留空 |
 | --- | --- | --- | --- |
