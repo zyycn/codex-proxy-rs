@@ -2,6 +2,18 @@
 @import '@codex-proxy/ui/tailwind.css';
 @import 'tailwindcss/utilities.css' layer(utilities);
 
+/* 圆形切换直接揭示新配色，避免组件在新画面里各自从旧颜色渐变。 */
+html.theme-snapshot *,
+html.theme-snapshot *::before,
+html.theme-snapshot *::after {
+  transition-duration: 0s !important;
+  transition-delay: 0s !important;
+}
+
+.theme-snapshot-placeholder > td {
+  display: none;
+}
+
 @utility h-page {
   height: var(--page-height);
 }
