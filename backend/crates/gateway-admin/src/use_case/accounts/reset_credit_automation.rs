@@ -568,27 +568,34 @@ impl DefaultAccountsService {
                 }
             }
             // 只按复查后的卡片判断临期，旧计划不能让替换卡跳过额度核实
-            let now = Utc::now();
             let credits = &record.state.credits;
-            let expiring = credits
-                .iter()
-                .find(|credit| trigger.expiry_due(account_id.as_str(), credit, now));
+            let expiring_credit = |now| {
+                credits.iter().find(|credit| {
+                    credit.expires_at > now && trigger.expiry_due(account_id.as_str(), credit, now)
+                })
+            };
+            let expiring = expiring_credit(Utc::now());
             let selected = expiring.or_else(|| credits.first().filter(|_| early_due));
-            if let Some(credit) = selected.cloned() {
+            if let Some(mut credit) = selected {
                 if let Some(limit) = trigger.quota_limit(expiring.is_some()) {
-                    // 缓存只能唤醒检查，实际选中的卡片与额度都要重新核实
-                    let quota = match self.reset_credit_quota(account_id, true).await {
-                        Ok(quota) => quota,
-                        Err(error) => {
+                    let quota = self.reset_credit_quota(account_id, true).await;
+                    // 周额度复查期间可能已到临期时间，独立的临期计划不受复查结果影响
+                    let due = early_limit.and_then(|_| expiring_credit(Utc::now()));
+                    let reason = match (due, quota) {
+                        (Some(due), _) => {
+                            credit = due;
+                            None
+                        }
+                        (None, Ok(quota)) => match weekly_remaining(&quota) {
+                            Some(remaining) if trigger.eligible(remaining, limit) => None,
+                            Some(_) => Some("weekly_quota_above_threshold"),
+                            None => Some("weekly_quota_unavailable"),
+                        },
+                        (None, Err(error)) => {
                             self.defer_automation(&mut record, trigger, "weekly_quota_unavailable")
                                 .await?;
                             return Err(error);
                         }
-                    };
-                    let reason = match weekly_remaining(&quota) {
-                        Some(remaining) if trigger.eligible(remaining, limit) => None,
-                        Some(_) => Some("weekly_quota_above_threshold"),
-                        None => Some("weekly_quota_unavailable"),
                     };
                     if let Some(reason) = reason {
                         return self.defer_automation(&mut record, trigger, reason).await;
@@ -604,7 +611,7 @@ impl DefaultAccountsService {
                     return self.save_automation(&mut record, None).await;
                 }
                 record.state.pending = Some(PendingResetCredit {
-                    credit,
+                    credit: credit.clone(),
                     redeem_request_id: uuid::Uuid::new_v4().to_string(),
                 });
                 record.state.last_result = Some("pending".to_owned());

@@ -246,6 +246,14 @@ fn plan(expires_at: chrono::DateTime<Utc>) -> ResetCreditAutomation {
     }
 }
 
+// 按实际错峰算法反推到期时间，让用例以临期触发时刻为基准
+fn plan_due_at(due: chrono::DateTime<Utc>) -> ResetCreditAutomation {
+    let mut record = plan(due);
+    let credit = &mut record.state.credits[0];
+    credit.expires_at += due - credit.consume_at(&record.account_id, 10);
+    record
+}
+
 fn card(
     expires_at: chrono::DateTime<Utc>,
 ) -> gateway_admin::model::provider_credentials::ProviderResetCredit {
@@ -1276,16 +1284,13 @@ async fn combined_use_wakes_at_expiry_before_weekly_poll_or_retry() {
     )
     .await;
     let id = ProviderAccountId::new("acct_test").unwrap();
-    let now = Utc::now();
-    let due = now + TimeDelta::seconds(15);
-    let mut record = plan(now);
-    let credit = &mut record.state.credits[0];
-    credit.expires_at += due - credit.consume_at(id.as_str(), 10);
+    let due = Utc::now() + TimeDelta::seconds(15);
+    let record = plan_due_at(due);
     provider
         .reset_credits
         .lock()
         .unwrap()
-        .push(card(credit.expires_at));
+        .push(card(record.state.credits[0].expires_at));
     for retry in [false, true] {
         provider.set_quota(weekly_quota(if retry { 100.0 } else { 10.0 }));
         if retry {
@@ -1308,6 +1313,79 @@ async fn combined_use_wakes_at_expiry_before_weekly_poll_or_retry() {
             .unwrap();
         assert_eq!(saved.next_run_at, due);
         assert_eq!(saved.state.retry_at, retry.then_some(due));
+    }
+}
+
+#[tokio::test]
+async fn combined_use_rechecks_expiry_when_weekly_refresh_finishes() {
+    for refresh_fails in [false, true] {
+        let provider = FakeProviderAdmin::new("openai", events());
+        let store = FakeAccountStore::new("openai", events());
+        enable_capability(&provider);
+        let services = automation_services(
+            provider.clone(),
+            store.clone(),
+            StaticSettingsStore {
+                reset_credit_on_low_weekly_quota: true,
+                reset_credit_also_on_expiry: true,
+                ..Default::default()
+            },
+        )
+        .await;
+        let id = ProviderAccountId::new("acct_test").unwrap();
+        store
+            .automations
+            .lock()
+            .unwrap()
+            .insert("acct_test".into(), plan(Utc::now() + TimeDelta::days(1)));
+        provider.set_quota(weekly_quota(100.0));
+        let (release, gate) = tokio::sync::oneshot::channel();
+        *provider.reset_credit_query_gate.lock().unwrap() = Some(gate);
+        let (result, ()) = tokio::join!(
+            services
+                .accounts()
+                .reconcile_reset_credit_automation(id.clone()),
+            async {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    provider.reset_credit_query_started.notified(),
+                )
+                .await
+                .unwrap();
+                let refresh = provider.pause_next_quota();
+                let due = Utc::now() + TimeDelta::milliseconds(500);
+                let record = plan_due_at(due);
+                provider
+                    .reset_credits
+                    .lock()
+                    .unwrap()
+                    .push(card(record.state.credits[0].expires_at));
+                release.send(()).unwrap();
+                provider.wait_for_quota_requests(2).await;
+                assert!(provider.quota_requests()[1].refresh);
+                if refresh_fails {
+                    provider.fail_next_quota(ProviderAdminErrorKind::Unavailable);
+                } else {
+                    provider.set_quota(weekly_quota(10.0));
+                }
+                // 让临期计划在上游复查仍未完成时到达
+                while let Ok(remaining) = (due - Utc::now()).to_std() {
+                    tokio::time::sleep(remaining).await;
+                }
+                refresh.send(()).unwrap();
+            }
+        );
+        result.unwrap();
+        let commands = provider.reset_credit_commands();
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0].credit_id.as_deref(), Some("card_1"));
+        let saved = store
+            .reset_credit_automation("acct_test")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(saved.state.retry_at.is_none());
+        assert!(saved.state.pending.is_none());
     }
 }
 
