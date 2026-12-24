@@ -23,6 +23,8 @@ const timingLabel = computed(() => {
   if (!status.value)
     return t('accounts.quotaReset.setTiming')
   const { weeklyTriggerRemainingPercent, leadMinutes } = status.value
+  if (status.value.alsoOnExpiry && weeklyTriggerRemainingPercent != null)
+    return t('accounts.quotaReset.combinedTiming', { leadMinutes, percent: weeklyTriggerRemainingPercent })
   return weeklyTriggerRemainingPercent == null
     ? t('accounts.quotaReset.minutesInAdvance', { leadMinutes })
     : t('accounts.quotaReset.weeklyThreshold', { percent: weeklyTriggerRemainingPercent })

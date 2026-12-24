@@ -15,6 +15,7 @@ enum Trigger {
     },
     Weekly {
         max_remaining: u32,
+        expiry_lead: Option<u32>,
     },
 }
 
@@ -22,6 +23,9 @@ impl Trigger {
     fn from_settings(settings: &RuntimeSettingsValues) -> Self {
         if settings.reset_credit_on_low_weekly_quota {
             Self::Weekly {
+                expiry_lead: settings
+                    .reset_credit_also_on_expiry
+                    .then_some(settings.reset_credit_lead_minutes),
                 max_remaining: settings
                     .reset_credit_max_weekly_remaining_percent
                     .unwrap_or(0),
@@ -37,14 +41,23 @@ impl Trigger {
     fn weekly_trigger(self) -> Option<u32> {
         match self {
             Self::Expiry { .. } => None,
-            Self::Weekly { max_remaining } => Some(max_remaining),
+            Self::Weekly { max_remaining, .. } => Some(max_remaining),
         }
     }
 
-    fn quota_limit(self) -> Option<u32> {
+    fn expiry_lead(self) -> Option<u32> {
+        match self {
+            Self::Expiry { lead, .. } => Some(lead),
+            Self::Weekly { expiry_lead, .. } => expiry_lead,
+        }
+    }
+
+    fn quota_limit(self, expiry_due: bool) -> Option<u32> {
         match self {
             Self::Expiry { max_remaining, .. } => max_remaining,
-            Self::Weekly { max_remaining } => Some(max_remaining),
+            // 组合模式的临期条件独立生效，周额度上限只控制提前使用
+            Self::Weekly { .. } if expiry_due => None,
+            Self::Weekly { max_remaining, .. } => Some(max_remaining),
         }
     }
 
@@ -57,7 +70,8 @@ impl Trigger {
     }
 
     fn expiry_due(self, account_id: &str, credit: &PlannedResetCredit, now: DateTime<Utc>) -> bool {
-        matches!(self, Self::Expiry { lead, .. } if credit.consume_at(account_id, lead) <= now)
+        self.expiry_lead()
+            .is_some_and(|lead| credit.consume_at(account_id, lead) <= now)
     }
 }
 
@@ -129,7 +143,8 @@ impl DefaultAccountsService {
         self.require_reset_credit_automation(account_id).await?;
         let settings = self.automation_settings().await?;
         let lead_minutes = settings.reset_credit_lead_minutes;
-        let weekly_trigger_remaining_percent = Trigger::from_settings(&settings).weekly_trigger();
+        let trigger = Trigger::from_settings(&settings);
+        let weekly_trigger_remaining_percent = trigger.weekly_trigger();
         let record = self
             .accounts
             .reset_credit_automation(account_id.as_str())
@@ -138,6 +153,7 @@ impl DefaultAccountsService {
         Ok(ResetCreditAutomationStatus {
             enabled: record.as_ref().is_some_and(|r| r.enabled),
             lead_minutes,
+            also_on_expiry: settings.reset_credit_also_on_expiry,
             weekly_trigger_remaining_percent,
             next_discovery_at: record
                 .as_ref()
@@ -145,7 +161,7 @@ impl DefaultAccountsService {
                 .map(|r| r.state.next_discovery_at),
             next_consume_at: record
                 .as_ref()
-                .filter(|r| r.enabled && weekly_trigger_remaining_percent.is_none())
+                .filter(|r| r.enabled && trigger.expiry_lead().is_some())
                 .and_then(|r| {
                     r.state
                         .next_consumption(&r.account_id, lead_minutes)
@@ -551,16 +567,15 @@ impl DefaultAccountsService {
                     return Err(error);
                 }
             }
-            if let Some(credit) = record
-                .state
-                .credits
+            // 只按复查后的卡片判断临期，旧计划不能让替换卡跳过额度核实
+            let now = Utc::now();
+            let credits = &record.state.credits;
+            let expiring = credits
                 .iter()
-                .find(|credit| {
-                    early_due || trigger.expiry_due(account_id.as_str(), credit, Utc::now())
-                })
-                .cloned()
-            {
-                if let Some(limit) = trigger.quota_limit() {
+                .find(|credit| trigger.expiry_due(account_id.as_str(), credit, now));
+            let selected = expiring.or_else(|| credits.first().filter(|_| early_due));
+            if let Some(credit) = selected.cloned() {
+                if let Some(limit) = trigger.quota_limit(expiring.is_some()) {
                     // 缓存只能唤醒检查，实际选中的卡片与额度都要重新核实
                     let quota = match self.reset_credit_quota(account_id, true).await {
                         Ok(quota) => quota,
@@ -708,20 +723,28 @@ fn next_discovery(
 }
 
 fn reschedule(record: &mut ResetCreditAutomation, trigger: Trigger, now: DateTime<Utc>) {
-    record.next_run_at = if let Some(retry) = record.state.retry_at {
-        retry
+    let expiry = trigger
+        .expiry_lead()
+        .and_then(|lead| record.state.next_consumption(&record.account_id, lead));
+    record.next_run_at = if let Some(retry) = &mut record.state.retry_at {
+        // 提前用卡的重试不能推迟下一次临期触发，未决消费仍按原键退避
+        if trigger.weekly_trigger().is_some()
+            && record.state.pending.is_none()
+            && let Some(due) = expiry.filter(|due| *due > now)
+        {
+            *retry = (*retry).min(due);
+        }
+        *retry
     } else if record.state.pending.is_some() {
         now
     } else {
-        let scheduled = match trigger {
-            Trigger::Expiry { lead, .. } => record.state.next_consumption(&record.account_id, lead),
-            Trigger::Weekly { .. } if needs_weekly_observation(&record.state) => {
-                Some(record.state.next_weekly_check_at.unwrap_or(now))
-            }
-            Trigger::Weekly { .. } => None,
-        };
-        scheduled.map_or(record.state.next_discovery_at, |at| {
-            at.min(record.state.next_discovery_at)
-        })
+        let weekly = trigger
+            .weekly_trigger()
+            .filter(|_| needs_weekly_observation(&record.state))
+            .map(|_| record.state.next_weekly_check_at.unwrap_or(now));
+        expiry
+            .into_iter()
+            .chain(weekly)
+            .fold(record.state.next_discovery_at, DateTime::min)
     };
 }

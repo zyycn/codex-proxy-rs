@@ -154,7 +154,7 @@ pub(crate) async fn load_runtime_settings_from_pool(pool: &PgPool) -> StoreResul
                     audit_retention_days, require_codex_client, min_codex_desktop_version,
                     min_codex_cli_version, updated_at, responses_max_decompressed_body_bytes, max_waiting_per_key, max_waiting_per_account, key_queue_timeout_seconds, account_queue_timeout_seconds, switch_account_on_queue_failure, max_same_account_retries, max_retry_after_seconds, overload_wait_action, overload_retry_delays_seconds, openai_guardian_reserved_concurrency, openai_request_settings_json, openai_websocket_pool_json, account_affinity_json ->> 'mode' as account_affinity, migrate_session_on_account_loss, max_account_rotations, session_affinity_ttl_hours,
                     prompt_rewrite_rules_json, session_error_protection_json, account_error_protection_json, account_error_protection_revision,
-                    account_warmup_enabled, account_warmup_cron, account_warmup_model, reset_credit_lead_minutes, reset_credit_max_weekly_remaining_percent, reset_credit_on_low_weekly_quota
+                    account_warmup_enabled, account_warmup_cron, account_warmup_model, reset_credit_lead_minutes, reset_credit_max_weekly_remaining_percent, reset_credit_on_low_weekly_quota, reset_credit_also_on_expiry
              from runtime_settings where id = 1",
         )
     .fetch_optional(pool)
@@ -388,7 +388,7 @@ pub(crate) async fn load_runtime_settings_in_transaction(
                 audit_retention_days, require_codex_client, min_codex_desktop_version,
                 min_codex_cli_version, updated_at, responses_max_decompressed_body_bytes, max_waiting_per_key, max_waiting_per_account, key_queue_timeout_seconds, account_queue_timeout_seconds, switch_account_on_queue_failure, max_same_account_retries, max_retry_after_seconds, overload_wait_action, overload_retry_delays_seconds, openai_guardian_reserved_concurrency, openai_request_settings_json, openai_websocket_pool_json, account_affinity_json ->> 'mode' as account_affinity, migrate_session_on_account_loss, max_account_rotations, session_affinity_ttl_hours,
                 prompt_rewrite_rules_json, session_error_protection_json, account_error_protection_json, account_error_protection_revision,
-                account_warmup_enabled, account_warmup_cron, account_warmup_model, reset_credit_lead_minutes, reset_credit_max_weekly_remaining_percent, reset_credit_on_low_weekly_quota
+                account_warmup_enabled, account_warmup_cron, account_warmup_model, reset_credit_lead_minutes, reset_credit_max_weekly_remaining_percent, reset_credit_on_low_weekly_quota, reset_credit_also_on_expiry
          from runtime_settings where id = 1 for update",
     )
     .fetch_optional(&mut **transaction)
@@ -485,6 +485,7 @@ pub(crate) async fn update_runtime_settings_in_transaction(
                      require_codex_client = $44,
                      session_error_protection_revision = case when (session_error_protection_json - 'message') is distinct from ($45::jsonb - 'message') then config_revision + 1 else session_error_protection_revision end,
                      session_error_protection_json = $45,
+                     reset_credit_also_on_expiry = $46,
 	                 updated_at = now()
 	             where id = 1
 	             returning config_revision",
@@ -542,6 +543,7 @@ pub(crate) async fn update_runtime_settings_in_transaction(
     .bind(update.values.migrate_session_on_account_loss)
     .bind(update.values.require_codex_client)
     .bind(sqlx::types::Json(&update.values.session_error_protection))
+    .bind(update.values.reset_credit_also_on_expiry)
     .fetch_optional(&mut **transaction)
     .await
     .map_err(|source| postgres_unavailable("update runtime settings in transaction", source))?
@@ -552,6 +554,7 @@ pub(crate) async fn update_runtime_settings_in_transaction(
     })?;
     // 自动使用配置变化只唤醒本地计划重算，不触发账号全量上游查询
     if previous.values.reset_credit_lead_minutes != update.values.reset_credit_lead_minutes
+        || previous.values.reset_credit_also_on_expiry != update.values.reset_credit_also_on_expiry
         || previous.values.reset_credit_on_low_weekly_quota
             != update.values.reset_credit_on_low_weekly_quota
         || previous.values.reset_credit_max_weekly_remaining_percent
@@ -656,6 +659,7 @@ struct RuntimeSettingsRow {
     account_warmup_cron: String,
     account_warmup_model: Option<String>,
     reset_credit_on_low_weekly_quota: bool,
+    reset_credit_also_on_expiry: bool,
     reset_credit_lead_minutes: i32,
     reset_credit_max_weekly_remaining_percent: Option<i32>,
 }
@@ -746,6 +750,7 @@ fn runtime_settings_from_row(row: RuntimeSettingsRow) -> StoreResult<RuntimeSett
             account_warmup_cron: row.account_warmup_cron,
             account_warmup_model: row.account_warmup_model,
             reset_credit_on_low_weekly_quota: row.reset_credit_on_low_weekly_quota,
+            reset_credit_also_on_expiry: row.reset_credit_also_on_expiry,
             reset_credit_lead_minutes: u32::try_from(row.reset_credit_lead_minutes)
                 .map_err(|_| invalid_numeric())?,
             reset_credit_max_weekly_remaining_percent: row

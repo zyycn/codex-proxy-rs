@@ -330,7 +330,7 @@ watch(() => !loading.value && route.hash === '#reset-credits', async (ready) => 
                   />
                   <ResetCreditCard
                     v-model="resetCreditLeadMinutesValue"
-                    v-model:on-low-weekly-quota="form.resetCreditOnLowWeeklyQuota"
+                    v-model:mode="form.resetCreditMode"
                     v-model:max-weekly-remaining-percent="resetCreditMaxWeeklyRemainingPercentValue"
                   />
                   <AccountWarmupCard

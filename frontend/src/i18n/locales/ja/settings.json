@@ -440,6 +440,8 @@
       "timing": "使用するタイミング",
       "expiryMode": "期限直前に使用",
       "weeklyMode": "週次利用枠に応じて使用",
+      "combinedMode": "いずれか",
+      "combinedHelp": "期限直前は週次利用枠の残りにかかわらず使用します",
       "earlyThresholdHelp": "残りの割合がこの値以下になったら使います（空欄または0で使い切ったときに使用）",
       "thresholdHelp": "残量がこの値を超えている間は自動で使いません（空欄で制限なし）",
       "weeklyQuotaLimit": "リセットカード使用時の週次利用枠の残量上限"
@@ -759,7 +761,7 @@
       "invalidConcurrency": "アカウントの標準同時実行数は0～4,294,967,295の整数で指定してください（0で無制限）",
       "invalidReviewConcurrency": "自動承認の専用同時実行枠は0～4,294,967,295の整数で指定してください（0で通常枠を共有）",
       "invalidBodyLimit": "リクエスト本文のサイズ上限は MiB 単位で1以上の整数を指定してください",
-      "invalidQuotaThreshold": "週次利用枠の残量上限は0～100の整数で指定してください（空欄で制限なし）",
+      "invalidQuotaThreshold": "空欄にするか、0～100 の整数を入力してください",
       "invalidResetLeadTime": "リセットカードを期限の何分前に使うか、1～1,440の整数で指定してください",
       "invalidRetention": "履歴の保持日数は1以上の整数で指定してください",
       "invalidQueueSettings": "キュー容量は0～1,000件、待機タイムアウトは1～120秒の整数で指定してください",

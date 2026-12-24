@@ -248,6 +248,8 @@ pub struct RuntimeSettings {
     pub account_warmup_cron: String,
     pub account_warmup_model: Option<String>,
     pub reset_credit_on_low_weekly_quota: bool,
+    #[serde(default)]
+    pub reset_credit_also_on_expiry: bool,
     pub reset_credit_lead_minutes: u32,
     pub reset_credit_max_weekly_remaining_percent: Option<u32>,
     pub request_profiles: ProviderRequestProfiles,
@@ -300,6 +302,8 @@ pub struct ReplaceRuntimeSettings {
     pub account_warmup_cron: String,
     pub account_warmup_model: Option<String>,
     pub reset_credit_on_low_weekly_quota: bool,
+    #[serde(default)]
+    pub reset_credit_also_on_expiry: bool,
     pub reset_credit_lead_minutes: u32,
     pub reset_credit_max_weekly_remaining_percent: Option<u32>,
     /// 读取设置时的版本；与写入在同一事务内比较，防止覆盖并发更新
@@ -536,6 +540,7 @@ impl From<RuntimeSettings> for ReplaceRuntimeSettings {
             account_warmup_cron: settings.account_warmup_cron,
             account_warmup_model: settings.account_warmup_model,
             reset_credit_on_low_weekly_quota: settings.reset_credit_on_low_weekly_quota,
+            reset_credit_also_on_expiry: settings.reset_credit_also_on_expiry,
             reset_credit_lead_minutes: settings.reset_credit_lead_minutes,
             reset_credit_max_weekly_remaining_percent: settings
                 .reset_credit_max_weekly_remaining_percent,
