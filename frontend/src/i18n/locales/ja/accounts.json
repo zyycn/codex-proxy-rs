@@ -693,7 +693,7 @@
       "automaticallyUseResetCard": "リセットカードを自動使用",
       "automaticUsageRules": "自動使用のルール",
       "setTiming": "カードの使用タイミングを設定",
-      "combinedTiming": "週次残量が {percent}% 以下または期限の {leadMinutes} 分前",
+      "combinedTiming": "週次残量が {percent}% 以下\nまたは期限の {leadMinutes} 分前",
       "weeklyThreshold": "週次利用枠の残り ≤ {percent}%",
       "minutesInAdvance": "期限の {leadMinutes} 分前",
       "nextUse": "期限前のカード使用時刻 {nextConsumeAtDisplay}",
