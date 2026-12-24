@@ -1,17 +1,17 @@
 import type { Ref } from 'vue'
 import type { Account } from '@/api'
 
-import { computed, ref, shallowReactive, watch } from 'vue'
+import { shallowReactive, watch } from 'vue'
 import { useTableSelection } from '@/composables/useTableSelection'
 import { t } from '@/i18n'
 
 export function useAccountsTable(accounts: Ref<Account[]>) {
-  const expandedAccountIds = ref<Set<string>>(new Set())
+  // 保持数组引用稳定，展开时只让读取展开状态的按钮和详情响应变化。
+  const expandedRowKeys = shallowReactive<string[]>([])
   const selection = useTableSelection()
   const { selectedIds } = selection
   // 翻页后保留已选账号，批量编辑、导出和删除使用同一份记录
   const selectedAccountsById = shallowReactive(new Map<string, Account>())
-  const expandedRowKeys = computed(() => [...expandedAccountIds.value])
 
   watch(
     [accounts, selectedIds],
@@ -38,21 +38,17 @@ export function useAccountsTable(accounts: Ref<Account[]>) {
   }
 
   function toggleExpanded(accountId: string) {
-    const next = new Set(expandedAccountIds.value)
-    if (next.has(accountId)) {
-      next.delete(accountId)
-    }
-    else {
-      next.add(accountId)
-    }
-    expandedAccountIds.value = next
+    const index = expandedRowKeys.indexOf(accountId)
+    if (index === -1)
+      expandedRowKeys.push(accountId)
+    else
+      expandedRowKeys.splice(index, 1)
   }
 
   return {
     ...selection,
     selectedAccountsById,
     getSelectedAccounts,
-    expandedAccountIds,
     expandedRowKeys,
     toggleExpanded,
   }

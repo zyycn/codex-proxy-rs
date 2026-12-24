@@ -50,7 +50,10 @@ const presentation = computed(() =>
     recoveryProbeRequired: props.recoveryProbeRequired,
     nextRefreshAt: props.nextRefreshAt,
     nextRefreshAtDisplay: props.nextRefreshAtDisplay,
-    now: now.value.getTime(),
+    // 只有展示刷新退避或模型冷却时间的状态才需要跟随时钟更新。
+    get now() {
+      return now.value.getTime()
+    },
   }),
 )
 </script>
