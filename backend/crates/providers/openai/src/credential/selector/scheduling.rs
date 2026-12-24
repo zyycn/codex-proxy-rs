@@ -277,7 +277,7 @@ struct AffinityTelemetry {
 struct AccountConstraints<'a> {
     attempt: &'a AttemptContext,
     continuation_account: Option<&'a ProviderAccountId>,
-    file_account: Option<&'a ProviderAccountId>,
+    resource_account: Option<&'a ProviderAccountId>,
 }
 
 impl<'a> AccountConstraints<'a> {
@@ -299,14 +299,14 @@ impl<'a> AccountConstraints<'a> {
             | ContinuationAttempt::ReplayAny
             | ContinuationAttempt::RotateForClientReplay(_) => None,
         };
-        // 已直传的文件只能由创建账号访问，账号满载和重试均沿用固定归属
-        let file_account = match model {
-            CodexSelectionModel::Video(_, owner) => owner,
+        // 已直传的文件和声音任务只能由创建账号访问，账号满载和重试均沿用固定归属
+        let resource_account = match model {
+            CodexSelectionModel::Media(_, owner, _) => owner,
             _ => None,
         };
         if attempt
             .required_account()
-            .zip(continuation_account.or(file_account))
+            .zip(continuation_account.or(resource_account))
             .is_some_and(|(required, owner)| required != owner)
         {
             return Err(CredentialSelectionError::NoEligibleCredential);
@@ -314,7 +314,7 @@ impl<'a> AccountConstraints<'a> {
         Ok(Self {
             attempt,
             continuation_account,
-            file_account,
+            resource_account,
         })
     }
 
@@ -322,7 +322,7 @@ impl<'a> AccountConstraints<'a> {
         self.attempt
             .required_account()
             .or(self.continuation_account)
-            .or(self.file_account)
+            .or(self.resource_account)
     }
 
     fn validate_binding(
@@ -1363,6 +1363,23 @@ impl CodexCredentialSelector {
                     if !waiting.can_try(candidate.account.id()) {
                         context.busy_accounts.insert(candidate.account.id().clone());
                     }
+                }
+                // 混合池优先用可用的付费账号发现完整目录，其余账号仍可发现视频工具
+                if matches!(model, CodexSelectionModel::McpDiscovery)
+                    && context.preferred_account.is_none()
+                {
+                    let mut paid = context.clone();
+                    paid.excluded_accounts.extend(
+                        candidates
+                            .iter()
+                            .filter(|c| {
+                                !crate::credential::MediaAccess::PaidOAuth.allows(&c.account)
+                            })
+                            .map(|c| c.account.id().clone()),
+                    );
+                    context.preferred_account = AccountSelector
+                        .select(&candidates, &paid)
+                        .map(|choice| choice.candidate().account.id().clone());
                 }
                 let selection = match request
                     .attempt

@@ -24,16 +24,16 @@ use wiremock::{
     matchers::{body_partial_json, header, method, path},
 };
 
-use super::contract::{
+use super::super::contract::{
     context_for_request, create_account, planned_provider_endpoint_request,
     provider_with_affinity_and_base_url_and_leases, provider_with_base_url,
 };
 use crate::support::{MemoryAccountStore, MemorySessionAffinity, TestLeaseCoordinator};
 
-const FIRST: &str = "acct_provider_contract";
-const SECOND: &str = "acct_scope_new";
-const KEY: &str = "key_video";
-const FILE: &str = "file_test";
+pub(super) const FIRST: &str = "acct_provider_contract";
+pub(super) const SECOND: &str = "acct_scope_new";
+pub(super) const KEY: &str = "key_video";
+pub(super) const FILE: &str = "file_test";
 
 fn attempt(key: &str, cancel: CancellationToken) -> AttemptContext {
     context_for_request(
@@ -101,7 +101,7 @@ fn check_forwarded_headers(req: &wiremock::Request) {
     );
 }
 
-fn request(endpoint: &str, body: Value) -> ProviderRequest {
+pub(in crate::provider) fn request(endpoint: &str, body: Value) -> ProviderRequest {
     raw_request(endpoint, Bytes::from(body.to_string()))
 }
 
@@ -160,11 +160,11 @@ fn create() -> ProviderRequest {
     )
 }
 
-fn confirm() -> ProviderRequest {
+pub(super) fn confirm() -> ProviderRequest {
     request("video-uploaded", json!({}))
 }
 
-fn call(name: &str, arguments: Value) -> ProviderRequest {
+pub(in crate::provider) fn call(name: &str, arguments: Value) -> ProviderRequest {
     request(
         "video-mcp",
         json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{
@@ -180,7 +180,7 @@ fn view() -> ProviderRequest {
     )
 }
 
-async fn send(
+pub(in crate::provider) async fn send(
     provider: &Arc<CodexProvider>,
     request: ProviderRequest,
     key: &str,
@@ -188,7 +188,7 @@ async fn send(
     send_with_context(provider, request, attempt(key, CancellationToken::new())).await
 }
 
-async fn send_with_context(
+pub(super) async fn send_with_context(
     provider: &Arc<CodexProvider>,
     request: ProviderRequest,
     context: AttemptContext,
@@ -629,6 +629,10 @@ async fn api_key_accounts_cannot_create_video_files_or_discover_tools() {
     let provider = provider_with_base_url(&store, upstream.uri());
     for operation in [
         create(),
+        call(
+            "sound.generate_audio",
+            json!({"caption":{"description":"rain"},"seconds":1}),
+        ),
         request(
             "video-mcp",
             json!({"jsonrpc":"2.0","id":1,"method":"initialize"}),

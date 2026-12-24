@@ -22,6 +22,12 @@ use crate::{
     request_identity::oauth_identity_key,
 };
 
+#[derive(Deserialize)]
+pub(super) struct FileReference {
+    pub file_id: String,
+    pub download_url: String,
+}
+
 #[derive(Clone)]
 pub(super) struct ResourceBindings {
     provider: ProviderKind,
@@ -134,6 +140,26 @@ impl ResourceBindings {
             return Err(failure());
         }
         Ok(())
+    }
+
+    pub async fn touch<T>(
+        &self,
+        owner: &Binding<T>,
+        account: &ProviderAccount,
+        ttl: Duration,
+    ) -> Result<bool, ProviderError> {
+        if !owner.matches(account) {
+            return Ok(false);
+        }
+        self.update(
+            &owner.key,
+            ResourceUpdate::Touch {
+                expected: &owner.raw,
+                ttl,
+            },
+        )
+        .await
+        .map_err(|_| store_error(UpstreamSendState::NotSent))
     }
 
     pub async fn update(

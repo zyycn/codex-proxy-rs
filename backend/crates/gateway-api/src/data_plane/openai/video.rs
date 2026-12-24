@@ -1,4 +1,4 @@
-//! 第三方客户端的视频直传控制请求与受限 MCP 调用入口
+//! 第三方客户端的媒体直传控制请求与受限 MCP 调用入口
 
 use std::{collections::HashMap, net::SocketAddr};
 
@@ -94,7 +94,7 @@ async fn video(
                 context.insert("file_id".into(), id.into());
             }
             let invalid =
-                |_| GatewayError::new(GatewayErrorKind::InvalidRequest, "Invalid video request.");
+                |_| GatewayError::new(GatewayErrorKind::InvalidRequest, "Invalid media request.");
             let payload = RawHttpPayload::new(OPENAI_PROTOCOL, body).map_err(invalid)?;
             ProviderHttpRequest::new(
                 endpoint,
