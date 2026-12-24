@@ -2,8 +2,8 @@
 import { ZButton, ZDialog, ZIconButton, ZSelect } from '@codex-proxy/ui'
 import { RefreshCw } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
+import AccountIdentityCell from '@/components/account-identity-cell/index.vue'
 import AccountStatusBadge from '../account-status-badge/index.vue'
-import AccountIdentityCell from '../AccountIdentityCell.vue'
 import { useAccountConnectionTest } from './useAccountConnectionTest'
 
 const emit = defineEmits<{ completed: [] }>()

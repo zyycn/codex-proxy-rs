@@ -48,7 +48,9 @@ const displayTitle = computed(() => {
     : label
 })
 
-const visibleNotes = computed(() => props.showNotes ? props.account.notes : undefined)
+const visibleNotes = computed(() => props.showNotes && props.account.notes?.trim()
+  ? props.account.notes
+  : undefined)
 
 const secondaryText = computed(() => {
   if (visibleNotes.value)

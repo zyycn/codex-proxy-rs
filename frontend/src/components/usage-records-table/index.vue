@@ -5,10 +5,10 @@ import type { UsageListRecord } from '@/api'
 import { ZTable } from '@codex-proxy/ui'
 
 import { useI18n } from 'vue-i18n'
+import AccountIdentityCell from '@/components/account-identity-cell/index.vue'
 import AccountPlanBadge from '@/components/account-plan-badge/index.vue'
 import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
 import { usageUserAgent } from './presenter'
-import UsageAccountCell from './UsageAccountCell.vue'
 import UsageBillingCell from './UsageBillingCell.vue'
 import UsageClientIpCell from './UsageClientIpCell.vue'
 import UsageErrorCell from './UsageErrorCell.vue'
@@ -62,13 +62,20 @@ const { t } = useI18n({ useScope: 'global' })
     </template>
 
     <template #accountEmail="{ row }">
-      <UsageAccountCell :record="row" />
-      <span
-        v-if="row.accountNotes?.trim()"
-        class="mt-1 block max-w-full truncate text-z-xs font-emphasis text-z-text-quaternary"
-      >
-        {{ row.accountNotes }}
-      </span>
+      <AccountIdentityCell
+        v-if="row.accountId || row.accountName?.trim() || row.accountEmail?.trim()"
+        :account="{
+          id: row.accountId ?? '',
+          name: row.accountName ?? undefined,
+          email: row.accountEmail,
+          notes: row.accountNotes,
+          authenticationKind: row.authenticationKind ?? undefined,
+          planType: row.accountPlanType,
+          planTypeDisplay: row.accountPlanTypeDisplay ?? '',
+        }"
+        show-notes
+      />
+      <span v-else>—</span>
     </template>
 
     <template #accountPlanType="{ row }">

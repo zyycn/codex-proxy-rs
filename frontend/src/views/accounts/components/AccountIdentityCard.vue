@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import type { Account } from '@/api'
+import AccountIdentityCell from '@/components/account-identity-cell/index.vue'
 import AccountPlanBadge from '@/components/account-plan-badge/index.vue'
 import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
-import AccountIdentityCell from './AccountIdentityCell.vue'
 
 defineProps<{
   account: Account
