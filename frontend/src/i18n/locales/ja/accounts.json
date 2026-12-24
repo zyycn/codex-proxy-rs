@@ -121,7 +121,7 @@
       "selected": "{count} 件選択中",
       "overlaps": "今回変更する {incoming} 件が既存のシフト {conflicts} 件と重複しています",
       "removeTitle": "{name} を外しますか？",
-      "removeCount": "登録シフト {count} 件を削除します。",
+      "removeCount": "登録シフト {count} 件を削除します",
       "dailyTime": "毎日 {time}",
       "addFor": "{name} にシフトを追加",
       "discardTitle": "シフトに未保存の変更があります",

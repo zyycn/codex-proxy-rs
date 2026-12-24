@@ -35,7 +35,7 @@
       "preRestartCheck": "Pre-restart check failed",
       "unconfirmed": "Update task has not been confirmed, check its status and try again",
       "updateFailed": "Update failed",
-      "startTimeout": "Timed out waiting for v{version} to restart. Refresh the page to check the running version.",
+      "startTimeout": "Timed out waiting for v{version} to restart. Refresh the page to check the running version",
       "activationTargetMissing": "Cannot determine the restart target version"
     },
     "title": "System update",
@@ -102,7 +102,7 @@
       "title": "Restart service?",
       "description": "The service will be unavailable during restart",
       "unsupported": "Online restart is disabled for this deployment",
-      "requestImpact": "Requests in progress will be interrupted. The page will refresh automatically when the service is ready."
+      "requestImpact": "Requests in progress will be interrupted. The page will refresh automatically when the service is ready"
     }
   }
 }

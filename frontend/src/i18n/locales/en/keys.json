@@ -49,7 +49,7 @@
       "metric": "Metric",
       "period": "Period",
       "days": "Last {days} days",
-      "showingPrevious": "Showing the last {days} days of data.",
+      "showingPrevious": "Showing the last {days} days of data",
       "costUsd": "Cost",
       "tokens": "Usage",
       "requests": "Requests",
@@ -65,7 +65,7 @@
     },
     "alignment": {
       "title": "Align to account",
-      "description": "Recalculate this period’s spending, then resume the original cycle.",
+      "description": "Recalculate this period’s spending, then resume the original cycle",
       "account": "Reference account",
       "noAccounts": "No matching accounts",
       "select": "Search by name or email",
