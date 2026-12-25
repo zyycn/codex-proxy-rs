@@ -32,6 +32,7 @@ use std::{
 enum Observation<'a> {
     Full(&'a Document),
     Rejected { model: &'a str, until: SystemTime },
+    SuccessfulProbe(&'a str),
     Credit(&'a crate::transport::account::Credit),
 }
 
@@ -387,6 +388,20 @@ impl QuotaService {
             .await
     }
 
+    pub(crate) async fn record_successful_probe(
+        &self,
+        account: &ProviderAccount,
+        model: &str,
+        started: SystemTime,
+    ) -> Result<bool, ProviderAdminError> {
+        // 允许消耗点数的请求成功不能证明套餐额度已经恢复
+        if account.auto_use_quota_credits() {
+            return Ok(false);
+        }
+        self.merge_observation(account, started, Observation::SuccessfulProbe(model))
+            .await
+    }
+
     pub(crate) async fn record_credit(
         &self,
         account: &ProviderAccount,
@@ -427,7 +442,8 @@ impl QuotaService {
                         return Err(error(Kind::Conflict));
                     }
                     let mut doc = fresh.clone();
-                    if let Some(previous) = previous {
+                    if let Some((previous, sampled)) = previous.zip(sampled) {
+                        doc.retain_usage_starts(&previous, sampled, at);
                         doc.retain_newer_denials(&previous, at);
                         doc.retain_newer_credits(&previous, at);
                     }
@@ -441,6 +457,16 @@ impl QuotaService {
                         return Ok(true);
                     }
                     if !doc.record_rejection(model, at, until) {
+                        return Ok(false);
+                    }
+                    doc.sampled_at = sampled;
+                    doc
+                }
+                Observation::SuccessfulProbe(model) => {
+                    let Some(mut doc) = previous else {
+                        return Ok(false);
+                    };
+                    if sampled.is_some_and(|s| s > at) || !doc.clear_prior_denial(model, at) {
                         return Ok(false);
                     }
                     doc.sampled_at = sampled;
@@ -465,7 +491,16 @@ impl QuotaService {
             if matches!(update, Observation::Full(_)) && version != at {
                 doc.sampled_at = Some(at);
             }
-            let state = doc.account_state(version, version, account.auto_use_quota_credits());
+            // 任一组的拒绝尚未到期就保留限流提示，整号放行时间独立判定
+            let group_limited_until = doc
+                .summary
+                .groups
+                .iter()
+                .filter_map(|group| doc.denial_until(group, version))
+                .max();
+            let state = doc
+                .account_state(version, version, account.auto_use_quota_credits())
+                .with_group_limited_until(group_limited_until);
             let quota =
                 serde_json::to_value(&doc).map_err(|e| error(Kind::Internal).with_source(e))?;
             let observation = QuotaObservation {

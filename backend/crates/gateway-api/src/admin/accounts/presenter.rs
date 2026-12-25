@@ -297,6 +297,7 @@ pub(crate) fn quota_window_view(
     window: ProviderQuotaWindow,
     time: crate::time::TimePresenter,
 ) -> AccountQuotaWindowView {
+    use gateway_admin::model::provider_credentials::QuotaLocalUsageAttribution;
     let ProviderQuotaWindow {
         upstream,
         key,
@@ -316,9 +317,14 @@ pub(crate) fn quota_window_view(
     let label_display = limit_name
         .as_ref()
         .map_or_else(|| label.clone(), |name| format!("{name} · {label}"));
+    let denied_until = match &local_usage_attribution {
+        QuotaLocalUsageAttribution::Models(group) => group.denied_until,
+        _ => None,
+    };
     AccountQuotaWindowView {
-        account_wide: local_usage_attribution
-            == gateway_admin::model::provider_credentials::QuotaLocalUsageAttribution::AccountWide,
+        account_wide: local_usage_attribution == QuotaLocalUsageAttribution::AccountWide,
+        group_denied_until: denied_until.map(|value| time.rfc3339(&value)),
+        group_denied_until_display: denied_until.map(|value| time.datetime(&value)),
         source_account_id: upstream.as_ref().and_then(|value| value.account_id.clone()),
         amount: upstream
             .as_ref()

@@ -408,6 +408,7 @@ pub struct QuotaState {
     observed_at: Option<SystemTime>,
     reset_at: Option<SystemTime>,
     exhaustion_deadline: Option<SystemTime>,
+    group_limited_until: Option<SystemTime>,
     limit_window_minutes: Option<u16>,
 }
 
@@ -426,6 +427,7 @@ impl QuotaState {
             observed_at: None,
             reset_at: None,
             exhaustion_deadline: None,
+            group_limited_until: None,
             limit_window_minutes: None,
         }
     }
@@ -438,6 +440,7 @@ impl QuotaState {
             observed_at: Some(observed_at),
             reset_at: None,
             exhaustion_deadline: None,
+            group_limited_until: None,
             limit_window_minutes: None,
         }
     }
@@ -450,6 +453,7 @@ impl QuotaState {
             observed_at: Some(observed_at),
             reset_at: None,
             exhaustion_deadline: None,
+            group_limited_until: None,
             limit_window_minutes: None,
         }
     }
@@ -466,6 +470,7 @@ impl QuotaState {
             observed_at: Some(observed_at),
             reset_at,
             exhaustion_deadline: None,
+            group_limited_until: None,
             limit_window_minutes: None,
         }
     }
@@ -479,6 +484,7 @@ impl QuotaState {
             observed_at: Some(observed_at),
             reset_at,
             exhaustion_deadline: None,
+            group_limited_until: None,
             limit_window_minutes: None,
         }
     }
@@ -508,6 +514,7 @@ impl QuotaState {
                 observed_at,
                 reset_at,
                 exhaustion_deadline: None,
+                group_limited_until: None,
                 limit_window_minutes: None,
             })
         } else {
@@ -555,6 +562,18 @@ impl QuotaState {
             && self
                 .exhaustion_deadline
                 .is_none_or(|deadline| now < deadline)
+    }
+
+    /// 额度快照中最后一个模型组拒绝的截止时间，仅用于汇总展示
+    #[must_use]
+    pub const fn group_limited_until(self) -> Option<SystemTime> {
+        self.group_limited_until
+    }
+
+    #[must_use]
+    pub const fn with_group_limited_until(mut self, until: Option<SystemTime>) -> Self {
+        self.group_limited_until = until;
+        self
     }
 
     /// 本次上游用量拒绝明确指出的窗口时长

@@ -1,16 +1,19 @@
 <script setup lang="ts">
+import type { Account } from '@/api'
 import { ZButton, ZDialog, ZIconButton, ZSelect } from '@codex-proxy/ui'
 import { RefreshCw } from '@lucide/vue'
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AccountIdentityCell from '@/components/account-identity-cell/index.vue'
 import AccountStatusBadge from '../account-status-badge/index.vue'
 import { useAccountConnectionTest } from './useAccountConnectionTest'
 
+const props = defineProps<{ accounts: Account[] }>()
 const emit = defineEmits<{ completed: [] }>()
 const { t } = useI18n({ useScope: 'global' })
 const {
   showConnectionTestModal: open,
-  testingAccount: account,
+  testingAccount,
   connectionTestStatus: status,
   connectionTestModel: model,
   connectionTestLogs: logs,
@@ -28,6 +31,10 @@ const {
   handleRefreshConnectionTestModels,
   handleTestConnection,
 } = useAccountConnectionTest(() => emit('completed'))
+
+// 测试结束后跟随列表回读，避免弹窗继续显示测试前的限制
+const currentAccount = computed(() => props.accounts.find(item => item.id === testingAccount.value?.id))
+const account = computed(() => currentAccount.value ?? testingAccount.value)
 
 defineExpose({ open: openConnectionTest, testingAccountId })
 
@@ -56,6 +63,7 @@ function connectionLogClass(tone: string) {
       >
         <AccountIdentityCell :account="account" size="lg" show-plan show-notes />
         <AccountStatusBadge
+          v-if="currentAccount"
           :quota="account.quota"
           :status="account.status"
           :error-reason="account.errorReason"

@@ -334,7 +334,7 @@ const {
     <AccountSchedule v-if="showSchedule" v-model="showSchedule" @saved="refreshAccountsSilently" />
     <AccountConcurrencyModal v-model="showConcurrency" :account="concurrencyAccount" />
 
-    <AccountConnectionTestModal ref="connectionTest" @completed="refreshAccountsSilently" />
+    <AccountConnectionTestModal ref="connectionTest" :accounts="accounts" @completed="refreshAccountsSilently" />
 
     <AccountImportTasks
       v-model="showImportTasks"

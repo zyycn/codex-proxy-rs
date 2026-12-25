@@ -173,6 +173,7 @@ async fn account_filters_details_and_dashboard_distinguish_model_limits_from_una
         "acct_stale",
         "acct_expired",
         "acct_model",
+        "acct_group",
         "acct_whole",
         "acct_disabled",
     ] {
@@ -184,6 +185,29 @@ async fn account_filters_details_and_dashboard_distinguish_model_limits_from_una
             record.concurrency_limit = AccountConcurrencyLimit::new(3);
         }
         repository.insert_provider_account(record).await.unwrap();
+    }
+    // 组限流随额度快照写入，已过期的组和整号停用不归入限流中
+    for (id, deadline) in [
+        ("acct_group", until),
+        ("acct_expired", now.into()),
+        ("acct_disabled", until),
+    ] {
+        let observed_at = SystemTime::from(now - TimeDelta::minutes(1));
+        let result = repository
+            .compare_and_swap_quota(QuotaObservation {
+                account_id: ProviderAccountId::new(id).unwrap(),
+                expected_revision: CredentialRevision::new(1).unwrap(),
+                expected_connection: None,
+                merge_base: None,
+                quota_pause: None,
+                plan_type: None,
+                quota: OpaqueProviderData::new(Default::default()),
+                observed_at,
+                state: QuotaState::allowed(observed_at).with_group_limited_until(Some(deadline)),
+            })
+            .await
+            .unwrap();
+        assert_eq!(result, QuotaWriteOutcome::Updated);
     }
     runtime.cooldown.insert("acct_whole".into(), until.into());
     for id in ["acct_model", "acct_stale", "acct_expired", "acct_disabled"] {
@@ -212,14 +236,14 @@ async fn account_filters_details_and_dashboard_distinguish_model_limits_from_una
     drain_analytics(&database.pool).await;
     let dashboard = dashboard_repository_with_snapshot(&database.pool, runtime.clone());
     let expected = AccountPoolMetrics {
-        total: 6,
+        total: 7,
         normal: 3,
-        rate_limited: 2,
+        rate_limited: 3,
         disabled: 1,
         ..Default::default()
     };
     // 模型限流优先展示，叠加通用额度暂停时才扣除此账号的独立槽位
-    for (paused, available, slots) in [(false, 4, 3), (true, 3, 0)] {
+    for (paused, available, slots) in [(false, 5, 3), (true, 4, 0)] {
         sqlx::query(
             "update provider_accounts set quota_settings = $1, quota_paused = $2 where id = 'acct_model'",
         )
@@ -242,7 +266,7 @@ async fn account_filters_details_and_dashboard_distinguish_model_limits_from_una
         assert_eq!(observation.provider_accounts, expected);
         let capacity = observation.runtime_slots;
         assert_eq!(capacity.available_accounts, available);
-        assert_eq!(capacity.inherited_accounts, 3);
+        assert_eq!(capacity.inherited_accounts, 4);
         assert_eq!(capacity.overridden_slots, slots);
 
         for (status, ids) in [
@@ -250,7 +274,10 @@ async fn account_filters_details_and_dashboard_distinguish_model_limits_from_una
                 AccountStatus::Normal,
                 &["acct_expired", "acct_normal", "acct_stale"][..],
             ),
-            (AccountStatus::RateLimited, &["acct_model", "acct_whole"]),
+            (
+                AccountStatus::RateLimited,
+                &["acct_group", "acct_model", "acct_whole"],
+            ),
             (AccountStatus::Disabled, &["acct_disabled"]),
         ] {
             let page = store

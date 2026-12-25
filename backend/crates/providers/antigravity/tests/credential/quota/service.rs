@@ -2,6 +2,7 @@
 
 use crate::credential::catalog::CatalogQuery;
 use crate::support::Fixture;
+use gateway_admin::model::provider_credentials::{QuotaLocalUsageAttribution, QuotaModelGroup};
 use gateway_core::{
     account::{CredentialRevision, CredentialState, ProviderAccount, QuotaState},
     lifecycle::CancellationToken,
@@ -237,14 +238,21 @@ async fn windows_attribute_native_providers_and_experience_aliases_without_parsi
     let account = f.store.primary().loaded.lock().unwrap().account.clone();
     f.quota.refresh(account.id()).await.unwrap();
     let view = f.quota.read(account.id()).await.unwrap();
+    let models = |ids| {
+        Models(QuotaModelGroup {
+            ids,
+            usage_since: None,
+            denied_until: None,
+        })
+    };
     for (group, attribution) in [
         (
             "gemini",
-            Models(["neon", "orchestrator-alias"].map(str::to_owned).into()),
+            models(["neon", "orchestrator-alias"].map(str::to_owned).into()),
         ),
         (
             "3p",
-            Models(
+            models(
                 ["hydrogen", "helium", "gpt-oss", "openai-alias"]
                     .map(str::to_owned)
                     .into(),
@@ -414,6 +422,235 @@ async fn real_quota_rejection_blocks_siblings_and_all_groups_exhaust_the_account
             .all(|w| w.used_percent.is_some_and(|v| (v - 20.0).abs() < 0.01))
     );
     assert_eq!(server.received_requests().await.unwrap().len(), 5);
+}
+
+fn model_group(
+    window: &gateway_admin::model::provider_credentials::ProviderQuotaWindow,
+) -> &QuotaModelGroup {
+    let QuotaLocalUsageAttribution::Models(group) = &window.local_usage_attribution else {
+        panic!("expected model group");
+    };
+    group
+}
+
+#[tokio::test]
+async fn completed_sibling_probe_unblocks_generation_without_refreshing_quota() {
+    use crate::support::{context, diagnostic_context, model_request};
+    use futures::TryStreamExt;
+    use gateway_core::{
+        engine::{probe::AccountProbeTarget, provider::Provider},
+        error::ProviderErrorKind,
+    };
+    let server = MockServer::start().await;
+    crate::support::projectless(&server).await;
+    two_groups(&server, Duration::ZERO).await;
+    let f = Fixture::new(&server.uri());
+    f.store
+        .background_refresh
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let account = f.store.primary().loaded.lock().unwrap().account.clone();
+    f.quota.refresh(account.id()).await.unwrap();
+    let sampled = f.quota.read(account.id()).await.unwrap().observed_at;
+    let regular = || {
+        context(
+            crate::profile::Selection::default()
+                .resolve("2.34.0", None)
+                .frozen(),
+            CancellationToken::new(),
+        )
+    };
+    let probe = || diagnostic_context(AccountProbeTarget::ConnectionTest(account.id().clone()));
+    let route = || Mock::given(path("/v1alpha:generateContent"));
+    let rejection = route()
+        .respond_with(ResponseTemplate::new(429).set_body_json(json!({
+            "error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[{
+                "@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"QUOTA_EXHAUSTED",
+                "metadata":{"quotaResetDelay":"93h57m51s"}
+            }]}
+        })))
+        .expect(1)
+        .mount_as_scoped(&server)
+        .await;
+    let error = f
+        .provider
+        .clone()
+        .execute(model_request(false, "fixture-model"), regular())
+        .await
+        .unwrap()
+        .try_collect::<Vec<_>>()
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ProviderErrorKind::QuotaExhausted);
+    drop(rejection);
+    let Err(blocked) = f
+        .provider
+        .clone()
+        .execute(model_request(false, "neon-low"), regular())
+        .await
+    else {
+        panic!("sibling should have been rejected locally");
+    };
+    assert_eq!(blocked.kind(), ProviderErrorKind::AccountPoolQuotaExhausted);
+    let view = f.quota.read(account.id()).await.unwrap();
+    let saved_limit = || {
+        f.store
+            .primary()
+            .quota
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .state
+            .group_limited_until()
+    };
+    let until = model_group(&view.windows[0]).denied_until.unwrap();
+    assert_eq!(saved_limit(), Some(until.into()));
+    assert!(until > chrono::Utc::now() + chrono::Duration::hours(90));
+    assert_eq!(model_group(&view.windows[1]).denied_until, Some(until));
+    assert!(model_group(&view.windows[2]).denied_until.is_none());
+    let ok = json!({"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]});
+    let mut paid = ok.clone();
+    paid["creditUsageMetadata"] =
+        json!({"remainingCredits":[{"creditType":"GOOGLE_ONE_AI","creditAmount":"42"}]});
+    for body in [json!({"promptFeedback":{"blockReason":"SAFETY"}}), paid] {
+        let _scope = route()
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .expect(1)
+            .mount_as_scoped(&server)
+            .await;
+        f.provider
+            .clone()
+            .execute(model_request(false, "neon-low"), probe())
+            .await
+            .unwrap()
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap();
+        let view = f.quota.read(account.id()).await.unwrap();
+        assert_eq!(model_group(&view.windows[0]).denied_until, Some(until));
+    }
+    route()
+        .respond_with(ResponseTemplate::new(200).set_body_json(ok))
+        .expect(2)
+        .mount(&server)
+        .await;
+    for ctx in [probe(), regular()] {
+        f.provider
+            .clone()
+            .execute(model_request(false, "neon-low"), ctx)
+            .await
+            .unwrap()
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap();
+    }
+    let view = f.quota.read(account.id()).await.unwrap();
+    assert_eq!(saved_limit(), None);
+    assert_eq!(view.observed_at, sampled);
+    assert_eq!(view.credits.unwrap().balance.as_deref(), Some("42"));
+    assert!(
+        view.windows
+            .iter()
+            .all(|w| model_group(w).denied_until.is_none())
+    );
+    assert_eq!(
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.url.path() == "/v1alpha:fetchQuotaStatus")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn probe_preserves_newer_denials_other_groups_and_credit_eligible_blocks() {
+    let server = MockServer::start().await;
+    crate::support::projectless(&server).await;
+    two_groups(&server, Duration::ZERO).await;
+    let f = Fixture::new(&server.uri());
+    let account = f.store.primary().loaded.lock().unwrap().account.clone();
+    f.quota.refresh(account.id()).await.unwrap();
+    let start = SystemTime::now();
+    let until = start + Duration::from_secs(300);
+    for model in ["fixture-model", "claude"] {
+        assert!(
+            f.quota
+                .record_group_rejection(&account, model, SystemTime::now(), until)
+                .await
+                .unwrap()
+        );
+    }
+    let later = SystemTime::now() + Duration::from_millis(1);
+    let credits = account.clone().with_auto_use_quota_credits(true);
+    assert!(
+        !f.quota
+            .record_successful_probe(&account, "neon-low", start)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !f.quota
+            .record_successful_probe(&credits, "neon-low", later)
+            .await
+            .unwrap()
+    );
+    assert!(f.quota.read(account.id()).await.unwrap().limit_reached);
+    assert!(
+        f.quota
+            .record_successful_probe(&account, "neon-low", later)
+            .await
+            .unwrap()
+    );
+    let view = f.quota.read(account.id()).await.unwrap();
+    assert!(!view.limit_reached);
+    assert!(model_group(&view.windows[0]).denied_until.is_none());
+    assert_eq!(
+        model_group(&view.windows[2]).denied_until,
+        Some(until.into())
+    );
+}
+
+#[tokio::test]
+async fn early_reset_advances_only_that_bucket_once_and_preserves_post_reset_usage() {
+    let server = MockServer::start().await;
+    crate::support::projectless(&server).await;
+    two_groups(&server, Duration::ZERO).await;
+    let f = Fixture::new(&server.uri());
+    let account = f.store.primary().loaded.lock().unwrap().account.clone();
+    let now = chrono::Utc::now();
+    let reset = now + chrono::Duration::days(4);
+    let past = now - chrono::Duration::minutes(1);
+    for (i, remaining) in [0.9, 1.0, 1.0, 0.99].into_iter().enumerate() {
+        let short = if i == 0 {
+            past
+        } else {
+            now + chrono::Duration::hours(4)
+        };
+        Mock::given(path("/v1alpha:fetchQuotaStatus"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"quotaSummary":{"groups":[
+                {"displayName":"Gemini","buckets":[
+                    {"bucketId":"gemini-weekly","displayName":"weekly","refreshWindowLabel":"weekly","remainingFraction":remaining,"resetTime":reset},
+                    {"bucketId":"gemini-5h","displayName":"5h","refreshWindowLabel":"5h","remainingFraction":0.7,"resetTime":short}
+                ]}
+            ]}}))).with_priority(u8::try_from(i+1).unwrap()).up_to_n_times(1).expect(1).mount(&server).await;
+    }
+    let mut since = None;
+    for i in 0..4 {
+        f.quota.refresh(account.id()).await.unwrap();
+        let view = f.quota.read(account.id()).await.unwrap();
+        if i == 1 {
+            since = view.observed_at;
+            assert!(since.is_some_and(|start| start >= now));
+        }
+        assert_eq!(model_group(&view.windows[0]).usage_since, since);
+        assert_eq!(
+            model_group(&view.windows[1]).usage_since,
+            (i > 0).then_some(past)
+        );
+    }
 }
 
 #[tokio::test]

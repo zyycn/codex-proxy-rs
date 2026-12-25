@@ -476,7 +476,7 @@ impl ProxyStore for PgProxyRepository {
         let updated = sqlx::query(
             "update provider_accounts
              set outbound_proxy_id = null, outbound_proxy_url = null,
-                 (provider_quota_json, quota_observed_at) = (select provider_quota_json, quota_observed_at where quota_paused),
+                 (provider_quota_json, quota_observed_at, quota_group_limited_until) = (select provider_quota_json, quota_observed_at, quota_group_limited_until where quota_paused),
                  updated_at = greatest(now(), updated_at)
              where id = $1 and outbound_proxy_id = $2",
         )
@@ -855,7 +855,7 @@ impl ProxyStore for PgProxyRepository {
                 .map_err(store_error)?;
         }
         sqlx::query("update provider_accounts a set outbound_proxy_url = p.proxy_url,
-            (provider_quota_json, quota_observed_at) = (select a.provider_quota_json, a.quota_observed_at where a.quota_paused),
+            (provider_quota_json, quota_observed_at, quota_group_limited_until) = (select a.provider_quota_json, a.quota_observed_at, a.quota_group_limited_until where a.quota_paused),
             updated_at = case when a.outbound_proxy_url is distinct from p.proxy_url or a.provider_quota_json is not null
                 then greatest(now(), a.updated_at) else a.updated_at end
             from outbound_proxies p where p.id = $1 and a.outbound_proxy_id = p.id and (a.outbound_proxy_url is distinct from p.proxy_url or $2)")
@@ -923,7 +923,7 @@ impl ProxyStore for PgProxyRepository {
         }
         let account_ids: Vec<String> = sqlx::query_scalar(
             "update provider_accounts set outbound_proxy_id = null, outbound_proxy_url = null,
-             (provider_quota_json, quota_observed_at) = (select provider_quota_json, quota_observed_at where quota_paused),
+             (provider_quota_json, quota_observed_at, quota_group_limited_until) = (select provider_quota_json, quota_observed_at, quota_group_limited_until where quota_paused),
              updated_at = greatest(now(), updated_at) where outbound_proxy_id = $1 returning id",
         )
         .bind(id)

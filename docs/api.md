@@ -1680,7 +1680,7 @@ config 返回 `{ name, plaintextKey }`，仅读取服务端会话绑定的当前
 | 有整号额度窗口的 OAuth | `weekly` 或 `monthly` | 优先使用周窗口，其次为月窗口。模型分组额度不代表整号额度 |
 | 无整号额度窗口的 OAuth | Antigravity 为 `recent_week`，其他 Provider 默认为 `daily` | Antigravity 按部署时区汇总今天及前 6 天，其他 Provider 默认统计过去 24 小时。缺少上游额度快照时仍可展示本地统计 |
 
-互联和 OAuth 额度窗口的查询区间为 `[resetAt - windowSeconds, resetAt)`，以实际重置时间为准。本机请求按完成时间归入额度窗口：窗口开始前发起、窗口内完成的请求计入当前窗口，恰好在窗口结束时完成的请求计入下一窗口，避免首笔请求因上游激活窗口而漏计。外部汇入用量沿用来源提供的时间。刷新后重置时间提前时按新边界聚合。账号请求小时图独立展示最近 24 个 UTC 小时桶
+互联和 OAuth 额度窗口的默认查询区间为 `[resetAt - windowSeconds, resetAt)`，以实际重置时间为准。本机请求按完成时间归入额度窗口：窗口开始前发起、窗口内完成的请求计入当前窗口，恰好在窗口结束时完成的请求计入下一窗口，避免首笔请求因上游激活窗口而漏计。外部汇入用量沿用来源提供的时间。刷新后重置时间提前时按新边界聚合。[Antigravity 分组窗口](#antigravity-oauth)还会根据已观测到的重置点缩短查询区间。账号请求小时图独立展示最近 24 个 UTC 小时桶
 
 账号列表展示额度桶时，Token 取自使用率对应窗口的 `localUsage`。使用率均未知时取第一个窗口。账号列表只在 Token 用量大于零时显示数值和单位
 
@@ -1727,8 +1727,8 @@ config 返回 `{ name, plaintextKey }`，仅读取服务端会话绑定的当前
 没有保护原因时为空数组，修改或删除当前规则不改写此快照。错误保护与上游限流独立恢复，解除保护不保证其他限制已经解除
 
 每项 `quota.modelRateLimits` 包含上游 `model`、冷却结束时间 `until`（RFC 3339）和部署时区下的 `untilDisplay`。
-存在模型限流时，账号列表、状态筛选和统计归入 `rate_limited`，停用、凭据错误和额度耗尽仍优先显示；仅模型受限时整账号的 `rateLimitedUntil` 与 `rateLimitReason` 保持 `null`。
-悬浮或点击管理端「限流中」可查看受限模型、原因和冷却剩余秒数。模型不受支持时不显示限流；该汇总状态不阻断其他模型
+模型限流或模型组额度拒绝生效时，账号列表、状态筛选和统计归入 `rate_limited`，停用、凭据错误和整号额度耗尽仍优先显示。仅模型或模型组受限时，整账号的 `rateLimitedUntil` 与 `rateLimitReason` 保持 `null`。
+管理端「限流中」详情按模型显示冷却剩余秒数，按模型组显示预计恢复时间。模型不受支持时不显示限流。该汇总状态不阻断其他模型
 
 #### 额度桶与预热
 
@@ -2329,7 +2329,11 @@ Google 授权后跳转至 `https://antigravity.google/oauth-callback`，将页�
 
 项目账号的 `planType` 优先取 `paidTier.id`，其次取 `currentTier.id`，展示名取付费套餐的 `description`。启用 `use-aicode-fetch-licenses`、启用推理迁移或未分配项目时，套餐查询使用 `fetchLicenses.licenses` 首项的 `userTier` 和 `tierDisplayName`。缺少展示名时保持未知，不从 Google One 订阅或套餐 ID 推断权益
 
-`quota.windows` 返回上游模型组的 5 小时与周额度、已用百分比及重置时间，同组窗口共享 `limitId`，`accountWide` 为 `false`。仅含说明、没有 `buckets` 的分组不产生额度窗口。AICode 已返回额度桶中的比例省略或为 null 时按零处理，未返回的模型额度保持未知。Cloud Code 按分组明列的模型名称匹配目录，AICode 使用已确认的额度桶标识和同次目录的 `modelProvider` 归属实际体验。网关按各窗口重置时间与时长汇总本地请求的 `localUsage`。无匹配请求时总 Token 为 0，分组、模型提供方或窗口边界无法确认时 `localUsage` 为空。账号 `usage` 单独返回近一周的本地用量，分组窗口不参与整号周/月容量预测
+`quota.windows` 返回上游模型组的 5 小时与周额度、已用百分比及重置时间，同组窗口共享 `limitId`，`accountWide` 为 `false`。仅含说明、没有 `buckets` 的分组不产生额度窗口。AICode 已返回额度桶中的比例省略或为 null 时按零处理，未返回的模型额度保持未知。Cloud Code 按分组明列的模型名称匹配目录，AICode 使用已确认的额度桶标识和同次目录的 `modelProvider` 归属实际体验。
+
+网关按各窗口重置时间与时长汇总本地请求的 `localUsage`。上一期已到期时，新窗口从上次重置点和本期起点中较晚的时间开始统计。首次观测到满额或未到期就从部分消耗恢复满额时，以上游完整额度查询的采样时间为界。连续满额不会反复清零，重置后的新请求即使使用率显示为 0% 也会计入。有效窗口内无匹配请求时总 Token 为 0，分组、模型提供方或窗口边界无法确认、窗口已到期且尚无新快照时省略 `localUsage`。账号 `usage` 单独返回近一周的本地用量，分组窗口不参与整号周/月容量预测
+
+上游实际请求触发分组额度拒绝后，同组各窗口在限制期间返回 RFC3339 截止时间 `groupDeniedUntil` 和部署时区的 `groupDeniedUntilDisplay`。窗口百分比、重置时间与分组拒绝分别展示，其他组可用时账号仍可正常调度
 
 #### OpenAI Codex OAuth 错误
 
@@ -2974,6 +2978,8 @@ HTTP 返回 `429`，`error.code` 为 `key_daily_budget_exceeded` 或 `key_weekly
 额度上游查询失败按账号退避，连续失败等待 30、60、120、240、300 秒，上游要求更久时遵从其等待时间；手动刷新也遵守当前退避，其他账号继续查询。同账号、凭据版本及查询身份的并发刷新合并执行。每次额度刷新核验账号项目和套餐。Cloud Code 刷新时重查项目目录以取得逐模型额度。仅有 AICode 目录的账号已有相符额度快照时，复用一小时内、凭据版本与套餐相符的目录。此时额度和目录分别查询，目录查询失败仍保留已取得的额度
 
 该开关不影响 OAuth 凭据续期、生成响应中的被动积分余额更新、GenAI API Key 账号的目录刷新或模型调度。OAuth 账号按上游额度分组调度，同组模型共享 5 小时、周等窗口。任一窗口耗尽即暂停该组，所有组都耗尽时账号显示「配额耗尽」，首个组恢复后账号可重新参与调度。上游未提供期限时等待 5 分钟
+
+关闭后台查询后，仍可对已启用的账号执行连接测试。生成正常完成、未开启自动使用点数且响应没有返回点数余额时，测试会解除同组在请求发出前已有的额度拒绝。测试期间新增的拒绝、其他组的限制和已耗尽的额度窗口继续生效。此操作不额外查询上游额度
 
 ### 模型映射
 
@@ -3806,9 +3812,9 @@ Antigravity 的 `version` 是生效版本，`release.latestVersion` 是最近发
 
 ### Dashboard 容量与账号用量
 
-`poolSummary` 与账号列表使用同一套互斥状态。当前凭据下的有效模型限流计入 `rateLimited`，优先于正常和额度暂停，低于停用、凭据错误和额度耗尽
+`poolSummary` 与账号列表使用同一套互斥状态。当前凭据下的有效模型限流和模型组额度拒绝计入 `rateLimited`，优先于正常和额度暂停，低于停用、凭据错误和额度耗尽
 
-`cards.credentials` 的可用和不可用账号数与 `capacityInfo` 都按整号状态计算。仅单个模型限流时，账号仍可用并保留槽位。因此 `availableValue` 可能高于 `poolSummary.normal`
+`cards.credentials` 的可用和不可用账号数与 `capacityInfo` 都按整号状态计算。仅部分模型或模型组受限时，账号仍可用并保留槽位。因此 `availableValue` 可能高于 `poolSummary.normal`
 
 Dashboard 的 `capacityInfo` 统计普通容量，不含独立审批池；`maxConcurrentPerAccount` 为默认账号并发上限，`0` 表示不限制。
 `capacityInfo.totalSlots` 为 `number | null`；可用账号池含无限并发账号时为 `null`，此时 `availableSlots` 也为 `null`。
