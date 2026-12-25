@@ -733,8 +733,7 @@ impl MemoryAccountGroupStore {
             (
                 primary_id.clone(),
                 AccountGroupRecord {
-                    allow_image_generation: true,
-                    allow_subagents: true,
+                    permissions: Default::default(),
                     model_access: Default::default(),
                     fast_mode: FastMode::Default,
                     id: primary_id,
@@ -758,8 +757,7 @@ impl MemoryAccountGroupStore {
             (
                 secondary_id.clone(),
                 AccountGroupRecord {
-                    allow_image_generation: true,
-                    allow_subagents: true,
+                    permissions: Default::default(),
                     model_access: Default::default(),
                     fast_mode: FastMode::Default,
                     id: secondary_id,
@@ -923,8 +921,7 @@ impl AccountGroupStore for MemoryAccountGroupStore {
         let mut state = self.state.lock().expect("account groups");
         let now = Utc::now();
         let record = AccountGroupRecord {
-            allow_image_generation: command.allow_image_generation,
-            allow_subagents: command.allow_subagents,
+            permissions: command.permissions,
             model_access: command.model_access,
             fast_mode: command.fast_mode,
             id: command.id.clone(),
@@ -961,14 +958,23 @@ impl AccountGroupStore for MemoryAccountGroupStore {
         if let Some(fast_mode) = command.fast_mode {
             record.fast_mode = fast_mode;
         }
-        if let Some(allowed) = command.allow_subagents {
-            record.allow_subagents = allowed;
+        if let Some(value) = command.permissions.image_generation {
+            record.permissions.image_generation = value;
+        }
+        if let Some(value) = command.permissions.subagents {
+            record.permissions.subagents = value;
+        }
+        if let Some(value) = command.permissions.sound {
+            record.permissions.sound = value;
+        }
+        if let Some(value) = command.permissions.video_understanding {
+            record.permissions.video_understanding = value;
+        }
+        if let Some(value) = command.permissions.live {
+            record.permissions.live = value;
         }
         if let Some(model_access) = command.model_access {
             record.model_access = model_access;
-        }
-        if let Some(allowed) = command.allow_image_generation {
-            record.allow_image_generation = allowed;
         }
         record.updated_at = Utc::now();
         mutation(&mut state, command.id, true)

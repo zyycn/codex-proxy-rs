@@ -14,7 +14,10 @@ use super::{
         context_with_session_ttl, create_account, provider_with_affinity_and_base_url_and_leases,
         provider_with_base_url,
     },
-    files::{FILE, FIRST, KEY, SECOND, call, confirm, request, send, send_with_context},
+    files::{
+        FILE, FIRST, KEY, SECOND, call, confirm, request, restricted_attempt, send,
+        send_with_context,
+    },
 };
 use crate::support::{MemoryAccountStore, MemorySessionAffinity};
 
@@ -306,7 +309,13 @@ async fn completed_audio_binds_only_the_task_label_returned_with_resources() {
             .await;
     }
     assert_eq!(
-        send(&provider, generate(), KEY).await.unwrap()["result"],
+        send_with_context(
+            &provider,
+            generate(),
+            restricted_attempt(Default::default())
+        )
+        .await
+        .unwrap()["result"],
         result
     );
     assert_eq!(
@@ -317,7 +326,9 @@ async fn completed_audio_binds_only_the_task_label_returned_with_resources() {
         ProviderErrorKind::InvalidRequest
     );
     assert_eq!(
-        send(&provider, poll(), KEY).await.unwrap()["result"],
+        send_with_context(&provider, poll(), restricted_attempt(Default::default()))
+            .await
+            .unwrap()["result"],
         result
     );
 }
@@ -347,7 +358,25 @@ async fn extension_requires_the_confirmed_file_url_and_binds_its_new_task() {
             .mount(&server)
             .await;
     }
-    send(&provider,request("video-files",json!({"file_name":"state.dat","file_size":100,"use_case":"codex","codex_connector_id":"connector_openai_audiogen","codex_action_name":"extend_audio"})),KEY).await.unwrap();
+    let sound_only = || {
+        restricted_attempt(gateway_core::account::GroupPermissions {
+            video_understanding: false,
+            ..Default::default()
+        })
+    };
+    send_with_context(
+        &provider,
+        request(
+            "video-files",
+            json!({
+                "file_name":"state.dat","file_size":100,"use_case":"codex",
+                "codex_connector_id":"connector_openai_audiogen","codex_action_name":"extend_audio"
+            }),
+        ),
+        sound_only(),
+    )
+    .await
+    .unwrap();
     let extend = |url: &str| {
         call(
             "sound.extend_audio",
@@ -358,7 +387,20 @@ async fn extension_requires_the_confirmed_file_url_and_binds_its_new_task() {
         send(&provider, extend(url), KEY).await.unwrap_err().kind(),
         ProviderErrorKind::InvalidRequest
     );
-    send(&provider, confirm(), KEY).await.unwrap();
+    let revoked = restricted_attempt(gateway_core::account::GroupPermissions {
+        sound: false,
+        ..Default::default()
+    });
+    let err = send_with_context(&provider, confirm(), revoked)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        gateway_core::error::GatewayError::from_provider(&err).client_error_code(),
+        Some("sound_disabled")
+    );
+    send_with_context(&provider, confirm(), sound_only())
+        .await
+        .unwrap();
     create_account(&store, SECOND).await;
     for (url, key) in [(url, "key_other"), ("https://other.test/state", KEY)] {
         assert_eq!(
@@ -383,7 +425,9 @@ async fn extension_requires_the_confirmed_file_url_and_binds_its_new_task() {
         .expect(1)
         .mount(&server)
         .await;
-    send(&provider, extend(url), KEY).await.unwrap();
+    send_with_context(&provider, extend(url), sound_only())
+        .await
+        .unwrap();
     send(
         &provider,
         call("sound.get_audio_result", json!({"task_id":OTHER})),

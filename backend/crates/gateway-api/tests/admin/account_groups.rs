@@ -159,6 +159,9 @@ async fn create_route_should_create_an_empty_group() {
     assert_eq!(value["data"]["record"]["fastMode"], "default");
     assert_eq!(value["data"]["record"]["allowImageGeneration"], true);
     assert_eq!(value["data"]["record"]["allowSubagents"], true);
+    assert_eq!(value["data"]["record"]["allowVideoUnderstanding"], true);
+    assert_eq!(value["data"]["record"]["allowLive"], true);
+    assert_eq!(value["data"]["record"]["allowSound"], true);
     assert_eq!(
         value["data"]["record"]["modelAccess"],
         json!({"mode":"all","models":[]})
@@ -457,10 +460,11 @@ async fn fast_mode_rejects_invalid_values_and_creates_groups_in_each_mode() {
 }
 
 #[tokio::test]
-async fn image_generation_flag_round_trips_and_omitted_updates_preserve_it() {
+async fn group_permissions_round_trip_and_omitted_updates_preserve_each_flag() {
     let fixture = authenticated_fixture().await;
     let created = request(router(&fixture), Method::POST, "/api/admin/account-groups/create", Some(json!({
-        "name":"No images", "description":null, "color":"#2563EBFF", "allowImageGeneration":false
+        "name":"No images", "description":null, "color":"#2563EBFF", "allowImageGeneration":false,
+        "allowSound":false, "allowVideoUnderstanding":true, "allowLive":false
     })), true).await;
     assert_eq!(created.status(), StatusCode::CREATED);
     let created = response_json(created).await;
@@ -476,6 +480,9 @@ async fn image_generation_flag_round_trips_and_omitted_updates_preserve_it() {
             json!({"id":id,"name":"Image policy","description":null,"color":"#2563EBFF"});
         if let Some(value) = value {
             body["allowImageGeneration"] = json!(value);
+            body["allowSound"] = json!(value);
+            body["allowVideoUnderstanding"] = json!(!value);
+            body["allowLive"] = json!(null);
         }
         let response = request(
             router(&fixture),
@@ -486,10 +493,11 @@ async fn image_generation_flag_round_trips_and_omitted_updates_preserve_it() {
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(
-            response_json(response).await["data"]["record"]["allowImageGeneration"],
-            expected
-        );
+        let record = &response_json(response).await["data"]["record"];
+        assert_eq!(record["allowImageGeneration"], expected);
+        assert_eq!(record["allowSound"], expected);
+        assert_eq!(record["allowVideoUnderstanding"], !expected);
+        assert_eq!(record["allowLive"], false);
     }
 }
 

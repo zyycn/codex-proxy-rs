@@ -52,8 +52,7 @@ impl PluginResourceAccess for DefaultPluginResourceAccess {
                     owner,
                     resource_key,
                     NewAccountGroup {
-                        allow_image_generation: command.allow_image_generation,
-                        allow_subagents: command.allow_subagents,
+                        permissions: command.permissions,
                         model_access: command.model_access,
                         id,
                         name: command.name,

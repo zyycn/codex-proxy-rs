@@ -1,6 +1,6 @@
 //! 请求认证时冻结的账号范围与目录，不依赖路由选择器
 
-use super::{AccountModelAccess, FastMode, ProviderAccountId};
+use super::{AccountModelAccess, FastMode, GroupPermissions, ProviderAccountId};
 use crate::identity::ProviderKind;
 use crate::validation::{IdentifierError, RoutingError};
 use std::{
@@ -302,8 +302,7 @@ impl ClientRoutingScope {
 /// 一次认证随 RuntimeSnapshot 冻结的账号目录与 Key 权限
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrozenAccountScope {
-    allow_image_generation: bool,
-    allow_subagents: bool,
+    permissions: GroupPermissions,
     fast_mode_override: Option<FastMode>,
     request_profiles: BTreeMap<ProviderKind, super::OpaqueProviderData>,
     directory: Arc<RuntimeAccountDirectory>,
@@ -328,21 +327,16 @@ impl FrozenAccountScope {
         self
     }
 
-    /// Key 绑定分组合并后的生图权限，与账号成员资格一同冻结
+    /// Key 绑定分组合并后的功能权限，与账号成员资格一同冻结
     #[must_use]
-    pub const fn with_image_generation(mut self, allowed: bool) -> Self {
-        self.allow_image_generation = allowed;
+    pub const fn with_permissions(mut self, permissions: GroupPermissions) -> Self {
+        self.permissions = permissions;
         self
     }
 
     #[must_use]
-    pub const fn allows_image_generation(&self) -> bool {
-        self.allow_image_generation
-    }
-
-    #[must_use]
-    pub const fn allows_subagents(&self) -> bool {
-        self.allow_subagents
+    pub const fn permissions(&self) -> GroupPermissions {
+        self.permissions
     }
 
     /// 与 Key 授权范围一同冻结；具体字段只由对应 Provider 解释
@@ -363,12 +357,6 @@ impl FrozenAccountScope {
     #[must_use]
     pub fn request_profiles(&self) -> &BTreeMap<ProviderKind, super::OpaqueProviderData> {
         &self.request_profiles
-    }
-
-    #[must_use]
-    pub const fn with_subagents(mut self, allowed: bool) -> Self {
-        self.allow_subagents = allowed;
-        self
     }
 
     /// 显式请求覆盖独立于分组策略；None 表示按选中账号的有效分组计算
@@ -408,8 +396,7 @@ impl FrozenAccountScope {
             ClientRoutingScope::Restricted { provider_kinds, .. } => Arc::clone(provider_kinds),
         };
         Self {
-            allow_image_generation: true,
-            allow_subagents: true,
+            permissions: GroupPermissions::default(),
             fast_mode_override: None,
             request_profiles: BTreeMap::new(),
             directory,

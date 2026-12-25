@@ -25,7 +25,7 @@ A self-hosted AI gateway for Codex CLI, Claude Code, Grok Build, and Antigravity
 - **[账号接入](docs/api.md#账号能力导入与-oauth)**　集中管理 OpenAI（Codex）、xAI（Grok）和 Google Antigravity 账号。通过 [API Key](docs/api.md#api-key-账号) 接入时，可用协议取决于所选平台
 - **[模型接口](docs/api.md#3-模型数据面与模型目录)**　OpenAI Responses、Anthropic Messages 和 Google GenAI（Gemini）请求发往使用相同协议的上游。也可通过 OpenAI API 的 [Chat Completions](docs/api.md#chat-completions-请求) 接口访问这三类上游，网关会转换请求和响应
 - **[多账号调度](docs/api.md#智能调度)**　根据负载、剩余额度和健康状态选择可用账号，也可轮询分配请求
-- **[访问控制](docs/api.md#限额与调度)**　通过[账号分组](docs/api.md#6-账号分组)限定可用模型，为每个 Client Key 设置并发上限、每分钟请求数和消费限额
+- **[访问控制](docs/api.md#限额与调度)**　通过[账号分组](docs/api.md#6-账号分组)限定可用模型和功能，为每个 Client Key 设置并发上限、每分钟请求数和消费限额
 - **[用量查询](docs/api.md#key-用量与客户端配置)**　使用 Client Key 登录，查看该密钥的用量趋势、剩余额度和请求记录
 
 ## 快速预览

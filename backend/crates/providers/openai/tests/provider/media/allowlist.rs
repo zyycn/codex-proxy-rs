@@ -10,8 +10,8 @@ use wiremock::{
 
 use super::{
     super::contract::{create_account, provider_with_base_url},
-    files::{FIRST, KEY},
-    handshake, request, send,
+    files::{FIRST, restricted_attempt, send_with_context},
+    handshake, request,
 };
 use crate::support::MemoryAccountStore;
 
@@ -51,36 +51,48 @@ async fn paginated_discovery_keeps_only_allowed_tools_and_restricts_public_voice
                 ResponseTemplate::new(200)
                     .set_body_json(json!({"jsonrpc":"2.0","id":id,"result":page})),
             )
-            .expect(1)
+            .expect(4)
             .mount(&server)
             .await;
     }
     let provider = provider_with_base_url(&store, server.uri());
-    let reply = send(
-        &provider,
-        request(
-            "video-mcp",
-            json!({"jsonrpc":"2.0","id":"caller","method":"tools/list"}),
-        ),
-        KEY,
-    )
-    .await
-    .unwrap();
-    let list = reply["result"]["tools"].as_array().unwrap();
-    assert_eq!(
-        list.iter()
-            .map(|tool| tool["name"].as_str().unwrap())
-            .collect::<Vec<_>>(),
-        names
-    );
-    let schema = &list[6]["inputSchema"];
-    assert_eq!(schema["required"], json!(["source"]));
-    assert_eq!(
-        schema["properties"],
-        json!({"source":{"type":"string","enum":["voicecaster"]}})
-    );
-    assert_eq!(
-        list[6]["_meta"]["connector_id"],
-        "connector_openai_audiogen"
-    );
+    for (video_understanding, sound, expected) in [
+        (true, true, &names[..]),
+        (false, true, &names[2..]),
+        (true, false, &names[..2]),
+        (false, false, &names[..0]),
+    ] {
+        let reply = send_with_context(
+            &provider,
+            request(
+                "video-mcp",
+                json!({"jsonrpc":"2.0","id":"caller","method":"tools/list"}),
+            ),
+            restricted_attempt(gateway_core::account::GroupPermissions {
+                video_understanding,
+                sound,
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+        let list = reply["result"]["tools"].as_array().unwrap();
+        assert_eq!(
+            list.iter()
+                .map(|tool| tool["name"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        if !sound {
+            continue;
+        }
+        let voices = list.last().unwrap();
+        let schema = &voices["inputSchema"];
+        assert_eq!(schema["required"], json!(["source"]));
+        assert_eq!(
+            schema["properties"],
+            json!({"source":{"type":"string","enum":["voicecaster"]}})
+        );
+        assert_eq!(voices["_meta"]["connector_id"], "connector_openai_audiogen");
+    }
 }

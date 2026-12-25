@@ -10,10 +10,10 @@ pub(super) fn check_group_permissions(
     operation: &Operation,
     headers: &[MiddlewareHeader],
 ) -> Result<(), DeniedGroupFeature> {
-    if !scope.allows_image_generation() && operation.image_generation_requested() {
+    if !scope.permissions().image_generation && operation.image_generation_requested() {
         return Err(DeniedGroupFeature::ImageGeneration);
     }
-    if !scope.allows_subagents()
+    if !scope.permissions().subagents
         && let Operation::Generate(request) = operation
         && request.protocol_payload().protocol() == gateway_protocol::openai::OPENAI_PROTOCOL
     {

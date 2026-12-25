@@ -77,7 +77,7 @@ pub(crate) async fn model_catalog(
     let Ok(mut models) = models else {
         return catalog_unavailable_response();
     };
-    if !client.policy().account_scope().allows_subagents() {
+    if !client.policy().account_scope().permissions().subagents {
         for model in &mut models {
             model["multi_agent_version"] = json!("disabled");
         }

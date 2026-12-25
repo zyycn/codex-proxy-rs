@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use gateway_core::{
-    account::{ProviderAccount, ProviderAccountId},
+    account::{GroupPermissions, ProviderAccount, ProviderAccountId},
     error::ProviderError,
     policy::ClientApiKeyId,
     routing::PublicModelId,
@@ -21,28 +21,27 @@ use super::{
 use crate::credential::MediaAccess;
 use crate::transport::client::McpPreflight;
 
-pub(super) fn discovery_filter(account: &ProviderAccount) -> mcp::ToolFilter {
-    if MediaAccess::PaidOAuth.allows(account) {
-        |definition| expose(definition, MediaAccess::PaidOAuth)
-    } else {
-        |definition| expose(definition, MediaAccess::OAuth)
-    }
-}
-
-fn expose(definition: mcp::ToolDefinition<'_>, access: MediaAccess) -> bool {
-    let Some(tool) = Tool::lookup(definition.name) else {
-        return false;
-    };
-    let connector = tool.connector();
-    if (connector.access() == MediaAccess::PaidOAuth && access != MediaAccess::PaidOAuth)
-        || definition.connector.is_some_and(|id| id != connector.id())
-    {
-        return false;
-    }
-    match tool.rule {
-        Rule::VideoMetadata | Rule::VideoView => true,
-        Rule::Sound(rule) => sound::restrict_schema(rule, definition.schema),
-    }
+pub(super) fn discovery_filter(
+    account: &ProviderAccount,
+    permissions: GroupPermissions,
+) -> Box<mcp::ToolFilter> {
+    let paid = MediaAccess::PaidOAuth.allows(account);
+    Box::new(move |definition| {
+        let Some(tool) = Tool::lookup(definition.name) else {
+            return false;
+        };
+        let connector = tool.connector();
+        if connector.authorize(permissions).is_err()
+            || (connector.access() == MediaAccess::PaidOAuth && !paid)
+            || definition.connector.is_some_and(|id| id != connector.id())
+        {
+            return false;
+        }
+        match tool.rule {
+            Rule::VideoMetadata | Rule::VideoView => true,
+            Rule::Sound(rule) => sound::restrict_schema(rule, definition.schema),
+        }
+    })
 }
 
 pub(super) struct CheckedCall {
@@ -66,8 +65,12 @@ impl CheckedCall {
         args: &str,
         resources: &ResourceBindings,
         key: &ClientApiKeyId,
+        permissions: GroupPermissions,
     ) -> Result<Self, ProviderError> {
         let tool = Tool::lookup(name).ok_or_else(invalid)?;
+        tool.connector()
+            .authorize(permissions)
+            .map_err(ProviderError::group_feature_denied)?;
         let guard = match tool.rule {
             Rule::VideoMetadata => Guard::Video(resources.video_metadata(args, key).await?),
             Rule::VideoView => Guard::Video(resources.video_view(args, key).await?),

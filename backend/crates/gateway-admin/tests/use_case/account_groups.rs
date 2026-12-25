@@ -344,8 +344,7 @@ impl AccountRuntimeStore for FakeRuntimeStore {
 fn group_record() -> AccountGroupRecord {
     let now = Utc::now();
     AccountGroupRecord {
-        allow_image_generation: true,
-        allow_subagents: true,
+        permissions: Default::default(),
         model_access: Default::default(),
         fast_mode: FastMode::Default,
         id: group_id(),
@@ -422,8 +421,7 @@ async fn invalid_group_fields_are_rejected_before_store_mutations() {
         .create(
             &context,
             CreateAccountGroup {
-                allow_image_generation: true,
-                allow_subagents: true,
+                permissions: Default::default(),
                 model_access: Default::default(),
                 fast_mode: FastMode::Default,
                 name: " invalid".to_owned(),
@@ -438,8 +436,7 @@ async fn invalid_group_fields_are_rejected_before_store_mutations() {
         .update(
             &context,
             UpdateAccountGroup {
-                allow_image_generation: None,
-                allow_subagents: None,
+                permissions: Default::default(),
                 model_access: None,
                 fast_mode: None,
                 id: record.id,

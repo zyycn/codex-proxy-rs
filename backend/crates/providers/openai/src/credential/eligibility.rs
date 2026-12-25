@@ -207,6 +207,12 @@ impl<'a> CodexSelectionModel<'a> {
                 .is_some_and(|plan| plan.trim().eq_ignore_ascii_case("free")))
     }
 
+    // MCP 和文件操作本身不请求模型，仅对上传时明确绑定的模型应用黑白名单
+    pub(crate) fn groups_deny(self, scope: &FrozenAccountScope) -> bool {
+        !matches!(self, Self::Media(None, ..) | Self::McpDiscovery)
+            && scope.groups_deny_model(self.model())
+    }
+
     pub(crate) fn allows(self, scope: &FrozenAccountScope, account: &ProviderAccountId) -> bool {
         match self {
             Self::Requested(model)
@@ -215,10 +221,8 @@ impl<'a> CodexSelectionModel<'a> {
             | Self::Media(Some(model), _, _)
             | Self::Search(Some(model)) => scope.allows_model(account, model),
             // 缺失、重复或不可解析的模型不能绕过黑白名单；不猜上游默认值
-            Self::Image(None)
-            | Self::Search(None)
-            | Self::Media(None, _, _)
-            | Self::McpDiscovery => scope.allows_unidentified_model(account),
+            Self::Image(None) | Self::Search(None) => scope.allows_unidentified_model(account),
+            Self::Media(None, ..) | Self::McpDiscovery => scope.allows(account),
         }
     }
 }

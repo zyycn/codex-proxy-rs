@@ -27,10 +27,16 @@ export interface AccountGroupUsage {
   retainedTotalUsd: string
 }
 
-export interface AccountGroup extends AccountGroupRef {
-  fastMode: FastMode
+export interface AccountGroupPermissions {
   allowImageGeneration: boolean
   allowSubagents: boolean
+  allowSound: boolean
+  allowVideoUnderstanding: boolean
+  allowLive: boolean
+}
+
+export interface AccountGroup extends AccountGroupRef, AccountGroupPermissions {
+  fastMode: FastMode
   modelAccess: AccountModelAccess
   description: string | null
   memberCount: number
@@ -77,25 +83,16 @@ interface AccountGroupListParams {
   enabled?: boolean
 }
 
-interface AccountGroupCreateParam {
+interface AccountGroupCreateParam extends Partial<AccountGroupPermissions> {
   fastMode?: FastMode
-  allowImageGeneration?: boolean
-  allowSubagents?: boolean
   modelAccess?: AccountModelAccess
   name: string
   description: string | null
   color: string
 }
 
-interface AccountGroupUpdateParam {
-  fastMode?: FastMode
-  allowImageGeneration?: boolean
-  allowSubagents?: boolean
-  modelAccess?: AccountModelAccess
+interface AccountGroupUpdateParam extends AccountGroupCreateParam {
   id: string
-  name: string
-  description: string | null
-  color: string
 }
 
 interface AccountGroupIdParam {

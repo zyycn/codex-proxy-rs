@@ -22,11 +22,10 @@ pub(crate) trait McpPreflight: Sync {
     fn validate(&self, body: &[u8]) -> Result<(), gateway_core::error::ProviderError>;
 }
 
-#[derive(Clone, Copy)]
 pub(crate) enum AppsMcp<'a> {
     Discover(
         &'a gateway_protocol::openai::mcp::Discovery,
-        gateway_protocol::openai::mcp::ToolFilter,
+        Box<gateway_protocol::openai::mcp::ToolFilter>,
     ),
     Call {
         id: &'a serde_json::Value,
@@ -34,7 +33,6 @@ pub(crate) enum AppsMcp<'a> {
     },
 }
 
-#[derive(Clone, Copy)]
 pub(crate) enum JsonEndpoint<'a> {
     Native(&'a str),
     MediaFile(&'a str),

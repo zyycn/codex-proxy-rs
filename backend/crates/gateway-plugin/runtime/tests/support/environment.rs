@@ -187,8 +187,7 @@ impl Environment {
             .account_groups()
             .create_account_group(
                 NewAccountGroup {
-                    allow_image_generation: true,
-                    allow_subagents: true,
+                    permissions: Default::default(),
                     model_access: Default::default(),
                     fast_mode: FastMode::Default,
                     id: id.clone(),

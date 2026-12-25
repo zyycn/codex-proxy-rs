@@ -558,7 +558,14 @@ impl CodexProvider {
     ) -> Result<ProviderStream, ProviderError> {
         let media = self
             .resources
-            .prepare_media(request, context.client_api_key_ref())
+            .prepare_media(
+                request,
+                context.client_api_key_ref(),
+                context
+                    .account_scope()
+                    .map(|scope| scope.permissions())
+                    .unwrap_or_default(),
+            )
             .await?;
         let session_affinity = media.affinity(request, &[], context.client_api_key_ref());
         let response_origin = self
@@ -598,7 +605,7 @@ impl CodexProvider {
         if !context.is_diagnostic_required_account()
             && context
                 .account_scope()
-                .is_some_and(|scope| scope.groups_deny_model(model.model()))
+                .is_some_and(|scope| model.groups_deny(scope))
         {
             return Err(provider_error(
                 ProviderErrorKind::RequestPolicyDenied,

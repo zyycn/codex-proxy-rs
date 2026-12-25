@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
-use gateway_core::account::{AccountModelAccess, FastMode, ProviderAccountId};
+use gateway_core::account::{AccountModelAccess, FastMode, GroupPermissions, ProviderAccountId};
 use gateway_core::routing::{
     AccountGroupId, ConfigRevision,
     snapshot::{
@@ -32,8 +32,7 @@ pub struct RuntimeSnapshotData {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotAccountGroupData {
-    pub allow_image_generation: bool,
-    pub allow_subagents: bool,
+    pub permissions: GroupPermissions,
     pub model_access: AccountModelAccess,
     pub fast_mode: FastMode,
     pub id: AccountGroupId,
@@ -174,8 +173,7 @@ impl SnapshotStorePort for PgRuntimeSnapshotRepository {
                 .map(|group| {
                     SnapshotAccountGroupFacts::new(group.id, group.name, group.enabled)
                         .with_fast_mode(group.fast_mode)
-                        .with_image_generation(group.allow_image_generation)
-                        .with_subagents(group.allow_subagents)
+                        .with_permissions(group.permissions)
                         .with_model_access(group.model_access)
                 })
                 .collect();
@@ -407,26 +405,17 @@ async fn load_client_keys(
 async fn load_account_groups(
     transaction: &mut Transaction<'_, Postgres>,
 ) -> StoreResult<Vec<SnapshotAccountGroupData>> {
-    let rows = sqlx::query_as::<_, (String, String, bool, String, bool, bool, sqlx::types::Json<AccountModelAccess>)>(
-        "select id, name, enabled, fast_mode, allow_image_generation, allow_subagents, model_access_json from account_groups order by id",
+    let rows = sqlx::query_as::<_, (String, String, bool, String, sqlx::types::Json<GroupPermissions>, sqlx::types::Json<AccountModelAccess>)>(
+        "select id, name, enabled, fast_mode, permissions_json, model_access_json from account_groups order by id",
     )
     .fetch_all(&mut **transaction)
     .await
     .map_err(|source| postgres_unavailable("load snapshot account groups", source))?;
     rows.into_iter()
         .map(
-            |(
-                id,
-                name,
-                enabled,
-                fast_mode,
-                allow_image_generation,
-                allow_subagents,
-                model_access,
-            )| {
+            |(id, name, enabled, fast_mode, permissions, model_access)| {
                 Ok(SnapshotAccountGroupData {
-                    allow_image_generation,
-                    allow_subagents,
+                    permissions: permissions.0,
                     model_access: model_access.0,
                     fast_mode: FastMode::parse(&fast_mode)
                         .ok_or_else(|| invalid("invalid fast_mode"))?,

@@ -1,6 +1,7 @@
 //! Codex Apps 白名单，发现、直调、内部预检和文件上传共用工具与连接器映射
 
 use crate::credential::MediaAccess;
+use gateway_core::{account::GroupPermissions, error::DeniedGroupFeature};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -14,6 +15,17 @@ pub(super) enum Connector {
 }
 
 impl Connector {
+    pub(super) fn authorize(self, permissions: GroupPermissions) -> Result<(), DeniedGroupFeature> {
+        let (allowed, feature) = match self {
+            Self::Video => (
+                permissions.video_understanding,
+                DeniedGroupFeature::VideoUnderstanding,
+            ),
+            Self::Sound => (permissions.sound, DeniedGroupFeature::Sound),
+        };
+        allowed.then_some(()).ok_or(feature)
+    }
+
     pub(super) const fn access(self) -> MediaAccess {
         match self {
             Self::Video => MediaAccess::OAuth,

@@ -14,12 +14,13 @@ use gateway_admin::{
     ports::store::{AccountGroupStore, AdminStoreErrorKind, ClientKeyStore},
 };
 use gateway_core::{
-    account::FastMode,
+    account::{FastMode, GroupPermissions},
     policy::{ClientApiKeyId, RateLimits},
     routing::AccountGroupId,
 };
 use gateway_store::postgres::{
     ObservabilityQueryBudget, PgAccountGroupRepository, PgAdminClientKeyStore,
+    PgRuntimeSnapshotRepository, RuntimeSnapshotRepository,
 };
 
 use super::TestDatabase;
@@ -63,8 +64,7 @@ async fn groups_aggregate_cross_provider_members_and_key_bindings_without_multip
     groups
         .create_account_group(
             NewAccountGroup {
-                allow_image_generation: true,
-                allow_subagents: true,
+                permissions: Default::default(),
                 model_access: Default::default(),
                 fast_mode: FastMode::Default,
                 id: mixed_group.clone(),
@@ -79,8 +79,7 @@ async fn groups_aggregate_cross_provider_members_and_key_bindings_without_multip
     groups
         .create_account_group(
             NewAccountGroup {
-                allow_image_generation: true,
-                allow_subagents: true,
+                permissions: Default::default(),
                 model_access: Default::default(),
                 fast_mode: FastMode::Default,
                 id: empty_group.clone(),
@@ -386,8 +385,7 @@ async fn group_costs_should_include_statusless_websocket_but_reject_statusless_h
     groups
         .create_account_group(
             NewAccountGroup {
-                allow_image_generation: true,
-                allow_subagents: true,
+                permissions: Default::default(),
                 model_access: Default::default(),
                 fast_mode: FastMode::Default,
                 id: group_id(EMPTY_GROUP),
@@ -594,8 +592,7 @@ async fn group_costs_follow_current_members_and_pending_source_replacements() {
         groups
             .create_account_group(
                 NewAccountGroup {
-                    allow_image_generation: true,
-                    allow_subagents: true,
+                    permissions: Default::default(),
                     model_access: Default::default(),
                     fast_mode: FastMode::Default,
                     id: group_id(id),
@@ -696,7 +693,6 @@ async fn load_retained_group_costs(groups: &PgAccountGroupRepository) -> BTreeMa
 #[tokio::test]
 async fn group_policies_preserve_omitted_values_and_publish_snapshot_facts() {
     use gateway_admin::model::account_groups::UpdateAccountGroup;
-    use gateway_store::postgres::{PgRuntimeSnapshotRepository, RuntimeSnapshotRepository};
     let Some(database) = TestDatabase::create("group_policies").await else {
         return;
     };
@@ -714,8 +710,13 @@ async fn group_policies_preserve_omitted_values_and_publish_snapshot_facts() {
     repository
         .create_account_group(
             NewAccountGroup {
-                allow_image_generation: false,
-                allow_subagents: false,
+                permissions: GroupPermissions {
+                    image_generation: false,
+                    subagents: false,
+                    sound: false,
+                    video_understanding: true,
+                    live: false,
+                },
                 model_access: denylist.clone(),
                 id: id.clone(),
                 name: "Group policy".to_owned(),
@@ -739,8 +740,13 @@ async fn group_policies_preserve_omitted_values_and_publish_snapshot_facts() {
         let mutation = repository
             .update_account_group(
                 UpdateAccountGroup {
-                    allow_image_generation: allowed,
-                    allow_subagents: allowed,
+                    permissions: gateway_admin::model::account_groups::GroupPermissionsPatch {
+                        image_generation: allowed,
+                        subagents: allowed,
+                        sound: allowed,
+                        video_understanding: allowed.map(|v| !v),
+                        ..Default::default()
+                    },
                     model_access: allowed.map(|allowed| {
                         if allowed {
                             Default::default()
@@ -760,8 +766,16 @@ async fn group_policies_preserve_omitted_values_and_publish_snapshot_facts() {
             .unwrap();
         let record = mutation.record.unwrap();
         assert_eq!(record.fast_mode, expected_mode);
-        assert_eq!(record.allow_image_generation, expected_allowed);
-        assert_eq!(record.allow_subagents, expected_allowed);
+        assert_eq!(
+            record.permissions,
+            GroupPermissions {
+                image_generation: expected_allowed,
+                subagents: expected_allowed,
+                sound: expected_allowed,
+                video_understanding: !expected_allowed,
+                live: false,
+            }
+        );
         let expected_models = if expected_allowed {
             Default::default()
         } else {
@@ -782,8 +796,7 @@ async fn group_policies_preserve_omitted_values_and_publish_snapshot_facts() {
             .find(|group| group.id == id)
             .unwrap();
         assert_eq!(group.fast_mode, expected_mode);
-        assert_eq!(group.allow_image_generation, expected_allowed);
-        assert_eq!(group.allow_subagents, expected_allowed);
+        assert_eq!(group.permissions, record.permissions);
         assert_eq!(group.model_access, expected_models);
     }
     database.close().await;
@@ -796,16 +809,20 @@ async fn group_policy_defaults_apply_to_groups_created_without_explicit_policies
     };
     sqlx::query("insert into account_groups (id, name, color, created_at, updated_at) values ($1, $1, '#2563EBFF', now(), now())")
         .bind(EMPTY_GROUP).execute(&database.pool).await.unwrap();
-    let (images, subagents, models) = sqlx::query_as::<_, (bool, bool, sqlx::types::Json<gateway_core::account::AccountModelAccess>)>(
-        "select allow_image_generation, allow_subagents, model_access_json from account_groups where id = $1",
-    )
-    .bind(EMPTY_GROUP)
-    .fetch_one(&database.pool)
-    .await
-    .unwrap();
-    assert!(images);
-    assert!(subagents);
-    assert_eq!(models.0, gateway_core::account::AccountModelAccess::all());
+    let snapshot = PgRuntimeSnapshotRepository::new(database.pool.clone())
+        .load_runtime_snapshot()
+        .await
+        .unwrap();
+    let group = snapshot
+        .account_groups
+        .iter()
+        .find(|group| group.id.as_str() == EMPTY_GROUP)
+        .unwrap();
+    assert_eq!(group.permissions, GroupPermissions::default());
+    assert_eq!(
+        group.model_access,
+        gateway_core::account::AccountModelAccess::all()
+    );
     database.close().await;
 }
 
@@ -847,8 +864,7 @@ async fn committed_group_mutations_succeed_when_the_usage_query_budget_is_exhaus
                 description: None,
                 color: AccountGroupColor::parse("#2563EBFF").unwrap(),
                 fast_mode: FastMode::Default,
-                allow_image_generation: true,
-                allow_subagents: true,
+                permissions: Default::default(),
                 model_access: Default::default(),
             },
             &context("projection-create"),
@@ -864,8 +880,7 @@ async fn committed_group_mutations_succeed_when_the_usage_query_budget_is_exhaus
                 description: None,
                 color: AccountGroupColor::parse("#2563EBFF").unwrap(),
                 fast_mode: None,
-                allow_image_generation: None,
-                allow_subagents: None,
+                permissions: Default::default(),
                 model_access: None,
             },
             &context("projection-update"),

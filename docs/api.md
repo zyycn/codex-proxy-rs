@@ -1328,12 +1328,12 @@ CPR 默认路径为 `/v1/cpr/link`，使用同一数据面入口认证，不接�
 ### 视频直传与读取
 
 第三方客户端用同一把 `Authorization: Bearer <Client Key>` 调用以下三个 JSON 入口。
-网关只选择该 Key 有权使用的 OpenAI OAuth 账号，视频权限由上游判定。客户端自行组织工具调用，按需把工具结果交给模型。
+网关按[分组功能权限](#分组功能权限)检查视频理解，且只选择该 Key 可用的 OpenAI OAuth 账号。上游仍需允许视频工具。客户端自行组织工具调用，按需把工具结果交给模型。
 这些接口不改变原版 Codex 的登录和工具发现逻辑，也不改变 `/v1/responses` 的输入格式。
 
 1. 向 `/v1/openai/backend-api/files` 发起 POST，传入文件名、字节数和用途。文件大小限制由上游决定。
    视频可选字段有 `codex_model`、`codex_thread_id`、`codex_connector_id`（`connector_openai_video_tool`）和
-   `codex_action_name`（`get_metadata` 或 `video_view`）。有模型访问限制时请提供 `codex_model`。
+   `codex_action_name`（`get_metadata` 或 `video_view`）。指定 `codex_model` 后，创建、确认和使用该文件时均检查账号与分组的模型限制。
 
    ```json
    {"file_name":"clip.mp4","file_size":95737,"use_case":"codex"}
@@ -1349,7 +1349,7 @@ CPR 默认路径为 `/v1/cpr/link`，使用同一数据面入口认证，不接�
    `notifications/initialized` 和 `ping`。
 
    `initialize` 和 `tools/list` 各自需要一个当前 Client Key 可用的 OpenAI OAuth 账号。
-   网关从本次上游握手读取 `serverInfo` 和协议版本，合并上游分页，只返回所选账号实际提供且在白名单内的工具。
+   网关从本次上游握手读取 `serverInfo` 和协议版本，合并上游分页，只返回分组允许、所选账号实际提供且在白名单内的工具。
    视频工具为 `video_understanding.get_metadata` 和 `video_understanding.video_view`，另有五个 [Sound 工具](#sound-声音生成)。
    网关保留工具级 `_meta`，不返回分页游标或页面级 `_meta`。直接调用也检查白名单。视频工具始终使用文件所属账号。
 
@@ -1397,8 +1397,8 @@ CPR 默认路径为 `/v1/cpr/link`，使用同一数据面入口认证，不接�
 用 Client Key 向 `/v1/openai/backend-api/ps/mcp` 发送 JSON-RPC 请求。握手和工具发现与[视频工具](#视频直传与读取)共用。
 仅设置 Codex 的模型地址不会自动发现 Sound，接入方式见[配置 MCP 服务](../deploy/README.md#sound-和视频工具)。
 
-`tools/list` 在混合账号池优先选择可用的付费 OAuth 账号。Sound 只使用网关已识别的非 Free 套餐，实际权限和额度由上游决定。
-套餐未知、缺失或为 Free 时只展示视频工具。上游 API Key 账号不能承接这些请求。账号的模型访问限制仍生效，缺少模型标识时按未识别模型检查。
+[分组允许 Sound](#分组功能权限) 时，`tools/list` 在混合账号池优先选择可用的付费 OAuth 账号。Sound 只使用网关已识别的非 Free 套餐，实际权限和额度由上游决定。
+套餐未知、缺失或为 Free 时不展示 Sound 工具。上游 API Key 账号不能承接这些请求。
 
 | 工具 | 允许的操作 |
 | --- | --- |
@@ -1479,7 +1479,8 @@ sideband 在实例间独占，网关每 10 秒续租一次，续租失败会关�
 限制：
 
 - 引导只选择未明确标记为 Free 的 OAuth 账号，套餐缺失或未知时不推断为 Free；API Key 类账号不在语音调度范围
-- 引导按当前账号范围、模型政策、额度与冷却状态选取账号；sideband 固定使用创建通话的账号，每次连接重新检查当前授权范围、模型政策与账号启用状态，失权时返回 `403`，不会切换账号
+- 引导与每次 sideband 连接均检查 [Live 分组权限](#分组功能权限)。引导按当前账号范围、模型政策、额度与冷却状态选取账号
+- sideband 固定使用创建通话的账号，每次连接重新检查当前授权范围、模型政策与账号启用状态，失权时返回 `403`，不会切换账号
 - 已连接的 sideband 不随权限变更自动断开；仍有效的创建方 Client Key 可调用 hangup 结束通话
 - 标准实时 WebSocket（`GET /v1/realtime?model=…`）、realtime client secrets、legacy sessions、
   transcription/translation 会话与 SIP 控制返回 `501 realtime_capability_not_supported`。
@@ -1882,8 +1883,9 @@ Pro 使用 `all` 时也能参与 luna 调度。套餐名称不自动生成或修
 限制适用于 Responses（含 WebSocket 和上下文压缩）、Chat Completions、Messages 和 GenAI 的生成与输入计数，以及 Images 生图、编辑与独立 Search。
 重试、亲和和换号同样遵守限制；没有合规账号时返回无可用账号错误。已开始请求使用冻结的政策，新请求使用已发布的新配置。
 Images 和 Search 按原始请求正文的模型 ID 检查，不依赖模型目录或全局模型映射；可手动添加目录未列出的模型 ID。
-模型缺失、重复或无法识别时，账号模型政策须为 `all`。对于绑定分组的 Key，还须有至少一个包含该账号的启用分组允许全部模型。
+Images 和 Search 的模型缺失、重复或无法识别时，账号模型政策须为 `all`。对于绑定分组的 Key，还须有至少一个包含该账号的启用分组允许全部模型。
 Search 的选号限制不约束插件在选号后主动改写正文。
+Live 按归一后的语音模型检查。MCP 和媒体文件未绑定模型时按[分组功能权限](#分组功能权限)检查，不要求模型政策为 `all`。
 管理员连接测试的选项包含上游目录和账号白名单中的 ID。连接测试跳过普通选号的模型政策、目录资格筛选与模型拒绝冷却，成功表示指定账号可调用测试使用的端点与模型。
 普通 `/v1/models` 和单模型查询将已发现的 OpenAI、xAI 和 Antigravity 模型关联到来源账号，至少一个来源账号在当前 Key 范围内且政策允许时才展示；
 同 Provider 中未发现该模型的 `all` 账号不会使它进入列表。原生目录保留已有来源选择和完整模型对象
@@ -2608,15 +2610,15 @@ GET 和 POST 均返回 `enabled`、`leadMinutes`、`alsoOnExpiry`、`weeklyTrigg
 ## 6. 账号分组
 
 一个分组可包含不同 Provider 的账号，一个账号也可属于多个分组
-分组详情和完整列表返回 `modelAccess`、`fastMode`、`allowImageGeneration` 和 `allowSubagents`。创建时省略这些字段使用默认值，更新时省略或传 `null` 保留现值。
+分组详情和完整列表返回 `modelAccess`、`fastMode` 和各项[功能权限](#分组功能权限)。创建时省略这些字段使用默认值，更新时省略或传 `null` 保留对应字段的现值。
 
 | 方法 | 路由 | 主要 query/body | 说明 |
 | --- | --- | --- | --- |
 | `GET` | `/api/admin/account-groups` | `page`、`pageSize`、`search`、`enabled` | 分页查询分组；返回账号可用性、并发槽位（Redis 不可用时 `usedSlots=null`）及成功请求 USD 用量 |
 | `GET` | `/api/admin/account-groups/options` | `page`、`pageSize`、`search`、`enabled` | 分页查询分组选择项；item 仅返回 `id`、`name`、`color`、`enabled` |
 | `GET` | `/api/admin/account-groups/models` | `id` | 返回成员账号候选模型 `{ models: [{ id, label }] }`，按模型 ID 去重 |
-| `POST` | `/api/admin/account-groups/create` | `{ name, description, color, modelAccess?, fastMode?, allowImageGeneration?, allowSubagents? }` | 创建空分组；`color` 严格为 `#RRGGBBAA`，返回时统一大写 |
-| `POST` | `/api/admin/account-groups/update` | `{ id, name, description, color, modelAccess?, fastMode?, allowImageGeneration?, allowSubagents? }` | 更新分组信息和请求权限 |
+| `POST` | `/api/admin/account-groups/create` | `{ name, description, color, modelAccess?, fastMode?, allowImageGeneration?, allowSubagents?, allowSound?, allowVideoUnderstanding?, allowLive? }` | 创建空分组；`color` 严格为 `#RRGGBBAA`，返回时统一大写 |
+| `POST` | `/api/admin/account-groups/update` | `{ id, name, description, color, modelAccess?, fastMode?, allowImageGeneration?, allowSubagents?, allowSound?, allowVideoUnderstanding?, allowLive? }` | 更新分组信息和请求权限 |
 | `POST` | `/api/admin/account-groups/enable` | `{ id }` | 启用 |
 | `POST` | `/api/admin/account-groups/disable` | `{ id }` | 禁用；已绑定 Key 保持受限，不回退到全部账号 |
 | `POST` | `/api/admin/account-groups/delete` | `{ id }` | 删除未被 Client Key 引用的组 |
@@ -2658,16 +2660,28 @@ HTTP 和每个 WebSocket `response.create` 均冻结请求开始时的分组配�
 HTTP 请求头及新建 WS 的握手提示按当时的最终出站档位构造；复用 WS 时不重发握手头，
 每个 `response.create` 仍独立应用档位策略，请求档位统计与本地费用估算使用各帧的最终出站档位
 
-### 生图与子代理权限
+### 分组功能权限
 
-`allowImageGeneration` 默认为 `true`。
-Client Key 任一绑定分组（包括已禁用分组）为 `false` 时，禁止生图；未绑定分组的 Key 允许生图。
-限制覆盖 Images 生成与编辑，以及 Responses 中的原生 `image_generation` 工具声明或显式工具选择，
-HTTP 返回 `403` 和 `image_generation_disabled`，WebSocket 每个 `response.create` 独立校验并返回对应错误事件。
+五项开关各自默认为 `true`。Client Key 任一绑定分组（包括已停用分组）禁用某项功能时，整个 Key 都不能使用该功能。
+未绑定分组的 Key 不受这些开关限制。允许某项功能仍需满足账号范围、套餐、额度和上游要求
+
+以下错误码适用于请求已路由到 OpenAI 的情况。若绑定的分组没有可用的 OpenAI 账号，请求可能先返回 `503 no_available_provider`
+
+| 开关 | 禁用后的行为 |
+| --- | --- |
+| `allowSound` | 隐藏 [Sound 工具](#sound-声音生成)，调用、创建文件和确认上传返回 `403 sound_disabled` |
+| `allowVideoUnderstanding` | 隐藏[视频工具](#视频直传与读取)，调用、创建文件和确认上传返回 `403 video_understanding_disabled` |
+| `allowLive` | [创建通话](#codex-live-语音通话)返回 `403 live_disabled`，重新连接返回 `403 realtime_call_scope_mismatch`。已连接的通话可继续或挂断 |
+
+MCP 握手和工具发现不依赖模型黑白名单。两类工具均禁用时，成功的 `tools/list` 返回空列表。
+媒体文件按创建时的连接器检查权限，未指定连接器时按视频处理。文件绑定了 `codex_model` 时还要通过模型限制
+
+`allowImageGeneration` 覆盖 Images 生成与编辑，以及 Responses 中的原生 `image_generation` 工具声明或显式工具选择，
+禁用时 HTTP 返回 `403` 和 `image_generation_disabled`，WebSocket 每个 `response.create` 独立校验并返回对应错误事件。
 普通图片输入和 Codex 被动声明的 `image_gen` namespace 不触发拒绝；实际 Images 调用仍受限制。
 请求采用开始时冻结的权限，重试期间保持不变；attempt 中间件添加生图工具也会在发送前被策略拒绝
 
-`allowSubagents` 默认为 `true`，客户端可以按自身配置启动协作子代理。任一绑定分组设为 `false` 时，Codex 模型目录呈现 `multi_agent_version: "disabled"`。
+`allowSubagents` 开启时，客户端可以按自身配置启动协作子代理。禁用时，Codex 模型目录呈现 `multi_agent_version: "disabled"`。
 网关按协作子代理元数据识别独立请求，HTTP 或 WebSocket 的 `response.create` 在转发前返回 `403` 和 `subagents_disabled`。
 主会话、审查和上下文压缩请求仍可使用
 

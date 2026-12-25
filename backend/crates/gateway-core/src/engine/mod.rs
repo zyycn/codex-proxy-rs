@@ -914,7 +914,7 @@ impl AttemptContext {
         // 入口已校验原请求，此处复查中间件最终提交的 operation，每次重试均生效
         let terminal: provider::ProviderMiddlewareTerminal = if let Some(scope) = self
             .account_scope()
-            .filter(|scope| !scope.allows_image_generation() || !scope.allows_subagents())
+            .filter(|scope| !scope.permissions().image_generation || !scope.permissions().subagents)
         {
             let scope = Arc::clone(scope);
             Box::new(move |operation, headers| {
