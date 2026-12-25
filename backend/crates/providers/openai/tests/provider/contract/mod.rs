@@ -7457,6 +7457,7 @@ async fn request_evidence_matches_each_stage_after_normalization() {
     // 大输入在后台计算，出站删除断点后仍须准确保留每个分块和单项的摘要
     let mut large_history = build_history(33, 20);
     large_history[19]["content"] = json!("私有输入\n".repeat(32 * 1024));
+    large_history[21]["extension"] = json!([{"nested": "中文/aGVsbG8=".repeat(16 * 1024)}]);
     for (input, expect_changed) in [
         (json!("private-input"), false),
         (json!([]), false),
@@ -7497,6 +7498,9 @@ async fn request_evidence_matches_each_stage_after_normalization() {
         let sent = captured_request_body(server.received_requests().await.unwrap().last().unwrap());
         if expect_changed {
             assert_ne!(sent["input"], input);
+            for (index, item) in input.as_array().unwrap().iter().enumerate() {
+                assert_eq!(sent["input"][index]["extension"], item["extension"]);
+            }
         }
         let snapshot = trace.snapshot().unwrap();
         for (stage, expected) in [

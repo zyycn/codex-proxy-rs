@@ -468,7 +468,7 @@ fn outbound_input_hashes(
 ) -> (Value, Vec<Value>, Vec<Value>) {
     if items.is_empty() {
         return (
-            json_fingerprint(&Vec::<Value>::new()),
+            json_fingerprint(&Value::Array(Vec::new())),
             Vec::new(),
             Vec::new(),
         );

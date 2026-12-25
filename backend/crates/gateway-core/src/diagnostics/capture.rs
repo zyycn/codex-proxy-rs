@@ -4,8 +4,11 @@
 use std::io::{self, Write};
 
 use serde::Serialize;
+use serde_json::ser::{CompactFormatter, Formatter};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+
+const STRING_SCAN_BYTES: usize = 1024;
 
 /// 原始字节的长度与 SHA-256，不复制或保留正文
 #[must_use]
@@ -57,10 +60,7 @@ impl JsonFingerprint {
     }
 
     /// 只编码一次，任何序列化失败都会使本次写入涉及的所有摘要失效
-    pub fn write_json<T: Serialize + ?Sized, const N: usize>(
-        value: &T,
-        targets: [Option<&mut Self>; N],
-    ) {
+    pub fn write_json<const N: usize>(value: &Value, targets: [Option<&mut Self>; N]) {
         struct Writers<'a, const N: usize>([Option<&'a mut JsonFingerprint>; N]);
 
         impl<const N: usize> Write for Writers<'_, N> {
@@ -77,7 +77,7 @@ impl JsonFingerprint {
         }
 
         let mut writers = Writers(targets);
-        if serde_json::to_writer(&mut writers, value).is_err() {
+        if write_compact_value(&mut writers, value).is_err() {
             for target in writers.0.into_iter().flatten() {
                 target.failed = true;
             }
@@ -93,9 +93,64 @@ impl JsonFingerprint {
     }
 }
 
+fn write_long_string(writer: &mut impl Write, text: &str) -> io::Result<()> {
+    // 在开引号后写入已确认无需转义的前缀，余下部分仍由 serde_json 编码
+    struct Prefix<'a>(&'a str);
+
+    impl Formatter for Prefix<'_> {
+        fn begin_string<W: Write + ?Sized>(&mut self, writer: &mut W) -> io::Result<()> {
+            CompactFormatter.begin_string(writer)?;
+            CompactFormatter.write_string_fragment(writer, self.0)
+        }
+    }
+
+    // 块内无短路分支，便于编译器向量化，切分时保留跨块的 UTF-8 字符
+    let first_escape_block = text.as_bytes().chunks(STRING_SCAN_BYTES).position(|chunk| {
+        chunk.iter().fold(0_u8, |flags, &byte| {
+            flags | u8::from((byte < 0x20) | (byte == b'"') | (byte == b'\\'))
+        }) != 0
+    });
+    let offset = first_escape_block.map_or(text.len(), |index| {
+        text.floor_char_boundary(index * STRING_SCAN_BYTES)
+    });
+    let (prefix, rest) = text.split_at(offset);
+    let mut serializer = serde_json::Serializer::with_formatter(writer, Prefix(prefix));
+    rest.serialize(&mut serializer).map_err(io::Error::from)
+}
+
+// 仅对已解析的长字符串跳过逐字节转义扫描，保持紧凑 JSON 的键序和数值表示
+fn write_compact_value(writer: &mut impl Write, value: &Value) -> io::Result<()> {
+    let mut format = CompactFormatter;
+    match value {
+        Value::String(text) if text.len() >= STRING_SCAN_BYTES => write_long_string(writer, text),
+        Value::Array(items) => {
+            format.begin_array(writer)?;
+            for (index, item) in items.iter().enumerate() {
+                format.begin_array_value(writer, index == 0)?;
+                write_compact_value(writer, item)?;
+                format.end_array_value(writer)?;
+            }
+            format.end_array(writer)
+        }
+        Value::Object(fields) => {
+            format.begin_object(writer)?;
+            for (index, (key, field)) in fields.iter().enumerate() {
+                format.begin_object_key(writer, index == 0)?;
+                serde_json::to_writer(&mut *writer, key)?;
+                format.end_object_key(writer)?;
+                format.begin_object_value(writer)?;
+                write_compact_value(writer, field)?;
+                format.end_object_value(writer)?;
+            }
+            format.end_object(writer)
+        }
+        _ => Ok(serde_json::to_writer(writer, value)?),
+    }
+}
+
 /// 从已解析对象流式计算 JSON 指纹，不复制或保留序列化正文
 #[must_use]
-pub fn json_fingerprint<T: Serialize + ?Sized>(value: &T) -> Value {
+pub fn json_fingerprint(value: &Value) -> Value {
     let mut writer = JsonFingerprint::default();
     JsonFingerprint::write_json(value, [Some(&mut writer)]);
     writer.finish()
