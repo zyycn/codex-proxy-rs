@@ -7454,6 +7454,9 @@ async fn request_evidence_matches_each_stage_after_normalization() {
         Value::Array(items)
     };
 
+    // 大输入在后台计算，出站删除断点后仍须准确保留每个分块和单项的摘要
+    let mut large_history = build_history(33, 20);
+    large_history[19]["content"] = json!("私有输入\n".repeat(32 * 1024));
     for (input, expect_changed) in [
         (json!("private-input"), false),
         (json!([]), false),
@@ -7461,6 +7464,7 @@ async fn request_evidence_matches_each_stage_after_normalization() {
         (build_history(16, 15), true),
         (build_history(33, 20), true),
         (build_history(82, 81), true),
+        (large_history, true),
     ] {
         let trace = gateway_core::diagnostics::TraceContext::new("req_evidence");
         let payload = ProtocolPayload::json_object(

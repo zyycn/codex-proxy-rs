@@ -162,13 +162,15 @@ impl CodexBackendClient {
                 .iter()
                 .map(|(name, value)| (name.as_str(), value.as_bytes())),
         );
-        trace.capture(
-            "upstream.request.body",
-            outbound
-                .body()
-                .and_then(reqwest::Body::as_bytes)
-                .unwrap_or_default(),
-        );
+        trace
+            .capture_request(
+                "upstream.request.body",
+                outbound
+                    .body()
+                    .and_then(reqwest::Body::as_bytes)
+                    .unwrap_or_default(),
+            )
+            .await;
         let client = self.http_opening_client()?;
         let headers_started_at = Instant::now();
         let response = super::encoding::execute(&client, outbound).await?;

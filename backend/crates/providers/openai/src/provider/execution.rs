@@ -40,7 +40,8 @@ impl CodexProvider {
             ));
         }
         let evidence =
-            crate::transport::diagnostics::evidence::record_input(&context.trace(), &generate);
+            crate::transport::diagnostics::evidence::record_input(&context.trace(), &generate)
+                .await;
         let mut upstream = encode_generate_payload(&generate, upstream_model.as_str(), || {
             lease.should_replace_none_with_low(&upstream_model)
         })

@@ -1,7 +1,7 @@
 //! 从已解析的 Responses 对象提取安全证据，不改变正文或协议处理
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use gateway_core::diagnostics::{
     JsonFingerprint, TraceContext, body_fingerprint, json_fingerprint,
@@ -9,6 +9,8 @@ use gateway_core::diagnostics::{
 use gateway_core::operation::GenerateRequest;
 use gateway_protocol::openai::events::extract_usage;
 use serde_json::{Map, Value, json};
+use tokio::sync::Semaphore;
+use tokio_util::task::AbortOnDropHandle;
 
 use crate::transport::protocol::responses::CodexResponsesRequest;
 
@@ -17,6 +19,7 @@ const INPUT_BLOCK_SIZE: usize = 16;
 const MAX_INPUT_BLOCKS: usize = 32;
 const MAX_FULL_BLOCK_CHECKPOINTS: usize = 64;
 const MAX_LOOKAHEAD_DEEP_MISSES: usize = 8;
+const INLINE_FINGERPRINT_BUDGET: usize = 128 * 1024;
 
 #[derive(Clone)]
 struct ItemCheckpoint {
@@ -40,35 +43,83 @@ pub(crate) struct RequestEvidence {
 }
 
 impl RequestEvidence {
+    fn new(original: GenerateRequest) -> Self {
+        let body = original.protocol_payload().body();
+        let fields = field_fingerprints(body, None);
+        let input = build_input_evidence(body.get("input"));
+        Self {
+            original,
+            fields,
+            input,
+        }
+    }
+
     fn original_field(&self, key: &str) -> Option<&Value> {
         self.original.protocol_payload().body().get(key)
     }
 }
 
-pub(crate) fn record_input(
+// 中间件改写后的对象不一定有原始字节，按节点与字符串长度扣减预算，避免为分流再次序列化
+fn remaining_inline_budget(budget: usize, value: &Value) -> Option<usize> {
+    let budget = budget.checked_sub(size_of::<Value>())?;
+    match value {
+        Value::Array(items) => items.iter().try_fold(budget, remaining_inline_budget),
+        Value::Object(fields) => fields.iter().try_fold(budget, |left, (key, value)| {
+            remaining_inline_budget(left.checked_sub(key.len())?, value)
+        }),
+        Value::String(text) => budget.checked_sub(text.len()),
+        Value::Number(number) => budget.checked_sub(number.as_str().len()),
+        Value::Null | Value::Bool(_) => Some(budget),
+    }
+}
+
+pub(crate) async fn record_input(
     trace: &TraceContext,
     request: &GenerateRequest,
 ) -> Option<Arc<RequestEvidence>> {
     if !trace.is_enabled() {
         return None;
     }
-    let body = request.protocol_payload().body();
-    let fields = field_fingerprints(body, None);
-    let input = build_input_evidence(body.get("input"));
+    let inline = request
+        .protocol_payload()
+        .body()
+        .values()
+        .try_fold(INLINE_FINGERPRINT_BUDGET, remaining_inline_budget)
+        .is_some();
+    let evidence = if inline {
+        RequestEvidence::new(request.clone())
+    } else {
+        // 为压缩和网络任务留出 CPU，先取得名额再提交，取消后由已启动的计算持有名额
+        static WORKERS: OnceLock<Semaphore> = OnceLock::new();
+        let workers = WORKERS.get_or_init(|| {
+            let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+            Semaphore::new(cores.div_ceil(2))
+        });
+        let permit = workers.acquire().await.ok()?;
+        let original = request.clone();
+        let task = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            RequestEvidence::new(original)
+        });
+        let Ok(evidence) = AbortOnDropHandle::new(task).await else {
+            trace.record(
+                "capture.gap",
+                json!({"stage": "provider.request.input", "reason": "fingerprint_task_failed"}),
+            );
+            return None;
+        };
+        evidence
+    };
     trace.record_evidence(
         "provider.request.input",
         json!({
             "transport": "provider_input",
             "correlation": null,
-            "fields": fields,
-            "input": input.summary,
+            "fields": evidence.fields,
+            "input": evidence.input.summary,
         }),
     );
-    Some(Arc::new(RequestEvidence {
-        original: request.clone(),
-        fields,
-        input,
-    }))
+    Some(Arc::new(evidence))
 }
 
 pub(crate) fn record_outbound(

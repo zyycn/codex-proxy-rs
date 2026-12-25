@@ -194,7 +194,8 @@ pub(crate) async fn execute_prepared_generation(
                 started
                     .session
                     .trace()
-                    .capture("client.request.body", &request_body);
+                    .capture_request("client.request.body", &request_body)
+                    .await;
                 if let Some(admitted) = admitted {
                     let _ = admitted.send(started.session.response_commit());
                 }

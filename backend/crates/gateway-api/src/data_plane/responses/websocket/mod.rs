@@ -250,7 +250,8 @@ async fn serve_responses_websocket(socket: Socket, session: ResponsesWebSocketSe
                     &payload,
                     "decode",
                     &error.to_string(),
-                );
+                )
+                .await;
                 if send_protocol_error(
                     &mut connection,
                     StatusCode::BAD_REQUEST,
@@ -273,7 +274,8 @@ async fn serve_responses_websocket(socket: Socket, session: ResponsesWebSocketSe
                 &payload,
                 "connection_expired",
                 "",
-            );
+            )
+            .await;
             expire_connection(&mut connection).await;
             break;
         }
@@ -318,7 +320,8 @@ async fn serve_responses_websocket(socket: Socket, session: ResponsesWebSocketSe
                     &payload,
                     "start",
                     &error.to_string(),
-                );
+                )
+                .await;
                 if send_gateway_error(&mut connection, &error, &correlation_id).await
                     == ForwardOutcome::Disconnect
                 {
@@ -409,7 +412,8 @@ async fn serve_responses_websocket(socket: Socket, session: ResponsesWebSocketSe
                     started
                         .session
                         .trace()
-                        .capture("client.request.body", &body);
+                        .capture_request("client.request.body", &body)
+                        .await;
                     execution_response(started, capture_for_terminal, validation_for_terminal).await
                 })
             }),
@@ -465,7 +469,7 @@ async fn disconnect_after_forward(
 }
 
 // 尚未建立模型请求的拒绝也保留原文入口，用返回给客户端的 correlation ID 检索
-fn trace_rejected_request(
+async fn trace_rejected_request(
     correlation_id: &str,
     connection_id: &str,
     payload: &str,
@@ -477,7 +481,9 @@ fn trace_rejected_request(
         "client.connection",
         serde_json::json!({"connectionId": connection_id}),
     );
-    trace.capture("client.request.body", payload.as_bytes());
+    trace
+        .capture_request("client.request.body", payload.as_bytes())
+        .await;
     trace.record(
         "client.request.rejected",
         serde_json::json!({

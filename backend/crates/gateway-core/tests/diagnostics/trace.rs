@@ -413,6 +413,31 @@ fn unknown_deltas_coalesce_by_summary_without_merging_distinct_event_types() {
 }
 
 #[test]
+fn large_request_yields_before_publishing_one_complete_fingerprint() {
+    let trace = TraceContext::new("req_large");
+    let body = "PRIVATE_REQUEST".repeat(150_000);
+    let stage = "client.request.body";
+    futures::executor::block_on(async {
+        let mut capture = std::pin::pin!(trace.capture_request(stage, body.as_bytes()));
+        assert!(futures::poll!(&mut capture).is_pending());
+        assert!(
+            trace.snapshot().unwrap()["events"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        capture.await;
+    });
+    let snapshot = trace.snapshot().unwrap();
+    let events = snapshot["events"].as_array().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["stage"], "capture.gap");
+    assert_eq!(events[0]["data"]["stage"], stage);
+    assert_eq!(events[0]["data"]["body"], body_fingerprint(body.as_bytes()));
+    assert!(!snapshot.to_string().contains("PRIVATE_REQUEST"));
+}
+
+#[test]
 fn size_gaps_and_truncated_events_do_not_reintroduce_user_content() {
     let trace = TraceContext::new("req_limits");
     let private = "PRIVATE_OVERSIZE".repeat(10_000);

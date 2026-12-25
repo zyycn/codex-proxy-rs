@@ -3,7 +3,9 @@
 use std::{
     borrow::Cow,
     collections::{BTreeMap, VecDeque},
+    future::poll_fn,
     sync::{Arc, Mutex},
+    task::Poll,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -14,12 +16,14 @@ use serde_json::{Value, json};
 use crate::error::ProviderError;
 
 use super::capture::{bounded, diagnostic_event_json, diagnostic_event_type, known_event_type};
-use super::{body_fingerprint, diagnostic_headers};
+use super::{JsonFingerprint, body_fingerprint, diagnostic_headers};
 
 /// 完整诊断快照的编码上限，生产者与持久化适配器共用
 pub const MAX_TRACE_SNAPSHOT_BYTES: usize = 128 * 1024;
 
 const MAX_EVENTS: usize = 128;
+const MAX_JSON_INSPECTION_BYTES: usize = 128 * 1024;
+const REQUEST_HASH_CHUNK_BYTES: usize = 1024 * 1024;
 const HEAD_EVENTS: usize = 8;
 const MAX_DATA_BYTES: usize = 4096;
 const MAX_BUFFER_BYTES: usize = MAX_TRACE_SNAPSHOT_BYTES / 2;
@@ -222,6 +226,32 @@ impl TraceContext {
         self.capture_named_event(stage, bytes, None);
     }
 
+    /// 大请求只借用原始字节，每次轮询处理一段，全部完成后再发布摘要
+    pub async fn capture_request(&self, stage: &'static str, mut bytes: &[u8]) {
+        if !self.is_enabled() {
+            return;
+        }
+        if bytes.len() <= MAX_JSON_INSPECTION_BYTES {
+            self.capture(stage, bytes);
+            return;
+        }
+        self.dump(stage, bytes);
+        let mut digest = JsonFingerprint::default();
+        poll_fn(|cx| {
+            let (chunk, rest) = bytes.split_at(bytes.len().min(REQUEST_HASH_CHUNK_BYTES));
+            digest.update(chunk);
+            bytes = rest;
+            if bytes.is_empty() {
+                Poll::Ready(())
+            } else {
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+        })
+        .await;
+        self.record_size_gap(stage, digest.finish());
+    }
+
     /// 已转储原始数据时，只提取完整事件的安全摘要
     pub fn capture_named_event(&self, stage: &'static str, bytes: &[u8], name: Option<&str>) {
         if !self.inspect_body(stage, bytes) {
@@ -271,11 +301,18 @@ impl TraceContext {
         if !self.is_enabled() {
             return false;
         }
-        if bytes.len() > 128 * 1024 {
-            self.record("capture.gap", json!({"reason": "json_inspection_size_limit", "stage": stage, "body": body_fingerprint(bytes)}));
+        if bytes.len() > MAX_JSON_INSPECTION_BYTES {
+            self.record_size_gap(stage, body_fingerprint(bytes));
             return false;
         }
         true
+    }
+
+    fn record_size_gap(&self, stage: &'static str, body: Value) {
+        self.record(
+            "capture.gap",
+            json!({"reason": "json_inspection_size_limit", "stage": stage, "body": body}),
+        );
     }
 
     fn record_event(
