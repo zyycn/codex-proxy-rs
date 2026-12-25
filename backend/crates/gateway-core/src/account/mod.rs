@@ -6,6 +6,8 @@ mod error_protection;
 pub use error_protection::*;
 mod fast_mode;
 pub use fast_mode::FastMode;
+mod group_permissions;
+pub use group_permissions::GroupPermissions;
 mod location;
 pub(crate) use location::validate_country;
 pub use location::{InvalidRequestLocation, RequestLocation};

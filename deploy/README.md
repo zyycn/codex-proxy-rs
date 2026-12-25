@@ -451,6 +451,7 @@ bearer_token_env_var = "CPR_KEY"
 ```
 
 把地址换成实际网关地址，远程连接使用 HTTPS。在 `/mcp` 中查看 `cpr` 返回的工具。
+在分组管理的 OpenAI 设置中分别控制 Sound 和视频理解。模型黑白名单不限制无模型的 MCP 工具，限制这些工具请关闭对应的[分组权限](../docs/api.md#分组功能权限)。
 Sound 需要有权限的付费 OAuth 账号，生成内容可能保存在上游账号中。工具范围和文件上传方式见
 [Sound 声音生成](../docs/api.md#sound-声音生成)和[视频直传与读取](../docs/api.md#视频直传与读取)
 
@@ -463,7 +464,9 @@ Sound 需要有权限的付费 OAuth 账号，生成内容可能保存在上游�
 反向代理须允许 WebSocket Upgrade，Responses 的 `supports_websockets` 开关不影响语音。
 若通话已创建但报 `realtime websocket handshake failed`，检查客户端日志中 `connecting realtime websocket` 的目标是否为网关
 
-语音使用具备上游权限的 OAuth 账号，音频流由客户端与上游直接传输，路由与限制见
+语音需要具备上游权限的 OAuth 账号。绑定分组后，请在各分组的 OpenAI 设置中勾选「语音通话」。
+如果账号或分组使用模型白名单，还需放行实际语音模型。例如，`gpt-realtime` 按 `gpt-live-1-codex` 检查，
+`gpt-live-1.1-codex` 按原名检查。音频流由客户端与上游直接传输，路由与限制见
 [Codex Live 语音通话](../docs/api.md#codex-live-语音通话)
 
 ### 时区与客户端环境信息

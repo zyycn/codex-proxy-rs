@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use gateway_core::engine::provider::{ProviderSelectionObservation, ProviderStream};
-use gateway_core::error::{ProviderError, ProviderErrorKind};
+use gateway_core::error::{DeniedGroupFeature, ProviderError, ProviderErrorKind};
 use gateway_core::event::{
     GatewayEvent, ProtocolWireEvent, ProviderEvent, ProviderResponseHeader,
     ProviderResponseObservation, ResponseMeta,
@@ -223,6 +223,14 @@ impl CodexProvider {
             return Err(provider_error(
                 ProviderErrorKind::Unsupported,
                 UpstreamSendState::NotSent,
+            ));
+        }
+        if context
+            .account_scope()
+            .is_some_and(|scope| !scope.permissions().live)
+        {
+            return Err(ProviderError::group_feature_denied(
+                DeniedGroupFeature::Live,
             ));
         }
         let upstream_model = upstream_model.cloned().ok_or_else(|| {
@@ -691,9 +699,10 @@ impl LiveGateway for CodexLiveGateway {
                 .resources
                 .live_call(request.call_id, request.client_api_key_id)
                 .await?;
-            if !request
-                .account_scope
-                .allows_model(&call.account, &call.record.data.model)
+            if !request.account_scope.permissions().live
+                || !request
+                    .account_scope
+                    .allows_model(&call.account, &call.record.data.model)
             {
                 return Err(denied());
             }

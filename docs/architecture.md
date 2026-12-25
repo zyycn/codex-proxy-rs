@@ -414,7 +414,8 @@ Core 独占路由、重试、交付事实与结算，只理解 `Operation`、能
 OpenAI 将[候选资格](../backend/crates/providers/openai/src/credential/eligibility.rs)、[排队与租约准入](../backend/crates/providers/openai/src/credential/selector/scheduling.rs)和[账号反馈](../backend/crates/providers/openai/src/credential/selector/feedback.rs)分开。资格判断只读取请求与账号事实，等待后由调度路径复核账号，反馈路径按凭据版本处理迟到的响应
 
 OpenAI 的 [MCP 白名单](../backend/crates/providers/openai/src/provider/media/allowlist.rs) 集中登记工具、连接器、套餐要求和校验规则。
-[准入策略](../backend/crates/providers/openai/src/provider/media/policy.rs) 在工具发现和直接调用时查询同一张表，未登记的工具默认拒绝。
+[工具发现与直接调用](../backend/crates/providers/openai/src/provider/media/policy.rs)按同一份白名单过滤，未登记的工具默认拒绝。
+[上传与确认](../backend/crates/providers/openai/src/provider/media/request.rs)复用工具所属连接器的分组权限检查。
 新增工具须指定规则。文件确认和下载地址由 [files](../backend/crates/providers/openai/src/provider/media/files.rs) 校验，
 任务归属、公共音色目录和生成重放限制由 [sound](../backend/crates/providers/openai/src/provider/media/sound.rs) 处理。
 [传输层](../backend/crates/providers/openai/src/transport/client/mcp.rs) 在同一账号和 MCP 会话内执行策略要求的预检，验证成功后才发送实际调用
@@ -507,6 +508,7 @@ Client Key 与账号分组形成授权范围：
 - 普通 Client Key 没有分组关联表示 `AllAccounts`
 - 有关联时冻结各启用绑定分组的成员和模型规则。每个模型分别取允许它的组内账号并集，再叠加账号自身模型限制。选号、重试和目录展示共用这一范围
 - 已绑定分组为空或全部禁用时得到空池，绝不回退为全部账号
+- [分组功能权限](api.md#分组功能权限)按 Key 合并并冻结，任一绑定组禁用即拒绝。无模型的 MCP 和文件操作只按账号范围与功能资格选号，绑定了模型的文件和 Live 通话还需通过模型限制
 - 分组可以包含多个 Provider，账号也可以属于多个分组
 
 互联共享 Key 必须显式绑定分组，删除最后一个绑定后保持空池。只读共享复核的当前状态见 [CPR 互联观测](#cpr-互联观测)

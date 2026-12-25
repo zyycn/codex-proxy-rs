@@ -325,8 +325,11 @@ fn snapshot_with_group_permissions(
                     Arc::clone(&account_directory),
                     ClientRoutingScope::all_accounts(),
                 )
-                .with_image_generation(allow_image_generation)
-                .with_subagents(allow_subagents),
+                .with_permissions(gateway_core::account::GroupPermissions {
+                    image_generation: allow_image_generation,
+                    subagents: allow_subagents,
+                    ..Default::default()
+                }),
             ),
             true,
             RateLimits::unlimited(),

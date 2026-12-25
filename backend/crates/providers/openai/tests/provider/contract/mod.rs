@@ -1846,13 +1846,21 @@ pub(super) fn context_for_request(
     request: RequestAttemptContext,
     cancellation: CancellationToken,
 ) -> AttemptContext {
+    context_for_scope(request, cancellation, contract_account_scope())
+}
+
+pub(super) fn context_for_scope(
+    request: RequestAttemptContext,
+    cancellation: CancellationToken,
+    scope: Arc<FrozenAccountScope>,
+) -> AttemptContext {
     AttemptContext::new(
         request,
         NonZeroU32::new(1).expect("attempt"),
         SystemTime::now() + Duration::from_secs(30),
         account_policy(),
         AccountAttemptContext::new(BTreeSet::<ProviderAccountId>::new(), None, None)
-            .with_account_scope(contract_account_scope()),
+            .with_account_scope(scope),
         None,
         cancellation,
     )

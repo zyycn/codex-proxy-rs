@@ -778,8 +778,11 @@ fn attempt_middleware_cannot_add_a_group_denied_feature() {
             Arc::new(RuntimeAccountDirectory::new(Default::default())),
             ClientRoutingScope::all_accounts(),
         )
-        .with_image_generation(!image || allowed)
-        .with_subagents(image || allowed);
+        .with_permissions(gateway_core::account::GroupPermissions {
+            image_generation: !image || allowed,
+            subagents: image || allowed,
+            ..Default::default()
+        });
         let plan = if image {
             FrozenMiddlewarePlan::new(
                 Arc::new(AddingImageTool),

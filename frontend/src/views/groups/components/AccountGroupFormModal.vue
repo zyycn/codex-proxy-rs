@@ -4,7 +4,7 @@ import type { AccountGroupFormValue } from '../composables/useAccountGroups'
 
 import type { AccountGroup } from '@/api'
 import type { BuiltinProvider } from '@/providers/catalog'
-import { normalizeRgbaHexColor, ZButton, ZColorPicker, ZDialog, ZEmpty, ZForm, ZFormItem, ZInput, ZSegmented, ZTextarea } from '@codex-proxy/ui'
+import { normalizeRgbaHexColor, ZButton, ZCheckbox, ZColorPicker, ZDialog, ZEmpty, ZForm, ZFormItem, ZInput, ZSegmented, ZTextarea } from '@codex-proxy/ui'
 import { computed, shallowRef, useTemplateRef } from 'vue'
 
 import { useI18n } from 'vue-i18n'
@@ -62,16 +62,33 @@ async function requestSave() {
     return
   emit('save')
 }
-const toggleOptions = computed(() => [
+const openAiPermissions = computed(() => [
   {
-    value: 'enabled',
-    label: t('common.actions.enable'),
+    key: 'allowImageGeneration',
+    label: t('groups.editor.imageGeneration'),
+    help: t('groups.editor.imageGenerationHelp'),
   },
   {
-    value: 'disabled',
-    label: t('common.actions.disable'),
+    key: 'allowSubagents',
+    label: t('groups.editor.subagents'),
+    help: t('groups.editor.subagentsHelp'),
   },
-])
+  {
+    key: 'allowSound',
+    label: t('groups.editor.sound'),
+    help: t('groups.editor.soundHelp'),
+  },
+  {
+    key: 'allowVideoUnderstanding',
+    label: t('groups.editor.videoUnderstanding'),
+    help: t('groups.editor.videoUnderstandingHelp'),
+  },
+  {
+    key: 'allowLive',
+    label: t('groups.editor.live'),
+    help: t('groups.editor.liveHelp'),
+  },
+] as const)
 const title = computed(() => props.group
   ? t('groups.actions.editGroup')
   : t('groups.filters.createGroup'))
@@ -86,7 +103,7 @@ const description = computed(() => props.group
     destroy-on-close
     :title="title"
     :description="description"
-    width="42rem"
+    width="52rem"
     v-bind="dialogBusyProps(saving)"
     @open="initializeForm"
   >
@@ -109,15 +126,6 @@ const description = computed(() => props.group
           :disabled="saving"
         />
       </ZFormItem>
-      <ZFormItem :label="t('groups.editor.imageGeneration')" class="col-span-full">
-        <ZSegmented
-          :model-value="form.allowImageGeneration ? 'enabled' : 'disabled'"
-          :aria-label="t('groups.editor.imageGeneration')"
-          :options="toggleOptions"
-          :disabled="saving"
-          @update:model-value="form.allowImageGeneration = $event === 'enabled'"
-        />
-      </ZFormItem>
       <AccountModelAccessField
         class="col-span-full" :group-id="group?.id ?? null" :model-value="form.modelAccess" form-prop="modelAccess" :disabled="saving"
         @update:model-value="value => { if (value) form.modelAccess = value }"
@@ -132,7 +140,7 @@ const description = computed(() => props.group
         />
       </ZFormItem>
       <ProviderSettingsSection v-model="provider" class="col-span-full" :disabled="saving">
-        <div v-if="provider === 'openai'" class="flex flex-wrap items-start gap-x-6 gap-y-4.5">
+        <template v-if="provider === 'openai'">
           <ZFormItem :label="t('groups.editor.fastMode')">
             <template #label-extra>
               <HelpPopover :label="t('groups.editor.fastMode')" :content="t('groups.editor.fastModeHelp')" />
@@ -149,19 +157,35 @@ const description = computed(() => props.group
               :disabled="saving"
             />
           </ZFormItem>
-          <ZFormItem :label="t('groups.editor.subagents')">
+          <ZFormItem :label="t('groups.editor.allowedFeatures')">
             <template #label-extra>
-              <HelpPopover :label="t('groups.editor.subagents')" :content="t('groups.editor.subagentsHelp')" />
+              <HelpPopover wide :label="t('common.form.fieldHelp', { label: t('groups.editor.allowedFeatures') })">
+                <p class="mb-2">
+                  {{ t('groups.editor.allowedFeaturesHelp') }}
+                </p>
+                <dl class="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2">
+                  <template v-for="permission in openAiPermissions" :key="permission.key">
+                    <dt class="font-emphasis text-z-text">
+                      {{ permission.label }}
+                    </dt>
+                    <dd class="m-0">
+                      {{ permission.help }}
+                    </dd>
+                  </template>
+                </dl>
+              </HelpPopover>
             </template>
-            <ZSegmented
-              :model-value="form.allowSubagents ? 'enabled' : 'disabled'"
-              :aria-label="t('groups.editor.subagents')"
-              :options="toggleOptions"
-              :disabled="saving"
-              @update:model-value="form.allowSubagents = $event === 'enabled'"
-            />
+            <div class="flex flex-wrap items-center gap-x-5 gap-y-3">
+              <ZCheckbox
+                v-for="permission in openAiPermissions"
+                :key="permission.key"
+                v-model="form.permissions[permission.key]"
+                :label="permission.label"
+                :disabled="saving"
+              />
+            </div>
           </ZFormItem>
-        </div>
+        </template>
         <ZEmpty v-else :title="t('groups.editor.noProviderSettings')" size="small" surface="none" />
       </ProviderSettingsSection>
     </ZForm>

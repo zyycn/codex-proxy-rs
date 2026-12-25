@@ -6,7 +6,10 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use bytes::Bytes;
 use futures::StreamExt;
 use gateway_core::{
-    account::{OpaqueProviderData, ProviderAccountId, ProviderAccountStore as _},
+    account::{
+        AccountModelAccess, AccountModelAccessMode, GroupPermissions, OpaqueProviderData,
+        ProviderAccountId, ProviderAccountStore as _,
+    },
     engine::{
         AttemptContext, ModelRequestId, RequestAttemptContext,
         provider::{Provider as _, ProviderRequest},
@@ -15,7 +18,10 @@ use gateway_core::{
     lifecycle::CancellationToken,
     operation::{Operation, ProviderHttpMethod, ProviderHttpRequest, RawHttpPayload},
     policy::ClientApiKeyId,
-    routing::ProviderKind,
+    routing::{
+        AccountGroupId, ClientRoutingScope, FrozenAccountScope, ProviderKind, RoutingGroupSnapshot,
+        RuntimeAccount, RuntimeAccountDirectory,
+    },
 };
 use provider_openai::CodexProvider;
 use serde_json::{Value, json};
@@ -25,7 +31,7 @@ use wiremock::{
 };
 
 use super::super::contract::{
-    context_for_request, create_account, planned_provider_endpoint_request,
+    context_for_request, context_for_scope, create_account, planned_provider_endpoint_request,
     provider_with_affinity_and_base_url_and_leases, provider_with_base_url,
 };
 use crate::support::{MemoryAccountStore, MemorySessionAffinity, TestLeaseCoordinator};
@@ -42,6 +48,47 @@ fn attempt(key: &str, cancel: CancellationToken) -> AttemptContext {
             ClientApiKeyId::new(key).unwrap(),
         ),
         cancel,
+    )
+}
+
+// 账号只允许文本模型，绑定分组同时设置黑名单
+pub(super) fn restricted_attempt(permissions: GroupPermissions) -> AttemptContext {
+    let group = AccountGroupId::new("grp_00000000000000000000000000000001").unwrap();
+    let provider = ProviderKind::new("openai").unwrap();
+    let account = RuntimeAccount::new(provider.clone(), [group.clone()].into()).with_model_access(
+        AccountModelAccess::new(AccountModelAccessMode::Allowlist, vec!["text-only".into()])
+            .unwrap(),
+    );
+    let directory =
+        RuntimeAccountDirectory::new([(ProviderAccountId::new(FIRST).unwrap(), account)].into())
+            .with_group_model_access(
+                [(
+                    group.clone(),
+                    AccountModelAccess::new(
+                        AccountModelAccessMode::Denylist,
+                        vec!["blocked".into()],
+                    )
+                    .unwrap(),
+                )]
+                .into(),
+            );
+    let scope = FrozenAccountScope::new(
+        Arc::new(directory),
+        ClientRoutingScope::restricted(
+            vec![RoutingGroupSnapshot::new(group.clone(), "Media".to_owned())],
+            [group].into(),
+            [provider].into(),
+        )
+        .unwrap(),
+    )
+    .with_permissions(permissions);
+    context_for_scope(
+        RequestAttemptContext::new(
+            ModelRequestId::new("req_media_permissions").unwrap(),
+            ClientApiKeyId::new(KEY).unwrap(),
+        ),
+        CancellationToken::new(),
+        Arc::new(scope),
     )
 }
 
@@ -243,6 +290,58 @@ async fn setup(
     assert_eq!(response["upload_headers"]["x-version"], "1");
     create_account(&store, SECOND).await;
     (provider, store, upstream)
+}
+
+#[tokio::test]
+async fn media_permissions_cover_upload_confirmation_and_direct_calls() {
+    let (provider, _, upstream) = setup(Arc::default()).await;
+    let denied = GroupPermissions {
+        sound: false,
+        video_understanding: false,
+        ..Default::default()
+    };
+    for (request, code) in [
+        (create(), "video_understanding_disabled"),
+        (confirm(), "video_understanding_disabled"),
+        (view(), "video_understanding_disabled"),
+        (
+            request(
+                "video-files",
+                json!({"codex_connector_id":"connector_openai_audiogen","file_name":"state.dat"}),
+            ),
+            "sound_disabled",
+        ),
+        (
+            call("sound.list_voices", json!({"source":"voicecaster"})),
+            "sound_disabled",
+        ),
+    ] {
+        let err = send_with_context(&provider, request, restricted_attempt(denied))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            gateway_core::error::GatewayError::from_provider(&err).client_error_code(),
+            Some(code)
+        );
+    }
+    // 无模型工具放行不影响上传指定的模型与文件绑定模型
+    for (req, kind) in [
+        (
+            request("video-files", json!({"codex_model":"blocked"})),
+            ProviderErrorKind::RequestPolicyDenied,
+        ),
+        (create(), ProviderErrorKind::NoEligibleAccount),
+        (confirm(), ProviderErrorKind::NoEligibleAccount),
+    ] {
+        assert_eq!(
+            send_with_context(&provider, req, restricted_attempt(Default::default()))
+                .await
+                .unwrap_err()
+                .kind(),
+            kind
+        );
+    }
+    assert_eq!(upstream.received_requests().await.unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -573,8 +672,8 @@ async fn video_discovery_is_scoped_to_the_lease_and_keeps_tool_definitions() {
         .expect(2)
         .mount(&upstream)
         .await;
-    let init = send(&provider, request("video-mcp",json!({"jsonrpc":"2.0","method":"initialize","id":"client",
-        "params":{"clientInfo":{"name":"caller","version":"1"},"protocolVersion":"2025-06-18","capabilities":{}}})), KEY).await.unwrap();
+    let init = send_with_context(&provider, request("video-mcp",json!({"jsonrpc":"2.0","method":"initialize","id":"client",
+        "params":{"clientInfo":{"name":"caller","version":"1"},"protocolVersion":"2025-06-18","capabilities":{}}})), restricted_attempt(Default::default())).await.unwrap();
     assert_eq!(init["id"], "client");
     assert_eq!(init["result"]["serverInfo"], info);
     assert_eq!(init["result"]["protocolVersion"], "2025-11-25");

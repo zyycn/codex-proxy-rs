@@ -5020,7 +5020,10 @@ fn start_snapshot_with_image_policy(
                     .as_ref()
                     .clone()
                     .with_fast_mode_override(Some(fast_mode))
-                    .with_image_generation(allow_image_generation),
+                    .with_permissions(gateway_core::account::GroupPermissions {
+                        image_generation: allow_image_generation,
+                        ..Default::default()
+                    }),
             ),
             enabled,
             limits,
@@ -6035,14 +6038,16 @@ fn image_policy_stays_frozen_for_prepared_requests_and_refreshes_for_the_next_tu
                 .client()
                 .policy()
                 .account_scope()
-                .allows_image_generation()
+                .permissions()
+                .image_generation
         );
         let next = service.prepare_execution(client).await.unwrap();
         assert!(
             next.client()
                 .policy()
                 .account_scope()
-                .allows_image_generation()
+                .permissions()
+                .image_generation
         );
         let input = request(&service, ClientTransport::WebSocket);
         let operation = Operation::Generate(GenerateRequest::from_protocol_payload(

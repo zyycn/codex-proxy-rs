@@ -188,7 +188,7 @@ impl CodexBackendClient {
         &self,
         url: &str,
         headers: &HeaderMap,
-        filter: mcp::ToolFilter,
+        filter: &mcp::ToolFilter,
         id: &Value,
     ) -> CodexClientResult<EndpointResponse> {
         let mut tools = mcp::ToolPages::default();
@@ -254,7 +254,8 @@ impl CodexBackendClient {
                     Ok(handshake)
                 }
                 AppsMcp::Discover(mcp::Discovery::ListTools(id), filter) => {
-                    self.list_media_tools(url, &headers, filter, id).await
+                    self.list_media_tools(url, &headers, filter.as_ref(), id)
+                        .await
                 }
                 AppsMcp::Call { id, preflight } => {
                     if let Some(check) = preflight {

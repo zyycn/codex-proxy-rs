@@ -664,7 +664,7 @@ impl ProviderError {
             )
     }
 
-    pub(crate) fn group_feature_denied(feature: DeniedGroupFeature) -> Self {
+    pub fn group_feature_denied(feature: DeniedGroupFeature) -> Self {
         let mut error = Self::new(
             ProviderErrorKind::RequestPolicyDenied,
             UpstreamSendState::NotSent,
@@ -1454,9 +1454,12 @@ impl GatewayErrorKind {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum DeniedGroupFeature {
+pub enum DeniedGroupFeature {
     ImageGeneration,
     CollaborativeSubagents,
+    Sound,
+    VideoUnderstanding,
+    Live,
 }
 
 impl From<DeniedGroupFeature> for GatewayError {
@@ -1469,6 +1472,18 @@ impl From<DeniedGroupFeature> for GatewayError {
             DeniedGroupFeature::CollaborativeSubagents => (
                 "subagents_disabled",
                 "Collaborative subagents are not allowed by the API key's account groups.",
+            ),
+            DeniedGroupFeature::Sound => (
+                "sound_disabled",
+                "Sound is not allowed by the API key's account groups.",
+            ),
+            DeniedGroupFeature::VideoUnderstanding => (
+                "video_understanding_disabled",
+                "Video understanding is not allowed by the API key's account groups.",
+            ),
+            DeniedGroupFeature::Live => (
+                "live_disabled",
+                "Live calls are not allowed by the API key's account groups.",
             ),
         };
         Self::new(GatewayErrorKind::PolicyDenied, message).with_client_code(code)

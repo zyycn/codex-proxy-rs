@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use futures::future::BoxFuture;
 
-use crate::account::{FastMode, ProviderAccountId};
+use crate::account::{FastMode, GroupPermissions, ProviderAccountId};
 use crate::concurrency::ConcurrencyQueuePolicy;
 use crate::operation::{Operation, OperationKind};
 use crate::policy::{
@@ -92,8 +92,7 @@ impl SnapshotClientPolicyFacts {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotAccountGroupFacts {
     model_access: crate::account::AccountModelAccess,
-    allow_image_generation: bool,
-    allow_subagents: bool,
+    permissions: GroupPermissions,
     fast_mode: FastMode,
     id: AccountGroupId,
     name: String,
@@ -108,14 +107,8 @@ impl SnapshotAccountGroupFacts {
     }
 
     #[must_use]
-    pub const fn with_image_generation(mut self, allowed: bool) -> Self {
-        self.allow_image_generation = allowed;
-        self
-    }
-
-    #[must_use]
-    pub const fn with_subagents(mut self, allowed: bool) -> Self {
-        self.allow_subagents = allowed;
+    pub const fn with_permissions(mut self, permissions: GroupPermissions) -> Self {
+        self.permissions = permissions;
         self
     }
 
@@ -132,8 +125,7 @@ impl SnapshotAccountGroupFacts {
             id,
             name,
             enabled,
-            allow_image_generation: true,
-            allow_subagents: true,
+            permissions: GroupPermissions::default(),
             fast_mode: FastMode::Default,
         }
     }
@@ -605,8 +597,7 @@ async fn compile_runtime_snapshot(
 
     let mut client_policies = Vec::with_capacity(facts.client_policies.len());
     for policy in facts.client_policies {
-        let mut allow_image_generation = true;
-        let mut allow_subagents = true;
+        let mut permissions = GroupPermissions::default();
         let account_scope = if policy.group_ids.is_empty() {
             FrozenAccountScope::new(
                 Arc::clone(&account_directory),
@@ -623,9 +614,8 @@ async fn compile_runtime_snapshot(
                 let group = groups
                     .get(&group_id)
                     .ok_or(RuntimeSnapshotCompileError::InvalidData)?;
-                // 功能权限仍按 Key 合并，停用分组不解除生图和子代理限制
-                allow_image_generation &= group.allow_image_generation;
-                allow_subagents &= group.allow_subagents;
+                // 停用分组不解除该 Key 已有的功能限制
+                permissions.restrict(group.permissions);
                 bound_groups.push(RoutingGroupSnapshot::new(
                     group.id.clone(),
                     group.name.clone(),
@@ -648,8 +638,7 @@ async fn compile_runtime_snapshot(
                 policy.plaintext_key,
                 Arc::new(
                     account_scope
-                        .with_image_generation(allow_image_generation)
-                        .with_subagents(allow_subagents)
+                        .with_permissions(permissions)
                         .with_request_profiles(policy.request_profiles),
                 ),
                 true,

@@ -73,8 +73,7 @@ impl PluginResources {
                         &self.owner,
                         request.resource_key,
                         CreateAccountGroup {
-                            allow_image_generation: true,
-                            allow_subagents: true,
+                            permissions: Default::default(),
                             model_access: Default::default(),
                             fast_mode: gateway_core::account::FastMode::Default,
                             name: request.name,

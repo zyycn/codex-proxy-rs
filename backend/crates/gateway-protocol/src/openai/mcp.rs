@@ -162,7 +162,7 @@ pub struct ToolDefinition<'a> {
     pub schema: &'a mut serde_json::Map<String, Value>,
 }
 
-pub type ToolFilter = fn(ToolDefinition<'_>) -> bool;
+pub type ToolFilter = dyn Fn(ToolDefinition<'_>) -> bool + Send + Sync;
 
 /// 跨页收集开放的工具，保留工具定义，分页游标仅在当前上游会话内使用
 #[derive(Default)]
@@ -174,7 +174,7 @@ impl ToolPages {
     pub fn read_page(
         &mut self,
         body: &[u8],
-        filter: ToolFilter,
+        filter: impl Fn(ToolDefinition<'_>) -> bool,
     ) -> serde_json::Result<Option<String>> {
         let response: JsonRpcResponse<ListToolsResult> = serde_json::from_slice(body)?;
         for mut tool in response.result.tools {
