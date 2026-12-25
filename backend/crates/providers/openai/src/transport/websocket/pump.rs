@@ -664,9 +664,9 @@ async fn handle_command(
                 return None;
             }
             let mut upload = super::upload::Upload::new(messages, pending.is_some());
-            let mut frames = super::upload::text_frames(text);
+            let mut frames = std::pin::pin!(super::upload::text_frames(text));
             let (error, metric_reason) = loop {
-                let Some(frame) = frames.next() else {
+                let Some(frame) = frames.next().await else {
                     let _ = ack.send(Ok(UploadOutcome::Flushed));
                     return None;
                 };
@@ -746,7 +746,8 @@ async fn write_message(
 ) -> Result<(), tungstenite::Error> {
     match message {
         Message::Text(text) => {
-            for frame in super::upload::text_frames(text) {
+            let mut frames = std::pin::pin!(super::upload::text_frames(text));
+            while let Some(frame) = frames.next().await {
                 inner.send(frame).await?;
             }
         }

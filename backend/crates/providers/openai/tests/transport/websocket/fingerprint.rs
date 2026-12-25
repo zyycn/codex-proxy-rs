@@ -414,12 +414,21 @@ async fn fragmented_upload_can_outlast_five_minutes_with_write_progress() {
 
 #[tokio::test]
 async fn fragmented_upload_sends_pong_before_final_continuation() {
+    // 重复文本压缩后可以装入发送缓冲区，同线程的对端仍应能在上传中途发出 Ping
+    for deflate in [false, true] {
+        assert_pong_during_upload(deflate).await;
+    }
+}
+
+async fn assert_pong_during_upload(deflate: bool) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (client, request) = large_upload_client(listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
-        upgrade_raw_socket(&mut stream, false).await;
-        assert_eq!(read_client_frame(&mut stream).await.first_byte, 0x01);
+        stream.set_nodelay(true).unwrap();
+        upgrade_raw_socket(&mut stream, deflate).await;
+        let first = read_client_frame(&mut stream).await;
+        assert_eq!(first.first_byte, if deflate { 0x41 } else { 0x01 });
         stream.write_all(&[0x89, 1, b'p']).await.unwrap();
         let mut pong = false;
         loop {
