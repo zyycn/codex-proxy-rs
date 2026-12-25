@@ -343,9 +343,8 @@ impl<'a> AccountConstraints<'a> {
     fn excluded_accounts(
         &self,
         candidates: &[AccountCandidate],
-        follow_account: Option<&ProviderAccountId>,
         session_exclusions: Option<&ProviderSessionExclusions>,
-    ) -> Result<BTreeSet<ProviderAccountId>, CredentialSelectionError> {
+    ) -> BTreeSet<ProviderAccountId> {
         let mut excluded = self.attempt.excluded_accounts().clone();
         if !self
             .attempt
@@ -353,16 +352,12 @@ impl<'a> AccountConstraints<'a> {
             .bypasses_local_eligibility()
         {
             for candidate in candidates {
-                if self
-                    .attempt
-                    .excludes_proxy(candidate.account.outbound_proxy())
+                // 额度暂停只排除本轮候选，严格跟随的子线程仍可等待额度恢复或根线程迁移
+                if candidate.account.quota_paused()
+                    || self
+                        .attempt
+                        .excludes_proxy(candidate.account.outbound_proxy())
                 {
-                    excluded.insert(candidate.account.id().clone());
-                }
-                if candidate.account.quota_paused() {
-                    if follow_account == Some(candidate.account.id()) {
-                        return Err(CredentialSelectionError::PolicyFiltered);
-                    }
                     excluded.insert(candidate.account.id().clone());
                 }
             }
@@ -379,7 +374,7 @@ impl<'a> AccountConstraints<'a> {
                     .map(|candidate| candidate.account.id().clone()),
             );
         }
-        Ok(excluded)
+        excluded
     }
 }
 
@@ -1305,19 +1300,24 @@ impl CodexCredentialSelector {
             let session_exclusions = cyber_policy_scope
                 .as_ref()
                 .and_then(|scope| scope.state.as_ref());
-            let excluded =
-                constraints.excluded_accounts(&candidates, follow_account, session_exclusions)?;
+            let excluded = constraints.excluded_accounts(&candidates, session_exclusions);
             let mut shortest_retry = None;
             let mut busy_accounts = BTreeSet::new();
             let binding_wait_error = |rejection| {
                 if rejection == QueueRejection::Timeout
                     && pinned_account.is_none()
                     && let Some(account) = follow_account
-                    && !account_ids.contains(account)
                 {
-                    // 仅在本次授权范围内区分明确的模型限制，其余资格缺失不推测原因
-                    let reason = match (model.model(), request.attempt.account_scope()) {
-                        (Some(model), Some(scope))
+                    // 只报告本轮授权范围内已确认的限制，普通并发等待沿用队列错误
+                    let parent = candidates.iter().find(|c| c.account.id() == account);
+                    let reason = match (parent, model.model(), request.attempt.account_scope()) {
+                        (Some(parent), _, _) if parent.account.quota_paused() => {
+                            "The parent session's account is paused by its quota limit."
+                        }
+                        (Some(_), _, _) => {
+                            return CredentialSelectionError::QueueRejected(rejection);
+                        }
+                        (None, Some(model), Some(scope))
                             if scope.allows(account) && !scope.allows_model(account, model) =>
                         {
                             "The parent session's account does not allow the requested model."
