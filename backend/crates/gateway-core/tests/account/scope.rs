@@ -48,9 +48,11 @@ fn shared_scope_intersects_groups_models_and_request_restrictions() {
     assert!(!scope.allows_model(&direct, "unshared-model"));
     assert!(scope.allows(&forwarded));
     assert!(!scope.allows(&unshared));
+    assert!(scope.excluded_by_client_groups(&unshared));
     let restricted = scope.restricted_to(&BTreeSet::new(), &BTreeSet::from([forwarded]));
     assert!(!restricted.provider_kinds().is_empty());
     assert!(!restricted.allows(&direct));
+    assert!(!restricted.excluded_by_client_groups(&direct));
     assert!(!scope.excluding_account(direct.clone()).allows(&direct));
     assert!(
         !FrozenAccountScope::new(directory, ClientRoutingScope::AllAccounts)
@@ -118,6 +120,7 @@ fn feature_filter_keeps_the_model_and_fast_policy_in_the_granting_group() {
     assert!(scope.allows(&other));
     let selected = scope.for_feature(GroupFeature::ImageGeneration).unwrap();
     assert!(!selected.allows(&other));
+    assert!(!selected.excluded_by_client_groups(&other));
     assert!(selected.allows_model(&shared, "image-model"));
     assert!(!selected.allows_model(&shared, "chat-model"));
     assert!(!selected.allows_unidentified_model(&shared));
