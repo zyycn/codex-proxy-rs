@@ -126,7 +126,7 @@ async fn quota_deadline_agrees_across_account_filters_summary_and_detail() {
                     group_filter: None,
                     search: None,
                     status: Some(status),
-                    sort: None,
+                    sort: Vec::new(),
                 },
                 Default::default(),
             )
@@ -262,7 +262,7 @@ async fn account_filters_details_and_dashboard_distinguish_model_limits_from_una
                         group_filter: None,
                         search: None,
                         status: Some(status),
-                        sort: None,
+                        sort: Vec::new(),
                     },
                     gateway_admin::ports::store::AccountListContext {
                         runtime: runtime.clone(),
@@ -548,7 +548,7 @@ async fn account_capacity_should_resolve_limits_for_list_and_detail() {
                         group_filter: None,
                         search: None,
                         status: None,
-                        sort: None,
+                        sort: Vec::new(),
                     },
                     gateway_admin::ports::store::AccountListContext {
                         runtime: runtime.clone(),
@@ -624,7 +624,7 @@ async fn account_search_matches_only_name_and_email_literal_substrings() {
                     group_filter: None,
                     search: Some(search.to_owned()),
                     status: None,
-                    sort: None,
+                    sort: Vec::new(),
                 },
                 Default::default(),
             )
@@ -640,7 +640,7 @@ async fn account_search_matches_only_name_and_email_literal_substrings() {
 }
 
 #[tokio::test]
-async fn directory_orders_by_creation_plan_and_group_names_before_paging() {
+async fn directory_applies_sort_rules_in_priority_order_before_paging() {
     use gateway_admin::ports::{
         provider::{AccountPlan, AccountPlanSort, ProviderAdminRegistry, QuotaPlanFields},
         store::AccountListContext,
@@ -681,6 +681,7 @@ async fn directory_orders_by_creation_plan_and_group_names_before_paging() {
     ] {
         let mut item = account(id, id);
         item.authentication_kind = auth.into();
+        item.enabled = id != "z";
         item.plan_type = plan.map(str::to_owned);
         repository.insert_provider_account(item).await.unwrap();
         sqlx::query(
@@ -720,20 +721,54 @@ async fn directory_orders_by_creation_plan_and_group_names_before_paging() {
     .await
     .unwrap();
 
-    let plan = AccountSortField::PlanType;
-    let groups = AccountSortField::Groups;
+    // 同套餐下 b 的用量高于先入库的 x，停用的 z 用量最高
+    for (id, tokens) in [("x", 10), ("b", 50), ("z", 80)] {
+        seed_model_request(
+            &database.pool,
+            ModelRequestSeed {
+                request_id: id,
+                account_id: id,
+                provider_kind: "openai",
+                model: "gpt-list",
+                total_tokens: tokens,
+                cost_amount: "0",
+                started_at: start,
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    use AccountSortField::{Groups, LastUsedAt, Name, PlanType, Status, Usage};
+    use SortDirection::{Asc, Desc};
     for (sort, expected) in [
-        (None, ["z", "y", "x", "a", "b"]),
-        (Some((plan, SortDirection::Asc)), ["y", "z", "x", "b", "a"]),
-        (Some((plan, SortDirection::Desc)), ["a", "b", "x", "z", "y"]),
+        (vec![], ["z", "y", "x", "a", "b"]),
+        (vec![(PlanType, Asc)], ["y", "z", "x", "b", "a"]),
+        (vec![(PlanType, Desc)], ["a", "b", "x", "z", "y"]),
+        (vec![(Groups, Asc)], ["b", "y", "x", "z", "a"]),
+        (vec![(Groups, Desc)], ["a", "z", "x", "y", "b"]),
         (
-            Some((groups, SortDirection::Asc)),
-            ["b", "y", "x", "z", "a"],
+            vec![(Status, Asc), (PlanType, Desc), (Usage, Desc)],
+            ["a", "b", "x", "y", "z"],
         ),
         (
-            Some((groups, SortDirection::Desc)),
-            ["a", "z", "x", "y", "b"],
+            vec![(PlanType, Desc), (Status, Asc), (Usage, Asc)],
+            ["a", "x", "b", "z", "y"],
         ),
+        (
+            vec![
+                (Groups, Asc),
+                (PlanType, Desc),
+                (Usage, Desc),
+                (LastUsedAt, Asc),
+            ],
+            ["b", "x", "y", "z", "a"],
+        ),
+        (
+            vec![(LastUsedAt, Desc), (Usage, Asc)],
+            ["x", "b", "z", "a", "y"],
+        ),
+        (vec![(Status, Asc), (Name, Desc)], ["y", "x", "b", "a", "z"]),
     ] {
         let mut actual = Vec::new();
         for page in 1..=3 {
@@ -746,7 +781,10 @@ async fn directory_orders_by_creation_plan_and_group_names_before_paging() {
                         group_filter: None,
                         search: None,
                         status: None,
-                        sort: sort.map(|(field, direction)| AccountSort { field, direction }),
+                        sort: sort
+                            .iter()
+                            .map(|&(field, direction)| AccountSort { field, direction })
+                            .collect(),
                     },
                     AccountListContext {
                         plan_sort: Some(&plans),
@@ -784,7 +822,7 @@ async fn provider_filter_applies_before_pagination_even_on_an_empty_page() {
         group_filter: None,
         search: None,
         status: None,
-        sort: None,
+        sort: Vec::new(),
     };
     let store = admin_account_store(&database.pool);
     let page = store

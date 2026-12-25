@@ -80,10 +80,10 @@ async fn quota_windows_reconcile_moved_requests_and_pending_deletions_without_wa
                 group_filter: None,
                 search: None,
                 status: None,
-                sort: Some(AccountSort {
+                sort: vec![AccountSort {
                     field: AccountSortField::Usage,
                     direction: SortDirection::Desc,
-                }),
+                }],
             },
             Default::default(),
         )
@@ -129,10 +129,10 @@ async fn quota_windows_reconcile_moved_requests_and_pending_deletions_without_wa
                     group_filter: None,
                     search: None,
                     status: None,
-                    sort: Some(AccountSort {
+                    sort: vec![AccountSort {
                         field,
                         direction: SortDirection::Desc,
-                    }),
+                    }],
                 },
                 Default::default(),
             )

@@ -353,7 +353,7 @@ async fn revoked_access_token_moves_exhausted_account_into_error_list_until_rota
                 provider_kind: None,
                 group_filter: None,
                 search: None,
-                sort: None,
+                sort: Vec::new(),
             },
             Default::default(),
         )

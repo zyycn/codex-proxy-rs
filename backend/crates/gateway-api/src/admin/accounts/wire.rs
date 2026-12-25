@@ -167,15 +167,7 @@ impl ListQuery {
                     .ok_or_else(|| WireValidationError::new("status"))?,
             ),
         };
-        let sort = match (self.sort_by.as_deref(), self.sort_direction.as_deref()) {
-            (None, None) => None,
-            (Some(field), Some(direction)) => Some(AccountSort {
-                field: parse_sort_field(field).ok_or_else(|| WireValidationError::new("sortBy"))?,
-                direction: parse_sort_direction(direction)
-                    .ok_or_else(|| WireValidationError::new("sortDirection"))?,
-            }),
-            _ => return Err(WireValidationError::new("sort")),
-        };
+        let sort = parse_sort(self.sort_by.as_deref(), self.sort_direction.as_deref())?;
         Ok(AccountListQuery {
             page,
             page_size: PageSize::new(
@@ -199,6 +191,35 @@ fn parse_provider(value: &str) -> Result<Option<ProviderKind>, WireValidationErr
     ProviderKind::new(value.to_owned())
         .map(Some)
         .map_err(|_| WireValidationError::new("provider"))
+}
+
+fn parse_sort(
+    fields: Option<&str>,
+    directions: Option<&str>,
+) -> Result<Vec<AccountSort>, WireValidationError> {
+    let (fields, directions) = match (fields, directions) {
+        (None, None) => return Ok(Vec::new()),
+        (Some(fields), Some(directions)) => (fields, directions),
+        _ => return Err(WireValidationError::new("sort")),
+    };
+    let mut sort = Vec::<AccountSort>::new();
+    let mut directions = directions.split(',');
+    for field in fields.split(',') {
+        let field = parse_sort_field(field).ok_or_else(|| WireValidationError::new("sortBy"))?;
+        if sort.iter().any(|rule| rule.field == field) {
+            return Err(WireValidationError::new("sortBy"));
+        }
+        let direction = directions
+            .next()
+            .ok_or_else(|| WireValidationError::new("sort"))?;
+        let direction = parse_sort_direction(direction)
+            .ok_or_else(|| WireValidationError::new("sortDirection"))?;
+        sort.push(AccountSort { field, direction });
+    }
+    if directions.next().is_some() {
+        return Err(WireValidationError::new("sort"));
+    }
+    Ok(sort)
 }
 
 fn parse_sort_field(value: &str) -> Option<AccountSortField> {

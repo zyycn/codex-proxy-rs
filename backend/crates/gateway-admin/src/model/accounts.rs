@@ -98,7 +98,8 @@ pub struct AccountListQuery {
     pub group_filter: Option<AccountGroupFilter>,
     pub search: Option<String>,
     pub status: Option<AccountStatus>,
-    pub sort: Option<AccountSort>,
+    /// 按优先级排列，空列表使用默认顺序
+    pub sort: Vec<AccountSort>,
 }
 
 /// Admin query service 从运行态存储取得的当前账号冷却快照

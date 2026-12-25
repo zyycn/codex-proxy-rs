@@ -87,7 +87,9 @@ mod personal_info {
 }
 
 mod query {
-    use gateway_admin::model::accounts::{AccountSortField, AccountStatus, SortDirection};
+    use gateway_admin::model::accounts::{
+        AccountSort, AccountSortField, AccountStatus, SortDirection,
+    };
     use gateway_api::admin::accounts::ListQuery;
     use serde_json::json;
 
@@ -140,11 +142,43 @@ mod query {
         ));
         assert_eq!(query.search.as_deref(), Some("operator"));
         assert_eq!(query.status, Some(AccountStatus::Normal));
-        assert_eq!(query.sort.expect("sort").field, AccountSortField::Name);
         assert_eq!(
-            query.sort.expect("copy sort").direction,
-            SortDirection::Desc
+            query.sort,
+            [AccountSort {
+                field: AccountSortField::Name,
+                direction: SortDirection::Desc
+            }]
         );
+    }
+
+    #[test]
+    fn account_query_preserves_sort_priority_and_independent_directions() {
+        use AccountSortField::{PlanType, Status, Usage};
+        use SortDirection::{Asc, Desc};
+
+        let query: ListQuery = serde_json::from_value(json!({
+            "sortBy": "status,planType,usage",
+            "sortDirection": "asc,desc,desc"
+        }))
+        .unwrap();
+        assert_eq!(
+            query.validate().unwrap().sort,
+            [
+                AccountSort {
+                    field: Status,
+                    direction: Asc
+                },
+                AccountSort {
+                    field: PlanType,
+                    direction: Desc
+                },
+                AccountSort {
+                    field: Usage,
+                    direction: Desc
+                },
+            ]
+        );
+        assert!(ListQuery::default().validate().unwrap().sort.is_empty());
     }
 
     #[test]
@@ -171,10 +205,38 @@ mod query {
     }
 
     #[test]
-    fn account_query_should_reject_incomplete_sort() {
-        let query: ListQuery =
-            serde_json::from_value(json!({"sortBy": "usage"})).expect("deserialize account query");
-        assert_eq!(query.validate().expect_err("reject sort").field(), "sort");
+    fn account_query_should_reject_invalid_sort_rules() {
+        for (params, field) in [
+            (json!({"sortBy": "usage"}), "sort"),
+            (json!({"sortDirection": "desc"}), "sort"),
+            (
+                json!({"sortBy": "status,usage", "sortDirection": "asc"}),
+                "sort",
+            ),
+            (
+                json!({"sortBy": "name", "sortDirection": "asc,desc"}),
+                "sort",
+            ),
+            (
+                json!({"sortBy": "name,name", "sortDirection": "asc,desc"}),
+                "sortBy",
+            ),
+            (
+                json!({"sortBy": "usage,unknown", "sortDirection": "asc,desc"}),
+                "sortBy",
+            ),
+            (
+                json!({"sortBy": "usage,", "sortDirection": "asc,desc"}),
+                "sortBy",
+            ),
+            (
+                json!({"sortBy": "usage,status", "sortDirection": "asc,unknown"}),
+                "sortDirection",
+            ),
+        ] {
+            let query: ListQuery = serde_json::from_value(params).unwrap();
+            assert_eq!(query.validate().unwrap_err().field(), field);
+        }
     }
 
     #[test]

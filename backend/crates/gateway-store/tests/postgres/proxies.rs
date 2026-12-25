@@ -1345,7 +1345,7 @@ async fn automatic_proxy_location_projects_to_accounts_and_guards_refresh_result
                 group_filter: None,
                 search: None,
                 status: None,
-                sort: None,
+                sort: Vec::new(),
             },
             Default::default(),
         )
