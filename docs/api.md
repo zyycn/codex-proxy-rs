@@ -2365,6 +2365,9 @@ OpenAI 授权码交换与令牌刷新请求的连接超时为 30 秒，单次上
 - 首次 Codex OAuth 保留回调 `state`、PKCE 与官方 token exchange，并持久化 `idToken`、`accessToken`、
   `refreshToken`。刷新响应中的三个 token 字段均按官方语义独立轮换：返回新值时替换，省略时分别保留
   现值。回调地址只承载 `code`/`state`，不以 host/path 形式作为拒绝条件
+- 授权码交换使用表单，不附加 `User-Agent`、`originator` 或模型版本头。令牌续期使用全局客户端身份，
+  JSON 正文中的 `refresh_reason` 在手动刷新和仅凭 refresh token 导入时为 `forced`，按到期时间自动续期时为
+  `proactive_expiry`。上游拒绝令牌后，如果本地到期时间已提前至 JWT 的 `exp` 之前，自动续期使用 `unauthorized_recovery`
 - OpenAI Codex OAuth 重新授权允许登录另一个上游账号。保留本地账号 ID、名称和调度设置，按新授权更新令牌、
   上游用户与工作区 ID、邮箱和套餐。同一用户和工作区保留最近的额度快照，后台查询成功后按上游窗口更新。
   用户或工作区变更时清除原身份的额度快照和耗尽状态。
@@ -3422,7 +3425,7 @@ OpenAI、xAI、Antigravity 的模型请求均按 Key 覆盖优先、其次全局
 | `antigravity` | `User-Agent`、`X-Goog-Api-Client` |
 
 透传不改变鉴权、Cookie、账号、安装身份、会话隔离、隐私规则和显式中间件的处理。预览返回 `versionSource: "passthrough"` 和 `userAgent: null`。
-OAuth、令牌续期、额度刷新、订阅和模型目录查询等后台操作不读取 Key 的覆盖。全局选择透传时，这些操作没有入站客户端，使用平台默认身份。其他情况下使用所属平台的全局身份
+OAuth 授权链接、令牌续期、额度刷新、订阅和模型目录查询等后台操作不读取 Key 的覆盖。全局选择透传时，这些操作没有入站客户端，使用平台默认身份。其他情况下使用所属平台的全局身份
 
 各 Provider 的选项响应均包含 `globalConfiguration`。支持透传的平台在 `passthroughConfiguration` 返回可直接使用的配置对象。OpenAI 返回六个 `presets`、`maxVersionLag` 和
 `recognizedUserAgentPrefixes`。匹配前缀时，OpenAI 从 UA 派生 originator 与 Core 版本，其他自定义 UA 需要提供这两个字段。

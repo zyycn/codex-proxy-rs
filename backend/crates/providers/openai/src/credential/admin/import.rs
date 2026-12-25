@@ -15,7 +15,7 @@ use super::{
 };
 use crate::credential::codec::OAuthRegistration;
 use crate::credential::recovery_log::CodexOAuthRecoveryOperation;
-use crate::credential::token_client::PersonalAccessTokenError;
+use crate::credential::token_client::{PersonalAccessTokenError, RefreshReason};
 use crate::credential::types::{
     CodexOAuthSecret, parse_access_token_expiration, parse_chatgpt_jwt_claims,
 };
@@ -164,7 +164,7 @@ impl CodexCredentialAdminService {
         let refresh_token = refresh_token.ok_or(CodexCredentialAdminError::InvalidCredential)?;
         let tokens = self
             .refresher
-            .refresh_with_proxy(&refresh_token, proxy)
+            .refresh_with_proxy(&refresh_token, RefreshReason::Forced, proxy)
             .await
             .map_err(map_refresh_failure)?;
         let access_token = tokens

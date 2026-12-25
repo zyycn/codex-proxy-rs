@@ -5,7 +5,9 @@ mod import;
 
 use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use provider_openai::credential::token_client::{RefreshFailure, TokenPair, TokenRefresher};
+use provider_openai::credential::token_client::{
+    RefreshFailure, RefreshReason, TokenPair, TokenRefresher,
+};
 
 struct UnusedRefresher;
 
@@ -13,14 +15,23 @@ struct SuccessfulImportRefresher;
 
 #[async_trait]
 impl TokenRefresher for UnusedRefresher {
-    async fn refresh(&self, _refresh_token: &str) -> Result<TokenPair, RefreshFailure> {
+    async fn refresh(
+        &self,
+        _refresh_token: &str,
+        _: RefreshReason,
+    ) -> Result<TokenPair, RefreshFailure> {
         panic!("a direct access-token import must not refresh its refresh token")
     }
 }
 
 #[async_trait]
 impl TokenRefresher for SuccessfulImportRefresher {
-    async fn refresh(&self, refresh_token: &str) -> Result<TokenPair, RefreshFailure> {
+    async fn refresh(
+        &self,
+        refresh_token: &str,
+        reason: RefreshReason,
+    ) -> Result<TokenPair, RefreshFailure> {
+        assert_eq!(reason, RefreshReason::Forced);
         assert_eq!(refresh_token, "rt-only");
         Ok(TokenPair {
             access_token: Some(test_jwt(serde_json::json!({
