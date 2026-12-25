@@ -13,6 +13,7 @@ use super::{
     },
     diagnostics::CodexUpstreamSendPhase,
     endpoints::account_endpoint_url,
+    headers::AccountEndpoint,
     response_meta,
 };
 
@@ -86,7 +87,7 @@ impl CodexBackendClient {
         &self,
         context: CodexRequestContext<'_>,
     ) -> CodexClientResult<CodexRateLimitResetCredits> {
-        let headers = self.account_request_headers(context)?;
+        let headers = self.account_request_headers(AccountEndpoint::ResetCredits, context)?;
         let request = |base_url| {
             self.client
                 .get(account_endpoint_url(base_url, "rate-limit-reset-credits"))
@@ -122,7 +123,7 @@ impl CodexBackendClient {
         credit_id: Option<&str>,
         redeem_request_id: Uuid,
     ) -> CodexClientResult<CodexRateLimitResetCreditsConsumeResult> {
-        let headers = self.account_request_headers(context)?;
+        let headers = self.account_request_headers(AccountEndpoint::ResetCredits, context)?;
         let body = ConsumeRequest {
             credit_id,
             redeem_request_id: redeem_request_id.to_string(),

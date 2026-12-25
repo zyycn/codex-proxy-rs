@@ -14,11 +14,6 @@ struct FetchedCodexQuota {
     value: Value,
 }
 
-enum CodexQuotaFetchAttemptError {
-    InvalidCredential,
-    Upstream(CodexClientError),
-}
-
 enum CodexQuotaFetchError {
     InvalidCredential,
     Upstream {
@@ -634,55 +629,23 @@ impl CodexCredentialQuotaService {
         client: &CodexBackendClient,
         account: &ProviderAccount,
     ) -> Result<FetchedCodexQuota, CodexQuotaFetchError> {
-        let credential = self
+        let identity = self
             .repository
-            .load_runtime_credential(account)
+            .load_account_request_identity(account.clone())
             .await
             .map_err(|_| CodexQuotaFetchError::InvalidCredential)?;
-        let prepared = PreparedCodexRuntimeCredential {
-            account: account.clone(),
-            credential,
-        };
-        let result = fetch_usage_with_5xx_retry(client, &prepared).await;
+        let result = fetch_usage_with_5xx_retry(client, &identity).await;
         match result {
             Ok(value) => Ok(FetchedCodexQuota {
-                account: prepared.account,
+                account: identity.account,
                 value,
             }),
-            Err(CodexQuotaFetchAttemptError::InvalidCredential) => {
-                Err(CodexQuotaFetchError::InvalidCredential)
-            }
-            Err(CodexQuotaFetchAttemptError::Upstream(error)) => {
-                Err(CodexQuotaFetchError::Upstream {
-                    account: Box::new(prepared.account),
-                    error: Box::new(error),
-                })
-            }
+            Err(error) => Err(CodexQuotaFetchError::Upstream {
+                account: Box::new(identity.account),
+                error: Box::new(error),
+            }),
         }
     }
-}
-
-async fn fetch_usage_once(
-    client: &CodexBackendClient,
-    prepared: &PreparedCodexRuntimeCredential,
-) -> Result<Value, CodexQuotaFetchAttemptError> {
-    let authorization = prepared
-        .credential
-        .authentication
-        .authorization_header()
-        .map_err(|_| CodexQuotaFetchAttemptError::InvalidCredential)?;
-    let request_id = format!("quota_{}", Uuid::now_v7().simple());
-    client
-        .for_account(&prepared.account)
-        .map_err(CodexQuotaFetchAttemptError::Upstream)?
-        .fetch_usage(CodexRequestContext::auxiliary(
-            authorization.expose_secret(),
-            prepared.account.upstream_account_id(),
-            &request_id,
-            None,
-        ))
-        .await
-        .map_err(CodexQuotaFetchAttemptError::Upstream)
 }
 
 /// 对 5xx 上游拒绝做有限次指数退避重试（1s/2s），吞掉瞬时抖动
@@ -690,26 +653,21 @@ async fn fetch_usage_once(
 /// 4xx（含 402/429）不重试：它们已经走额度状态转换，重试只会放大上游负载
 async fn fetch_usage_with_5xx_retry(
     client: &CodexBackendClient,
-    prepared: &PreparedCodexRuntimeCredential,
-) -> Result<Value, CodexQuotaFetchAttemptError> {
+    identity: &AccountRequestIdentity,
+) -> Result<Value, CodexClientError> {
+    let client = identity.client(client)?;
     let mut attempt = 0_u32;
     loop {
-        let result = fetch_usage_once(client, prepared).await;
-        let retryable = match &result {
-            Ok(_) => false,
-            Err(CodexQuotaFetchAttemptError::Upstream(CodexClientError::Upstream {
-                status,
-                ..
-            })) => status.is_server_error(),
-            Err(_) => false,
-        };
+        let request_id = format!("quota_{}", Uuid::now_v7().simple());
+        let result = client.fetch_usage(identity.context(&request_id)).await;
+        let retryable = matches!(&result, Err(CodexClientError::Upstream { status, .. }) if status.is_server_error());
         if !retryable || attempt >= QUOTA_FETCH_5XX_MAX_RETRIES {
             return result;
         }
         attempt += 1;
         let delay = QUOTA_FETCH_5XX_BASE_DELAY.saturating_mul(attempt);
         tracing::warn!(
-            account_id = %prepared.account.id(),
+            account_id = %identity.account.id(),
             retry_attempt = attempt,
             retry_delay_ms = delay.as_millis(),
             "OpenAI quota usage 5xx upstream rejection; retrying with backoff"

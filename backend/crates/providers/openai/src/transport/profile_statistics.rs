@@ -13,6 +13,7 @@ use super::{
     },
     diagnostics::CodexUpstreamSendPhase,
     endpoints::account_endpoint_url,
+    headers::AccountEndpoint,
     response_meta,
 };
 
@@ -165,7 +166,7 @@ impl CodexBackendClient {
         &self,
         context: CodexRequestContext<'_>,
     ) -> CodexClientResult<CodexProfileStatistics> {
-        let headers = self.account_request_headers(context)?;
+        let headers = self.account_request_headers(AccountEndpoint::Profile, context)?;
         let request = |base_url| {
             self.client
                 .get(account_endpoint_url(base_url, "profiles/me"))

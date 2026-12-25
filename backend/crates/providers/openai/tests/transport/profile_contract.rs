@@ -5,17 +5,16 @@ use provider_openai::transport::build_reqwest_client;
 use uuid::Uuid;
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::any};
 
-/// 官方本机样本：模型请求带 Core version，backend-client 账号请求不带
-/// 通过真实 HTTP 请求验证画像更新后每条路径取到同一制品中的正确字段
+/// 桌面端模型走 Core，账号操作走 WebView；两者取自同一制品
 #[tokio::test]
-async fn each_core_endpoint_uses_the_current_bundled_release() {
+async fn desktop_endpoints_use_the_current_bundled_release() {
     let server = MockServer::start().await;
     Mock::given(any())
         .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error":"audit fixture"})))
-        .expect(12)
+        .expect(14)
         .mount(&server)
         .await;
-    let profile = test_wire_profile();
+    let profile = CodexWireProfileState::new(CodexWireProfile::default());
     let client = CodexBackendClient::new(
         build_reqwest_client().expect("HTTP client"),
         format!("{}/backend-api", server.uri()),
@@ -44,6 +43,12 @@ async fn each_core_endpoint_uses_the_current_bundled_release() {
             .fetch_profile_statistics(context)
             .await
             .expect_err("fixture rejection");
+        assert!(
+            client
+                .fetch_subscription(context, "audit-account")
+                .await
+                .is_none()
+        );
         client
             .list_rate_limit_reset_credits(context)
             .await
@@ -62,15 +67,18 @@ async fn each_core_endpoint_uses_the_current_bundled_release() {
             .expect_err("fixture rejection");
 
         let captured = server.received_requests().await.expect("captured requests");
-        for request in &captured[captured.len() - 6..] {
+        for request in &captured[captured.len() - 7..] {
             let headers = &request.headers;
-            assert_eq!(headers["user-agent"], profile.snapshot().user_agent());
+            let path = request.url.path();
             assert_eq!(headers["authorization"], "Bearer access-token");
             assert_eq!(headers["chatgpt-account-id"], "audit-account");
+            assert_eq!(headers["originator"], "Codex Desktop");
             for forbidden in [
-                "x-codex-installation-id",
                 "x-openai-internal-codex-residency",
-                "oai-language",
+                "x-codex-installation-id",
+                "x-openai-attach-auth",
+                "origin",
+                "referer",
                 "openai-beta",
             ] {
                 assert!(
@@ -79,13 +87,35 @@ async fn each_core_endpoint_uses_the_current_bundled_release() {
                     request.url
                 );
             }
-            if request.url.path().contains("/codex/") {
-                assert_eq!(headers["originator"], "codex_cli_rs");
+            if path.contains("/codex/") {
+                assert_eq!(headers["user-agent"], profile.snapshot().user_agent());
+                assert!(!headers.contains_key("oai-did"));
+                assert!(!headers.contains_key("oai-language"));
                 assert_eq!(headers["version"], core);
                 assert_ne!(headers["version"], desktop);
             } else {
-                assert!(!headers.contains_key("originator"));
+                assert_eq!(
+                    headers["user-agent"],
+                    profile.snapshot().desktop_user_agent()
+                );
+                assert_eq!(headers["x-openai-web-frontend"], "codex_webview");
+                assert_eq!(headers["x-openai-codex-window-type"], "electron");
+                assert_eq!(headers["x-openai-codex-desktop-version"], desktop);
+                assert_eq!(headers["x-openai-codex-desktop-build-flavor"], "prod");
+                assert_eq!(headers["oai-language"], "en");
+                assert!(!headers.contains_key("oai-did"));
                 assert!(!headers.contains_key("version"));
+                assert_eq!(
+                    headers.contains_key("content-type"),
+                    path.ends_with("/consume")
+                );
+            }
+            if path.ends_with("/usage") {
+                assert_eq!(headers["oai-app-brand"], "chatgpt");
+                assert_eq!(headers["x-openai-codex-pricing-chooser"], "1");
+            } else {
+                assert!(!headers.contains_key("oai-app-brand"));
+                assert!(!headers.contains_key("x-openai-codex-pricing-chooser"));
             }
             if request.url.path().ends_with("/responses") {
                 assert_eq!(headers["accept"], "text/event-stream");

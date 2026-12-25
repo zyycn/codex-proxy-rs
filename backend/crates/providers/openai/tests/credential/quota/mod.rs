@@ -98,6 +98,15 @@ async fn quota_background_operations_use_current_global_identity_and_recover_fro
         assert_eq!(requests.len() - before, 3);
         for request in &requests[before..] {
             assert_eq!(request.headers["user-agent"], ua);
+            for name in [
+                "originator",
+                "oai-did",
+                "x-openai-web-frontend",
+                "oai-app-brand",
+                "x-openai-codex-pricing-chooser",
+            ] {
+                assert!(!request.headers.contains_key(name), "unexpected {name}");
+            }
         }
     }
 }

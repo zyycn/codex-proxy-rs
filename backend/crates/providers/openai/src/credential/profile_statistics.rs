@@ -9,7 +9,6 @@ use std::{
 use gateway_core::account::ProviderAccountId;
 use gateway_core::provider_ports::ProviderRuntimePolicyPort;
 use reqwest::Client;
-use secrecy::{ExposeSecret as _, SecretString};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -17,10 +16,10 @@ use crate::profile::CodexWireProfileState;
 use crate::transport::subscription::CodexSubscription;
 use crate::transport::{
     CodexBackendClient, CodexClientError, CodexProfileAvatar, CodexProfileAvatarFetchError,
-    CodexProfileStatistics, CodexRequestContext, fetch_profile_avatar,
+    CodexProfileStatistics, fetch_profile_avatar,
 };
 
-use super::CodexCredentialRepository;
+use super::{CodexCredentialRepository, account_request::AccountRequestIdentity};
 
 const PROFILE_AVATAR_SOURCE_TTL: Duration = Duration::from_secs(10 * 60);
 
@@ -155,26 +154,16 @@ impl CodexCredentialProfileService {
         &self,
         account_id: &ProviderAccountId,
     ) -> Result<Option<CodexSubscription>, CodexProfileStatisticsError> {
-        let (authorization, upstream_account_id, account) =
-            self.account_authentication(account_id).await?;
-        let Some(upstream_account_id) = upstream_account_id else {
+        let identity = self.account_authentication(account_id).await?;
+        let account = &identity.account;
+        let Some(upstream_account_id) = account.upstream_account_id() else {
             return Ok(None);
         };
         let request_id = format!("subscription_{}", Uuid::now_v7().simple());
-        let subscription = self
-            .global_profile_client()
-            .await?
-            .for_account(&account)
+        let subscription = identity
+            .client(&self.global_profile_client().await?)
             .map_err(map_client_error)?
-            .fetch_subscription(
-                CodexRequestContext::auxiliary(
-                    authorization.expose_secret(),
-                    Some(&upstream_account_id),
-                    &request_id,
-                    None,
-                ),
-                &upstream_account_id,
-            )
+            .fetch_subscription(identity.context(&request_id), upstream_account_id)
             .await;
         // 请求期间重新授权、换绑或删除账号时，丢弃旧身份的结果
         let current = self
@@ -188,7 +177,7 @@ impl CodexCredentialProfileService {
         if !current.is_some_and(|current| {
             current.provider() == account.provider()
                 && current.revision() == account.revision()
-                && current.upstream_account_id() == Some(upstream_account_id.as_str())
+                && current.upstream_account_id() == Some(upstream_account_id)
         }) {
             return Ok(None);
         }
@@ -199,39 +188,25 @@ impl CodexCredentialProfileService {
         &self,
         account_id: &ProviderAccountId,
     ) -> Result<CodexProfileStatistics, CodexProfileStatisticsError> {
-        let (authorization, upstream_account_id, account) =
-            self.account_authentication(account_id).await?;
+        let identity = self.account_authentication(account_id).await?;
         let client = self.global_profile_client().await?;
-        self.fetch_profile_statistics(
-            &client,
-            &authorization,
-            upstream_account_id.as_deref(),
-            &account,
-        )
-        .await
+        self.fetch_profile_statistics(&client, &identity).await
     }
 
     async fn fetch_profile_statistics(
         &self,
         client: &CodexBackendClient,
-        authorization: &SecretString,
-        upstream_account_id: Option<&str>,
-        account: &gateway_core::account::ProviderAccount,
+        identity: &AccountRequestIdentity,
     ) -> Result<CodexProfileStatistics, CodexProfileStatisticsError> {
         let request_id = format!("profile_statistics_{}", Uuid::now_v7().simple());
-        let statistics = client
-            .for_account(account)
+        let statistics = identity
+            .client(client)
             .map_err(map_client_error)?
-            .fetch_profile_statistics(CodexRequestContext::auxiliary(
-                authorization.expose_secret(),
-                upstream_account_id,
-                &request_id,
-                None,
-            ))
+            .fetch_profile_statistics(identity.context(&request_id))
             .await
             .map_err(map_client_error)?;
         self.remember_avatar_source(
-            crate::request_identity::oauth_identity_key(account),
+            crate::request_identity::oauth_identity_key(&identity.account),
             statistics.image_url.as_deref(),
         );
         Ok(statistics)
@@ -241,14 +216,7 @@ impl CodexCredentialProfileService {
     async fn account_authentication(
         &self,
         account_id: &ProviderAccountId,
-    ) -> Result<
-        (
-            SecretString,
-            Option<String>,
-            gateway_core::account::ProviderAccount,
-        ),
-        CodexProfileStatisticsError,
-    > {
+    ) -> Result<AccountRequestIdentity, CodexProfileStatisticsError> {
         let account = self
             .repository
             .store()
@@ -267,40 +235,25 @@ impl CodexCredentialProfileService {
                 upstream_body: None,
             });
         }
-        let credential = self
-            .repository
-            .load_runtime_credential(&account)
+        self.repository
+            .load_account_request_identity(account)
             .await
-            .map_err(|_| CodexProfileStatisticsError::InvalidCredentialData)?;
-        let authorization = credential
-            .authentication
-            .authorization_header()
-            .map_err(|_| CodexProfileStatisticsError::InvalidCredentialData)?;
-        Ok((
-            authorization,
-            account.upstream_account_id().map(str::to_owned),
-            account,
-        ))
+            .map_err(|_| CodexProfileStatisticsError::InvalidCredentialData)
     }
 
     pub async fn profile_avatar(
         &self,
         account_id: &ProviderAccountId,
     ) -> Result<CodexProfileAvatar, CodexProfileAvatarError> {
-        let (authorization, upstream_account_id, account) =
-            self.account_authentication(account_id).await?;
+        let identity = self.account_authentication(account_id).await?;
+        let account = &identity.account;
         let client = self.global_profile_client().await?;
         let source = match self
-            .cached_avatar_source(&crate::request_identity::oauth_identity_key(&account))
+            .cached_avatar_source(&crate::request_identity::oauth_identity_key(account))
         {
             Some(source) => source,
             None => self
-                .fetch_profile_statistics(
-                    &client,
-                    &authorization,
-                    upstream_account_id.as_deref(),
-                    &account,
-                )
+                .fetch_profile_statistics(&client, &identity)
                 .await?
                 .image_url
                 .ok_or(CodexProfileAvatarError::Missing)?,
@@ -319,12 +272,7 @@ impl CodexCredentialProfileService {
             &self.base_url,
             &client.profile_state().snapshot(),
             &source,
-            CodexRequestContext::auxiliary(
-                authorization.expose_secret(),
-                upstream_account_id.as_deref(),
-                "profile_avatar",
-                None,
-            ),
+            identity.context("profile_avatar"),
         )
         .await
         .map_err(map_avatar_fetch_error)

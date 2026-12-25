@@ -8,6 +8,7 @@ use super::{
     CodexBackendClient, CodexClientError, CodexClientResult, CodexRequestContext,
     client::{read_capped_response_body, retry_after_seconds, truncate_for_error},
     endpoints::usage_endpoint_url,
+    headers::AccountEndpoint,
     response_meta,
 };
 
@@ -17,7 +18,7 @@ pub const MAX_CODEX_USAGE_BODY_BYTES: usize = 1024 * 1024;
 impl CodexBackendClient {
     /// 获取 Codex usage JSON
     pub async fn fetch_usage(&self, context: CodexRequestContext<'_>) -> CodexClientResult<Value> {
-        let headers = self.account_request_headers(context)?;
+        let headers = self.account_request_headers(AccountEndpoint::Usage, context)?;
         let request = |base_url| {
             self.client
                 .get(usage_endpoint_url(base_url))

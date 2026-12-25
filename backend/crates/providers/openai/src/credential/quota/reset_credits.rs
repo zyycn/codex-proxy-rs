@@ -114,11 +114,6 @@ impl std::fmt::Debug for CodexResetCreditsError {
     }
 }
 
-enum ResetCreditAttemptError {
-    InvalidCredential,
-    Upstream(CodexClientError),
-}
-
 impl CodexCredentialQuotaService {
     /// 查询当前账号由 Codex Desktop 暴露的主动额度重置卡
     pub async fn list_reset_credits(
@@ -130,19 +125,18 @@ impl CodexCredentialQuotaService {
             .global_profile_client()
             .await
             .map_err(|_| CodexResetCreditsError::TransportUnavailable)?;
-        let credential = self
+        let identity = self
             .repository
-            .load_runtime_credential(&account)
+            .load_account_request_identity(account)
             .await
             .map_err(|_| CodexResetCreditsError::InvalidCredentialData)?;
-        let prepared = PreparedCodexRuntimeCredential {
-            account,
-            credential,
-        };
         let request_id = format!("reset_credits_{}", Uuid::now_v7().simple());
-        list_reset_credits_once(&client, &prepared, &request_id)
+        identity
+            .client(&client)
+            .map_err(|error| map_reset_credit_client_error(error, false))?
+            .list_rate_limit_reset_credits(identity.context(&request_id))
             .await
-            .map_err(|error| map_reset_credit_attempt_error(error, false))
+            .map_err(|error| map_reset_credit_client_error(error, false))
     }
 
     /// 消费一张主动额度重置卡
@@ -160,30 +154,27 @@ impl CodexCredentialQuotaService {
             .global_profile_client()
             .await
             .map_err(|_| CodexResetCreditsError::TransportUnavailable)?;
-        let credential = self
+        let identity = self
             .repository
-            .load_runtime_credential(&account)
+            .load_account_request_identity(account)
             .await
             .map_err(|_| CodexResetCreditsError::InvalidCredentialData)?;
-        let prepared = PreparedCodexRuntimeCredential {
-            account,
-            credential,
-        };
         let request_id = format!("reset_credit_consume_{}", Uuid::now_v7().simple());
         let started_at = chrono::Utc::now();
-        let result = consume_reset_credit_once(
-            &client,
-            &prepared,
-            &request_id,
-            credit_id,
-            redeem_request_id,
-        )
-        .await
-        .map_err(|error| map_reset_credit_attempt_error(error, true))?;
+        let result = identity
+            .client(&client)
+            .map_err(|error| map_reset_credit_client_error(error, true))?
+            .consume_rate_limit_reset_credit(
+                identity.context(&request_id),
+                credit_id,
+                redeem_request_id,
+            )
+            .await
+            .map_err(|error| map_reset_credit_client_error(error, true))?;
         if matches!(result.code.as_str(), "reset" | "already_redeemed")
             && let Err(error) = self
                 .register_weekly_reset(
-                    &prepared.account,
+                    &identity.account,
                     started_at,
                     redeem_request_id,
                     result
@@ -222,68 +213,6 @@ impl CodexCredentialQuotaService {
             });
         }
         Ok(account)
-    }
-}
-
-async fn list_reset_credits_once(
-    client: &CodexBackendClient,
-    prepared: &PreparedCodexRuntimeCredential,
-    request_id: &str,
-) -> Result<CodexRateLimitResetCredits, ResetCreditAttemptError> {
-    let authorization = prepared
-        .credential
-        .authentication
-        .authorization_header()
-        .map_err(|_| ResetCreditAttemptError::InvalidCredential)?;
-    client
-        .for_account(&prepared.account)
-        .map_err(ResetCreditAttemptError::Upstream)?
-        .list_rate_limit_reset_credits(CodexRequestContext::auxiliary(
-            authorization.expose_secret(),
-            prepared.account.upstream_account_id(),
-            request_id,
-            None,
-        ))
-        .await
-        .map_err(ResetCreditAttemptError::Upstream)
-}
-
-async fn consume_reset_credit_once(
-    client: &CodexBackendClient,
-    prepared: &PreparedCodexRuntimeCredential,
-    request_id: &str,
-    credit_id: Option<&str>,
-    redeem_request_id: Uuid,
-) -> Result<CodexRateLimitResetCreditsConsumeResult, ResetCreditAttemptError> {
-    let authorization = prepared
-        .credential
-        .authentication
-        .authorization_header()
-        .map_err(|_| ResetCreditAttemptError::InvalidCredential)?;
-    client
-        .for_account(&prepared.account)
-        .map_err(ResetCreditAttemptError::Upstream)?
-        .consume_rate_limit_reset_credit(
-            CodexRequestContext::auxiliary(
-                authorization.expose_secret(),
-                prepared.account.upstream_account_id(),
-                request_id,
-                None,
-            ),
-            credit_id,
-            redeem_request_id,
-        )
-        .await
-        .map_err(ResetCreditAttemptError::Upstream)
-}
-
-fn map_reset_credit_attempt_error(
-    error: ResetCreditAttemptError,
-    consume: bool,
-) -> CodexResetCreditsError {
-    match error {
-        ResetCreditAttemptError::InvalidCredential => CodexResetCreditsError::InvalidCredentialData,
-        ResetCreditAttemptError::Upstream(error) => map_reset_credit_client_error(error, consume),
     }
 }
 

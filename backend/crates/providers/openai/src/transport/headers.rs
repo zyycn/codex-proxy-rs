@@ -13,7 +13,15 @@ use super::client::{
     openai_subagent_from_metadata,
 };
 use super::protocol::responses::CodexResponsesRequest;
-use crate::profile::CodexWireProfile;
+use crate::profile::{CodexWireProfile, selection::ClientKind};
+
+pub(super) enum AccountEndpoint {
+    Usage,
+    ResetCredits,
+    Profile,
+    Subscription,
+    Devices,
+}
 
 impl CodexResponsesRequest {
     /// Chat 转换与预热不消费这些字段，原生 Responses 则由调用方决定是否省略
@@ -112,6 +120,46 @@ pub fn build_codex_download_headers(
     Ok(headers)
 }
 
+/// Desktop 的 CodexRequest 经宿主转发，Attach-Auth 等 IPC 指令不进入 HTTP 请求
+fn desktop_webview_headers(
+    profile: &CodexWireProfile,
+    context: CodexRequestContext<'_>,
+    endpoint: AccountEndpoint,
+) -> CodexClientResult<HeaderMap> {
+    let mut headers =
+        build_codex_download_headers(profile, context.authorization, context.account_id)?;
+    headers.insert(
+        "x-openai-web-frontend",
+        HeaderValue::from_static("codex_webview"),
+    );
+    headers.insert(
+        "x-openai-codex-window-type",
+        HeaderValue::from_static("electron"),
+    );
+    headers.insert("oai-language", HeaderValue::from_static("en"));
+    insert_optional_header(&mut headers, "oai-did", context.installation_id)?;
+    if !profile.desktop_version.is_empty() {
+        headers.insert(
+            "x-openai-codex-desktop-version",
+            HeaderValue::from_str(&profile.desktop_version)?,
+        );
+        if profile.desktop_version != "0.0.0" {
+            headers.insert(
+                "x-openai-codex-desktop-build-flavor",
+                HeaderValue::from_static("prod"),
+            );
+        }
+    }
+    if matches!(endpoint, AccountEndpoint::Usage) {
+        headers.insert("oai-app-brand", HeaderValue::from_static("chatgpt"));
+        headers.insert(
+            "x-openai-codex-pricing-chooser",
+            HeaderValue::from_static("1"),
+        );
+    }
+    Ok(headers)
+}
+
 impl CodexBackendClient {
     pub(super) fn model_request_headers(
         &self,
@@ -133,24 +181,36 @@ impl CodexBackendClient {
                 return Ok(headers);
             }
         };
-        let mut headers = build_codex_model_headers(profile, context.authorization, account_id)?;
-        if self.fedramp_routing {
-            headers.insert("x-openai-fedramp", HeaderValue::from_static("true"));
-        }
-        insert_optional_header(&mut headers, "cookie", cookie_header)?;
-        Ok(headers)
+        let headers = build_codex_model_headers(profile, context.authorization, account_id)?;
+        self.with_account_headers(headers, cookie_header)
     }
 
     pub(super) fn account_request_headers(
         &self,
+        endpoint: AccountEndpoint,
         context: CodexRequestContext<'_>,
     ) -> CodexClientResult<HeaderMap> {
-        let mut headers = build_codex_account_headers(
-            &self.profile.snapshot(),
-            context.authorization,
-            context.account_id,
-        )?;
-        insert_optional_header(&mut headers, "cookie", context.cookie_header)?;
+        let profile = self.profile.snapshot();
+        // 登录设备只有 Desktop 调用链，其他账号接口跟随全局客户端身份
+        let headers = if profile.client_kind == ClientKind::Desktop
+            || matches!(endpoint, AccountEndpoint::Devices)
+        {
+            desktop_webview_headers(&profile, context, endpoint)?
+        } else {
+            build_codex_account_headers(&profile, context.authorization, context.account_id)?
+        };
+        self.with_account_headers(headers, context.cookie_header)
+    }
+
+    fn with_account_headers(
+        &self,
+        mut headers: HeaderMap,
+        cookie_header: Option<&str>,
+    ) -> CodexClientResult<HeaderMap> {
+        if self.fedramp_routing {
+            headers.insert("x-openai-fedramp", HeaderValue::from_static("true"));
+        }
+        insert_optional_header(&mut headers, "cookie", cookie_header)?;
         Ok(headers)
     }
 

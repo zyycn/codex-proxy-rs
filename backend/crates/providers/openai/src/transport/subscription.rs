@@ -4,7 +4,10 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 
-use super::{CodexBackendClient, CodexRequestContext, client::read_capped_response_body};
+use super::{
+    CodexBackendClient, CodexRequestContext, client::read_capped_response_body,
+    headers::AccountEndpoint,
+};
 
 const MAX_SUBSCRIPTION_BODY_BYTES: usize = 64 * 1024;
 
@@ -29,7 +32,9 @@ impl CodexBackendClient {
             return None;
         }
         tokio::time::timeout(Duration::from_secs(5), async {
-            let headers = self.account_request_headers(context).ok()?;
+            let headers = self
+                .account_request_headers(AccountEndpoint::Subscription, context)
+                .ok()?;
             let request = |base_url: &str| {
                 let mut url = reqwest::Url::parse(base_url).ok()?;
                 let base_path = url.path().trim_end_matches('/');
@@ -42,15 +47,7 @@ impl CodexBackendClient {
                 url.set_query(None);
                 url.set_fragment(None);
                 url.query_pairs_mut().append_pair("account_id", account_id);
-                let origin = url.origin().ascii_serialization();
-                Some(
-                    self.client
-                        .get(url)
-                        .headers(headers.clone())
-                        .header(reqwest::header::ACCEPT, "application/json")
-                        .header(reqwest::header::ORIGIN, &origin)
-                        .header(reqwest::header::REFERER, format!("{origin}/")),
-                )
+                Some(self.client.get(url).headers(headers.clone()))
             };
             let response = self
                 .send_account_request(request(&self.base_url)?, request(&self.official_base_url)?)

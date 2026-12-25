@@ -46,8 +46,16 @@ async fn profile_subscription_and_avatar_follow_global_identity_changes() {
         server.uri(),
         policy.clone(),
     );
-    for os in ["27.0.1", "27.0.2"] {
-        let ua = format!("codex_cli_rs/0.170.0 (Mac OS {os}; arm64) global-test");
+    for (ua, desktop) in [
+        (
+            "Codex Desktop/0.170.0 (Mac OS 27.0.1; arm64) global-test",
+            true,
+        ),
+        (
+            "codex_cli_rs/0.170.0 (Mac OS 27.0.2; arm64) global-test",
+            false,
+        ),
+    ] {
         *policy.0.lock().unwrap() = gateway_core::account::OpaqueProviderData::new(
             json!({"mode":"custom","userAgent":ua})
                 .as_object()
@@ -63,6 +71,24 @@ async fn profile_subscription_and_avatar_follow_global_identity_changes() {
         assert_eq!(requests.len() - before, 3);
         for request in &requests[before..] {
             assert_eq!(request.headers["user-agent"], ua);
+            let webview = desktop && !request.url.path().contains("/estuary/");
+            assert_eq!(request.headers.contains_key("oai-did"), webview);
+            assert_eq!(
+                request.headers.contains_key("x-openai-web-frontend"),
+                webview
+            );
+            assert!(
+                !request
+                    .headers
+                    .contains_key("x-openai-codex-desktop-version")
+            );
+            assert!(
+                !request
+                    .headers
+                    .contains_key("x-openai-codex-desktop-build-flavor")
+            );
+            assert!(!request.headers.contains_key("origin"));
+            assert!(!request.headers.contains_key("referer"));
         }
     }
 }

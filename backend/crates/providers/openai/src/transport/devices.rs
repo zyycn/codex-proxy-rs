@@ -2,8 +2,11 @@
 
 use std::time::Duration;
 
-use super::{CodexBackendClient, CodexRequestContext, client::read_capped_response_body};
-use reqwest::{Method, StatusCode, header::HeaderValue};
+use super::{
+    CodexBackendClient, CodexRequestContext, client::read_capped_response_body,
+    headers::AccountEndpoint,
+};
+use reqwest::{Method, StatusCode};
 
 pub(crate) enum DeviceRequest<'a> {
     List,
@@ -20,31 +23,11 @@ impl CodexBackendClient {
     pub(crate) async fn device_request(
         &self,
         context: CodexRequestContext<'_>,
-        device_id: &str,
         operation: DeviceRequest<'_>,
     ) -> Result<DeviceResponse, ()> {
-        // Desktop 26.1218.51550 的 Security → CodexRequest → host HTTP fetch
-        // Attach-Auth 是 IPC 指令，不是上游头，账号认证直接由 Provider 附加
-        let profile = self.profile.snapshot();
-        let mut headers = super::headers::build_codex_download_headers(
-            &profile,
-            context.authorization,
-            context.account_id,
-        )
-        .map_err(|_| ())?;
-        for (name, value) in [
-            ("x-openai-web-frontend", "codex_webview"),
-            ("x-openai-codex-window-type", "electron"),
-            (
-                "x-openai-codex-desktop-version",
-                profile.desktop_version.as_str(),
-            ),
-            ("x-openai-codex-desktop-build-flavor", "prod"),
-            ("oai-language", "en"),
-            ("oai-did", device_id),
-        ] {
-            headers.insert(name, HeaderValue::from_str(value).map_err(|_| ())?);
-        }
+        let headers = self
+            .account_request_headers(AccountEndpoint::Devices, context)
+            .map_err(|_| ())?;
         let (method, resource, body) = match operation {
             DeviceRequest::List => (Method::GET, "sessions", None),
             DeviceRequest::Revoke(session) => (

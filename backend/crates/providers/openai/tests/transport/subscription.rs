@@ -29,8 +29,7 @@ async fn subscription_uses_exact_bound_account_and_projects_only_safe_facts() {
         .and(query_param("account_id", account))
         .and(header("chatgpt-account-id", account))
         .and(header("authorization", "Bearer fixture"))
-        .and(header("accept", "application/json"))
-        .and(header("origin", server.uri()))
+        .and(header("accept", "*/*"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "id":"subscription-not-account", "plan_type":"enterprise", "secret":"ignored",
             "active_start":"2019-12-02T08:00:00+08:00",
@@ -224,8 +223,6 @@ async fn subscription_should_fallback_to_official_endpoint_when_custom_upstream_
         .and(query_param("account_id", "account"))
         .and(header("chatgpt-account-id", "account"))
         .and(header("authorization", "Bearer fixture"))
-        .and(header("origin", official_server.uri()))
-        .and(header("referer", format!("{}/", official_server.uri())))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "active_until": "2026-10-01T00:00:00Z"
         })))
@@ -244,6 +241,14 @@ async fn subscription_should_fallback_to_official_endpoint_when_custom_upstream_
         .await;
 
     assert!(result.is_some());
+    for server in [&custom_server, &official_server] {
+        let requests = server.received_requests().await.unwrap();
+        let headers = &requests[0].headers;
+        assert_eq!(headers["accept"], "*/*");
+        assert!(!headers.contains_key("origin"));
+        assert!(!headers.contains_key("referer"));
+        assert_eq!(headers["x-openai-web-frontend"], "codex_webview");
+    }
 }
 
 #[tokio::test]
