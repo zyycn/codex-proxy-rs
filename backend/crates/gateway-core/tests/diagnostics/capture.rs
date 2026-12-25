@@ -1,58 +1,7 @@
 //! 验证诊断采集的敏感信息过滤与结构、大小边界
 
-use gateway_core::diagnostics::{
-    body_fingerprint, diagnostic_headers, diagnostic_json, json_fingerprint,
-};
+use gateway_core::diagnostics::{body_fingerprint, diagnostic_headers, diagnostic_json};
 use serde_json::{Value, json};
-
-#[test]
-fn parsed_json_fingerprint_matches_serialized_bytes_without_retaining_content() {
-    let value = json!({
-        "input": "private-content".repeat(30_000),
-        "nested": [1, null, true, [], {}, {"\"\\\n": "中文/🦀".repeat(2048)}],
-        "decimal": serde_json::from_str::<Value>("12345678901234567890.123456789").unwrap(),
-    });
-    assert_eq!(
-        json_fingerprint(&value),
-        body_fingerprint(&serde_json::to_vec(&value).unwrap())
-    );
-    assert!(
-        !json_fingerprint(&value)
-            .to_string()
-            .contains("private-content")
-    );
-}
-
-#[test]
-fn fingerprint_follows_unknown_fields_and_nested_json_shapes() {
-    let content = format!("{}🦀\n{}", "中".repeat(341), "x".repeat(2048));
-    let mut value = json!(content);
-    for depth in 0..8 {
-        let key = format!("扩展字段/{depth}\"");
-        value = json!({key: [null, {"data": value}, [], true], "other": depth});
-        assert_eq!(
-            json_fingerprint(&value),
-            body_fingerprint(&serde_json::to_vec(&value).unwrap()),
-            "depth {depth}"
-        );
-    }
-}
-
-#[test]
-fn long_strings_match_compact_json_at_escape_boundaries() {
-    for offset in [0, 1023, 1024, 2049] {
-        for byte in 0..=0x7f {
-            let mut text = "x".repeat(2049);
-            text.insert(offset, char::from(byte));
-            let value = Value::String(text);
-            assert_eq!(
-                json_fingerprint(&value),
-                body_fingerprint(&serde_json::to_vec(&value).unwrap()),
-                "byte {byte} at {offset}"
-            );
-        }
-    }
-}
 
 #[test]
 fn credentials_and_content_never_enter_diagnostics_but_trace_ids_survive() {

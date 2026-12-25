@@ -7406,25 +7406,13 @@ async fn missing_affinity_continuation_should_require_client_replay_without_an_u
     assert!(requests.is_empty());
 }
 
-fn assert_input_fingerprints(evidence: &Value, input: &Value) {
-    use gateway_core::diagnostics::body_fingerprint;
-    let items = input.as_array().map_or(&[][..], Vec::as_slice);
-    let fingerprint = |value: &Value| body_fingerprint(&serde_json::to_vec(value).unwrap());
-    assert_eq!(evidence["fingerprint"], fingerprint(input));
-    assert_eq!(
-        evidence["itemHashes"],
-        json!(items.iter().take(64).map(fingerprint).collect::<Vec<_>>())
-    );
-    assert_eq!(
-        evidence["blockHashes"],
-        json!(
-            items
-                .chunks(16)
-                .take(32)
-                .map(|block| body_fingerprint(&serde_json::to_vec(block).unwrap()))
-                .collect::<Vec<_>>()
-        )
-    );
+fn request_evidence<'a>(snapshot: &'a Value, stage: &str) -> &'a Value {
+    &snapshot["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["stage"] == stage)
+        .unwrap()["data"]
 }
 
 #[tokio::test]
@@ -7440,33 +7428,15 @@ async fn request_evidence_matches_each_stage_after_normalization() {
         .mount(&server)
         .await;
 
-    let build_history = |len: usize, breakpoint_at: usize| {
-        let mut items = (0..len)
-            .map(|index| {
-                json!({
-                    "role": "user",
-                    "content": format!("中文\n{index}\""),
-                    "extension": [null, 9007199254740993_u64]
-                })
-            })
-            .collect::<Vec<_>>();
-        items[breakpoint_at]["prompt_cache_breakpoint"] = json!({"mode": "explicit"});
-        Value::Array(items)
-    };
-
-    // 大输入在后台计算，出站删除断点后仍须准确保留每个分块和单项的摘要
-    let mut large_history = build_history(33, 20);
-    large_history[19]["content"] = json!("私有输入\n".repeat(32 * 1024));
-    large_history[21]["extension"] = json!([{"nested": "中文/aGVsbG8=".repeat(16 * 1024)}]);
-    for (input, expect_changed) in [
-        (json!("private-input"), false),
-        (json!([]), false),
-        (build_history(15, 14), true),
-        (build_history(16, 15), true),
-        (build_history(33, 20), true),
-        (build_history(82, 81), true),
-        (large_history, true),
-    ] {
+    // 长文本和嵌套扩展仍须透传，诊断只从实际输入项提取计数
+    let history = json!([
+        {"role":"user", "content":"私有输入\n".repeat(32 * 1024),
+         "extension":[{"nested":"中文/aGVsbG8=".repeat(16 * 1024)}, null, 9007199254740993_u64]},
+        {"type":"message", "role":"assistant", "content":"answer",
+         "prompt_cache_breakpoint":{"mode":"explicit"}},
+        {"type":"function_call_output", "call_id":"test", "output":"private-output"},
+    ]);
+    for (input, messages) in [(json!("private-input"), 1), (json!([]), 0), (history, 2)] {
         let trace = gateway_core::diagnostics::TraceContext::new("req_evidence");
         let payload = ProtocolPayload::json_object(
             "openai",
@@ -7496,28 +7466,36 @@ async fn request_evidence_matches_each_stage_after_normalization() {
             event.unwrap();
         }
         let sent = captured_request_body(server.received_requests().await.unwrap().last().unwrap());
-        if expect_changed {
-            assert_ne!(sent["input"], input);
-            for (index, item) in input.as_array().unwrap().iter().enumerate() {
-                assert_eq!(sent["input"][index]["extension"], item["extension"]);
-            }
-        }
         let snapshot = trace.snapshot().unwrap();
-        for (stage, expected) in [
-            ("provider.request.input", &input),
-            ("provider.request.outbound", &sent["input"]),
-        ] {
-            let event = snapshot["events"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|event| event["stage"] == stage)
-                .unwrap();
-            assert_input_fingerprints(&event["data"]["input"], expected);
+        let before = &request_evidence(&snapshot, "provider.request.input")["input"];
+        let after = &request_evidence(&snapshot, "provider.request.outbound")["input"];
+        if input.is_string() {
+            assert_eq!(
+                before,
+                &json!({"items":null, "messages":null, "reasoningItems":null, "firstReasoningIndex":null})
+            );
+            assert_eq!(sent["input"][0]["content"][0]["text"], input);
+        } else {
+            let mut expected = input;
+            if let Some(message) = expected.get_mut(1) {
+                message
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("prompt_cache_breakpoint");
+            }
+            assert_eq!(sent["input"], expected);
+            assert_eq!(before, after);
         }
+        assert_eq!(
+            after,
+            &json!({
+                "items": sent["input"].as_array().unwrap().len(),
+                "messages": messages, "reasoningItems":0, "firstReasoningIndex":null
+            })
+        );
     }
 
-    // 跨账号切换移除未引用的加密 reasoning 后，移位项与后续完整块摘要仍与实际出站一致
+    // 换号只移除未引用的加密推理项，诊断分别记录处理前后的实际数量
     let mut switched_history = (0..50)
         .map(|index| json!({"role": "user", "content": format!("turn-{index}")}))
         .collect::<Vec<_>>();
@@ -7572,18 +7550,14 @@ async fn request_evidence_matches_each_stage_after_normalization() {
         captured_request_body(server.received_requests().await.unwrap().last().unwrap());
     assert_eq!(switched_sent["input"].as_array().unwrap().len(), 50);
     let switched_snapshot = switched_trace.snapshot().unwrap();
-    for (stage, expected) in [
-        ("provider.request.input", &switched_input),
-        ("provider.request.outbound", &switched_sent["input"]),
-    ] {
-        let event = switched_snapshot["events"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|event| event["stage"] == stage)
-            .unwrap();
-        assert_input_fingerprints(&event["data"]["input"], expected);
-    }
+    assert_eq!(
+        request_evidence(&switched_snapshot, "provider.request.input")["input"],
+        json!({"items":51,"messages":50,"reasoningItems":1,"firstReasoningIndex":2})
+    );
+    assert_eq!(
+        request_evidence(&switched_snapshot, "provider.request.outbound")["input"],
+        json!({"items":50,"messages":50,"reasoningItems":0,"firstReasoningIndex":null})
+    );
 
     // 连接池增量续接裁掉历史前缀后，入站与出站阶段分别对应完整输入和增量尾部
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -7678,18 +7652,14 @@ async fn request_evidence_matches_each_stage_after_normalization() {
             assert_eq!(second_frame["previous_response_id"], "resp_ws_turn_1");
             assert_eq!(second_frame["input"].as_array().unwrap(), &full_items[16..]);
             let snapshot = trace.snapshot().unwrap();
-            for (stage, expected) in [
-                ("provider.request.input", &turn_items),
-                ("provider.request.outbound", &second_frame["input"]),
-            ] {
-                let event = snapshot["events"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|event| event["stage"] == stage)
-                    .unwrap();
-                assert_input_fingerprints(&event["data"]["input"], expected);
-            }
+            assert_eq!(
+                request_evidence(&snapshot, "provider.request.input")["input"]["items"],
+                36
+            );
+            assert_eq!(
+                request_evidence(&snapshot, "provider.request.outbound")["input"]["items"],
+                20
+            );
             break;
         }
     }
@@ -7699,7 +7669,7 @@ async fn request_evidence_matches_each_stage_after_normalization() {
 async fn missing_affinity_full_request_should_preserve_client_turn_state() {
     let trace = gateway_core::diagnostics::TraceContext::new("req_unknown_turn_state");
     let mut input = json!((0..520).map(|index| json!({"role":"user", "content":format!("{index}:{}", "private-transcript".repeat(60))})).collect::<Vec<_>>());
-    // 两项分别落在单项采样和分块采样范围外
+    // 推理项分布在长历史的中部和末尾
     for index in [65, 518] {
         input[index] = json!({"type":"reasoning","summary":[],"encrypted_content":format!("private-cipher-{index}")});
     }
@@ -7722,6 +7692,7 @@ async fn missing_affinity_full_request_should_preserve_client_turn_state() {
             Map::from_iter([
                 ("model".to_owned(), json!("gpt-5.4")),
                 ("input".to_owned(), input.clone()),
+                ("prompt_cache_key".to_owned(), json!("private-cache-key")),
                 ("instructions".to_owned(), json!("private-instructions")),
                 ("tools".to_owned(), json!([{"type":"function", "name":"private_tool", "parameters":{"type":"object"}}])),
             ]),
@@ -7767,27 +7738,32 @@ async fn missing_affinity_full_request_should_preserve_client_turn_state() {
         captured_header_values(&requests[0], "x-codex-turn-state"),
         vec![b"unowned-turn-state".to_vec()]
     );
-    assert_eq!(captured_request_body(&requests[0])["input"], input);
+    let sent = captured_request_body(&requests[0]);
+    assert_eq!(sent["input"], input);
     let snapshot = trace.snapshot().unwrap();
-    let events = snapshot["events"].as_array().unwrap();
-    let evidence =
-        |stage: &str| &events.iter().find(|event| event["stage"] == stage).unwrap()["data"];
-    let before = evidence("provider.request.input");
-    let outbound = evidence("provider.request.outbound");
-    assert_eq!(before["input"], outbound["input"]);
-    assert_input_fingerprints(&before["input"], &input);
-    assert_eq!(before["input"]["omittedItems"], 8);
-    assert_eq!(outbound["input"]["itemKinds"][0], "message");
-    assert_eq!(outbound["input"]["reasoningItems"], 2);
-    assert_eq!(outbound["input"]["firstReasoningIndex"], 65);
-    for field in ["instructions", "tools"] {
-        assert_eq!(before["fields"][field], outbound["fields"][field]);
+    for stage in ["provider.request.input", "provider.request.outbound"] {
+        let data = request_evidence(&snapshot, stage);
+        assert_eq!(data["tools"], 1);
+        assert_eq!(
+            data["input"],
+            json!({
+                "items":520, "messages":518, "reasoningItems":2, "firstReasoningIndex":65
+            })
+        );
     }
-    let scope = evidence("provider.request.account_scope");
+    assert!(sent["prompt_cache_key"].is_string());
+    assert_eq!(
+        request_evidence(&snapshot, "provider.request.outbound")["fields"],
+        json!({"prompt_cache_key":gateway_core::diagnostics::body_fingerprint(
+            &serde_json::to_vec(&sent["prompt_cache_key"]).unwrap()
+        )})
+    );
+    let scope = request_evidence(&snapshot, "provider.request.account_scope");
     assert_eq!(scope["scope"], "unknown");
     assert!(scope["before"]["turnState"].is_object());
     assert_eq!(scope["before"]["turnState"], scope["after"]["turnState"]);
     for private in [
+        "private-cache-key",
         "private-transcript",
         "private-cipher",
         "private-instructions",
@@ -7796,6 +7772,16 @@ async fn missing_affinity_full_request_should_preserve_client_turn_state() {
     ] {
         assert!(!snapshot.to_string().contains(private));
     }
+    // 即便缓存键与所有计数相同，也不能据此断定历史内容一致
+    let attempt = gateway_admin::model::observability::ReplayAttempt::new(
+        ProviderKind::new("openai").unwrap(),
+        1,
+        snapshot,
+    );
+    let bundle = crate::admin::initialized_test_bundle(store, server.uri()).await;
+    let comparison = bundle.admin.compare_replay(&attempt, &attempt);
+    assert_eq!(comparison.cache_key_equal, Some(true));
+    assert_eq!(comparison.history, None);
 }
 
 #[tokio::test]

@@ -415,7 +415,7 @@ impl GrokInferenceTransport for ReqwestGrokInferenceTransport {
                     .iter()
                     .map(|header| (header.name(), header.value().as_ref())),
             );
-            trace.capture("upstream.request.body", request.body());
+            trace.capture_request("upstream.request.body", request.body());
             let (client, client_cache_status) = self
                 .client_for(request.binding())
                 .await

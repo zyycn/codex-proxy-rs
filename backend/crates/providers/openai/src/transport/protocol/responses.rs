@@ -106,8 +106,6 @@ pub struct CodexResponsesRequest {
     pub client_api_key_id: Option<String>,
     pub(crate) history_protocol: HistoryProtocol,
     pub(crate) string_digests: std::sync::Weak<gateway_protocol::request::StringDigests>,
-    pub(crate) input_evidence:
-        Option<std::sync::Arc<crate::transport::diagnostics::evidence::RequestEvidence>>,
     /// 是否偏好 WebSocket 传输
     pub use_websocket: bool,
     /// 是否强制 HTTP SSE
@@ -169,6 +167,31 @@ impl Serialize for CodexResponsesRequest {
     {
         self.body.serialize(serializer)
     }
+}
+
+// 长字符串可能一次写满整个缓冲区，为后续引号和字段留出空间，避免立即翻倍扩容
+pub(in crate::transport) fn encode_request_body(
+    body: &impl Serialize,
+) -> Result<Vec<u8>, serde_json::Error> {
+    struct Buffer(Vec<u8>);
+
+    impl std::io::Write for Buffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            const TAIL_BYTES: usize = 4096;
+            if bytes.len() > self.0.capacity().max(TAIL_BYTES) {
+                self.0.reserve(bytes.len().saturating_add(TAIL_BYTES));
+            }
+            self.0.write(bytes)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut encoded = Buffer(Vec::with_capacity(128));
+    serde_json::to_writer(&mut encoded, body)?;
+    Ok(encoded.0)
 }
 
 /// Codex Responses 请求对上游传输的显式要求
@@ -724,7 +747,6 @@ impl CodexResponsesRequest {
             client_api_key_id: None,
             history_protocol: HistoryProtocol::Responses,
             string_digests: std::sync::Weak::new(),
-            input_evidence: None,
             use_websocket: false,
             force_http_sse: false,
             turn_state: None,

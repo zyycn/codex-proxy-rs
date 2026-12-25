@@ -4087,17 +4087,20 @@ Trace v3 为路由、账号选择、失败、重试、响应边界及终态事�
 `stageCounts` 记录至多 64 类已采集阶段的次数，
 事件淘汰不抹除阶段计数；`droppedEvidenceEvents` 与 `stageCountOverflow` 分别报告关键证据淘汰和阶段统计超限
 
-OpenAI Responses 的 `provider.request.input` 与 `provider.request.outbound` 分别记录 Provider 收到的
-已解析正文和最终准备发送的正文指纹，包括指令、工具、缓存键、模型设置与有序输入。
-输入保留前 64 项的独立指纹和类别（消息、工具结果或其他），每 16 项一块保留前 32 块指纹，
-另存全量输入指纹并记录超出分块范围的项数。有轮次标识时，`trace.turnHash` 保存按客户端 Key 隔离的轮次摘要。
-出站关联头仅保存指纹，`provider.request.account_scope` 保存账号归属依据及状态处理前后的指纹。
-这些观测不重组转发正文，准备发送不等同于确认发送，指纹也不证明上游缓存仍存在
+请求正文事件 `client.request.body` 和 `upstream.request.body` 只记录该阶段的字节数 `body.bytes`。
+入站和出站可能经过协议改写或压缩，长度不同不能直接说明内容丢失
 
-各阶段的 `input.reasoningItems` 统计当前整个输入数组中 `type=reasoning` 的项数，
-`input.firstReasoningIndex` 是首个推理项从 0 开始的下标，无匹配时为 `null`。输入缺失或不是数组时两者均为 `null`。
-核对原生出站时看 `provider.request.outbound`。使用 `previous_response_id` 续接时，计数为 0 只说明本次增量没有推理项，
-无法据此判断完整历史。出站插件接管时，`provider.request.native` 只反映插件改写前的正文
+OpenAI Responses 的 `provider.request.input` 记录 Provider 收到的输入统计，
+`provider.request.outbound` 记录原生出站前的统计和 `hasPreviousResponse`。
+出站插件接管时，`provider.request.native` 只反映插件改写前的状态。准备发送不等于已确认发送
+
+- `tools` 为工具定义数量。`input.items` 为当前输入项总数，`input.messages` 统计 `type=message` 或无类型且带 `role` 的消息
+- `input.reasoningItems` 统计当前输入数组中 `type=reasoning` 的项数，`input.firstReasoningIndex` 是首个推理项从 0 开始的下标，无匹配时为 `null`
+- `tools` 或 `input` 缺失或不是数组时，对应计数为 `null`。增量请求只统计本次发送的输入，不能据此判断完整历史
+
+请求诊断不计算正文、指令、工具定义或历史输入的内容指纹。出站缓存键和关联头以摘要记录，
+`provider.request.account_scope` 保存账号归属依据及处理前后的关联标识摘要。
+有轮次标识时，`trace.turnHash` 保存按客户端 Key 隔离的轮次摘要
 
 `provider.response.usage` 从已解析的上游终态单独提取已知数值字段，区分缺失、无效和明确的零，
 同时保存共享 parser 的解析结果；`request.usage` 保存最终提交持久化前的网关归集值。
@@ -4156,7 +4159,7 @@ OAuth 字段依据 CPR 导出结构及官方 Codex `TokenData`，不按 `token /
 每次查找在同一客户端 Key 下按时间方向最多检查 256 条请求，再核对会话和轮次或响应标识。
 父子关系由 `previous_response_id` 与客户端收到的响应 ID 确认。多条续写引用同一恢复响应时，`next` 为空。
 缓存键和历史前缀只比较同一 Provider 下已确认发送的最终尝试。Provider 不支持比较时两项均为 `null`。
-历史比较要求两边都有完整输入，遇到增量请求或指纹不足时返回 `null`。
+新采集的请求只保留输入统计，`history` 返回 `null`。已有记录仅在双方都保留足够的历史指纹且均为全量请求时可比较。
 详情只返回比较结果，前缀和缓存键一致也不能证明上游缓存命中
 
 ### 费用与服务档位

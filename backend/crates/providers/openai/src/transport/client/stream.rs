@@ -30,12 +30,12 @@ use crate::transport::{
     headers::websocket_header_pairs,
     protocol::{
         responses::{
-            CodexResponsesRequest, HistoryProtocol, TransportRequirement,
+            CodexResponsesRequest, HistoryProtocol, TransportRequirement, encode_request_body,
             is_replaceable_response_prelude, transport_requirement,
         },
         websocket::{
             websocket_audit_artifact_from_attempt, websocket_connection_limit_failure,
-            websocket_payload_audit_snapshot, websocket_response_create_payload_text_with_capacity,
+            websocket_payload_audit_snapshot, websocket_response_create_payload_text,
         },
     },
     response_meta,
@@ -126,7 +126,7 @@ impl CodexBackendClient {
                 .cloned()
                 .unwrap_or_default()
                 .exchange("http_sse");
-            let capacity = projection.body.as_object().map_or(0, |body| {
+            if let Some(body) = projection.body.as_object() {
                 super::super::diagnostics::evidence::record_outbound(
                     &trace,
                     if self.outbound_middleware.is_some() {
@@ -137,10 +137,9 @@ impl CodexBackendClient {
                     body,
                     "http_sse",
                     &headers,
-                    projection.original.input_evidence.as_deref(),
-                )
-            });
-            let encoded = encode_json_body(&projection.body, capacity)
+                );
+            }
+            let encoded = encode_request_body(&projection.body)
                 .map_err(CodexClientError::RequestBodyEncode)?;
             (encoded, trace)
         };
@@ -162,15 +161,13 @@ impl CodexBackendClient {
                 .iter()
                 .map(|(name, value)| (name.as_str(), value.as_bytes())),
         );
-        trace
-            .capture_request(
-                "upstream.request.body",
-                outbound
-                    .body()
-                    .and_then(reqwest::Body::as_bytes)
-                    .unwrap_or_default(),
-            )
-            .await;
+        trace.capture_request(
+            "upstream.request.body",
+            outbound
+                .body()
+                .and_then(reqwest::Body::as_bytes)
+                .unwrap_or_default(),
+        );
         let client = self.http_opening_client()?;
         let headers_started_at = Instant::now();
         let response = super::encoding::execute(&client, outbound).await?;
@@ -370,7 +367,6 @@ impl CodexBackendClient {
                 request.body(),
                 "websocket",
                 &headers,
-                request.input_evidence.as_deref(),
             )
         };
         // 出站插件接管完整帧，原生帧则在连接内历史匹配后再改写
@@ -385,7 +381,7 @@ impl CodexBackendClient {
         };
         if self.outbound_middleware.is_some() {
             prepare_input(websocket_request);
-            let _ = record_body("provider.request.native", websocket_request);
+            record_body("provider.request.native", websocket_request);
         }
         let mut opening = CodexWebSocketConnection::response_create_opening_for_path(
             &self.base_url,
@@ -587,11 +583,8 @@ impl CodexBackendClient {
                 {
                     *stamp = serde_json::Value::String(now_unix_timestamp_millis().to_string());
                 }
-                let capacity = record_body("provider.request.outbound", websocket_request);
-                match websocket_response_create_payload_text_with_capacity(
-                    websocket_request,
-                    capacity,
-                ) {
+                record_body("provider.request.outbound", websocket_request);
+                match websocket_response_create_payload_text(websocket_request) {
                     Ok(payload) => payload.into(),
                     Err(error) => {
                         prepared.discard().await;
@@ -1029,18 +1022,6 @@ fn observe_http_sse_rate_limits(
             yield Ok(ResponseChunk::HttpEnd(tail));
         }
     })
-}
-
-fn encode_json_body(
-    body: &serde_json::Value,
-    capacity: usize,
-) -> Result<Vec<u8>, serde_json::Error> {
-    if capacity <= 128 {
-        return serde_json::to_vec(body);
-    }
-    let mut encoded = Vec::with_capacity(capacity);
-    serde_json::to_writer(&mut encoded, body)?;
-    Ok(encoded)
 }
 
 async fn compress_request_body(body: Vec<u8>) -> std::io::Result<Vec<u8>> {

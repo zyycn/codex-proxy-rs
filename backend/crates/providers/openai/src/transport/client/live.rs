@@ -141,7 +141,7 @@ impl CodexBackendClient {
                 .iter()
                 .map(|(name, value)| (name.as_str(), value.as_bytes())),
         );
-        trace.capture(
+        trace.capture_request(
             "upstream.request.body",
             outbound
                 .body()

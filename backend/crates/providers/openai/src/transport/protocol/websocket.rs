@@ -229,26 +229,10 @@ impl serde::Serialize for ResponseCreateFrame<'_> {
 pub fn websocket_response_create_payload_text(
     request: &CodexResponsesRequest,
 ) -> Result<String, serde_json::Error> {
-    websocket_response_create_payload_text_with_capacity(request, 0)
-}
-
-pub(crate) fn websocket_response_create_payload_text_with_capacity(
-    request: &CodexResponsesRequest,
-    capacity: usize,
-) -> Result<String, serde_json::Error> {
-    if capacity <= 128 {
-        return serde_json::to_string(&ResponseCreateFrame {
-            body: request.body(),
-        });
-    }
-    let mut encoded = Vec::with_capacity(capacity);
-    serde_json::to_writer(
-        &mut encoded,
-        &ResponseCreateFrame {
-            body: request.body(),
-        },
-    )?;
-    String::from_utf8(encoded).map_err(serde::ser::Error::custom)
+    let bytes = super::responses::encode_request_body(&ResponseCreateFrame {
+        body: request.body(),
+    })?;
+    String::from_utf8(bytes).map_err(serde::ser::Error::custom)
 }
 
 fn websocket_payload_keys(request: &CodexResponsesRequest) -> Vec<String> {
