@@ -103,11 +103,6 @@ function optionTest(option?: ProxyOption) {
 const selectedTest = computed(() => result.value ?? (testTarget.value === 'deployment'
   ? defaultResult.value
   : optionTest(selectedOption.value)))
-const testHint = computed(() => selectedProxy.value?.enabled === false
-  ? t('accounts.proxy.disabledUsesDefault')
-  : selection.value !== 'deployment' && !selectedProxy.value
-    ? t('accounts.proxy.selectToTest')
-    : null)
 </script>
 
 <template>
@@ -135,8 +130,8 @@ const testHint = computed(() => selectedProxy.value?.enabled === false
           <Wifi class="size-4" />
         </ZIconButton>
       </div>
-      <p v-if="testHint" class="m-0 text-z-xs text-z-text-secondary">
-        {{ testHint }}
+      <p v-if="selectedProxy?.enabled === false" class="m-0 text-z-xs text-z-text-secondary">
+        {{ t('accounts.proxy.disabledUsesDefault') }}
       </p>
     </div>
   </ZFormItem>

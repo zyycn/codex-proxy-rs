@@ -406,7 +406,6 @@
       "outboundTunnel": "送信トンネル",
       "boundAccounts": "{count} 件のアカウントを関連付け済み",
       "testExit": "出口をテスト",
-      "selectToTest": "出口を選択すると接続をテストできます",
       "disabledUsesDefault": "プロキシが無効のため、デプロイ環境の標準の出口をテストします",
       "connected": "出口に接続可能 · {latencyMs} ms",
       "testIncomplete": "テスト結果を取得できませんでした。再テストしてください"

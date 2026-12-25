@@ -406,7 +406,6 @@
       "outboundTunnel": "出站隧道",
       "boundAccounts": "已绑 {count} 个账号",
       "testExit": "测试出口",
-      "selectToTest": "选择出口后可测试连接",
       "disabledUsesDefault": "代理已禁用，将测试部署默认出口",
       "connected": "出口连通 · {latencyMs} ms",
       "testIncomplete": "未取得测试结果，请重新测试"
