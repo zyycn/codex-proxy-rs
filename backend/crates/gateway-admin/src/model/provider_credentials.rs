@@ -793,6 +793,8 @@ pub struct QuotaModelGroup {
     pub ids: BTreeSet<String>,
     /// 上游提前重置时，本期起点可能晚于按窗口时长倒推的时间
     pub usage_since: Option<DateTime<Utc>>,
+    /// 实际请求触发的组级拒绝，与上游返回的窗口百分比独立
+    pub denied_until: Option<DateTime<Utc>>,
 }
 
 /// 通用账号用量能否可靠归属到一个 Provider quota 窗口

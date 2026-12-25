@@ -3499,6 +3499,7 @@ async fn account_windows_attach_only_the_usage_allowed_by_the_provider() {
         gateway_admin::model::provider_credentials::QuotaModelGroup {
             ids: ids.clone(),
             usage_since: Some(since),
+            denied_until: None,
         },
     );
     let mut expired = grouped.clone();

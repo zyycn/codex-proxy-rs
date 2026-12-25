@@ -688,6 +688,7 @@ async fn account_usage_preserves_periods_cache_counts_and_missing_values() {
             .collect(),
         };
         *fixture.account_usage.lock().unwrap() = vec![local_usage.clone()];
+        let group_denied = provider_kind == "antigravity" && read.is_some();
         *fixture.provider_quota.lock().unwrap() =
             (authentication_kind == "oauth").then(|| ProviderQuota {
                 windows: vec![ProviderQuotaWindow {
@@ -698,7 +699,17 @@ async fn account_usage_preserves_periods_cache_counts_and_missing_values() {
                     limit_id: Some("model-group".to_owned()),
                     limit_name: None,
                     role: None,
-                    local_usage_attribution: QuotaLocalUsageAttribution::Unavailable,
+                    local_usage_attribution: if group_denied {
+                        QuotaLocalUsageAttribution::Models(
+                            gateway_admin::model::provider_credentials::QuotaModelGroup {
+                                ids: ["mixed".to_owned()].into(),
+                                usage_since: None,
+                                denied_until: Some(reset_at),
+                            },
+                        )
+                    } else {
+                        QuotaLocalUsageAttribution::Unavailable
+                    },
                     window_seconds: Some(604_800),
                     used_percent: Some(25.0),
                     reset_at: Some(reset_at),
@@ -740,11 +751,19 @@ async fn account_usage_preserves_periods_cache_counts_and_missing_values() {
         assert_eq!(usage["totalTokens"], 120);
         if authentication_kind == "oauth" {
             let window = &value["data"]["items"][0]["quota"]["windows"][0];
-            assert!(window["localUsage"].is_null());
             assert_eq!(window["usedPercent"], 25.0);
             let raw = window["resetAt"].as_str().unwrap();
             assert_eq!(chrono::DateTime::parse_from_rfc3339(raw).unwrap(), reset_at);
             assert_eq!(window["resetAtDisplay"], reset_display);
+            if group_denied {
+                assert_eq!(window["localUsage"]["totalTokens"], 120);
+                assert_eq!(window["groupDeniedUntil"], raw);
+                assert_eq!(window["groupDeniedUntilDisplay"], reset_display);
+            } else {
+                assert!(window["localUsage"].is_null());
+                assert!(window.get("groupDeniedUntil").is_none());
+                assert!(window.get("groupDeniedUntilDisplay").is_none());
+            }
         }
         assert_eq!(usage["cachedInputTokens"], serde_json::json!(read));
         assert_eq!(usage["cacheWriteInputTokens"], serde_json::json!(write));

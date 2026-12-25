@@ -2,7 +2,7 @@
 
 use crate::{
     profile::{Selection, object},
-    support::{Fixture, context, request},
+    support::{Fixture, context, diagnostic_context, request},
 };
 use futures::{StreamExt, TryStreamExt};
 use gateway_core::{
@@ -380,22 +380,6 @@ async fn unauthorized_after_output_does_not_exchange_or_replay() {
     assert_eq!(error.upstream_status(), Some(401));
     assert!(!error.retries_same_account());
     assert_eq!(upstream.received_requests().await.unwrap().len(), 1);
-}
-
-fn diagnostic_context(target: AccountProbeTarget) -> AttemptContext {
-    let request_context = RequestAttemptContext::new(
-        ModelRequestId::new("req_probe").unwrap(),
-        ClientApiKeyId::new("key_probe").unwrap(),
-    );
-    AttemptContext::new(
-        request_context,
-        NonZeroU32::MIN,
-        SystemTime::now() + Duration::from_secs(5),
-        AccountSelectionPolicy::new(RotationStrategy::Smart, NonZeroU32::MIN),
-        AccountAttemptContext::diagnostic(Default::default(), target, None),
-        None,
-        CancellationToken::new(),
-    )
 }
 
 async fn mock_license(upstream: &MockServer) {

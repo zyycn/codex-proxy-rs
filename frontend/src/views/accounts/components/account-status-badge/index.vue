@@ -50,7 +50,7 @@ const presentation = computed(() =>
     recoveryProbeRequired: props.recoveryProbeRequired,
     nextRefreshAt: props.nextRefreshAt,
     nextRefreshAtDisplay: props.nextRefreshAtDisplay,
-    // 只有展示刷新退避或模型冷却时间的状态才需要跟随时钟更新。
+    // 只让有时间限制的状态订阅时钟
     get now() {
       return now.value.getTime()
     },
@@ -67,7 +67,7 @@ const presentation = computed(() =>
         :aria-label="presentation.hasDetail ? presentation.triggerLabel : undefined"
         :aria-expanded="presentation.hasDetail ? open : undefined"
         :aria-haspopup="presentation.hasDetail ? 'dialog' : undefined"
-        class="group inline-flex min-w-0 border-0 bg-transparent p-0 text-left outline-none"
+        class="group inline-flex min-w-0 rounded-sm border-0 bg-transparent p-0 text-left outline-none focus-visible:ring-2 focus-visible:ring-z-control-outline"
         :class="presentation.hasDetail ? 'cursor-pointer' : 'cursor-default'"
       >
         <span
@@ -88,7 +88,7 @@ const presentation = computed(() =>
       </component>
     </template>
 
-    <section class="w-88 overflow-hidden rounded-z-lg">
+    <section class="w-88 max-w-[calc(100vw-2rem)] overflow-hidden rounded-z-lg">
       <header class="flex items-start gap-3 bg-z-popover-header-bg px-4 py-3">
         <span
           class="inline-flex size-9 shrink-0 items-center justify-center rounded-z"
@@ -135,6 +135,20 @@ const presentation = computed(() =>
         >
           <span class="font-heavy text-z-text-tertiary">{{ time.label }}</span>
           <span class="font-mono font-emphasis tabular-nums text-z-text">{{ time.value }}</span>
+        </div>
+
+        <div v-if="presentation.limitedGroups.length" class="grid gap-1.5">
+          <span class="text-z-xs font-emphasis text-z-text-tertiary">{{ t('accounts.status.limitedGroups') }}</span>
+          <dl class="m-0 grid gap-2">
+            <div v-for="group in presentation.limitedGroups" :key="group.key" class="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 rounded-z bg-z-fill-quaternary px-3 py-2">
+              <dt class="font-emphasis wrap-anywhere text-z-text">
+                {{ group.label }}
+              </dt>
+              <dd class="m-0 font-mono text-z-xs tabular-nums text-z-text-secondary">
+                {{ group.untilDisplay }}
+              </dd>
+            </div>
+          </dl>
         </div>
 
         <div v-if="presentation.modelRateLimits.length" class="grid gap-1.5">

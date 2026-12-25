@@ -127,7 +127,7 @@ impl PgProviderAccountRepository {
                     upstream_account_id, plan_type, authentication_kind, credential_revision, has_refresh_token,
                     access_token_expires_at, next_refresh_at, enabled, quota_settings, quota_paused, auto_use_quota_credits, concurrency_limit, weight, model_access_json, credential_state,
                     credential_observed_at, quota_access_state, quota_evidence,
-                    quota_access_observed_at, quota_reset_at, quota_exhaustion_deadline, quota_limit_window_minutes,
+                    quota_access_observed_at, quota_reset_at, quota_exhaustion_deadline, quota_group_limited_until, quota_limit_window_minutes,
                     quota_observed_at, last_error_reason, last_error_message, created_at, updated_at
              from provider_accounts
              left join (select id as location_proxy_id, enabled as proxy_enabled, max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone from outbound_proxies) proxy_location
@@ -225,7 +225,7 @@ impl ProviderAccountRepository for PgProviderAccountRepository {
                     upstream_account_id, plan_type, authentication_kind, credential_revision, has_refresh_token,
                     access_token_expires_at, next_refresh_at, enabled, quota_settings, quota_paused, auto_use_quota_credits, concurrency_limit, weight, model_access_json, credential_state,
                     credential_observed_at, quota_access_state, quota_evidence,
-                    quota_access_observed_at, quota_reset_at, quota_exhaustion_deadline, quota_limit_window_minutes,
+                    quota_access_observed_at, quota_reset_at, quota_exhaustion_deadline, quota_group_limited_until, quota_limit_window_minutes,
                     quota_observed_at, last_error_reason, last_error_message, created_at, updated_at
                from provider_accounts
                left join (select id as location_proxy_id, enabled as proxy_enabled, max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone from outbound_proxies) proxy_location
@@ -345,6 +345,7 @@ impl ProviderAccountRepository for PgProviderAccountRepository {
             "update provider_accounts
              set quota_warmup_state = case when $7 then quota_warmup_state else '{}'::jsonb end, quota_warmup_revision = provider_accounts.quota_warmup_revision + 1, provider_quota_json = case when $7 then provider_quota_json else null end, quota_paused = case when $7 then quota_paused else false end,
                  quota_observed_at = case when $7 then quota_observed_at else null end,
+                 quota_group_limited_until = case when $7 then quota_group_limited_until else null end,
                  provider_credentials_json = $3,
                  credential_revision = credential_revision + 1,
                  has_refresh_token = $4,
@@ -613,7 +614,7 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
                          when access_token_expires_at <= now() then null
                          else access_token_expires_at
                      end,
-                     provider_quota_json = null, quota_paused = false, quota_warmup_state = '{}'::jsonb, quota_warmup_revision = provider_accounts.quota_warmup_revision + 1,
+                     provider_quota_json = null, quota_group_limited_until = null, quota_paused = false, quota_warmup_state = '{}'::jsonb, quota_warmup_revision = provider_accounts.quota_warmup_revision + 1,
                      quota_observed_at = null,
                      quota_access_state = 'allowed',
                      quota_evidence = null,
@@ -822,8 +823,8 @@ pub(crate) async fn upsert_provider_account_in_transaction(
            next_refresh_at = excluded.next_refresh_at,
            enabled = excluded.enabled,
            credential_state = excluded.credential_state,
-           (provider_quota_json, quota_observed_at) = (
-               select provider_accounts.provider_quota_json, provider_accounts.quota_observed_at
+           (provider_quota_json, quota_observed_at, quota_group_limited_until) = (
+               select provider_accounts.provider_quota_json, provider_accounts.quota_observed_at, provider_accounts.quota_group_limited_until
                where provider_accounts.quota_paused or excluded.outbound_proxy_url is null
                   or provider_accounts.outbound_proxy_url is not distinct from excluded.outbound_proxy_url
            ),
@@ -896,7 +897,7 @@ pub(crate) async fn upsert_provider_account_in_transaction(
         if !carried {
             sqlx::query("update provider_accounts set
                 plan_type = $2,
-                provider_quota_json = null, quota_paused = false, quota_warmup_state = '{}'::jsonb,
+                provider_quota_json = null, quota_group_limited_until = null, quota_paused = false, quota_warmup_state = '{}'::jsonb,
                 quota_access_state = 'unknown', quota_evidence = null, quota_access_observed_at = null,
                 quota_reset_at = null, quota_exhaustion_deadline = null, quota_limit_window_minutes = null,
                 quota_observed_at = null where id = $1")
@@ -936,6 +937,7 @@ pub(crate) async fn rotate_provider_account_in_transaction(
              provider_quota_json = case when $18 then provider_quota_json else null end,
              quota_paused = case when $18 then quota_paused else false end,
              quota_observed_at = case when $18 then quota_observed_at else null end,
+             quota_group_limited_until = case when $18 then quota_group_limited_until else null end,
              quota_access_state = case when $11 then 'unknown' else quota_access_state end,
              quota_evidence = case when $11 then null else quota_evidence end,
              quota_access_observed_at = case when $11 then null else quota_access_observed_at end,
@@ -1041,8 +1043,8 @@ pub(crate) async fn update_provider_accounts_scheduling_in_transaction(
     let (updated, changed) = sqlx::query_as::<_, (i64, Vec<String>)>(
         "with saved as (update provider_accounts
          set enabled = coalesce($2, enabled), concurrency_limit = case when $9 then $3 else concurrency_limit end, weight = coalesce($4, weight), updated_at = greatest(now(), updated_at),
-             (provider_quota_json, quota_observed_at) = (
-                 select provider_quota_json, quota_observed_at
+             (provider_quota_json, quota_observed_at, quota_group_limited_until) = (
+                 select provider_quota_json, quota_observed_at, quota_group_limited_until
                  where quota_paused or not $5 or outbound_proxy_url is not distinct from $6
              ),
              outbound_proxy_url = case when $5 then $6 else outbound_proxy_url end,
@@ -1358,7 +1360,7 @@ impl PgProviderAccountRepository {
                     upstream_account_id, plan_type, authentication_kind, credential_revision, has_refresh_token,
                     access_token_expires_at, next_refresh_at, enabled, quota_settings, quota_paused, auto_use_quota_credits, concurrency_limit, weight, model_access_json, credential_state,
                     credential_observed_at, quota_access_state, quota_evidence,
-                    quota_access_observed_at, quota_reset_at, quota_exhaustion_deadline, quota_limit_window_minutes,
+                    quota_access_observed_at, quota_reset_at, quota_exhaustion_deadline, quota_group_limited_until, quota_limit_window_minutes,
                     quota_observed_at, last_error_reason, last_error_message, created_at, updated_at
                from provider_accounts
                left join (select id as location_proxy_id, enabled as proxy_enabled, max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone from outbound_proxies) proxy_location
@@ -1434,7 +1436,7 @@ where
     let merge_base = observation.merge_base;
     let result = sqlx::query(
         "update provider_accounts
-             set provider_quota_json = $3, quota_observed_at = $4,
+             set provider_quota_json = $3, quota_observed_at = $4, quota_group_limited_until = $16,
                  quota_paused = $10,
                  plan_type = coalesce($9, plan_type),
                  quota_access_state = case
@@ -1487,6 +1489,7 @@ where
     .bind(merge_base.and_then(|base| base.observed_at).map(DateTime::<Utc>::from))
     .bind(state.limit_window_minutes().map(i32::from))
     .bind(state.exhaustion_deadline().map(DateTime::<Utc>::from))
+    .bind(state.group_limited_until().map(DateTime::<Utc>::from))
     .execute(executor)
     .await
     .map_err(|source| postgres_unavailable("compare and swap provider quota", source))?;

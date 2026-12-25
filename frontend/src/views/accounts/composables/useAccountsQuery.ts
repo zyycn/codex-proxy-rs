@@ -50,9 +50,12 @@ export function useAccountsQuery(visibleColumns: Ref<TableColumn<Account>[]>) {
     total: query.total.value,
   }))
 
-  watch(() => Math.min(...query.items.value.flatMap(account =>
-    (account.quota.modelRateLimits ?? []).map(limit => Date.parse(limit.until)),
-  )), (until, _previous, onCleanup) => {
+  watch(() => Math.min(...query.items.value.flatMap(({ quota }) => [
+    ...(quota.modelRateLimits ?? []).map(limit => Date.parse(limit.until)),
+    ...quota.windows.map(window => window.groupDeniedUntil
+      ? Date.parse(window.groupDeniedUntil)
+      : Infinity),
+  ])), (until, _previous, onCleanup) => {
     const delay = until - Date.now() + 100
     if (!Number.isFinite(delay) || delay > 2_147_483_647)
       return

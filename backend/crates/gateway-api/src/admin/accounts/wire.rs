@@ -469,6 +469,10 @@ pub struct AccountQuotaWindowView {
     pub limit_reached: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub local_usage: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_denied_until: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_denied_until_display: Option<String>,
     pub reset_at: Option<String>,
     pub reset_at_display: String,
 }

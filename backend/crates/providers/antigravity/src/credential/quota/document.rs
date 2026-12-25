@@ -487,6 +487,7 @@ impl Document {
         let now = SystemTime::now();
         let mut windows = Vec::new();
         for group in &self.summary.groups {
+            let denied_until = self.denial_until(group, now).map(DateTime::from);
             let group_id = group.buckets.first().map(|b| {
                 b.bucket_id
                     .strip_suffix(&format!("-{}", b.window))
@@ -518,6 +519,7 @@ impl Document {
                                     &bucket.quota,
                                     self.sampled_at(observed),
                                 ),
+                                denied_until,
                             })
                         },
                     ),

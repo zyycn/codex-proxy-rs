@@ -18,7 +18,7 @@ use gateway_core::{
     },
     engine::{
         AccountAttemptContext, AttemptContext, ModelRequestId, RequestAttemptContext,
-        provider::ProviderRequest,
+        probe::AccountProbeTarget, provider::ProviderRequest,
     },
     lifecycle::CancellationToken,
     operation::{GenerateRequest, Operation, ProtocolPayload},
@@ -362,6 +362,22 @@ pub(crate) fn model_request(stream: bool, model_id: &str) -> ProviderRequest {
         )
         .unwrap();
     ProviderRequest::new(operation, plan.candidates()[0].clone())
+}
+
+pub(crate) fn diagnostic_context(target: AccountProbeTarget) -> AttemptContext {
+    let request_context = RequestAttemptContext::new(
+        ModelRequestId::new("req_probe").unwrap(),
+        ClientApiKeyId::new("key_probe").unwrap(),
+    );
+    AttemptContext::new(
+        request_context,
+        NonZeroU32::MIN,
+        SystemTime::now() + Duration::from_secs(5),
+        AccountSelectionPolicy::new(RotationStrategy::Smart, NonZeroU32::MIN),
+        AccountAttemptContext::diagnostic(Default::default(), target, None),
+        None,
+        CancellationToken::new(),
+    )
 }
 
 pub(crate) fn context(

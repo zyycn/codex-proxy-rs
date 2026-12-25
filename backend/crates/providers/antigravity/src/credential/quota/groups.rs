@@ -71,6 +71,30 @@ impl Document {
         true
     }
 
+    pub(super) fn clear_prior_denial(&mut self, model: &str, started: SystemTime) -> bool {
+        let Some(key) = self.group_for(model).and_then(Self::key) else {
+            return false;
+        };
+        // 在途测试不能解除发送之后其他请求刚触发的拒绝
+        if !self
+            .group_denials
+            .get(key)
+            .is_some_and(|r| r.at < started && started < r.until)
+        {
+            return false;
+        }
+        let key = key.to_owned();
+        self.group_denials.remove(&key);
+        true
+    }
+
+    pub(super) fn denial_until(&self, group: &QuotaGroup, now: SystemTime) -> Option<SystemTime> {
+        self.group_denials
+            .get(Self::key(group)?)
+            .filter(|r| r.at <= now && r.until > now)
+            .map(|r| r.until)
+    }
+
     pub(super) fn retain_newer_denials(&mut self, old: &Self, sampled: SystemTime) {
         for group in &self.summary.groups {
             let Some(key) = Self::key(group) else {
@@ -99,13 +123,8 @@ impl Document {
     ) -> Option<GroupBlock> {
         let key = Self::key(group)?;
         let denial = self
-            .group_denials
-            .get(key)
-            .filter(|r| r.at <= now && r.until > now)
-            .map(|r| GroupBlock {
-                until: r.until,
-                reset: None,
-            });
+            .denial_until(group, now)
+            .map(|until| GroupBlock { until, reset: None });
         if allow_credits {
             return denial;
         }

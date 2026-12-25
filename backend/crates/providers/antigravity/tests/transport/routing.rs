@@ -176,6 +176,7 @@ async fn project_catalog_and_quota_survive_independent_license_and_generation_mi
             gateway_admin::model::provider_credentials::QuotaLocalUsageAttribution::Models(
                 gateway_admin::model::provider_credentials::QuotaModelGroup {
                     ids: [NEON.to_owned()].into(),
+                    denied_until: None,
                     usage_since: None,
                 }
             )
