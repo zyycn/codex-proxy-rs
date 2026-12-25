@@ -2,6 +2,7 @@
 
 use crate::credential::catalog::CatalogQuery;
 use crate::support::Fixture;
+use gateway_admin::model::provider_credentials::{QuotaLocalUsageAttribution, QuotaModelGroup};
 use gateway_core::{
     account::{CredentialRevision, CredentialState, ProviderAccount, QuotaState},
     lifecycle::CancellationToken,
@@ -237,14 +238,20 @@ async fn windows_attribute_native_providers_and_experience_aliases_without_parsi
     let account = f.store.primary().loaded.lock().unwrap().account.clone();
     f.quota.refresh(account.id()).await.unwrap();
     let view = f.quota.read(account.id()).await.unwrap();
+    let models = |ids| {
+        Models(QuotaModelGroup {
+            ids,
+            usage_since: None,
+        })
+    };
     for (group, attribution) in [
         (
             "gemini",
-            Models(["neon", "orchestrator-alias"].map(str::to_owned).into()),
+            models(["neon", "orchestrator-alias"].map(str::to_owned).into()),
         ),
         (
             "3p",
-            Models(
+            models(
                 ["hydrogen", "helium", "gpt-oss", "openai-alias"]
                     .map(str::to_owned)
                     .into(),
@@ -414,6 +421,55 @@ async fn real_quota_rejection_blocks_siblings_and_all_groups_exhaust_the_account
             .all(|w| w.used_percent.is_some_and(|v| (v - 20.0).abs() < 0.01))
     );
     assert_eq!(server.received_requests().await.unwrap().len(), 5);
+}
+
+fn model_group(
+    window: &gateway_admin::model::provider_credentials::ProviderQuotaWindow,
+) -> &QuotaModelGroup {
+    let QuotaLocalUsageAttribution::Models(group) = &window.local_usage_attribution else {
+        panic!("expected model group");
+    };
+    group
+}
+
+#[tokio::test]
+async fn early_reset_advances_only_that_bucket_once_and_preserves_post_reset_usage() {
+    let server = MockServer::start().await;
+    crate::support::projectless(&server).await;
+    two_groups(&server, Duration::ZERO).await;
+    let f = Fixture::new(&server.uri());
+    let account = f.store.primary().loaded.lock().unwrap().account.clone();
+    let now = chrono::Utc::now();
+    let reset = now + chrono::Duration::days(4);
+    let past = now - chrono::Duration::minutes(1);
+    for (i, remaining) in [0.9, 1.0, 1.0, 0.99].into_iter().enumerate() {
+        let short = if i == 0 {
+            past
+        } else {
+            now + chrono::Duration::hours(4)
+        };
+        Mock::given(path("/v1alpha:fetchQuotaStatus"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"quotaSummary":{"groups":[
+                {"displayName":"Gemini","buckets":[
+                    {"bucketId":"gemini-weekly","displayName":"weekly","refreshWindowLabel":"weekly","remainingFraction":remaining,"resetTime":reset},
+                    {"bucketId":"gemini-5h","displayName":"5h","refreshWindowLabel":"5h","remainingFraction":0.7,"resetTime":short}
+                ]}
+            ]}}))).with_priority(u8::try_from(i+1).unwrap()).up_to_n_times(1).expect(1).mount(&server).await;
+    }
+    let mut since = None;
+    for i in 0..4 {
+        f.quota.refresh(account.id()).await.unwrap();
+        let view = f.quota.read(account.id()).await.unwrap();
+        if i == 1 {
+            since = view.observed_at;
+            assert!(since.is_some_and(|start| start >= now));
+        }
+        assert_eq!(model_group(&view.windows[0]).usage_since, since);
+        assert_eq!(
+            model_group(&view.windows[1]).usage_since,
+            (i > 0).then_some(past)
+        );
+    }
 }
 
 #[tokio::test]

@@ -7,6 +7,7 @@ use crate::transport::{
 use chrono::{DateTime, Utc};
 use gateway_admin::model::provider_credentials::{
     ProviderQuota, ProviderQuotaCredits, ProviderQuotaWindow, QuotaLocalUsageAttribution,
+    QuotaModelGroup,
 };
 use gateway_core::account::{AccountQuotaSignals, QuotaEvidence, QuotaState};
 use serde::{Deserialize, Serialize};
@@ -23,6 +24,8 @@ pub(super) struct Document {
     pub(super) credits_sampled_at: Option<SystemTime>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) group_denials: BTreeMap<String, super::groups::GroupDenial>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    usage_starts: BTreeMap<String, DateTime<Utc>>,
     pub(super) tier: Option<Tier>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) plan_description: Option<String>,
@@ -167,6 +170,55 @@ impl ModelQuota {
 }
 
 impl Document {
+    fn usage_since(
+        &self,
+        key: &str,
+        quota: &ModelQuota,
+        sampled: SystemTime,
+    ) -> Option<DateTime<Utc>> {
+        // 首次看到满额（含旧版快照）时，以这次完整采样为界，余额反馈不移动起点
+        self.usage_starts
+            .get(key)
+            .copied()
+            .or_else(|| (quota.remaining() == Some(1.0)).then(|| DateTime::from(sampled)))
+    }
+
+    pub(super) fn retain_usage_starts(
+        &mut self,
+        previous: &Self,
+        sampled: SystemTime,
+        at: SystemTime,
+    ) {
+        let old = previous
+            .summary
+            .groups
+            .iter()
+            .flat_map(|g| &g.buckets)
+            .map(|b| (b.bucket_id.as_str(), &b.quota))
+            .collect::<BTreeMap<_, _>>();
+        let now = DateTime::<Utc>::from(at);
+        for bucket in self.summary.groups.iter().flat_map(|g| &g.buckets) {
+            let key = &bucket.bucket_id;
+            let Some(prior) = old.get(key.as_str()) else {
+                continue;
+            };
+            // 正常跨期沿用已知重置点，避免刷新延迟吞掉新一期的请求
+            let start = if let Some(reset) = prior.reset_time.filter(|t| *t <= now) {
+                Some(reset)
+            } else if bucket.quota.remaining() == Some(1.0)
+                && prior.remaining().is_some_and(|v| v < 1.0)
+            {
+                // 提前恢复满额时只截断当前桶，连续满额采样不重复清零
+                Some(now)
+            } else {
+                previous.usage_since(key, prior, sampled)
+            };
+            if let Some(start) = start {
+                self.usage_starts.insert(key.clone(), start);
+            }
+        }
+    }
+
     pub(super) fn next_window_refresh(&self, version: SystemTime) -> Option<SystemTime> {
         // 给上游留出重置传播时间，拒绝记录合并不代表重新查询过额度
         const RESET_GRACE: Duration = Duration::from_secs(120);
@@ -213,6 +265,7 @@ impl Document {
             sampled_at: None,
             credits_sampled_at: None,
             group_denials: BTreeMap::new(),
+            usage_starts: BTreeMap::new(),
             tier,
             plan_description,
             bucket_models: bucket_models(&summary, catalog),
@@ -235,6 +288,7 @@ impl Document {
             sampled_at: None,
             credits_sampled_at: None,
             group_denials: BTreeMap::new(),
+            usage_starts: BTreeMap::new(),
             tier: Some(Tier {
                 id: license.user_tier,
                 name: license.tier_display_name.clone(),
@@ -454,12 +508,19 @@ impl Document {
                     limit_id: group_id.clone(),
                     limit_name: Some(group.display_name.clone()),
                     role: None,
-                    local_usage_attribution: self
-                        .bucket_models
-                        .get(&bucket.bucket_id)
-                        .map_or(QuotaLocalUsageAttribution::Unavailable, |ids| {
-                            QuotaLocalUsageAttribution::Models(ids.clone())
-                        }),
+                    local_usage_attribution: self.bucket_models.get(&bucket.bucket_id).map_or(
+                        QuotaLocalUsageAttribution::Unavailable,
+                        |ids| {
+                            QuotaLocalUsageAttribution::Models(QuotaModelGroup {
+                                ids: ids.clone(),
+                                usage_since: self.usage_since(
+                                    &bucket.bucket_id,
+                                    &bucket.quota,
+                                    self.sampled_at(observed),
+                                ),
+                            })
+                        },
+                    ),
                     window_seconds: seconds,
                     used_percent: used,
                     reset_at: bucket.quota.reset_time,

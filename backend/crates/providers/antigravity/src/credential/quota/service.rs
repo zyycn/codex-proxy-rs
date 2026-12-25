@@ -427,7 +427,8 @@ impl QuotaService {
                         return Err(error(Kind::Conflict));
                     }
                     let mut doc = fresh.clone();
-                    if let Some(previous) = previous {
+                    if let Some((previous, sampled)) = previous.zip(sampled) {
+                        doc.retain_usage_starts(&previous, sampled, at);
                         doc.retain_newer_denials(&previous, at);
                         doc.retain_newer_credits(&previous, at);
                     }

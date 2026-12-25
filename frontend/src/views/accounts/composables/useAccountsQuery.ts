@@ -5,6 +5,7 @@ import type { Account } from '@/api'
 import { useDocumentVisibility, useIntervalFn } from '@vueuse/core'
 import { computed, onMounted, shallowRef, watch } from 'vue'
 import { getAccounts } from '@/api'
+import { quotaWindowTokens } from '@/components/account-usage-window/presenter'
 import { usePagedQuery } from '@/composables/usePagedQuery'
 import { useTableSortState } from '@/composables/useTableSort'
 
@@ -72,7 +73,10 @@ export function useAccountsQuery(visibleColumns: Ref<TableColumn<Account>[]>) {
     lastVisibleCheck = now
     const shouldRefresh = query.items.value.some(account => account.scheduleDuty
       || account.quota.windows.some((window) => {
-        if (!window.resetAt || (!window.limitReached && (window.usedPercent ?? 0) <= 0))
+        if (!window.resetAt)
+          return false
+        // 上游使用率仍为零时，窗口内也可能已经累计本地 Token
+        if (!window.limitReached && (window.usedPercent ?? 0) <= 0 && !quotaWindowTokens(window)?.total)
           return false
         const reset = Date.parse(window.resetAt)
         return reset > since && reset <= now

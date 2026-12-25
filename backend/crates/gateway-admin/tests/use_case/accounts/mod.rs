@@ -3494,7 +3494,20 @@ async fn account_windows_attach_only_the_usage_allowed_by_the_provider() {
     let ids = std::collections::BTreeSet::from(["model-in-group".to_owned()]);
     let mut grouped = quota.windows[1].clone();
     grouped.key = "known-group".to_owned();
-    grouped.local_usage_attribution = QuotaLocalUsageAttribution::Models(ids.clone());
+    let since = Utc::now() + TimeDelta::hours(1);
+    grouped.local_usage_attribution = QuotaLocalUsageAttribution::Models(
+        gateway_admin::model::provider_credentials::QuotaModelGroup {
+            ids: ids.clone(),
+            usage_since: Some(since),
+        },
+    );
+    let mut expired = grouped.clone();
+    expired.key = "expired".to_owned();
+    expired.reset_at = Some(Utc::now() - TimeDelta::seconds(1));
+    if let QuotaLocalUsageAttribution::Models(group) = &mut expired.local_usage_attribution {
+        group.usage_since = None;
+    }
+    quota.windows.push(expired);
     quota.windows.push(grouped);
     provider.set_quota(quota);
     let store = FakeAccountStore::new("openai", events());
@@ -3550,6 +3563,7 @@ async fn account_windows_attach_only_the_usage_allowed_by_the_provider() {
         [
             ("core-primary", Some(12_818_806)),
             ("codex-bengalfox-primary", None),
+            ("expired", None),
             ("known-group", Some(85)),
         ],
     );
@@ -3564,6 +3578,8 @@ async fn account_windows_attach_only_the_usage_allowed_by_the_provider() {
     assert_eq!(queries.len(), 2);
     assert_eq!(queries[0].models, None);
     assert_eq!(queries[1].models.as_ref(), Some(&ids));
+    assert_eq!(queries[1].range.start, since);
+    assert_eq!(queries[1].range.end, reset_at);
 }
 
 #[tokio::test]

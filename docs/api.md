@@ -1680,7 +1680,7 @@ config 返回 `{ name, plaintextKey }`，仅读取服务端会话绑定的当前
 | 有整号额度窗口的 OAuth | `weekly` 或 `monthly` | 优先使用周窗口，其次为月窗口。模型分组额度不代表整号额度 |
 | 无整号额度窗口的 OAuth | Antigravity 为 `recent_week`，其他 Provider 默认为 `daily` | Antigravity 按部署时区汇总今天及前 6 天，其他 Provider 默认统计过去 24 小时。缺少上游额度快照时仍可展示本地统计 |
 
-互联和 OAuth 额度窗口的查询区间为 `[resetAt - windowSeconds, resetAt)`，以实际重置时间为准。本机请求按完成时间归入额度窗口：窗口开始前发起、窗口内完成的请求计入当前窗口，恰好在窗口结束时完成的请求计入下一窗口，避免首笔请求因上游激活窗口而漏计。外部汇入用量沿用来源提供的时间。刷新后重置时间提前时按新边界聚合。账号请求小时图独立展示最近 24 个 UTC 小时桶
+互联和 OAuth 额度窗口的默认查询区间为 `[resetAt - windowSeconds, resetAt)`，以实际重置时间为准。本机请求按完成时间归入额度窗口：窗口开始前发起、窗口内完成的请求计入当前窗口，恰好在窗口结束时完成的请求计入下一窗口，避免首笔请求因上游激活窗口而漏计。外部汇入用量沿用来源提供的时间。刷新后重置时间提前时按新边界聚合。[Antigravity 分组窗口](#antigravity-oauth)还会根据已观测到的重置点缩短查询区间。账号请求小时图独立展示最近 24 个 UTC 小时桶
 
 账号列表展示额度桶时，Token 取自使用率对应窗口的 `localUsage`。使用率均未知时取第一个窗口。账号列表只在 Token 用量大于零时显示数值和单位
 
@@ -2329,7 +2329,9 @@ Google 授权后跳转至 `https://antigravity.google/oauth-callback`，将页�
 
 项目账号的 `planType` 优先取 `paidTier.id`，其次取 `currentTier.id`，展示名取付费套餐的 `description`。启用 `use-aicode-fetch-licenses`、启用推理迁移或未分配项目时，套餐查询使用 `fetchLicenses.licenses` 首项的 `userTier` 和 `tierDisplayName`。缺少展示名时保持未知，不从 Google One 订阅或套餐 ID 推断权益
 
-`quota.windows` 返回上游模型组的 5 小时与周额度、已用百分比及重置时间，同组窗口共享 `limitId`，`accountWide` 为 `false`。仅含说明、没有 `buckets` 的分组不产生额度窗口。AICode 已返回额度桶中的比例省略或为 null 时按零处理，未返回的模型额度保持未知。Cloud Code 按分组明列的模型名称匹配目录，AICode 使用已确认的额度桶标识和同次目录的 `modelProvider` 归属实际体验。网关按各窗口重置时间与时长汇总本地请求的 `localUsage`。无匹配请求时总 Token 为 0，分组、模型提供方或窗口边界无法确认时 `localUsage` 为空。账号 `usage` 单独返回近一周的本地用量，分组窗口不参与整号周/月容量预测
+`quota.windows` 返回上游模型组的 5 小时与周额度、已用百分比及重置时间，同组窗口共享 `limitId`，`accountWide` 为 `false`。仅含说明、没有 `buckets` 的分组不产生额度窗口。AICode 已返回额度桶中的比例省略或为 null 时按零处理，未返回的模型额度保持未知。Cloud Code 按分组明列的模型名称匹配目录，AICode 使用已确认的额度桶标识和同次目录的 `modelProvider` 归属实际体验。
+
+网关按各窗口重置时间与时长汇总本地请求的 `localUsage`。上一期已到期时，新窗口从上次重置点和本期起点中较晚的时间开始统计。首次观测到满额或未到期就从部分消耗恢复满额时，以上游完整额度查询的采样时间为界。连续满额不会反复清零，重置后的新请求即使使用率显示为 0% 也会计入。有效窗口内无匹配请求时总 Token 为 0，分组、模型提供方或窗口边界无法确认、窗口已到期且尚无新快照时省略 `localUsage`。账号 `usage` 单独返回近一周的本地用量，分组窗口不参与整号周/月容量预测
 
 #### OpenAI Codex OAuth 错误
 

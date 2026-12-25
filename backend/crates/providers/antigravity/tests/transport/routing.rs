@@ -174,7 +174,10 @@ async fn project_catalog_and_quota_survive_independent_license_and_generation_mi
         assert_eq!(
             quota.windows[0].local_usage_attribution,
             gateway_admin::model::provider_credentials::QuotaLocalUsageAttribution::Models(
-                [NEON.to_owned()].into()
+                gateway_admin::model::provider_credentials::QuotaModelGroup {
+                    ids: [NEON.to_owned()].into(),
+                    usage_since: None,
+                }
             )
         );
         let catalogs = f.catalog.catalogs().await.unwrap();
