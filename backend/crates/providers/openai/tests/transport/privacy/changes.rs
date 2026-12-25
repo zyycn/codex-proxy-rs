@@ -238,9 +238,9 @@ fn large_images_do_not_limit_metadata_reencoding_or_copy_unrelated_values() {
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert("x-remove", "test".parse().unwrap());
     let allocations = allocation_counter::measure(|| {
-        let mut restore = None;
+        let mut projection = PrivacyProjection::default();
         let outcomes = compiled
-            .apply_projected(&mut body, &mut headers, None, &|| false, &mut restore)
+            .apply_projected(&mut body, &mut headers, None, &|| false, &mut projection)
             .unwrap();
         assert!(outcomes.iter().all(|outcome| outcome.status == "applied"));
         assert!(headers.is_empty());
@@ -249,7 +249,7 @@ fn large_images_do_not_limit_metadata_reencoding_or_copy_unrelated_values() {
         assert_eq!(metadata, json!({"keep":"界".repeat(100)}));
         assert_eq!(body["input"][0], json!({"first":1,"last":2}));
         assert!(body["input"][1].get("private").is_none());
-        restore.unwrap()(&mut body);
+        projection.restore.unwrap()(&mut body);
     });
     assert!(
         allocations.bytes_max < 1024 * 1024,
@@ -282,14 +282,14 @@ fn many_bounded_replacements_can_add_more_than_32_mib_and_restore_the_original()
     let compiled = compile(&policy(vec![expand])).unwrap();
     let mut body = json!({"items":vec!["a".repeat(240);35]});
     let original = body.clone();
-    let mut restore = None;
+    let mut projection = PrivacyProjection::default();
     let outcomes = compiled
         .apply_projected(
             &mut body,
             &mut Default::default(),
             None,
             &|| false,
-            &mut restore,
+            &mut projection,
         )
         .unwrap();
     assert_eq!(outcomes[0].matches, 35 * 240);
@@ -301,7 +301,7 @@ fn many_bounded_replacements_can_add_more_than_32_mib_and_restore_the_original()
             .all(|item| item.as_str() == Some(expected.as_str()))
     );
     assert!(items.len() * (expected.len() - 240) > 32 * 1024 * 1024);
-    restore.unwrap()(&mut body);
+    projection.restore.unwrap()(&mut body);
     assert_eq!(body, original);
 }
 
@@ -366,13 +366,13 @@ fn projection_restores_nested_changes_including_rejection_after_an_earlier_rule(
             ));
         }
         let mut body = original.clone();
-        let mut restore = None;
+        let mut projection = PrivacyProjection::default();
         let result = compile(&policy(rules)).unwrap().apply_projected(
             &mut body,
             &mut Default::default(),
             None,
             &|| false,
-            &mut restore,
+            &mut projection,
         );
         if reject {
             assert_eq!(result.unwrap_err().rule_index, 1);
@@ -380,7 +380,7 @@ fn projection_restores_nested_changes_including_rejection_after_an_earlier_rule(
             assert_eq!(result.unwrap()[0].matches, 5);
             assert_eq!(body, json!({"input":[{"public":2,"extra":true}]}));
         }
-        if let Some(restore) = restore {
+        if let Some(restore) = projection.restore {
             restore(&mut body);
         }
         assert_eq!(body.to_string(), original.to_string());
@@ -451,8 +451,6 @@ fn targeted_body_steps_preserve_unrelated_large_inputs_and_escaped_keys() {
     replace.value = json!("visible");
     grouped.steps.push(replace);
     let compiled = compile(&policy(vec![grouped])).unwrap();
-    assert!(!compiled.may_modify_fields(&["input", "tools", "instructions"]));
-    assert!(compiled.may_modify_fields(&["a/b~c"]));
     let mut body = json!({
         "input":["x".repeat(2 * 1024 * 1024)],
         "a/b~c":{"items":[{"private":true, "label":"old", "extension":7}]}
@@ -498,11 +496,6 @@ fn targeted_body_rollback_restores_children_after_parent_removal_and_failure() {
     let original = json!({"input":[{"secret":true,"public":1},42]});
     let mut request = sample(vec![grouped], original.clone());
     request.policy.on_error = PrivacyFailureMode::SkipRule;
-    assert!(
-        compile(&request.policy)
-            .unwrap()
-            .may_modify_fields(&["input"])
-    );
     let result = preview(request).unwrap();
     assert_eq!(result.outcomes[0].status, "skipped");
     assert_eq!(result.body, original);

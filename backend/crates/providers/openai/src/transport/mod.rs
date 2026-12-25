@@ -5,6 +5,7 @@ pub mod catalog;
 pub mod client;
 pub(crate) mod connection;
 mod correlation;
+mod edits;
 pub(crate) use correlation::{replace_body_fragment, scope_file_thread, scope_mcp_metadata};
 pub mod diagnostics;
 pub mod endpoints;

@@ -125,9 +125,9 @@ impl CodexBackendClient {
         let body = if self.privacy.is_some() {
             let mut value: serde_json::Value =
                 serde_json::from_slice(&body).map_err(CodexClientError::RequestBodyEncode)?;
-            let mut restore = None;
-            self.apply_privacy(&mut value, &mut headers, Some(&mut restore))?;
-            if let Some(restore) = restore {
+            let mut projection = gateway_core::settings::privacy::PrivacyProjection::default();
+            self.apply_privacy(&mut value, &mut headers, Some(&mut projection))?;
+            if let Some(restore) = projection.restore {
                 let edited =
                     serde_json::to_vec(&value).map_err(CodexClientError::RequestBodyEncode)?;
                 restore(&mut value);

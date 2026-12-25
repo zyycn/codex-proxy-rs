@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::transport::protocol::responses::{
-    CodexResponsesRequest, ResponsesSseFailure, transport_requirement,
+    CodexResponsesRequest, ResponsesSseFailure, TransportRequirement,
 };
 
 const REDACTED_PAYLOAD_VALUE: &str = "<redacted>";
@@ -171,13 +171,13 @@ pub fn websocket_payload_audit_snapshot(request: &CodexResponsesRequest) -> Payl
 
 /// 为单次 opening 尝试构建 WebSocket 审计 artifact
 pub fn websocket_audit_artifact_from_attempt(
-    request: &CodexResponsesRequest,
+    requirement: TransportRequirement,
     opening: OpeningAuditSnapshot,
     payload: Option<PayloadAuditSnapshot>,
 ) -> WebSocketAuditArtifact {
     WebSocketAuditArtifact {
-        transport_mode: transport_requirement(request).as_str().to_string(),
-        fallback_allowed: transport_requirement(request).allows_pre_send_http_fallback(),
+        transport_mode: requirement.as_str().to_string(),
+        fallback_allowed: requirement.allows_pre_send_http_fallback(),
         opening: Some(opening),
         payload,
     }

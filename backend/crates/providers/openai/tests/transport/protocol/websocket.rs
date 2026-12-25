@@ -1,6 +1,8 @@
 //! 验证 WebSocket 请求编码、事件处理与载荷审计脱敏
 
-use provider_openai::transport::protocol::responses::CodexResponsesRequest;
+use provider_openai::transport::protocol::responses::{
+    CodexResponsesRequest, transport_requirement,
+};
 use provider_openai::transport::protocol::websocket::{
     OpeningAuditSnapshot, websocket_audit_artifact_from_attempt, websocket_event_to_sse_frame,
     websocket_metadata_turn_state, websocket_payload_audit_snapshot,
@@ -134,7 +136,7 @@ fn required_websocket_audit_should_forbid_http_fallback() {
     );
     let payload = websocket_payload_audit_snapshot(&request);
     let artifact = websocket_audit_artifact_from_attempt(
-        &request,
+        transport_requirement(&request),
         OpeningAuditSnapshot::default(),
         Some(payload),
     );
@@ -329,7 +331,11 @@ fn websocket_audit_artifact_should_record_opening_and_redacted_payload() {
     };
     let payload = websocket_payload_audit_snapshot(&request);
 
-    let artifact = websocket_audit_artifact_from_attempt(&request, opening.clone(), Some(payload));
+    let artifact = websocket_audit_artifact_from_attempt(
+        transport_requirement(&request),
+        opening.clone(),
+        Some(payload),
+    );
 
     assert_eq!(artifact.opening, Some(opening));
     assert_eq!(

@@ -114,13 +114,24 @@ pub struct PrivacyRuleOutcome {
 /// 出站序列化结束后由调用方恢复临时借用的正文，闭包持有本次改写的原值
 pub type PrivacyBodyRestore = Box<dyn FnOnce(&mut Value) + Send + Sync>;
 
+/// Provider 定位的文本承载点，只在当前请求结构未变时有效
+pub struct PrivacyTextTarget {
+    pub scope: PrivacyScope,
+    pub path: String,
+    pub open: &'static str,
+    pub close: &'static str,
+    pub identified: bool,
+}
+
+/// 仅供本次出站使用，策略消费上游处理阶段已定位的目标并返回恢复操作
+#[derive(Default)]
+pub struct PrivacyProjection {
+    pub targets: Option<Vec<PrivacyTextTarget>>,
+    pub restore: Option<PrivacyBodyRestore>,
+}
+
 /// 已编译策略随快照冻结
 pub trait CompiledPrivacyPolicy: fmt::Debug + Send + Sync {
-    /// 规则可能改写借用的顶层字段时，调用方需用 apply_projected 记录恢复操作
-    fn may_modify_fields(&self, _fields: &[&str]) -> bool {
-        true
-    }
-
     /// 临时借用请求正文时，即使后续规则拒绝请求，也必须能还原已提交的改写
     fn apply_projected(
         &self,
@@ -128,10 +139,10 @@ pub trait CompiledPrivacyPolicy: fmt::Debug + Send + Sync {
         headers: &mut http::HeaderMap,
         session_scope: Option<&str>,
         cancelled: &dyn Fn() -> bool,
-        restore: &mut Option<PrivacyBodyRestore>,
+        projection: &mut PrivacyProjection,
     ) -> Result<Vec<PrivacyRuleOutcome>, PrivacyError> {
         let original = body.clone();
-        *restore = Some(Box::new(move |body| *body = original));
+        projection.restore = Some(Box::new(move |body| *body = original));
         self.apply(body, headers, &mut None, session_scope, cancelled)
     }
 

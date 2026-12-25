@@ -110,6 +110,55 @@ fn websocket_opening_audit_should_redact_sensitive_headers() {
 }
 
 #[tokio::test]
+async fn cancelled_opening_restores_unknown_fields_without_copying_their_contents() {
+    use futures::FutureExt;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend = CodexBackendClient::new(
+        reqwest::Client::builder().no_proxy().build().unwrap(),
+        format!("http://{}", listener.local_addr().unwrap()),
+        test_wire_profile(),
+    );
+    let git = json!({"type":"function_call_output","namespace":"agent","name":"codex_git_state",
+        "output":r#"<environment_context><git>{"sessionId":"original","appVersion":null}</git></environment_context>"#});
+    let mut fields = codex_request_body("model", "be brief", vec![git]);
+    fields.insert("stream".into(), json!(false));
+    fields.insert("opaque".into(), json!(["x".repeat(4 * 1024 * 1024)]));
+    fields.insert("prompt_cache_key".into(), json!("client-cache"));
+    fields.insert("session_id".into(), json!("client-session"));
+    fields.insert(
+        "turnMetadata".into(),
+        json!({"thread_id":"top-level","more":true}),
+    );
+    fields.insert(
+        "client_metadata".into(),
+        json!({
+            "originator":"client", "x-codex-turn-state":"old", "thread_id":"client-thread",
+            "turn_metadata":r#"{ "session_id": "nested" }"#, "other": "y".repeat(4 * 1024 * 1024)
+        }),
+    );
+    let mut request = CodexResponsesRequest::from_body(fields);
+    request.responses_lite = Some("true".into());
+    let original = serde_json::to_vec(request.body()).unwrap();
+    let mut context = request_context("cancel-open", Some("account"));
+    context.installation_id = Some("installation");
+    // 本地监听器不响应握手，在首次等待网络时丢弃 future，测量范围不包含最终帧编码
+    let allocations = allocation_counter::measure(|| {
+        assert!(
+            backend
+                .create_response_stream_with_pool_account(&mut request, context, None)
+                .now_or_never()
+                .is_none()
+        );
+    });
+    assert!(
+        allocations.bytes_max < 2 * 1024 * 1024,
+        "unexpected allocation: {allocations:?}"
+    );
+    assert!(serde_json::to_vec(request.body()).unwrap() == original);
+}
+
+#[tokio::test]
 async fn backend_websocket_should_forward_context_headers_and_preserve_payload_fields() {
     let received_headers = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
     let listener = TcpListener::bind("127.0.0.1:0")
@@ -578,6 +627,10 @@ fn queued_compression_yields_to_cancellation_and_releases_capacity() {
             })],
         );
         body.insert("tools".into(), json!([{"type":"function","name":"echo"}]));
+        body.insert(
+            "future_extension".into(),
+            json!({"nested":[1,"preserve",null]}),
+        );
         let original = serde_json::to_vec(&body).unwrap();
         let mut request = CodexResponsesRequest::from_body(body);
         request.force_http_sse = true;

@@ -9,9 +9,8 @@ mod workspace;
 use std::{collections::BTreeSet, sync::Arc};
 
 use gateway_core::settings::privacy::{
-    CodexPrivacyPolicy, CompiledPrivacyPolicy, PrivacyBodyRestore, PrivacyError,
-    PrivacyFailureMode, PrivacyPreviewRequest, PrivacyPreviewResult, PrivacyRuleOutcome,
-    PrivacyScope,
+    CodexPrivacyPolicy, CompiledPrivacyPolicy, PrivacyError, PrivacyFailureMode,
+    PrivacyPreviewRequest, PrivacyPreviewResult, PrivacyProjection, PrivacyRuleOutcome,
 };
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::Value;
@@ -133,16 +132,6 @@ pub fn compile(
 }
 
 impl CompiledPrivacyPolicy for Policy {
-    fn may_modify_fields(&self, fields: &[&str]) -> bool {
-        self.enabled
-            && self
-                .rules
-                .iter()
-                .filter(|rule| rule.enabled)
-                .flat_map(|rule| &rule.steps)
-                .any(|step| carrier::may_modify_fields(step, fields))
-    }
-
     fn apply(
         &self,
         body: &mut Value,
@@ -160,7 +149,7 @@ impl CompiledPrivacyPolicy for Policy {
         headers: &mut HeaderMap,
         session_scope: Option<&str>,
         cancelled: &dyn Fn() -> bool,
-        restore: &mut Option<PrivacyBodyRestore>,
+        projection: &mut PrivacyProjection,
     ) -> Result<Vec<PrivacyRuleOutcome>, PrivacyError> {
         self.execute(
             body,
@@ -168,7 +157,7 @@ impl CompiledPrivacyPolicy for Policy {
             &mut None,
             session_scope,
             cancelled,
-            Some(restore),
+            Some(projection),
         )
     }
 }
@@ -181,7 +170,7 @@ impl Policy {
         turn_metadata: &mut Option<String>,
         session_scope: Option<&str>,
         cancelled: &dyn Fn() -> bool,
-        restore: Option<&mut Option<PrivacyBodyRestore>>,
+        mut projection: Option<&mut PrivacyProjection>,
     ) -> Result<Vec<PrivacyRuleOutcome>, PrivacyError> {
         let mut undo = changes::BodyChanges::default();
         let mut outcomes = Vec::new();
@@ -191,7 +180,7 @@ impl Policy {
             session_scope,
             cancelled,
         };
-        let mut contexts = carrier::ContextIndex::default();
+        let mut contexts = projection.as_mut().and_then(|p| p.targets.take());
         for (rule_index, rule) in self.rules.iter().enumerate() {
             let mut outcome = PrivacyRuleOutcome {
                 rule_id: rule.id.clone(),
@@ -222,12 +211,12 @@ impl Policy {
                         budget.step()?;
                         changes.commit(body, &mut undo);
                         count += matches;
-                        if matches > 0 && step.rule.scope == PrivacyScope::RequestBody {
-                            contexts = carrier::ContextIndex::default();
+                        if matches > 0 && carrier::affects_contexts(step) {
+                            contexts = None;
                         }
                     }
                     budget.step()?;
-                    if restore.is_none() {
+                    if projection.is_none() {
                         undo = changes::BodyChanges::default();
                     }
                     *headers = next_headers;
@@ -242,7 +231,7 @@ impl Policy {
                     }
                     Err(reason) => {
                         // 索引可能来自已回滚的中间正文，不能复用到下一条规则
-                        contexts = carrier::ContextIndex::default();
+                        contexts = None;
                         if self.failure == PrivacyFailureMode::RejectRequest || cancelled() {
                             undo.rollback(body, 0);
                             return Err(PrivacyError { rule_index, reason });
@@ -255,10 +244,10 @@ impl Policy {
             }
             outcomes.push(outcome);
         }
-        if let Some(restore) = restore
+        if let Some(projection) = projection
             && undo.checkpoint() > 0
         {
-            *restore = Some(Box::new(move |body| undo.rollback(body, 0)));
+            projection.restore = Some(Box::new(move |body| undo.rollback(body, 0)));
         }
         Ok(outcomes)
     }
@@ -369,13 +358,13 @@ impl super::client::CodexBackendClient {
         &self,
         body: &mut Value,
         headers: &mut HeaderMap,
-        restore: Option<&mut Option<PrivacyBodyRestore>>,
+        projection: Option<&mut PrivacyProjection>,
     ) -> Result<(), super::client::CodexClientError> {
         if let Some((policy, cancellation, session_scope)) = &self.privacy {
             let cancelled = || cancellation.is_cancelled();
             let scope = session_scope.as_deref();
-            let outcomes = if let Some(restore) = restore {
-                policy.apply_projected(body, headers, scope, &cancelled, restore)?
+            let outcomes = if let Some(projection) = projection {
+                policy.apply_projected(body, headers, scope, &cancelled, projection)?
             } else {
                 policy.apply(body, headers, &mut None, scope, &cancelled)?
             };

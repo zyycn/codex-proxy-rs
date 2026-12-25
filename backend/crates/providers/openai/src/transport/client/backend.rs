@@ -1152,40 +1152,49 @@ pub(in crate::transport) async fn http_json_upstream_error(
 pub(in crate::transport) fn project_websocket_request(
     request: &mut CodexResponsesRequest,
     start_ms: &str,
+    edits: &mut super::super::edits::BodyEdits,
 ) {
-    // 上游通过流式事件执行，下游仍按客户端原来的偏好返回响应
     if !request.stream() {
-        request
-            .body_mut()
-            .insert("stream".to_owned(), Value::Bool(true));
+        edits.set("", request.body_mut(), "stream", Value::Bool(true));
     }
     let responses_lite = request.responses_lite.clone();
     let turn_state = request.turn_state.clone();
-    let Value::Object(metadata) = request
-        .body_mut()
-        .entry("client_metadata")
-        .or_insert_with(|| Value::Object(Default::default()))
-    else {
+    let fields = request.body_mut();
+    if !fields.contains_key("client_metadata") {
+        edits.set(
+            "",
+            fields,
+            "client_metadata",
+            Value::Object(Default::default()),
+        );
+    }
+    let Some(Value::Object(metadata)) = fields.get_mut("client_metadata") else {
         return;
     };
-    if let Some(responses_lite) = responses_lite {
-        metadata
-            .entry(WS_REQUEST_HEADER_RESPONSES_LITE_CLIENT_METADATA_KEY.to_owned())
-            .or_insert(Value::String(responses_lite));
+    const PARENT: &str = "/client_metadata";
+    if let Some(responses_lite) = responses_lite
+        && !metadata.contains_key(WS_REQUEST_HEADER_RESPONSES_LITE_CLIENT_METADATA_KEY)
+    {
+        edits.set(
+            PARENT,
+            metadata,
+            WS_REQUEST_HEADER_RESPONSES_LITE_CLIENT_METADATA_KEY,
+            Value::String(responses_lite),
+        );
     }
     match turn_state {
-        Some(turn_state) => {
-            metadata.insert(
-                X_CODEX_TURN_STATE_CLIENT_METADATA_KEY.to_owned(),
-                Value::String(turn_state),
-            );
-        }
-        None => {
-            metadata.remove(X_CODEX_TURN_STATE_CLIENT_METADATA_KEY);
-        }
+        Some(turn_state) => edits.set(
+            PARENT,
+            metadata,
+            X_CODEX_TURN_STATE_CLIENT_METADATA_KEY,
+            Value::String(turn_state),
+        ),
+        None => edits.remove(PARENT, metadata, X_CODEX_TURN_STATE_CLIENT_METADATA_KEY),
     }
-    metadata.insert(
-        X_CODEX_WS_STREAM_REQUEST_START_MS_CLIENT_METADATA_KEY.to_string(),
+    edits.set(
+        PARENT,
+        metadata,
+        X_CODEX_WS_STREAM_REQUEST_START_MS_CLIENT_METADATA_KEY,
         Value::String(start_ms.to_owned()),
     );
 }
