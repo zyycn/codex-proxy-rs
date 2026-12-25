@@ -22,7 +22,10 @@ use super::{SuccessfulImportRefresher, UnusedRefresher, test_jwt};
 use crate::support::{TestLeaseCoordinator, runtime_policy};
 
 #[tokio::test]
-async fn access_token_only_import_keeps_token_without_refresh() {
+async fn access_token_only_import_manages_devices_without_a_workspace_or_refresh() {
+    use gateway_admin::model::account_devices::DeviceSignOut;
+    use gateway_core::account::ProviderAccountStore as _;
+
     let access_token = test_jwt(serde_json::json!({
         "exp": (Utc::now() + chrono::Duration::days(1)).timestamp(),
         "https://api.openai.com/auth": {"chatgpt_user_id": "at-only-user"}
@@ -41,11 +44,82 @@ async fn access_token_only_import_keeps_token_without_refresh() {
         .await
         .expect("unexpired AT-only account must import without refresh");
 
-    let account = prepared.accounts().first().expect("one prepared account");
+    let account = prepared.into_accounts().remove(0);
     let runtime = CodexCredentialCodec::decode(&account.credential).expect("stored credential");
     let oauth = runtime.authentication.oauth().expect("OAuth credential");
     assert!(oauth.refresh_token.is_none());
     assert_eq!(account.account.upstream_user_id(), Some("at-only-user"));
+    assert!(account.account.upstream_account_id().is_none());
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/backend-api/accounts/sessions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "devices": [
+                {"session_id": "current", "is_current_device": true},
+                {"session_id": "other", "is_current_device": false}
+            ]
+        })))
+        .up_to_n_times(2)
+        .expect(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/backend-api/accounts/sessions/revoke"))
+        .and(wiremock::matchers::body_json(
+            serde_json::json!({"session_id":"other"}),
+        ))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/backend-api/accounts/sessions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "devices": [{"session_id": "current", "is_current_device": true}]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/backend-api/accounts/logout_all"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let store = Arc::new(crate::support::MemoryAccountStore::default());
+    let id = account.account.id().clone();
+    store.create_account(account).await.unwrap();
+    let admin = crate::admin::initialized_test_bundle(store, server.uri())
+        .await
+        .admin;
+    let list = admin.devices(&id).await.unwrap();
+    assert_eq!(list.devices.len(), 2);
+    assert!(!list.devices[0].can_sign_out);
+    assert!(list.devices[1].can_sign_out);
+    let operation = DeviceSignOut::One(list.devices[1].id.clone());
+    let result = admin
+        .sign_out_devices(&id, &list.version, operation)
+        .await
+        .unwrap();
+    assert_eq!(result.completed, 1);
+    assert!(result.problem.is_none());
+    let all = admin
+        .sign_out_devices(&id, &list.version, DeviceSignOut::All)
+        .await
+        .unwrap();
+    assert!(all.all_requested);
+    assert!(all.problem.is_none());
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 5);
+    assert!(requests[4].body.is_empty());
+    for request in requests {
+        assert_eq!(
+            request.headers["authorization"],
+            format!("Bearer {access_token}")
+        );
+        assert!(!request.headers.contains_key("chatgpt-account-id"));
+    }
 }
 
 #[tokio::test]

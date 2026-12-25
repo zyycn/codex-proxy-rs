@@ -93,12 +93,6 @@ impl CodexCredentialDevicesService {
                 "账号凭据已过期，请刷新凭据或重新授权",
             ));
         }
-        if account.upstream_account_id().is_none() {
-            return Err(admin_error(
-                ProviderAdminErrorKind::Invalid,
-                "账号缺少上游身份，请重新授权",
-            ));
-        }
         let credential = self
             .repository
             .load_runtime_credential(&account)
@@ -287,10 +281,7 @@ impl CodexCredentialDevicesService {
             .find(|row| row.view.id == target)
             .ok_or_else(|| problem("device_missing", "该设备已不在当前列表，请刷新后核对"))?;
         if !row.view.can_sign_out {
-            return Err(problem(
-                "current_protected",
-                "当前设备不能单独登出，请使用登出全部设备",
-            ));
+            return Err(problem("current_protected", "不可单独登出"));
         }
         self.request(identity, DeviceRequest::Revoke(&row.session))
             .await?;

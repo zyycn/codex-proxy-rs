@@ -2496,6 +2496,8 @@ OAuth 账号的额度、个人资料、订阅、登录设备与重置卡请求�
 当前设备以上游 `is_current_device` 为准；令牌的 `session_id` 仅用于额外保护，不用未验证 claims 授权操作。
 分页、重复或非法会话 ID、缺少当前设备标记等响应会使查询失败，不猜测或补齐设备列表。
 
+缺少上游工作区 ID 时，查询、单台登出和全部登出均使用现有访问令牌，省略 `ChatGPT-Account-Id` 请求头。
+
 `POST /api/admin/accounts/devices/sign-out` 始终携带本次列表的 `version`：
 
 - `scope: "one"` 同时携带 `deviceId`。操作前重新查询并按哈希匹配，禁止单独登出当前设备或凭据所属会话，操作后再次查询确认
