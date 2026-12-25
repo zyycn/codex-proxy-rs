@@ -2063,6 +2063,77 @@ async fn disabled_account_blocks_only_bound_sessions_until_reenabled() {
 }
 
 #[tokio::test]
+async fn preferred_session_migrates_when_the_primary_leaves_the_last_authorized_group() {
+    use gateway_core::account::AccountAffinity;
+    use gateway_core::routing::{AccountGroupId, RoutingGroupSnapshot};
+
+    let store = Arc::new(MemoryAccountStore::default());
+    let primary = ProviderAccountId::new("acct_subagent_a").unwrap();
+    let fallback = ProviderAccountId::new("acct_subagent_b").unwrap();
+    create_account(&store, primary.as_str()).await;
+    let provider = provider_with_affinity(&store, Arc::default());
+    let openai = ProviderKind::new("openai").unwrap();
+    let first = AccountGroupId::new("grp_11111111111111111111111111111111").unwrap();
+    let shared = AccountGroupId::new("grp_22222222222222222222222222222222").unwrap();
+    let other = AccountGroupId::new("grp_33333333333333333333333333333333").unwrap();
+    let key = ClientRoutingScope::restricted(
+        vec![
+            RoutingGroupSnapshot::new(first.clone(), "First".into()),
+            RoutingGroupSnapshot::new(shared.clone(), "Shared".into()),
+        ],
+        [first.clone(), shared.clone()].into(),
+        [openai.clone()].into(),
+    )
+    .unwrap();
+    let scope = |group: &AccountGroupId| {
+        FrozenAccountScope::new(
+            Arc::new(RuntimeAccountDirectory::new(BTreeMap::from([
+                (
+                    primary.clone(),
+                    RuntimeAccount::new(openai.clone(), [group.clone()].into()),
+                ),
+                (
+                    fallback.clone(),
+                    RuntimeAccount::new(openai.clone(), [first.clone()].into()),
+                ),
+            ]))),
+            key.clone(),
+        )
+    };
+    let policy = account_policy().with_account_affinity(AccountAffinity::Preferred);
+    let select = async |scope, policy| {
+        provider
+            .clone()
+            .execute(
+                planned_request("openai", turn_request("root", "group-change")),
+                context_with_affinity_policy("req_group_change", Arc::new(scope), policy),
+            )
+            .await
+            .unwrap()
+            .metadata()
+            .provider_account_id()
+            .clone()
+    };
+    assert_eq!(select(scope(&first), policy).await, primary);
+    create_account(&store, fallback.as_str()).await;
+
+    // 另一个启用组仍授权主账号，本次请求排除它只应临时分流
+    assert_eq!(
+        select(scope(&shared).excluding_account(primary.clone()), policy).await,
+        fallback
+    );
+    assert_eq!(select(scope(&shared), policy).await, primary);
+
+    // 禁止迁移时仍按当前权限选号，保留原绑定
+    let protected = policy.with_migrate_session_on_account_loss(false);
+    assert_eq!(select(scope(&other), protected).await, fallback);
+    assert_eq!(select(scope(&first), policy).await, primary);
+
+    assert_eq!(select(scope(&other), policy).await, fallback);
+    assert_eq!(select(scope(&first), policy).await, fallback);
+}
+
+#[tokio::test]
 async fn preferred_primary_migration_distinguishes_temporary_and_persistent_unavailability() {
     use gateway_core::account::{
         AccountAffinity, AccountRuntimeSignals, AccountSelectionPolicy, AccountStateChange,
