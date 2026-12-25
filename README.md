@@ -64,6 +64,15 @@ curl -fsSL https://raw.githubusercontent.com/zyycn/codex-proxy-rs/main/deploy/in
     <td width="24%" align="center"><a href="https://api.muteki.site/register?aff=CPR"><img src="docs/sponsors/marucode.jpg" alt="MaruCode" width="100%"></a></td>
     <td><a href="https://api.muteki.site/register?aff=CPRS">MaruCode</a> ——偶尔做做慈善的小破站 API，站内 🍟每周星期四 会做 限时倍率活动 ，目前已运营半年有余，大群3K人，主打稳定、欢迎高校、企业等合作，感谢🙇，自营号池，不搞充值营销套路，主要提供 Codex（GPT 6.3 Astra）、Claude (Claude Opus 5.5)、GPT Image 2.6 等主流模型，支持 <strong>WebSocket 协议</strong>，明码标价倍率(Codex 0.045x, CC 0.25x)，实时汇率，支持检测模型指纹！</td>
   </tr>
+  <tr>
+    <td width="24%" align="center"><a href="https://www.ipwo.net/?ref=GitHubcodexproxyrs"><img src="docs/sponsors/ipwo.jpg" alt="IPWO" width="100%"></a></td>
+    <td>
+      <a href="https://www.ipwo.net/?ref=GitHubcodexproxyrs">IPWO</a>住宅代理支持 HTTP(S)、SOCKS5、国家及城市定位和灵活会话配置。<br>
+      拥有覆盖 195+ 国家和地区住宅代理资源。<br>
+      提供动态住宅代理与静态住宅代理与不限量代理，适用于 API 访问、网络测试及合规数据采集，动态代理<strong>2GB无门槛免费测试</strong>，静态代理低至<strong>9.9元/月/条</strong>。<br>
+      优惠码：<code>0205</code>
+    </td>
+  </tr>
 </table>
 
 ## 文档
