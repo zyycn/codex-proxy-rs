@@ -1539,6 +1539,53 @@ async fn openai_admin_quota_refresh_updates_the_account_plan() {
 }
 
 #[tokio::test]
+async fn weekly_recovery_waits_for_confirmation_on_refresh_and_cached_reads() {
+    let server = MockServer::start().await;
+    let (bundle, account_id, _config) = reset_credit_admin(&server).await;
+    let now = Utc::now().timestamp();
+    // 周窗口未滚动时，连续两次未触顶才能放行，后续单独耗尽短窗口不影响周额度
+    for (short, weekly, exhausted, pending) in [
+        (0, 100, true, true),
+        (0, 18, true, true),
+        (0, 18, false, false),
+        (100, 18, true, false),
+    ] {
+        let denied = short == 100 || weekly == 100;
+        let _mock = Mock::given(method("GET"))
+            .and(path("/api/codex/usage"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "rate_limit": {
+                    "allowed": !denied, "limit_reached": denied,
+                    "primary_window": {
+                        "used_percent": short, "reset_at": now + 18_000,
+                        "limit_window_seconds": 18_000
+                    },
+                    "secondary_window": {
+                        "used_percent": weekly, "reset_at": now + 604_800,
+                        "limit_window_seconds": 604_800
+                    }
+                }
+            })))
+            .expect(1)
+            .mount_as_scoped(&server)
+            .await;
+        for refresh in [true, false] {
+            let quota = bundle
+                .admin
+                .quota(ProviderQuotaRequest {
+                    account_id: account_id.clone(),
+                    refresh,
+                    rolling_usage: None,
+                })
+                .await
+                .unwrap();
+            assert_eq!(quota.limit_reached, exhausted);
+            assert_eq!(quota.weekly_recovery_pending, pending);
+        }
+    }
+}
+
+#[tokio::test]
 async fn openai_admin_quota_projects_credit_balance_from_refresh_and_cached_observation() {
     let store = Arc::new(MemoryAccountStore::default());
     store

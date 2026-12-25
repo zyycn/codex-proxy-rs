@@ -125,6 +125,7 @@ fn usage_quota(windows: Vec<ProviderQuotaWindow>) -> ProviderQuota {
         observed_at: None,
         refresh_token_expires_at: None,
         windows,
+        weekly_recovery_pending: false,
         limit_reached: false,
         provider_data: None,
     }
@@ -180,6 +181,7 @@ fn dashboard_quota_should_preserve_unknown_and_actual_window_facts() {
         observed_at: None,
         refresh_token_expires_at: None,
         windows: Vec::new(),
+        weekly_recovery_pending: false,
         limit_reached: false,
         provider_data: None,
     };

@@ -45,6 +45,11 @@ impl Trigger {
         }
     }
 
+    fn needs_weekly_observation(self, state: &ResetCreditAutomationState) -> bool {
+        state.awaiting_weekly_recovery_since.is_some()
+            || (self.weekly_trigger().is_some() && !state.credits.is_empty())
+    }
+
     fn expiry_lead(self) -> Option<u32> {
         match self {
             Self::Expiry { lead, .. } => Some(lead),
@@ -534,32 +539,35 @@ impl DefaultAccountsService {
             request_id: "reset-credit-automation".to_owned(),
         };
         let early_limit = trigger.weekly_trigger();
-        // 错峰读取本地快照，等待恢复期间不因卡片用完而漏过下一轮额度
-        record.state.next_weekly_check_at = early_limit
-            .map(|_| now + chrono::Duration::seconds(60 + i64::from(OsRng.next_u32() % 30)));
+        let recovering = record.state.awaiting_weekly_recovery_since.is_some();
         let mut early_due = false;
-        if let Some(limit) = early_limit
-            && record.state.pending.is_none()
-            && needs_weekly_observation(&record.state)
-        {
-            match self.reset_credit_quota(account_id, false).await {
+        if record.state.pending.is_none() && trigger.needs_weekly_observation(&record.state) {
+            // 发现任务或临期计划可能提前唤醒，只有到达恢复检查时间才访问上游
+            let refresh = recovering
+                && record
+                    .state
+                    .next_weekly_check_at
+                    .is_some_and(|at| at <= now);
+            match self.reset_credit_quota(account_id, refresh).await {
                 Ok(quota) => {
-                    observe_weekly_recovery(&mut record.state, &quota, limit);
-                    early_due = !record.state.credits.is_empty()
-                        && record.state.awaiting_weekly_recovery_since.is_none()
-                        && weekly_remaining(&quota)
+                    if recovering {
+                        observe_weekly_recovery(&mut record.state, &quota, trigger);
+                    } else if let Some(limit) = early_limit {
+                        early_due = weekly_remaining(&quota)
                             .is_some_and(|remaining| trigger.eligible(remaining, limit));
+                    }
                 }
                 Err(error) => {
                     // 额度读取失败不能阻塞独立的卡片发现计划
                     tracing::warn!(
                         account_id = account_id.as_str(),
                         error_kind = error.kind().as_str(),
-                        "重置卡周额度快照读取失败"
+                        "重置卡周额度读取失败"
                     );
                 }
             }
         }
+        schedule_weekly_check(&mut record.state, trigger, now);
         if record.state.pending.is_none()
             && (due_credit
                 || early_due
@@ -658,7 +666,11 @@ impl DefaultAccountsService {
                 let confirmed = matches!(result.code.as_str(), "reset" | "already_redeemed");
                 record.state.pending = None;
                 if confirmed {
-                    record.state.awaiting_weekly_recovery_since = Some(Utc::now());
+                    let confirmed_at = Utc::now();
+                    record.state.awaiting_weekly_recovery_since = Some(confirmed_at);
+                    // 首次复查与已确认的消费一起落库，即时回读失败或中断也可继续
+                    record.state.next_weekly_check_at =
+                        Some(next_recovery_check(confirmed_at, confirmed_at));
                 }
                 if result.code == "nothing_to_reset" {
                     return self
@@ -681,10 +693,11 @@ impl DefaultAccountsService {
                 self.save_automation(&mut record, None).await?;
                 if confirmed
                     && let Ok(account) = self.quota(account_id, true).await
-                    && let Some(limit) = early_limit
-                    && observe_weekly_recovery(&mut record.state, &account.quota, limit)
+                    && observe_weekly_recovery(&mut record.state, &account.quota, trigger)
                 {
-                    reschedule(&mut record, trigger, Utc::now());
+                    let now = Utc::now();
+                    schedule_weekly_check(&mut record.state, trigger, now);
+                    reschedule(&mut record, trigger, now);
                     self.save_automation(&mut record, None).await?;
                 }
             }
@@ -715,17 +728,42 @@ fn weekly_low(remaining: f64, limit: u32) -> bool {
     remaining < 100.0 && remaining <= f64::from(limit)
 }
 
-fn needs_weekly_observation(state: &ResetCreditAutomationState) -> bool {
-    !state.credits.is_empty() || state.awaiting_weekly_recovery_since.is_some()
+// 按消费确认时间计算，错过多个检查点时不补发请求
+fn next_recovery_check(since: DateTime<Utc>, now: DateTime<Utc>) -> DateTime<Utc> {
+    [10, 30, 60, 120]
+        .into_iter()
+        .map(|seconds| since + chrono::Duration::seconds(seconds))
+        .find(|at| *at > now)
+        .unwrap_or_else(|| now + chrono::Duration::minutes(5))
+}
+
+fn schedule_weekly_check(
+    state: &mut ResetCreditAutomationState,
+    trigger: Trigger,
+    started_at: DateTime<Utc>,
+) {
+    if let Some(since) = state.awaiting_weekly_recovery_since {
+        // 提前唤醒时即使读缓存跨过了检查点，也不能跳过本次主动刷新
+        if state.next_weekly_check_at.is_none_or(|at| at <= started_at) {
+            state.next_weekly_check_at = Some(next_recovery_check(since, Utc::now()));
+        }
+    } else {
+        state.next_weekly_check_at = trigger
+            .weekly_trigger()
+            .map(|_| started_at + chrono::Duration::seconds(60 + i64::from(OsRng.next_u32() % 30)));
+    }
 }
 
 fn observe_weekly_recovery(
     state: &mut ResetCreditAutomationState,
     quota: &ProviderQuota,
-    limit: u32,
+    trigger: Trigger,
 ) -> bool {
+    // 仅临期模式没有提前用卡阈值，周额度恢复为正即可结束复查
+    let limit = trigger.weekly_trigger().unwrap_or(0);
     if let Some(since) = state.awaiting_weekly_recovery_since
         && quota.observed_at.is_some_and(|at| at > since)
+        && !quota.weekly_recovery_pending
         && weekly_remaining(quota).is_some_and(|remaining| !weekly_low(remaining, limit))
     {
         state.awaiting_weekly_recovery_since = None;
@@ -768,9 +806,8 @@ fn reschedule(record: &mut ResetCreditAutomation, trigger: Trigger, now: DateTim
         now
     } else {
         let weekly = trigger
-            .weekly_trigger()
-            .filter(|_| needs_weekly_observation(&record.state))
-            .map(|_| record.state.next_weekly_check_at.unwrap_or(now));
+            .needs_weekly_observation(&record.state)
+            .then(|| record.state.next_weekly_check_at.unwrap_or(now));
         expiry
             .into_iter()
             .chain(weekly)

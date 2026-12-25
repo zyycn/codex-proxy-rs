@@ -223,6 +223,7 @@ impl PeerInfoService {
             refresh_token_expires_at: None,
             windows,
             credits: None,
+            weekly_recovery_pending: false,
             limit_reached: false,
             provider_data: None,
         }

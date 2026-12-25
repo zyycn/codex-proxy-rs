@@ -186,6 +186,7 @@ impl PluginAccountAccess for Facts {
                 local_usage: None,
                 provider_data: None,
             }],
+            weekly_recovery_pending: false,
             limit_reached: true,
             provider_data: Some(ProviderDocument::new(
                 gateway_core::account::OpaqueProviderData::new(

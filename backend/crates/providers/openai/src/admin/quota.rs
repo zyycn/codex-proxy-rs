@@ -8,41 +8,21 @@ use gateway_admin::model::provider_credentials::{
     ProviderDocument, ProviderQuota, ProviderQuotaCredits, ProviderQuotaWindow,
     ProviderQuotaWindowRole, QuotaLocalUsageAttribution,
 };
-use gateway_core::account::OpaqueProviderData;
+use gateway_core::account::{AccountQuotaSettings, OpaqueProviderData, QuotaState};
 use serde_json::{Map, Number, Value};
-
-pub(super) fn empty_quota() -> ProviderQuota {
-    ProviderQuota {
-        shift_usage: None,
-        paused_windows: Vec::new(),
-        upstream: None,
-        credits: None,
-        plan_type: None,
-        plan_type_display: None,
-        observed_at: None,
-        refresh_token_expires_at: None,
-        windows: Vec::new(),
-        limit_reached: false,
-        provider_data: None,
-    }
-}
 
 pub(super) fn project_quota(
     snapshot: Option<CodexAccountQuotaSnapshot>,
-    limit_reached: bool,
-    limits: &gateway_core::account::AccountQuotaSettings,
+    state: QuotaState,
+    limits: &AccountQuotaSettings,
 ) -> ProviderQuota {
-    let mut quota = snapshot
-        .map(|s| project_quota_snapshot(s, limits))
-        .unwrap_or_else(empty_quota);
-    quota.limit_reached = limit_reached;
-    quota
-}
-
-fn project_quota_snapshot(
-    snapshot: CodexAccountQuotaSnapshot,
-    limits: &gateway_core::account::AccountQuotaSettings,
-) -> ProviderQuota {
+    let limit_reached = state.is_exhausted();
+    let Some(snapshot) = snapshot else {
+        return ProviderQuota {
+            limit_reached,
+            ..Default::default()
+        };
+    };
     let mut provider_data = Map::new();
     provider_data.insert(
         "remaining_percent".to_owned(),
@@ -80,9 +60,6 @@ fn project_quota_snapshot(
             provider_data: None,
         })
         .collect();
-    // 快照级 limit_reached 只看滚动后的窗口触顶：顶层标记是观测事实，不能
-    // 在窗口全部过期后继续维持限流
-    let limit_reached = quota_windows_limit_reached(&windows);
     ProviderQuota {
         shift_usage: snapshot.shift_usage(),
         paused_windows: snapshot
@@ -101,6 +78,7 @@ fn project_quota_snapshot(
             unlimited: credits.unlimited,
             balance: credits.balance.clone(),
         }),
+        weekly_recovery_pending: snapshot.weekly_recovery_pending(state),
         limit_reached,
         provider_data: Some(ProviderDocument::new(OpaqueProviderData::new(
             provider_data,
@@ -116,10 +94,6 @@ fn should_project_quota_window(window: &CodexQuotaWindow) -> bool {
         || window.reset_at().is_some()
         || window.used_percent().is_some_and(|used| used > 0.0)
         || window.limit_reached()
-}
-
-fn quota_windows_limit_reached(windows: &[ProviderQuotaWindow]) -> bool {
-    windows.iter().any(|window| window.limit_reached)
 }
 
 const fn quota_group(kind: CodexQuotaWindowKind) -> &'static str {

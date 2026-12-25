@@ -352,6 +352,7 @@ async fn linked_accounts_share_plan_resolution_and_only_read_cached_quota() {
             observed_at: None,
             refresh_token_expires_at: None,
             windows: vec![],
+            weekly_recovery_pending: false,
             limit_reached: false,
             provider_data: None,
         });

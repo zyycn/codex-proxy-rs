@@ -68,6 +68,7 @@ fn quota(windows: Vec<ProviderQuotaWindow>) -> ProviderQuota {
         observed_at: Some(now()),
         refresh_token_expires_at: None,
         windows,
+        weekly_recovery_pending: false,
         limit_reached: false,
         provider_data: None,
     }
