@@ -87,7 +87,7 @@ watch(() => props.account.capabilities.quotaForecast, (available) => {
 <template>
   <section class="flex max-h-72 min-h-0 min-w-0 flex-col rounded-lg bg-z-bg-container p-4 shadow-z-tertiary">
     <div class="mb-3 grid shrink-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1">
-      <h3 class="m-0 text-z-lg font-heavy text-z-text">
+      <h3 class="m-0 text-z-lg font-heavy text-z-text" :class="{ 'min-h-z-control-sm': hasActions }">
         {{ account.upstream?.discovered ? t('accounts.upstream.quota') : t('accounts.quota.accountLimit') }}
       </h3>
       <p
@@ -97,7 +97,7 @@ watch(() => props.account.capabilities.quotaForecast, (available) => {
         <AccountPlanBadge v-if="hasPlanBadge" :upstream="account.upstream" :authentication-kind="account.authenticationKind" :plan-type="account.planType" :plan-type-display="account.planTypeDisplay" size="sm" class="shrink-0" />
         <span v-if="lastRefreshed" class="min-w-0 truncate">{{ lastRefreshed }}</span>
       </p>
-      <div v-if="hasActions" class="col-start-2 row-start-1 flex items-center gap-0.5 [&_svg]:size-3.5 [&_svg]:stroke-2">
+      <div v-if="hasActions" class="col-start-2 row-start-1 flex h-lh items-center gap-0.5 text-z-lg [&_svg]:size-3.5 [&_svg]:stroke-2">
         <QuotaActionButton
           v-if="hasPersonalInfo"
           :label="t('accounts.quota.viewPersonalInformation')"
