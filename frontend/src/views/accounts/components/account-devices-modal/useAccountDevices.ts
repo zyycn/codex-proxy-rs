@@ -17,7 +17,7 @@ export function useAccountDevices(accountId: Ref<string>, open: Ref<boolean>) {
       return
     const version = request.start()
     try {
-      const result = await getAccountDevices({ accountId: accountId.value }, { signal: request.signal })
+      const result = await getAccountDevices({ accountId: accountId.value }, { signal: request.signal, silent: true })
       if (request.isCurrent(version))
         devices.value = result
     }
@@ -88,6 +88,7 @@ export function useAccountDevices(accountId: Ref<string>, open: Ref<boolean>) {
   return {
     devices,
     loading: request.loading,
+    error: request.error,
     busy: action.loading,
     confirmAll,
     load,
