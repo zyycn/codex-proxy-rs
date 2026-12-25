@@ -290,6 +290,8 @@ async fn terminal_should_release_or_reuse_socket_before_delivery() {
 
 #[tokio::test]
 async fn send_timeout_should_abort_stalled_pump_and_allow_next_request() {
+    const WRITE_TIMEOUT: Duration = Duration::from_secs(300);
+
     let socket = tokio::net::TcpSocket::new_v4().unwrap();
     socket.set_recv_buffer_size(8192).unwrap();
     socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
@@ -352,10 +354,10 @@ async fn send_timeout_should_abort_stalled_pump_and_allow_next_request() {
             ready = started_rx => ready.unwrap(),
             () = tokio::time::sleep(Duration::from_secs(5)) => panic!("payload send should start"),
         }
-        // 握手和首次写入用真实时间，随后仅快进发送 deadline，避免等待五分钟
+        // 首字节到达后仍可能写完更多分片，每个分片都会重新计时
+        // 让 Tokio 在没有就绪任务时自动快进，给清理留出的时间小于 Close 的一秒期限
         tokio::time::pause();
-        tokio::time::advance(Duration::from_secs(301)).await;
-        let result = timeout(Duration::from_secs(1), &mut pending).await;
+        let result = timeout(WRITE_TIMEOUT + Duration::from_millis(500), &mut pending).await;
         tokio::time::resume();
         result
             .expect("send timeout must not wait for Close on the stalled pump")
@@ -377,7 +379,9 @@ async fn send_timeout_should_abort_stalled_pump_and_allow_next_request() {
     };
     assert_matches!(
         source.as_ref(),
-        CodexWebSocketExchangeError::SendTimeout { .. }
+        CodexWebSocketExchangeError::SendTimeout {
+            timeout: WRITE_TIMEOUT
+        }
     );
     drain.send(()).unwrap();
     let response = timeout(
