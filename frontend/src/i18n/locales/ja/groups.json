@@ -33,7 +33,7 @@
       "groupColor": "グループの色",
       "selectGroupColor": "グループの色を選択",
       "allowedFeatures": "許可する機能",
-      "allowedFeaturesHelp": "所属グループの制限は API キー全体に適用されます",
+      "allowedFeaturesHelp": "API キーに複数のグループを紐付けた場合、要求されたすべての機能とモデルを同じ有効なグループで許可しているアカウントだけが選ばれます",
       "fastMode": "高速モード",
       "imageGeneration": "画像生成",
       "imageGenerationHelp": "生成・編集はできませんが、画像は入力できます",

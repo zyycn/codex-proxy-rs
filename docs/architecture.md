@@ -416,6 +416,7 @@ OpenAI 将[候选资格](../backend/crates/providers/openai/src/credential/eligi
 OpenAI 的 [MCP 白名单](../backend/crates/providers/openai/src/provider/media/allowlist.rs) 集中登记工具、连接器、套餐要求和校验规则。
 [工具发现与直接调用](../backend/crates/providers/openai/src/provider/media/policy.rs)按同一份白名单过滤，未登记的工具默认拒绝。
 [上传与确认](../backend/crates/providers/openai/src/provider/media/request.rs)复用工具所属连接器的分组权限检查。
+当所选 Sound 账号不属于视频授权范围时，[工具发现](../backend/crates/providers/openai/src/provider/media/discovery.rs)释放首个账号租约后再从视频组选号，只合并各自获准的工具定义。
 新增工具须指定规则。文件确认和下载地址由 [files](../backend/crates/providers/openai/src/provider/media/files.rs) 校验，
 任务归属、公共音色目录和生成重放限制由 [sound](../backend/crates/providers/openai/src/provider/media/sound.rs) 处理。
 [传输层](../backend/crates/providers/openai/src/transport/client/mcp.rs) 在同一账号和 MCP 会话内执行策略要求的预检，验证成功后才发送实际调用
@@ -508,7 +509,7 @@ Client Key 与账号分组形成授权范围：
 - 普通 Client Key 没有分组关联表示 `AllAccounts`
 - 有关联时冻结各启用绑定分组的成员和模型规则。每个模型分别取允许它的组内账号并集，再叠加账号自身模型限制。选号、重试和目录展示共用这一范围
 - 已绑定分组为空或全部禁用时得到空池，绝不回退为全部账号
-- [分组功能权限](api.md#分组功能权限)按 Key 合并并冻结，任一绑定组禁用即拒绝。无模型的 MCP 和文件操作只按账号范围与功能资格选号，绑定了模型的文件和 Live 通话还需通过模型限制
+- [分组功能权限](api.md#分组功能权限)随请求冻结。入口和 Provider 按所需功能逐项筛选启用分组，模型限制、Fast 和重试沿用筛选后的范围。历史记录保留原始绑定。无模型的 MCP 和文件操作只按账号范围与功能资格选号，绑定了模型的文件和 Live 通话还需通过模型限制
 - 分组可以包含多个 Provider，账号也可以属于多个分组
 
 互联共享 Key 必须显式绑定分组，删除最后一个绑定后保持空池。只读共享复核的当前状态见 [CPR 互联观测](#cpr-互联观测)

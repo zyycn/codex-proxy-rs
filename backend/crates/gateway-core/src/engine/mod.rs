@@ -914,13 +914,20 @@ impl AttemptContext {
         // 入口已校验原请求，此处复查中间件最终提交的 operation，每次重试均生效
         let terminal: provider::ProviderMiddlewareTerminal = if let Some(scope) = self
             .account_scope()
-            .filter(|scope| !scope.permissions().image_generation || !scope.permissions().subagents)
+            .filter(|scope| scope.needs_generation_filter())
         {
             let scope = Arc::clone(scope);
+            let selected = account_id.clone();
+            let upstream_model = model.clone();
             Box::new(move |operation, headers| {
                 Box::pin(async move {
-                    group_permissions::check_group_permissions(&scope, &operation, &headers)
-                        .map_err(ProviderError::group_feature_denied)?;
+                    group_permissions::scope_for_operation(
+                        &scope,
+                        &operation,
+                        &headers,
+                        Some((&selected, upstream_model.as_deref())),
+                    )
+                    .map_err(ProviderError::group_feature_denied)?;
                     terminal(operation, headers).await
                 })
             })
@@ -1083,6 +1090,23 @@ impl AttemptContext {
     #[must_use]
     pub const fn account_eligibility(&self) -> AccountEligibilityPolicy {
         self.account.eligibility
+    }
+
+    /// Provider 解析出端点所需功能后，只能进一步收窄本次尝试的账号范围
+    pub fn require_group_feature(
+        &mut self,
+        feature: crate::account::GroupFeature,
+    ) -> Result<(), ProviderError> {
+        if let Some(scope) = &mut self.account.account_scope
+            && !scope.common_permissions().allows(feature)
+        {
+            *scope = Arc::new(
+                scope
+                    .for_feature(feature)
+                    .map_err(ProviderError::group_feature_denied)?,
+            );
+        }
+        Ok(())
     }
 
     /// 当前路由候选的冻结账号范围；管理端诊断为 `None`

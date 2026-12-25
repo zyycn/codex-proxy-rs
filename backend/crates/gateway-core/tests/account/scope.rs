@@ -58,3 +58,78 @@ fn shared_scope_intersects_groups_models_and_request_restrictions() {
             .allows(&direct)
     );
 }
+
+#[test]
+fn feature_filter_keeps_the_model_and_fast_policy_in_the_granting_group() {
+    use gateway_core::account::{FastMode, GroupFeature, GroupPermissions};
+    let images = AccountGroupId::new("grp_11111111111111111111111111111111").unwrap();
+    let chat = AccountGroupId::new("grp_22222222222222222222222222222222").unwrap();
+    let provider = ProviderKind::new("openai").unwrap();
+    let shared = ProviderAccountId::new("acct_shared").unwrap();
+    let other = ProviderAccountId::new("acct_other").unwrap();
+    let directory = RuntimeAccountDirectory::new(
+        [
+            (
+                shared.clone(),
+                RuntimeAccount::new(provider.clone(), [images.clone(), chat.clone()].into()),
+            ),
+            (
+                other.clone(),
+                RuntimeAccount::new(provider.clone(), [chat.clone()].into()),
+            ),
+        ]
+        .into(),
+    )
+    .with_group_permissions(
+        [(
+            chat.clone(),
+            GroupPermissions {
+                image_generation: false,
+                ..Default::default()
+            },
+        )]
+        .into(),
+    )
+    .with_group_model_access(
+        [(
+            images.clone(),
+            AccountModelAccess::new(
+                AccountModelAccessMode::Allowlist,
+                vec!["image-model".into()],
+            )
+            .unwrap(),
+        )]
+        .into(),
+    )
+    .with_group_fast_modes([(chat.clone(), FastMode::Disabled)].into());
+    let scope = Arc::new(FrozenAccountScope::new(
+        Arc::new(directory),
+        ClientRoutingScope::restricted(
+            vec![
+                RoutingGroupSnapshot::new(images.clone(), "Images".into()),
+                RoutingGroupSnapshot::new(chat.clone(), "Chat".into()),
+            ],
+            [images, chat].into(),
+            [provider].into(),
+        )
+        .unwrap(),
+    ));
+    assert!(scope.allows_model(&shared, "chat-model"));
+    assert!(scope.allows(&other));
+    let selected = scope.for_feature(GroupFeature::ImageGeneration).unwrap();
+    assert!(!selected.allows(&other));
+    assert!(selected.allows_model(&shared, "image-model"));
+    assert!(!selected.allows_model(&shared, "chat-model"));
+    assert!(!selected.allows_unidentified_model(&shared));
+    assert!(selected.groups_deny_model(Some("chat-model")));
+    assert_eq!(
+        selected.fast_mode_for_account(&shared, "image-model"),
+        FastMode::Default
+    );
+    assert_eq!(
+        scope.fast_mode_for_account(&shared, "image-model"),
+        FastMode::Disabled
+    );
+    assert_eq!(selected.routing_snapshot(), scope.routing_snapshot());
+    assert!(!selected.excluding_account(shared).allows(&other));
+}

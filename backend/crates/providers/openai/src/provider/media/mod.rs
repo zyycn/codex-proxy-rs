@@ -1,6 +1,7 @@
 //! 直传与 MCP 共用的媒体入口，账号资格、工具白名单和资源校验分开维护
 
 mod allowlist;
+mod discovery;
 mod files;
 mod policy;
 mod request;

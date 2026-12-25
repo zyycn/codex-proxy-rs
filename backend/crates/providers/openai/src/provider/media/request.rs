@@ -221,6 +221,45 @@ impl MediaRequest {
         ))
     }
 
+    pub(super) fn video_discovery(&self) -> Option<(Value, Self)> {
+        let Action::Discover(mcp::Discovery::ListTools(id), permissions) = &self.action else {
+            return None;
+        };
+        if !permissions.sound || !permissions.video_understanding {
+            return None;
+        }
+        let video = Self {
+            action: Action::Discover(
+                mcp::Discovery::ListTools(id.clone()),
+                GroupPermissions {
+                    sound: false,
+                    ..*permissions
+                },
+            ),
+            resources: self.resources.clone(),
+            model: None,
+            path: self.path.clone(),
+            body: self.body.clone(),
+        };
+        Some((id.clone(), video))
+    }
+
+    pub(in crate::provider) fn feature(&self) -> Option<gateway_core::account::GroupFeature> {
+        let connector = match &self.action {
+            Action::Create { connector, .. } => *connector,
+            Action::Confirm(owner) => owner.record.data.connector,
+            Action::Call(call) => call.tool.connector(),
+            Action::Discover(_, permissions) => {
+                match (permissions.sound, permissions.video_understanding) {
+                    (true, false) => Connector::Sound,
+                    (false, true) => Connector::Video,
+                    _ => return None,
+                }
+            }
+        };
+        Some(connector.feature())
+    }
+
     pub(in crate::provider) fn selection(&self) -> CodexSelectionModel<'_> {
         let model = self.model.as_ref().map(PublicModelId::as_str);
         let (owner, access) = match &self.action {

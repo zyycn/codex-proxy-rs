@@ -664,13 +664,13 @@ impl ProviderError {
             )
     }
 
-    pub fn group_feature_denied(feature: DeniedGroupFeature) -> Self {
+    pub fn group_feature_denied(feature: impl Into<DeniedGroupFeature>) -> Self {
         let mut error = Self::new(
             ProviderErrorKind::RequestPolicyDenied,
             UpstreamSendState::NotSent,
         )
         .with_retry_prohibited();
-        error.denied_group_feature = Some(feature);
+        error.denied_group_feature = Some(feature.into());
         error
     }
 

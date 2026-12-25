@@ -767,22 +767,58 @@ impl MiddlewarePlan for AddingImageTool {
 
 #[test]
 fn attempt_middleware_cannot_add_a_group_denied_feature() {
+    use gateway_core::account::GroupPermissions;
     use gateway_core::account::{AccountSelectionPolicy, RotationStrategy};
     use gateway_core::engine::{AccountAttemptContext, AttemptContext, RequestAttemptContext};
     use gateway_core::error::ProviderErrorKind;
-    use gateway_core::routing::{ClientRoutingScope, FrozenAccountScope, RuntimeAccountDirectory};
+    use gateway_core::routing::{
+        ClientRoutingScope, FrozenAccountScope, RoutingGroupSnapshot, RuntimeAccount,
+        RuntimeAccountDirectory,
+    };
     use gateway_core::upstream::UpstreamSendState;
 
-    for (allowed, image) in [(true, true), (false, true), (true, false), (false, false)] {
-        let scope = FrozenAccountScope::new(
-            Arc::new(RuntimeAccountDirectory::new(Default::default())),
-            ClientRoutingScope::all_accounts(),
-        )
-        .with_permissions(gateway_core::account::GroupPermissions {
-            image_generation: !image || allowed,
-            subagents: image || allowed,
+    let provider = ProviderKind::new("openai").unwrap();
+    let account = ProviderAccountId::new("acct_middleware").unwrap();
+    let selected = AccountGroupId::new("grp_11111111111111111111111111111111").unwrap();
+    let other = AccountGroupId::new("grp_22222222222222222222222222222222").unwrap();
+    let directory = RuntimeAccountDirectory::new(
+        [(
+            account.clone(),
+            RuntimeAccount::new(provider.clone(), [selected.clone()].into()),
+        )]
+        .into(),
+    );
+    let groups = ClientRoutingScope::restricted(
+        vec![
+            RoutingGroupSnapshot::new(selected.clone(), "Selected".into()),
+            RoutingGroupSnapshot::new(other.clone(), "Other".into()),
+        ],
+        [selected.clone(), other.clone()].into(),
+        [provider.clone()].into(),
+    )
+    .unwrap();
+    for (image, allowed, other_allowed) in [
+        (true, true, false),
+        (true, false, false),
+        (true, false, true),
+        (false, true, false),
+        (false, false, false),
+        (false, false, true),
+    ] {
+        // 选号后追加的功能必须由该账号所在的组授权
+        let grant = |enabled| GroupPermissions {
+            image_generation: !image || enabled,
+            subagents: image || enabled,
             ..Default::default()
-        });
+        };
+        let directory = directory.clone().with_group_permissions(
+            [
+                (selected.clone(), grant(allowed)),
+                (other.clone(), grant(other_allowed)),
+            ]
+            .into(),
+        );
+        let scope = FrozenAccountScope::new(Arc::new(directory), groups.clone());
         let plan = if image {
             FrozenMiddlewarePlan::new(
                 Arc::new(AddingImageTool),
@@ -825,9 +861,9 @@ fn attempt_middleware_cannot_add_a_group_denied_feature() {
         let count = calls.clone();
         let result = futures::executor::block_on(attempt.execute_middleware(
             body_operation(&json!({"model":"gpt-test","input":"hello"})),
-            ProviderKind::new("openai").unwrap(),
+            provider.clone(),
             Some("gpt-test".into()),
-            ProviderAccountId::new("acct_middleware").unwrap(),
+            account.clone(),
             Box::new(move |operation, headers| {
                 Box::pin(async move {
                     if image {

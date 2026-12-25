@@ -586,6 +586,15 @@ async fn compile_runtime_snapshot(
         RuntimeAccountDirectory::new(accounts)
             .with_schedules(facts.schedules)
             .with_group_model_access(group_model_access)
+            .with_group_permissions(
+                groups
+                    .values()
+                    .filter(|group| {
+                        group.enabled && group.permissions != GroupPermissions::default()
+                    })
+                    .map(|group| (group.id.clone(), group.permissions))
+                    .collect(),
+            )
             .with_group_fast_modes(
                 groups
                     .values()
@@ -597,7 +606,6 @@ async fn compile_runtime_snapshot(
 
     let mut client_policies = Vec::with_capacity(facts.client_policies.len());
     for policy in facts.client_policies {
-        let mut permissions = GroupPermissions::default();
         let account_scope = if policy.group_ids.is_empty() {
             FrozenAccountScope::new(
                 Arc::clone(&account_directory),
@@ -614,8 +622,6 @@ async fn compile_runtime_snapshot(
                 let group = groups
                     .get(&group_id)
                     .ok_or(RuntimeSnapshotCompileError::InvalidData)?;
-                // 停用分组不解除该 Key 已有的功能限制
-                permissions.restrict(group.permissions);
                 bound_groups.push(RoutingGroupSnapshot::new(
                     group.id.clone(),
                     group.name.clone(),
@@ -636,11 +642,7 @@ async fn compile_runtime_snapshot(
             ClientPolicy::new(
                 policy.key_id,
                 policy.plaintext_key,
-                Arc::new(
-                    account_scope
-                        .with_permissions(permissions)
-                        .with_request_profiles(policy.request_profiles),
-                ),
+                Arc::new(account_scope.with_request_profiles(policy.request_profiles)),
                 true,
                 policy.limits,
             )

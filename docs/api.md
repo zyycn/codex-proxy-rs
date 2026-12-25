@@ -42,7 +42,7 @@ Codex 原生生图配置还会携带 `X-OpenAI-Actor-Authorization: proxy-manage
 上游账号身份只由服务端选中的账号提供；不要把真实账号 token 放进该标记
 
 Client Key 通过账号分组限定路由范围：未绑定分组时可使用全部账号，绑定一个或多个分组时只能使用
-至少一个已启用绑定分组中允许该模型的成员账号。分组可以混合不同 Provider 的账号。同一请求切换 Provider 时，候选须支持该模型及操作，且请求仍可安全重放
+至少一个已启用绑定分组中同时允许该模型和[请求功能](#分组功能权限)的成员账号。分组可以混合不同 Provider 的账号。同一请求切换 Provider 时，候选须支持该模型及操作，且请求仍可安全重放
 
 #### Codex 客户端版本检查
 
@@ -511,7 +511,7 @@ Images 原样转发 JSON 请求。调用 `/v1/images/generations` 时，省略 `
 
 `/v1/images/edits` 返回完整 JSON，也接受 `multipart/form-data`，将上传转换为原生 Images JSON 请求
 
-Key 允许生图时，已绑定分组的 Key 只使用允许该图片模型的启用分组成员。账号自身的模型黑白名单进一步收窄可选范围。
+Key 绑定分组后，只从同时允许生图和该图片模型的启用分组中选号。账号自身的模型黑白名单进一步收窄可选范围。
 采用严格或优先亲和时优先使用会话主账号。主账号在授权池内但模型权限、套餐或上游协议不支持本次生图时，可以临时借用合格账号，后续聊天仍沿用原绑定
 
 multipart 的 `image` 和 `image[]` 上传按出现顺序组成 `images` 数组，每项为
@@ -1348,8 +1348,9 @@ CPR 默认路径为 `/v1/cpr/link`，使用同一数据面入口认证，不接�
    `initialize`、`notifications/initialized` 和 `tools/list`。下游使用无状态 HTTP，网关本地处理
    `notifications/initialized` 和 `ping`。
 
-   `initialize` 和 `tools/list` 各自需要一个当前 Client Key 可用的 OpenAI OAuth 账号。
-   网关从本次上游握手读取 `serverInfo` 和协议版本，合并上游分页，只返回分组允许、所选账号实际提供且在白名单内的工具。
+   `initialize` 和 `tools/list` 需要当前 Client Key 可用的 OpenAI OAuth 账号。
+   网关从本次上游握手读取 `serverInfo` 和协议版本。`tools/list` 优先用同一账号发现两类工具。
+   当 Sound 账号不在视频理解授权范围内时，网关另选视频账号，分别读取上游分页并合并目录。每类工具只返回对应账号实际提供的白名单条目。
    视频工具为 `video_understanding.get_metadata` 和 `video_understanding.video_view`，另有五个 [Sound 工具](#sound-声音生成)。
    网关保留工具级 `_meta`，不返回分页游标或页面级 `_meta`。直接调用也检查白名单。视频工具始终使用文件所属账号。
 
@@ -2670,12 +2671,15 @@ HTTP 请求头及新建 WS 的握手提示按当时的最终出站档位构造�
 
 ### 分组功能权限
 
-五项开关各自默认为 `true`。Client Key 任一绑定分组（包括已停用分组）禁用某项功能时，整个 Key 都不能使用该功能。
-未绑定分组的 Key 不受这些开关限制。允许某项功能仍需满足账号范围、套餐、额度和上游要求
+五项开关各自默认为 `true`。未绑定分组的 Client Key 不受这些开关限制。绑定分组后，只从符合请求条件的启用分组中选号。
+同一分组须包含该账号、允许请求所需的全部功能，并在请求指定模型时允许该模型。账号自身的模型限制、套餐、额度和上游权限仍然生效。
+
+例如，同一把 Key 绑定图像组和声音组。图像组只含 A，允许生图、关闭 Sound。声音组只含 B，允许 Sound、关闭生图。
+生图只走 A，Sound 只走 B。B 不可用时，Sound 请求失败，重试也不会改用 A。多个组都允许该功能时，在合格账号中按调度策略选号
 
 以下错误码适用于请求已路由到 OpenAI 的情况。若绑定的分组没有可用的 OpenAI 账号，请求可能先返回 `503 no_available_provider`
 
-| 开关 | 禁用后的行为 |
+| 开关 | 没有启用的绑定分组允许该功能时的行为 |
 | --- | --- |
 | `allowSound` | 隐藏 [Sound 工具](#sound-声音生成)，调用、创建文件和确认上传返回 `403 sound_disabled` |
 | `allowVideoUnderstanding` | 隐藏[视频工具](#视频直传与读取)，调用、创建文件和确认上传返回 `403 video_understanding_disabled` |
@@ -2687,9 +2691,10 @@ MCP 握手和工具发现不依赖模型黑白名单。两类工具均禁用时�
 `allowImageGeneration` 覆盖 Images 生成与编辑，以及 Responses 中的原生 `image_generation` 工具声明或显式工具选择，
 禁用时 HTTP 返回 `403` 和 `image_generation_disabled`，WebSocket 每个 `response.create` 独立校验并返回对应错误事件。
 普通图片输入和 Codex 被动声明的 `image_gen` namespace 不触发拒绝；实际 Images 调用仍受限制。
-请求采用开始时冻结的权限，重试期间保持不变；attempt 中间件添加生图工具也会在发送前被策略拒绝
+请求采用开始时冻结的权限，重试期间保持不变。attempt 中间件添加生图工具时，发送前会复核所选账号的分组权限
 
-`allowSubagents` 开启时，客户端可以按自身配置启动协作子代理。禁用时，Codex 模型目录呈现 `multi_agent_version: "disabled"`。
+未绑定分组，或至少一个启用的绑定分组开启 `allowSubagents` 时，客户端可以按自身配置启动协作子代理。
+已绑定分组且没有启用分组允许协作子代理时，Codex 模型目录呈现 `multi_agent_version: "disabled"`。
 网关按协作子代理元数据识别独立请求，HTTP 或 WebSocket 的 `response.create` 在转发前返回 `403` 和 `subagents_disabled`。
 主会话、审查和上下文压缩请求仍可使用
 

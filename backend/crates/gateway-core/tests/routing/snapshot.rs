@@ -3055,8 +3055,8 @@ fn fast_mode_ignores_unbound_groups_and_groups_that_deny_the_model() {
 }
 
 #[test]
-fn group_feature_permissions_merge_independently_with_deny_precedence() {
-    use gateway_core::account::{GroupPermissions, ProviderAccountId};
+fn group_features_use_enabled_groups_and_require_a_common_grant() {
+    use gateway_core::account::{GroupFeature, GroupPermissions, ProviderAccountId};
     use gateway_core::routing::AccountGroupId;
     let permissions = |allowed: bool| GroupPermissions {
         image_generation: allowed,
@@ -3124,19 +3124,31 @@ fn group_feature_permissions_merge_independently_with_deny_precedence() {
                     .account_scope()
                     .clone();
                 assert!(scope.allows(&account_id));
-                let both_allow = !bound || (allowed && other_allowed);
-                let neither_allows = !bound || (!allowed && !other_allowed);
+                let any_image = !bound || (group_enabled && allowed) || other_allowed;
+                let any_video = !bound || (group_enabled && !allowed) || !other_allowed;
                 assert_eq!(
                     scope.permissions(),
                     GroupPermissions {
-                        image_generation: both_allow,
-                        subagents: neither_allows,
-                        sound: both_allow,
-                        video_understanding: neither_allows,
-                        live: both_allow,
+                        image_generation: any_image,
+                        subagents: any_video,
+                        sound: any_image,
+                        video_understanding: any_video,
+                        live: any_image,
                     },
                     "allowed={allowed}, other={other_allowed}, enabled={group_enabled}, bound={bound}"
                 );
+                let images = scope.for_feature(GroupFeature::ImageGeneration);
+                assert_eq!(images.is_ok(), any_image);
+                if let Ok(images) = images {
+                    assert!(images.allows(&account_id));
+                    // 即使账号同时在两个组，也不能拼接来自不同组的生图和子代理授权
+                    assert_eq!(
+                        images
+                            .for_feature(GroupFeature::CollaborativeSubagents)
+                            .is_ok(),
+                        !bound
+                    );
+                }
             }
         }
     }

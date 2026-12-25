@@ -8,8 +8,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use gateway_core::account::GroupFeature;
 use gateway_core::engine::provider::{ProviderSelectionObservation, ProviderStream};
-use gateway_core::error::{DeniedGroupFeature, ProviderError, ProviderErrorKind};
+use gateway_core::error::{ProviderError, ProviderErrorKind};
 use gateway_core::event::{
     GatewayEvent, ProtocolWireEvent, ProviderEvent, ProviderResponseHeader,
     ProviderResponseObservation, ResponseMeta,
@@ -225,14 +226,8 @@ impl CodexProvider {
                 UpstreamSendState::NotSent,
             ));
         }
-        if context
-            .account_scope()
-            .is_some_and(|scope| !scope.permissions().live)
-        {
-            return Err(ProviderError::group_feature_denied(
-                DeniedGroupFeature::Live,
-            ));
-        }
+        let mut context = context;
+        context.require_group_feature(GroupFeature::Live)?;
         let upstream_model = upstream_model.cloned().ok_or_else(|| {
             provider_error(
                 ProviderErrorKind::InvalidRequest,
@@ -699,11 +694,11 @@ impl LiveGateway for CodexLiveGateway {
                 .resources
                 .live_call(request.call_id, request.client_api_key_id)
                 .await?;
-            if !request.account_scope.permissions().live
-                || !request
-                    .account_scope
-                    .allows_model(&call.account, &call.record.data.model)
-            {
+            let scope = request
+                .account_scope
+                .for_feature(GroupFeature::Live)
+                .map_err(|_| denied())?;
+            if !scope.allows_model(&call.account, &call.record.data.model) {
                 return Err(denied());
             }
             let (account, authorization, installation_id) =

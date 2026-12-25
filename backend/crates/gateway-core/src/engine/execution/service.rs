@@ -506,10 +506,11 @@ impl DefaultExecutionService {
         });
         let budget_key_id = request.client.policy.key_id().clone();
         let result = async {
-            crate::engine::group_permissions::check_group_permissions(
+            authorization.account_scope = crate::engine::group_permissions::scope_for_operation(
                 &authorization.account_scope,
                 &request.operation,
                 &[],
+                None,
             )?;
             if authorization.cancellation.is_cancelled() {
                 return Err(GatewayError::new(

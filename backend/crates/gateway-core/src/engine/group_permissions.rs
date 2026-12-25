@@ -1,20 +1,56 @@
 //! Key 绑定分组的功能权限在请求入口与上游发送前生效
 
 use crate::{
-    account::scope::FrozenAccountScope, engine::middleware::MiddlewareHeader,
-    error::DeniedGroupFeature, operation::Operation,
+    account::{GroupFeature, ProviderAccountId, scope::FrozenAccountScope},
+    engine::middleware::MiddlewareHeader,
+    error::DeniedGroupFeature,
+    operation::Operation,
 };
+use std::sync::Arc;
 
-pub(super) fn check_group_permissions(
-    scope: &FrozenAccountScope,
+impl From<GroupFeature> for DeniedGroupFeature {
+    fn from(feature: GroupFeature) -> Self {
+        match feature {
+            GroupFeature::ImageGeneration => Self::ImageGeneration,
+            GroupFeature::CollaborativeSubagents => Self::CollaborativeSubagents,
+            GroupFeature::Sound => Self::Sound,
+            GroupFeature::VideoUnderstanding => Self::VideoUnderstanding,
+            GroupFeature::Live => Self::Live,
+        }
+    }
+}
+
+pub(super) fn scope_for_operation(
+    scope: &Arc<FrozenAccountScope>,
     operation: &Operation,
     headers: &[MiddlewareHeader],
-) -> Result<(), DeniedGroupFeature> {
-    if !scope.permissions().image_generation && operation.image_generation_requested() {
-        return Err(DeniedGroupFeature::ImageGeneration);
+    selected: Option<(&ProviderAccountId, Option<&str>)>,
+) -> Result<Arc<FrozenAccountScope>, DeniedGroupFeature> {
+    if !scope.needs_generation_filter() {
+        return Ok(Arc::clone(scope));
     }
-    if !scope.permissions().subagents
-        && let Operation::Generate(request) = operation
+    let mut scope = Arc::clone(scope);
+    let mut require = |feature| -> Result<(), DeniedGroupFeature> {
+        if scope.common_permissions().allows(feature) {
+            return Ok(());
+        }
+        let narrowed = scope.for_feature(feature)?;
+        if let Some((id, model)) = selected {
+            let allowed = match model {
+                Some(model) => narrowed.allows_model(id, model),
+                None => narrowed.allows_unidentified_model(id),
+            };
+            if !allowed {
+                return Err(feature.into());
+            }
+        }
+        scope = Arc::new(narrowed);
+        Ok(())
+    };
+    if operation.image_generation_requested() {
+        require(GroupFeature::ImageGeneration)?;
+    }
+    if let Operation::Generate(request) = operation
         && request.protocol_payload().protocol() == gateway_protocol::openai::OPENAI_PROTOCOL
     {
         let payload = request.protocol_payload();
@@ -29,8 +65,8 @@ pub(super) fn check_group_permissions(
             payload.context(),
             header,
         ) {
-            return Err(DeniedGroupFeature::CollaborativeSubagents);
+            require(GroupFeature::CollaborativeSubagents)?;
         }
     }
-    Ok(())
+    Ok(scope)
 }

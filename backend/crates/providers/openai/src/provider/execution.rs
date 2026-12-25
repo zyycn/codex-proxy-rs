@@ -567,6 +567,20 @@ impl CodexProvider {
                     .unwrap_or_default(),
             )
             .await?;
+        let mut context = context;
+        if let Some(feature) = media.feature() {
+            context.require_group_feature(feature)?;
+        }
+        self.discover_or_execute_media(request, context, media)
+            .await
+    }
+
+    pub(super) async fn execute_media_request(
+        self: Arc<Self>,
+        request: &gateway_core::operation::ProviderHttpRequest,
+        context: AttemptContext,
+        media: media::MediaRequest,
+    ) -> Result<ProviderStream, ProviderError> {
         let session_affinity = media.affinity(request, &[], context.client_api_key_ref());
         let response_origin = self
             .client

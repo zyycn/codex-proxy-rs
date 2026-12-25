@@ -1184,7 +1184,7 @@ impl RequestPolicyPlan for RetryTestPolicy {
 
 struct RetryTestProvider {
     error: ProviderError,
-    calls: AtomicUsize,
+    calls: Mutex<Vec<Vec<ProviderAccountId>>>,
 }
 
 #[async_trait]
@@ -1203,9 +1203,18 @@ impl Provider for RetryTestProvider {
     async fn execute(
         self: Arc<Self>,
         request: ProviderRequest,
-        _: AttemptContext,
+        attempt: AttemptContext,
     ) -> Result<ProviderStream, ProviderError> {
-        if self.calls.fetch_add(1, Ordering::SeqCst) > 0 {
+        let mut calls = self.calls.lock().unwrap();
+        calls.push(
+            attempt
+                .account_scope()
+                .unwrap()
+                .allowed_account_ids()
+                .cloned()
+                .collect(),
+        );
+        if calls.len() > 1 {
             return Err(ProviderError::new(
                 ProviderErrorKind::NoEligibleAccount,
                 UpstreamSendState::NotSent,
@@ -1215,7 +1224,7 @@ impl Provider for RetryTestProvider {
         let metadata = ProviderCallMetadata::new(
             candidate.provider().clone(),
             candidate.upstream_model().cloned().unwrap(),
-            ProviderAccountId::new("acct_openai").unwrap(),
+            calls[0][0].clone(),
             UpstreamTransport::new("http").unwrap(),
         );
         Ok(ProviderStream::new(
@@ -1223,6 +1232,108 @@ impl Provider for RetryTestProvider {
             futures::stream::iter([Err(self.error.stable_snapshot())]),
             (),
         ))
+    }
+}
+
+#[test]
+fn generation_and_retry_use_only_groups_authorizing_the_entire_operation() {
+    use gateway_core::account::GroupPermissions;
+    let images = AccountGroupId::new("grp_11111111111111111111111111111111").unwrap();
+    let agents = AccountGroupId::new("grp_22222222222222222222222222222222").unwrap();
+    let openai = ProviderKind::new("openai").unwrap();
+    let first = ProviderAccountId::new("acct_openai").unwrap();
+    let second = ProviderAccountId::new("acct_subagent").unwrap();
+    let directory = RuntimeAccountDirectory::new(
+        [
+            (
+                first.clone(),
+                RuntimeAccount::new(openai.clone(), [images.clone()].into()),
+            ),
+            (
+                second.clone(),
+                RuntimeAccount::new(openai.clone(), [agents.clone()].into()),
+            ),
+        ]
+        .into(),
+    )
+    .with_group_permissions(
+        [
+            (
+                images.clone(),
+                GroupPermissions {
+                    subagents: false,
+                    ..Default::default()
+                },
+            ),
+            (
+                agents.clone(),
+                GroupPermissions {
+                    image_generation: false,
+                    ..Default::default()
+                },
+            ),
+        ]
+        .into(),
+    );
+    let scope = ClientRoutingScope::restricted(
+        vec![
+            RoutingGroupSnapshot::new(images.clone(), "Images".to_owned()),
+            RoutingGroupSnapshot::new(agents.clone(), "Agents".to_owned()),
+        ],
+        [images, agents].into(),
+        [openai.clone()].into(),
+    )
+    .unwrap();
+    let snapshot = scoped_request_policy_snapshot(&[openai], Arc::new(directory), scope);
+    let handle = RuntimeSnapshotHandle::new(snapshot);
+    for (image, agent, expected) in [
+        (false, false, vec![first.clone(), second.clone()]),
+        (true, false, vec![first]),
+        (false, true, vec![second]),
+        (true, true, vec![]),
+    ] {
+        block_on(async {
+            let provider = Arc::new(RetryTestProvider {
+                error: ProviderError::new(ProviderErrorKind::Transport, UpstreamSendState::NotSent)
+                    .with_replay_safe(),
+                calls: Mutex::default(),
+            });
+            let service = DefaultExecutionService::new(
+                handle.clone(),
+                Arc::new(TrackingExecutionStore::default()),
+                ProviderRegistry::new([provider.clone() as Arc<dyn Provider>]).unwrap(),
+                Arc::new(Admissions::default()),
+                Arc::new(UnusedContinuation),
+                Arc::new(RecordingClientApiKeyUsage::default()),
+                Arc::new(crate::RecordingDiagnostics::default()),
+            );
+            let mut input = request(&service, ClientTransport::HttpJson);
+            let mut body = json!({"model":"gpt-start","input":"test"});
+            if image {
+                body["tools"] = json!([{"type":"image_generation"}]);
+            }
+            if agent {
+                body["client_metadata"] = json!({"x-openai-subagent":"collab_spawn"});
+            }
+            input.operation = Operation::Generate(GenerateRequest::from_protocol_payload(
+                ProtocolPayload::json_object("openai", body.as_object().unwrap().clone()).unwrap(),
+            ));
+            let result = service.start(input).await;
+            if expected.is_empty() {
+                assert!(
+                    matches!(result, Err(error) if error.kind() == GatewayErrorKind::PolicyDenied)
+                );
+                assert!(provider.calls.lock().unwrap().is_empty());
+            } else {
+                let mut started = result
+                    .unwrap_or_else(|error| panic!("image={image}, agent={agent}: {error:?}"));
+                assert!(started.session.collect_uncommitted().await.is_err());
+                assert_eq!(
+                    *provider.calls.lock().unwrap(),
+                    [expected.clone(), expected]
+                );
+            }
+        });
     }
 }
 
@@ -1302,7 +1413,7 @@ fn retry_policy_can_stop_but_cannot_bypass_replay_safety() {
             };
             let provider = Arc::new(RetryTestProvider {
                 error,
-                calls: AtomicUsize::new(0),
+                calls: Mutex::default(),
             });
             let facts = Arc::new(Mutex::new(vec![]));
             let generation = super::extensions::reference("retry-policy");
@@ -1336,7 +1447,7 @@ fn retry_policy_can_stop_but_cannot_bypass_replay_safety() {
                 .await
                 .unwrap();
             assert!(started.session.collect_uncommitted().await.is_err());
-            assert_eq!(provider.calls.load(Ordering::SeqCst), expected_calls);
+            assert_eq!(provider.calls.lock().unwrap().len(), expected_calls);
             let observed = facts.lock().unwrap();
             assert_eq!(observed[0].retry_allowed, expected_allowed);
             assert_eq!(observed[0].send_state, send_state);
@@ -1527,8 +1638,18 @@ fn request_policy_snapshot(
             })
             .collect(),
     ));
+    scoped_request_policy_snapshot(providers, directory, ClientRoutingScope::all_accounts())
+        .with_extensions(Some(generation))
+}
+
+fn scoped_request_policy_snapshot(
+    providers: &[ProviderKind],
+    directory: Arc<RuntimeAccountDirectory>,
+    scope: ClientRoutingScope,
+) -> RuntimeSnapshot {
     let capabilities =
-        ModelCapabilities::new(BTreeSet::from([OperationKind::Generate]), Some(16_000));
+        ModelCapabilities::new(BTreeSet::from([OperationKind::Generate]), Some(16_000))
+            .with_feature(Feature::Tools, gateway_core::routing::SupportLevel::Native);
     RuntimeSnapshot::new(
         ConfigRevision::new(1).unwrap(),
         gateway_core::settings::SettingsValues::new(2, "smart", Default::default(), None, None),
@@ -1546,17 +1667,13 @@ fn request_policy_snapshot(
         vec![ClientPolicy::new(
             ClientApiKeyId::new("key_start_test").unwrap(),
             PlaintextClientApiKey::new("sk_start_test").unwrap(),
-            Arc::new(FrozenAccountScope::new(
-                Arc::clone(&directory),
-                ClientRoutingScope::all_accounts(),
-            )),
+            Arc::new(FrozenAccountScope::new(Arc::clone(&directory), scope)),
             true,
             RateLimits::unlimited(),
         )],
     )
     .unwrap()
     .with_account_directory(directory)
-    .with_extensions(Some(generation))
 }
 
 fn plugin_origin_scope() -> gateway_core::engine::extensions::ExtensionCallScope {

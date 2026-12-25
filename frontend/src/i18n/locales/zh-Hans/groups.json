@@ -33,7 +33,7 @@
       "groupColor": "分组颜色",
       "selectGroupColor": "选择分组颜色",
       "allowedFeatures": "允许的功能",
-      "allowedFeaturesHelp": "任一绑定分组未勾选某项功能，整个 API 密钥都受对应限制",
+      "allowedFeaturesHelp": "API 密钥绑定多个分组时，只从允许该功能的启用分组中选号。同一分组须同时允许请求的所有功能和模型",
       "fastMode": "快速模式",
       "imageGeneration": "图像生成",
       "imageGenerationHelp": "无法生成或编辑图片，仍可输入图片",

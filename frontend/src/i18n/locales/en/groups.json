@@ -33,7 +33,7 @@
       "groupColor": "Color",
       "selectGroupColor": "Select group color",
       "allowedFeatures": "Allowed features",
-      "allowedFeaturesHelp": "Any linked group can disable a feature for the whole API key",
+      "allowedFeaturesHelp": "When an API key is linked to multiple groups, an account must belong to an enabled group that allows every requested feature and the model",
       "fastMode": "Fast mode",
       "imageGeneration": "Image generation",
       "imageGenerationHelp": "No generation or edits. Inputs still work",
