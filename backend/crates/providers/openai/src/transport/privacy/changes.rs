@@ -1,128 +1,99 @@
-//! 暂存处理步骤的正文片段，规则级事务负责提交与回滚
+//! 隐私步骤只记录命中的路径和改写，提交时换出旧值，回滚时按相反顺序换回
 
 use serde_json::Value;
 
-use super::{Budget, MAX_REQUEST_BYTES, encoded_size};
-
-pub(super) struct BodyChanges {
-    original_size: usize,
-    replacements: Vec<(String, Value)>,
-    removed_bytes: usize,
-    added_bytes: usize,
+/// 同一步的目标互不包含，选择时只读，所有目标验证通过后才改动正文
+pub(super) enum Change {
+    Replace(Value),
+    Rename(Vec<String>),
+    Members(Vec<(String, Change)>),
+    Items(Vec<(usize, Change)>),
+    Remove,
+    Restore(usize, Value),
 }
+
+impl Change {
+    pub(super) fn swap(&mut self, target: &mut Value) {
+        match self {
+            Self::Replace(value) => std::mem::swap(value, target),
+            Self::Rename(keys) => {
+                // 只交换键名，保留字段顺序，子树随原值移动
+                if let Value::Object(object) = target {
+                    let entries = std::mem::take(object);
+                    for ((key, value), next) in entries.into_iter().zip(keys) {
+                        object.insert(std::mem::replace(next, key), value);
+                    }
+                }
+            }
+            Self::Members(changes) => {
+                if let Value::Object(object) = target {
+                    for (key, change) in &mut *changes {
+                        match change {
+                            Self::Remove => {
+                                if let Some(index) = object.keys().position(|name| name == key)
+                                    && let Some(value) = object.shift_remove(key)
+                                {
+                                    *change = Self::Restore(index, value);
+                                }
+                            }
+                            Self::Restore(index, value) => {
+                                object.shift_insert(*index, std::mem::take(key), value.take());
+                            }
+                            _ => {
+                                if let Some(value) = object.get_mut(key) {
+                                    change.swap(value);
+                                }
+                            }
+                        }
+                    }
+                    changes.reverse();
+                }
+            }
+            Self::Items(changes) => {
+                if let Value::Array(items) = target {
+                    // 选择器从后向前删除，撤销时按原下标从前向后插回
+                    for (index, change) in &mut *changes {
+                        match change {
+                            Self::Remove => *change = Self::Restore(*index, items.remove(*index)),
+                            Self::Restore(_, value) => items.insert(*index, value.take()),
+                            _ => change.swap(&mut items[*index]),
+                        }
+                    }
+                    changes.reverse();
+                }
+            }
+            // 删除和恢复均由父容器处理，选择器不允许删除作用范围根节点
+            Self::Remove | Self::Restore(..) => {}
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct BodyChanges(Vec<(String, Change)>);
 
 impl BodyChanges {
-    pub(super) fn new(original_size: usize) -> Self {
-        Self {
-            original_size,
-            replacements: Vec::new(),
-            removed_bytes: 0,
-            added_bytes: 0,
-        }
+    pub(super) fn push(&mut self, path: String, change: Change) {
+        self.0.push((path, change));
     }
 
-    pub(super) fn stage(
-        &mut self,
-        body: &Value,
-        path: &str,
-        budget: &mut Budget<'_>,
-        apply: impl FnOnce(&mut Value, &mut Budget<'_>) -> Result<usize, &'static str>,
-    ) -> Result<usize, &'static str> {
-        let original = body.pointer(path).ok_or("目标正文片段不存在")?;
-        let mut next = original.clone();
-        let count = apply(&mut next, budget)?;
-        if count > 0 {
-            self.removed_bytes += if path.is_empty() {
-                self.original_size
-            } else {
-                encoded_size(original, MAX_REQUEST_BYTES)?
-            };
-            // 片段互不重叠，其编码字节总量是最终正文大小的下界
-            // 提前停止必然超限的改写，避免暂存所有膨胀后的上下文
-            self.added_bytes = self
-                .added_bytes
-                .checked_add(encoded_size(&next, MAX_REQUEST_BYTES)?)
-                .filter(|size| *size <= MAX_REQUEST_BYTES)
-                .ok_or("请求或预览样本超出大小限制")?;
-            self.replacements.push((path.to_owned(), next));
-        }
-        Ok(count)
-    }
-
-    pub(super) fn size(&self) -> Result<usize, &'static str> {
-        self.original_size
-            .checked_sub(self.removed_bytes)
-            .and_then(|size| size.checked_add(self.added_bytes))
-            .filter(|size| *size <= MAX_REQUEST_BYTES)
-            .ok_or("请求或预览样本超出大小限制")
-    }
-
-    pub(super) fn commit(self, transaction: &mut BodyTransaction<'_>) {
-        // 路径来自本步骤执行前的正文，片段互不包含且提交前正文尚未改写
-        // 仅替换值，不增删这些路径的祖先，因此先前替换不会使后续路径失效
-        for (path, next) in self.replacements {
-            transaction.replace(path, next);
-        }
-    }
-}
-
-/// 规则内的后续步骤读取前序结果，失败或取消时恢复首次改写前的片段
-pub(super) struct BodyTransaction<'a> {
-    pub(super) body: &'a mut Value,
-    originals: Vec<(String, Value)>,
-}
-
-impl<'a> BodyTransaction<'a> {
-    pub(super) const fn new(body: &'a mut Value) -> Self {
-        Self {
-            body,
-            originals: Vec::new(),
-        }
-    }
-
-    fn replace(&mut self, path: String, next: Value) {
-        let Some(target) = self.body.pointer_mut(&path) else {
-            return;
-        };
-        let mut original = std::mem::replace(target, next);
-        // 已记录祖先时无需重复保存后代，避免多步骤反复保留整份正文
-        if self
-            .originals
-            .iter()
-            .any(|(parent, _)| contains(parent, &path))
-        {
-            return;
-        }
-        self.originals.retain_mut(|(child, value)| {
-            if !contains(&path, child) {
-                return true;
-            }
-            if let Some(target) = original.pointer_mut(&child[path.len()..]) {
-                *target = std::mem::take(value);
-            }
-            false
-        });
-        self.originals.push((path, original));
-    }
-
-    pub(super) fn finish(mut self) {
-        self.originals.clear();
-    }
-}
-
-impl Drop for BodyTransaction<'_> {
-    fn drop(&mut self) {
-        for (path, original) in self.originals.drain(..) {
-            if let Some(target) = self.body.pointer_mut(&path) {
-                *target = original;
+    pub(super) fn commit(self, body: &mut Value, undo: &mut Self) {
+        for (path, mut change) in self.0 {
+            if let Some(target) = body.pointer_mut(&path) {
+                change.swap(target);
+                undo.push(path, change);
             }
         }
     }
-}
 
-fn contains(parent: &str, child: &str) -> bool {
-    child == parent
-        || child
-            .strip_prefix(parent)
-            .is_some_and(|rest| rest.starts_with('/'))
+    pub(super) fn checkpoint(&self) -> usize {
+        self.0.len()
+    }
+
+    pub(super) fn rollback(&mut self, body: &mut Value, checkpoint: usize) {
+        for (path, mut change) in self.0.drain(checkpoint..).rev() {
+            if let Some(target) = body.pointer_mut(&path) {
+                change.swap(target);
+            }
+        }
+    }
 }

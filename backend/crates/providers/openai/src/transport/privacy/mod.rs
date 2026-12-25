@@ -9,14 +9,14 @@ mod workspace;
 use std::{collections::BTreeSet, sync::Arc};
 
 use gateway_core::settings::privacy::{
-    CodexPrivacyPolicy, CompiledPrivacyPolicy, PrivacyError, PrivacyFailureMode,
-    PrivacyPreviewRequest, PrivacyPreviewResult, PrivacyRuleOutcome, PrivacyScope,
+    CodexPrivacyPolicy, CompiledPrivacyPolicy, PrivacyBodyRestore, PrivacyError,
+    PrivacyFailureMode, PrivacyPreviewRequest, PrivacyPreviewResult, PrivacyRuleOutcome,
+    PrivacyScope,
 };
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::Value;
 
 const MAX_VALUE_BYTES: usize = 1024 * 1024;
-const MAX_REQUEST_BYTES: usize = 32 * 1024 * 1024;
 const MAX_PREVIEW_BYTES: usize = 256 * 1024;
 
 struct Policy {
@@ -47,11 +47,16 @@ struct Budget<'a> {
 }
 
 impl Budget<'_> {
-    fn step(&mut self) -> Result<(), &'static str> {
-        self.steps += 1;
+    fn check_cancelled(&self) -> Result<(), &'static str> {
         if (self.cancelled)() {
             return Err("请求已取消或超时");
         }
+        Ok(())
+    }
+
+    fn step(&mut self) -> Result<(), &'static str> {
+        self.steps += 1;
+        self.check_cancelled()?;
         if self.steps > 10_000 {
             return Err("规则执行步数超限");
         }
@@ -146,6 +151,39 @@ impl CompiledPrivacyPolicy for Policy {
         session_scope: Option<&str>,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Vec<PrivacyRuleOutcome>, PrivacyError> {
+        self.execute(body, headers, turn_metadata, session_scope, cancelled, None)
+    }
+
+    fn apply_projected(
+        &self,
+        body: &mut Value,
+        headers: &mut HeaderMap,
+        session_scope: Option<&str>,
+        cancelled: &dyn Fn() -> bool,
+        restore: &mut Option<PrivacyBodyRestore>,
+    ) -> Result<Vec<PrivacyRuleOutcome>, PrivacyError> {
+        self.execute(
+            body,
+            headers,
+            &mut None,
+            session_scope,
+            cancelled,
+            Some(restore),
+        )
+    }
+}
+
+impl Policy {
+    fn execute(
+        &self,
+        body: &mut Value,
+        headers: &mut HeaderMap,
+        turn_metadata: &mut Option<String>,
+        session_scope: Option<&str>,
+        cancelled: &dyn Fn() -> bool,
+        restore: Option<&mut Option<PrivacyBodyRestore>>,
+    ) -> Result<Vec<PrivacyRuleOutcome>, PrivacyError> {
+        let mut undo = changes::BodyChanges::default();
         let mut outcomes = Vec::new();
         let mut budget = Budget {
             steps: 0,
@@ -153,7 +191,6 @@ impl CompiledPrivacyPolicy for Policy {
             session_scope,
             cancelled,
         };
-        let mut body_size = None;
         let mut contexts = carrier::ContextIndex::default();
         for (rule_index, rule) in self.rules.iter().enumerate() {
             let mut outcome = PrivacyRuleOutcome {
@@ -164,41 +201,37 @@ impl CompiledPrivacyPolicy for Policy {
             };
             if self.enabled && rule.enabled {
                 // 一条规则的所有步骤与承载副本同成同败，失败不会留下部分改写
+                let checkpoint = undo.checkpoint();
                 let result = (|| {
                     budget.step()?;
-                    let original_size =
-                        *body_size.get_or_insert_with(|| encoded_size(body, MAX_REQUEST_BYTES));
-                    let original_size = original_size?;
                     let mut next_headers = headers.clone();
                     let mut next_metadata = turn_metadata.clone();
-                    let mut transaction = changes::BodyTransaction::new(body);
-                    let mut next_size = original_size;
                     let mut count = 0;
                     for step in &rule.steps {
                         budget.step()?;
-                        let mut changes = changes::BodyChanges::new(next_size);
+                        let mut changes = changes::BodyChanges::default();
                         let matches = carrier::prepare(
                             step,
-                            transaction.body,
+                            body,
                             &mut next_headers,
                             &mut next_metadata,
                             &mut changes,
                             &mut contexts,
                             &mut budget,
                         )?;
-                        next_size = changes.size()?;
                         budget.step()?;
-                        changes.commit(&mut transaction);
+                        changes.commit(body, &mut undo);
                         count += matches;
                         if matches > 0 && step.rule.scope == PrivacyScope::RequestBody {
                             contexts = carrier::ContextIndex::default();
                         }
                     }
                     budget.step()?;
-                    transaction.finish();
+                    if restore.is_none() {
+                        undo = changes::BodyChanges::default();
+                    }
                     *headers = next_headers;
                     *turn_metadata = next_metadata;
-                    body_size = Some(Ok(next_size));
                     Ok(count)
                 })();
                 match result {
@@ -211,8 +244,10 @@ impl CompiledPrivacyPolicy for Policy {
                         // 索引可能来自已回滚的中间正文，不能复用到下一条规则
                         contexts = carrier::ContextIndex::default();
                         if self.failure == PrivacyFailureMode::RejectRequest || cancelled() {
+                            undo.rollback(body, 0);
                             return Err(PrivacyError { rule_index, reason });
                         }
+                        undo.rollback(body, checkpoint);
                         outcome.status = "skipped".to_owned();
                         outcome.reason = Some(reason.to_owned());
                     }
@@ -220,22 +255,23 @@ impl CompiledPrivacyPolicy for Policy {
             }
             outcomes.push(outcome);
         }
+        if let Some(restore) = restore
+            && undo.checkpoint() > 0
+        {
+            *restore = Some(Box::new(move |body| undo.rollback(body, 0)));
+        }
         Ok(outcomes)
     }
 }
 
 pub fn preview(request: PrivacyPreviewRequest) -> Result<PrivacyPreviewResult, PrivacyError> {
-    check_size(&request.body, MAX_PREVIEW_BYTES).map_err(|reason| PrivacyError {
-        rule_index: 0,
-        reason,
-    })?;
     let size = request
         .headers
         .iter()
         .map(|(key, values)| key.len() + values.iter().map(String::len).sum::<usize>())
         .sum::<usize>()
         + request.turn_metadata.as_ref().map_or(0, String::len);
-    if size > MAX_PREVIEW_BYTES {
+    if size > MAX_PREVIEW_BYTES || !fits_preview(&request.body) {
         return Err(PrivacyError {
             rule_index: 0,
             reason: "预览样本最多 256 KiB",
@@ -293,11 +329,7 @@ pub fn preview(request: PrivacyPreviewRequest) -> Result<PrivacyPreviewResult, P
     })
 }
 
-fn check_size(value: &Value, limit: usize) -> Result<(), &'static str> {
-    encoded_size(value, limit).map(|_| ())
-}
-
-fn encoded_size(value: &Value, limit: usize) -> Result<usize, &'static str> {
+fn fits_preview(value: &Value) -> bool {
     struct Counter(usize);
     impl std::io::Write for Counter {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -311,9 +343,7 @@ fn encoded_size(value: &Value, limit: usize) -> Result<usize, &'static str> {
             Ok(())
         }
     }
-    let mut counter = Counter(limit);
-    serde_json::to_writer(&mut counter, value).map_err(|_| "请求或预览样本超出大小限制")?;
-    Ok(limit - counter.0)
+    serde_json::to_writer(Counter(MAX_PREVIEW_BYTES), value).is_ok()
 }
 
 impl super::client::CodexBackendClient {
@@ -339,12 +369,16 @@ impl super::client::CodexBackendClient {
         &self,
         body: &mut Value,
         headers: &mut HeaderMap,
+        restore: Option<&mut Option<PrivacyBodyRestore>>,
     ) -> Result<(), super::client::CodexClientError> {
         if let Some((policy, cancellation, session_scope)) = &self.privacy {
-            let outcomes =
-                policy.apply(body, headers, &mut None, session_scope.as_deref(), &|| {
-                    cancellation.is_cancelled()
-                })?;
+            let cancelled = || cancellation.is_cancelled();
+            let scope = session_scope.as_deref();
+            let outcomes = if let Some(restore) = restore {
+                policy.apply_projected(body, headers, scope, &cancelled, restore)?
+            } else {
+                policy.apply(body, headers, &mut None, scope, &cancelled)?
+            };
             for (index, outcome) in outcomes
                 .iter()
                 .enumerate()

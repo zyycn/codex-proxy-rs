@@ -203,38 +203,188 @@ fn cached_candidates_recheck_context_wrapper_after_text_replacement() {
 }
 
 #[test]
-fn unicode_reencoding_growth_rejects_and_rolls_back_only_current_rule() {
+fn large_images_do_not_limit_metadata_reencoding_or_copy_unrelated_values() {
     let mut remove = rule(
         PrivacyScope::TurnMetadata,
         "$.secret",
         PrivacyAction::RemoveField,
     );
     remove.id = "remove".into();
+    let mut delete = rule(
+        PrivacyScope::RequestBody,
+        "$.input[*].private",
+        PrivacyAction::RemoveField,
+    );
+    delete.id = "delete".into();
     let mut last = rule(
         PrivacyScope::RequestHeader,
         "x-remove",
         PrivacyAction::RemoveField,
     );
     last.id = "last".into();
-    let mut config = policy(vec![remove, last]);
-    config.on_error = PrivacyFailureMode::SkipRule;
-    let compiled = compile(&config).unwrap();
-    let mut body = json!({"turnMetadata":json!({"secret":true,"keep":"界".repeat(100)}).to_string(),"padding":""});
-    let padding = 32 * 1024 * 1024 - serde_json::to_vec(&body).unwrap().len();
-    body["padding"] = json!("a".repeat(padding));
-    let original = body.clone();
+    let compiled = compile(&policy(vec![remove, delete, last])).unwrap();
+    let mut body = json!({"turnMetadata":json!({"secret":true,"keep":"界".repeat(100)}).to_string(),
+        "input":[{"first":1,"private":true,"last":2},{"private":null, "content":[]} ]});
+    body["input"][1]["content"] = Value::Array(
+        (0..4)
+            .map(|_| {
+                json!({
+                    "type":"input_image","image_url":"A".repeat(9 * 1024 * 1024)
+                })
+            })
+            .collect(),
+    );
+    let original = body["turnMetadata"].clone();
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert("x-remove", "test".parse().unwrap());
-    let outcomes = compiled
-        .apply(&mut body, &mut headers, &mut None, None, &|| false)
-        .unwrap();
-    assert_eq!(body, original);
-    assert_eq!(
-        outcomes[0].reason.as_deref(),
-        Some("请求或预览样本超出大小限制")
+    let allocations = allocation_counter::measure(|| {
+        let mut restore = None;
+        let outcomes = compiled
+            .apply_projected(&mut body, &mut headers, None, &|| false, &mut restore)
+            .unwrap();
+        assert!(outcomes.iter().all(|outcome| outcome.status == "applied"));
+        assert!(headers.is_empty());
+        assert_eq!(outcomes[1].matches, 2);
+        let metadata: Value = serde_json::from_str(body["turnMetadata"].as_str().unwrap()).unwrap();
+        assert_eq!(metadata, json!({"keep":"界".repeat(100)}));
+        assert_eq!(body["input"][0], json!({"first":1,"last":2}));
+        assert!(body["input"][1].get("private").is_none());
+        restore.unwrap()(&mut body);
+    });
+    assert!(
+        allocations.bytes_max < 1024 * 1024,
+        "copied untouched images"
     );
-    assert_eq!(outcomes[1].status, "applied");
-    assert!(headers.is_empty());
+    assert_eq!(body["turnMetadata"], original);
+    assert_eq!(
+        body["input"][0].to_string(),
+        r#"{"first":1,"private":true,"last":2}"#
+    );
+    assert_eq!(body["input"][1].get("private"), Some(&Value::Null));
+    assert_eq!(
+        body["input"][1]["content"][3]["image_url"]
+            .as_str()
+            .unwrap()
+            .len(),
+        9 * 1024 * 1024
+    );
+}
+
+#[test]
+fn many_bounded_replacements_can_add_more_than_32_mib_and_restore_the_original() {
+    let mut expand = rule(
+        PrivacyScope::RequestBody,
+        "$.items[*]",
+        PrivacyAction::RegexReplace,
+    );
+    expand.steps[0].pattern = Some("a".into());
+    expand.steps[0].replacement = "b".repeat(4096);
+    let compiled = compile(&policy(vec![expand])).unwrap();
+    let mut body = json!({"items":vec!["a".repeat(240);35]});
+    let original = body.clone();
+    let mut restore = None;
+    let outcomes = compiled
+        .apply_projected(
+            &mut body,
+            &mut Default::default(),
+            None,
+            &|| false,
+            &mut restore,
+        )
+        .unwrap();
+    assert_eq!(outcomes[0].matches, 35 * 240);
+    let items = body["items"].as_array().unwrap();
+    let expected = "b".repeat(240 * 4096);
+    assert!(
+        items
+            .iter()
+            .all(|item| item.as_str() == Some(expected.as_str()))
+    );
+    assert!(items.len() * (expected.len() - 240) > 32 * 1024 * 1024);
+    restore.unwrap()(&mut body);
+    assert_eq!(body, original);
+}
+
+#[test]
+fn input_text_and_preview_limits_still_reject_oversized_targets() {
+    let mut remove = rule(
+        PrivacyScope::RequestBody,
+        "$.text",
+        PrivacyAction::RemoveField,
+    );
+    remove.steps[0].pattern = Some("^secret".into());
+    let sample = sample(vec![remove.clone()], json!({"text":"x".repeat(256 * 1024)}));
+    assert_eq!(
+        preview(sample).err().unwrap().reason,
+        "预览样本最多 256 KiB"
+    );
+    for (length, steps) in [(1024 * 1024 + 1, 1), (1024 * 1024, 17)] {
+        let mut body = json!({"text":"x".repeat(length)});
+        let mut configured = remove.clone();
+        configured.steps = vec![remove.steps[0].clone(); steps];
+        let error = compile(&policy(vec![configured]))
+            .unwrap()
+            .apply(&mut body, &mut Default::default(), &mut None, None, &|| {
+                false
+            })
+            .unwrap_err();
+        assert_eq!(error.reason, "目标文本超出大小限制");
+        assert_eq!(body["text"].as_str().unwrap().len(), length);
+    }
+}
+
+#[test]
+fn projection_restores_nested_changes_including_rejection_after_an_earlier_rule() {
+    let mut edit = rule(
+        PrivacyScope::RequestBody,
+        "$.input[*].private",
+        PrivacyAction::RemoveField,
+    );
+    edit.id = "edit".into();
+    let mut rename = super::step(
+        PrivacyScope::RequestBody,
+        "$.input[*]",
+        PrivacyAction::RenameKey,
+    );
+    rename.pattern = Some("^field$".into());
+    rename.replacement = "public".into();
+    edit.steps.push(rename);
+    edit.steps.push(super::step(
+        PrivacyScope::RequestBody,
+        "$.input[0]",
+        PrivacyAction::RemoveField,
+    ));
+    let original =
+        json!({"input":[{"private":null,"field":1},{"field":2,"private":"x","extra":true}]});
+    for reject in [false, true] {
+        let mut rules = vec![edit.clone()];
+        if reject {
+            rules.push(rule(
+                PrivacyScope::RequestBody,
+                "$.input[0].public.bad",
+                PrivacyAction::RemoveField,
+            ));
+        }
+        let mut body = original.clone();
+        let mut restore = None;
+        let result = compile(&policy(rules)).unwrap().apply_projected(
+            &mut body,
+            &mut Default::default(),
+            None,
+            &|| false,
+            &mut restore,
+        );
+        if reject {
+            assert_eq!(result.unwrap_err().rule_index, 1);
+        } else {
+            assert_eq!(result.unwrap()[0].matches, 5);
+            assert_eq!(body, json!({"input":[{"public":2,"extra":true}]}));
+        }
+        if let Some(restore) = restore {
+            restore(&mut body);
+        }
+        assert_eq!(body.to_string(), original.to_string());
+    }
 }
 
 #[test]

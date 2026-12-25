@@ -125,14 +125,20 @@ impl CodexBackendClient {
         let body = if self.privacy.is_some() {
             let mut value: serde_json::Value =
                 serde_json::from_slice(&body).map_err(CodexClientError::RequestBodyEncode)?;
-            let original = value.clone();
-            self.apply_privacy(&mut value, &mut headers)?;
-            if value == original {
-                body
+            let mut restore = None;
+            self.apply_privacy(&mut value, &mut headers, Some(&mut restore))?;
+            if let Some(restore) = restore {
+                let edited =
+                    serde_json::to_vec(&value).map_err(CodexClientError::RequestBodyEncode)?;
+                restore(&mut value);
+                // 多步改写可能互相抵消，保留未变化的原始空白及重复字段
+                if matches_encoded_json(&value, &edited) {
+                    body
+                } else {
+                    Bytes::from(edited)
+                }
             } else {
-                bytes::Bytes::from(
-                    serde_json::to_vec(&value).map_err(CodexClientError::RequestBodyEncode)?,
-                )
+                body
             }
         } else {
             body
@@ -223,4 +229,24 @@ impl CodexBackendClient {
             transport_metrics,
         })
     }
+}
+
+/// 对照已编码的结果，不为原始图片或媒体请求再分配一份完整正文
+fn matches_encoded_json(original: &serde_json::Value, encoded: &[u8]) -> bool {
+    struct Compare<'a>(&'a [u8]);
+    impl std::io::Write for Compare<'_> {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = self
+                .0
+                .strip_prefix(bytes)
+                .ok_or_else(|| std::io::Error::other("JSON differs"))?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut writer = Compare(encoded);
+    serde_json::to_writer(&mut writer, original).is_ok() && writer.0.is_empty()
 }

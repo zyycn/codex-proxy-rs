@@ -46,7 +46,7 @@ impl CodexBackendClient {
         let body = if self.privacy.is_some() {
             let mut value =
                 serde_json::from_slice(&body).map_err(CodexClientError::RequestBodyEncode)?;
-            self.apply_privacy(&mut value, &mut headers)?;
+            self.apply_privacy(&mut value, &mut headers, None)?;
             Bytes::from(serde_json::to_vec(&value).map_err(CodexClientError::RequestBodyEncode)?)
         } else {
             body

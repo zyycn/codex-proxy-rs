@@ -285,3 +285,50 @@ fn workspace_failure_rolls_back_every_copy_and_respects_policy() {
         );
     }
 }
+
+#[test]
+fn ordinary_history_does_not_spend_the_context_rule_budget_and_stays_cancellable() {
+    let compiled = compile(&policy(vec![workspace_rule("user")])).unwrap();
+    let mut history =
+        vec![json!({"role":"user","content":[{"type":"input_text","text":"hello"}]}); 5100];
+    history.push(
+        json!({"type":"function_call_output","namespace":"agent","name":"codex_git_state",
+        "output":r#"<environment_context><git>{"branch":"private"}</git></environment_context>"#}),
+    );
+    let mut body = json!({"turnMetadata":{"workspaces":{"/Users/alex/private":{}}}});
+    body["input"] = Value::Array(history);
+    let calls = std::cell::Cell::new(0);
+    let error = compiled
+        .apply(
+            &mut body,
+            &mut Default::default(),
+            &mut None,
+            Some("session"),
+            &|| {
+                calls.set(calls.get() + 1);
+                calls.get() >= 5000
+            },
+        )
+        .unwrap_err();
+    assert_eq!(error.reason, "请求已取消或超时");
+    assert!(
+        body["turnMetadata"]["workspaces"]
+            .get("/Users/alex/private")
+            .is_some()
+    );
+    let outcomes = compiled
+        .apply(
+            &mut body,
+            &mut Default::default(),
+            &mut None,
+            Some("session"),
+            &|| false,
+        )
+        .unwrap();
+    assert_eq!(outcomes[0].status, "applied");
+    assert_eq!(
+        body["input"][5100]["output"],
+        "<environment_context><git>{}</git></environment_context>"
+    );
+    assert!(!body["turnMetadata"].to_string().contains("private"));
+}

@@ -6,7 +6,7 @@ use gateway_core::settings::privacy::{PrivacyAction, PrivacyScope, PrivacyStep};
 use regex::{Regex, RegexBuilder};
 use serde_json::Value;
 
-use super::{Budget, MAX_VALUE_BYTES, selector};
+use super::{Budget, MAX_VALUE_BYTES, changes::Change, selector};
 
 pub(super) struct CompiledStep {
     pub(super) rule: PrivacyStep,
@@ -76,84 +76,75 @@ impl CompiledStep {
         })
     }
 
-    pub(super) fn stage_body(
+    pub(super) fn select(
         &self,
-        body: &Value,
-        changes: &mut super::changes::BodyChanges,
+        value: &Value,
         budget: &mut Budget<'_>,
-    ) -> Result<usize, &'static str> {
-        let remove = self.rule.action == PrivacyAction::RemoveField;
-        let Some((path, remaining)) = selector::staging_path(body, &self.path, remove, budget)?
-        else {
-            return Ok(0);
-        };
-        changes.stage(body, &path, budget, |next, budget| {
-            self.apply_path(next, remaining, budget)
-        })
+        count: &mut usize,
+    ) -> Result<Option<Change>, &'static str> {
+        let change = selector::select(value, &self.path, budget, &mut |value, budget| {
+            self.change(value, budget, count)
+        })?;
+        if matches!(change, Some(Change::Remove)) && self.rule.scope != PrivacyScope::RequestHeader
+        {
+            return Err("不能删除作用范围根节点");
+        }
+        Ok(change)
     }
 
-    pub(super) fn apply(
+    pub(super) fn apply_decoded(
         &self,
         value: &mut Value,
-        budget: &mut Budget<'_>,
-    ) -> Result<usize, &'static str> {
-        self.apply_path(value, &self.path, budget)
-    }
-
-    fn apply_path(
-        &self,
-        value: &mut Value,
-        path: &[selector::Segment],
         budget: &mut Budget<'_>,
     ) -> Result<usize, &'static str> {
         let mut count = 0;
-        let removed = selector::visit(value, path, budget, &mut |value, budget| {
-            self.apply_value(value, budget, &mut count)
-        })?;
-        if removed {
-            return Err("不能删除作用范围根节点");
+        if let Some(mut change) = self.select(value, budget, &mut count)? {
+            change.swap(value);
         }
         Ok(count)
     }
 
-    pub(super) fn apply_value(
+    fn change(
         &self,
-        value: &mut Value,
+        value: &Value,
         budget: &mut Budget<'_>,
         count: &mut usize,
-    ) -> Result<bool, &'static str> {
+    ) -> Result<Option<Change>, &'static str> {
         budget.step()?;
         match self.rule.action {
             PrivacyAction::AnonymizeProject => {
-                *count += super::workspace::anonymize_project(value, budget)?;
+                let keys = super::workspace::anonymize_project(value, budget)?;
+                *count += keys.len();
+                Ok((!keys.is_empty()).then_some(Change::Rename(keys)))
             }
             PrivacyAction::RemoveField => {
                 if let Some(regex) = &self.regex {
                     let text = value.as_str().ok_or("条件删除只能匹配字符串值")?;
                     budget.text(text)?;
                     if !regex.is_match(text) {
-                        return Ok(false);
+                        return Ok(None);
                     }
                 }
                 *count += 1;
-                return Ok(true);
+                Ok(Some(Change::Remove))
             }
             PrivacyAction::SetValue => {
                 if std::mem::discriminant(value) != std::mem::discriminant(&self.rule.value) {
                     return Err("固定值必须保持原字段类型");
                 }
-                *value = self.rule.value.clone();
                 *count += 1;
+                Ok(Some(Change::Replace(self.rule.value.clone())))
             }
             PrivacyAction::RegexReplace => {
                 let text = value.as_str().ok_or("正则替换只能处理字符串")?;
                 let (replacement, matches) = self.replace(text, budget)?;
-                *value = Value::String(replacement);
                 *count += matches;
+                Ok((matches > 0).then_some(Change::Replace(Value::String(replacement))))
             }
             PrivacyAction::RenameKey => {
                 let object = value.as_object().ok_or("字段名替换只能处理对象")?;
                 let mut keys = BTreeSet::new();
+                let before = *count;
                 let mut changes = Vec::new();
                 for key in object.keys() {
                     budget.step()?;
@@ -164,13 +155,9 @@ impl CompiledStep {
                     *count += matches;
                     changes.push(replacement);
                 }
-                let Value::Object(object) = std::mem::take(value) else {
-                    return Err("目标类型已变化");
-                };
-                *value = Value::Object(changes.into_iter().zip(object.into_values()).collect());
+                Ok((*count > before).then_some(Change::Rename(changes)))
             }
         }
-        Ok(false)
     }
 
     fn replace(

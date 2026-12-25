@@ -619,9 +619,20 @@ async fn privacy_json_endpoints_preserve_untouched_bytes_and_rewrite_matched_bod
     let raw = Bytes::from_static(
         br#"{ "id":"search", "workspaces":{"/private":{}}, "future":1, "future":2 }"#,
     );
-    for change_body in [false, true] {
+    for (change_body, cancel_edits) in [(false, false), (false, true), (true, false)] {
         let mut config = outbound_policy(false);
         config.rules.truncate(1);
+        if cancel_edits {
+            for value in [3, 2] {
+                let mut set = rule(
+                    PrivacyScope::RequestBody,
+                    "$.future",
+                    PrivacyAction::SetValue,
+                );
+                set.steps[0].value = json!(value);
+                config.rules[0].steps.extend(set.steps);
+            }
+        }
         if change_body {
             let mut remove = rule(
                 PrivacyScope::RequestBody,
@@ -927,4 +938,120 @@ async fn privacy_header_change_isolates_websocket_then_reuses_stable_headers() {
         .unwrap();
     }
     captured.await.unwrap();
+}
+
+#[tokio::test]
+async fn privacy_large_images_are_sanitized_once_on_websocket_size_fallback() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut opening = String::new();
+        let mut websocket =
+            crate::transport::accept_codex_test_websocket_with(socket, |request, response| {
+                opening = request.headers()["x-codex-turn-metadata"]
+                    .to_str()
+                    .unwrap()
+                    .to_owned();
+                response.headers_mut().insert(
+                    "x-codex-websocket-max-message-bytes",
+                    "16777216".parse().unwrap(),
+                );
+            })
+            .await;
+        while let Some(Ok(message)) = websocket.next().await {
+            assert!(!message.is_text());
+        }
+        let (mut http, _) = listener.accept().await.unwrap();
+        let request = crate::transport::read_http_request_with_body(&mut http).await;
+        let separator = request
+            .windows(4)
+            .position(|bytes| bytes == b"\r\n\r\n")
+            .unwrap();
+        let headers = std::str::from_utf8(&request[..separator]).unwrap();
+        let metadata = headers
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .find(|(name, _)| name.eq_ignore_ascii_case("x-codex-turn-metadata"))
+            .unwrap()
+            .1
+            .trim();
+        let bytes = zstd::stream::decode_all(&request[separator + 4..]).unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            assert_workspace_alias(&opening, &body),
+            assert_workspace_alias(metadata, &body)
+        );
+        assert_eq!(body["input"][0]["extra"], "hellohello");
+        assert!(body["input"][0].get("private").is_none());
+        assert_eq!(
+            body["input"][1]["output"],
+            "<environment_context><git>{}</git></environment_context>"
+        );
+        assert_eq!(body["input"][0]["content"].as_array().unwrap().len(), 5);
+        for i in 1..=4 {
+            let image = body["input"][0]["content"][i]["image_url"]
+                .as_str()
+                .unwrap();
+            assert_eq!(
+                image.strip_prefix("data:image/png;base64,").unwrap().len(),
+                9 * 1024 * 1024
+            );
+        }
+        crate::transport::write_completed_sse_response(&mut http).await;
+    });
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_provider_contract").await;
+    let provider = provider_with_base_url(&store, base_url);
+    let session = "privacy-large";
+    let Operation::Generate(template) = workspace_operation(session, "acct_provider_contract")
+    else {
+        unreachable!()
+    };
+    let mut body = template.protocol_payload().body().clone();
+    let mut parts =
+        vec![json!({"type":"input_text","text":"read /Users/alex/projects/private/note.txt"})];
+    for _ in 0..4 {
+        parts.push(json!({"type":"input_image","image_url":format!("data:image/png;base64,{}","A".repeat(9*1024*1024))}));
+    }
+    let mut input = json!([{"role":"user","extra":"hello","private":"secret"},
+        {"type":"function_call_output","namespace":"agent","name":"codex_git_state",
+        "output":r#"<environment_context><git>{"branch":"private","sessionId":"original"}</git></environment_context>"#}]);
+    input[0]["content"] = Value::Array(parts);
+    body.insert("input".into(), input);
+    body.insert("stream".into(), json!(true));
+    body.insert("store".into(), json!(false));
+    let payload = ProtocolPayload::json_object("openai", body)
+        .unwrap()
+        .with_context(template.protocol_payload().context().clone());
+    let request = GenerateRequest::from_protocol_payload(payload).with_provider_session_state(
+        ProviderSessionState::new("openai",json!({"account_id":"acct_provider_contract","conversation_id":session,"continuation_scope":"persisted"}).as_object().unwrap().clone()).unwrap());
+    let mut config = workspace_policy();
+    let mut edit = rule(
+        PrivacyScope::RequestBody,
+        "$.input[*].extra",
+        PrivacyAction::RegexReplace,
+    );
+    edit.steps[0].pattern = Some("hello".into());
+    edit.steps[0].replacement = "hellohello".into();
+    config.rules[0].steps.extend(edit.steps);
+    config.rules[0].steps.extend(
+        rule(
+            PrivacyScope::RequestBody,
+            "$.input[*].private",
+            PrivacyAction::RemoveField,
+        )
+        .steps,
+    );
+    let mut response = provider
+        .execute(
+            planned_request("openai", Operation::Generate(request)),
+            privacy_context(&config, false),
+        )
+        .await
+        .unwrap();
+    while let Some(event) = response.next().await {
+        event.unwrap();
+    }
+    server.await.unwrap();
 }

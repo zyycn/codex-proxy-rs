@@ -1,5 +1,7 @@
 //! 工作区项目名的账号会话化名与预览会话识别
 
+use std::collections::BTreeSet;
+
 use gateway_core::account::ProviderAccount;
 use reqwest::header::HeaderMap;
 use serde_json::{Map, Value};
@@ -20,30 +22,29 @@ pub(super) fn account_session_scope(session: &str, account: &ProviderAccount) ->
 }
 
 pub(super) fn anonymize_project(
-    value: &mut Value,
+    value: &Value,
     budget: &mut Budget<'_>,
-) -> Result<usize, &'static str> {
+) -> Result<Vec<String>, &'static str> {
     let workspaces = value.as_object().ok_or("工作区映射必须是对象")?;
     if workspaces.is_empty() {
-        return Ok(0);
+        return Ok(Vec::new());
     }
     let session = budget
         .session_scope
         .filter(|s| !s.trim().is_empty())
         .ok_or("工作区匿名化缺少稳定的会话标识")?;
     budget.text(session)?;
-    let mut renamed = Map::new();
+    let mut renamed = Vec::new();
     for (path, metadata) in workspaces {
         budget.text(path)?;
-        let metadata = metadata.as_object().ok_or("工作区信息必须是对象")?.clone();
+        metadata.as_object().ok_or("工作区信息必须是对象")?;
         let alias = alias_path(path, session)?;
-        if renamed.insert(alias, Value::Object(metadata)).is_some() {
-            return Err("工作区匿名化产生重名");
-        }
+        renamed.push(alias);
     }
-    let count = renamed.len();
-    *value = Value::Object(renamed);
-    Ok(count)
+    if renamed.iter().collect::<BTreeSet<_>>().len() != renamed.len() {
+        return Err("工作区匿名化产生重名");
+    }
+    Ok(renamed)
 }
 
 fn alias_path(path: &str, session: &str) -> Result<String, &'static str> {

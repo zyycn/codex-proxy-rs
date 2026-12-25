@@ -63,9 +63,15 @@ use super::backend::{
     read_error_response_body, retry_after_seconds, websocket_exchange_error_to_client_error,
     websocket_origin_key, websocket_success_decision,
 };
-use super::projection::{BodyProjection, WebSocketProjection};
+use super::projection::{BodyProjection, LARGE_FIELDS, WebSocketProjection};
 
 impl CodexBackendClient {
+    fn borrows_privacy_targets(&self) -> bool {
+        self.privacy
+            .as_ref()
+            .is_some_and(|(policy, ..)| policy.may_modify_fields(LARGE_FIELDS))
+    }
+
     fn apply_response_context(
         &self,
         profile: &crate::profile::CodexWireProfile,
@@ -123,10 +129,7 @@ impl CodexBackendClient {
         }
         // 在异步压缩与发送前归还借用字段，重试只读取原始请求
         let (body, trace) = {
-            let mut projection = BodyProjection::new(
-                upstream_request,
-                self.privacy.as_ref().map(|(policy, ..)| policy.as_ref()),
-            );
+            let mut projection = BodyProjection::new(upstream_request);
             // 下游非流式响应由 API 层收集，Codex 上游始终要求 SSE
             projection.body["stream"] = serde_json::Value::Bool(true);
             self.apply_response_context(
@@ -136,14 +139,19 @@ impl CodexBackendClient {
                 &mut projection.body,
                 &mut headers,
             );
-            self.apply_privacy(&mut projection.body, &mut headers)?;
+            self.apply_privacy(
+                &mut projection.body,
+                &mut headers,
+                self.borrows_privacy_targets()
+                    .then_some(&mut projection.restore_privacy),
+            )?;
             if self.protocol == OpenAiUpstreamProtocol::Codex
                 && let Some(body) = projection.body.as_object_mut()
             {
                 crate::compat::normalize_codex_outbound_input(
                     body,
                     projection.original.account_switched,
-                    projection.input_edits.as_mut(),
+                    Some(&mut projection.input_edits),
                 );
             }
             let trace = context
@@ -340,10 +348,7 @@ impl CodexBackendClient {
         let WebSocketProjection {
             projection,
             frame: websocket_request,
-        } = &mut WebSocketProjection::new(
-            request,
-            self.privacy.as_ref().map(|(policy, ..)| policy.as_ref()),
-        );
+        } = &mut WebSocketProjection::new(request);
         let request = &*projection.original;
         let context = context.with_request(request);
         project_websocket_request(websocket_request, &initial_start_ms);
@@ -365,7 +370,12 @@ impl CodexBackendClient {
             && request.downstream_websocket_connection_id.is_none();
         self.apply_response_context(&profile, request, context, &mut body, &mut headers);
         let original_headers = self.privacy.as_ref().map(|_| headers.clone());
-        let privacy_result = self.apply_privacy(&mut body, &mut headers);
+        let privacy_result = self.apply_privacy(
+            &mut body,
+            &mut headers,
+            self.borrows_privacy_targets()
+                .then_some(&mut projection.restore_privacy),
+        );
         // 先移回对象再传播错误，确保拒绝时也能归还借用的输入
         let serde_json::Value::Object(body) = body else {
             privacy_result?;
@@ -395,7 +405,7 @@ impl CodexBackendClient {
                 crate::compat::normalize_codex_outbound_input(
                     frame.body_mut(),
                     request.account_switched,
-                    projection.input_edits.as_mut(),
+                    Some(&mut projection.input_edits),
                 );
             }
         };
