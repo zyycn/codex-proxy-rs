@@ -1658,6 +1658,72 @@ async fn weekly_recovery_is_observed_without_cards_after_a_failed_quota_readback
 }
 
 #[tokio::test]
+async fn immediate_readback_and_cached_weekly_recovery_wait_for_provider_confirmation() {
+    let provider = FakeProviderAdmin::new("openai", events());
+    let store = FakeAccountStore::new("openai", events());
+    schedule_due_credit(&provider, &store);
+    let services = accounts_service(provider.clone(), store.clone()).await;
+    let accounts = services.accounts();
+    let id = ProviderAccountId::new("acct_test").unwrap();
+    let release = provider.pause_next_quota();
+    let (result, ()) = tokio::join!(
+        accounts.reconcile_reset_credit_automation(id.clone()),
+        async {
+            provider.wait_for_quota_requests(1).await;
+            provider.set_quota(ProviderQuota {
+                observed_at: Some(Utc::now()),
+                weekly_recovery_pending: true,
+                limit_reached: true,
+                ..weekly_quota(0.0)
+            });
+            release.send(()).unwrap();
+        }
+    );
+    result.unwrap();
+    accounts
+        .reconcile_reset_credit_automation(id.clone())
+        .await
+        .unwrap();
+    let waiting = store
+        .reset_credit_automation("acct_test")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        waiting.next_run_at,
+        waiting.state.awaiting_weekly_recovery_since.unwrap() + TimeDelta::seconds(10)
+    );
+
+    // 周窗口已确认恢复，即使短窗口仍耗尽也应停止复查
+    advance_recovery(&store, 10);
+    provider.set_quota(ProviderQuota {
+        observed_at: Some(Utc::now()),
+        limit_reached: true,
+        ..weekly_quota(0.0)
+    });
+    accounts
+        .reconcile_reset_credit_automation(id)
+        .await
+        .unwrap();
+    let recovered = store
+        .reset_credit_automation("acct_test")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(recovered.state.awaiting_weekly_recovery_since.is_none());
+    assert_eq!(recovered.next_run_at, recovered.state.next_discovery_at);
+    assert_eq!(provider.reset_credit_commands().len(), 1);
+    assert_eq!(
+        provider
+            .quota_requests()
+            .iter()
+            .map(|r| r.refresh)
+            .collect::<Vec<_>>(),
+        [true, false, true]
+    );
+}
+
+#[tokio::test]
 async fn confirmed_reset_rechecks_stale_weekly_quota_until_recovered_without_redeeming_again() {
     let provider = FakeProviderAdmin::new("openai", events());
     let store = FakeAccountStore::new("openai", events());
@@ -1708,7 +1774,7 @@ async fn confirmed_reset_rechecks_stale_weekly_quota_until_recovered_without_red
     assert_eq!(refreshes(), initial);
     assert_eq!(saved().next_run_at, waiting.next_run_at);
 
-    // 复查中途遇到查询失败和消费前的旧快照，均须继续等待
+    // 查询失败、旧快照和仍需 Provider 确认的周额度回升都不能结束复查
     for (elapsed, next) in [
         (11, Some(30)),
         (31, Some(60)),
@@ -1722,9 +1788,17 @@ async fn confirmed_reset_rechecks_stale_weekly_quota_until_recovered_without_red
             *provider.quota_failure.lock().unwrap() = Some(ProviderAdminErrorKind::Unavailable);
         }
         let stale = elapsed == 61;
+        let confirming = elapsed == 422;
+        let used = if stale || confirming || next.is_none() {
+            18.0
+        } else {
+            100.0
+        };
         provider.set_quota(ProviderQuota {
             observed_at: Some(if stale { since } else { Utc::now() }),
-            ..weekly_quota(if stale || next.is_none() { 0.0 } else { 100.0 })
+            weekly_recovery_pending: confirming,
+            limit_reached: confirming,
+            ..weekly_quota(used)
         });
         let before = refreshes();
         accounts

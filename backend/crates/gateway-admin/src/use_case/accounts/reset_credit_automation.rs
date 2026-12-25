@@ -763,6 +763,7 @@ fn observe_weekly_recovery(
     let limit = trigger.weekly_trigger().unwrap_or(0);
     if let Some(since) = state.awaiting_weekly_recovery_since
         && quota.observed_at.is_some_and(|at| at > since)
+        && !quota.weekly_recovery_pending
         && weekly_remaining(quota).is_some_and(|remaining| !weekly_low(remaining, limit))
     {
         state.awaiting_weekly_recovery_since = None;

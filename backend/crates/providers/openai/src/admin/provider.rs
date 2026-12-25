@@ -15,7 +15,7 @@ use super::profile::{
     project_reset_credit, project_reset_credits,
 };
 use super::quota;
-use super::quota::{empty_quota, project_quota, quota_role};
+use super::quota::{project_quota, quota_role};
 use crate::billing::{OpenAiBillingUsage, openai_billing_breakdown};
 use crate::credential::{
     CodexCredentialAdmin, CodexCredentialAdminService, CodexCredentialCatalogService,
@@ -816,7 +816,7 @@ impl ProviderAdmin for OpenAiAdminProvider {
             if refresh {
                 return Err(provider_admin_error(ProviderAdminErrorKind::Unsupported));
             }
-            return Ok(empty_quota());
+            return Ok(ProviderQuota::default());
         }
         let snapshot = if refresh {
             let snapshot = Some(
@@ -835,7 +835,7 @@ impl ProviderAdmin for OpenAiAdminProvider {
         };
         Ok(project_quota(
             snapshot,
-            account.quota().is_exhausted(),
+            account.quota(),
             account.quota_settings(),
         ))
     }
@@ -1211,7 +1211,7 @@ impl OpenAiAdminProvider {
                 let snapshot = if request.account.authentication_kind
                     == crate::credential::CODEX_AUTHENTICATION_KIND_API_KEY
                 {
-                    return Ok(empty_quota());
+                    return Ok(ProviderQuota::default());
                 } else {
                     observations
                         .as_ref()
@@ -1226,7 +1226,7 @@ impl OpenAiAdminProvider {
                 };
                 Ok(project_quota(
                     snapshot,
-                    request.account.quota.is_exhausted(),
+                    request.account.quota,
                     &request.account.quota_settings,
                 ))
             })

@@ -847,6 +847,7 @@ impl ProviderAdmin for XaiAdminProvider {
                 refresh_token_expires_at: None,
                 windows: Vec::new(),
                 credits: None,
+                weekly_recovery_pending: false,
                 limit_reached: false,
                 provider_data: None,
             });

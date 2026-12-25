@@ -508,6 +508,7 @@ async fn account_quota_refresh_time_uses_server_clock_and_deployment_timezone() 
                 refresh_token_expires_at: None,
                 windows: Vec::new(),
                 credits: None,
+                weekly_recovery_pending: false,
                 limit_reached: false,
                 provider_data: None,
             });

@@ -8,7 +8,9 @@ use gateway_core::account::{QuotaAccessState, QuotaEvidence, QuotaState};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::{CodexAccountQuotaSnapshot, CodexCredentialQuotaError, CodexQuotaWindow};
+use super::{
+    CodexAccountQuotaSnapshot, CodexCredentialQuotaError, CodexQuotaWindow, CodexQuotaWindowKind,
+};
 
 pub(super) const RECOVERY_FIELD: &str = "_quota_recovery";
 const RESET_RECOVERY_MAX_USED_PERCENT: f64 = 10.0;
@@ -191,6 +193,26 @@ fn exhaustion_time(state: QuotaState) -> i64 {
     DateTime::<Utc>::from(state.observed_at().unwrap_or(SystemTime::UNIX_EPOCH)).timestamp_micros()
 }
 
+impl CodexAccountQuotaSnapshot {
+    fn recovery_for(&self, state: QuotaState) -> Option<&QuotaRecovery> {
+        self.recovery
+            .as_ref()
+            .filter(|r| r.exhausted_at_micros == exhaustion_time(state))
+    }
+
+    // 周用量先回落时仍需完成该窗口的恢复确认，其他耗尽窗口不延长用卡复查
+    pub(crate) fn weekly_recovery_pending(&self, state: QuotaState) -> bool {
+        state.is_exhausted()
+            && self.recovery_for(state).is_some_and(|recovery| {
+                self.windows().iter().any(|window| {
+                    window.is_account_wide()
+                        && window.kind() == CodexQuotaWindowKind::Weekly
+                        && recovery.pending.contains_key(window.key())
+                })
+            })
+    }
+}
+
 /// 后台按最早窗口逐个复核，客户端需要等所有阻塞窗口都重置
 /// 耗尽时间随持久化精确到微秒，同一凭据的新一次拒绝不能沿用旧提示
 #[derive(Debug, Clone, Copy)]
@@ -222,11 +244,7 @@ impl QuotaResetHint {
         {
             return None;
         }
-        if let Some(recovery) = snapshot
-            .recovery
-            .as_ref()
-            .filter(|r| r.exhausted_at_micros == exhaustion_time(state))
-        {
+        if let Some(recovery) = snapshot.recovery_for(state) {
             let mut latest = recovery.unmatched.as_ref().map(|reset| reset.reset_at);
             for reset in recovery.pending.values() {
                 latest = latest.max(Some((*reset)?));
@@ -282,8 +300,7 @@ pub(super) fn reconcile_refresh(
         return Ok(state);
     }
     let mut recovery = previous
-        .and_then(|previous| previous.recovery.as_ref())
-        .filter(|recovery| recovery.exhausted_at_micros == exhaustion_time(state))
+        .and_then(|previous| previous.recovery_for(state))
         .cloned()
         .unwrap_or_else(|| QuotaRecovery::new(state, previous.unwrap_or(refreshed)));
     if recovery.pending.is_empty() && recovery.unmatched.is_none() {
