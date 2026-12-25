@@ -11,7 +11,7 @@ use serde_json::json;
 use wiremock::matchers::{header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use crate::support::{MemoryAccountStore, profile, secret};
+use crate::support::{MemoryAccountStore, fedramp_secret, profile, secret};
 
 #[tokio::test]
 async fn profile_subscription_and_avatar_follow_global_identity_changes() {
@@ -288,7 +288,7 @@ async fn profile_avatar_reuses_cached_source_with_the_accounts_rotated_token() {
         .expect("profile statistics");
     store
         .repository()
-        .rotate_refreshed_oauth_secret(&account, secret("rotated-avatar-token"), None, None)
+        .rotate_refreshed_oauth_secret(&account, fedramp_secret("rotated-avatar-token"), None, None)
         .await
         .expect("rotate avatar account token");
     let avatar = service
@@ -314,7 +314,10 @@ async fn profile_avatar_reuses_cached_source_with_the_accounts_rotated_token() {
         avatar_request.headers["authorization"],
         "Bearer rotated-avatar-token"
     );
-    assert!(!avatar_request.headers.contains_key("cookie"));
+    assert_eq!(avatar_request.headers["x-openai-fedramp"], "true");
+    for name in ["cookie", "oai-did", "x-openai-web-frontend"] {
+        assert!(!avatar_request.headers.contains_key(name), "avatar: {name}");
+    }
     assert_eq!(
         avatar_request.headers["chatgpt-account-id"],
         "chatgpt-acct_profile_avatar"

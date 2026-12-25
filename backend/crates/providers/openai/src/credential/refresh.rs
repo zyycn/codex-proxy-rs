@@ -542,11 +542,13 @@ impl CodexCredentialRefreshService {
             access_token: current_access_token,
             refresh_token: current_refresh_token,
             id_token: current_id_token,
+            ..
         } = due.secret;
         let refresh_token = rotated_refresh_token
             .map(SecretString::from)
             .or(current_refresh_token);
         let secret = CodexOAuthSecret {
+            pat_fedramp: false,
             access_token: access_token
                 .map(SecretString::from)
                 .unwrap_or(current_access_token),

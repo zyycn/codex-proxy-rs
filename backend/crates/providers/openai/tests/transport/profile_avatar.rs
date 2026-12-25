@@ -2,8 +2,7 @@
 
 use futures::TryStreamExt as _;
 use provider_openai::transport::{
-    CodexProfileAvatarFetchError, CodexRequestContext, fetch_profile_avatar,
-    profile_avatar::build_profile_avatar_request,
+    CodexBackendClient, CodexProfileAvatarFetchError, CodexRequestContext,
 };
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -21,13 +20,12 @@ fn auth0_default_avatar_uses_the_public_origin_without_account_credentials() {
         None,
     );
     context.cookie_header = Some("private-cookie=value");
-    let request = build_profile_avatar_request(
-        &reqwest::Client::new(),
-        "http://127.0.0.1:9/backend-api",
-        &super::test_wire_profile().snapshot(),
-        source,
-        context,
+    let request = CodexBackendClient::new(
+        reqwest::Client::new(),
+        "http://127.0.0.1:9/backend-api".to_owned(),
+        super::test_wire_profile(),
     )
+    .build_profile_avatar_request(source, context)
     .expect("public avatar request");
     assert_eq!(request.url().as_str(), source);
     for name in [
@@ -36,6 +34,7 @@ fn auth0_default_avatar_uses_the_public_origin_without_account_credentials() {
         "cookie",
         "originator",
         "version",
+        "x-openai-fedramp",
     ] {
         assert!(!request.headers().contains_key(name), "public CDN: {name}");
     }
@@ -62,20 +61,18 @@ async fn profile_avatar_streams_unrestricted_content_type_and_body_size() {
         .build()
         .expect("client");
 
-    let avatar = fetch_profile_avatar(
-        &client,
-        &server.uri(),
-        &super::test_wire_profile().snapshot(),
-        OFFICIAL_AVATAR_SOURCE,
-        CodexRequestContext::auxiliary(
-            "Bearer avatar-token",
-            Some("avatar-account"),
-            "avatar",
-            None,
-        ),
-    )
-    .await
-    .expect("profile avatar");
+    let avatar = CodexBackendClient::new(client, server.uri(), super::test_wire_profile())
+        .fetch_profile_avatar(
+            OFFICIAL_AVATAR_SOURCE,
+            CodexRequestContext::auxiliary(
+                "Bearer avatar-token",
+                Some("avatar-account"),
+                "avatar",
+                None,
+            ),
+        )
+        .await
+        .expect("profile avatar");
     let content_type = avatar.content_type.clone();
     let content_length = avatar.content_length;
     let etag = avatar.etag.clone();
@@ -109,7 +106,11 @@ async fn profile_avatar_streams_unrestricted_content_type_and_body_size() {
 
 #[tokio::test]
 async fn profile_avatar_rejects_non_official_sources_before_request() {
-    let client = reqwest::Client::new();
+    let client = CodexBackendClient::new(
+        reqwest::Client::new(),
+        "http://127.0.0.1:9".to_owned(),
+        super::test_wire_profile(),
+    );
 
     for source in [
         "https://example.com/backend-api/estuary/public_content/enc/token",
@@ -126,20 +127,18 @@ async fn profile_avatar_rejects_non_official_sources_before_request() {
         "https://cdn.auth0.com/avatars/te.png?next=1",
         "https://cdn.auth0.com/avatars/te.png#fragment",
     ] {
-        let error = fetch_profile_avatar(
-            &client,
-            "http://127.0.0.1:9",
-            &super::test_wire_profile().snapshot(),
-            source,
-            CodexRequestContext::auxiliary(
-                "Bearer avatar-token",
-                Some("avatar-account"),
-                "avatar",
-                None,
-            ),
-        )
-        .await
-        .expect_err("invalid source");
+        let error = client
+            .fetch_profile_avatar(
+                source,
+                CodexRequestContext::auxiliary(
+                    "Bearer avatar-token",
+                    Some("avatar-account"),
+                    "avatar",
+                    None,
+                ),
+            )
+            .await
+            .expect_err("invalid source");
         assert!(matches!(error, CodexProfileAvatarFetchError::InvalidSource));
     }
 }

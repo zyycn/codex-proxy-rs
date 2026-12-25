@@ -110,6 +110,7 @@ impl AuthorizationCodeExchanger for Exchanger {
     ) -> Result<AuthorizationTokenSet, AuthorizationCodeExchangeError> {
         Ok(AuthorizationTokenSet {
             secret: CodexOAuthSecret {
+                pat_fedramp: false,
                 access_token: SecretString::from("access-token-from-upstream"),
                 refresh_token: Some(SecretString::from("refresh-token-from-upstream")),
                 id_token: None,

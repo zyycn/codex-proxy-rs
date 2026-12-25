@@ -15,12 +15,20 @@ pub struct CodexOAuthSecret {
     pub access_token: SecretString,
     pub refresh_token: Option<SecretString>,
     pub id_token: Option<SecretString>,
+    /// 仅由 PAT 的 whoami 响应确认，普通 OAuth 直接读取 JWT
+    pub pat_fedramp: bool,
 }
 
 impl CodexOAuthSecret {
-    /// 托管 OAuth 使用所选账号的 ID token；外部 ChatGPT token 可以只有 access token
-    pub(crate) fn has_fedramp_routing_claim(&self) -> bool {
-        let token = self.id_token.as_ref().unwrap_or(&self.access_token);
+    /// PAT 只采用 whoami 的结果，不能用令牌文本覆盖明确的 false
+    pub(super) fn fedramp_routing(&self) -> bool {
+        let token = match &self.id_token {
+            Some(id_token) => id_token,
+            None if self.access_token.expose_secret().starts_with("at-") => {
+                return self.pat_fedramp;
+            }
+            None => &self.access_token,
+        };
         decode_jwt_payload::<IdClaims>(token.expose_secret())
             .ok()
             .and_then(|claims| claims.auth)
@@ -337,6 +345,8 @@ pub struct CodexOAuthCredentialData {
     pub principal: Option<CodexCredentialPrincipal>,
     pub installation_id: String,
     pub access_token: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pat_fedramp: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refresh_token: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -347,6 +357,26 @@ pub struct CodexOAuthCredentialData {
     pub scopes: Option<Vec<String>>,
     #[serde(default)]
     pub cookies: Vec<CodexCookie>,
+}
+
+impl CodexOAuthCredentialData {
+    /// 返回 access token 是否保持不变，替换令牌时不能沿用旧 PAT 的验证结果
+    pub(super) fn replace_tokens(&mut self, secret: &CodexOAuthSecret) -> bool {
+        let unchanged = self.access_token == *secret.access_token.expose_secret();
+        if !unchanged {
+            self.pat_fedramp = false;
+            self.access_token = secret.access_token.expose_secret().to_owned();
+        }
+        self.refresh_token = secret
+            .refresh_token
+            .as_ref()
+            .map(|value| value.expose_secret().to_owned());
+        self.id_token = secret
+            .id_token
+            .as_ref()
+            .map(|value| value.expose_secret().to_owned());
+        unchanged
+    }
 }
 
 impl fmt::Debug for CodexOAuthCredentialData {

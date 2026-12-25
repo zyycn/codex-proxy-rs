@@ -4,7 +4,7 @@ use gateway_core::account::ProviderAccount;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::{
-    CodexCredentialDataError, CodexCredentialRepository, CodexOAuthSecret, CodexRuntimeCredential,
+    CodexCredentialDataError, CodexCredentialRepository, CodexRuntimeCredential,
     CredentialRepositoryError,
 };
 use crate::transport::{CodexBackendClient, CodexClientResult, CodexRequestContext};
@@ -35,10 +35,7 @@ impl AccountRequestIdentity {
             account,
             authorization: credential.authentication.authorization_header()?,
             installation_id: credential.installation_id,
-            fedramp_routing: credential
-                .authentication
-                .oauth()
-                .is_some_and(CodexOAuthSecret::has_fedramp_routing_claim),
+            fedramp_routing: credential.authentication.fedramp_routing(),
         })
     }
 

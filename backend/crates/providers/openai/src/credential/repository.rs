@@ -11,7 +11,6 @@ use gateway_core::account::{
     ProviderAccountStore, ProviderAccountUpdate, ProviderRefreshQuery, SessionDataRevision,
 };
 use gateway_core::routing::ProviderKind;
-use secrecy::ExposeSecret;
 use thiserror::Error;
 
 use super::codec::{CodexCredentialCodec, CodexCredentialDataError, CodexRuntimeCredential};
@@ -72,16 +71,7 @@ impl CodexCredentialRepository {
         let oauth = data
             .oauth_mut()
             .ok_or(CredentialRepositoryError::InvalidCredentialData(None))?;
-        let same_access_token = oauth.access_token == *secret.access_token.expose_secret();
-        oauth.access_token = secret.access_token.expose_secret().to_owned();
-        oauth.refresh_token = secret
-            .refresh_token
-            .as_ref()
-            .map(|value| value.expose_secret().to_owned());
-        oauth.id_token = secret
-            .id_token
-            .as_ref()
-            .map(|value| value.expose_secret().to_owned());
+        let same_access_token = oauth.replace_tokens(&secret);
         let credential = CodexCredentialCodec::encode_complete(data)?;
         let update = CredentialCasUpdate::new(
             account.id().clone(),

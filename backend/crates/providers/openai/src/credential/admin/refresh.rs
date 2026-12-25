@@ -111,6 +111,7 @@ impl CodexCredentialAdminService {
                 .map(DateTime::<Utc>::from),
         };
         let secret = CodexOAuthSecret {
+            pat_fedramp: false,
             access_token: tokens
                 .access_token
                 .map(SecretString::from)

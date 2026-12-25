@@ -122,6 +122,7 @@ pub(super) fn rotation_secret(
         serde_json::from_value(Value::Object(document.into_provider_data().into_inner()))
             .map_err(|_| provider_admin_error(ProviderAdminErrorKind::Invalid))?;
     Ok(CodexOAuthSecret {
+        pat_fedramp: false,
         access_token: SecretString::from(document.access_token),
         refresh_token: document.refresh_token.map(SecretString::from),
         id_token: document.id_token.map(SecretString::from),

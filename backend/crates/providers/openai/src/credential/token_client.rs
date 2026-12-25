@@ -1,6 +1,6 @@
 //! OpenAI OAuth token exchange 与 Codex PAT 验证的 Reqwest 适配器
 
-use super::types::CodexOAuthMetadata;
+use super::types::{CodexOAuthMetadata, CodexOAuthSecret};
 use crate::profile::CodexWireProfileState;
 
 use crate::transport::{
@@ -51,8 +51,7 @@ struct PersonalAccessTokenResponse {
     chatgpt_user_id: String,
     chatgpt_account_id: String,
     chatgpt_plan_type: String,
-    #[serde(rename = "chatgpt_account_is_fedramp")]
-    _chatgpt_account_is_fedramp: bool,
+    chatgpt_account_is_fedramp: bool,
 }
 
 /// Token 刷新成功后得到的认证材料
@@ -440,11 +439,12 @@ impl OpenAiTokenClient {
         }
     }
 
-    pub(crate) async fn personal_access_token_metadata(
+    /// 只用已通过 whoami 验证的 PAT 及响应构造凭据，不混入导入文件中的其他令牌
+    pub(crate) async fn verify_personal_access_token(
         &self,
         access_token: &str,
         proxy: Option<&gateway_core::account::OutboundProxy>,
-    ) -> Result<CodexOAuthMetadata, PersonalAccessTokenError> {
+    ) -> Result<(CodexOAuthSecret, CodexOAuthMetadata), PersonalAccessTokenError> {
         if !access_token.starts_with("at-")
             || access_token.len() <= 3
             || access_token.len() > MAX_OAUTH_RESPONSE_BYTES
@@ -475,7 +475,6 @@ impl OpenAiTokenClient {
             .get(endpoint)
             .headers(headers)
             .bearer_auth(access_token)
-            .header(reqwest::header::ACCEPT, "application/json")
             .send()
             .await
             .map_err(|_| PersonalAccessTokenError::Unavailable)?;
@@ -501,7 +500,7 @@ impl OpenAiTokenClient {
         {
             return Err(PersonalAccessTokenError::InvalidResponse);
         }
-        Ok(CodexOAuthMetadata {
+        let metadata = CodexOAuthMetadata {
             email: identity
                 .email
                 .map(|value| value.trim().to_owned())
@@ -509,7 +508,14 @@ impl OpenAiTokenClient {
             chatgpt_user_id: Some(identity.chatgpt_user_id.trim().to_owned()),
             chatgpt_account_id: Some(identity.chatgpt_account_id.trim().to_owned()),
             chatgpt_plan_type: Some(identity.chatgpt_plan_type.trim().to_owned()),
-        })
+        };
+        let secret = CodexOAuthSecret {
+            access_token: SecretString::from(access_token),
+            refresh_token: None,
+            id_token: None,
+            pat_fedramp: identity.chatgpt_account_is_fedramp,
+        };
+        Ok((secret, metadata))
     }
 }
 
@@ -725,7 +731,8 @@ impl AuthorizationCodeExchanger for OpenAiTokenClient {
             .map_err(|_| AuthorizationCodeExchangeError::Rejected)?;
         let id_token = SecretString::from(tokens.id_token);
         Ok(AuthorizationTokenSet {
-            secret: crate::credential::CodexOAuthSecret {
+            secret: CodexOAuthSecret {
+                pat_fedramp: false,
                 access_token: SecretString::from(tokens.access_token),
                 refresh_token: Some(SecretString::from(tokens.refresh_token)),
                 id_token: None,

@@ -12833,24 +12833,35 @@ fn generate_with_downstream_headers() -> Operation {
 
 #[tokio::test]
 async fn api_key_default_http_uses_own_prefix_plain_json_and_only_own_authentication() {
-    for (prefix, discovered) in ["", "/v1", "/custom/v2"]
-        .into_iter()
-        .flat_map(|prefix| [false, true].map(|discovered| (prefix, discovered)))
-    {
+    for (prefix, key, fedramp, discovered) in [
+        ("", "sk-api-test-only", false),
+        ("/v1", "sk-api-test-only", false),
+        ("/custom/v2", "sk-api-test-only", false),
+        ("/v1", "sk-proj-fedramp-test", true),
+        ("/custom/v2", "sk-svcacct-fedramp-test", true),
+        ("/v1", "sk-proj-FedRAMP-test", false),
+        ("/v1", "sk-proj-fedrampish-test", false),
+    ]
+    .into_iter()
+    .flat_map(|(prefix, key, fedramp)| {
+        [false, true].map(move |discovered| (prefix, key, fedramp, discovered))
+    }) {
         let upstream = MockServer::start().await;
         let oauth = MockServer::start().await;
         let store = Arc::new(MemoryAccountStore::default());
         store.peer_discovered.store(discovered, Ordering::SeqCst);
         store
-            .seed_api_key(
+            .seed_api_key_with_secret(
                 "acct_provider_contract",
                 format!("{}{prefix}", upstream.uri()),
                 provider_openai::credential::ResponsesTransport::Http,
+                provider_openai::credential::ApiKeyProtocol::Responses,
+                key,
             )
             .await;
         Mock::given(method("GET"))
             .and(path(format!("{prefix}/models")))
-            .and(header("authorization", "Bearer sk-api-test-only"))
+            .and(header("authorization", format!("Bearer {key}")))
             .respond_with(
                 ResponseTemplate::new(200).set_body_json(json!({"data":[{"id":"gpt-5.4"}]})),
             )
@@ -12859,7 +12870,7 @@ async fn api_key_default_http_uses_own_prefix_plain_json_and_only_own_authentica
             .await;
         Mock::given(method("POST"))
             .and(path(format!("{prefix}/responses")))
-            .and(header("authorization", "Bearer sk-api-test-only"))
+            .and(header("authorization", format!("Bearer {key}")))
             .respond_with(
                 ResponseTemplate::new(200).set_body_raw(CAPTURE_COMPLETED_SSE, "text/event-stream"),
             )
@@ -12911,6 +12922,17 @@ async fn api_key_default_http_uses_own_prefix_plain_json_and_only_own_authentica
         quota.synchronize().await.expect("skip API account quota");
         assert!(oauth.received_requests().await.unwrap().is_empty());
         let requests = upstream.received_requests().await.unwrap();
+        for request in &requests {
+            let values = request
+                .headers
+                .get_all("x-openai-fedramp")
+                .iter()
+                .collect::<Vec<_>>();
+            assert_eq!(values.len(), usize::from(fedramp));
+            if fedramp {
+                assert_eq!(values[0], "true");
+            }
+        }
         let request = requests
             .iter()
             .find(|request| request.method == "POST")
@@ -12956,7 +12978,7 @@ async fn api_key_default_http_uses_own_prefix_plain_json_and_only_own_authentica
             assert_eq!(model_request.url.query(), Some("client_version=0.144.0"));
             assert_eq!(
                 model_request.headers["authorization"],
-                "Bearer sk-api-test-only"
+                format!("Bearer {key}")
             );
             assert_eq!(
                 model_request.headers["user-agent"],
@@ -13127,16 +13149,22 @@ async fn api_key_http_account_is_rejected_before_websocket_warmup_or_old_revisio
 
 #[tokio::test]
 async fn api_key_websocket_uses_api_path_and_bearer_without_oauth_identity() {
-    for discovered in [false, true] {
+    for (discovered, key, fedramp) in [
+        (false, "sk-api-test-only", false),
+        (true, "sk-api-test-only", false),
+        (false, "sk-svcacct-fedramp-test", true),
+    ] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}/custom/v2", listener.local_addr().unwrap());
         let store = Arc::new(MemoryAccountStore::default());
         store.peer_discovered.store(discovered, Ordering::SeqCst);
         store
-            .seed_api_key(
+            .seed_api_key_with_secret(
                 "acct_provider_contract",
                 base,
                 provider_openai::credential::ResponsesTransport::PreferWebsocket,
+                provider_openai::credential::ApiKeyProtocol::Responses,
+                key,
             )
             .await;
         let server = tokio::spawn(async move {
@@ -13144,9 +13172,13 @@ async fn api_key_websocket_uses_api_path_and_bearer_without_oauth_identity() {
             let mut websocket =
                 crate::transport::accept_codex_test_websocket_with(stream, |request, _| {
                     assert_eq!(request.uri().path(), "/custom/v2/responses");
+                    assert_eq!(request.headers()["authorization"], format!("Bearer {key}"));
                     assert_eq!(
-                        request.headers()["authorization"],
-                        "Bearer sk-api-test-only"
+                        request
+                            .headers()
+                            .get("x-openai-fedramp")
+                            .map(|h| h.to_str().unwrap()),
+                        fedramp.then_some("true")
                     );
                     assert!(!request.headers().contains_key("chatgpt-account-id"));
                     assert!(!request.headers().contains_key("cookie"));

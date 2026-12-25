@@ -604,7 +604,9 @@ Guardian 的 classifier 和 housekeeper 走专用采样路径，只改写已有�
 `x-openai-internal-codex-residency` 和 `x-openai-account-routing-override` 由运行设置
 [`openaiRequestSettings`](#数据驻留与路由) 控制，覆盖客户端同名头
 `x-openai-fedramp` 默认按业务头透传并保留原始多值，Responses 明确换号时清理客户端值。
-所选 OpenAI OAuth 令牌声明 FedRAMP 时，网关为模型请求设置唯一的 `x-openai-fedramp: true`。
+所选 OpenAI OAuth 令牌声明 FedRAMP、PAT 经 `whoami` 确认为 FedRAMP，或 Responses API Key
+以 `sk-proj-fedramp-`、`sk-svcacct-fedramp-` 开头时，网关为模型请求设置唯一的 `x-openai-fedramp: true`。
+密钥前缀区分大小写，不改变上游地址，也不适用于 Messages 协议。
 同账号轮换令牌导致该声明变化时，新请求使用新的上游 WS 连接，旧连接上的精确续接需要客户端重放。
 上述过滤描述原生转发；已信任插件的显式 header 改写可以覆盖账号与画像生成的默认头，
 不按认证或会话字段名称拦截，边界见 [SDK 请求中间件](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#模型请求与-attempt)
@@ -2354,8 +2356,10 @@ OpenAI 授权码交换与令牌刷新请求的连接超时为 30 秒，单次上
 - `at-` 开头的 Codex Personal Access Token（PAT）可直接粘贴到现有 **AT 导入** 入口，或使用
   `{"accessToken":"at-..."}` JSON；也接受官方 `auth.json` 的 `personal_access_token` 字段
   （兼容 `personalAccessToken`）。导入时向 OpenAI auth 的
-  `/api/accounts/v1/user-auth-credential/whoami` 验证令牌，以响应中的用户 ID、账号 ID 和套餐建立身份，
-  `email` 可缺失；不从导入文件的身份字段或附带的 ID token 回退补齐。验证失败不导入，接口区分提示
+  `/api/accounts/v1/user-auth-credential/whoami` 验证令牌，请求使用全局客户端身份、Bearer 和默认的 `Accept: */*`。
+  响应中的用户 ID、账号 ID、套餐和 `chatgpt_account_is_fedramp` 必填，`email` 可缺失。
+  FedRAMP 标记随凭据保存，账号文件不导出该标记，重新导入时再次验证。旧版导入的 FedRAMP PAT 需重新导入才能补齐标记。
+  不从导入文件的身份字段或附带的 ID token 回退补齐。验证失败不导入，接口区分提示
   PAT 格式无效、被上游拒绝、验证服务不可用和身份响应无效，不回显令牌或原始上游响应。
   PAT 不保存附带的 refresh token、ID token 或推测的过期时间，不参加 OAuth RT 刷新；
   失效后需取得新 PAT 再导入
@@ -2457,7 +2461,7 @@ OpenAI 授权码交换与令牌刷新请求的连接超时为 30 秒，单次上
 ### Codex 账号辅助请求
 
 额度刷新、重置卡查询与消费、个人资料统计和订阅查询使用 [OpenAI 全局客户端身份](#openai-上游客户端身份)。
-Bearer、账号头、设备 ID 和出站代理来自同一账号快照。OAuth 令牌声明 FedRAMP 时附加 `x-openai-fedramp: true`。
+Bearer、账号头、设备 ID 和出站代理来自同一账号快照。OAuth 令牌或 PAT 验证结果声明 FedRAMP 时附加 `x-openai-fedramp: true`。
 点数余额随额度响应的 `credits` 返回，不额外发起请求。
 
 - Desktop 使用稳定桌面 UA、`originator`、`x-openai-web-frontend: codex_webview`、`x-openai-codex-window-type: electron` 和 `OAI-Language: en`。
@@ -2467,6 +2471,9 @@ Bearer、账号头、设备 ID 和出站代理来自同一账号快照。OAuth �
 
 订阅请求保留 `account_id` 查询参数，不单独设置 `Origin`、`Referer` 或 `Accept`。桌面端请求头参考本机 Desktop `26.1215.41732` 的 CodexRequest 和宿主转发逻辑。
 服务端不模拟 Electron 自动生成的浏览器 UA、Client Hints 或 Cookie，也不向上游发送内部 `X-OpenAI-Attach-Auth` 指令。
+
+ChatGPT Estuary 头像下载使用稳定桌面 UA、`originator`、当前账号的认证头与 FedRAMP 路由，省略 WebView 专用头和设备 ID。
+Auth0 公共头像下载不携带账号凭据、Cookie 或路由标记。
 
 OAuth 账号的额度、个人资料、订阅、登录设备与重置卡请求先使用 `openai.api.base_url`。自定义上游明确返回 HTTP 404 时，
 仅回退一次到官方账号接口，沿用当前账号凭据与出站代理；其他状态码、解析错误或传输失败不触发回退。

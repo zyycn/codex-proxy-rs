@@ -49,7 +49,6 @@ pub use self::{
     headers::build_codex_model_headers,
     profile_avatar::{
         CodexProfileAvatar, CodexProfileAvatarFetchError, CodexProfileAvatarStreamError,
-        fetch_profile_avatar,
     },
     profile_statistics::{
         CodexProfileActivityInsights, CodexProfileDailyUsage, CodexProfileInvocation,

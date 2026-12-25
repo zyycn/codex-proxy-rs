@@ -68,16 +68,31 @@ impl CodexRuntimeAuthentication {
         }
     }
 
-    /// 出口、API 地址与 OAuth 路由声明必须来自同一个被选账号
+    /// 账号请求和模型请求共用同一份凭据决定路由
+    pub(super) fn fedramp_routing(&self) -> bool {
+        match self {
+            Self::OAuth(secret) => secret.fedramp_routing(),
+            Self::ApiKey(auth) => {
+                let key = auth.secret.expose_secret();
+                auth.configuration.protocol == super::ApiKeyProtocol::Responses
+                    && (key.starts_with("sk-proj-fedramp-")
+                        || key.starts_with("sk-svcacct-fedramp-"))
+            }
+        }
+    }
+
+    /// 出口、API 地址与路由声明必须来自同一个被选账号
     pub(crate) fn model_client_for_account(
         &self,
         client: &CodexBackendClient,
         account: &ProviderAccount,
     ) -> CodexClientResult<CodexBackendClient> {
-        let client = client.for_account(account)?;
+        let client = client
+            .for_account(account)?
+            .with_fedramp_routing(self.fedramp_routing());
         Ok(match self {
             Self::ApiKey(auth) => client.with_responses_api_base_url(&auth.configuration.base_url),
-            Self::OAuth(secret) => client.with_fedramp_routing(secret.has_fedramp_routing_claim()),
+            Self::OAuth(_) => client,
         })
     }
 
@@ -160,6 +175,7 @@ impl CodexCredentialCodec {
             transport: registration.transport,
             principal,
             installation_id: registration.installation_id,
+            pat_fedramp: secret.pat_fedramp,
             access_token: secret.access_token.expose_secret().to_owned(),
             refresh_token: secret
                 .refresh_token
@@ -243,6 +259,7 @@ impl CodexCredentialData {
             ),
             CodexCredentialData::OAuth(data) => (
                 CodexRuntimeAuthentication::OAuth(CodexOAuthSecret {
+                    pat_fedramp: data.pat_fedramp,
                     access_token: SecretString::from(data.access_token),
                     refresh_token: data.refresh_token.map(SecretString::from),
                     id_token: data.id_token.map(SecretString::from),
@@ -299,7 +316,9 @@ fn validate(data: &CodexCredentialData) -> Result<(), CodexCredentialDataError> 
                 .ok_or(CodexCredentialDataError::Invalid);
         }
         CodexCredentialData::OAuth(data) => {
-            if data.schema_version != CREDENTIAL_SCHEMA_VERSION {
+            if data.schema_version != CREDENTIAL_SCHEMA_VERSION
+                || (data.pat_fedramp && !data.access_token.starts_with("at-"))
+            {
                 return Err(CodexCredentialDataError::Invalid);
             }
             (&data.installation_id, &data.cookies)

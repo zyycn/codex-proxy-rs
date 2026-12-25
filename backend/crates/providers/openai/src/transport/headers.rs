@@ -202,7 +202,7 @@ impl CodexBackendClient {
         self.with_account_headers(headers, context.cookie_header)
     }
 
-    fn with_account_headers(
+    pub(super) fn with_account_headers(
         &self,
         mut headers: HeaderMap,
         cookie_header: Option<&str>,
