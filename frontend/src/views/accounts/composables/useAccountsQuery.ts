@@ -1,19 +1,19 @@
-import type { TableSort } from '@codex-proxy/ui'
+import type { TableColumn } from '@codex-proxy/ui'
+import type { Ref } from 'vue'
 import type { Account } from '@/api'
 
 import { useDocumentVisibility, useIntervalFn } from '@vueuse/core'
 import { computed, onMounted, shallowRef, watch } from 'vue'
 import { getAccounts } from '@/api'
 import { usePagedQuery } from '@/composables/usePagedQuery'
-import { useTableSort } from '@/composables/useTableSort'
-import { accountColumns } from '../constants'
+import { useTableSortState } from '@/composables/useTableSort'
 
-export function useAccountsQuery() {
+export function useAccountsQuery(visibleColumns: Ref<TableColumn<Account>[]>) {
   const searchQuery = shallowRef('')
   const providerQuery = shallowRef('')
   const statusQuery = shallowRef('')
   const groupQuery = shallowRef('')
-  const sort = useTableSort(accountColumns, 'accounts')
+  const sortState = useTableSortState(visibleColumns, 'accounts')
   const accountSummary = shallowRef({
     total: 0,
     normal: 0,
@@ -35,8 +35,8 @@ export function useAccountsQuery() {
         provider: providerQuery.value || undefined,
         status: statusQuery.value || undefined,
         groupId: groupQuery.value || undefined,
-        sortBy: sort.value?.key,
-        sortDirection: sort.value?.direction,
+        sortBy: Object.keys(sortState.value).join(',') || undefined,
+        sortDirection: Object.values(sortState.value).join(',') || undefined,
       }, options),
     onSuccess: (result) => {
       accountSummary.value = result.summary
@@ -91,11 +91,6 @@ export function useAccountsQuery() {
     void query.execute({ page: 1, pageSize })
   }
 
-  function handleSortChange(nextSort: TableSort | undefined) {
-    sort.value = nextSort
-    void query.reloadFromStart()
-  }
-
   function refreshScheduling(accountIds: string[], enabled: boolean) {
     // 先同步已保存的开关，实际可用状态、筛选和概览由列表回读校准
     const updated = new Set(accountIds)
@@ -125,7 +120,12 @@ export function useAccountsQuery() {
     onCleanup(() => clearTimeout(timer))
   })
 
-  watch([providerQuery, statusQuery, groupQuery], () => {
+  watch([
+    providerQuery,
+    statusQuery,
+    groupQuery,
+    sortState,
+  ], () => {
     void query.reloadFromStart()
   })
 
@@ -142,13 +142,12 @@ export function useAccountsQuery() {
     providerQuery,
     statusQuery,
     groupQuery,
-    sort,
+    sortState,
     accountSummary,
     accountPagination,
     refreshScheduling,
     replaceAccount,
     handlePageChange,
     handlePageSizeChange,
-    handleSortChange,
   }
 }

@@ -3398,7 +3398,7 @@ async fn dashboard_shares_bounded_account_reads_for_status_and_capacity() {
                 group_filter: None,
                 search: None,
                 status: Some(AccountStatus::RateLimited),
-                sort: None,
+                sort: Vec::new(),
             },
             gateway_admin::ports::store::AccountListContext {
                 runtime: runtime

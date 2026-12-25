@@ -1105,10 +1105,10 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
                 group_filter: None,
                 search: None,
                 status: None,
-                sort: Some(AccountSort {
+                sort: vec![AccountSort {
                     field: AccountSortField::Usage,
                     direction: SortDirection::Desc,
-                }),
+                }],
             },
             Default::default(),
         )
@@ -1146,10 +1146,10 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
                 group_filter: None,
                 search: None,
                 status: None,
-                sort: Some(AccountSort {
+                sort: vec![AccountSort {
                     field: AccountSortField::Name,
                     direction: SortDirection::Desc,
-                }),
+                }],
             },
             Default::default(),
         )
@@ -1173,10 +1173,10 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
                 group_filter: None,
                 search: None,
                 status: None,
-                sort: Some(AccountSort {
+                sort: vec![AccountSort {
                     field: AccountSortField::LastUsedAt,
                     direction: SortDirection::Desc,
-                }),
+                }],
             },
             Default::default(),
         )
@@ -1200,7 +1200,7 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
                 group_filter: None,
                 search: Some("PHA@EXAM".to_owned()),
                 status: Some(AccountStatus::Normal),
-                sort: None,
+                sort: Vec::new(),
             },
             Default::default(),
         )
@@ -1220,7 +1220,7 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
                 group_filter: None,
                 search: None,
                 status: Some(AccountStatus::RateLimited),
-                sort: None,
+                sort: Vec::new(),
             },
             gateway_admin::ports::store::AccountListContext {
                 runtime: AccountRuntimeSnapshot {
@@ -1251,7 +1251,7 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
                 group_filter: None,
                 search: Some("example.invalid".to_owned()),
                 status: None,
-                sort: None,
+                sort: Vec::new(),
             },
             Default::default(),
         )
@@ -1268,7 +1268,7 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
         group_filter: None,
         search: None,
         status: Some(AccountStatus::Error),
-        sort: None,
+        sort: Vec::new(),
     };
     let error_accounts = store
         .list_accounts(error_filter.clone(), Default::default())
@@ -1294,10 +1294,10 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
         .list_accounts(
             AccountListQuery {
                 page_size: PageSize::new(1).expect("page size"),
-                sort: Some(AccountSort {
+                sort: vec![AccountSort {
                     field: AccountSortField::Usage,
                     direction: SortDirection::Desc,
-                }),
+                }],
                 ..error_filter
             },
             Default::default(),
@@ -1320,7 +1320,7 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
                 group_filter: None,
                 search: None,
                 status: Some(AccountStatus::QuotaPaused),
-                sort: None,
+                sort: Vec::new(),
             },
             Default::default(),
         )
@@ -1971,7 +1971,7 @@ async fn account_rename_preserves_facts_and_is_searchable() {
                     group_filter: None,
                     search: Some(search.to_owned()),
                     status: None,
-                    sort: None,
+                    sort: Vec::new(),
                 },
                 Default::default(),
             )

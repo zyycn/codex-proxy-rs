@@ -2191,7 +2191,7 @@ async fn accounts_list_should_return_complete_directory_semantics() {
             group_filter: None,
             search: None,
             status: None,
-            sort: None,
+            sort: Vec::new(),
         })
         .await
         .expect("complete account directory");
@@ -2274,7 +2274,7 @@ async fn accounts_should_fill_missing_plan_from_quota_without_overriding_known_s
                 group_filter: None,
                 search: None,
                 status: None,
-                sort: None,
+                sort: Vec::new(),
             })
             .await
             .expect("account list");
@@ -2364,7 +2364,7 @@ async fn accounts_list_should_degrade_quota_failure_to_empty_window_without_drop
             group_filter: None,
             search: None,
             status: None,
-            sort: None,
+            sort: Vec::new(),
         })
         .await
         .expect("one failing quota must not fail the directory page");
@@ -2434,7 +2434,7 @@ async fn accounts_list_should_prefer_credential_error_over_quota_exhaustion() {
             group_filter: None,
             search: None,
             status: None,
-            sort: None,
+            sort: Vec::new(),
         })
         .await
         .expect("usage-limited account directory");
@@ -2463,7 +2463,7 @@ async fn accounts_list_should_map_unknown_credential_to_error_not_normal() {
             group_filter: None,
             search: None,
             status: None,
-            sort: None,
+            sort: Vec::new(),
         })
         .await
         .expect("unknown account directory");
@@ -2510,7 +2510,7 @@ async fn accounts_list_keeps_normal_status_when_only_the_display_quota_is_exhaus
             group_filter: None,
             search: None,
             status: None,
-            sort: None,
+            sort: Vec::new(),
         })
         .await
         .expect("account directory with display quota limit");
@@ -3050,7 +3050,7 @@ async fn peer_account_usage_should_follow_budget_windows_without_borrowing_pool_
                 group_filter: None,
                 search: None,
                 status: None,
-                sort: None,
+                sort: Vec::new(),
             })
             .await
             .unwrap();
@@ -3152,7 +3152,7 @@ async fn api_key_list_and_detail_accumulate_usage_since_creation() {
             group_filter: None,
             search: None,
             status: None,
-            sort: None,
+            sort: Vec::new(),
         })
         .await
         .unwrap();
@@ -3227,7 +3227,7 @@ async fn accounts_list_and_detail_keep_recent_week_usage_separate_from_group_quo
                 group_filter: None,
                 search: None,
                 status: None,
-                sort: None,
+                sort: Vec::new(),
             })
             .await
             .unwrap();
@@ -3320,7 +3320,7 @@ async fn accounts_list_should_attach_local_usage_to_quota_windows() {
             group_filter: None,
             search: None,
             status: None,
-            sort: None,
+            sort: Vec::new(),
         })
         .await
         .expect("quota window usage");
@@ -3408,7 +3408,7 @@ async fn accounts_list_and_quota_refresh_should_select_the_same_weekly_or_monthl
                 group_filter: None,
                 search: None,
                 status: None,
-                sort: None,
+                sort: Vec::new(),
             })
             .await
             .expect("list accounts");
@@ -3523,7 +3523,7 @@ async fn account_windows_attach_only_the_usage_allowed_by_the_provider() {
             group_filter: None,
             search: None,
             status: None,
-            sort: None,
+            sort: Vec::new(),
         })
         .await
         .expect("quota window usage");
@@ -4192,7 +4192,7 @@ async fn unregistered_provider_accounts_have_no_live_management_capabilities() {
             group_filter: None,
             search: None,
             status: None,
-            sort: None,
+            sort: Vec::new(),
         })
         .await
         .unwrap();
@@ -4330,7 +4330,7 @@ async fn account_capacity_should_batch_page_ids_and_distinguish_idle_from_unavai
                     group_filter: None,
                     search: None,
                     status: None,
-                    sort: None,
+                    sort: Vec::new(),
                 })
                 .await
                 .unwrap();

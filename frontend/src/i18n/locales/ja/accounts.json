@@ -768,7 +768,6 @@
       "platformType": "プラットフォーム",
       "proxy": "プロキシ",
       "accountGrouping": "グループ",
-      "usageSort": "保持期間内の累計トークン数で並べ替え",
       "lastUsed": "最終利用",
       "tokenExpires": "トークン期限切れ",
       "quotaExhausted": "利用枠切れ",

@@ -49,8 +49,6 @@ function openConcurrency(account: Account) {
 
 const createModal = useTemplateRef('createModal')
 const connectionTest = useTemplateRef('connectionTest')
-const usageHeading = useTemplateRef<HTMLElement>('usageHeading')
-const usageSortButton = computed(() => usageHeading.value?.closest('button'))
 const editingAccount = shallowRef<Account>()
 const batchAccounts = shallowRef<Account[]>()
 const { visibleColumns, columnOptions, setColumnVisible, setColumnOrder, resetColumns } = useTableColumnSettings(accountColumns, 'accounts')
@@ -90,15 +88,14 @@ const {
   providerQuery,
   statusQuery,
   groupQuery,
-  sort,
+  sortState,
   accountSummary,
   accountPagination,
   refreshScheduling,
   replaceAccount,
   handlePageChange,
   handlePageSizeChange,
-  handleSortChange,
-} = useAccountsQuery()
+} = useAccountsQuery(visibleColumns)
 
 const {
   groups,
@@ -228,14 +225,13 @@ const {
           <!-- 表格行数不参与卡片最小高度计算，让筛选栏换行时仍有空间滚动列表 -->
           <ZTable
             v-model:selected-row-keys="selectedRowKeys"
+            v-model:sort-state="sortState"
             class="min-h-100 flex-1 [--z-table-row-height:72px] contain-size @lg/page:min-h-48"
             :columns="tableColumns"
             :data="accounts"
             :loading="loading"
             :expanded-row-keys="expandedRowKeys"
-            :sort="sort"
             :empty-text="t('accounts.page.noAccountDataYet')"
-            @sort-change="handleSortChange"
           >
             <template #expander="{ row }">
               <AccountExpandButton :account-id="row.id" :expanded-ids="expandedRowKeys" @toggle="toggleExpanded" />
@@ -276,10 +272,6 @@ const {
               <div class="-mx-3 flex min-w-0 justify-center">
                 <AccountPlanBadge wrap :upstream="row.upstream" :authentication-kind="row.authenticationKind" :plan-type="row.planType" :plan-type-display="row.planTypeDisplay" />
               </div>
-            </template>
-
-            <template #header-usage="{ column }">
-              <span ref="usageHeading">{{ column.label }}</span>
             </template>
 
             <template #usage="{ row }">
@@ -329,10 +321,6 @@ const {
               </div>
             </template>
           </ZTable>
-          <ZTooltip
-            v-if="usageSortButton" virtual-triggering :virtual-ref="usageSortButton" :trigger="['hover', 'focus']"
-            placement="top" :offset="6" :show-after="400" :content="t('accounts.fields.usageSort')"
-          />
           <ZPagination
             v-bind="accountPagination"
             :disabled="loading"
