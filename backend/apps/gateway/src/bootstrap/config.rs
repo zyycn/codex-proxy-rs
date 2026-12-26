@@ -28,12 +28,8 @@ impl LoadableConfig for MigrationJob {
     }
 }
 
-pub async fn migrate() -> Result<(), super::BootstrapError> {
-    gateway_host::load_config::<MigrationJob>()?
-        .store
-        .migrate()
-        .await?;
-    Ok(())
+pub fn migration_config() -> Result<gateway_store::MigrationConfig, ConfigError> {
+    Ok(gateway_host::load_config::<MigrationJob>()?.store)
 }
 
 fn validate_schema(version: u32) -> Result<(), ConfigError> {

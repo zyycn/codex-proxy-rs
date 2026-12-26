@@ -199,6 +199,21 @@ pub(crate) struct StoreConnectionConfig {
     pub(crate) password: String,
 }
 
+/// 全量迁移供单机、初始化及停流升级使用，滚动迁移仅允许显式兼容的下一批变更
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MigrationMode {
+    Full,
+    Rolling,
+}
+
+/// 只读检查给出数据库与当前程序的关系，不判断部署中其他实例或插件的兼容性
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MigrationCheck {
+    Current { version: i64 },
+    Rolling { database: i64, target: i64 },
+    Rollback { database: i64, target: i64 },
+}
+
 /// 迁移 Job 不需要 Redis、备份目录和运行时连接池
 #[derive(Deserialize)]
 pub struct MigrationConfig {
@@ -206,9 +221,19 @@ pub struct MigrationConfig {
 }
 
 impl MigrationConfig {
-    pub async fn migrate(mut self) -> StoreResult<()> {
+    fn database_url(mut self) -> StoreResult<String> {
         self.database.resolve_database()?;
-        postgres::migrate(&self.database.connection_url("database")?).await?;
+        self.database.connection_url("database")
+    }
+
+    pub async fn check(self) -> StoreResult<MigrationCheck> {
+        let pool =
+            postgres::connect_read_only(&self.database_url()?, StorePoolConfig::default()).await?;
+        postgres::check_migrations(&pool).await
+    }
+
+    pub async fn migrate(self, mode: MigrationMode) -> StoreResult<()> {
+        postgres::migrate(&self.database_url()?, mode).await?;
         Ok(())
     }
 }
