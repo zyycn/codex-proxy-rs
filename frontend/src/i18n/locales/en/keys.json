@@ -162,8 +162,7 @@
       "updated": "Updated {count} API keys",
       "description": "{count} key selected | {count} keys selected",
       "partiallyEnabled": "Some keys are enabled",
-      "mixed": "Multiple values",
-      "clearLimit": "Set unlimited"
+      "mixed": "Multiple values"
     }
   }
 }

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { AccountLimitField } from '../utils/schedulingForm'
 import type { Account, AccountGroupRef, AccountModelAccess } from '@/api'
-import { ZButton, ZFormItem, ZInput, ZSegmented, ZTextarea } from '@codex-proxy/ui'
+import { ZFormItem, ZInput, ZSegmented, ZTextarea } from '@codex-proxy/ui'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AccountModelAccessField from '@/components/account-model-access-field/index.vue'
@@ -107,11 +107,6 @@ const schedulingMode = computed({
           <HelpPopover :label="field.label">
             {{ t('accounts.scheduling.rpmHelp') }}
           </HelpPopover>
-        </template>
-        <template v-if="mixedLimits?.has(field.key)" #extra>
-          <ZButton link size="small" :disabled="disabled" @click="updateLimit(field, '')">
-            {{ t('accounts.batchEdit.useDefault') }}
-          </ZButton>
         </template>
         <ZInput
           :model-value="field.model.value"

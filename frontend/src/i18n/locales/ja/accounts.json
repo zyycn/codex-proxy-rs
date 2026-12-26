@@ -306,7 +306,6 @@
     "batchEdit": {
       "title": "アカウントを一括編集",
       "mixedHint": "複数の値を維持",
-      "useDefault": "既定値を使用",
       "selectionTitle": "アカウントを {count} 件編集",
       "proxyRequired": "テストに合格したプロキシを選択してください",
       "saved": "アカウントを {count} 件更新しました"

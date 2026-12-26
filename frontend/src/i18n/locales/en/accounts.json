@@ -306,7 +306,6 @@
     "batchEdit": {
       "title": "Edit accounts",
       "mixedHint": "Keep mixed values",
-      "useDefault": "Use default",
       "selectionTitle": "Edit {count} account | Edit {count} accounts",
       "proxyRequired": "Select a proxy that passed the connection test",
       "saved": "Updated {count} account | Updated {count} accounts"

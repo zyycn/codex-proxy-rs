@@ -162,8 +162,7 @@
       "updated": "已更新 {count} 個金鑰",
       "description": "已選 {count} 個密鑰",
       "partiallyEnabled": "部分密鑰已啟用",
-      "mixed": "多個值",
-      "clearLimit": "設為不限"
+      "mixed": "多個值"
     }
   }
 }

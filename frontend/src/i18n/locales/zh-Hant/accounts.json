@@ -306,7 +306,6 @@
     "batchEdit": {
       "title": "批量編輯賬號",
       "mixedHint": "多個值，保留原值",
-      "useDefault": "使用預設值",
       "selectionTitle": "編輯 {count} 個賬號",
       "proxyRequired": "請選擇已通過測試的代理",
       "saved": "已更新 {count} 個賬號"

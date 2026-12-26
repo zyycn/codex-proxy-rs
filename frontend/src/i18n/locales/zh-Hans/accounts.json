@@ -306,7 +306,6 @@
     "batchEdit": {
       "title": "批量编辑账号",
       "mixedHint": "多个值，保留原值",
-      "useDefault": "使用默认值",
       "selectionTitle": "编辑 {count} 个账号",
       "proxyRequired": "请选择已通过测试的代理",
       "saved": "已更新 {count} 个账号"

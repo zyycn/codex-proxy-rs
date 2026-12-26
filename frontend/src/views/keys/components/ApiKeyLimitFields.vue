@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { ApiKeyLimitField } from '../composables/useApiKeyFormRules'
-import { ZButton, ZFormItem, ZInput } from '@codex-proxy/ui'
+import { ZFormItem, ZInput } from '@codex-proxy/ui'
 import { DollarSign } from '@lucide/vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -54,11 +54,6 @@ function update(field: typeof fields.value[number], value: string) {
     <ZFormItem v-for="field in fields" :key="field.key" :prop="field.key" :label="field.label">
       <template v-if="field.key === 'requestsPerMinute'" #label-extra>
         <HelpPopover :label="field.label" :content="t('keys.editor.rpmHelp')" />
-      </template>
-      <template v-if="mixed?.includes(field.key)" #extra>
-        <ZButton link size="small" :disabled="disabled" @click="update(field, '')">
-          {{ t('keys.batch.clearLimit') }}
-        </ZButton>
       </template>
       <ZInput
         :model-value="field.model.value" type="number" min="0" :step="field.money ? 'any' : '1'"

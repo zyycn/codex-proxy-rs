@@ -162,8 +162,7 @@
       "updated": "キーを {count} 件更新しました",
       "description": "キーを {count} 件選択中",
       "partiallyEnabled": "一部のキーで有効",
-      "mixed": "複数の値",
-      "clearLimit": "制限なしに設定"
+      "mixed": "複数の値"
     }
   }
 }
