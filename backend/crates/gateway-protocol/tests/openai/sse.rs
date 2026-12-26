@@ -187,6 +187,30 @@ fn raw_frame_decoder_should_preserve_exact_frame_across_chunk_boundaries() {
 }
 
 #[test]
+fn raw_frame_decoder_keeps_frame_boundaries_with_a_large_frame_and_a_partial_tail() {
+    let payload = format!(
+        r#"{{"type":"response.future","opaque":"{}"}}"#,
+        "x".repeat(8192)
+    );
+    for newline in ["\n", "\r\n"] {
+        let frame = format!("event: response.future{newline}data: {payload}{newline}{newline}");
+        let mut decoder = SseEventDecoder::default();
+        let split = frame.len() - 1;
+        assert!(decoder.push_frames(&frame.as_bytes()[..split]).is_empty());
+        let frames = decoder.push_frames(b"\ndata: one\n\ndata: two\r\n\r\ndata: thr");
+        assert_eq!(frames.len(), 3);
+        assert_eq!(frames[0].raw(), frame.as_bytes());
+        assert_eq!(frames[0].events()[0].data, payload);
+        assert_eq!(frames[1].raw(), b"data: one\n\n");
+        assert_eq!(frames[2].raw(), b"data: two\r\n\r\n");
+        let last = decoder.push_frames(b"ee\n\n");
+        assert_eq!(last.len(), 1);
+        assert_eq!(last[0].raw(), b"data: three\n\n");
+        assert!(decoder.finish_frames().is_empty());
+    }
+}
+
+#[test]
 fn raw_frame_decoder_should_preserve_unparseable_frames_for_transparent_transport() {
     let invalid_retry = b"retry: later\ndata: opaque\n\n";
     let non_utf8 = b"data: \xff\n\n";
@@ -541,8 +565,18 @@ fn frame_end_should_support_lf_and_crlf_boundaries() {
             sse_frame_end(b"data: incomplete"),
             sse_frame_end(b"data: one\n\ndata: two\r\n\r\n"),
             sse_frame_end(b"data: one\r\n\r\ndata: two\n\n"),
+            sse_frame_end(b"\r\n\r\n\n"),
+            sse_frame_end(b"\n\n\r\n\r\n"),
         ],
-        [Some(11), Some(13), None, Some(11), Some(13)]
+        [
+            Some(11),
+            Some(13),
+            None,
+            Some(11),
+            Some(13),
+            Some(4),
+            Some(2)
+        ]
     );
 }
 

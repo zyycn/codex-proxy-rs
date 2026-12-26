@@ -109,9 +109,9 @@ impl SseEventDecoder {
     fn next_frame_end(&mut self, consumed: usize) -> Option<usize> {
         // `\r\n\r\n` 分隔符可能跨 chunk 边界，扫描起点回退 3 字节
         let from = self.scanned.saturating_sub(3).max(consumed);
-        match sse_frame_separator_bytes(&self.pending[from..]) {
-            Some((position, separator_len)) => {
-                let end = from + position + separator_len;
+        match sse_frame_end(&self.pending[from..]) {
+            Some(relative_end) => {
+                let end = from + relative_end;
                 self.scanned = end;
                 Some(end)
             }
@@ -127,6 +127,12 @@ impl SseEventDecoder {
             self.pending.drain(..consumed);
             self.scanned = self.scanned.saturating_sub(consumed);
         }
+    }
+
+    fn take_prefix(&mut self, end: usize) -> Vec<u8> {
+        let tail = self.pending.split_off(end);
+        self.scanned = 0;
+        std::mem::replace(&mut self.pending, tail)
     }
 
     /// 追加一个字节块并返回其中已经完整的事件
@@ -172,7 +178,15 @@ impl SseEventDecoder {
         let mut consumed = 0usize;
 
         while let Some(end) = self.next_frame_end(consumed) {
-            let raw = self.pending[consumed..end].to_vec();
+            // 大帧直接移交原缓冲，只复制较短的尾部，避免长期保留已交付的大块内存
+            // 一块内有许多小帧时按偏移推进，避免为每帧搬移整个尾部
+            let raw = if consumed == 0 && end >= self.pending.len() - end {
+                self.take_prefix(end)
+            } else {
+                let raw = self.pending[consumed..end].to_vec();
+                consumed = end;
+                raw
+            };
             let events = if raw.len() > self.max_bytes {
                 Vec::new()
             } else {
@@ -185,7 +199,6 @@ impl SseEventDecoder {
             };
             self.stream_start = false;
             frames.push(SseFrame::new(raw, events));
-            consumed = end;
         }
 
         self.commit_consumed(consumed);
@@ -237,16 +250,12 @@ impl SseEventDecoder {
 
     /// 继续透明交付一个已超出观测预算的帧，并在分隔符后恢复普通解析
     fn finish_opaque_frame(&mut self, frames: &mut Vec<SseFrame>) -> bool {
-        let Some((position, separator_len)) = sse_frame_separator_bytes(&self.pending) else {
+        let Some(end) = sse_frame_end(&self.pending) else {
             return false;
         };
-        let end = position + separator_len;
-        let remaining = self.pending.split_off(end);
-        let raw = std::mem::replace(&mut self.pending, remaining);
-        frames.push(SseFrame::new(raw, Vec::new()));
+        frames.push(SseFrame::new(self.take_prefix(end), Vec::new()));
         self.stream_start = false;
         self.opaque_frame = false;
-        self.scanned = 0;
         true
     }
 
@@ -260,10 +269,7 @@ impl SseEventDecoder {
         if emit_len == 0 {
             return;
         }
-        let tail = self.pending.split_off(emit_len);
-        let raw = std::mem::replace(&mut self.pending, tail);
-        self.scanned = 0;
-        frames.push(SseFrame::new(raw, Vec::new()));
+        frames.push(SseFrame::new(self.take_prefix(emit_len), Vec::new()));
         self.stream_start = false;
     }
 }
@@ -380,7 +386,17 @@ fn response_id_or_generated(response_id: Option<&str>) -> String {
 
 /// 返回下一个完整 SSE 帧结束位置（含分隔符）
 pub fn sse_frame_end(bytes: &[u8]) -> Option<usize> {
-    sse_frame_separator_bytes(bytes).map(|(position, separator_len)| position + separator_len)
+    // 同一块里的帧通常使用相同换行符，分别查找两种分隔符会反复扫到块尾
+    for lf in memchr::memchr_iter(b'\n', bytes) {
+        let rest = &bytes[lf + 1..];
+        if rest.starts_with(b"\n") {
+            return Some(lf + 2);
+        }
+        if lf > 0 && bytes[lf - 1] == b'\r' && rest.starts_with(b"\r\n") {
+            return Some(lf + 3);
+        }
+    }
+    None
 }
 
 /// 判断完整 SSE 帧是否是单个 `[DONE]` 控制帧
@@ -575,16 +591,6 @@ fn track_event_buffer_bytes(
         return Err(SseError::BufferExceeded { max_bytes });
     }
     Ok(())
-}
-
-fn sse_frame_separator_bytes(bytes: &[u8]) -> Option<(usize, usize)> {
-    let lf = memchr::memmem::find(bytes, b"\n\n").map(|position| (position, 2));
-    let crlf = memchr::memmem::find(bytes, b"\r\n\r\n").map(|position| (position, 4));
-    match (lf, crlf) {
-        (Some(left), Some(right)) => Some(if left.0 <= right.0 { left } else { right }),
-        (Some(found), None) | (None, Some(found)) => Some(found),
-        (None, None) => None,
-    }
 }
 
 fn is_sse_metadata_line(line: &str) -> bool {
