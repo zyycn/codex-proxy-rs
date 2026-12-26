@@ -330,7 +330,6 @@ async fn usage_metric_cache_isolates_selections_and_filters() {
         Metric::Throughput,
         Metric::Load,
         Metric::Cost,
-        Metric::Savings,
         Metric::Cache,
     ];
     for _ in 0..2 {
@@ -345,7 +344,7 @@ async fn usage_metric_cache_isolates_selections_and_filters() {
     assert_eq!(*store.metric_selections.lock().unwrap(), metrics);
     assert_eq!(
         *store.concurrency_selections.lock().unwrap(),
-        vec![false, false, false, false, true, false, false, false]
+        vec![false, false, false, false, true, false, false]
     );
     services
         .observability()
@@ -359,5 +358,82 @@ async fn usage_metric_cache_isolates_selections_and_filters() {
         )
         .await
         .unwrap();
-    assert_eq!(store.metric_selections.lock().unwrap().len(), 9);
+    assert_eq!(
+        store.metric_selections.lock().unwrap().len(),
+        metrics.len() + 1
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn cost_and_savings_share_one_observation_in_either_order_and_refresh_on_invalidation() {
+    use gateway_admin::model::observability::{UsageInsightData, UsageInsightMetric as Metric};
+
+    let range = observation_range(quarter_hour_start(Utc::now()));
+    let store = Arc::new(FixtureObservabilityStore::new(range));
+    let mut point = health_metric_point(
+        range.start,
+        RequestMetrics {
+            request_count: 1,
+            success_count: 1,
+            ..Default::default()
+        },
+    );
+    point.costs.push(CurrencyCost {
+        currency: "USD".to_owned(),
+        amount: "2".parse().unwrap(),
+    });
+    {
+        let mut overview = store.overview.lock().unwrap();
+        overview.requests = point.metrics.clone();
+        overview.attempts.costs = point.costs.clone();
+    }
+    store.replace_trend(vec![point]);
+    store.replace_projected_costs(vec![UsageProjectedCostPoint {
+        bucket_start: range.start,
+        standard_amount: None,
+        no_cache_amount: Some("5".parse().unwrap()),
+    }]);
+    let services = observability_services(store.clone()).await;
+    let service = services.observability();
+
+    for (generation, order) in [
+        (0, [Metric::Cost, Metric::Savings]),
+        (1, [Metric::Savings, Metric::Cost]),
+    ] {
+        store.overview.lock().unwrap().analytics.generation = generation;
+        let previous_loads = store.metric_selections.lock().unwrap().len();
+        for metric in order {
+            let result = service
+                .usage_metric(range, UsageFilter::default(), metric)
+                .await
+                .unwrap();
+            assert_eq!(result.analytics.generation, generation);
+            let summary = match (metric, result.data) {
+                (Metric::Cost, UsageInsightData::Cost(series)) => {
+                    let value = &series.points[0].value;
+                    assert_eq!(value.estimated_cost, Some("2".parse().unwrap()));
+                    assert_eq!(value.no_cache_cost, Some("5".parse().unwrap()));
+                    series.summary
+                }
+                (Metric::Savings, UsageInsightData::Savings(series)) => {
+                    assert_eq!(series.points[0].value, Some("3".parse().unwrap()));
+                    series.summary
+                }
+                _ => panic!("unexpected response for {metric:?}"),
+            };
+            assert_eq!(summary.estimated_cost, Some("2".parse().unwrap()));
+            assert_eq!(summary.cache_savings, Some("3".parse().unwrap()));
+        }
+        assert_eq!(
+            store.metric_selections.lock().unwrap().len(),
+            previous_loads + 1
+        );
+    }
+
+    tokio::time::advance(StdDuration::from_secs(15)).await;
+    service
+        .usage_metric(range, UsageFilter::default(), Metric::Cost)
+        .await
+        .unwrap();
+    assert_eq!(store.metric_selections.lock().unwrap().len(), 3);
 }

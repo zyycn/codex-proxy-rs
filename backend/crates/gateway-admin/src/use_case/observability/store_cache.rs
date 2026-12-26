@@ -281,14 +281,19 @@ impl ObservabilityStore for CachedObservabilityStore {
         granularity: Granularity,
         metric: UsageInsightMetric,
     ) -> AdminStoreResult<UsageInsightsObservation> {
+        // 费用与节省共用实际费用和无缓存估算，服务层按原指标生成各自的趋势
+        let selection = match metric {
+            UsageInsightMetric::Savings => UsageInsightMetric::Cost,
+            other => other,
+        };
         self.metrics
             .get(
-                ((range, filter.clone()), granularity, metric),
+                ((range, filter.clone()), granularity, selection),
                 self.inner.as_ref(),
                 TTL,
                 || {
                     self.inner
-                        .usage_metric_observation(range, filter, granularity, metric)
+                        .usage_metric_observation(range, filter, granularity, selection)
                 },
             )
             .await
