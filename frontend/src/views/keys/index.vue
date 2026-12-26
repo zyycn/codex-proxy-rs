@@ -218,8 +218,8 @@ watch([showFormModal, showBatchEdit], ([editor, batch]) => {
                 <dd class="m-0 break-all whitespace-normal text-z-text">
                   {{ row.maxConcurrency || '∞' }}
                 </dd>
-                <dt class="text-right text-z-text-tertiary">
-                  RPM
+                <dt class="text-right text-z-text-tertiary" :aria-description="t('common.units.requestsPerMinute')">
+                  {{ t('keys.page.requestRate') }}
                 </dt>
                 <dd class="m-0 break-all whitespace-normal text-z-text">
                   {{ row.requestsPerMinute || '∞' }}

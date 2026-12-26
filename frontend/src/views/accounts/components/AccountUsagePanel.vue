@@ -26,7 +26,7 @@ const modelUsageColumns = computed(() => (defineTableColumns<AccountModelUsage>(
     key: 'model',
     label: t('accounts.concurrency.model'),
     kind: 'text',
-    size: 'xl',
+    size: 'lg',
   },
   {
     key: 'requestCountDisplay',

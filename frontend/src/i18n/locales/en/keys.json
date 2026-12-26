@@ -143,6 +143,7 @@
       "selectCurrentPageKey": "Select current page key",
       "selectKey": "Select key",
       "concurrency": "Concurrency",
+      "requestRate": "RPM",
       "batchDeleteWarning": "These API keys will stop working immediately, deletion cannot be undone",
       "batchDeleteDescription": "Delete the {count} selected API key? | Delete the {count} selected API keys?",
       "deleteApiKey": "Delete API key",

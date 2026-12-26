@@ -5,10 +5,11 @@ import { ZButton, ZDialog, ZEmpty, ZIconButton, ZPopover, ZSegmented } from '@co
 
 import { ChartNoAxesCombined, CircleAlert, RefreshCw } from '@lucide/vue'
 import { useIntervalFn, useNow } from '@vueuse/core'
-import { computed, ref, toRef, useId, watch } from 'vue'
+import { computed, ref, toRef, useId, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AccountPlanBadge from '@/components/account-plan-badge/index.vue'
 import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
+import { useRefreshSpin } from '@/composables/useRefreshSpin'
 import { accountIdentityLabel } from '@/utils/accountIdentity'
 import ForecastCapacity from './ForecastCapacity.vue'
 import ForecastSkeleton from './Skeleton.vue'
@@ -29,6 +30,7 @@ const { report, loading, refreshing, canRefresh, refresh } = useAccountQuotaFore
   open,
   account => emit('accountUpdated', account),
 )
+const spinning = useRefreshSpin(refreshing, useTemplateRef('refreshIcon'))
 const { now, pause, resume } = useNow({
   controls: true,
   scheduler: callback => useIntervalFn(callback, 30_000),
@@ -146,9 +148,11 @@ function handleExplanationKeydown(event: KeyboardEvent) {
       <ZButton @click="open = false">
         {{ t('common.actions.close') }}
       </ZButton>
-      <ZButton v-if="canRefresh" type="primary" :loading="refreshing" :disabled="loading" @click="refresh">
+      <ZButton v-if="canRefresh" type="primary" :loading="spinning" :disabled="loading" @click="refresh">
         <template #loading>
-          <RefreshCw class="size-3.5 motion-safe:animate-spin" />
+          <span ref="refreshIcon" class="inline-flex motion-safe:animate-spin">
+            <RefreshCw class="size-3.5" aria-hidden="true" />
+          </span>
         </template>
         <template #icon>
           <RefreshCw class="size-3.5" />

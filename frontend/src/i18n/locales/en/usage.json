@@ -90,7 +90,6 @@
       "allSources": "All sources",
       "requestDetailType": "Request detail type",
       "label": "Usage record filters and actions",
-      "refreshUsageHistory": "Refresh usage history",
       "keyName": "Key name",
       "account": "Account",
       "fieldLabel": "Request detail filter field",

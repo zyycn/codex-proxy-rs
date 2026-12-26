@@ -257,7 +257,7 @@ export function useAccountMutations(options: {
   async function handleRefreshQuota(accountId: string) {
     await refreshingQuotaAccounts.run(accountId, async () => {
       try {
-        const result = await withMinimumDuration(() => refreshAccountQuota({ accountId }))
+        const result = await refreshAccountQuota({ accountId })
         const remainsVisible = await options.replaceAccount(result.account)
         if (!remainsVisible)
           removeFromSelection([accountId])

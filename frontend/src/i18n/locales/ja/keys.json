@@ -143,6 +143,7 @@
       "selectCurrentPageKey": "このページのキーを選択",
       "selectKey": "キーを選択",
       "concurrency": "同時実行数",
+      "requestRate": "RPM",
       "batchDeleteWarning": "削除すると、これらの API キーは直ちに無効になります。この操作は取り消せません",
       "batchDeleteDescription": "選択した {count} 件の API キーを削除しますか？",
       "deleteApiKey": "API キーを削除",

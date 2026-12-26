@@ -5,9 +5,10 @@ import { ZDialog, ZEmpty, ZScrollbar } from '@codex-proxy/ui'
 
 import { ChartNoAxesCombined, Link2, MonitorSmartphone, RefreshCw, TicketCheck, UserRound } from '@lucide/vue'
 
-import { computed, shallowRef, watch } from 'vue'
+import { computed, shallowRef, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AccountPlanBadge from '@/components/account-plan-badge/index.vue'
+import { useRefreshSpin } from '@/composables/useRefreshSpin'
 import { formatRelativeTime } from '@/utils/relative-time'
 import { groupedAccountQuotaWindows, orderedPanelQuotaWindows } from '../../constants'
 import AccountDevicesModal from '../account-devices-modal/index.vue'
@@ -33,6 +34,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n({ useScope: 'global' })
+const spinning = useRefreshSpin(() => props.refreshing, useTemplateRef('refreshIcon'))
 const poolWindows = usePoolQuotaWindows(() => props.account)
 const hasUpstreamPool = computed(() => props.account.upstream?.discovered && (
   props.account.upstream.pool || props.account.upstream.maxConcurrency != null || props.account.upstream.requestsPerMinute != null
@@ -152,12 +154,14 @@ watch(() => props.account.capabilities.quotaForecast, (available) => {
         <QuotaActionButton
           v-if="account.capabilities.quotaRefresh"
           :label="needsPeerDiscovery ? t('accounts.actions.discoverPeer') : t('accounts.quotaForecast.refreshQuota')"
-          :loading="refreshing"
-          :disabled="refreshing"
+          :loading="spinning"
+          :disabled="spinning"
           @click="emit('refreshQuota', account.id)"
         >
           <template #loading>
-            <RefreshCw class="size-3.5 animate-spin motion-reduce:animate-none" />
+            <span ref="refreshIcon" class="inline-flex motion-safe:animate-spin">
+              <RefreshCw class="size-3.5" aria-hidden="true" />
+            </span>
           </template>
           <Link2 v-if="needsPeerDiscovery" class="size-3.5" />
           <RefreshCw v-else class="size-3.5" />

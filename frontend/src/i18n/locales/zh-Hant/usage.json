@@ -90,7 +90,6 @@
       "allSources": "全部來源",
       "requestDetailType": "請求明細類型",
       "label": "使用記錄篩選與操作",
-      "refreshUsageHistory": "刷新使用記錄",
       "keyName": "密鑰名稱",
       "account": "賬號",
       "fieldLabel": "請求明細篩選字段",

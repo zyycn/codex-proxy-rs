@@ -8,6 +8,7 @@ import { computed, shallowRef, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import IconHintPopover from '@/components/IconHintPopover.vue'
 import ProviderFilter from '@/components/ProviderFilter.vue'
+import TableRefreshButton from '@/components/TableRefreshButton.vue'
 import UsageRecordsTable from '@/components/usage-records-table/index.vue'
 import UsageRecordStatusFilter from '@/components/UsageRecordStatusFilter.vue'
 import UsageDetailModal from './components/UsageDetailModal.vue'
@@ -70,7 +71,6 @@ const {
   diagnostics,
   performanceMetric,
   costMetric,
-  refreshingList,
   diagnosticDimension,
   loadUsageRecords,
   refreshUsageRecords,
@@ -117,7 +117,6 @@ watch(timeRange, () => {
           />
           <ProviderFilter
             v-model="providerQuery"
-            :disabled="refreshingList"
             :compact="pageWidth < 400"
             class="shrink-0"
           />
@@ -159,9 +158,6 @@ watch(timeRange, () => {
           <UsageFilters
             v-model:field="filterField"
             v-model:value="filterValue"
-            :loading="loading"
-            :refreshing="refreshingList"
-            @refresh="refreshUsageRecords"
           >
             <template #actions>
               <ZSelect
@@ -172,6 +168,7 @@ watch(timeRange, () => {
                 class="w-38"
               />
               <UsageRecordStatusFilter v-model="recordView" show-labels />
+              <TableRefreshButton :disabled="loading" :refresh="refreshUsageRecords" />
               <ZTableColumnSettings
                 :options="tableColumns.columnOptions.value"
                 @change="tableColumns.setColumnVisible"

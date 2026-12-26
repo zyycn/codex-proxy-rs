@@ -90,7 +90,6 @@
       "allSources": "全部来源",
       "requestDetailType": "请求明细类型",
       "label": "使用记录筛选与操作",
-      "refreshUsageHistory": "刷新使用记录",
       "keyName": "密钥名称",
       "account": "账号",
       "fieldLabel": "请求明细筛选字段",

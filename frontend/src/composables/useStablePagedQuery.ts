@@ -36,8 +36,10 @@ export function useStablePagedQuery<Result extends PageResult>(options: {
     currentPage.value = confirmedPage
   }
 
-  async function execute(targetPage = currentPage.value, execution: { silent?: boolean } = {}) {
-    const requestId = request.start(execution.silent)
+  async function execute(targetPage = currentPage.value, execution: { silent?: boolean, background?: boolean } = {}) {
+    // 手动刷新保留当前列表，同时让请求层正常提示错误。
+    const background = execution.background || execution.silent
+    const requestId = request.start(background)
     currentPage.value = Math.max(1, targetPage)
 
     try {
@@ -60,7 +62,7 @@ export function useStablePagedQuery<Result extends PageResult>(options: {
     catch (cause: unknown) {
       if (request.isCurrent(requestId))
         currentPage.value = confirmedPage
-      request.fail(requestId, cause, execution.silent)
+      request.fail(requestId, cause, background)
       return false
     }
     finally {

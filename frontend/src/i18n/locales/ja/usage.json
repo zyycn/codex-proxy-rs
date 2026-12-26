@@ -90,7 +90,6 @@
       "allSources": "すべての発生元",
       "requestDetailType": "リクエストの種類",
       "label": "利用履歴の絞り込みと操作",
-      "refreshUsageHistory": "利用履歴を更新",
       "keyName": "キー名",
       "account": "アカウント",
       "fieldLabel": "リクエストの絞り込み項目",

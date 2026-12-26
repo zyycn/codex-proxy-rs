@@ -143,6 +143,7 @@
       "selectCurrentPageKey": "选择当前页密钥",
       "selectKey": "选择密钥",
       "concurrency": "并发",
+      "requestRate": "频率",
       "batchDeleteWarning": "删除后这些 API密钥将立即失效，此操作不可撤销",
       "batchDeleteDescription": "确定删除选中的 {count} 个 API密钥吗？",
       "deleteApiKey": "删除 API密钥",

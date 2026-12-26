@@ -230,7 +230,8 @@ watch(() => !loading.value && route.hash === '#reset-credits', async (ready) => 
             data-settings-section="runtime"
             class="grid min-w-0 gap-5"
           >
-            <div class="grid min-w-0 gap-5 @min-[54rem]/settings:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+            <!-- 中缝对齐下面重试区的第一道列缝，偏移量为 (卡片间距 5 + 内边距 5.5 - 两道列缝 9) / 3 -->
+            <div class="grid min-w-0 gap-x-4.5 gap-y-5 @min-[54rem]/settings:grid-cols-[calc(200%/3+var(--spacing)/2)_minmax(0,1fr)]">
               <RotationStrategyCard
                 v-model="form.rotationStrategy"
                 v-model:smart-scheduling="form.smartScheduling"
