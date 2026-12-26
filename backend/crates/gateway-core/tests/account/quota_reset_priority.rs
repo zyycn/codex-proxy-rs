@@ -135,6 +135,34 @@ fn selected_windows_rank_strictly_without_mixing_runtime_scores_or_rotating_near
 }
 
 #[test]
+fn earliest_reset_ignores_elapsed_windows_even_without_grouping() {
+    let mut context = context(RotationStrategy::QuotaResetPriority);
+    let now = context.now;
+    let mut first = candidate("acct_first", 1, None);
+    let mut second = candidate("acct_second", 0, None);
+    first.signals.quota_reset_at = Some(now);
+    first.signals.quota_reset_windows = Some(
+        [
+            (QuotaResetPeriod::FiveHour, 0),
+            (QuotaResetPeriod::Weekly, 120),
+        ]
+        .map(|(period, delay)| AccountQuotaResetWindow {
+            period,
+            reset_at: now + Duration::from_secs(delay),
+            remaining_rank: None,
+        })
+        .into(),
+    );
+    second.signals.quota_reset_at = Some(now + Duration::from_secs(60));
+    let candidates = [first, second];
+    for (delay, expected) in [(0, "acct_second"), (60, "acct_first")] {
+        context.now = now + Duration::from_secs(delay);
+        let selected = AccountSelector.select(&candidates, &context).unwrap();
+        assert_eq!(selected.candidate().account.id().as_str(), expected);
+    }
+}
+
+#[test]
 fn missing_or_elapsed_selected_windows_do_not_fall_back_to_disabled_periods() {
     let mut context = context(RotationStrategy::QuotaResetPriority);
     context.policy = context

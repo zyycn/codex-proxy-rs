@@ -1208,12 +1208,7 @@ fn select_quota_candidate<'a>(
             score(right).total_cmp(&score(left))
         } else {
             let earliest = |candidate: &AccountCandidate| {
-                let reset_at = candidate
-                    .signals
-                    .quota_reset_at
-                    .into_iter()
-                    .chain(candidate.planned_weekly_window(now).map(|w| w.reset_at))
-                    .min();
+                let reset_at = candidate.next_reset(config, now).map(|(at, _)| at);
                 (reset_at.is_none(), reset_at)
             };
             earliest(left).cmp(&earliest(right))
