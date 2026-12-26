@@ -70,7 +70,9 @@ flowchart LR
 2. 固定副本数，逐步增加流量，分别测试多账号选号和集中访问同一 Key 或账号。等统计队列处理完再比较每个请求的读写量，核对上游调用次数、并发峰值和账本
 3. 若数据库连接接近上限或 Redis 延迟持续上升，先核对连接预算、慢查询和热点，再决定是否扩充存储资源。新增 Gateway 仍会访问同一套存储
 
-配置版本复核和按账号范围选号的 PostgreSQL 查询各自使用一次 `store.pool.acquire_timeout_seconds` 预算（默认 5 秒），覆盖等待与查询。预算耗尽时停止等待，不沿用未确认的授权。该值还影响[业务连接的锁等待上限](README.md#配置归属)，不控制整次模型请求的时长
+配置版本复核和按账号范围选号的 PostgreSQL 查询各自使用一次 `store.pool.acquire_timeout_seconds` 预算（默认 5 秒），覆盖等待与查询。预算耗尽时停止等待，不沿用未确认的授权。该值还影响[业务池连接分配及锁等待上限](README.md#配置归属)，不控制整次模型请求的时长
+
+持续出现存储不可用错误时，检查数据库锁等待和连接占用。网关会[限制同类预检的积压](../docs/architecture.md#并发等待)，因此部分请求可能在超时之前就失败。存储恢复后，网关通过后续请求自动恢复并发，无需重启实例
 
 排查延迟时，可在单个实例将 `host.logging.level` 临时设为 `'info,gateway_store::timing=debug'`。按 `operation` 和 `outcome` 汇总 `elapsed_us`，区分取连接（如 `pg_accounts_acquire`）、执行查询（`pg_accounts_query`）和 Redis 操作。外层超时或请求中断时，未完成的操作记录为 `cancelled`。高并发下日志量较大，采样后恢复原级别
 

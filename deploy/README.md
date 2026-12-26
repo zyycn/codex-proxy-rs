@@ -649,6 +649,11 @@ duration 使用 `500ms`、`1m30s` 等带单位形式。参数可能进入 shell 
 单次锁等待上限取该值与 5 秒中的较小值。调低此值会让争抢同一行或表锁的操作更早失败。
 迁移和显式指定锁等待时限的事务沿用各自的设置
 
+观测查询、统计投影、账号详情与凭据导出、请求和运维记录写入、历史清理以及备份快照共用业务连接池中的一部分名额。
+从 `store.pool.max_connections` 中扣除向上取整的 20% 后，剩余名额是这些操作合计可用的上限。
+例如池上限为 20 时，这些操作最多同时占用 16 条连接。请求准入和费用结算等操作仍能使用整个池。
+等待名额和取连接共用一次 `store.pool.acquire_timeout_seconds` 时限。备份进程 `pg_dump` 另建连接
+
 `store.pool.observability_timeout_seconds` 默认 120 秒，控制观测查询与统计 Worker 的操作预算，
 缓存等待和统计事务的 SQL 时限沿用该配置。修改后重启应用；连接排队仍受
 `store.pool.acquire_timeout_seconds` 约束，模型请求时限由 `api.request_timeout_seconds` 单独控制
