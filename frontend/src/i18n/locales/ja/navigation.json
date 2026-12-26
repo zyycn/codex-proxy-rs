@@ -9,6 +9,7 @@
     "plugins": "プラグイン",
     "appearance": "テーマ設定",
     "settings": "システム設定",
+    "multiNodeDeployment": "マルチノード構成",
     "update": {
       "available": "新しいバージョンがあります。システム更新を開く",
       "open": "システム更新を開く"

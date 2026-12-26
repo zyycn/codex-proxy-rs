@@ -230,10 +230,22 @@ impl Drop for PendingWrite {
 impl ClientBudgetWriter {
     /// 集群登记续期与过期恢复独立受监督，单机没有登记表写入任务
     pub fn recovery_worker(&self) -> Option<impl DaemonTask + use<>> {
-        self.inner
-            .journal
-            .as_ref()
-            .map(|_| super::journal::ChargeRecovery(self.inner.clone()))
+        self.charge_maintenance(true)
+    }
+
+    pub(crate) fn renewal_worker(&self) -> Option<impl DaemonTask + use<>> {
+        self.charge_maintenance(false)
+    }
+
+    fn charge_maintenance(
+        &self,
+        recover_expired: bool,
+    ) -> Option<super::journal::ChargeMaintenance> {
+        self.inner.journal.as_ref()?;
+        Some(super::journal::ChargeMaintenance {
+            store: self.inner.clone(),
+            recover_expired,
+        })
     }
 
     fn next(

@@ -6,6 +6,7 @@ import { ZAside, ZIconButton, ZMenu, ZMenuItem, ZMotionIcon, ZPopover, ZScrollba
 import {
   ArrowUpCircle,
   Blocks,
+  Boxes,
   BringToFront,
   ChartNoAxesColumn,
   FolderTree,
@@ -28,6 +29,7 @@ import { useI18n } from 'vue-i18n'
 import { isNavigationFailure, NavigationFailureType, useRoute, useRouter } from 'vue-router'
 import AppLanguageMenu from '@/components/AppLanguageMenu.vue'
 import FestivalBrand from '@/components/festival/FestivalBrand.vue'
+import IconHintPopover from '@/components/IconHintPopover.vue'
 import { normalizeSystemVersion, useSystemUpdate } from '@/layout/composables/useSystemUpdate'
 import { systemUpdateChannelLabels } from '@/layout/constants/system-update-channels'
 import { pluginPageLocation, shortPluginInstanceId } from '@/router/plugin'
@@ -234,12 +236,20 @@ onMounted(() => {
     :class="mobile ? 'flex' : 'hidden min-[961px]:flex'"
   >
     <div class="mx-4 mt-6 flex h-12 shrink-0 items-center gap-3 motion-safe:transition-transform duration-z-slow ease-z-enter" :class="{ 'translate-x-1.5': isCollapsed }">
-      <ZMotionIcon
-        variant="brand"
-        class="inline-flex size-11 shrink-0 items-center justify-center relative -top-0.5 rounded-z"
-      >
-        <FestivalBrand :festival="themeStore.activeFestival" class="size-11" />
-      </ZMotionIcon>
+      <span class="relative -top-0.5 inline-flex size-11 shrink-0">
+        <ZMotionIcon variant="brand" class="inline-flex size-full items-center justify-center rounded-z">
+          <FestivalBrand :festival="themeStore.activeFestival" class="size-11" />
+        </ZMotionIcon>
+        <span v-if="clustered" class="absolute -right-0.5 -bottom-0.5 flex">
+          <IconHintPopover
+            :label="t('navigation.multiNodeDeployment')"
+            placement="bottom"
+            class="relative size-3 rounded-sm bg-z-primary text-z-text-light-solid ring-2 ring-(--z-layout-sider-bg) after:absolute after:-inset-1.5"
+          >
+            <Boxes class="size-2.5" aria-hidden="true" />
+          </IconHintPopover>
+        </span>
+      </span>
       <div
         class="grid min-w-0 content-center overflow-hidden whitespace-nowrap motion-safe:transition-[opacity,translate] duration-z-base ease-z-enter"
         :class="{ '-translate-x-1.5 opacity-0': isCollapsed }"

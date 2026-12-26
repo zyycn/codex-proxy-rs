@@ -1,9 +1,16 @@
 <script setup lang="ts">
+import type { PopoverPlacement } from '@codex-proxy/ui'
 import { ZTooltip } from '@codex-proxy/ui'
 import { useTemplateRef } from 'vue'
 
 defineOptions({ inheritAttrs: false })
-defineProps<{ label: string, disabled?: boolean }>()
+withDefaults(defineProps<{
+  label: string
+  disabled?: boolean
+  placement?: PopoverPlacement
+}>(), {
+  placement: 'top',
+})
 
 const popover = useTemplateRef('popover')
 </script>
@@ -14,7 +21,7 @@ const popover = useTemplateRef('popover')
     v-else
     ref="popover"
     :trigger="$slots.reference ? 'hover' : ['hover', 'click']"
-    placement="top" effect="light" :offset="6"
+    :placement="placement" effect="light" :offset="6"
     :show-after="500"
     :content="label"
     popper-class="max-w-64! font-medium"

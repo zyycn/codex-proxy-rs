@@ -28,9 +28,25 @@ const RECONCILE_INTERVAL: Duration = Duration::from_secs(10);
 const LEASE_TTL: Duration = RECONCILE_INTERVAL.saturating_mul(3);
 
 // 重试队列有独立的故障退避，个别结算失败不能阻塞其他流式请求续期
-pub(super) struct ChargeRecovery(pub(super) Arc<PgClientBudgetStore>);
+pub(super) struct ChargeMaintenance {
+    pub(super) store: Arc<PgClientBudgetStore>,
+    pub(super) recover_expired: bool,
+}
 
-impl DaemonTask for ChargeRecovery {
+impl ChargeMaintenance {
+    async fn reconcile(&self) -> Result<(), ClientBudgetError> {
+        let Some(registry) = &self.store.journal else {
+            return Ok(());
+        };
+        registry.renew_active(&self.store.pool).await?;
+        if self.recover_expired {
+            self.store.recover_expired().await?;
+        }
+        Ok(())
+    }
+}
+
+impl DaemonTask for ChargeMaintenance {
     fn run(&self, context: WorkerDaemonContext) -> BoxFuture<'_, Result<(), WorkerTaskError>> {
         Box::pin(async move {
             let mut interval = tokio::time::interval(RECONCILE_INTERVAL);
@@ -45,7 +61,7 @@ impl DaemonTask for ChargeRecovery {
                     .cancellation()
                     .run_until_cancelled(tokio::time::timeout(
                         RECONCILE_INTERVAL / 2,
-                        self.0.reconcile(),
+                        self.reconcile(),
                     ))
                     .await
                 else {
@@ -175,7 +191,7 @@ impl ChargeRegistry {
         Ok(())
     }
 
-    async fn reconcile_active(&self, pool: &PgPool) -> Result<(), ClientBudgetError> {
+    async fn renew_active(&self, pool: &PgPool) -> Result<(), ClientBudgetError> {
         self.batches.prune()?;
         let ids = {
             let mut active = self.active.lock().map_err(|_| ClientBudgetError(None))?;
@@ -200,6 +216,12 @@ impl ChargeRegistry {
             .await
             .map_err(db_error)?;
         }
+        Ok(())
+    }
+}
+
+impl PgClientBudgetStore {
+    async fn recover_expired(&self) -> Result<(), ClientBudgetError> {
         // 仅有尝试事实时，无法推断最终金额和完成时间，保留给核账
         sqlx::query(
             "with expired as (
@@ -210,19 +232,9 @@ impl ChargeRegistry {
              update client_api_key_pending_charges p set needs_review = true
              from expired where expired.request_id = p.request_id",
         )
-        .execute(pool)
+        .execute(&self.pool)
         .await
         .map_err(db_error)?;
-        Ok(())
-    }
-}
-
-impl PgClientBudgetStore {
-    pub(super) async fn reconcile(&self) -> Result<(), ClientBudgetError> {
-        let Some(registry) = &self.journal else {
-            return Ok(());
-        };
-        registry.reconcile_active(&self.pool).await?;
         // 短期领取过期登记，多个恢复任务分担积压，领取者再次失联仍可按 ID 接管
         let completed = sqlx::query_as::<_, (String, String, String, DateTime<Utc>)>(
             "with due as (

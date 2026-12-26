@@ -185,6 +185,58 @@ async fn queued_attempt_cannot_use_stale_capacity_when_notification_is_lost() {
 }
 
 #[tokio::test]
+async fn renewal_only_extends_live_local_requests_and_allows_another_attempt() {
+    let Some(database) = TestDatabase::create("charge_renewal").await else {
+        return;
+    };
+    seed(&database, "key", "0", "0").await;
+    let (local, writer) = gateway(&database, "local");
+    let (other, _writer) = gateway(&database, "other");
+    let revision = revision(&database).await;
+    let fee = charge("key", "active", "0.25");
+    let active = register(&local, &fee, revision).await;
+    active.begin_attempt(NonZeroU32::MIN).await.unwrap();
+    let _remote = register(&other, &charge("key", "remote", "0"), revision).await;
+    drop(register(&local, &charge("key", "dropped", "0"), revision).await);
+    let expired = register(&local, &charge("key", "expired", "0"), revision).await;
+    // 缩短首个租期，用数据库时钟区分本轮续租和原始登记
+    sqlx::query(
+        "update client_api_key_pending_charges set lease_until = now() +
+         case when request_id = 'req_expired' then interval '-1 second' else interval '8 seconds' end",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+
+    let context = WorkerDaemonContext::new(CancellationToken::new());
+    let worker = writer.recovery_worker().unwrap();
+    let task = tokio::spawn({
+        let context = context.clone();
+        async move { worker.run(context).await }
+    });
+    tokio::time::timeout(Duration::from_secs(4), context.progress_since(0))
+        .await
+        .unwrap();
+    context.cancellation().cancel();
+    task.await.unwrap().unwrap();
+    let renewed: Vec<String> = sqlx::query_scalar(
+        "select request_id from client_api_key_pending_charges where lease_until > now() + interval '8 seconds'",
+    )
+    .fetch_all(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(renewed, ["req_active"]);
+    assert!(expired.verify_revision().await.is_err());
+    active.verify_revision().await.unwrap();
+    active
+        .begin_attempt(NonZeroU32::new(2).unwrap())
+        .await
+        .unwrap();
+    local.settle(fee).await.unwrap();
+    database.close().await;
+}
+
+#[tokio::test]
 async fn lost_gateway_recovers_completed_charges_and_preserves_unknown_attempts() {
     let Some(database) = TestDatabase::create("cluster_charge_recover").await else {
         return;

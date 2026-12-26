@@ -78,7 +78,7 @@ impl StoreBundle {
         std::mem::take(&mut self.worker_contributions)
     }
 
-    /// 在插件命令真正执行前启动四个必要写泵；不注册任何后台业务 Worker
+    /// 在插件命令真正执行前启动写泵，集群模式仅续租本进程的活跃计费登记
     pub fn start_command_line_writes(&mut self) -> Result<(), CommandStoreDrainError> {
         if self.command_drain.is_some() {
             return Err(CommandStoreDrainError);
