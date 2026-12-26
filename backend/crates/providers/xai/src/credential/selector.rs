@@ -136,7 +136,8 @@ impl GrokAccountSessionSelector {
             queue_policy,
             request.deadline().at(),
             request.concurrency_wait_budget(),
-        );
+        )
+        .with_periodic_recheck(request.required_account().is_none());
         let diagnostic = request.eligibility().bypasses_local_eligibility();
         let identity = request.affinity().filter(|_| !diagnostic);
         let affinity_key = identity

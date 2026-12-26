@@ -1241,7 +1241,7 @@ async fn smart_queue_weight_changes_the_selected_wait_queue_and_respects_require
             None => assert_eq!(queue_weight, 0.0),
             other => panic!("unexpected queue probe: {other:?}"),
         }
-        drop((next, probe));
+        drop(probe);
         // 其他账号先空闲不能解除 required account 限制
         fixture
             .coordinator
@@ -1251,7 +1251,8 @@ async fn smart_queue_weight_changes_the_selected_wait_queue_and_respects_require
             .get_mut(&account_id("unhealthy"))
             .unwrap()
             .in_flight = 0;
-        tokio::time::sleep(Duration::from_millis(110)).await;
+        // 普通请求即使排在固定账号请求之后，也能在晋升前取得其他账号的空位
+        assert_eq!(next.await.unwrap().account_id(), &account_id("unhealthy"));
         assert!(head.as_mut().now_or_never().is_none());
         fixture
             .coordinator
