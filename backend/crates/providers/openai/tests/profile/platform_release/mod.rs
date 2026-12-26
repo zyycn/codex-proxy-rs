@@ -86,7 +86,17 @@ impl DesktopArtifactTransport for Transport {
                     .unwrap()
                     + 1
             };
-            Ok(serde_json::from_value(json!({"identity":{"etag":format!("\"{build}\""),"size":1000}, "release":{"codexVersion":format!("0.200.{round}"), "desktopVersion":format!("30.1.{round}"), "desktopBuild":build.to_string(), "verifiedAt":null}})).unwrap())
+            Ok(serde_json::from_value(json!({
+                "identity":{"etag":format!("\"{build}\""),"size":1000},
+                "release":{
+                    "codexVersion":format!("0.200.{round}"),
+                    "desktopVersion":format!("30.1.{round}"),
+                    "desktopBuild":build.to_string(),
+                    "chromiumMajor":170 + round,
+                    "verifiedAt":null
+                }
+            }))
+            .unwrap())
         })
     }
 }
@@ -114,6 +124,7 @@ async fn releases_are_independent_atomic_cached_and_preserved_on_failures_or_rol
         ..Default::default()
     };
     let frozen = selection.resolve(&state).unwrap();
+    assert_eq!(frozen.chromium_major, Some(170));
     *transport.round.lock().unwrap() = 1;
     service.refresh().await;
     assert_eq!(selection.resolve(&state).unwrap(), frozen);
@@ -125,13 +136,16 @@ async fn releases_are_independent_atomic_cached_and_preserved_on_failures_or_rol
     );
     assert_eq!(*transport.seen_previous.lock().unwrap(), 8);
     for target in TARGETS.into_iter().skip(1) {
-        assert_eq!(
-            state
-                .client_release(ClientKind::Desktop, target.platform, target.arch)
-                .unwrap()
-                .codex_version,
-            "0.200.1"
-        );
+        let mut preset = ClientProfileSelection {
+            platform: target.platform,
+            arch: Some(target.arch.into()),
+            ..Default::default()
+        };
+        let latest = preset.resolve(&state).unwrap();
+        assert_eq!(latest.codex_version, "0.200.1");
+        assert_eq!(latest.chromium_major, Some(171));
+        preset.version_lag = Some(1);
+        assert_eq!(preset.resolve(&state).unwrap().chromium_major, Some(170));
     }
     *transport.round.lock().unwrap() = 2;
     service.refresh().await;

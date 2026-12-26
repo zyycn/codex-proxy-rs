@@ -70,6 +70,8 @@ fn zip(arm: bool, payload: &[u8]) -> Vec<u8> {
     );
     for (name, data) in [
         ("AppxManifest.xml", manifest.as_bytes()),
+        ("app/162.0.8450.2.manifest", b"<assembly/>"),
+        ("app/plugins/118.0.1122.0.manifest", b"<assembly/>"),
         ("app/resources/app.asar", &asar()),
         ("app/resources/codex.exe", payload),
     ] {
@@ -79,11 +81,25 @@ fn zip(arm: bool, payload: &[u8]) -> Vec<u8> {
     zip.finish().unwrap().into_inner()
 }
 fn deb(arm: bool) -> Vec<u8> {
+    deb_with_versions(arm, &[b"162.0.8450.2\n"])
+}
+
+fn deb_with_versions(arm: bool, versions: &[&[u8]]) -> Vec<u8> {
     let mut tar = tar::Builder::new(Vec::new());
     for (path, data) in [
         ("./usr/lib/chatgpt/resources/app.asar", asar()),
         ("./usr/lib/chatgpt/resources/codex", core(false, arm)),
-    ] {
+        (
+            "./usr/lib/chatgpt/resources/version",
+            b"118.0.1122.0".to_vec(),
+        ),
+    ]
+    .into_iter()
+    .chain(
+        versions
+            .iter()
+            .map(|v| ("./usr/lib/chatgpt/version", v.to_vec())),
+    ) {
         let mut header = tar::Header::new_gnu();
         header.set_size(data.len() as u64);
         header.set_mode(0o644);
@@ -124,10 +140,40 @@ fn windows_and_linux_read_versions_from_the_same_package_and_check_architecture(
         assert_eq!(windows.codex_version, "0.155.0-alpha.9");
         assert_eq!(windows.desktop_version.as_deref(), Some("26.915.31029"));
         assert_eq!(windows.desktop_build.as_deref(), Some("9771"));
+        assert_eq!(windows.chromium_major, Some(162));
         let other = if arm { "x86_64" } else { "arm64" };
         assert!(read_windows(Cursor::new(zip(arm, &core(true, arm))), other).is_err());
         assert!(read_windows(Cursor::new(zip(arm, &core(true, !arm))), arch).is_err());
         assert!(read_linux(Cursor::new(deb(arm)), other).is_err());
+    }
+}
+
+#[test]
+fn missing_invalid_or_ambiguous_runtime_keeps_the_bundled_core() {
+    let mut archive =
+        zip::ZipWriter::new_append(Cursor::new(zip(false, &core(true, false)))).unwrap();
+    archive
+        .start_file(
+            "app/163.0.8500.0.manifest",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+    let windows = read_windows(
+        Cursor::new(archive.finish().unwrap().into_inner()),
+        "x86_64",
+    )
+    .unwrap();
+    assert_eq!(windows.chromium_major, None);
+    assert_eq!(windows.codex_version, "0.155.0-alpha.9");
+    for versions in [
+        &[][..],
+        &[b"162.1".as_slice()],
+        &[b"162.0.5.a".as_slice()],
+        &[b"0.0.5.4".as_slice()],
+        &[b"162.0.5.4".as_slice(), b"163.0.0.1"],
+    ] {
+        let linux = read_linux(Cursor::new(deb_with_versions(false, versions)), "x86_64").unwrap();
+        assert_eq!(linux, windows);
     }
 }
 #[test]

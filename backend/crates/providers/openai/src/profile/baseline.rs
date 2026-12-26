@@ -49,6 +49,7 @@ pub(super) struct DesktopRelease {
     pub core: CoreRelease,
     pub version: &'static str,
     pub build: &'static str,
+    pub chromium_major: u16,
 }
 
 pub(super) struct DesktopArtifact {
@@ -57,64 +58,65 @@ pub(super) struct DesktopArtifact {
     pub etag: &'static str,
 }
 
-// 官方 npm 稳定版本及六个平台依赖，核验于 2026-12-13T11:33:38Z
+// 官方 npm 稳定版本及六个平台依赖，核验于 2026-12-26T20:08:37Z
 pub(super) const CLI_RELEASE: CoreRelease = CoreRelease {
-    version: "0.177.4",
-    verified_at_millis: 1_797_161_618_000,
+    version: "0.180.0",
+    verified_at_millis: 1_798_315_717_000,
 };
 
-// macOS arm64 ZIP 中的 Codex Framework 159.0.8154.59，与下方发布配套
-pub(super) const MACOS_CHROMIUM_MAJOR: u16 = 159;
-// macOS arm64 ZIP；核验于 2026-12-13T11:34:03Z
+// macOS arm64 ZIP；核验于 2026-12-26T20:08:37Z
 pub(super) const MACOS_RELEASE: DesktopRelease = DesktopRelease {
     core: CoreRelease {
-        version: "0.177.4",
-        verified_at_millis: 1_797_161_643_000,
+        version: "0.180.0-alpha.5.1",
+        verified_at_millis: 1_798_315_717_000,
     },
-    version: "26.1209.41427",
-    build: "40556",
+    version: "26.1218.51550",
+    build: "48034",
+    chromium_major: 159,
 };
 
-// Windows 两种架构的 MSIX；核验于 2026-12-13T11:33:55Z
+// Windows 两种架构的 MSIX；核验于 2026-12-26T20:08:37Z
 pub(super) const WINDOWS_RELEASE: DesktopRelease = DesktopRelease {
     core: CoreRelease {
-        version: "0.177.4",
-        verified_at_millis: 1_797_161_635_000,
+        version: "0.180.0-alpha.5.1",
+        verified_at_millis: 1_798_315_717_000,
     },
-    version: "26.1209.41427",
-    build: "40556",
+    version: "26.1218.51550",
+    build: "48034",
+    chromium_major: 159,
 };
 pub(super) const WINDOWS_ARTIFACTS: [DesktopArtifact; 2] = [
     DesktopArtifact {
         arch: "x86_64",
-        size: 773_705_386,
-        etag: "\"0x8DF58E69BEB3536\"",
+        size: 855_231_348,
+        etag: "\"0x8DF614B1C6697CB\"",
     },
     DesktopArtifact {
         arch: "arm64",
-        size: 797_207_886,
-        etag: "\"0x8DF58E6A0B9BF72\"",
+        size: 877_867_266,
+        etag: "\"0x8DF614B2281E180\"",
     },
 ];
 
-// Linux 两种架构的 DEB；核验于 2026-12-13T11:34:00Z
+// Linux 两种架构的 DEB；核验于 2026-12-26T20:08:37Z
 pub(super) const LINUX_RELEASE: DesktopRelease = DesktopRelease {
     core: CoreRelease {
-        version: "0.177.4",
-        verified_at_millis: 1_797_161_640_000,
+        version: "0.180.0-alpha.5.1",
+        verified_at_millis: 1_798_315_717_000,
     },
-    version: "26.1209.41427",
-    build: "40556",
+    version: "26.1218.51550",
+    build: "48034",
+    chromium_major: 159,
 };
 pub(super) const LINUX_ARTIFACTS: [DesktopArtifact; 2] = [
     DesktopArtifact {
         arch: "x86_64",
-        size: 532_449_018,
-        etag: "\"0x8DF58B03EEDE248\"",
+        size: 540_885_846,
+        etag: "\"0x8DF6099FF761201\"",
     },
     DesktopArtifact {
         arch: "arm64",
-        size: 515_044_130,
-        etag: "\"0x8DF58B03C18E8C6\"",
+        size: 526_155_894,
+        etag: "\"0x8DF6099FC5E5A88\"",
     },
 ];

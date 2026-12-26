@@ -178,48 +178,83 @@ async fn transcription_uses_selected_account_and_endpoint_profile_without_model_
 }
 
 #[tokio::test]
-async fn transcription_uses_the_frozen_macos_runtime_for_user_agent_and_client_hints() {
+async fn transcription_uses_the_frozen_runtime_of_each_desktop_and_cli_preset() {
+    use provider_openai::profile::selection::{ClientKind, ClientPlatform, ClientProfileSelection};
+
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/backend-api/transcribe"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"text":"yes"})))
-        .expect(1)
+        .expect(11)
         .mount(&server)
         .await;
     let store = Arc::new(MemoryAccountStore::default());
     oauth_account(&store, ID, Some("plus")).await;
     let provider = provider_with_base_url(&store, format!("{}/backend-api", server.uri()));
-    let profile = CodexWireProfile {
+    let state = CodexWireProfileState::new(CodexWireProfile {
         chromium_major: Some(160),
         ..Default::default()
-    };
-    let attempt = context_for_request(
-        RequestAttemptContext::new(
-            ModelRequestId::new("req_transcription_mac").unwrap(),
-            ClientApiKeyId::new("key_openai_contract").unwrap(),
-        )
-        .with_request_profile(Some(OpaqueProviderData::new(
-            json!(profile).as_object().unwrap().clone(),
-        ))),
-        CancellationToken::new(),
-    );
-    let mut stream = provider.execute(transcription(), attempt).await.unwrap();
-    while let Some(event) = stream.next().await {
-        event.unwrap();
+    });
+    let options = state.selection_options().unwrap();
+    for preset in options.expose_to_provider()["presets"].as_array().unwrap() {
+        let mut selection: ClientProfileSelection =
+            serde_json::from_value(preset["configuration"].clone()).unwrap();
+        for arch in ["arm64", "x86_64"] {
+            if selection.client == ClientKind::Desktop
+                && selection.platform == ClientPlatform::Macos
+                && arch == "x86_64"
+            {
+                continue;
+            }
+            selection.arch = Some(arch.into());
+            let profile = selection.resolve(&state).unwrap();
+            let attempt = context_for_request(
+                RequestAttemptContext::new(
+                    ModelRequestId::new("req_transcription_profile").unwrap(),
+                    ClientApiKeyId::new("key_openai_contract").unwrap(),
+                )
+                .with_request_profile(Some(OpaqueProviderData::new(
+                    json!(profile).as_object().unwrap().clone(),
+                ))),
+                CancellationToken::new(),
+            );
+            let mut stream = provider
+                .clone()
+                .execute(transcription(), attempt)
+                .await
+                .unwrap();
+            while let Some(event) = stream.next().await {
+                event.unwrap();
+            }
+            let requests = server.received_requests().await.unwrap();
+            let h = &requests.last().unwrap().headers;
+            assert_no_session_headers(h);
+            assert!(!h.contains_key("version"));
+            if selection.client == ClientKind::Cli {
+                assert_eq!(h["user-agent"], profile.user_agent());
+                assert!(!h.contains_key("originator"));
+                assert!(!h.keys().any(|name| name.as_str().starts_with("sec-ch-ua")));
+                continue;
+            }
+            let (platform, system) = match selection.platform {
+                ClientPlatform::Macos => ("macOS", "Macintosh; Intel Mac OS X 10_15_7"),
+                ClientPlatform::Windows => ("Windows", "Windows NT 10.0; Win64; x64"),
+                ClientPlatform::Linux => ("Linux", "X11; Linux x86_64"),
+            };
+            let major = profile.chromium_major.unwrap();
+            assert_eq!(
+                h["user-agent"],
+                format!(
+                    "Mozilla/5.0 ({system}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
+                )
+            );
+            assert_eq!(h["sec-ch-ua"], format!(r#""Chromium";v="{major}""#));
+            assert_eq!(h["sec-ch-ua-mobile"], "?0");
+            assert_eq!(h["sec-ch-ua-platform"], format!(r#""{platform}""#));
+            assert_eq!(h["originator"], "Codex Desktop");
+            assert!(!h.contains_key("sec-ch-ua-full-version-list"));
+        }
     }
-    let requests = server.received_requests().await.unwrap();
-    let h = &requests[0].headers;
-    assert_eq!(
-        h["user-agent"],
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36"
-    );
-    assert_eq!(h["sec-ch-ua"], r#""Chromium";v="160""#);
-    assert_eq!(h["sec-ch-ua-mobile"], "?0");
-    assert_eq!(h["sec-ch-ua-platform"], r#""macOS""#);
-    assert_eq!(h["originator"], "Codex Desktop");
-    assert!(!h.contains_key("sec-ch-ua-full-version-list"));
-    assert!(!h.contains_key("version"));
-    assert_no_session_headers(h);
 }
 
 fn assert_no_session_headers(h: &reqwest::header::HeaderMap) {

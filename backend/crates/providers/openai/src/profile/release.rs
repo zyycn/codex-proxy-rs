@@ -37,6 +37,16 @@ pub(super) const ARTIFACT_PROFILE_CACHE_RENEW_INTERVAL: Duration =
     Duration::from_secs(24 * 60 * 60);
 const ARTIFACT_PROFILE_SCHEMA_VERSION: u64 = 1;
 
+// 同一构建的缓存内容不可改写，含 Chromium 的版本元组使用独立的缓存键
+pub(super) fn desktop_artifact_key(platform: ClientPlatform, arch: &str) -> String {
+    let platform = match platform {
+        ClientPlatform::Macos => "macos",
+        ClientPlatform::Windows => "windows",
+        ClientPlatform::Linux => "linux",
+    };
+    format!("desktop-{platform}-{arch}-v2")
+}
+
 /// 同一个官方 Desktop ZIP 中核验出的原子版本元组
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodexBundledReleaseProfile {
@@ -85,7 +95,10 @@ impl CodexArtifactProfileCache {
         &self,
     ) -> Result<Option<CodexBundledReleaseProfile>, CodexDesktopReleaseError> {
         self.store
-            .read(&self.provider_kind, "desktop-macos-arm64")
+            .read(
+                &self.provider_kind,
+                &desktop_artifact_key(ClientPlatform::Macos, "arm64"),
+            )
             .await
             .map_err(CodexDesktopReleaseError::ArtifactCache)?
             .map(decode_artifact_profile)
@@ -144,7 +157,7 @@ fn encode_artifact_profile(
     }
     Ok(ProviderArtifactProfile::new(
         provider_kind,
-        "desktop-macos-arm64".to_owned(),
+        desktop_artifact_key(ClientPlatform::Macos, "arm64"),
         artifact_sequence,
         profile.verified_at.into(),
         OpaqueProviderData::new(fields),

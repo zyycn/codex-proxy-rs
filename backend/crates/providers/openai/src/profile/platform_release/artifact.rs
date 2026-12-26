@@ -1,6 +1,6 @@
-//! 从 Windows MSIX 和 Linux DEB 的同一制品读取应用元数据与 bundled Core
+//! 从 Windows MSIX 和 Linux DEB 的同一制品读取应用、Core 和 Chromium 版本
 
-use super::super::desktop_artifact::CoreVersionScanner;
+use super::super::desktop_artifact::{CoreVersionScanner, chromium_major};
 use super::super::selection::{ClientPlatform, ClientRelease};
 use super::range::invalid;
 use super::xz::IndexedXz;
@@ -60,6 +60,13 @@ pub fn read_windows<R: Read + Seek>(source: R, arch: &str) -> io::Result<ClientR
         }
         read_package(file, length)?
     };
+    // Chromium 的并行程序集清单位于应用根目录，忽略子目录中的其他组件
+    release.chromium_major = {
+        let mut versions = zip.file_names().filter_map(|name| {
+            chromium_major(name.ok()?.strip_prefix("app/")?.strip_suffix(".manifest")?)
+        });
+        versions.next().filter(|_| versions.next().is_none())
+    };
     let file = zip
         .by_name("app/resources/codex.exe")
         .map_err(|_| invalid())?;
@@ -113,13 +120,31 @@ pub fn read_linux<R: Read + Seek>(mut source: R, arch: &str) -> io::Result<Clien
     let mut tar = tar::Archive::new(xz);
     let mut asar = None;
     let mut core = None;
+    let mut runtime = None;
     for entry in tar.entries_with_seek()?.take(30_000) {
-        let entry = entry?;
+        let mut entry = entry?;
         let path = entry.path()?;
         let path = path.to_str().ok_or_else(invalid)?.trim_start_matches("./");
         let target = match path {
             "usr/lib/chatgpt/resources/app.asar" => Some(&mut asar),
             "usr/lib/chatgpt/resources/codex" => Some(&mut core),
+            "usr/lib/chatgpt/version" => {
+                // 只读取主应用的短文本版本，缺少或无法识别时仍可更新 Core
+                if runtime.is_none() && entry.header().entry_type().is_file() && entry.size() <= 64
+                {
+                    let mut bytes = [0; 64];
+                    let version = &mut bytes[..entry.size() as usize];
+                    entry.read_exact(version)?;
+                    runtime = Some(
+                        std::str::from_utf8(version)
+                            .ok()
+                            .and_then(|s| chromium_major(s.trim())),
+                    );
+                } else {
+                    runtime = Some(None);
+                }
+                None
+            }
             _ => None,
         };
         if let Some(target) = target {
@@ -128,9 +153,6 @@ pub fn read_linux<R: Read + Seek>(mut source: R, arch: &str) -> io::Result<Clien
             }
             *target = Some((entry.raw_file_position(), entry.size()));
         }
-        if asar.is_some() && core.is_some() {
-            break;
-        }
     }
     let mut xz = tar.into_inner();
     let (asar_offset, asar_size) = asar.ok_or_else(invalid)?;
@@ -138,6 +160,7 @@ pub fn read_linux<R: Read + Seek>(mut source: R, arch: &str) -> io::Result<Clien
     let (offset, length, _) = asar_package_location(&mut xz, asar_size)?;
     xz.seek(SeekFrom::Start(asar_offset + offset))?;
     let mut release = read_package(&mut xz, length)?;
+    release.chromium_major = runtime.flatten();
     let (offset, size) = core.ok_or_else(invalid)?;
     xz.seek(SeekFrom::Start(offset))?;
     release.codex_version = read_core(xz, size, ClientPlatform::Linux, arch)?;

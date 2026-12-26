@@ -263,7 +263,12 @@ impl ClientProfileSelection {
             codex_version: release.codex_version,
             desktop_version: release.desktop_version.unwrap_or_default(),
             desktop_build: release.desktop_build.unwrap_or_default(),
-            chromium_major: release.chromium_major,
+            // 自定义系统类型可以与预设平台不同，不能借用该包的运行时
+            chromium_major: release.chromium_major.filter(|_| {
+                self.os_type
+                    .as_deref()
+                    .is_none_or(|os| os == self.platform.os_type())
+            }),
             os_type: self
                 .os_type
                 .clone()

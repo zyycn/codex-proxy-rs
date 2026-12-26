@@ -51,16 +51,9 @@ pub const TARGETS: [DesktopTarget; 4] = [
 
 impl DesktopTarget {
     fn key(self) -> String {
-        format!(
-            "desktop-{}-{}",
-            if self.platform == ClientPlatform::Windows {
-                "windows"
-            } else {
-                "linux"
-            },
-            self.arch
-        )
+        super::release::desktop_artifact_key(self.platform, self.arch)
     }
+
     fn url(self) -> io::Result<String> {
         let path = match (self.platform, self.arch) {
             (ClientPlatform::Windows, "x86_64") => "ChatGPT-x64.msix",
@@ -332,7 +325,7 @@ fn baseline_artifacts() -> BTreeMap<DesktopTarget, VerifiedArtifact> {
                         codex_version: release.core.version.to_owned(),
                         desktop_version: Some(release.version.to_owned()),
                         desktop_build: Some(release.build.to_owned()),
-                        chromium_major: None,
+                        chromium_major: Some(release.chromium_major),
                         verified_at: Some(release.core.verified_at()),
                     },
                     identity: ArtifactIdentity {

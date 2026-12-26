@@ -1,6 +1,7 @@
 //! 验证各端点共用当前客户端画像并保留部署指定的驻留与路由请求头
 
 use super::*;
+use provider_openai::profile::selection::{ClientKind, ClientProfileSelection};
 use provider_openai::transport::build_reqwest_client;
 use uuid::Uuid;
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::any};
@@ -151,6 +152,65 @@ async fn desktop_endpoints_use_the_current_bundled_release() {
 }
 
 #[tokio::test]
+async fn account_requests_follow_the_six_client_presets() {
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"rate_limit":{"limit_reached":false}})),
+        )
+        .expect(6)
+        .mount(&server)
+        .await;
+    let state = CodexWireProfileState::new(CodexWireProfile::default());
+    let options = state.selection_options().unwrap();
+    for preset in options.expose_to_provider()["presets"].as_array().unwrap() {
+        let selection: ClientProfileSelection =
+            serde_json::from_value(preset["configuration"].clone()).unwrap();
+        let profile = selection.resolve(&state).unwrap();
+        let client = CodexBackendClient::new(
+            build_reqwest_client().unwrap(),
+            format!("{}/backend-api", server.uri()),
+            CodexWireProfileState::new(profile.clone()),
+        );
+        client
+            .fetch_usage(request_context("audit", Some("audit-account")))
+            .await
+            .unwrap();
+        let requests = server.received_requests().await.unwrap();
+        let headers = &requests.last().unwrap().headers;
+        if profile.client_kind == ClientKind::Cli {
+            assert_eq!(headers["user-agent"], profile.user_agent());
+            assert!(!headers.contains_key("originator"));
+            assert!(!headers.contains_key("x-openai-web-frontend"));
+            assert!(
+                !headers
+                    .keys()
+                    .any(|name| name.as_str().starts_with("sec-ch-ua"))
+            );
+        } else {
+            let platform = if profile.os_type == "Mac OS" {
+                "macOS"
+            } else {
+                &profile.os_type
+            };
+            let major = profile.chromium_major.unwrap();
+            assert_eq!(headers["sec-ch-ua-platform"], format!(r#""{platform}""#));
+            assert_eq!(headers["sec-ch-ua"], format!(r#""Chromium";v="{major}""#));
+            assert!(
+                headers["user-agent"]
+                    .to_str()
+                    .unwrap()
+                    .contains(&format!("Chrome/{major}.0.0.0"))
+            );
+            assert_eq!(
+                headers["x-openai-codex-desktop-version"],
+                profile.desktop_version
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn desktop_browser_identity_is_scoped_to_verified_fetch_requests() {
     let server = MockServer::start().await;
     Mock::given(any())
@@ -165,10 +225,12 @@ async fn desktop_browser_identity_is_scoped_to_verified_fetch_requests() {
     legacy.as_object_mut().unwrap().remove("chromium_major");
     for profile in [
         serde_json::from_value(legacy).unwrap(),
-        CodexWireProfile {
-            os_type: "Windows".into(),
+        ClientProfileSelection {
+            os_type: Some("Windows".into()),
             ..Default::default()
-        },
+        }
+        .resolve(&CodexWireProfileState::new(CodexWireProfile::default()))
+        .unwrap(),
         CodexWireProfile {
             arch: "x86_64".into(),
             ..Default::default()

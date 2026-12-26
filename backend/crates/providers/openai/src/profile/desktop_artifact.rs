@@ -274,7 +274,11 @@ fn framework_major(name: &[u8]) -> Option<u16> {
     let version = name
         .strip_prefix(b"ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/")?
         .strip_suffix(b"/Codex Framework")?;
-    let version = std::str::from_utf8(version).ok()?;
+    chromium_major(std::str::from_utf8(version).ok()?)
+}
+
+/// 各平台的 Chromium 运行时均使用完整的四段数字版本
+pub(super) fn chromium_major(version: &str) -> Option<u16> {
     if !super::numeric_dotted_version(version) || version.split('.').count() != 4 {
         return None;
     }

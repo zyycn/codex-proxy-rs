@@ -61,7 +61,7 @@ impl Default for CodexWireProfile {
             codex_version: release.core.version.to_owned(),
             desktop_version: release.version.to_owned(),
             desktop_build: release.build.to_owned(),
-            chromium_major: Some(baseline::MACOS_CHROMIUM_MAJOR),
+            chromium_major: Some(release.chromium_major),
             os_type: environment.os_type.to_owned(),
             os_version: environment.os_version.to_owned(),
             arch: environment.arch.to_owned(),
@@ -112,25 +112,35 @@ impl CodexWireProfile {
         )
     }
 
-    /// 只使用与所选环境匹配的运行时，不能用 macOS 制品补齐其他平台或自定义 UA
+    /// 浏览器 UA 和 Client Hints 使用同一份已冻结的 Desktop 运行时
     pub(crate) fn desktop_browser_identity(&self) -> Option<DesktopBrowserIdentity> {
         let major = self.chromium_major?;
         if major == 0
             || self.client_kind != ClientKind::Desktop
             || self.passthrough
             || self.exact_user_agent.is_some()
-            || self.os_type != ClientPlatform::Macos.os_type()
-            || self.arch != baseline::MACOS_ENVIRONMENT.arch
         {
             return None;
         }
-        // Chromium 在 macOS 上固定报告 Intel 和 10_15_7，版本只保留主版本
+        // Chromium 的精简 UA 使用固定平台字符串，arm64 也不暴露真实架构
+        let (platform, system) = match self.arch.as_str() {
+            "arm64" if self.os_type == ClientPlatform::Macos.os_type() => {
+                ("macOS", "Macintosh; Intel Mac OS X 10_15_7")
+            }
+            "arm64" | "x86_64" if self.os_type == ClientPlatform::Windows.os_type() => {
+                ("Windows", "Windows NT 10.0; Win64; x64")
+            }
+            "arm64" | "x86_64" if self.os_type == ClientPlatform::Linux.os_type() => {
+                ("Linux", "X11; Linux x86_64")
+            }
+            _ => return None,
+        };
         Some(DesktopBrowserIdentity {
             user_agent: format!(
-                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
+                "Mozilla/5.0 ({system}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
             ),
             chromium_major: major,
-            platform: "macOS",
+            platform,
         })
     }
 

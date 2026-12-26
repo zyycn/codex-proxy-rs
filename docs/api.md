@@ -2509,8 +2509,9 @@ Bearer、账号头、设备 ID 和出站代理来自同一账号快照。OAuth �
 登录设备查询和登出沿用 Desktop 的 WebView 请求头。订阅请求保留 `account_id` 查询参数，不单独设置 `Origin`、`Referer` 或 `Accept`。
 桌面端请求头参考 Desktop `26.1215.41732` 的 CodexRequest 和宿主转发逻辑。网关不向上游发送内部 `X-OpenAI-Attach-Auth` 指令。
 
-macOS arm64 自动预设从同一份官方发布包中读取 Core 版本和 Chromium 主版本。网关按所选发布版本生成浏览器 UA、`sec-ch-ua`、`sec-ch-ua-mobile` 和 `sec-ch-ua-platform`，滞后档位也使用对应版本的资料。
-固定版本、缺少运行时资料的旧缓存及其他平台使用稳定桌面 UA，省略这三个浏览器头。完整自定义 UA 保留原文。模型请求和原生下载各自使用原有的 UA 规则。
+macOS、Windows 和 Linux 的 Desktop 自动预设按[所选发布版本](#版本选择与自动更新)生成听写和账号请求的浏览器 UA、`sec-ch-ua`、`sec-ch-ua-mobile` 和 `sec-ch-ua-platform`。滞后档位使用对应版本的 Chromium。浏览器 UA 采用 Chromium 的固定平台字符串，arm64 下也可能显示 Intel 或 x64。
+
+固定版本、缺少 Chromium 版本或自定义系统类型与所选平台不符时，Desktop 使用稳定桌面 UA，省略这三个浏览器头。CLI 使用自身的 UA，不附加浏览器头。完整自定义 UA 保留原文。模型请求和原生下载各自使用原有的 UA 规则。
 
 ChatGPT Estuary 头像下载使用稳定桌面 UA、`originator`、当前账号的认证头与 FedRAMP 路由，省略 WebView 专用头和设备 ID。
 Auth0 公共头像下载不携带账号凭据、Cookie 或路由标记。
@@ -3559,7 +3560,7 @@ macOS 的默认系统版本为 `27.2.1`。选择 macOS CLI 预设时，配置包
 预设接口的 `automaticAvailable`、`reason` 表示当前组合的可用性；自定义架构可能使自动解析不可用。
 启动时立即检查官方稳定发布，之后每轮检查完成等待 1 小时再检查。
 版本变化后提取并更新画像，失败保留同组合上次有效版本，下一轮重试；固定值不受后台更新影响。
-Desktop 的应用版本、Core 和构建号来自同一平台、架构的官方制品：macOS ZIP、Windows MSIX、Linux DEB。
+Desktop 从所选平台和架构对应的官方发布包读取应用版本、构建号、Core 版本和 Chromium 主版本。macOS 使用 ZIP，Windows 使用 MSIX，Linux 使用 DEB。
 Windows/Linux 通过 ETag 检查更新，未变化时复用已核验版本；CLI 依据官方 npm 稳定标签和对应平台依赖
 
 指定身份时，预览返回 `configuration`、`source`（`global` / `override`）、`userAgent`、解析后的环境和版本字段，
