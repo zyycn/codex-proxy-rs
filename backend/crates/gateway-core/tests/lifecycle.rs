@@ -9,7 +9,7 @@ use futures::{FutureExt as _, pin_mut};
 use gateway_core::lifecycle::CancellationToken;
 
 #[test]
-fn discarded_cancellation_branches_release_allocations() {
+fn discarded_root_cancellation_branches_do_not_allocate_per_event() {
     let token = CancellationToken::new();
     // 预热一次，允许取消信号保留固定大小的通知状态
     discard_cancellation_branch(&token);
@@ -20,6 +20,7 @@ fn discarded_cancellation_branches_release_allocations() {
         }
     });
 
+    assert_eq!(allocations.count_total, 0, "{allocations:?}");
     assert_eq!(allocations.count_current, 0, "{allocations:?}");
     assert_eq!(allocations.bytes_current, 0, "{allocations:?}");
     assert!(!token.is_cancelled());
@@ -65,8 +66,9 @@ fn completing_child_cancellation_releases_ancestor_allocations() {
 
 fn discard_cancellation_branch(token: &CancellationToken) {
     // select 先轮询取消分支，再由另一个就绪分支获胜并丢弃取消等待
-    let selected = futures::future::select(Box::pin(token.cancelled()), futures::future::ready(()))
-        .now_or_never();
+    let waiting = token.cancelled();
+    pin_mut!(waiting);
+    let selected = futures::future::select(waiting, futures::future::ready(())).now_or_never();
     assert!(matches!(selected, Some(futures::future::Either::Right(_))));
 }
 
@@ -144,11 +146,14 @@ fn cancelling_child_only_wakes_its_descendants() {
 
 #[test]
 fn cancellation_racing_with_wait_registration_and_drop_does_not_lose_wakeup() {
-    for _ in 0..256 {
+    for nested in [false, true].into_iter().cycle().take(512) {
         let parent = CancellationToken::new();
-        let child = parent.child_token();
-        let grandchild = child.child_token();
-        let mut dropped_wait = Box::pin(grandchild.cancelled());
+        let token = if nested {
+            parent.child_token().child_token()
+        } else {
+            parent.clone()
+        };
+        let mut dropped_wait = Box::pin(token.cancelled());
         assert!(dropped_wait.as_mut().now_or_never().is_none());
         let start = Barrier::new(2);
         let finished = Barrier::new(2);
@@ -164,7 +169,7 @@ fn cancellation_racing_with_wait_registration_and_drop_does_not_lose_wakeup() {
 
             start.wait();
             drop(dropped_wait);
-            let mut waiting = Box::pin(grandchild.cancelled());
+            let mut waiting = Box::pin(token.cancelled());
             let pending = waiting
                 .as_mut()
                 .poll(&mut Context::from_waker(&waker))
@@ -177,7 +182,7 @@ fn cancellation_racing_with_wait_registration_and_drop_does_not_lose_wakeup() {
                 assert!(waiting.now_or_never().is_some());
             }
         });
-        assert!(grandchild.is_cancelled());
+        assert!(token.is_cancelled());
         assert_eq!(Arc::strong_count(&counter), 2);
     }
 }
