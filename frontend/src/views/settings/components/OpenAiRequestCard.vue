@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { SelectOption } from '@codex-proxy/ui/select'
-import type { OpenAiRequestCountry } from '@/api'
-import { ZCard, ZFormItem, ZInput, ZSelect } from '@codex-proxy/ui'
+import type { OpenAiCorrelationScope, OpenAiRequestCountry } from '@/api'
+import { ZCard, ZFormItem, ZInput, ZSegmented, ZSelect } from '@codex-proxy/ui'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import CountryCodeField from '@/components/CountryCodeField.vue'
@@ -11,8 +11,21 @@ defineProps<{ disabled: boolean }>()
 
 const { t } = useI18n({ useScope: 'global' })
 const requestCountry = defineModel<OpenAiRequestCountry>('requestCountry', { required: true })
+const correlationScope = defineModel<OpenAiCorrelationScope>('correlationScope', { required: true })
 const residency = defineModel<string>('residency', { required: true })
 const accountRoutingOverride = defineModel<string>('accountRoutingOverride', { required: true })
+const correlationScopes = computed(() => [
+  {
+    value: 'client_account',
+    label: t('settings.requestOptions.perAccount'),
+    help: t('settings.requestOptions.perAccountHelp'),
+  },
+  {
+    value: 'client_key',
+    label: t('settings.requestOptions.acrossAccounts'),
+    help: t('settings.requestOptions.acrossAccountsHelp'),
+  },
+])
 const modes = computed<Array<SelectOption<OpenAiRequestCountry['mode']> & { help: string }>>(() => [
   {
     value: 'follow_location',
@@ -47,8 +60,13 @@ function setMode(mode: OpenAiRequestCountry['mode'] | undefined) {
 
 <template>
   <ZCard class="@container" :header="t('settings.requestOptions.title')" :description="t('settings.requestOptions.description')">
-    <div class="grid min-w-0 items-start gap-4.5 @md:grid-cols-3">
-      <div class="grid min-w-0 gap-4.5">
+    <div
+      class="grid min-w-0 gap-4.5 @lg:grid-cols-2 @min-[40rem]:grid-cols-[minmax(9.5rem,1fr)_minmax(0,1fr)_minmax(0,1.2fr)_minmax(min-content,1.5fr)]"
+      :class="requestCountry.mode === 'custom'
+        ? 'items-start @min-[46rem]:items-end @min-[46rem]:grid-cols-[minmax(6.5rem,1fr)_minmax(9rem,1.2fr)_repeat(2,minmax(0,1fr))_minmax(min-content,1.6fr)]'
+        : 'items-end'"
+    >
+      <div class="grid min-w-0 gap-4.5 @min-[46rem]:contents">
         <ZFormItem :label="t('settings.location.requestCountry')">
           <template #label-extra>
             <HelpPopover :label="t('settings.location.countryHelp')">
@@ -87,6 +105,24 @@ function setMode(mode: OpenAiRequestCountry['mode'] | undefined) {
           <HelpPopover :label="t('common.form.fieldHelp', { label: t('settings.requestOptions.accountRoutingOverride') })" :content="t('settings.requestOptions.accountRoutingOverrideHelp')" />
         </template>
         <ZInput v-model="accountRoutingOverride" :aria-label="t('settings.requestOptions.accountRoutingOverride')" :placeholder="t('settings.requestOptions.accountRoutingPlaceholder')" :disabled="disabled" clearable />
+      </ZFormItem>
+      <ZFormItem :label="t('settings.requestOptions.correlationScope')">
+        <template #label-extra>
+          <HelpPopover wide :label="t('common.form.fieldHelp', { label: t('settings.requestOptions.correlationScope') })">
+            <dl class="grid gap-2">
+              <div v-for="scope in correlationScopes" :key="scope.value">
+                <dt class="font-emphasis text-z-text">
+                  {{ scope.label }}
+                </dt>
+                <dd>{{ scope.help }}</dd>
+              </div>
+            </dl>
+            <p class="mt-2">
+              {{ t('settings.requestOptions.correlationScopeHelp') }}
+            </p>
+          </HelpPopover>
+        </template>
+        <ZSegmented v-model="correlationScope" :options="correlationScopes" :aria-label="t('settings.requestOptions.correlationScope')" :disabled="disabled" class="w-full" />
       </ZFormItem>
     </div>
   </ZCard>

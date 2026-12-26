@@ -1,4 +1,4 @@
-//! 按 Client Key 与账号稳定映射出站会话标识，后台请求和 Live 使用账号安装身份
+//! 按请求设置稳定映射出站会话标识，后台请求和 Live 使用账号安装身份
 
 use bytes::Bytes;
 use gateway_core::{account::ProviderAccountId, policy::ClientApiKeyId};
@@ -10,23 +10,19 @@ use sha2::{Digest, Sha256};
 use super::edits::BodyEdits;
 use super::request::serialize_ascii_turn_metadata;
 
-/// 模型会话按 Client Key 与账号隔离，后台请求及固定账号的 Live 沿用安装身份
+/// 同一请求的正文、请求头和关联线程使用同一映射范围
 #[derive(Clone, Copy)]
-pub(super) enum CorrelationScope<'a> {
+pub enum CorrelationScope<'a> {
     ClientAccount(&'a ClientApiKeyId, &'a ProviderAccountId),
+    ClientKey(&'a ClientApiKeyId),
     AccountInstallation(&'a str),
 }
 
 impl<'a> CorrelationScope<'a> {
-    pub(super) fn for_request(
-        client_api_key_id: Option<&'a ClientApiKeyId>,
-        provider_account_id: Option<&'a ProviderAccountId>,
-        installation_id: Option<&'a str>,
-    ) -> Option<Self> {
-        client_api_key_id
-            .zip(provider_account_id)
-            .map(|(key, account)| Self::ClientAccount(key, account))
-            .or_else(|| installation_id.map(Self::AccountInstallation))
+    pub(super) fn for_request(context: &super::CodexRequestContext<'a>) -> Option<Self> {
+        context
+            .correlation_scope
+            .or_else(|| context.installation_id.map(Self::AccountInstallation))
     }
 }
 
@@ -66,13 +62,16 @@ fn uuid_v7(original: &str) -> Option<uuid::Uuid> {
 
 fn scoped_id(scope: CorrelationScope<'_>, original: &str) -> String {
     let mut digest = Sha256::new();
-    // 使用稳定的账号记录 ID，凭据刷新和画像变化不改变会话与缓存归属
     match scope {
         CorrelationScope::ClientAccount(key, account) => {
             digest.update(b"codex-client-account-correlation-v1\0");
             digest.update(key.as_str().as_bytes());
             digest.update(b"\0");
             digest.update(account.as_str().as_bytes());
+        }
+        CorrelationScope::ClientKey(key) => {
+            digest.update(b"codex-client-key-correlation-v1\0");
+            digest.update(key.as_str().as_bytes());
         }
         CorrelationScope::AccountInstallation(installation_id) => {
             digest.update(b"codex-account-correlation-v1\0");
@@ -127,36 +126,26 @@ pub(super) fn scope_search_body(
     let Ok(identity) = serde_json::from_slice::<SearchIdentity<'_>>(&body) else {
         return body;
     };
-    let Some(raw) = identity.id.map(serde_json::value::RawValue::get) else {
+    let Some(raw) = identity.id else {
         return body;
     };
-    let Ok(original) = serde_json::from_str::<String>(raw) else {
+    let Ok(original) = serde_json::from_str::<String>(raw.get()) else {
         return body;
     };
     if original.is_empty() {
         return body;
     }
-    replace_body_id(&body, raw, &original, scope)
+    scope_body_id(&body, raw, &original, scope)
 }
 
-pub(crate) fn scope_file_thread(
+pub(crate) fn scope_body_id(
     body: &Bytes,
     raw: &serde_json::value::RawValue,
     original: &str,
-    key: &ClientApiKeyId,
-    account: &ProviderAccountId,
+    scope: CorrelationScope<'_>,
 ) -> Bytes {
-    replace_body_id(
-        body,
-        raw.get(),
-        original,
-        CorrelationScope::ClientAccount(key, account),
-    )
-}
-
-fn replace_body_id(body: &[u8], raw: &str, original: &str, scope: CorrelationScope<'_>) -> Bytes {
     let replacement = format!("\"{}\"", scoped_id(scope, original));
-    replace_body_fragment(body, raw, &replacement)
+    replace_body_fragment(body, raw.get(), &replacement)
 }
 
 // raw 必须借用自 body，按位置替换，避免误改内容相同的其他字段
@@ -195,12 +184,7 @@ fn map_fields(
     changed
 }
 
-pub(crate) fn scope_mcp_metadata(
-    meta: &mut Map<String, Value>,
-    key: &ClientApiKeyId,
-    account: &ProviderAccountId,
-) {
-    let scope = CorrelationScope::ClientAccount(key, account);
+pub(crate) fn scope_mcp_metadata(meta: &mut Map<String, Value>, scope: CorrelationScope<'_>) {
     map_fields(
         meta,
         scope,

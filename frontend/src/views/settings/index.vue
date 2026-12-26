@@ -318,6 +318,7 @@ watch(() => !loading.value && route.hash === '#reset-credits', async (ready) => 
                   />
                   <OpenAiRequestCard
                     v-model:request-country="form.openaiRequestSettings.requestCountry"
+                    v-model:correlation-scope="form.openaiRequestSettings.correlationScope"
                     v-model:residency="form.openaiRequestSettings.residency"
                     v-model:account-routing-override="form.openaiRequestSettings.accountRoutingOverride"
                     :disabled="disabled"

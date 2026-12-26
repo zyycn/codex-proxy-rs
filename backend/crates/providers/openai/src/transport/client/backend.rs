@@ -472,10 +472,8 @@ pub struct CodexRequestContext<'a> {
     pub account_id: Option<&'a str>,
     /// 代理请求 ID
     pub request_id: &'a str,
-    /// 调用方 Client Key 记录 ID，与账号共同隔离会话标识，后台请求缺省
-    pub client_api_key_id: Option<&'a gateway_core::policy::ClientApiKeyId>,
-    /// 本地账号记录 ID，不随凭据刷新或画像变化而改变
-    pub provider_account_id: Option<&'a gateway_core::account::ProviderAccountId>,
+    /// 选号后确定的会话标识映射范围，后台请求缺省时使用账号安装身份
+    pub correlation_scope: Option<crate::transport::CorrelationScope<'a>>,
     /// 当前账号同一 turn 内的 opaque sticky-routing 状态
     pub turn_state: Option<&'a str>,
     /// 客户端 turn metadata；其中 installation ID 已按当前账号处理
@@ -514,8 +512,7 @@ impl<'a> CodexRequestContext<'a> {
             authorization,
             account_id,
             request_id,
-            client_api_key_id: None,
-            provider_account_id: None,
+            correlation_scope: None,
             turn_state: None,
             turn_metadata: None,
             version: None,

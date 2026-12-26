@@ -1,6 +1,6 @@
 import type { ProtectionDraft, SessionProtectionDraft } from '../components/error-protection/policy'
 import type { rotationOptions } from '../constants'
-import type { AccountAffinity, CodexPrivacyPolicy, OpenAiRequestCountry, OverloadWaitAction, PromptRewriteRule, ProviderRequestProfiles, QuotaResetConfig, SmartSchedulingConfig } from '@/api'
+import type { AccountAffinity, CodexPrivacyPolicy, OpenAiCorrelationScope, OpenAiRequestCountry, OverloadWaitAction, PromptRewriteRule, ProviderRequestProfiles, QuotaResetConfig, SmartSchedulingConfig } from '@/api'
 import { cloneDeep, isEqual } from 'es-toolkit'
 import { computed, reactive, ref, shallowRef } from 'vue'
 import { detectRequestLocation, getSettings, updateSettings } from '@/api'
@@ -45,6 +45,7 @@ export function useSettingsForm() {
     },
     openaiRequestSettings: {
       requestCountry: { mode: 'default' } as OpenAiRequestCountry,
+      correlationScope: 'client_account' as OpenAiCorrelationScope,
       oauthGuardianReviewModel: true,
       residency: '',
       accountRoutingOverride: '',
@@ -326,6 +327,7 @@ export function useSettingsForm() {
         },
         openaiRequestSettings: {
           oauthGuardianReviewModel: form.openaiRequestSettings.oauthGuardianReviewModel,
+          correlationScope: form.openaiRequestSettings.correlationScope,
           requestCountry: form.openaiRequestSettings.requestCountry.mode === 'custom'
             ? {
                 mode: 'custom',

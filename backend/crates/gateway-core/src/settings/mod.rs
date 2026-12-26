@@ -7,7 +7,7 @@ pub mod prompt_rewrite;
 pub mod request_profiles;
 mod values;
 mod websocket;
-pub use openai::{OpenAiRequestCountry, OpenAiRequestSettings};
+pub use openai::{OpenAiCorrelationScope, OpenAiRequestCountry, OpenAiRequestSettings};
 pub use values::{
     OverloadWaitAction, SettingsValues, client_min_versions, response_body_limit,
     validate_request_limits,

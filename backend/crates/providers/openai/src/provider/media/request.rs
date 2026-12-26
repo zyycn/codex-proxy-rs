@@ -11,10 +11,13 @@ use crate::credential::{
     CodexSelectionModel, CodexSessionAffinity, MediaAccess, root_session_affinity,
     session_affinity_with_headers,
 };
-use crate::transport::client::{AppsMcp, JsonEndpoint};
+use crate::transport::{
+    CorrelationScope,
+    client::{AppsMcp, JsonEndpoint},
+};
 use bytes::Bytes;
 use gateway_core::{
-    account::{GroupPermissions, ProviderAccount, ProviderAccountId},
+    account::{GroupPermissions, ProviderAccount},
     engine::middleware::MiddlewareHeader,
     error::ProviderError,
     operation::{ProviderHttpMethod, ProviderHttpRequest},
@@ -171,8 +174,7 @@ impl MediaRequest {
     fn scoped_tool_call(
         &self,
         allowed: Tool,
-        key: &ClientApiKeyId,
-        account: &ProviderAccountId,
+        scope: CorrelationScope<'_>,
     ) -> Result<Bytes, ProviderError> {
         let body = &self.body;
         let Some(mcp::ClientRequest::Call { params, .. }) = mcp::client_request(body) else {
@@ -184,7 +186,7 @@ impl MediaRequest {
             Some(raw) => serde_json::from_str(raw.get()).map_err(|_| invalid())?,
             None => Map::new(),
         };
-        crate::transport::scope_mcp_metadata(&mut meta, key, account);
+        crate::transport::scope_mcp_metadata(&mut meta, scope);
         meta.insert("_codex_apps".into(), allowed.route());
         let meta = Value::Object(meta);
         let wire = if let Some(raw) = tool.meta {
@@ -200,11 +202,10 @@ impl MediaRequest {
 
     pub(in crate::provider) fn scoped_body(
         &self,
-        key: &ClientApiKeyId,
-        account: &ProviderAccountId,
+        scope: CorrelationScope<'_>,
     ) -> Result<Bytes, ProviderError> {
         if let Action::Call(call) = &self.action {
-            return self.scoped_tool_call(call.tool, key, account);
+            return self.scoped_tool_call(call.tool, scope);
         }
         let Action::Create {
             thread: Some(thread),
@@ -216,8 +217,8 @@ impl MediaRequest {
         // 创建文件的账号在选号后才确定，与该账号的模型请求使用同一线程映射
         let context: FileContext<'_> = serde_json::from_slice(&self.body).map_err(|_| invalid())?;
         let raw = context.codex_thread_id.ok_or_else(invalid)?;
-        Ok(crate::transport::scope_file_thread(
-            &self.body, raw, thread, key, account,
+        Ok(crate::transport::scope_body_id(
+            &self.body, raw, thread, scope,
         ))
     }
 
