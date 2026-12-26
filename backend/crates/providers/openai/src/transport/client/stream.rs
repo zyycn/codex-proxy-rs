@@ -268,6 +268,7 @@ impl CodexBackendClient {
                 ..CodexTransportMetrics::default()
             },
             connection_local_continuation: false,
+            socket_location: None,
         })
     }
 
@@ -432,6 +433,13 @@ impl CodexBackendClient {
             &connection_profile,
             opening.connection.headers(),
         );
+        let pool_key = pool_key.map(|key| {
+            if websocket_request.socket_attempt.is_some() {
+                key.with_client_api_key_id(websocket_request.client_api_key_id.as_deref())
+            } else {
+                key
+            }
+        });
         let pool_log_context = pool_key.as_ref().map(WebSocketPoolLogContext::from_key);
         let downstream_cancellation = context.response_control.and_then(
             gateway_core::engine::response_control::ResponseControl::connection_cancellation,
@@ -797,6 +805,7 @@ impl CodexBackendClient {
                     response_metadata: exchange.response_metadata,
                     transport_metrics: metrics,
                     connection_local_continuation: exchange.connection_local_continuation,
+                    socket_location: exchange.socket_location,
                 })
             }
         }

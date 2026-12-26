@@ -4,6 +4,9 @@
 //! WebSocket，并把上游帧映射为 Core 的 [`LiveFrame`]；协议 adapter 在
 //! 另一侧做同样映射，两侧都不解释帧内容。
 
+use std::sync::Arc;
+
+use super::pool::{CodexWebSocketPool, ProxyConnectionPermit};
 use bytes::Bytes;
 use futures::{SinkExt, StreamExt};
 use gateway_core::live::{
@@ -20,7 +23,8 @@ use super::{
 /// sideband 上游连接；原始流加协商子协议。
 pub(crate) struct CodexLiveSideband {
     pub(crate) stream: RawWsStream,
-    pub(crate) subprotocol: Option<String>,
+    subprotocol: Option<String>,
+    permit: Option<Arc<ProxyConnectionPermit>>,
 }
 
 /// 以给定 endpoint 与业务头拨号 sideband 上游。
@@ -31,6 +35,7 @@ pub(crate) async fn connect_live_sideband(
     endpoint: String,
     mut business_headers: Vec<(String, String)>,
     outbound_proxy: Option<gateway_core::account::OutboundProxy>,
+    pool: Option<&CodexWebSocketPool>,
 ) -> Result<CodexLiveSideband, CodexWebSocketExchangeError> {
     use tungstenite::client::IntoClientRequest;
 
@@ -54,7 +59,18 @@ pub(crate) async fn connect_live_sideband(
         outbound_proxy,
         connection_budget: None,
     };
-    let (stream, response) = connect_sideband_websocket(&connection).await?;
+    let permit = if let Some(pool) = pool.filter(|pool| pool.shared_proxy_budget().is_some()) {
+        pool.acquire_proxy_capacity(connection.outbound_proxy.as_ref(), None)
+            .await?
+            .map(Arc::new)
+    } else {
+        None
+    };
+    let (stream, response) = tokio::select! {
+        biased;
+        () = ProxyConnectionPermit::loss(permit.as_deref()) => return Err(CodexWebSocketExchangeError::SharedConnectFailed),
+        result = connect_sideband_websocket(&connection) => result?,
+    };
     let subprotocol = response
         .headers()
         .get("sec-websocket-protocol")
@@ -63,16 +79,28 @@ pub(crate) async fn connect_live_sideband(
     Ok(CodexLiveSideband {
         stream,
         subprotocol,
+        permit,
     })
 }
 
 /// 把上游原始 WebSocket 流拆装为 Core 抽象中继。
-pub(crate) fn into_live_relay(stream: RawWsStream, subprotocol: Option<String>) -> LiveRelay {
+pub(crate) fn into_live_relay(sideband: CodexLiveSideband) -> LiveRelay {
+    let CodexLiveSideband {
+        stream,
+        subprotocol,
+        permit,
+    } = sideband;
     let (sink, receiver) = stream.split();
     LiveRelay::new(
         subprotocol,
-        Box::new(TungsteniteLiveStream { inner: receiver }),
-        Box::new(TungsteniteLiveSink { inner: sink }),
+        Box::new(TungsteniteLiveStream {
+            inner: receiver,
+            permit: permit.clone(),
+        }),
+        Box::new(TungsteniteLiveSink {
+            inner: sink,
+            permit,
+        }),
     )
 }
 
@@ -114,13 +142,19 @@ fn message_from_frame(frame: LiveFrame) -> Message {
 
 struct TungsteniteLiveStream {
     inner: futures::stream::SplitStream<RawWsStream>,
+    permit: Option<Arc<ProxyConnectionPermit>>,
 }
 
 impl LiveRelayStream for TungsteniteLiveStream {
     fn next_frame(&mut self) -> futures::future::BoxFuture<'_, Option<LiveFrame>> {
         Box::pin(async move {
             loop {
-                match self.inner.next().await {
+                let next = tokio::select! {
+                    biased;
+                    () = ProxyConnectionPermit::loss(self.permit.as_deref()) => return None,
+                    next = self.inner.next() => next,
+                };
+                match next {
                     Some(Ok(message)) => {
                         if let Some(frame) = frame_from_message(message) {
                             return Some(frame);
@@ -136,6 +170,7 @@ impl LiveRelayStream for TungsteniteLiveStream {
 
 struct TungsteniteLiveSink {
     inner: futures::stream::SplitSink<RawWsStream, Message>,
+    permit: Option<Arc<ProxyConnectionPermit>>,
 }
 
 impl LiveRelaySink for TungsteniteLiveSink {
@@ -144,10 +179,11 @@ impl LiveRelaySink for TungsteniteLiveSink {
         frame: LiveFrame,
     ) -> futures::future::BoxFuture<'_, Result<(), LiveGatewayError>> {
         Box::pin(async move {
-            self.inner
-                .send(message_from_frame(frame))
-                .await
-                .map_err(|error| live_error(LiveGatewayErrorKind::UpstreamUnavailable, error))
+            tokio::select! {
+                biased;
+                () = ProxyConnectionPermit::loss(self.permit.as_deref()) => Err(live_error(LiveGatewayErrorKind::UpstreamUnavailable, "The connection lease expired.")),
+                result = self.inner.send(message_from_frame(frame)) => result.map_err(|error| live_error(LiveGatewayErrorKind::UpstreamUnavailable, error)),
+            }
         })
     }
 

@@ -13,6 +13,7 @@ const EXCLUDED_DATA: &[&str] = &[
     "model_request_leases",
     "ops_events",
     "admin_audit_events",
+    "account_import_tasks",
     "client_api_key_charge_events",
     "request_analytics_facts",
     "request_analytics_15m",

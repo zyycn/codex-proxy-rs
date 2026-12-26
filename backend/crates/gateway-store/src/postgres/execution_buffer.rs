@@ -18,9 +18,11 @@ use gateway_core::task::{DaemonTask, WorkerDaemonContext, WorkerTaskError};
 use gateway_core::upstream::UpstreamSendState;
 use tokio::sync::{Mutex, Notify, mpsc};
 
-const DEFAULT_QUEUE_CAPACITY: usize = 4_096;
-const DEFAULT_QUEUE_BYTE_CAPACITY: usize = 64 * 1024 * 1024;
-const PERSISTENCE_LANES: usize = 4;
+const DEFAULT_QUEUE_CAPACITY: NonZeroUsize =
+    NonZeroUsize::new(4_096).expect("non-zero queue capacity");
+const DEFAULT_QUEUE_BYTE_CAPACITY: NonZeroUsize =
+    NonZeroUsize::new(64 * 1024 * 1024).expect("non-zero queue byte capacity");
+const MAX_PERSISTENCE_LANES: usize = 5;
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// 执行观测缓冲区的进程内累计状态
@@ -179,9 +181,20 @@ pub struct BufferedExecutionStore<S: ?Sized> {
 impl<S: ?Sized> BufferedExecutionStore<S> {
     #[must_use]
     pub fn new(inner: Arc<S>) -> (Self, ExecutionObservationWriter<S>) {
-        Self::with_capacity(
+        Self::with_capacity(inner, DEFAULT_QUEUE_CAPACITY)
+    }
+
+    /// 单条通道至多执行一次写入，限制观测积压时占用的业务池连接数
+    #[must_use]
+    pub fn with_pool_limit(
+        inner: Arc<S>,
+        max_connections: u32,
+    ) -> (Self, ExecutionObservationWriter<S>) {
+        Self::build(
             inner,
-            NonZeroUsize::new(DEFAULT_QUEUE_CAPACITY).expect("queue capacity is non-zero"),
+            DEFAULT_QUEUE_CAPACITY,
+            DEFAULT_QUEUE_BYTE_CAPACITY,
+            (max_connections / 2).max(1) as usize,
         )
     }
 
@@ -190,12 +203,7 @@ impl<S: ?Sized> BufferedExecutionStore<S> {
         inner: Arc<S>,
         capacity: NonZeroUsize,
     ) -> (Self, ExecutionObservationWriter<S>) {
-        Self::with_limits(
-            inner,
-            capacity,
-            NonZeroUsize::new(DEFAULT_QUEUE_BYTE_CAPACITY)
-                .expect("queue byte capacity is non-zero"),
-        )
+        Self::with_limits(inner, capacity, DEFAULT_QUEUE_BYTE_CAPACITY)
     }
 
     /// 参数限制常规接收额度；失败与生命周期记录可使用额外四分之一预留
@@ -205,7 +213,21 @@ impl<S: ?Sized> BufferedExecutionStore<S> {
         capacity: NonZeroUsize,
         regular_byte_capacity: NonZeroUsize,
     ) -> (Self, ExecutionObservationWriter<S>) {
-        let lane_count = PERSISTENCE_LANES.min(capacity.get());
+        Self::build(
+            inner,
+            capacity,
+            regular_byte_capacity,
+            MAX_PERSISTENCE_LANES,
+        )
+    }
+
+    fn build(
+        inner: Arc<S>,
+        capacity: NonZeroUsize,
+        regular_byte_capacity: NonZeroUsize,
+        lane_budget: usize,
+    ) -> (Self, ExecutionObservationWriter<S>) {
+        let lane_count = MAX_PERSISTENCE_LANES.min(lane_budget).min(capacity.get());
         let (senders, receivers): (Vec<_>, Vec<_>) =
             (0..lane_count).map(|_| mpsc::unbounded_channel()).unzip();
         let state = Arc::new(ExecutionBufferState::new(capacity, regular_byte_capacity));
@@ -320,8 +342,10 @@ where
         &self,
         request_id: &ModelRequestId,
         deadline: gateway_core::lifecycle::Deadline,
+        initial_ttl: Option<std::time::Duration>,
     ) -> Box<dyn gateway_core::lifecycle::LeaseGuard> {
-        self.inner.maintain_request(request_id, deadline)
+        self.inner
+            .maintain_request(request_id, deadline, initial_ttl)
     }
 
     async fn create_model_request(&self, request: NewModelRequest) -> Result<(), StoreError> {

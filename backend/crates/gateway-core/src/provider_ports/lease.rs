@@ -3,6 +3,7 @@
 use super::ProviderStoreError;
 use crate::{
     account::{AccountConcurrency, AccountRuntimeSignals, CredentialRevision, ProviderAccountId},
+    concurrency::{ConcurrencyWaitQueue, QueueClaim},
     identity::ProviderKind,
     policy::ClientApiKeyId,
 };
@@ -67,6 +68,7 @@ pub struct ProviderSchedulingLeaseRequest {
     credential_revision: CredentialRevision,
     max_concurrent: AccountConcurrency,
     concurrency_pool: ProviderConcurrencyPool,
+    queue_claim: QueueClaim,
     deadline: crate::lifecycle::Deadline,
     cancellation: crate::lifecycle::CancellationToken,
 }
@@ -87,9 +89,21 @@ impl ProviderSchedulingLeaseRequest {
             credential_revision,
             max_concurrent: max_concurrent.into(),
             concurrency_pool: ProviderConcurrencyPool::Shared,
+            queue_claim: QueueClaim::default(),
             deadline: deadline.into(),
             cancellation: crate::lifecycle::CancellationToken::new(),
         }
+    }
+
+    #[must_use]
+    pub fn with_queue_claim(mut self, claim: QueueClaim) -> Self {
+        self.queue_claim = claim;
+        self
+    }
+
+    #[must_use]
+    pub fn queue_claim(&self) -> &QueueClaim {
+        &self.queue_claim
     }
 
     #[must_use]
@@ -191,6 +205,13 @@ pub enum ProviderLeaseRequest {
 }
 
 pub trait ProviderLeasePort: Send + Sync {
+    fn wait_queue(
+        &self,
+        _pool: ProviderConcurrencyPool,
+    ) -> ConcurrencyWaitQueue<ProviderAccountId> {
+        ConcurrencyWaitQueue::default()
+    }
+
     /// 按目标容量池读取在途数，最近调度时间仍跨池共享
     fn load_state<'a>(
         &'a self,
@@ -236,6 +257,7 @@ impl ProviderRefreshCapacityRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderRefreshLeaseRequest {
+    quota: bool,
     account_id: ProviderAccountId,
     credential_revision: CredentialRevision,
 }
@@ -249,7 +271,23 @@ impl ProviderRefreshLeaseRequest {
         Self {
             account_id,
             credential_revision,
+            quota: false,
         }
+    }
+
+    /// 额度查询有独立的操作范围，不阻塞刷新令牌轮换
+    #[must_use]
+    pub fn quota(account: &crate::account::ProviderAccount) -> Self {
+        Self {
+            account_id: account.id().clone(),
+            credential_revision: account.revision(),
+            quota: true,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_quota(&self) -> bool {
+        self.quota
     }
 
     #[must_use]

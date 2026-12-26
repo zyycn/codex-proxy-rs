@@ -680,7 +680,7 @@ fn validate_dynamic_text(value: &Value, max_bytes: usize) -> Result<(), GrokBill
 }
 
 /// 上游目录对一项能力给出的明确证据
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GrokCatalogCapabilityEvidence {
     /// 上游明确声明原生支持
     DeclaredNative,
@@ -701,7 +701,7 @@ impl GrokCatalogCapabilityEvidence {
 }
 
 /// Grok 官方目录声明的 API backend
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GrokCatalogApiBackend {
     /// OpenAI Responses wire
@@ -716,7 +716,7 @@ pub enum GrokCatalogApiBackend {
 }
 
 /// Grok 官方目录允许声明的 reasoning effort
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum GrokCatalogReasoningEffort {
     None,
@@ -749,7 +749,7 @@ impl GrokCatalogReasoningEffort {
 }
 
 /// Grok 目录中允许进入控制面的能力证据
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct GrokCatalogCapabilities {
     responses_api: GrokCatalogCapabilityEvidence,
     reasoning_effort: GrokCatalogCapabilityEvidence,
@@ -805,7 +805,7 @@ impl GrokCatalogCapabilities {
 }
 
 /// Grok 目录中明确声明的模型限制
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct GrokCatalogLimits {
     context_window_tokens: Option<NonZeroU64>,
     max_context_window_tokens: Option<NonZeroU64>,
@@ -833,7 +833,7 @@ impl GrokCatalogLimits {
 }
 
 /// Grok 目录中允许持久化的原始元数据白名单
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct GrokCatalogMetadata {
     catalog_entry_id: Option<String>,
     description: Option<String>,
@@ -861,7 +861,7 @@ impl GrokCatalogMetadata {
 }
 
 /// 一个已完整校验的 Grok 真实模型
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct GrokCatalogModel {
     request_model: UpstreamModelId,
     display_name: Option<String>,

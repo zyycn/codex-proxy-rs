@@ -7,7 +7,7 @@ use std::sync::Arc;
 use gateway_core::provider_ports::ProviderCooldownPort;
 
 use super::*;
-use crate::postgres::ObservabilityQueryBudget;
+use crate::postgres::{AdvisorySessions, ObservabilityQueryBudget};
 
 fn credential_export_input(
     record: ProviderAccountRecord,
@@ -40,6 +40,7 @@ fn account_capacity(
 #[derive(Clone)]
 pub struct PgAdminAccountStore {
     pub(super) pool: PgPool,
+    pub(super) advisory_sessions: Arc<AdvisorySessions>,
     pub(super) accounts: PgProviderAccountRepository,
     observability: PgObservabilityRepository,
     control_plane: PgControlPlaneRepository,
@@ -54,6 +55,16 @@ impl PgAdminAccountStore {
         cooldowns: Option<Arc<dyn ProviderCooldownPort>>,
         query_budget: ObservabilityQueryBudget,
     ) -> Self {
+        let sessions = Arc::new(AdvisorySessions::new(&pool));
+        Self::with_advisory_sessions(pool, cooldowns, query_budget, sessions)
+    }
+
+    pub(crate) fn with_advisory_sessions(
+        pool: PgPool,
+        cooldowns: Option<Arc<dyn ProviderCooldownPort>>,
+        query_budget: ObservabilityQueryBudget,
+        advisory_sessions: Arc<AdvisorySessions>,
+    ) -> Self {
         let accounts = PgProviderAccountRepository::new(pool.clone());
         let accounts = match &cooldowns {
             Some(port) => accounts.with_account_error_protection(port.clone()),
@@ -61,6 +72,7 @@ impl PgAdminAccountStore {
         };
         Self {
             pool: pool.clone(),
+            advisory_sessions,
             accounts,
             observability: PgObservabilityRepository::new(pool.clone(), None, query_budget.clone()),
             control_plane: PgControlPlaneRepository::new(pool),
@@ -152,6 +164,7 @@ impl PgAdminAccountStore {
 
     async fn commit_prepared_import(
         &self,
+        task: Option<gateway_admin::model::import_tasks::ImportTaskClaim>,
         prepared: PreparedCredentialImport,
         settings: Option<AccountImportSettings>,
         context: &MutationContext,
@@ -161,7 +174,7 @@ impl PgAdminAccountStore {
         let command = prepare_import(prepared, settings, context, action, outbound_proxy)?;
         let imported = self
             .accounts
-            .import_provider_accounts(command)
+            .import_with_task(command, task)
             .await
             .map_err(|error| admin_store_error(ENTITY, error))?;
         import_result(imported)
@@ -648,6 +661,7 @@ impl AccountStore for PgAdminAccountStore {
     ) -> AdminStoreResult<CredentialImportResult> {
         let result = self
             .commit_prepared_import(
+                command.task,
                 command.prepared,
                 command.settings,
                 context,

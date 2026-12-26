@@ -26,6 +26,7 @@ mod search_history;
 mod search_model_access;
 mod selection_retry;
 mod session_binding;
+mod socket_relay;
 mod timing;
 mod transport;
 mod turn_state;
@@ -1363,12 +1364,36 @@ fn provider_and_quota_with_runtime_ports(
     Arc<CodexWebSocketPool>,
     Arc<CodexCredentialCatalogService>,
 ) {
+    provider_with_socket_pool(
+        store,
+        (session_affinity, Arc::new(CodexWebSocketPool::default())),
+        base_url,
+        leases,
+        stream_max_retries,
+        cooldowns,
+        policy,
+    )
+}
+
+fn provider_with_socket_pool(
+    store: &Arc<MemoryAccountStore>,
+    (session_affinity, websocket_pool): (Arc<MemorySessionAffinity>, Arc<CodexWebSocketPool>),
+    base_url: String,
+    leases: Arc<TestLeaseCoordinator>,
+    stream_max_retries: u32,
+    cooldowns: Arc<MemoryCooldownPort>,
+    policy: Arc<dyn gateway_core::provider_ports::ProviderRuntimePolicyPort>,
+) -> (
+    Arc<CodexProvider>,
+    Arc<CodexCredentialQuotaService>,
+    Arc<CodexWebSocketPool>,
+    Arc<CodexCredentialCatalogService>,
+) {
     let profile = wire_profile();
     let http = reqwest::Client::builder()
         .no_proxy()
         .build()
         .expect("client");
-    let websocket_pool = Arc::new(CodexWebSocketPool::default());
     let catalog = Arc::new(CodexCredentialCatalogService::new(
         store.repository(),
         profile.clone(),

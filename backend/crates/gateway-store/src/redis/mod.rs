@@ -1,5 +1,7 @@
 //! 可丢失、可从 PostgreSQL 或 Provider 重建的 Redis 协调状态
 
+use std::sync::Arc;
+
 use sha2::{Digest, Sha256};
 
 mod account_error_protection;
@@ -12,6 +14,7 @@ mod coordination_buffer;
 mod credential_cooldown;
 mod credential_leases;
 mod credential_state;
+mod lease_commands;
 mod native_continuation;
 mod oauth_pending;
 mod provider_session_affinity;
@@ -19,6 +22,8 @@ mod provider_session_exclusion;
 mod recent_requests;
 mod runtime_change;
 mod session_protection;
+mod socket_directory;
+mod wait_queue;
 pub(crate) mod worker_lease;
 
 pub use admin_account_runtime::*;
@@ -37,8 +42,27 @@ pub use provider_session_exclusion::*;
 pub use recent_requests::*;
 pub use runtime_change::*;
 pub use session_protection::*;
+pub use socket_directory::RedisSocketDirectory;
 
 use crate::{StoreError, StoreResult, require_nonempty};
+
+/// 进程身份与启动时从 PostgreSQL 核实的协调代次一起装配，避免仅凭前缀加入另一部署
+#[derive(Clone)]
+pub struct RedisClusterInstance {
+    id: Arc<str>,
+    generation: Arc<str>,
+}
+
+impl RedisClusterInstance {
+    pub fn new(id: &str, generation: &str) -> StoreResult<Self> {
+        require_nonempty("cluster", "instance ID", id)?;
+        require_nonempty("cluster", "coordination generation", generation)?;
+        Ok(Self {
+            id: id.into(),
+            generation: generation.into(),
+        })
+    }
+}
 
 pub(crate) const MAX_REDIS_EXACT_INTEGER: u64 = (1_u64 << 53) - 1;
 

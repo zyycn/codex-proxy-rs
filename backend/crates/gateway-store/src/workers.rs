@@ -124,6 +124,7 @@ pub(crate) fn store_worker_contributions(
     let ops_flush_restart =
         DaemonRestartPolicy::try_new(Duration::from_secs(1), Duration::from_secs(60))
             .map_err(worker_definition_error)?;
+    let budget_recovery = budget_writer.recovery_worker();
     let mut contributions = vec![
         WorkerContribution::Registration(
             WorkerRegistration::try_new(
@@ -181,6 +182,19 @@ pub(crate) fn store_worker_contributions(
             .map_err(worker_definition_error)?,
         ),
     ];
+    if let Some(recovery) = budget_recovery {
+        contributions.push(WorkerContribution::Registration(
+            WorkerRegistration::try_new(
+                WorkerId::try_new(WorkerKind::OpsFlush, "postgres_charge_recovery")
+                    .map_err(worker_definition_error)?,
+                WorkerRunnable::Daemon {
+                    restart: ops_flush_restart,
+                    task: Box::new(recovery),
+                },
+            )
+            .map_err(worker_definition_error)?,
+        ));
+    }
     if let Some(persistence) = recent_requests {
         contributions.push(WorkerContribution::Registration(
             WorkerRegistration::try_new(
@@ -347,6 +361,7 @@ fn postgres_acquire_timeout_state(
 }
 
 pub(crate) struct RedisHealthProbe {
+    pub(crate) marker: Option<crate::cluster::CoordinationMarker>,
     pub(crate) connection: ::redis::aio::ConnectionManager,
 }
 impl HealthProbe for RedisHealthProbe {
@@ -361,6 +376,14 @@ impl HealthProbe for RedisHealthProbe {
     fn check(&self) -> futures::future::BoxFuture<'_, HealthState> {
         Box::pin(async move {
             let mut connection = self.connection.clone();
+            if let Some(marker) = &self.marker {
+                return match marker.verify(&mut connection).await {
+                    Ok(()) => HealthState::Healthy,
+                    Err(_) => {
+                        HealthState::Unhealthy("Redis cluster marker is unavailable".to_owned())
+                    }
+                };
+            }
             match ::redis::cmd("PING")
                 .query_async::<String>(&mut connection)
                 .await

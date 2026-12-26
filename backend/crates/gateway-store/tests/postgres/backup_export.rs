@@ -71,6 +71,7 @@ async fn business_backup_restores_core_state_and_usage_without_request_history()
         .unwrap();
     let error = adapter
         .dump(DumpRequest {
+            staging_id: "rebuilding".to_owned(),
             backup_id: "rebuilding".to_owned(),
             cancellation: CancellationToken::new(),
         })
@@ -90,6 +91,7 @@ async fn business_backup_restores_core_state_and_usage_without_request_history()
     {
         let artifact = adapter
             .dump(DumpRequest {
+                staging_id: backup_id.to_owned(),
                 backup_id: backup_id.to_owned(),
                 cancellation: CancellationToken::new(),
             })

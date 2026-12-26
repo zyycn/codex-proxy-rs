@@ -128,6 +128,7 @@ fn budget_update(
 }
 
 mod buffer;
+mod journal;
 mod windows;
 
 mod store;

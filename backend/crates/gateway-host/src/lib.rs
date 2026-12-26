@@ -13,6 +13,8 @@ pub mod process;
 pub mod proxy_probe;
 pub mod retention;
 pub mod serve;
+mod socket_relay;
+pub use socket_relay::SocketRelay;
 pub mod system_update;
 pub mod workers;
 
@@ -80,6 +82,14 @@ pub struct HostBundle {
 
 /// 在启动其他包之前初始化进程级能力
 pub async fn initialize(config: HostConfig) -> Result<HostBundle, HostError> {
+    initialize_with_signals(config, CancellationToken::new(), CancellationToken::new())
+}
+
+fn initialize_with_signals(
+    config: HostConfig,
+    cancellation: CancellationToken,
+    connection_cancellation: CancellationToken,
+) -> Result<HostBundle, HostError> {
     let official_plugins = Arc::new(official_plugins::FileOfficialPluginRelease::new(
         config
             .system_update
@@ -87,8 +97,7 @@ pub async fn initialize(config: HostConfig) -> Result<HostBundle, HostError> {
             .map_err(|_| HostError::OfficialPluginRelease)?,
     ));
     let log_guard = initialize_logging(&config.logging, config.timezone)?;
-    let cancellation = CancellationToken::new();
-    let connections = Arc::new(ConnectionTracker::new(cancellation.clone()));
+    let connections = Arc::new(ConnectionTracker::new(connection_cancellation));
     // 在途执行收到取消后仍需写入终态，Worker 使用独立信号延后关闭
     let workers = WorkerSupervisor::new(CancellationToken::new());
     let mut system =
@@ -112,7 +121,9 @@ pub async fn initialize(config: HostConfig) -> Result<HostBundle, HostError> {
 pub async fn initialize_command_line(mut config: HostConfig) -> Result<HostBundle, HostError> {
     let log_lock =
         command_line::prepare_logging(&mut config.logging).map_err(logging::LogError::Io)?;
-    let mut host = initialize(config).await?;
+    // CLI 不经过 serve 排空，命令和连接必须同步观察到终止信号
+    let cancellation = CancellationToken::new();
+    let mut host = initialize_with_signals(config, cancellation.clone(), cancellation)?;
     host.command = Some(command_line::Guard::start(host.cancellation(), log_lock));
     Ok(host)
 }
@@ -131,6 +142,11 @@ impl HostBundle {
     #[must_use]
     pub fn cancellation(&self) -> CancellationToken {
         self.cancellation.clone()
+    }
+
+    #[must_use]
+    pub fn instance_id(&self) -> &str {
+        self.system.instance_id()
     }
 
     #[must_use]
@@ -188,6 +204,14 @@ impl HostBundle {
         self.workers.health_source()
     }
 
+    pub fn scoped_leases(
+        &self,
+        leases: Arc<dyn WorkerLeaderLeasePort>,
+        diagnostics: Arc<dyn gateway_core::diagnostics::OperationalDiagnostics>,
+    ) -> workers::ScopedLeases {
+        self.workers.scoped_leases(leases, diagnostics)
+    }
+
     pub fn start_workers(
         &self,
         plan: Vec<WorkerContribution>,
@@ -199,10 +223,12 @@ impl HostBundle {
         Ok(())
     }
 
-    /// 停止监听后先让被取消的执行交接写入，再关闭并等待 Worker
+    /// 先撤销就绪并排空，超时后取消执行，最后交接终态并关闭写入
     pub async fn serve(
         self,
         router: Router,
+        drain_duration: Duration,
+        drain_executions: impl Future<Output = ()>,
         shutdown_executions: impl Future<Output = ()>,
     ) -> Result<(), HostError> {
         let result = serve_router(
@@ -211,9 +237,25 @@ impl HostBundle {
             self.config.listen.port,
             self.cancellation.clone(),
             Arc::clone(&self.connections),
+            async {
+                let drain = async {
+                    tokio::join!(
+                        drain_executions,
+                        self.connections.drained(),
+                        self.workers.drain()
+                    );
+                };
+                if tokio::time::timeout(drain_duration, drain).await.is_err()
+                    && !drain_duration.is_zero()
+                {
+                    tracing::warn!(target: "gateway_shutdown", "排空超时，取消剩余执行");
+                }
+            },
         )
         .await;
         self.cancellation.cancel();
+        self.connections.begin_draining();
+        self.connections.cancellation().cancel();
         let budget = self.config.worker_shutdown_timeout();
         let started = tokio::time::Instant::now();
         // 下游阻塞或执行清理卡住时，至少保留一半预算给队列落盘和租约清理
@@ -245,6 +287,8 @@ impl Drop for HostBundle {
         // CLI、启动失败和 serve future 被丢弃也要通知公共能力停止
         // WorkerSupervisor 自己负责取消并终止剩余任务
         self.cancellation.cancel();
+        self.connections.begin_draining();
+        self.connections.cancellation().cancel();
     }
 }
 

@@ -29,9 +29,23 @@ use tower::ServiceExt as _;
 struct EnvelopeAuthentication {
     client: AuthenticatedClient,
     calls: AtomicUsize,
+    can_confirm: bool,
 }
 
 impl ExecutionService for EnvelopeAuthentication {
+    fn confirm_configuration(&self) -> BoxFuture<'_, Result<(), GatewayError>> {
+        Box::pin(async {
+            if self.can_confirm {
+                Ok(())
+            } else {
+                Err(GatewayError::new(
+                    GatewayErrorKind::Internal,
+                    "configuration unavailable",
+                ))
+            }
+        })
+    }
+
     fn authenticate(&self, _: &str) -> Result<AuthenticatedClient, ClientAuthenticationError> {
         Err(ClientAuthenticationError::InvalidKey)
     }
@@ -91,6 +105,7 @@ async fn plugin_authentication_envelope_contains_only_authorization() {
     let execution = Arc::new(EnvelopeAuthentication {
         client: super::authenticated_client("unused-native-key"),
         calls: AtomicUsize::new(0),
+        can_confirm: true,
     });
     let app = super::api_router_with_admin_and_execution(fixture.services, execution.clone());
     let mut request = crate::support::empty_request(Method::GET, "/v1/models");
@@ -114,6 +129,32 @@ async fn plugin_authentication_envelope_contains_only_authorization() {
 
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(execution.calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn unconfirmed_policy_blocks_data_plane_before_authentication_and_keeps_liveness() {
+    let fixture = crate::admin::AdminTestFixture::new().await;
+    let execution = Arc::new(EnvelopeAuthentication {
+        client: super::authenticated_client("unused-native-key"),
+        calls: AtomicUsize::new(0),
+        can_confirm: false,
+    });
+    let app = super::api_router_with_admin_and_execution(fixture.services, execution.clone());
+    for path in ["/v1/models", "/v1/responses", "/v1beta/models"] {
+        let mut request = crate::support::empty_request(Method::GET, path);
+        request.headers_mut().insert(
+            AUTHORIZATION,
+            HeaderValue::from_static("External controlled-credential"),
+        );
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+    assert_eq!(execution.calls.load(Ordering::SeqCst), 0);
+    let request = crate::support::empty_request(Method::GET, "/livez");
+    assert_eq!(
+        app.oneshot(request).await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
 }
 
 #[tokio::test]

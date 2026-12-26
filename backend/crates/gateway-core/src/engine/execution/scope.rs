@@ -73,6 +73,7 @@ pub(super) struct AuthorizedExecution {
 
 pub(super) struct ExecutionStartGuard {
     pub(super) admission: ExecutionAdmission,
+    pub(super) journal: Option<Arc<dyn crate::engine::budget::ClientChargeJournal>>,
     pub(super) active_request: Option<ActiveRequestLease>,
     pub(super) admission_decision_ms: Option<u64>,
 }

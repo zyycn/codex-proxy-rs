@@ -615,6 +615,7 @@ impl CodexCredentialSelector {
                     error,
                     CredentialSelectionError::SessionBound(_)
                         | CredentialSelectionError::ContinuationOwnerChanged
+                        | CredentialSelectionError::AdmissionUnavailable(_)
                         | CredentialSelectionError::PolicyFiltered
                         | CredentialSelectionError::PolicyRejected
                         | CredentialSelectionError::PolicyUnavailable
@@ -1550,6 +1551,15 @@ impl CodexCredentialSelector {
                 }
                 let allows_account_state_mutation =
                     eligibility.allows_account_state_mutation(account.enabled());
+                request
+                    .attempt
+                    .verify_admission_revision()
+                    .await
+                    .map_err(|error| {
+                        CredentialSelectionError::AdmissionUnavailable(
+                            gateway_core::error::ErrorSource::new(error),
+                        )
+                    })?;
                 let guard = match self
                     .leases
                     .try_acquire(ProviderLeaseRequest::Scheduling(
@@ -1560,6 +1570,7 @@ impl CodexCredentialSelector {
                             context.concurrency_limit(selected),
                             request.attempt.deadline(),
                         )
+                        .with_queue_claim(waiting.claim(account.id()))
                         .with_metadata(request.attempt.lease_metadata())
                         .with_concurrency_pool(concurrency_pool)
                         .with_cancellation(request.attempt.cancellation().clone()),
@@ -1583,6 +1594,7 @@ impl CodexCredentialSelector {
                     }
                     ProviderLeaseAcquisition::Acquired(guard) => guard,
                 };
+                waiting.acquired(account.id());
                 let mut binding_account = image_primary_to_keep.unwrap_or(account.id());
                 if affinity_mode == AccountAffinity::Preferred
                     && !binding_off_shift

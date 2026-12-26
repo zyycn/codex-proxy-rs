@@ -10,17 +10,42 @@ use gateway_core::{
     lifecycle::CancellationToken,
     runtime::RuntimeSnapshotHandle,
     task::{
-        DaemonRestartPolicy, DaemonTask, WorkerContribution, WorkerDaemonContext,
-        WorkerDefinitionError, WorkerId, WorkerKind, WorkerRegistration, WorkerRunnable,
-        WorkerTaskError,
+        DaemonRestartPolicy, DaemonTask, ScheduledTask, WorkerContribution, WorkerCycleContext,
+        WorkerDaemonContext, WorkerDefinitionError, WorkerId, WorkerKind, WorkerRegistration,
+        WorkerRunnable, WorkerSchedule, WorkerTaskError,
     },
 };
+use gateway_host::workers::ScopedLeases;
 use gateway_plugin_sdk::Stage;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::{sync::Notify, task::JoinHandle};
 
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(30);
 const RETRY_DELAY: Duration = Duration::from_secs(5);
+
+struct InstanceMaintenance {
+    session: Arc<RpcSession>,
+    dirty: Arc<Notify>,
+}
+
+impl InstanceMaintenance {
+    async fn run(&self, cancellation: CancellationToken) {
+        // 仅持有者消费配置通知，接管时无论通知是否已被前任消费都核对一次
+        self.dirty.notify_one();
+        reconcile(self.session.clone(), self.dirty.clone(), cancellation).await;
+        // 续租到对端确认取消或进程退出，再释放给下一个持有者
+        self.session.settle_cancellations().await;
+    }
+}
+
+impl ScheduledTask for InstanceMaintenance {
+    fn run_cycle(&self, context: WorkerCycleContext) -> BoxFuture<'_, Result<(), WorkerTaskError>> {
+        Box::pin(async move {
+            self.run(context.cancellation().clone()).await;
+            Ok(())
+        })
+    }
+}
 
 struct InstanceTask {
     instance: Arc<PreparedInstance>,
@@ -30,28 +55,44 @@ struct InstanceTask {
 }
 
 impl InstanceTask {
-    fn start(instance: Arc<PreparedInstance>) -> Self {
+    fn start(
+        instance: Arc<PreparedInstance>,
+        leases: Option<&ScopedLeases>,
+    ) -> Result<Self, WorkerDefinitionError> {
         let dirty = Arc::new(Notify::new());
-        dirty.notify_one();
         let cancellation = CancellationToken::new();
-        let task = tokio::spawn(reconcile(
-            Arc::clone(&instance.session),
-            Arc::clone(&dirty),
-            cancellation.clone(),
-        ));
-        Self {
+        let maintenance = InstanceMaintenance {
+            session: instance.session.clone(),
+            dirty: dirty.clone(),
+        };
+        let stop = cancellation.clone();
+        let task = if let Some(leases) = leases {
+            let id = WorkerId::try_new(
+                WorkerKind::RuntimeSnapshotReconciliation,
+                format!("plugin-maintenance.{}", instance.instance_id),
+            )?;
+            let schedule = WorkerSchedule::try_new(
+                RETRY_DELAY,
+                RETRY_DELAY,
+                RECONCILE_INTERVAL,
+                RECONCILE_INTERVAL,
+                RECONCILE_INTERVAL / 3,
+            )?;
+            leases.spawn(id, schedule, Box::new(maintenance), stop)?
+        } else {
+            tokio::spawn(async move { maintenance.run(stop).await })
+        };
+        Ok(Self {
             instance,
             dirty,
             cancellation,
             task,
-        }
+        })
     }
 
     async fn stop(mut self) {
         self.cancellation.cancel();
         let _ = (&mut self.task).await;
-        // 宿主资源在取消时同步撤销，替换任务还须等对端确认或进程退出
-        self.instance.session.settle_cancellations().await;
     }
 }
 
@@ -65,6 +106,7 @@ impl Drop for InstanceTask {
 struct MaintenanceTask {
     runtime: Arc<PluginRuntime>,
     snapshots: RuntimeSnapshotHandle,
+    leases: Option<ScopedLeases>,
 }
 
 impl PluginRuntime {
@@ -72,6 +114,7 @@ impl PluginRuntime {
     pub fn maintenance_worker(
         self: &Arc<Self>,
         snapshots: RuntimeSnapshotHandle,
+        leases: Option<ScopedLeases>,
     ) -> Result<WorkerContribution, WorkerDefinitionError> {
         Ok(WorkerContribution::Registration(
             WorkerRegistration::try_new(
@@ -87,6 +130,7 @@ impl PluginRuntime {
                     task: Box::new(MaintenanceTask {
                         runtime: self.clone(),
                         snapshots,
+                        leases,
                     }),
                 },
             )?,
@@ -138,9 +182,14 @@ impl DaemonTask for MaintenanceTask {
                         task.dirty.notify_one();
                     }
                     for (id, instance) in desired {
-                        tasks
-                            .entry(id)
-                            .or_insert_with(|| InstanceTask::start(instance));
+                        if let std::collections::btree_map::Entry::Vacant(entry) = tasks.entry(id) {
+                            let task = InstanceTask::start(instance, self.leases.as_ref())
+                                .map_err(|source| {
+                                    WorkerTaskError::safe("invalid plugin maintenance task")
+                                        .with_source(source)
+                                })?;
+                            entry.insert(task);
+                        }
                     }
                 }
                 if same_set && revision != snapshot.as_ref().map(|s| s.revision()) {

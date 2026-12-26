@@ -178,6 +178,22 @@ async fn version_should_distinguish_same_version_service_instances() {
 }
 
 #[tokio::test]
+async fn cluster_rejects_all_local_changes_even_when_self_restart_is_enabled() {
+    let fixture = Fixture::new();
+    let mut config = fixture.config("http://127.0.0.1:1/repos");
+    config.deployment_mode = "cluster".to_owned();
+    config.self_restart_enabled = true;
+    let shutdown = CancellationToken::new();
+    let service = ProcessSystemOperations::new(shutdown.clone(), config);
+    let version = service.version().await.unwrap();
+    assert_eq!(version.deployment_mode, "cluster");
+    assert!(!version.restart_supported);
+    assert_system_operations_rejected(&service, "请通过集群部署工具更新、回滚或重启服务").await;
+    assert!(!fixture.lock().exists());
+    assert!(!shutdown.is_cancelled());
+}
+
+#[tokio::test]
 async fn version_should_report_restart_disabled_when_host_rejects_it() {
     let fixture = Fixture::new();
     let mut config = fixture.config("http://127.0.0.1:1/repos");
@@ -1389,12 +1405,13 @@ async fn accepted_update_should_survive_a_lost_http_response() {
     let server = tokio::spawn(async move {
         axum::serve(listener, router).await.expect("serve");
     });
-    let client = tokio::spawn(async move {
-        reqwest::Client::new()
-            .post(format!("http://{address}/update"))
-            .send()
-            .await
-    });
+    // 计时只覆盖本机请求与更新受理，排除系统证书和代理初始化
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("local update client");
+    let client =
+        tokio::spawn(async move { http.post(format!("http://{address}/update")).send().await });
     tokio::time::timeout(Duration::from_secs(1), accepted.notified())
         .await
         .expect("accepted before slow download finishes");

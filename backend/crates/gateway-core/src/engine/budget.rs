@@ -1,6 +1,6 @@
 //! 按 Key 持久化 USD 限额与已取得费用，不依赖尽力写入的请求观测
 
-use std::time::SystemTime;
+use std::{num::NonZeroU32, sync::Arc, time::SystemTime};
 
 use futures::future::BoxFuture;
 
@@ -8,6 +8,7 @@ use crate::{
     error::GatewayError,
     metering::{CostEstimate, Decimal, Money},
     policy::ClientApiKeyId,
+    routing::ConfigRevision,
 };
 
 use super::ModelRequestId;
@@ -25,13 +26,15 @@ impl AttemptCosts {
 
     pub(super) fn total_usd(&self, current: Option<&CostEstimate>) -> Decimal {
         // 发送事实不代表费用，缺少 USD 金额时只保留之前已取得的费用
-        let amount = current
-            .and_then(CostEstimate::total)
-            .filter(|money| money.currency().as_str() == "USD")
-            .map(Money::amount)
-            .unwrap_or(Decimal::ZERO);
+        let amount = current.and_then(cost_usd).unwrap_or(Decimal::ZERO);
         self.prior_usd.checked_add(amount).unwrap_or(Decimal::MAX)
     }
+}
+
+pub(super) fn cost_usd(cost: &CostEstimate) -> Option<Decimal> {
+    cost.total()
+        .filter(|money| money.currency().as_str() == "USD")
+        .map(Money::amount)
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -141,10 +144,34 @@ pub struct ClientBudgetCharge {
 #[error("client budget store is unavailable")]
 pub struct ClientBudgetError(#[source] pub Option<crate::error::ErrorSource>);
 
+/// 与一次计费请求共同存活，保存异常中断后仍可核对的尝试事实
+pub trait ClientChargeJournal: Send + Sync + std::fmt::Debug {
+    fn begin_attempt(&self, index: NonZeroU32) -> BoxFuture<'_, Result<(), ClientBudgetError>>;
+    fn record_amount(
+        &self,
+        index: NonZeroU32,
+        amount_usd: Decimal,
+    ) -> BoxFuture<'_, Result<(), ClientBudgetError>>;
+    fn verify_revision(&self) -> BoxFuture<'_, Result<(), ClientBudgetError>>;
+}
+
 pub trait ClientBudgetPort: Send + Sync {
     /// 检查当前限额、已用金额与已接管的费用，不预占未来费用
     fn admit(&self, key_id: ClientApiKeyId) -> BoxFuture<'_, Result<(), GatewayError>>;
 
-    /// 按网关请求 ID 幂等接管已取得费用；运行时入队后返回，由 Store 后台落库和重试
+    /// 并发准入后复核预算，多节点还须在发送前登记请求
+    fn register(
+        &self,
+        key_id: ClientApiKeyId,
+        _request_id: ModelRequestId,
+        _revision: ConfigRevision,
+    ) -> BoxFuture<'_, Result<Option<Arc<dyn ClientChargeJournal>>, GatewayError>> {
+        Box::pin(async move {
+            self.admit(key_id).await?;
+            Ok(None)
+        })
+    }
+
+    /// 按网关请求 ID 幂等接管费用，共享账本以事务提交作为确认点
     fn settle(&self, charge: ClientBudgetCharge) -> BoxFuture<'_, Result<(), ClientBudgetError>>;
 }

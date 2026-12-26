@@ -161,3 +161,144 @@ async fn corrupt_snapshot_is_reported_without_installing_partial_counts() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn shared_reader_replaces_changed_seconds_including_delayed_batches() {
+    use gateway_core::account::{RecentRequestSnapshot, RecentRequestWindow};
+    let Some((_, mut connection, key)) = repository().await else {
+        return;
+    };
+    let namespace = key.strip_suffix(":scheduler:recent-requests:v1").unwrap();
+    let store = |instance| {
+        RedisRecentRequestRepository::new(connection.clone(), namespace)
+            .unwrap()
+            .with_cluster_instance(Some(instance))
+    };
+    let writer = store("publisher");
+    let reader = store("reader");
+    let ttl = Duration::from_secs(120);
+    let mut snapshot = RecentRequestSnapshot {
+        captured_at: SystemTime::now(),
+        elapsed: Duration::from_secs(30),
+        windows: (0..257)
+            .map(|id| RecentRequestWindow {
+                provider: ProviderKind::new("openai").unwrap(),
+                account: format!("account_{id}"),
+                model: "model".into(),
+                buckets: vec![(Duration::from_secs(18), 1), (Duration::from_secs(3), 1)],
+            })
+            .collect(),
+    };
+    writer.save(&snapshot, ttl).await.unwrap();
+    for expected in [514, 518, 518] {
+        let peers = reader.load().await.unwrap().unwrap();
+        assert_eq!(peers.windows.len(), 257);
+        assert_eq!(
+            peers
+                .windows
+                .iter()
+                .flat_map(|w| &w.buckets)
+                .map(|(_, count)| count)
+                .sum::<u64>(),
+            expected
+        );
+        assert!(writer.load().await.unwrap().unwrap().windows.is_empty());
+        snapshot.windows[0].buckets[0].1 = 5;
+        writer.save(&snapshot, ttl).await.unwrap();
+    }
+    let keys = redis::cmd("KEYS")
+        .arg(format!("{key}:*"))
+        .query_async::<Vec<String>>(&mut connection)
+        .await
+        .unwrap();
+    redis::cmd("DEL")
+        .arg(keys)
+        .query_async::<()>(&mut connection)
+        .await
+        .unwrap();
+    assert!(reader.load().await.unwrap().unwrap().windows.is_empty());
+}
+
+#[tokio::test]
+async fn shared_buckets_merge_gateways_without_recounting_cached_peers_or_replayed_writes() {
+    let Some((_, mut connection, key)) = repository().await else {
+        return;
+    };
+    let namespace = key.strip_suffix(":scheduler:recent-requests:v1").unwrap();
+    let store = |instance| {
+        Arc::new(
+            RedisRecentRequestRepository::new(connection.clone(), namespace)
+                .unwrap()
+                .with_cluster_instance(Some(instance)),
+        )
+    };
+    let provider = ProviderKind::new("openai").unwrap();
+    let account = ProviderAccountId::new("acct_shared").unwrap();
+    let left = Arc::new(AccountFeedbackStats::default());
+    let right = Arc::new(AccountFeedbackStats::default());
+    let record = |stats: &AccountFeedbackStats, model: &str| {
+        let now = Instant::now();
+        stats.record_request_at(&provider, &account, model, now, now);
+    };
+    record(&left, "model-a");
+    let first = left.snapshot_recent_requests_at(Instant::now(), SystemTime::now());
+    record(&left, "model-a");
+    record(&right, "model-a");
+    record(&right, "model-b");
+    let one = RecentRequestPersistence::new(left.clone(), store("one"));
+    let two = RecentRequestPersistence::new(right.clone(), store("two"));
+    for _ in 0..2 {
+        let stop = CancellationToken::new();
+        stop.cancel();
+        let (saved_one, saved_two) = tokio::join!(
+            one.run(WorkerDaemonContext::new(stop.clone())),
+            two.run(WorkerDaemonContext::new(stop))
+        );
+        saved_one.unwrap();
+        saved_two.unwrap();
+        // 同实例迟到的旧批次和已写入但未收到回执的重试均不能叠加
+        store("one")
+            .save(&first, Duration::from_secs(120))
+            .await
+            .unwrap();
+    }
+    record(&right, "model-a");
+    let stop = CancellationToken::new();
+    stop.cancel();
+    two.run(WorkerDaemonContext::new(stop)).await.unwrap();
+    one.restore().await.unwrap();
+    let new = Arc::new(AccountFeedbackStats::default());
+    RecentRequestPersistence::new(new.clone(), store("three"))
+        .restore()
+        .await
+        .unwrap();
+    for stats in [left, right, new] {
+        assert_eq!(
+            stats.recent_requests(&provider, &account, Some("model-a")),
+            4
+        );
+        assert_eq!(
+            stats.recent_requests(&provider, &account, Some("model-b")),
+            1
+        );
+    }
+    let keys = redis::cmd("KEYS")
+        .arg(format!("{key}:*"))
+        .query_async::<Vec<String>>(&mut connection)
+        .await
+        .unwrap();
+    assert!(!keys.is_empty());
+    for bucket in &keys {
+        let ttl = redis::cmd("TTL")
+            .arg(bucket)
+            .query_async::<i64>(&mut connection)
+            .await
+            .unwrap();
+        assert!((1..=120).contains(&ttl));
+    }
+    redis::cmd("DEL")
+        .arg(keys)
+        .query_async::<()>(&mut connection)
+        .await
+        .unwrap();
+}

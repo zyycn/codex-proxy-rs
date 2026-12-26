@@ -31,14 +31,34 @@ fn run() -> Result<ExitCode, Box<dyn Error + Send + Sync>> {
         .transpose()?;
     match command.as_deref() {
         None | Some("serve") => {
+            use codex_proxy_rs::bootstrap::Role;
+            let role = match arguments.next() {
+                None => Role::All,
+                Some(flag) if flag == "--role" => {
+                    match arguments.next().as_deref().and_then(|arg| arg.to_str()) {
+                        Some("all") => Role::All,
+                        Some("gateway") => Role::Gateway,
+                        Some("worker") => Role::Worker,
+                        _ => return Err(invalid_cli("expected --role all|gateway|worker").into()),
+                    }
+                }
+                Some(_) => {
+                    return Err(invalid_cli("expected serve [--role all|gateway|worker]").into());
+                }
+            };
             reject_extra_arguments(arguments)?;
-            runtime()?.block_on(codex_proxy_rs::bootstrap::run())?;
+            runtime()?.block_on(codex_proxy_rs::bootstrap::run(role))?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Some("migrate") => {
+            reject_extra_arguments(arguments)?;
+            runtime()?.block_on(codex_proxy_rs::bootstrap::migrate())?;
             Ok(ExitCode::SUCCESS)
         }
         Some("help" | "--help" | "-h") => {
             reject_extra_arguments(arguments)?;
             println!(
-                "Usage: codex-proxy-rs [serve]\n       codex-proxy-rs plugin <instance-id> <command> [options]\n\n  --help     Show help without loading configuration\n  --version  Show version\n  plugin --help  List enabled plugin commands without starting HTTP"
+                "Usage: codex-proxy-rs [serve [--role all|gateway|worker]]\n       codex-proxy-rs migrate\n       codex-proxy-rs plugin <instance-id> <command> [options]\n\n  --help     Show help without loading configuration\n  --version  Show version\n  plugin --help  List enabled plugin commands without starting HTTP"
             );
             Ok(ExitCode::SUCCESS)
         }
@@ -79,7 +99,9 @@ fn run() -> Result<ExitCode, Box<dyn Error + Send + Sync>> {
             io::stderr().lock().write_all(output.stderr.as_bytes())?;
             Ok(ExitCode::from(output.exit_code))
         }
-        Some(_) => Err(invalid_cli("unknown command; expected serve, plugin, or --help").into()),
+        Some(_) => {
+            Err(invalid_cli("unknown command; expected serve, migrate, plugin, or --help").into())
+        }
     }
 }
 

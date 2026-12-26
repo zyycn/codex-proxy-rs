@@ -59,6 +59,7 @@ struct StoredRecord {
 struct StateStore {
     records: Mutex<BTreeMap<(String, String), StoredRecord>>,
     calls: Mutex<Vec<String>>,
+    shared_admissions: AtomicU64,
     next_version: AtomicU64,
 }
 
@@ -76,8 +77,29 @@ impl StateStore {
     }
 }
 
+struct TestCallGuard;
+
+#[async_trait]
+impl gateway_admin::ports::plugins::PluginCallGuard for TestCallGuard {
+    async fn check(&self, _: bool) -> gateway_admin::ports::plugins::PluginStateStoreResult<bool> {
+        Ok(true)
+    }
+}
+
 #[async_trait]
 impl PluginStateStore for StateStore {
+    async fn enter_call(
+        &self,
+        _: &str,
+        _: &str,
+        _: gateway_admin::model::Revision,
+        _: bool,
+    ) -> gateway_admin::ports::plugins::PluginStateStoreResult<
+        Option<std::sync::Arc<dyn gateway_admin::ports::plugins::PluginCallGuard>>,
+    > {
+        self.shared_admissions.fetch_add(1, Ordering::Relaxed);
+        Ok(Some(std::sync::Arc::new(TestCallGuard)))
+    }
     async fn load_owner(
         &self,
         request: PluginStateOwnerRequest,
@@ -222,6 +244,12 @@ impl PluginStateStore for StateStore {
 
 #[tokio::test]
 async fn observation_callbacks_use_typed_state_crud_and_reject_undeclared_namespaces() {
+    for shared_calls in [false, true] {
+        exercise_state_callbacks(shared_calls).await;
+    }
+}
+
+async fn exercise_state_callbacks(shared_calls: bool) {
     let cache = tempfile::tempdir().unwrap();
     let marker = cache.path().join("state.jsonl");
     let contributes = Contributions::from([crate::support::contribution(
@@ -297,6 +325,7 @@ async fn observation_callbacks_use_typed_state_crud_and_reject_undeclared_namesp
         store,
         state.clone(),
         PluginRuntimeConfig {
+            shared_calls,
             cache_directory: cache.path().join("packages"),
             host_version: "1.0.0".parse().unwrap(),
             package_limits: PackageLimits::default(),
@@ -337,6 +366,10 @@ async fn observation_callbacks_use_typed_state_crud_and_reject_undeclared_namesp
     .await
     .unwrap();
     assert_eq!(state.calls(), ["put:cache", "get:cache", "delete:cache"]);
+    assert_eq!(
+        state.shared_admissions.load(Ordering::Relaxed),
+        u64::from(shared_calls)
+    );
     assert!(state.is_empty());
     let marker = std::fs::read_to_string(marker).unwrap();
     assert!(marker.contains("\"version\":1"));

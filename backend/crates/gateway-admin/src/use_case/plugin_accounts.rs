@@ -194,6 +194,7 @@ impl PluginAccountAccess for DefaultPluginAccountAccess {
                     .accounts
                     .commit_credential_import(
                         CredentialImportCommit {
+                            task: None,
                             outbound_proxy: None,
                             settings: None,
                             prepared,

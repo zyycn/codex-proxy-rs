@@ -57,6 +57,7 @@ impl CodexCredentialQuotaService {
         timezone: gateway_core::time::DeploymentTimeZone,
     ) -> Self {
         Self {
+            leases: None,
             store: Arc::clone(repository.store()),
             repository,
             profile,
@@ -72,6 +73,32 @@ impl CodexCredentialQuotaService {
                     crate::jitter::random_u64(),
                     INITIAL_QUOTA_SYNC_MAX_START_DELAY,
                 )
+            }),
+        }
+    }
+
+    #[must_use]
+    pub fn with_leases(mut self, leases: Arc<dyn ProviderLeasePort>) -> Self {
+        self.leases = Some(leases);
+        self
+    }
+
+    async fn quota_guard(
+        &self,
+        account: &ProviderAccount,
+    ) -> Result<Option<Box<dyn ProviderLeaseGuard>>, CodexCredentialQuotaError> {
+        let Some(leases) = &self.leases else {
+            return Ok(None);
+        };
+        let request = ProviderLeaseRequest::Refresh(ProviderRefreshLeaseRequest::quota(account));
+        match leases.try_acquire(request).await.map_err(|error| {
+            CodexCredentialQuotaError::Store {
+                detail: error.to_string(),
+            }
+        })? {
+            ProviderLeaseAcquisition::Acquired(guard) => Ok(Some(guard)),
+            ProviderLeaseAcquisition::Busy { .. } => Err(CodexCredentialQuotaError::Store {
+                detail: "quota refresh is already running".into(),
             }),
         }
     }
@@ -223,6 +250,16 @@ impl CodexCredentialQuotaService {
             }
         };
         for account in accounts {
+            let Some(result) = cancellation
+                .run_until_cancelled(self.quota_guard(&account))
+                .await
+            else {
+                break;
+            };
+            let Ok(_lease) = result else {
+                summary.transient += 1;
+                continue;
+            };
             let observed_at = SystemTime::now();
             // 查询及其重试可以取消，已取得的额度事实继续完成本账号写入
             let Some(usage) = cancellation
@@ -450,6 +487,8 @@ impl CodexCredentialQuotaService {
         if account.authentication_kind() != crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH {
             return Err(CodexCredentialQuotaError::NotFound);
         }
+        // 与后台同步共用账号租约，fetch_usage 再按凭据版本加载发送身份
+        let _lease = self.quota_guard(&account).await?;
         let observed_at = SystemTime::now();
         if !access_token_is_current(&account, observed_at) {
             return Err(CodexCredentialQuotaError::CredentialRefreshRequired);

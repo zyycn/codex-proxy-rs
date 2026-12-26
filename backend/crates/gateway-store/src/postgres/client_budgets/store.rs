@@ -1,7 +1,7 @@
 //! 读取 Key 预算快照，并按 Key 幂等累计已取得的 USD 费用
 
 use gateway_admin::model::audit::MutationAuditOperation;
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
@@ -11,13 +11,17 @@ use gateway_admin::model::{
 };
 use gateway_admin::ports::store::AdminStoreResult;
 use gateway_core::{
-    engine::budget::{
-        ClientBudgetCharge, ClientBudgetError, ClientBudgetLimits, ClientBudgetPort,
-        ClientBudgetStatus, ClientBudgetWindow,
+    engine::{
+        ModelRequestId,
+        budget::{
+            ClientBudgetCharge, ClientBudgetError, ClientBudgetLimits, ClientBudgetPort,
+            ClientBudgetStatus, ClientBudgetWindow, ClientChargeJournal,
+        },
     },
     error::{GatewayError, GatewayErrorKind},
     metering::Decimal,
     policy::ClientApiKeyId,
+    routing::ConfigRevision,
 };
 use sqlx::{PgPool, Postgres, Row, Transaction, postgres::PgRow};
 
@@ -127,7 +131,8 @@ async fn reset_client_key_budget_in_transaction(
 
 pub struct PgClientBudgetStore {
     timezone: gateway_core::time::DeploymentTimeZone,
-    pool: PgPool,
+    pub(super) pool: PgPool,
+    pub(super) journal: Option<super::journal::ChargeRegistry>,
 }
 
 impl PgClientBudgetStore {
@@ -136,6 +141,7 @@ impl PgClientBudgetStore {
         Self {
             timezone: Default::default(),
             pool,
+            journal: None,
         }
     }
 
@@ -145,31 +151,64 @@ impl PgClientBudgetStore {
         self
     }
 
+    #[must_use]
+    pub fn with_cluster_instance(mut self, instance_id: Option<&str>) -> Self {
+        self.journal = instance_id.map(super::journal::ChargeRegistry::new);
+        self
+    }
+
     pub(in crate::postgres) async fn admit_with_pending(
         &self,
         key_id: ClientApiKeyId,
         pending: &[ClientBudgetCharge],
     ) -> Result<(), GatewayError> {
-        // 同一语句快照同时读取窗口和已落库请求，避免提交与队列移除之间重复计算费用
+        // 终结事实和窗口事务之间可能失联，必须在同一快照中读取两者
+        // 本机重试队列内的请求由下方按原 ID 去重，避免同一费用叠加两次
         // 普通准入只读，不等待后台结算持有的 Key 行锁
         let ids = pending
             .iter()
             .map(|charge| charge.request_id.as_str())
             .collect::<Vec<_>>();
+        let now = Utc::now();
+        // 在同一条语句内按有效窗口聚合，结算积压时也只传回两项合计
+        // 部署时区仍由 Rust 解释，不能用固定秒数或数据库会话时区替代自然日
         let row = sqlx::query(
             "select k.enabled, k.starts_at, k.expires_at, k.daily_limit_usd::text, k.weekly_limit_usd::text,
                 w.daily_start, w.daily_end, w.weekly_start, w.weekly_end,
                 coalesce(w.daily_explicit,false) as daily_explicit,
                 coalesce(w.weekly_explicit,false) as weekly_explicit,
-                coalesce(w.daily_used_usd, 0)::text as daily_used,
-                coalesce(w.weekly_used_usd, 0)::text as weekly_used,
+                b.day_start, b.day_end, b.week_start, b.week_end,
+                ((case when w.daily_end > $4 then w.daily_used_usd else 0 end) + coalesce(p.daily, 0))::text as daily_used,
+                ((case when w.weekly_end > $4 then w.weekly_used_usd else 0 end) + coalesce(p.weekly, 0))::text as weekly_used,
                 case when k.daily_limit_usd = 0 and k.weekly_limit_usd = 0 then array[]::text[]
                     else array(select request_id from client_api_key_charge_events where request_id = any($2))
                 end as persisted
-            from client_api_keys k left join client_api_key_budget_windows w on w.client_api_key_id = k.id
-            where k.id = $1",
+             from client_api_keys k left join client_api_key_budget_windows w on w.client_api_key_id = k.id
+             cross join lateral (
+                select
+                    case when w.daily_end > $4 then w.daily_start else greatest($5, w.daily_end, w.daily_start) end as day_start,
+                    case when w.daily_end > $4 then w.daily_end else $6 end as day_end,
+                    case when w.weekly_end > $4 then w.weekly_start else greatest($5, w.weekly_end, w.weekly_start) end as week_start,
+                    case when w.weekly_end > $4 then w.weekly_end else $7 end as week_end
+             ) b
+             left join lateral (
+                select sum(amount_usd) filter (where completed_at >= b.day_start and completed_at < b.day_end) as daily,
+                       sum(amount_usd) filter (where completed_at >= b.week_start and completed_at < b.week_end) as weekly
+                from client_api_key_pending_charges
+                where $3 and (k.daily_limit_usd > 0 or k.weekly_limit_usd > 0)
+                    and client_api_key_id = k.id and completed_at >= least(b.day_start, b.week_start)
+                    and request_id <> all($2)
+             ) p on true
+             where k.id = $1",
         )
-        .bind(key_id.as_str()).bind(ids).fetch_optional(&self.pool).await
+        .bind(key_id.as_str())
+        .bind(ids)
+        .bind(self.journal.is_some())
+        .bind(now)
+        .bind(self.timezone.day_start(now).ok_or_else(unavailable)?)
+        .bind(self.timezone.days_after(now, 1))
+        .bind(self.timezone.days_after(now, 7))
+        .fetch_optional(&self.pool).await
         .map_err(|source| unavailable().with_source(source))?
         .ok_or_else(|| GatewayError::new(GatewayErrorKind::Unauthorized, "Client API key no longer exists."))?;
         if !row.get::<bool, _>("enabled") {
@@ -197,54 +236,32 @@ impl PgClientBudgetStore {
             daily_usd: parse("daily_limit_usd")?,
             weekly_usd: parse("weekly_limit_usd")?,
         };
-        let now = Utc::now();
-        let day = self.timezone.day_start(now).ok_or_else(unavailable)?;
-        let window =
-            |start: &str, end: &str, used: &str, explicit: &str, days| -> Result<_, GatewayError> {
-                let current = stored_window(&row, start, end, explicit);
-                if current.is_some_and(|w| w.inactive_at(now.into())) {
-                    return Err(GatewayError::new(
-                        GatewayErrorKind::BudgetExhausted,
-                        "No active spending window.",
-                    )
-                    .with_client_code("key_budget_window_inactive"));
-                }
-                let start = current.map(|w| DateTime::<Utc>::from(w.start));
-                let end = current.map(|w| DateTime::<Utc>::from(w.end));
-                let reopen = end.is_none_or(|end| end <= now);
-                if reopen {
-                    Ok((
-                        day.max(start.unwrap_or(day)).max(end.unwrap_or(day)),
-                        self.timezone
-                            .days_after(now, days)
-                            .ok_or_else(unavailable)?,
-                        Decimal::ZERO,
-                        true,
-                    ))
-                } else {
-                    Ok((
-                        start.ok_or_else(unavailable)?,
-                        end.ok_or_else(unavailable)?,
-                        parse(used)?,
-                        false,
-                    ))
-                }
-            };
-        let (daily_start, daily_end, mut daily, open_daily) = window(
-            "daily_start",
-            "daily_end",
-            "daily_used",
-            "daily_explicit",
-            1,
-        )?;
-        let (weekly_start, weekly_end, mut weekly, open_weekly) = window(
-            "weekly_start",
-            "weekly_end",
-            "weekly_used",
-            "weekly_explicit",
-            7,
-        )?;
+        let daily_window = stored_window(&row, "daily_start", "daily_end", "daily_explicit");
+        let weekly_window = stored_window(&row, "weekly_start", "weekly_end", "weekly_explicit");
+        if [daily_window, weekly_window]
+            .into_iter()
+            .flatten()
+            .any(|w| w.inactive_at(now.into()))
+        {
+            return Err(GatewayError::new(
+                GatewayErrorKind::BudgetExhausted,
+                "No active spending window.",
+            )
+            .with_client_code("key_budget_window_inactive"));
+        }
+        let open_daily = daily_window.is_none_or(|w| w.end <= std::time::SystemTime::from(now));
+        let open_weekly = weekly_window.is_none_or(|w| w.end <= std::time::SystemTime::from(now));
         if limits.is_limited() {
+            let daily_start = row.get::<DateTime<Utc>, _>("day_start");
+            let daily_end = row
+                .get::<Option<DateTime<Utc>>, _>("day_end")
+                .ok_or_else(unavailable)?;
+            let weekly_start = row.get::<DateTime<Utc>, _>("week_start");
+            let weekly_end = row
+                .get::<Option<DateTime<Utc>>, _>("week_end")
+                .ok_or_else(unavailable)?;
+            let mut daily = parse("daily_used")?;
+            let mut weekly = parse("weekly_used")?;
             let persisted = row
                 .get::<Vec<String>, _>("persisted")
                 .into_iter()
@@ -322,92 +339,151 @@ impl PgClientBudgetStore {
         let Some(first) = charges.first() else {
             return Ok(());
         };
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|source| ClientBudgetError(Some(source.into())))?;
-        settle_in_transaction(&mut tx, first.key_id.as_str(), charges, self.timezone)
-            .await
-            .map_err(|source| ClientBudgetError(Some(source.into())))?;
-        tx.commit()
+        if let Some(registry) = &self.journal {
+            for charge in charges {
+                registry.record_completion(&self.pool, charge).await?;
+            }
+        }
+        self.commit_charges(first.key_id.as_str(), charges).await
+    }
+
+    pub(super) async fn commit_charges(
+        &self,
+        key: &str,
+        charges: &[ClientBudgetCharge],
+    ) -> Result<(), ClientBudgetError> {
+        let batch = ChargeBatch {
+            key,
+            ids: charges
+                .iter()
+                .map(|charge| charge.request_id.as_str())
+                .collect(),
+            amounts: charges
+                .iter()
+                .map(|charge| charge.amount_usd.canonical())
+                .collect(),
+            times: charges
+                .iter()
+                .map(|charge| DateTime::<Utc>::from(charge.completed_at))
+                .collect(),
+            journal: self.journal.is_some(),
+        };
+        batch
+            .commit(self)
             .await
             .map_err(|source| ClientBudgetError(Some(source.into())))
     }
 }
 
-async fn settle_in_transaction(
-    tx: &mut Transaction<'_, Postgres>,
-    key: &str,
-    charges: &[ClientBudgetCharge],
-    timezone: gateway_core::time::DeploymentTimeZone,
-) -> Result<(), sqlx::Error> {
-    // 凭据存在时与准入和重置共用 Key 行锁；删除后由准入已开启的窗口串行化迟到结算
-    let active = sqlx::query("select 1 from client_api_keys where id = $1 for update")
-        .bind(key)
-        .fetch_optional(&mut **tx)
-        .await?;
-    if active.is_none()
-        && sqlx::query(
-            "select 1 from client_api_key_budget_windows where client_api_key_id = $1 for update",
+struct ChargeBatch<'a> {
+    key: &'a str,
+    ids: Vec<&'a str>,
+    amounts: Vec<String>,
+    times: Vec<DateTime<Utc>>,
+    journal: bool,
+}
+
+impl ChargeBatch<'_> {
+    async fn commit(&self, store: &PgClientBudgetStore) -> Result<(), sqlx::Error> {
+        // 普通窗口在一个隐式事务内完成，不在持有热门 Key 行锁时往返网关
+        if self.post(&store.pool, false).await? {
+            return Ok(());
+        }
+
+        // 首次建账、跨日或 Key 已删除时，重新按 Key、窗口顺序取锁并检查最新状态
+        let mut tx = store.pool.begin().await?;
+        let active = sqlx::query("select 1 from client_api_keys where id = $1 for update")
+            .bind(self.key)
+            .fetch_optional(&mut *tx)
+            .await?;
+        if active.is_none()
+            && sqlx::query("select 1 from client_api_key_budget_windows where client_api_key_id = $1 for update")
+                .bind(self.key)
+                .fetch_optional(&mut *tx)
+                .await?
+                .is_none()
+        {
+            return Ok(());
+        }
+        // 重试已入账事件不能推动过期窗口
+        let latest: Option<DateTime<Utc>> = sqlx::query_scalar(
+            "select max(c.completed_at) from unnest($1::text[], $2::timestamptz[]) c(request_id, completed_at)
+             where not exists (select from client_api_key_charge_events e where e.request_id = c.request_id)",
         )
-        .bind(key)
-        .fetch_optional(&mut **tx)
-        .await?
-        .is_none()
-    {
-        return Ok(());
+        .bind(&self.ids)
+        .bind(&self.times)
+        .fetch_one(&mut *tx).await?;
+        if let Some(latest) = latest {
+            advance_windows(&mut tx, self.key, Utc::now(), latest, store.timezone).await?;
+            if !self.post(&mut *tx, true).await? {
+                return Err(sqlx::Error::Protocol(
+                    "missing client budget window".to_owned(),
+                ));
+            }
+        }
+        tx.commit().await
     }
-    let ids = charges
-        .iter()
-        .map(|charge| charge.request_id.as_str())
-        .collect::<Vec<_>>();
-    let amounts = charges
-        .iter()
-        .map(|charge| charge.amount_usd.canonical())
-        .collect::<Vec<_>>();
-    let times = charges
-        .iter()
-        .map(|charge| DateTime::<Utc>::from(charge.completed_at))
-        .collect::<Vec<_>>();
-    // 同一 Key 的小批次共用事务，只累计本次真正插入的事件
-    let inserted = sqlx::query(
-        "insert into client_api_key_charge_events (request_id, client_api_key_id, amount_usd, completed_at)
-            select request_id, $1, amount::numeric, completed_at
-            from unnest($2::text[], $3::text[], $4::timestamptz[]) as charges(request_id, amount, completed_at)
-            on conflict (request_id) do nothing returning amount_usd::text as amount, completed_at",
-    ).bind(key).bind(ids).bind(amounts).bind(times).fetch_all(&mut **tx).await?;
-    let amounts = inserted
-        .iter()
-        .map(|row| row.get::<String, _>("amount"))
-        .collect::<Vec<_>>();
-    let times = inserted
-        .iter()
-        .map(|row| row.get::<DateTime<Utc>, _>("completed_at"))
-        .collect::<Vec<_>>();
-    let Some(latest) = times.iter().max().copied() else {
-        return Ok(());
-    };
-    advance_windows(tx, key, Utc::now(), latest, timezone).await?;
-    sqlx::query(
-        "update client_api_key_budget_windows w set
-        daily_used_usd = daily_used_usd + coalesce((select sum(amount::numeric)
-            from unnest($2::text[], $3::timestamptz[]) as charges(amount, completed_at)
-            where completed_at >= w.daily_start and completed_at < w.daily_end), 0),
-        weekly_used_usd = weekly_used_usd + coalesce((select sum(amount::numeric)
-            from unnest($2::text[], $3::timestamptz[]) as charges(amount, completed_at)
-            where completed_at >= w.weekly_start and completed_at < w.weekly_end), 0)
-        where client_api_key_id = $1",
-    )
-    .bind(key)
-    .bind(amounts)
-    .bind(times)
-    .execute(&mut **tx)
-    .await?;
-    Ok(())
+
+    async fn post<'a>(
+        &self,
+        executor: impl sqlx::PgExecutor<'a>,
+        locked: bool,
+    ) -> Result<bool, sqlx::Error> {
+        // 先锁 Key，再用 FOR UPDATE 取得等待期间可能被重置的最新窗口边界
+        // 没有可用窗口时不插事件；重试复用原请求 ID，只有本次新增事件参与累计
+        sqlx::query_scalar(
+            "with bounds as materialized (
+                select daily_start, daily_end, weekly_start, weekly_end
+                from client_api_key_budget_windows
+                where client_api_key_id = $1 and ($7 or (
+                    (daily_explicit or daily_end > $5)
+                    and (weekly_explicit or weekly_end > $5)
+                    and exists (select from client_api_keys where id = $1 for update)
+                )) for update
+            ), posted as (
+                insert into client_api_key_charge_events (request_id, client_api_key_id, amount_usd, completed_at)
+                select request_id, $1, amount::numeric, completed_at
+                from unnest($2::text[], $3::text[], $4::timestamptz[]) as charges(request_id, amount, completed_at)
+                where exists (select from bounds)
+                on conflict (request_id) do nothing returning request_id, amount_usd, completed_at
+            ), applied as (
+                update client_api_key_budget_windows w set
+                    daily_used_usd = w.daily_used_usd + coalesce((select sum(amount_usd) from posted
+                        where completed_at >= b.daily_start and completed_at < b.daily_end), 0),
+                    weekly_used_usd = w.weekly_used_usd + coalesce((select sum(amount_usd) from posted
+                        where completed_at >= b.weekly_start and completed_at < b.weekly_end), 0)
+                from bounds b where w.client_api_key_id = $1 and exists (select from posted)
+            ), retired as (
+                delete from client_api_key_pending_charges p using posted e
+                where $6 and p.client_api_key_id = $1 and p.request_id = e.request_id
+                    and p.amount_usd = e.amount_usd and p.completed_at = e.completed_at
+            )
+            select exists (select from bounds)",
+        ).bind(self.key).bind(&self.ids).bind(&self.amounts).bind(&self.times)
+            .bind(Utc::now()).bind(self.journal).bind(locked)
+            .fetch_one(executor).await
+    }
 }
 
 impl ClientBudgetPort for PgClientBudgetStore {
+    fn register(
+        &self,
+        key_id: ClientApiKeyId,
+        request_id: ModelRequestId,
+        revision: ConfigRevision,
+    ) -> BoxFuture<'_, Result<Option<Arc<dyn ClientChargeJournal>>, GatewayError>> {
+        Box::pin(async move {
+            self.admit(key_id.clone()).await?;
+            let Some(registry) = &self.journal else {
+                return Ok(None);
+            };
+            registry
+                .register(&self.pool, &key_id, request_id, revision)
+                .await
+                .map(Some)
+        })
+    }
+
     fn admit(&self, key_id: ClientApiKeyId) -> BoxFuture<'_, Result<(), GatewayError>> {
         Box::pin(async move { self.admit_with_pending(key_id, &[]).await })
     }

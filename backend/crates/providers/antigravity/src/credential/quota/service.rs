@@ -17,6 +17,7 @@ use gateway_core::{
         QuotaWriteOutcome,
     },
     lifecycle::CancellationToken,
+    provider_ports::{ProviderLeaseAcquisition, ProviderLeaseRequest, ProviderRefreshLeaseRequest},
     routing::ProviderKind,
     task::{ScheduledTask, WorkerCycleContext, WorkerTaskError},
 };
@@ -211,7 +212,25 @@ impl QuotaService {
                     if let Some(error) = self.retry_error(&current.account) {
                         return Err(error);
                     }
-                    self.refresh_current(&current, &profile).await
+                    let request = ProviderLeaseRequest::Refresh(
+                        ProviderRefreshLeaseRequest::quota(&current.account),
+                    );
+                    let ProviderLeaseAcquisition::Acquired(_lease) = self
+                        .credentials
+                        .leases
+                        .try_acquire(request)
+                        .await
+                        .map_err(|e| error(Kind::Unavailable).with_source(e))?
+                    else {
+                        return Err(error(Kind::Conflict));
+                    };
+                    let refreshed = self.credentials.current(id).await?;
+                    if refreshed.account.revision() != current.account.revision()
+                        || refreshed.account.outbound_proxy() != current.account.outbound_proxy()
+                    {
+                        return Err(error(Kind::Conflict));
+                    }
+                    self.refresh_current(&refreshed, &profile).await
                 },
             )
             .await

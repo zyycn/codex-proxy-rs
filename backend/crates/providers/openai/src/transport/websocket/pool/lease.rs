@@ -175,7 +175,44 @@ impl WebSocketPoolLease {
         (self.pool.tasks.clone(), self.pool.shutdown.clone())
     }
 
-    pub(crate) async fn put(mut self, connection: PooledWebSocketConnection) {
+    pub(in crate::transport::websocket) fn next_location(
+        &self,
+        connection: Uuid,
+    ) -> Option<crate::transport::protocol::responses::SocketLocation> {
+        self.pool.relay.as_ref().map(|relay| {
+            crate::transport::protocol::responses::SocketLocation {
+                instance: relay.instance_id().to_owned(),
+                connection: connection.to_string(),
+                generation: Uuid::new_v4().to_string(),
+            }
+        })
+    }
+
+    pub(crate) async fn put(mut self, mut connection: PooledWebSocketConnection) {
+        if let Some(relay) = self.pool.relay.as_ref()
+            && let Some(location) = connection.websocket.next_location.take()
+            && connection.continuation.latest_response_id().is_some()
+        {
+            match tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                relay
+                    .directory()
+                    .publish(&location.connection, &location.generation),
+            )
+            .await
+            {
+                Ok(Ok(registration)) => {
+                    connection.websocket.registration = Some(registration);
+                    connection.websocket.location = Some(location);
+                }
+                _ => {
+                    // 终态已经产生，目录写入失败只关闭原连接，不重复推理
+                    connection.websocket.abort_and_wait().await;
+                    return;
+                }
+            }
+        }
+
         self.pool
             .put_reserved(&self.key, self.reservation.id, connection)
             .await;

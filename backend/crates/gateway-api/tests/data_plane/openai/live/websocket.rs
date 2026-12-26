@@ -25,11 +25,13 @@ use super::{LIVE_KEY, LiveCapture};
 #[derive(Default)]
 struct Trace {
     cancellation: CancellationToken,
+    draining: CancellationToken,
     claim_lost: CancellationToken,
     connections: AtomicUsize,
     claims: AtomicUsize,
     entered: Notify,
     released: Notify,
+    idle: bool,
     block_close: bool,
     upstream_close: bool,
     allow_release: Notify,
@@ -73,8 +75,11 @@ impl ConnectionLifecycle for Lifecycle {
     fn cancellation(&self) -> CancellationToken {
         self.0.cancellation.clone()
     }
+    fn draining(&self) -> CancellationToken {
+        self.0.draining.clone()
+    }
     fn is_draining(&self) -> bool {
-        self.0.cancellation.is_cancelled()
+        self.0.draining.is_cancelled() || self.0.cancellation.is_cancelled()
     }
 }
 
@@ -213,7 +218,7 @@ async fn blocked_relay(
         request.headers_mut().append(name, value.parse().unwrap());
     }
     let (mut socket, _) = connect_async(request).await.unwrap();
-    if trace.upstream_close {
+    if trace.upstream_close || trace.idle {
         return (socket, server);
     }
     if trace.block_close {
@@ -258,6 +263,26 @@ async fn upstream_close_waits_for_claim_release_before_notifying_client() {
     })
     .await
     .expect("relay shutdown");
+    assert_released(&trace).await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn live_drain_closes_idle_sideband_for_reconnect_without_forced_cancellation() {
+    let trace = Arc::new(Trace {
+        idle: true,
+        ..Trace::default()
+    });
+    let (mut socket, server) = blocked_relay(&trace).await;
+    trace.draining.cancel();
+    let frame = tokio::time::timeout(Duration::from_secs(2), socket.next())
+        .await
+        .unwrap();
+    let Some(Ok(Message::Close(Some(close)))) = frame else {
+        panic!("missing drain close frame");
+    };
+    assert_eq!(u16::from(close.code), 1001);
+    assert!(!trace.cancellation.is_cancelled());
     assert_released(&trace).await;
     server.abort();
 }

@@ -178,6 +178,7 @@ where
             context,
             items,
         })
+        .await
         .map_err(map_service_error)?;
     Ok(AdminResponse::new(
         StatusCode::ACCEPTED,
@@ -185,7 +186,7 @@ where
     ))
 }
 
-async fn list<S>(auth: AdminAuth, State(state): State<S>) -> impl IntoResponse
+async fn list<S>(auth: AdminAuth, State(state): State<S>) -> Result<impl IntoResponse, AdminError>
 where
     S: SessionState + Send + Sync,
 {
@@ -194,10 +195,15 @@ where
         .admin_services()
         .import_tasks()
         .list(&auth.context().mutation_context())
+        .await
+        .map_err(map_service_error)?
         .into_iter()
         .map(|value| SummaryView::from((value, time)))
         .collect();
-    AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(ListView { items }))
+    Ok(AdminResponse::new(
+        StatusCode::OK,
+        AdminEnvelope::ok(ListView { items }),
+    ))
 }
 
 async fn detail<S>(
@@ -216,6 +222,7 @@ where
             &auth.context().mutation_context(),
             parse_task_id(&query.task_id)?,
         )
+        .await
         .map_err(map_service_error)?;
     Ok(AdminResponse::new(
         StatusCode::OK,
@@ -239,6 +246,7 @@ where
             &auth.context().mutation_context(),
             parse_task_id(&request.task_id)?,
         )
+        .await
         .map_err(map_service_error)?;
     Ok(AdminResponse::new(
         StatusCode::OK,

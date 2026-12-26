@@ -26,12 +26,27 @@ pub(super) struct ProxyCapacity {
 }
 
 /// 由建连任务移交给实际 socket，取消、断开和关闭均在析构时归还容量
-pub(crate) struct ProxyConnectionPermit(Arc<ProxyCapacity>);
+pub(crate) struct ProxyConnectionPermit {
+    local: Arc<ProxyCapacity>,
+    shared: Option<Arc<dyn gateway_core::upstream::ProxySocketLease>>,
+}
+
+impl ProxyConnectionPermit {
+    pub(crate) fn loss(permit: Option<&Self>) -> impl Future<Output = ()> + Send + 'static {
+        let shared = permit.and_then(|permit| permit.shared.clone());
+        async move {
+            match shared {
+                Some(lease) => lease.lost().await,
+                None => std::future::pending().await,
+            }
+        }
+    }
+}
 
 impl Drop for ProxyConnectionPermit {
     fn drop(&mut self) {
-        self.0.connections.fetch_sub(1, Ordering::AcqRel);
-        self.0.changed.notify_waiters();
+        self.local.connections.fetch_sub(1, Ordering::AcqRel);
+        self.local.changed.notify_waiters();
     }
 }
 
@@ -77,7 +92,19 @@ impl CodexWebSocketPool {
                 return Ok(None);
             }
             // 不限额时也跟踪 socket，后续调低或启用预算不会丢失已有连接的占用
-            if capacity
+            if let Some(budget) = self.shared_proxy_budget() {
+                if let Some(lease) = budget
+                    .acquire_proxy(&proxy_key, limit)
+                    .await
+                    .map_err(|_| CodexWebSocketExchangeError::SharedConnectFailed)?
+                {
+                    capacity.connections.fetch_add(1, Ordering::AcqRel);
+                    return Ok(Some(ProxyConnectionPermit {
+                        local: capacity,
+                        shared: Some(lease.into()),
+                    }));
+                }
+            } else if capacity
                 .connections
                 .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
                     if limit != 0 && used >= limit {
@@ -88,7 +115,10 @@ impl CodexWebSocketPool {
                 })
                 .is_ok()
             {
-                return Ok(Some(ProxyConnectionPermit(Arc::clone(&capacity))));
+                return Ok(Some(ProxyConnectionPermit {
+                    local: capacity,
+                    shared: None,
+                }));
             }
             let evicted = {
                 let mut state = self.lock_state();
@@ -135,6 +165,7 @@ impl CodexWebSocketPool {
             }
             tokio::select! {
                 _ = &mut changed => {}
+                _ = tokio::time::sleep(std::time::Duration::from_millis(200)), if self.shared_proxy_budget().is_some() => {}
                 _ = self.shutdown.cancelled() => return Err(CodexWebSocketExchangeError::SharedConnectFailed),
             }
         }

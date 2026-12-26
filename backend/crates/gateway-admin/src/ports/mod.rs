@@ -3,6 +3,7 @@
 pub mod account_schedules;
 pub mod backup;
 pub mod client_distribution;
+pub mod import_tasks;
 pub mod peer;
 pub mod plugin_accounts;
 pub mod plugin_client_keys;

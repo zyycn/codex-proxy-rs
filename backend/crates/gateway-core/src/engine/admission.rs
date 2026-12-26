@@ -4,11 +4,17 @@ use std::time::{Duration, SystemTime};
 
 use futures::future::BoxFuture;
 
-use crate::concurrency::ConcurrencyWaitQueue;
+use crate::concurrency::{ConcurrencyWaitQueue, QueueClaim};
 use crate::lifecycle::{CancellationToken, Deadline, LeaseGuard};
 use crate::policy::{ClientApiKeyId, RateLimits};
 
 use super::{ExecutionStore, ModelRequestId};
+
+impl crate::concurrency::WaitCancellation for CancellationToken {
+    fn wait_cancelled(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.cancelled())
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientAdmissionRequest {
@@ -17,6 +23,7 @@ pub struct ClientAdmissionRequest {
     pub lease_ttl: Duration,
     /// 有等待者时只允许队首取得槽位，RPM 仍由原子准入检查
     pub allow_concurrency_acquire: bool,
+    pub queue_claim: QueueClaim,
     pub limits: RateLimits,
 }
 
@@ -120,6 +127,10 @@ pub async fn restore_client_admission_startup(
     admissions: &dyn ClientAdmissionPort,
     now: SystemTime,
 ) -> Result<ClientAdmissionStartupRecoveryReport, ClientAdmissionError> {
+    // 集群加入只验证已建立的协调状态，不能靠请求观测重放其他实例正在收尾的占位
+    if admissions.admission_wait_queue().is_shared() {
+        return Ok(ClientAdmissionStartupRecoveryReport::default());
+    }
     let expired = execution
         .recover_expired(now)
         .await

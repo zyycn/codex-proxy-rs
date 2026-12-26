@@ -55,6 +55,7 @@ pub(crate) struct PreparedWebSocket {
 
 enum PoolBinding {
     Unpooled,
+    Remote,
     Pooled {
         lease: Box<WebSocketPoolLease>,
         reused: bool,
@@ -66,12 +67,13 @@ impl PoolBinding {
     fn decision(&self) -> Option<WebSocketPoolDecision> {
         match self {
             Self::Unpooled => None,
+            Self::Remote => Some(WebSocketPoolDecision::reuse()),
             Self::Pooled { decision, .. } => Some(*decision),
         }
     }
 
     fn reused(&self) -> bool {
-        matches!(self, Self::Pooled { reused: true, .. })
+        matches!(self, Self::Remote | Self::Pooled { reused: true, .. })
     }
 
     fn into_parts(
@@ -83,6 +85,7 @@ impl PoolBinding {
     ) {
         match self {
             Self::Unpooled => (None, false, None),
+            Self::Remote => (None, true, Some(WebSocketPoolDecision::reuse())),
             Self::Pooled {
                 lease,
                 reused,
@@ -183,10 +186,42 @@ pub(crate) async fn prepare_response_create_request_with_pool(
         | WebSocketContinuationRequirement::Persisted { .. }
         | WebSocketContinuationRequirement::ExternalUnknown { .. } => None,
     };
+    let expected = if let (Some(id), Some(relay)) = (required_response_id, pool.relay.as_ref()) {
+        let Some(previous) = request
+            .socket_attempt
+            .as_ref()
+            .and_then(|attempt| attempt.previous.as_ref())
+        else {
+            return Err(continuation_unavailable(
+                PreviousResponseUnavailableReason::ReusedConnectionLost,
+            ));
+        };
+        if previous.instance != relay.instance_id() {
+            let connection =
+                super::relay::open(pool, &key, request, previous, id, downstream_cancellation)
+                    .await
+                    .map_err(|_| {
+                        continuation_unavailable(
+                            PreviousResponseUnavailableReason::ReusedConnectionLost,
+                        )
+                    })?;
+            return Ok(WebSocketFastPath::Ready(PreparedWebSocket {
+                connection,
+                binding: PoolBinding::Remote,
+                connect_elapsed: None,
+                decision_wait_elapsed: decision_started_at.elapsed(),
+                stream_idle_timeout: pool.stream_idle_timeout(),
+            }));
+        }
+        Some(previous)
+    } else {
+        None
+    };
     match pool
         .acquire(
             &key,
             required_response_id,
+            expected,
             request.codex_search_declared == Some(true),
             request.connection.outbound_proxy.as_ref(),
             downstream_cancellation,
@@ -653,7 +688,7 @@ pub(crate) async fn execute_prepared_response_create_request_stream(
     } = prepared;
     let (lease, reused, pool_decision) = binding.into_parts();
     let PooledWebSocketConnection {
-        websocket,
+        mut websocket,
         metadata,
         continuation,
         created_at,
@@ -710,26 +745,31 @@ pub(crate) async fn execute_prepared_response_create_request_stream(
             return Err(error.with_connection_observation(observation));
         }
     }
-    let connection_local_available = lease.is_some() && !websocket.is_closed();
+    let connection_local_available =
+        websocket.remote.is_some() || (lease.is_some() && !websocket.is_closed());
+    if let Some(lease) = &lease {
+        websocket.next_location = lease.next_location(websocket.connection_id());
+    }
+    let socket_location = websocket.next_location.clone();
     let pool_return = lease.map(|lease| WebSocketStreamPoolReturn {
         lease,
         reused,
         created_at,
         lifetime,
-        continuation,
         initial_search_declared: initial_search_declared
             .unwrap_or(request.opening.codex_search_declared.unwrap_or(false)),
     });
     let mut exchange = stream_websocket_response(
         websocket,
         metadata,
-        pool_return,
+        (pool_return, continuation),
         generate,
         stream_idle_timeout,
         trace,
         response_control,
     )
     .await?;
+    exchange.socket_location = socket_location;
     exchange.pool_decision = pool_decision;
     exchange.connection_local_continuation = connection_local_available;
     Ok(exchange)

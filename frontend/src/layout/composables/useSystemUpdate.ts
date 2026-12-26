@@ -114,7 +114,8 @@ export const useSystemUpdate = createSharedComposable(() => {
   const canChangeChannel = computed(() => availableChannels.value.length > 1
     && Boolean(updateInfo.value) && !updateInfo.value?.unsupportedReason
     && statusAvailable.value && !needRestart.value && !UPDATE_BUSY_PHASES.has(phaseKind.value))
-  const hasUpdate = computed(() => Boolean(version.value?.hasUpdate))
+  const clustered = computed(() => version.value?.deploymentMode === 'cluster')
+  const hasUpdate = computed(() => !clustered.value && Boolean(version.value?.hasUpdate))
   const hasCandidateUpdate = computed(() => Boolean(updateInfo.value?.hasUpdate))
   const canUpdate = computed(
     () =>
@@ -314,7 +315,7 @@ export const useSystemUpdate = createSharedComposable(() => {
   async function loadSidebarVersion() {
     const generation = runningSummaryGeneration
     const local = await loadVersion()
-    if (local.updateCached || generation !== runningSummaryGeneration)
+    if (clustered.value || local.updateCached || generation !== runningSummaryGeneration)
       return
     const detail = await getSystemUpdateDetail({ summaryOnly: true }, { signal, silent: true })
     // 弹窗已写入运行通道的新结果时，迟到的侧栏请求不再覆盖
@@ -545,6 +546,7 @@ export const useSystemUpdate = createSharedComposable(() => {
     updateLogs,
     updateStreaming,
     updateStreamError,
+    clustered,
     hasUpdate,
     hasCandidateUpdate,
     canUpdate,

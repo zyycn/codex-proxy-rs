@@ -7,6 +7,60 @@ use gateway_store::postgres::{
 
 use super::TestDatabase;
 
+#[tokio::test]
+async fn revision_readers_share_only_a_query_started_after_they_arrived() {
+    use gateway_core::routing::snapshot::SnapshotStorePort;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let Some(database) = TestDatabase::create("revision_readers").await else {
+        return;
+    };
+    let leases = Arc::new(AtomicUsize::new(0));
+    let observed = leases.clone();
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .before_acquire(move |_, _| {
+            observed.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(true) })
+        })
+        .connect_with((*database.pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let repo = PgRuntimeSnapshotRepository::new(pool.clone());
+    let read = || SnapshotStorePort::current_config_revision(&repo);
+    assert_eq!(read().await.unwrap().get(), 1);
+
+    // 占用唯一连接，再取消最早进入的请求，后来者应选出新的读取者
+    let connection = pool.acquire().await.unwrap();
+    leases.store(0, Ordering::SeqCst);
+    let mut first = read();
+    assert!(futures::poll!(&mut first).is_pending());
+    let mut waiting = futures::future::join_all((0..64).map(|_| read()));
+    assert!(futures::poll!(&mut waiting).is_pending());
+    sqlx::query("update runtime_settings set config_revision = 2 where id = 1")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    drop(first);
+    drop(connection);
+    for result in waiting.await {
+        assert_eq!(result.unwrap().get(), 2);
+    }
+    assert_eq!(leases.load(Ordering::SeqCst), 1);
+
+    sqlx::query("update runtime_settings set config_revision = 3 where id = 1")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    assert_eq!(read().await.unwrap().get(), 3);
+    assert_eq!(leases.load(Ordering::SeqCst), 2);
+    pool.close().await;
+    database.close().await;
+}
+
 #[test]
 fn client_key_snapshot_debug_redacts_plaintext_key() {
     let policy = ClientApiKeySnapshot {

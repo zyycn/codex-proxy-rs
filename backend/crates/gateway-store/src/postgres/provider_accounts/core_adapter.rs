@@ -482,6 +482,13 @@ impl ProviderAccountStore for PgProviderAccountRepository {
         super::quota::write(self, observation).await
     }
 
+    async fn list_quota_versions(
+        &self,
+        provider: &ProviderKind,
+    ) -> Result<Vec<(gateway_core::account::QuotaObservationVersion, String)>, CoreStoreError> {
+        super::quota::provider_versions(self, provider).await
+    }
+
     async fn get_quota_versions(
         &self,
         accounts: &[CoreProviderAccountId],

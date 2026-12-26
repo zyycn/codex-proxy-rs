@@ -19,6 +19,13 @@ pub(super) struct WebSocketContinuationState {
 }
 
 impl WebSocketContinuationState {
+    pub(super) fn delegated(response_id: String) -> Self {
+        Self {
+            latest_response_id: Some(response_id),
+            history: None,
+        }
+    }
+
     pub(super) fn clear_http_history(&mut self) {
         self.history = None;
     }

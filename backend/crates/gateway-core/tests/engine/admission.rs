@@ -1,11 +1,14 @@
 //! 验证启动时准入恢复的精确事实、调用顺序与失败拒绝
 
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use futures::future::BoxFuture;
+use gateway_core::concurrency::{
+    ConcurrencyWaitQueue, QueueRejection, SharedPosition, SharedWaitQueue, WaitPriority,
+};
 use gateway_core::engine::admission::{
     ClientAdmissionDecision, ClientAdmissionError, ClientAdmissionPort, ClientAdmissionRecovery,
     ClientAdmissionRecoveryPort, ClientAdmissionRequest, ClientAdmissionRestoreResult,
@@ -180,11 +183,16 @@ impl ClientAdmissionRecoveryPort for ScriptedRecoveries {
 
 #[derive(Default)]
 struct RecordingAdmissions {
+    waiting: ConcurrencyWaitQueue<ClientApiKeyId>,
     restored: Mutex<Vec<ClientAdmissionRecovery>>,
     fail_restore: bool,
 }
 
 impl ClientAdmissionPort for RecordingAdmissions {
+    fn admission_wait_queue(&self) -> ConcurrencyWaitQueue<ClientApiKeyId> {
+        self.waiting.clone()
+    }
+
     fn abandon(
         &self,
         key: &gateway_core::policy::ClientApiKeyId,
@@ -221,4 +229,63 @@ impl ClientAdmissionPort for RecordingAdmissions {
             })
         })
     }
+}
+
+struct UnavailableQueue;
+
+impl SharedWaitQueue<ClientApiKeyId> for UnavailableQueue {
+    fn depths<'a>(
+        &'a self,
+        _: &'a [ClientApiKeyId],
+    ) -> BoxFuture<'a, Result<Vec<usize>, QueueRejection>> {
+        Box::pin(async { Err(QueueRejection::Unavailable) })
+    }
+
+    fn enqueue<'a>(
+        &'a self,
+        _: &'a ClientApiKeyId,
+        _: WaitPriority,
+        _: Option<std::num::NonZeroU64>,
+        _: u32,
+        _: usize,
+        _: Duration,
+    ) -> BoxFuture<'a, Result<SharedPosition<ClientApiKeyId>, QueueRejection>> {
+        Box::pin(async { Err(QueueRejection::Unavailable) })
+    }
+}
+
+#[test]
+fn cluster_admission_never_replays_peer_occupancy_or_falls_back_to_local_waiting() {
+    use gateway_core::concurrency::{CapacityWait, ConcurrencyQueuePolicy, ConcurrencyWaitBudget};
+
+    futures::executor::block_on(async {
+        let admissions = RecordingAdmissions {
+            waiting: ConcurrencyWaitQueue::shared(Arc::new(UnavailableQueue)),
+            ..RecordingAdmissions::default()
+        };
+        let recoveries = ScriptedRecoveries::new(Ok(vec![empty_recovery()]));
+        let report = restore_client_admission_startup(
+            &RecoveryStore::failure(),
+            &recoveries,
+            &admissions,
+            SystemTime::now(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.restored_clients, 0);
+        assert_eq!(recoveries.0.lock().unwrap().len(), 1);
+        assert!(admissions.restored.lock().unwrap().is_empty());
+        let budget = ConcurrencyWaitBudget::default();
+        let policy = ConcurrencyQueuePolicy {
+            max_waiting: 1,
+            timeout: Duration::from_secs(1),
+        };
+        let mut waiter = CapacityWait::new(&admissions.waiting, policy, None, &budget);
+        let key = ClientApiKeyId::new("shared").unwrap();
+        assert_eq!(
+            waiter.wait(std::slice::from_ref(&key)).await,
+            Err(QueueRejection::Unavailable)
+        );
+        assert!(!admissions.waiting.has_waiters(&key));
+    });
 }

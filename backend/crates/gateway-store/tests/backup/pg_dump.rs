@@ -173,6 +173,7 @@ async fn cleanup_reports_failure_and_still_removes_the_other_archive() {
 
 fn request(backup_id: &str) -> DumpRequest {
     DumpRequest {
+        staging_id: backup_id.to_owned(),
         backup_id: backup_id.to_owned(),
         cancellation: CancellationToken::new(),
     }

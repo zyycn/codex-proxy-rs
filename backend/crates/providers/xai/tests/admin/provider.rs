@@ -105,7 +105,14 @@ async fn xai_bundle_exposes_core_admin_and_drains_worker_contributions_once() {
     assert_eq!(bundle.core.clone().name(), "xai");
     assert_eq!(bundle.admin.provider_kind().as_str(), "xai");
     let contributions = std::mem::take(&mut bundle.workers);
-    assert_eq!(contributions.len(), 3);
+    assert_eq!(contributions.len(), 4);
+    assert!(
+        contributions.iter().any(|item| matches!(item,
+        WorkerContribution::Registration(registration)
+            if registration.id.kind() == WorkerKind::ProviderRuntime
+                && registration.id.owner() == "xai-cli-release"
+                && matches!(registration.runnable, WorkerRunnable::Scheduled { lease: None, .. })))
+    );
     assert!(
         contributions
             .iter()
@@ -117,6 +124,57 @@ async fn xai_bundle_exposes_core_admin_and_drains_worker_contributions_once() {
             .any(|item| item.kind() == WorkerKind::QuotaCatalogHealth)
     );
     assert!(std::mem::take(&mut bundle.workers).is_empty());
+}
+
+#[tokio::test]
+async fn shared_catalog_only_invalidates_the_local_snapshot_once_per_change() {
+    let cache = Arc::new(TestCatalogCache::default());
+    let mut bundle = provider_xai::initialize(
+        provider_ports_with_catalog(
+            MemoryProviderAccountStore::shared(),
+            Arc::new(TestOAuthPending::default()),
+            cache.clone(),
+        ),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    let worker = std::mem::take(&mut bundle.workers)
+        .into_iter()
+        .find(|item| item.kind() == WorkerKind::SharedCacheSync)
+        .unwrap();
+    let WorkerContribution::Registration(registration) = worker else {
+        panic!("missing shared catalog worker")
+    };
+    let WorkerRunnable::Scheduled {
+        task, lease: None, ..
+    } = registration.runnable
+    else {
+        panic!("expected local scheduled worker")
+    };
+    for (observation, expected) in [
+        (None, 0),
+        (Some(11), 1),
+        (Some(11), 1),
+        (Some(22), 2),
+        (None, 2),
+    ] {
+        let document = observation.map(|value| {
+            OpaqueProviderData::new(Map::from_iter([("fingerprint".into(), Value::from(value))]))
+        });
+        *cache.values.lock().unwrap() = document
+            .into_iter()
+            .map(|doc| ("observation:v1".to_owned(), doc))
+            .collect();
+        task.run_cycle(WorkerCycleContext::new(
+            registration.id.clone(),
+            None,
+            CancellationToken::new(),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(bundle.core.catalog_generation().get(), expected);
+    }
 }
 
 #[tokio::test]

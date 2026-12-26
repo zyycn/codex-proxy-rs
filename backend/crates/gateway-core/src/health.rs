@@ -59,6 +59,37 @@ pub struct WorkerHealthSnapshot {
     pub last_error: Option<String>,
 }
 
+impl WorkerHealthSnapshot {
+    /// 关键任务的异常会影响综合健康和 Worker 就绪
+    #[must_use]
+    pub fn affects_health(&self) -> bool {
+        let WorkerHealthKey::Task(id) = &self.key else {
+            return false;
+        };
+        !matches!(
+            id.kind(),
+            WorkerKind::OAuthRefresh
+                | WorkerKind::QuotaCatalogHealth
+                | WorkerKind::ProviderRuntime
+                | WorkerKind::SharedCacheSync
+        )
+    }
+
+    #[must_use]
+    pub fn is_healthy(&self) -> bool {
+        match self.state {
+            WorkerRuntimeState::Disabled | WorkerRuntimeState::Standby => true,
+            WorkerRuntimeState::Running => self.consecutive_failures == 0,
+            WorkerRuntimeState::AcquiringLease | WorkerRuntimeState::Idle => {
+                self.consecutive_failures == 0 && self.last_success_at.is_some()
+            }
+            WorkerRuntimeState::Starting
+            | WorkerRuntimeState::BackingOff
+            | WorkerRuntimeState::Stopped => false,
+        }
+    }
+}
+
 /// Host 提供、API 消费的 worker 健康快照来源
 pub trait WorkerHealthSource: Send + Sync {
     fn snapshot(&self) -> Vec<WorkerHealthSnapshot>;

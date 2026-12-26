@@ -10,21 +10,23 @@ use std::{
 use futures::future::BoxFuture;
 use gateway_core::{
     diagnostics::{OperationalDiagnostics, OperationalFailure},
-    engine::budget::{ClientBudgetCharge, ClientBudgetError, ClientBudgetPort},
+    engine::{
+        ModelRequestId,
+        budget::{ClientBudgetCharge, ClientBudgetError, ClientBudgetPort, ClientChargeJournal},
+    },
     error::{ErrorDetails, GatewayError},
     policy::ClientApiKeyId,
+    routing::ConfigRevision,
     task::{DaemonTask, WorkerDaemonContext, WorkerTaskError},
 };
 use tokio::sync::Notify;
 
-use super::{PgClientBudgetStore, store::unavailable};
+use super::{ADMISSION_TIMEOUT, PgClientBudgetStore, WRITE_BATCH_SIZE, store::unavailable};
 
 const DEFAULT_PENDING_CAPACITY: NonZeroUsize =
     NonZeroUsize::new(4_096).expect("non-zero queue capacity");
-const ADMISSION_TIMEOUT: Duration = Duration::from_secs(1);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
-const WRITE_BATCH_SIZE: usize = 32;
 
 #[derive(Default)]
 struct PendingCharges {
@@ -40,7 +42,7 @@ struct BudgetQueue {
     changed: Notify,
 }
 
-/// 单副本运行时先接管费用，再由受监督的 writer 落库和重试
+/// 单机批量写入，集群同步提交，失败后都由受监督的 writer 沿用原请求 ID 重试
 pub struct BufferedClientBudgetStore {
     inner: Arc<PgClientBudgetStore>,
     queue: Arc<BudgetQueue>,
@@ -81,6 +83,27 @@ impl BufferedClientBudgetStore {
 }
 
 impl ClientBudgetPort for BufferedClientBudgetStore {
+    fn register(
+        &self,
+        key_id: ClientApiKeyId,
+        request_id: ModelRequestId,
+        revision: ConfigRevision,
+    ) -> BoxFuture<'_, Result<Option<Arc<dyn ClientChargeJournal>>, GatewayError>> {
+        Box::pin(async move {
+            self.admit(key_id.clone()).await?;
+            let Some(registry) = &self.inner.journal else {
+                return Ok(None);
+            };
+            tokio::time::timeout(
+                ADMISSION_TIMEOUT,
+                registry.register(&self.inner.pool, &key_id, request_id, revision),
+            )
+            .await
+            .map_err(|source| unavailable().with_source(source))?
+            .map(Some)
+        })
+    }
+
     fn admit(&self, key_id: ClientApiKeyId) -> BoxFuture<'_, Result<(), GatewayError>> {
         Box::pin(async move {
             let pending = {
@@ -105,6 +128,22 @@ impl ClientBudgetPort for BufferedClientBudgetStore {
 
     fn settle(&self, charge: ClientBudgetCharge) -> BoxFuture<'_, Result<(), ClientBudgetError>> {
         Box::pin(async move {
+            let result = if let Some(registry) = &self.inner.journal {
+                match tokio::time::timeout(WRITE_TIMEOUT, async {
+                    registry
+                        .record_completion(&self.inner.pool, &charge)
+                        .await?;
+                    registry.batches.commit(&self.inner, &charge).await
+                })
+                .await
+                {
+                    Ok(Ok(())) => return Ok(()),
+                    Ok(Err(error)) => Err(error),
+                    Err(source) => Err(ClientBudgetError(Some(source.into()))),
+                }
+            } else {
+                Ok(())
+            };
             let mut state = self
                 .queue
                 .pending
@@ -114,7 +153,7 @@ impl ClientBudgetPort for BufferedClientBudgetStore {
             let request = charge.request_id.as_str().to_owned();
             let charges = state.by_key.entry(key.clone()).or_default();
             if charges.contains_key(&request) {
-                return Ok(());
+                return result;
             }
             charges.insert(request.clone(), charge);
             state.ready.push_back((key, request));
@@ -124,7 +163,7 @@ impl ClientBudgetPort for BufferedClientBudgetStore {
             if state.closing {
                 return Err(ClientBudgetError(None));
             }
-            Ok(())
+            result
         })
     }
 }
@@ -189,6 +228,14 @@ impl Drop for PendingWrite {
 }
 
 impl ClientBudgetWriter {
+    /// 集群登记续期与过期恢复独立受监督，单机没有登记表写入任务
+    pub fn recovery_worker(&self) -> Option<impl DaemonTask + use<>> {
+        self.inner
+            .journal
+            .as_ref()
+            .map(|_| super::journal::ChargeRecovery(self.inner.clone()))
+    }
+
     fn next(
         &self,
         batch_limits: &BTreeMap<String, usize>,

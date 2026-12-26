@@ -7,7 +7,7 @@ use gateway_store::redis::{
     ClientAdmissionDecision, ClientAdmissionLimits, ClientAdmissionRecentRequest,
     ClientAdmissionRejection, ClientAdmissionRepository, ClientAdmissionRequest,
     ClientAdmissionRestore, ClientAdmissionRestoreResult, ClientAdmissionRunningRequest,
-    RedisClientAdmissionRepository,
+    RedisClientAdmissionRepository, RedisClusterInstance,
 };
 use redis::aio::ConnectionManager;
 use uuid::Uuid;
@@ -435,6 +435,7 @@ fn admission_request(
 ) -> ClientAdmissionRequest {
     ClientAdmissionRequest {
         allow_concurrency_acquire: true,
+        queue_claim: Default::default(),
         model_request_id: model_request_id.to_owned(),
         client_api_key_ref: client_api_key_ref.to_owned(),
         lease_ttl,
@@ -569,4 +570,404 @@ async fn queued_admission_checks_rpm_without_consuming_it_or_overtaking_the_head
         ClientAdmissionDecision::Rejected(ClientAdmissionRejection::RateLimited)
     );
     delete_namespace_keys(&mut connection, &namespace).await;
+}
+
+#[tokio::test]
+async fn cluster_key_renewal_keeps_the_owner_and_fails_after_a_generation_change() {
+    use gateway_core::{
+        engine::{ModelRequestId, admission::ClientAdmissionPort},
+        lifecycle::CancellationToken,
+        policy::ClientApiKeyId,
+    };
+    let Some((repo, mut redis, namespace)) = repository().await else {
+        return;
+    };
+    let client =
+        redis::Client::open(crate::support::test_env("CPR_TEST_REDIS_URL").unwrap()).unwrap();
+    let repo = repo.with_cluster_instance(
+        Some(&RedisClusterInstance::new("one", "1").unwrap()),
+        &client,
+    );
+    let marker = format!("{namespace}:coordination:v1");
+    redis::cmd("SET")
+        .arg(&marker)
+        .arg(1)
+        .query_async::<()>(&mut redis)
+        .await
+        .unwrap();
+    let key = ClientApiKeyId::new("key-long").unwrap();
+    let id = ModelRequestId::new("req_long").unwrap();
+    let request = admission_request(id.as_str(), key.as_str(), Duration::from_secs(30));
+    assert_eq!(
+        repo.admit_client_request(&request).await.unwrap(),
+        ClientAdmissionDecision::Granted
+    );
+    let keys = namespace_keys(&mut redis, &namespace).await;
+    let active = key_with_suffix(&keys, ":active");
+    let initial = pttl(&mut redis, active).await;
+    let cancellation = CancellationToken::new();
+    let renewal = repo.maintain(&key, &id, Default::default(), cancellation.clone());
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while pttl(&mut redis, active).await <= initial {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the owner renews its existing member");
+    drop(renewal);
+    assert!(!cancellation.is_cancelled());
+    assert_eq!(zmembers(&mut redis, active).await, ["one:req_long"]);
+    assert_eq!(
+        zmembers(&mut redis, key_with_suffix(&keys, ":requests")).await,
+        ["req_long"]
+    );
+
+    redis::cmd("SET")
+        .arg(&marker)
+        .arg(2)
+        .query_async::<()>(&mut redis)
+        .await
+        .unwrap();
+    let _renewal = repo.maintain(&key, &id, Default::default(), cancellation.clone());
+    tokio::time::timeout(Duration::from_secs(2), cancellation.cancelled())
+        .await
+        .expect("an obsolete owner must stop");
+    assert!(
+        !repo
+            .release_client_request(key.as_str(), id.as_str())
+            .await
+            .unwrap()
+    );
+    assert_eq!(zmembers(&mut redis, active).await, ["one:req_long"]);
+    delete_namespace_keys(&mut redis, &namespace).await;
+}
+
+#[tokio::test]
+async fn cluster_key_queue_enforces_fifo_rpm_and_instance_ownership_at_admission() {
+    use gateway_core::{
+        concurrency::{
+            CapacityWait, ConcurrencyQueuePolicy, ConcurrencyWaitBudget, QueueRejection,
+        },
+        engine::admission::ClientAdmissionPort,
+        policy::ClientApiKeyId,
+    };
+    let Some((repo, mut redis, namespace)) = repository().await else {
+        return;
+    };
+    let client =
+        redis::Client::open(crate::support::test_env("CPR_TEST_REDIS_URL").unwrap()).unwrap();
+    let marker = format!("{namespace}:coordination:v1");
+    let first = repo.clone().with_cluster_instance(
+        Some(&RedisClusterInstance::new("one", "1").unwrap()),
+        &client,
+    );
+    let second = repo.with_cluster_instance(
+        Some(&RedisClusterInstance::new("two", "1").unwrap()),
+        &client,
+    );
+    let key = ClientApiKeyId::new("shared").unwrap();
+    let keys = std::slice::from_ref(&key);
+    let mut request = admission_request("running", key.as_str(), Duration::from_secs(30));
+    request.limits.max_concurrency = 1;
+    request.limits.requests_per_minute = 3;
+    assert!(first.admit_client_request(&request).await.is_err());
+    redis::cmd("SET")
+        .arg(&marker)
+        .arg(1)
+        .query_async::<()>(&mut redis)
+        .await
+        .unwrap();
+    assert_eq!(
+        first.admit_client_request(&request).await.unwrap(),
+        ClientAdmissionDecision::Granted
+    );
+    assert!(
+        !second
+            .release_client_request(key.as_str(), "running")
+            .await
+            .unwrap()
+    );
+    let rejected = ClientAdmissionDecision::Rejected(ClientAdmissionRejection::ConcurrencyLimited);
+    request.model_request_id = "head".into();
+    assert_eq!(
+        second.admit_client_request(&request).await.unwrap(),
+        rejected
+    );
+    let policy = ConcurrencyQueuePolicy {
+        max_waiting: 2,
+        timeout: Duration::from_secs(5),
+    };
+    let (q1, q2) = (first.admission_wait_queue(), second.admission_wait_queue());
+    let (b1, b2, b3) = (
+        ConcurrencyWaitBudget::default(),
+        ConcurrencyWaitBudget::default(),
+        ConcurrencyWaitBudget::default(),
+    );
+    let mut head = CapacityWait::new(&q2, policy, None, &b1);
+    let mut tail = CapacityWait::new(&q1, policy, None, &b2).with_periodic_recheck(true);
+    head.wait(keys).await.unwrap();
+    redis::cmd("SET")
+        .arg(&marker)
+        .arg(2)
+        .query_async::<()>(&mut redis)
+        .await
+        .unwrap();
+    assert!(second.admit_client_request(&request).await.is_err());
+    assert!(
+        !first
+            .release_client_request(key.as_str(), "running")
+            .await
+            .unwrap()
+    );
+    assert_eq!(tail.wait(keys).await, Err(QueueRejection::Unavailable));
+    redis::cmd("SET")
+        .arg(&marker)
+        .arg(1)
+        .query_async::<()>(&mut redis)
+        .await
+        .unwrap();
+    tail.wait(keys).await.unwrap();
+    assert!(!tail.can_try(&key));
+    assert_eq!(
+        CapacityWait::new(&q1, policy, None, &b3).wait(keys).await,
+        Err(QueueRejection::Full)
+    );
+    assert!(
+        first
+            .release_client_request(key.as_str(), "running")
+            .await
+            .unwrap()
+    );
+    let mut later = request.clone();
+    later.model_request_id = "tail".into();
+    assert_eq!(first.admit_client_request(&later).await.unwrap(), rejected);
+    later.queue_claim = tail.claim(&key);
+    assert_eq!(first.admit_client_request(&later).await.unwrap(), rejected);
+    request.queue_claim = head.claim(&key);
+    assert!(first.admit_client_request(&request).await.is_err());
+    assert_eq!(
+        second.admit_client_request(&request).await.unwrap(),
+        ClientAdmissionDecision::Granted
+    );
+    assert!(
+        second
+            .release_client_request(key.as_str(), "head")
+            .await
+            .unwrap()
+    );
+    tail.wait(keys).await.unwrap();
+    assert!(tail.can_try(&key));
+    assert_eq!(
+        first.admit_client_request(&later).await.unwrap(),
+        ClientAdmissionDecision::Granted
+    );
+    assert!(
+        first
+            .release_client_request(key.as_str(), "tail")
+            .await
+            .unwrap()
+    );
+    request.model_request_id = "fourth".into();
+    request.queue_claim = Default::default();
+    assert_eq!(
+        second.admit_client_request(&request).await.unwrap(),
+        ClientAdmissionDecision::Rejected(ClientAdmissionRejection::RateLimited)
+    );
+    assert!(
+        second
+            .restore_client_admission(&ClientAdmissionRestore {
+                client_api_key_ref: key.as_str().to_owned(),
+                recent_requests: vec![],
+                running_requests: vec![]
+            })
+            .await
+            .is_err()
+    );
+    delete_namespace_keys(&mut redis, &namespace).await;
+}
+
+#[tokio::test]
+async fn shared_key_reserves_the_last_rpm_for_the_first_waiter_even_with_spare_slots() {
+    use gateway_core::{
+        concurrency::{CapacityWait, ConcurrencyQueuePolicy, ConcurrencyWaitBudget},
+        engine::admission::ClientAdmissionPort,
+        policy::ClientApiKeyId,
+    };
+    let Some((repo, mut redis, namespace)) = repository().await else {
+        return;
+    };
+    let client =
+        redis::Client::open(crate::support::test_env("CPR_TEST_REDIS_URL").unwrap()).unwrap();
+    redis::cmd("SET")
+        .arg(format!("{namespace}:coordination:v1"))
+        .arg(1)
+        .query_async::<()>(&mut redis)
+        .await
+        .unwrap();
+    let repo = repo.with_cluster_instance(
+        Some(&RedisClusterInstance::new("one", "1").unwrap()),
+        &client,
+    );
+    let key = ClientApiKeyId::new("rpm-burst").unwrap();
+    let mut request = admission_request("first", key.as_str(), Duration::from_secs(30));
+    request.limits.requests_per_minute = 3;
+    for id in ["first", "second"] {
+        request.model_request_id = id.to_owned();
+        assert_eq!(
+            repo.admit_client_request(&request).await.unwrap(),
+            ClientAdmissionDecision::Granted
+        );
+    }
+    let queue = repo.admission_wait_queue();
+    let budget = ConcurrencyWaitBudget::default();
+    let policy = ConcurrencyQueuePolicy {
+        max_waiting: 1,
+        timeout: Duration::from_secs(5),
+    };
+    let mut waiting = CapacityWait::new(&queue, policy, None, &budget);
+    waiting.wait(std::slice::from_ref(&key)).await.unwrap();
+    for id in ["first", "second"] {
+        assert!(repo.release_client_request(key.as_str(), id).await.unwrap());
+    }
+    request.model_request_id = "new".into();
+    assert_eq!(
+        repo.admit_client_request(&request).await.unwrap(),
+        ClientAdmissionDecision::Rejected(ClientAdmissionRejection::ConcurrencyLimited)
+    );
+    let mut head = request.clone();
+    head.model_request_id = "head".into();
+    head.queue_claim = waiting.claim(&key);
+    assert_eq!(
+        repo.admit_client_request(&head).await.unwrap(),
+        ClientAdmissionDecision::Granted
+    );
+    waiting.acquired(&key);
+    assert_eq!(
+        repo.admit_client_request(&request).await.unwrap(),
+        ClientAdmissionDecision::Rejected(ClientAdmissionRejection::RateLimited)
+    );
+    delete_namespace_keys(&mut redis, &namespace).await;
+}
+
+#[tokio::test]
+async fn shared_key_queue_cancellation_and_expired_tokens_cannot_take_a_slot() {
+    use gateway_core::{
+        concurrency::{CapacityWait, ConcurrencyQueuePolicy, ConcurrencyWaitBudget},
+        engine::admission::ClientAdmissionPort,
+        policy::ClientApiKeyId,
+    };
+    let Some((repo, mut redis, namespace)) = repository().await else {
+        return;
+    };
+    let client =
+        redis::Client::open(crate::support::test_env("CPR_TEST_REDIS_URL").unwrap()).unwrap();
+    redis::cmd("SET")
+        .arg(format!("{namespace}:coordination:v1"))
+        .arg(1)
+        .query_async::<()>(&mut redis)
+        .await
+        .unwrap();
+    let first = repo.clone().with_cluster_instance(
+        Some(&RedisClusterInstance::new("one", "1").unwrap()),
+        &client,
+    );
+    let second = repo.with_cluster_instance(
+        Some(&RedisClusterInstance::new("two", "1").unwrap()),
+        &client,
+    );
+    let queue = first.admission_wait_queue();
+    let key = ClientApiKeyId::new("cancel").unwrap();
+    for cancel in [true, false] {
+        let policy = ConcurrencyQueuePolicy {
+            max_waiting: 1,
+            timeout: if cancel {
+                Duration::from_secs(3)
+            } else {
+                Duration::from_millis(120)
+            },
+        };
+        let budget = ConcurrencyWaitBudget::default();
+        let mut waiter = CapacityWait::new(&queue, policy, None, &budget);
+        waiter.wait(std::slice::from_ref(&key)).await.unwrap();
+        let mut stale = admission_request("stale", key.as_str(), Duration::from_secs(30));
+        stale.queue_claim = waiter.claim(&key);
+        if cancel {
+            drop(waiter);
+        } else {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        let request = admission_request(
+            if cancel { "other" } else { "another" },
+            key.as_str(),
+            Duration::from_secs(30),
+        );
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while second.admit_client_request(&request).await.unwrap()
+                != ClientAdmissionDecision::Granted
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            first.admit_client_request(&stale).await.unwrap(),
+            ClientAdmissionDecision::Rejected(ClientAdmissionRejection::ConcurrencyLimited)
+        );
+        assert!(
+            second
+                .release_client_request(key.as_str(), &request.model_request_id)
+                .await
+                .unwrap()
+        );
+    }
+    delete_namespace_keys(&mut redis, &namespace).await;
+}
+
+#[tokio::test]
+async fn cluster_key_does_not_apply_a_stale_unlimited_policy_after_a_lower_limit_is_seen() {
+    use std::num::NonZeroU64;
+
+    let Some((repo, mut redis, namespace)) = repository().await else {
+        return;
+    };
+    let client =
+        redis::Client::open(crate::support::test_env("CPR_TEST_REDIS_URL").unwrap()).unwrap();
+    redis::cmd("SET")
+        .arg(format!("{namespace}:coordination:v1"))
+        .arg(1)
+        .query_async::<()>(&mut redis)
+        .await
+        .unwrap();
+    let one = repo.clone().with_cluster_instance(
+        Some(&RedisClusterInstance::new("one", "1").unwrap()),
+        &client,
+    );
+    let two = repo.with_cluster_instance(
+        Some(&RedisClusterInstance::new("two", "1").unwrap()),
+        &client,
+    );
+    let mut current = admission_request("active", "key", Duration::from_secs(30));
+    current.limits.max_concurrency = 1;
+    current.queue_claim.revision = Some(NonZeroU64::new(10).unwrap());
+    assert_eq!(
+        one.admit_client_request(&current).await.unwrap(),
+        ClientAdmissionDecision::Granted
+    );
+    let mut stale = admission_request("late", "key", Duration::from_secs(30));
+    stale.limits.max_concurrency = 0;
+    stale.queue_claim.revision = Some(NonZeroU64::new(9).unwrap());
+    assert!(two.admit_client_request(&stale).await.is_err());
+    assert!(one.clear_client_admission("key").await.is_err());
+    current.model_request_id = "new".into();
+    assert_eq!(
+        two.admit_client_request(&current).await.unwrap(),
+        ClientAdmissionDecision::Rejected(ClientAdmissionRejection::ConcurrencyLimited)
+    );
+    assert!(one.release_client_request("key", "active").await.unwrap());
+    assert_eq!(
+        two.admit_client_request(&current).await.unwrap(),
+        ClientAdmissionDecision::Granted
+    );
+    delete_namespace_keys(&mut redis, &namespace).await;
 }

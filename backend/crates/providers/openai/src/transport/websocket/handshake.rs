@@ -129,6 +129,7 @@ impl CodexWebSocketConnection {
         ResponseCreateOpening {
             connection,
             continuation: WebSocketContinuationRequirement::from_request(request),
+            socket_attempt: request.socket_attempt.clone(),
             codex_search_declared: (path == CODEX_RESPONSES_PATH)
                 .then(|| crate::compat::declares_hosted_search(request.body())),
         }
@@ -161,7 +162,11 @@ pub(super) async fn connect_pumped_websocket(
     progress: &OpeningProgress,
     proxy_permit: Option<super::pool::ProxyConnectionPermit>,
 ) -> Result<(PumpedWebSocket, WsResponse<Option<Vec<u8>>>), CodexWebSocketExchangeError> {
-    let (raw, response) = connect_websocket(connection, fast_path, progress).await?;
+    let (raw, response) = tokio::select! {
+        biased;
+        () = super::pool::ProxyConnectionPermit::loss(proxy_permit.as_ref()) => return Err(CodexWebSocketExchangeError::SharedConnectFailed),
+        result = connect_websocket(connection, fast_path, progress) => result?,
+    };
     Ok((PumpedWebSocket::new(raw, context, proxy_permit), response))
 }
 

@@ -50,6 +50,7 @@ impl State {
 }
 
 struct PendingCall {
+    _barrier: Option<Arc<dyn gateway_admin::ports::plugins::PluginCallGuard>>,
     _slot: Arc<OwnedSemaphorePermit>,
     execution: Option<OwnedSemaphorePermit>,
     deadline: CallDeadline,
@@ -204,8 +205,7 @@ impl Shared {
         context: CallContext,
         deadline: tokio::time::Instant,
         stream: Option<StreamIngress>,
-        slot: Arc<OwnedSemaphorePermit>,
-        execution: OwnedSemaphorePermit,
+        admission: super::barrier::CallAdmission,
         handler: Arc<dyn CallbackHandler>,
     ) -> Result<StartedCall, RpcError> {
         let id = context.call_id;
@@ -219,8 +219,9 @@ impl Shared {
         state.calls.insert(
             id,
             PendingCall {
-                _slot: slot,
-                execution: Some(execution),
+                _barrier: admission.barrier,
+                _slot: admission.slot,
+                execution: Some(admission.execution),
                 deadline: deadline.clone(),
                 handler,
                 revoked: false,

@@ -75,7 +75,7 @@ impl DefaultAuthService {
                 if api_key.is_empty() || api_key.len() > 4096 {
                     return Err(LoginError::InvalidCredentials);
                 }
-                let client_key_id = self.verifier.verify_client_key(&api_key)?;
+                let client_key_id = self.verifier.verify_current_client_key(&api_key).await?;
                 if !self
                     .store
                     .client_key_enabled(&client_key_id)

@@ -12,7 +12,9 @@ use gateway_core::task::{
 use super::PeerInfoService;
 
 impl PeerInfoService {
-    pub(crate) fn worker(self: &Arc<Self>) -> Result<WorkerContribution, WorkerDefinitionError> {
+    pub(crate) fn workers(
+        self: &Arc<Self>,
+    ) -> Result<Vec<WorkerContribution>, WorkerDefinitionError> {
         let id = WorkerId::try_new(WorkerKind::QuotaCatalogHealth, "peer-info")?;
         let ttl = Duration::from_secs(120);
         let schedule = WorkerSchedule::try_new(
@@ -23,16 +25,33 @@ impl PeerInfoService {
             Duration::from_secs(30),
         )?;
         let lease = WorkerLeaseRequest::try_new(id.clone(), ttl)?;
-        Ok(WorkerContribution::Registration(
-            WorkerRegistration::try_new(
+        Ok(vec![
+            WorkerContribution::Registration(WorkerRegistration::try_new(
                 id,
                 WorkerRunnable::Scheduled {
                     schedule,
                     lease: Some(lease),
                     task: Box::new(PeerInfoTask(Arc::clone(self))),
                 },
+            )?),
+            WorkerContribution::shared_cache_sync(
+                "peer-info",
+                Box::new(PeerCacheTask(Arc::clone(self))),
             )?,
-        ))
+        ])
+    }
+}
+
+struct PeerCacheTask(Arc<PeerInfoService>);
+
+impl ScheduledTask for PeerCacheTask {
+    fn run_cycle(&self, context: WorkerCycleContext) -> BoxFuture<'_, Result<(), WorkerTaskError>> {
+        Box::pin(async move {
+            tokio::select! {
+                () = context.cancellation().cancelled() => Ok(()),
+                result = self.0.sync_cache() => result.map_err(|error| WorkerTaskError::safe("upstream cache synchronization failed").with_source(error)),
+            }
+        })
     }
 }
 

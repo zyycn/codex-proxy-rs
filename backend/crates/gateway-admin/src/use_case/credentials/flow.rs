@@ -57,6 +57,14 @@ impl ProviderCredentials {
         &self,
         command: ImportCredentials,
     ) -> Result<CredentialImportResult, AdminError> {
+        self.import_with_task(command, None).await
+    }
+
+    pub(crate) async fn import_with_task(
+        &self,
+        command: ImportCredentials,
+        task: Option<crate::model::import_tasks::ImportTaskClaim>,
+    ) -> Result<CredentialImportResult, AdminError> {
         let context = command.context;
         let proxy_reservation = super::super::import_proxy_binding(
             self.proxies.as_ref(),
@@ -85,6 +93,7 @@ impl ProviderCredentials {
             .accounts
             .commit_credential_import(
                 CredentialImportCommit {
+                    task,
                     outbound_proxy,
                     prepared,
                     settings: command.settings,

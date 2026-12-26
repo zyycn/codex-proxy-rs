@@ -18,6 +18,18 @@ use super::support::{
     configured_settings, sha256_hex, system_context,
 };
 
+fn manual_seed(days: i64) -> BackupRecordSeed {
+    let now = Utc::now();
+    BackupRecordSeed {
+        id: backup_id("manual"),
+        storage_revision: 1,
+        created_at: now,
+        scheduled_at: None,
+        object_key: "codex/manual.sql.gz".into(),
+        expires_at: (days > 0).then(|| now + Duration::days(days)),
+    }
+}
+
 #[tokio::test]
 async fn backup_task_runs_full_dump_upload_verify_pipeline() {
     let repository = Arc::new(FakeBackupRepository::new(configured_settings()));
@@ -54,10 +66,15 @@ async fn backup_task_runs_full_dump_upload_verify_pipeline() {
 
     // 对象已上传且内容与本地归档一致
     let stored = object_store
-        .object(&seed.object_key)
+        .object(&finished.object_key)
         .expect("uploaded object exists");
     assert_eq!(stored.as_slice(), DUMP_CONTENT);
-    assert!(dump.inspect_staging(&seed.id).await.unwrap().is_none());
+    assert!(
+        dump.inspect_staging(&format!("{}_g1", seed.id))
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -147,6 +164,7 @@ async fn backup_task_recovery_marks_failed_with_the_upload_error() {
         .expect("insert queued");
     let cancellation = CancellationToken::new();
     dump.dump(DumpRequest {
+        staging_id: seed.id.clone(),
         backup_id: seed.id.clone(),
         cancellation: cancellation.clone(),
     })
@@ -406,129 +424,122 @@ async fn timezone_change_rebases_future_cursor_without_running_old_due_backup() 
 }
 
 #[tokio::test]
-async fn completed_recovery_removes_staging_for_dumping_and_uploading_tasks() {
-    for (status, remote_exists) in [
-        (BackupStatus::Dumping, false),
-        (BackupStatus::Uploading, false),
-        (BackupStatus::Uploading, true),
-    ] {
+async fn takeover_checks_remote_before_reexporting_and_never_mutates_a_live_task() {
+    for (uploading, remote_exists) in [(false, false), (true, false), (true, true)] {
         let repository = Arc::new(FakeBackupRepository::new(configured_settings()));
-        let dump = Arc::new(FakeDumpPort::new());
-        let object_store = Arc::new(FakeObjectStore::new());
-        let seed = BackupRecordSeed {
-            storage_revision: 1,
-            created_at: Utc::now(),
-            id: backup_id("recovery-cleanup"),
-            scheduled_at: None,
-            object_key: "recovery.dump".to_owned(),
-            expires_at: None,
-        };
+        let dump = Arc::new(if remote_exists {
+            FakeDumpPort::new().fail_next_dump()
+        } else {
+            FakeDumpPort::new()
+        });
+        let store = Arc::new(FakeObjectStore::new());
+        let seed = manual_seed(0);
         repository
             .insert_backup_record(seed.clone(), &system_context())
             .await
             .unwrap();
-        let artifact = dump
-            .dump(DumpRequest {
-                backup_id: seed.id.clone(),
-                cancellation: CancellationToken::new(),
-            })
+        let first = repository
+            .claim_backup("first", Utc::now())
             .await
+            .unwrap()
             .unwrap();
-        repository.force_status(&seed.id, BackupStatus::Dumping);
-        if status == BackupStatus::Uploading {
+        if uploading {
             repository
                 .transition_status(
-                    &seed.id,
+                    &first,
                     gateway_admin::model::backup::BackupStatusTransition::try_new(
                         BackupStatus::Dumping,
-                        status,
+                        BackupStatus::Uploading,
                     )
                     .unwrap(),
                     gateway_admin::ports::backup::StatusTransitionUpdate {
-                        size_bytes: Some(artifact.size_bytes),
-                        sha256: Some(artifact.sha256),
+                        size_bytes: Some(DUMP_CONTENT.len() as u64),
+                        sha256: Some(sha256_hex(DUMP_CONTENT)),
                         ..Default::default()
                     },
                     Utc::now(),
                 )
                 .await
+                .unwrap()
                 .unwrap();
         }
         if remote_exists {
-            object_store
+            store
                 .objects
                 .lock()
                 .unwrap()
-                .insert(seed.object_key.clone(), DUMP_CONTENT.to_vec());
+                .insert(first.upload_key(), DUMP_CONTENT.to_vec());
         }
-        BackupTask::new(repository.clone(), dump.clone(), object_store)
-            .run_cycle(&CancellationToken::new())
-            .await
-            .unwrap();
-        assert_eq!(repository.all_records()[0].status, BackupStatus::Completed);
+        let task = BackupTask::new(repository.clone(), dump.clone(), store.clone());
+        let token = CancellationToken::new();
+        let before = repository.all_records();
+        task.run_cycle(&token).await.unwrap();
+        assert_eq!(repository.all_records(), before);
+        repository.expire(&seed.id);
+        task.run_cycle(&token).await.unwrap();
+        let record = repository.all_records().remove(0);
+        assert_eq!(record.status, BackupStatus::Completed);
+        assert_eq!(record.attempt_count, 2);
+        assert_eq!(record.object_key == first.upload_key(), remote_exists);
+        assert_eq!(store.object(&record.object_key).unwrap(), DUMP_CONTENT);
         assert!(
-            dump.inspect_staging(&seed.id).await.unwrap().is_none(),
-            "completed recovery must remove staging: {status:?}"
+            dump.inspect_staging(&format!("{}_g2", seed.id))
+                .await
+                .unwrap()
+                .is_none()
         );
     }
 }
 
 #[tokio::test]
-async fn manual_backup_preserves_primary_and_final_delete_failures() {
-    for (upload_fails, expiring) in [(false, false), (true, false), (false, true)] {
+async fn unknown_remote_verification_keeps_the_object_and_digest_for_takeover() {
+    let repository = Arc::new(FakeBackupRepository::new(configured_settings()));
+    let store = Arc::new(FakeObjectStore::new().fail_head(code::REMOTE_VERIFICATION_FAILED));
+    let seed = manual_seed(0);
+    repository
+        .insert_backup_record(seed, &system_context())
+        .await
+        .unwrap();
+    let task = BackupTask::new(
+        repository.clone(),
+        Arc::new(FakeDumpPort::new()),
+        store.clone(),
+    );
+    task.run_cycle(&CancellationToken::new()).await.unwrap_err();
+    let record = repository.all_records().remove(0);
+    assert_eq!(record.status, BackupStatus::Uploading);
+    assert_eq!(record.sha256, Some(sha256_hex(DUMP_CONTENT)));
+    assert_eq!(store.object(&record.object_key).unwrap(), DUMP_CONTENT);
+}
+
+#[tokio::test]
+async fn backup_preserves_both_upload_and_cleanup_failure() {
+    for days in [0, 1] {
         let repository = Arc::new(FakeBackupRepository::new(configured_settings()));
-        let dump = Arc::new(FakeDumpPort::new());
-        let store = FakeObjectStore::new().fail_delete(code::S3_PERMISSION_DENIED);
-        let store = Arc::new(if upload_fails {
-            store.fail_upload(code::S3_UPLOAD_FAILED, "上传失败")
-        } else {
-            store.fail_head(code::REMOTE_VERIFICATION_FAILED)
-        });
-        let seed = BackupRecordSeed {
-            storage_revision: 1,
-            created_at: Utc::now(),
-            id: backup_id("cleanup-failure"),
-            scheduled_at: None,
-            object_key: "codex/cleanup-failure.dump".into(),
-            expires_at: expiring.then(|| Utc::now() + Duration::hours(1)),
-        };
+        let store = Arc::new(
+            FakeObjectStore::new()
+                .fail_upload(code::S3_UPLOAD_FAILED, "上传失败")
+                .fail_delete(code::S3_PERMISSION_DENIED),
+        );
+        let seed = manual_seed(days);
         repository
-            .insert_backup_record(seed.clone(), &system_context())
+            .insert_backup_record(seed, &system_context())
             .await
             .unwrap();
-        let task = BackupTask::new(repository.clone(), dump.clone(), store.clone());
+        let task = BackupTask::new(repository.clone(), Arc::new(FakeDumpPort::new()), store);
         task.run_cycle(&CancellationToken::new()).await.unwrap();
-        let records = repository.all_records();
-        let record = &records[0];
+        let record = repository.all_records().remove(0);
         assert_eq!(record.status, BackupStatus::Failed);
-        assert_eq!(
-            record.error_code.as_deref(),
-            Some(if upload_fails {
-                code::S3_UPLOAD_FAILED
-            } else {
-                code::REMOTE_VERIFICATION_FAILED
-            })
-        );
-        let message = record.error_message.as_deref().unwrap();
-        assert!(message.contains(if upload_fails {
-            "上传失败"
-        } else {
-            "HEAD failed"
-        }));
+        assert_eq!(record.error_code.as_deref(), Some(code::S3_UPLOAD_FAILED));
+        let message = record.error_message.unwrap();
+        assert!(message.contains("上传失败"));
         assert!(message.contains("DeleteObject"));
         assert!(message.contains(code::S3_PERMISSION_DENIED));
-        assert!(message.contains(if expiring {
+        assert!(message.contains(if days > 0 {
             "等待备份到期清理"
         } else {
             "未安排自动重试"
         }));
-        assert_eq!(store.object(&seed.object_key).is_some(), !upload_fails);
-        assert!(dump.inspect_staging(&seed.id).await.unwrap().is_none());
-        task.run_cycle(&CancellationToken::new()).await.unwrap();
-        assert_eq!(
-            repository.all_records()[0].error_message,
-            record.error_message
-        );
     }
 }
 

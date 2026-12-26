@@ -278,6 +278,17 @@ async fn active_generations(
 
 #[async_trait]
 impl PluginStateStore for PgPluginStore {
+    async fn enter_call(
+        &self,
+        instance_id: &str,
+        artifact_sha256: &str,
+        revision: Revision,
+        maintenance: bool,
+    ) -> PluginStateStoreResult<Option<Arc<dyn gateway_admin::ports::plugins::PluginCallGuard>>>
+    {
+        super::calls::enter(self, instance_id, artifact_sha256, revision, maintenance).await
+    }
+
     async fn load_owner(
         &self,
         request: PluginStateOwnerRequest,
@@ -611,14 +622,25 @@ impl PluginStateStore for PgPluginStore {
             .await
             .map_err(|_| unavailable())?
             .detach();
-        let acquired: bool =
-            sqlx::query_scalar("select pg_try_advisory_lock(hashtextextended($1, 739220))")
-                .bind(instance_uuid.to_string())
-                .fetch_one(&mut connection)
-                .await
-                .map_err(|_| unavailable())?;
-        if !acquired {
-            return Err(conflict());
+        // 禁用提交后不再准入旧调用，给其他宿主的存量调用留出排空窗口
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let acquired: bool =
+                sqlx::query_scalar("select pg_try_advisory_lock(hashtextextended($1, 739220))")
+                    .bind(instance_uuid.to_string())
+                    .fetch_one(&mut connection)
+                    .await
+                    .map_err(|_| unavailable())?;
+            if acquired {
+                break;
+            }
+            // 已有迁移所有者时直接返回冲突，等待期间不持有业务事务
+            if tokio::time::Instant::now() >= deadline || sqlx::query_scalar::<_,bool>(
+                "select exists(select 1 from plugin_state_generations where instance_id=$1 and status='staging')",
+            ).bind(instance_uuid).fetch_one(&mut connection).await.map_err(|_|unavailable())? {
+                return Err(conflict());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
         let guard = Arc::new(TransitionGuard {
             _connection: connection,

@@ -11,7 +11,7 @@ use super::state::{
 use super::{CodexWebSocketPool, CodexWebSocketPoolKey, WebSocketPoolConnectOutcome};
 
 impl CodexWebSocketPool {
-    pub(super) fn register_downstream(
+    pub(in crate::transport::websocket) fn register_downstream(
         &self,
         key: &CodexWebSocketPoolKey,
         cancellation: &CancellationToken,
@@ -101,6 +101,9 @@ impl WebSocketPoolState {
     ) -> Vec<PooledWebSocketConnection> {
         if connection_id.is_empty() {
             return Vec::new();
+        }
+        if let Some(token) = self.remote.remove(connection_id) {
+            token.cancel();
         }
         let keys = self
             .slots

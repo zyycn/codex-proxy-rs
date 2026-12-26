@@ -306,6 +306,44 @@ async fn discovery_uses_provider_capabilities_and_publishes_neutral_signals() {
                 .signal(&initial_accounts[2], Some("model"), SystemTime::now())
                 .is_none()
         );
+        // 第二个副本只读首次发现结果，不向远端重复请求
+        let mut follower =
+            initialize_peer_upstream(accounts.clone(), &registry, transport.clone()).unwrap();
+        let local = follower.scheduling_source();
+        let WorkerContribution::Registration(sync) = follower.take_worker_contributions().remove(1)
+        else {
+            panic!("cache sync")
+        };
+        let WorkerRunnable::Scheduled {
+            ref task,
+            lease: None,
+            ..
+        } = sync.runnable
+        else {
+            panic!("per-process sync")
+        };
+        let cycle = || WorkerCycleContext::new(sync.id.clone(), None, CancellationToken::new());
+        let requests = transport.0.lock().unwrap().len();
+        for _ in 0..2 {
+            assert_eq!(
+                task.run_cycle(cycle()).await.is_err(),
+                failed_provider.is_some()
+            );
+            assert!(local.is_peer(&initial_accounts[1]));
+            assert!(
+                local
+                    .signal(&initial_accounts[1], Some("model"), SystemTime::now())
+                    .unwrap()
+                    .exhausted
+            );
+            assert!(!local.is_peer(&initial_accounts[2]));
+        }
+        if failed_provider.is_none() {
+            accounts.records.lock().unwrap().clear();
+            task.run_cycle(cycle()).await.unwrap();
+            assert!(!local.is_peer(&initial_accounts[1]));
+        }
+        assert_eq!(transport.0.lock().unwrap().len(), requests);
         drop(worker);
         drop(bundle);
         assert!(!reader.is_peer(&initial_accounts[0]));

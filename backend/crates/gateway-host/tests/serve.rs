@@ -1,4 +1,4 @@
-//! 验证统一关闭入口跳过会话等待、保留后台落盘及清理超时
+//! 验证统一关闭入口的排空、请求交接、后台落盘与清理超时
 
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -25,7 +25,8 @@ use crate::support::host::{configuration, run_in_child};
 
 #[test]
 fn host_bundle_serve_is_a_consuming_process_entrypoint() {
-    let _: fn(HostBundle, Router, std::future::Ready<()>) -> _ = HostBundle::serve;
+    let _: fn(HostBundle, Router, Duration, std::future::Ready<()>, std::future::Ready<()>) -> _ =
+        HostBundle::serve;
 }
 
 #[tokio::test]
@@ -47,6 +48,98 @@ async fn bind_listener_should_retry_until_previous_listener_releases_port() {
     assert_eq!(
         listener.local_addr().expect("bound address").to_string(),
         address
+    );
+}
+
+#[test]
+fn drain_rejects_new_requests_but_allows_inflight_work_to_finish_before_writers_stop() {
+    run_in_child(
+        "serve::drain_rejects_new_requests_but_allows_inflight_work_to_finish_before_writers_stop",
+        async {
+            let directory = tempfile::tempdir().unwrap();
+            let (host, address) = listening_host(directory.path()).await;
+            let cancellation = host.cancellation();
+            let lifecycle = host.connection_lifecycle();
+            let guard = lifecycle.try_register().unwrap();
+            let writer = start_workers(&host, false);
+            writer.started.cancelled().await;
+            let (router, entered, finish) = request_router(&host, &writer);
+            let router = router
+                .route("/readyz", get(|| async { http::StatusCode::NO_CONTENT }))
+                .route("/livez", get(|| async { http::StatusCode::NO_CONTENT }));
+            let server = tokio::spawn(host.serve(
+                router,
+                Duration::from_secs(5),
+                std::future::ready(()),
+                std::future::ready(()),
+            ));
+            let mut first = connect_request(address).await;
+            entered.cancelled().await;
+            cancellation.cancel();
+            lifecycle.draining().cancelled().await;
+            assert!(lifecycle.try_register().is_err());
+            assert!(!lifecycle.cancellation().is_cancelled());
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            for (path, expected) in [("/readyz", 503), ("/livez", 204), ("/", 503)] {
+                let response = client
+                    .get(format!("http://{address}{path}"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.status().as_u16(), expected);
+            }
+            finish.add_permits(1);
+            let mut body = String::new();
+            tokio::io::AsyncReadExt::read_to_string(&mut first, &mut body)
+                .await
+                .unwrap();
+            assert!(body.ends_with("recorded"), "{body}");
+            assert!(!writer.cancelled.is_cancelled());
+            drop(guard);
+            tokio::time::timeout(Duration::from_secs(2), server)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert!(writer.finished.is_cancelled());
+            assert_eq!(*writer.writes.lock().unwrap(), [1]);
+        },
+    );
+}
+
+#[test]
+fn drain_deadline_cancels_stragglers_before_handoff() {
+    run_in_child(
+        "serve::drain_deadline_cancels_stragglers_before_handoff",
+        async {
+            let directory = tempfile::tempdir().unwrap();
+            let (host, address) = listening_host(directory.path()).await;
+            let cancellation = host.cancellation();
+            let lifecycle = host.connection_lifecycle();
+            let writer = start_workers(&host, false);
+            let (router, entered, _finish) = request_router(&host, &writer);
+            let cancelling = lifecycle.cancellation();
+            let stopped = writer.cancelled.clone();
+            let budget = Duration::from_millis(80);
+            let server =
+                tokio::spawn(
+                    host.serve(router, budget, std::future::pending(), async move {
+                        assert!(cancelling.is_cancelled());
+                        assert!(!stopped.is_cancelled());
+                    }),
+                );
+            let _first = connect_request(address).await;
+            entered.cancelled().await;
+            let start = tokio::time::Instant::now();
+            cancellation.cancel();
+            tokio::time::timeout(Duration::from_secs(2), server)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert!(start.elapsed() >= budget);
+            assert!(writer.finished.is_cancelled());
+        },
     );
 }
 
@@ -112,13 +205,16 @@ async fn shutdown_with_pending_request(trigger: ShutdownTrigger) {
     let (router, entered, _finish_request) = request_router(&host, &probe);
     let writer = Arc::clone(&probe);
     let shutdown = cancellation.clone();
-    let server = tokio::spawn(host.serve(router, async move {
-        assert!(shutdown.is_cancelled());
-        // 执行任务收到取消后仍需异步提交终态，写入队列必须保持开放
-        tokio::task::yield_now().await;
-        assert!(!writer.cancelled.is_cancelled());
-        writer.sender.send(8).unwrap();
-    }));
+    let server =
+        tokio::spawn(
+            host.serve(router, Duration::ZERO, std::future::ready(()), async move {
+                assert!(shutdown.is_cancelled());
+                // 执行任务收到取消后仍需异步提交终态，写入队列必须保持开放
+                tokio::task::yield_now().await;
+                assert!(!writer.cancelled.is_cancelled());
+                writer.sender.send(8).unwrap();
+            }),
+        );
     let client = connect_request(address).await;
     entered.cancelled().await;
     probe.sender.send(7).unwrap();
@@ -174,7 +270,12 @@ fn shutdown_aborts_workers_that_exceed_the_cleanup_budget() {
             let probe = start_workers(&host, true);
             probe.started.cancelled().await;
             let (router, entered, _finish_request) = request_router(&host, &probe);
-            let server = tokio::spawn(host.serve(router, std::future::pending()));
+            let server = tokio::spawn(host.serve(
+                router,
+                Duration::ZERO,
+                std::future::ready(()),
+                std::future::pending(),
+            ));
             let client = connect_request(address).await;
             entered.cancelled().await;
             cancellation.cancel();
@@ -214,7 +315,14 @@ fn bind_failure_cancels_and_joins_workers_before_returning() {
             let probe = start_workers(&host, false);
             probe.started.cancelled().await;
 
-            let result = host.serve(Router::new(), std::future::ready(())).await;
+            let result = host
+                .serve(
+                    Router::new(),
+                    Duration::ZERO,
+                    std::future::ready(()),
+                    std::future::ready(()),
+                )
+                .await;
 
             assert!(matches!(
                 result,
@@ -238,7 +346,12 @@ fn dropping_serve_cancels_public_operations_and_aborts_workers() {
             let cancellation = host.cancellation();
             let probe = start_workers(&host, true);
             probe.started.cancelled().await;
-            let server = tokio::spawn(host.serve(Router::new(), std::future::ready(())));
+            let server = tokio::spawn(host.serve(
+                Router::new(),
+                Duration::ZERO,
+                std::future::ready(()),
+                std::future::ready(()),
+            ));
             let client = connect_request(address).await;
 
             server.abort();
@@ -262,7 +375,12 @@ fn dropping_serve_during_worker_shutdown_aborts_the_joined_worker() {
             let cancellation = host.cancellation();
             let probe = start_workers(&host, true);
             probe.started.cancelled().await;
-            let server = tokio::spawn(host.serve(Router::new(), std::future::ready(())));
+            let server = tokio::spawn(host.serve(
+                Router::new(),
+                Duration::ZERO,
+                std::future::ready(()),
+                std::future::ready(()),
+            ));
             let client = connect_request(address).await;
 
             cancellation.cancel();

@@ -67,14 +67,15 @@ impl PluginsService {
                 .await
                 .map_err(|error| map_store_error(error, "plugin"))?;
             publish_committed(self.snapshots.as_ref(), mutation.config_revision).await?;
-            self.preparation
-                .quiesce_instance(&previous.id, &previous.artifact_sha256, previous.revision)
-                .await;
             disabled_revision = Some(mutation.config_revision);
             mutation.instance
         } else {
             previous.clone()
         };
+        // 已停用的实例仍可能被在途请求的旧发布集合持有
+        self.preparation
+            .quiesce_instance(&previous.id, &previous.artifact_sha256, previous.revision)
+            .await;
         let expected_revision = disabled_revision.unwrap_or(original_revision);
         let transition = match self
             .state

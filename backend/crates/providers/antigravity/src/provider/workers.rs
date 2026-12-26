@@ -38,10 +38,7 @@ pub(crate) fn contributions(
     )?;
     // 发布资料由各实例本地冻结，不共享账号级租约
     let release = WorkerRegistration::try_new(
-        WorkerId::try_new(
-            WorkerKind::QuotaCatalogHealth,
-            "antigravity-client-releases",
-        )?,
+        WorkerId::try_new(WorkerKind::ProviderRuntime, "antigravity-client-releases")?,
         WorkerRunnable::Scheduled {
             schedule: WorkerSchedule::try_new(
                 Duration::from_secs(60),
@@ -54,9 +51,14 @@ pub(crate) fn contributions(
             task: Box::new(ReleaseTask(release)),
         },
     )?;
-    // 每个实例也读取共享目录的观测变化，更新本地代次；目录请求不占 OAuth 刷新租约
+    let sync = WorkerContribution::shared_cache_sync(
+        "antigravity",
+        Box::new(SharedCatalogSync(catalog.clone())),
+    )?;
+    let catalog_id =
+        WorkerId::try_new(WorkerKind::QuotaCatalogHealth, "antigravity-model-catalog")?;
     let catalog = WorkerRegistration::try_new(
-        WorkerId::try_new(WorkerKind::QuotaCatalogHealth, "antigravity-model-catalog")?,
+        catalog_id.clone(),
         WorkerRunnable::Scheduled {
             schedule: WorkerSchedule::try_new(
                 Duration::from_secs(30),
@@ -65,7 +67,7 @@ pub(crate) fn contributions(
                 ttl,
                 Duration::from_secs(300),
             )?,
-            lease: None,
+            lease: Some(WorkerLeaseRequest::try_new(catalog_id, ttl)?),
             task: Box::new(CatalogTask(catalog)),
         },
     )?;
@@ -90,7 +92,26 @@ pub(crate) fn contributions(
         WorkerContribution::Registration(refresh),
         WorkerContribution::Registration(catalog),
         WorkerContribution::Registration(release),
+        sync,
     ])
+}
+
+struct SharedCatalogSync(Arc<CatalogService>);
+
+impl ScheduledTask for SharedCatalogSync {
+    fn run_cycle(&self, context: WorkerCycleContext) -> BoxFuture<'_, Result<(), WorkerTaskError>> {
+        Box::pin(async move {
+            context
+                .cancellation()
+                .run_until_cancelled(self.0.catalogs())
+                .await
+                .transpose()
+                .map(|_| ())
+                .map_err(|error| {
+                    WorkerTaskError::safe("读取 Antigravity 共享目录失败").with_source(error)
+                })
+        })
+    }
 }
 
 struct RefreshTask {

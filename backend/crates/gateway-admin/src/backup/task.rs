@@ -1,8 +1,4 @@
-//! Backup Worker 贡献：单个可取消 `DaemonTask` 承担调度、执行、删除收敛与保留清理
-//!
-//! 当前部署边界是单副本，因此不需要 Redis lease、fencing token 或 heartbeat
-//! 长时间
-//! `pg_dump` 与上传由本 Daemon 自身持有；Host 只负责 panic 后重启、健康与关闭
+//! 备份调度、持租执行、远端核验与保留清理
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,8 +21,8 @@ use crate::{
         BackupStatusTransition, BackupStorageConfig, build_backup_seed, code,
     },
     ports::backup::{
-        BackupObjectStorePort, BackupRepository, DatabaseDumpPort, DumpRequest,
-        StatusTransitionUpdate, UploadObjectRequest,
+        BACKUP_LEASE_SECONDS, BackupClaim, BackupObjectStorePort, BackupRepository,
+        DatabaseDumpPort, DumpRequest, StatusTransitionUpdate, UploadObjectRequest,
     },
 };
 
@@ -51,6 +47,7 @@ const PENDING_DELETION_BATCH: u32 = 20;
 
 /// 备份 Daemon 任务
 pub struct BackupTask {
+    owner: String,
     timezone: gateway_core::time::DeploymentTimeZone,
     repository: Arc<dyn BackupRepository>,
     dump: Arc<dyn DatabaseDumpPort>,
@@ -66,11 +63,18 @@ impl BackupTask {
         object_store: Arc<dyn BackupObjectStorePort>,
     ) -> Self {
         Self {
+            owner: uuid::Uuid::now_v7().to_string(),
             timezone: Default::default(),
             repository,
             dump,
             object_store,
         }
+    }
+
+    #[must_use]
+    pub fn with_owner(mut self, owner: String) -> Self {
+        self.owner = owner;
+        self
     }
 
     #[must_use]
@@ -119,7 +123,7 @@ impl BackupTask {
         }
     }
 
-    /// 执行一个周期：推进计划、恢复中间态、删除收敛、领取执行一个任务、保留清理
+    /// 执行一个周期，推进计划、领取或接管备份、应用保留策略并收尾删除
     ///
     /// 对外暴露以便集成测试逐周期驱动；daemon 循环内部复用
     ///
@@ -133,10 +137,9 @@ impl BackupTask {
         let settings = self.repository.load_settings().await.map_err(repo_error)?;
         // 旧计划可能有无法表示的保留期，调度失败仍应收尾已提交任务，再向 Host 报错
         let schedule_result = self.advance_schedule(settings, Utc::now()).await;
-        self.recover_intermediate(cancellation).await?;
-        self.finish_pending_deletions().await?;
         self.process_next_task(cancellation).await?;
         self.run_retention_batch(Utc::now(), cancellation).await?;
+        self.finish_pending_deletions(cancellation).await?;
         schedule_result
     }
 
@@ -240,227 +243,141 @@ impl BackupTask {
         Ok(())
     }
 
-    /// 恢复中间状态（dumping/uploading/deleting）
-    async fn recover_intermediate(
-        &self,
-        cancellation: &CancellationToken,
-    ) -> Result<(), WorkerTaskError> {
-        let records = self
-            .repository
-            .list_intermediate_records()
-            .await
-            .map_err(repo_error)?;
-        for record in records {
-            match record.status {
-                BackupStatus::Dumping => self.recover_dumping(&record, cancellation).await?,
-                BackupStatus::Uploading => self.recover_uploading(&record, cancellation).await?,
-                _ => {}
-            }
-        }
-        Ok(())
-    }
-
-    /// dumping：有完整暂存则继续上传，否则清理暂存并标记失败
-    async fn recover_dumping(
-        &self,
-        record: &BackupRecord,
-        cancellation: &CancellationToken,
-    ) -> Result<(), WorkerTaskError> {
-        match self.dump.inspect_staging(&record.id).await? {
-            Some(artifact) => {
-                let now = Utc::now();
-                let update = StatusTransitionUpdate {
-                    size_bytes: Some(artifact.size_bytes),
-                    sha256: Some(artifact.sha256.clone()),
-                    ..Default::default()
-                };
-                let Some(uploading_record) = self
-                    .repository
-                    .transition_status(
-                        &record.id,
-                        status_transition(BackupStatus::Dumping, BackupStatus::Uploading)?,
-                        update,
-                        now,
-                    )
-                    .await
-                    .map_err(repo_error)?
-                else {
-                    return Ok(());
-                };
-                self.upload_and_verify(
-                    &uploading_record,
-                    &artifact.path,
-                    artifact.size_bytes,
-                    &artifact.sha256,
-                    now,
-                    cancellation,
-                )
-                .await?;
-            }
-            None => {
-                self.fail_task(record, code::PG_DUMP_FAILED, "导出进程中断，暂存归档不完整")
-                    .await?;
-            }
-        }
-        Ok(())
-    }
-
-    /// uploading：远端匹配则补记完成，有完整暂存则重试上传，否则失败
-    async fn recover_uploading(
-        &self,
-        record: &BackupRecord,
-        cancellation: &CancellationToken,
-    ) -> Result<(), WorkerTaskError> {
-        let settings = self.repository.load_settings().await.map_err(repo_error)?;
-        let Some(config) = BackupStorageConfig::from_settings(&settings) else {
-            return Ok(());
-        };
-        if let Some(remote) = self
-            .object_store
-            .head_object(&config, &record.object_key)
-            .await?
-            && record.size_bytes == Some(remote.size_bytes)
-            && record.sha256.as_deref() == Some(remote.sha256.as_str())
-        {
-            let now = Utc::now();
-            if self
-                .repository
-                .transition_status(
-                    &record.id,
-                    status_transition(BackupStatus::Uploading, BackupStatus::Completed)?,
-                    StatusTransitionUpdate::default(),
-                    now,
-                )
-                .await
-                .map_err(repo_error)?
-                .is_some()
-            {
-                self.cleanup_staging(&record.id).await;
-            }
-            return Ok(());
-        }
-        match self.dump.inspect_staging(&record.id).await? {
-            Some(artifact) => {
-                self.upload_and_verify(
-                    record,
-                    &artifact.path,
-                    artifact.size_bytes,
-                    &artifact.sha256,
-                    Utc::now(),
-                    cancellation,
-                )
-                .await
-            }
-            None => {
-                self.fail_task(
-                    record,
-                    code::S3_UPLOAD_FAILED,
-                    "远端对象缺失且本地无完整暂存",
-                )
-                .await
-            }
-        }
-    }
-
-    /// 完成待删除记录（deleting → DeleteObject → 硬删除）
-    async fn finish_pending_deletions(&self) -> Result<(), WorkerTaskError> {
-        let settings = self.repository.load_settings().await.map_err(repo_error)?;
-        let Some(config) = BackupStorageConfig::from_settings(&settings) else {
-            return Ok(());
-        };
-        let records = self
-            .repository
-            .list_pending_deletions(PENDING_DELETION_BATCH)
-            .await
-            .map_err(repo_error)?;
-        for record in records {
-            if self
-                .object_store
-                .delete_object(&config, &record.object_key)
-                .await
-                .is_ok()
-            {
-                self.repository
-                    .delete_record(&record.id)
-                    .await
-                    .map_err(repo_error)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// 领取一个 queued 任务并执行导出、上传与远端校验
+    /// 领取后才可检查远端，过期上传的最终状态由持久摘要与对象元数据共同确定
     async fn process_next_task(
         &self,
         cancellation: &CancellationToken,
     ) -> Result<(), WorkerTaskError> {
-        let now = Utc::now();
-        let Some(record) = self
+        if cancellation.is_cancelled() {
+            return Ok(());
+        }
+        let Some(claim) = self
             .repository
-            .claim_next_queued(now)
+            .claim_backup(&self.owner, Utc::now())
             .await
             .map_err(repo_error)?
         else {
             return Ok(());
         };
-        info!(
-            backup_id = %record.id,
-            attempt = record.attempt_count,
-            "领取备份任务"
-        );
-        if let Err(error) = self.execute_task(&record, cancellation).await {
-            warn!(backup_id = %record.id, error = %error, "备份任务执行失败");
-        }
-        Ok(())
+        info!(backup_id = %claim.record.id, generation = claim.generation, owner = %claim.owner, "领取备份任务");
+        let result = self
+            .with_lease(&claim, self.execute_task(&claim, cancellation))
+            .await;
+        // 只清理本次执行的暂存文件，避免误删接管方的导出
+        self.cleanup_staging(&claim.staging_id()).await;
+        result
     }
 
-    /// 执行单个任务；内部处理全部状态迁移
+    async fn with_lease(
+        &self,
+        claim: &BackupClaim,
+        work: impl Future<Output = Result<(), WorkerTaskError>>,
+    ) -> Result<(), WorkerTaskError> {
+        let renew = async {
+            let interval = Duration::from_secs(BACKUP_LEASE_SECONDS as u64 / 3);
+            loop {
+                tokio::time::sleep(interval).await;
+                let renewed = tokio::time::timeout(interval, self.repository.renew_claim(claim))
+                    .await
+                    .map_err(|_| WorkerTaskError::safe("backup lease renewal timed out"))?
+                    .map_err(repo_error)?;
+                if !renewed {
+                    return Err(WorkerTaskError::safe("backup lease lost"));
+                }
+            }
+        };
+        tokio::select! {
+            biased;
+            result = renew => result,
+            result = work => result,
+        }
+    }
+
     async fn execute_task(
         &self,
-        record: &BackupRecord,
+        claim: &BackupClaim,
         cancellation: &CancellationToken,
     ) -> Result<(), WorkerTaskError> {
         let settings = self.repository.load_settings().await.map_err(repo_error)?;
-        if BackupStorageConfig::from_settings(&settings).is_none() {
+        let Some(config) = BackupStorageConfig::from_settings(&settings) else {
             return self
-                .fail_task(record, code::INVALID_CONFIG, "备份存储配置不完整")
+                .fail_task(
+                    claim,
+                    claim.record.status,
+                    code::INVALID_CONFIG,
+                    "备份存储配置不完整",
+                )
                 .await;
+        };
+        let record = &claim.record;
+        if record.status == BackupStatus::Uploading {
+            // 查询失败时保留上传中与原摘要，下一持有者继续核对，禁止猜测上传结果
+            if self.matches_remote(record, &config).await? {
+                return self.complete(claim).await;
+            }
+            if self
+                .repository
+                .transition_status(
+                    claim,
+                    status_transition(BackupStatus::Uploading, BackupStatus::Dumping)?,
+                    StatusTransitionUpdate::default(),
+                    Utc::now(),
+                )
+                .await
+                .map_err(repo_error)?
+                .is_none()
+            {
+                return Ok(());
+            }
+            // 在数据库确认弃用旧键后才能清理，清理失败时随删除任务再次收敛
+            self.cleanup_retired(&config, &record.object_key).await;
+        }
+        for key in &claim.retired_keys {
+            self.cleanup_retired(&config, key).await;
         }
         if !settings.storage_verified() {
             return self
-                .fail_task(record, code::INVALID_CONFIG, "备份存储配置尚未通过连接测试")
+                .fail_task(
+                    claim,
+                    BackupStatus::Dumping,
+                    code::INVALID_CONFIG,
+                    "备份存储配置尚未通过连接测试",
+                )
                 .await;
         }
-
-        let now = Utc::now();
+        if cancellation.is_cancelled() {
+            return Ok(());
+        }
         let artifact = match self
             .dump
             .dump(DumpRequest {
                 backup_id: record.id.clone(),
+                staging_id: claim.staging_id(),
                 cancellation: cancellation.clone(),
             })
             .await
         {
             Ok(artifact) => artifact,
+            Err(_) if cancellation.is_cancelled() => return Ok(()),
             Err(error) => {
-                let (error_code, message) = classify_dump_error(error);
-                return self.fail_task(record, error_code, message).await;
+                let (code, message) = classify_dump_error(error);
+                return self
+                    .fail_task(claim, BackupStatus::Dumping, code, message)
+                    .await;
             }
         };
-
-        // dumping → uploading，持久化 size/sha256
         let update = StatusTransitionUpdate {
             size_bytes: Some(artifact.size_bytes),
             sha256: Some(artifact.sha256.clone()),
             ..Default::default()
         };
-        let Some(uploading_record) = self
+        let Some(uploading) = self
             .repository
             .transition_status(
-                &record.id,
+                claim,
                 status_transition(BackupStatus::Dumping, BackupStatus::Uploading)?,
                 update,
-                now,
+                Utc::now(),
             )
             .await
             .map_err(repo_error)?
@@ -468,180 +385,148 @@ impl BackupTask {
             return Ok(());
         };
 
-        self.upload_and_verify(
-            &uploading_record,
-            &artifact.path,
-            artifact.size_bytes,
-            &artifact.sha256,
-            now,
-            cancellation,
-        )
-        .await
-    }
-
-    /// 上传 + 远端校验，内部完成终态迁移
-    async fn upload_and_verify(
-        &self,
-        record: &BackupRecord,
-        source: &std::path::Path,
-        size_bytes: u64,
-        sha256: &str,
-        now: DateTime<Utc>,
-        cancellation: &CancellationToken,
-    ) -> Result<(), WorkerTaskError> {
-        let settings = self.repository.load_settings().await.map_err(repo_error)?;
-        let Some(config) = BackupStorageConfig::from_settings(&settings) else {
+        if cancellation.is_cancelled() {
             return Ok(());
-        };
-        let store = self.object_store.clone();
-        let metadata =
-            BackupObjectMetadata::new(record.id.clone(), sha256.to_owned(), now, size_bytes);
-        if let Err(error) = store
+        }
+        let metadata = BackupObjectMetadata::new(
+            record.id.clone(),
+            artifact.sha256,
+            Utc::now(),
+            artifact.size_bytes,
+        );
+        let upload = self
+            .object_store
             .upload_file(
                 &config,
                 UploadObjectRequest {
-                    object_key: record.object_key.clone(),
-                    source: source.to_path_buf(),
+                    object_key: uploading.object_key.clone(),
+                    source: artifact.path,
                     metadata,
                     cancellation: cancellation.clone(),
                 },
             )
-            .await
-        {
-            self.fail_uploaded_task(
-                record,
-                &config,
-                BackupError::new(
-                    error.code(),
-                    format!("上传到对象存储失败：{}", error.message()),
-                ),
-            )
-            .await?;
+            .await;
+        if cancellation.is_cancelled() {
             return Ok(());
         }
+        // CompleteMultipartUpload 的确认可能丢失，即使上传返回错误也先核对远端
+        if self.matches_remote(&uploading, &config).await? {
+            return self.complete(claim).await;
+        }
+        let (code, message) = match upload {
+            Err(error) => (
+                error.code(),
+                format!("上传到对象存储失败：{}", error.message()),
+            ),
+            Ok(()) => (
+                code::REMOTE_VERIFICATION_FAILED,
+                "远端对象缺失或与备份摘要不一致".to_owned(),
+            ),
+        };
+        // 先撤销可被接管方采纳的摘要，再清理失败对象，禁止旧执行者删除有效归档
+        if self
+            .repository
+            .transition_status(
+                claim,
+                status_transition(BackupStatus::Uploading, BackupStatus::Dumping)?,
+                StatusTransitionUpdate::default(),
+                Utc::now(),
+            )
+            .await
+            .map_err(repo_error)?
+            .is_none()
+        {
+            return Ok(());
+        }
+        let mut failure = BackupError::new(code, message);
+        if let Err(cleanup) = self
+            .object_store
+            .delete_object(&config, &uploading.object_key)
+            .await
+        {
+            failure =
+                failure.with_cleanup_failure("DeleteObject", &cleanup, record.expires_at.is_some());
+        }
+        self.fail_task(
+            claim,
+            BackupStatus::Dumping,
+            failure.code(),
+            failure.message(),
+        )
+        .await
+    }
 
-        match store.head_object(&config, &record.object_key).await {
-            Ok(Some(remote)) if remote.size_bytes == size_bytes && remote.sha256 == sha256 => {
-                if self
-                    .repository
-                    .transition_status(
-                        &record.id,
-                        status_transition(BackupStatus::Uploading, BackupStatus::Completed)?,
-                        StatusTransitionUpdate::default(),
-                        Utc::now(),
-                    )
-                    .await
-                    .map_err(repo_error)?
-                    .is_some()
-                {
-                    info!(
-                        backup_id = %record.id,
-                        size_bytes,
-                        "备份完成"
-                    );
-                    self.cleanup_staging(&record.id).await;
-                }
-            }
-            Ok(Some(remote)) => {
-                let size_matches = remote.size_bytes == size_bytes;
-                let sha256_matches = remote.sha256 == sha256;
-                warn!(
-                    backup_id = %record.id,
-                    expected_size_bytes = size_bytes,
-                    remote_size_bytes = remote.size_bytes,
-                    sha256_matches,
-                    "备份远端对象校验不一致"
-                );
-                self.fail_uploaded_task(
-                    record,
-                    &config,
-                    BackupError::new(
-                        code::REMOTE_VERIFICATION_FAILED,
-                        match (size_matches, sha256_matches) {
-                            (false, true) => "远端对象大小不一致",
-                            (true, false) => "远端对象 sha256 校验值不一致",
-                            (false, false) => "远端对象大小和 sha256 校验值均不一致",
-                            (true, true) => "远端对象校验状态异常",
-                        }
-                        .to_owned(),
-                    ),
-                )
-                .await?;
-            }
-            Ok(None) => {
-                warn!(backup_id = %record.id, "上传完成后未找到远端对象");
-                self.fail_task(
-                    record,
-                    code::REMOTE_VERIFICATION_FAILED,
-                    "上传完成后未找到远端对象",
-                )
-                .await?;
-            }
-            Err(error) => {
-                self.fail_uploaded_task(
-                    record,
-                    &config,
-                    BackupError::new(
-                        error.code(),
-                        format!("远端对象校验失败：{}", error.message()),
-                    ),
-                )
-                .await?;
-            }
+    async fn cleanup_retired(&self, config: &BackupStorageConfig, key: &str) {
+        if let Err(error) = self.object_store.delete_object(config, key).await {
+            warn!(
+                code = error.code(),
+                "清理旧代次对象失败，删除备份时将再次清理"
+            );
+        }
+    }
+
+    async fn matches_remote(
+        &self,
+        record: &BackupRecord,
+        config: &BackupStorageConfig,
+    ) -> Result<bool, WorkerTaskError> {
+        Ok(self
+            .object_store
+            .head_object(config, &record.object_key)
+            .await?
+            .is_some_and(|remote| {
+                remote.backup_id == record.id
+                    && record.size_bytes == Some(remote.size_bytes)
+                    && record.sha256.as_deref() == Some(remote.sha256.as_str())
+            }))
+    }
+
+    async fn complete(&self, claim: &BackupClaim) -> Result<(), WorkerTaskError> {
+        if self
+            .repository
+            .transition_status(
+                claim,
+                status_transition(BackupStatus::Uploading, BackupStatus::Completed)?,
+                StatusTransitionUpdate::default(),
+                Utc::now(),
+            )
+            .await
+            .map_err(repo_error)?
+            .is_some()
+        {
+            info!(backup_id = %claim.record.id, generation = claim.generation, "备份完成");
         }
         Ok(())
     }
 
-    /// 清理失败并入原终态，后续清理沿用备份记录的到期策略
-    async fn fail_uploaded_task(
-        &self,
-        record: &BackupRecord,
-        config: &BackupStorageConfig,
-        mut error: BackupError,
-    ) -> Result<(), WorkerTaskError> {
-        if let Err(cleanup) = self
-            .object_store
-            .delete_object(config, &record.object_key)
-            .await
-        {
-            error =
-                error.with_cleanup_failure("DeleteObject", &cleanup, record.expires_at.is_some());
-        }
-        self.fail_task(record, error.code(), error.message()).await
-    }
-
-    /// 把活跃任务写入失败终态并清理暂存
     async fn fail_task(
         &self,
-        record: &BackupRecord,
+        claim: &BackupClaim,
+        status: BackupStatus,
         error_code: &'static str,
         message: impl Into<String>,
     ) -> Result<(), WorkerTaskError> {
-        let message = message.into();
-        warn!(
-            backup_id = %record.id,
-            error_code,
-            error_message = %message,
-            "备份任务失败"
-        );
         let now = Utc::now();
         let update = StatusTransitionUpdate {
             error_code: Some(error_code.to_string()),
-            error_message: Some(message),
+            error_message: Some(message.into()),
             completed_at: Some(now),
             ..Default::default()
         };
-        let _ = self
+        if self
             .repository
             .transition_status(
-                &record.id,
-                status_transition(record.status, BackupStatus::Failed)?,
+                claim,
+                status_transition(status, BackupStatus::Failed)?,
                 update,
                 now,
             )
             .await
-            .map_err(repo_error)?;
-        self.cleanup_staging(&record.id).await;
+            .map_err(repo_error)?
+            .is_some()
+        {
+            warn!(backup_id = %claim.record.id, generation = claim.generation, error_code, "备份任务失败");
+        }
         Ok(())
     }
 
@@ -666,15 +551,13 @@ impl BackupTask {
             .await
             .map_err(repo_error)?;
         for record in expired {
-            let Some(record) = self
-                .repository
+            if cancellation.is_cancelled() {
+                return Ok(());
+            }
+            self.repository
                 .transition_to_deleting(&record.id, now, None)
                 .await
-                .map_err(repo_error)?
-            else {
-                continue;
-            };
-            self.finalize_deletion(&record).await?;
+                .map_err(repo_error)?;
         }
 
         // 2. 计划备份按 retentionDays / retentionCount 清理
@@ -713,35 +596,50 @@ impl BackupTask {
         }
         // 收齐本批候选后再删除，避免删除前页记录导致后续分页跳过数据
         for decision in decisions {
-            let Some(record) = self
-                .repository
+            if cancellation.is_cancelled() {
+                return Ok(());
+            }
+            self.repository
                 .transition_to_deleting(&decision.record_id, now, None)
                 .await
-                .map_err(repo_error)?
-            else {
-                continue;
-            };
-            self.finalize_deletion(&record).await?;
+                .map_err(repo_error)?;
         }
         Ok(())
     }
 
-    /// 对已进入 deleting 的记录执行对象删除并硬删除记录行
-    async fn finalize_deletion(&self, record: &BackupRecord) -> Result<(), WorkerTaskError> {
-        let settings = self.repository.load_settings().await.map_err(repo_error)?;
-        let Some(config) = BackupStorageConfig::from_settings(&settings) else {
-            return Ok(());
-        };
-        if self
-            .object_store
-            .delete_object(&config, &record.object_key)
-            .await
-            .is_ok()
-        {
-            self.repository
-                .delete_record(&record.id)
+    async fn finish_pending_deletions(
+        &self,
+        cancellation: &CancellationToken,
+    ) -> Result<(), WorkerTaskError> {
+        for _ in 0..PENDING_DELETION_BATCH {
+            if cancellation.is_cancelled() {
+                break;
+            }
+            let Some(claim) = self
+                .repository
+                .claim_deletion(&self.owner)
                 .await
-                .map_err(repo_error)?;
+                .map_err(repo_error)?
+            else {
+                break;
+            };
+            self.with_lease(&claim, async {
+                let settings = self.repository.load_settings().await.map_err(repo_error)?;
+                let Some(config) = BackupStorageConfig::from_settings(&settings) else {
+                    return Ok(());
+                };
+                for key in claim.retired_keys.iter().chain([&claim.record.object_key]) {
+                    if self.object_store.delete_object(&config, key).await.is_err() {
+                        return Ok(());
+                    }
+                }
+                self.repository
+                    .delete_record(&claim)
+                    .await
+                    .map_err(repo_error)?;
+                Ok(())
+            })
+            .await?;
         }
         Ok(())
     }

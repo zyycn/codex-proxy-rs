@@ -1,16 +1,65 @@
 //! 服务模式完成全部组装后交给 Host 监听，并在停止监听与 Worker 收尾后关闭插件
 
+use std::time::Duration;
+
+use gateway_core::task::{WorkerContribution, WorkerDisabledReason, WorkerKind};
+use gateway_host::ConfigError;
+
 use super::{
     BootstrapError, GatewayConfig,
     plugins::{ManagementPorts, or_shutdown, prepare_plugins, service_middleware},
     startup::{Environment, Mode, Providers},
 };
 
-/// 按冻结顺序初始化全部 Bundle，并把进程阻塞权交给 Host
-pub async fn run() -> Result<(), BootstrapError> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    All,
+    Gateway,
+    Worker,
+}
+
+impl Role {
+    fn runs(self, kind: WorkerKind) -> bool {
+        match kind {
+            WorkerKind::SharedCacheSync => self != Self::All,
+            WorkerKind::ProviderRuntime
+            | WorkerKind::RuntimeSnapshotReconciliation
+            | WorkerKind::RuntimeChangeSubscription
+            | WorkerKind::OpsFlush => true,
+            WorkerKind::AccountImport => self != Self::Worker,
+            WorkerKind::OAuthRefresh
+            | WorkerKind::QuotaCatalogHealth
+            | WorkerKind::StaleModelRequestRecovery
+            | WorkerKind::RequestAnalytics
+            | WorkerKind::Retention
+            | WorkerKind::Backup
+            | WorkerKind::AccountFreezeRecovery
+            | WorkerKind::ResetCreditAutomation => self != Self::Gateway,
+        }
+    }
+
+    fn drain_duration(self) -> Result<Duration, ConfigError> {
+        let invalid = ConfigError::InvalidEnvironment("CPR_DRAIN_SECONDS");
+        let seconds = match std::env::var("CPR_DRAIN_SECONDS") {
+            Ok(value) => value.parse::<u32>().map_err(|_| invalid)?,
+            Err(std::env::VarError::NotPresent) if self == Self::All => 0,
+            Err(std::env::VarError::NotPresent) => 60,
+            Err(_) => return Err(invalid),
+        };
+        Ok(Duration::from_secs(seconds.into()))
+    }
+}
+
+/// 在任何写操作前确认角色与共享部署配置一致
+pub async fn run(role: Role) -> Result<(), BootstrapError> {
+    if gateway_store::cluster_id()?.is_some() != (role != Role::All) {
+        return Err(ConfigError::InvalidEnvironment("CPR_CLUSTER_ID").into());
+    }
+    let drain_duration = role.drain_duration()?;
     let config = gateway_host::load_config::<GatewayConfig>()?;
-    let environment = Environment::initialize(config.host, config.store, Mode::Server).await?;
-    let mut providers = Providers::initialize(config.openai, &environment).await?;
+    let environment =
+        Environment::initialize(config.host, config.store, Mode::Server(role)).await?;
+    let mut providers = Providers::initialize(config.openai, &environment, Some(role)).await?;
     let Environment {
         host,
         mut store,
@@ -59,12 +108,6 @@ pub async fn run() -> Result<(), BootstrapError> {
         plugin_runtime,
         gateway_host::plugin_distribution::HttpPluginDistribution::new(plugin_http)
     ));
-    let analytics_worker = or_shutdown!(
-        plugin_runtime,
-        store.request_analytics_worker(std::sync::Arc::new(
-            gateway_admin::ProviderUsageBillingProjector::new(providers.admin.clone()),
-        ))
-    );
     let mut admin = or_shutdown!(
         plugin_runtime,
         gateway_admin::initialize_with_plugin_accounts(
@@ -75,7 +118,7 @@ pub async fn run() -> Result<(), BootstrapError> {
                 upstream_info: Some(providers.peer.service()),
                 timezone,
                 service_middleware: service_middleware(core.snapshots(), &plugin_runtime),
-                providers: providers.admin,
+                providers: providers.admin.clone(),
                 plugin_preparation: plugin_runtime.clone(),
                 plugin_management: plugin_runtime.clone(),
                 published_snapshot: core.snapshots(),
@@ -93,31 +136,73 @@ pub async fn run() -> Result<(), BootstrapError> {
         )
         .await
     );
-    let official_files = host.official_plugin_release_files();
-    let official_identity = host.official_plugin_release_identity();
-    let official_import = or_shutdown!(
-        plugin_runtime,
-        admin
-            .services()
-            .plugins()
-            .import_official_release(
-                official_files.as_ref(),
-                &official_identity,
-                &gateway_admin::model::MutationContext {
-                    actor: gateway_admin::model::MutationActor::System,
-                    request_id: "startup-official-plugin-import".to_owned(),
-                },
-            )
-            .await
-    );
-    if official_import.artifacts > 0 {
-        host.report_startup_ready("Official plugins");
+    if role != Role::Worker {
+        let official_files = host.official_plugin_release_files();
+        let official_identity = host.official_plugin_release_identity();
+        let official_import = or_shutdown!(
+            plugin_runtime,
+            admin
+                .services()
+                .plugins()
+                .import_official_release(
+                    official_files.as_ref(),
+                    &official_identity,
+                    &gateway_admin::model::MutationContext {
+                        actor: gateway_admin::model::MutationActor::System,
+                        request_id: "startup-official-plugin-import".to_owned(),
+                    },
+                )
+                .await
+        );
+        if official_import.artifacts > 0 {
+            host.report_startup_ready("Official plugins");
+        }
     }
     host.report_startup_ready("Admin");
 
     let mut probes = store.health_probes();
     probes.extend(core.health_probes());
     probes.push(host.logging_health_probe());
+    let mut plan = store.take_worker_contributions();
+    plan.extend(core.take_worker_contributions());
+    plan.extend(admin.take_worker_contributions());
+    plan.extend(providers.workers);
+    plan.extend(providers.peer.take_worker_contributions());
+    plan.retain(|worker| role.runs(worker.kind()));
+    for kind in WorkerKind::ALL.into_iter().filter(|&kind| !role.runs(kind)) {
+        plan.push(WorkerContribution::Disabled {
+            kind,
+            reason: WorkerDisabledReason::OtherRole(kind),
+        });
+    }
+    if role != Role::Gateway {
+        let analytics_worker = or_shutdown!(
+            plugin_runtime,
+            store.request_analytics_worker(std::sync::Arc::new(
+                gateway_admin::ProviderUsageBillingProjector::new(providers.admin),
+            ))
+        );
+        plan.push(analytics_worker);
+        plan.push(or_shutdown!(
+            plugin_runtime,
+            gateway_host::retention::worker(store.retention())
+        ));
+        plan.push(or_shutdown!(
+            plugin_runtime,
+            plugin_runtime.maintenance_worker(
+                core.snapshots(),
+                (role == Role::Worker)
+                    .then(|| host.scoped_leases(store.worker_leader_lease(), store.diagnostics())),
+            )
+        ));
+    }
+    if let Some(relay) = providers.relay {
+        plan.push(or_shutdown!(
+            plugin_runtime,
+            relay.heartbeat(probes.clone())
+        ));
+    }
+
     let peer_node = or_shutdown!(plugin_runtime, store.peer_routing_id().await);
     let api = or_shutdown!(
         plugin_runtime,
@@ -126,7 +211,7 @@ pub async fn run() -> Result<(), BootstrapError> {
             config.api,
             core.execution_service(),
             admin.services(),
-            probes,
+            probes.clone(),
             host.worker_health(),
             host.connection_lifecycle(),
             store.diagnostics(),
@@ -144,8 +229,20 @@ pub async fn run() -> Result<(), BootstrapError> {
             middleware.middleware(diagnostic.extensions()?)
         }
     });
+    // 包括 Worker 上的维护插件，内部子调用都经过同一 HTTP 链
+    // Runtime 只保存弱引用，组合根将调度器持有到插件退出
     let http_dispatcher = api.dispatcher();
     or_shutdown!(plugin_runtime, plugin_runtime.bind_http(&http_dispatcher));
+    let router = if role == Role::Worker {
+        gateway_api::worker_router(
+            probes,
+            host.worker_health(),
+            host.connection_lifecycle(),
+            store.diagnostics(),
+        )
+    } else {
+        api.router()
+    };
     host.report_startup_ready("API");
 
     or_shutdown!(
@@ -157,26 +254,19 @@ pub async fn run() -> Result<(), BootstrapError> {
         plugin_runtime.bind_usage_queries(&admin.services().usage_data())
     );
 
-    let mut plan = store.take_worker_contributions();
-    plan.push(analytics_worker);
-    plan.push(or_shutdown!(
-        plugin_runtime,
-        gateway_host::retention::worker(store.retention())
-    ));
-    plan.extend(core.take_worker_contributions());
-    plan.extend(providers.workers);
-    plan.extend(admin.take_worker_contributions());
-    plan.extend(providers.peer.take_worker_contributions());
-    plan.push(or_shutdown!(
-        plugin_runtime,
-        plugin_runtime.maintenance_worker(core.snapshots())
-    ));
     or_shutdown!(
         plugin_runtime,
         host.start_workers(plan, store.worker_leader_lease(), store.diagnostics())
     );
     host.report_startup_ready("Workers");
-    let served = host.serve(api.router(), core.shutdown_executions()).await;
+    let served = host
+        .serve(
+            router,
+            drain_duration,
+            core.drain_executions(),
+            core.shutdown_executions(),
+        )
+        .await;
     plugin_runtime.shutdown().await;
     Ok(served?)
 }

@@ -521,6 +521,7 @@ impl SystemUpdateEventView {
 fn deployment_mode_label(mode: &str) -> &'static str {
     match mode {
         "docker" => "Docker",
+        "cluster" => "集群",
         "binary" => "二进制",
         _ => "源码运行",
     }

@@ -25,7 +25,9 @@ pub use quota_settings::{
 mod proxy;
 pub use proxy::{InvalidOutboundProxy, OutboundProxy};
 mod recent_requests;
-pub use recent_requests::{InvalidRecentRequestSnapshot, RecentRequestSnapshot};
+pub use recent_requests::{
+    InvalidRecentRequestSnapshot, RecentRequestSnapshot, RecentRequestWindow,
+};
 mod scheduling;
 pub mod scope;
 mod selection;

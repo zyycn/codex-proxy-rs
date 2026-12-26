@@ -133,6 +133,7 @@ pub struct PreparedCredentialImport {
 /// Admin 交给 Store 的导入事务命令
 #[derive(Debug, Clone, PartialEq)]
 pub struct CredentialImportCommit {
+    pub task: Option<super::import_tasks::ImportTaskClaim>,
     pub outbound_proxy: Option<super::proxies::ImportProxyBinding>,
     pub settings: Option<AccountImportSettings>,
     pub prepared: PreparedCredentialImport,

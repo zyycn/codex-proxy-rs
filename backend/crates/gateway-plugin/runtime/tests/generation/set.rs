@@ -158,19 +158,30 @@ async fn targeted_quiescence_stops_the_shared_revision_without_stopping_its_repl
         .unwrap();
     snapshot.config_revision = Revision::new(3).unwrap();
     snapshot.instances[0].revision = snapshot.config_revision;
+    let retiring = PluginPreparation::prepare(&runtime, snapshot.clone())
+        .await
+        .unwrap();
+    snapshot.config_revision = Revision::new(4).unwrap();
+    snapshot.instances[0].revision = snapshot.config_revision;
     let new = PluginPreparation::prepare(&runtime, snapshot.clone())
         .await
         .unwrap();
     runtime
-        .quiesce_instance(&previous.id, &previous.artifact_sha256, previous.revision)
+        .quiesce_instance(
+            &previous.id,
+            &previous.artifact_sha256,
+            Revision::new(3).unwrap(),
+        )
         .await;
     assert!(!old.is_ready());
     assert!(!shared.is_ready());
+    assert!(!retiring.is_ready());
     assert!(new.is_ready());
     runtime.shutdown().await;
     assert!(!new.is_ready());
     drop(old);
     drop(shared);
+    drop(retiring);
     drop(new);
     super::wait_until_empty(cache.path()).await;
 }

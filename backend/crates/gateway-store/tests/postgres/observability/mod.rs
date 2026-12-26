@@ -3477,6 +3477,7 @@ async fn dashboard_shares_bounded_account_reads_for_status_and_capacity() {
         .await
         .unwrap();
     let request = CredentialBoundedLeaseRequest {
+        queue_claim: Default::default(),
         scope: CredentialLeaseScope::ProviderAccount,
         resource_id: "acct_shared_1".to_owned(),
         owner_id: "dashboard-test".to_owned(),

@@ -29,6 +29,7 @@ pub struct RpcSession {
     limits: RpcLimits,
     callbacks: Arc<dyn CallbackHandler>,
     _lifecycle: Option<RpcSessionLifecycle>,
+    barrier: Option<super::barrier::InstanceBarrier>,
 }
 
 impl RpcSession {
@@ -44,6 +45,18 @@ impl RpcSession {
 }
 
 impl RpcSession {
+    pub(crate) fn with_barrier(
+        mut self,
+        store: Arc<dyn gateway_admin::ports::plugins::PluginStateStore>,
+        revision: gateway_admin::model::Revision,
+        stateful: bool,
+    ) -> Self {
+        self.barrier = Some(super::barrier::InstanceBarrier::new(
+            store, revision, stateful,
+        ));
+        self
+    }
+
     pub fn budget(&self, stage: Stage) -> Duration {
         self.budgets.budget(stage)
     }
@@ -241,6 +254,7 @@ impl RpcSession {
             limits,
             callbacks,
             _lifecycle: lifecycle,
+            barrier: None,
         })
     }
 
@@ -332,6 +346,15 @@ impl RpcSession {
         );
         let execution = execution?;
         let deadline = tokio::time::Instant::now() + timeout;
+        let barrier = match &self.barrier {
+            None => None,
+            Some(barrier) => tokio::time::timeout_at(
+                deadline,
+                barrier.enter(&self.handshake, context.stage, &self.shared),
+            )
+            .await
+            .map_err(|_| RpcError::Timeout)??,
+        };
         // FIFO 锁同时拥有 ID 与 data 入队顺序；Call/初始 Credit 入队后必须立即释放，
         // 不能把插件回复或重入回调纳入串行区，也不能为等待锁重置调用期限
         let mut next_call = tokio::time::timeout_at(deadline, self.next_call.lock())
@@ -358,8 +381,11 @@ impl RpcSession {
             context,
             deadline,
             stream,
-            slot.clone(),
-            execution,
+            super::barrier::CallAdmission {
+                slot: slot.clone(),
+                execution,
+                barrier,
+            },
             self.callbacks.clone(),
         )?;
         let mut guard = CallGuard {

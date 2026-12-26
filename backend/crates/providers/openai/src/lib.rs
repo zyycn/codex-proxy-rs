@@ -59,6 +59,22 @@ pub async fn initialize(
     ports: ProviderStorePorts,
     upstream_info: Arc<dyn gateway_core::account::UpstreamInfoSource>,
 ) -> Result<ProviderBundle, OpenAiInitializeError> {
+    initialize_with_pool(
+        config,
+        ports,
+        upstream_info,
+        Arc::new(CodexWebSocketPool::default()),
+    )
+    .await
+}
+
+/// 集群 Gateway 的本机推理和远端委托必须共享同一个连接池
+pub async fn initialize_with_pool(
+    config: OpenAiConfig,
+    ports: ProviderStorePorts,
+    upstream_info: Arc<dyn gateway_core::account::UpstreamInfoSource>,
+    websocket_pool: Arc<CodexWebSocketPool>,
+) -> Result<ProviderBundle, OpenAiInitializeError> {
     let provider_kind =
         ProviderKind::new("openai").map_err(|_| OpenAiInitializeError::InvalidProviderKind)?;
     let accounts: Arc<dyn ProviderAccountStore> = ports.accounts();
@@ -131,7 +147,6 @@ pub async fn initialize(
     );
     platform_releases.restore().await;
     let repository = CodexCredentialRepository::new(Arc::clone(&accounts));
-    let websocket_pool = Arc::new(CodexWebSocketPool::default());
     let catalog = Arc::new(CodexCredentialCatalogService::new(
         repository.clone(),
         profile.clone(),
@@ -143,15 +158,18 @@ pub async fn initialize(
     if let Err(error) = catalog.restore().await {
         tracing::warn!(%error,"OpenAI model catalog could not be restored");
     }
-    let quota = Arc::new(CodexCredentialQuotaService::new(
-        repository.clone(),
-        profile.clone(),
-        http.clone(),
-        config.base_url().to_owned(),
-        ports.cooldowns(),
-        Arc::clone(&runtime_policy),
-        config.timezone,
-    ));
+    let quota = Arc::new(
+        CodexCredentialQuotaService::new(
+            repository.clone(),
+            profile.clone(),
+            http.clone(),
+            config.base_url().to_owned(),
+            ports.cooldowns(),
+            Arc::clone(&runtime_policy),
+            config.timezone,
+        )
+        .with_leases(Arc::clone(&leases)),
+    );
     let devices = Arc::new(crate::credential::CodexCredentialDevicesService::new(
         repository.clone(),
         profile.clone(),

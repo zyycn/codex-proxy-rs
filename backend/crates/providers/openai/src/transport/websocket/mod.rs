@@ -14,6 +14,7 @@ mod model;
 mod pool;
 mod progress;
 mod pump;
+mod relay;
 mod upload;
 
 pub use self::{

@@ -35,10 +35,10 @@ pub(crate) fn contributions(
     let refresh_id = WorkerId::try_new(WorkerKind::OAuthRefresh, PROVIDER_NAME)?;
     let quota_id = WorkerId::try_new(WorkerKind::QuotaCatalogHealth, PROVIDER_NAME)?;
     let catalog_id = WorkerId::try_new(WorkerKind::QuotaCatalogHealth, MODEL_CATALOG_WORKER_OWNER)?;
-    let etag_id = WorkerId::try_new(WorkerKind::QuotaCatalogHealth, MODEL_ETAG_WORKER_OWNER)?;
+    let etag_id = WorkerId::try_new(WorkerKind::ProviderRuntime, MODEL_ETAG_WORKER_OWNER)?;
     let desktop_release_id =
-        WorkerId::try_new(WorkerKind::QuotaCatalogHealth, DESKTOP_RELEASE_WORKER_OWNER)?;
-    let cli_release_id = WorkerId::try_new(WorkerKind::QuotaCatalogHealth, "openai-cli-release")?;
+        WorkerId::try_new(WorkerKind::ProviderRuntime, DESKTOP_RELEASE_WORKER_OWNER)?;
+    let cli_release_id = WorkerId::try_new(WorkerKind::ProviderRuntime, "openai-cli-release")?;
     let warmup_id = WorkerId::try_new(WorkerKind::QuotaCatalogHealth, WARMUP_WORKER_OWNER)?;
     let catalog_interval = quota_refresh_policy.interval();
     let mut contributions = Vec::new();
@@ -53,9 +53,13 @@ pub(crate) fn contributions(
         )?));
     }
     contributions.extend([
+        WorkerContribution::shared_cache_sync(
+            PROVIDER_NAME,
+            Box::new(SharedCatalogSync(Arc::clone(&catalog))),
+        )?,
         WorkerContribution::Registration(scheduled_registration(
             WorkerId::try_new(
-                WorkerKind::QuotaCatalogHealth,
+                WorkerKind::ProviderRuntime,
                 "openai-platform-desktop-release",
             )?,
             APPCAST_POLL_INTERVAL,
@@ -123,12 +127,15 @@ pub(super) fn scheduled_registration(
         WORKER_LEASE_TTL,
         WORKER_LEASE_RENEWAL,
     )?;
-    let lease = WorkerLeaseRequest::try_new(id.clone(), WORKER_LEASE_TTL)?;
+    // 版本资料保存在进程内，不能由其他副本替本机更新
+    let lease = (id.kind() != WorkerKind::ProviderRuntime)
+        .then(|| WorkerLeaseRequest::try_new(id.clone(), WORKER_LEASE_TTL))
+        .transpose()?;
     WorkerRegistration::try_new(
         id,
         WorkerRunnable::Scheduled {
             schedule,
-            lease: Some(lease),
+            lease,
             task,
         },
     )
@@ -291,6 +298,23 @@ impl ScheduledTask for OpenAiQuotaTask {
                 }
             }
             Ok(())
+        })
+    }
+}
+
+struct SharedCatalogSync(Arc<CodexCredentialCatalogService>);
+
+impl ScheduledTask for SharedCatalogSync {
+    fn run_cycle(&self, context: WorkerCycleContext) -> BoxFuture<'_, Result<(), WorkerTaskError>> {
+        Box::pin(async move {
+            context
+                .cancellation()
+                .run_until_cancelled(self.0.restore())
+                .await
+                .unwrap_or(Ok(()))
+                .map_err(|error| {
+                    WorkerTaskError::safe("读取 OpenAI 共享目录失败").with_source(error)
+                })
         })
     }
 }

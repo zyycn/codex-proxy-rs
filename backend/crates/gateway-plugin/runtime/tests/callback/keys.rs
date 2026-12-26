@@ -273,7 +273,7 @@ async fn published_maintenance_resets_weekly_budget_and_audits_once() {
     );
     runtime.bind_client_key_ports(&access).unwrap();
     let WorkerContribution::Registration(registration) =
-        runtime.maintenance_worker(core.snapshots()).unwrap()
+        runtime.maintenance_worker(core.snapshots(), None).unwrap()
     else {
         panic!("maintenance registration")
     };

@@ -130,3 +130,80 @@ impl fmt::Debug for UpstreamFailureFields {
             .finish_non_exhaustive()
     }
 }
+
+/// 集群物理连接占用到 socket 析构，续期失败时必须停止使用
+#[async_trait::async_trait]
+pub trait ProxySocketLease: Send + Sync {
+    async fn lost(&self);
+}
+
+/// 物理连接持有者的共享登记，失效时只撤销自己的代次
+pub trait SocketRegistration: Send + Sync {}
+
+/// 部署内的连接目录，仅登记实例直连地址、请求摘要和不透明代次
+#[async_trait::async_trait]
+pub trait SocketDirectory: ProxySocketBudget {
+    /// 仅就绪的 Gateway 续期，停止接收委托时撤销本次启动的地址
+    async fn set_gateway_address(
+        &self,
+        instance: &str,
+        address: Option<std::net::SocketAddr>,
+    ) -> std::io::Result<()>;
+    async fn gateway_address(&self, instance: &str) -> Option<std::net::SocketAddr>;
+    async fn publish(
+        &self,
+        socket: &str,
+        generation: &str,
+    ) -> std::io::Result<Box<dyn SocketRegistration>>;
+    async fn authorize(&self, attempt: &str, scope: &str) -> std::io::Result<()>;
+    async fn redeem(
+        &self,
+        attempt: &str,
+        scope: &str,
+        socket: &str,
+        generation: &str,
+    ) -> std::io::Result<()>;
+}
+
+/// 代理物理连接容量也适用于没有跨节点接收入口的内部调用方
+#[async_trait::async_trait]
+pub trait ProxySocketBudget: Send + Sync {
+    async fn acquire_proxy(
+        &self,
+        proxy: &str,
+        limit: usize,
+    ) -> std::io::Result<Option<Box<dyn ProxySocketLease>>>;
+}
+
+/// 已经双向认证和核销委托的单次全双工通道，帧由 Provider 解释
+pub struct SocketLink {
+    pub send: std::pin::Pin<Box<dyn futures::Sink<bytes::Bytes, Error = std::io::Error> + Send>>,
+    pub receive: futures::stream::BoxStream<'static, std::io::Result<bytes::Bytes>>,
+}
+
+/// 仅由持有本地连接的 Provider 实现，入口不可转交第二次
+#[async_trait::async_trait]
+pub trait SocketOwner: Send + Sync {
+    async fn execute(
+        &self,
+        socket: String,
+        generation: String,
+        scope: bytes::Bytes,
+        link: SocketLink,
+    );
+}
+
+/// Host 负责登记地址解析、内部信任和一次性授权，协议字段不进入 Core
+#[async_trait::async_trait]
+pub trait SocketRelayPort: Send + Sync {
+    fn instance_id(&self) -> &str;
+    fn directory(&self) -> &dyn SocketDirectory;
+    async fn open(
+        &self,
+        target: &str,
+        attempt: &str,
+        socket: &str,
+        generation: &str,
+        scope: bytes::Bytes,
+    ) -> std::io::Result<SocketLink>;
+}

@@ -16,7 +16,9 @@ use gateway_admin::model::backup::{
     UpdateBackupStorageCommand,
 };
 use gateway_admin::model::{MutationContext, Revision as AdminRevision};
-use gateway_admin::ports::backup::{BackupRepository, StatusTransitionUpdate};
+use gateway_admin::ports::backup::{
+    BACKUP_LEASE_SECONDS, BackupClaim, BackupRepository, StatusTransitionUpdate,
+};
 use gateway_admin::ports::store::{AdminStoreError, AdminStoreErrorKind, AdminStoreResult};
 
 use crate::{
@@ -41,6 +43,52 @@ impl PgBackupRepository {
     #[must_use]
     pub const fn new(pool: PgPool) -> Self {
         Self { pool }
+    }
+
+    async fn claim(
+        &self,
+        owner: &str,
+        deletion: bool,
+        now: DateTime<Utc>,
+    ) -> AdminStoreResult<Option<BackupClaim>> {
+        let row = sqlx::query(
+            "with candidate as (
+               select id from backup_records
+                where (case when $1 then status='deleting' else status in ('queued','dumping','uploading') end)
+                  and (lease_until is null or lease_until <= clock_timestamp())
+                order by created_at, id
+                limit 1 for update skip locked
+             )
+             update backup_records br
+                set status = case when br.status='queued' then 'dumping' else br.status end,
+                    started_at = coalesce(br.started_at, greatest($2,br.created_at)),
+                    updated_at = greatest($2,br.updated_at),
+                    attempt_count = br.attempt_count + case when $1 then 0 else 1 end,
+                    execution_generation = br.execution_generation + 1,
+                    lease_owner = $3, lease_until = clock_timestamp() + $4 * interval '1 second'
+               from candidate where br.id = candidate.id
+              returning br.*",
+        )
+        .bind(deletion)
+        .bind(now)
+        .bind(owner)
+        .bind(BACKUP_LEASE_SECONDS)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|source| store_unavailable("claim backup task").with_source(source))?;
+        row.map(|row| {
+            Ok(BackupClaim {
+                record: backup_record_from_row(&row)?,
+                owner: owner.to_owned(),
+                generation: row
+                    .try_get("execution_generation")
+                    .map_err(|source| store_invalid("backup generation").with_source(source))?,
+                retired_keys: row
+                    .try_get("retired_keys")
+                    .map_err(|source| store_invalid("backup keys").with_source(source))?,
+            })
+        })
+        .transpose()
     }
 }
 
@@ -442,45 +490,6 @@ impl BackupRepository for PgBackupRepository {
         .transpose()
     }
 
-    async fn list_intermediate_records(&self) -> AdminStoreResult<Vec<BackupRecord>> {
-        let rows = sqlx::query(
-            "select id, trigger_kind, status, scheduled_at, object_key, size_bytes, sha256,
-                    attempt_count, error_code, error_message, started_at, completed_at, expires_at,
-                    created_at, updated_at
-               from backup_records
-              where status in ('dumping', 'uploading')
-              order by created_at, id",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|source| {
-            store_unavailable("list intermediate backup records").with_source(source)
-        })?;
-        rows.iter()
-            .map(backup_record_from_row)
-            .collect::<Result<Vec<_>, _>>()
-    }
-
-    async fn list_pending_deletions(&self, limit: u32) -> AdminStoreResult<Vec<BackupRecord>> {
-        let limit = limit.clamp(1, 100);
-        let rows = sqlx::query(
-            "select id, trigger_kind, status, scheduled_at, object_key, size_bytes, sha256,
-                    attempt_count, error_code, error_message, started_at, completed_at, expires_at,
-                    created_at, updated_at
-               from backup_records
-              where status = 'deleting'
-              order by created_at, id
-              limit $1",
-        )
-        .bind(i64::from(limit))
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|source| store_unavailable("list pending deletions").with_source(source))?;
-        rows.iter()
-            .map(backup_record_from_row)
-            .collect::<Result<Vec<_>, _>>()
-    }
-
     async fn list_expired_records(
         &self,
         now: DateTime<Utc>,
@@ -508,42 +517,38 @@ impl BackupRepository for PgBackupRepository {
             .collect::<Result<Vec<_>, _>>()
     }
 
-    async fn claim_next_queued(
+    async fn claim_backup(
         &self,
+        owner: &str,
         now: DateTime<Utc>,
-    ) -> AdminStoreResult<Option<BackupRecord>> {
+    ) -> AdminStoreResult<Option<BackupClaim>> {
+        self.claim(owner, false, now).await
+    }
+
+    async fn claim_deletion(&self, owner: &str) -> AdminStoreResult<Option<BackupClaim>> {
+        self.claim(owner, true, Utc::now()).await
+    }
+
+    async fn renew_claim(&self, claim: &BackupClaim) -> AdminStoreResult<bool> {
         sqlx::query(
-            "with claimed as (
-               select backup_records.id from backup_records
-                where backup_records.status = 'queued'
-                order by backup_records.created_at, backup_records.id
-                limit 1
-                for update skip locked
-             )
-             update backup_records br
-                set status = 'dumping',
-                    started_at = $1,
-                    completed_at = null,
-                    attempt_count = br.attempt_count + 1,
-                    updated_at = $1
-               from claimed
-              where br.id = claimed.id
-              returning br.id, br.trigger_kind, br.status, br.scheduled_at, br.object_key,
-                        br.size_bytes, br.sha256, br.attempt_count, br.error_code,
-                        br.error_message, br.started_at, br.completed_at, br.expires_at,
-                        br.created_at, br.updated_at",
+            "update backup_records
+                set lease_until = clock_timestamp() + $4 * interval '1 second'
+              where id = $1 and lease_owner = $2 and execution_generation = $3
+                and lease_until > clock_timestamp()",
         )
-        .bind(now)
-        .fetch_optional(&self.pool)
+        .bind(&claim.record.id)
+        .bind(&claim.owner)
+        .bind(claim.generation)
+        .bind(BACKUP_LEASE_SECONDS)
+        .execute(&self.pool)
         .await
-        .map_err(|source| store_unavailable("claim queued backup task").with_source(source))?
-        .map(|row| backup_record_from_row(&row))
-        .transpose()
+        .map(|result| result.rows_affected() == 1)
+        .map_err(|source| store_unavailable("renew backup lease").with_source(source))
     }
 
     async fn transition_status(
         &self,
-        id: &str,
+        claim: &BackupClaim,
         transition: BackupStatusTransition,
         update: StatusTransitionUpdate,
         now: DateTime<Utc>,
@@ -556,16 +561,19 @@ impl BackupRepository for PgBackupRepository {
         sqlx::query(
             "update backup_records
                 set status = $1,
-                    size_bytes = coalesce($2, size_bytes),
-                    sha256 = coalesce($3, sha256),
+                    size_bytes = case when $1='dumping' then null else coalesce($2, size_bytes) end,
+                    sha256 = case when $1='dumping' then null else coalesce($3, sha256) end,
+                    retired_keys = case when $1='dumping' then array_append(retired_keys, object_key) else retired_keys end,
+                    object_key = case when $1='uploading' then $12 else object_key end,
+                    lease_owner = case when $1 in ('completed','failed') then null else lease_owner end,
+                    lease_until = case when $1 in ('completed','failed') then null else lease_until end,
                     error_code = coalesce($4, error_code),
                     error_message = coalesce($5, error_message),
-                    completed_at = coalesce(
-                        $6,
-                        case when $1 in ('completed', 'failed') then $7 else completed_at end
-                    ),
-                    updated_at = $7
+                    completed_at = case when $1 in ('completed', 'failed')
+                        then greatest(coalesce($6, $7), started_at) else completed_at end,
+                    updated_at = greatest($7, updated_at)
               where id = $8 and status = $9
+                and lease_owner=$10 and execution_generation=$11 and lease_until > clock_timestamp()
               returning id, trigger_kind, status, scheduled_at, object_key, size_bytes, sha256,
                         attempt_count, error_code, error_message, started_at, completed_at, expires_at,
                         created_at, updated_at",
@@ -577,8 +585,11 @@ impl BackupRepository for PgBackupRepository {
         .bind(update.error_message.as_deref())
         .bind(update.completed_at)
         .bind(now)
-        .bind(id)
+        .bind(&claim.record.id)
         .bind(transition.from().as_str())
+        .bind(&claim.owner)
+        .bind(claim.generation)
+        .bind(claim.upload_key())
         .fetch_optional(&self.pool)
         .await
         .map_err(|source| store_unavailable("transition backup task").with_source(source))?
@@ -598,7 +609,7 @@ impl BackupRepository for PgBackupRepository {
         let result: AdminStoreResult<_> = async {
             let record = sqlx::query(
                 "update backup_records
-                    set status = 'deleting', updated_at = $1
+                    set status = 'deleting', updated_at = greatest($1, updated_at)
                   where id = $2 and status in ('completed', 'failed')
                   returning id, trigger_kind, status, scheduled_at, object_key, size_bytes, sha256,
                             attempt_count, error_code, error_message, started_at, completed_at, expires_at,
@@ -642,13 +653,19 @@ impl BackupRepository for PgBackupRepository {
         }
     }
 
-    async fn delete_record(&self, id: &str) -> AdminStoreResult<()> {
-        sqlx::query("delete from backup_records where id = $1")
-            .bind(id)
-            .execute(&self.pool)
-            .await
-            .map(|_| ())
-            .map_err(|source| store_unavailable("delete backup record").with_source(source))
+    async fn delete_record(&self, claim: &BackupClaim) -> AdminStoreResult<bool> {
+        sqlx::query(
+            "delete from backup_records where id = $1 and status = 'deleting'
+                        and lease_owner = $2 and execution_generation = $3
+                        and lease_until > clock_timestamp()",
+        )
+        .bind(&claim.record.id)
+        .bind(&claim.owner)
+        .bind(claim.generation)
+        .execute(&self.pool)
+        .await
+        .map(|result| result.rows_affected() == 1)
+        .map_err(|source| store_unavailable("delete backup record").with_source(source))
     }
 
     async fn advance_schedule_cursor(

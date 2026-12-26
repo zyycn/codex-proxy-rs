@@ -874,6 +874,10 @@ fn selection_failure(error: &CredentialSelectionError) -> ProviderError {
         CredentialSelectionError::SessionBound(error) => {
             selection_failure(error).with_retry_prohibited()
         }
+        CredentialSelectionError::AdmissionUnavailable(_) => {
+            return provider_error(ProviderErrorKind::ProviderInfrastructureUnavailable, UpstreamSendState::NotSent)
+                .with_retry_prohibited();
+        }
         CredentialSelectionError::QueueRejected(error) => {
             provider_error(error.provider_kind(), UpstreamSendState::NotSent)
         }

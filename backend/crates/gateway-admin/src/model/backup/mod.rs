@@ -112,6 +112,7 @@ impl BackupStatus {
                 | (Self::Queued, Self::Failed)
                 | (Self::Dumping, Self::Uploading)
                 | (Self::Dumping, Self::Failed)
+                | (Self::Uploading, Self::Dumping)
                 | (Self::Uploading, Self::Completed)
                 | (Self::Uploading, Self::Failed)
                 | (Self::Completed, Self::Deleting)

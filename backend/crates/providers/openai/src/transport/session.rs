@@ -22,6 +22,12 @@ pub(crate) struct CodexSessionIdentity {
 }
 
 impl CodexSessionIdentity {
+    pub(crate) fn load(path: &Path) -> Result<Self, CodexSessionIdentityError> {
+        read_secret(path)?
+            .map(|secret| Self { secret })
+            .ok_or(CodexSessionIdentityError::InvalidSecret)
+    }
+
     pub(crate) fn load_or_create(path: &Path) -> Result<Self, CodexSessionIdentityError> {
         match read_secret(path)? {
             Some(secret) => Ok(Self { secret }),

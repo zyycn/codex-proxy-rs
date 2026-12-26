@@ -76,6 +76,7 @@ pub trait PluginStateLifecycle: Send + Sync {
         prepared: &ExtensionSetReference,
         instance: &PluginInstance,
     ) -> Result<(), AdminError>;
+    /// 排空指定版本及更早的本地会话，保留正在准备的迁移候选
     async fn quiesce_instance(&self, instance_id: &str, artifact_sha256: &str, revision: Revision);
     async fn migrate_state(
         &self,
@@ -114,9 +115,28 @@ impl PluginStateStoreError {
 
 pub type PluginStateStoreResult<T> = Result<T, PluginStateStoreError>;
 
+/// RPC、流和取消确认期间共享迁移屏障，维护调用还要独占该实例的维护权
+#[async_trait]
+pub trait PluginCallGuard: Send + Sync {
+    /// 对新调用和维护检查当前版本，存量请求只需确认隔离仍生效
+    async fn check(&self, require_current: bool) -> PluginStateStoreResult<bool>;
+}
+
 /// 私有状态的窄端口；不暴露 SQL、连接或跨命名空间事务
 #[async_trait]
 pub trait PluginStateStore: Send + Sync {
+    async fn enter_call(
+        &self,
+        _instance_id: &str,
+        _artifact_sha256: &str,
+        _revision: Revision,
+        _maintenance: bool,
+    ) -> PluginStateStoreResult<Option<Arc<dyn PluginCallGuard>>> {
+        Err(PluginStateStoreError::new(
+            PluginStateStoreErrorKind::Unavailable,
+        ))
+    }
+
     async fn load_owner(
         &self,
         request: PluginStateOwnerRequest,

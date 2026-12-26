@@ -704,6 +704,8 @@ impl AdminAccountStorePorts {
 /// 该类型不提供通用拆包入口
 #[derive(Clone)]
 pub struct AdminStorePorts {
+    pub(crate) instance_id: String,
+    pub(crate) imports: Arc<dyn super::import_tasks::ImportTaskStore>,
     accounts: AdminAccountStorePorts,
     auth: Arc<dyn AuthStore>,
     client_keys: Arc<dyn ClientKeyStore>,
@@ -753,6 +755,8 @@ impl AdminStorePorts {
         plugin_state: Arc<dyn super::plugins::PluginStateStore>,
         plugin_resources: Arc<dyn super::plugin_resources::PluginResourceStore>,
         usage_data: Arc<dyn super::usage_data::UsageDataStore>,
+        instance_id: String,
+        imports: Arc<dyn super::import_tasks::ImportTaskStore>,
     ) -> Self {
         Self {
             accounts,
@@ -765,6 +769,8 @@ impl AdminStorePorts {
             plugin_state,
             plugin_resources,
             usage_data,
+            instance_id,
+            imports,
         }
     }
 

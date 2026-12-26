@@ -15,9 +15,15 @@ pub(crate) struct LeaseRenewal(tokio::task::JoinHandle<()>);
 impl LeaseRenewal {
     pub(crate) fn spawn(
         deadline: Deadline,
+        initial_ttl: Option<Duration>,
         cancellation: Option<(CancellationToken, RequestLeaseKind)>,
         mut renew: impl FnMut(Duration) -> BoxFuture<'static, StoreResult<bool>> + Send + 'static,
     ) -> Self {
+        // 已有明确的初始租期时按正常节奏续期，未知时先确认租约仍存在
+        let ttl = deadline.bounded(initial_ttl.unwrap_or(REQUEST_LEASE_TTL));
+        let started = tokio::time::Instant::now();
+        let mut expires = started + ttl;
+        let mut next = initial_ttl.map(|_| started + ttl / 3);
         Self(tokio::spawn(async move {
             let cancelled = async {
                 match &cancellation {
@@ -26,8 +32,15 @@ impl LeaseRenewal {
                 }
             };
             tokio::pin!(cancelled);
-            let mut expires = tokio::time::Instant::now() + deadline.bounded(REQUEST_LEASE_TTL);
             let failure = loop {
+                if let Some(at) = next {
+                    tokio::select! {
+                        biased;
+                        () = &mut cancelled => return,
+                        () = tokio::time::sleep_until(expires) => break LeaseFailure::Expired,
+                        () = tokio::time::sleep_until(at) => {}
+                    }
+                }
                 let ttl = deadline.bounded(REQUEST_LEASE_TTL);
                 if ttl.is_zero() {
                     break LeaseFailure::Expired;
@@ -50,12 +63,7 @@ impl LeaseRenewal {
                         Duration::from_secs(1)
                     }
                 };
-                tokio::select! {
-                    biased;
-                    () = &mut cancelled => return,
-                    () = tokio::time::sleep_until(expires) => break LeaseFailure::Expired,
-                    () = tokio::time::sleep(delay) => {}
-                }
+                next = Some(tokio::time::Instant::now() + delay);
             };
             // 显式执行截止由 Core 归类为 timeout，租约不把它抢先改成 cancelled
             if !deadline.is_elapsed()

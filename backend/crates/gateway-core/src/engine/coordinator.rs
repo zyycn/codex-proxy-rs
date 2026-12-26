@@ -41,7 +41,7 @@ use crate::error::{
 use crate::event::{
     GatewayEvent, ProviderEvent, ProviderResponseHeader, ProviderResponseObservation,
 };
-use crate::lifecycle::{CancellationToken, Deadline, LeaseGuard};
+use crate::lifecycle::{CancellationToken, Deadline, LeaseGuard, REQUEST_LEASE_TTL};
 use crate::operation::{Operation, ProviderSessionState};
 use crate::routing::{ProviderCandidate, RoutingPlan};
 use futures::future::{BoxFuture, Fuse};
@@ -51,6 +51,7 @@ use futures_timer::Delay;
 /// Request 级协调器；不会创建或写入 `request_attempts`
 pub struct AttemptCoordinator<S: ?Sized> {
     engine: Arc<GatewayEngine<S>>,
+    draining: Option<CancellationToken>,
 }
 
 #[derive(Debug, Clone)]
@@ -194,7 +195,13 @@ where
     pub fn new(engine: GatewayEngine<S>) -> Self {
         Self {
             engine: Arc::new(engine),
+            draining: None,
         }
+    }
+
+    pub(super) fn with_drain(mut self, draining: CancellationToken) -> Self {
+        self.draining = Some(draining);
+        self
     }
 
     /// 接纳请求并返回由 Core 完整拥有 retry/commit 的流式会话
@@ -343,7 +350,10 @@ where
             engine: Arc::clone(&self.engine),
             request_id,
             client_api_key_ref,
-            concurrency_wait_budget: ConcurrencyWaitBudget::default(),
+            concurrency_wait_budget: ConcurrencyWaitBudget::new(
+                self.draining.clone(),
+                plan.config_revision().get(),
+            ),
             connection_budget: super::connection::ConnectionBudget::default(),
             connection_retries: 0,
             connection_rotation: None,
@@ -354,7 +364,11 @@ where
             trace,
             deadline,
             deadline_timer: deadline.wait().fuse(),
-            lease: Some(self.engine.store.maintain_request(&request.id, deadline)),
+            lease: Some(self.engine.store.maintain_request(
+                &request.id,
+                deadline,
+                Some(deadline.bounded(REQUEST_LEASE_TTL)),
+            )),
             requested_model: request.requested_model.clone(),
             lease_metadata: Arc::new(crate::provider_ports::ProviderLeaseMetadata {
                 request_id: request.id.as_str().to_owned(),
@@ -1321,7 +1335,7 @@ where
                 }
             }
         }
-        let context = AttemptContext::new(
+        let mut context = AttemptContext::new(
             RequestAttemptContext::new(self.request_id.clone(), self.client_api_key_ref.clone())
                 .with_account_error_protection(
                     (!self.account_selection.is_diagnostic()
@@ -1373,6 +1387,7 @@ where
         .with_continuation_attempt(self.continuation_attempt)
         .with_continuation_retry_after_limit(self.continuation_retry_after_limit())
         .with_transport(attempt_transport);
+        context.journal = self.engine.journal.clone();
         let trigger = if self.attempts == 0 {
             AttemptTrigger::Initial
         } else {
@@ -1755,6 +1770,17 @@ where
     async fn observe_event(&mut self, event: &GatewayEvent) {
         self.observation.observe_event(event);
         self.mark_send_observed().await;
+        if matches!(
+            event,
+            GatewayEvent::CalculatedCost(_) | GatewayEvent::ProviderCost(_)
+        ) && let Some(journal) = &self.engine.journal
+            && let Some(index) = self.current.as_ref().map(|current| current.index)
+            && let Some(amount) = super::budget::cost_usd(&self.observation.cost)
+            && let Err(error) = journal.record_amount(index, amount).await
+        {
+            // 终结仍按同一请求的累计金额提交，不能因检查点写入失败重放已发送请求
+            tracing::warn!(request_id = %self.request_id, %error, "尝试费用写入失败");
+        }
     }
 
     async fn observe_wire_event(&mut self) {
@@ -1995,11 +2021,21 @@ where
         let store = Arc::clone(self.engine.store());
         let request_id = self.request_id.clone();
         let persisted = self.request_persisted;
+        let journal = self.engine.journal.clone();
+        let amount = super::budget::cost_usd(&self.observation.cost);
+        let index = current.index;
         // 错误、尝试记录与决策 future 都跨 next_event 的取消保留
         // 在持久化及策略回调完成前，不能再次拉流或建立新的 attempt
         self.current = Some(current);
         self.pending_stream_failure = Some(PendingStreamFailure {
             completion: StreamFailureDecision::Pending(Box::pin(async move {
+                // 失败随附的费用也必须在丢弃本次观测、开始下一次尝试前持久化
+                if let (Some(journal), Some(amount)) = (journal, amount)
+                    && let Err(error) = journal.record_amount(index, amount).await
+                {
+                    tracing::warn!(%request_id, %error, "重试前费用写入失败");
+                    return Ok(None);
+                }
                 if persisted {
                     best_effort_store_write(
                         "mark_send_state",
@@ -2812,7 +2848,16 @@ async fn poll_provider(
     if deadline.is_elapsed() {
         return ProviderBoundary::Deadline;
     }
-    let execution = provider.execute(request, context).fuse();
+    let execution = async move {
+        if let Some(journal) = &context.journal {
+            journal
+                .begin_attempt(context.attempt_index)
+                .await
+                .map_err(super::admission_unavailable)?;
+        }
+        provider.execute(request, context).await
+    }
+    .fuse();
     let cancelled = cancellation.cancelled().fuse();
     let timeout = deadline.wait().fuse();
     pin_mut!(execution, cancelled, timeout);

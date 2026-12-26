@@ -57,7 +57,7 @@ const authStore = useAuthStore()
 const pluginViewsStore = usePluginViewsStore()
 const themeStore = useThemeStore()
 const { pageViews: pluginPageViews } = storeToRefs(pluginViewsStore)
-const { version, hasUpdate } = useSystemUpdate()
+const { version, hasUpdate, clustered } = useSystemUpdate()
 const { effectiveTheme } = storeToRefs(themeStore)
 const { toggleTheme } = themeStore
 const isCollapsed = computed(() => !props.mobile && props.collapse)
@@ -256,8 +256,14 @@ onMounted(() => {
         </div>
         <span class="mt-1.5 flex h-4.5 min-w-0 items-center gap-2">
           <span class="shrink-0 text-xs leading-none font-emphasis text-z-text-secondary"> Rust build </span>
+          <span
+            v-if="runningVersion && clustered"
+            class="truncate rounded-z-sm bg-z-fill-quaternary px-1.5 font-mono text-[10px] font-bold text-z-text-secondary"
+          >
+            {{ runningVersion.short }}
+          </span>
           <button
-            v-if="runningVersion"
+            v-else-if="runningVersion"
             type="button"
             class="inline-flex h-4.5 min-w-0 cursor-pointer items-center gap-1 rounded-z-sm border-0 px-1.5 font-mono text-[10px] leading-none font-bold transition-colors outline-none focus-visible:ring-2 focus-visible:ring-z-control-outline focus-visible:ring-offset-2 focus-visible:ring-offset-z-bg-container"
             :class="[

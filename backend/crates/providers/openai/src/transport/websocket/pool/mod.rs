@@ -46,10 +46,12 @@ pub(crate) const DEFAULT_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(300
 /// WebSocket 连接池
 #[derive(Clone)]
 pub struct CodexWebSocketPool {
+    pub(super) relay: Option<Arc<dyn gateway_core::upstream::SocketRelayPort>>,
+    proxy_budget: Option<Arc<dyn gateway_core::upstream::ProxySocketBudget>>,
     inner: Arc<Mutex<WebSocketPoolState>>,
-    config: CodexWebSocketPoolConfig,
+    pub(super) config: CodexWebSocketPoolConfig,
     tasks: TaskTracker,
-    shutdown: CancellationToken,
+    pub(super) shutdown: CancellationToken,
     connecting: Arc<AtomicUsize>,
     maintenance_started: Arc<AtomicBool>,
     proxy_capacities: Arc<Mutex<HashMap<String, Weak<ProxyCapacity>>>>,
@@ -112,6 +114,8 @@ impl CodexWebSocketPool {
     /// 使用完整配置构造连接池
     pub fn with_config(config: CodexWebSocketPoolConfig) -> Self {
         let pool = Self {
+            relay: None,
+            proxy_budget: None,
             inner: Arc::new(Mutex::new(WebSocketPoolState::default())),
             config,
             tasks: TaskTracker::new(),
@@ -123,6 +127,36 @@ impl CodexWebSocketPool {
         };
         pool.spawn_maintenance_task();
         pool
+    }
+
+    /// 为集群 Gateway 装配跨节点连接目录和单次传输委托
+    #[must_use]
+    pub fn with_relay(mut self, relay: Arc<dyn gateway_core::upstream::SocketRelayPort>) -> Self {
+        self.relay = Some(relay);
+        self
+    }
+
+    /// 仅使用部署的代理预算，不接受其他网关的连接委托
+    #[must_use]
+    pub fn with_proxy_budget(
+        mut self,
+        budget: Arc<dyn gateway_core::upstream::ProxySocketBudget>,
+    ) -> Self {
+        self.proxy_budget = Some(budget);
+        self
+    }
+
+    pub(super) fn shared_proxy_budget(
+        &self,
+    ) -> Option<&dyn gateway_core::upstream::ProxySocketBudget> {
+        match &self.relay {
+            Some(relay) => Some(relay.directory()),
+            None => self.proxy_budget.as_deref(),
+        }
+    }
+
+    pub(crate) fn clustered(&self) -> bool {
+        self.relay.is_some()
     }
 
     /// 每轮请求冻结配置，连接、建连计数与维护任务仍由同一个池持有
@@ -153,10 +187,40 @@ impl CodexWebSocketPool {
         drop(self.tasks.spawn(future));
     }
 
+    pub(super) fn local_key(
+        &self,
+        location: &crate::transport::protocol::responses::SocketLocation,
+    ) -> Option<CodexWebSocketPoolKey> {
+        self.lock_state()
+            .slots
+            .iter()
+            .find_map(|(key, slot)| match slot {
+                WebSocketPoolSlot::Idle { connection, .. }
+                    if connection.websocket.location.as_ref() == Some(location) =>
+                {
+                    Some(key.clone())
+                }
+                _ => None,
+            })
+    }
+
+    pub(super) fn bind_remote(&self, connection_id: &str) -> CancellationToken {
+        let token = self.shutdown.child_token();
+        if let Some(previous) = self
+            .lock_state()
+            .remote
+            .insert(connection_id.to_owned(), token.clone())
+        {
+            previous.cancel();
+        }
+        token
+    }
+
     pub(crate) async fn acquire(
         &self,
         key: &CodexWebSocketPoolKey,
         required_response_id: Option<&str>,
+        expected: Option<&crate::transport::protocol::responses::SocketLocation>,
         requires_search: bool,
         proxy: Option<&gateway_core::account::OutboundProxy>,
         downstream_cancellation: Option<&gateway_core::lifecycle::CancellationToken>,
@@ -181,7 +245,8 @@ impl CodexWebSocketPool {
                 let key = if let Some(response_id) = required_response_id {
                     let Some(key) = state.slots.iter().find_map(|(candidate, slot)| {
                         (candidate.same_logical_connection(key)
-                            && slot.latest_response_id() == Some(response_id))
+                            && slot.latest_response_id() == Some(response_id)
+                            && expected.is_none_or(|location| matches!(slot,WebSocketPoolSlot::Idle { connection, .. } if connection.websocket.location.as_ref()==Some(location))))
                         .then(|| candidate.clone())
                     }) else {
                         return state

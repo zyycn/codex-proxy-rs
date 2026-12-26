@@ -33,6 +33,7 @@ mod client_error;
 pub mod data_plane;
 mod diagnostics;
 mod health;
+pub use health::worker_router;
 mod key_usage;
 mod middleware;
 mod request_context;
@@ -138,6 +139,7 @@ pub enum ApiConfigError {
 /// 完成组装的唯一 API router
 pub struct ApiBundle {
     peer_node: HeaderValue,
+    execution: Arc<dyn ExecutionService>,
     router: Router,
     settings: middleware::SettingsSource,
     middleware: Option<middleware::PlanSource>,
@@ -185,6 +187,11 @@ impl ApiBundle {
             self.settings,
             self.peer_node,
         )
+        .route("/livez", get(health::livez))
+        .layer(axum::middleware::from_fn_with_state(
+            self.execution,
+            data_plane::auth::confirm_configuration,
+        ))
     }
 }
 
@@ -218,7 +225,7 @@ pub fn initialize(
     let state = ApiState {
         platform_icon_catalog: Arc::new(config.asset_directory.join("platform-icons.json")),
         admin,
-        data_plane: DataPlaneService::new(execution, lifecycle),
+        data_plane: DataPlaneService::new(execution.clone(), lifecycle),
         health: HealthStatus::new(probes, worker_health, diagnostics.clone()),
     };
     let index = config.asset_directory.join("index.html");
@@ -306,6 +313,7 @@ pub fn initialize(
         ))
         .with_state(state);
     Ok(ApiBundle {
+        execution,
         peer_node: HeaderValue::from_bytes(
             peer_node
                 .simple()

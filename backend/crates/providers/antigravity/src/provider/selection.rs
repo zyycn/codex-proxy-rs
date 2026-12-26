@@ -218,6 +218,7 @@ impl AntigravityProvider {
                 };
                 let candidate = choice.candidate();
                 let account = &candidate.account;
+                ctx.verify_admission_revision().await?;
                 let acquire = ProviderSchedulingLeaseRequest::new(
                     self.kind.clone(),
                     account.id().clone(),
@@ -225,6 +226,7 @@ impl AntigravityProvider {
                     selection.concurrency_limit(candidate),
                     ctx.deadline(),
                 )
+                .with_queue_claim(waiting.claim(account.id()))
                 .with_metadata(ctx.lease_metadata())
                 .with_cancellation(ctx.cancellation().clone());
                 match self
@@ -234,6 +236,7 @@ impl AntigravityProvider {
                     .map_err(super::unavailable)?
                 {
                     ProviderLeaseAcquisition::Acquired(lease) => {
+                        waiting.acquired(account.id());
                         let capacity = AccountSelector
                             .capacity_snapshot(&accounts, &selection)
                             .map(AccountCapacitySnapshot::with_acquired_request);

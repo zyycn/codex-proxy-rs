@@ -1,4 +1,4 @@
-//! 进程内账号导入任务；只保存执行所需输入与可公开的结果
+//! 账号导入任务的进程内输入、执行归属与可公开结果
 
 use chrono::{DateTime, Utc};
 use gateway_core::{account::ProviderAccountId, routing::ProviderKind};
@@ -23,7 +23,8 @@ pub struct SubmitImportTask {
     pub items: Vec<ImportTaskInput>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ImportItemStatus {
     Pending,
     Running,
@@ -47,11 +48,20 @@ impl ImportItemStatus {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportTaskClaim {
+    pub task_id: Uuid,
+    pub index: usize,
+    pub owner: String,
+    pub generation: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ImportTaskItem {
     pub index: usize,
     pub provider: ProviderKind,
     pub status: ImportItemStatus,
+    #[serde(serialize_with = "serialize_ids", deserialize_with = "deserialize_ids")]
     pub account_ids: Vec<ProviderAccountId>,
     pub message: Option<String>,
 }
@@ -81,4 +91,21 @@ pub struct ImportTaskSummary {
 pub struct ImportTaskDetail {
     pub summary: ImportTaskSummary,
     pub items: Vec<ImportTaskItem>,
+}
+
+fn serialize_ids<S: serde::Serializer>(
+    ids: &[ProviderAccountId],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(ids.iter().map(ProviderAccountId::as_str))
+}
+
+fn deserialize_ids<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<ProviderAccountId>, D::Error> {
+    use serde::Deserialize as _;
+    Vec::<String>::deserialize(deserializer)?
+        .into_iter()
+        .map(|id| ProviderAccountId::new(id).map_err(serde::de::Error::custom))
+        .collect()
 }

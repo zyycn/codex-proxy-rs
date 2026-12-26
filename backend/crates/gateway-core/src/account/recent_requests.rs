@@ -17,16 +17,23 @@ pub struct InvalidRecentRequestSnapshot;
 /// 可丢失的近期请求快照，保留观测时间与每个秒桶的年龄
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct RecentRequestSnapshot {
-    captured_at: SystemTime,
-    windows: Vec<PersistedWindow>,
+    pub captured_at: SystemTime,
+    pub windows: Vec<RecentRequestWindow>,
+    /// 进程内单调时间原点，供跨实例写入时稳定定位同一个秒桶
+    #[serde(skip)]
+    pub elapsed: Duration,
+}
+
+impl RecentRequestSnapshot {
+    pub const WINDOW: u64 = WINDOW_SECONDS;
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-struct PersistedWindow {
-    provider: ProviderKind,
-    account: String,
-    model: String,
-    buckets: Vec<(Duration, u64)>,
+pub struct RecentRequestWindow {
+    pub provider: ProviderKind,
+    pub account: String,
+    pub model: String,
+    pub buckets: Vec<(Duration, u64)>,
 }
 
 // 同一模型的候选共用账号表，逐个查询时可直接借用三个标识
@@ -103,7 +110,7 @@ impl RecentRequests {
                     if window.total == 0 {
                         continue;
                     }
-                    windows.push(PersistedWindow {
+                    windows.push(RecentRequestWindow {
                         provider: provider.clone(),
                         account: account.as_str().to_owned(),
                         model: model.clone(),
@@ -114,6 +121,7 @@ impl RecentRequests {
         }
         RecentRequestSnapshot {
             captured_at: wall_now,
+            elapsed: now.saturating_duration_since(self.epoch),
             windows,
         }
     }

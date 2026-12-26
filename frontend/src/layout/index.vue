@@ -20,7 +20,7 @@ const { t } = useI18n({ useScope: 'global' })
 
 const themeStore = useThemeStore()
 const uiStore = useUiStore()
-const { loadSidebarVersion } = useSystemUpdate()
+const { loadSidebarVersion, clustered } = useSystemUpdate()
 const { sidebarCollapsed } = storeToRefs(uiStore)
 const { toggleSidebar } = uiStore
 const route = useRoute()
@@ -113,7 +113,7 @@ watch(
       </Transition>
     </Teleport>
 
-    <SystemUpdateModal v-model="systemUpdateOpen" />
+    <SystemUpdateModal v-if="!clustered" v-model="systemUpdateOpen" />
   </div>
 </template>
 

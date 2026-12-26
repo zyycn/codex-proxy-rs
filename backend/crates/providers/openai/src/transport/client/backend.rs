@@ -674,6 +674,7 @@ pub struct CodexBackendStreamingResponse {
     pub transport_metrics: CodexTransportMetrics,
     /// terminal completed 后是否由池中 WebSocket 保留 connection-local continuation
     pub connection_local_continuation: bool,
+    pub(crate) socket_location: Option<crate::transport::protocol::responses::SocketLocation>,
 }
 
 /// 独立端点以实际响应类型区分完整 JSON 和原始 SSE 流
@@ -800,7 +801,12 @@ impl CodexBackendClient {
         self
     }
 
+    pub(crate) fn socket_pool(&self) -> Option<&CodexWebSocketPool> {
+        self.websocket_pool.as_deref()
+    }
+
     /// 绑定 Responses WebSocket 请求使用的共享连接池
+    #[must_use]
     pub fn with_websocket_pool(mut self, pool: Arc<CodexWebSocketPool>) -> Self {
         self.websocket_pool = Some(pool);
         self

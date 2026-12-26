@@ -1296,15 +1296,9 @@ async fn rollback_of_a_disabled_instance_never_enables_it() {
         .unwrap();
     assert_eq!(result.instance.artifact_sha256, NEW_ARTIFACT);
     assert!(!result.instance.enabled);
-    assert!(
-        fixture
-            .data
-            .lock()
-            .unwrap()
-            .saves
-            .iter()
-            .all(|saved| !saved.enabled)
-    );
+    let data = fixture.data.lock().unwrap();
+    assert_eq!(data.quiesced, 1);
+    assert!(data.saves.iter().all(|saved| !saved.enabled));
 }
 
 #[tokio::test]

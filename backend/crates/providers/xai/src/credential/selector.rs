@@ -13,8 +13,8 @@ use gateway_core::account::{
 use gateway_core::concurrency::{CapacityWait, ConcurrencyQueuePolicy, ConcurrencyWaitQueue};
 use gateway_core::engine::policy::{AccountPolicyError, AccountScheduleOwnership};
 use gateway_core::provider_ports::{
-    ProviderAccountAdmission, ProviderCooldown, ProviderCooldownPort, ProviderCooldownScope,
-    ProviderLeaseAcquisition, ProviderLeasePort, ProviderLeaseRequest,
+    ProviderAccountAdmission, ProviderConcurrencyPool, ProviderCooldown, ProviderCooldownPort,
+    ProviderCooldownScope, ProviderLeaseAcquisition, ProviderLeasePort, ProviderLeaseRequest,
     ProviderSchedulingLeaseRequest, ProviderScopedCooldown, ProviderSessionAffinityPort,
     ProviderSessionAffinityState, session_migration_blocked,
 };
@@ -83,6 +83,7 @@ impl GrokAccountSessionSelector {
         session_affinity: Arc<dyn ProviderSessionAffinityPort>,
     ) -> Self {
         Self {
+            waiting: scheduling.wait_queue(ProviderConcurrencyPool::Shared),
             provider_kind,
             repository,
             catalog_cache,
@@ -91,7 +92,6 @@ impl GrokAccountSessionSelector {
             cooldowns,
             account_feedback,
             session_affinity,
-            waiting: ConcurrencyWaitQueue::default(),
         }
     }
 
@@ -379,6 +379,13 @@ impl GrokAccountSessionSelector {
                 let allows_account_state_mutation = request
                     .eligibility()
                     .allows_account_state_mutation(selected.account.enabled());
+                if let Some(attempt) = &request.upstream_context {
+                    attempt.verify_admission_revision().await.map_err(|error| {
+                        GrokSessionSelectorError::AdmissionUnavailable(
+                            gateway_core::error::ErrorSource::new(error),
+                        )
+                    })?;
+                }
                 let lease = self
                     .scheduling
                     .try_acquire(ProviderLeaseRequest::Scheduling(
@@ -389,6 +396,7 @@ impl GrokAccountSessionSelector {
                             context.concurrency_limit(selected),
                             request.deadline(),
                         )
+                        .with_queue_claim(waiting.claim(&selected_id))
                         .with_metadata(request.lease_metadata.clone())
                         .with_cancellation(request.cancellation().clone()),
                     ))
@@ -410,6 +418,7 @@ impl GrokAccountSessionSelector {
                     }
                 };
 
+                waiting.acquired(&selected_id);
                 let loaded = self
                     .repository
                     .load_session(&selected_id, selected_revision)

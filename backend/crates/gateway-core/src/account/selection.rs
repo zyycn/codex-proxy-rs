@@ -173,7 +173,10 @@ impl AccountSelectionPolicy {
         select: impl FnOnce(ConcurrencyQueuePolicy) -> F,
         no_account_available: impl FnOnce(&E) -> bool,
     ) -> Result<T, E> {
-        if !self.switch_account_on_queue_failure || remaining.is_some_and(|time| time.is_zero()) {
+        if rejection == QueueRejection::Unavailable
+            || !self.switch_account_on_queue_failure
+            || remaining.is_some_and(|time| time.is_zero())
+        {
             return Err(rejection.into());
         }
         let queue = ConcurrencyQueuePolicy {
@@ -375,6 +378,7 @@ impl AccountFeedback {
 pub struct AccountFeedbackStats {
     accounts: RwLock<HashMap<ProviderKind, HashMap<ProviderAccountId, AccountFeedback>>>,
     requests: Mutex<super::recent_requests::RecentRequests>,
+    peer_requests: std::sync::OnceLock<Mutex<super::recent_requests::RecentRequests>>,
 }
 
 impl AccountFeedbackStats {
@@ -403,6 +407,24 @@ impl AccountFeedbackStats {
             .requests
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = restored;
+        Ok(())
+    }
+
+    /// 同步同部署其他进程的窗口，避免把读回的计数作为本机新增负载再次发布
+    pub(crate) fn replace_peer_requests(
+        &self,
+        snapshot: super::RecentRequestSnapshot,
+    ) -> Result<(), super::InvalidRecentRequestSnapshot> {
+        let peers = super::recent_requests::RecentRequests::restore(
+            snapshot,
+            Instant::now(),
+            SystemTime::now(),
+        )?;
+        *self
+            .peer_requests
+            .get_or_init(Mutex::default)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = peers;
         Ok(())
     }
 
@@ -443,10 +465,18 @@ impl AccountFeedbackStats {
         now: Instant,
     ) -> u64 {
         model.map_or(0, |model| {
-            self.requests
+            let local = self
+                .requests
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .count(provider, account, model, now)
+                .count(provider, account, model, now);
+            let peers = self.peer_requests.get().map_or(0, |requests| {
+                requests
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .count(provider, account, model, now)
+            });
+            local.saturating_add(peers)
         })
     }
 

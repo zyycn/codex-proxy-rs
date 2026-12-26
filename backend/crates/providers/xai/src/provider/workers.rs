@@ -1,6 +1,7 @@
 //! xAI Provider 向 Host 贡献的后台 worker
 
 use super::*;
+use crate::credential::GrokCatalogCache;
 
 pub(super) const WORKER_INITIAL_BACKOFF: Duration = Duration::from_secs(1);
 pub(super) const WORKER_MAXIMUM_BACKOFF: Duration = Duration::from_secs(60);
@@ -18,14 +19,22 @@ pub(crate) fn contributions(
     refresh: Arc<GrokCredentialRefreshService>,
     quota: Arc<GrokCredentialQuotaService>,
     catalog: Arc<GrokCredentialCatalogService>,
+    shared: Arc<GrokCatalogCache>,
     accounts: Arc<dyn ProviderAccountStore>,
     provider_kind: ProviderKind,
     cli_release: Arc<GrokCliReleaseService>,
 ) -> Result<Vec<WorkerContribution>, WorkerDefinitionError> {
     let refresh_id = WorkerId::try_new(WorkerKind::OAuthRefresh, XAI_PROVIDER_NAME)?;
     let catalog_id = WorkerId::try_new(WorkerKind::QuotaCatalogHealth, XAI_PROVIDER_NAME)?;
-    let release_id = WorkerId::try_new(WorkerKind::QuotaCatalogHealth, CLI_RELEASE_WORKER_OWNER)?;
+    let release_id = WorkerId::try_new(WorkerKind::ProviderRuntime, CLI_RELEASE_WORKER_OWNER)?;
     Ok(vec![
+        WorkerContribution::shared_cache_sync(
+            XAI_PROVIDER_NAME,
+            Box::new(SharedCatalogSync {
+                catalog: Arc::clone(&catalog),
+                shared: Arc::clone(&shared),
+            }),
+        )?,
         WorkerContribution::Registration(scheduled_registration(
             refresh_id,
             OAUTH_REFRESH_INTERVAL,
@@ -38,6 +47,7 @@ pub(crate) fn contributions(
                 accounts,
                 quota,
                 catalog,
+                shared,
                 provider_kind,
                 last_periodic_refresh_at: Mutex::new(BTreeMap::new()),
             }),
@@ -64,12 +74,15 @@ pub(super) fn scheduled_registration(
         WORKER_LEASE_TTL,
         WORKER_LEASE_RENEWAL,
     )?;
-    let lease = WorkerLeaseRequest::try_new(id.clone(), WORKER_LEASE_TTL)?;
+    // 版本资料保存在进程内，不能由其他副本替本机更新
+    let lease = (id.kind() != WorkerKind::ProviderRuntime)
+        .then(|| WorkerLeaseRequest::try_new(id.clone(), WORKER_LEASE_TTL))
+        .transpose()?;
     WorkerRegistration::try_new(
         id,
         WorkerRunnable::Scheduled {
             schedule,
-            lease: Some(lease),
+            lease,
             task,
         },
     )
@@ -134,10 +147,29 @@ impl ScheduledTask for XaiOAuthRefreshTask {
     }
 }
 
+struct SharedCatalogSync {
+    catalog: Arc<GrokCredentialCatalogService>,
+    shared: Arc<GrokCatalogCache>,
+}
+
+impl ScheduledTask for SharedCatalogSync {
+    fn run_cycle(&self, context: WorkerCycleContext) -> BoxFuture<'_, Result<(), WorkerTaskError>> {
+        Box::pin(async move {
+            context
+                .cancellation()
+                .run_until_cancelled(self.catalog.observe_shared(&self.shared))
+                .await
+                .unwrap_or(Ok(()))
+                .map_err(|error| WorkerTaskError::safe("读取 xAI 共享目录失败").with_source(error))
+        })
+    }
+}
+
 pub(super) struct XaiQuotaCatalogTask {
     accounts: Arc<dyn ProviderAccountStore>,
     quota: Arc<GrokCredentialQuotaService>,
     catalog: Arc<GrokCredentialCatalogService>,
+    shared: Arc<GrokCatalogCache>,
     provider_kind: ProviderKind,
     last_periodic_refresh_at: Mutex<BTreeMap<ProviderAccountId, Instant>>,
 }
@@ -174,13 +206,13 @@ impl ScheduledTask for XaiQuotaCatalogTask {
                 }
             }
             let Some(catalog) = cancellation
-                .run_until_cancelled(self.catalog.query_models())
+                .run_until_cancelled(self.catalog.refresh_scheduled(&self.shared))
                 .await
             else {
                 return Ok(());
             };
             match catalog {
-                Ok(_) | Err(GrokCredentialCatalogError::NoEligibleCredential) => {}
+                Ok(()) | Err(GrokCredentialCatalogError::NoEligibleCredential) => {}
                 Err(error) => failures.catalog_error = Some(error),
             }
             if failures.quota_failures == 0 && failures.catalog_error.is_none() {

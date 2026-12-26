@@ -22,6 +22,23 @@ pub(in crate::transport::websocket) enum WebSocketTerminalKind {
     Failed,
 }
 
+impl WebSocketTerminalKind {
+    pub(in crate::transport::websocket) fn from_event(
+        event: Option<&str>,
+        value: &Value,
+    ) -> Option<Self> {
+        match event {
+            Some("response.completed") => Some(Self::Completed),
+            Some("response.incomplete") if websocket_response_is_interrupted(value) => {
+                Some(Self::Interrupted)
+            }
+            Some("response.incomplete") => Some(Self::Incomplete),
+            Some("response.failed" | "error") => Some(Self::Failed),
+            _ => None,
+        }
+    }
+}
+
 pub(super) enum ExchangeAction {
     RateLimits(events::ParsedRateLimits),
     Forward {
@@ -82,15 +99,7 @@ pub(super) fn reduce_websocket_event(
     let event = websocket_event_type(&value);
     continuation.observe(event, &value);
 
-    let terminal = match event {
-        Some("response.completed") => Some(WebSocketTerminalKind::Completed),
-        Some("response.incomplete") if websocket_response_is_interrupted(&value) => {
-            Some(WebSocketTerminalKind::Interrupted)
-        }
-        Some("response.incomplete") => Some(WebSocketTerminalKind::Incomplete),
-        Some("response.failed" | "error") => Some(WebSocketTerminalKind::Failed),
-        _ => None,
-    };
+    let terminal = WebSocketTerminalKind::from_event(event, &value);
     let action = if event == Some("codex.rate_limits") {
         ExchangeAction::Ignore
     } else {

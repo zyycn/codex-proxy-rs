@@ -154,6 +154,18 @@ impl ResponsesWebSocketConnection {
         self.send(Message::Text(payload.into()), context).await
     }
 
+    pub(in super::super) async fn close_for_drain(&mut self) {
+        self.close(
+            CloseFrame {
+                code: close_code::AWAY,
+                reason: "Server is draining. Reconnect.".into(),
+            },
+            WriteContext::connection(FramePhase::Close),
+            PumpExitReason::ServerClose,
+        )
+        .await;
+    }
+
     pub(in super::super) async fn close_policy(&mut self, reason: &'static str) {
         self.close(
             CloseFrame {

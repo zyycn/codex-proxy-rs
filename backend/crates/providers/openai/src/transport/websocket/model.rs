@@ -59,6 +59,7 @@ pub struct CodexWebSocketRequest {
 pub(crate) struct ResponseCreateOpening {
     pub(crate) connection: CodexWebSocketConnection,
     pub(super) continuation: WebSocketContinuationRequirement,
+    pub(super) socket_attempt: Option<Box<crate::transport::protocol::responses::SocketAttempt>>,
     // 仅 Codex backend 约束首包搜索初始化，API Key 的 Responses API 不采用此规则
     pub(super) codex_search_declared: Option<bool>,
 }

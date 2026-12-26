@@ -614,6 +614,7 @@ impl RequestAttemptContext {
 #[derive(Debug, Clone)]
 pub struct AttemptContext {
     request: RequestAttemptContext,
+    journal: Option<Arc<dyn budget::ClientChargeJournal>>,
     attempt_index: NonZeroU32,
     deadline: Deadline,
     account_selection_policy: AccountSelectionPolicy,
@@ -626,6 +627,17 @@ pub struct AttemptContext {
 }
 
 impl AttemptContext {
+    /// 账号队首在申请容量前复核登记时冻结的准入版本
+    pub async fn verify_admission_revision(&self) -> Result<(), ProviderError> {
+        if let Some(journal) = &self.journal {
+            journal
+                .verify_revision()
+                .await
+                .map_err(admission_unavailable)?;
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub const fn request_body_limit(&self) -> Option<usize> {
         self.request.request_body_limit
@@ -795,6 +807,7 @@ impl AttemptContext {
         };
         Self {
             request,
+            journal: None,
             attempt_index,
             deadline: deadline.into(),
             account_selection_policy,
@@ -1325,10 +1338,12 @@ pub struct RecoveryReport {
 #[async_trait]
 pub trait ExecutionStore: Send + Sync {
     /// 会话持有期间刷新异常回收期限，结束或 Drop 后停止；观测失败不取消执行
+    /// initial_ttl 是新记录创建时已覆盖的租期，接管未知剩余租期的记录时传 None
     fn maintain_request(
         &self,
         _request_id: &ModelRequestId,
         _deadline: Deadline,
+        _initial_ttl: Option<Duration>,
     ) -> Box<dyn LeaseGuard> {
         Box::new(())
     }
@@ -1479,6 +1494,7 @@ pub enum EngineError {
 /// Engine 只组合 Store 与 Provider Registry；重试算法完全位于 coordinator
 pub struct GatewayEngine<S: ?Sized> {
     store: Arc<S>,
+    journal: Option<Arc<dyn budget::ClientChargeJournal>>,
     providers: provider::ProviderRegistry,
     client_retry: Option<Arc<dyn client_retry::ClientRetryStore>>,
     account_error_protection: Option<Arc<dyn crate::provider_ports::ProviderCooldownPort>>,
@@ -1489,6 +1505,7 @@ impl<S: ?Sized> GatewayEngine<S> {
     pub const fn new(store: Arc<S>, providers: provider::ProviderRegistry) -> Self {
         Self {
             store,
+            journal: None,
             providers,
             client_retry: None,
             account_error_protection: None,
@@ -1522,4 +1539,13 @@ impl<S: ?Sized> GatewayEngine<S> {
     pub const fn providers(&self) -> &provider::ProviderRegistry {
         &self.providers
     }
+}
+
+fn admission_unavailable(source: budget::ClientBudgetError) -> ProviderError {
+    ProviderError::new(
+        ProviderErrorKind::ProviderInfrastructureUnavailable,
+        UpstreamSendState::NotSent,
+    )
+    .with_source(source)
+    .with_retry_prohibited()
 }

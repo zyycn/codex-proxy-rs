@@ -112,6 +112,49 @@ async fn recovery_loads_precise_window_and_running_request_facts() {
     database.close().await;
 }
 
+#[tokio::test]
+async fn settlement_excludes_stale_occupancy_but_keeps_rpm_and_requires_the_same_key() {
+    let Some(database) = TestDatabase::create("settled_admission").await else {
+        return;
+    };
+    let now = Utc::now();
+    for (id, key, amount) in [
+        ("settled", "key-recovery", 1),
+        ("zero", "key-recovery", 0),
+        ("other", "different-key", 1),
+    ] {
+        seed_request(
+            &database.pool,
+            id,
+            now - Duration::seconds(10),
+            now + Duration::seconds(30),
+            "running",
+        )
+        .await;
+        sqlx::query(
+            "insert into client_api_key_charge_events
+                (request_id, client_api_key_id, amount_usd, completed_at)
+             values ($1, $2, $3::integer, $4)",
+        )
+        .bind(id)
+        .bind(key)
+        .bind(amount)
+        .bind(now)
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    }
+    let rows = PgClientAdmissionRecoveryRepository::new(database.pool.clone())
+        .load_client_admission_recovery(now - Duration::seconds(60))
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].recent_requests.len(), 3);
+    assert_eq!(rows[0].running_requests.len(), 1);
+    assert_eq!(rows[0].running_requests[0].model_request_id, "other");
+    database.close().await;
+}
+
 async fn seed_request(
     pool: &PgPool,
     id: &str,

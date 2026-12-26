@@ -1,6 +1,7 @@
 //! 执行服务的准入、预算、请求记录与终结行为测试
 
 mod identity;
+mod journal;
 mod outbound;
 use gateway_core::engine::extensions::{ExecutionExtensionIndex, ExecutionExtensionPlans};
 use gateway_core::engine::probe::AccountProbeTarget;
@@ -3353,6 +3354,36 @@ fn assert_cleanup_completed(admissions: &Admissions, budget: &Budget, request_id
 }
 
 #[test]
+fn drain_finishes_a_charged_stream_and_rejects_new_admission() {
+    block_on(async {
+        let admissions = Arc::new(Admissions::default());
+        let budget = Arc::new(Budget {
+            active: admissions.active.clone(),
+            ..Default::default()
+        });
+        let service = charged_service(admissions.clone(), Some(budget.clone()), false);
+        let mut started = service
+            .start(request(&service, ClientTransport::HttpSse))
+            .await
+            .unwrap();
+        consume_charged_prefix(started.session.as_mut()).await;
+
+        let mut drain = std::pin::pin!(service.drain_executions());
+        assert!(futures::poll!(drain.as_mut()).is_pending());
+        let late = service
+            .start(request(&service, ClientTransport::WebSocket))
+            .await;
+        assert!(matches!(late, Err(error) if error.kind() == GatewayErrorKind::Cancelled));
+        assert!(started.session.next_event().await.unwrap().is_some());
+        assert!(started.session.next_event().await.unwrap().is_none());
+        assert!(started.session.is_finalized());
+        started.session.detach_finalize().await;
+        assert_cleanup_completed(&admissions, &budget, &started.request_id);
+        assert!(futures::poll!(drain.as_mut()).is_ready());
+    });
+}
+
+#[test]
 fn shutdown_cancels_charged_execution_and_rejects_new_admission() {
     block_on(async {
         let admissions = Arc::new(Admissions::default());
@@ -5548,6 +5579,28 @@ fn disabled_key_queue_reports_the_concurrency_limit() {
         assert_eq!(rejected.kind(), GatewayErrorKind::KeyConcurrencyLimited);
         assert_eq!(admissions.granted.load(Ordering::SeqCst), 1);
         drop(running);
+    });
+}
+
+#[test]
+fn drain_removes_waiting_requests_before_the_active_slot_is_released() {
+    block_on(async {
+        let (service, admissions) = queue_service(1, 1, Duration::from_secs(60));
+        let running = service
+            .start(request(&service, ClientTransport::HttpJson))
+            .await
+            .unwrap();
+        let mut waiting = service.start(request(&service, ClientTransport::HttpSse));
+        assert!(futures::poll!(waiting.as_mut()).is_pending());
+        let mut drain = std::pin::pin!(service.drain_executions());
+        assert!(futures::poll!(drain.as_mut()).is_pending());
+        assert!(
+            matches!(futures::poll!(waiting.as_mut()), std::task::Poll::Ready(Err(error)) if error.kind() == GatewayErrorKind::ProviderInfrastructureUnavailable)
+        );
+        assert_eq!(admissions.granted.load(Ordering::SeqCst), 1);
+        assert_eq!(admissions.active.lock().unwrap().len(), 1);
+        drop(running);
+        assert!(futures::poll!(drain.as_mut()).is_ready());
     });
 }
 
