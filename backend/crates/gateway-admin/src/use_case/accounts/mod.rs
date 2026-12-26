@@ -938,7 +938,33 @@ impl AccountsService for DefaultAccountsService {
             ),
         >::new();
         let mut pauses = BTreeMap::new();
+        // 未修改额度时只需按平台分派提交后的通知，批量读取归属即可
+        let scopes = if command.quota_settings.is_none() && command.auto_use_quota_credits.is_none()
+        {
+            Some(
+                self.accounts
+                    .credential_export_scopes(&account_ids)
+                    .await
+                    .map_err(|error| map_store_error(error, "provider accounts"))?,
+            )
+        } else {
+            None
+        };
         for account_id in &account_ids {
+            if let Some(scopes) = &scopes {
+                let scope = scopes
+                    .get(account_id.as_str())
+                    .ok_or_else(|| AdminError::not_found("服务商账号不存在"))?;
+                let provider = self
+                    .providers
+                    .require(&scope.provider_kind)
+                    .map_err(|error| map_provider_error(error, "provider account"))?;
+                let (_, selected, _) = providers
+                    .entry(scope.provider_kind.clone())
+                    .or_insert_with(|| (provider, Vec::new(), Vec::new()));
+                selected.push(account_id.clone());
+                continue;
+            }
             let (mut item, provider) = self.provider_for_account(account_id).await?;
             if let Some(settings) = &command.quota_settings {
                 if !provider

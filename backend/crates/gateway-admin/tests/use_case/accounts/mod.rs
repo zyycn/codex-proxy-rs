@@ -2156,8 +2156,7 @@ async fn accounts_batch_update_should_commit_once_and_notify_each_provider() {
     assert_eq!(
         recorded(&events),
         [
-            "store.load_account",
-            "store.load_account",
+            "store.credential_export_scopes",
             "store.batch_update_accounts",
             "provider.account_unavailable",
             "provider.account_facts_changed",
@@ -2166,6 +2165,42 @@ async fn accounts_batch_update_should_commit_once_and_notify_each_provider() {
             "snapshot.publish_committed",
         ]
     );
+}
+
+#[tokio::test]
+async fn accounts_batch_update_checks_all_selected_accounts_before_committing() {
+    let events = events();
+    let provider = FakeProviderAdmin::new("openai", events.clone());
+    let store = FakeAccountStore::new("openai", events.clone());
+    let mut accounts = (0..1_000)
+        .map(|index| {
+            let mut account = account_record("openai");
+            account.id = format!("acct_{index}");
+            account
+        })
+        .collect::<Vec<_>>();
+    let command = BatchUpdateAccounts {
+        account_ids: accounts.iter().map(|account| account.id.clone()).collect(),
+        quota_settings: None,
+        auto_use_quota_credits: None,
+        enabled: None,
+        concurrency_limit: Some(None),
+        weight: None,
+        group_ids: None,
+        model_access: None,
+        outbound_proxy: None,
+    };
+    accounts.pop();
+    store.set_accounts(accounts);
+    let services = accounts_service(provider, store.clone()).await;
+    let error = services
+        .accounts()
+        .batch_update(&context("missing-account"), command)
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), gateway_admin::model::AdminErrorKind::NotFound);
+    assert!(store.audit_requests().is_empty());
+    assert_eq!(recorded(&events).len(), 1);
 }
 
 #[tokio::test]
