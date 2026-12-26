@@ -15,8 +15,12 @@ use gateway_core::{
     lifecycle::CancellationToken,
     routing::{ConfigRevision, RuntimeSnapshot},
     runtime::RuntimeSnapshotHandle,
-    task::{WorkerContribution, WorkerDaemonContext, WorkerRunnable},
+    task::{
+        WorkerContribution, WorkerDaemonContext, WorkerLeaderLeasePort, WorkerLeaseAcquisition,
+        WorkerLeaseError, WorkerLeaseRequest, WorkerRunnable,
+    },
 };
+use gateway_host::workers::{ScopedLeases, WorkerSupervisor};
 use gateway_plugin_runtime::PluginRuntime;
 use gateway_plugin_sdk::{Capability, Contributions, Stage};
 use serde_json::{Value, json};
@@ -549,8 +553,16 @@ fn run_maintenance(
     runtime: &Arc<PluginRuntime>,
     snapshots: RuntimeSnapshotHandle,
 ) -> (CancellationToken, tokio::task::JoinHandle<()>) {
+    supervise_maintenance(runtime, snapshots, None)
+}
+
+fn supervise_maintenance(
+    runtime: &Arc<PluginRuntime>,
+    snapshots: RuntimeSnapshotHandle,
+    leases: Option<ScopedLeases>,
+) -> (CancellationToken, tokio::task::JoinHandle<()>) {
     let WorkerContribution::Registration(registration) =
-        runtime.maintenance_worker(snapshots).unwrap()
+        runtime.maintenance_worker(snapshots, leases).unwrap()
     else {
         panic!("maintenance worker registration")
     };
@@ -563,6 +575,73 @@ fn run_maintenance(
         async move { task.run(WorkerDaemonContext::new(stop)).await.unwrap() }
     });
     (stop, running)
+}
+
+struct ObservedLease {
+    inner: Arc<dyn WorkerLeaderLeasePort>,
+    standby: tokio::sync::Notify,
+}
+
+impl WorkerLeaderLeasePort for ObservedLease {
+    fn try_acquire(
+        &self,
+        request: WorkerLeaseRequest,
+    ) -> futures::future::BoxFuture<'_, Result<WorkerLeaseAcquisition, WorkerLeaseError>> {
+        Box::pin(async move {
+            let outcome = self.inner.try_acquire(request).await?;
+            if matches!(outcome, WorkerLeaseAcquisition::Busy { .. }) {
+                self.standby.notify_one();
+            }
+            Ok(outcome)
+        })
+    }
+}
+
+#[tokio::test]
+async fn standby_does_not_repeat_completed_maintenance_until_the_owner_releases() {
+    let Some(environment) = Environment::create().await else {
+        return;
+    };
+    let marker = environment.directory.path().join("maintenance.jsonl");
+    let release = environment.directory.path().join("release");
+    std::fs::write(&release, []).unwrap();
+    environment
+        .install_plugin(json!({
+            "maintenance_fixture": true,
+            "maintenance_marker": marker,
+            "maintenance_wait_marker": release,
+        }))
+        .await;
+    let (runtime, core) = environment.runtime().await;
+    let leases = Arc::new(ObservedLease {
+        inner: environment.store.worker_leader_lease(),
+        standby: tokio::sync::Notify::new(),
+    });
+    let launch = |host: &WorkerSupervisor| {
+        let scoped = host.scoped_leases(leases.clone(), environment.store.diagnostics());
+        supervise_maintenance(&runtime, core.snapshots(), Some(scoped))
+    };
+    let first = WorkerSupervisor::new(CancellationToken::new());
+    let second = WorkerSupervisor::new(CancellationToken::new());
+    let (stop_first, running_first) = launch(&first);
+    wait_done(&marker, 0, "initial owner").await;
+    let (stop_second, running_second) = launch(&second);
+    tokio::time::timeout(Duration::from_secs(5), leases.standby.notified())
+        .await
+        .expect("第二个调度器应在首轮对账结束后继续等待");
+    assert_eq!(records(&marker).len(), 2);
+    stop_first.cancel();
+    running_first.await.unwrap();
+    wait_done(&marker, 1, "takeover").await;
+    stop_second.cancel();
+    running_second.await.unwrap();
+    assert_eq!(records(&marker).len(), 4);
+    runtime.shutdown().await;
+    environment.release_plugin_accounts(&runtime);
+    drop(core);
+    drop(runtime);
+    drop(leases);
+    environment.close().await;
 }
 
 #[tokio::test]

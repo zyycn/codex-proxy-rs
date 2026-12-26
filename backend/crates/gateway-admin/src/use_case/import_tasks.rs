@@ -1,64 +1,52 @@
-//! 导入队列由 Host 管理生命周期，HTTP 只负责接受输入和读取快照
+//! 导入凭据只留在接收进程，进度、停止、准入与执行权通过共享事务确认
 
-use std::{
-    collections::VecDeque,
-    panic::AssertUnwindSafe,
-    sync::{Arc, Mutex, MutexGuard},
-    time::Duration,
-};
+use std::{collections::VecDeque, panic::AssertUnwindSafe, sync::Arc, time::Duration};
 
-use chrono::Utc;
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use futures::{FutureExt as _, StreamExt as _, future::BoxFuture, stream::FuturesUnordered};
 use gateway_core::task::{
     DaemonRestartPolicy, DaemonTask, WorkerContribution, WorkerDaemonContext, WorkerId, WorkerKind,
     WorkerRegistration, WorkerRunnable, WorkerTaskError,
 };
-use tokio::{sync::Notify, time::Instant};
+use tokio::sync::{Mutex, Notify};
 use uuid::Uuid;
 
 use super::credentials::CredentialsService;
-use crate::model::{
-    AdminError, AdminErrorKind, MutationActor, MutationContext,
-    import_tasks::{
-        ImportItemStatus, ImportTaskCounts, ImportTaskDetail, ImportTaskInput, ImportTaskItem,
-        ImportTaskSummary, MAX_IMPORT_TASK_ITEMS, SubmitImportTask,
+use crate::{
+    model::{
+        AdminError, AdminErrorKind, MutationContext,
+        import_tasks::{
+            ImportItemStatus, ImportTaskClaim, ImportTaskCounts, ImportTaskDetail, ImportTaskInput,
+            ImportTaskItem, ImportTaskSummary, MAX_IMPORT_TASK_ITEMS, SubmitImportTask,
+        },
     },
+    ports::import_tasks::{ImportTaskRecord, ImportTaskScope, ImportTaskStore},
 };
 
 const CONCURRENCY: usize = 3;
 const MAX_ACTIVE_TASKS: usize = 8;
 const MAX_RETAINED_TASKS: usize = 100;
-const RETENTION: Duration = Duration::from_secs(3600);
+const LEASE: chrono::Duration = chrono::Duration::seconds(90);
+const UNKNOWN_RESULT: &str = "导入结果未知，重新导入前请核对账号列表";
 
+#[async_trait]
 pub trait ImportTasksService: Send + Sync {
-    fn submit(&self, command: SubmitImportTask) -> Result<ImportTaskSummary, AdminError>;
-    fn list(&self, context: &MutationContext) -> Vec<ImportTaskSummary>;
-    fn detail(
+    async fn submit(&self, command: SubmitImportTask) -> Result<ImportTaskSummary, AdminError>;
+    async fn list(&self, context: &MutationContext) -> Result<Vec<ImportTaskSummary>, AdminError>;
+    async fn detail(
         &self,
         context: &MutationContext,
         task_id: Uuid,
     ) -> Result<ImportTaskDetail, AdminError>;
-    fn stop(
+    async fn stop(
         &self,
         context: &MutationContext,
         task_id: Uuid,
     ) -> Result<ImportTaskDetail, AdminError>;
 }
 
-struct Entry {
-    task_id: Uuid,
-    submission_id: Uuid,
-    fingerprint: [u8; 32],
-    owner: MutationActor,
-    created_at: chrono::DateTime<Utc>,
-    finished_at: Option<chrono::DateTime<Utc>>,
-    finished_instant: Option<Instant>,
-    stop_requested: bool,
-    items: Vec<ImportTaskItem>,
-    inputs: Vec<Option<ImportTaskInput>>,
-}
-
-impl Entry {
+impl ImportTaskRecord {
     fn summary(&self) -> ImportTaskSummary {
         let mut counts = ImportTaskCounts::default();
         for item in &self.items {
@@ -89,7 +77,7 @@ impl Entry {
         }
     }
 
-    fn finish_if_done(&mut self) {
+    fn finish_if_done(&mut self, now: DateTime<Utc>) {
         if self.finished_at.is_none()
             && self.items.iter().all(|item| {
                 !matches!(
@@ -98,124 +86,271 @@ impl Entry {
                 )
             })
         {
-            self.finished_at = Some(Utc::now());
-            self.finished_instant = Some(Instant::now());
-            // 终态仅保留结果，连已清空的输入槽位分配也一并释放
-            self.inputs = Vec::new();
+            self.finished_at = Some(now);
         }
     }
 
-    fn stop(&mut self) {
+    fn stop(&mut self, now: DateTime<Utc>) {
         if self.finished_at.is_some() {
             return;
         }
         self.stop_requested = true;
-        for (item, input) in self.items.iter_mut().zip(&mut self.inputs) {
+        for item in &mut self.items {
             if item.status == ImportItemStatus::Pending {
                 item.status = ImportItemStatus::Skipped;
-                *input = None;
             }
         }
-        self.finish_if_done();
+        self.finish_if_done(now);
+    }
+
+    fn expire(&mut self, now: DateTime<Utc>) {
+        if self.finished_at.is_some() || self.lease_until > now {
+            return;
+        }
+        self.generation += 1;
+        for item in &mut self.items {
+            match item.status {
+                ImportItemStatus::Pending => item.status = ImportItemStatus::Skipped,
+                ImportItemStatus::Running => {
+                    item.status = ImportItemStatus::Unknown;
+                    item.message = Some(UNKNOWN_RESULT.to_owned());
+                }
+                _ => {}
+            }
+        }
+        self.finish_if_done(now);
     }
 }
 
+struct PendingTask {
+    id: Uuid,
+    inputs: Vec<Option<ImportTaskInput>>,
+}
+
 #[derive(Default)]
-struct Registry {
-    tasks: VecDeque<Entry>,
+struct LocalQueue {
+    tasks: VecDeque<PendingTask>,
     shutting_down: bool,
 }
 
 pub(crate) struct DefaultImportTasksService {
-    registry: Mutex<Registry>,
+    queue: Mutex<LocalQueue>,
     notify: Notify,
     credentials: Arc<CredentialsService>,
+    store: Arc<dyn ImportTaskStore>,
+    instance_id: String,
 }
 
 impl DefaultImportTasksService {
-    pub(crate) fn new(credentials: Arc<CredentialsService>) -> Arc<Self> {
+    pub(crate) fn new(
+        credentials: Arc<CredentialsService>,
+        store: Arc<dyn ImportTaskStore>,
+        instance_id: String,
+    ) -> Arc<Self> {
         Arc::new(Self {
-            registry: Mutex::default(),
+            queue: Mutex::default(),
             notify: Notify::new(),
             credentials,
+            store,
+            instance_id,
         })
     }
 
-    fn registry(&self) -> MutexGuard<'_, Registry> {
-        let mut registry = self
-            .registry
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        registry.tasks.retain(|entry| {
-            entry
-                .finished_instant
-                .is_none_or(|at| at.elapsed() < RETENTION)
-        });
-        registry
+    async fn access<T: Send>(
+        &self,
+        scope: ImportTaskScope,
+        mut edit: impl FnMut(&mut Vec<ImportTaskRecord>, DateTime<Utc>) -> Result<T, AdminError> + Send,
+    ) -> Result<T, AdminError> {
+        let mut result = None;
+        self.store
+            .transact(scope, &mut |tasks, now| {
+                for task in &mut *tasks {
+                    task.expire(now);
+                }
+                result = Some(edit(tasks, now)?);
+                Ok(())
+            })
+            .await?;
+        result.ok_or_else(|| AdminError::internal("导入任务事务未执行"))
     }
 
-    fn take_next(&self) -> Option<(Uuid, usize, ImportTaskInput)> {
-        let mut registry = self.registry();
-        if registry.shutting_down {
-            return None;
+    async fn read_task(
+        &self,
+        context: &MutationContext,
+        id: Uuid,
+        stop: bool,
+    ) -> Result<ImportTaskDetail, AdminError> {
+        let detail = self
+            .access(ImportTaskScope::Task(id), |tasks, now| {
+                let task = tasks
+                    .iter_mut()
+                    .find(|task| task.task_id == id && task.actor == context.actor)
+                    .ok_or_else(|| AdminError::not_found("导入任务不存在或已过期"))?;
+                if stop {
+                    task.stop(now);
+                }
+                Ok(task.detail())
+            })
+            .await?;
+        if stop {
+            self.notify.notify_one();
         }
-        let task_index = registry
-            .tasks
-            .iter()
-            .position(|entry| entry.inputs.iter().any(Option::is_some))?;
-        // 轮转任务，避免大批次独占后续全部执行机会
-        let mut entry = registry.tasks.remove(task_index)?;
-        let index = entry.inputs.iter().position(Option::is_some)?;
-        let input = entry.inputs[index].take()?;
-        entry.items[index].status = ImportItemStatus::Running;
-        let id = entry.task_id;
-        registry.tasks.push_back(entry);
-        Some((id, index, input))
+        Ok(detail)
     }
 
-    async fn execute(&self, id: Uuid, index: usize, input: ImportTaskInput) {
+    /// 在共享事务中轮转本地任务，先写入 running，提交成功后才能取走原文
+    async fn claim(
+        &self,
+        shutdown: bool,
+        local_running: usize,
+    ) -> Result<Vec<(ImportTaskClaim, ImportTaskInput)>, AdminError> {
+        let mut queue = self.queue.lock().await;
+        queue.shutting_down |= shutdown;
+        let (claims, live) = self
+            .access(ImportTaskScope::Active, |tasks, now| {
+                let mut available = CONCURRENCY.saturating_sub(
+                    tasks
+                        .iter()
+                        .map(|task| task.summary().counts.running)
+                        .sum::<usize>()
+                        .max(local_running),
+                );
+                let mut live = Vec::new();
+                let mut ready = VecDeque::new();
+                for local in &queue.tasks {
+                    let Some(task) = tasks.iter_mut().find(|task| {
+                        task.task_id == local.id
+                            && task.lease_owner == self.instance_id
+                            && task.finished_at.is_none()
+                    }) else {
+                        continue;
+                    };
+                    if queue.shutting_down {
+                        task.stop(now);
+                    }
+                    if task.finished_at.is_some() {
+                        continue;
+                    }
+                    if task.lease_until <= now + LEASE * 2 / 3 {
+                        task.lease_until = now + LEASE;
+                    }
+                    live.push((task.task_id, task.stop_requested));
+                    if !task.stop_requested {
+                        ready.push_back(local.id);
+                    }
+                }
+                let mut claims = Vec::new();
+                while available > 0
+                    && let Some(id) = ready.pop_front()
+                {
+                    let Some(task) = tasks.iter_mut().find(|task| task.task_id == id) else {
+                        continue;
+                    };
+                    let Some(index) = task
+                        .items
+                        .iter()
+                        .position(|item| item.status == ImportItemStatus::Pending)
+                    else {
+                        continue;
+                    };
+                    task.items[index].status = ImportItemStatus::Running;
+                    claims.push(ImportTaskClaim {
+                        task_id: id,
+                        index,
+                        owner: self.instance_id.clone(),
+                        generation: task.generation,
+                    });
+                    ready.push_back(id);
+                    available -= 1;
+                }
+                Ok((claims, live))
+            })
+            .await?;
+        queue.tasks.retain_mut(|task| {
+            let Some((_, stopped)) = live.iter().find(|(id, _)| *id == task.id) else {
+                return false;
+            };
+            if *stopped {
+                task.inputs.clear();
+            }
+            true
+        });
+        let mut work = Vec::new();
+        for claim in claims {
+            if let Some(index) = queue.tasks.iter().position(|task| task.id == claim.task_id)
+                && let Some(mut task) = queue.tasks.remove(index)
+            {
+                if let Some(input) = task.inputs[claim.index].take() {
+                    work.push((claim, input));
+                }
+                queue.tasks.push_back(task);
+            }
+        }
+        Ok(work)
+    }
+
+    async fn execute(
+        &self,
+        claim: ImportTaskClaim,
+        input: ImportTaskInput,
+    ) -> Result<(), AdminError> {
         let operation = async {
             self.credentials
                 .for_provider(&input.provider)?
-                .import_document(input.command)
+                .import_with_task(input.command, Some(claim.clone()))
                 .await
         };
-        let result = AssertUnwindSafe(operation).catch_unwind().await;
-        let mut registry = self.registry();
-        let Some(entry) = registry.tasks.iter_mut().find(|entry| entry.task_id == id) else {
-            return;
-        };
-        let item = &mut entry.items[index];
-        match result {
-            Ok(Ok(result)) => {
-                item.status = ImportItemStatus::Succeeded;
-                item.account_ids = result.credential_ids;
+        let result = AssertUnwindSafe(operation)
+            .catch_unwind()
+            .await
+            .map_err(|_| ());
+        self.access(ImportTaskScope::Task(claim.task_id), |tasks, now| {
+            let Some(task) = tasks.iter_mut().find(|task| {
+                task.task_id == claim.task_id
+                    && task.lease_owner == claim.owner
+                    && task.generation == claim.generation
+                    && task.finished_at.is_none()
+            }) else {
+                return Ok(());
+            };
+            let item = &mut task.items[claim.index];
+            // 账号事务可能已写入成功，即使发布或返回确认失败也不能降级结果
+            if item.status != ImportItemStatus::Running {
+                return Ok(());
             }
-            Ok(Err(error)) => {
-                // 存储或发布异常也可能发生在提交之后；不自动重放可能轮换 RT 的操作
-                item.status = if matches!(
-                    error.kind(),
-                    AdminErrorKind::UpstreamResultUnknown
-                        | AdminErrorKind::Internal
-                        | AdminErrorKind::Unavailable
-                ) {
-                    ImportItemStatus::Unknown
-                } else {
-                    ImportItemStatus::Failed
-                };
-                item.message = Some(error.message().to_owned());
+            match &result {
+                Ok(Ok(result)) => {
+                    item.status = ImportItemStatus::Succeeded;
+                    item.account_ids.clone_from(&result.credential_ids);
+                }
+                Ok(Err(error)) => {
+                    item.status = if matches!(
+                        error.kind(),
+                        AdminErrorKind::UpstreamResultUnknown
+                            | AdminErrorKind::Internal
+                            | AdminErrorKind::Unavailable
+                    ) {
+                        ImportItemStatus::Unknown
+                    } else {
+                        ImportItemStatus::Failed
+                    };
+                    item.message = Some(error.message().to_owned());
+                }
+                Err(_) => {
+                    item.status = ImportItemStatus::Unknown;
+                    item.message = Some(UNKNOWN_RESULT.to_owned());
+                }
             }
-            Err(_) => {
-                item.status = ImportItemStatus::Unknown;
-                item.message = Some("导入结果未知，重新导入前请核对账号列表".to_owned());
-            }
-        }
-        entry.finish_if_done();
+            task.finish_if_done(now);
+            Ok(())
+        })
+        .await
     }
 }
 
+#[async_trait]
 impl ImportTasksService for DefaultImportTasksService {
-    fn submit(&self, command: SubmitImportTask) -> Result<ImportTaskSummary, AdminError> {
+    async fn submit(&self, command: SubmitImportTask) -> Result<ImportTaskSummary, AdminError> {
         if command.items.is_empty()
             || command.items.len() > MAX_IMPORT_TASK_ITEMS
             || command.items.iter().any(|item| {
@@ -225,107 +360,101 @@ impl ImportTasksService for DefaultImportTasksService {
         {
             return Err(AdminError::invalid("导入任务需包含 1–200 条有效输入"));
         }
-        let mut registry = self.registry();
-        if let Some(existing) = registry.tasks.iter().find(|entry| {
-            entry.owner == command.context.actor && entry.submission_id == command.submission_id
-        }) {
-            return if existing.fingerprint == command.fingerprint {
-                Ok(existing.summary())
-            } else {
-                Err(AdminError::new(
-                    AdminErrorKind::Conflict,
-                    "提交标识已用于其他导入内容",
-                ))
-            };
-        }
-        if registry.shutting_down {
-            return Err(AdminError::new(
-                AdminErrorKind::Unavailable,
-                "服务正在关闭，暂不接受导入任务",
-            ));
-        }
-        if registry
-            .tasks
-            .iter()
-            .filter(|entry| entry.finished_at.is_none())
-            .count()
-            >= MAX_ACTIVE_TASKS
-            || registry.tasks.len() >= MAX_RETAINED_TASKS
-        {
-            return Err(AdminError::new(
-                AdminErrorKind::RateLimited,
-                "导入任务已满，请稍后再试",
-            ));
-        }
-        let items = command
-            .items
-            .iter()
-            .enumerate()
-            .map(|(index, input)| ImportTaskItem {
-                index: index + 1,
-                provider: input.provider.clone(),
-                status: ImportItemStatus::Pending,
-                account_ids: Vec::new(),
-                message: None,
+        let mut queue = self.queue.lock().await;
+        let id = Uuid::now_v7();
+        let summary = self
+            .access(ImportTaskScope::Retained, |tasks, now| {
+                if let Some(existing) = tasks.iter().find(|task| {
+                    task.actor == command.context.actor
+                        && task.submission_id == command.submission_id
+                }) {
+                    return if existing.fingerprint == command.fingerprint {
+                        Ok(existing.summary())
+                    } else {
+                        Err(AdminError::conflict("提交标识已用于其他导入内容"))
+                    };
+                }
+                if queue.shutting_down {
+                    return Err(AdminError::unavailable("服务正在关闭，暂不接受导入任务"));
+                }
+                if tasks
+                    .iter()
+                    .filter(|task| task.finished_at.is_none())
+                    .count()
+                    >= MAX_ACTIVE_TASKS
+                    || tasks.len() >= MAX_RETAINED_TASKS
+                {
+                    return Err(AdminError::new(
+                        AdminErrorKind::RateLimited,
+                        "导入任务已满，请稍后再试",
+                    ));
+                }
+                let task = ImportTaskRecord {
+                    task_id: id,
+                    submission_id: command.submission_id,
+                    fingerprint: command.fingerprint,
+                    actor: command.context.actor.clone(),
+                    created_at: now,
+                    finished_at: None,
+                    stop_requested: false,
+                    lease_owner: self.instance_id.clone(),
+                    generation: 1,
+                    lease_until: now + LEASE,
+                    items: command
+                        .items
+                        .iter()
+                        .enumerate()
+                        .map(|(index, input)| ImportTaskItem {
+                            index: index + 1,
+                            provider: input.provider.clone(),
+                            status: ImportItemStatus::Pending,
+                            account_ids: Vec::new(),
+                            message: None,
+                        })
+                        .collect(),
+                };
+                let summary = task.summary();
+                tasks.push(task);
+                Ok(summary)
             })
-            .collect();
-        let entry = Entry {
-            task_id: Uuid::now_v7(),
-            submission_id: command.submission_id,
-            fingerprint: command.fingerprint,
-            owner: command.context.actor,
-            created_at: Utc::now(),
-            finished_at: None,
-            finished_instant: None,
-            stop_requested: false,
-            items,
-            inputs: command.items.into_iter().map(Some).collect(),
-        };
-        let summary = entry.summary();
-        registry.tasks.push_back(entry);
-        drop(registry);
-        self.notify.notify_one();
+            .await?;
+        if summary.task_id == id {
+            queue.tasks.push_back(PendingTask {
+                id,
+                inputs: command.items.into_iter().map(Some).collect(),
+            });
+            self.notify.notify_one();
+        }
         Ok(summary)
     }
 
-    fn list(&self, context: &MutationContext) -> Vec<ImportTaskSummary> {
-        let mut tasks: Vec<_> = self
-            .registry()
-            .tasks
-            .iter()
-            .filter(|entry| entry.owner == context.actor)
-            .map(Entry::summary)
-            .collect();
-        tasks.sort_by_key(|entry| std::cmp::Reverse(entry.task_id));
-        tasks
+    async fn list(&self, context: &MutationContext) -> Result<Vec<ImportTaskSummary>, AdminError> {
+        self.access(ImportTaskScope::Retained, |tasks, _| {
+            let mut summaries: Vec<_> = tasks
+                .iter()
+                .filter(|task| task.actor == context.actor)
+                .map(ImportTaskRecord::summary)
+                .collect();
+            summaries.sort_by_key(|task| std::cmp::Reverse(task.task_id));
+            Ok(summaries)
+        })
+        .await
     }
 
-    fn detail(
+    async fn detail(
         &self,
         context: &MutationContext,
         task_id: Uuid,
     ) -> Result<ImportTaskDetail, AdminError> {
-        self.registry()
-            .tasks
-            .iter()
-            .find(|entry| entry.task_id == task_id && entry.owner == context.actor)
-            .map(Entry::detail)
-            .ok_or_else(|| AdminError::not_found("导入任务不存在或已过期"))
+        self.read_task(context, task_id, false).await
     }
 
-    fn stop(
+    async fn stop(
         &self,
         context: &MutationContext,
         task_id: Uuid,
     ) -> Result<ImportTaskDetail, AdminError> {
-        let mut registry = self.registry();
-        let entry = registry
-            .tasks
-            .iter_mut()
-            .find(|entry| entry.task_id == task_id && entry.owner == context.actor)
-            .ok_or_else(|| AdminError::not_found("导入任务不存在或已过期"))?;
-        entry.stop();
-        Ok(entry.detail())
+        self.read_task(context, task_id, true).await
     }
 }
 
@@ -354,35 +483,47 @@ impl DaemonTask for ImportTaskWorker {
         Box::pin(async move {
             let cancellation = context.cancellation();
             let mut active = FuturesUnordered::new();
-            // 固定一个取消 future，避免循环反复注册中立 CancellationToken 的 waiter
             let cancelled = cancellation.cancelled();
             tokio::pin!(cancelled);
-            let mut cleanup = tokio::time::interval(Duration::from_secs(60));
+            let mut failure = None;
             loop {
-                if cancellation.is_cancelled() {
-                    let mut registry = self.0.registry();
-                    registry.shutting_down = true;
-                    for entry in &mut registry.tasks {
-                        entry.stop();
+                let stopping = cancellation.is_cancelled();
+                match self.0.claim(stopping, active.len()).await {
+                    Ok(items) => {
+                        for (claim, input) in items {
+                            active.push(self.0.execute(claim, input));
+                        }
+                        context.succeeded();
                     }
+                    Err(error) => {
+                        failure = Some(error);
+                        break;
+                    }
+                }
+                if stopping && active.is_empty() {
                     break;
                 }
-                while active.len() < CONCURRENCY {
-                    let Some((id, index, input)) = self.0.take_next() else {
-                        break;
-                    };
-                    active.push(self.0.execute(id, index, input));
-                }
-                context.succeeded();
+                let idle = self.0.queue.lock().await.tasks.is_empty();
                 tokio::select! {
-                    () = &mut cancelled => {},
-                    _ = active.next(), if !active.is_empty() => {},
+                    () = &mut cancelled, if !stopping => {},
+                    Some(result) = active.next(), if !active.is_empty() => {
+                        if let Err(error) = result {
+                            failure = Some(error);
+                            break;
+                        }
+                    }
                     () = self.0.notify.notified() => {},
-                    _ = cleanup.tick() => { drop(self.0.registry()); },
+                    () = tokio::time::sleep(Duration::from_secs(if idle { 30 } else { 1 })) => {},
                 }
             }
-            // Host 提供总关闭预算；此处让已发出的交换与入库尽量完成
-            while active.next().await.is_some() {}
+            // 失败后本地队列不再续期，避免对结果不明的输入重复交换
+            if let Some(error) = failure {
+                self.0.queue.lock().await.tasks.clear();
+                while active.next().await.is_some() {}
+                return Err(
+                    WorkerTaskError::safe("account import progress failed").with_source(error)
+                );
+            }
             Ok(())
         })
     }

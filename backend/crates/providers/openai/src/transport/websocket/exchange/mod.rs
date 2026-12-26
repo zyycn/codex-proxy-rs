@@ -3,6 +3,7 @@
 mod io;
 mod reducer;
 mod stream;
+pub(super) use reducer::WebSocketTerminalKind;
 
 use std::sync::Arc;
 
@@ -42,6 +43,7 @@ pub struct CodexWebSocketStreamingExchange {
     pub pool_decision: Option<WebSocketPoolDecision>,
     /// terminal completed 后该 socket 是否会保留 connection-local continuation
     pub connection_local_continuation: bool,
+    pub(crate) socket_location: Option<crate::transport::protocol::responses::SocketLocation>,
     /// 上游诊断元数据
     pub diagnostics: CodexUpstreamDiagnostics,
     /// 安全响应元数据

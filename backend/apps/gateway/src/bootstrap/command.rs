@@ -32,7 +32,7 @@ pub async fn plugin_command(
         help(command, environment).await
     } else {
         let environment = Environment::initialize(config.host, config.store, Mode::Command).await?;
-        let providers = Providers::initialize(config.openai, &environment).await?;
+        let providers = Providers::initialize(config.openai, &environment, None).await?;
         execute(command, environment, providers).await
     }
 }

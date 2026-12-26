@@ -7,12 +7,14 @@ mod server;
 mod startup;
 
 pub use command::{PluginCommand, plugin_command};
-pub use config::GatewayConfig;
-pub use server::run;
+pub use config::{GatewayConfig, migrate};
+pub use server::{Role, run};
 
 /// 组合根只保留包级错误分类，不展开内部实现或敏感配置
 #[derive(Debug, thiserror::Error)]
 pub enum BootstrapError {
+    #[error("集群内部通道初始化失败")]
+    SocketRelay(#[source] std::io::Error),
     #[error(transparent)]
     Worker(#[from] gateway_core::task::WorkerDefinitionError),
     #[error(transparent)]

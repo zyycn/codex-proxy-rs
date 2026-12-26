@@ -2,8 +2,65 @@
 
 use std::path::PathBuf;
 
-use gateway_host::config::{FileLoggingConfig, HostConfig, ListenConfig, LoggingConfig};
+use gateway_host::config::{
+    FileLoggingConfig, GatewayRelayConfig, HostConfig, ListenConfig, LoggingConfig,
+};
 use gateway_host::system_update::SystemUpdateConfig;
+
+use crate::support::host::{CHILD_PROCESS_ENV, child_command};
+
+#[tokio::test]
+async fn gateway_relay_only_advertises_concrete_endpoints() {
+    const TEST: &str = "config::gateway_relay_only_advertises_concrete_endpoints";
+    const BIND: &str = "CPR_CLUSTER_BIND";
+    const ADVERTISE: &str = "CPR_CLUSTER_ADVERTISE";
+    if std::env::var(CHILD_PROCESS_ENV).as_deref() == Ok(TEST) {
+        let expected = std::env::var("EXPECTED_RELAY").unwrap();
+        match GatewayRelayConfig::from_env("east-1".to_owned()).await {
+            Ok(config) => {
+                assert_eq!(config.bind.to_string(), std::env::var(BIND).unwrap());
+                assert_eq!(config.advertise.to_string(), expected);
+            }
+            Err(gateway_host::ConfigError::InvalidEnvironment(name)) => assert_eq!(name, expected),
+            Err(error) => panic!("{error}"),
+        }
+        return;
+    }
+    // 每组在独立进程中读取真实环境，避免并行用例互相覆盖配置
+    for (bind, advertise, expected) in [
+        ("127.0.0.1:9101", None, "127.0.0.1:9101"),
+        ("[2001:db8::1]:9101", None, "[2001:db8::1]:9101"),
+        ("0.0.0.0:9101", Some("192.0.2.1:19101"), "192.0.2.1:19101"),
+        (
+            "[::]:9101",
+            Some("[2001:db8::1]:9102"),
+            "[2001:db8::1]:9102",
+        ),
+        ("0.0.0.0:9101", None, ADVERTISE),
+        ("127.0.0.1:9101", Some(""), ADVERTISE),
+        ("127.0.0.1:9101", Some("[::]:9102"), ADVERTISE),
+        ("127.0.0.1:9101", Some("224.0.0.1:9102"), ADVERTISE),
+        ("127.0.0.1:9101", Some("192.0.2.1:0"), ADVERTISE),
+        ("127.0.0.1:0", None, BIND),
+        ("192.0.2.1", None, BIND),
+    ] {
+        let mut child = child_command(TEST);
+        child
+            .env(BIND, bind)
+            .env_remove(ADVERTISE)
+            .env("CPR_GATEWAY_TLS_DIR", "tls")
+            .env("EXPECTED_RELAY", expected);
+        if let Some(value) = advertise {
+            child.env(ADVERTISE, value);
+        }
+        let output = child.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{bind} {advertise:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
 
 #[test]
 fn host_config_validates_the_running_version_before_initialization() {

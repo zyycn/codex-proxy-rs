@@ -14,7 +14,7 @@ const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 const SNAPSHOT_TTL: Duration = Duration::from_secs(120);
 
-/// 由 Host 监督的单进程快照任务，不重放单次请求或恢复旧健康分
+/// 由 Host 监督的近期负载同步任务，不重放单次请求或恢复旧健康分
 pub struct RecentRequestPersistence {
     stats: Arc<AccountFeedbackStats>,
     store: Arc<dyn RecentRequestStore>,
@@ -26,12 +26,16 @@ impl RecentRequestPersistence {
         Self { stats, store }
     }
 
-    /// 在 Provider 接收请求前恢复一次，后台任务重启不再次覆盖内存
+    /// 单机仅在启动时恢复，集群持续更新独立的其他实例窗口
     pub async fn restore(&self) -> Result<(), StoreError> {
         if let Some(snapshot) = bounded(self.store.load()).await? {
-            self.stats
-                .restore_recent_requests_at(snapshot, Instant::now(), SystemTime::now())
-                .map_err(|error| StoreError::caused_by(StoreErrorKind::InvalidData, error))?;
+            if self.store.shared() {
+                self.stats.replace_peer_requests(snapshot)
+            } else {
+                self.stats
+                    .restore_recent_requests_at(snapshot, Instant::now(), SystemTime::now())
+            }
+            .map_err(|error| StoreError::caused_by(StoreErrorKind::InvalidData, error))?;
         }
         Ok(())
     }
@@ -41,7 +45,11 @@ impl RecentRequestPersistence {
             .stats
             .snapshot_recent_requests_at(Instant::now(), SystemTime::now());
         // 快照离开内存锁后才序列化和等待存储，慢 Redis 不占用选号锁
-        bounded(self.store.save(&snapshot, SNAPSHOT_TTL)).await
+        bounded(self.store.save(&snapshot, SNAPSHOT_TTL)).await?;
+        if self.store.shared() {
+            self.restore().await?;
+        }
+        Ok(())
     }
 }
 

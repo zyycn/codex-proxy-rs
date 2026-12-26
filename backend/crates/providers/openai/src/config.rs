@@ -39,6 +39,8 @@ pub struct OpenAiConfig {
     pub stream_max_retries: u64,
     #[serde(skip)]
     identity_secret_path: PathBuf,
+    #[serde(skip)]
+    shared_identity: bool,
 }
 
 impl OpenAiConfig {
@@ -56,7 +58,9 @@ impl OpenAiConfig {
         self.api.validate()?;
         self.quota.validate()?;
         self.auth.validate()?;
-        self.identity_secret_path = runtime_data_dir.join("identity_hmac_secret");
+        if !self.shared_identity {
+            self.identity_secret_path = runtime_data_dir.join("identity_hmac_secret");
+        }
         Ok(())
     }
 
@@ -95,9 +99,20 @@ impl OpenAiConfig {
             .unwrap_or(MAX_STREAM_MAX_RETRIES as u32)
     }
 
+    /// 多节点模式只读取部署提供的密钥，缺失时禁止各实例自行生成
+    #[must_use]
+    pub fn with_shared_identity(mut self, path: PathBuf) -> Self {
+        self.identity_secret_path = path;
+        self.shared_identity = true;
+        self
+    }
+
     pub(crate) fn session_identity(
         &self,
     ) -> Result<CodexSessionIdentity, CodexSessionIdentityError> {
+        if self.shared_identity {
+            return CodexSessionIdentity::load(&self.identity_secret_path);
+        }
         CodexSessionIdentity::load_or_create(&self.identity_secret_path)
     }
 }
@@ -111,6 +126,7 @@ impl Default for OpenAiConfig {
             auth: CodexAuthSettings::default(),
             stream_max_retries: DEFAULT_STREAM_MAX_RETRIES,
             identity_secret_path: PathBuf::new(),
+            shared_identity: false,
         }
     }
 }

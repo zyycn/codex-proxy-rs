@@ -144,7 +144,13 @@ async fn open_sideband(
             return super::http::live_gateway_error_response(LiveErrorShape::Realtime, &error);
         }
     };
-    serve_sideband(upgrade, relay, connection_guard, cancellation)
+    serve_sideband(
+        upgrade,
+        relay,
+        connection_guard,
+        cancellation,
+        service.lifecycle().draining(),
+    )
 }
 
 fn upgrade_required_response() -> Response {
@@ -166,6 +172,7 @@ fn serve_sideband(
     relay: LiveRelay,
     connection_guard: Box<dyn ConnectionGuard>,
     cancellation: CancellationToken,
+    draining: CancellationToken,
 ) -> Response {
     // 上游已按客户端 offer 协商子协议；只有客户端确实 offer 过才会命中。
     if let Some(subprotocol) = relay.subprotocol.clone() {
@@ -175,7 +182,7 @@ fn serve_sideband(
         .max_message_size(usize::MAX)
         .max_frame_size(usize::MAX)
         .on_upgrade(move |socket| async move {
-            relay_sideband(socket, relay, connection_guard, cancellation).await;
+            relay_sideband(socket, relay, connection_guard, cancellation, draining).await;
         })
 }
 
@@ -188,6 +195,7 @@ async fn relay_sideband(
     relay: LiveRelay,
     connection_guard: Box<dyn ConnectionGuard>,
     cancellation: CancellationToken,
+    draining: CancellationToken,
 ) {
     // guard 覆盖整个中继生命周期，drain 等待其释放。
     let _connection_guard = connection_guard;
@@ -196,20 +204,30 @@ async fn relay_sideband(
         biased;
         _ = cancellation.cancelled() => {},
         _ = claim.cancelled() => {},
-        () = relay_frames(&mut client, relay) => {},
+        () = relay_frames(&mut client, relay, &draining) => {},
     }
     drop(_connection_guard);
 }
 
-async fn relay_frames(client: &mut WebSocket, mut relay: LiveRelay) {
+async fn relay_frames(client: &mut WebSocket, mut relay: LiveRelay, draining: &CancellationToken) {
     // 上游异常断开时按正常关闭投影，避免泄露内部错误
     let mut downstream_close = Some(CloseFrame {
         code: 1000,
         reason: "".into(),
     });
     loop {
+        // Sideband 只中继单帧，排空时写完当前帧后释放绑定，再通知客户端重连
+        if draining.is_cancelled() {
+            downstream_close = Some(CloseFrame {
+                code: 1001,
+                reason: "Server is draining. Reconnect.".into(),
+            });
+            break;
+        }
         tokio::select! {
+            () = draining.cancelled() => continue,
             client_message = client.recv() => match client_message {
+                _ if draining.is_cancelled() => continue,
                 Some(Ok(message)) => {
                     match message {
                         Message::Text(text) => {

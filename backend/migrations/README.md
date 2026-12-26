@@ -1,6 +1,6 @@
 # 数据库迁移
 
-迁移在构建时嵌入网关。启动时 SQLx 先核对 PostgreSQL 中的 `_sqlx_migrations`，再按编号执行待应用的 SQL。已应用的编号在程序中缺失，或同一编号的 SQL 校验和不同，都会阻止网关监听请求
+迁移在构建时嵌入网关。单机启动和独立的 `migrate` 命令通过 SQLx 核对 PostgreSQL 中的 `_sqlx_migrations`，按编号执行待应用的 SQL。[多节点部署](../../deploy/cluster.md#变更和扩缩容)先独立执行 `migrate`。常驻 Gateway 和 Worker 只校验迁移记录，任一编号缺失、多余、执行失败或 SQL 校验和不同都会阻止服务启动
 
 [冻结规则](#冻结规则) · [排查迁移冲突](#排查迁移冲突) · [本地测试库](#本地测试库) · [状态所有权](../../docs/architecture.md#8-状态所有权) · [离线恢复](../../deploy/README.md#人工恢复数据库)
 

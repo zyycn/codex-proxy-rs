@@ -11,7 +11,7 @@ use gateway_core::account::{AccountFeedbackStats, CredentialRevision, ProviderAc
 use gateway_core::concurrency::{ConcurrencyWaitQueue, QueueRejection};
 use gateway_core::error::ErrorSource;
 use gateway_core::provider_ports::{
-    ProviderCooldownPort, ProviderLeasePort, ProviderSessionAffinityKey,
+    ProviderConcurrencyPool, ProviderCooldownPort, ProviderLeasePort, ProviderSessionAffinityKey,
     ProviderSessionAffinityPort, ProviderSessionExclusionPort, ProviderSessionExclusions,
     ProviderStoreError,
 };
@@ -81,6 +81,8 @@ impl CodexCredentialSelector {
         upstream_info: Arc<dyn gateway_core::account::UpstreamInfoSource>,
     ) -> Self {
         Self {
+            waiting: leases.wait_queue(ProviderConcurrencyPool::Shared),
+            reserved_waiting: leases.wait_queue(ProviderConcurrencyPool::Reserved),
             provider_kind,
             repository,
             leases,
@@ -92,8 +94,6 @@ impl CodexCredentialSelector {
             upstream_info,
             cookie_policy,
             recovery_feedback: Mutex::default(),
-            waiting: ConcurrencyWaitQueue::default(),
-            reserved_waiting: ConcurrencyWaitQueue::default(),
             account_feedback,
             scheduling_projection: SchedulingProjectionCache::default(),
             endpoint_protocols: Mutex::new(lru::LruCache::new(
@@ -117,6 +117,8 @@ impl fmt::Debug for CodexCredentialSelector {
 
 #[derive(Debug, Error)]
 pub enum CredentialSelectionError {
+    #[error("request authorization revision could not be confirmed")]
+    AdmissionUnavailable(#[source] gateway_core::error::ErrorSource),
     #[error("request was cancelled")]
     Cancelled,
     #[error("session account changed during native continuation")]

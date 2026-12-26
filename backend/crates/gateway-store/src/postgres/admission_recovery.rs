@@ -63,23 +63,30 @@ impl ClientAdmissionRecoveryRepository for PgClientAdmissionRecoveryRepository {
         &self,
         window_started_at: DateTime<Utc>,
     ) -> StoreResult<Vec<ClientAdmissionRecovery>> {
-        let rows =
-            sqlx::query_as::<_, (String, String, DateTime<Utc>, Option<DateTime<Utc>>, String)>(
-                "select request.client_api_key_ref, request.id, request.started_at,
-                    lease.lease_expires_at, request.outcome
+        // 观测积压可能留下已结算的运行行。终结费用事件只排除并发占用，不能抹掉窗口内的 RPM
+        let rows = sqlx::query_as::<_, (String, String, DateTime<Utc>, Option<DateTime<Utc>>)>(
+            "select request.client_api_key_ref, request.id, request.started_at,
+                    case when request.outcome = 'running'
+                           and lease.lease_expires_at is not null
+                           and not exists (
+                               select 1 from client_api_key_charge_events event
+                               where event.request_id = request.id
+                                 and event.client_api_key_id = request.client_api_key_ref
+                           )
+                         then lease.lease_expires_at end
              from model_requests request
              left join model_request_leases lease on lease.request_id = request.id
              where (request.started_at >= $1 or request.outcome = 'running')
                and (request.client_transport, request.request_kind)
                    is distinct from ('internal_plugin', 'plugin_child_model')
              order by request.client_api_key_ref, request.started_at, request.id",
-            )
-            .bind(window_started_at)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|source| postgres_unavailable("load client admission recovery", source))?;
+        )
+        .bind(window_started_at)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|source| postgres_unavailable("load client admission recovery", source))?;
         let mut recoveries = BTreeMap::<String, ClientAdmissionRecovery>::new();
-        for (client_api_key_ref, model_request_id, started_at, lease_expires_at, outcome) in rows {
+        for (client_api_key_ref, model_request_id, started_at, lease_expires_at) in rows {
             let recovery = recoveries
                 .entry(client_api_key_ref.clone())
                 .or_insert_with(|| ClientAdmissionRecovery {
@@ -94,9 +101,7 @@ impl ClientAdmissionRecoveryRepository for PgClientAdmissionRecoveryRepository {
                 });
             }
             // 缺失租约的遗留行由请求恢复 Worker 收敛，不伪造仍占用准入容量的期限
-            if outcome == "running"
-                && let Some(lease_expires_at) = lease_expires_at
-            {
+            if let Some(lease_expires_at) = lease_expires_at {
                 recovery
                     .running_requests
                     .push(ClientAdmissionRunningRequest {

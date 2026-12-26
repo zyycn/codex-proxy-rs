@@ -97,6 +97,7 @@ pub struct DefaultExecutionService {
     client_retry: Option<Arc<dyn crate::engine::client_retry::ClientRetryStore>>,
     account_error_protection: Option<Arc<dyn crate::provider_ports::ProviderCooldownPort>>,
     snapshot_refresh: Option<Arc<RuntimeSnapshotPublisher>>,
+    require_current_revision: bool,
     active_requests: ActiveRequestRegistry,
     drain: Arc<ExecutionDrain>,
 }
@@ -131,14 +132,20 @@ impl DefaultExecutionService {
             client_retry: None,
             account_error_protection: None,
             snapshot_refresh: None,
+            require_current_revision: false,
             active_requests: Arc::default(),
             drain: Arc::default(),
         }
     }
 
+    /// 停止准入并退出等待队列，保持在途请求的租约和取消信号
+    pub async fn drain_executions(&self) {
+        self.drain.close(false).await;
+    }
+
     /// 停止新执行并取消在途请求，等待包括异步收尾在内的会话释放
     pub async fn shutdown_executions(&self) {
-        self.drain.shutdown().await;
+        self.drain.close(true).await;
     }
 
     #[must_use]
@@ -213,10 +220,15 @@ impl DefaultExecutionService {
         self
     }
 
-    /// CLI command-plane 没有后台订阅；每次绑定显式身份前主动编译最新事实
+    /// 集群准入与独立命令都需要在使用身份前核对权威版本
     #[must_use]
-    pub fn with_snapshot_refresh(mut self, refresh: Arc<RuntimeSnapshotPublisher>) -> Self {
+    pub(crate) fn with_snapshot_refresh(
+        mut self,
+        refresh: Arc<RuntimeSnapshotPublisher>,
+        require_current_revision: bool,
+    ) -> Self {
         self.snapshot_refresh = Some(refresh);
+        self.require_current_revision = require_current_revision;
         self
     }
 
@@ -252,6 +264,7 @@ impl DefaultExecutionService {
         &self,
         mut authentication: ClientAuthenticationRequest,
     ) -> Result<AuthenticatedClient, ClientAuthenticationError> {
+        let revision = self.confirm_revision().await?;
         let snapshot = match authentication.settings() {
             Some(settings) => settings.snapshot(),
             None => self
@@ -259,6 +272,10 @@ impl DefaultExecutionService {
                 .acquire()
                 .map_err(|_| ClientAuthenticationError::SnapshotUnavailable)?,
         };
+        // 已组合中间件的请求不能拼接另一代身份或授权
+        if revision.is_some_and(|revision| revision != snapshot.revision()) {
+            return Err(ClientAuthenticationError::SnapshotUnavailable);
+        }
         let frontend = self
             .frontend_authentication
             .as_ref()
@@ -862,12 +879,24 @@ impl DefaultExecutionService {
             };
             (admission, Some(duration_ms(admission_started_at.elapsed())))
         };
-        if let Some(budget) = &self.budget
-            && let Err(error) = budget.admit(request.client.policy.key_id().clone()).await
-        {
-            admission.release().await;
-            return Err(error);
-        }
+        let journal = if let Some(budget) = &self.budget {
+            match budget
+                .register(
+                    request.client.policy.key_id().clone(),
+                    request_id.clone(),
+                    request.client.snapshot.revision(),
+                )
+                .await
+            {
+                Ok(journal) => journal,
+                Err(error) => {
+                    admission.release().await;
+                    return Err(error);
+                }
+            }
+        } else {
+            None
+        };
         let active_request = authorization.graph.as_ref().map(|graph| {
             self.register_active_request(
                 request_id.clone(),
@@ -884,6 +913,7 @@ impl DefaultExecutionService {
         });
         Ok(ExecutionStartGuard {
             admission,
+            journal,
             active_request,
             admission_decision_ms,
         })
@@ -912,6 +942,7 @@ impl DefaultExecutionService {
         let providers = self.providers.clone();
         let ExecutionStartGuard {
             admission,
+            journal,
             active_request,
             admission_decision_ms,
         } = start_guard;
@@ -996,6 +1027,7 @@ impl DefaultExecutionService {
             deadline_at: authorization.deadline_at,
         };
         let mut engine = GatewayEngine::new(self.observations.clone(), providers);
+        engine.journal = journal;
         if let Some(store) = &self.account_error_protection {
             engine = engine.with_account_error_protection(Arc::clone(store));
         }
@@ -1006,7 +1038,7 @@ impl DefaultExecutionService {
         {
             engine = engine.with_client_retry_store(Arc::clone(store));
         }
-        let coordinator = AttemptCoordinator::new(engine);
+        let coordinator = AttemptCoordinator::new(engine).with_drain(self.drain.draining.clone());
         let core = match coordinator
             .start_observed(
                 new_request,
@@ -1184,7 +1216,13 @@ impl DefaultExecutionService {
         if settings.is_none()
             && let Some(refresh) = &self.snapshot_refresh
         {
-            refresh.refresh().await.map_err(|_| {
+            // 独立命令没有目录刷新任务，绑定身份时仍主动重建快照
+            let revision = if self.require_current_revision {
+                refresh.confirm_revision().await
+            } else {
+                refresh.refresh().await
+            };
+            revision.map_err(|_| {
                 GatewayError::new(
                     GatewayErrorKind::Internal,
                     "Gateway configuration is unavailable.",
@@ -1369,6 +1407,36 @@ impl DefaultExecutionService {
         Ok(Some(AffinityLookupResult::new(provider, account)))
     }
 
+    async fn confirm_revision(
+        &self,
+    ) -> Result<Option<crate::routing::ConfigRevision>, ClientAuthenticationError> {
+        match &self.snapshot_refresh {
+            Some(publisher) => publisher
+                .confirm_revision()
+                .await
+                .map(Some)
+                .map_err(|_| ClientAuthenticationError::SnapshotUnavailable),
+            None => Ok(None),
+        }
+    }
+
+    async fn verify_admission_revision(
+        &self,
+        client: &AuthenticatedClient,
+    ) -> Result<(), GatewayError> {
+        if self
+            .confirm_revision()
+            .await
+            .map_err(authentication_gateway_error)?
+            .is_some_and(|revision| revision != client.snapshot.revision())
+        {
+            return Err(authentication_gateway_error(
+                ClientAuthenticationError::SnapshotUnavailable,
+            ));
+        }
+        Ok(())
+    }
+
     async fn acquire_client_admission(
         &self,
         client: &AuthenticatedClient,
@@ -1379,7 +1447,17 @@ impl DefaultExecutionService {
         let policy = client.snapshot.client_queue_policy();
         let limits = client.policy.limits();
         let key = client.policy.key_id();
-        let budget = ConcurrencyWaitBudget::default();
+        if self.require_current_revision {
+            // 嵌套调用也可能来自已冻结的请求，申请共享名额前再次核对授权
+            self.verify_admission_revision(client).await?;
+            if let Some(budget) = &self.budget {
+                budget.admit(key.clone()).await?;
+            }
+        }
+        let budget = ConcurrencyWaitBudget::new(
+            Some(self.drain.draining.clone()),
+            client.snapshot.revision().get(),
+        );
         let mut waiting =
             CapacityWait::new(&self.admission_waiting, policy, deadline_at.at(), &budget);
         let mut admission = AdmissionLease {
@@ -1407,6 +1485,7 @@ impl DefaultExecutionService {
                     client_api_key_id: key.clone(),
                     lease_ttl: remaining,
                     allow_concurrency_acquire: limits.max_concurrency == 0 || waiting.can_try(key),
+                    queue_claim: waiting.claim(key),
                     limits,
                 })
                 .fuse();
@@ -1418,6 +1497,7 @@ impl DefaultExecutionService {
             };
             match decision {
                 ClientAdmissionDecision::Granted => {
+                    waiting.acquired(key);
                     admission.renewal = Some(self.admissions.maintain(
                         key,
                         request_id,
@@ -1451,7 +1531,8 @@ impl DefaultExecutionService {
                         }
                         ClientAdmissionRejection::ConcurrencyLimited => {}
                     }
-                    if waiting.elapsed().is_zero()
+                    if !self.require_current_revision
+                        && waiting.elapsed().is_zero()
                         && let Some(budget) = &self.budget
                     {
                         budget.admit(key.clone()).await?;
@@ -1460,6 +1541,7 @@ impl DefaultExecutionService {
                         tracing::info!(request_id = request_id.as_str(), queue_layer = "client_key", queue_wait_ms = duration_ms(waiting.elapsed()), reason = %error, "Key 排队请求被拒绝");
                         error.gateway_error()
                     })?;
+                    self.verify_admission_revision(client).await?;
                 }
             }
         }
@@ -1653,6 +1735,15 @@ impl DefaultExecutionService {
 }
 
 impl ExecutionService for DefaultExecutionService {
+    fn confirm_configuration(&self) -> BoxFuture<'_, Result<(), GatewayError>> {
+        Box::pin(async move {
+            self.confirm_revision()
+                .await
+                .map(|_| ())
+                .map_err(authentication_gateway_error)
+        })
+    }
+
     fn request_settings(&self) -> Option<RequestSettings> {
         self.snapshots.acquire().ok().map(RequestSettings::new)
     }
@@ -2020,6 +2111,16 @@ impl AffinityLookupPort for DefaultExecutionService {
 }
 
 impl ClientKeyVerifier for DefaultExecutionService {
+    fn verify_current_client_key<'a>(
+        &'a self,
+        plaintext: &'a str,
+    ) -> BoxFuture<'a, Result<ClientApiKeyId, ClientAuthenticationError>> {
+        Box::pin(async move {
+            self.confirm_revision().await?;
+            self.verify_client_key(plaintext)
+        })
+    }
+
     fn verify_client_key(
         &self,
         plaintext: &str,

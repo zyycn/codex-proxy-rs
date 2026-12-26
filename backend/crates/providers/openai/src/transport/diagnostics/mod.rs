@@ -309,7 +309,7 @@ enum UpstreamFailureSource {
     SseFailure,
 }
 
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CodexUpstreamDiagnostics {
     /// 响应头的采集时间，不随正文消费或连接复用推进
     pub headers_observed_at: Option<std::time::SystemTime>,

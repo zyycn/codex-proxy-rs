@@ -114,7 +114,7 @@ fn usage_filter(id: &ClientApiKeyId, model: Option<String>) -> UsageFilter {
 #[async_trait]
 impl KeyUsageService for DefaultKeyUsageService {
     async fn budget(&self, plaintext: &str) -> Result<Option<ClientBudgetStatus>, AdminError> {
-        let id = match self.verifier.verify_client_key(plaintext) {
+        let id = match self.verifier.verify_current_client_key(plaintext).await {
             Ok(id) => id,
             Err(ClientAuthenticationError::InvalidKey) => return Ok(None),
             Err(

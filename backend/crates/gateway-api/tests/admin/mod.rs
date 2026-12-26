@@ -197,6 +197,8 @@ impl AdminTestFixture {
             plugin_ports.clone(),
             plugin_ports.clone(),
             plugin_ports.clone(),
+            uuid::Uuid::now_v7().to_string(),
+            Arc::new(ImportProgress::default()),
         );
         let provider_quota = Arc::new(Mutex::new(None));
         let provider_quota_gate = Arc::new(Mutex::new(None));
@@ -2189,6 +2191,15 @@ fn unavailable_system() -> SystemOperationError {
 
 #[async_trait]
 impl gateway_admin::ports::reset_credit_automation::ResetCreditAutomationStore for UnusedStore {
+    async fn try_lock_reset_credit(
+        &self,
+        _: &str,
+    ) -> AdminStoreResult<
+        Option<Box<dyn gateway_admin::ports::reset_credit_automation::ResetCreditGuard>>,
+    > {
+        Ok(None)
+    }
+
     async fn reset_credit_automation(
         &self,
         _: &str,
@@ -2227,5 +2238,32 @@ impl gateway_admin::ports::account_schedules::AccountScheduleStore for UnusedSto
         _: &gateway_admin::model::MutationContext,
     ) -> AdminStoreResult<gateway_admin::model::Revision> {
         unreachable!()
+    }
+}
+
+#[derive(Default)]
+struct ImportProgress {
+    tasks: std::sync::Mutex<Vec<gateway_admin::ports::import_tasks::ImportTaskRecord>>,
+    clock: std::sync::OnceLock<(tokio::time::Instant, chrono::DateTime<chrono::Utc>)>,
+}
+
+impl gateway_admin::ports::import_tasks::ImportTaskStore for ImportProgress {
+    fn transact<'a>(
+        &'a self,
+        _: gateway_admin::ports::import_tasks::ImportTaskScope,
+        edit: &'a mut gateway_admin::ports::import_tasks::ImportTaskEdit<'_>,
+    ) -> futures::future::BoxFuture<'a, Result<(), gateway_admin::model::AdminError>> {
+        Box::pin(async move {
+            let (start, utc) = self
+                .clock
+                .get_or_init(|| (tokio::time::Instant::now(), chrono::Utc::now()));
+            let now = *utc + chrono::Duration::from_std(start.elapsed()).unwrap();
+            let mut tasks = self.tasks.lock().unwrap();
+            tasks.retain(|task| {
+                task.finished_at
+                    .is_none_or(|end| end + chrono::Duration::hours(1) > now)
+            });
+            edit(&mut tasks, now)
+        })
     }
 }

@@ -118,6 +118,8 @@ impl CodexWebSocketPool {
                     break;
                 };
                 let pool = CodexWebSocketPool {
+                    relay: None,
+                    proxy_budget: None,
                     inner,
                     config,
                     tasks: tasks.clone(),

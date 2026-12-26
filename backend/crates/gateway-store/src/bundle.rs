@@ -7,6 +7,7 @@ use super::*;
 
 /// 已完成连接、迁移与 hydration 的 Store 能力集合
 pub struct StoreBundle {
+    pub socket_directory: Option<Arc<dyn gateway_core::upstream::SocketDirectory>>,
     pool: sqlx::PgPool,
     diagnostics: Arc<dyn gateway_core::diagnostics::OperationalDiagnostics>,
     admin_ports: AdminStorePorts,
@@ -77,7 +78,7 @@ impl StoreBundle {
         std::mem::take(&mut self.worker_contributions)
     }
 
-    /// 在插件命令真正执行前启动四个必要写泵；不注册任何后台业务 Worker
+    /// 在插件命令真正执行前启动写泵，集群模式仅续租本进程的活跃计费登记
     pub fn start_command_line_writes(&mut self) -> Result<(), CommandStoreDrainError> {
         if self.command_drain.is_some() {
             return Err(CommandStoreDrainError);
@@ -123,12 +124,20 @@ async fn connect(
     read_only: bool,
     mode: StoreMode,
 ) -> StoreResult<StoreBundle> {
-    const REDIS_NAMESPACE: &str = "codex-proxy-rs";
-
     config.validate_resolved()?;
+    let instance = config
+        .instance_id
+        .take()
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let instance_id = instance.as_str();
+    let cluster = crate::cluster_id()?;
+    let cluster_id = cluster.as_deref();
+    let cluster_instance = cluster_id.map(|_| instance_id);
     let database_url = config.database_url()?;
     let pool = if read_only {
         postgres::connect_read_only(&database_url, config.pool).await?
+    } else if cluster_id.is_some() {
+        postgres::connect_verified(&database_url, config.pool).await?
     } else {
         postgres::connect_and_migrate(&database_url, config.pool).await?
     };
@@ -144,9 +153,31 @@ async fn connect(
         .await
         .map_err(|source| redis_unavailable("connect Redis manager", source))?;
 
+    let (namespace, marker) = crate::cluster::namespace(
+        cluster_id,
+        &pool,
+        &redis_connection,
+        config.timezone,
+        read_only,
+    )
+    .await?;
+    let redis_namespace = namespace.as_str();
+    let binding = marker
+        .as_ref()
+        .map(|marker| redis::RedisClusterInstance::new(instance_id, &marker.generation))
+        .transpose()?;
+    let socket_directory = binding
+        .as_ref()
+        .map(|instance| {
+            redis::RedisSocketDirectory::new(redis_connection.clone(), redis_namespace, instance)
+                .map(|directory| {
+                    Arc::new(directory) as Arc<dyn gateway_core::upstream::SocketDirectory>
+                })
+        })
+        .transpose()?;
     let cooldowns = Arc::new(redis::RedisCredentialCooldownRepository::new(
         redis_connection.clone(),
-        REDIS_NAMESPACE,
+        redis_namespace,
     )?);
     let provider_accounts = Arc::new(
         postgres::PgProviderAccountRepository::new(pool.clone())
@@ -155,7 +186,8 @@ async fn connect(
     let account_store: Arc<dyn ProviderAccountStore> = provider_accounts;
 
     let credential_leases =
-        redis::RedisCredentialLeaseRepository::new(redis_connection.clone(), REDIS_NAMESPACE)?;
+        redis::RedisCredentialLeaseRepository::new(redis_connection.clone(), redis_namespace)?
+            .with_cluster_instance(binding.as_ref(), &redis_client);
     let admin_account_runtime = Arc::new(redis::RedisAdminAccountRuntimeStore::new(
         cooldowns.as_ref().clone(),
         credential_leases.clone(),
@@ -167,23 +199,27 @@ async fn connect(
         dyn gateway_core::provider_ports::ProviderSessionAffinityPort,
     > = Arc::new(redis::RedisProviderSessionAffinityRepository::new(
         redis_connection.clone(),
-        REDIS_NAMESPACE,
+        redis_namespace,
     )?);
     let credential_state = Arc::new(redis::RedisCredentialStateRepository::new(
         redis_connection.clone(),
-        REDIS_NAMESPACE,
+        redis_namespace,
     )?);
     let artifact_profiles = Arc::new(redis::RedisProviderArtifactProfileRepository::new(
         redis_connection.clone(),
-        REDIS_NAMESPACE,
+        redis_namespace,
     )?);
     let runtime_policy = Arc::new(postgres::PgRuntimeSettingsRepository::new(pool.clone()));
     let oauth_pending = Arc::new(redis::RedisOAuthPendingFlowRepository::new(
         redis_connection.clone(),
-        REDIS_NAMESPACE,
+        redis_namespace,
     )?);
 
-    let plugins = Arc::new(postgres::PgPluginStore::new(pool.clone()));
+    let advisory_sessions = Arc::new(postgres::AdvisorySessions::new(&pool));
+    let plugins = Arc::new(postgres::PgPluginStore::with_advisory_sessions(
+        pool.clone(),
+        advisory_sessions.clone(),
+    ));
     if !read_only {
         plugins.recover_abandoned_state_transitions().await?;
     }
@@ -193,10 +229,11 @@ async fn connect(
     ));
     let admin_ports = AdminStorePorts::new(
         AdminAccountStorePorts::new(
-            Arc::new(postgres::PgAdminAccountStore::new(
+            Arc::new(postgres::PgAdminAccountStore::with_advisory_sessions(
                 pool.clone(),
                 Some(Arc::clone(&cooldowns) as Arc<dyn ProviderCooldownPort>),
                 observability_query_budget.clone(),
+                advisory_sessions,
             )),
             admin_account_runtime.clone(),
             Arc::new(
@@ -213,7 +250,7 @@ async fn connect(
             keys: postgres::PgAdminClientKeyStore::new(pool.clone()),
             security: postgres::PgAdminSecurityAuditRepository::new(pool.clone()),
             settings: postgres::PgRuntimeSettingsRepository::new(pool.clone()),
-            state: redis::RedisAuthStateRepository::new(redis_connection.clone(), REDIS_NAMESPACE)?,
+            state: redis::RedisAuthStateRepository::new(redis_connection.clone(), redis_namespace)?,
         }),
         Arc::new(postgres::PgAdminClientKeyStore::new(pool.clone())),
         Arc::new(
@@ -232,29 +269,36 @@ async fn connect(
         plugins.clone(),
         plugins,
         usage_data,
+        instance_id.to_owned(),
+        Arc::new(postgres::import_tasks::PgImportTaskStore(pool.clone())),
     );
 
     let execution_repository = Arc::new(postgres::PgExecutionStore::new(pool.clone()));
-    let (execution, execution_writer) =
-        postgres::BufferedExecutionStore::new(Arc::clone(&execution_repository));
+    let (execution, execution_writer) = postgres::BufferedExecutionStore::with_pool_limit(
+        Arc::clone(&execution_repository),
+        config.pool.max_connections,
+    );
     let execution = Arc::new(execution);
     let diagnostics: Arc<dyn gateway_core::diagnostics::OperationalDiagnostics> = execution.clone();
     let (client_key_usage, client_key_usage_writer) =
         postgres::PgClientApiKeyUsageSink::new(pool.clone());
     let retention = Arc::new(postgres::PgRetentionRepository::new(pool.clone()));
     let admissions: Arc<dyn gateway_core::engine::admission::ClientAdmissionPort> = Arc::new(
-        redis::RedisClientAdmissionRepository::new(redis_connection.clone(), REDIS_NAMESPACE)?,
+        redis::RedisClientAdmissionRepository::new(redis_connection.clone(), redis_namespace)?
+            .with_cluster_instance(binding.as_ref(), &redis_client),
     );
     // Continuation affinity 是下一轮请求的路由事实，Core 必须直接等待 Redis 确认
     let continuation: Arc<dyn gateway_core::engine::continuation::NativeContinuationPort> =
         Arc::new(redis::RedisNativeContinuationRepository::new(
             redis_connection.clone(),
-            REDIS_NAMESPACE,
+            redis_namespace,
         )?);
     let (admissions, admission_release_writer) =
         redis::BufferedClientAdmissionPort::new(admissions, diagnostics.clone());
     let (budgets, budget_writer) = postgres::BufferedClientBudgetStore::new(
-        postgres::PgClientBudgetStore::new(pool.clone()).with_timezone(config.timezone),
+        postgres::PgClientBudgetStore::new(pool.clone())
+            .with_timezone(config.timezone)
+            .with_cluster_instance(cluster_instance),
         diagnostics.clone(),
     );
     let core_ports = CoreStorePorts::new(
@@ -273,22 +317,23 @@ async fn connect(
             ),
             Arc::new(redis::RedisRuntimeChangeRepository::new(
                 redis_client,
-                REDIS_NAMESPACE,
+                redis_namespace,
             )?),
         ),
         Arc::new(client_key_usage),
         diagnostics.clone(),
     )
     .with_account_error_protection(cooldowns.clone())
+    .with_revision_confirmation(marker.is_some())
     .with_budget(Arc::new(budgets))
     .with_session_affinity(Arc::clone(&provider_session_affinity))
     .with_session_protection(Arc::new(redis::RedisSessionProtectionRepository::new(
         redis_connection.clone(),
-        REDIS_NAMESPACE,
+        redis_namespace,
     )?))
     .with_client_retry_store(Arc::new(redis::RedisClientRetryRepository::new(
         redis_connection.clone(),
-        REDIS_NAMESPACE,
+        redis_namespace,
     )?));
 
     let lease_cleanup = provider_leases.cleanup_worker();
@@ -298,7 +343,7 @@ async fn connect(
         provider_session_affinity,
         Arc::new(redis::RedisProviderSessionExclusionRepository::new(
             redis_connection.clone(),
-            REDIS_NAMESPACE,
+            redis_namespace,
         )?),
         credential_state.clone(),
         artifact_profiles,
@@ -311,10 +356,13 @@ async fn connect(
     let recent_requests = if matches!(mode, StoreMode::Runtime) && !read_only {
         let persistence = gateway_core::engine::RecentRequestPersistence::new(
             provider_ports.account_feedback(),
-            Arc::new(redis::RedisRecentRequestRepository::new(
-                redis_connection.clone(),
-                REDIS_NAMESPACE,
-            )?),
+            Arc::new(
+                redis::RedisRecentRequestRepository::new(
+                    redis_connection.clone(),
+                    redis_namespace,
+                )?
+                .with_cluster_instance(cluster_instance),
+            ),
         );
         if let Err(error) = persistence.restore().await {
             tracing::warn!(%error, "近期请求统计恢复失败，将重新积累");
@@ -333,6 +381,7 @@ async fn connect(
         )),
         Arc::new(RedisHealthProbe {
             connection: redis_connection,
+            marker,
         }),
     ];
     let (worker_contributions, command_writers) = match mode {
@@ -362,6 +411,7 @@ async fn connect(
         postgres::PgRequestAnalyticsRepository::new(pool.clone(), observability_query_budget)
             .with_projection_work_mem_mb(config.pool.analytics_projection_work_mem_mb);
     Ok(StoreBundle {
+        socket_directory,
         pool,
         analytics,
         diagnostics,

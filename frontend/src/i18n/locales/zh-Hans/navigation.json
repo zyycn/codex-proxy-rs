@@ -9,6 +9,7 @@
     "plugins": "插件",
     "appearance": "主题设置",
     "settings": "系统设置",
+    "multiNodeDeployment": "多节点部署",
     "update": {
       "available": "发现新版本，打开系统更新",
       "open": "打开系统更新"

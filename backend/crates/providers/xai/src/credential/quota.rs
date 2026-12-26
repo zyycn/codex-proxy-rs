@@ -12,7 +12,10 @@ use gateway_core::account::{
     ProviderAccountId, QuotaMergeBase, QuotaObservation, QuotaResetPeriod, QuotaState,
     QuotaWriteOutcome,
 };
-use gateway_core::provider_ports::ProviderRuntimePolicyPort;
+use gateway_core::provider_ports::{
+    ProviderLeaseAcquisition, ProviderLeaseGuard, ProviderLeasePort, ProviderLeaseRequest,
+    ProviderRefreshLeaseRequest, ProviderRuntimePolicyPort,
+};
 use tokio::sync::Mutex;
 
 use super::repository::{GrokCredentialRepository, LoadedGrokCredential};
@@ -185,6 +188,7 @@ pub enum GrokQuotaError {
 /// 官方 Grok Build billing 同步与 Provider-owned quota JSON 解析服务
 #[derive(Clone)]
 pub struct GrokCredentialQuotaService {
+    leases: Option<Arc<dyn ProviderLeasePort>>,
     repository: GrokCredentialRepository,
     client: Arc<GrokBillingClient>,
     scheduling: GrokQuotaSchedulingProjection,
@@ -376,12 +380,18 @@ impl GrokCredentialQuotaService {
     ) -> Self {
         Self {
             repository,
+            leases: None,
             client: Arc::new(GrokBillingClient::new(transport)),
             scheduling: GrokQuotaSchedulingProjection::default(),
             wire_profile,
             runtime_policy,
             timezone,
         }
+    }
+
+    pub(crate) fn with_leases(mut self, leases: Arc<dyn ProviderLeasePort>) -> Self {
+        self.leases = Some(leases);
+        self
     }
 
     /// 批量预热请求级额度投影；持久层或 Provider JSON 异常只退化为未知额度
@@ -437,7 +447,7 @@ impl GrokCredentialQuotaService {
         &self,
         account_id: &ProviderAccountId,
     ) -> Result<GrokQuotaSnapshot, GrokQuotaError> {
-        let (account, document, observed_at) = self.fetch_billing(account_id).await?;
+        let (account, document, observed_at, _lease) = self.fetch_billing(account_id).await?;
         self.store_billing(&account, document, observed_at).await
     }
 
@@ -453,7 +463,7 @@ impl GrokCredentialQuotaService {
         else {
             return Ok(());
         };
-        let (account, document, observed_at) = billing?;
+        let (account, document, observed_at, _lease) = billing?;
         self.store_billing(&account, document, observed_at)
             .await
             .map(|_| ())
@@ -467,14 +477,41 @@ impl GrokCredentialQuotaService {
             ProviderAccount,
             serde_json::Map<String, serde_json::Value>,
             DateTime<Utc>,
+            Option<Box<dyn ProviderLeaseGuard>>,
         ),
         GrokQuotaError,
     > {
-        let loaded = self
-            .repository
-            .load_current(account_id)
-            .await
-            .map_err(map_quota_repository_error)?;
+        let (loaded, lease) = if let Some(leases) = &self.leases {
+            let account = self
+                .repository
+                .account_by_id(account_id)
+                .await
+                .map_err(map_quota_repository_error)?
+                .ok_or(GrokQuotaError::AccountUnavailable)?;
+            let request =
+                ProviderLeaseRequest::Refresh(ProviderRefreshLeaseRequest::quota(&account));
+            let ProviderLeaseAcquisition::Acquired(guard) = leases
+                .try_acquire(request)
+                .await
+                .map_err(|_| GrokQuotaError::Store)?
+            else {
+                return Err(GrokQuotaError::Store);
+            };
+            let loaded = self
+                .repository
+                .load(account_id, account.revision())
+                .await
+                .map_err(map_quota_repository_error)?;
+            (loaded, Some(guard))
+        } else {
+            (
+                self.repository
+                    .load_current(account_id)
+                    .await
+                    .map_err(map_quota_repository_error)?,
+                None,
+            )
+        };
         if loaded
             .account
             .access_token_expires_at()
@@ -507,7 +544,7 @@ impl GrokCredentialQuotaService {
             Ok(None) => {}
             Err(error) => tracing::warn!(%error, "xAI subscription query failed"),
         }
-        Ok((loaded.account, document, observed_at))
+        Ok((loaded.account, document, observed_at, lease))
     }
 
     async fn store_billing(

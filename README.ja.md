@@ -51,7 +51,7 @@ curl -fsSL https://raw.githubusercontent.com/zyycn/codex-proxy-rs/main/deploy/in
 
 別の端末から接続する場合は、`http://127.0.0.1:8080` を[公開用の HTTPS URL](deploy/README.md#公网访问) に置き換えてください。設定例は[クライアント設定ガイド](deploy/README.md#客户端配置)をご覧ください。
 
-[インストールオプション](deploy/README.md#安装脚本选项) · [macOS 版](https://github.com/zyycn/codex-proxy-rs/releases) · [Windows へのインストール](deploy/README.md#windows-二进制部署) · [アップグレード](deploy/README.md#镜像升级与源码构建)
+[インストールオプション](deploy/README.md#安装脚本选项) · [マルチノード構成](deploy/cluster.md) · [macOS 版](https://github.com/zyycn/codex-proxy-rs/releases) · [Windows へのインストール](deploy/README.md#windows-二进制部署) · [アップグレード](deploy/README.md#镜像升级与源码构建)
 
 ## 💗 スポンサー
 

@@ -367,6 +367,13 @@ fn selection_failure(error: &GrokSessionSelectorError) -> ProviderError {
         GrokSessionSelectorError::OffDutyContinuation => {
             return super::continuation::invalid_continuation();
         }
+        GrokSessionSelectorError::AdmissionUnavailable(_) => {
+            return provider_error(
+                ProviderErrorKind::ProviderInfrastructureUnavailable,
+                UpstreamSendState::NotSent,
+            )
+            .with_retry_prohibited();
+        }
         GrokSessionSelectorError::QueueRejected(error) => {
             return provider_error(error.provider_kind(), UpstreamSendState::NotSent);
         }

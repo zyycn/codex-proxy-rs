@@ -1,6 +1,7 @@
 //! 验证账号调度租约的容量、续租、失效与释放
 
 mod cleanup;
+mod cluster;
 mod details;
 
 use std::collections::BTreeMap;
@@ -684,6 +685,7 @@ async fn refresh_capacity_is_shared_across_provider_callers() {
         return;
     };
     let request = |owner_id: &str| CredentialBoundedLeaseRequest {
+        queue_claim: Default::default(),
         scope: CredentialLeaseScope::OAuthRefreshCapacity,
         resource_id: "oauth-refresh-global".to_owned(),
         owner_id: owner_id.to_owned(),
@@ -743,6 +745,7 @@ fn scheduling_request(
     max_concurrent: u32,
 ) -> CredentialBoundedLeaseRequest {
     CredentialBoundedLeaseRequest {
+        queue_claim: Default::default(),
         scope: CredentialLeaseScope::ProviderAccount,
         resource_id: resource_id.to_owned(),
         owner_id: owner_id.to_owned(),

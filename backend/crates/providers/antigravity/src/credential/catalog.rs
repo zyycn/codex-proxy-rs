@@ -538,7 +538,7 @@ impl CatalogService {
     async fn refresh_due_accounts(&self) -> Result<(), gateway_core::task::WorkerTaskError> {
         use futures::{StreamExt, stream};
         use gateway_core::task::WorkerTaskError;
-        // 每个实例都要从共享观测同步目录代次，查询模式只控制发往上游的刷新
+        // 用已提交的观测判断哪些账号到期，查询模式只控制发往上游的刷新
         let catalogs = self
             .catalogs()
             .await

@@ -17,6 +17,11 @@ use super::{
 
 /// 快照存储只供启动与后台任务使用，数据面不依赖此端口
 pub trait RecentRequestStore: Send + Sync {
+    /// 集群写入本机确认的累计数，读回其他实例的合计
+    fn shared(&self) -> bool {
+        false
+    }
+
     fn load(&self) -> BoxFuture<'_, Result<Option<RecentRequestSnapshot>, StoreError>>;
     fn save<'a>(
         &'a self,
@@ -195,6 +200,28 @@ pub trait ProviderAccountStore: Send + Sync {
         _accounts: &[ProviderAccountId],
     ) -> Result<BTreeMap<ProviderAccountId, SystemTime>, StoreError> {
         Ok(BTreeMap::new())
+    }
+
+    /// 后台投影按认证方式筛选已启用账号，只在快照变化时读正文
+    async fn list_quota_versions(
+        &self,
+        provider: &ProviderKind,
+    ) -> Result<Vec<(QuotaObservationVersion, String)>, StoreError> {
+        let accounts = self.list_for_provider(provider, false).await?;
+        let kinds = accounts
+            .iter()
+            .map(|a| (a.id(), a.authentication_kind()))
+            .collect::<BTreeMap<_, _>>();
+        let ids = kinds.keys().copied().cloned().collect::<Vec<_>>();
+        Ok(self
+            .get_quota_versions(&ids)
+            .await?
+            .into_iter()
+            .filter_map(|version| {
+                let kind = kinds.get(&version.account_id)?;
+                Some((version, (*kind).to_owned()))
+            })
+            .collect())
     }
 
     /// 仅查询快照版本，列表缓存校验不物化额度正文

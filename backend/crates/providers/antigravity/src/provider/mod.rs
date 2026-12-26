@@ -24,7 +24,8 @@ use gateway_core::{
     },
     error::{ErrorSource, ProviderError, ProviderErrorKind},
     provider_ports::{
-        ProviderCooldownPort, ProviderLeasePort, ProviderSessionAffinityPort, ProviderStorePorts,
+        ProviderConcurrencyPool, ProviderCooldownPort, ProviderLeasePort,
+        ProviderSessionAffinityPort, ProviderStorePorts,
     },
     routing::{ProviderCatalogGeneration, ProviderKind, ProviderModelCapabilities},
 };
@@ -65,7 +66,7 @@ impl AntigravityProvider {
             leases: ports.leases(),
             cooldowns: ports.cooldowns(),
             session_affinity: ports.session_affinity(),
-            waiting: Default::default(),
+            waiting: ports.leases().wait_queue(ProviderConcurrencyPool::Shared),
             kind,
             catalog,
             release,

@@ -1,6 +1,6 @@
 //! 终态配置表的一致性 `RuntimeSnapshot` 输入读取
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc, time::Instant};
 
 use async_trait::async_trait;
 use gateway_core::account::{AccountModelAccess, FastMode, GroupPermissions, ProviderAccountId};
@@ -61,7 +61,14 @@ pub trait RuntimeSnapshotRepository: Send + Sync {
 }
 
 #[derive(Clone)]
+struct RevisionRead {
+    started: Instant,
+    revision: Result<ConfigRevision, SnapshotStoreError>,
+}
+
+#[derive(Clone)]
 pub struct PgRuntimeSnapshotRepository {
+    revision_read: Arc<tokio::sync::Mutex<Option<RevisionRead>>>,
     pool: PgPool,
     timezone: gateway_core::time::DeploymentTimeZone,
 }
@@ -71,6 +78,7 @@ impl PgRuntimeSnapshotRepository {
     pub fn new(pool: PgPool) -> Self {
         Self {
             pool,
+            revision_read: Default::default(),
             timezone: Default::default(),
         }
     }
@@ -218,10 +226,25 @@ impl SnapshotStorePort for PgRuntimeSnapshotRepository {
         &self,
     ) -> futures::future::BoxFuture<'_, Result<ConfigRevision, SnapshotStoreError>> {
         Box::pin(async move {
-            RuntimeSnapshotRepository::current_config_revision(self)
+            // 首个请求立即查询，只有在查询开始前已进入等待的请求才能复用结果
+            // 先后到达的独立请求始终查库，取消读取者也不会发布一个未完成的版本
+            let requested = Instant::now();
+            let mut last = self.revision_read.lock().await;
+            if let Some(read) = last.as_ref()
+                && read.started > requested
+            {
+                return read.revision.clone();
+            }
+            let started = Instant::now();
+            let revision = RuntimeSnapshotRepository::current_config_revision(self)
                 .await
                 .map_err(|_| SnapshotStoreError::unavailable())
-                .and_then(core_revision)
+                .and_then(core_revision);
+            *last = Some(RevisionRead {
+                started,
+                revision: revision.clone(),
+            });
+            revision
         })
     }
 }

@@ -180,26 +180,23 @@ impl gateway_admin::ports::plugins::PluginStateLifecycle for PluginRuntime {
     }
 
     async fn quiesce_instance(&self, instance_id: &str, artifact_sha256: &str, revision: Revision) {
-        let mut sessions = Vec::new();
-        for set in self
-            .prepared
-            .lock()
-            .await
-            .values()
-            .filter_map(Weak::upgrade)
-        {
-            for prepared in &set.sessions {
-                if prepared.instance_id == instance_id
-                    && prepared.artifact_sha256 == artifact_sha256
-                    && prepared.revision == revision
-                    && !sessions
-                        .iter()
-                        .any(|session| Arc::ptr_eq(session, &prepared.session))
-                {
-                    sessions.push(prepared.session.clone());
-                }
-            }
-        }
+        let sessions = {
+            // 与候选准备串行取样，实例索引也覆盖发布集合释放后仍由维护任务持有的会话
+            let _prepare = self.prepare_lock.lock().await;
+            self.prepared_instances
+                .lock()
+                .await
+                .values()
+                .filter_map(Weak::upgrade)
+                .filter(|prepared| {
+                    prepared.instance_id == instance_id
+                        && (prepared.revision < revision
+                            || (prepared.revision == revision
+                                && prepared.artifact_sha256 == artifact_sha256))
+                })
+                .map(|prepared| Arc::clone(&prepared.session))
+                .collect()
+        };
         shutdown_sessions(sessions, Duration::from_secs(2)).await;
     }
 

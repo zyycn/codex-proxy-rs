@@ -24,7 +24,7 @@ use crate::StoreResult;
 
 use super::{namespace, resource_fingerprint};
 
-const CONTINUATION_TTL: Duration = Duration::from_secs(4 * 60 * 60);
+pub(super) const CONTINUATION_TTL: Duration = Duration::from_secs(4 * 60 * 60);
 const MAX_CONTINUATIONS: usize = 65_536;
 const MAX_RECORD_BYTES: usize = 64 * 1024;
 const MAX_INDEX_CLEANUP_PER_RECORD: usize = 64;

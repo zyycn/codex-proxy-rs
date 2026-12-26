@@ -34,6 +34,40 @@ pub struct StatusTransitionUpdate {
     pub completed_at: Option<DateTime<Utc>>,
 }
 
+/// 每次领取由数据库分配新代次，旧执行者不能再续期或提交结果
+#[derive(Debug, Clone)]
+pub struct BackupClaim {
+    pub record: BackupRecord,
+    pub owner: String,
+    pub generation: i64,
+    pub retired_keys: Vec<String>,
+}
+
+impl BackupClaim {
+    /// 使用完整任务 ID 和执行代次隔离本地及远端文件
+    #[must_use]
+    pub fn staging_id(&self) -> String {
+        format!("{}_g{}", self.record.id, self.generation)
+    }
+
+    #[must_use]
+    pub fn upload_key(&self) -> String {
+        let directory = self
+            .record
+            .object_key
+            .rsplit_once('/')
+            .map_or("", |(dir, _)| dir);
+        let file = format!("codex-proxy-rs_{}.sql.gz", self.staging_id());
+        if directory.is_empty() {
+            file
+        } else {
+            format!("{directory}/{file}")
+        }
+    }
+}
+
+pub const BACKUP_LEASE_SECONDS: i32 = 90;
+
 /// 备份配置、任务与计划游标的 PostgreSQL 仓储端口
 #[async_trait]
 pub trait BackupRepository: Send + Sync {
@@ -94,12 +128,6 @@ pub trait BackupRepository: Send + Sync {
     /// 读取单条记录
     async fn load_backup_record(&self, id: &str) -> AdminStoreResult<Option<BackupRecord>>;
 
-    /// 读取中间状态记录（dumping/uploading），供启动恢复
-    async fn list_intermediate_records(&self) -> AdminStoreResult<Vec<BackupRecord>>;
-
-    /// 读取等待完成墓碑的记录（status = deleting）
-    async fn list_pending_deletions(&self, limit: u32) -> AdminStoreResult<Vec<BackupRecord>>;
-
     /// 读取 `expires_at` 已到期且非活跃的记录（completed/failed），供保留清理
     async fn list_expired_records(
         &self,
@@ -107,14 +135,22 @@ pub trait BackupRepository: Send + Sync {
         limit: u32,
     ) -> AdminStoreResult<Vec<BackupRecord>>;
 
-    /// 原子领取最旧的 queued 任务并迁移到 dumping；无任务返回 `None`
-    async fn claim_next_queued(&self, now: DateTime<Utc>)
-    -> AdminStoreResult<Option<BackupRecord>>;
+    /// 原子领取排队任务或租约过期的中间态任务，保留已提交的对象键与摘要
+    async fn claim_backup(
+        &self,
+        owner: &str,
+        now: DateTime<Utc>,
+    ) -> AdminStoreResult<Option<BackupClaim>>;
+
+    /// 单独领取一条删除任务，失败后等租约到期再尝试
+    async fn claim_deletion(&self, owner: &str) -> AdminStoreResult<Option<BackupClaim>>;
+
+    async fn renew_claim(&self, claim: &BackupClaim) -> AdminStoreResult<bool>;
 
     /// 条件迁移状态：要求当前状态一致；不匹配返回 `None`
     async fn transition_status(
         &self,
-        id: &str,
+        claim: &BackupClaim,
         transition: BackupStatusTransition,
         update: StatusTransitionUpdate,
         now: DateTime<Utc>,
@@ -129,7 +165,7 @@ pub trait BackupRepository: Send + Sync {
     ) -> AdminStoreResult<Option<BackupRecord>>;
 
     /// 远端删除成功后硬删除记录行
-    async fn delete_record(&self, id: &str) -> AdminStoreResult<()>;
+    async fn delete_record(&self, claim: &BackupClaim) -> AdminStoreResult<bool>;
 
     /// 条件推进计划游标；仅当启用状态、计划表达式、时区及旧游标仍匹配时才写入，返回是否推进
     async fn advance_schedule_cursor(
@@ -167,6 +203,7 @@ pub trait DatabaseDumpPort: Send + Sync {
 /// 一次 `pg_dump` 请求
 #[derive(Debug, Clone)]
 pub struct DumpRequest {
+    pub staging_id: String,
     pub backup_id: String,
     pub cancellation: gateway_core::lifecycle::CancellationToken,
 }
@@ -348,12 +385,6 @@ impl BackupRepository for UnavailableBackupRepository {
     async fn load_backup_record(&self, _id: &str) -> AdminStoreResult<Option<BackupRecord>> {
         Err(disabled_store())
     }
-    async fn list_intermediate_records(&self) -> AdminStoreResult<Vec<BackupRecord>> {
-        Err(disabled_store())
-    }
-    async fn list_pending_deletions(&self, _limit: u32) -> AdminStoreResult<Vec<BackupRecord>> {
-        Err(disabled_store())
-    }
     async fn list_expired_records(
         &self,
         _now: DateTime<Utc>,
@@ -361,15 +392,22 @@ impl BackupRepository for UnavailableBackupRepository {
     ) -> AdminStoreResult<Vec<BackupRecord>> {
         Err(disabled_store())
     }
-    async fn claim_next_queued(
+    async fn claim_backup(
         &self,
+        _owner: &str,
         _now: DateTime<Utc>,
-    ) -> AdminStoreResult<Option<BackupRecord>> {
+    ) -> AdminStoreResult<Option<BackupClaim>> {
+        Err(disabled_store())
+    }
+    async fn claim_deletion(&self, _owner: &str) -> AdminStoreResult<Option<BackupClaim>> {
+        Err(disabled_store())
+    }
+    async fn renew_claim(&self, _claim: &BackupClaim) -> AdminStoreResult<bool> {
         Err(disabled_store())
     }
     async fn transition_status(
         &self,
-        _id: &str,
+        _claim: &BackupClaim,
         _transition: BackupStatusTransition,
         _update: StatusTransitionUpdate,
         _now: DateTime<Utc>,
@@ -384,7 +422,7 @@ impl BackupRepository for UnavailableBackupRepository {
     ) -> AdminStoreResult<Option<BackupRecord>> {
         Err(disabled_store())
     }
-    async fn delete_record(&self, _id: &str) -> AdminStoreResult<()> {
+    async fn delete_record(&self, _claim: &BackupClaim) -> AdminStoreResult<bool> {
         Err(disabled_store())
     }
     async fn advance_schedule_cursor(

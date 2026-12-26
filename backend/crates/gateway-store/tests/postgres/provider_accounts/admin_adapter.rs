@@ -1153,6 +1153,107 @@ async fn authorization_conflict_preserves_accounts_revision_and_audit() {
 }
 
 #[tokio::test]
+async fn reset_credit_guard_excludes_other_instances_and_releases_the_session_on_drop() {
+    let Some(database) = TestDatabase::create("reset_credit_lock").await else {
+        return;
+    };
+    let gateway = admin_account_store(&database.pool);
+    let worker = admin_account_store(&database.pool);
+    let mut first = gateway
+        .try_lock_reset_credit("acct_a")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        worker
+            .try_lock_reset_credit("acct_a")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let second = worker
+        .try_lock_reset_credit("acct_b")
+        .await
+        .unwrap()
+        .unwrap();
+    first.check().await.unwrap();
+    // 两个锁会话不能占用测试业务池仅有的两个名额
+    let pooled = tokio::time::timeout(Duration::from_secs(2), database.pool.acquire())
+        .await
+        .unwrap()
+        .unwrap();
+    drop(pooled);
+    drop(first);
+    // 专用连接归还时异步清锁，等待同一账号实际可用
+    let mut next = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Some(guard) = worker.try_lock_reset_credit("acct_a").await.unwrap() {
+                break guard;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    next.check().await.unwrap();
+    drop((next, second));
+    database.close().await;
+}
+
+#[tokio::test]
+async fn reset_credit_session_is_bounded_cleared_before_reuse_and_replaced_after_disconnect() {
+    use gateway_admin::ports::store::AdminStoreErrorKind;
+
+    let Some(database) = TestDatabase::create("reset_credit_session").await else {
+        return;
+    };
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*database.pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let store = admin_account_store(&pool);
+    let owner = |account: &'static str| {
+        sqlx::query_scalar::<_, i32>(
+            "select pid from pg_locks
+             where locktype='advisory' and granted and objsubid=1
+               and database=(select oid from pg_database where datname=current_database())
+               and classid::bigint=((hashtextextended(current_schema() || ':' || $1::text,739223)>>32)&4294967295)
+               and objid::bigint=(hashtextextended(current_schema() || ':' || $1::text,739223)&4294967295)",
+        )
+        .bind(account)
+        .fetch_optional(&database.pool)
+    };
+    let first = store.try_lock_reset_credit("a").await.unwrap().unwrap();
+    let pid = owner("a").await.unwrap().unwrap();
+    assert!(matches!(store.try_lock_reset_credit("b").await,
+        Err(error) if error.kind() == AdminStoreErrorKind::Unavailable));
+    drop(first);
+    let mut second = store.try_lock_reset_credit("b").await.unwrap().unwrap();
+    assert_eq!(owner("b").await.unwrap(), Some(pid));
+    assert_eq!(owner("a").await.unwrap(), None);
+
+    // 只终止本测试独立 schema 中已经持锁的会话
+    let terminated: bool = sqlx::query_scalar("select pg_terminate_backend($1, 2000)")
+        .bind(pid)
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    assert!(terminated);
+    assert_eq!(
+        second.check().await.unwrap_err().kind(),
+        AdminStoreErrorKind::Unavailable
+    );
+    drop(second);
+    let mut recovered = store.try_lock_reset_credit("b").await.unwrap().unwrap();
+    recovered.check().await.unwrap();
+    assert_ne!(owner("b").await.unwrap().unwrap(), pid);
+    drop(recovered);
+    pool.close().await;
+    database.close().await;
+}
+
+#[tokio::test]
 async fn reset_credit_automation_persists_pending_checks_cas_and_follows_account_lifecycle() {
     use gateway_admin::{
         model::reset_credit_automation::*,

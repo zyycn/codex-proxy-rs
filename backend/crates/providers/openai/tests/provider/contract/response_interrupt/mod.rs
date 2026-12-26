@@ -243,7 +243,10 @@ async fn next_json(socket: &mut tokio_tungstenite::WebSocketStream<TcpStream>) -
     }
 }
 
-fn interrupt_context(control: ResponseControl, previous: Option<&str>) -> AttemptContext {
+pub(super) fn interrupt_context(
+    control: ResponseControl,
+    previous: Option<&str>,
+) -> AttemptContext {
     let account = ProviderAccountId::new("acct_provider_contract").unwrap();
     let provider = ProviderKind::new("openai").unwrap();
     AttemptContext::new(

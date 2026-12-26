@@ -599,6 +599,8 @@ impl ModelRequestRepository for PgExecutionStore {
         let observation = RequestObservation::finalized(&finalization)?;
         let transport_recovery = finalization.session_transport_recovery.as_ref();
         // 墙上时间可能回拨；终态必须可落盘，实际耗时仍保留 Core 的单调时钟观测
+        // 从本次请求的会话锚点出发查找恢复目标，用独立 EXISTS 跳过空集。
+        // 否则空库缓存的执行计划可能先扫描历史请求，再逐行重算恢复目标
         let finalized = sqlx::query_scalar::<_, i64>(
             "with finalized as (
              update model_requests
@@ -624,42 +626,41 @@ impl ModelRequestRepository for PgExecutionStore {
              returning id, client_api_key_ref, continuation_affinity_hash, request_kind,
                        continuation_requested, provider_kind, outcome, started_at, completed_at,
                        started_at - make_interval(secs => $32) as recovery_since
-           ), continuation_target as (
-             select min(prior.id) as id
-             from model_requests prior
-             cross join finalized current
-             where not current.continuation_requested
-               and current.request_kind is distinct from 'prewarm'
-               and current.continuation_affinity_hash is not null
-               and prior.client_api_key_ref = current.client_api_key_ref
-               and prior.continuation_affinity_hash = current.continuation_affinity_hash
-               and prior.continuation_requested
-               and (prior.diagnostic_trace_json ->> 'turnHash')
-                    is not distinct from ($29::jsonb ->> 'turnHash')
-               and prior.outcome in ('failed', 'incomplete')
-               and prior.error_kind = 'continuation_recovery_required'
-               and prior.recovered_at is null
-               and prior.completed_at between current.recovery_since and current.started_at
-             having count(*) = 1
-           ), recovery_target as (
-             select id from continuation_target
-             union all
-             select prior.id
-             from model_requests prior
-             cross join finalized current
-             where current.outcome = 'succeeded'
-               and current.provider_kind = $33
-               and current.continuation_affinity_hash is not null
-               and prior.client_api_key_ref = current.client_api_key_ref
-               and prior.continuation_affinity_hash = current.continuation_affinity_hash
-               and prior.provider_kind = $33
-               and prior.outcome = 'failed'
-               and prior.error_kind = 'upstream_unavailable'
-               and prior.upstream_transport = $34
-               and prior.upstream_send_state = 'ambiguous'
-               and prior.downstream_committed_at is null
-               and prior.recovered_at is null
-               and prior.completed_at between current.recovery_since and current.started_at
+           ), recovery_target as materialized (
+             select target.id
+             from finalized current
+             cross join lateral (
+               select min(prior.id) as id
+               from model_requests prior
+               where not current.continuation_requested
+                 and current.request_kind is distinct from 'prewarm'
+                 and prior.client_api_key_ref = current.client_api_key_ref
+                 and prior.continuation_affinity_hash = current.continuation_affinity_hash
+                 and prior.continuation_requested
+                 and (prior.diagnostic_trace_json ->> 'turnHash')
+                      is not distinct from ($29::jsonb ->> 'turnHash')
+                 and prior.outcome in ('failed', 'incomplete')
+                 and prior.error_kind = 'continuation_recovery_required'
+                 and prior.recovered_at is null
+                 and prior.completed_at between current.recovery_since and current.started_at
+               having count(*) = 1
+               union all
+               select prior.id
+               from model_requests prior
+               where current.outcome = 'succeeded'
+                 and current.provider_kind = $33
+                 and prior.client_api_key_ref = current.client_api_key_ref
+                 and prior.continuation_affinity_hash = current.continuation_affinity_hash
+                 and prior.provider_kind = $33
+                 and prior.outcome = 'failed'
+                 and prior.error_kind = 'upstream_unavailable'
+                 and prior.upstream_transport = $34
+                 and prior.upstream_send_state = 'ambiguous'
+                 and prior.downstream_committed_at is null
+                 and prior.recovered_at is null
+                 and prior.completed_at between current.recovery_since and current.started_at
+             ) target
+             where current.continuation_affinity_hash is not null
            ), recovery_update as (
              update model_requests prior
              set recovery_attempt_count = prior.recovery_attempt_count + 1,
@@ -677,8 +678,9 @@ impl ModelRequestRepository for PgExecutionStore {
                      'totalLatencyMs', greatest(0, floor(extract(epoch from (current.completed_at - prior.completed_at)) * 1000))::bigint))
                    else prior.request_observation_json end
              from finalized current
-             join recovery_target target on true
-             where prior.id = target.id
+             cross join recovery_target target
+             where exists (select 1 from recovery_target)
+               and prior.id = target.id
                and prior.recovered_at is null
              returning prior.id
            )
@@ -772,11 +774,13 @@ impl ExecutionStore for PgExecutionStore {
         &self,
         request_id: &ModelRequestId,
         deadline: gateway_core::lifecycle::Deadline,
+        initial_ttl: Option<std::time::Duration>,
     ) -> Box<dyn gateway_core::lifecycle::LeaseGuard> {
         let pool = self.pool.clone();
         let request_id = request_id.as_str().to_owned();
         Box::new(crate::lease_renewal::LeaseRenewal::spawn(
             deadline,
+            initial_ttl,
             // 请求记录为 best-effort 观测，续期失败不能取消客户端执行
             None,
             move |ttl| {

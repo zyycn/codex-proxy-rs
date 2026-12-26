@@ -14,7 +14,7 @@ pub(crate) struct CommandStoreWriters {
     pub(crate) budget: postgres::ClientBudgetWriter,
 }
 
-/// 短生命周期 CLI 只运行数据面必需的四个写泵，不注册恢复、保留或维护 Worker
+/// CLI 写泵和本进程计费登记续租共用命令的排空与取消边界
 pub struct CommandStoreDrain {
     cancellation: gateway_core::lifecycle::CancellationToken,
     tasks: Vec<tokio::task::JoinHandle<Result<(), WorkerTaskError>>>,
@@ -35,12 +35,16 @@ impl CommandStoreWriters {
             budget,
         } = self;
         let execution_idle = execution.idle();
-        let tasks = vec![
+        let renewal = budget.renewal_worker();
+        let mut tasks = vec![
             spawn_command_writer(execution, cancellation.child_token()),
             spawn_command_writer(client_key_usage, cancellation.child_token()),
             spawn_command_writer(admission_release, cancellation.child_token()),
             spawn_command_writer(budget, cancellation.child_token()),
         ];
+        if let Some(renewal) = renewal {
+            tasks.push(spawn_command_writer(renewal, cancellation.child_token()));
+        }
         CommandStoreDrain {
             cancellation,
             tasks,
@@ -124,6 +128,7 @@ pub(crate) fn store_worker_contributions(
     let ops_flush_restart =
         DaemonRestartPolicy::try_new(Duration::from_secs(1), Duration::from_secs(60))
             .map_err(worker_definition_error)?;
+    let budget_recovery = budget_writer.recovery_worker();
     let mut contributions = vec![
         WorkerContribution::Registration(
             WorkerRegistration::try_new(
@@ -181,6 +186,19 @@ pub(crate) fn store_worker_contributions(
             .map_err(worker_definition_error)?,
         ),
     ];
+    if let Some(recovery) = budget_recovery {
+        contributions.push(WorkerContribution::Registration(
+            WorkerRegistration::try_new(
+                WorkerId::try_new(WorkerKind::OpsFlush, "postgres_charge_recovery")
+                    .map_err(worker_definition_error)?,
+                WorkerRunnable::Daemon {
+                    restart: ops_flush_restart,
+                    task: Box::new(recovery),
+                },
+            )
+            .map_err(worker_definition_error)?,
+        ));
+    }
     if let Some(persistence) = recent_requests {
         contributions.push(WorkerContribution::Registration(
             WorkerRegistration::try_new(
@@ -347,6 +365,7 @@ fn postgres_acquire_timeout_state(
 }
 
 pub(crate) struct RedisHealthProbe {
+    pub(crate) marker: Option<crate::cluster::CoordinationMarker>,
     pub(crate) connection: ::redis::aio::ConnectionManager,
 }
 impl HealthProbe for RedisHealthProbe {
@@ -361,6 +380,14 @@ impl HealthProbe for RedisHealthProbe {
     fn check(&self) -> futures::future::BoxFuture<'_, HealthState> {
         Box::pin(async move {
             let mut connection = self.connection.clone();
+            if let Some(marker) = &self.marker {
+                return match marker.verify(&mut connection).await {
+                    Ok(()) => HealthState::Healthy,
+                    Err(_) => {
+                        HealthState::Unhealthy("Redis cluster marker is unavailable".to_owned())
+                    }
+                };
+            }
             match ::redis::cmd("PING")
                 .query_async::<String>(&mut connection)
                 .await

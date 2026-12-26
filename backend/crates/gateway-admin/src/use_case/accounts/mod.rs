@@ -2,6 +2,7 @@
 
 mod reset_credit_automation;
 
+use self::reset_credit_automation::map_automation_store_error;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -222,8 +223,6 @@ pub(crate) struct DefaultAccountsService {
     snapshot: Arc<dyn SnapshotControl>,
     probe: Arc<dyn AccountProbe>,
     upstream_info: Option<Arc<dyn crate::ports::peer::PeerUpstreamService>>,
-    reset_credit_locks:
-        Arc<futures::lock::Mutex<BTreeMap<ProviderAccountId, Arc<futures::lock::Mutex<()>>>>>,
 }
 
 impl DefaultAccountsService {
@@ -253,20 +252,7 @@ impl DefaultAccountsService {
             snapshot,
             probe,
             upstream_info,
-            reset_credit_locks: Arc::new(futures::lock::Mutex::new(BTreeMap::new())),
         }
-    }
-
-    async fn reset_credit_lock(
-        &self,
-        account_id: &ProviderAccountId,
-    ) -> Arc<futures::lock::Mutex<()>> {
-        let mut locks = self.reset_credit_locks.lock().await;
-        Arc::clone(
-            locks
-                .entry(account_id.clone())
-                .or_insert_with(|| Arc::new(futures::lock::Mutex::new(()))),
-        )
     }
 
     async fn read_quotas(
@@ -1348,12 +1334,19 @@ impl AccountsService for DefaultAccountsService {
         context: &MutationContext,
         account_id: ProviderAccountId,
     ) -> Result<ProviderResetCredits, AdminError> {
-        let lock = self.reset_credit_lock(&account_id).await;
-        let _guard = lock.lock().await;
+        // 查卡本身不要求独占，未取得操作权时不能用这次观测覆盖正在变化的计划
+        let guard = self.try_reset_credit_lock(&account_id).await;
         let credits = self
             .reset_credits_upstream(context, account_id.clone())
             .await?;
-        if let Err(error) = self.remember_reset_credits(&account_id, &credits).await {
+        let update = async {
+            let Some(mut guard) = guard? else {
+                return Ok(());
+            };
+            guard.check().await.map_err(map_automation_store_error)?;
+            self.remember_reset_credits(&account_id, &credits).await
+        };
+        if let Err(error) = update.await {
             tracing::warn!(
                 account_id = account_id.as_str(),
                 error_kind = error.kind().as_str(),
@@ -1368,13 +1361,12 @@ impl AccountsService for DefaultAccountsService {
         context: &MutationContext,
         command: ConsumeProviderResetCredit,
     ) -> Result<ProviderResetCreditResult, AdminError> {
-        let lock = self.reset_credit_lock(&command.account_id).await;
-        let _guard = lock.lock().await;
+        let mut guard = self.reset_credit_lock(&command.account_id).await?;
         let automation = self
             .accounts
             .reset_credit_automation(command.account_id.as_str())
             .await
-            .map_err(|e| map_store_error(e, "reset-credit automation"))?;
+            .map_err(map_automation_store_error)?;
         if automation.as_ref().is_some_and(|record| {
             record
                 .state
@@ -1389,7 +1381,9 @@ impl AccountsService for DefaultAccountsService {
         }
         let account_id = command.account_id.clone();
         let requested_credit = command.credit_id.clone();
-        let result = self.consume_reset_credit_upstream(context, command).await?;
+        let result = self
+            .consume_reset_credit_upstream(context, command, guard.as_mut())
+            .await?;
         // 停用会保留用卡计划，仍需移除已确认消费的卡片
         if matches!(result.code.as_str(), "reset" | "already_redeemed")
             && let Err(error) = self

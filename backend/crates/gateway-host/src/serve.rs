@@ -4,7 +4,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use axum::Router;
+use axum::{
+    Router,
+    extract::{Request, State},
+    middleware::{Next, from_fn_with_state},
+    response::{IntoResponse, Response},
+};
 use gateway_core::lifecycle::CancellationToken;
 use gateway_core::lifecycle::{ConnectionDraining, ConnectionGuard, ConnectionLifecycle};
 
@@ -18,11 +23,13 @@ const BIND_RETRY_MAX_DELAY: Duration = Duration::from_secs(1);
 
 pub struct ConnectionTracker {
     state: Arc<ConnectionState>,
+    draining: CancellationToken,
     cancellation: CancellationToken,
 }
 
 struct ConnectionState {
     value: AtomicUsize,
+    drained: CancellationToken,
 }
 
 impl ConnectionTracker {
@@ -31,14 +38,22 @@ impl ConnectionTracker {
         Self {
             state: Arc::new(ConnectionState {
                 value: AtomicUsize::new(0),
+                drained: CancellationToken::new(),
             }),
+            draining: CancellationToken::new(),
             cancellation,
         }
     }
 
     pub(crate) fn begin_draining(&self) {
-        self.state.value.fetch_or(DRAINING_BIT, Ordering::AcqRel);
-        self.cancellation.cancel();
+        if self.state.value.fetch_or(DRAINING_BIT, Ordering::AcqRel) & ACTIVE_MASK == 0 {
+            self.state.drained.cancel();
+        }
+        self.draining.cancel();
+    }
+
+    pub(crate) async fn drained(&self) {
+        self.state.drained.cancelled().await;
     }
 }
 
@@ -65,6 +80,10 @@ impl ConnectionLifecycle for ConnectionTracker {
         }
     }
 
+    fn draining(&self) -> CancellationToken {
+        self.draining.clone()
+    }
+
     fn cancellation(&self) -> CancellationToken {
         self.cancellation.clone()
     }
@@ -82,7 +101,9 @@ impl ConnectionGuard for ActiveConnection {}
 
 impl Drop for ActiveConnection {
     fn drop(&mut self) {
-        self.state.value.fetch_sub(1, Ordering::AcqRel);
+        if self.state.value.fetch_sub(1, Ordering::AcqRel) == DRAINING_BIT | 1 {
+            self.state.drained.cancel();
+        }
     }
 }
 
@@ -107,32 +128,52 @@ pub async fn bind_listener(address: &str) -> std::io::Result<tokio::net::TcpList
     }
 }
 
+// 覆盖 keep-alive 上的新请求；长流和升级连接由 API 另持登记直到交付结束
+async fn admit_http(
+    State(connections): State<Arc<ConnectionTracker>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if matches!(request.uri().path(), "/livez" | "/healthz" | "/readyz") {
+        if request.uri().path() == "/readyz" && connections.is_draining() {
+            return http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        return next.run(request).await;
+    }
+    let Ok(_request) = connections.try_register() else {
+        return http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    next.run(request).await
+}
+
 pub(crate) async fn serve_router(
     router: Router,
     host: &str,
     port: u16,
     cancellation: CancellationToken,
     connections: Arc<ConnectionTracker>,
+    drain: impl Future<Output = ()>,
 ) -> Result<(), ServeError> {
     let listener = bind_listener(&format!("{host}:{port}"))
         .await
         .map_err(ServeError::Bind)?;
     tracing::info!(target: "gateway_startup", pid = std::process::id(), host, port, "网关开始监听");
 
-    // 所有关闭入口都停止等待长请求；丢弃 serve 关闭监听，存量连接随进程退出终止
-    // 后台落盘由 Host 的 Worker 关闭阶段独立收尾
+    let router = router.layer(from_fn_with_state(Arc::clone(&connections), admit_http));
     let serve = axum::serve(
         listener,
         router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     );
-    let result = tokio::select! {
+    // 排空阶段继续响应探针，拒绝新业务请求；收尾前再释放监听端口
+    tokio::select! {
         biased;
-        () = wait_for_shutdown(&cancellation) => Ok(()),
+        () = async {
+            wait_for_shutdown(&cancellation).await;
+            connections.begin_draining();
+            drain.await;
+        } => Ok(()),
         result = serve => result.map_err(ServeError::Serve),
-    };
-    connections.begin_draining();
-    tracing::info!(target: "gateway_shutdown", "停止等待存量连接，后台落盘完成后退出进程");
-    result
+    }
 }
 
 pub(crate) async fn wait_for_shutdown(cancellation: &CancellationToken) {

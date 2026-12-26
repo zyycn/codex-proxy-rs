@@ -76,6 +76,10 @@ impl ProcessSystemOperations {
         }
     }
 
+    pub(crate) fn instance_id(&self) -> &str {
+        &self.instance_id
+    }
+
     /// Store 就绪后绑定受控诊断端口，不改变 Host 的初始化顺序
     pub fn set_diagnostics(
         &self,
@@ -85,6 +89,9 @@ impl ProcessSystemOperations {
     }
 
     fn lock_operation(&self) -> Result<OwnedMutexGuard<Option<RestartGuard>>, OperationError> {
+        if self.config.deployment_mode == "cluster" {
+            return Err(conflict("请通过集群部署工具更新、回滚或重启服务"));
+        }
         let operation = Arc::clone(&self.operation_lock)
             .try_lock_owned()
             .map_err(|_| conflict("已有系统操作正在执行"))?;
@@ -362,7 +369,8 @@ impl SystemOperations for ProcessSystemOperations {
         Ok(SystemVersion {
             version: self.config.version.clone(),
             instance_id: self.instance_id.clone(),
-            restart_supported: self.config.self_restart_enabled,
+            restart_supported: self.config.deployment_mode != "cluster"
+                && self.config.self_restart_enabled,
             git_sha: self.config.git_sha.clone(),
             build_time: self.config.build_time.clone(),
             deployment_mode: self.config.deployment_mode.clone(),

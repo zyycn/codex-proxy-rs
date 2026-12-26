@@ -33,6 +33,7 @@ async fn missing_lease_and_pending_renewal_preserve_distinct_causes() {
             let observed = calls.clone();
             let _guard = LeaseRenewal::spawn(
                 Deadline::default(),
+                None,
                 Some((token.clone(), kind)),
                 move |_| {
                     observed.fetch_add(1, Ordering::SeqCst);
@@ -70,6 +71,7 @@ async fn temporary_failure_recovers_without_terminal_cancellation() {
     let observed = calls.clone();
     let guard = LeaseRenewal::spawn(
         Deadline::default(),
+        None,
         Some((token.clone(), RequestLeaseKind::Credential)),
         move |_| {
             let first = observed.fetch_add(1, Ordering::SeqCst) == 0;
@@ -97,6 +99,7 @@ async fn exhausted_retry_window_retains_expiration_cause() {
     let token = CancellationToken::new();
     let _guard = LeaseRenewal::spawn(
         Deadline::default(),
+        None,
         Some((token.clone(), RequestLeaseKind::ClientAdmission)),
         |_| Box::pin(async { Err(temporary_error()) }),
     );
@@ -115,11 +118,41 @@ async fn explicit_deadline_and_observation_lease_do_not_cancel_business() {
     let token = CancellationToken::new();
     let _guard = LeaseRenewal::spawn(
         std::time::SystemTime::UNIX_EPOCH.into(),
+        None,
         Some((token.clone(), RequestLeaseKind::Credential)),
         |_| panic!("elapsed request does not renew"),
     );
-    let _observation =
-        LeaseRenewal::spawn(Deadline::default(), None, |_| Box::pin(async { Ok(false) }));
+    let _observation = LeaseRenewal::spawn(Deadline::default(), None, None, |_| {
+        Box::pin(async { Ok(false) })
+    });
     tokio::task::yield_now().await;
     assert_eq!(token.reason(), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn initial_lease_defers_the_first_renewal_and_drop_stops_the_timer() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observed = calls.clone();
+    let guard = LeaseRenewal::spawn(
+        Deadline::default(),
+        Some(REQUEST_LEASE_TTL),
+        None,
+        move |_| {
+            observed.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(true) })
+        },
+    );
+    tokio::task::yield_now().await;
+    tokio::time::advance(REQUEST_LEASE_TTL / 6).await;
+    tokio::task::yield_now().await;
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    for expected in 1..=2 {
+        tokio::time::advance(REQUEST_LEASE_TTL / 3).await;
+        tokio::task::yield_now().await;
+        assert_eq!(calls.load(Ordering::SeqCst), expected);
+    }
+    drop(guard);
+    tokio::time::advance(REQUEST_LEASE_TTL).await;
+    tokio::task::yield_now().await;
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
 }

@@ -259,6 +259,10 @@ impl PumpLifecycleState {
 
 /// 由后台 pump 任务托管的 WebSocket 连接句柄
 pub(crate) struct PumpedWebSocket {
+    pub(super) location: Option<crate::transport::protocol::responses::SocketLocation>,
+    pub(super) next_location: Option<crate::transport::protocol::responses::SocketLocation>,
+    pub(super) registration: Option<Box<dyn gateway_core::upstream::SocketRegistration>>,
+    pub(super) remote: Option<tokio_util::sync::CancellationToken>,
     connection_id: Uuid,
     tx_command: mpsc::Sender<PumpCommand>,
     rx_message: SharedMessages,
@@ -290,9 +294,52 @@ impl PumpedWebSocket {
         context: PumpLogContext,
         proxy_permit: Option<super::pool::ProxyConnectionPermit>,
     ) -> Self {
+        Self::spawn(
+            Uuid::new_v4(),
+            move |rx_command, tx_message, connection_id, closed_for_task, lifecycle_for_task| async move {
+                let loss = super::pool::ProxyConnectionPermit::loss(proxy_permit.as_ref());
+                let inner = PumpSocket {
+                    stream: inner,
+                    _proxy_permit: proxy_permit,
+                };
+                tokio::select! {
+                    biased;
+                    () = loss => {}
+                    () = pump_loop(connection_id,inner,rx_command,tx_message,context,closed_for_task,lifecycle_for_task) => {}
+                }
+            },
+        )
+    }
+
+    pub(super) fn delegated(
+        id: Uuid,
+        link: gateway_core::upstream::SocketLink,
+        token: tokio_util::sync::CancellationToken,
+    ) -> Self {
+        let cancellation = token.clone();
+        let mut socket = Self::spawn(id, move |commands, messages, _, _, _| async move {
+            tokio::select! {
+                biased;
+                () = cancellation.cancelled() => {}
+                () = super::relay::pump(link,commands,messages) => {}
+            }
+        });
+        socket.remote = Some(token);
+        socket
+    }
+
+    fn spawn<F: Future<Output = ()> + Send + 'static>(
+        connection_id: Uuid,
+        task: impl FnOnce(
+            mpsc::Receiver<PumpCommand>,
+            mpsc::Sender<Result<Message, CodexWebSocketExchangeError>>,
+            Uuid,
+            Arc<AtomicBool>,
+            Arc<Mutex<PumpLifecycleState>>,
+        ) -> F,
+    ) -> Self {
         let (tx_command, rx_command) = mpsc::channel::<PumpCommand>(PUMP_COMMAND_BUFFER);
         let (tx_message, rx_message) = mpsc::channel(PUMP_MESSAGE_BUFFER);
-        let connection_id = Uuid::new_v4();
         let opened_at = Instant::now();
         let closed = Arc::new(AtomicBool::new(false));
         let closed_for_task = Arc::clone(&closed);
@@ -303,23 +350,18 @@ impl PumpedWebSocket {
             exit_reason: None,
         }));
         let lifecycle_for_task = Arc::clone(&lifecycle);
-        let inner = PumpSocket {
-            stream: inner,
-            _proxy_permit: proxy_permit,
-        };
-        let pump = tokio::spawn(async move {
-            pump_loop(
-                connection_id,
-                inner,
-                rx_command,
-                tx_message,
-                context,
-                closed_for_task,
-                lifecycle_for_task,
-            )
-            .await;
-        });
+        let pump = tokio::spawn(task(
+            rx_command,
+            tx_message,
+            connection_id,
+            closed_for_task,
+            lifecycle_for_task,
+        ));
         Self {
+            location: None,
+            next_location: None,
+            registration: None,
+            remote: None,
             connection_id,
             tx_command,
             rx_message: Arc::new(tokio::sync::Mutex::new(rx_message)),
@@ -328,6 +370,18 @@ impl PumpedWebSocket {
             lifecycle,
             pump: Some(pump),
         }
+    }
+
+    pub(super) fn retain_control(self) {
+        let Some(token) = self.remote.clone().filter(|_| self.control.is_some()) else {
+            return;
+        };
+        tokio::spawn(async move {
+            tokio::select! {
+                () = token.cancelled() => {}
+                () = self.tx_command.closed() => {}
+            }
+        });
     }
 
     /// 通过 pump 发送一条消息，区分未开始发送与底层传输失败

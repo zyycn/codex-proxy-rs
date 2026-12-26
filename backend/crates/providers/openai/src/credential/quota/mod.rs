@@ -39,7 +39,9 @@ use gateway_core::account::{
     QuotaObservationTouch, QuotaState, QuotaWriteOutcome,
 };
 use gateway_core::provider_ports::{
-    ProviderCooldown, ProviderCooldownPort, ProviderRuntimePolicyPort,
+    ProviderCooldown, ProviderCooldownPort, ProviderLeaseAcquisition, ProviderLeaseGuard,
+    ProviderLeasePort, ProviderLeaseRequest, ProviderRefreshLeaseRequest,
+    ProviderRuntimePolicyPort,
 };
 use gateway_protocol::openai::events::{
     ParsedRateLimits, RateLimitDetails, RateLimitWindow, parse_rate_limit_headers,
@@ -179,6 +181,7 @@ impl From<gateway_core::error::StoreError> for CodexCredentialQuotaError {
 }
 
 pub struct CodexCredentialQuotaService {
+    leases: Option<Arc<dyn ProviderLeasePort>>,
     repository: CodexCredentialRepository,
     store: Arc<dyn ProviderAccountStore>,
     profile: CodexWireProfileState,

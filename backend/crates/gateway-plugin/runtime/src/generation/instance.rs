@@ -165,6 +165,7 @@ impl PluginRuntime {
                 }
                 _ => AdminError::invalid("插件状态 owner 无法恢复"),
             })?;
+        let stateful = !state_configuration.namespaces.is_empty();
         let private_state = Arc::new(PluginPrivateState::new(
             self.state.clone(),
             &manifest,
@@ -212,35 +213,39 @@ impl PluginRuntime {
         )?;
         callbacks.registration_body_limit = request_body_limit;
         let callbacks = Arc::new(callbacks);
-        let session = Arc::new(
-            RpcSession::start_supervised(
-                package.clone(),
-                handshake,
-                self.config.rpc_limits,
-                &self.processes,
-                callbacks.clone(),
-                lifecycle,
-            )
-            .await
-            .map_err(|error| match error {
-                crate::RpcError::Budget(gateway_plugin_sdk::CallBudgetError::Invalid {
-                    stage,
-                    milliseconds,
-                }) => AdminError::invalid(format!(
-                    "插件阶段 {stage:?} 的调用预算无效：{milliseconds} 毫秒"
-                )),
-                _ => AdminError::unavailable("插件进程握手失败"),
-            })?,
-        );
+        let session = RpcSession::start_supervised(
+            package.clone(),
+            handshake,
+            self.config.rpc_limits,
+            &self.processes,
+            callbacks.clone(),
+            lifecycle,
+        )
+        .await
+        .map_err(|error| match error {
+            crate::RpcError::Budget(gateway_plugin_sdk::CallBudgetError::Invalid {
+                stage,
+                milliseconds,
+            }) => AdminError::invalid(format!(
+                "插件阶段 {stage:?} 的调用预算无效：{milliseconds} 毫秒"
+            )),
+            _ => AdminError::unavailable("插件进程握手失败"),
+        })?;
+        let maintenance = manifest
+            .contributes
+            .contains_key(&gateway_plugin_sdk::Capability::Maintenance);
+        let session = if self.config.shared_calls && (stateful || maintenance) {
+            session.with_barrier(self.state.clone(), instance.revision, stateful)
+        } else {
+            session
+        };
         let prepared = PreparedInstance {
             instance_id: instance_id.clone(),
             artifact_sha256: instance.artifact_sha256.clone(),
             revision: instance.revision,
-            session,
+            session: Arc::new(session),
             private_state: private_state.clone(),
-            maintenance: manifest
-                .contributes
-                .contains_key(&gateway_plugin_sdk::Capability::Maintenance),
+            maintenance,
             contributions: PreparedContributions::default(),
         };
         Ok(StartedInstance {

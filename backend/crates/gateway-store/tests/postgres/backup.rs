@@ -287,13 +287,13 @@ async fn backup_lifecycle_transitions_through_deleting_and_hard_delete() {
 
     let started_at = record.created_at + chrono::Duration::seconds(1);
     let claimed = repository
-        .claim_next_queued(started_at)
+        .claim_backup("a", started_at)
         .await
         .expect("claim")
         .expect("claimed one task");
-    assert_eq!(claimed.status, BackupStatus::Dumping);
-    assert_eq!(claimed.attempt_count, 1);
-    assert!(claimed.started_at.is_some());
+    assert_eq!(claimed.record.status, BackupStatus::Dumping);
+    assert_eq!(claimed.record.attempt_count, 1);
+    assert!(claimed.record.started_at.is_some());
 
     let update = StatusTransitionUpdate {
         size_bytes: Some(10),
@@ -302,7 +302,7 @@ async fn backup_lifecycle_transitions_through_deleting_and_hard_delete() {
     };
     let uploading = repository
         .transition_status(
-            &record.id,
+            &claimed,
             transition(BackupStatus::Dumping, BackupStatus::Uploading),
             update,
             started_at + chrono::Duration::seconds(1),
@@ -315,7 +315,7 @@ async fn backup_lifecycle_transitions_through_deleting_and_hard_delete() {
 
     let completed = repository
         .transition_status(
-            &record.id,
+            &claimed,
             transition(BackupStatus::Uploading, BackupStatus::Completed),
             StatusTransitionUpdate::default(),
             started_at + chrono::Duration::seconds(2),
@@ -347,8 +347,9 @@ async fn backup_lifecycle_transitions_through_deleting_and_hard_delete() {
         .expect("transition matched");
     assert_eq!(deleting.status, BackupStatus::Deleting);
 
+    let delete = repository.claim_deletion("b").await.unwrap().unwrap();
     repository
-        .delete_record(&record.id)
+        .delete_record(&delete)
         .await
         .expect("hard delete");
     assert!(
@@ -383,13 +384,13 @@ async fn active_task_unique_index_blocks_second_queued() {
     let started_at = record.created_at + chrono::Duration::seconds(1);
     let completed_at = started_at + chrono::Duration::seconds(1);
     let claimed = repository
-        .claim_next_queued(started_at)
+        .claim_backup("a", started_at)
         .await
         .expect("claim")
         .expect("claimed");
     repository
         .transition_status(
-            &claimed.id,
+            &claimed,
             transition(BackupStatus::Dumping, BackupStatus::Failed),
             StatusTransitionUpdate {
                 error_code: Some("backup.pg_dump_failed".to_owned()),
@@ -687,14 +688,14 @@ async fn manual_backup_mutations_roll_back_when_their_audit_cannot_be_written() 
         .await
         .expect("create with audit");
     let started_at = record.created_at + chrono::Duration::seconds(1);
-    repository
-        .claim_next_queued(started_at)
+    let claimed = repository
+        .claim_backup("a", started_at)
         .await
         .expect("claim backup fixture")
         .expect("queued backup is claimed");
     repository
         .transition_status(
-            &backup_id,
+            &claimed,
             transition(BackupStatus::Dumping, BackupStatus::Failed),
             StatusTransitionUpdate {
                 error_code: Some("test_failure".to_owned()),
@@ -771,5 +772,95 @@ async fn manual_backup_mutations_roll_back_when_their_audit_cannot_be_written() 
             ),
         ]
     );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn backup_takeover_fences_old_writers_and_isolates_archive_keys() {
+    let Some(db) = TestDatabase::create("backup_takeover").await else {
+        return;
+    };
+    let first = PgBackupRepository::new(db.pool.clone());
+    let other = PgBackupRepository::new(db.pool.clone());
+    let task = seed(1, &"a".repeat(32), None);
+    first
+        .insert_backup_record(task.clone(), &context())
+        .await
+        .unwrap();
+    let (a, b) = tokio::join!(
+        first.claim_backup("a", Utc::now()),
+        other.claim_backup("b", Utc::now())
+    );
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_ne!(a.is_some(), b.is_some());
+    let old = a.or(b).unwrap();
+    assert!(first.renew_claim(&old).await.unwrap());
+    let upload = || transition(BackupStatus::Dumping, BackupStatus::Uploading);
+    let complete = || transition(BackupStatus::Uploading, BackupStatus::Completed);
+    let metadata = || StatusTransitionUpdate {
+        size_bytes: Some(42),
+        sha256: Some("1".repeat(64)),
+        ..Default::default()
+    };
+    let previous = first
+        .transition_status(&old, upload(), metadata(), Utc::now())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(previous.object_key, old.upload_key());
+    let expire = || async {
+        sqlx::query("update backup_records set lease_until = clock_timestamp() - interval '1 second' where id=$1")
+            .bind(&task.id).execute(&db.pool).await.unwrap();
+    };
+    expire().await;
+    assert!(!first.renew_claim(&old).await.unwrap());
+    let current = other
+        .claim_backup("replacement", Utc::now())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(current.generation, old.generation + 1);
+    assert_eq!(current.record.object_key, previous.object_key);
+    assert!(
+        first
+            .transition_status(&old, complete(), Default::default(), Utc::now())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    other
+        .transition_status(
+            &current,
+            transition(BackupStatus::Uploading, BackupStatus::Dumping),
+            Default::default(),
+            Utc::now(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let next = other
+        .transition_status(&current, upload(), metadata(), Utc::now())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.object_key, current.upload_key());
+    assert_ne!(next.object_key, previous.object_key);
+    other
+        .transition_status(&current, complete(), Default::default(), Utc::now())
+        .await
+        .unwrap()
+        .unwrap();
+    first
+        .transition_to_deleting(&task.id, Utc::now(), None)
+        .await
+        .unwrap()
+        .unwrap();
+    let cleaner = first.claim_deletion("first").await.unwrap().unwrap();
+    assert_eq!(cleaner.retired_keys, [previous.object_key]);
+    assert!(other.claim_deletion("next").await.unwrap().is_none());
+    expire().await;
+    let next = other.claim_deletion("next").await.unwrap().unwrap();
+    assert!(!first.delete_record(&cleaner).await.unwrap());
+    assert!(other.delete_record(&next).await.unwrap());
     db.close().await;
 }

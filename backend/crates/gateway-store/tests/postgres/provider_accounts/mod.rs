@@ -10,6 +10,7 @@ mod admin_adapter;
 mod authorization;
 mod core_adapter;
 mod deletion;
+mod import_tasks;
 mod protection_revision;
 mod quota;
 mod timestamps;

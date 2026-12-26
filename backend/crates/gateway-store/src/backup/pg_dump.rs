@@ -51,8 +51,8 @@ impl DatabaseDumpPort for PgDumpAdapter {
         self.staging
             .ensure_capacity()
             .map_err(|_| staging_space_exhausted())?;
-        let partial = self.staging.partial_path(&request.backup_id);
-        let final_path = self.staging.final_path(&request.backup_id);
+        let partial = self.staging.partial_path(&request.staging_id);
+        let final_path = self.staging.final_path(&request.staging_id);
 
         if request.cancellation.is_cancelled() {
             return Err(cancelled());

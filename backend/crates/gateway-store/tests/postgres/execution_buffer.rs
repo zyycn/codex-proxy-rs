@@ -457,6 +457,44 @@ async fn global_item_budget_includes_writes_running_in_every_lane() {
 }
 
 #[tokio::test]
+async fn observation_backlog_leaves_connections_for_business_queries() {
+    for (pool_size, expected_writers) in [(2, 1), (7, 3), (20, 5)] {
+        let inner = Arc::new(BlockingStore::default());
+        let (store, writer) =
+            BufferedExecutionStore::with_pool_limit(Arc::clone(&inner), pool_size);
+        let writer = Arc::new(writer);
+        let cancellation = CancellationToken::new();
+        for index in 0..32 {
+            let id = ModelRequestId::new(format!("req_budget_{index}")).expect("request id");
+            store
+                .mark_send_state(&id, UpstreamSendState::Sent)
+                .await
+                .expect("enqueue");
+        }
+        let task = tokio::spawn({
+            let writer = Arc::clone(&writer);
+            let cancellation = cancellation.clone();
+            async move { writer.run(WorkerDaemonContext::new(cancellation)).await }
+        });
+        inner.wait_for_started(expected_writers).await;
+        inner.releases.add_permits(32);
+        assert!(
+            writer
+                .wait_until_idle(Instant::now() + Duration::from_secs(2))
+                .await
+        );
+        cancellation.cancel();
+        task.await.expect("writer task").expect("writer shutdown");
+        assert_eq!(
+            inner.maximum_active.load(Ordering::Acquire),
+            expected_writers
+        );
+        assert_eq!(store.stats().persisted_total, 32);
+        assert_eq!(store.stats().dropped_total, 0);
+    }
+}
+
+#[tokio::test]
 async fn all_lanes_share_one_shutdown_deadline_for_inflight_writes() {
     let inner = Arc::new(BlockingStore::default());
     let (store, writer) = BufferedExecutionStore::with_capacity(

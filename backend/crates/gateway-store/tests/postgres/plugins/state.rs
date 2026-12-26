@@ -1145,3 +1145,60 @@ async fn migration_promotes_atomically_and_incomplete_staging_cannot_replace_act
     );
     database.close().await;
 }
+
+#[tokio::test]
+async fn plugin_maintenance_is_exclusive_and_migration_waits_for_remote_calls() {
+    let Some(db) = TestDatabase::create("plugin_barrier").await else {
+        return;
+    };
+    initialize_revision(&db).await;
+    let store = PgPluginStore::new(db.pool.clone());
+    let remote = PgPluginStore::new(db.pool.clone());
+    let (mut previous, digest, target) = transition_fixture(&store).await;
+    let config = configuration(schema(1, vec![], 10));
+    let commit = || PluginStateCommit {
+        configuration: config.clone(),
+        transition_id: None,
+    };
+    let snapshot = store.load_instances().await.unwrap();
+    previous.enabled = true;
+    let active = store
+        .save_instance_with_state(previous, snapshot.config_revision, commit(), &context())
+        .await
+        .unwrap();
+    let old = active.instance;
+    let enter =
+        |maintenance| remote.enter_call(&old.id, &old.artifact_sha256, old.revision, maintenance);
+    let ordinary = enter(false).await.unwrap().unwrap();
+    let job = store
+        .enter_call(&old.id, &old.artifact_sha256, old.revision, true)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(enter(true).await.unwrap().is_none());
+    let mut disabled = old.clone();
+    disabled.enabled = false;
+    let disabled = store
+        .save_instance_with_state(disabled, active.config_revision, commit(), &context())
+        .await
+        .unwrap()
+        .instance;
+    assert!(!job.check(true).await.unwrap());
+    assert!(enter(false).await.unwrap().is_none());
+    drop(job);
+    let begin = store.begin_transition(&disabled.id, disabled.revision, &digest, target);
+    tokio::pin!(begin);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut begin)
+            .await
+            .is_err()
+    );
+    drop(ordinary);
+    let transition = tokio::time::timeout(Duration::from_secs(3), begin)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(enter(true).await.unwrap().is_none());
+    drop(transition);
+    db.close().await;
+}

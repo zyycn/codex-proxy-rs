@@ -9,6 +9,7 @@
     "plugins": "Plugins",
     "appearance": "Theme",
     "settings": "Settings",
+    "multiNodeDeployment": "Multi-node deployment",
     "update": {
       "available": "Update available, open System update",
       "open": "Open System update"

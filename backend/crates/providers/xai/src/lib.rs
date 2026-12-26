@@ -132,17 +132,20 @@ pub async fn initialize(
         profile.clone(),
         Arc::clone(&runtime_policy),
     ));
-    let quota = Arc::new(GrokCredentialQuotaService::new(
-        repository.clone(),
-        billing_transport,
-        profile.clone(),
-        Arc::clone(&runtime_policy),
-        timezone,
-    ));
+    let quota = Arc::new(
+        GrokCredentialQuotaService::new(
+            repository.clone(),
+            billing_transport,
+            profile.clone(),
+            Arc::clone(&runtime_policy),
+            timezone,
+        )
+        .with_leases(Arc::clone(&leases)),
+    );
     let selector: Arc<dyn GrokSessionSelector> = Arc::new(GrokAccountSessionSelector::new(
         provider_kind.clone(),
         repository.clone(),
-        catalog_cache,
+        catalog_cache.clone(),
         Arc::clone(&quota),
         Arc::clone(&leases),
         Arc::clone(&cooldowns),
@@ -210,6 +213,7 @@ pub async fn initialize(
         refresh,
         quota,
         catalog,
+        catalog_cache,
         accounts,
         provider_kind,
         cli_release,

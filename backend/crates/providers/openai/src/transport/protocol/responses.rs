@@ -132,6 +132,7 @@ pub struct CodexResponsesRequest {
     pub previous_response_scope: Option<PreviousResponseScope>,
     /// 仅在 Core 允许原连接重试时，等待 Provider 判定失败帧能否安全重放
     pub(crate) defer_failed_continuation: bool,
+    pub(crate) socket_attempt: Option<Box<SocketAttempt>>,
 }
 
 impl fmt::Debug for CodexResponsesRequest {
@@ -148,6 +149,22 @@ impl fmt::Debug for CodexResponsesRequest {
             .field("force_http_sse", &self.force_http_sse)
             .finish()
     }
+}
+
+/// 只在 Provider 私有会话状态传递，不进入客户端或上游报文
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub(crate) struct SocketLocation {
+    pub(crate) instance: String,
+    pub(crate) connection: String,
+    pub(crate) generation: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SocketAttempt {
+    pub(crate) previous: Option<SocketLocation>,
+    pub(crate) request: String,
+    pub(crate) attempt: u32,
+    pub(crate) deadline: Option<std::time::SystemTime>,
 }
 
 /// previous response 在上游的可续接范围
@@ -760,6 +777,7 @@ impl CodexResponsesRequest {
             parent_thread_id: None,
             previous_response_scope: None,
             defer_failed_continuation: false,
+            socket_attempt: None,
         }
     }
 

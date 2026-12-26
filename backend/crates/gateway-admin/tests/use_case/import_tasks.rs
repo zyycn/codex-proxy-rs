@@ -46,12 +46,18 @@ fn command(id: Uuid, count: usize) -> SubmitImportTask {
 }
 
 async fn harness() -> (AdminBundle, Arc<FakeProviderAdmin>, EventLog) {
+    shared_harness(Arc::new(super::ImportProgress::default())).await
+}
+
+async fn shared_harness(
+    progress: Arc<super::ImportProgress>,
+) -> (AdminBundle, Arc<FakeProviderAdmin>, EventLog) {
     let log = events();
     let provider = FakeProviderAdmin::new("openai", log.clone());
     let bundle = AdminHarness::new()
         .provider(provider.clone())
         .accounts(FakeAccountStore::new("openai", log.clone()))
-        .build_bundle()
+        .bundle_with_progress(progress)
         .await;
     (bundle, provider, log)
 }
@@ -102,6 +108,7 @@ async fn wait_finished(services: &AdminServices, id: Uuid) {
         while services
             .import_tasks()
             .detail(&context("poll"), id)
+            .await
             .unwrap()
             .summary
             .finished_at
@@ -119,20 +126,35 @@ async fn retry_should_return_the_same_task_but_reject_changed_content() {
     let (bundle, _, _) = harness().await;
     let services = bundle.services();
     let id = Uuid::now_v7();
-    let first = services.import_tasks().submit(command(id, 2)).unwrap();
-    let retry = services.import_tasks().submit(command(id, 2)).unwrap();
+    let first = services
+        .import_tasks()
+        .submit(command(id, 2))
+        .await
+        .unwrap();
+    let retry = services
+        .import_tasks()
+        .submit(command(id, 2))
+        .await
+        .unwrap();
     assert_eq!(first.task_id, retry.task_id);
     assert_eq!(
         services
             .import_tasks()
             .list(&context("reopened-page"))
+            .await
+            .unwrap()
             .len(),
         1
     );
     let mut changed = command(id, 2);
     changed.fingerprint = [2; 32];
     assert_eq!(
-        services.import_tasks().submit(changed).unwrap_err().kind(),
+        services
+            .import_tasks()
+            .submit(changed)
+            .await
+            .unwrap_err()
+            .kind(),
         AdminErrorKind::Conflict
     );
 }
@@ -144,6 +166,7 @@ async fn task_reads_and_stop_should_be_isolated_by_owner() {
     let task = services
         .import_tasks()
         .submit(command(Uuid::now_v7(), 1))
+        .await
         .unwrap();
     let other = MutationContext {
         actor: MutationActor::AdminSession {
@@ -151,11 +174,19 @@ async fn task_reads_and_stop_should_be_isolated_by_owner() {
         },
         request_id: "other-session".to_owned(),
     };
-    assert!(services.import_tasks().list(&other).is_empty());
+    assert!(
+        services
+            .import_tasks()
+            .list(&other)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(
         services
             .import_tasks()
             .detail(&other, task.task_id)
+            .await
             .unwrap_err()
             .kind(),
         AdminErrorKind::NotFound
@@ -164,6 +195,7 @@ async fn task_reads_and_stop_should_be_isolated_by_owner() {
         services
             .import_tasks()
             .stop(&other, task.task_id)
+            .await
             .unwrap_err()
             .kind(),
         AdminErrorKind::NotFound
@@ -178,12 +210,14 @@ async fn stopping_should_skip_pending_items_and_allow_three_in_flight_to_commit(
     let task = services
         .import_tasks()
         .submit(command(Uuid::now_v7(), 8))
+        .await
         .unwrap();
     let (cancel, worker) = start(&mut bundle);
     wait_started(&log, 3).await;
     let stopped = services
         .import_tasks()
         .stop(&context("stop"), task.task_id)
+        .await
         .unwrap();
     assert_eq!(stopped.summary.counts.running, 3);
     assert_eq!(stopped.summary.counts.skipped, 5);
@@ -192,6 +226,7 @@ async fn stopping_should_skip_pending_items_and_allow_three_in_flight_to_commit(
     let finished = services
         .import_tasks()
         .detail(&context("new-page"), task.task_id)
+        .await
         .unwrap();
     assert_eq!(finished.summary.counts.imported_accounts, 3);
     assert_eq!(
@@ -213,14 +248,20 @@ async fn concurrency_limit_should_be_shared_across_tasks() {
     let first = services
         .import_tasks()
         .submit(command(Uuid::now_v7(), 6))
+        .await
         .unwrap();
     let second = services
         .import_tasks()
         .submit(command(Uuid::now_v7(), 6))
+        .await
         .unwrap();
     let (cancel, worker) = start(&mut bundle);
     wait_started(&log, 3).await;
-    let summaries = services.import_tasks().list(&context("poll"));
+    let summaries = services
+        .import_tasks()
+        .list(&context("poll"))
+        .await
+        .unwrap();
     assert_eq!(
         summaries
             .iter()
@@ -248,12 +289,14 @@ async fn failed_and_unknown_items_should_not_abort_the_batch_or_retry_credential
         let task = services
             .import_tasks()
             .submit(command(Uuid::now_v7(), 4))
+            .await
             .unwrap();
         let (cancel, worker) = start(&mut bundle);
         wait_finished(&services, task.task_id).await;
         let result = services
             .import_tasks()
             .detail(&context("poll"), task.task_id)
+            .await
             .unwrap();
         assert_eq!(
             (
@@ -283,6 +326,7 @@ async fn shutdown_should_drain_running_items_and_reject_new_work() {
     let task = services
         .import_tasks()
         .submit(command(Uuid::now_v7(), 7))
+        .await
         .unwrap();
     let (cancel, worker) = start(&mut bundle);
     wait_started(&log, 3).await;
@@ -292,6 +336,7 @@ async fn shutdown_should_drain_running_items_and_reject_new_work() {
         services
             .import_tasks()
             .submit(command(Uuid::now_v7(), 1))
+            .await
             .unwrap_err()
             .kind(),
         AdminErrorKind::Unavailable
@@ -302,6 +347,7 @@ async fn shutdown_should_drain_running_items_and_reject_new_work() {
     let result = services
         .import_tasks()
         .detail(&context("poll"), task.task_id)
+        .await
         .unwrap();
     assert_eq!(
         (
@@ -313,34 +359,36 @@ async fn shutdown_should_drain_running_items_and_reject_new_work() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn completed_records_should_expire_and_new_process_should_start_empty() {
+async fn completed_records_should_expire() {
     let (bundle, _, _) = harness().await;
     let services = bundle.services();
     let task = services
         .import_tasks()
         .submit(command(Uuid::now_v7(), 2))
+        .await
         .unwrap();
     services
         .import_tasks()
         .stop(&context("stop"), task.task_id)
+        .await
         .unwrap();
     tokio::time::advance(Duration::from_secs(3601)).await;
-    assert!(services.import_tasks().list(&context("poll")).is_empty());
+    assert!(
+        services
+            .import_tasks()
+            .list(&context("poll"))
+            .await
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(
         services
             .import_tasks()
             .detail(&context("poll"), task.task_id)
+            .await
             .unwrap_err()
             .kind(),
         AdminErrorKind::NotFound
-    );
-    let (fresh, _, _) = harness().await;
-    assert!(
-        fresh
-            .services()
-            .import_tasks()
-            .list(&context("poll"))
-            .is_empty()
     );
 }
 
@@ -352,6 +400,7 @@ async fn queue_should_reject_excess_work_before_starting_any_imports() {
         services
             .import_tasks()
             .submit(command(Uuid::now_v7(), 201))
+            .await
             .unwrap_err()
             .kind(),
         AdminErrorKind::Invalid
@@ -360,15 +409,78 @@ async fn queue_should_reject_excess_work_before_starting_any_imports() {
         services
             .import_tasks()
             .submit(command(Uuid::now_v7(), 1))
+            .await
             .unwrap();
     }
     assert_eq!(
         services
             .import_tasks()
             .submit(command(Uuid::now_v7(), 1))
+            .await
             .unwrap_err()
             .kind(),
         AdminErrorKind::RateLimited
     );
     assert!(recorded(&log).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn remote_stop_and_worker_loss_preserve_progress_without_replaying_credentials() {
+    for stop in [false, true] {
+        let shared = Arc::new(super::ImportProgress::default());
+        let (mut first, provider, log) = shared_harness(shared.clone()).await;
+        let (mut other, _, other_log) = shared_harness(shared).await;
+        let gate = provider.block_imports();
+        let submission = Uuid::now_v7();
+        let task = first
+            .services()
+            .import_tasks()
+            .submit(command(submission, 5))
+            .await
+            .unwrap();
+        let remote = other.services();
+        let replay = remote
+            .import_tasks()
+            .submit(command(submission, 5))
+            .await
+            .unwrap();
+        assert_eq!(task.task_id, replay.task_id);
+        let (cancel, worker) = start(&mut first);
+        let (shutdown, observer) = start(&mut other);
+        wait_started(&log, 3).await;
+        let seen = remote.import_tasks().list(&context("read")).await.unwrap();
+        assert_eq!(seen[0].counts.running, 3);
+        assert_eq!(seen[0].counts.pending, 2);
+        if stop {
+            let result = remote
+                .import_tasks()
+                .stop(&context("stop"), task.task_id)
+                .await
+                .unwrap();
+            assert!(result.summary.stop_requested);
+            gate.add_permits(3);
+            wait_finished(&remote, task.task_id).await;
+            cancel.cancel();
+            worker.await.unwrap();
+        } else {
+            worker.abort();
+            assert!(worker.await.unwrap_err().is_cancelled());
+            tokio::time::advance(Duration::from_secs(91)).await;
+        }
+        let result = remote
+            .import_tasks()
+            .detail(&context("inspect"), task.task_id)
+            .await
+            .unwrap();
+        assert!(result.summary.finished_at.is_some());
+        let counts = result.summary.counts;
+        assert_eq!(counts.skipped, 2);
+        assert_eq!(
+            (counts.succeeded, counts.unknown),
+            if stop { (3, 0) } else { (0, 3) }
+        );
+        assert!(recorded(&other_log).is_empty());
+        shutdown.cancel();
+        observer.await.unwrap();
+    }
 }

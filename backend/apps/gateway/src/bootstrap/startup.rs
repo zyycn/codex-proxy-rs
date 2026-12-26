@@ -5,14 +5,14 @@ use std::sync::Arc;
 use gateway_admin::model::AdminError;
 use gateway_admin::ports::provider::ProviderAdminRegistry;
 use gateway_core::{engine::provider::ProviderRegistry, time::DeploymentTimeZone};
-use gateway_host::{HostBundle, HostConfig, outbound::HttpClient};
+use gateway_host::{ConfigError, HostBundle, HostConfig, outbound::HttpClient};
 use gateway_plugin_runtime::{PackageLimits, PluginRuntimeConfig, RpcLimits};
 use gateway_store::{StoreBundle, StoreConfig};
 
-use super::BootstrapError;
+use super::{BootstrapError, Role};
 
 pub(super) enum Mode {
-    Server,
+    Server(Role),
     Command,
     Help,
 }
@@ -27,7 +27,7 @@ pub(super) struct Environment {
 
 impl Environment {
     pub(super) async fn initialize(
-        host: HostConfig,
+        mut host: HostConfig,
         store: StoreConfig,
         mode: Mode,
     ) -> Result<Self, BootstrapError> {
@@ -40,14 +40,22 @@ impl Environment {
             package_limits: PackageLimits::default(),
             rpc_limits: RpcLimits::default(),
             restart_circuit: Default::default(),
+            // CLI 可与单机服务同时访问实例，仍须参与服务端迁移互斥
+            shared_calls: !matches!(mode, Mode::Server(Role::All)),
         };
         let host = match mode {
-            Mode::Server => gateway_host::initialize(host).await?,
+            Mode::Server(role) => {
+                if role != Role::All {
+                    host.system_update.deployment_mode = "cluster".to_owned();
+                }
+                gateway_host::initialize(host).await?
+            }
             Mode::Command | Mode::Help => gateway_host::initialize_command_line(host).await?,
         };
         host.report_startup_ready("Host");
+        let store = store.with_instance_id(host.instance_id());
         let store = match mode {
-            Mode::Server => gateway_store::initialize(store).await?,
+            Mode::Server(_) => gateway_store::initialize(store).await?,
             Mode::Command => gateway_store::initialize_command_line(store).await?,
             Mode::Help => gateway_store::initialize_read_only(store).await?,
         };
@@ -64,6 +72,7 @@ impl Environment {
 }
 
 pub(super) struct Providers {
+    pub(super) relay: Option<Arc<gateway_host::SocketRelay>>,
     pub(super) workers: Vec<gateway_core::task::WorkerContribution>,
     pub(super) core: ProviderRegistry,
     pub(super) admin: ProviderAdminRegistry,
@@ -74,15 +83,57 @@ impl Providers {
     pub(super) async fn initialize(
         config: provider_openai::OpenAiConfig,
         environment: &Environment,
+        role: Option<Role>,
     ) -> Result<Self, BootstrapError> {
         let ports = environment.store.provider_ports();
         let upstream_reader = Arc::new(gateway_core::account::UpstreamInfoReader::default());
-        let openai = provider_openai::initialize(
-            config.with_timezone(environment.timezone),
-            ports.clone(),
-            upstream_reader.clone(),
-        )
-        .await?;
+        let mut config = config.with_timezone(environment.timezone);
+        let cluster_id = gateway_store::cluster_id()?;
+        if cluster_id.is_some() {
+            let path = std::env::var_os("CPR_IDENTITY_SECRET_FILE")
+                .filter(|path| !path.is_empty())
+                .ok_or(ConfigError::InvalidEnvironment("CPR_IDENTITY_SECRET_FILE"))?;
+            config = config.with_shared_identity(path.into());
+        }
+        let mut relay = None;
+        let openai = if role == Some(Role::Gateway) {
+            let (cluster, directory) = cluster_id
+                .zip(environment.store.socket_directory.clone())
+                .ok_or(ConfigError::InvalidEnvironment("CPR_CLUSTER_ID"))?;
+            let gateway = gateway_host::SocketRelay::bind(
+                gateway_host::config::GatewayRelayConfig::from_env(cluster).await?,
+                environment.host.instance_id(),
+                environment.host.connection_lifecycle(),
+                directory,
+            )
+            .await
+            .map_err(BootstrapError::SocketRelay)?;
+            let pool = Arc::new(
+                provider_openai::transport::CodexWebSocketPool::default()
+                    .with_relay(gateway.clone()),
+            );
+            gateway.clone().serve(pool.clone());
+            relay = Some(gateway);
+            provider_openai::initialize_with_pool(
+                config,
+                ports.clone(),
+                upstream_reader.clone(),
+                pool,
+            )
+            .await?
+        } else if let Some(directory) = environment.store.socket_directory.clone() {
+            let pool = provider_openai::transport::CodexWebSocketPool::default()
+                .with_proxy_budget(directory);
+            provider_openai::initialize_with_pool(
+                config,
+                ports.clone(),
+                upstream_reader.clone(),
+                Arc::new(pool),
+            )
+            .await?
+        } else {
+            provider_openai::initialize(config, ports.clone(), upstream_reader.clone()).await?
+        };
         environment.host.report_startup_ready("OpenAI Provider");
         let antigravity = provider_antigravity::initialize(
             ports.clone(),
@@ -116,6 +167,7 @@ impl Providers {
             .map_err(|_| AdminError::invalid("互联观测端口重复绑定"))?;
         Ok(Self {
             peer,
+            relay,
             workers,
             core,
             admin,

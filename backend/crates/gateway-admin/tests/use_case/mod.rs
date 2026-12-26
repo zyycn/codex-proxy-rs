@@ -269,6 +269,14 @@ impl AdminHarness {
     }
 
     pub(super) async fn build_bundle(self) -> gateway_admin::AdminBundle {
+        self.bundle_with_progress(Arc::new(ImportProgress::default()))
+            .await
+    }
+
+    async fn bundle_with_progress(
+        self,
+        progress: Arc<ImportProgress>,
+    ) -> gateway_admin::AdminBundle {
         gateway_admin::initialize(
             AdminConfig {
                 session_absolute_ttl_minutes: 30 * 24 * 60,
@@ -296,6 +304,8 @@ impl AdminHarness {
                 Arc::new(plugins::TestPluginPorts),
                 Arc::new(plugins::TestPluginPorts),
                 Arc::new(plugins::TestPluginPorts),
+                uuid::Uuid::now_v7().to_string(),
+                progress,
             ),
             gateway_admin::AdminRuntimePorts {
                 upstream_info: self.upstream_info,
@@ -1393,6 +1403,15 @@ mod service_contract;
 impl gateway_admin::ports::reset_credit_automation::ResetCreditAutomationStore
     for UnavailableStore
 {
+    async fn try_lock_reset_credit(
+        &self,
+        _: &str,
+    ) -> AdminStoreResult<
+        Option<Box<dyn gateway_admin::ports::reset_credit_automation::ResetCreditGuard>>,
+    > {
+        Err(unavailable("reset-credit automation"))
+    }
+
     async fn reset_credit_automation(
         &self,
         _: &str,
@@ -1431,5 +1450,32 @@ impl gateway_admin::ports::account_schedules::AccountScheduleStore for Unavailab
         _: &gateway_admin::model::MutationContext,
     ) -> AdminStoreResult<gateway_admin::model::Revision> {
         unreachable!()
+    }
+}
+
+#[derive(Default)]
+struct ImportProgress {
+    tasks: std::sync::Mutex<Vec<gateway_admin::ports::import_tasks::ImportTaskRecord>>,
+    clock: std::sync::OnceLock<(tokio::time::Instant, chrono::DateTime<chrono::Utc>)>,
+}
+
+impl gateway_admin::ports::import_tasks::ImportTaskStore for ImportProgress {
+    fn transact<'a>(
+        &'a self,
+        _: gateway_admin::ports::import_tasks::ImportTaskScope,
+        edit: &'a mut gateway_admin::ports::import_tasks::ImportTaskEdit<'_>,
+    ) -> futures::future::BoxFuture<'a, Result<(), gateway_admin::model::AdminError>> {
+        Box::pin(async move {
+            let (start, utc) = self
+                .clock
+                .get_or_init(|| (tokio::time::Instant::now(), chrono::Utc::now()));
+            let now = *utc + chrono::Duration::from_std(start.elapsed()).unwrap();
+            let mut tasks = self.tasks.lock().unwrap();
+            tasks.retain(|task| {
+                task.finished_at
+                    .is_none_or(|end| end + chrono::Duration::hours(1) > now)
+            });
+            edit(&mut tasks, now)
+        })
     }
 }

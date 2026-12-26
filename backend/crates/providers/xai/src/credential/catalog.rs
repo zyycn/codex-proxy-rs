@@ -204,6 +204,15 @@ impl GrokCatalogCache {
         })
     }
 
+    fn observation_key(&self) -> Result<ProviderCatalogCacheKey, GrokCredentialCatalogError> {
+        let scope = ProviderCatalogScope::new("observation:v1")
+            .map_err(|_| GrokCredentialCatalogError::Cache)?;
+        Ok(ProviderCatalogCacheKey::new(
+            self.provider_kind.clone(),
+            scope,
+        ))
+    }
+
     fn key(&self, scope: &GrokCatalogScope) -> ProviderCatalogCacheKey {
         ProviderCatalogCacheKey::new(self.provider_kind.clone(), scope.0.clone())
     }
@@ -381,6 +390,16 @@ pub(crate) type SourcedCatalogModel = (GrokCatalogModel, BTreeSet<ProviderAccoun
 struct PublishedCatalogState {
     generation: u64,
     models: Vec<SourcedCatalogModel>,
+    observed: Option<u64>,
+}
+
+// 仅作跨进程变更提示，不用于权限或模型选择
+// 目录来源和白名单能力都纳入比较
+fn catalog_fingerprint(models: &[SourcedCatalogModel]) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    models.hash(&mut hasher);
+    hasher.finish()
 }
 
 impl GrokCredentialCatalogService {
@@ -620,6 +639,62 @@ impl GrokCredentialCatalogService {
             }
         }
         Err(last_error.unwrap_or(GrokCredentialCatalogError::NoEligibleCredential))
+    }
+
+    /// 仅周期采集者写变更提示，防止各实例编译快照时相互触发
+    pub(crate) async fn refresh_scheduled(
+        &self,
+        shared: &GrokCatalogCache,
+    ) -> Result<(), GrokCredentialCatalogError> {
+        let models = self.query_models().await?;
+        let fingerprint = catalog_fingerprint(&models);
+        let data = OpaqueProviderData::new(serde_json::Map::from_iter([(
+            "fingerprint".to_owned(),
+            serde_json::Value::from(fingerprint),
+        )]));
+        if shared
+            .port
+            .replace(&shared.observation_key()?, &data, CATALOG_CACHE_TTL * 2)
+            .await
+            .is_err()
+        {
+            // 采集已完成，缓存不可用不能触发额外上游查询
+            tracing::warn!(
+                operation = "publish_catalog_observation",
+                "xAI 目录变更提示写入失败"
+            );
+        }
+        Ok(())
+    }
+
+    /// 套餐缓存只有模型名称，变化时由正常快照编译重新核实完整上游能力
+    pub(crate) async fn observe_shared(
+        &self,
+        shared: &GrokCatalogCache,
+    ) -> Result<(), GrokCredentialCatalogError> {
+        let Some(data) = shared
+            .port
+            .read(&shared.observation_key()?)
+            .await
+            .map_err(|_| GrokCredentialCatalogError::Cache)?
+        else {
+            return Ok(());
+        };
+        let fingerprint = data
+            .into_inner()
+            .get("fingerprint")
+            .and_then(serde_json::Value::as_u64)
+            .ok_or(GrokCredentialCatalogError::Cache)?;
+        let mut state = self
+            .published
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.observed.replace(fingerprint) != Some(fingerprint)
+            && catalog_fingerprint(&state.models) != fingerprint
+        {
+            state.generation = state.generation.saturating_add(1);
+        }
+        Ok(())
     }
 
     fn publish_models(&self, models: &[SourcedCatalogModel]) {

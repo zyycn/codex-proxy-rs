@@ -54,11 +54,8 @@ pub fn initialize(
     transport: Arc<dyn PeerTransport>,
 ) -> Result<PeerUpstreamBundle, WorkerDefinitionError> {
     let service = Arc::new(PeerInfoService::new(accounts, providers, transport));
-    let worker = service.worker()?;
-    Ok(PeerUpstreamBundle {
-        service,
-        workers: vec![worker],
-    })
+    let workers = service.workers()?;
+    Ok(PeerUpstreamBundle { service, workers })
 }
 
 #[async_trait::async_trait]

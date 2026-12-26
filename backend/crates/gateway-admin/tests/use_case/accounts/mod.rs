@@ -63,6 +63,7 @@ use gateway_admin::{
         provider::{
             ProviderAdmin, ProviderAdminError, ProviderAdminErrorKind, ProviderAdminRegistry,
         },
+        reset_credit_automation::ResetCreditGuard,
         store::{
             AccountRuntimeStore, AccountStore, AdminStoreError, AdminStoreErrorKind,
             AdminStoreResult, SettingsStore,
@@ -97,6 +98,8 @@ pub(super) struct FakeProviderAdmin {
     reset_credit_result: Mutex<String>,
     reset_credit_query_started: tokio::sync::Notify,
     reset_credit_query_gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    reset_credit_consume_started: tokio::sync::Notify,
+    reset_credit_consume_gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     profile_result: Mutex<Result<ProviderProfileStatistics, ProviderAdminErrorKind>>,
     subscription_result: Mutex<Result<Option<ProviderSubscription>, ProviderAdminErrorKind>>,
     personal_info_barrier: Mutex<Option<Arc<tokio::sync::Barrier>>>,
@@ -134,6 +137,8 @@ impl FakeProviderAdmin {
             reset_credit_result: Mutex::new("reset".into()),
             reset_credit_query_started: tokio::sync::Notify::new(),
             reset_credit_query_gate: Mutex::new(None),
+            reset_credit_consume_started: tokio::sync::Notify::new(),
+            reset_credit_consume_gate: Mutex::new(None),
             profile_result: Mutex::new(Ok(empty_profile_statistics())),
             subscription_result: Mutex::new(Ok(None)),
             personal_info_barrier: Mutex::new(None),
@@ -587,6 +592,11 @@ impl ProviderAdmin for FakeProviderAdmin {
             .lock()
             .expect("provider reset-credit commands")
             .push(command);
+        self.reset_credit_consume_started.notify_one();
+        let gate = self.reset_credit_consume_gate.lock().unwrap().take();
+        if let Some(gate) = gate {
+            let _ = gate.await;
+        }
         self.require_available()?;
         if let Some(kind) = self.reset_credit_failure.lock().unwrap().take() {
             return Err(ProviderAdminError::new(kind));
@@ -664,6 +674,8 @@ pub(super) struct FakeAccountStore {
     update_commands: Mutex<Vec<UpdateAccount>>,
     automation_before_save:
         Mutex<Option<gateway_admin::model::reset_credit_automation::ResetCreditAutomation>>,
+    reset_credit_locks: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    lose_reset_credit_lock_on_check: Mutex<Option<usize>>,
     automations: Mutex<
         BTreeMap<String, gateway_admin::model::reset_credit_automation::ResetCreditAutomation>,
     >,
@@ -707,6 +719,8 @@ impl FakeAccountStore {
             quota_forecast_history: Mutex::new(QuotaForecastHistory::default()),
             update_commands: Mutex::new(Vec::new()),
             automation_before_save: Mutex::default(),
+            reset_credit_locks: Mutex::default(),
+            lose_reset_credit_lock_on_check: Mutex::default(),
             automations: Mutex::default(),
         })
     }
@@ -4409,10 +4423,52 @@ async fn account_capacity_should_batch_page_ids_and_distinguish_idle_from_unavai
     }
 }
 
+struct FakeResetCreditGuard {
+    _lock: tokio::sync::OwnedMutexGuard<()>,
+    lose_on_check: Option<usize>,
+}
+
+#[async_trait]
+impl ResetCreditGuard for FakeResetCreditGuard {
+    async fn check(&mut self) -> AdminStoreResult<()> {
+        if let Some(index) = &mut self.lose_on_check {
+            *index = index.saturating_sub(1);
+            if *index == 0 {
+                return Err(AdminStoreError::new(
+                    AdminStoreErrorKind::Unavailable,
+                    "reset-credit automation",
+                    "lost reset-credit lock",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[async_trait]
 impl gateway_admin::ports::reset_credit_automation::ResetCreditAutomationStore
     for FakeAccountStore
 {
+    async fn try_lock_reset_credit(
+        &self,
+        account_id: &str,
+    ) -> AdminStoreResult<Option<Box<dyn ResetCreditGuard>>> {
+        let lock = self
+            .reset_credit_locks
+            .lock()
+            .unwrap()
+            .entry(account_id.to_owned())
+            .or_default()
+            .clone();
+        let Ok(guard) = lock.try_lock_owned() else {
+            return Ok(None);
+        };
+        Ok(Some(Box::new(FakeResetCreditGuard {
+            _lock: guard,
+            lose_on_check: self.lose_reset_credit_lock_on_check.lock().unwrap().take(),
+        })))
+    }
+
     async fn reset_credit_automation(
         &self,
         account_id: &str,

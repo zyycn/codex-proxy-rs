@@ -25,6 +25,47 @@ use tower::ServiceExt;
 use crate::support::RecordingDiagnostics;
 
 #[tokio::test]
+async fn worker_only_exposes_probes_and_keeps_liveness_independent_of_its_jobs() {
+    use gateway_core::lifecycle::ConnectionLifecycle as _;
+    for unhealthy in [false, true] {
+        let lifecycle = Arc::new(crate::data_plane::TestLifecycle::default());
+        let workers =
+            unhealthy.then(|| worker_snapshot(WorkerKind::Backup, WorkerRuntimeState::BackingOff));
+        let router = gateway_api::worker_router(
+            Vec::new(),
+            Arc::new(StaticWorkerHealth(workers.into_iter().collect())),
+            lifecycle.clone(),
+            Arc::new(RecordingDiagnostics::default()),
+        );
+        for path in ["/", "/v1/models", "/api/admin/system/version"] {
+            assert_eq!(
+                health_response(router.clone(), path).await.status(),
+                StatusCode::NOT_FOUND
+            );
+        }
+        for path in ["/healthz", "/readyz"] {
+            assert_eq!(
+                health_response(router.clone(), path).await.status(),
+                if unhealthy {
+                    StatusCode::SERVICE_UNAVAILABLE
+                } else {
+                    StatusCode::NO_CONTENT
+                }
+            );
+        }
+        lifecycle.cancellation().cancel();
+        assert_eq!(
+            health_response(router.clone(), "/readyz").await.status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            health_response(router, "/livez").await.status(),
+            StatusCode::NO_CONTENT
+        );
+    }
+}
+
+#[tokio::test]
 async fn healthz_reports_only_critical_worker_failures() {
     for (kind, expected) in [
         (None, StatusCode::NO_CONTENT),
@@ -90,6 +131,10 @@ async fn readiness_rejects_an_unavailable_runtime_snapshot() {
         Arc::new(RecordingDiagnostics::default()),
     )
     .await;
+    assert_eq!(
+        health_response(router.clone(), "/livez").await.status(),
+        StatusCode::NO_CONTENT
+    );
     let response = health_response(router, "/readyz").await;
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert!(

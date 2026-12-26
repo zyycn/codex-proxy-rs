@@ -19,9 +19,11 @@ use gateway_core::task::{
 use gateway_host::workers::{WorkerStartError, WorkerSupervisor};
 use tokio::sync::Notify;
 
-const ACTIVE_KINDS: [WorkerKind; 11] = [
+const ACTIVE_KINDS: [WorkerKind; 13] = [
     WorkerKind::OAuthRefresh,
     WorkerKind::QuotaCatalogHealth,
+    WorkerKind::ProviderRuntime,
+    WorkerKind::SharedCacheSync,
     WorkerKind::RuntimeSnapshotReconciliation,
     WorkerKind::RuntimeChangeSubscription,
     WorkerKind::StaleModelRequestRecovery,
@@ -510,6 +512,31 @@ async fn long_cycle_renews_leader_lease_before_ttl() {
     assert!(lock_unpoisoned(&leases.active_guards).contains(&target_worker()));
     task.release.notify_one();
     supervisor.shutdown(Duration::from_secs(1)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_keeps_renewing_while_the_last_cycle_finishes() {
+    let leases = Arc::new(FakeLeasePort::default());
+    let task = lease_aware_task(&leases);
+    let supervisor = supervisor();
+    supervisor
+        .start(
+            target_plan(task.clone(), renewal_schedule()),
+            leases.clone(),
+            Arc::new(RecordingDiagnostics::default()),
+        )
+        .unwrap();
+    task.entered.notified().await;
+    let shutdown = supervisor.shutdown(Duration::from_secs(1));
+    tokio::pin!(shutdown);
+    assert!(futures::poll!(&mut shutdown).is_pending());
+    tokio::time::advance(Duration::from_millis(10)).await;
+    yield_until(|| leases.renewal_count(&target_worker()) >= 1).await;
+    assert!(lock_unpoisoned(&leases.active_guards).contains(&target_worker()));
+    task.release.notify_one();
+    shutdown.await;
+    assert!(task.completed.load(Ordering::SeqCst));
+    assert!(lock_unpoisoned(&leases.active_guards).is_empty());
 }
 
 #[tokio::test(start_paused = true)]

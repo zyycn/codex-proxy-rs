@@ -28,8 +28,28 @@ pub struct Store {
     pub snapshot: Mutex<PluginInstanceSnapshot>,
 }
 
+struct TestCallGuard;
+
+#[async_trait]
+impl gateway_admin::ports::plugins::PluginCallGuard for TestCallGuard {
+    async fn check(&self, _: bool) -> gateway_admin::ports::plugins::PluginStateStoreResult<bool> {
+        Ok(true)
+    }
+}
+
 #[async_trait]
 impl PluginStateStore for Store {
+    async fn enter_call(
+        &self,
+        _: &str,
+        _: &str,
+        _: gateway_admin::model::Revision,
+        _: bool,
+    ) -> gateway_admin::ports::plugins::PluginStateStoreResult<
+        Option<std::sync::Arc<dyn gateway_admin::ports::plugins::PluginCallGuard>>,
+    > {
+        Ok(Some(std::sync::Arc::new(TestCallGuard)))
+    }
     async fn load_owner(
         &self,
         request: PluginStateOwnerRequest,

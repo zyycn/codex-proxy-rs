@@ -36,6 +36,38 @@ async fn respond(client: &CodexBackendClient, conversation: &str) {
 }
 
 #[tokio::test]
+async fn internal_calls_without_a_relay_cannot_bypass_shared_proxy_capacity() {
+    use gateway_core::upstream::{ProxySocketBudget, ProxySocketLease};
+    struct Budget(AtomicUsize);
+    #[async_trait::async_trait]
+    impl ProxySocketBudget for Budget {
+        async fn acquire_proxy(
+            &self,
+            _: &str,
+            limit: usize,
+        ) -> std::io::Result<Option<Box<dyn ProxySocketLease>>> {
+            assert_eq!(limit, 2);
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(None)
+        }
+    }
+    let budget = Arc::new(Budget(AtomicUsize::new(0)));
+    let proxy = LimitedProxy::start(2).await;
+    let pool = Arc::new(CodexWebSocketPool::default().with_proxy_budget(budget.clone()));
+    let client = proxy.client(pool.clone(), "acct_internal", 2);
+    let request = pooled_websocket_request("internal");
+    let operation =
+        client.create_response(&request, request_context("internal", Some("test-upstream")));
+    tokio::pin!(operation);
+    tokio::select! {
+        () = wait_until(|| budget.0.load(Ordering::SeqCst) > 0) => {}
+        _ = &mut operation => panic!("shared capacity has not been granted"),
+    }
+    assert_eq!(proxy.opened.load(Ordering::SeqCst), 0);
+    pool.shutdown().await;
+}
+
+#[tokio::test]
 async fn proxy_capacity_shares_budget_across_accounts() {
     for budget in [8, 16, 24, 28] {
         let proxy = LimitedProxy::start(32).await;

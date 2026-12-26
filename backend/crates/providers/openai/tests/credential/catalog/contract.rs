@@ -280,6 +280,54 @@ async fn failed_client_catalog_never_falls_back_to_an_out_of_scope_account_or_ca
 }
 
 #[tokio::test]
+async fn cold_gateway_observes_worker_catalog_and_shares_response_etag_changes() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let account = seed_account(&store, "acct_shared_catalog").await;
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/codex/models"))
+        .respond_with(SequencedCatalogResponder {
+            calls: Arc::new(AtomicUsize::new(0)),
+            bodies: [
+                br#"{"models":[{"slug":"gpt-old","display_name":"Old"}]}"#,
+                br#"{"models":[{"slug":"gpt-new","display_name":"New"}]}"#,
+            ],
+        })
+        .expect(2)
+        .mount(&server)
+        .await;
+    let gateway = service_with_catalog_cache(&store, server.uri(), catalog_cache());
+    let worker = service_with_catalog_cache(&store, server.uri(), catalog_cache());
+    gateway.restore().await.unwrap();
+    assert!(gateway.cached().unwrap().is_none());
+    worker.refresh_catalogs().await.unwrap();
+    gateway.restore().await.unwrap();
+    let initial = gateway.cached().unwrap().unwrap();
+    assert_eq!(initial.account_models(&account).unwrap(), ["gpt-old"]);
+    let generation = gateway.catalog_generation();
+    gateway.restore().await.unwrap();
+    assert!(Arc::ptr_eq(&initial, &gateway.cached().unwrap().unwrap()));
+    assert_eq!(gateway.catalog_generation(), generation);
+
+    assert!(gateway.observe_response_etag(&account, "next").unwrap());
+    tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        gateway.wait_for_refresh(),
+    )
+    .await
+    .unwrap();
+    gateway.refresh_catalogs().await.unwrap();
+    assert!(gateway.catalog_generation() > generation);
+    worker.restore().await.unwrap();
+    assert_eq!(
+        worker.cached_account_models(&account).unwrap().unwrap(),
+        ["gpt-new"]
+    );
+    assert!(!worker.observe_response_etag(&account, "next").unwrap());
+    server.verify().await;
+}
+
+#[tokio::test]
 async fn raw_instructions_only_change_advances_catalog_generation() {
     let store = Arc::new(MemoryAccountStore::default());
     seed_account(&store, "acct_raw_generation").await;

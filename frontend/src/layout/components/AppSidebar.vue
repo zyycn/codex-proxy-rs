@@ -6,6 +6,7 @@ import { ZAside, ZIconButton, ZMenu, ZMenuItem, ZMotionIcon, ZPopover, ZScrollba
 import {
   ArrowUpCircle,
   Blocks,
+  Boxes,
   BringToFront,
   ChartNoAxesColumn,
   FolderTree,
@@ -28,6 +29,7 @@ import { useI18n } from 'vue-i18n'
 import { isNavigationFailure, NavigationFailureType, useRoute, useRouter } from 'vue-router'
 import AppLanguageMenu from '@/components/AppLanguageMenu.vue'
 import FestivalBrand from '@/components/festival/FestivalBrand.vue'
+import IconHintPopover from '@/components/IconHintPopover.vue'
 import { normalizeSystemVersion, useSystemUpdate } from '@/layout/composables/useSystemUpdate'
 import { systemUpdateChannelLabels } from '@/layout/constants/system-update-channels'
 import { pluginPageLocation, shortPluginInstanceId } from '@/router/plugin'
@@ -57,7 +59,7 @@ const authStore = useAuthStore()
 const pluginViewsStore = usePluginViewsStore()
 const themeStore = useThemeStore()
 const { pageViews: pluginPageViews } = storeToRefs(pluginViewsStore)
-const { version, hasUpdate } = useSystemUpdate()
+const { version, hasUpdate, clustered } = useSystemUpdate()
 const { effectiveTheme } = storeToRefs(themeStore)
 const { toggleTheme } = themeStore
 const isCollapsed = computed(() => !props.mobile && props.collapse)
@@ -234,12 +236,20 @@ onMounted(() => {
     :class="mobile ? 'flex' : 'hidden min-[961px]:flex'"
   >
     <div class="mx-4 mt-6 flex h-12 shrink-0 items-center gap-3 motion-safe:transition-transform duration-z-slow ease-z-enter" :class="{ 'translate-x-1.5': isCollapsed }">
-      <ZMotionIcon
-        variant="brand"
-        class="inline-flex size-11 shrink-0 items-center justify-center relative -top-0.5 rounded-z"
-      >
-        <FestivalBrand :festival="themeStore.activeFestival" class="size-11" />
-      </ZMotionIcon>
+      <span class="relative -top-0.5 inline-flex size-11 shrink-0">
+        <ZMotionIcon variant="brand" class="inline-flex size-full items-center justify-center rounded-z">
+          <FestivalBrand :festival="themeStore.activeFestival" class="size-11" />
+        </ZMotionIcon>
+        <span v-if="clustered" class="absolute -right-0.5 -bottom-0.5 flex">
+          <IconHintPopover
+            :label="t('navigation.multiNodeDeployment')"
+            placement="bottom"
+            class="relative size-3 rounded-sm bg-z-primary text-z-text-light-solid ring-2 ring-(--z-layout-sider-bg) after:absolute after:-inset-1.5"
+          >
+            <Boxes class="size-2.5" aria-hidden="true" />
+          </IconHintPopover>
+        </span>
+      </span>
       <div
         class="grid min-w-0 content-center overflow-hidden whitespace-nowrap motion-safe:transition-[opacity,translate] duration-z-base ease-z-enter"
         :class="{ '-translate-x-1.5 opacity-0': isCollapsed }"
@@ -256,8 +266,14 @@ onMounted(() => {
         </div>
         <span class="mt-1.5 flex h-4.5 min-w-0 items-center gap-2">
           <span class="shrink-0 text-xs leading-none font-emphasis text-z-text-secondary"> Rust build </span>
+          <span
+            v-if="runningVersion && clustered"
+            class="truncate rounded-z-sm bg-z-fill-quaternary px-1.5 font-mono text-[10px] font-bold text-z-text-secondary"
+          >
+            {{ runningVersion.short }}
+          </span>
           <button
-            v-if="runningVersion"
+            v-else-if="runningVersion"
             type="button"
             class="inline-flex h-4.5 min-w-0 cursor-pointer items-center gap-1 rounded-z-sm border-0 px-1.5 font-mono text-[10px] leading-none font-bold transition-colors outline-none focus-visible:ring-2 focus-visible:ring-z-control-outline focus-visible:ring-offset-2 focus-visible:ring-offset-z-bg-container"
             :class="[

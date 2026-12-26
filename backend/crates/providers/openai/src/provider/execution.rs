@@ -1,6 +1,7 @@
 //! OpenAI attempt 的选择、发送与响应流执行
 
 use crate::transport::client::{EndpointBody, EndpointResponse, JsonEndpoint};
+use crate::transport::protocol::responses::{SocketAttempt, SocketLocation};
 
 use super::*;
 use crate::credential::CodexSelectionModel;
@@ -196,6 +197,16 @@ impl CodexProvider {
                 .map(|affinity| (response_id.to_owned(), affinity))
         });
         let client = self.client_for_request(&context, lease.account())?;
+        if client.socket_pool().is_some_and(|pool| pool.clustered()) {
+            upstream_request.socket_attempt = Some(Box::new(SocketAttempt {
+                previous: previous_session
+                    .as_ref()
+                    .and_then(|state| state.socket.clone()),
+                request: context.request_id().as_str().to_owned(),
+                attempt: context.attempt_index().get(),
+                deadline: context.deadline().at(),
+            }));
+        }
         let installation_id = client.profile_state().effective_installation_id(
             context.client_api_key_ref(),
             lease.account_id(),
@@ -358,6 +369,7 @@ impl CodexProvider {
                 response_store,
                 oversized_http: false,
                 continuation_scope: None,
+                socket: None,
             });
         let allows_account_state_mutation = lease.allows_account_state_mutation();
         let session_transport_key_hash = session_transport_key
@@ -953,6 +965,8 @@ pub(super) struct OpenAiSessionState {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) reasoning_effort_override: Option<String>,
     pub(super) continuation_scope: OpenAiContinuationScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    socket: Option<SocketLocation>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -973,6 +987,7 @@ struct OpenAiSessionCapture {
     response_store: bool,
     oversized_http: bool,
     continuation_scope: Option<OpenAiContinuationScope>,
+    socket: Option<SocketLocation>,
 }
 
 pub(super) fn decode_openai_session_state(request: &GenerateRequest) -> Option<OpenAiSessionState> {
@@ -1013,6 +1028,7 @@ fn encode_openai_session_capture(
         conversation_id: capture.conversation_id.clone(),
         reasoning_effort_override: capture.reasoning_effort_override.clone(),
         continuation_scope,
+        socket: capture.socket.clone(),
     })
 }
 
@@ -1578,6 +1594,7 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
             } else if response.transport == CodexBackendTransport::WebSocket
                 && response.connection_local_continuation
             {
+                capture.socket = response.socket_location.clone();
                 OpenAiContinuationScope::ConnectionLocal
             } else {
                 OpenAiContinuationScope::ReplayRequired

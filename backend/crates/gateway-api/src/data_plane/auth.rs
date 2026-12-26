@@ -19,6 +19,22 @@ use super::{
     service::DataPlaneService,
 };
 
+/// 在冻结本次 HTTP 设置和插件链之前核对版本，管理修复入口保持独立
+pub(crate) async fn confirm_configuration(
+    axum::extract::State(execution): axum::extract::State<
+        std::sync::Arc<dyn gateway_core::engine::execution::ExecutionService>,
+    >,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if super::router::DataPlaneNamespace::for_path(request.uri().path()).is_some()
+        && execution.confirm_configuration().await.is_err()
+    {
+        return runtime_unavailable_response().into_response();
+    }
+    next.run(request).await
+}
+
 /// Client API key 鉴权失败原因
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClientApiKeyAuthError {

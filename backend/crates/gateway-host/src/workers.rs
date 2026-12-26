@@ -23,6 +23,8 @@ use tokio::task::JoinHandle;
 /// 进程内所有后台任务的唯一监督器
 pub struct WorkerSupervisor {
     cancellation: CancellationToken,
+    stop_claiming: CancellationToken,
+    claims: tokio::sync::watch::Sender<()>,
     health: Arc<WorkerHealthRegistry>,
     started: AtomicBool,
     handles: Mutex<Vec<(WorkerId, JoinHandle<()>)>>,
@@ -32,6 +34,8 @@ impl WorkerSupervisor {
     #[must_use]
     pub fn new(cancellation: CancellationToken) -> Self {
         Self {
+            stop_claiming: cancellation.child_token(),
+            claims: tokio::sync::watch::Sender::new(()),
             cancellation,
             health: Arc::new(WorkerHealthRegistry::default()),
             started: AtomicBool::new(false),
@@ -42,6 +46,18 @@ impl WorkerSupervisor {
     #[must_use]
     pub fn health_source(&self) -> Arc<dyn WorkerHealthSource> {
         self.health.clone()
+    }
+
+    pub fn scoped_leases(
+        &self,
+        leases: Arc<dyn WorkerLeaderLeasePort>,
+        diagnostics: Arc<dyn OperationalDiagnostics>,
+    ) -> ScopedLeases {
+        ScopedLeases {
+            leases,
+            diagnostics,
+            health: self.health.clone(),
+        }
     }
 
     /// 校验完整计划并且仅启动一次
@@ -82,33 +98,59 @@ impl WorkerSupervisor {
             .into_values()
             .map(|registration| {
                 let id = registration.id.clone();
-                let handle = match registration.runnable {
-                    WorkerRunnable::Scheduled {
-                        schedule,
-                        lease,
-                        task,
-                    } => tokio::spawn(supervise_scheduled(
-                        id.clone(),
-                        task,
-                        schedule,
-                        lease,
-                        Arc::clone(&leader_lease),
-                        self.cancellation.clone(),
-                        (Arc::clone(&self.health), Arc::clone(&diagnostics)),
-                    )),
-                    WorkerRunnable::Daemon { restart, task } => tokio::spawn(supervise_daemon(
-                        id.clone(),
-                        task,
-                        restart,
-                        self.cancellation.clone(),
-                        (Arc::clone(&self.health), Arc::clone(&diagnostics)),
-                    )),
+                // 各进程写入泵覆盖排空窗口，其他任务先停止领取
+                let keep_running = id.kind() == WorkerKind::OpsFlush;
+                let cancellation = if keep_running {
+                    self.cancellation.clone()
+                } else {
+                    self.stop_claiming.clone()
                 };
+                let claim = (!keep_running).then(|| self.claims.subscribe());
+                let health = Arc::clone(&self.health);
+                let diagnostics = Arc::clone(&diagnostics);
+                let leader_lease = Arc::clone(&leader_lease);
+                let worker = id.clone();
+                let handle = tokio::spawn(async move {
+                    let _claim = claim;
+                    match registration.runnable {
+                        WorkerRunnable::Scheduled {
+                            schedule,
+                            lease,
+                            task,
+                        } => {
+                            supervise_scheduled(
+                                worker,
+                                task,
+                                schedule,
+                                lease,
+                                leader_lease,
+                                cancellation,
+                                (health, diagnostics),
+                            )
+                            .await
+                        }
+                        WorkerRunnable::Daemon { restart, task } => {
+                            supervise_daemon(
+                                worker,
+                                task,
+                                restart,
+                                cancellation,
+                                (health, diagnostics),
+                            )
+                            .await
+                        }
+                    }
+                });
                 (id, handle)
             })
             .collect();
         *lock_unpoisoned(&self.handles) = handles;
         Ok(())
+    }
+
+    pub(crate) async fn drain(&self) {
+        self.stop_claiming.cancel();
+        self.claims.closed().await;
     }
 
     /// 先协作取消；所有任务共享同一绝对截止点，逾期任务被 abort，
@@ -381,6 +423,34 @@ impl WorkerHealthSource for WorkerHealthRegistry {
     }
 }
 
+/// 子任务由所属 daemon 跟踪和收尾，实例增减不修改启动时注册的健康检查清单
+pub struct ScopedLeases {
+    leases: Arc<dyn WorkerLeaderLeasePort>,
+    diagnostics: Arc<dyn OperationalDiagnostics>,
+    health: Arc<WorkerHealthRegistry>,
+}
+
+impl ScopedLeases {
+    pub fn spawn(
+        &self,
+        worker: WorkerId,
+        schedule: WorkerSchedule,
+        task: Box<dyn ScheduledTask>,
+        cancellation: CancellationToken,
+    ) -> Result<JoinHandle<()>, WorkerDefinitionError> {
+        let lease = WorkerLeaseRequest::try_new(worker.clone(), schedule.leader_lease_ttl())?;
+        Ok(tokio::spawn(supervise_scheduled(
+            worker,
+            task,
+            schedule,
+            Some(lease),
+            self.leases.clone(),
+            cancellation,
+            (self.health.clone(), self.diagnostics.clone()),
+        )))
+    }
+}
+
 async fn supervise_scheduled(
     id: WorkerId,
     task: Box<dyn ScheduledTask>,
@@ -525,34 +595,35 @@ async fn run_leased_cycle(
     )))
     .catch_unwind();
     tokio::pin!(cycle);
-    let renewal = tokio::time::sleep(schedule.leader_lease_renewal_interval());
-    tokio::pin!(renewal);
-
-    let outcome = loop {
-        tokio::select! {
-            biased;
-            () = cancellation.cancelled() => {
-                cycle_cancel.cancel();
-                let _ = cycle.await;
-                break ScheduledOutcome::ShuttingDown;
+    // 通知业务停止后仍续租到本轮收尾，避免新节点与旧节点同时持有任务
+    // 独立 poll 两个 future，续租被阻塞时也能及时通知业务取消
+    let outcome = {
+        let renewals = async {
+            let interval = schedule.leader_lease_renewal_interval();
+            loop {
+                tokio::time::sleep(interval).await;
+                if let Err(error) = renew_guard(guard.as_mut(), interval).await {
+                    break error;
+                }
             }
-            result = &mut cycle => break task_result(result),
-            () = &mut renewal => {
-                let Some(renewed) = cancellation.run_until_cancelled(renew_guard(
-                    guard.as_mut(),
-                    schedule.leader_lease_renewal_interval(),
-                )).await else {
-                    // 返回循环首个取消分支，统一等待正在执行的周期收尾
-                    continue;
-                };
-                if let Err(error) = renewed {
+        };
+        tokio::pin!(renewals);
+        loop {
+            tokio::select! {
+                biased;
+                () = cancellation.cancelled(), if !cycle_cancel.is_cancelled() => {
+                    cycle_cancel.cancel();
+                }
+                result = &mut cycle => break if cancellation.is_cancelled() {
+                    ScheduledOutcome::ShuttingDown
+                } else {
+                    task_result(result)
+                },
+                error = &mut renewals => {
                     cycle_cancel.cancel();
                     let _ = cycle.await;
                     break ScheduledOutcome::Failed(error);
                 }
-                renewal.as_mut().reset(
-                    tokio::time::Instant::now() + schedule.leader_lease_renewal_interval(),
-                );
             }
         }
     };

@@ -549,6 +549,61 @@ fn subscription_refresh_should_wait_for_inflight_compile_and_reload_authoritativ
 }
 
 #[test]
+fn admission_reloads_revocations_without_notification_and_requires_the_store() {
+    block_on(async {
+        let store = Arc::new(TestSnapshotStore::new(Ok(scoped_facts(7, true))));
+        let handle = RuntimeSnapshotHandle::default();
+        let publisher = RuntimeSnapshotPublisher::new(
+            Arc::new(compiler(store.clone())),
+            handle.clone(),
+            Arc::new(TestSnapshotSubscriptions::default()),
+        );
+        publisher.refresh().await.unwrap();
+        let inflight = handle.acquire().unwrap();
+        assert!(removed_account_allowed(&inflight));
+        assert_eq!(publisher.confirm_revision().await.unwrap(), revision(7));
+        assert_eq!(store.loads.load(Ordering::SeqCst), 1);
+        *store.facts.lock().unwrap() = Ok(scoped_facts(8, false));
+        *store.current_revision.lock().unwrap() = Ok(revision(8));
+        assert_eq!(publisher.confirm_revision().await.unwrap(), revision(8));
+        assert!(!removed_account_allowed(&handle.acquire().unwrap()));
+        assert!(removed_account_allowed(&inflight));
+        *store.current_revision.lock().unwrap() = Err(SnapshotStoreError::unavailable());
+        assert!(publisher.confirm_revision().await.is_err());
+        *store.current_revision.lock().unwrap() = Ok(revision(6));
+        *store.facts.lock().unwrap() = Ok(scoped_facts(6, false));
+        assert_eq!(publisher.confirm_revision().await.unwrap(), revision(6));
+        assert!(!removed_account_allowed(&handle.acquire().unwrap()));
+    });
+}
+
+#[test]
+fn cluster_readiness_requires_the_current_revision_without_reloading_configuration() {
+    use gateway_core::health::{HealthProbe, HealthState};
+
+    block_on(async {
+        let store = Arc::new(TestSnapshotStore::new(Ok(facts(7, 7))));
+        let publisher = RuntimeSnapshotPublisher::new(
+            Arc::new(compiler(store.clone())),
+            RuntimeSnapshotHandle::new(empty_snapshot(7)),
+            Arc::new(TestSnapshotSubscriptions::default()),
+        );
+        assert!(publisher.required_for_readiness());
+        assert_eq!(publisher.check().await, HealthState::Healthy);
+        for current in [
+            Ok(revision(8)),
+            Ok(revision(6)),
+            Err(SnapshotStoreError::unavailable()),
+        ] {
+            *store.current_revision.lock().unwrap() = current;
+            assert!(matches!(publisher.check().await, HealthState::Unhealthy(_)));
+        }
+        assert_eq!(publisher.published_revision(), Some(revision(7)));
+        assert_eq!(store.loads.load(Ordering::SeqCst), 0);
+    });
+}
+
+#[test]
 fn reconciliation_should_fail_closed_on_persisted_revision_rollback_and_recover() {
     block_on(async {
         let store = Arc::new(TestSnapshotStore::new(Ok(facts(7, 7))));

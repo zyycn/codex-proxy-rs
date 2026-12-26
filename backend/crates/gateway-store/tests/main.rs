@@ -2,6 +2,7 @@
 
 mod backup;
 mod bundle;
+mod cluster;
 mod config;
 mod lease_renewal;
 mod postgres;

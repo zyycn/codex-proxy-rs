@@ -18,6 +18,7 @@ use gateway_store::redis::BufferedClientAdmissionPort;
 
 #[derive(Default)]
 struct RecordingCoordination {
+    blocked: Option<tokio::sync::Notify>,
     operations: Mutex<Vec<&'static str>>,
 }
 
@@ -56,9 +57,15 @@ impl ClientAdmissionPort for RecordingCoordination {
     fn release<'a>(
         &'a self,
         _: &'a ClientApiKeyId,
-        _: &'a ModelRequestId,
+        request: &'a ModelRequestId,
     ) -> BoxFuture<'a, Result<bool, ClientAdmissionError>> {
         Box::pin(async move {
+            if request.as_str() == "req_stalled"
+                && let Some(blocked) = &self.blocked
+            {
+                self.record("waiting");
+                blocked.notified().await;
+            }
             self.record("admission");
             Ok(true)
         })
@@ -205,6 +212,49 @@ async fn redis_coordination_writers_should_flush_each_side_effect() {
 }
 
 #[tokio::test]
+async fn stalled_release_does_not_block_another_key_and_shutdown_drains_both() {
+    let inner = Arc::new(RecordingCoordination {
+        blocked: Some(tokio::sync::Notify::new()),
+        ..Default::default()
+    });
+    let (admissions, writer) = BufferedClientAdmissionPort::new(
+        inner.clone(),
+        Arc::new(crate::RecordingDiagnostics::default()),
+    );
+    for (key, request) in [("key_a", "req_stalled"), ("key_b", "req_running")] {
+        assert!(
+            admissions
+                .release(
+                    &ClientApiKeyId::new(key).unwrap(),
+                    &ModelRequestId::new(request).unwrap()
+                )
+                .await
+                .unwrap()
+        );
+    }
+    let stop = CancellationToken::new();
+    let task = spawn_writer(Arc::new(writer), stop.clone());
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while inner.operations().len() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("unrelated release must complete");
+    stop.cancel();
+    inner.blocked.as_ref().unwrap().notify_one();
+    task.await.unwrap().unwrap();
+    assert_eq!(
+        inner
+            .operations()
+            .iter()
+            .filter(|&&op| op == "admission")
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
 async fn awaited_buffered_release_should_not_publish_capacity_before_writer_runs() {
     let inner = Arc::new(CapacityCoordination::new(8));
     let (admissions, admission_writer) = BufferedClientAdmissionPort::with_capacity(
@@ -219,6 +269,7 @@ async fn awaited_buffered_release_should_not_publish_capacity_before_writer_runs
         client_api_key_id: client.clone(),
         lease_ttl: Duration::from_secs(60),
         allow_concurrency_acquire: true,
+        queue_claim: Default::default(),
         limits: RateLimits {
             max_concurrency: 8,
             requests_per_minute: 0,

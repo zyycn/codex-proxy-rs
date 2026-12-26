@@ -196,9 +196,13 @@ pub trait ConnectionGuard: Send + 'static {}
 pub trait ConnectionLifecycle: Send + Sync {
     /// 原子地检查 drain 状态并注册一个活跃连接
     ///
-    /// 成功注册不延长关闭流程，活跃连接可随进程退出被中断；
-    /// 当 drain 已经线性化生效时，本方法必须返回 [`ConnectionDraining`]
+    /// 已注册的连接可在排空预算内完成，排空生效后拒绝新登记
     fn try_register(&self) -> Result<Box<dyn ConnectionGuard>, ConnectionDraining>;
+
+    /// 停止接收新一轮请求，可在强制取消前完成当前轮次
+    fn draining(&self) -> CancellationToken {
+        self.cancellation()
+    }
 
     fn cancellation(&self) -> CancellationToken;
 

@@ -14,4 +14,5 @@ mod provider_session_affinity;
 mod provider_session_exclusion;
 mod recent_requests;
 mod session_protection;
+mod socket_directory;
 mod worker_lease;

@@ -22,6 +22,10 @@ fn basic_cli_options_do_not_load_configuration_and_reject_unexpected_arguments()
         vec!["unknown"],
         vec!["--help", "extra"],
         vec!["serve", "extra"],
+        vec!["serve", "--role"],
+        vec!["serve", "--role", "unknown"],
+        vec!["serve", "--role", "gateway", "--role", "worker"],
+        vec!["migrate", "--role", "all"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_codex-proxy-rs"))
             .args(args)
@@ -33,6 +37,51 @@ fn basic_cli_options_do_not_load_configuration_and_reject_unexpected_arguments()
         assert!(output.stdout.is_empty());
         assert!(!String::from_utf8_lossy(&output.stderr).contains("configuration"));
     }
+}
+
+#[test]
+fn role_and_deployment_must_agree_before_loading_configuration() {
+    let directory = tempfile::tempdir().unwrap();
+    fs::create_dir(directory.path().join("deploy")).unwrap();
+    fs::write(directory.path().join("deploy/config.yaml"), "invalid: [").unwrap();
+    for (args, cluster) in [
+        (vec![], false),
+        (vec!["serve"], false),
+        (vec!["serve", "--role", "all"], false),
+        (vec!["serve", "--role", "gateway"], true),
+        (vec!["serve", "--role", "worker"], true),
+    ] {
+        for has_id in [false, true] {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_codex-proxy-rs"));
+            command
+                .current_dir(directory.path())
+                .env_clear()
+                .args(&args);
+            if has_id {
+                command.env("CPR_CLUSTER_ID", "test");
+            }
+            let result = command.output().unwrap();
+            assert!(!result.status.success());
+            let stderr = String::from_utf8_lossy(&result.stderr);
+            assert!(
+                stderr.contains(if has_id == cluster {
+                    "configuration document"
+                } else {
+                    "CPR_CLUSTER_ID"
+                }),
+                "{args:?} {stderr}"
+            );
+        }
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_codex-proxy-rs"))
+        .current_dir(directory.path())
+        .env_clear()
+        .env("CPR_DRAIN_SECONDS", "-1")
+        .arg("serve")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("CPR_DRAIN_SECONDS"));
 }
 
 #[cfg(unix)]

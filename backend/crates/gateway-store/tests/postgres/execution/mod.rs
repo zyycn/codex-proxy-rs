@@ -77,7 +77,7 @@ async fn request_recovery_lease_is_renewed_and_abandoned_requests_are_recovered(
     store.create_model_request(request.clone()).await.unwrap();
     let initial: DateTime<Utc> = sqlx::query_scalar("update model_request_leases set lease_expires_at = now() + interval '1 second' where request_id = $1 returning lease_expires_at")
         .bind(request.id.as_str()).fetch_one(&database.pool).await.unwrap();
-    let renewal = store.maintain_request(&request.id, request.deadline_at);
+    let renewal = store.maintain_request(&request.id, request.deadline_at, None);
     let renewed: DateTime<Utc> = tokio::time::timeout(StdDuration::from_secs(2), async {
         loop {
             let at: DateTime<Utc> = sqlx::query_scalar(

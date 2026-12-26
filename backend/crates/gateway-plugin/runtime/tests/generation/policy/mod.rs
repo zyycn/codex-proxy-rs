@@ -170,6 +170,7 @@ async fn setup_package_with_limits(
         store.clone(),
         store,
         PluginRuntimeConfig {
+            shared_calls: true,
             cache_directory: cache.path().to_owned(),
             host_version: "1.0.0".parse().unwrap(),
             package_limits: PackageLimits::default(),

@@ -737,11 +737,11 @@ impl LiveGateway for CodexLiveGateway {
             let opened = tokio::select! {
                 biased;
                 _ = claim.lost.cancelled() => return Err(unavailable()),
-                result = connect_live_sideband(endpoint, headers, account.outbound_proxy().cloned()) => result,
+                result = connect_live_sideband(endpoint, headers, account.outbound_proxy().cloned(), client.socket_pool()) => result,
             };
             match opened {
                 Ok(sideband) => {
-                    let mut relay = into_live_relay(sideband.stream, sideband.subprotocol);
+                    let mut relay = into_live_relay(sideband);
                     // guard 随中继存活：传输中断只释放占用，绑定保留到会话 TTL，
                     // 官方 FramelessBidi 客户端会重连同一 call。
                     relay.with_guard(Box::new(claim));

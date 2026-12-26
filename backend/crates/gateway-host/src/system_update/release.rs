@@ -279,6 +279,9 @@ impl SystemUpdateConfig {
     }
 
     pub(super) fn update_support_error(&self) -> Option<String> {
+        if self.deployment_mode == "cluster" {
+            return Some("请通过集群部署工具更新服务".to_owned());
+        }
         if !matches!(self.build_type.as_str(), "release" | "experimental") {
             return Some("在线更新需要官方发布构建".to_owned());
         }

@@ -1,6 +1,7 @@
 //! 配置文件发现、反序列化与 Host-owned 配置校验
 
 use std::env;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -142,6 +143,58 @@ impl HostConfig {
 pub struct ListenConfig {
     pub host: String,
     pub port: u16,
+}
+
+/// Gateway 内部委托通道，监听地址和其他实例实际连接的地址可以不同
+#[derive(Debug)]
+pub struct GatewayRelayConfig {
+    pub(crate) cluster: String,
+    pub(crate) tls_dir: PathBuf,
+    pub bind: SocketAddr,
+    pub advertise: SocketAddr,
+}
+
+impl GatewayRelayConfig {
+    pub async fn from_env(cluster: String) -> Result<Self, ConfigError> {
+        const BIND: &str = "CPR_CLUSTER_BIND";
+        const ADVERTISE: &str = "CPR_CLUSTER_ADVERTISE";
+        const TLS_DIR: &str = "CPR_GATEWAY_TLS_DIR";
+
+        let bind = optional_environment_value(BIND)?
+            .and_then(|value| value.parse::<SocketAddr>().ok())
+            .filter(valid_relay_address)
+            .ok_or(ConfigError::InvalidEnvironment(BIND))?;
+        // 只在启动时解析本机的通告地址，不让对端在每次续接时重新解析服务名
+        let advertise = if let Some(value) = optional_environment_value(ADVERTISE)? {
+            let invalid = || ConfigError::InvalidEnvironment(ADVERTISE);
+            let mut addresses = tokio::net::lookup_host(value)
+                .await
+                .map_err(|_| invalid())?;
+            let address = addresses.next().ok_or_else(invalid)?;
+            if !valid_relay_address(&address) || addresses.any(|other| other != address) {
+                return Err(invalid());
+            }
+            address
+        } else {
+            bind
+        };
+        if advertise.ip().to_canonical().is_unspecified() {
+            return Err(ConfigError::InvalidEnvironment(ADVERTISE));
+        }
+        let tls_dir =
+            optional_environment_value(TLS_DIR)?.ok_or(ConfigError::InvalidEnvironment(TLS_DIR))?;
+        Ok(Self {
+            cluster,
+            tls_dir: tls_dir.into(),
+            bind,
+            advertise,
+        })
+    }
+}
+
+fn valid_relay_address(address: &SocketAddr) -> bool {
+    let ip = address.ip().to_canonical();
+    address.port() != 0 && !ip.is_multicast() && ip != std::net::Ipv4Addr::BROADCAST
 }
 
 /// Host 结构化日志配置

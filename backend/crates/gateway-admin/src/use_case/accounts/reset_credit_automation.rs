@@ -3,9 +3,16 @@
 use super::*;
 
 use crate::model::{MutationActor, reset_credit_automation::*, settings::RuntimeSettingsValues};
+use crate::ports::reset_credit_automation::ResetCreditGuard;
 use chrono::{DateTime, Utc};
 use gateway_core::time::DeploymentTimeZone;
 use rand_core::{OsRng, RngCore as _};
+
+pub(super) fn map_automation_store_error(
+    error: crate::ports::store::AdminStoreError,
+) -> AdminError {
+    map_store_error(error, "reset-credit automation")
+}
 
 #[derive(Clone, Copy)]
 enum Trigger {
@@ -96,6 +103,25 @@ impl Trigger {
 }
 
 impl DefaultAccountsService {
+    pub(super) async fn try_reset_credit_lock(
+        &self,
+        account_id: &ProviderAccountId,
+    ) -> Result<Option<Box<dyn ResetCreditGuard>>, AdminError> {
+        self.accounts
+            .try_lock_reset_credit(account_id.as_str())
+            .await
+            .map_err(map_automation_store_error)
+    }
+
+    pub(super) async fn reset_credit_lock(
+        &self,
+        account_id: &ProviderAccountId,
+    ) -> Result<Box<dyn ResetCreditGuard>, AdminError> {
+        self.try_reset_credit_lock(account_id)
+            .await?
+            .ok_or_else(|| AdminError::conflict("该账号正在处理重置卡，请稍后刷新"))
+    }
+
     pub(super) async fn reset_credits_upstream(
         &self,
         context: &MutationContext,
@@ -123,9 +149,11 @@ impl DefaultAccountsService {
         &self,
         context: &MutationContext,
         command: ConsumeProviderResetCredit,
+        guard: &mut dyn ResetCreditGuard,
     ) -> Result<ProviderResetCreditResult, AdminError> {
         let account_id = command.account_id.clone();
         let (_, provider) = self.provider_for_account(&account_id).await?;
+        guard.check().await.map_err(map_automation_store_error)?;
         match provider.consume_reset_credit(command.clone()).await {
             Ok(result) => Ok(result),
             Err(error)
@@ -134,6 +162,7 @@ impl DefaultAccountsService {
             {
                 self.refresh(context, account_id.clone()).await?;
                 let (_, provider) = self.provider_for_account(&account_id).await?;
+                guard.check().await.map_err(map_automation_store_error)?;
                 provider
                     .consume_reset_credit(command)
                     .await
@@ -169,7 +198,7 @@ impl DefaultAccountsService {
             .accounts
             .reset_credit_automation(account_id.as_str())
             .await
-            .map_err(|e| map_store_error(e, "reset-credit automation"))?;
+            .map_err(map_automation_store_error)?;
         Ok(ResetCreditAutomationStatus {
             enabled: record.as_ref().is_some_and(|r| r.enabled),
             lead_minutes,
@@ -239,15 +268,14 @@ impl DefaultAccountsService {
         account_id: &ProviderAccountId,
         enabled: bool,
     ) -> Result<ResetCreditAutomationStatus, AdminError> {
-        let lock = self.reset_credit_lock(account_id).await;
-        let _guard = lock.lock().await;
+        let _guard = self.reset_credit_lock(account_id).await?;
         self.require_reset_credit_automation(account_id).await?;
         let now = Utc::now();
         let mut record = self
             .accounts
             .reset_credit_automation(account_id.as_str())
             .await
-            .map_err(|e| map_store_error(e, "reset-credit automation"))?
+            .map_err(map_automation_store_error)?
             .unwrap_or_else(|| ResetCreditAutomation {
                 account_id: account_id.as_str().to_owned(),
                 enabled: false,
@@ -293,7 +321,7 @@ impl DefaultAccountsService {
             .accounts
             .save_reset_credit_automation(record, context)
             .await
-            .map_err(|e| map_store_error(e, "reset-credit automation"))?;
+            .map_err(map_automation_store_error)?;
         Ok(())
     }
 
@@ -346,7 +374,7 @@ impl DefaultAccountsService {
             .accounts
             .reset_credit_automation(account_id.as_str())
             .await
-            .map_err(|e| map_store_error(e, "reset-credit automation"))?
+            .map_err(map_automation_store_error)?
         else {
             return Ok(());
         };
@@ -375,7 +403,7 @@ impl DefaultAccountsService {
                 .accounts
                 .reset_credit_automation(account_id.as_str())
                 .await
-                .map_err(|e| map_store_error(e, "reset-credit automation"))?
+                .map_err(map_automation_store_error)?
             else {
                 return Ok(());
             };
@@ -482,13 +510,15 @@ impl DefaultAccountsService {
         &self,
         account_id: &ProviderAccountId,
     ) -> Result<(), AdminError> {
-        let lock = self.reset_credit_lock(account_id).await;
-        let _guard = lock.lock().await;
+        // 其他节点正在处理时保留到期时间，由下一轮重新判断
+        let Some(mut guard) = self.try_reset_credit_lock(account_id).await? else {
+            return Ok(());
+        };
         let Some(mut record) = self
             .accounts
             .reset_credit_automation(account_id.as_str())
             .await
-            .map_err(|e| map_store_error(e, "reset-credit automation"))?
+            .map_err(map_automation_store_error)?
         else {
             return Ok(());
         };
@@ -538,6 +568,30 @@ impl DefaultAccountsService {
             actor: MutationActor::System,
             request_id: "reset-credit-automation".to_owned(),
         };
+        if let Some(pending) = record.state.pending.as_ref() {
+            // 接管未决消费时先核对原卡，缺失不等于已确认消费，也不能换卡重试
+            let id = pending.credit.id.clone();
+            let credits = match self
+                .reset_credits_upstream(&context, account_id.clone())
+                .await
+            {
+                Ok(credits) => credits,
+                Err(error) => {
+                    self.automation_failed(&mut record, trigger, Utc::now())
+                        .await?;
+                    return Err(error);
+                }
+            };
+            let checked = Utc::now();
+            self.observe_reset_credits(&mut record, &credits, checked)?;
+            if !record.state.credits.iter().any(|credit| credit.id == id) {
+                return self.automation_failed(&mut record, trigger, checked).await;
+            }
+            // 用持久版本竞争同一次重试，仍只使用原幂等键
+            record.state.retry_at = Some(checked + chrono::Duration::seconds(30));
+            reschedule(&mut record, trigger, checked);
+            self.save_automation(&mut record, None).await?;
+        }
         let early_limit = trigger.weekly_trigger();
         let recovering = record.state.awaiting_weekly_recovery_since.is_some();
         let mut early_due = false;
@@ -661,7 +715,10 @@ impl DefaultAccountsService {
             redeem_request_id: uuid::Uuid::parse_str(&pending.redeem_request_id)
                 .map_err(|_| AdminError::internal("重置卡幂等键不合法"))?,
         };
-        match self.consume_reset_credit_upstream(&context, command).await {
+        match self
+            .consume_reset_credit_upstream(&context, command, guard.as_mut())
+            .await
+        {
             Ok(result) => {
                 let confirmed = matches!(result.code.as_str(), "reset" | "already_redeemed");
                 record.state.pending = None;

@@ -9,6 +9,7 @@ fn status_transition_accepts_every_legal_edge() {
         (BackupStatus::Queued, BackupStatus::Failed),
         (BackupStatus::Dumping, BackupStatus::Uploading),
         (BackupStatus::Dumping, BackupStatus::Failed),
+        (BackupStatus::Uploading, BackupStatus::Dumping),
         (BackupStatus::Uploading, BackupStatus::Completed),
         (BackupStatus::Uploading, BackupStatus::Failed),
         (BackupStatus::Completed, BackupStatus::Deleting),

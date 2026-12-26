@@ -83,6 +83,39 @@ pub struct PgProviderAccountRepository {
 }
 
 impl PgProviderAccountRepository {
+    pub(super) async fn import_with_task(
+        &self,
+        command: ImportProviderAccounts,
+        task: Option<gateway_admin::model::import_tasks::ImportTaskClaim>,
+    ) -> StoreResult<ProviderAccountAdminImport> {
+        let mut transaction = self.pool.begin().await.map_err(|source| {
+            postgres_unavailable("begin provider account admin import", source)
+        })?;
+        let result = async {
+            let imported =
+                import_provider_accounts_in_transaction(&mut transaction, command).await?;
+            if let Some(claim) = task {
+                crate::postgres::import_tasks::commit_item(
+                    &mut transaction,
+                    &claim,
+                    &imported.account_ids,
+                )
+                .await?;
+            }
+            Ok(imported)
+        }
+        .await;
+        let imported =
+            finish_admin_transaction(transaction, result, "provider account admin import").await?;
+        use futures::{StreamExt as _, stream};
+        stream::iter(&imported.credential_revisions)
+            .for_each_concurrent(32, |(account, revision)| {
+                self.advance_protection_revision(account, *revision)
+            })
+            .await;
+        Ok(imported)
+    }
+
     #[must_use]
     pub const fn new(pool: PgPool) -> Self {
         Self {
@@ -485,19 +518,7 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
         &self,
         command: ImportProviderAccounts,
     ) -> StoreResult<ProviderAccountAdminImport> {
-        let mut transaction = self.pool.begin().await.map_err(|source| {
-            postgres_unavailable("begin provider account admin import", source)
-        })?;
-        let result = import_provider_accounts_in_transaction(&mut transaction, command).await;
-        let imported =
-            finish_admin_transaction(transaction, result, "provider account admin import").await?;
-        use futures::{StreamExt as _, stream};
-        stream::iter(&imported.credential_revisions)
-            .for_each_concurrent(32, |(account, revision)| {
-                self.advance_protection_revision(account, *revision)
-            })
-            .await;
-        Ok(imported)
+        self.import_with_task(command, None).await
     }
 
     async fn rotate_provider_account(

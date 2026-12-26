@@ -47,6 +47,8 @@ pub struct PluginRuntimeConfig {
     pub package_limits: PackageLimits,
     pub rpc_limits: RpcLimits,
     pub restart_circuit: PluginRestartCircuitConfig,
+    /// 多进程调用需要在迁移前协调不同宿主持有的会话
+    pub shared_calls: bool,
 }
 
 /// 只索引有主人的候选；当前代次仅由 Core 的发布视图持有

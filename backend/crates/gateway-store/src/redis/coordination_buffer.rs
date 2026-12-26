@@ -4,12 +4,13 @@
 //! 获得 Redis 确认，因此不属于本模块的可丢失副作用
 
 use std::sync::Arc;
-use std::{
-    num::NonZeroUsize,
-    time::{Duration, Instant},
-};
+use std::{num::NonZeroUsize, time::Duration};
 
-use futures::future::{BoxFuture, ready};
+use futures::{
+    StreamExt as _,
+    future::{BoxFuture, ready},
+    stream,
+};
 use gateway_core::concurrency::ConcurrencyWaitQueue;
 use gateway_core::engine::ModelRequestId;
 use gateway_core::engine::admission::{
@@ -22,6 +23,8 @@ use gateway_core::task::{DaemonTask, WorkerDaemonContext, WorkerTaskError};
 use tokio::sync::{Mutex, mpsc};
 
 const DEFAULT_QUEUE_CAPACITY: usize = 4_096;
+// 单条释放与其他请求没有顺序依赖，限制同一复用连接上尚未返回的命令数
+const MAX_CONCURRENT_RELEASES: usize = 32;
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// 准入读取保持强一致；终态释放只做有界入队，Redis 失败由 worker 吸收
@@ -148,45 +151,30 @@ impl DaemonTask for ClientAdmissionReleaseWriter {
         Box::pin(async move {
             let cancellation = context.cancellation();
             let mut receiver = self.receiver.lock().await;
-            loop {
-                let release = tokio::select! {
-                    () = cancellation.cancelled() => {
-                        drain_admission_releases(&mut receiver, self.inner.as_ref(), self.diagnostics.as_ref()).await;
-                        return Ok(());
-                    },
-                    release = receiver.recv() => release,
-                };
-                let Some(release) = release else {
-                    return Err(WorkerTaskError::safe(
-                        "client admission release queue closed",
-                    ));
-                };
+            let releases = stream::poll_fn(|cx| {
+                if cancellation.is_cancelled() {
+                    receiver.close();
+                }
+                receiver.poll_recv(cx)
+            });
+            let flush = releases.for_each_concurrent(MAX_CONCURRENT_RELEASES, |release| async {
                 if release_admission(self.inner.as_ref(), self.diagnostics.as_ref(), release).await
                 {
                     context.succeeded();
                 }
+            });
+            tokio::pin!(flush);
+            tokio::select! {
+                biased;
+                () = cancellation.cancelled() => {
+                    if tokio::time::timeout(SHUTDOWN_DRAIN_TIMEOUT, flush).await.is_err() {
+                        tracing::warn!("Client admission 关闭排空超时，剩余租约依赖 TTL 收敛");
+                    }
+                    Ok(())
+                }
+                () = &mut flush => Err(WorkerTaskError::safe("client admission release queue closed")),
             }
         })
-    }
-}
-
-async fn drain_admission_releases(
-    receiver: &mut mpsc::Receiver<AdmissionRelease>,
-    port: &dyn ClientAdmissionPort,
-    diagnostics: &dyn gateway_core::diagnostics::OperationalDiagnostics,
-) {
-    receiver.close();
-    let started_at = Instant::now();
-    while let Some(release) = receiver.recv().await {
-        let remaining = SHUTDOWN_DRAIN_TIMEOUT.saturating_sub(started_at.elapsed());
-        if remaining.is_zero()
-            || tokio::time::timeout(remaining, release_admission(port, diagnostics, release))
-                .await
-                .is_err()
-        {
-            tracing::warn!("Client admission 关闭排空超时，剩余租约依赖 TTL 收敛");
-            break;
-        }
     }
 }
 

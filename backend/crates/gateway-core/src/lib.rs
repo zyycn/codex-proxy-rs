@@ -59,6 +59,7 @@ pub struct CoreStorePorts {
     admission_recovery: Arc<dyn ClientAdmissionRecoveryPort>,
     continuation: Arc<dyn NativeContinuationPort>,
     snapshots: Arc<dyn SnapshotStorePort>,
+    require_current_revision: bool,
     snapshot_subscriptions: Arc<dyn SnapshotSubscriptionPort>,
     client_api_key_usage: Arc<dyn ClientApiKeyUsageSink>,
     budget: Option<Arc<dyn engine::budget::ClientBudgetPort>>,
@@ -92,6 +93,7 @@ impl CoreStorePorts {
             continuation,
             snapshots,
             snapshot_subscriptions,
+            require_current_revision: false,
             client_api_key_usage,
             budget: None,
             session_affinity: None,
@@ -99,6 +101,13 @@ impl CoreStorePorts {
             client_retry: None,
             account_error_protection: None,
         }
+    }
+
+    /// 共享配置的部署在接收新身份、复用冻结身份及发布就绪前确认权威版本
+    #[must_use]
+    pub fn with_revision_confirmation(mut self, required: bool) -> Self {
+        self.require_current_revision = required;
+        self
     }
 
     #[must_use]
@@ -193,7 +202,7 @@ impl CoreStartup {
         let snapshots = control.snapshots;
         let publisher = control.publisher;
         let worker_contributions = publisher.worker_contributions()?;
-        let service = Arc::new(build_execution_service(
+        let mut service = build_execution_service(
             snapshots.clone(),
             &self.ports,
             self.providers,
@@ -201,7 +210,13 @@ impl CoreStartup {
             self.request_policies,
             self.execution_extensions,
             self.frontend_authentication,
-        ));
+        );
+        let mut health_probes: Vec<Arc<dyn HealthProbe>> = vec![Arc::new(snapshots.clone())];
+        if self.ports.require_current_revision {
+            service = service.with_snapshot_refresh(Arc::clone(&publisher), true);
+            health_probes.push(publisher.clone());
+        }
+        let service = Arc::new(service);
         let execution = Arc::clone(&service);
         let client_key_verifier: Arc<dyn ClientKeyVerifier> = service.clone();
         let account_probe: Arc<dyn AccountProbe> = service.clone();
@@ -209,7 +224,6 @@ impl CoreStartup {
         let nested_model_execution: Arc<dyn NestedModelExecutionPort> = service.clone();
         let affinity_lookup: Arc<dyn AffinityLookupPort> = service;
         let snapshot_control: Arc<dyn SnapshotControl> = publisher;
-        let health_probes: Vec<Arc<dyn HealthProbe>> = vec![Arc::new(snapshots.clone())];
         Ok(CoreBundle {
             snapshots,
             execution,
@@ -281,6 +295,11 @@ impl CoreBundle {
     #[must_use]
     pub fn execution_service(&self) -> Arc<dyn ExecutionService> {
         self.execution.clone()
+    }
+
+    /// 排空期间拒绝新执行，写入和在途续期仍由本进程持有
+    pub async fn drain_executions(&self) {
+        self.execution.drain_executions().await;
     }
 
     /// 由组合根在停止监听后、取消写入 Worker 前调用
@@ -465,7 +484,10 @@ impl CoreCommandPlaneStartup {
                 self.execution_extensions,
                 None,
             )
-            .with_snapshot_refresh(Arc::clone(&control.publisher)),
+            .with_snapshot_refresh(
+                Arc::clone(&control.publisher),
+                self.ports.require_current_revision,
+            ),
         );
         let account_probe: Arc<dyn AccountProbe> = service.clone();
         let client_identity: Arc<dyn ClientIdentityPort> = service.clone();

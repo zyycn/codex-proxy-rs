@@ -22,8 +22,8 @@ use gateway_admin::{
     },
     ports::{
         backup::{
-            BackupObjectStorePort, BackupRepository, DatabaseDumpPort, DumpArtifact, DumpRequest,
-            StagedArtifact, StatusTransitionUpdate, UploadObjectRequest,
+            BackupClaim, BackupObjectStorePort, BackupRepository, DatabaseDumpPort, DumpArtifact,
+            DumpRequest, StagedArtifact, StatusTransitionUpdate, UploadObjectRequest,
         },
         store::{AdminStoreError, AdminStoreErrorKind, AdminStoreResult, AuthStore},
     },
@@ -96,6 +96,7 @@ pub(crate) struct FakeBackupRepository {
     settings_unavailable: AtomicBool,
     rotate_before_verification: bool,
     records: Mutex<Vec<BackupRecord>>,
+    leases: Mutex<std::collections::HashMap<String, (String, i64)>>,
 }
 
 impl FakeBackupRepository {
@@ -106,6 +107,7 @@ impl FakeBackupRepository {
             settings_unavailable: AtomicBool::new(false),
             rotate_before_verification: false,
             records: Mutex::new(Vec::new()),
+            leases: Mutex::default(),
         }
     }
 
@@ -121,6 +123,37 @@ impl FakeBackupRepository {
     pub(crate) fn set_settings_unavailable(&self, unavailable: bool) {
         self.settings_unavailable
             .store(unavailable, Ordering::SeqCst);
+    }
+
+    pub(crate) fn expire(&self, id: &str) {
+        self.leases.lock().unwrap().remove(id);
+    }
+
+    fn claim(&self, owner: &str, deletion: bool, now: DateTime<Utc>) -> Option<BackupClaim> {
+        let mut records = self.records.lock().unwrap();
+        let mut leases = self.leases.lock().unwrap();
+        let record = records.iter_mut().find(|record| {
+            !leases.contains_key(&record.id)
+                && if deletion {
+                    record.status == BackupStatus::Deleting
+                } else {
+                    record.status.is_active()
+                }
+        })?;
+        if record.status == BackupStatus::Queued {
+            record.status = BackupStatus::Dumping;
+        }
+        record.started_at.get_or_insert(now);
+        record.attempt_count += 1;
+        record.updated_at = now;
+        let generation = i64::from(record.attempt_count);
+        leases.insert(record.id.clone(), (owner.to_owned(), generation));
+        Some(BackupClaim {
+            record: record.clone(),
+            owner: owner.to_owned(),
+            generation,
+            retired_keys: Vec::new(),
+        })
     }
 
     /// 测试辅助：读取当前全部记录
@@ -331,33 +364,6 @@ impl BackupRepository for FakeBackupRepository {
             .cloned())
     }
 
-    async fn list_intermediate_records(&self) -> AdminStoreResult<Vec<BackupRecord>> {
-        Ok(self
-            .records
-            .lock()
-            .expect("records")
-            .iter()
-            .filter(|record| {
-                matches!(
-                    record.status,
-                    BackupStatus::Dumping | BackupStatus::Uploading
-                )
-            })
-            .cloned()
-            .collect())
-    }
-
-    async fn list_pending_deletions(&self, _limit: u32) -> AdminStoreResult<Vec<BackupRecord>> {
-        Ok(self
-            .records
-            .lock()
-            .expect("records")
-            .iter()
-            .filter(|record| record.status == BackupStatus::Deleting)
-            .cloned()
-            .collect())
-    }
-
     async fn list_expired_records(
         &self,
         now: DateTime<Utc>,
@@ -382,39 +388,52 @@ impl BackupRepository for FakeBackupRepository {
             .collect())
     }
 
-    async fn claim_next_queued(
+    async fn claim_backup(
         &self,
+        owner: &str,
         now: DateTime<Utc>,
-    ) -> AdminStoreResult<Option<BackupRecord>> {
-        let mut records = self.records.lock().expect("records");
-        let Some(record) = records
-            .iter_mut()
-            .find(|record| record.status == BackupStatus::Queued)
-        else {
-            return Ok(None);
-        };
-        record.status = BackupStatus::Dumping;
-        record.started_at = Some(now);
-        record.attempt_count += 1;
-        record.updated_at = now;
-        Ok(Some(record.clone()))
+    ) -> AdminStoreResult<Option<BackupClaim>> {
+        Ok(self.claim(owner, false, now))
+    }
+
+    async fn claim_deletion(&self, owner: &str) -> AdminStoreResult<Option<BackupClaim>> {
+        Ok(self.claim(owner, true, Utc::now()))
+    }
+
+    async fn renew_claim(&self, claim: &BackupClaim) -> AdminStoreResult<bool> {
+        Ok(self.leases.lock().unwrap().get(&claim.record.id)
+            == Some(&(claim.owner.clone(), claim.generation)))
     }
 
     async fn transition_status(
         &self,
-        id: &str,
+        claim: &BackupClaim,
         transition: BackupStatusTransition,
         update: StatusTransitionUpdate,
         now: DateTime<Utc>,
     ) -> AdminStoreResult<Option<BackupRecord>> {
+        if !self.renew_claim(claim).await? {
+            return Ok(None);
+        }
+        let id = &claim.record.id;
         let mut records = self.records.lock().expect("records");
         let Some(record) = records
             .iter_mut()
-            .find(|record| record.id == id && record.status == transition.from())
+            .find(|record| &record.id == id && record.status == transition.from())
         else {
             return Ok(None);
         };
         record.status = transition.to();
+        if record.status.can_be_deleted() {
+            self.expire(id);
+        }
+        if record.status == BackupStatus::Uploading {
+            record.object_key = claim.upload_key();
+        }
+        if record.status == BackupStatus::Dumping {
+            record.size_bytes = None;
+            record.sha256 = None;
+        }
         if let Some(size) = update.size_bytes {
             record.size_bytes = Some(size);
         }
@@ -465,10 +484,13 @@ impl BackupRepository for FakeBackupRepository {
         Ok(Some(record.clone()))
     }
 
-    async fn delete_record(&self, id: &str) -> AdminStoreResult<()> {
+    async fn delete_record(&self, claim: &BackupClaim) -> AdminStoreResult<bool> {
+        if !self.renew_claim(claim).await? {
+            return Ok(false);
+        }
         let mut records = self.records.lock().expect("records");
-        records.retain(|record| record.id != id);
-        Ok(())
+        records.retain(|record| record.id != claim.record.id);
+        Ok(true)
     }
 
     async fn advance_schedule_cursor(
@@ -570,7 +592,7 @@ impl DatabaseDumpPort for FakeDumpPort {
                 "cancelled".to_owned(),
             ));
         }
-        Ok(self.artifact(&request.backup_id))
+        Ok(self.artifact(&request.staging_id))
     }
 
     async fn inspect_staging(
@@ -704,7 +726,14 @@ impl BackupObjectStorePort for FakeObjectStore {
             return Ok(None);
         };
         Ok(Some(BackupObjectMetadata::new(
-            "backup-test".to_owned(),
+            object_key
+                .rsplit("codex-proxy-rs_")
+                .next()
+                .unwrap()
+                .split("_g")
+                .next()
+                .unwrap()
+                .to_owned(),
             sha256_hex(&content),
             Utc::now(),
             content.len() as u64,

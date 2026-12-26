@@ -3,6 +3,34 @@
 use super::*;
 
 #[tokio::test]
+async fn shared_identity_is_required_and_never_generated_per_instance() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("identity_hmac_secret");
+    let config = valid_config().config.with_shared_identity(file.clone());
+    let initialize = || {
+        provider_openai::initialize(
+            config.clone(),
+            provider_ports(),
+            Arc::new(gateway_core::account::UpstreamInfoReader::default()),
+        )
+    };
+    assert!(matches!(
+        initialize().await,
+        Err(provider_openai::OpenAiInitializeError::SessionIdentity)
+    ));
+    assert!(!file.exists());
+    std::fs::write(&file, "malformed").unwrap();
+    assert!(matches!(
+        initialize().await,
+        Err(provider_openai::OpenAiInitializeError::SessionIdentity)
+    ));
+    let secret = "42".repeat(32);
+    std::fs::write(&file, &secret).unwrap();
+    initialize().await.unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), secret);
+}
+
+#[tokio::test]
 async fn registered_privacy_compiler_and_preview_apply_the_same_policy() {
     use crate::transport::privacy::{policy, rule};
     use gateway_admin::ports::provider::ProviderAdminRegistry;
@@ -267,7 +295,16 @@ async fn openai_bundle_exposes_one_core_provider_and_drains_worker_contributions
     assert_eq!(bundle.core.clone().name(), "openai");
     assert_eq!(bundle.admin.provider_kind().as_str(), "openai");
     let contributions = std::mem::take(&mut bundle.workers);
-    assert_eq!(contributions.len(), 8);
+    assert_eq!(contributions.len(), 9);
+    for (owner, kind) in [
+        ("openai", WorkerKind::SharedCacheSync),
+        ("openai-model-etag", WorkerKind::ProviderRuntime),
+    ] {
+        assert!(contributions.iter().any(|item| matches!(item,
+            WorkerContribution::Registration(registration)
+                if registration.id.owner() == owner && registration.id.kind() == kind
+                    && !matches!(&registration.runnable, WorkerRunnable::Scheduled { lease: Some(_), .. }))));
+    }
     assert!(
         contributions
             .iter()
@@ -289,8 +326,13 @@ async fn openai_bundle_exposes_one_core_provider_and_drains_worker_contributions
             WorkerContribution::Registration(_) | WorkerContribution::Disabled { .. } => None,
         })
         .expect("Desktop release worker");
-    assert_eq!(release_worker.id.kind(), WorkerKind::QuotaCatalogHealth);
-    let WorkerRunnable::Scheduled { schedule, .. } = &release_worker.runnable else {
+    assert_eq!(release_worker.id.kind(), WorkerKind::ProviderRuntime);
+    let WorkerRunnable::Scheduled {
+        schedule,
+        lease: None,
+        ..
+    } = &release_worker.runnable
+    else {
         panic!("Desktop release worker must be scheduled");
     };
     assert_eq!(schedule.interval(), APPCAST_POLL_INTERVAL);
@@ -304,15 +346,29 @@ async fn openai_bundle_exposes_one_core_provider_and_drains_worker_contributions
             config.config.quota_refresh_policy().interval(),
         ),
     ] {
+        let local = matches!(
+            owner,
+            "openai-cli-release" | "openai-platform-desktop-release"
+        );
+        let expected_kind = if local {
+            WorkerKind::ProviderRuntime
+        } else {
+            WorkerKind::QuotaCatalogHealth
+        };
         let schedule = contributions
             .iter()
             .find_map(|contribution| match contribution {
                 WorkerContribution::Registration(registration)
-                    if registration.id.kind() == WorkerKind::QuotaCatalogHealth
+                    if registration.id.kind() == expected_kind
                         && registration.id.owner() == owner =>
                 {
                     match &registration.runnable {
-                        WorkerRunnable::Scheduled { schedule, .. } => Some(schedule),
+                        WorkerRunnable::Scheduled {
+                            schedule, lease, ..
+                        } => {
+                            assert_eq!(lease.is_none(), local);
+                            Some(schedule)
+                        }
                         WorkerRunnable::Daemon { .. } => None,
                     }
                 }

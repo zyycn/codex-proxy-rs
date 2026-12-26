@@ -3,15 +3,14 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::{extract::State, http::StatusCode};
+use axum::{Router, extract::State, http::StatusCode, routing::get};
 use futures::future::join_all;
 use gateway_core::diagnostics::{OperationalDiagnostics, OperationalFailure};
 use gateway_core::error::{ErrorDetails, ErrorSource};
 use gateway_core::health::{
     HealthProbe, HealthState, WorkerHealthKey, WorkerHealthSnapshot, WorkerHealthSource,
-    WorkerRuntimeState,
 };
-use gateway_core::task::WorkerKind;
+use gateway_core::lifecycle::ConnectionLifecycle;
 
 use crate::ApiState;
 
@@ -48,12 +47,23 @@ impl HealthStatus {
         }
     }
 
+    async fn ready(&self, lifecycle: &dyn ConnectionLifecycle) -> bool {
+        if lifecycle.is_draining() {
+            return false;
+        }
+        let required = self
+            .probes
+            .iter()
+            .filter(|probe| probe.required_for_readiness());
+        probe_failures(required).await.is_empty() && !lifecycle.is_draining()
+    }
+
     pub(crate) async fn healthy(&self) -> bool {
         let mut failures: Vec<_> = self
             .workers
             .snapshot()
             .into_iter()
-            .filter(|worker| worker_affects_healthz(worker) && !worker_is_healthy(worker))
+            .filter(|worker| worker.affects_health() && !worker.is_healthy())
             .map(|worker| HealthFailure {
                 component: match worker.key {
                     WorkerHealthKey::Task(id) => format!("worker:{id}"),
@@ -135,16 +145,54 @@ async fn probe_failures<'a>(
 }
 
 pub(crate) async fn readyz(State(state): State<ApiState>) -> StatusCode {
-    let required = state
-        .health()
-        .probes
-        .iter()
-        .filter(|probe| probe.required_for_readiness());
-    status_code(probe_failures(required).await.is_empty())
+    status_code(
+        state
+            .health()
+            .ready(state.data_plane().lifecycle().as_ref())
+            .await,
+    )
 }
 
 pub(crate) async fn healthz(State(state): State<ApiState>) -> StatusCode {
     status_code(state.health().healthy().await)
+}
+
+/// 存活检查独立于共享存储、插件和业务路由
+pub(crate) async fn livez() -> StatusCode {
+    StatusCode::NO_CONTENT
+}
+
+/// Worker 不注册公开 API、静态资源或插件 HTTP 中间件
+pub fn worker_router(
+    probes: Vec<Arc<dyn HealthProbe>>,
+    workers: Arc<dyn WorkerHealthSource>,
+    lifecycle: Arc<dyn ConnectionLifecycle>,
+    diagnostics: Arc<dyn OperationalDiagnostics>,
+) -> Router {
+    let health = HealthStatus::new(probes, workers, diagnostics);
+    Router::new()
+        .route("/livez", get(livez))
+        .route(
+            "/readyz",
+            get({
+                let health = health.clone();
+                move || async move {
+                    status_code(
+                        health.ready(lifecycle.as_ref()).await
+                            && health
+                                .workers
+                                .snapshot()
+                                .iter()
+                                .filter(|worker| worker.affects_health())
+                                .all(WorkerHealthSnapshot::is_healthy),
+                    )
+                }
+            }),
+        )
+        .route(
+            "/healthz",
+            get(move || async move { status_code(health.healthy().await) }),
+        )
 }
 
 fn status_code(healthy: bool) -> StatusCode {
@@ -152,28 +200,5 @@ fn status_code(healthy: bool) -> StatusCode {
         StatusCode::NO_CONTENT
     } else {
         StatusCode::SERVICE_UNAVAILABLE
-    }
-}
-
-fn worker_affects_healthz(worker: &WorkerHealthSnapshot) -> bool {
-    let WorkerHealthKey::Task(id) = &worker.key else {
-        return false;
-    };
-    !matches!(
-        id.kind(),
-        WorkerKind::OAuthRefresh | WorkerKind::QuotaCatalogHealth
-    )
-}
-
-fn worker_is_healthy(worker: &WorkerHealthSnapshot) -> bool {
-    match worker.state {
-        WorkerRuntimeState::Disabled | WorkerRuntimeState::Standby => true,
-        WorkerRuntimeState::Running => worker.consecutive_failures == 0,
-        WorkerRuntimeState::AcquiringLease | WorkerRuntimeState::Idle => {
-            worker.consecutive_failures == 0 && worker.last_success_at.is_some()
-        }
-        WorkerRuntimeState::Starting
-        | WorkerRuntimeState::BackingOff
-        | WorkerRuntimeState::Stopped => false,
     }
 }

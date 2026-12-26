@@ -575,6 +575,8 @@ pub trait GrokSessionSelector: Send + Sync {
 /// 不含密钥的选择器失败
 #[derive(Debug, thiserror::Error)]
 pub enum GrokSessionSelectorError {
+    #[error("request authorization revision could not be confirmed")]
+    AdmissionUnavailable(#[source] gateway_core::error::ErrorSource),
     #[error(transparent)]
     QueueRejected(#[from] gateway_core::concurrency::QueueRejection),
     /// 没有会话同时满足模型、状态与排除约束
