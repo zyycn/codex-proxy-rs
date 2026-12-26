@@ -309,7 +309,16 @@ impl ScheduledTask for SharedCatalogSync {
         Box::pin(async move {
             context
                 .cancellation()
-                .run_until_cancelled(self.0.restore())
+                .run_until_cancelled(async {
+                    // 初始化已经成功读取一次目录，首轮只等剩余间隔，失败或过期则立即读取
+                    if let Some(restored) = self.0.restored_at()? {
+                        let next = restored + WorkerContribution::SHARED_CACHE_SYNC_INTERVAL;
+                        if next > tokio::time::Instant::now() {
+                            tokio::time::sleep_until(next).await;
+                        }
+                    }
+                    self.0.restore().await
+                })
                 .await
                 .unwrap_or(Ok(()))
                 .map_err(|error| {

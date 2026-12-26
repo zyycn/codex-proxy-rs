@@ -6,39 +6,51 @@ use super::*;
 use crate::core_store_error;
 use gateway_core::account::SessionDataRevision;
 
-fn loaded_credential_from_record(
-    record: ProviderAccountRecord,
-) -> Result<LoadedCredential, CoreStoreError> {
-    Ok(LoadedCredential {
-        account: core_account_from_summary(record.summary)?,
-        credential: PlaintextCredential::new(record.provider_credentials_json.fields().clone()),
-    })
-}
+const CREDENTIAL_READ_BATCH_SIZE: usize = 128;
 
 impl PgProviderAccountRepository {
-    async fn selected_accounts(
+    // 冻结范围内选号时，不能先耗尽连接池等待时间，再为 SQL 行锁等待完整一轮
+    async fn scheduling_accounts(
+        &self,
+        provider: &ProviderKind,
+        account_ids: &[CoreProviderAccountId],
+        omissions: Option<&gateway_core::account::AccountCatalogOmissions>,
+    ) -> Result<Vec<CoreProviderAccount>, CoreStoreError> {
+        self.scheduling_reads
+            .run(
+                self.pool.options().get_acquire_timeout(),
+                self.list_core_accounts(Some(provider), false, Some(account_ids), omissions),
+            )
+            .await
+            .map_err(|source| CoreStoreError::caused_by(CoreStoreErrorKind::Unavailable, source))?
+    }
+
+    async fn list_core_accounts(
         &self,
         provider: Option<&ProviderKind>,
         include_disabled: bool,
-        account_ids: &[CoreProviderAccountId],
+        account_ids: Option<&[CoreProviderAccountId]>,
+        omissions: Option<&gateway_core::account::AccountCatalogOmissions>,
     ) -> Result<Vec<CoreProviderAccount>, CoreStoreError> {
-        if account_ids.is_empty() {
+        if matches!(account_ids, Some([])) {
             return Ok(Vec::new());
         }
-        let ids = account_ids
-            .iter()
-            .map(CoreProviderAccountId::as_str)
-            .collect::<Vec<_>>();
-        self.list_provider_account_summaries(
+        let ids = account_ids.map(|ids| {
+            ids.iter()
+                .map(CoreProviderAccountId::as_str)
+                .collect::<Vec<_>>()
+        });
+        self.list_provider_account_rows(
+            CORE_ACCOUNT_LIST,
             provider.map(ProviderKind::as_str),
             include_disabled,
-            Some(&ids),
-            None,
+            ids.as_deref(),
+            omissions,
         )
         .await
         .map_err(core_store_error)?
         .into_iter()
-        .map(core_account_from_summary)
+        .map(|row| core_account_from_row(row).map_err(core_store_error))
         .collect()
     }
 
@@ -145,27 +157,21 @@ impl ProviderAccountStore for PgProviderAccountRepository {
         &self,
         account: &CoreProviderAccountId,
     ) -> Result<Option<CoreProviderAccount>, CoreStoreError> {
-        self.load_provider_account(account.as_str())
+        repository::load_core_account(&self.pool, account.as_str())
             .await
-            .map_err(core_store_error)?
-            .map(|record| core_account_from_summary(record.summary))
-            .transpose()
+            .map_err(core_store_error)
     }
 
     async fn get_accounts(
         &self,
         accounts: &[CoreProviderAccountId],
     ) -> Result<Vec<CoreProviderAccount>, CoreStoreError> {
-        self.selected_accounts(None, true, accounts).await
+        self.list_core_accounts(None, true, Some(accounts), None)
+            .await
     }
 
     async fn list_accounts(&self) -> Result<Vec<CoreProviderAccount>, CoreStoreError> {
-        self.list_provider_accounts(None, true)
-            .await
-            .map_err(core_store_error)?
-            .into_iter()
-            .map(core_account_from_summary)
-            .collect()
+        self.list_core_accounts(None, true, None, None).await
     }
 
     async fn list_for_provider(
@@ -173,12 +179,8 @@ impl ProviderAccountStore for PgProviderAccountRepository {
         provider: &ProviderKind,
         include_disabled: bool,
     ) -> Result<Vec<CoreProviderAccount>, CoreStoreError> {
-        self.list_provider_accounts(Some(provider.as_str()), include_disabled)
+        self.list_core_accounts(Some(provider), include_disabled, None, None)
             .await
-            .map_err(core_store_error)?
-            .into_iter()
-            .map(core_account_from_summary)
-            .collect()
     }
 
     async fn list_catalog_candidates(
@@ -187,21 +189,8 @@ impl ProviderAccountStore for PgProviderAccountRepository {
         accounts: &[CoreProviderAccountId],
         omissions: &gateway_core::account::AccountCatalogOmissions,
     ) -> Result<Vec<CoreProviderAccount>, CoreStoreError> {
-        let ids = accounts
-            .iter()
-            .map(CoreProviderAccountId::as_str)
-            .collect::<Vec<_>>();
-        self.list_provider_account_summaries(
-            Some(provider.as_str()),
-            false,
-            Some(&ids),
-            Some(omissions),
-        )
-        .await
-        .map_err(core_store_error)?
-        .into_iter()
-        .map(core_account_from_summary)
-        .collect()
+        self.scheduling_accounts(provider, accounts, Some(omissions))
+            .await
     }
 
     async fn list_for_provider_accounts(
@@ -209,8 +198,7 @@ impl ProviderAccountStore for PgProviderAccountRepository {
         provider: &ProviderKind,
         account_ids: &[CoreProviderAccountId],
     ) -> Result<Vec<CoreProviderAccount>, CoreStoreError> {
-        self.selected_accounts(Some(provider), false, account_ids)
-            .await
+        self.scheduling_accounts(provider, account_ids, None).await
     }
 
     async fn list_refresh_candidates(
@@ -227,12 +215,7 @@ impl ProviderAccountStore for PgProviderAccountRepository {
             .await
             .map_err(|source| CoreStoreError::caused_by(CoreStoreErrorKind::Unavailable, source))?;
         rows.into_iter()
-            .map(account_record_from_row)
-            .map(|record| {
-                record
-                    .map_err(core_store_error)
-                    .and_then(loaded_credential_from_record)
-            })
+            .map(|row| loaded_credential_from_row(row).map_err(core_store_error))
             .collect()
     }
 
@@ -248,16 +231,50 @@ impl ProviderAccountStore for PgProviderAccountRepository {
         Ok(loaded)
     }
 
+    async fn load_credentials(
+        &self,
+        provider: &ProviderKind,
+        accounts: &[(&CoreProviderAccountId, CoreCredentialRevision)],
+    ) -> Result<Vec<LoadedCredential>, CoreStoreError> {
+        let mut loaded = Vec::with_capacity(accounts.len());
+        for batch in accounts.chunks(CREDENTIAL_READ_BATCH_SIZE) {
+            let ids = batch.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>();
+            let mut rows = sqlx::query(CORE_CREDENTIALS_BY_IDS)
+                .bind(ids)
+                .bind(provider.as_str())
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|source| {
+                    CoreStoreError::caused_by(CoreStoreErrorKind::Unavailable, source)
+                })?
+                .into_iter();
+            // 按输入顺序核对身份，缺项时不能把下一行当作当前账号的凭据
+            for &(id, revision) in batch {
+                let row = rows
+                    .next()
+                    .ok_or_else(|| CoreStoreError::new(CoreStoreErrorKind::InvalidData))?;
+                let credential = loaded_credential_from_row(row).map_err(core_store_error)?;
+                if credential.account.id() != id {
+                    return Err(CoreStoreError::new(CoreStoreErrorKind::InvalidData));
+                }
+                if credential.account.revision() != revision {
+                    return Err(CoreStoreError::new(CoreStoreErrorKind::Conflict));
+                }
+                loaded.push(credential);
+            }
+        }
+        Ok(loaded)
+    }
+
     async fn load_current_credential(
         &self,
         account: &CoreProviderAccountId,
     ) -> Result<LoadedCredential, CoreStoreError> {
-        let record = self
-            .load_provider_account(account.as_str())
+        let row = repository::load_account_row(&self.pool, CORE_CREDENTIAL_BY_ID, account.as_str())
             .await
             .map_err(core_store_error)?
             .ok_or_else(|| CoreStoreError::new(CoreStoreErrorKind::InvalidData))?;
-        loaded_credential_from_record(record)
+        loaded_credential_from_row(row).map_err(core_store_error)
     }
 
     async fn compare_and_swap_credential(
@@ -420,7 +437,7 @@ impl ProviderAccountStore for PgProviderAccountRepository {
         }
         let account_ids = accounts
             .iter()
-            .map(|account| account.as_str().to_owned())
+            .map(CoreProviderAccountId::as_str)
             .collect::<Vec<_>>();
         let rows = sqlx::query(
             "select id, credential_revision, plan_type, provider_quota_json, quota_observed_at, \
@@ -443,14 +460,14 @@ impl ProviderAccountStore for PgProviderAccountRepository {
                     .and_then(|value| u64::try_from(value).ok())
                     .and_then(|value| CoreCredentialRevision::new(value).ok())
                     .ok_or_else(|| CoreStoreError::new(CoreStoreErrorKind::InvalidData))?;
-                let quota = row
+                let quota = match row
                     .try_get::<Option<serde_json::Value>, _>("provider_quota_json")
                     .map_err(|source| {
                         CoreStoreError::caused_by(CoreStoreErrorKind::InvalidData, source)
-                    })?
-                    .and_then(|value| value.as_object().cloned())
-                    .map(OpaqueProviderData::new)
-                    .unwrap_or_else(|| OpaqueProviderData::new(serde_json::Map::new()));
+                    })? {
+                    Some(serde_json::Value::Object(fields)) => fields,
+                    _ => serde_json::Map::new(),
+                };
                 let observed_at = row
                     .try_get::<DateTime<Utc>, _>("quota_observed_at")
                     .map_err(|source| {
@@ -468,7 +485,7 @@ impl ProviderAccountStore for PgProviderAccountRepository {
                         CoreStoreError::caused_by(CoreStoreErrorKind::InvalidData, source)
                     })?,
                     expected_revision: revision,
-                    quota,
+                    quota: OpaqueProviderData::new(quota),
                     observed_at: observed_at.into(),
                     state,
                 })

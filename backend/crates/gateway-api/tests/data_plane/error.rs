@@ -14,6 +14,19 @@ use gateway_api::data_plane::error::{
 };
 
 #[tokio::test]
+async fn configuration_rejection_matches_the_initial_authentication_response() {
+    let (status, axum::Json(expected)) =
+        gateway_api::data_plane::error::runtime_unavailable_response();
+    let response = gateway_error_response(&GatewayError::runtime_configuration_unavailable());
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response.status(), status);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let actual: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(actual["error"]["code"], "runtime_configuration_unavailable");
+    assert_eq!(actual, expected);
+}
+
+#[tokio::test]
 async fn ordinary_upstream_rejections_preserve_status_body_and_client_retry_advice() {
     use bytes::Bytes;
     use gateway_core::error::ClientVisibleUpstreamResponse;

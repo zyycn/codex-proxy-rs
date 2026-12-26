@@ -2,7 +2,7 @@
 
 use futures::TryStreamExt as _;
 use gateway_admin::model::backup::{BackupError, code};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Connection as _, PgConnection, Postgres, Transaction};
 use tokio::io::{AsyncWrite, AsyncWriteExt as _};
 
 use super::pg_dump::{pg_dump_failed, write_failed};
@@ -24,15 +24,18 @@ const EXCLUDED_DATA: &[&str] = &[
     "request_analytics_build_state",
 ];
 
-pub(super) struct BusinessSnapshot {
-    transaction: Transaction<'static, Postgres>,
+pub(super) struct BusinessSnapshot<'c> {
+    transaction: Transaction<'c, Postgres>,
     snapshot_id: String,
     schema: String,
 }
 
-impl BusinessSnapshot {
-    pub async fn begin(pool: &PgPool, backup_id: &str) -> Result<Self, BackupError> {
-        let mut transaction = pool
+impl<'c> BusinessSnapshot<'c> {
+    pub async fn begin(
+        connection: &'c mut PgConnection,
+        backup_id: &str,
+    ) -> Result<Self, BackupError> {
+        let mut transaction = connection
             .begin()
             .await
             .map_err(|_| pg_dump_failed("无法开始备份快照"))?;

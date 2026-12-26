@@ -192,18 +192,30 @@ impl RuntimeSnapshotPublisher {
             .current_config_revision()
             .await
             .map_err(|_| RuntimeSnapshotCompileError::StoreUnavailable)?;
-        if self.published_revision() == Some(persisted) && self.snapshots.acquire().is_ok() {
+        self.confirm_observed_revision(persisted).await
+    }
+
+    /// 仅接收当前准入边界读取的持久版本，仍由发布器决定是否重载和复核
+    pub(crate) async fn confirm_observed_revision(
+        &self,
+        persisted: ConfigRevision,
+    ) -> Result<ConfigRevision, RuntimeSnapshotCompileError> {
+        let ready = || {
+            self.snapshots
+                .acquire()
+                .is_ok_and(|snapshot| snapshot.revision() == persisted)
+        };
+        if ready() {
             return Ok(persisted);
         }
         // 重载仍与本地提交串行，等待锁的请求复用同一轮已发布结果
         let _refresh = self.refresh_lock.lock().await;
-        let revision =
-            if self.published_revision() == Some(persisted) && self.snapshots.acquire().is_ok() {
-                persisted
-            } else {
-                self.refresh_locked_with_priority(RefreshMode::Required)
-                    .await?
-            };
+        let revision = if ready() {
+            persisted
+        } else {
+            self.refresh_locked_with_priority(RefreshMode::Required)
+                .await?
+        };
         if self
             .compiler
             .store()

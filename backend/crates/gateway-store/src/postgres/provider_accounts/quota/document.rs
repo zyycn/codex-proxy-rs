@@ -99,19 +99,13 @@ pub(in crate::postgres::provider_accounts) async fn write(
             .fetch_optional(&mut *transaction)
             .await
             .map_err(database_error)?;
-        let row = sqlx::query(ACCOUNT_SELECT)
-            .bind(observation.account_id.as_str())
-            .fetch_optional(&mut *transaction)
-            .await
-            .map_err(database_error)?;
-        let Some(row) = row else {
+        let Some(account) =
+            repository::load_core_account(&mut *transaction, observation.account_id.as_str())
+                .await
+                .map_err(crate::core_store_error)?
+        else {
             return Ok(QuotaWriteOutcome::Conflict);
         };
-        let account = core_account_from_summary(
-            account_record_from_row(row)
-                .map_err(crate::core_store_error)?
-                .summary,
-        )?;
         if !account.enabled() || UpstreamConnection::for_account(&account) != *expected {
             return Ok(QuotaWriteOutcome::Conflict);
         }

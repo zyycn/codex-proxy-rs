@@ -264,7 +264,7 @@ async fn connect(
         Arc::new(AdminSettingsStoreAdapter {
             control_plane: postgres::PgControlPlaneRepository::new(pool.clone()),
         }),
-        backup_ports(pool.clone(), &config)?,
+        backup_ports(pool.clone(), &config, observability_query_budget.clone())?,
         plugins.clone(),
         plugins.clone(),
         plugins,
@@ -273,7 +273,10 @@ async fn connect(
         Arc::new(postgres::import_tasks::PgImportTaskStore(pool.clone())),
     );
 
-    let execution_repository = Arc::new(postgres::PgExecutionStore::new(pool.clone()));
+    let execution_repository = Arc::new(postgres::PgExecutionStore::new(
+        pool.clone(),
+        observability_query_budget.clone(),
+    ));
     let (execution, execution_writer) = postgres::BufferedExecutionStore::with_pool_limit(
         Arc::clone(&execution_repository),
         config.pool.max_connections,
@@ -282,7 +285,10 @@ async fn connect(
     let diagnostics: Arc<dyn gateway_core::diagnostics::OperationalDiagnostics> = execution.clone();
     let (client_key_usage, client_key_usage_writer) =
         postgres::PgClientApiKeyUsageSink::new(pool.clone());
-    let retention = Arc::new(postgres::PgRetentionRepository::new(pool.clone()));
+    let retention = Arc::new(postgres::PgRetentionRepository::new(
+        pool.clone(),
+        observability_query_budget.clone(),
+    ));
     let admissions: Arc<dyn gateway_core::engine::admission::ClientAdmissionPort> = Arc::new(
         redis::RedisClientAdmissionRepository::new(redis_connection.clone(), redis_namespace)?
             .with_cluster_instance(binding.as_ref(), &redis_client),
@@ -431,6 +437,7 @@ async fn connect(
 pub(crate) fn backup_ports(
     pool: sqlx::PgPool,
     config: &StoreConfig,
+    budget: postgres::ObservabilityQueryBudget,
 ) -> StoreResult<BackupStorePorts> {
     let staging = Arc::new(backup::staging::StagingArea::open(
         config.backup_staging_dir().to_path_buf(),
@@ -442,6 +449,7 @@ pub(crate) fn backup_ports(
         config.database.url.clone(),
         config.database.password.clone(),
         pool,
+        budget,
     ));
     let object_store = Arc::new(backup::s3::S3ObjectStoreAdapter::new());
     Ok(BackupStorePorts::new(repository, dump, object_store))

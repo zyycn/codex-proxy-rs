@@ -50,8 +50,12 @@ struct SharedBudget {
 }
 
 impl ClientBudgetPort for SharedBudget {
-    fn admit(&self, key: ClientApiKeyId) -> BoxFuture<'_, Result<(), GatewayError>> {
-        self.budget.admit(key)
+    fn admit(
+        &self,
+        key: ClientApiKeyId,
+        revision: ConfigRevision,
+    ) -> BoxFuture<'_, Result<Option<ConfigRevision>, GatewayError>> {
+        self.budget.admit(key, revision)
     }
 
     fn register(
@@ -61,7 +65,7 @@ impl ClientBudgetPort for SharedBudget {
         revision: ConfigRevision,
     ) -> BoxFuture<'_, Result<Option<Arc<dyn ClientChargeJournal>>, GatewayError>> {
         Box::pin(async move {
-            self.admit(key).await?;
+            self.admit(key, revision).await?;
             assert_eq!(revision.get(), 1);
             assert!(
                 self.journal

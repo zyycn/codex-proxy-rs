@@ -396,6 +396,51 @@ async fn import_name_only_overrides_a_single_account_and_keeps_batch_names() {
 }
 
 #[tokio::test]
+async fn manual_proxy_location_keeps_the_last_detection_in_account_details() {
+    use gateway_admin::model::proxies::DetectedProxyLocation;
+    use gateway_core::account::{OutboundProxy, RequestLocation};
+
+    let Some(database) = TestDatabase::create("account_manual_proxy_location").await else {
+        return;
+    };
+    let repository = PgProviderAccountRepository::new(database.pool.clone());
+    let id = ProviderAccountId::new("acct_manual_location").unwrap();
+    let mut fixture = account(id.as_str(), "manual-location");
+    fixture.outbound_proxy = Some(OutboundProxy::parse("http://127.0.0.1:19090").unwrap());
+    repository.insert_provider_account(fixture).await.unwrap();
+    let detection = DetectedProxyLocation {
+        location: RequestLocation::default(),
+        exit_ipv4: Some("192.0.2.1".parse().unwrap()),
+        exit_ipv6: None,
+        detected_at: Utc::now(),
+    };
+    sqlx::query(
+        "update outbound_proxies set auto_location=false,
+             location_country='JP', location_region='Tokyo', location_city='Tokyo',
+             location_timezone='Asia/Tokyo', detected_location_json=$2
+         where id=(select outbound_proxy_id from provider_accounts where id=$1)",
+    )
+    .bind(id.as_str())
+    .bind(sqlx::types::Json(&detection))
+    .execute(&database.pool)
+    .await
+    .unwrap();
+
+    let current = repository.get_account(&id).await.unwrap().unwrap();
+    assert_eq!(current.request_location().unwrap().city, "Tokyo");
+    let detail = admin_account_store(&database.pool)
+        .load_account(id.as_str(), Default::default())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        detail.outbound_proxy_summary.unwrap().detected_location,
+        Some(detection)
+    );
+    database.close().await;
+}
+
+#[tokio::test]
 async fn scoped_account_reads_follow_current_enabled_groups_without_losing_admin_details() {
     let Some(database) = TestDatabase::create("account_group_scope").await else {
         return;
@@ -505,7 +550,53 @@ async fn scoped_account_reads_follow_current_enabled_groups_without_losing_admin
 }
 
 #[tokio::test]
+async fn credential_details_check_provider_and_keep_config_and_credential_revisions_separate() {
+    let Some(database) = TestDatabase::create("account_credential_details").await else {
+        return;
+    };
+    let repository = PgProviderAccountRepository::new(database.pool.clone());
+    let store = admin_account_store(&database.pool);
+    let id = ProviderAccountId::new("acct_details").unwrap();
+    let provider = ProviderKind::new("openai").unwrap();
+    assert!(store.credential_details_by_id(&id).await.unwrap().is_none());
+    repository
+        .insert_provider_account(account(id.as_str(), "user-details"))
+        .await
+        .unwrap();
+    let initial = store
+        .credential_details(&provider, &id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        initial.config_revision.get(),
+        current_revision(&database.pool).await as u64
+    );
+    assert!(
+        store
+            .credential_details(&ProviderKind::new("xai").unwrap(), &id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let revision = repository
+        .compare_and_swap_credentials(credential_update(id.as_str(), 1, "rotated"))
+        .await
+        .unwrap();
+    let current = store.credential_details_by_id(&id).await.unwrap().unwrap();
+    assert_eq!(current.config_revision, initial.config_revision);
+    assert_eq!(current.credential.credential_revision.get(), revision.get());
+    assert_eq!(
+        current.credential,
+        store.load_account_record(&id).await.unwrap().unwrap()
+    );
+    database.close().await;
+}
+
+#[tokio::test]
 async fn lightweight_account_reads_do_not_require_capacity_settings() {
+    use gateway_admin::ports::store::AdminStoreErrorKind;
+
     let Some(database) = TestDatabase::create("account_existence").await else {
         return;
     };
@@ -519,16 +610,28 @@ async fn lightweight_account_reads_do_not_require_capacity_settings() {
         .await
         .unwrap();
     let store = admin_account_store(&database.pool);
+    let id = ProviderAccountId::new("acct_exists").unwrap();
     assert!(store.account_exists("acct_exists").await.unwrap());
     assert!(!store.account_exists("acct_missing").await.unwrap());
     assert_eq!(
-        store
-            .load_account_record(&ProviderAccountId::new("acct_exists").unwrap())
-            .await
-            .unwrap()
-            .unwrap()
-            .id,
+        store.load_account_record(&id).await.unwrap().unwrap().id,
         "acct_exists"
+    );
+    assert_eq!(
+        store
+            .credential_details_by_id(&id)
+            .await
+            .unwrap_err()
+            .kind(),
+        AdminStoreErrorKind::NotFound
+    );
+    assert_eq!(
+        store
+            .load_account(id.as_str(), Default::default())
+            .await
+            .unwrap_err()
+            .kind(),
+        AdminStoreErrorKind::Unavailable
     );
     assert!(
         store

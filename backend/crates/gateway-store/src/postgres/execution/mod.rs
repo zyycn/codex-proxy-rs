@@ -335,12 +335,23 @@ pub trait ModelRequestRepository: Send + Sync {
 #[derive(Clone)]
 pub struct PgExecutionStore {
     pool: PgPool,
+    budget: super::ObservabilityQueryBudget,
 }
 
 impl PgExecutionStore {
     #[must_use]
-    pub const fn new(pool: PgPool) -> Self {
-        Self { pool }
+    pub const fn new(pool: PgPool, budget: super::ObservabilityQueryBudget) -> Self {
+        Self { pool, budget }
+    }
+
+    async fn writer(&self) -> StoreResult<super::ObservabilityConnection> {
+        self.budget
+            .connection(&self.pool, "write request observation")
+            .await
+    }
+
+    fn events(&self) -> super::PgOpsEventRepository {
+        super::PgOpsEventRepository::new(self.pool.clone(), self.budget.clone())
     }
 
     #[must_use]
@@ -377,7 +388,7 @@ impl ModelRequestRepository for PgExecutionStore {
         .bind(request.continuation.requested)
         .bind(request.request_kind)
         .bind(observation)
-        .execute(&self.pool)
+        .execute(&mut *self.writer().await?)
         .await
         .map_err(|source| postgres_unavailable("insert model request", source))?;
         Ok(())
@@ -393,10 +404,7 @@ impl ModelRequestRepository for PgExecutionStore {
         if attempt.attempt_count != 1 || attempt.model_request_id != request.id {
             return Err(invalid("first attempt must target the inserted request"));
         }
-        request.reasoning_effort = attempt
-            .reasoning_effort
-            .clone()
-            .or(request.reasoning_effort);
+        request.reasoning_effort = attempt.reasoning_effort.or(request.reasoning_effort);
         let observation = RequestObservation::initial(&request)?;
         sqlx::query(
             "with inserted as (
@@ -448,7 +456,7 @@ impl ModelRequestRepository for PgExecutionStore {
             attempt.capacity_total_slots,
             "capacity_total_slots",
         )?)
-        .execute(&self.pool)
+        .execute(&mut *self.writer().await?)
         .await
         .map_err(|source| {
             postgres_unavailable("insert model request with first attempt", source)
@@ -467,13 +475,7 @@ impl ModelRequestRepository for PgExecutionStore {
         // 由 mark/finalize 抬升；开启新 attempt 不得把已持久化的 sent 重置回
         // not_sent——崩溃恢复的终态写回会原样继承本列
         let count = sqlx::query_scalar::<_, i32>(
-            "with observed as materialized (
-               select id,
-                 (request_observation_json #>> '{scheduling,accountSelectionWaitMs}')::bigint as selection_wait_ms,
-                 (request_observation_json #>> '{scheduling,capacityUsedSlots}')::bigint as used_slots,
-                 (request_observation_json #>> '{scheduling,capacityTotalSlots}')::bigint as total_slots
-               from model_requests where id = $1 for update
-             ) update model_requests
+            "update model_requests
              set provider_kind = $2,
                  provider_account_ref = $4,
                  upstream_model_id = $5,
@@ -484,13 +486,10 @@ impl ModelRequestRepository for PgExecutionStore {
                    'account', coalesce($3::jsonb, '{}'::jsonb),
                    'transport', jsonb_strip_nulls(jsonb_build_object('httpVersion', $7::text)),
                    'scheduling', coalesce(request_observation_json -> 'scheduling', '{}'::jsonb) || jsonb_strip_nulls(jsonb_build_object(
-                     'accountSelectionWaitMs', case when $9::bigint is null
-                       then observed.selection_wait_ms
-                       else coalesce(observed.selection_wait_ms, 0) + $9 end,
-                     'capacityUsedSlots', coalesce($10::bigint, observed.used_slots),
-                     'capacityTotalSlots', coalesce($11::bigint, observed.total_slots))))
-             from observed
-             where model_requests.id = observed.id and outcome = 'running'
+                     'accountSelectionWaitMs', case when $9::bigint is not null
+                       then coalesce((request_observation_json #>> '{scheduling,accountSelectionWaitMs}')::bigint, 0) + $9 end,
+                     'capacityUsedSlots', $10::bigint, 'capacityTotalSlots', $11::bigint)))
+             where id = $1 and outcome = 'running'
                and $8 = attempt_count + 1
              returning attempt_count",
         )
@@ -518,7 +517,7 @@ impl ModelRequestRepository for PgExecutionStore {
             "capacity_total_slots",
         )?)
         .bind(attempt.reasoning_effort)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *self.writer().await?)
         .await
         .map_err(|source| postgres_unavailable("begin model request attempt", source))?
         .ok_or(StoreError::Conflict {
@@ -537,16 +536,27 @@ impl ModelRequestRepository for PgExecutionStore {
         state: UpstreamSendState,
     ) -> StoreResult<bool> {
         require_nonempty(ENTITY, "id", model_request_id)?;
-        let result = sqlx::query(
-            "update model_requests set upstream_send_state = $2
-             where id = $1 and outcome = 'running' and attempt_count > 0",
+        // 失败和重试可能重复上报相同水位，跳过整行改写
+        // 未更新时按原有行锁核验最新状态，区分并发上报成功和请求已终结
+        sqlx::query_scalar(
+            "with changed as (
+               update model_requests set upstream_send_state = $2
+               where id = $1 and outcome = 'running' and attempt_count > 0
+                 and upstream_send_state <> $2
+               returning true as applied
+             )
+             select coalesce(
+               (select applied from changed),
+               (select upstream_send_state = $2 from model_requests
+                where id = $1 and outcome = 'running' and attempt_count > 0
+                for no key update),
+               false)",
         )
         .bind(model_request_id)
         .bind(state.as_str())
-        .execute(&self.pool)
+        .fetch_one(&mut *self.writer().await?)
         .await
-        .map_err(|source| postgres_unavailable("mark upstream send state", source))?;
-        Ok(result.rows_affected() == 1)
+        .map_err(|source| postgres_unavailable("mark upstream send state", source))
     }
 
     async fn mark_downstream_committed(
@@ -566,7 +576,7 @@ impl ModelRequestRepository for PgExecutionStore {
         .bind(model_request_id)
         .bind(committed_at)
         .bind(client_status_code.map(i32::from))
-        .execute(&self.pool)
+        .execute(&mut *self.writer().await?)
         .await
         .map_err(|source| postgres_unavailable("mark downstream committed", source))?;
         Ok(result.rows_affected() == 1)
@@ -585,7 +595,7 @@ impl ModelRequestRepository for PgExecutionStore {
         )
         .bind(model_request_id)
         .bind(i32::from(client_status_code))
-        .execute(&self.pool)
+        .execute(&mut *self.writer().await?)
         .await
         .map_err(|source| postgres_unavailable("record client status code", source))?;
         Ok(result.rows_affected() == 1)
@@ -599,9 +609,10 @@ impl ModelRequestRepository for PgExecutionStore {
         let observation = RequestObservation::finalized(&finalization)?;
         let transport_recovery = finalization.session_transport_recovery.as_ref();
         // 墙上时间可能回拨；终态必须可落盘，实际耗时仍保留 Core 的单调时钟观测
-        // 从本次请求的会话锚点出发查找恢复目标，用独立 EXISTS 跳过空集。
+        // 从本次请求的会话锚点出发查找恢复目标，用独立 EXISTS 跳过空集
         // 否则空库缓存的执行计划可能先扫描历史请求，再逐行重算恢复目标
-        let finalized = sqlx::query_scalar::<_, i64>(
+        // 续接只认唯一匹配，找到第二条即可判定歧义，传输恢复仍关联所有匹配项
+        sqlx::query_scalar(
             "with finalized as (
              update model_requests
              set outcome = $2, upstream_send_state = $3, attempt_count = $4,
@@ -617,32 +628,39 @@ impl ModelRequestRepository for PgExecutionStore {
                  upstream_transport = coalesce($25, upstream_transport), service_tier = $26,
                  provider_observation_json = $27, error_details = $28,
                  diagnostic_trace_json = $29, billing_snapshot_json = $30,
-                 request_observation_json = request_observation_json || $31::jsonb || jsonb_build_object(
-                   'transport', ($31::jsonb -> 'transport') || jsonb_strip_nulls(jsonb_build_object(
-                     'httpVersion', coalesce($31::jsonb #>> '{transport,httpVersion}', request_observation_json #>> '{transport,httpVersion}'))),
+                 request_observation_json = request_observation_json || ($31::jsonb || jsonb_build_object(
+                   'transport', case when ($31::jsonb -> 'transport') ? 'httpVersion'
+                     then $31::jsonb -> 'transport'
+                     else ($31::jsonb -> 'transport') || jsonb_strip_nulls(jsonb_build_object(
+                       'httpVersion', request_observation_json #>> '{transport,httpVersion}')) end,
                    'continuation', coalesce(request_observation_json -> 'continuation', '{}'::jsonb)
-                     || ($31::jsonb -> 'continuation'))
+                     || ($31::jsonb -> 'continuation')))
              where id = $1 and outcome = 'running'
              returning id, client_api_key_ref, continuation_affinity_hash, request_kind,
                        continuation_requested, provider_kind, outcome, started_at, completed_at,
                        started_at - make_interval(secs => $32) as recovery_since
            ), recovery_target as materialized (
-             select target.id
+             select target.id, current.id as recovery_request_id,
+                    current.outcome = 'succeeded' as succeeded, current.started_at, current.completed_at
              from finalized current
              cross join lateral (
-               select min(prior.id) as id
-               from model_requests prior
-               where not current.continuation_requested
-                 and current.request_kind is distinct from 'prewarm'
-                 and prior.client_api_key_ref = current.client_api_key_ref
-                 and prior.continuation_affinity_hash = current.continuation_affinity_hash
-                 and prior.continuation_requested
-                 and (prior.diagnostic_trace_json ->> 'turnHash')
-                      is not distinct from ($29::jsonb ->> 'turnHash')
-                 and prior.outcome in ('failed', 'incomplete')
-                 and prior.error_kind = 'continuation_recovery_required'
-                 and prior.recovered_at is null
-                 and prior.completed_at between current.recovery_since and current.started_at
+               select min(candidate.id) as id
+               from (
+                 select prior.id
+                 from model_requests prior
+                 where not current.continuation_requested
+                   and current.request_kind is distinct from 'prewarm'
+                   and prior.client_api_key_ref = current.client_api_key_ref
+                   and prior.continuation_affinity_hash = current.continuation_affinity_hash
+                   and prior.continuation_requested
+                   and (prior.diagnostic_trace_json ->> 'turnHash')
+                        is not distinct from ($29::jsonb ->> 'turnHash')
+                   and prior.outcome in ('failed', 'incomplete')
+                   and prior.error_kind = 'continuation_recovery_required'
+                   and prior.recovered_at is null
+                   and prior.completed_at between current.recovery_since and current.started_at
+                 limit 2
+               ) candidate
                having count(*) = 1
                union all
                select prior.id
@@ -665,26 +683,24 @@ impl ModelRequestRepository for PgExecutionStore {
              update model_requests prior
              set recovery_attempt_count = prior.recovery_attempt_count + 1,
                  recovery_request_id = case
-                   when current.outcome = 'succeeded' then current.id
+                   when target.succeeded then target.recovery_request_id
                    else prior.recovery_request_id
                  end,
                  recovered_at = case
-                   when current.outcome = 'succeeded' then current.completed_at
+                   when target.succeeded then target.completed_at
                    else prior.recovered_at
                  end,
-                 request_observation_json = case when current.outcome = 'succeeded' then
+                 request_observation_json = case when target.succeeded then
                    prior.request_observation_json || jsonb_build_object('recovery', jsonb_build_object(
-                     'retryDelayMs', greatest(0, floor(extract(epoch from (current.started_at - prior.completed_at)) * 1000))::bigint,
-                     'totalLatencyMs', greatest(0, floor(extract(epoch from (current.completed_at - prior.completed_at)) * 1000))::bigint))
+                     'retryDelayMs', greatest(0, floor(extract(epoch from (target.started_at - prior.completed_at)) * 1000))::bigint,
+                     'totalLatencyMs', greatest(0, floor(extract(epoch from (target.completed_at - prior.completed_at)) * 1000))::bigint))
                    else prior.request_observation_json end
-             from finalized current
-             cross join recovery_target target
+             from recovery_target target
              where exists (select 1 from recovery_target)
                and prior.id = target.id
                and prior.recovered_at is null
-             returning prior.id
            )
-           select count(*) from finalized",
+           select exists (select 1 from finalized)",
         )
         .bind(&finalization.model_request_id)
         .bind(finalization.outcome.as_str())
@@ -723,10 +739,9 @@ impl ModelRequestRepository for PgExecutionStore {
         .bind(REQUEST_RECOVERY_WINDOW.as_secs_f64())
         .bind(transport_recovery.map(|recovery| recovery.provider.as_str()))
         .bind(transport_recovery.map(|recovery| recovery.failed_transport.as_str()))
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *self.writer().await?)
         .await
-        .map_err(|source| postgres_unavailable("finalize model request", source))?;
-        Ok(finalized == 1)
+        .map_err(|source| postgres_unavailable("finalize model request", source))
     }
 
     async fn recover_expired_model_requests(
@@ -759,7 +774,7 @@ impl ModelRequestRepository for PgExecutionStore {
              where outcome = 'running' and id in (select id from expired)",
         )
         .bind(now)
-        .execute(&self.pool)
+        .execute(&mut *self.writer().await?)
         .await
         .map_err(|source| postgres_unavailable("recover expired model requests", source))?;
         Ok(RecoveryReport {
@@ -909,7 +924,7 @@ impl ExecutionStore for PgExecutionStore {
             .transpose()
             .map_err(|source| CoreStoreError::caused_by(CoreStoreErrorKind::InvalidData, source))?;
         super::OpsEventRepository::append_ops_event(
-            &super::PgOpsEventRepository::new(self.pool.clone()),
+            &self.events(),
             super::OpsEvent {
                 id: Uuid::now_v7().to_string(),
                 model_request_id: Some(failure.request_id.as_str().to_owned()),
@@ -956,7 +971,7 @@ impl ExecutionStore for PgExecutionStore {
     ) -> Result<(), CoreStoreError> {
         let error = rejection.error;
         super::OpsEventRepository::append_ops_event(
-            &super::PgOpsEventRepository::new(self.pool.clone()),
+            &self.events(),
             super::OpsEvent {
                 id: Uuid::now_v7().to_string(),
                 model_request_id: None,
@@ -1005,7 +1020,7 @@ impl ExecutionStore for PgExecutionStore {
             .map_err(|source| CoreStoreError::caused_by(CoreStoreErrorKind::InvalidData, source))?;
         let provider_error_code = error.upstream_code().map(|code| code.as_str().to_owned());
         super::OpsEventRepository::append_ops_event(
-            &super::PgOpsEventRepository::new(self.pool.clone()),
+            &self.events(),
             super::OpsEvent {
                 id: Uuid::now_v7().to_string(),
                 model_request_id: None,
@@ -1351,7 +1366,7 @@ impl gateway_core::diagnostics::OperationalDiagnostics for PgExecutionStore {
         &self,
         failure: gateway_core::diagnostics::OperationalFailure,
     ) -> Result<(), CoreStoreError> {
-        use super::{OpsEvent, OpsEventLevel, OpsEventRepository, PgOpsEventRepository};
+        use super::{OpsEvent, OpsEventLevel, OpsEventRepository};
         let event = OpsEvent {
             id: Uuid::now_v7().to_string(),
             model_request_id: None,
@@ -1380,7 +1395,7 @@ impl gateway_core::diagnostics::OperationalDiagnostics for PgExecutionStore {
             .to_string(),
             created_at: failure.occurred_at.into(),
         };
-        PgOpsEventRepository::new(self.pool.clone())
+        self.events()
             .append_ops_event(event)
             .await
             .map_err(core_store_error)

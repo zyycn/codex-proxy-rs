@@ -9,8 +9,8 @@ use std::{
 
 use futures::{StreamExt, future::BoxFuture};
 use gateway_core::concurrency::{
-    ConcurrencyWaitQueue, QueueRejection, SharedPosition, SharedWaitQueue, SharedWaitTicket,
-    WaitPriority,
+    ConcurrencyWaitQueue, QueueRejection, SharedEnqueue, SharedPosition, SharedWaitQueue,
+    SharedWaitTicket, WaitPriority,
 };
 use redis::{Script, ToRedisArgs, aio::ConnectionManager};
 use tokio::sync::{Notify, oneshot};
@@ -80,14 +80,15 @@ local function retry_slots(now)
   -- 队首始终可以复查，其他位置只在存在相应空位时复查
   return math.max(1, limit - redis.call('ZCOUNT', KEYS[1], '(' .. now, '+inf'))
 end
-local function wake()
+local function wake(cancelled_rank)
   if scope == '' then return end
   local count = redis.call('ZCARD', order)
-  if count == 0 then return end
+  if count == 0 or (cancelled_rank and cancelled_rank >= count) then return end
   local clock = redis.call('TIME')
   local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
   local rank = retry_slots(now) - 1
-  if rank >= count then return end
+  -- 取消只会让后方的请求前移，已获资格的队位无需重新选号
+  if rank >= count or (cancelled_rank and rank < cancelled_rank) then return end
   local next_ticket = redis.call('ZRANGE', order, rank, rank)[1]
   redis.pcall('PUBLISH', pool .. ':notify', next_ticket)
 end
@@ -104,7 +105,11 @@ static POSITION: LazyLock<Script> = LazyLock::new(|| script(UPDATE));
 
 const UPDATE: &str = r#"
 if not coordinated then return -3 end
-if ARGV[1] == 'cancel' then leave() wake() return 0 end
+if ARGV[1] == 'cancel' then
+  local rank = redis.call('ZRANK', order, ticket)
+  if rank then leave() wake(rank) end
+  return 0
+end
 if not current(ARGV[5], ARGV[6]) then return -3 end
 local clock = redis.call('TIME')
 local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
@@ -113,24 +118,30 @@ local deadline = now + tonumber(ARGV[2])
 if deadline <= now then return -2 end
 if ARGV[1] == 'join' then
   redis.call('ZREMRANGEBYSCORE', total, '-inf', now)
+  -- 同池候选共用总队位，高优先级也不能越过总上限
+  if redis.call('ZCARD', total) >= tonumber(ARGV[4]) then return -4 end
   local limit = tonumber(ARGV[3])
-  if limit == 0 or (high ~= '1' and redis.call('ZCARD', order) >= limit)
-    or redis.call('ZCARD', total) >= tonumber(ARGV[4]) then return -1 end
+  if limit == 0 or (high ~= '1' and redis.call('ZCARD', order) >= limit) then return -1 end
   local rank = redis.call('INCR', seq)
   if high == '1' then rank = rank - 4503599627370496 end
   redis.call('ZADD', order, rank, ticket)
   redis.call('HSET', deadlines, ticket, deadline)
 else
   local original = redis.call('HGET', deadlines, ticket)
-  if not original or not redis.call('ZSCORE', order, ticket) then return -2 end
+  if not original then return -2 end
   deadline = math.min(deadline, tonumber(original))
 end
+local rank = redis.call('ZRANK', order, ticket)
+if not rank then return -2 end
 local ttl = tonumber(ARGV[7])
 local expires = math.min(now + ttl, deadline)
 redis.call('ZADD', live, expires, ticket)
 redis.call('ZADD', total, expires, ticket)
-for _, key in ipairs({order, live, seq, deadlines, total}) do redis.call('PEXPIRE', key, ttl * 2) end
-local rank = redis.call('ZRANK', order, ticket)
+-- 队位逐次续期，容器只在新建或剩余寿命不足一个完整租期时一起续期
+-- 总表随每个队列续期，其到期时间不早于任一队列
+if redis.call('PTTL', order) <= ttl then
+  for _, key in ipairs({order, live, seq, deadlines, total}) do redis.call('PEXPIRE', key, ttl * 2) end
+end
 if rank == 0 or rank < retry_slots(now) then return 0 end
 return rank
 "#;
@@ -233,11 +244,11 @@ impl<K> Queue<K> {
                             }
                             let mut messages = sub.into_on_message();
                             while let Some(message) = messages.next().await {
-                                if let Ok(token) = message.get_payload::<String>()
+                                if let Ok(token) = std::str::from_utf8(message.get_payload_bytes())
                                     && let Some(notify) = listeners
                                         .lock()
                                         .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                        .get(&token)
+                                        .get(token)
                                 {
                                     notify.notify_one();
                                 }
@@ -282,7 +293,7 @@ impl<K: Clone + Send + Sync> SharedWaitQueue<K> for Queue<K> {
         max_waiting: u32,
         max_total: usize,
         remaining: Duration,
-    ) -> BoxFuture<'a, Result<SharedPosition<K>, QueueRejection>> {
+    ) -> BoxFuture<'a, Result<SharedEnqueue<K>, QueueRejection>> {
         Box::pin(async move {
             let active = self.active(key)?;
             self.listen();
@@ -314,14 +325,20 @@ impl<K: Clone + Send + Sync> SharedWaitQueue<K> for Queue<K> {
             let result = ticket
                 .update("join", remaining, max_waiting, max_total)
                 .await;
-            if matches!(result, Err(QueueRejection::Full | QueueRejection::Timeout)) {
+            if matches!(
+                result,
+                Ok(None) | Err(QueueRejection::Full | QueueRejection::Timeout)
+            ) {
                 ticket.armed = false;
             }
-            Ok(SharedPosition {
+            let Some(eligible) = result? else {
+                return Ok(SharedEnqueue::KeyFull);
+            };
+            Ok(SharedEnqueue::Joined(SharedPosition {
                 key: key.clone(),
-                eligible: result?,
+                eligible,
                 ticket: Box::new(ticket),
-            })
+            }))
         })
     }
 }
@@ -341,13 +358,14 @@ struct Ticket {
 }
 
 impl Ticket {
+    // 仅 join 因单个候选已满返回 None，已有队位的刷新必须明确返回资格
     async fn update(
         &self,
         action: &str,
         remaining: Duration,
         max_waiting: u32,
         max_total: usize,
-    ) -> Result<bool, QueueRejection> {
+    ) -> Result<Option<bool>, QueueRejection> {
         let mut connection = self.connection.clone();
         let rank = POSITION
             .key(&self.active)
@@ -369,9 +387,10 @@ impl Ticket {
             .await
             .map_err(unavailable)?;
         match rank {
-            0 => Ok(true),
-            1.. => Ok(false),
-            -1 => Err(QueueRejection::Full),
+            0 => Ok(Some(true)),
+            1.. => Ok(Some(false)),
+            -1 if action == "join" => Ok(None),
+            -4 if action == "join" => Err(QueueRejection::Full),
             -2 => Err(QueueRejection::Timeout),
             _ => Err(QueueRejection::Unavailable),
         }
@@ -392,7 +411,11 @@ impl SharedWaitTicket for Ticket {
     }
 
     fn refresh(&self, remaining: Duration) -> BoxFuture<'_, Result<bool, QueueRejection>> {
-        Box::pin(self.update("refresh", remaining, 0, 0))
+        Box::pin(async move {
+            self.update("refresh", remaining, 0, 0)
+                .await?
+                .ok_or(QueueRejection::Unavailable)
+        })
     }
 }
 

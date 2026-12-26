@@ -28,6 +28,13 @@ pub struct AnalyticsStatus {
     pub histogram_version: u32,
 }
 
+#[derive(Default)]
+struct ProjectedCosts {
+    ids: Vec<String>,
+    standard: Vec<Option<String>>,
+    no_cache: Vec<Option<String>>,
+}
+
 #[derive(Clone)]
 pub struct PgRequestAnalyticsRepository {
     pool: PgPool,
@@ -160,6 +167,8 @@ impl PgRequestAnalyticsRepository {
         if ids.is_empty() {
             return Ok(());
         }
+        // 计价和请求事实共用同一快照，直接写入情景费用并返回增量贡献
+        let costs = self.project_billing_batch(tx, ids).await?;
         let columns = fact_columns();
         let previous = sqlx::query(sqlx::AssertSqlSafe(format!(
             "delete from request_analytics_facts mr where mr.id=any($1::text[]) returning {columns}"
@@ -168,19 +177,16 @@ impl PgRequestAnalyticsRepository {
         .fetch_all(&mut **tx)
         .await
         .map_err(|error| postgres_unavailable("replace analytics facts", error))?;
-        sqlx::query(PROJECT_REQUEST)
-            .bind(ids)
-            .execute(&mut **tx)
-            .await
-            .map_err(|error| postgres_unavailable("project analytics facts", error))?;
-        self.project_billing_batch(tx, ids).await?;
         let current = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "select {columns} from request_analytics_facts mr where mr.id=any($1::text[])"
+            "{PROJECT_REQUEST} returning {columns}"
         )))
         .bind(ids)
+        .bind(costs.ids)
+        .bind(costs.standard)
+        .bind(costs.no_cache)
         .fetch_all(&mut **tx)
         .await
-        .map_err(|error| postgres_unavailable("read current analytics contributions", error))?;
+        .map_err(|error| postgres_unavailable("project analytics facts", error))?;
         // 事实、已发布汇总与构建前缀在同一事务中撤销和添加，重试不会重复计数
         super::incremental::update_summaries(tx, &previous, &current).await?;
         Ok(())
@@ -241,33 +247,37 @@ impl PgRequestAnalyticsRepository {
         &self,
         tx: &mut sqlx::Transaction<'_, Postgres>,
         ids: &[String],
-    ) -> StoreResult<()> {
+    ) -> StoreResult<ProjectedCosts> {
         let fact = completed_usage_fact_predicate("mr");
         let rows=sqlx::query(sqlx::AssertSqlSafe(format!("select mr.id, mr.billing_snapshot_json, mr.provider_kind, mr.upstream_model_id, mr.service_tier, mr.input_tokens, mr.output_tokens, mr.cached_input_tokens, mr.cache_write_input_tokens, mr.cost_amount::text as amount, mr.cost_currency from model_request_observations mr where mr.id=any($1::text[]) and {fact} and mr.cost_source='calculated' and mr.cost_amount is not null and mr.cost_currency is not null and nullif(mr.provider_kind,'') is not null and nullif(mr.upstream_model_id,'') is not null")))
             .bind(ids).fetch_all(&mut **tx).await.map_err(|error| postgres_unavailable("read analytics billing source",error))?;
         if rows.is_empty() {
-            return Ok(());
+            return Ok(ProjectedCosts::default());
         }
         let projector = self
             .billing_projector
             .as_ref()
             .ok_or_else(|| invalid("analytics billing projector is not configured"))?;
-        let mut request_ids = Vec::with_capacity(rows.len());
-        let mut standard = Vec::with_capacity(rows.len());
-        let mut no_cache = Vec::with_capacity(rows.len());
+        let mut costs = ProjectedCosts {
+            ids: Vec::with_capacity(rows.len()),
+            standard: Vec::with_capacity(rows.len()),
+            no_cache: Vec::with_capacity(rows.len()),
+        };
         for row in rows {
             let fact =
                 admin_calculated_usage_billing_fact(calculated_usage_billing_fact_from_row(&row)?);
             let projection = projector
                 .project(&fact)
                 .map_err(|error| postgres_unavailable("project analytics billing", error))?;
-            request_ids.push(get::<String>(&row, "id")?);
-            standard.push(projection.standard_amount.map(|value| value.to_string()));
-            no_cache.push(projection.no_cache_amount.map(|value| value.to_string()));
+            costs.ids.push(get::<String>(&row, "id")?);
+            costs
+                .standard
+                .push(projection.standard_amount.map(|value| value.to_string()));
+            costs
+                .no_cache
+                .push(projection.no_cache_amount.map(|value| value.to_string()));
         }
-        sqlx::query("update request_analytics_facts facts set standard_cost_amount=projection.standard::numeric,no_cache_cost_amount=projection.no_cache::numeric from unnest($1::text[],$2::text[],$3::text[]) projection(id,standard,no_cache) where facts.id=projection.id")
-            .bind(request_ids).bind(standard).bind(no_cache).execute(&mut **tx).await.map_err(|error| postgres_unavailable("persist analytics billing projections",error))?;
-        Ok(())
+        Ok(costs)
     }
 }
 
@@ -376,4 +386,40 @@ async fn publish_generation(
     Ok(())
 }
 
-const PROJECT_REQUEST: &str = "insert into request_analytics_facts (id, started_at, completed_at, client_api_key_ref, provider_account_ref, routing_group_refs, operation, provider_kind, requested_model_id, upstream_model_id, outcome, client_status_code, upstream_status_code, client_transport, upstream_transport, attempt_count, client_response_id, upstream_response_id, upstream_request_id, recovered_at, downstream_committed_at, request_kind, image_generation_requested, image_generation_succeeded, error_kind, input_tokens, output_tokens, cached_input_tokens, cache_write_input_tokens, reasoning_output_tokens, image_input_tokens, image_output_tokens, total_tokens, cost_source, cost_currency, cost_amount, first_token_ms, latency_ms, admission_decision_ms, account_selection_wait_ms, upstream_response_ms, ops_failure_count, ops_rate_limited_count, ops_auth_failure_count, ops_provider_5xx_count) select mr.id, mr.started_at, mr.completed_at, mr.client_api_key_ref, mr.provider_account_ref, array(select distinct group_ref from unnest(mr.routing_group_refs) group_ref order by group_ref), mr.operation, mr.provider_kind, mr.requested_model_id, mr.upstream_model_id, mr.outcome, mr.client_status_code, mr.upstream_status_code, mr.client_transport, mr.upstream_transport, mr.attempt_count, mr.client_response_id, mr.upstream_response_id, mr.upstream_request_id, mr.recovered_at, mr.downstream_committed_at, mr.request_kind, mr.image_generation_requested, mr.image_generation_succeeded, mr.error_kind, mr.input_tokens, mr.output_tokens, mr.cached_input_tokens, mr.cache_write_input_tokens, mr.reasoning_output_tokens, mr.image_input_tokens, mr.image_output_tokens, mr.total_tokens, mr.cost_source, mr.cost_currency, mr.cost_amount, mr.first_token_ms, mr.latency_ms, mr.admission_decision_ms, mr.account_selection_wait_ms, mr.upstream_response_ms, ops.failure_count, ops.rate_limited_count, ops.auth_failure_count, ops.provider_5xx_count from unnest($1::text[]) job(id) join model_request_observations mr on mr.id=job.id cross join lateral (select count(*)::bigint as failure_count, count(*) filter(where failure_kind in ('rate_limited','quota_exhausted') or status_code=429)::bigint as rate_limited_count, count(*) filter(where failure_kind in ('authentication','authorization','invalid_credential') or status_code in (401,403))::bigint as auth_failure_count, count(*) filter(where status_code between 500 and 599)::bigint as provider_5xx_count from ops_events where model_request_id=mr.id) ops returning id, started_at";
+const PROJECT_REQUEST: &str = "insert into request_analytics_facts as mr (
+    id, started_at, completed_at, client_api_key_ref, provider_account_ref, routing_group_refs,
+    operation, provider_kind, requested_model_id, upstream_model_id, outcome, client_status_code,
+    upstream_status_code, client_transport, upstream_transport, attempt_count, client_response_id,
+    upstream_response_id, upstream_request_id, recovered_at, downstream_committed_at, request_kind,
+    image_generation_requested, image_generation_succeeded, error_kind, input_tokens, output_tokens,
+    cached_input_tokens, cache_write_input_tokens, reasoning_output_tokens, image_input_tokens,
+    image_output_tokens, total_tokens, cost_source, cost_currency, cost_amount, first_token_ms,
+    latency_ms, admission_decision_ms, account_selection_wait_ms, upstream_response_ms,
+    ops_failure_count, ops_rate_limited_count, ops_auth_failure_count, ops_provider_5xx_count,
+    standard_cost_amount, no_cache_cost_amount
+) select
+    source.id, source.started_at, source.completed_at, source.client_api_key_ref,
+    source.provider_account_ref,
+    array(select distinct group_ref from unnest(source.routing_group_refs) group_ref order by group_ref),
+    source.operation, source.provider_kind, source.requested_model_id, source.upstream_model_id,
+    source.outcome, source.client_status_code, source.upstream_status_code, source.client_transport,
+    source.upstream_transport, source.attempt_count, source.client_response_id,
+    source.upstream_response_id, source.upstream_request_id, source.recovered_at,
+    source.downstream_committed_at, source.request_kind, source.image_generation_requested,
+    source.image_generation_succeeded, source.error_kind, source.input_tokens, source.output_tokens,
+    source.cached_input_tokens, source.cache_write_input_tokens, source.reasoning_output_tokens,
+    source.image_input_tokens, source.image_output_tokens, source.total_tokens, source.cost_source,
+    source.cost_currency, source.cost_amount, source.first_token_ms, source.latency_ms,
+    source.admission_decision_ms, source.account_selection_wait_ms, source.upstream_response_ms,
+    ops.failure_count, ops.rate_limited_count, ops.auth_failure_count, ops.provider_5xx_count,
+    costs.standard::numeric, costs.no_cache::numeric
+from unnest($1::text[]) job(id)
+join model_request_observations source on source.id=job.id
+left join unnest($2::text[], $3::text[], $4::text[]) costs(id, standard, no_cache) on costs.id=source.id
+cross join lateral (
+    select count(*)::bigint as failure_count,
+           count(*) filter(where failure_kind in ('rate_limited','quota_exhausted') or status_code=429)::bigint as rate_limited_count,
+           count(*) filter(where failure_kind in ('authentication','authorization','invalid_credential') or status_code in (401,403))::bigint as auth_failure_count,
+           count(*) filter(where status_code between 500 and 599)::bigint as provider_5xx_count
+    from ops_events where model_request_id=source.id
+) ops";

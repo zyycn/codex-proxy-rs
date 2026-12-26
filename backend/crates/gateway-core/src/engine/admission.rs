@@ -75,11 +75,13 @@ pub trait ClientAdmissionPort: Send + Sync {
     }
 
     /// 仅续期已经准入的并发槽位，不重复消费 RPM
+    /// 刚准入时传入扣除本次申请耗时的剩余租期，接管未知租期的槽位时立即核验
     fn maintain(
         &self,
         _key: &ClientApiKeyId,
         _request: &ModelRequestId,
         _deadline: Deadline,
+        _initial_ttl: Option<Duration>,
         _cancellation: CancellationToken,
     ) -> Box<dyn LeaseGuard> {
         Box::new(())

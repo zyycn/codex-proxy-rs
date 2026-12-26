@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 use async_trait::async_trait;
 use futures::future::BoxFuture;
 use gateway_core::concurrency::{
-    ConcurrencyWaitQueue, QueueRejection, SharedPosition, SharedWaitQueue, WaitPriority,
+    ConcurrencyWaitQueue, QueueRejection, SharedEnqueue, SharedWaitQueue, WaitPriority,
 };
 use gateway_core::engine::admission::{
     ClientAdmissionDecision, ClientAdmissionError, ClientAdmissionPort, ClientAdmissionRecovery,
@@ -249,7 +249,7 @@ impl SharedWaitQueue<ClientApiKeyId> for UnavailableQueue {
         _: u32,
         _: usize,
         _: Duration,
-    ) -> BoxFuture<'a, Result<SharedPosition<ClientApiKeyId>, QueueRejection>> {
+    ) -> BoxFuture<'a, Result<SharedEnqueue<ClientApiKeyId>, QueueRejection>> {
         Box::pin(async { Err(QueueRejection::Unavailable) })
     }
 }

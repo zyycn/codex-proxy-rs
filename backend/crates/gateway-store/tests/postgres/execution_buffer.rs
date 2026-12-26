@@ -18,7 +18,7 @@ use gateway_core::lifecycle::CancellationToken;
 use gateway_core::routing::{ProviderKind, UpstreamModelId};
 use gateway_core::task::{DaemonTask as _, WorkerDaemonContext};
 use gateway_core::upstream::UpstreamSendState;
-use gateway_store::postgres::{BufferedExecutionStore, PgExecutionStore};
+use gateway_store::postgres::BufferedExecutionStore;
 use tokio::sync::{Notify, Semaphore};
 
 use super::{
@@ -662,7 +662,7 @@ async fn zero_attempt_create_and_finalize_drain_in_order_with_trace() {
         return;
     };
     let (store, writer) = BufferedExecutionStore::with_capacity(
-        Arc::new(PgExecutionStore::new(database.pool.clone())),
+        Arc::new(crate::postgres::execution_store(&database.pool)),
         NonZeroUsize::new(2).expect("capacity"),
     );
     let request = accepted_request("req_zero_attempt_queue_order");
@@ -721,7 +721,7 @@ async fn request_affine_lanes_persist_a_postgres_lifecycle_burst_without_orphans
         return;
     };
     let (store, writer) =
-        BufferedExecutionStore::new(Arc::new(PgExecutionStore::new(database.pool.clone())));
+        BufferedExecutionStore::new(Arc::new(crate::postgres::execution_store(&database.pool)));
     for index in 0..REQUESTS {
         let request = accepted_request(&format!("req_execution_lane_burst_{index}"));
         store
@@ -778,7 +778,7 @@ async fn zero_attempt_dropped_finalize_is_fail_open_and_recoverable_at_deadline(
         return;
     };
     let (store, writer) = BufferedExecutionStore::with_capacity(
-        Arc::new(PgExecutionStore::new(database.pool.clone())),
+        Arc::new(crate::postgres::execution_store(&database.pool)),
         NonZeroUsize::new(1).expect("capacity"),
     );
     let request = accepted_request("req_zero_attempt_queue_full");
@@ -863,7 +863,7 @@ async fn zero_attempt_dropped_create_does_not_make_finalize_an_upsert() {
         return;
     };
     let (store, writer) = BufferedExecutionStore::with_limits(
-        Arc::new(PgExecutionStore::new(database.pool.clone())),
+        Arc::new(crate::postgres::execution_store(&database.pool)),
         NonZeroUsize::new(2).expect("capacity"),
         NonZeroUsize::new(8_192).expect("byte budget"),
     );
@@ -931,7 +931,7 @@ async fn zero_attempt_postgres_write_failures_are_not_retried_and_do_not_stop_th
     .await
     .expect("install isolated write failure");
     let (store, writer) = BufferedExecutionStore::with_capacity(
-        Arc::new(PgExecutionStore::new(database.pool.clone())),
+        Arc::new(crate::postgres::execution_store(&database.pool)),
         NonZeroUsize::new(6).expect("capacity"),
     );
     let request = accepted_request("req_zero_attempt_create_rejected");
@@ -1036,7 +1036,7 @@ async fn operational_failure_uses_the_bounded_queue_without_creating_a_model_req
     let Some(database) = TestDatabase::create("operational_details").await else {
         return;
     };
-    let inner = Arc::new(PgExecutionStore::new(database.pool.clone()));
+    let inner = Arc::new(crate::postgres::execution_store(&database.pool));
     let (store, writer) =
         BufferedExecutionStore::with_capacity(inner, NonZeroUsize::new(1).unwrap());
     let mut failure =
@@ -1105,7 +1105,7 @@ async fn progress_congestion_preserves_failure_reserve_without_waiting() {
     let Some(database) = TestDatabase::create("failure_reserve").await else {
         return;
     };
-    let inner = Arc::new(PgExecutionStore::new(database.pool.clone()));
+    let inner = Arc::new(crate::postgres::execution_store(&database.pool));
     let mut request_ids = Vec::new();
     for index in 0..4 {
         let request = accepted_request(&format!("req_reserved_failure_{index}"));

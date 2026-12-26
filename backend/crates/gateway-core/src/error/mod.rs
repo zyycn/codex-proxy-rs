@@ -1396,6 +1396,8 @@ pub enum GatewayErrorKind {
     ConcurrencyQueueTimeout,
     /// Provider 的本地账号基础设施不可用
     ProviderInfrastructureUnavailable,
+    /// 无法取得或确认本次请求依赖的配置快照
+    RuntimeConfigurationUnavailable,
     /// 请求频率受限
     RateLimited,
     /// Provider 账号额度耗尽
@@ -1438,6 +1440,7 @@ impl GatewayErrorKind {
             Self::ConcurrencyQueueFull => "concurrency_queue_full",
             Self::ConcurrencyQueueTimeout => "concurrency_queue_timeout",
             Self::ProviderInfrastructureUnavailable => "provider_infrastructure_unavailable",
+            Self::RuntimeConfigurationUnavailable => "runtime_configuration_unavailable",
             Self::RateLimited => "rate_limited",
             Self::QuotaExhausted => "quota_exhausted",
             Self::AccountPoolQuotaExhausted => "account_pool_quota_exhausted",
@@ -1552,6 +1555,14 @@ impl GatewayError {
         Self::new(
             GatewayErrorKind::ConcurrencyQueueTimeout,
             "Timed out waiting for available concurrency in the gateway.",
+        )
+    }
+
+    #[must_use]
+    pub const fn runtime_configuration_unavailable() -> Self {
+        Self::new(
+            GatewayErrorKind::RuntimeConfigurationUnavailable,
+            "Gateway configuration is temporarily unavailable.",
         )
     }
 

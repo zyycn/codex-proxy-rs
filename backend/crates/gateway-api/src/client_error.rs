@@ -205,6 +205,11 @@ pub const fn gateway_error_contract(
             "server_error",
             "provider_infrastructure_unavailable",
         ),
+        GatewayErrorKind::RuntimeConfigurationUnavailable => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "server_error",
+            kind.as_str(),
+        ),
         GatewayErrorKind::MiddlewareCapacityUnavailable => (
             StatusCode::SERVICE_UNAVAILABLE,
             "server_error",

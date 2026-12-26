@@ -202,8 +202,17 @@ impl WebSocketPoolLease {
             .await
             {
                 Ok(Ok(registration)) => {
-                    connection.websocket.registration = Some(registration);
-                    connection.websocket.location = Some(location);
+                    let websocket = &mut connection.websocket;
+                    if let Some(previous) = websocket.registration.replace(registration)
+                        && websocket.location.as_ref().is_some_and(|old| {
+                            old.instance == location.instance
+                                && old.connection == location.connection
+                                && old.generation != location.generation
+                        })
+                    {
+                        previous.superseded();
+                    }
+                    websocket.location = Some(location);
                 }
                 _ => {
                     // 终态已经产生，目录写入失败只关闭原连接，不重复推理

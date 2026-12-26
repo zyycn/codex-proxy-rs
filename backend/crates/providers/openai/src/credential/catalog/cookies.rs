@@ -185,7 +185,7 @@ impl CookiePublication<'_> {
             self.catalog.retry_changed.notify_one();
         }
         // 仅启动恢复会整体替换快照；正常刷新按账号防止旧结果覆盖，不打断其他账号
-        if !cache.restored {
+        if cache.restored_at.is_none() {
             cache.revision = cache.revision.wrapping_add(1);
         }
     }

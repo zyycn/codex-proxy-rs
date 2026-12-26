@@ -3,8 +3,8 @@
 use std::{
     collections::BTreeMap,
     num::NonZeroU32,
-    sync::{Arc, Mutex, Weak},
-    time::Duration,
+    sync::{Arc, LazyLock, Mutex, Weak},
+    time::{Duration, Instant},
 };
 
 use chrono::{DateTime, Utc};
@@ -20,7 +20,7 @@ use gateway_core::{
     routing::ConfigRevision,
     task::{DaemonTask, WorkerDaemonContext, WorkerTaskError},
 };
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, postgres::PgArguments, query::Query};
 
 use super::{ADMISSION_TIMEOUT, PgClientBudgetStore, WRITE_BATCH_SIZE, store::unavailable};
 
@@ -82,7 +82,19 @@ impl DaemonTask for ChargeMaintenance {
 pub(super) struct ChargeRegistry {
     pub(super) batches: super::commit::CommitBatches,
     instance: Arc<str>,
-    active: Mutex<BTreeMap<ModelRequestId, Weak<Journal>>>,
+    registrations: Mutex<Registrations>,
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) enum Completion {
+    Pending,
+    Posted,
+}
+
+#[derive(Default)]
+struct Registrations {
+    issued: BTreeMap<ModelRequestId, Weak<Journal>>,
+    cancelled: BTreeMap<ModelRequestId, Instant>,
 }
 
 struct Journal {
@@ -100,54 +112,147 @@ impl std::fmt::Debug for Journal {
     }
 }
 
+// 两种登记共用版本校验和请求 ID 防重，只有确实插入新行才能创建发送凭证
+const INSERT_REGISTRATION: &str = "insert into client_api_key_pending_charges
+    (request_id, client_api_key_id, instance_id, config_revision, lease_until)
+    select c.request_id, c.key_id, c.instance_id, c.revision, clock_timestamp() + c.ttl * interval '1 second'
+    from candidate c join runtime_settings r on r.id = 1 and r.config_revision = c.revision
+    where not exists (select from client_api_key_charge_events where request_id = c.request_id)
+    on conflict (request_id) do nothing returning 1";
+
+pub(super) struct Registration<'a> {
+    registry: &'a ChargeRegistry,
+    request_id: ModelRequestId,
+    revision: i64,
+}
+
+// SQL 在 Rust 放弃等待后仍可能提交。只记下没有交给 Core 的写入，不能凭缺少金额推断未发送
+struct RegistrationWrite<'a>(Option<&'a Registration<'a>>);
+
+impl Drop for RegistrationWrite<'_> {
+    fn drop(&mut self) {
+        let Some(registration) = self.0 else {
+            return;
+        };
+        // 取消记录独立限量，不占用正常结算队列，超出后仍由常规过期核对接管
+        if let Ok(mut tracked) = registration.registry.registrations.lock()
+            && tracked.cancelled.len() < super::DEFAULT_PENDING_CAPACITY.get()
+            && !tracked.issued.contains_key(&registration.request_id)
+        {
+            tracked
+                .cancelled
+                .insert(registration.request_id.clone(), Instant::now());
+        }
+    }
+}
+
+impl<'a> Registration<'a> {
+    pub(super) fn new(
+        registry: &'a ChargeRegistry,
+        request_id: ModelRequestId,
+        revision: ConfigRevision,
+    ) -> Result<Self, GatewayError> {
+        Ok(Self {
+            registry,
+            request_id,
+            revision: i64::try_from(revision.get()).map_err(|_| unavailable())?,
+        })
+    }
+
+    pub(super) fn snapshot_sql() -> &'static str {
+        // 只在无需核算金额、检查有效期或开窗时同句登记，避免被拒请求留下未决费用
+        // 无候选返回 NULL，已有候选却未插入表示版本或请求 ID 冲突，不能重试登记
+        static SQL: LazyLock<String> = LazyLock::new(|| {
+            let snapshot = super::store::BUDGET_SNAPSHOT;
+            format!(
+                "with budget as ({snapshot}), candidate as (
+                    select $1::text as key_id, $8::text as request_id, $9::text as instance_id,
+                           $10::bigint as revision, $11::float8 as ttl
+                    from budget
+                    where enabled and starts_at is null and expires_at is null
+                        and daily_limit_usd::numeric = 0 and weekly_limit_usd::numeric = 0
+                        and daily_start <= $4 and daily_end > $4
+                        and weekly_start <= $4 and weekly_end > $4
+                ), registered as ({INSERT_REGISTRATION})
+                select budget.*, (select exists (select from registered) from candidate) as registered
+                from budget"
+            )
+        });
+        SQL.as_str()
+    }
+
+    pub(super) async fn write<T>(registration: Option<&Self>, query: impl Future<Output = T>) -> T {
+        let mut guard = RegistrationWrite(registration);
+        let result = query.await;
+        guard.0 = None;
+        result
+    }
+
+    pub(super) fn bind<'q>(
+        &self,
+        query: Query<'q, Postgres, PgArguments>,
+    ) -> Query<'q, Postgres, PgArguments> {
+        query
+            .bind(self.request_id.as_str())
+            .bind(self.registry.instance.as_ref())
+            .bind(self.revision)
+            .bind(LEASE_TTL.as_secs_f64())
+    }
+
+    pub(super) async fn finish(
+        self,
+        pool: &PgPool,
+        key: &ClientApiKeyId,
+        registered: Option<bool>,
+    ) -> Result<Arc<dyn ClientChargeJournal>, GatewayError> {
+        match registered {
+            Some(false) => return Err(unavailable()),
+            Some(true) => {}
+            None => {
+                static SQL: LazyLock<String> = LazyLock::new(|| {
+                    format!(
+                        "with candidate as (
+                            select $1::text as key_id, $2::text as request_id, $3::text as instance_id,
+                                   $4::bigint as revision, $5::float8 as ttl
+                        ) {INSERT_REGISTRATION}"
+                    )
+                });
+                let mut connection = pool
+                    .acquire()
+                    .await
+                    .map_err(|source| unavailable().with_source(source))?;
+                let query = self.bind(sqlx::query(SQL.as_str()).bind(key.as_str()));
+                Self::write(Some(&self), query.fetch_one(&mut *connection))
+                    .await
+                    .map_err(|source| unavailable().with_source(source))?;
+            }
+        }
+        let journal = Arc::new(Journal {
+            pool: pool.clone(),
+            instance: self.registry.instance.clone(),
+            request_id: self.request_id.clone(),
+            revision: self.revision,
+        });
+        let mut tracked = self
+            .registry
+            .registrations
+            .lock()
+            .map_err(|_| unavailable())?;
+        tracked.cancelled.remove(&self.request_id);
+        tracked
+            .issued
+            .insert(self.request_id, Arc::downgrade(&journal));
+        Ok(journal)
+    }
+}
+
 impl ChargeRegistry {
     pub(super) fn new(instance: &str) -> Self {
         Self {
             instance: Arc::from(instance),
-            active: Mutex::default(),
+            registrations: Mutex::default(),
             batches: Default::default(),
         }
-    }
-
-    pub(super) async fn register(
-        &self,
-        pool: &PgPool,
-        key: &ClientApiKeyId,
-        request_id: ModelRequestId,
-        revision: ConfigRevision,
-    ) -> Result<Arc<dyn ClientChargeJournal>, GatewayError> {
-        let revision = i64::try_from(revision.get()).map_err(|_| unavailable())?;
-        // 旧请求不能重新取得发送资格，登记失败或提交结果不明时均拒绝发送
-        let result = sqlx::query(
-            "insert into client_api_key_pending_charges
-                (request_id, client_api_key_id, instance_id, config_revision, lease_until)
-             select $1, $2, $3, $4, clock_timestamp() + $5 * interval '1 second'
-             from runtime_settings where id = 1 and config_revision = $4
-             and not exists(select from client_api_key_charge_events where request_id = $1)
-             on conflict (request_id) do nothing",
-        )
-        .bind(request_id.as_str())
-        .bind(key.as_str())
-        .bind(self.instance.as_ref())
-        .bind(revision)
-        .bind(LEASE_TTL.as_secs_f64())
-        .execute(pool)
-        .await
-        .map_err(|source| unavailable().with_source(source))?;
-        if result.rows_affected() != 1 {
-            return Err(unavailable());
-        }
-        let journal = Arc::new(Journal {
-            pool: pool.clone(),
-            instance: self.instance.clone(),
-            request_id: request_id.clone(),
-            revision,
-        });
-        self.active
-            .lock()
-            .map_err(|_| unavailable())?
-            .insert(request_id, Arc::downgrade(&journal));
-        Ok(journal)
     }
 
     // 先固定终结事实，进程在账本事务提交前失联时，任意实例都能沿用原时间和金额重试
@@ -155,15 +260,14 @@ impl ChargeRegistry {
         &self,
         pool: &PgPool,
         charge: &ClientBudgetCharge,
-    ) -> Result<(), ClientBudgetError> {
+    ) -> Result<Completion, ClientBudgetError> {
         let completed_at = DateTime::<Utc>::from(charge.completed_at);
         let amount = charge.amount_usd.canonical();
         let result = sqlx::query(
             "update client_api_key_pending_charges
              set amount_usd = $4::text::numeric, completed_at = $5, needs_review = false
              where request_id = $1 and client_api_key_id = $2 and instance_id = $3
-               and (completed_at is null or
-                    (completed_at = $5 and amount_usd = $4::text::numeric))",
+               and completed_at is null",
         )
         .bind(charge.request_id.as_str())
         .bind(charge.key_id.as_str())
@@ -173,33 +277,60 @@ impl ChargeRegistry {
         .execute(pool)
         .await
         .map_err(db_error)?;
-        if result.rows_affected() == 0 {
-            // 先前提交已生效但客户端未收到确认，必须按同一身份核对
-            sqlx::query(
-                "select 1 from client_api_key_charge_events
-                 where request_id = $1 and client_api_key_id = $2
-                   and amount_usd = $3::text::numeric and completed_at = $4",
-            )
-            .bind(charge.request_id.as_str())
-            .bind(charge.key_id.as_str())
-            .bind(amount)
-            .bind(completed_at)
-            .fetch_one(pool)
-            .await
-            .map_err(db_error)?;
+        if result.rows_affected() == 1 {
+            return Ok(Completion::Pending);
         }
-        Ok(())
+        // 等待行锁期间其他实例可能已入账，换新快照同时核对事件和本机终结事实
+        // 已确认入账的重试不再争用 Key 锁，仍待入账的重试也不重写终结行
+        let posted: bool = sqlx::query_scalar(
+            "select true from client_api_key_charge_events
+             where request_id = $1 and client_api_key_id = $2
+               and amount_usd = $4::text::numeric and completed_at = $5
+             union all
+             select false from client_api_key_pending_charges
+             where request_id = $1 and client_api_key_id = $2 and instance_id = $3
+               and amount_usd = $4::text::numeric and completed_at = $5",
+        )
+        .bind(charge.request_id.as_str())
+        .bind(charge.key_id.as_str())
+        .bind(self.instance.as_ref())
+        .bind(amount)
+        .bind(completed_at)
+        .fetch_one(pool)
+        .await
+        .map_err(db_error)?;
+        Ok(if posted {
+            Completion::Posted
+        } else {
+            Completion::Pending
+        })
     }
 
     async fn renew_active(&self, pool: &PgPool) -> Result<(), ClientBudgetError> {
         self.batches.prune()?;
-        let ids = {
-            let mut active = self.active.lock().map_err(|_| ClientBudgetError(None))?;
-            active.retain(|_, request| request.strong_count() > 0);
-            active
+        let (ids, cancelled) = {
+            let mut tracked = self
+                .registrations
+                .lock()
+                .map_err(|_| ClientBudgetError(None))?;
+            tracked
+                .issued
+                .retain(|_, journal| journal.strong_count() > 0);
+            let ids = tracked
+                .issued
                 .keys()
                 .map(|id| id.as_str().to_owned())
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            let cancelled = tracked
+                .cancelled
+                .keys()
+                .map(|id| id.as_str().to_owned())
+                .collect::<Vec<_>>();
+            // 对账可能先于原 SQL 提交，覆盖数据库允许的语句执行期
+            tracked
+                .cancelled
+                .retain(|_, at| at.elapsed() < crate::POSTGRES_STATEMENT_TIMEOUT);
+            (ids, cancelled)
         };
         if !ids.is_empty() {
             sqlx::query(
@@ -212,6 +343,23 @@ impl ChargeRegistry {
             .bind(self.instance.as_ref())
             .bind(ids)
             .bind(LEASE_TTL.as_secs_f64())
+            .execute(pool)
+            .await
+            .map_err(db_error)?;
+        }
+        if !cancelled.is_empty() {
+            sqlx::query(
+                "with cancelled as (
+                    select request_id from client_api_key_pending_charges
+                    where instance_id = $1 and request_id = any($2)
+                      and completed_at is null and not needs_review and attempts = '{}'::jsonb
+                    for update skip locked
+                 )
+                 delete from client_api_key_pending_charges p using cancelled c
+                 where p.request_id = c.request_id",
+            )
+            .bind(self.instance.as_ref())
+            .bind(cancelled)
             .execute(pool)
             .await
             .map_err(db_error)?;

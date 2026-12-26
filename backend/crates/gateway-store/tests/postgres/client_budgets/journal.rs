@@ -31,6 +31,14 @@ async fn revision(database: &TestDatabase) -> ConfigRevision {
     ConfigRevision::new(value.try_into().unwrap()).unwrap()
 }
 
+async fn assert_no_pending_charges(database: &TestDatabase) {
+    let pending: i64 = sqlx::query_scalar("select count(*) from client_api_key_pending_charges")
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    assert_eq!(pending, 0);
+}
+
 async fn register(
     store: &BufferedClientBudgetStore,
     charge: &ClientBudgetCharge,
@@ -60,7 +68,7 @@ async fn committed_cost_is_visible_across_gateways_without_running_the_writer() 
         .record_amount(attempt, fee.amount_usd)
         .await
         .unwrap();
-    second.admit(key_id("key")).await.unwrap();
+    second.admit(key_id("key"), revision).await.unwrap();
     assert!(
         second
             .register(key_id("key"), fee.request_id.clone(), revision)
@@ -70,14 +78,24 @@ async fn committed_cost_is_visible_across_gateways_without_running_the_writer() 
     first.settle(fee.clone()).await.unwrap();
     assert_eq!(
         second
-            .admit(key_id("key"))
+            .admit(key_id("key"), revision)
             .await
             .unwrap_err()
             .client_error_code(),
         Some("key_daily_budget_exceeded")
     );
-    // 模拟提交后丢失确认，两端按原请求重试
-    let (a, b) = tokio::join!(first.settle(fee.clone()), second.settle(fee));
+    // 提交后丢失确认，两端核对同一事件都无需等待 Key 锁
+    let mut blocker = database.pool.begin().await.unwrap();
+    sqlx::query("select 1 from client_api_keys where id = 'key' for update")
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+    let (a, b) = tokio::time::timeout(Duration::from_secs(4), async {
+        tokio::join!(first.settle(fee.clone()), second.settle(fee))
+    })
+    .await
+    .unwrap();
+    blocker.rollback().await.unwrap();
     a.unwrap();
     b.unwrap();
     assert_eq!(
@@ -108,7 +126,7 @@ async fn terminal_cost_counts_once_across_retry_queue_and_database_commit() {
     .unwrap();
     assert!(first.settle(fee.clone()).await.is_err());
     // 原节点同时持有数据库终结事实和内存重试项，两者代表同一次消费
-    first.admit(key_id("key")).await.unwrap();
+    first.admit(key_id("key"), revision).await.unwrap();
     let additional = charge("key", "additional", "0.75");
     let _second_journal = register(&second, &additional, revision).await;
     second.settle(additional).await.unwrap();
@@ -119,7 +137,19 @@ async fn terminal_cost_counts_once_across_retry_queue_and_database_commit() {
     for store in [&first, &second] {
         assert_eq!(
             store
-                .admit(key_id("key"))
+                .admit(key_id("key"), revision)
+                .await
+                .unwrap_err()
+                .client_error_code(),
+            Some("key_daily_budget_exceeded")
+        );
+        assert_eq!(
+            store
+                .register(
+                    key_id("key"),
+                    ModelRequestId::new("req_denied").unwrap(),
+                    revision
+                )
                 .await
                 .unwrap_err()
                 .client_error_code(),
@@ -130,11 +160,247 @@ async fn terminal_cost_counts_once_across_retry_queue_and_database_commit() {
         .execute(&database.pool)
         .await
         .unwrap();
+    // 在线重试只能复用本机相同完成时间和金额的终结事实
+    let other =
+        PgClientBudgetStore::new(database.pool.clone()).with_cluster_instance(Some("second"));
+    assert!(other.settle(fee.clone()).await.is_err());
+    let original =
+        PgClientBudgetStore::new(database.pool.clone()).with_cluster_instance(Some("first"));
+    for mismatch in [
+        ClientBudgetCharge {
+            completed_at: SystemTime::UNIX_EPOCH,
+            ..fee.clone()
+        },
+        ClientBudgetCharge {
+            amount_usd: "1".parse().unwrap(),
+            ..fee.clone()
+        },
+    ] {
+        assert!(original.settle(mismatch).await.is_err());
+    }
+    // 已有终结行可以直接入账移除，任何重写都会触发约束
+    sqlx::query(
+        "alter table client_api_key_pending_charges add constraint prevent_rewrite
+         check (request_id <> 'req_retry') not valid",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
     first.settle(fee).await.unwrap();
     assert_eq!(
         status(&database, "key").await.daily_used_usd.canonical(),
         "2"
     );
+    assert_no_pending_charges(&database).await;
+    database.close().await;
+}
+
+#[tokio::test]
+async fn registration_rechecks_unlimited_keys_without_claiming_denied_request_ids() {
+    let Some(database) = TestDatabase::create("cluster_charge_recheck").await else {
+        return;
+    };
+    seed(&database, "key", "0", "0").await;
+    let (store, _writer) = gateway(&database, "first");
+    let revision = revision(&database).await;
+    let fee = charge("key", "queued", "0.1");
+    store.admit(key_id("key"), revision).await.unwrap();
+    let retry = || store.register(key_id("key"), fee.request_id.clone(), revision);
+    for change in [
+        "update client_api_keys set enabled = false where id = 'key'",
+        "update client_api_keys set enabled = true, starts_at = now() - interval '2 days',
+         expires_at = now() - interval '1 day' where id = 'key'",
+    ] {
+        sqlx::query(change).execute(&database.pool).await.unwrap();
+        assert_eq!(
+            retry().await.unwrap_err().kind(),
+            GatewayErrorKind::PolicyDenied
+        );
+    }
+    sqlx::raw_sql(
+        "update client_api_keys set starts_at = null, expires_at = null where id = 'key';
+         update client_api_key_budget_windows set daily_start = now() - interval '2 days',
+            daily_end = now() - interval '1 day', daily_explicit = true where client_api_key_id = 'key'",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        retry().await.unwrap_err().client_error_code(),
+        Some("key_budget_window_inactive")
+    );
+    PgAdminClientKeyStore::new(database.pool.clone())
+        .reset_client_key_budget(
+            ResetClientKeyBudget {
+                id: key_id("key"),
+                period: ClientKeyBudgetPeriod::Daily,
+            },
+            ClientKeyBudgetMutationOrigin::Admin,
+            &context(),
+        )
+        .await
+        .unwrap();
+    let journal = register(&store, &fee, revision).await;
+    journal.begin_attempt(NonZeroU32::MIN).await.unwrap();
+    store.settle(fee.clone()).await.unwrap();
+    assert!(retry().await.is_err());
+    database.close().await;
+}
+
+#[tokio::test]
+async fn retry_batch_confirms_already_posted_and_pending_costs_once() {
+    let Some(database) = TestDatabase::create("cluster_charge_mixed_retry").await else {
+        return;
+    };
+    seed(&database, "key", "2", "0").await;
+    let (store, writer) = gateway(&database, "first");
+    let revision = revision(&database).await;
+    let first = charge("key", "posted", "0.75");
+    let second = charge("key", "pending", "1.25");
+    let _first = register(&store, &first, revision).await;
+    let _second = register(&store, &second, revision).await;
+    sqlx::query("alter table client_api_key_pending_charges add constraint inject_failure check (completed_at is null)")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    assert!(store.settle(first.clone()).await.is_err());
+    assert!(store.settle(second).await.is_err());
+    sqlx::query("alter table client_api_key_pending_charges drop constraint inject_failure")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    // 第一笔已入账但仍在重试队列中，第二笔只有本机终结事实
+    store.settle(first.clone()).await.unwrap();
+    assert_eq!(
+        store
+            .register(
+                key_id("key"),
+                ModelRequestId::new("req_denied").unwrap(),
+                revision
+            )
+            .await
+            .unwrap_err()
+            .client_error_code(),
+        Some("key_daily_budget_exceeded")
+    );
+    let stop = CancellationToken::new();
+    stop.cancel();
+    writer.run(WorkerDaemonContext::new(stop)).await.unwrap();
+    assert_eq!(
+        status(&database, "key").await.daily_used_usd.canonical(),
+        "2"
+    );
+    assert_no_pending_charges(&database).await;
+    let wrong_amount = ClientBudgetCharge {
+        amount_usd: "1".parse().unwrap(),
+        ..first
+    };
+    assert!(
+        PgClientBudgetStore::new(database.pool.clone())
+            .with_cluster_instance(Some("first"))
+            .settle(wrong_amount)
+            .await
+            .is_err()
+    );
+    database.close().await;
+}
+
+#[tokio::test]
+async fn failed_retry_preserves_the_previous_requests_completion() {
+    let Some(database) = TestDatabase::create("cluster_charge_retry_failure").await else {
+        return;
+    };
+    seed(&database, "key", "2", "0").await;
+    let (store, writer) = gateway(&database, "first");
+    let revision = revision(&database).await;
+    let first = charge("key", "first", "0.75");
+    let second = charge("key", "second", "1.25");
+    let _first = register(&store, &first, revision).await;
+    let _second = register(&store, &second, revision).await;
+    sqlx::query("alter table client_api_key_pending_charges add constraint block_both check (completed_at is null)")
+        .execute(&database.pool).await.unwrap();
+    assert!(store.settle(first).await.is_err());
+    assert!(store.settle(second).await.is_err());
+    sqlx::query(
+        "alter table client_api_key_pending_charges drop constraint block_both,
+        add constraint block_second check (request_id <> 'req_second' or completed_at is null)",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let stop = CancellationToken::new();
+    stop.cancel();
+    assert!(writer.run(WorkerDaemonContext::new(stop)).await.is_err());
+    let completed: Vec<String> = sqlx::query_scalar(
+        "select request_id from client_api_key_pending_charges
+        where completed_at is not null and amount_usd = 0.75",
+    )
+    .fetch_all(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(completed, ["req_first"]);
+    database.close().await;
+}
+
+#[tokio::test]
+async fn stale_admission_cannot_open_or_advance_a_budget_window() {
+    let Some(database) = TestDatabase::create("cluster_window_revision").await else {
+        return;
+    };
+    seed(&database, "key", "0", "0").await;
+    let (store, _writer) = gateway(&database, "first");
+    let old = revision(&database).await;
+    sqlx::query("update runtime_settings set config_revision = config_revision + 1 where id = 1")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    let current = revision(&database).await;
+    let rejected = || store.admit(key_id("key"), old);
+    assert_eq!(
+        rejected().await.unwrap_err().kind(),
+        GatewayErrorKind::RuntimeConfigurationUnavailable
+    );
+    assert!(
+        store
+            .register(
+                key_id("key"),
+                ModelRequestId::new("req_stale").unwrap(),
+                old
+            )
+            .await
+            .is_err()
+    );
+    let windows: i64 = sqlx::query_scalar(
+        "select count(*) from client_api_key_budget_windows where client_api_key_id = 'key'",
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(windows, 0);
+    assert_no_pending_charges(&database).await;
+    assert_eq!(
+        store.admit(key_id("key"), current).await.unwrap(),
+        Some(current)
+    );
+    sqlx::query(
+        "update client_api_key_budget_windows set weekly_start = now() - interval '8 days',
+        weekly_end = now() - interval '1 day', weekly_used_usd = 1 where client_api_key_id = 'key'",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rejected().await.unwrap_err().kind(),
+        GatewayErrorKind::RuntimeConfigurationUnavailable
+    );
+    let unchanged: bool = sqlx::query_scalar(
+        "select weekly_end < now() and weekly_used_usd = 1
+        from client_api_key_budget_windows where client_api_key_id = 'key'",
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert!(unchanged);
     database.close().await;
 }
 
@@ -146,6 +412,11 @@ async fn queued_attempt_cannot_use_stale_capacity_when_notification_is_lost() {
     seed(&database, "key", "0", "0").await;
     let (first, _writer) = gateway(&database, "first");
     let old = revision(&database).await;
+    let direct = PgClientBudgetStore::new(database.pool.clone());
+    assert_eq!(direct.admit(key_id("key"), old).await.unwrap(), None);
+    let direct = direct.with_cluster_instance(Some("second"));
+    assert_eq!(direct.admit(key_id("key"), old).await.unwrap(), Some(old));
+    assert_eq!(first.admit(key_id("key"), old).await.unwrap(), Some(old));
     let fee = charge("key", "old", "0.75");
     let journal = register(&first, &fee, old).await;
     journal.begin_attempt(NonZeroU32::MIN).await.unwrap();
@@ -154,6 +425,15 @@ async fn queued_attempt_cannot_use_stale_capacity_when_notification_is_lost() {
         .execute(&database.pool)
         .await
         .unwrap();
+    let current = revision(&database).await;
+    assert_eq!(
+        first.admit(key_id("key"), current).await.unwrap(),
+        Some(current)
+    );
+    assert_eq!(
+        direct.admit(key_id("key"), current).await.unwrap(),
+        Some(current)
+    );
     assert!(journal.verify_revision().await.is_err());
     assert!(
         journal
@@ -184,6 +464,116 @@ async fn queued_attempt_cannot_use_stale_capacity_when_notification_is_lost() {
     database.close().await;
 }
 
+async fn reconcile_once(writer: &ClientBudgetWriter) {
+    let context = WorkerDaemonContext::new(CancellationToken::new());
+    let worker = writer.recovery_worker().unwrap();
+    let task = tokio::spawn({
+        let context = context.clone();
+        async move { worker.run(context).await }
+    });
+    tokio::time::timeout(Duration::from_secs(4), context.progress_since(0))
+        .await
+        .unwrap();
+    context.cancellation().cancel();
+    task.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn only_the_gateway_that_cancelled_registration_can_reclaim_its_late_insert() {
+    let Some(database) = TestDatabase::create("late_registration").await else {
+        return;
+    };
+    seed(&database, "free", "0", "0").await;
+    seed(&database, "limited", "1", "0").await;
+    let revision = revision(&database).await;
+    let (local, writer) = gateway(&database, "local");
+    let (_, other) = gateway(&database, "other");
+    // 已交付的凭证即使尚无尝试，也不能按取消的登记回收
+    drop(register(&local, &charge("free", "issued", "0"), revision).await);
+    sqlx::raw_sql(
+        "create function hold_registration() returns trigger language plpgsql as $$
+         begin
+             perform 1 from runtime_settings where id = 1 for update;
+             return new;
+         end $$;
+         create trigger hold_registration after insert on client_api_key_pending_charges
+         for each row execute function hold_registration()",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+
+    for key in ["free", "limited"] {
+        local.admit(key_id(key), revision).await.unwrap();
+        let mut blocker = database.pool.begin().await.unwrap();
+        sqlx::query("select id from runtime_settings where id = 1 for update")
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        let request = charge(key, key, "0");
+        let result = local
+            .register(key_id(key), request.request_id, revision)
+            .await;
+        assert_eq!(
+            result.unwrap_err().kind(),
+            GatewayErrorKind::ProviderInfrastructureUnavailable
+        );
+        blocker.rollback().await.unwrap();
+    }
+    // 等数据库实际提交两条迟到的登记，再验证对账时的操作范围
+    tokio::time::timeout(Duration::from_secs(4), async {
+        loop {
+            let rows: i64 =
+                sqlx::query_scalar("select count(*) from client_api_key_pending_charges")
+                    .fetch_one(&database.pool)
+                    .await
+                    .unwrap();
+            if rows == 3 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    reconcile_once(&other).await;
+    let count: i64 = sqlx::query_scalar("select count(*) from client_api_key_pending_charges")
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 3);
+    // 单条记录仍被锁住时，其他登记照常回收
+    let mut blocker = database.pool.begin().await.unwrap();
+    sqlx::query(
+        "select request_id from client_api_key_pending_charges where request_id = 'req_limited' for update",
+    )
+    .fetch_one(&mut *blocker)
+    .await
+    .unwrap();
+    reconcile_once(&writer).await;
+    let pending: Vec<String> = sqlx::query_scalar(
+        "select request_id from client_api_key_pending_charges order by request_id",
+    )
+    .fetch_all(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(pending, ["req_issued", "req_limited"]);
+    blocker.rollback().await.unwrap();
+    reconcile_once(&writer).await;
+    let remaining: Vec<String> =
+        sqlx::query_scalar("select request_id from client_api_key_pending_charges")
+            .fetch_all(&database.pool)
+            .await
+            .unwrap();
+    assert_eq!(remaining, ["req_issued"]);
+    let events: i64 = sqlx::query_scalar("select count(*) from client_api_key_charge_events")
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    assert_eq!(events, 0);
+    database.close().await;
+}
+
 #[tokio::test]
 async fn renewal_only_extends_live_local_requests_and_allows_another_attempt() {
     let Some(database) = TestDatabase::create("charge_renewal").await else {
@@ -208,17 +598,7 @@ async fn renewal_only_extends_live_local_requests_and_allows_another_attempt() {
     .await
     .unwrap();
 
-    let context = WorkerDaemonContext::new(CancellationToken::new());
-    let worker = writer.recovery_worker().unwrap();
-    let task = tokio::spawn({
-        let context = context.clone();
-        async move { worker.run(context).await }
-    });
-    tokio::time::timeout(Duration::from_secs(4), context.progress_since(0))
-        .await
-        .unwrap();
-    context.cancellation().cancel();
-    task.await.unwrap().unwrap();
+    reconcile_once(&writer).await;
     let renewed: Vec<String> = sqlx::query_scalar(
         "select request_id from client_api_key_pending_charges where lease_until > now() + interval '8 seconds'",
     )
@@ -301,7 +681,7 @@ async fn lost_gateway_recovers_completed_charges_and_preserves_unknown_attempts(
     let (second, writer) = gateway(&database, "second");
     assert_eq!(
         second
-            .admit(key_id("key"))
+            .admit(key_id("key"), old)
             .await
             .unwrap_err()
             .client_error_code(),
@@ -325,7 +705,7 @@ async fn lost_gateway_recovers_completed_charges_and_preserves_unknown_attempts(
     .await
     .unwrap();
     // 同一笔待结算费用仍在周窗口，人工重置日窗口后不能在日窗口重复收取
-    second.admit(key_id("key")).await.unwrap();
+    second.admit(key_id("key"), old).await.unwrap();
     let stop = CancellationToken::new();
     let context = WorkerDaemonContext::new(stop.clone());
     let recovery = writer.recovery_worker().unwrap();
@@ -340,11 +720,11 @@ async fn lost_gateway_recovers_completed_charges_and_preserves_unknown_attempts(
     let amounts = status(&database, "key").await;
     assert_eq!(amounts.daily_used_usd.canonical(), "0");
     assert_eq!(amounts.weekly_used_usd.canonical(), "2.5");
-    second.admit(key_id("key")).await.unwrap();
+    second.admit(key_id("key"), old).await.unwrap();
     stop.cancel();
     worker.await.unwrap().unwrap();
     drop(writer);
-    assert!(second.admit(key_id("key")).await.is_err());
+    assert!(second.admit(key_id("key"), old).await.is_err());
     let pending: Vec<(String, bool, Option<String>)> = sqlx::query_as(
         "select p.request_id, p.needs_review, trim_scale((a.value ->> 'amount_usd')::numeric)::text
          from client_api_key_pending_charges p cross join lateral jsonb_each(p.attempts) a
@@ -465,7 +845,7 @@ async fn concurrent_settlements_share_key_transactions_but_require_individual_co
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert_eq!(gateway.admit(key_id("busy")).await.unwrap_err().client_error_code(),
+        assert_eq!(gateway.admit(key_id("busy"), revision).await.unwrap_err().client_error_code(),
             Some("key_daily_budget_exceeded"));
         gateway.settle(other).await.unwrap();
         assert!(writing.try_join_next().is_none());
@@ -492,11 +872,7 @@ async fn concurrent_settlements_share_key_transactions_but_require_individual_co
         status(&database, "other").await.daily_used_usd.canonical(),
         "1"
     );
-    let pending: i64 = sqlx::query_scalar("select count(*) from client_api_key_pending_charges")
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
-    assert_eq!(pending, 0);
+    assert_no_pending_charges(&database).await;
     database.close().await;
 }
 
@@ -514,7 +890,12 @@ async fn expired_charges_are_visible_before_recovery_and_committed_by_key() {
          from generate_series(1, 16) id",
     ).execute(&database.pool).await.unwrap();
     // 尚未开窗时也按自然日累计，不能因本机没有重试条目而放行
-    assert!(store.admit(key_id("key")).await.is_err());
+    assert!(
+        store
+            .admit(key_id("key"), revision(&database).await)
+            .await
+            .is_err()
+    );
     let stop = CancellationToken::new();
     let context = WorkerDaemonContext::new(stop.clone());
     let recovery = writer.recovery_worker().unwrap();
@@ -536,6 +917,11 @@ async fn expired_charges_are_visible_before_recovery_and_committed_by_key() {
     let amounts = status(&database, "key").await;
     assert_eq!(amounts.daily_used_usd.canonical(), "2");
     assert_eq!(amounts.weekly_used_usd.canonical(), "2");
-    assert!(store.admit(key_id("key")).await.is_err());
+    assert!(
+        store
+            .admit(key_id("key"), revision(&database).await)
+            .await
+            .is_err()
+    );
     database.close().await;
 }

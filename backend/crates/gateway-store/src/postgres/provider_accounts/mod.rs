@@ -48,8 +48,8 @@ use crate::{
 };
 
 use super::{
-    AdminAuditEvent, ControlPlaneRepository, ObservabilityRange, PgControlPlaneRepository,
-    PgObservabilityRepository, ProviderAccountUsageObservation, ProviderAccountUsageQuery,
+    AdminAuditEvent, ObservabilityRange, PgObservabilityRepository,
+    ProviderAccountUsageObservation, ProviderAccountUsageQuery,
     append_admin_audit_event_in_transaction, bump_config_revision_in_transaction,
 };
 

@@ -315,27 +315,28 @@ impl ClientAdmissionRepository for RedisClientAdmissionRepository {
         let lease_ttl_ms = u64::try_from(request.lease_ttl.as_millis())
             .map_err(|source| invalid("lease TTL is too large").with_source(source))?;
         let mut connection = self.connection.clone();
-        let code = self
-            .leases
-            .acquire(
-                &self.namespace,
-                "client",
-                Some(&request.queue_claim),
-                &keys,
-                (
-                    &request.model_request_id,
-                    lease_ttl_ms,
-                    // ZCARD 的取值都能精确表示，超过 Lua 精确范围的限额始终大于实际计数
-                    request.limits.max_concurrency,
-                    request.limits.requests_per_minute,
-                    MAX_REDIS_EXACT_INTEGER,
-                    u8::from(request.allow_concurrency_acquire),
-                    self.leases.instance_id(),
-                ),
-            )
-            .invoke_async::<i64>(&mut connection)
-            .await
-            .map_err(|source| redis_unavailable("admit client request", source))?;
+        let command = self.leases.acquire(
+            &self.namespace,
+            "client",
+            Some(&request.queue_claim),
+            &keys,
+            (
+                &request.model_request_id,
+                lease_ttl_ms,
+                // ZCARD 的取值都能精确表示，超过 Lua 精确范围的限额始终大于实际计数
+                request.limits.max_concurrency,
+                request.limits.requests_per_minute,
+                MAX_REDIS_EXACT_INTEGER,
+                u8::from(request.allow_concurrency_acquire),
+                self.leases.instance_id(),
+            ),
+        );
+        let code = crate::timing::observe(
+            "redis_client_admit",
+            command.invoke_async::<i64>(&mut connection),
+        )
+        .await
+        .map_err(|source| redis_unavailable("admit client request", source))?;
         match code {
             0 => Ok(ClientAdmissionDecision::Granted),
             1 => Ok(ClientAdmissionDecision::Rejected(
@@ -447,6 +448,7 @@ impl ClientAdmissionPort for RedisClientAdmissionRepository {
         key: &ClientApiKeyId,
         request: &gateway_core::engine::ModelRequestId,
         deadline: gateway_core::lifecycle::Deadline,
+        initial_ttl: Option<Duration>,
         cancellation: gateway_core::lifecycle::CancellationToken,
     ) -> Box<dyn gateway_core::lifecycle::LeaseGuard> {
         let repository = self.clone();
@@ -454,7 +456,7 @@ impl ClientAdmissionPort for RedisClientAdmissionRepository {
         let member = self.lease_id(request.as_str()).into_owned();
         Box::new(crate::lease_renewal::LeaseRenewal::spawn(
             deadline,
-            None,
+            initial_ttl,
             Some((
                 cancellation,
                 gateway_core::lifecycle::RequestLeaseKind::ClientAdmission,

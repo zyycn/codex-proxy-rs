@@ -356,6 +356,18 @@ fn disabled_target_queries_do_not_drop_application_warnings() {
             let recovery_enabled =
                 tracing::enabled!(target: OAUTH_RECOVERY_LOG_TARGET, tracing::Level::INFO);
             warning(2);
+            // log 桥接器直接询问 dispatcher，禁用的 SQL 日志不会跟随一条事件
+            let query = tracing::callsite! {
+                name: "query",
+                kind: tracing::metadata::Kind::EVENT,
+                target: "sqlx::query",
+                level: tracing::Level::DEBUG,
+                fields:
+            };
+            tracing::dispatcher::get_default(|dispatch| {
+                dispatch.enabled(tracing::callsite::Callsite::metadata(query))
+            });
+            warning(3);
             assert!(!dump_enabled);
             assert!(!recovery_enabled);
         });
@@ -384,7 +396,7 @@ fn disabled_target_queries_do_not_drop_application_warnings() {
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
         .filter_map(|row| row["fields"]["disabled_target_probe_index"].as_u64())
         .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(indices, std::collections::BTreeSet::from([0, 1, 2]));
+    assert_eq!(indices, std::collections::BTreeSet::from([0, 1, 2, 3]));
 }
 
 fn write_sensitive_logs(directory: PathBuf, request_dump: bool) {

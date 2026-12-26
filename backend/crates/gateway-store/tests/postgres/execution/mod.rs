@@ -25,8 +25,7 @@ use gateway_core::routing::{AccountRoutingSnapshot, ConfigRevision, ProviderKind
 use gateway_core::upstream::{UpstreamSendState, UpstreamTransport};
 use gateway_store::postgres::{
     ModelRequestAttemptStart, ModelRequestRepository, NewModelRequest, ObservabilityPageSize,
-    ObservabilityRange, OpsErrorFilter, OpsErrorQuery, PgExecutionStore, UsageRecordFilter,
-    UsageRecordQuery,
+    ObservabilityRange, OpsErrorFilter, OpsErrorQuery, UsageRecordFilter, UsageRecordQuery,
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -70,7 +69,7 @@ async fn request_recovery_lease_is_renewed_and_abandoned_requests_are_recovered(
     let Some(database) = TestDatabase::create("request_renewal").await else {
         return;
     };
-    let store = PgExecutionStore::new(database.pool.clone());
+    let store = crate::postgres::execution_store(&database.pool);
     let mut request = accepted_request("req_long_running");
     request.started_at = SystemTime::now() - StdDuration::from_secs(601);
     request.deadline_at = Default::default();
@@ -122,7 +121,7 @@ async fn merged_model_less_first_attempt_should_match_sequential_semantics() {
     let Some(database) = TestDatabase::create("execution_merged_insert").await else {
         return;
     };
-    let repository = PgExecutionStore::new(database.pool.clone());
+    let repository = crate::postgres::execution_store(&database.pool);
     let started_at = Utc::now();
     sqlx::query(
         "insert into provider_accounts (
@@ -228,9 +227,9 @@ async fn merged_model_less_first_attempt_should_match_sequential_semantics() {
     let second = repository
         .begin_model_request_attempt(ModelRequestAttemptStart {
             reasoning_effort: Some("high".into()),
-            account_selection_wait_ms: None,
-            capacity_used_slots: None,
-            capacity_total_slots: None,
+            account_selection_wait_ms: Some(5),
+            capacity_used_slots: Some(1),
+            capacity_total_slots: Some(4),
             model_request_id: "req_merged".to_owned(),
             attempt_count: 2,
             provider_kind: "openai".to_owned(),
@@ -273,13 +272,17 @@ async fn merged_model_less_first_attempt_should_match_sequential_semantics() {
             .unwrap();
     assert_eq!(effort, None);
 
-    let send_state: String = sqlx::query_scalar(
-        "select upstream_send_state from model_requests where id = 'req_merged'",
+    let (send_state, scheduling): (String, Value) = sqlx::query_as(
+        "select upstream_send_state, request_observation_json -> 'scheduling'
+         from model_requests where id = 'req_merged'",
     )
     .fetch_one(&database.pool)
     .await
     .expect("load send state after retry");
     assert_eq!(send_state, "sent");
+    assert_eq!(scheduling["accountSelectionWaitMs"], 5);
+    assert_eq!(scheduling["capacityUsedSlots"], 1);
+    assert_eq!(scheduling["capacityTotalSlots"], 4);
     database.close().await;
 }
 
@@ -288,7 +291,7 @@ async fn model_request_persists_group_routing_snapshot_without_live_group_foreig
     let Some(database) = TestDatabase::create("execution_group_routing_history").await else {
         return;
     };
-    let repository = PgExecutionStore::new(database.pool.clone());
+    let repository = crate::postgres::execution_store(&database.pool);
     let started_at = Utc::now();
     repository
         .insert_model_request(NewModelRequest {
@@ -353,7 +356,7 @@ async fn downstream_commit_should_atomically_record_http_status_once() {
     seed_running_request(&database.pool, "req_commit_status")
         .await
         .expect("seed model request");
-    let repository = PgExecutionStore::new(database.pool.clone());
+    let repository = crate::postgres::execution_store(&database.pool);
 
     let committed = ModelRequestRepository::mark_downstream_committed(
         &repository,
@@ -398,7 +401,7 @@ async fn terminal_failure_should_accept_exactly_one_client_status_backfill() {
     .execute(&database.pool)
     .await
     .expect("finalize model request");
-    let repository = PgExecutionStore::new(database.pool.clone());
+    let repository = crate::postgres::execution_store(&database.pool);
 
     let recorded = repository
         .record_client_status_code("req_terminal_status", 429)
@@ -438,7 +441,7 @@ async fn core_adapter_should_persist_calculated_cost_exactly() {
     .execute(&database.pool)
     .await
     .expect("seed model request attempt");
-    let repository = PgExecutionStore::new(database.pool.clone());
+    let repository = crate::postgres::execution_store(&database.pool);
 
     let mut finalization = successful_core_finalization("req_calculated_cost");
     finalization.downstream_committed_at = Some(std::time::SystemTime::now());
@@ -556,7 +559,7 @@ async fn billing_snapshot_survives_later_price_changes_and_usage_detail_reads() 
     let mut finalization = successful_core_finalization("req_billing_snapshot");
     finalization.cost = billing.calculated_cost().into_estimate();
     ExecutionStore::finalize_model_request(
-        &PgExecutionStore::new(database.pool.clone()),
+        &crate::postgres::execution_store(&database.pool),
         finalization,
     )
     .await
@@ -616,7 +619,7 @@ async fn core_adapter_should_persist_image_result_and_new_websocket_pool() {
     .execute(&database.pool)
     .await
     .expect("seed image attempt");
-    let repository = PgExecutionStore::new(database.pool.clone());
+    let repository = crate::postgres::execution_store(&database.pool);
     let mut usage = Usage::new();
     usage.image_input_tokens = Some(31);
     usage.image_output_tokens = Some(9);
@@ -662,7 +665,7 @@ async fn expired_image_request_should_be_recovered_as_failed() {
     .execute(&database.pool)
     .await
     .expect("expire image request");
-    let repository = PgExecutionStore::new(database.pool.clone());
+    let repository = crate::postgres::execution_store(&database.pool);
 
     repository
         .recover_expired_model_requests(Utc::now())
@@ -717,7 +720,7 @@ async fn clock_rollback_preserves_terminal_outcomes_and_errors_after_recovery() 
     let Some(database) = TestDatabase::create("execution_clock_rollback").await else {
         return;
     };
-    let store = PgExecutionStore::new(database.pool.clone());
+    let store = crate::postgres::execution_store(&database.pool);
     for (index, outcome) in [
         ExecutionOutcome::Succeeded,
         ExecutionOutcome::Failed,
@@ -795,7 +798,7 @@ async fn zero_attempt_finalization_preserves_real_error_after_clock_rollback() {
     let Some(database) = TestDatabase::create("zero_attempt_clock_rollback").await else {
         return;
     };
-    let store = PgExecutionStore::new(database.pool.clone());
+    let store = crate::postgres::execution_store(&database.pool);
     let request = accepted_request("req_zero_attempt_clock_rollback");
     store
         .create_model_request(request.clone())
@@ -830,7 +833,7 @@ async fn core_adapter_persists_opaque_response_ids_as_bytes() {
     seed_running_request(&database.pool, "req_opaque_response_id")
         .await
         .expect("seed model request");
-    let store = PgExecutionStore::new(database.pool.clone());
+    let store = crate::postgres::execution_store(&database.pool);
     let response_id = format!("resp_{}\0opaque", "x".repeat(4_096));
     let mut finalization = successful_core_finalization("req_opaque_response_id");
     finalization.client_response_id = Some(response_id.clone());
@@ -861,7 +864,7 @@ async fn core_adapter_persists_native_causes_and_verbatim_upstream_details() {
     seed_running_request(&database.pool, "req_raw_upstream_error")
         .await
         .expect("seed model request");
-    let store = PgExecutionStore::new(database.pool.clone());
+    let store = crate::postgres::execution_store(&database.pool);
     let raw = r#"{"error":{"message":"raw upstream body","opaque":"\u0000"}}"#;
     let provider_error = gateway_core::error::ProviderError::new(
         gateway_core::error::ProviderErrorKind::Unavailable,
@@ -908,7 +911,7 @@ async fn core_adapter_should_persist_only_object_provider_observation() {
     seed_running_request(&database.pool, "req_provider_observation")
         .await
         .expect("seed model request");
-    let store = PgExecutionStore::new(database.pool.clone());
+    let store = crate::postgres::execution_store(&database.pool);
     let mut finalization = successful_core_finalization("req_provider_observation");
     finalization.provider_metadata_json = Some("{\"effectiveModel\":\"gpt-test\"}".to_owned());
 
@@ -935,7 +938,7 @@ async fn core_adapter_should_reject_non_object_provider_observation() {
     seed_running_request(&database.pool, "req_invalid_provider_observation")
         .await
         .expect("seed model request");
-    let store = PgExecutionStore::new(database.pool.clone());
+    let store = crate::postgres::execution_store(&database.pool);
     let mut finalization = successful_core_finalization("req_invalid_provider_observation");
     finalization.provider_metadata_json = Some("[]".to_owned());
 
@@ -956,7 +959,7 @@ async fn core_adapter_persists_continuation_connection_failure_observation() {
     seed_running_request(&database.pool, "req_continuation_observation")
         .await
         .expect("seed model request");
-    let store = PgExecutionStore::new(database.pool.clone());
+    let store = crate::postgres::execution_store(&database.pool);
     let mut finalization = successful_core_finalization("req_continuation_observation");
     finalization.outcome = ExecutionOutcome::Failed;
     finalization.client_status_code = Some(400);
@@ -1031,7 +1034,7 @@ async fn successful_new_chain_should_mark_recent_continuation_failure_recovered(
     )
     .await;
 
-    let store = PgExecutionStore::new(database.pool.clone());
+    let store = crate::postgres::execution_store(&database.pool);
     let warm = "req_local_warm";
     seed_continuation_request(
         &database.pool,
@@ -1117,7 +1120,7 @@ async fn ambiguous_continuation_failures_do_not_claim_the_next_request() {
     )
     .await;
     ExecutionStore::finalize_model_request(
-        &PgExecutionStore::new(pool.clone()),
+        &crate::postgres::execution_store(pool),
         successful_core_finalization("req_replay"),
     )
     .await
@@ -1140,7 +1143,7 @@ async fn replay_uses_the_turn_and_response_chain_across_parallel_branches() {
         return;
     };
     let pool = &database.pool;
-    let store = PgExecutionStore::new(pool.clone());
+    let store = crate::postgres::execution_store(pool);
     let repository = observability_repository(pool);
     let affinity = "a".repeat(64);
     let start = Utc::now() - Duration::seconds(20);
@@ -1264,7 +1267,7 @@ async fn successful_replay_recovers_only_the_incomplete_request_that_required_it
     let Some(database) = TestDatabase::create("execution_incomplete_replay").await else {
         return;
     };
-    let store = PgExecutionStore::new(database.pool.clone());
+    let store = crate::postgres::execution_store(&database.pool);
     let affinity_hash = "a".repeat(64);
     let replay_at = Utc::now() - Duration::seconds(1);
     for (id, seconds_before_replay, reason) in [
@@ -1327,29 +1330,20 @@ async fn successful_http_downgrade_should_mark_pending_websocket_failures_recove
     };
     let affinity_hash = "d".repeat(64);
     let recovery_started_at = Utc::now() - Duration::seconds(4);
-    let first_failure_at = recovery_started_at - Duration::seconds(30);
-    let second_failure_at = recovery_started_at;
-    seed_websocket_transport_failure(
-        &database.pool,
-        "req_websocket_failed_first",
-        &affinity_hash,
-        first_failure_at,
-    )
-    .await;
-    seed_websocket_transport_failure(
-        &database.pool,
-        "req_websocket_failed_second",
-        &affinity_hash,
-        second_failure_at,
-    )
-    .await;
-    seed_websocket_transport_failure(
-        &database.pool,
-        "req_websocket_failed_after_delivery",
-        &affinity_hash,
-        second_failure_at,
-    )
-    .await;
+    for (id, delay) in [
+        ("req_websocket_failed_first", 30),
+        ("req_websocket_failed_second", 0),
+        ("req_websocket_failed_third", 5),
+        ("req_websocket_failed_after_delivery", 0),
+    ] {
+        seed_websocket_transport_failure(
+            &database.pool,
+            id,
+            &affinity_hash,
+            recovery_started_at - Duration::seconds(delay),
+        )
+        .await;
+    }
     sqlx::query(
         "update model_requests
             set downstream_committed_at = completed_at
@@ -1366,7 +1360,7 @@ async fn successful_http_downgrade_should_mark_pending_websocket_failures_recove
         recovery_started_at,
     )
     .await;
-    let store = PgExecutionStore::new(database.pool.clone());
+    let store = crate::postgres::execution_store(&database.pool);
     let mut recovery = http_transport_recovery("req_http_fallback_succeeded");
     recovery.downstream_committed_at = Some(std::time::SystemTime::now());
     ExecutionStore::finalize_model_request(&store, recovery)
@@ -1392,11 +1386,11 @@ async fn successful_http_downgrade_should_mark_pending_websocket_failures_recove
     .await
     .expect("load WebSocket recovery observations");
 
-    assert_eq!(recovered.len(), 3);
+    assert_eq!(recovered.len(), 4);
     let delivered = &recovered[0];
     assert_eq!(delivered.0, "req_websocket_failed_after_delivery");
     assert_eq!((&delivered.1, delivered.2, delivered.3), (&None, None, 0));
-    for (row, expected_delay_ms) in recovered[1..].iter().zip([30_000, 0]) {
+    for (row, expected_delay_ms) in recovered[1..].iter().zip([30_000, 0, 5_000]) {
         assert_eq!(row.1.as_deref(), Some("req_http_fallback_succeeded"));
         assert!(row.2.is_some());
         assert_eq!(row.3, 1);
@@ -1420,7 +1414,7 @@ async fn successful_http_downgrade_should_mark_pending_websocket_failures_recove
         .usage_record_detail("req_http_fallback_succeeded")
         .await
         .unwrap();
-    assert_eq!(recovered_detail.related_requests.len(), 2);
+    assert_eq!(recovered_detail.related_requests.len(), 3);
     assert!(
         recovered_detail
             .related_requests
@@ -1437,7 +1431,7 @@ async fn transport_recovery_requires_a_matching_provider_signal_within_the_windo
         return;
     };
     let failure_at = Utc::now() - Duration::seconds(60);
-    let store = PgExecutionStore::new(database.pool.clone());
+    let store = crate::postgres::execution_store(&database.pool);
 
     let websocket_affinity = "e".repeat(64);
     seed_websocket_transport_failure(
@@ -1548,7 +1542,7 @@ async fn failed_or_late_new_chain_should_leave_continuation_failure_unresolved()
     )
     .await;
 
-    let store = PgExecutionStore::new(database.pool.clone());
+    let store = crate::postgres::execution_store(&database.pool);
     let mut failed = successful_core_finalization("req_continuation_retry_failed");
     failed.outcome = ExecutionOutcome::Failed;
     failed.client_status_code = Some(502);
@@ -1757,7 +1751,7 @@ async fn diagnostic_trace_pressure_preserves_terminal_outcomes_and_usage() {
     let Some(database) = TestDatabase::create("diagnostic_trace").await else {
         return;
     };
-    let store = PgExecutionStore::new(database.pool.clone());
+    let store = crate::postgres::execution_store(&database.pool);
     let repository = super::observability_repository(&database.pool);
     for (id, outcome, expected_outcome) in [
         (
@@ -1957,7 +1951,7 @@ async fn zero_attempt_failure_is_queryable_without_fabricating_upstream_facts() 
     let Some(database) = TestDatabase::create("zero_attempt_queries").await else {
         return;
     };
-    let store = PgExecutionStore::new(database.pool.clone());
+    let store = crate::postgres::execution_store(&database.pool);
     let request = accepted_request("req_zero_attempt_queries");
     store
         .create_model_request(request.clone())
@@ -2125,7 +2119,7 @@ async fn zero_attempt_finalization_rejects_sent_or_missing_attempt_facts_atomica
     let Some(database) = TestDatabase::create("zero_attempt_constraints").await else {
         return;
     };
-    let store = PgExecutionStore::new(database.pool.clone());
+    let store = crate::postgres::execution_store(&database.pool);
     let request = accepted_request("req_zero_attempt_constraints");
     store
         .create_model_request(request.clone())
@@ -2181,7 +2175,7 @@ async fn zero_attempt_duplicate_create_and_finalization_never_overwrite_terminal
     let Some(database) = TestDatabase::create("zero_attempt_idempotency").await else {
         return;
     };
-    let store = PgExecutionStore::new(database.pool.clone());
+    let store = crate::postgres::execution_store(&database.pool);
     let request = accepted_request("req_zero_attempt_idempotency");
     store
         .create_model_request(request.clone())
@@ -2247,7 +2241,7 @@ async fn zero_attempt_recovery_respects_deadline_and_does_not_invent_a_trace() {
     let Some(database) = TestDatabase::create("zero_attempt_recovery").await else {
         return;
     };
-    let store = PgExecutionStore::new(database.pool.clone());
+    let store = crate::postgres::execution_store(&database.pool);
     let request = accepted_request("req_zero_attempt_recovery");
     let mut active = request.clone();
     active.id = ModelRequestId::new("req_zero_attempt_still_running").expect("request id");
@@ -2344,7 +2338,7 @@ async fn zero_attempt_failure_does_not_enter_successful_usage_or_cost_aggregates
     let Some(database) = TestDatabase::create("zero_attempt_metrics").await else {
         return;
     };
-    let store = PgExecutionStore::new(database.pool.clone());
+    let store = crate::postgres::execution_store(&database.pool);
     let request = accepted_request("req_zero_attempt_metrics");
     seed_running_request(&database.pool, "req_zero_attempt_success_control")
         .await
@@ -2504,7 +2498,7 @@ async fn entry_rejection_is_visible_without_a_fictitious_model_execution() {
     let Some(database) = TestDatabase::create("entry_rejection").await else {
         return;
     };
-    let repository = PgExecutionStore::new(database.pool.clone());
+    let repository = crate::postgres::execution_store(&database.pool);
     repository
         .record_entry_rejection(gateway_core::engine::EntryRejection {
             request_id: ModelRequestId::new("req_entry_rejection").unwrap(),
@@ -2539,7 +2533,7 @@ async fn shared_core_usage_and_timings_preserve_fields_and_reject_invalid_phases
     };
     let id = "req_shared_facts";
     seed_running_request(&database.pool, id).await.unwrap();
-    let store = PgExecutionStore::new(database.pool.clone());
+    let store = crate::postgres::execution_store(&database.pool);
     let mut finalization = successful_core_finalization(id);
     finalization.downstream_committed_at = Some(finalization.completed_at);
     finalization.usage = Usage {
@@ -2669,7 +2663,7 @@ async fn retry_after_transport_commit_preserves_delivery_facts_and_attempt_order
     let Some(database) = TestDatabase::create("retry_after_commit").await else {
         return;
     };
-    let store = PgExecutionStore::new(database.pool.clone());
+    let store = crate::postgres::execution_store(&database.pool);
     for (transport, status) in [("websocket", None), ("http_sse", Some(200))] {
         let id = format!("req_retry_after_{transport}_commit");
         let mut request = accepted_request(&id);
@@ -2783,7 +2777,7 @@ async fn concurrent_retry_updates_keep_request_context_and_clear_previous_transp
     let Some(database) = TestDatabase::create("observation_retry_cas").await else {
         return;
     };
-    let store = PgExecutionStore::new(database.pool.clone());
+    let store = crate::postgres::execution_store(&database.pool);
     let request = accepted_request("req_observation_retry");
     store.create_model_request(request.clone()).await.unwrap();
     let before = stored_row(&database.pool, request.id.as_str()).await;

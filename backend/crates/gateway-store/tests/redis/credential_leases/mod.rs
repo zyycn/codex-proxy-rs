@@ -897,7 +897,7 @@ async fn runtime_signals_preserve_order_and_counts_across_batches() {
             .unwrap(),
     );
     guards.push(expired);
-    // 长租约保留同一个 ZSET，确保读取会清除已过期成员而非只依赖整个 key 到期
+    // 长租约保留同一个 ZSET，短租约到期后仍在集合内但不再计入并发
     let live_request = scheduling_request(&ids[256], "live-batch-test", 2);
     let live = acquired(
         repository
@@ -966,6 +966,30 @@ async fn runtime_signals_reject_invalid_data_instead_of_returning_a_partial_pool
             .await
             .unwrap_err(),
         gateway_store::StoreError::InvalidData { .. }
+    ));
+    // 非字符串键与缺失键都可能读到空值，前者必须使整批信号不可用
+    redis::pipe()
+        .cmd("DEL")
+        .arg(&keys[0])
+        .ignore()
+        .cmd("HSET")
+        .arg(&keys[0])
+        .arg("invalid")
+        .arg(1)
+        .ignore()
+        .cmd("EXPIRE")
+        .arg(&keys[0])
+        .arg(60)
+        .ignore()
+        .query_async::<()>(&mut connection)
+        .await
+        .unwrap();
+    assert!(matches!(
+        repository.credential_runtime_signals(&ids).await,
+        Err(gateway_store::StoreError::Unavailable {
+            backend: gateway_store::StoreBackend::Redis,
+            ..
+        })
     ));
     guard.release().await.unwrap();
 }

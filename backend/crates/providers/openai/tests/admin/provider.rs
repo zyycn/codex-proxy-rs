@@ -2,6 +2,55 @@
 
 use super::*;
 
+#[tokio::test(start_paused = true)]
+async fn first_catalog_sync_honors_successful_startup_restore_and_cancellation() {
+    use gateway_core::task::WorkerCycleContext;
+
+    let bundle = provider_openai::initialize(
+        valid_config().config,
+        provider_ports(),
+        Arc::new(gateway_core::account::UpstreamInfoReader::default()),
+    )
+    .await
+    .unwrap();
+    let registration = bundle
+        .workers
+        .into_iter()
+        .find_map(|item| match item {
+            WorkerContribution::Registration(worker)
+                if worker.id.kind() == WorkerKind::SharedCacheSync =>
+            {
+                Some(worker)
+            }
+            _ => None,
+        })
+        .unwrap();
+    let WorkerRunnable::Scheduled { schedule, task, .. } = registration.runnable else {
+        panic!("expected a shared catalog task")
+    };
+    let cancellation = CancellationToken::new();
+    let run = || {
+        task.run_cycle(WorkerCycleContext::new(
+            registration.id.clone(),
+            None,
+            cancellation.clone(),
+        ))
+    };
+    let interval = schedule.interval();
+    tokio::time::advance(interval / 2).await;
+    let mut first = run();
+    assert!(futures::poll!(&mut first).is_pending());
+    tokio::time::timeout(interval / 2 + Duration::from_millis(1), first)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let mut waiting = run();
+    assert!(futures::poll!(&mut waiting).is_pending());
+    cancellation.cancel();
+    assert!(futures::poll!(&mut waiting).is_ready());
+}
+
 #[tokio::test]
 async fn shared_identity_is_required_and_never_generated_per_instance() {
     let dir = tempfile::tempdir().unwrap();

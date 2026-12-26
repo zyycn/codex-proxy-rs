@@ -1222,23 +1222,13 @@ impl DefaultExecutionService {
             } else {
                 refresh.refresh().await
             };
-            revision.map_err(|_| {
-                GatewayError::new(
-                    GatewayErrorKind::Internal,
-                    "Gateway configuration is unavailable.",
-                )
-            })?;
+            revision.map_err(|_| GatewayError::runtime_configuration_unavailable())?;
         }
         let snapshot = settings
             .as_ref()
             .map(|settings| settings.snapshot())
             .map_or_else(|| self.snapshots.acquire(), Ok)
-            .map_err(|_| {
-                GatewayError::new(
-                    GatewayErrorKind::Internal,
-                    "Gateway configuration is unavailable.",
-                )
-            })?;
+            .map_err(|_| GatewayError::runtime_configuration_unavailable())?;
         let policy = snapshot
             .client_policy(client_key_id)
             .cloned()
@@ -1423,13 +1413,16 @@ impl DefaultExecutionService {
     async fn verify_admission_revision(
         &self,
         client: &AuthenticatedClient,
+        observed: Option<crate::routing::ConfigRevision>,
     ) -> Result<(), GatewayError> {
-        if self
-            .confirm_revision()
-            .await
-            .map_err(authentication_gateway_error)?
-            .is_some_and(|revision| revision != client.snapshot.revision())
-        {
+        let Some(publisher) = &self.snapshot_refresh else {
+            return Ok(());
+        };
+        let current = match observed {
+            Some(revision) => publisher.confirm_observed_revision(revision).await,
+            None => publisher.confirm_revision().await,
+        };
+        if current.ok() != Some(client.snapshot.revision()) {
             return Err(authentication_gateway_error(
                 ClientAuthenticationError::SnapshotUnavailable,
             ));
@@ -1448,10 +1441,20 @@ impl DefaultExecutionService {
         let limits = client.policy.limits();
         let key = client.policy.key_id();
         if self.require_current_revision {
-            // 嵌套调用也可能来自已冻结的请求，申请共享名额前再次核对授权
-            self.verify_admission_revision(client).await?;
-            if let Some(budget) = &self.budget {
-                budget.admit(key.clone()).await?;
+            // 只复用这次预算检查同时取得的版本，授权失效仍优先于预算拒绝
+            let checked = match &self.budget {
+                Some(budget) => budget.admit(key.clone(), client.snapshot.revision()).await,
+                None => Ok(None),
+            };
+            match checked {
+                Ok(revision) => self.verify_admission_revision(client, revision).await?,
+                Err(error) => {
+                    // 预算存储不可用时已拒绝发送，避免再向拥塞的存储发起一次复核
+                    if error.kind() != GatewayErrorKind::ProviderInfrastructureUnavailable {
+                        self.verify_admission_revision(client, None).await?;
+                    }
+                    return Err(error);
+                }
             }
         }
         let budget = ConcurrencyWaitBudget::new(
@@ -1478,6 +1481,7 @@ impl DefaultExecutionService {
             }
             // 在发送原子准入之前接管取消清理，覆盖 Redis 已取得租约但返回尚未被观察的窗口
             admission.armed = true;
+            let acquire_started = Instant::now();
             let acquire = self
                 .admissions
                 .admit(ClientAdmissionRequest {
@@ -1502,6 +1506,7 @@ impl DefaultExecutionService {
                         key,
                         request_id,
                         deadline_at,
+                        Some(remaining.saturating_sub(acquire_started.elapsed())),
                         cancellation.clone(),
                     ));
                     if !waiting.elapsed().is_zero() {
@@ -1535,13 +1540,15 @@ impl DefaultExecutionService {
                         && waiting.elapsed().is_zero()
                         && let Some(budget) = &self.budget
                     {
-                        budget.admit(key.clone()).await?;
+                        budget
+                            .admit(key.clone(), client.snapshot.revision())
+                            .await?;
                     }
                     waiting.wait(std::slice::from_ref(key)).await.map_err(|error| {
                         tracing::info!(request_id = request_id.as_str(), queue_layer = "client_key", queue_wait_ms = duration_ms(waiting.elapsed()), reason = %error, "Key 排队请求被拒绝");
                         error.gateway_error()
                     })?;
-                    self.verify_admission_revision(client).await?;
+                    self.verify_admission_revision(client, None).await?;
                 }
             }
         }
@@ -1565,12 +1572,7 @@ impl DefaultExecutionService {
         };
         let snapshot = frozen
             .map_or_else(|| self.snapshots.acquire(), Ok)
-            .map_err(|_| {
-                GatewayError::new(
-                    GatewayErrorKind::Internal,
-                    "Gateway configuration is unavailable.",
-                )
-            })?;
+            .map_err(|_| GatewayError::runtime_configuration_unavailable())?;
         let public_model =
             PublicModelId::new(upstream_model.as_str().to_owned()).map_err(|_| {
                 GatewayError::new(GatewayErrorKind::Unsupported, "Requested model is invalid.")

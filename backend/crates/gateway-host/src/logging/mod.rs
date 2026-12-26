@@ -6,10 +6,11 @@ use std::sync::Arc;
 
 use gateway_admin::model::system::FileLogMetrics;
 use gateway_core::health::HealthProbe;
+use tracing::subscriber::Interest;
 use tracing_appender::non_blocking::{NonBlockingBuilder, WorkerGuard};
 use tracing_subscriber::{
     EnvFilter, Layer as _,
-    filter::{FilterExt as _, filter_fn},
+    filter::{FilterExt as _, dynamic_filter_fn},
     layer::SubscriberExt as _,
     util::SubscriberInitExt as _,
 };
@@ -65,10 +66,19 @@ pub fn initialize_logging(
 ) -> Result<LogGuard, LogError> {
     let directive = env::var("RUST_LOG").unwrap_or_else(|_| config.level.clone());
     // span 动态规则可覆盖静态 off，普通输出必须独立排除专用 target 及其子项
-    let application_targets = filter_fn(|meta| {
+    let is_application = |meta: &tracing::Metadata<'_>| {
         !meta.target().starts_with(REQUEST_DUMP_LOG_TARGET)
             && !meta.target().starts_with(OAUTH_RECOVERY_LOG_TARGET)
-    });
+    };
+    // log 桥接器可能只探测 SQL 日志开关而不发事件，普通输出需为下一条事件重新判定各层开关
+    let application_targets = dynamic_filter_fn(move |meta, _| is_application(meta))
+        .with_callsite_filter(move |meta| {
+            if is_application(meta) {
+                Interest::sometimes()
+            } else {
+                Interest::never()
+            }
+        });
     let file_filter = EnvFilter::try_new(directive).map_err(|_| LogError::InvalidFilter)?;
     let stdout_filter = if config.file.enabled {
         EnvFilter::new("off,gateway_startup=info,gateway_shutdown=info")

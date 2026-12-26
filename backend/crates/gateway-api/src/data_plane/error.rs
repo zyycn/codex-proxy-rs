@@ -41,12 +41,9 @@ pub fn missing_client_api_key_response() -> (StatusCode, Json<Value>) {
 
 /// RuntimeSnapshot 当前不允许接收新的配置依赖请求
 pub fn runtime_unavailable_response() -> (StatusCode, Json<Value>) {
-    openai_error_response(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "Gateway configuration is temporarily unavailable.",
-        "server_error",
-        "runtime_configuration_unavailable",
-    )
+    let error = GatewayError::runtime_configuration_unavailable();
+    let (status, error_type, code) = gateway_error_contract(error.kind());
+    openai_error_response(status, error.safe_message(), error_type, code)
 }
 
 /// 已识别 Codex 客户端不满足最低版本要求

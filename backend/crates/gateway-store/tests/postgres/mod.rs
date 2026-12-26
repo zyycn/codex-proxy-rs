@@ -61,6 +61,10 @@ pub(super) fn observability_query_budget() -> ObservabilityQueryBudget {
         .expect("valid test observability query budget")
 }
 
+pub(super) fn execution_store(pool: &PgPool) -> gateway_store::postgres::PgExecutionStore {
+    gateway_store::postgres::PgExecutionStore::new(pool.clone(), observability_query_budget())
+}
+
 pub(super) fn observability_repository(pool: &PgPool) -> PgObservabilityRepository {
     PgObservabilityRepository::new(pool.clone(), None, observability_query_budget())
 }

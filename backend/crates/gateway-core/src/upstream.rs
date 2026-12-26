@@ -138,7 +138,10 @@ pub trait ProxySocketLease: Send + Sync {
 }
 
 /// 物理连接持有者的共享登记，失效时只撤销自己的代次
-pub trait SocketRegistration: Send + Sync {}
+pub trait SocketRegistration: Send + Sync {
+    /// 仅当同一实例已为同一连接成功发布不同代次时，释放旧句柄并跳过撤销
+    fn superseded(self: Box<Self>);
+}
 
 /// 部署内的连接目录，仅登记实例直连地址、请求摘要和不透明代次
 #[async_trait::async_trait]

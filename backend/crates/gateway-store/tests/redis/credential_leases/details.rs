@@ -164,6 +164,11 @@ async fn concurrency_details_bound_deep_pages_and_ignore_expired_and_reserved_le
         .await
         .unwrap();
     assert_eq!(page.total, 10_001);
+    let signals = repository
+        .credential_runtime_signals(std::slice::from_ref(&request.resource_id))
+        .await
+        .unwrap();
+    assert_eq!(u64::from(signals[0].in_flight), page.total);
     assert_eq!(page.entries.len(), 20);
     assert_eq!(page.entries[0].lease_id, "active-9980");
     assert_eq!(page.entries[19].lease_id, "active-9999");

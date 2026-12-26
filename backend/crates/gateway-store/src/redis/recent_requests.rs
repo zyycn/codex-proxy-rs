@@ -15,6 +15,9 @@ use redis::aio::ConnectionManager;
 use super::namespace;
 use crate::StoreResult;
 
+// 冷启动需要读取整个窗口，分段收取大哈希给共享连接上的准入留出机会
+const PEER_READ_BATCH_SIZE: usize = 8;
+
 pub struct RedisRecentRequestRepository {
     connection: ConnectionManager,
     key: String,
@@ -23,37 +26,43 @@ pub struct RedisRecentRequestRepository {
 
 // 每进程每个秒桶的计数只增不减，按上次确认的累计值求差，回包丢失或旧批次迟到均幂等
 const ADD_BUCKET: &str = r#"
+local fields = {}
+for i = 2, #ARGV, 2 do fields[#fields+1] = ARGV[i] end
+local previous = redis.call('HMGET', KEYS[2], unpack(fields))
 local changed = false
-for i = 2, #ARGV, 2 do
-  local previous = tonumber(redis.call('HGET', KEYS[2], ARGV[i]) or '0')
-  local current = tonumber(ARGV[i+1])
-  if current > previous then
-    redis.call('HINCRBY', KEYS[1], ARGV[i], current - previous)
-    redis.call('HSET', KEYS[2], ARGV[i], current)
+for i, field in ipairs(fields) do
+  local delta = tonumber(ARGV[2*i+1]) - tonumber(previous[i] or '0')
+  if delta > 0 then
+    redis.call('HINCRBY', KEYS[1], field, delta)
+    redis.call('HSET', KEYS[2], field, ARGV[2*i+1])
     changed = true
   end
 end
-if changed then
-  redis.call('INCR', KEYS[3])
-  for _, key in ipairs(KEYS) do redis.call('EXPIREAT', key, ARGV[1]) end
-end
-return 1
+if not changed then return 0 end
+local version = redis.call('INCR', KEYS[3])
+for _, key in ipairs(KEYS) do redis.call('EXPIREAT', key, ARGV[1]) end
+return version
 "#;
-
-type Published = HashMap<(u64, Vec<u8>), u64>;
 
 type AccountModel = (ProviderKind, String, String);
 
+#[derive(Default)]
 struct PeerBucket {
     version: u64,
     counts: Vec<(AccountModel, u64)>,
 }
 
+#[derive(Default)]
+struct BucketCache {
+    published: BTreeMap<u64, HashMap<Vec<u8>, u64>>,
+    peers: BTreeMap<u64, PeerBucket>,
+}
+
 struct SharedBuckets {
     instance: String,
     epoch: OnceLock<u64>,
-    published: tokio::sync::Mutex<Published>,
-    peers: tokio::sync::Mutex<BTreeMap<u64, PeerBucket>>,
+    // 串行处理本机写回和读取，避免扣除自身计数时跨过本机发布
+    cache: tokio::sync::Mutex<BucketCache>,
 }
 
 impl RedisRecentRequestRepository {
@@ -70,8 +79,7 @@ impl RedisRecentRequestRepository {
         self.shared = instance.map(|instance| SharedBuckets {
             instance: instance.to_owned(),
             epoch: OnceLock::new(),
-            published: Default::default(),
-            peers: Default::default(),
+            cache: Default::default(),
         });
         self
     }
@@ -100,35 +108,46 @@ impl RedisRecentRequestRepository {
                 .saturating_sub(snapshot.elapsed)
                 .as_secs()
         });
-        let mut published = shared.published.lock().await;
-        let mut current = Published::new();
-        let mut connection = self.connection.clone();
-        let mut pipeline = redis::pipe();
+        let mut cache = shared.cache.lock().await;
+        let now = origin + snapshot.elapsed.as_secs();
+        let first = now.saturating_sub(RecentRequestSnapshot::WINDOW - 1);
+        cache.published.retain(|&second, _| second >= first);
+        cache.peers.retain(|&second, _| second >= first);
+        let mut changed = BTreeMap::new();
         for window in &snapshot.windows {
             let field = serde_json::to_vec(&(&window.provider, &window.account, &window.model))
                 .map_err(invalid)?;
             for &(age, count) in &window.buckets {
                 let second = origin + snapshot.elapsed.saturating_sub(age).as_secs();
-                current.insert((second, field.clone()), count);
+                if cache
+                    .published
+                    .get(&second)
+                    .and_then(|bucket| bucket.get(&field))
+                    .is_none_or(|&previous| previous < count)
+                {
+                    changed
+                        .entry(second)
+                        .or_insert_with(HashMap::new)
+                        .insert(field.clone(), count);
+                }
             }
         }
-        // 同秒增量合并执行，限制单个脚本和流水线的工作量
-        let mut changed = BTreeMap::new();
-        for (entry, &count) in &current {
-            if published
-                .get(entry)
-                .is_none_or(|previous| *previous < count)
-            {
-                changed
-                    .entry(entry.0)
-                    .or_insert_with(Vec::new)
-                    .push((&entry.1, count));
-            }
-        }
-        let mut pending = 0;
-        for (second, deltas) in changed {
-            let [total, local] = self.bucket(shared, second);
-            for batch in deltas.chunks(super::ACCOUNT_STATE_READ_CONCURRENCY) {
+        // 只为有增量的字段分配副本，同秒合并且每条流水线限制总字段数
+        let updates: Vec<_> = changed
+            .iter()
+            .flat_map(|(&second, fields)| {
+                fields
+                    .iter()
+                    .map(move |(field, &count)| (second, field, count))
+            })
+            .collect();
+        let mut connection = self.connection.clone();
+        for chunk in updates.chunks(super::ACCOUNT_STATE_READ_CONCURRENCY) {
+            let batches = || chunk.chunk_by(|a, b| a.0 == b.0);
+            let mut pipeline = redis::pipe();
+            for batch in batches() {
+                let second = batch[0].0;
+                let [total, local] = self.bucket(shared, second);
                 pipeline
                     .cmd("EVAL")
                     .arg(ADD_BUCKET)
@@ -137,28 +156,26 @@ impl RedisRecentRequestRepository {
                     .arg(&local)
                     .arg(self.version(second))
                     .arg(second.saturating_add(ttl.as_secs()));
-                for (field, value) in batch {
-                    pipeline.arg(*field).arg(*value);
+                for &(_, field, value) in batch {
+                    pipeline.arg(field).arg(value);
                 }
-                pipeline.ignore();
-                pending += batch.len();
-                if pending >= super::ACCOUNT_STATE_READ_CONCURRENCY {
-                    pipeline
-                        .query_async::<()>(&mut connection)
-                        .await
-                        .map_err(unavailable)?;
-                    pipeline.clear();
-                    pending = 0;
+            }
+            let versions: Vec<u64> = pipeline
+                .query_async(&mut connection)
+                .await
+                .map_err(unavailable)?;
+            for (batch, version) in batches().zip(versions) {
+                // 仅本机写入时总量与本机计数同步增加，其他实例的贡献不变
+                // 他机插写、回包丢失或重放均不能跳过缺失的版本
+                let bucket = cache.peers.entry(batch[0].0).or_default();
+                if bucket.version.checked_add(1) == Some(version) {
+                    bucket.version = version;
                 }
             }
         }
-        if !pipeline.is_empty() {
-            pipeline
-                .query_async::<()>(&mut connection)
-                .await
-                .map_err(unavailable)?;
+        for (second, fields) in changed {
+            cache.published.entry(second).or_default().extend(fields);
         }
-        *published = current;
         Ok(())
     }
 
@@ -168,7 +185,8 @@ impl RedisRecentRequestRepository {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let mut cache = shared.peers.lock().await;
+        let mut state = shared.cache.lock().await;
+        let cache = &mut state.peers;
         let mut connection = self.connection.clone();
         // 晚到的增量也会改变旧秒桶，不能仅凭时间跳过上一次读过的秒
         let first = now.saturating_sub(RecentRequestSnapshot::WINDOW - 1);
@@ -183,7 +201,6 @@ impl RedisRecentRequestRepository {
             .map_err(unavailable)?;
         cache.retain(|&second, _| (first..=now).contains(&second));
         let mut changes = Vec::new();
-        let mut pipeline = redis::pipe();
         for (second, version) in (first..=now).zip(versions) {
             let Some(version) = version else {
                 cache.remove(&second);
@@ -196,19 +213,20 @@ impl RedisRecentRequestRepository {
                 continue;
             }
             changes.push((second, version));
-            for key in self.bucket(shared, second) {
-                pipeline.cmd("HGETALL").arg(key);
-            }
         }
-        if !pipeline.is_empty() {
+        for batch in changes.chunks(PEER_READ_BATCH_SIZE) {
+            let mut pipeline = redis::pipe();
+            for &(second, _) in batch {
+                for key in self.bucket(shared, second) {
+                    pipeline.cmd("HGETALL").arg(key);
+                }
+            }
             let rows: Vec<HashMap<Vec<u8>, u64>> = pipeline
                 .query_async(&mut connection)
                 .await
                 .map_err(unavailable)?;
             // 两次读取间有新写入时，下一轮会发现版本前进，按整桶替换，不重复累加
-            for ((second, version), [global, local]) in
-                changes.into_iter().zip(rows.as_chunks::<2>().0)
-            {
+            for (&(second, version), [global, local]) in batch.iter().zip(rows.as_chunks::<2>().0) {
                 let mut counts = Vec::with_capacity(global.len());
                 for (field, total) in global {
                     let other = total.saturating_sub(local.get(field).copied().unwrap_or_default());

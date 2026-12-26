@@ -489,28 +489,21 @@ impl RequestAnalyticsCycle {
                         return Ok(total);
                     }
                 };
-            let idle = result.projected_requests == 0
-                && result.backfilled_requests == 0
-                && result.rebuilt_buckets == 0
-                && result.advanced_buckets == 0
-                && !result.reset_progress;
+            let full_batch = result.projected_requests >= u64::from(batch_size)
+                || result.backfilled_requests >= u64::from(batch_size);
             total.projected_requests += result.projected_requests;
             total.backfilled_requests += result.backfilled_requests;
             total.rebuilt_buckets += result.rebuilt_buckets;
             total.advanced_buckets += result.advanced_buckets;
             total.reset_progress |= result.reset_progress;
             // 满批快速完成才恢复吞吐，空结果也可能只是其他实例持有维护锁
-            if (result.projected_requests >= u64::from(batch_size)
-                || result.backfilled_requests >= u64::from(batch_size))
-                && started.elapsed() < Duration::from_secs(2)
-            {
+            if full_batch && started.elapsed() < Duration::from_secs(2) {
                 self.batch_size
                     .store((batch_size * 2).min(1_000), Ordering::Relaxed);
             }
-            if idle {
-                return Ok(total);
-            }
-            if tokio::time::Instant::now() >= deadline {
+            // 尾批已读完本次快照，后续到达和跳过确认的版本留到下一轮，避免持续追写小批次
+            let more_work = full_batch || result.advanced_buckets > 0 || result.reset_progress;
+            if !more_work || tokio::time::Instant::now() >= deadline {
                 return Ok(total);
             }
         }

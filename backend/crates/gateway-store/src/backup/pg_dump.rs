@@ -21,6 +21,7 @@ use super::{archive::ArchiveWriter, snapshot::BusinessSnapshot, staging::Staging
 pub struct PgDumpAdapter {
     staging: Arc<StagingArea>,
     pool: sqlx::PgPool,
+    budget: crate::postgres::ObservabilityQueryBudget,
     /// 不含密码的 PostgreSQL URL，用于 `--dbname`
     database_url: String,
     /// 数据库密码，仅通过 `PGPASSWORD` 注入
@@ -35,10 +36,12 @@ impl PgDumpAdapter {
         database_url: impl Into<String>,
         database_password: impl Into<String>,
         pool: sqlx::PgPool,
+        budget: crate::postgres::ObservabilityQueryBudget,
     ) -> Self {
         Self {
             staging,
             pool,
+            budget,
             database_url: database_url.into(),
             database_password: database_password.into(),
         }
@@ -69,10 +72,16 @@ impl DatabaseDumpPort for PgDumpAdapter {
             .open(&partial)
             .map_err(|_| pg_dump_failed("无法创建暂存文件"))?;
         let _partial_cleanup = PartialArchive(partial.clone());
+        let mut connection = tokio::select! {
+            biased;
+            _ = request.cancellation.cancelled() => return Err(cancelled()),
+            result = self.budget.connection(&self.pool, "export backup snapshot") =>
+                result.map_err(|_| pg_dump_failed("无法开始备份快照"))?,
+        };
         let snapshot = tokio::select! {
             biased;
             _ = request.cancellation.cancelled() => return Err(cancelled()),
-            result = BusinessSnapshot::begin(&self.pool, &request.backup_id) => result?,
+            result = BusinessSnapshot::begin(&mut connection, &request.backup_id) => result?,
         };
         let mut command = Command::new("pg_dump");
         command
