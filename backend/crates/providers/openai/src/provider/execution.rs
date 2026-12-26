@@ -5,7 +5,7 @@ use crate::transport::protocol::responses::{SocketAttempt, SocketLocation};
 
 use super::*;
 use crate::credential::CodexSelectionModel;
-use crate::transport::{CodexTransportDecision, ResponseChunk};
+use crate::transport::{CodexTransportDecision, CorrelationScope, ResponseChunk};
 use gateway_core::operation::RawJsonPayload;
 
 const MAX_COOKIE_HEADER_BYTES: usize = 16 * 1024;
@@ -762,7 +762,7 @@ impl CodexProvider {
                 }
                 (
                     media.affinity(http, &middleware_headers, context.client_api_key_ref()),
-                    media.scoped_body(context.client_api_key_ref(), lease.account_id())?,
+                    media.scoped_body(correlation_scope(&context, lease.account_id()))?,
                     http.payload().context(),
                     media.model.clone(),
                 )
@@ -1113,6 +1113,19 @@ const fn accepts_backend_transport(
     }
 }
 
+fn correlation_scope<'a>(
+    context: &'a AttemptContext,
+    account: &'a gateway_core::account::ProviderAccountId,
+) -> CorrelationScope<'a> {
+    use gateway_core::settings::OpenAiCorrelationScope;
+
+    let key = context.client_api_key_ref();
+    match context.openai_request_settings().correlation_scope {
+        OpenAiCorrelationScope::ClientAccount => CorrelationScope::ClientAccount(key, account),
+        OpenAiCorrelationScope::ClientKey => CorrelationScope::ClientKey(key),
+    }
+}
+
 fn codex_request_context<'a>(
     context: &'a AttemptContext,
     account: &'a ProviderAccount,
@@ -1122,8 +1135,7 @@ fn codex_request_context<'a>(
     account_selection: CodexAccountSelectionTelemetry<'a>,
 ) -> CodexRequestContext<'a> {
     CodexRequestContext {
-        client_api_key_id: Some(context.client_api_key_ref()),
-        provider_account_id: Some(account.id()),
+        correlation_scope: Some(correlation_scope(context, account.id())),
         cookie_header: cookie_header.map(ExposeSecret::expose_secret),
         account_selection,
         ..CodexRequestContext::auxiliary(
@@ -1228,19 +1240,17 @@ async fn create_json_attempt(
     if request.context.deadline().is_elapsed() {
         return Err(CodexHandshakeAttemptError::Timeout);
     };
-    let request_id = request.context.request_id().as_str();
     let trace = request.context.trace();
-    let mut request_context = CodexRequestContext::auxiliary(
-        authorization.expose_secret(),
-        account.upstream_account_id(),
-        request_id,
-        Some(&request.installation_id),
-    );
-    request_context.client_api_key_id = Some(request.context.client_api_key_ref());
-    request_context.trace = Some(&trace);
-    request_context.cookie_header = cookie_header.map(ExposeSecret::expose_secret);
+    let mut request_context = codex_request_context(
+        &request.context,
+        account,
+        &request.installation_id,
+        authorization,
+        cookie_header,
+        account_selection,
+    )
+    .with_trace(&trace);
     request_context.turn_metadata = request.turn_metadata.as_deref();
-    request_context.account_selection = account_selection;
     tokio::select! {
         biased;
         _ = request.context.cancellation().cancelled() => Err(CodexHandshakeAttemptError::Cancelled),

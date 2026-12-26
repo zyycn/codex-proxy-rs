@@ -349,6 +349,8 @@ attempt、outbound、路由、调度、重试和上游适配器使用执行冻�
 
 命令中的必填设置须完整保留，包括[默认账号 RPM](../../../../../docs/api.md#并发与排队) `max_rpm_per_account`、[过载等待超限处理](../../../../../docs/api.md#容量拒绝与重试) `overload_wait_action`（`return_error`、`switch_account` 或 `retry_same_account`）、`overload_retry_delays_seconds`、`openai_request_settings`、`openai_websocket_pool`、`require_codex_client`、`reset_credit_on_low_weekly_quota`、`reset_credit_also_on_expiry`、`prompt_rewrite_rules`、[账号保护](../../../../../docs/api.md#账号错误保护) `account_error_protection` 和[会话保护](../../../../../docs/api.md#会话错误保护) `session_error_protection`。要清空提示词改写规则，提交空数组。`Replace` 提交设置及审计后发布配置。中间件改写服务返回值只影响调用方看到的结果，不会持久化该改写或回滚已提交的事务。规则范围与顺序见[提示词改写](../../../../../docs/api.md#提示词改写)。
 
+`openai_request_settings.correlation_scope` 控制[关联标识与缓存键的隔离范围](../../../../../docs/api.md#关联标识隔离范围)。默认值 `OpenAiCorrelationScope::ClientAccount` 按账号隔离，`OpenAiCorrelationScope::ClientKey` 允许同一 Client Key 跨账号沿用。
+
 `accounts::GetResetCreditAutomation` 接收账号 ID，返回 `ResetCreditAutomationStatus`：开关、全局提前分钟数、是否同时按临期触发（`also_on_expiry`）、
 生效的周额度触发值（临期模式为 `None`）、下次发现与使用时间、最近结果；时间为 RFC 3339 字符串，无计划时为 `None`。
 `accounts::SetResetCreditAutomation` 接收 `(account_id, enabled)`，返回保存后的同一状态；审计主体与调用标识由宿主提供。

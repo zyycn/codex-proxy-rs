@@ -628,7 +628,7 @@ async fn retry_limits_default_and_updates_reach_the_runtime_snapshot() {
 
 #[tokio::test]
 async fn openai_request_settings_round_trip_into_snapshot() {
-    use gateway_core::settings::OpenAiRequestCountry;
+    use gateway_core::settings::{OpenAiCorrelationScope, OpenAiRequestCountry};
     use gateway_store::postgres::{PgRuntimeSnapshotRepository, RuntimeSnapshotRepository};
     let Some(database) = TestDatabase::create("openai_request_settings").await else {
         return;
@@ -655,20 +655,38 @@ async fn openai_request_settings_round_trip_into_snapshot() {
         OpenAiRequestCountry::Default {}
     );
 
-    for (enabled, country) in [
+    assert_eq!(
+        initial.settings.openai_request_settings().correlation_scope,
+        OpenAiCorrelationScope::ClientAccount
+    );
+    for (enabled, country, correlation_scope) in [
         (
             true,
             OpenAiRequestCountry::Custom {
                 country: "CA".into(),
             },
+            OpenAiCorrelationScope::ClientKey,
         ),
-        (true, OpenAiRequestCountry::FollowLocation {}),
-        (false, OpenAiRequestCountry::Passthrough {}),
-        (false, OpenAiRequestCountry::Default {}),
+        (
+            true,
+            OpenAiRequestCountry::FollowLocation {},
+            OpenAiCorrelationScope::ClientAccount,
+        ),
+        (
+            false,
+            OpenAiRequestCountry::Passthrough {},
+            OpenAiCorrelationScope::ClientKey,
+        ),
+        (
+            false,
+            OpenAiRequestCountry::Default {},
+            OpenAiCorrelationScope::ClientAccount,
+        ),
     ] {
         let mut update = settings_with_margin(600);
         let headers = gateway_core::settings::OpenAiRequestSettings {
             request_country: country.clone(),
+            correlation_scope,
             oauth_guardian_review_model: enabled,
             residency: enabled.then(|| "us".to_owned()),
             account_routing_override: enabled.then(|| "us_cr".to_owned()),

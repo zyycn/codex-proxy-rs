@@ -115,6 +115,7 @@ pub struct OpenAiWebSocketPoolSettings {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OpenAiRequestSettings {
     pub request_country: OpenAiRequestCountry,
+    pub correlation_scope: OpenAiCorrelationScope,
     pub oauth_guardian_review_model: bool,
     pub residency: Option<String>,
     pub account_routing_override: Option<String>,
@@ -126,6 +127,12 @@ pub enum OpenAiRequestCountry {
     Passthrough {},
     FollowLocation {},
     Custom { country: String },
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenAiCorrelationScope {
+    ClientAccount,
+    ClientKey,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

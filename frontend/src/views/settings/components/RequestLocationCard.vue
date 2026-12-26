@@ -32,6 +32,6 @@ const enabled = defineModel<boolean>('enabled', { required: true })
         />
       </div>
     </template>
-    <RequestLocationFields v-model="location" class="@lg:grid-cols-[repeat(3,minmax(0,1fr))_minmax(0,1.5fr)]" :form-prop="enabled ? 'requestLocation' : undefined" :disabled="disabled || !enabled" />
+    <RequestLocationFields v-model="location" class="@min-[40rem]:grid-cols-[repeat(3,minmax(0,1fr))_minmax(0,1.5fr)]" :form-prop="enabled ? 'requestLocation' : undefined" :disabled="disabled || !enabled" />
   </ZCard>
 </template>

@@ -903,6 +903,12 @@
     },
     "requestOptions": {
       "title": "请求设置",
+      "correlationScope": "关联标识隔离范围",
+      "perAccount": "按账号隔离",
+      "perAccountHelp": "默认策略。换号后，会话、线程、窗口 ID 和缓存键随账号变化，切回原账号时恢复原值",
+      "acrossAccounts": "跨账号沿用",
+      "acrossAccountsHelp": "同一 API 密钥下，换号后这些标识和缓存键保持不变。上游可以据此关联不同账号的请求，缓存不保证命中",
+      "correlationScopeHelp": "两种策略都隔离不同 API 密钥。切换策略后，已有会话的下一次请求也会使用新标识",
       "residency": "数据驻留",
       "residencyPlaceholder": "us",
       "accountRoutingOverride": "账号路由",

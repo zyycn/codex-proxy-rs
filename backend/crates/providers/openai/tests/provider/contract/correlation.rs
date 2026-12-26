@@ -1,6 +1,7 @@
 //! Client Key 与账号会话域的稳定性、HTTP/WS 一致性与工具端点归属回归
 
 use super::*;
+use gateway_core::settings::{OpenAiCorrelationScope, OpenAiRequestSettings};
 
 const SESSION_ID: &str = "019b1234-5678-7abc-8def-0123456789ab";
 const THREAD_ID: &str = "019b1234-5679-7def-8abc-0123456789ab";
@@ -153,15 +154,24 @@ fn replay_turn_matches_across_transports_only_within_the_same_client_key() {
 }
 
 #[tokio::test]
-async fn client_account_correlation_is_stable_without_a_known_previous_owner() {
+async fn correlation_follows_the_configured_scope_across_accounts_and_transports() {
+    for scope in [
+        OpenAiCorrelationScope::ClientAccount,
+        OpenAiCorrelationScope::ClientKey,
+    ] {
+        assert_correlation_scope(scope).await;
+    }
+}
+
+async fn assert_correlation_scope(scope: OpenAiCorrelationScope) {
     let stores = [
         Arc::new(MemoryAccountStore::default()),
         Arc::new(MemoryAccountStore::default()),
     ];
     create_account(&stores[0], "acct_scope_same").await;
     create_account(&stores[1], "acct_scope_new").await;
-    let mut captures = Vec::new();
-    let mut installations = Vec::new();
+    let mut captures = BTreeMap::new();
+    let mut installations = BTreeMap::new();
     for (account, key, passthrough) in [
         (0, "key_a", false),
         (0, "key_a", true),
@@ -237,6 +247,10 @@ async fn client_account_correlation_is_stable_without_a_known_previous_owner() {
                             ModelRequestId::new("req_correlation").unwrap(),
                             ClientApiKeyId::new(key).unwrap(),
                         )
+                        .with_openai_request_settings(OpenAiRequestSettings {
+                            correlation_scope: scope,
+                            ..Default::default()
+                        })
                         .with_request_profile(profile)
                         .with_request_location(Some(global_request_location())),
                         CancellationToken::new(),
@@ -268,7 +282,11 @@ async fn client_account_correlation_is_stable_without_a_known_previous_owner() {
                 );
                 assert!(headers.contains_key("version"));
             }
-            installations.push(headers["x-codex-installation-id"].clone());
+            let installation = &headers["x-codex-installation-id"];
+            let expected = installations
+                .entry(account)
+                .or_insert_with(|| installation.clone());
+            assert_eq!(installation, expected);
             assert_eq!(
                 headers["traceparent"],
                 "00-11111111111111111111111111111111-2222222222222222-01"
@@ -417,35 +435,24 @@ async fn client_account_correlation_is_stable_without_a_known_previous_owner() {
             assert_eq!(git["detached"], false);
             assert_scoped_id(body["prompt_cache_key"].as_str().unwrap(), SESSION_ID);
             assert_eq!(body["prompt_cache_key"], flat["session_id"]);
-            captures.push((
-                [
-                    flat["session_id"].clone(),
-                    flat["thread_id"].clone(),
-                    flat["turn_id"].clone(),
-                ],
-                body["prompt_cache_key"].clone(),
-                previous_turn.clone(),
-            ));
+            let ids = [flat["session_id"].clone(), flat["thread_id"].clone()];
+            let expected = captures
+                .entry((account, key))
+                .or_insert_with(|| ids.clone());
+            assert_eq!(&ids, expected);
         }
     }
-    for index in [1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19] {
-        assert_eq!(captures[0], captures[index]);
+    assert_ne!(installations[&0], installations[&1]);
+    let original = &captures[&(0, "key_a")];
+    let switched = &captures[&(1, "key_a")];
+    let other_key = &captures[&(0, "key_b")];
+    for (index, id) in original.iter().enumerate() {
+        assert_ne!(id, &other_key[index]);
+        match scope {
+            OpenAiCorrelationScope::ClientAccount => assert_ne!(id, &switched[index]),
+            OpenAiCorrelationScope::ClientKey => assert_eq!(id, &switched[index]),
+        }
     }
-    for index in [9, 10, 11] {
-        assert_eq!(captures[8], captures[index]);
-    }
-    assert_ne!(captures[0].0, captures[8].0);
-    assert_ne!(captures[0].1, captures[8].1);
-    assert_eq!(captures[0].2, captures[8].2);
-    for index in [13, 14, 15] {
-        assert_eq!(captures[12], captures[index]);
-    }
-    assert_ne!(captures[0].0, captures[12].0);
-    assert_ne!(captures[0].1, captures[12].1);
-    assert_eq!(captures[0].2, captures[12].2);
-    assert_ne!(installations[0], installations[8]);
-    assert_eq!(installations[0], installations[12]);
-    assert_eq!(installations[0], installations[16]);
 }
 
 #[tokio::test]
@@ -565,16 +572,85 @@ async fn window_aliases_preserve_structure_without_reinterpreting_opaque_ids() {
 }
 
 #[tokio::test]
-async fn image_generation_and_edit_preserve_the_client_turn_identity() {
+async fn search_and_images_use_the_responses_session_and_preserve_turn_identity() {
+    for scope in [
+        OpenAiCorrelationScope::ClientAccount,
+        OpenAiCorrelationScope::ClientKey,
+    ] {
+        assert_endpoint_session(scope).await;
+    }
+}
+
+async fn assert_endpoint_session(scope: OpenAiCorrelationScope) {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_provider_contract").await;
     let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/codex/responses"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(CAPTURE_COMPLETED_SSE),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/codex/alpha/search"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"output":"result"})))
+        .expect(1)
+        .mount(&server)
+        .await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data":[]})))
         .expect(2)
         .mount(&server)
         .await;
     let provider = provider_with_base_url(&store, server.uri());
+    let attempt = |id| {
+        context_for_request(
+            RequestAttemptContext::new(
+                ModelRequestId::new(id).unwrap(),
+                ClientApiKeyId::new("key_openai_contract").unwrap(),
+            )
+            .with_openai_request_settings(OpenAiRequestSettings {
+                correlation_scope: scope,
+                ..Default::default()
+            }),
+            CancellationToken::new(),
+        )
+    };
+    let generate = Operation::Generate(GenerateRequest::from_protocol_payload(payload(false, 0)));
+    let search = Operation::Search(StandaloneSearchRequest::from_raw_json(
+        RawJsonPayload::new(
+            "openai",
+            Bytes::from(json!({"id":SESSION_ID,"commands":{}}).to_string()),
+        )
+        .unwrap()
+        .with_context(Map::from_iter([(
+            "turn_metadata".into(),
+            json!(metadata(0).to_string()),
+        )])),
+    ));
+    for (id, request) in [
+        (
+            "req_response_correlation",
+            planned_request("openai", generate),
+        ),
+        (
+            "req_search_correlation",
+            planned_provider_endpoint_request("openai", search),
+        ),
+    ] {
+        let mut stream = provider
+            .clone()
+            .execute(request, attempt(id))
+            .await
+            .unwrap();
+        while let Some(event) = stream.next().await {
+            event.unwrap();
+        }
+    }
     let body = Bytes::from_static(br#"{ "prompt":"test", "future":1, "future":2 }"#);
     for kind in [ImageRequestKind::Generation, ImageRequestKind::Edit] {
         let operation = Operation::GenerateImage(ImageRequest::from_raw_json(
@@ -590,7 +666,7 @@ async fn image_generation_and_edit_preserve_the_client_turn_identity() {
             .clone()
             .execute(
                 planned_provider_endpoint_request("openai", operation),
-                context("req_image_correlation", CancellationToken::new()),
+                attempt("req_image_correlation"),
             )
             .await
             .unwrap();
@@ -599,14 +675,21 @@ async fn image_generation_and_edit_preserve_the_client_turn_identity() {
         }
     }
     let requests = server.received_requests().await.unwrap();
-    let first = &requests[0].headers["x-codex-image-turn-id"];
+    let session = requests[0].headers["session-id"].to_str().unwrap();
+    let thread = requests[0].headers["thread-id"].to_str().unwrap();
+    assert_eq!(captured_request_body(&requests[1])["id"], session);
+    let first = &requests[2].headers["x-codex-image-turn-id"];
     assert_eq!(first, "source-turn");
-    for request in &requests {
+    for request in &requests[2..] {
         assert_eq!(request.body.as_slice(), body.as_ref());
         assert_eq!(&request.headers["x-codex-image-turn-id"], first);
+    }
+    for request in &requests[1..] {
         let metadata: Value =
             serde_json::from_str(request.headers["x-codex-turn-metadata"].to_str().unwrap())
                 .unwrap();
+        assert_eq!(metadata["session_id"], session);
+        assert_eq!(metadata["thread_id"], thread);
         assert_eq!(metadata["turn_id"], first.to_str().unwrap());
         assert_eq!(metadata["parent_turn_id"], metadata["turn_id"]);
     }

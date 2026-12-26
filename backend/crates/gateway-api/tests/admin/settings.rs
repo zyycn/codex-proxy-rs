@@ -76,7 +76,7 @@ fn update_body() -> Value {
     let mut body = json!({
         "configRevision": 7,
         "openaiWebsocketPool": {"maxAgeMs":3300000,"maxConnecting":8,"fastPathBudgetMs":800,"idleTimeoutMs":300000,"streamIdleTimeoutMs":300000},
-        "openaiRequestSettings": {"requestCountry": {"mode":"follow_location"}, "oauthGuardianReviewModel":true,"residency": null, "accountRoutingOverride": null},
+        "openaiRequestSettings": {"requestCountry": {"mode":"follow_location"}, "correlationScope":"client_account", "oauthGuardianReviewModel":true,"residency": null, "accountRoutingOverride": null},
         "codexPrivacyPolicy": {"enabled":false,"onError":"skip_rule","rules":[]},
         "requestLocationEnabled": false,
         "requestLocation": {"country":"US", "region":"Ohio", "city":"Piketon", "timezone":"America/New_York"},
@@ -1653,6 +1653,10 @@ async fn runtime_settings_reject_incomplete_and_stale_replacements() {
     let initial = response_json(read().await.unwrap()).await["data"].clone();
     assert_eq!(initial["resetCreditAlsoOnExpiry"], false);
     assert_eq!(
+        initial["openaiRequestSettings"]["correlationScope"],
+        "client_account"
+    );
+    assert_eq!(
         initial["openaiRequestSettings"]["oauthGuardianReviewModel"],
         true
     );
@@ -1663,6 +1667,7 @@ async fn runtime_settings_reject_incomplete_and_stale_replacements() {
     let mut body = update_body();
     body["configRevision"] = initial["configRevision"].clone();
     body["openaiRequestSettings"]["oauthGuardianReviewModel"] = json!(false);
+    body["openaiRequestSettings"]["correlationScope"] = json!("client_key");
     body["openaiRequestSettings"]["requestCountry"] = json!({"mode":"custom","country":"CA"});
     body["openaiRequestSettings"]["residency"] = json!("us");
     body["openaiRequestSettings"]["accountRoutingOverride"] = json!("us_cr");
@@ -1697,6 +1702,7 @@ async fn runtime_settings_reject_incomplete_and_stale_replacements() {
         );
     }
     body["openaiRequestSettings"]["oauthGuardianReviewModel"] = json!(true);
+    body["openaiRequestSettings"]["correlationScope"] = json!("client_account");
     body["openaiRequestSettings"]["requestCountry"] = json!({"mode":"passthrough"});
     body["openaiRequestSettings"]["residency"] = Value::Null;
     body["openaiRequestSettings"]["accountRoutingOverride"] = Value::Null;
@@ -1716,7 +1722,7 @@ async fn runtime_settings_reject_incomplete_and_stale_replacements() {
     );
     assert_eq!(
         changed["openaiRequestSettings"],
-        json!({"requestCountry":{"mode":"passthrough"},"oauthGuardianReviewModel":true,"residency":null,"accountRoutingOverride":null})
+        json!({"requestCountry":{"mode":"passthrough"},"correlationScope":"client_account","oauthGuardianReviewModel":true,"residency":null,"accountRoutingOverride":null})
     );
     assert_eq!(
         changed["openaiRequestSettings"]["requestCountry"],
@@ -1726,6 +1732,11 @@ async fn runtime_settings_reject_incomplete_and_stale_replacements() {
 
 #[test]
 fn openai_request_settings_validate_modes_and_country_codes() {
+    for invalid in [json!(null), json!("unknown"), json!(true)] {
+        let mut body = update_body();
+        body["openaiRequestSettings"]["correlationScope"] = invalid;
+        assert!(serde_json::from_value::<UpdateRuntimeSettingsRequest>(body).is_err());
+    }
     for invalid in [
         json!(null),
         json!({"mode":"custom"}),

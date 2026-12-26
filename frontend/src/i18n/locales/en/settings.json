@@ -903,6 +903,12 @@
     },
     "requestOptions": {
       "title": "Request settings",
+      "correlationScope": "Correlation ID scope",
+      "perAccount": "Per account",
+      "perAccountHelp": "By default, switching accounts changes session, thread and window IDs and the cache key. Switching back restores their previous values",
+      "acrossAccounts": "Across accounts",
+      "acrossAccountsHelp": "Keep these IDs and the cache key when switching accounts with the same API key. The provider can link requests across accounts. Cache hits are not guaranteed",
+      "correlationScopeHelp": "Both modes keep API keys separate. Changing the mode also changes the IDs on the next request in existing sessions",
       "residency": "Data residency",
       "residencyPlaceholder": "us",
       "accountRoutingOverride": "Account routing",

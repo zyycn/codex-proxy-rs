@@ -903,6 +903,12 @@
     },
     "requestOptions": {
       "title": "リクエスト設定",
+      "correlationScope": "関連 ID の分離範囲",
+      "perAccount": "アカウント別",
+      "perAccountHelp": "既定の設定です。アカウントを切り替えるとセッション、スレッド、ウィンドウの ID とキャッシュキーが変わり、元のアカウントに戻すと以前の値に戻ります",
+      "acrossAccounts": "共通",
+      "acrossAccountsHelp": "同じ API キーなら、アカウントを切り替えてもこれらの ID とキャッシュキーを維持します。上流側で異なるアカウントのリクエストを関連付けられます。キャッシュのヒットは保証されません",
+      "correlationScopeHelp": "どちらの設定でも API キーごとに識別子を分けます。設定を変更すると、既存のセッションでも次のリクエストから識別子が変わります",
       "residency": "データレジデンシー",
       "residencyPlaceholder": "us",
       "accountRoutingOverride": "アカウントルーティング",

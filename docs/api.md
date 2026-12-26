@@ -629,16 +629,15 @@ Responses 明确换号时清理 `traceparent`、`tracestate`、`sentry-trace`、
 
 ##### 会话标识与请求隔离
 
-Responses、Images 和 Search 的会话、线程及父子线程引用在出站时按 Client Key 记录 ID、所选账号记录 ID 与原始标识稳定派生，无需保存 ID 映射表。
+Responses、Images 和 Search 的会话、线程及父子线程引用按照[关联标识隔离范围](#关联标识隔离范围)稳定派生，无需保存 ID 映射表。
 预测请求的 `prediction_source_thread_id` 与 `forked_from_thread_id` 指向同一线程时使用同一映射。
-UUID 仅按 v7 处理，保留原始毫秒时间戳和版本，随机部分按 Client Key 与账号改写。
+UUID 仅按 v7 处理，保留原始毫秒时间戳和版本，随机部分按所选策略改写。
 自定义缓存键等非 v7 标识按完整原值派生为 64 位十六进制字符串，不生成 v4 UUID 或补造创建时间。
 官方格式的窗口 ID 保留 `{映射后的 thread_id}:{原窗口序号}` 结构，`context_window_id` 作为独立标识处理；
 非官方格式的窗口 ID 按普通标识映射。
-同一 Client Key、同一账号内的原始标识在安装种子、画像或凭据刷新后保持相同映射。
-不同会话、Client Key 或账号分别派生标识，切回原账号恢复其原映射，进程重启不改变结果。
+同一映射范围内，安装种子、画像或凭据刷新以及进程重启都不改变映射。
 
-Responses 换号首单即发送新账号对应的 `session_id`、`thread_id`、窗口 ID 和对应请求头。
+Responses 换号首单即按所选隔离范围发送 `session_id`、`thread_id`、窗口 ID 和对应请求头。
 请求头、正文、`client_metadata`、turn metadata、已识别的 WS 请求头副本及 Desktop 自动 Git 上下文使用同一映射。
 `x-client-request-id` 复用会话或线程 ID 时使用同一派生值，缺失时沿用网关请求 ID 的映射。
 换号本次仍清理跨账号追踪头及 `ws_request_header_oai_client_session`，原账号的路由 token 和续接状态遵守原有归属规则。
@@ -648,8 +647,8 @@ HTTP 请求头、正文 metadata、WS 副本及已识别的 Desktop 自动 Git �
 轮次及父子轮次引用保留客户端原值，包括输入项的 `internal_chat_message_metadata_passthrough.turn_id`、
 请求 metadata 中的 `turn_id`、`parent_turn_id`、`root_turn_id`、`prediction_source_turn_id`，以及 `x-client-turn-id`、
 Images 的 `x-codex-image-turn-id` 和 Desktop 自动 Git 上下文的 `clientUserMessageId`。
-输入项元数据保持不变。Search 的会话 `id` 按同一 Client Key 与账号域映射，只替换该值的原始字节，其余正文保持不变。
-`prompt_cache_key` 按同一 Client Key 与账号域独立派生，换号首单使用新账号的缓存键。
+输入项元数据保持不变。Search 的会话 `id` 沿用相同映射，只替换该值的原始字节，其余正文保持不变。
+`prompt_cache_key` 按相同策略从原始缓存键独立派生。
 原值与会话 ID 相同时派生结果相同，同账号下显式共享的缓存键仍保持共享，未提供时不补造。
 同账号续聊保留缓存复用机会，换号后不保证缓存命中，实际命中以返回用量为准。
 官方普通对话默认以会话 ID 作为缓存键。内部任务的缓存键引用 UUIDv7，且与本次任务身份和来源线程匹配时，
@@ -661,7 +660,7 @@ Images 的 `x-codex-image-turn-id` 和 Desktop 自动 Git 上下文的 `clientUs
 原生 response ID、连接和账号状态仍遵守各自续接归属
 
 `x-codex-turn-metadata` 请求头与 `client_metadata` 内的同名字段分别处理并转发，
-其中安装身份按账号生成，会话关联标识遵循上述 Client Key 与账号映射规则。
+其中安装身份按账号生成，会话关联标识遵循上述映射规则。
 WS 握手的轮次元数据头只随首次请求转发，后续帧在正文中携带本轮元数据。网关优先按当前帧识别普通对话和压缩请求。
 `x-codex-beta-features` 和 `x-responsesapi-include-timing-metrics` 按原始请求头透传
 
@@ -766,9 +765,9 @@ Codex OAuth 的 Responses SSE 和 Chat Completions（JSON、SSE）请求可以�
 接收分块的未压缩或 zstd Responses 请求时，网关可提前计算长字符串摘要。
 历史匹配会逐字节核对当前字段与本次上传的内容。字段改写、转义解码或找不到相同内容时，
 按最终字段重新计算。上传时的索引只供本次请求使用，不写入上游请求或连接池。
-换到新账号后的首次请求，网关先在本地计算历史内容的指纹，再从发往上游的输入中省略未被引用的旧加密推理。自动 Desktop Git 上下文中的会话与线程标识按新账号映射。
+换到新账号后的首次请求，网关先在本地计算历史内容的指纹，再从发往上游的输入中省略未被引用的旧加密推理。自动 Desktop Git 上下文中的会话与线程标识遵循[关联标识隔离范围](#关联标识隔离范围)。
 客户端下次回传相同历史时，网关仍能识别相同的前缀。计算指纹不会调用模型。
-隐私规则改写轮次头时，改写后的握手头参与本地连接匹配，换号首单同样使用当前账号映射后的会话标识。
+隐私规则改写轮次头时，改写后的握手头参与本地连接匹配，换号首单也按所选策略映射会话标识。
 若本次输入前缀匹配上一轮已完成的输入和输出，网关使用 `previous_response_id` 和剩余输入续接。
 剩余输入可以为空，每轮元数据及额外的请求属性随本轮转发。换连接或历史不匹配时发送本次完整输入。
 此优化用于 `store=false` 的生成请求。显式续接和出站插件接管的帧沿用各自的传输合同
@@ -1385,7 +1384,7 @@ CPR 默认路径为 `/v1/cpr/link`，使用同一数据面入口认证，不接�
 }
 ```
 
-创建文件、确认上传和调用工具时，网关保留上游业务参数及扩展字段。网关按 Client Key 与资源所属账号隔离线程和会话标识，管理上游 MCP 会话并生成 `params._meta._codex_apps`。客户端无需填写这个字段。
+创建文件、确认上传和调用工具时，网关保留上游业务参数及扩展字段。网关按[关联标识隔离范围](#关联标识隔离范围)映射线程和会话标识，管理上游 MCP 会话并生成 `params._meta._codex_apps`。客户端无需填写这个字段。
 
 文件接口默认不添加 `User-Agent`、`originator` 和 `version`。MCP 默认使用画像的 `originator` 和 `codex-mcp-client/<Core 版本>`，握手沿用该版本，不另加 `version` 头。
 选择[透传模式](#provider-客户端身份)时，三个接口都保留客户端已有的身份头。上游要求填写表单或打开链接确认时，网关回复 `cancel`。
@@ -3037,11 +3036,12 @@ Antigravity 不应用这组国家、区域、城市和时区覆盖，原生请�
 
 ### OpenAI 请求设置
 
-`openaiRequestSettings` 统一保存请求国家、OAuth 审核模型、数据驻留和账号路由。更新设置时必须提交完整对象；仅修改其他设置时，从当前设置读取并原样提交。默认值如下：
+`openaiRequestSettings` 统一保存请求国家、关联标识隔离范围、OAuth 审核模型、数据驻留和账号路由。更新设置时必须提交完整对象，仅修改其他设置时从当前设置读取并原样提交。默认值如下
 
 ```json
 {
   "requestCountry": { "mode": "default" },
+  "correlationScope": "client_account",
   "oauthGuardianReviewModel": true,
   "residency": null,
   "accountRoutingOverride": null
@@ -3058,6 +3058,17 @@ Antigravity 不应用这组国家、区域、城市和时区覆盖，原生请�
 | 空值 | `{"mode":"default"}` | 默认选项。始终发送 `"request_country": null`，包括客户端传入国家、代理或全局位置已配置的情况 |
 | 透传 | `{"mode":"passthrough"}` | 保留客户端原值，包括显式 `null`；客户端省略时也省略 |
 | 自定义 | `{"mode":"custom","country":"CA"}` | 始终发送指定的两位大写 ASCII 国家码，独立于城市、时区和全局位置开关 |
+
+#### 关联标识隔离范围
+
+`openaiRequestSettings.correlationScope` 必填，控制发往 OpenAI 的[会话、线程、窗口标识与缓存键](#会话标识与请求隔离)。两种策略都按 Client Key 记录 ID 和原始标识隔离。
+
+| 取值 | 同一 Client Key 下的换号行为 |
+| --- | --- |
+| `client_account`（按账号隔离，默认） | 映射还包含所选账号记录 ID。换号时使用新账号的标识和缓存键，切回原账号恢复原值 |
+| `client_key`（跨账号沿用） | 换号后沿用相同的标识和缓存键。上游可以据此关联不同账号的请求，不保证缓存命中 |
+
+保存后对新请求生效，已有会话后续请求的标识也会随策略改变。执行中的请求及其重试沿用原策略。该设置不改变本地选号、账号安装身份、文件归属或原生续接规则。
 
 #### 数据驻留与路由
 
