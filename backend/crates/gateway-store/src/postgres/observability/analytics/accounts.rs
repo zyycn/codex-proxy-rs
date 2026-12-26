@@ -728,12 +728,17 @@ pub(crate) async fn account_usage_windows(
         {
             let mut total = MetricState::default();
             let mut models = Vec::new();
-            for ((account, model), state) in &states {
-                if account != &window.account_id
-                    || window
-                        .models
-                        .as_ref()
-                        .is_some_and(|ids| !ids.contains(model))
+            // 状态按账号、模型排序，只遍历当前窗口所属账号的连续区间
+            for ((account, model), state) in
+                states.range((window.account_id.clone(), String::new())..)
+            {
+                if account != &window.account_id {
+                    break;
+                }
+                if window
+                    .models
+                    .as_ref()
+                    .is_some_and(|ids| !ids.contains(model))
                 {
                     continue;
                 }
@@ -890,21 +895,19 @@ pub(crate) async fn account_group_usage(
             retained_total_usd: "0".parse().map_err(|_| invalid("invalid zero cost"))?,
         };
         for (_, account) in memberships.iter().filter(|(id, _)| id == group) {
+            // 不按模型分组时，一个账号只对应一个空模型键
+            let key = (account.clone(), String::new());
             for (states, total) in [
                 (&retained_states, &mut usage.retained_total_usd),
                 (&today_states, &mut usage.today_usd),
             ] {
-                for ((id, _), state) in states {
-                    if id == account
-                        && let Some(amount) = state.costs.get("USD")
-                    {
-                        let amount = amount
-                            .parse()
-                            .map_err(|_| invalid("invalid group usage cost"))?;
-                        *total = total
-                            .checked_add(&amount)
-                            .ok_or_else(|| invalid("group usage cost overflow"))?;
-                    }
+                if let Some(amount) = states.get(&key).and_then(|state| state.costs.get("USD")) {
+                    let amount = amount
+                        .parse()
+                        .map_err(|_| invalid("invalid group usage cost"))?;
+                    *total = total
+                        .checked_add(&amount)
+                        .ok_or_else(|| invalid("group usage cost overflow"))?;
                 }
             }
         }
