@@ -228,9 +228,9 @@ async fn merged_model_less_first_attempt_should_match_sequential_semantics() {
     let second = repository
         .begin_model_request_attempt(ModelRequestAttemptStart {
             reasoning_effort: Some("high".into()),
-            account_selection_wait_ms: None,
-            capacity_used_slots: None,
-            capacity_total_slots: None,
+            account_selection_wait_ms: Some(5),
+            capacity_used_slots: Some(1),
+            capacity_total_slots: Some(4),
             model_request_id: "req_merged".to_owned(),
             attempt_count: 2,
             provider_kind: "openai".to_owned(),
@@ -273,13 +273,17 @@ async fn merged_model_less_first_attempt_should_match_sequential_semantics() {
             .unwrap();
     assert_eq!(effort, None);
 
-    let send_state: String = sqlx::query_scalar(
-        "select upstream_send_state from model_requests where id = 'req_merged'",
+    let (send_state, scheduling): (String, Value) = sqlx::query_as(
+        "select upstream_send_state, request_observation_json -> 'scheduling'
+         from model_requests where id = 'req_merged'",
     )
     .fetch_one(&database.pool)
     .await
     .expect("load send state after retry");
     assert_eq!(send_state, "sent");
+    assert_eq!(scheduling["accountSelectionWaitMs"], 5);
+    assert_eq!(scheduling["capacityUsedSlots"], 1);
+    assert_eq!(scheduling["capacityTotalSlots"], 4);
     database.close().await;
 }
 
@@ -1327,29 +1331,20 @@ async fn successful_http_downgrade_should_mark_pending_websocket_failures_recove
     };
     let affinity_hash = "d".repeat(64);
     let recovery_started_at = Utc::now() - Duration::seconds(4);
-    let first_failure_at = recovery_started_at - Duration::seconds(30);
-    let second_failure_at = recovery_started_at;
-    seed_websocket_transport_failure(
-        &database.pool,
-        "req_websocket_failed_first",
-        &affinity_hash,
-        first_failure_at,
-    )
-    .await;
-    seed_websocket_transport_failure(
-        &database.pool,
-        "req_websocket_failed_second",
-        &affinity_hash,
-        second_failure_at,
-    )
-    .await;
-    seed_websocket_transport_failure(
-        &database.pool,
-        "req_websocket_failed_after_delivery",
-        &affinity_hash,
-        second_failure_at,
-    )
-    .await;
+    for (id, delay) in [
+        ("req_websocket_failed_first", 30),
+        ("req_websocket_failed_second", 0),
+        ("req_websocket_failed_third", 5),
+        ("req_websocket_failed_after_delivery", 0),
+    ] {
+        seed_websocket_transport_failure(
+            &database.pool,
+            id,
+            &affinity_hash,
+            recovery_started_at - Duration::seconds(delay),
+        )
+        .await;
+    }
     sqlx::query(
         "update model_requests
             set downstream_committed_at = completed_at
@@ -1392,11 +1387,11 @@ async fn successful_http_downgrade_should_mark_pending_websocket_failures_recove
     .await
     .expect("load WebSocket recovery observations");
 
-    assert_eq!(recovered.len(), 3);
+    assert_eq!(recovered.len(), 4);
     let delivered = &recovered[0];
     assert_eq!(delivered.0, "req_websocket_failed_after_delivery");
     assert_eq!((&delivered.1, delivered.2, delivered.3), (&None, None, 0));
-    for (row, expected_delay_ms) in recovered[1..].iter().zip([30_000, 0]) {
+    for (row, expected_delay_ms) in recovered[1..].iter().zip([30_000, 0, 5_000]) {
         assert_eq!(row.1.as_deref(), Some("req_http_fallback_succeeded"));
         assert!(row.2.is_some());
         assert_eq!(row.3, 1);
@@ -1420,7 +1415,7 @@ async fn successful_http_downgrade_should_mark_pending_websocket_failures_recove
         .usage_record_detail("req_http_fallback_succeeded")
         .await
         .unwrap();
-    assert_eq!(recovered_detail.related_requests.len(), 2);
+    assert_eq!(recovered_detail.related_requests.len(), 3);
     assert!(
         recovered_detail
             .related_requests
