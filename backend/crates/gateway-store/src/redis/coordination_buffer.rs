@@ -10,6 +10,7 @@ use std::{
 };
 
 use futures::future::{BoxFuture, ready};
+use gateway_core::concurrency::ConcurrencyWaitQueue;
 use gateway_core::engine::ModelRequestId;
 use gateway_core::engine::admission::{
     ClientAdmissionDecision, ClientAdmissionError, ClientAdmissionPort, ClientAdmissionRecovery,
@@ -83,6 +84,10 @@ impl BufferedClientAdmissionPort {
 }
 
 impl ClientAdmissionPort for BufferedClientAdmissionPort {
+    fn admission_wait_queue(&self) -> ConcurrencyWaitQueue<ClientApiKeyId> {
+        self.inner.admission_wait_queue()
+    }
+
     fn maintain(
         &self,
         key: &ClientApiKeyId,

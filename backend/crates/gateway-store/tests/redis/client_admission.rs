@@ -48,6 +48,64 @@ fn client_admission_restore_rejects_duplicate_request_ids() {
 }
 
 #[tokio::test]
+async fn buffered_release_wakes_the_key_head_only_after_redis_removes_the_lease() {
+    use std::{sync::Arc, time::Instant};
+
+    use futures::FutureExt;
+    use gateway_core::{
+        engine::{ModelRequestId, admission::ClientAdmissionPort},
+        lifecycle::CancellationToken,
+        policy::ClientApiKeyId,
+        task::{DaemonTask, WorkerDaemonContext},
+    };
+    use gateway_store::redis::BufferedClientAdmissionPort;
+
+    let Some((repository, mut connection, namespace)) = repository().await else {
+        return;
+    };
+    let key = ClientApiKeyId::new("key_wake").unwrap();
+    let id = ModelRequestId::new("req_wake").unwrap();
+    let mut request = admission_request(id.as_str(), key.as_str(), Duration::from_secs(30));
+    request.limits.max_concurrency = 1;
+    assert_eq!(
+        repository.admit_client_request(&request).await.unwrap(),
+        ClientAdmissionDecision::Granted
+    );
+    let repository = Arc::new(repository);
+    let (buffer, writer) = BufferedClientAdmissionPort::new(
+        repository.clone(),
+        Arc::new(crate::RecordingDiagnostics::default()),
+    );
+    let head = buffer
+        .admission_wait_queue()
+        .enqueue(
+            std::slice::from_ref(&key),
+            1,
+            Instant::now() + Duration::from_secs(5),
+        )
+        .unwrap();
+    assert!(buffer.release(&key, &id).await.unwrap());
+    assert!(head.retry().now_or_never().is_none());
+    request.model_request_id = "req_next".to_owned();
+    assert_eq!(
+        repository.admit_client_request(&request).await.unwrap(),
+        ClientAdmissionDecision::Rejected(ClientAdmissionRejection::ConcurrencyLimited)
+    );
+
+    let stop = CancellationToken::new();
+    stop.cancel();
+    writer.run(WorkerDaemonContext::new(stop)).await.unwrap();
+    assert_eq!(head.retry().now_or_never(), Some(Ok(())));
+    assert!(!repository.release(&key, &id).await.unwrap());
+    assert!(head.retry().now_or_never().is_none());
+    assert_eq!(
+        repository.admit_client_request(&request).await.unwrap(),
+        ClientAdmissionDecision::Granted
+    );
+    delete_namespace_keys(&mut connection, &namespace).await;
+}
+
+#[tokio::test]
 async fn maintained_admission_survives_initial_ttl_without_consuming_rpm() {
     use gateway_core::{
         engine::{ModelRequestId, admission::ClientAdmissionPort},

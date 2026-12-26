@@ -4,8 +4,8 @@ use std::time::{Duration, SystemTime};
 
 use futures::future::BoxFuture;
 
+use crate::concurrency::ConcurrencyWaitQueue;
 use crate::lifecycle::{CancellationToken, Deadline, LeaseGuard};
-
 use crate::policy::{ClientApiKeyId, RateLimits};
 
 use super::{ExecutionStore, ModelRequestId};
@@ -62,6 +62,11 @@ pub struct ClientAdmissionRestoreResult {
 pub struct ClientAdmissionError(#[source] pub Option<crate::error::ErrorSource>);
 
 pub trait ClientAdmissionPort: Send + Sync {
+    /// 执行服务在构造时取得等待队列。支持释放通知的实现共享同一队列，其他实现依赖定时重查
+    fn admission_wait_queue(&self) -> ConcurrencyWaitQueue<ClientApiKeyId> {
+        ConcurrencyWaitQueue::default()
+    }
+
     /// 仅续期已经准入的并发槽位，不重复消费 RPM
     fn maintain(
         &self,

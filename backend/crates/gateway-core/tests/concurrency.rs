@@ -31,6 +31,45 @@ fn waiting_is_bounded_per_owner_and_cancelled_head_wakes_the_next_request() {
 }
 
 #[test]
+fn capacity_notifications_only_wake_the_matching_head_and_coalesce_between_retries() {
+    use std::sync::Arc;
+    use std::task::{Context, Wake, Waker};
+
+    struct WakeCounter(std::sync::atomic::AtomicUsize);
+    impl Wake for WakeCounter {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    let queue = ConcurrencyWaitQueue::default();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let head = queue.enqueue(&["a"], 2, deadline).unwrap();
+    let next = queue.enqueue(&["a"], 2, deadline).unwrap();
+    let other = queue.enqueue(&["b"], 2, deadline).unwrap();
+    let counter = Arc::new(WakeCounter(Default::default()));
+    let waker = Waker::from(counter.clone());
+    let mut cx = Context::from_waker(&waker);
+    let mut retry = std::pin::pin!(head.retry());
+    let mut second = std::pin::pin!(next.retry());
+    let mut independent = std::pin::pin!(other.retry());
+    assert!(retry.as_mut().poll(&mut cx).is_pending());
+    assert!(second.as_mut().poll(&mut cx).is_pending());
+    assert!(independent.as_mut().poll(&mut cx).is_pending());
+
+    queue.notify_capacity_available(&"a");
+    assert_eq!(counter.0.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert_eq!(retry.as_mut().poll(&mut cx), std::task::Poll::Ready(Ok(())));
+    assert!(second.as_mut().poll(&mut cx).is_pending());
+    assert!(independent.as_mut().poll(&mut cx).is_pending());
+
+    queue.notify_capacity_available(&"a");
+    queue.notify_capacity_available(&"a");
+    assert_eq!(head.retry().now_or_never(), Some(Ok(())));
+    assert!(head.retry().now_or_never().is_none());
+}
+
+#[test]
 fn cancelling_a_middle_waiter_preserves_fifo_and_reclaims_capacity() {
     block_on(async {
         let queue = ConcurrencyWaitQueue::default();

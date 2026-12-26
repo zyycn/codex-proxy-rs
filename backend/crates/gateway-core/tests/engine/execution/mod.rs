@@ -5178,6 +5178,7 @@ fn start_operation_for_model(model: &str) -> Operation {
 #[derive(Default)]
 struct BoundedAdmissions {
     active: Mutex<BTreeSet<ModelRequestId>>,
+    waiting: gateway_core::concurrency::ConcurrencyWaitQueue<ClientApiKeyId>,
     granted: AtomicUsize,
     rpm_exhausted: AtomicBool,
     hold_acquisition: AtomicBool,
@@ -5281,9 +5282,25 @@ fn account_wait_starts_its_own_budget_after_client_admission() {
     });
 }
 
+impl BoundedAdmissions {
+    fn remove(&self, key: &ClientApiKeyId, id: &ModelRequestId) -> bool {
+        let removed = self.active.lock().unwrap().remove(id);
+        if removed {
+            self.waiting.notify_capacity_available(key);
+        }
+        removed
+    }
+}
+
 impl ClientAdmissionPort for BoundedAdmissions {
-    fn abandon(&self, _: &ClientApiKeyId, id: &ModelRequestId) {
-        self.active.lock().unwrap().remove(id);
+    fn admission_wait_queue(
+        &self,
+    ) -> gateway_core::concurrency::ConcurrencyWaitQueue<ClientApiKeyId> {
+        self.waiting.clone()
+    }
+
+    fn abandon(&self, key: &ClientApiKeyId, id: &ModelRequestId) {
+        self.remove(key, id);
     }
 
     fn admit(
@@ -5319,10 +5336,10 @@ impl ClientAdmissionPort for BoundedAdmissions {
 
     fn release<'a>(
         &'a self,
-        _: &'a ClientApiKeyId,
+        key: &'a ClientApiKeyId,
         id: &'a ModelRequestId,
     ) -> BoxFuture<'a, Result<bool, ClientAdmissionError>> {
-        Box::pin(async move { Ok(self.active.lock().unwrap().remove(id)) })
+        Box::pin(async move { Ok(self.remove(key, id)) })
     }
 
     fn restore(
@@ -5400,7 +5417,11 @@ fn client_queue_allows_five_running_five_waiting_and_rejects_the_eleventh() {
             "waiting must not consume admission/RPM"
         );
         drop(running.remove(0));
-        let first = waiting.remove(0).await.unwrap();
+        let first = waiting
+            .remove(0)
+            .now_or_never()
+            .expect("the queue head should retry immediately after release")
+            .unwrap();
         assert_eq!(admissions.active.lock().unwrap().len(), 5);
         assert_eq!(admissions.granted.load(Ordering::SeqCst), 6);
         assert!(waiting[0].as_mut().now_or_never().is_none());
