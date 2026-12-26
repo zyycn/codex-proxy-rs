@@ -246,6 +246,64 @@ async fn failed_write_retains_cost_and_retries_without_another_request() {
 }
 
 #[tokio::test]
+async fn shutdown_keeps_draining_other_keys_after_one_key_fails() {
+    let Some(database) = TestDatabase::create("budget_buffer_drain").await else {
+        return;
+    };
+    let (store, writer) = buffered(database.pool.clone());
+    for key in ["broken", "healthy"] {
+        seed(&database, key, "1", "0").await;
+        store.admit(key_id(key)).await.unwrap();
+        store.settle(charge(key, key, "0.25")).await.unwrap();
+    }
+    sqlx::raw_sql(
+        "create function reject_one_budget() returns trigger language plpgsql as $$ begin
+            raise exception 'injected settlement failure';
+        end $$;
+        create trigger reject_one_budget before update on client_api_key_budget_windows
+            for each row when (new.client_api_key_id = 'broken') execute function reject_one_budget();",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let stop = CancellationToken::new();
+    stop.cancel();
+    writer
+        .run(WorkerDaemonContext::new(stop))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        status(&database, "healthy")
+            .await
+            .daily_used_usd
+            .canonical(),
+        "0.25"
+    );
+    assert_eq!(
+        status(&database, "broken").await.daily_used_usd.canonical(),
+        "0"
+    );
+
+    sqlx::query("drop trigger reject_one_budget on client_api_key_budget_windows")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    drain(&writer).await;
+    assert_eq!(
+        status(&database, "broken").await.daily_used_usd.canonical(),
+        "0.25"
+    );
+    assert_eq!(
+        status(&database, "healthy")
+            .await
+            .daily_used_usd
+            .canonical(),
+        "0.25"
+    );
+    database.close().await;
+}
+
+#[tokio::test]
 async fn cancelled_writer_requeues_inflight_cost_for_shutdown_drain() {
     let Some(database) = TestDatabase::create("budget_buffer_cancel").await else {
         return;

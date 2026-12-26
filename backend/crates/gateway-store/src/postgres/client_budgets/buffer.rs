@@ -1,7 +1,7 @@
 //! 费用登记与后台落库分离，准入同时检查尚未落库的精确费用
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     num::NonZeroUsize,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -145,26 +145,29 @@ struct PendingWrite {
 }
 
 impl PendingWrite {
-    fn complete(&self) -> Result<bool, WorkerTaskError> {
+    fn complete(&mut self) -> Result<bool, WorkerTaskError> {
         let mut state = self.queue.pending.lock().map_err(|_| queue_error())?;
-        if let Some(charges) = state.by_key.get_mut(&self.key) {
-            let before = charges.len();
-            for charge in &self.charges {
-                charges.remove(charge.request_id.as_str());
-            }
-            let removed = before - charges.len();
-            let empty = charges.is_empty();
-            state.count -= removed;
-            if empty {
-                state.by_key.remove(&self.key);
-            }
+        let charges = state.by_key.get_mut(&self.key).ok_or_else(queue_error)?;
+        let before = charges.len();
+        // 在同一临界区解除重排队责任，避免 Drop 再次加锁并碰到同 ID 的新登记
+        for charge in self.charges.drain(..) {
+            charges.remove(charge.request_id.as_str());
         }
-        Ok(!state.by_key.contains_key(&self.key))
+        let removed = before - charges.len();
+        let empty = charges.is_empty();
+        state.count -= removed;
+        if empty {
+            state.by_key.remove(&self.key);
+        }
+        Ok(empty)
     }
 }
 
 impl Drop for PendingWrite {
     fn drop(&mut self) {
+        if self.charges.is_empty() {
+            return;
+        }
         let Ok(mut state) = self.queue.pending.lock() else {
             return;
         };
@@ -189,34 +192,35 @@ impl ClientBudgetWriter {
     fn next(
         &self,
         batch_limits: &BTreeMap<String, usize>,
+        eligible: impl Fn(&str) -> bool,
     ) -> Result<Option<PendingWrite>, WorkerTaskError> {
         let mut state = self.queue.pending.lock().map_err(|_| queue_error())?;
-        let Some((key, _)) = state.ready.front() else {
+        let Some(index) = state.ready.iter().position(|(key, _)| eligible(key)) else {
             return Ok(None);
         };
-        let key = key.clone();
-        let limit = batch_limits.get(&key).copied().unwrap_or(WRITE_BATCH_SIZE);
-        let mut requests = Vec::with_capacity(limit);
-        // 混合 Key 的请求也能合批；限制单批数量，并保持其他 Key 的相对顺序
-        state.ready.retain(|(candidate, request)| {
-            if candidate == &key && requests.len() < limit {
-                requests.push(request.clone());
-                false
-            } else {
+        let (key, first) = state.ready.remove(index).ok_or_else(queue_error)?;
+        let PendingCharges { by_key, ready, .. } = &mut *state;
+        let pending = by_key.get(&key).ok_or_else(queue_error)?;
+        let limit = batch_limits
+            .get(&key)
+            .copied()
+            .unwrap_or(WRITE_BATCH_SIZE)
+            .min(pending.len());
+        let mut charges = Vec::with_capacity(limit);
+        charges.push(pending.get(&first).ok_or_else(queue_error)?.clone());
+        // 单笔费用直接出队，多笔才查找同 Key 的其余请求，保持其他 Key 的相对顺序
+        if limit > 1 {
+            ready.retain(|(candidate, request)| {
+                if candidate == &key
+                    && charges.len() < limit
+                    && let Some(charge) = pending.get(request)
+                {
+                    charges.push(charge.clone());
+                    return false;
+                }
                 true
-            }
-        });
-        let charges = requests
-            .iter()
-            .map(|request| {
-                state
-                    .by_key
-                    .get(&key)
-                    .and_then(|charges| charges.get(request))
-                    .cloned()
-                    .ok_or_else(queue_error)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+            });
+        }
         Ok(Some(PendingWrite {
             queue: self.queue.clone(),
             key,
@@ -227,7 +231,7 @@ impl ClientBudgetWriter {
     async fn write(
         &self,
         batch_limits: &mut BTreeMap<String, usize>,
-        pending: PendingWrite,
+        pending: &mut PendingWrite,
     ) -> Result<(), WorkerTaskError> {
         let started = Instant::now();
         let result =
@@ -256,10 +260,11 @@ impl ClientBudgetWriter {
                 WorkerTaskError::safe("client budget settlement failed").with_source(source)
             );
         }
+        let written = pending.charges.len();
         if pending.complete()? {
             batch_limits.remove(&pending.key);
         } else if let Some(limit) = batch_limits.get_mut(&pending.key)
-            && pending.charges.len() == *limit
+            && written == *limit
             && started.elapsed() < WRITE_TIMEOUT / 4
         {
             // 满批写入足够快才恢复吞吐，保留余量避免慢库反复放大到超时
@@ -281,10 +286,18 @@ impl ClientBudgetWriter {
             .map_err(|_| queue_error())?
             .closing = true;
         let result = tokio::time::timeout(DRAIN_TIMEOUT, async {
-            while let Some(pending) = self.next(batch_limits)? {
-                self.write(batch_limits, pending).await?;
+            // 失败批次由 Drop 重新入队，同一轮排空跳过该 Key，给其他 Key 留出落库机会
+            let mut failed_keys = BTreeSet::new();
+            let mut first_error = None;
+            while let Some(mut pending) =
+                self.next(batch_limits, |key| !failed_keys.contains(key))?
+            {
+                if let Err(error) = self.write(batch_limits, &mut pending).await {
+                    failed_keys.insert(pending.key.clone());
+                    first_error.get_or_insert(error);
+                }
             }
-            Ok(())
+            first_error.map_or(Ok(()), Err)
         })
         .await;
         let result = result
@@ -305,9 +318,9 @@ impl DaemonTask for ClientBudgetWriter {
             let mut batch_limits = self.batch_limits.lock().await;
             loop {
                 let write = async {
-                    match self.next(&batch_limits)? {
-                        Some(pending) => {
-                            self.write(&mut batch_limits, pending).await?;
+                    match self.next(&batch_limits, |_| true)? {
+                        Some(mut pending) => {
+                            self.write(&mut batch_limits, &mut pending).await?;
                             context.succeeded();
                         }
                         None => self.queue.changed.notified().await,
