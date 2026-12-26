@@ -520,9 +520,7 @@ fn fixture(
     let id = record.id().clone();
     let accounts = Arc::new(TestAccounts {
         accounts: Mutex::new(vec![record]),
-        records: Mutex::default(),
-        last_generation: Mutex::default(),
-        failed_provider: None,
+        ..Default::default()
     });
     let transport = Arc::new(DetectionTransport {
         requests: AtomicUsize::new(0),

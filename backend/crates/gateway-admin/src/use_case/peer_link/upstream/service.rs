@@ -204,6 +204,29 @@ impl PeerInfoService {
             .map(|(_, quota)| quota))
     }
 
+    pub(super) async fn read_account_summaries(
+        &self,
+        ids: &[ProviderAccountId],
+    ) -> Result<Vec<(ProviderAccountId, ProviderQuota)>, StoreError> {
+        let connections = self
+            .accounts
+            .get_accounts(ids)
+            .await?
+            .iter()
+            .filter(|account| self.supported(account))
+            .map(UpstreamConnection::for_account)
+            .collect::<Vec<_>>();
+        if connections.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .read_summaries(&connections)
+            .await?
+            .into_iter()
+            .map(|(connection, quota)| (connection.account_id, quota))
+            .collect())
+    }
+
     pub(super) async fn synchronize(&self, context: &WorkerCycleContext) -> Result<(), StoreError> {
         let mut failure = None;
         let mut active = std::collections::HashSet::new();

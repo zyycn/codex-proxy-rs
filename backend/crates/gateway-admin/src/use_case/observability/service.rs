@@ -456,20 +456,39 @@ impl DefaultObservabilityService {
         let Some(peer) = self.upstream_info.as_deref() else {
             return HashMap::new();
         };
-        let ids = ids
-            .map(str::to_owned)
-            .collect::<std::collections::BTreeSet<_>>();
-        // 同一页重复账号只读取一次摘要，单个账号不存在或读取失败不阻断历史记录
-        futures::stream::iter(ids)
-            .map(|id: String| async move {
-                let account_id = ProviderAccountId::new(id.clone()).ok()?;
-                let upstream = peer.read_summary(&account_id).await.ok()??.upstream?;
-                Some((id, upstream.discovered && upstream.observed_at.is_some()))
+        let mut ids = ids
+            .filter_map(|id| ProviderAccountId::new(id).ok())
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.is_empty() {
+            return HashMap::new();
+        }
+        let summaries = match peer.read_account_summaries(&ids).await {
+            Ok(summaries) => summaries,
+            // 批量读取失败时逐个核对，单个账号的错误不影响同页其他记录
+            Err(_) => {
+                futures::stream::iter(ids)
+                    .map(|id| async move {
+                        let quota = peer.read_summary(&id).await.ok()??;
+                        Some((id, quota))
+                    })
+                    .buffer_unordered(8)
+                    .filter_map(|value| async move { value })
+                    .collect()
+                    .await
+            }
+        };
+        summaries
+            .into_iter()
+            .filter_map(|(id, quota)| {
+                let upstream = quota.upstream?;
+                Some((
+                    id.to_string(),
+                    upstream.discovered && upstream.observed_at.is_some(),
+                ))
             })
-            .buffer_unordered(8)
-            .filter_map(|value| async move { value })
             .collect()
-            .await
     }
 
     async fn enrich_dashboard_quotas(&self, accounts: &mut [DashboardAccountUsage]) {

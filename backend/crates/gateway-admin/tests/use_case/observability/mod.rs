@@ -429,6 +429,52 @@ async fn observability_services(store: Arc<FixtureObservabilityStore>) -> AdminS
         .await
 }
 
+pub(super) async fn historical_peer_flags(
+    peer: Arc<dyn gateway_admin::ports::peer::PeerUpstreamService>,
+    ids: &[String],
+) -> (Vec<Option<bool>>, Vec<Option<bool>>) {
+    let now = Utc::now();
+    let range = observation_range(now);
+    let store = Arc::new(FixtureObservabilityStore::new(range));
+    store.replace_usage_records(
+        ids.iter()
+            .enumerate()
+            .map(|(index, id)| {
+                let mut record = total_record(&format!("request_{index}"), None, "unknown", now);
+                record.provider_account_ref = Some(id.clone());
+                record
+            })
+            .collect(),
+    );
+    store.replace_diagnostics(DiagnosticsObservation {
+        analytics: Default::default(),
+        total_request_count: ids.len() as u64,
+        items: ids.iter().map(|id| diagnostic(id, 1)).collect(),
+    });
+    let services = super::AdminHarness::new()
+        .observability(store)
+        .upstream_info(peer)
+        .build()
+        .await;
+    let service = services.observability();
+    let page = service.usage_records(usage_query(now)).await.unwrap();
+    let diagnostics = service
+        .diagnostics(range, UsageFilter::default(), DiagnosticDimension::Account)
+        .await
+        .unwrap();
+    (
+        page.items
+            .iter()
+            .map(|item| item.provider_account_upstream_peer)
+            .collect(),
+        diagnostics
+            .items
+            .iter()
+            .map(|item| item.account_upstream_peer)
+            .collect(),
+    )
+}
+
 async fn observability_services_with_calculated_billing(
     store: Arc<FixtureObservabilityStore>,
 ) -> AdminServices {

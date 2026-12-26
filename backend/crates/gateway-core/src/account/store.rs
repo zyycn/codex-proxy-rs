@@ -106,6 +106,23 @@ pub trait ProviderAccountStore: Send + Sync {
         account: &ProviderAccountId,
     ) -> Result<Option<ProviderAccount>, StoreError>;
 
+    /// 按 ID 集合读取当前账号摘要，包含停用账号，跳过已删除账号，不保证返回顺序
+    async fn get_accounts(
+        &self,
+        accounts: &[ProviderAccountId],
+    ) -> Result<Vec<ProviderAccount>, StoreError> {
+        let mut selected = Vec::with_capacity(accounts.len());
+        let mut seen = std::collections::BTreeSet::new();
+        for id in accounts {
+            if seen.insert(id)
+                && let Some(account) = self.get_account(id).await?
+            {
+                selected.push(account);
+            }
+        }
+        Ok(selected)
+    }
+
     async fn list_accounts(&self) -> Result<Vec<ProviderAccount>, StoreError>;
 
     /// 额度维护可包含停用账号，请求调度只读取已启用账号

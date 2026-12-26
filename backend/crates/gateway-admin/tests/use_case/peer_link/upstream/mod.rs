@@ -48,9 +48,7 @@ async fn manual_and_periodic_refreshes_share_capacity_and_release_it_after_failu
         .collect::<Vec<_>>();
     let accounts = Arc::new(TestAccounts {
         accounts: Mutex::new(records.clone()),
-        records: Mutex::default(),
-        last_generation: Mutex::default(),
-        failed_provider: None,
+        ..Default::default()
     });
     let transport = Arc::new(GatedTransport::new());
     let mut bundle = initialize_peer_upstream(accounts, &registry, transport.clone()).unwrap();
@@ -113,9 +111,7 @@ async fn queued_refresh_reads_current_account_after_capacity_becomes_available()
         .collect::<Vec<_>>();
     let accounts = Arc::new(TestAccounts {
         accounts: Mutex::new(records.clone()),
-        records: Mutex::default(),
-        last_generation: Mutex::default(),
-        failed_provider: None,
+        ..Default::default()
     });
     let transport = Arc::new(GatedTransport::new());
     let bundle = initialize_peer_upstream(accounts.clone(), &registry, transport.clone()).unwrap();
@@ -233,9 +229,8 @@ async fn discovery_uses_provider_capabilities_and_publishes_neutral_signals() {
                 account("acct_second", "xai", "peer_test"),
                 account("acct_native", "xai", "oauth"),
             ]),
-            records: Mutex::default(),
-            last_generation: Mutex::default(),
             failed_provider,
+            ..Default::default()
         });
         let transport = Arc::new(TestTransport(Mutex::new(Vec::new())));
         let mut bundle =
@@ -331,9 +326,7 @@ async fn account_edits_preserve_observation_and_refresh_budget_until_connection_
     let initial = account("acct_peer", "openai", "peer_test");
     let accounts = Arc::new(TestAccounts {
         accounts: Mutex::new(vec![initial.clone()]),
-        records: Mutex::default(),
-        last_generation: Mutex::default(),
-        failed_provider: None,
+        ..Default::default()
     });
     let transport = Arc::new(TestTransport(Mutex::new(Vec::new())));
     let bundle = initialize_peer_upstream(accounts.clone(), &registry, transport.clone()).unwrap();
@@ -426,11 +419,104 @@ fn peer_snapshot(allowed: bool) -> Vec<u8> {
     })).unwrap()
 }
 
+#[tokio::test]
+async fn history_and_account_diagnostics_batch_current_peer_reads() {
+    let providers = ["openai", "xai"].map(|kind| {
+        let mut provider = UnavailableProvider::new(kind);
+        provider.peer_enabled = true;
+        Arc::new(provider) as Arc<dyn ProviderAdmin>
+    });
+    let registry = ProviderAdminRegistry::new(providers).unwrap();
+    let mut ids = (0..45)
+        .map(|index| format!("acct_{index}"))
+        .collect::<Vec<_>>();
+    let mut records = ids
+        .iter()
+        .enumerate()
+        .map(|(index, id)| {
+            account(
+                id,
+                if index % 2 == 0 { "openai" } else { "xai" },
+                "peer_test",
+            )
+        })
+        .collect::<Vec<_>>();
+    records.push(account("acct_native", "openai", "oauth"));
+    records.push(
+        account("acct_disabled", "openai", "peer_test").with_account_facts(
+            false,
+            CredentialState::Ready,
+            QuotaState::unknown(),
+            None,
+            None,
+        ),
+    );
+    records.push(account("acct_outside", "openai", "peer_test"));
+    ids.extend(["acct_0", "acct_native", "acct_disabled", "acct_deleted", ""].map(String::from));
+    let accounts = Arc::new(TestAccounts {
+        accounts: Mutex::new(records),
+        ..Default::default()
+    });
+    let transport = Arc::new(TestTransport(Mutex::default()));
+    let bundle = initialize_peer_upstream(accounts.clone(), &registry, transport.clone()).unwrap();
+    let service = bundle.service();
+    service
+        .refresh_quota(&ProviderAccountId::new("acct_0").unwrap())
+        .await
+        .unwrap();
+    let mut expected = vec![Some(false); 45];
+    expected[0] = Some(true);
+    expected.extend([Some(true), None, None, None, None]);
+    *accounts.reads.lock().unwrap() = Default::default();
+    let (history, diagnostics) =
+        crate::use_case::observability::historical_peer_flags(service, &ids).await;
+    assert_eq!(history, expected);
+    assert_eq!(diagnostics, expected);
+    assert_eq!(transport.0.lock().unwrap().len(), 1);
+    let reads = accounts.reads.lock().unwrap();
+    assert_eq!(reads.single_accounts, 0);
+    assert_eq!(reads.accounts, [48, 48]);
+    assert_eq!(reads.quotas, [45, 45]);
+}
+
+#[tokio::test]
+async fn history_and_account_diagnostics_preserve_other_peers_on_one_failed_version_read() {
+    let mut provider = UnavailableProvider::new("openai");
+    provider.peer_enabled = true;
+    let registry =
+        ProviderAdminRegistry::new([Arc::new(provider) as Arc<dyn ProviderAdmin>]).unwrap();
+    let ids = ["acct_failed", "acct_ok", "acct_deleted"].map(String::from);
+    let accounts = Arc::new(TestAccounts {
+        accounts: Mutex::new(vec![
+            account("acct_failed", "openai", "peer_test"),
+            account("acct_ok", "openai", "peer_test"),
+        ]),
+        failed_quota: Some("acct_failed"),
+        ..Default::default()
+    });
+    let bundle =
+        initialize_peer_upstream(accounts, &registry, Arc::new(GatedTransport::new())).unwrap();
+    let (history, diagnostics) =
+        crate::use_case::observability::historical_peer_flags(bundle.service(), &ids).await;
+    assert_eq!(history, [None, Some(false), None]);
+    assert_eq!(diagnostics, history);
+}
+
+#[derive(Default)]
+struct Reads {
+    single_accounts: usize,
+    accounts: Vec<usize>,
+    quotas: Vec<usize>,
+}
+
+#[derive(Default)]
 struct TestAccounts {
+    reads: Mutex<Reads>,
     accounts: Mutex<Vec<ProviderAccount>>,
     records: Mutex<BTreeMap<ProviderAccountId, QuotaObservation>>,
     last_generation: Mutex<BTreeMap<ProviderAccountId, SystemTime>>,
     failed_provider: Option<&'static str>,
+    failed_quota: Option<&'static str>,
 }
 
 fn loaded(account: &ProviderAccount) -> LoadedCredential {
@@ -464,6 +550,7 @@ impl ProviderAccountStore for TestAccounts {
         &self,
         account_id: &ProviderAccountId,
     ) -> Result<Option<ProviderAccount>, StoreError> {
+        self.reads.lock().unwrap().single_accounts += 1;
         Ok(self
             .accounts
             .lock()
@@ -472,6 +559,22 @@ impl ProviderAccountStore for TestAccounts {
             .find(|account| account.id() == account_id)
             .cloned())
     }
+    async fn get_accounts(
+        &self,
+        ids: &[ProviderAccountId],
+    ) -> Result<Vec<ProviderAccount>, StoreError> {
+        self.reads.lock().unwrap().accounts.push(ids.len());
+        Ok(self
+            .accounts
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .filter(|account| ids.contains(account.id()))
+            .cloned()
+            .collect())
+    }
+
     async fn list_accounts(&self) -> Result<Vec<ProviderAccount>, StoreError> {
         panic!("unused account operation")
     }
@@ -554,6 +657,13 @@ impl ProviderAccountStore for TestAccounts {
         &self,
         accounts: &[ProviderAccountId],
     ) -> Result<Vec<QuotaObservation>, StoreError> {
+        self.reads.lock().unwrap().quotas.push(accounts.len());
+        if accounts
+            .iter()
+            .any(|id| Some(id.as_str()) == self.failed_quota)
+        {
+            return Err(StoreError::new(StoreErrorKind::Unavailable));
+        }
         let stored = self.records.lock().unwrap();
         Ok(accounts
             .iter()

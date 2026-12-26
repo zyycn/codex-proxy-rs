@@ -61,6 +61,7 @@ async fn scoped_account_list_empty_scope_does_not_use_database() {
     let repository = PgProviderAccountRepository::new(pool);
     let provider = ProviderKind::new("openai").expect("provider kind");
 
+    assert!(repository.get_accounts(&[]).await.unwrap().is_empty());
     assert!(
         repository
             .list_for_provider_accounts(&provider, &[])
@@ -100,6 +101,20 @@ async fn scoped_account_list_filters_ids_provider_and_live_enabled_state() {
     ]
     .map(|id| ProviderAccountId::new(id).expect("account id"));
 
+    let mut selected = repository.get_accounts(&account_ids).await.unwrap();
+    selected.sort_unstable_by(|left, right| left.id().cmp(right.id()));
+    assert_eq!(
+        selected
+            .iter()
+            .map(|account| (account.id().as_str(), account.enabled()))
+            .collect::<Vec<_>>(),
+        [
+            ("acct_scope_a", true),
+            ("acct_scope_disabled", false),
+            ("acct_scope_other_provider", true),
+            ("acct_scope_z", true),
+        ]
+    );
     let scoped = repository
         .list_for_provider_accounts(&provider, &account_ids)
         .await

@@ -2,8 +2,10 @@
 
 use std::time::Duration;
 
+use crate::model::provider_credentials::ProviderQuota;
 use async_trait::async_trait;
-use gateway_core::account::ProviderAccount;
+use gateway_core::account::{ProviderAccount, ProviderAccountId};
+use gateway_core::error::StoreError;
 use secrecy::SecretString;
 
 /// 仅供后台请求使用，不进入日志、持久观测或管理响应
@@ -71,6 +73,20 @@ pub trait PeerUpstreamService: gateway_core::account::UpstreamInfoSource {
         Option<crate::model::provider_credentials::ProviderQuota>,
         gateway_core::error::StoreError,
     >;
+    /// 按账号 ID 批量读取当前互联摘要，跳过已删除、停用或无互联能力的账号
+    async fn read_account_summaries(
+        &self,
+        ids: &[ProviderAccountId],
+    ) -> Result<Vec<(ProviderAccountId, ProviderQuota)>, StoreError> {
+        let mut summaries = Vec::new();
+        for id in ids {
+            if let Some(summary) = self.read_summary(id).await? {
+                summaries.push((id.clone(), summary));
+            }
+        }
+        Ok(summaries)
+    }
+
     async fn read_quotas(
         &self,
         requests: &[crate::model::provider_credentials::ProviderQuotaReadRequest<'_>],

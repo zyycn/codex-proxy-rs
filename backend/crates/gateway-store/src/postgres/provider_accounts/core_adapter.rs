@@ -16,6 +16,32 @@ fn loaded_credential_from_record(
 }
 
 impl PgProviderAccountRepository {
+    async fn selected_accounts(
+        &self,
+        provider: Option<&ProviderKind>,
+        include_disabled: bool,
+        account_ids: &[CoreProviderAccountId],
+    ) -> Result<Vec<CoreProviderAccount>, CoreStoreError> {
+        if account_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids = account_ids
+            .iter()
+            .map(CoreProviderAccountId::as_str)
+            .collect::<Vec<_>>();
+        self.list_provider_account_summaries(
+            provider.map(ProviderKind::as_str),
+            include_disabled,
+            Some(&ids),
+            None,
+        )
+        .await
+        .map_err(core_store_error)?
+        .into_iter()
+        .map(core_account_from_summary)
+        .collect()
+    }
+
     async fn committed_credential_revision(
         &self,
         account_id: &str,
@@ -125,6 +151,13 @@ impl ProviderAccountStore for PgProviderAccountRepository {
             .transpose()
     }
 
+    async fn get_accounts(
+        &self,
+        accounts: &[CoreProviderAccountId],
+    ) -> Result<Vec<CoreProviderAccount>, CoreStoreError> {
+        self.selected_accounts(None, true, accounts).await
+    }
+
     async fn list_accounts(&self) -> Result<Vec<CoreProviderAccount>, CoreStoreError> {
         self.list_provider_accounts(None, true)
             .await
@@ -175,24 +208,8 @@ impl ProviderAccountStore for PgProviderAccountRepository {
         provider: &ProviderKind,
         account_ids: &[CoreProviderAccountId],
     ) -> Result<Vec<CoreProviderAccount>, CoreStoreError> {
-        if account_ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let account_ids = account_ids
-            .iter()
-            .map(CoreProviderAccountId::as_str)
-            .collect::<Vec<_>>();
-        self.list_provider_account_summaries(
-            Some(provider.as_str()),
-            false,
-            Some(&account_ids),
-            None,
-        )
-        .await
-        .map_err(core_store_error)?
-        .into_iter()
-        .map(core_account_from_summary)
-        .collect()
+        self.selected_accounts(Some(provider), false, account_ids)
+            .await
     }
 
     async fn list_refresh_candidates(
