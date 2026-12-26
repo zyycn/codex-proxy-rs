@@ -140,12 +140,24 @@ static SIGNAL: LazyLock<Script> = LazyLock::new(|| Script::new(SIGNAL_SCRIPT));
 const SIGNAL_SCRIPT: &str = r#"
 local clock = redis.call('TIME')
 local now_ms = (tonumber(clock[1]) * 1000) + math.floor(tonumber(clock[2]) / 1000)
-local signals = {}
+-- 快照只计未到期的成员，申请和续期时清理，空闲池由键的 TTL 回收
+local minimum = '(' .. now_ms
+local active, started = {}, {}
 for i = 1, #KEYS, 2 do
-  redis.call('ZREMRANGEBYSCORE', KEYS[i], '-inf', now_ms)
-  local in_flight = redis.call('ZCARD', KEYS[i])
-  local last_started = redis.call('GET', KEYS[i + 1])
-  signals[#signals + 1] = {in_flight, last_started}
+  active[#active + 1] = KEYS[i]
+  started[#started + 1] = KEYS[i + 1]
+end
+local has_leases = #active == 1 or redis.call('EXISTS', unpack(active)) > 0
+local times = redis.call('MGET', unpack(started))
+local signals, missing = {}, {}
+for i, key in ipairs(active) do
+  local in_flight = has_leases and redis.call('ZCOUNT', key, minimum, '+inf') or 0
+  if not times[i] then missing[#missing + 1] = started[i] end
+  signals[i] = {in_flight, times[i]}
+end
+-- MGET 对类型不符的键也返回空，不能把损坏的调度信号视为从未使用
+if #missing > 0 and redis.call('EXISTS', unpack(missing)) > 0 then
+  return redis.error_reply('invalid last-started signal type')
 end
 return signals
 "#;
@@ -312,7 +324,7 @@ impl CredentialLeaseGuard {
         cancellation: gateway_core::lifecycle::CancellationToken,
     ) -> StoreResult<impl gateway_core::provider_ports::ProviderLeaseGuard> {
         Ok(RenewingSchedulingLease {
-            _renewal: self.renewal(deadline, cancellation)?,
+            _renewal: self.renewal(deadline, None, cancellation)?,
             _guard: self,
         })
     }
@@ -320,8 +332,9 @@ impl CredentialLeaseGuard {
     fn renewal(
         &self,
         deadline: gateway_core::lifecycle::Deadline,
+        initial_ttl: Option<Duration>,
         cancellation: gateway_core::lifecycle::CancellationToken,
-    ) -> StoreResult<crate::lease_renewal::LeaseRenewal> {
+    ) -> StoreResult<Option<crate::lease_renewal::LeaseRenewal>> {
         let repository = self.repository.clone();
         let lease_request = self.request.clone();
         let grant = self
@@ -334,7 +347,7 @@ impl CredentialLeaseGuard {
             })?;
         Ok(crate::lease_renewal::LeaseRenewal::spawn(
             deadline,
-            None,
+            initial_ttl,
             Some((
                 cancellation,
                 gateway_core::lifecycle::RequestLeaseKind::Credential,
@@ -371,7 +384,7 @@ impl CredentialLeaseGuard {
 
 struct RenewingSchedulingLease {
     // 先停止续期再释放 Redis 成员，防止释放与续期交错
-    _renewal: crate::lease_renewal::LeaseRenewal,
+    _renewal: Option<crate::lease_renewal::LeaseRenewal>,
     _guard: CredentialLeaseGuard,
 }
 
@@ -671,8 +684,11 @@ impl RedisCredentialLeaseRepository {
         );
         let mut connection = self.connection.clone();
         let attempt = async move {
-            let (acquired, fence, expires_at, retry_after): (i64, String, String, String) = command
-                .invoke_async(&mut connection)
+            let (acquired, fence, expires_at, retry_after): (i64, String, String, String) =
+                crate::timing::observe(
+                    "redis_account_acquire",
+                    command.invoke_async(&mut connection),
+                )
                 .await
                 .map_err(|source| redis_unavailable("acquire credential lease", source))?;
             if acquired == 0 {
@@ -744,10 +760,12 @@ impl RedisCredentialLeaseRepository {
             let [active, started] = self.signal_keys(scope, &fingerprint);
             invocation.key(active).key(started);
         }
-        let rows: Vec<(i64, Option<String>)> = invocation
-            .invoke_async(&mut connection)
-            .await
-            .map_err(|source| redis_unavailable("load credential runtime signals", source))?;
+        let rows: Vec<(i64, Option<String>)> = crate::timing::observe(
+            "redis_account_signals",
+            invocation.invoke_async(&mut connection),
+        )
+        .await
+        .map_err(|source| redis_unavailable("load credential runtime signals", source))?;
         if rows.len() != ids.len() {
             return Err(invalid("Redis returned an invalid runtime signal count"));
         }
@@ -872,6 +890,7 @@ impl RedisProviderLeaseCoordinator {
                 "acquire expired scheduling lease",
             ));
         }
+        let acquire_started = std::time::Instant::now();
         let acquisition = self
             .repository
             .acquire_bounded(
@@ -892,7 +911,11 @@ impl RedisProviderLeaseCoordinator {
         Ok(match acquisition {
             CredentialBoundedLeaseAcquisition::Acquired(guard) => {
                 let renewal = guard
-                    .renewal(request.deadline(), request.cancellation())
+                    .renewal(
+                        request.deadline(),
+                        Some(ttl.saturating_sub(acquire_started.elapsed())),
+                        request.cancellation(),
+                    )
                     .map_err(|source| {
                         crate::provider_unavailable("maintain scheduling lease", source)
                     })?;

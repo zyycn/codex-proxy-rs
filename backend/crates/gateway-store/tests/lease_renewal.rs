@@ -12,6 +12,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
+use std::time::Duration;
 
 fn temporary_error() -> gateway_store::StoreError {
     gateway_store::StoreError::Unavailable {
@@ -155,4 +156,57 @@ async fn initial_lease_defers_the_first_renewal_and_drop_stops_the_timer() {
     tokio::time::advance(REQUEST_LEASE_TTL).await;
     tokio::task::yield_now().await;
     assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn first_check_uses_the_remaining_lease_without_exceeding_the_normal_interval() {
+    for (initial, first_check) in [
+        (REQUEST_LEASE_TTL / 2, REQUEST_LEASE_TTL / 6),
+        (REQUEST_LEASE_TTL * 2, REQUEST_LEASE_TTL / 3),
+    ] {
+        let token = CancellationToken::new();
+        let _guard = LeaseRenewal::spawn(
+            Deadline::default(),
+            Some(initial),
+            Some((token.clone(), RequestLeaseKind::Credential)),
+            |_| Box::pin(async { Ok(false) }),
+        );
+        assert!(
+            tokio::time::timeout(first_check - Duration::from_secs(1), token.cancelled())
+                .await
+                .is_err()
+        );
+        tokio::time::timeout(Duration::from_secs(2), token.cancelled())
+            .await
+            .expect("lease loss must be detected at the first scheduled check");
+        assert_eq!(
+            token.reason(),
+            Some(CancellationReason::Lease {
+                kind: RequestLeaseKind::Credential,
+                failure: LeaseFailure::Lost,
+            })
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_short_request_only_needs_a_timer_when_its_lease_could_expire_first() {
+    let deadline = (std::time::SystemTime::now() + REQUEST_LEASE_TTL / 6).into();
+    let token = CancellationToken::new();
+    let covered = LeaseRenewal::spawn(
+        deadline,
+        Some(REQUEST_LEASE_TTL / 6),
+        Some((token.clone(), RequestLeaseKind::ClientAdmission)),
+        |_| panic!("the grant already covers the request"),
+    );
+    assert!(covered.is_none());
+    let _guard = LeaseRenewal::spawn(
+        deadline,
+        Some(REQUEST_LEASE_TTL / 12),
+        Some((token.clone(), RequestLeaseKind::ClientAdmission)),
+        |_| Box::pin(async { Ok(false) }),
+    );
+    tokio::time::timeout(REQUEST_LEASE_TTL / 12, token.cancelled())
+        .await
+        .expect("a shorter lease must be checked before it expires");
 }

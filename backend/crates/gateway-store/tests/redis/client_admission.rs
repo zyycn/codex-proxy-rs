@@ -125,6 +125,7 @@ async fn maintained_admission_survives_initial_ttl_without_consuming_rpm() {
         &ClientApiKeyId::new("key-long").unwrap(),
         &ModelRequestId::new("req_long").unwrap(),
         Default::default(),
+        Some(first.lease_ttl),
         cancellation.clone(),
     );
     tokio::time::sleep(Duration::from_millis(1_100)).await;
@@ -173,6 +174,7 @@ async fn explicit_deadline_releases_capacity_without_becoming_cancellation() {
         &ClientApiKeyId::new("key-timed").unwrap(),
         &ModelRequestId::new("req_timed").unwrap(),
         (std::time::SystemTime::now() + Duration::from_millis(300)).into(),
+        None,
         cancellation.clone(),
     );
     let mut next = admission_request("req_next", "key-timed", Duration::from_secs(1));
@@ -210,6 +212,7 @@ async fn maintaining_missing_admission_cancels_without_recreating_it() {
         &ClientApiKeyId::new("key-lost").unwrap(),
         &ModelRequestId::new("req_lost").unwrap(),
         Default::default(),
+        None,
         cancellation.clone(),
     );
     tokio::time::timeout(Duration::from_secs(2), cancellation.cancelled())
@@ -592,11 +595,14 @@ async fn queued_admission_checks_rpm_without_consuming_it_or_overtaking_the_head
 
 #[tokio::test]
 async fn cluster_key_renewal_keeps_the_owner_and_fails_after_a_generation_change() {
+    use std::sync::Arc;
+
     use gateway_core::{
         engine::{ModelRequestId, admission::ClientAdmissionPort},
         lifecycle::CancellationToken,
         policy::ClientApiKeyId,
     };
+    use gateway_store::redis::BufferedClientAdmissionPort;
     let Some((repo, mut redis, namespace)) = repository().await else {
         return;
     };
@@ -624,7 +630,23 @@ async fn cluster_key_renewal_keeps_the_owner_and_fails_after_a_generation_change
     let active = key_with_suffix(&keys, ":active");
     let initial = pttl(&mut redis, active).await;
     let cancellation = CancellationToken::new();
-    let renewal = repo.maintain(&key, &id, Default::default(), cancellation.clone());
+    let (admissions, _writer) = BufferedClientAdmissionPort::new(
+        Arc::new(repo.clone()),
+        Arc::new(crate::RecordingDiagnostics::default()),
+    );
+    let renewal = admissions.maintain(
+        &key,
+        &id,
+        Default::default(),
+        Some(request.lease_ttl),
+        cancellation.clone(),
+    );
+    tokio::task::yield_now().await;
+    assert!(pttl(&mut redis, active).await <= initial);
+    // 仅推进本机定时器，Redis 中的初始成员仍在有效期内
+    tokio::time::pause();
+    tokio::time::advance(request.lease_ttl / 3).await;
+    tokio::time::resume();
     tokio::time::timeout(Duration::from_secs(2), async {
         while pttl(&mut redis, active).await <= initial {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -646,7 +668,7 @@ async fn cluster_key_renewal_keeps_the_owner_and_fails_after_a_generation_change
         .query_async::<()>(&mut redis)
         .await
         .unwrap();
-    let _renewal = repo.maintain(&key, &id, Default::default(), cancellation.clone());
+    let _renewal = repo.maintain(&key, &id, Default::default(), None, cancellation.clone());
     tokio::time::timeout(Duration::from_secs(2), cancellation.cancelled())
         .await
         .expect("an obsolete owner must stop");

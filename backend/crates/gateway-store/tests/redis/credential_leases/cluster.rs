@@ -4,7 +4,9 @@ use std::time::Duration;
 
 use gateway_core::{
     account::ProviderAccountId,
-    concurrency::{CapacityWait, ConcurrencyQueuePolicy, ConcurrencyWaitBudget, WaitPriority},
+    concurrency::{
+        CapacityWait, ConcurrencyQueuePolicy, ConcurrencyWaitBudget, QueueRejection, WaitPriority,
+    },
     provider_ports::ProviderConcurrencyPool,
 };
 use gateway_store::redis::{
@@ -171,6 +173,75 @@ async fn shared_queue_orders_guardian_and_scores_global_depths_independently_of_
         .await
         .unwrap();
     assert!(three.try_acquire_bounded_lease(&fresh).await.is_err());
+    cleanup(&mut redis, &namespace).await;
+}
+
+#[tokio::test]
+async fn full_account_queue_falls_back_to_the_next_ranked_candidate() {
+    let Some(([one, two, _], mut redis, namespace)) = cluster().await else {
+        return;
+    };
+    let accounts = ["acct_full", "acct_free"].map(|id| ProviderAccountId::new(id).unwrap());
+    let policy = ConcurrencyQueuePolicy {
+        max_waiting: 1,
+        timeout: Duration::from_secs(5),
+    };
+    let q1 = one.wait_queue(ProviderConcurrencyPool::Shared);
+    let q2 = two.wait_queue(ProviderConcurrencyPool::Shared);
+    let b1 = ConcurrencyWaitBudget::default();
+    let b2 = ConcurrencyWaitBudget::default();
+    let mut head = CapacityWait::new(&q1, policy, None, &b1);
+    let mut next = CapacityWait::new(&q2, policy, None, &b2);
+    head.wait(&accounts[..1]).await.unwrap();
+    // 优先尝试已有一个等待者的账号，不能把单账号已满当成总队位已满
+    next.wait_with_priority(&accounts, |_, depth| depth as f64)
+        .await
+        .unwrap();
+    assert_eq!(next.queued_key(), Some(&accounts[1]));
+    cleanup(&mut redis, &namespace).await;
+}
+
+#[tokio::test]
+async fn full_wait_pool_stops_at_first_candidate_but_allows_free_slots_and_reserved_waiters() {
+    let Some(([one, two, _], mut redis, namespace)) = cluster().await else {
+        return;
+    };
+    let accounts = ["acct_first", "acct_newer"].map(|id| ProviderAccountId::new(id).unwrap());
+    // 第二个候选已切到较新版本，继续尝试它会将队满错误变成版本拒绝
+    let mut newer = scheduling_request(accounts[1].as_str(), "one", 1);
+    newer.queue_claim.revision = std::num::NonZeroU64::new(1);
+    let held = acquired(one.try_acquire_bounded_lease(&newer).await.unwrap());
+    let mut fill = redis::cmd("ZADD");
+    fill.arg(format!("{namespace}:wait:account:live"));
+    for index in 0..1024 {
+        fill.arg("+inf").arg(index);
+    }
+    fill.query_async::<()>(&mut redis).await.unwrap();
+
+    let policy = ConcurrencyQueuePolicy {
+        max_waiting: 1,
+        timeout: Duration::from_secs(5),
+    };
+    let shared = two.wait_queue(ProviderConcurrencyPool::Shared);
+    for priority in [WaitPriority::Normal, WaitPriority::High] {
+        let budget = ConcurrencyWaitBudget::default();
+        let mut wait = CapacityWait::new(&shared, policy, None, &budget).with_priority(priority);
+        assert_eq!(wait.wait(&accounts).await, Err(QueueRejection::Full));
+        assert!(wait.queued_key().is_none());
+        assert_eq!(
+            wait.wait(&accounts[1..]).await,
+            Err(QueueRejection::Unavailable)
+        );
+    }
+    let fresh = scheduling_request(accounts[0].as_str(), "two", 1);
+    let admitted = acquired(two.try_acquire_bounded_lease(&fresh).await.unwrap());
+    let reserved = two.wait_queue(ProviderConcurrencyPool::Reserved);
+    let budget = ConcurrencyWaitBudget::default();
+    let mut wait = CapacityWait::new(&reserved, policy, None, &budget);
+    wait.wait(&accounts[..1]).await.unwrap();
+    assert_eq!(wait.queued_key(), Some(&accounts[0]));
+    held.release().await.unwrap();
+    admitted.release().await.unwrap();
     cleanup(&mut redis, &namespace).await;
 }
 

@@ -91,6 +91,7 @@ pub trait SharedWaitTicket: Send + Sync {
 
 pub trait SharedWaitQueue<K>: Send + Sync {
     fn depths<'a>(&'a self, keys: &'a [K]) -> BoxFuture<'a, Result<Vec<usize>, QueueRejection>>;
+    /// 单个候选满时可换队，同一容量池的总队位耗尽则直接拒绝为 QueueRejection::Full
     fn enqueue<'a>(
         &'a self,
         key: &'a K,
@@ -99,7 +100,12 @@ pub trait SharedWaitQueue<K>: Send + Sync {
         max_waiting: u32,
         max_total: usize,
         remaining: Duration,
-    ) -> BoxFuture<'a, Result<SharedPosition<K>, QueueRejection>>;
+    ) -> BoxFuture<'a, Result<SharedEnqueue<K>, QueueRejection>>;
+}
+
+pub enum SharedEnqueue<K> {
+    Joined(SharedPosition<K>),
+    KeyFull,
 }
 
 /// 入队时一并返回重试资格，多个名额同时释放时可有多个合格队位
@@ -600,10 +606,10 @@ impl<'a, K: Clone + Eq + Hash> CapacityWait<'a, K> {
                 .zip(depths)
                 .map(|(key, depth)| (key, score(key, depth)))
                 .collect::<Vec<_>>();
-            // 评分使用共享队长，实际入队时若已满则按原评分尝试下一候选
+            // 只有单个候选满时才按原评分尝试下一候选
             candidates.sort_by(|(_, left), (_, right)| right.total_cmp(left));
             for (key, _) in candidates {
-                match queue
+                let SharedEnqueue::Joined(position) = queue
                     .enqueue(
                         key,
                         self.priority,
@@ -612,20 +618,17 @@ impl<'a, K: Clone + Eq + Hash> CapacityWait<'a, K> {
                         MAX_TOTAL_WAITING,
                         remaining()?,
                     )
-                    .await
-                {
-                    Ok(position) => {
-                        let eligible = position.eligible;
-                        self.position = Some(position);
-                        if eligible {
-                            remaining()?;
-                            return Ok(());
-                        }
-                        break;
-                    }
-                    Err(QueueRejection::Full) => continue,
-                    Err(error) => return Err(error),
+                    .await?
+                else {
+                    continue;
+                };
+                let eligible = position.eligible;
+                self.position = Some(position);
+                if eligible {
+                    remaining()?;
+                    return Ok(());
                 }
+                break;
             }
         }
         let position = self.position.as_mut().ok_or(QueueRejection::Full)?;

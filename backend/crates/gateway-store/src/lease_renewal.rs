@@ -18,13 +18,23 @@ impl LeaseRenewal {
         initial_ttl: Option<Duration>,
         cancellation: Option<(CancellationToken, RequestLeaseKind)>,
         mut renew: impl FnMut(Duration) -> BoxFuture<'static, StoreResult<bool>> + Send + 'static,
-    ) -> Self {
-        // 已有明确的初始租期时按正常节奏续期，未知时先确认租约仍存在
-        let ttl = deadline.bounded(initial_ttl.unwrap_or(REQUEST_LEASE_TTL));
+    ) -> Option<Self> {
+        let renew_interval = REQUEST_LEASE_TTL / 3;
+        let mut ttl = initial_ttl
+            .unwrap_or(REQUEST_LEASE_TTL)
+            .min(REQUEST_LEASE_TTL);
+        if let Some(remaining) = deadline.remaining() {
+            // 首租能覆盖显式截止且请求会在正常复核周期内结束，无需启动续期任务
+            if initial_ttl.is_some() && remaining <= ttl.min(renew_interval) {
+                return None;
+            }
+            ttl = ttl.min(remaining);
+        }
         let started = tokio::time::Instant::now();
         let mut expires = started + ttl;
+        // 刚取得的租约以剩余租期为准，接管未知租龄的租约时立即核验
         let mut next = initial_ttl.map(|_| started + ttl / 3);
-        Self(tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let cancelled = async {
                 match &cancellation {
                     Some((cancellation, _)) => cancellation.cancelled().await,
@@ -54,7 +64,7 @@ impl LeaseRenewal {
                 let delay = match result {
                     Ok(Ok(true)) => {
                         expires = renewed_until;
-                        REQUEST_LEASE_TTL / 3
+                        renew_interval
                     }
                     Ok(Ok(false)) => break LeaseFailure::Lost,
                     Err(_) => break LeaseFailure::RenewalTimedOut,
@@ -74,7 +84,8 @@ impl LeaseRenewal {
                     failure,
                 });
             }
-        }))
+        });
+        Some(Self(task))
     }
 }
 

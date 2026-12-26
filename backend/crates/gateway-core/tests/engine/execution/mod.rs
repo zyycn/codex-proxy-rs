@@ -5212,7 +5212,8 @@ struct BoundedAdmissions {
     waiting: gateway_core::concurrency::ConcurrencyWaitQueue<ClientApiKeyId>,
     granted: AtomicUsize,
     rpm_exhausted: AtomicBool,
-    hold_acquisition: AtomicBool,
+    acquisition_gate: Mutex<Option<oneshot::Receiver<()>>>,
+    initial_ttl: Mutex<Option<Duration>>,
 }
 
 #[derive(Default)]
@@ -5314,6 +5315,12 @@ fn account_wait_starts_its_own_budget_after_client_admission() {
 }
 
 impl BoundedAdmissions {
+    fn hold_acquisition(&self) -> oneshot::Sender<()> {
+        let (release, gate) = oneshot::channel();
+        *self.acquisition_gate.lock().unwrap() = Some(gate);
+        release
+    }
+
     fn remove(&self, key: &ClientApiKeyId, id: &ModelRequestId) -> bool {
         let removed = self.active.lock().unwrap().remove(id);
         if removed {
@@ -5332,6 +5339,18 @@ impl ClientAdmissionPort for BoundedAdmissions {
 
     fn abandon(&self, key: &ClientApiKeyId, id: &ModelRequestId) {
         self.remove(key, id);
+    }
+
+    fn maintain(
+        &self,
+        _: &ClientApiKeyId,
+        _: &ModelRequestId,
+        _: gateway_core::lifecycle::Deadline,
+        initial_ttl: Option<Duration>,
+        _: gateway_core::lifecycle::CancellationToken,
+    ) -> Box<dyn gateway_core::lifecycle::LeaseGuard> {
+        *self.initial_ttl.lock().unwrap() = initial_ttl;
+        Box::new(())
     }
 
     fn admit(
@@ -5358,8 +5377,9 @@ impl ClientAdmissionPort for BoundedAdmissions {
                 active.insert(request.model_request_id);
             }
             self.granted.fetch_add(1, Ordering::SeqCst);
-            if self.hold_acquisition.load(Ordering::SeqCst) {
-                futures::future::pending::<()>().await;
+            let gate = self.acquisition_gate.lock().unwrap().take();
+            if let Some(gate) = gate {
+                gate.await.expect("admission gate");
             }
             Ok(ClientAdmissionDecision::Granted)
         })
@@ -5605,6 +5625,28 @@ fn drain_removes_waiting_requests_before_the_active_slot_is_released() {
 }
 
 #[test]
+fn client_lease_maintenance_discounts_the_time_waiting_for_the_grant_reply() {
+    use gateway_core::lifecycle::REQUEST_LEASE_TTL;
+
+    block_on(async {
+        let (service, admissions) = queue_service(1, 0, Duration::from_secs(1));
+        let reply = admissions.hold_acquisition();
+        let started = Instant::now();
+        let mut pending = service.start(request(&service, ClientTransport::HttpSse));
+        assert!(futures::poll!(pending.as_mut()).is_pending());
+        assert!(admissions.initial_ttl.lock().unwrap().is_none());
+        let held = Instant::now();
+        futures_timer::Delay::new(Duration::from_millis(5)).await;
+        let elapsed = held.elapsed();
+        reply.send(()).unwrap();
+        let _running = pending.await.unwrap();
+        let initial = admissions.initial_ttl.lock().unwrap().unwrap();
+        assert!(initial <= REQUEST_LEASE_TTL - elapsed);
+        assert!(initial >= REQUEST_LEASE_TTL - started.elapsed());
+    });
+}
+
+#[test]
 fn shutdown_waits_for_both_pending_admission_and_running_execution() {
     block_on(async {
         let (service, admissions) = queue_service(2, 0, Duration::from_secs(1));
@@ -5612,7 +5654,7 @@ fn shutdown_waits_for_both_pending_admission_and_running_execution() {
             .start(request(&service, ClientTransport::HttpJson))
             .await
             .unwrap();
-        admissions.hold_acquisition.store(true, Ordering::SeqCst);
+        let _reply = admissions.hold_acquisition();
         let mut pending = service.start(request(&service, ClientTransport::HttpSse));
         assert!(futures::poll!(pending.as_mut()).is_pending());
         assert_eq!(admissions.active.lock().unwrap().len(), 2);
@@ -5632,7 +5674,7 @@ fn shutdown_waits_for_both_pending_admission_and_running_execution() {
 fn cancelling_pending_admission_cleans_up_a_slot_acquired_before_the_reply() {
     use futures::FutureExt;
     let (service, admissions) = queue_service(1, 1, Duration::from_secs(2));
-    admissions.hold_acquisition.store(true, Ordering::SeqCst);
+    let _reply = admissions.hold_acquisition();
     let mut pending = service.start(request(&service, ClientTransport::HttpSse));
     assert!(pending.as_mut().now_or_never().is_none());
     assert_eq!(admissions.active.lock().unwrap().len(), 1);

@@ -111,6 +111,7 @@ static READ_MODEL: LazyLock<Script> =
 static READ_MODELS: LazyLock<Script> = LazyLock::new(|| {
     Script::new(
         &[
+            "if #KEYS > 1 and redis.call('EXISTS', unpack(KEYS)) == 0 then return false end\n",
             READ_SCOPED,
             r#"
 local results = {}
@@ -220,15 +221,22 @@ impl RedisCredentialCooldownRepository {
         let mut cooldowns = Vec::new();
         for scopes in scopes.chunks(COOLDOWN_READ_BATCH_SIZE) {
             let values = self
-                .read_script_batch(READ_MODELS.prepare_invoke(), scopes, |command, scope| {
-                    command.key(self.scoped_key(account.as_str(), scope)?);
-                    Ok(())
-                })
+                .read_script_batch(
+                    READ_MODELS.prepare_invoke(),
+                    scopes,
+                    |command, scope| {
+                        command.key(self.scoped_key(account.as_str(), scope)?);
+                        Ok(())
+                    },
+                    |scope, value| {
+                        let value = redis::from_redis_value(value)
+                            .map_err(|source| redis_unavailable("decode model cooldown", source))?;
+                        parse_scoped_cooldown(value, &account, scope)
+                    },
+                )
                 .await;
             for (scope, value) in scopes.iter().zip(values) {
-                let value = redis::from_redis_value(value?)
-                    .map_err(|source| redis_unavailable("decode model cooldown", source))?;
-                if let Some(cooldown) = parse_scoped_cooldown(value, &account, scope)?
+                if let Some(cooldown) = value?
                     && let Some(until) = cooldown
                         .rate_limited_until()
                         .filter(|until| *until > SystemTime::now())
@@ -307,22 +315,32 @@ impl RedisCredentialCooldownRepository {
         Ok(written == 1)
     }
 
-    /// 每批一次脚本调用，编码失败的项不占回复位置，Lua 将单项读取错误标为 nil
-    pub(super) async fn read_script_batch<T>(
+    /// 整批 nil 表示所有事实键均不存在，数组内的 nil 仅标记该项读取失败
+    /// 编码失败的项不占回复位置
+    pub(super) async fn read_script_batch<T, R>(
         &self,
         mut command: redis::ScriptInvocation<'_>,
         batch: &[T],
         append: impl Fn(&mut redis::ScriptInvocation<'_>, &T) -> StoreResult<()>,
-    ) -> Vec<StoreResult<redis::Value>> {
+        decode: impl Fn(&T, redis::Value) -> StoreResult<Option<R>>,
+    ) -> Vec<StoreResult<Option<R>>> {
         let inputs: Vec<_> = batch
             .iter()
             .map(|item| append(&mut command, item))
             .collect();
-        let values = command
-            .invoke_async::<Vec<Option<redis::Value>>>(&mut self.connection.clone())
-            .await;
+        let values = crate::timing::observe(
+            "redis_cooldown_batch",
+            command.invoke_async::<Option<Vec<Option<redis::Value>>>>(&mut self.connection.clone()),
+        )
+        .await;
         let mut values = match values {
-            Ok(values) => values.into_iter(),
+            Ok(None) => {
+                return inputs
+                    .into_iter()
+                    .map(|input| input.map(|()| None))
+                    .collect();
+            }
+            Ok(Some(values)) => values.into_iter(),
             Err(source) => {
                 let error = redis_unavailable("read cooldown batch", source);
                 return inputs
@@ -333,12 +351,14 @@ impl RedisCredentialCooldownRepository {
         };
         inputs
             .into_iter()
-            .map(|input| {
+            .zip(batch)
+            .map(|(input, item)| {
                 input?;
-                values
+                let value = values
                     .next()
                     .ok_or_else(|| invalid("missing cooldown batch response"))?
-                    .ok_or_else(|| invalid("invalid cooldown batch entry"))
+                    .ok_or_else(|| invalid("invalid cooldown batch entry"))?;
+                decode(item, value)
             })
             .collect()
     }
@@ -821,22 +841,25 @@ impl ProviderCooldownPort for RedisCredentialCooldownRepository {
             let mut results = Vec::with_capacity(account_ids.len());
             for batch in account_ids.chunks(COOLDOWN_READ_BATCH_SIZE) {
                 let values = self
-                    .read_script_batch(READ_MODELS.prepare_invoke(), batch, |command, account| {
-                        command.key(self.scoped_key(account.as_str(), scope)?);
-                        Ok(())
-                    })
-                    .await;
-                results.extend(batch.iter().zip(values).map(|(account, value)| {
-                    value
-                        .and_then(|value| {
-                            redis::from_redis_value(value).map_err(|source| {
+                    .read_script_batch(
+                        READ_MODELS.prepare_invoke(),
+                        batch,
+                        |command, account| {
+                            command.key(self.scoped_key(account.as_str(), scope)?);
+                            Ok(())
+                        },
+                        |account, value| {
+                            let value = redis::from_redis_value(value).map_err(|source| {
                                 redis_unavailable("decode scoped cooldown", source)
-                            })
-                        })
-                        .and_then(|value| parse_scoped_cooldown(value, account, scope))
-                        .map_err(|source| {
-                            crate::provider_unavailable("read scoped credential cooldown", source)
-                        })
+                            })?;
+                            parse_scoped_cooldown(value, account, scope)
+                        },
+                    )
+                    .await;
+                results.extend(values.into_iter().map(|value| {
+                    value.map_err(|source| {
+                        crate::provider_unavailable("read scoped credential cooldown", source)
+                    })
                 }));
             }
             results

@@ -1478,6 +1478,7 @@ impl DefaultExecutionService {
             }
             // 在发送原子准入之前接管取消清理，覆盖 Redis 已取得租约但返回尚未被观察的窗口
             admission.armed = true;
+            let acquire_started = Instant::now();
             let acquire = self
                 .admissions
                 .admit(ClientAdmissionRequest {
@@ -1502,6 +1503,7 @@ impl DefaultExecutionService {
                         key,
                         request_id,
                         deadline_at,
+                        Some(remaining.saturating_sub(acquire_started.elapsed())),
                         cancellation.clone(),
                     ));
                     if !waiting.elapsed().is_zero() {

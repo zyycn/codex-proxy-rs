@@ -106,13 +106,15 @@ return 1
 const READ_EFFECTIVE: &str = r#"
 local clock = redis.call('TIME')
 local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
-local function read(keys, account)
-  local selected = {}
-  if redis.call('EXISTS', keys[1], keys[3]) == 0 then
-    redis.call('ZREM', keys[2], account)
-    redis.call('ZREM', keys[4], account)
-    return selected
+local function remove_missing(cooldowns, protections, accounts)
+  if redis.call('EXISTS', cooldowns, protections) > 0 then
+    redis.call('ZREM', cooldowns, unpack(accounts))
+    redis.call('ZREM', protections, unpack(accounts))
   end
+end
+local function read(keys, account)
+  if redis.call('EXISTS', keys[1], keys[3]) == 0 then return nil end
+  local selected = {}
   migrate_protection(keys[1], keys[3], keys[2], keys[4], account)
   for i = 1, 3, 2 do
     local revision, until_ms, kind = unpack(redis.call('HMGET', keys[i], 'revision', 'until_ms', 'kind'))
@@ -124,11 +126,16 @@ local function read(keys, account)
   end
   return selected
 end
+local function read_one()
+  local result = read(KEYS, ARGV[1])
+  if result then return result end
+  remove_missing(KEYS[2], KEYS[4], ARGV)
+  return {}
+end
 "#;
 
-static READ_COOLDOWN: LazyLock<Script> = LazyLock::new(|| {
-    Script::new(&[MIGRATE, READ_EFFECTIVE, "return read(KEYS, ARGV[1])"].concat())
-});
+static READ_COOLDOWN: LazyLock<Script> =
+    LazyLock::new(|| Script::new(&[MIGRATE, READ_EFFECTIVE, "return read_one()"].concat()));
 
 // 同批共用两个目录索引与 Redis 时钟，独立处理损坏的账号状态
 static READ_COOLDOWNS: LazyLock<Script> = LazyLock::new(|| {
@@ -137,11 +144,25 @@ static READ_COOLDOWNS: LazyLock<Script> = LazyLock::new(|| {
             MIGRATE,
             READ_EFFECTIVE,
             r#"
-local results = {}
+-- 直接检查事实键，索引缺失不能掩盖旧冻结，事实已过期时仍要清理残留索引
+if #ARGV > 1 and redis.call('EXISTS', unpack(KEYS, 3)) == 0 then
+  remove_missing(KEYS[1], KEYS[2], ARGV)
+  return false
+end
+local results, missing = {}, {}
 for i, account in ipairs(ARGV) do
   local keys = {KEYS[2*i+1], KEYS[1], KEYS[2*i+2], KEYS[2]}
   local ok, value = pcall(read, keys, account)
-  results[i] = ok and value or false
+  if not ok then results[i] = false
+  elseif value then results[i] = value
+  else missing[#missing + 1] = account end
+end
+-- 只为事实键缺失的账号批量修复索引，清理失败不影响有状态的账号
+if #missing > 0 then
+  local ok = pcall(remove_missing, KEYS[1], KEYS[2], missing)
+  for i = 1, #ARGV do
+    if results[i] == nil then results[i] = ok and {} or false end
+  end
 end
 return results
 "#,
@@ -155,7 +176,7 @@ static READ_ACCOUNT_RUNTIME: LazyLock<Script> = LazyLock::new(|| {
         &[
             MIGRATE,
             READ_EFFECTIVE,
-            "return {read(KEYS, ARGV[1]), redis.call('HGETALL', KEYS[3])}",
+            "return {read_one(), redis.call('HGETALL', KEYS[3])}",
         ]
         .concat(),
     )
@@ -369,19 +390,26 @@ impl RedisCredentialCooldownRepository {
             let mut command = READ_COOLDOWNS.key(self.active_index_key());
             command.key(self.protection_index_key());
             let values = self
-                .read_script_batch(command, batch, |command, account| {
-                    let account = account.as_str();
-                    let cooldown = self.key(account)?;
-                    let protection = self.protection_key(account)?;
-                    command.key(cooldown).key(protection).arg(account);
-                    Ok(())
-                })
+                .read_script_batch(
+                    command,
+                    batch,
+                    |command, account| {
+                        let account = account.as_str();
+                        let cooldown = self.key(account)?;
+                        let protection = self.protection_key(account)?;
+                        command.key(cooldown).key(protection).arg(account);
+                        Ok(())
+                    },
+                    |account, value| {
+                        let values: Vec<String> =
+                            redis::from_redis_value(value).map_err(|source| {
+                                redis_unavailable("decode account cooldown", source)
+                            })?;
+                        parse_cooldown(account.as_str(), &values)
+                    },
+                )
                 .await;
-            results.extend(batch.iter().zip(values).map(|(account, value)| {
-                let values: Vec<String> = redis::from_redis_value(value?)
-                    .map_err(|source| redis_unavailable("decode account cooldown", source))?;
-                parse_cooldown(account.as_str(), &values)
-            }));
+            results.extend(values);
         }
         results
     }

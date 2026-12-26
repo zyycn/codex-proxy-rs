@@ -322,6 +322,74 @@ fn cooldown(account_id: &str, revision: u64, seconds: i64) -> CredentialCooldown
 }
 
 #[tokio::test]
+async fn cooldown_batch_repairs_only_requested_accounts_after_fact_expiry() {
+    let Some((repository, mut connection, namespace)) = repository().await else {
+        return;
+    };
+    let id = ProviderAccountId::new("acct_expired").unwrap();
+    let freeze = CredentialCooldown {
+        kind: ProviderCooldownKind::CapacityFreeze,
+        ..cooldown(id.as_str(), 1, 60)
+    };
+    repository.cache_credential_cooldown(&freeze).await.unwrap();
+    let limit = cooldown(id.as_str(), 1, 120);
+    repository.cache_credential_cooldown(&limit).await.unwrap();
+    // 模拟两个事实键的宽限 TTL 已过，两个索引仍有该账号
+    let facts = namespace_keys(&mut connection, &namespace)
+        .await
+        .into_iter()
+        .filter(|key| key.ends_with(":cooldown") || key.ends_with(":error-protection"))
+        .collect::<Vec<_>>();
+    assert_eq!(facts.len(), 2);
+    redis::cmd("DEL")
+        .arg(facts)
+        .query_async::<u64>(&mut connection)
+        .await
+        .unwrap();
+    let other = cooldown("acct_outside_batch", 1, 60);
+    repository.cache_credential_cooldown(&other).await.unwrap();
+    let accounts = [
+        id.clone(),
+        ProviderAccountId::new("acct_missing").unwrap(),
+        id,
+    ];
+    let results = repository.read_many(&accounts).await;
+    assert_eq!(results.len(), accounts.len());
+    assert!(results.into_iter().all(|value| value.unwrap().is_none()));
+    let (limits, protections): (Vec<String>, Vec<String>) = redis::pipe()
+        .cmd("ZRANGE")
+        .arg(format!("{namespace}:account:active-cooldowns"))
+        .arg(0)
+        .arg(-1)
+        .cmd("ZRANGE")
+        .arg(format!("{namespace}:account:active-protections"))
+        .arg(0)
+        .arg(-1)
+        .query_async(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(limits, [other.provider_account_id.as_str()]);
+    assert!(protections.is_empty());
+
+    // 同批清理失败只影响缺失项，另一个账号有效的限流仍需返回
+    redis::cmd("SET")
+        .arg(format!("{namespace}:account:active-cooldowns"))
+        .arg("invalid")
+        .arg("EX")
+        .arg(60)
+        .query_async::<()>(&mut connection)
+        .await
+        .unwrap();
+    let other_id = ProviderAccountId::new(other.provider_account_id).unwrap();
+    let mixed = repository.read_many(&[accounts[0].clone(), other_id]).await;
+    assert!(mixed[0].is_err());
+    assert_eq!(
+        mixed[1].as_ref().unwrap().as_ref().unwrap().until(),
+        SystemTime::from(other.cooldown_until)
+    );
+}
+
+#[tokio::test]
 async fn cooldown_batch_preserves_order_partial_errors_and_due_probe_freezes() {
     let Some((repository, mut connection, namespace)) = repository().await else {
         return;
@@ -373,6 +441,12 @@ async fn cooldown_batch_preserves_order_partial_errors_and_due_probe_freezes() {
         .await
         .unwrap();
 
+    // 旧冻结和普通冷却的事实仍在，丢失索引不能使调度放行
+    redis::cmd("DEL")
+        .arg(format!("{namespace}:account:active-cooldowns"))
+        .query_async::<u64>(&mut connection)
+        .await
+        .unwrap();
     assert!(repository.read_many(&[]).await.is_empty());
     let results = repository.read_many(&accounts).await;
     assert_eq!(results.len(), accounts.len());
@@ -435,6 +509,9 @@ async fn scoped_cooldown_batch_preserves_model_revision_and_partial_errors() {
         .query_async::<()>(&mut connection)
         .await
         .unwrap();
+    let missing = repository.read_scoped_many(&accounts, &other_scope).await;
+    assert_eq!(missing.len(), accounts.len());
+    assert!(missing.into_iter().all(|value| value.unwrap().is_none()));
     for (account, model) in [(&accounts[2], &other_scope), (&accounts[129], &scope)] {
         repository
             .put_scoped_if_later(ProviderScopedCooldown::new(

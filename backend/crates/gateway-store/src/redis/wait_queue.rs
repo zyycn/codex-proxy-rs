@@ -9,8 +9,8 @@ use std::{
 
 use futures::{StreamExt, future::BoxFuture};
 use gateway_core::concurrency::{
-    ConcurrencyWaitQueue, QueueRejection, SharedPosition, SharedWaitQueue, SharedWaitTicket,
-    WaitPriority,
+    ConcurrencyWaitQueue, QueueRejection, SharedEnqueue, SharedPosition, SharedWaitQueue,
+    SharedWaitTicket, WaitPriority,
 };
 use redis::{Script, ToRedisArgs, aio::ConnectionManager};
 use tokio::sync::{Notify, oneshot};
@@ -113,9 +113,10 @@ local deadline = now + tonumber(ARGV[2])
 if deadline <= now then return -2 end
 if ARGV[1] == 'join' then
   redis.call('ZREMRANGEBYSCORE', total, '-inf', now)
+  -- 同池候选共用总队位，高优先级也不能越过总上限
+  if redis.call('ZCARD', total) >= tonumber(ARGV[4]) then return -4 end
   local limit = tonumber(ARGV[3])
-  if limit == 0 or (high ~= '1' and redis.call('ZCARD', order) >= limit)
-    or redis.call('ZCARD', total) >= tonumber(ARGV[4]) then return -1 end
+  if limit == 0 or (high ~= '1' and redis.call('ZCARD', order) >= limit) then return -1 end
   local rank = redis.call('INCR', seq)
   if high == '1' then rank = rank - 4503599627370496 end
   redis.call('ZADD', order, rank, ticket)
@@ -287,7 +288,7 @@ impl<K: Clone + Send + Sync> SharedWaitQueue<K> for Queue<K> {
         max_waiting: u32,
         max_total: usize,
         remaining: Duration,
-    ) -> BoxFuture<'a, Result<SharedPosition<K>, QueueRejection>> {
+    ) -> BoxFuture<'a, Result<SharedEnqueue<K>, QueueRejection>> {
         Box::pin(async move {
             let active = self.active(key)?;
             self.listen();
@@ -319,14 +320,20 @@ impl<K: Clone + Send + Sync> SharedWaitQueue<K> for Queue<K> {
             let result = ticket
                 .update("join", remaining, max_waiting, max_total)
                 .await;
-            if matches!(result, Err(QueueRejection::Full | QueueRejection::Timeout)) {
+            if matches!(
+                result,
+                Ok(None) | Err(QueueRejection::Full | QueueRejection::Timeout)
+            ) {
                 ticket.armed = false;
             }
-            Ok(SharedPosition {
+            let Some(eligible) = result? else {
+                return Ok(SharedEnqueue::KeyFull);
+            };
+            Ok(SharedEnqueue::Joined(SharedPosition {
                 key: key.clone(),
-                eligible: result?,
+                eligible,
                 ticket: Box::new(ticket),
-            })
+            }))
         })
     }
 }
@@ -346,13 +353,14 @@ struct Ticket {
 }
 
 impl Ticket {
+    // 仅 join 因单个候选已满返回 None，已有队位的刷新必须明确返回资格
     async fn update(
         &self,
         action: &str,
         remaining: Duration,
         max_waiting: u32,
         max_total: usize,
-    ) -> Result<bool, QueueRejection> {
+    ) -> Result<Option<bool>, QueueRejection> {
         let mut connection = self.connection.clone();
         let rank = POSITION
             .key(&self.active)
@@ -374,9 +382,10 @@ impl Ticket {
             .await
             .map_err(unavailable)?;
         match rank {
-            0 => Ok(true),
-            1.. => Ok(false),
-            -1 => Err(QueueRejection::Full),
+            0 => Ok(Some(true)),
+            1.. => Ok(Some(false)),
+            -1 if action == "join" => Ok(None),
+            -4 if action == "join" => Err(QueueRejection::Full),
             -2 => Err(QueueRejection::Timeout),
             _ => Err(QueueRejection::Unavailable),
         }
@@ -397,7 +406,11 @@ impl SharedWaitTicket for Ticket {
     }
 
     fn refresh(&self, remaining: Duration) -> BoxFuture<'_, Result<bool, QueueRejection>> {
-        Box::pin(self.update("refresh", remaining, 0, 0))
+        Box::pin(async move {
+            self.update("refresh", remaining, 0, 0)
+                .await?
+                .ok_or(QueueRejection::Unavailable)
+        })
     }
 }
 
