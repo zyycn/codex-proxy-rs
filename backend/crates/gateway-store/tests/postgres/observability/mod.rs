@@ -795,6 +795,39 @@ async fn account_usage_merges_imported_and_native_tokens_for_precise_ranges() {
 }
 
 #[tokio::test]
+async fn account_window_falls_back_to_components_per_import() {
+    use gateway_admin::{model::accounts::AccountUsageWindowQuery, ports::store::AccountStore};
+    let Some(database) = TestDatabase::create("usage_import_tokens").await else {
+        return;
+    };
+    let start = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+    sqlx::query(
+        r#"insert into request_analytics_1h
+         (bucket_start,collection,dimensions,outcome,schema_version,histogram_version,counts,costs,distributions)
+         values ($1, 'usage_contribution', array['openai','model','account','','','','total'],
+                 '',0,0,'{"total_tokens":80,"input_tokens":10}','{}','{}'),
+                ($1, 'usage_contribution', array['openai','model','account','','','','parts'],
+                 '',0,0,'{"input_tokens":15,"output_tokens":5}','{}','{}')"#,
+    )
+    .bind(start)
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let windows = super::admin_account_store(&database.pool)
+        .load_account_usage_by_windows(&[AccountUsageWindowQuery {
+            models: None,
+            account_id: "account".into(),
+            key: "window".into(),
+            range: admin_observability::TimeRange::new(start, start + TimeDelta::hours(1)).unwrap(),
+        }])
+        .await
+        .unwrap();
+    assert_eq!(windows[0].usage.total_tokens, Some(100));
+    assert_eq!(windows[0].usage.models[0].total_tokens, Some(100));
+    database.close().await;
+}
+
+#[tokio::test]
 async fn usage_page_should_always_return_total() {
     let Some(database) = TestDatabase::create("usage_page_with_total").await else {
         return;

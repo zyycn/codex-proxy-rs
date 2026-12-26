@@ -128,6 +128,13 @@ impl AnalyticsSnapshot<'_> {
         if let Some(counters) = selection.counters {
             q.push(" where c.key=any(").push_bind(counters).push(")");
         }
+        if account_models.is_some() {
+            // 每条补录独立决定是否回退到分项，避免同组其他记录的总量掩盖缺失值
+            q.push(" union all select output_bucket,name,'count','window_total_tokens',
+                coalesce((counts->>'total_tokens')::numeric,
+                    coalesce((counts->>'input_tokens')::numeric,0) + coalesce((counts->>'output_tokens')::numeric,0))
+                from matching");
+        }
         if selection.costs {
             q.push(" union all select output_bucket,name,'cost',c.key,c.value::numeric from matching cross join lateral jsonb_each_text(costs) c");
         }
@@ -175,34 +182,6 @@ impl AnalyticsSnapshot<'_> {
                     // 只标记指标已知，不虚构请求明细、延迟样本或费用覆盖率
                     state.increment(&format!("{name}_known_count"), 1)?;
                 }
-            }
-            if selection.counters.is_none() {
-                let total = counts
-                    .get("total_tokens")
-                    .map(|v| v.parse::<i128>())
-                    .transpose()
-                    .map_err(|_| invalid("aggregate token overflow"))?;
-                let token_delta = match total {
-                    Some(total) => total,
-                    None => {
-                        let input = counts
-                            .get("input_tokens")
-                            .map(|v| v.parse::<i128>())
-                            .transpose()
-                            .map_err(|_| invalid("aggregate input overflow"))?
-                            .unwrap_or_default();
-                        let output = counts
-                            .get("output_tokens")
-                            .map(|v| v.parse::<i128>())
-                            .transpose()
-                            .map_err(|_| invalid("aggregate output overflow"))?
-                            .unwrap_or_default();
-                        input
-                            .checked_add(output)
-                            .ok_or_else(|| invalid("aggregate token overflow"))?
-                    }
-                };
-                apply_count(state, "window_total_tokens", token_delta)?;
             }
             let costs = get::<Option<sqlx::types::Json<BTreeMap<String, String>>>>(&row, "costs")?
                 .map(|v| v.0)
