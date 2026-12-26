@@ -7,8 +7,8 @@ use std::time::{Duration, SystemTime};
 use chrono::Utc;
 use gateway_core::account::{
     AccountCandidate, AccountCapacitySnapshot, AccountFeedbackStats, AccountSelectionContext,
-    AccountSelector, CredentialState, ProviderAccount, ProviderAccountId, QuotaAccessState,
-    QuotaEvidence, QuotaState,
+    AccountSelector, CredentialState, PreferredAccountSelection, ProviderAccount,
+    ProviderAccountId, QuotaAccessState, QuotaEvidence, QuotaState, RotationStrategy,
 };
 use gateway_core::concurrency::{CapacityWait, ConcurrencyQueuePolicy, ConcurrencyWaitQueue};
 use gateway_core::engine::policy::{AccountPolicyError, AccountScheduleOwnership};
@@ -214,20 +214,33 @@ impl GrokAccountSessionSelector {
                 .iter()
                 .map(|account| account.id().clone())
                 .collect::<Vec<_>>();
-            let scheduling = self
-                .scheduling
-                .load_state(
+            // 容量快照的游标随每次读取推进，内置轮询只在实际分配时推进独立游标
+            let policy = request.account_selection_policy();
+            let (scheduling, assignment_cursor) = futures::try_join!(
+                self.scheduling.load_state(
                     request.client_api_key_id(),
                     &self.provider_kind,
                     &account_ids,
                     gateway_core::provider_ports::ProviderConcurrencyPool::Shared,
-                )
-                .await
-                .map_err(|source| {
-                    GrokSessionSelectorError::Unavailable(Some(
-                        gateway_core::error::ErrorSource::new(source),
-                    ))
-                })?;
+                ),
+                async {
+                    if policy.strategy() == RotationStrategy::RoundRobin
+                        && request.required_account().is_none()
+                    {
+                        self.session_affinity
+                            .round_robin_cursor(&self.provider_kind, request.client_api_key_id())
+                            .await
+                            .map(Some)
+                    } else {
+                        Ok(None)
+                    }
+                },
+            )
+            .map_err(|source| {
+                GrokSessionSelectorError::Unavailable(Some(gateway_core::error::ErrorSource::new(
+                    source,
+                )))
+            })?;
             let runtime_cooldowns = if diagnostic {
                 std::collections::BTreeMap::new()
             } else {
@@ -266,7 +279,7 @@ impl GrokAccountSessionSelector {
             }
 
             let mut context = AccountSelectionContext {
-                policy: request.account_selection_policy(),
+                policy,
                 now: SystemTime::now(),
                 excluded_accounts: request.excluded_accounts().clone(),
                 busy_accounts: Default::default(),
@@ -277,7 +290,8 @@ impl GrokAccountSessionSelector {
                     .or(session_account)
                     .cloned(),
                 preferred_account_overrides_weight: false,
-                round_robin_cursor: scheduling.round_robin_cursor(),
+                round_robin_cursor: assignment_cursor
+                    .unwrap_or_else(|| scheduling.round_robin_cursor()),
                 eligibility: request.eligibility(),
                 account_scope: (!diagnostic).then(|| Arc::clone(request.account_scope())),
                 reserved_concurrency: 0,
@@ -454,26 +468,41 @@ impl GrokAccountSessionSelector {
                 .with_capacity_snapshot(
                     capacity.map(AccountCapacitySnapshot::with_acquired_request),
                 );
-                if let Some(affinity) = &affinity {
-                    let claim = affinity.claim(
+                let claim = affinity.as_ref().map(|affinity| {
+                    affinity.claim(
                         session.account_id(),
                         binding_eligible,
                         request.required_account().is_some(),
-                    );
-                    if !self
+                    )
+                });
+                // 亲和命中、保留主绑定的分流和显式策略选号均不消耗新分配的位置
+                let admission = match assignment_cursor {
+                    Some(cursor)
+                        if !selection.is_policy_choice()
+                            && selection.preferred() != PreferredAccountSelection::Hit
+                            && claim.is_none_or(|claim| claim.account == session.account_id()) =>
+                    {
+                        Some(ProviderAccountAdmission::RoundRobin {
+                            client_key: request.client_api_key_id(),
+                            cursor,
+                            session: claim,
+                        })
+                    }
+                    _ => claim.map(ProviderAccountAdmission::Session),
+                };
+                if let Some(admission) = admission
+                    && !self
                         .session_affinity
-                        .admit_account(
-                            &self.provider_kind,
-                            ProviderAccountAdmission::Session(claim),
-                        )
+                        .admit_account(&self.provider_kind, admission)
                         .await
                         .map_err(affinity_unavailable)?
-                    {
-                        guard.release().await.map_err(affinity_unavailable)?;
-                        // 让取消和总期限在连续认领冲突间获得轮询机会
-                        tokio::task::yield_now().await;
-                        continue 'refresh;
-                    }
+                {
+                    guard.release().await.map_err(affinity_unavailable)?;
+                    // 让取消和总期限在连续认领冲突间获得轮询机会
+                    tokio::task::yield_now().await;
+                    continue 'refresh;
+                }
+                if let Some(affinity) = &affinity {
                     // 认领使用的旧绑定保留到本次出站；临时分流时存储中的主账号仍不变
                     session.affinity_account_switched = affinity
                         .bound_account()

@@ -1,6 +1,7 @@
 //! 验证 xAI 选号边界、账号容量与失败冷却反馈
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -37,6 +38,7 @@ use crate::support::{
 
 struct SchedulingCoordinator {
     signals: Mutex<BTreeMap<ProviderAccountId, AccountRuntimeSignals>>,
+    scheduling_reads: AtomicU64,
     denied: Mutex<BTreeSet<ProviderAccountId>>,
     requests: Mutex<Vec<ProviderSchedulingLeaseRequest>>,
 }
@@ -64,7 +66,7 @@ impl ProviderLeasePort for SchedulingCoordinator {
         Box::pin(async move {
             Ok(ProviderSchedulingState::new(
                 self.signals.lock().expect("signals").clone(),
-                0,
+                self.scheduling_reads.fetch_add(1, Ordering::SeqCst),
             ))
         })
     }
@@ -153,6 +155,7 @@ impl SelectorFixture {
         }
         let coordinator = Arc::new(SchedulingCoordinator {
             signals: Mutex::new(signals),
+            scheduling_reads: AtomicU64::default(),
             denied: Mutex::new(BTreeSet::new()),
             requests: Mutex::new(Vec::new()),
         });
@@ -1536,6 +1539,51 @@ fn affinity_request_with_migration(
         request.client_api_key_id().clone(),
     )
     .with_affinity(encoded.affinity().cloned())
+}
+
+#[tokio::test]
+async fn round_robin_only_advances_for_a_new_assignment() {
+    use gateway_core::account::AccountAffinity;
+
+    let fixture = SelectorFixture::new(&["a", "b"]).await;
+    let select = |session| {
+        let request =
+            fixture.request_with_policy(BTreeSet::new(), None, RotationStrategy::RoundRobin);
+        let identity = affinity_request_with_migration(
+            &fixture,
+            AccountAffinity::Strict,
+            false,
+            true,
+            Some(session),
+        );
+        fixture
+            .selector
+            .select(request.with_affinity(identity.affinity().cloned()))
+    };
+    let first = select("session-1").await.unwrap();
+    let repeat = select("session-1").await.unwrap();
+    assert_eq!(repeat.account_id(), first.account_id());
+    let next = select("session-2").await.unwrap();
+    assert_ne!(next.account_id(), first.account_id());
+    let select_unbound = |required| {
+        fixture.selector.select(fixture.request_with_policy(
+            BTreeSet::new(),
+            required,
+            RotationStrategy::RoundRobin,
+        ))
+    };
+    let pinned = select_unbound(Some(next.account_id().clone()))
+        .await
+        .unwrap();
+    assert_eq!(pinned.account_id(), next.account_id());
+    fixture
+        .affinity
+        .reject_next_claim
+        .store(true, Ordering::SeqCst);
+    let unbound = select_unbound(None).await.unwrap();
+    assert_eq!(unbound.account_id(), first.account_id());
+    let other = select_unbound(None).await.unwrap();
+    assert_eq!(other.account_id(), next.account_id());
 }
 
 #[tokio::test]
