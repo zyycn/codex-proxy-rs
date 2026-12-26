@@ -29,6 +29,8 @@ mod details;
 const SIGNAL_TTL_MILLIS: u64 = 24 * 60 * 60 * 1_000;
 // 限制单次脚本处理的账号数，避免大池查询长时间占用 Redis
 const RUNTIME_SIGNAL_BATCH_SIZE: usize = 128;
+// 复用同一条多路连接，小池只发一次请求，大池限制同时在途的批次
+const RUNTIME_SIGNAL_IN_FLIGHT: usize = 4;
 const OAUTH_REFRESH_LEASE_TTL: Duration = Duration::from_secs(5 * 60);
 const OAUTH_REFRESH_CAPACITY_RESOURCE: &str = "oauth-refresh-global";
 
@@ -115,8 +117,8 @@ local signals = {}
 for i = 1, #KEYS, 2 do
   redis.call('ZREMRANGEBYSCORE', KEYS[i], '-inf', now_ms)
   local in_flight = redis.call('ZCARD', KEYS[i])
-  local last_started = redis.call('GET', KEYS[i + 1]) or '0'
-  signals[#signals + 1] = {tostring(in_flight), tostring(last_started)}
+  local last_started = redis.call('GET', KEYS[i + 1])
+  signals[#signals + 1] = {in_flight, last_started}
 end
 return signals
 "#;
@@ -480,21 +482,37 @@ impl RedisCredentialLeaseRepository {
         })
     }
 
+    fn lease_key(&self, scope: CredentialLeaseScope, fingerprint: &str, suffix: &str) -> String {
+        [
+            self.namespace.as_str(),
+            ":lease:",
+            scope.as_str(),
+            ":{",
+            fingerprint,
+            "}:",
+            suffix,
+        ]
+        .concat()
+    }
+
+    fn signal_keys(&self, scope: CredentialLeaseScope, fingerprint: &str) -> [String; 2] {
+        // 两个容量池独立计数，最近调度时间按账号共享，用于选号排序
+        let signal_scope = if scope == CredentialLeaseScope::ProviderAccountReserved {
+            CredentialLeaseScope::ProviderAccount
+        } else {
+            scope
+        };
+        [
+            self.lease_key(scope, fingerprint, "active"),
+            self.lease_key(signal_scope, fingerprint, "last-started"),
+        ]
+    }
+
     fn keys(&self, request: &CredentialLeaseRequest) -> StoreResult<[String; 3]> {
         let fingerprint = resource_fingerprint("credential lease", &request.resource_id)?;
-        let tag = format!("{{{fingerprint}}}");
-        let prefix = format!("{}:lease:{}:{tag}", self.namespace, request.scope.as_str());
-        // 两个容量池独立计数，最近调度时间按账号共享，用于选号排序
-        let signal_prefix = if request.scope == CredentialLeaseScope::ProviderAccountReserved {
-            format!("{}:lease:account:{tag}", self.namespace)
-        } else {
-            prefix.clone()
-        };
-        Ok([
-            format!("{prefix}:active"),
-            format!("{prefix}:fence"),
-            format!("{signal_prefix}:last-started"),
-        ])
+        let [active, started] = self.signal_keys(request.scope, &fingerprint);
+        let fence = self.lease_key(request.scope, &fingerprint, "fence");
+        Ok([active, fence, started])
     }
 
     fn lease_member(
@@ -568,63 +586,73 @@ impl RedisCredentialLeaseRepository {
 
     async fn runtime_signals(
         &self,
-        resource_ids: &[String],
+        resource_ids: &[impl AsRef<str> + Sync],
         pool: ProviderConcurrencyPool,
     ) -> StoreResult<Vec<CredentialRuntimeSignal>> {
-        for resource_id in resource_ids {
-            require_nonempty("credential runtime signal", "resource_id", resource_id)?;
+        if resource_ids.is_empty() {
+            return Ok(Vec::new());
         }
+        for resource_id in resource_ids {
+            require_nonempty(
+                "credential runtime signal",
+                "resource_id",
+                resource_id.as_ref(),
+            )?;
+        }
+        let scope = CredentialLeaseScope::scheduling(pool);
+        let script = Script::new(SIGNAL_SCRIPT);
+        if resource_ids.len() <= RUNTIME_SIGNAL_BATCH_SIZE {
+            return self.load_signals(&script, resource_ids, scope).await;
+        }
+        // 按输入顺序接收批次，保留调用方的重复账号，任一批次失败则整次读取失败
         let mut signals = Vec::with_capacity(resource_ids.len());
-        for ids in resource_ids.chunks(RUNTIME_SIGNAL_BATCH_SIZE) {
-            signals.extend(self.load_signals(ids, pool).await?);
+        for group in resource_ids.chunks(RUNTIME_SIGNAL_BATCH_SIZE * RUNTIME_SIGNAL_IN_FLIGHT) {
+            let batches = group
+                .chunks(RUNTIME_SIGNAL_BATCH_SIZE)
+                .map(|ids| self.load_signals(&script, ids, scope));
+            for batch in futures::future::try_join_all(batches).await? {
+                signals.extend(batch);
+            }
         }
         Ok(signals)
     }
 
     async fn load_signals(
         &self,
-        resource_ids: &[String],
-        pool: ProviderConcurrencyPool,
+        script: &Script,
+        ids: &[impl AsRef<str> + Sync],
+        scope: CredentialLeaseScope,
     ) -> StoreResult<Vec<CredentialRuntimeSignal>> {
-        let script = Script::new(SIGNAL_SCRIPT);
-        let mut invocation = script.prepare_invoke();
-        for resource_id in resource_ids {
-            let request = CredentialLeaseRequest {
-                scope: CredentialLeaseScope::scheduling(pool),
-                resource_id: resource_id.clone(),
-                owner_id: "signal-reader".to_owned(),
-                ttl: Duration::from_secs(1),
-            };
-            let keys = self.keys(&request)?;
-            invocation.key(&keys[0]).key(&keys[2]);
-        }
         let mut connection = self.connection.clone();
-        let signals: Vec<(String, String)> = invocation
+        let mut invocation = script.prepare_invoke();
+        for id in ids {
+            let fingerprint = resource_fingerprint("credential lease", id.as_ref())?;
+            let [active, started] = self.signal_keys(scope, &fingerprint);
+            invocation.key(active).key(started);
+        }
+        let rows: Vec<(i64, Option<String>)> = invocation
             .invoke_async(&mut connection)
             .await
             .map_err(|source| redis_unavailable("load credential runtime signals", source))?;
-        if signals.len() != resource_ids.len() {
+        if rows.len() != ids.len() {
             return Err(invalid("Redis returned an invalid runtime signal count"));
         }
-        resource_ids
-            .iter()
-            .zip(signals)
-            .map(|(resource_id, (in_flight, last_started))| {
-                let in_flight = in_flight.parse::<u32>().map_err(|source| {
-                    invalid("Redis returned an invalid in-flight count").with_source(source)
-                })?;
-                let last_started_at = if last_started == "0" {
-                    None
-                } else {
-                    Some(timestamp(&last_started)?)
-                };
-                Ok(CredentialRuntimeSignal {
-                    resource_id: resource_id.clone(),
-                    in_flight,
-                    last_started_at,
-                })
-            })
-            .collect()
+        let mut signals = Vec::with_capacity(ids.len());
+        for (id, (in_flight, last_started)) in ids.iter().zip(rows) {
+            let in_flight = u32::try_from(in_flight).map_err(|source| {
+                invalid("Redis returned an invalid in-flight count").with_source(source)
+            })?;
+            let last_started_at = match last_started.as_deref() {
+                None | Some("0") => None,
+                Some(value) => Some(timestamp(value)?),
+            };
+            signals.push(CredentialRuntimeSignal {
+                resource_id: id.as_ref().to_owned(),
+                in_flight,
+                last_started_at,
+            });
+        }
+        Ok(signals)
     }
 }
 
@@ -674,7 +702,7 @@ impl RedisProviderLeaseCoordinator {
     ) -> Result<BTreeMap<ProviderAccountId, AccountRuntimeSignals>, ProviderStoreError> {
         let ids = accounts
             .iter()
-            .map(|account| account.as_str().to_owned())
+            .map(ProviderAccountId::as_str)
             .collect::<Vec<_>>();
         let signals = self
             .repository
@@ -852,11 +880,11 @@ impl ProviderLeasePort for RedisProviderLeaseCoordinator {
             }
             let ids = account_ids
                 .iter()
-                .map(|account_id| account_id.as_str().to_owned())
+                .map(ProviderAccountId::as_str)
                 .collect::<Vec<_>>();
             let signals = self
                 .repository
-                .credential_runtime_signals(&ids)
+                .runtime_signals(&ids, ProviderConcurrencyPool::Shared)
                 .await
                 .map_err(|source| {
                     crate::provider_unavailable("load account in-flight signals", source)
