@@ -1,18 +1,28 @@
-# v3.70.0-rc.2
+# v3.70.0-rc.3
+
+## 新增功能
+
+- 支持[多节点部署](https://github.com/zyycn/codex-proxy-rs/blob/v3.70.0-rc.3/deploy/cluster.md)，可分别扩容 Gateway 和 Worker
+- 支持通过 ChatGPT OAuth 账号调用 `/v1/audio/transcriptions` 将录音转为文字，分组可单独关闭默认开启的语音听写
+- 支持按最近 60 秒限制每个账号的请求次数，可设置全局默认值或单独调整账号，默认不限
+- OpenAI 可在同一 Client Key 换号后沿用会话标识和缓存键，默认仍按账号隔离
+- 插件可读取业务备份归档并上传到自定义存储
 
 ## 优化改进
 
-- 降低大请求的诊断开销，减少 OpenAI WebSocket 上传大消息时其他请求的等待
-- Antigravity 账号列表可查看受限的模型组和预计恢复时间，其他可用组仍可正常调度
+- 减少请求排队、账号调度和用量统计对 PostgreSQL 与 Redis 的访问
+- macOS、Windows 和 Linux 的 Desktop 自动预设随官方版本更新听写和账号请求的浏览器标识
+- 更新三套 CLI 预设的内置版本，听写和账号请求沿用 CLI 的 User-Agent
 
 ## 问题修复
 
-- 修复 OpenAI 严格亲和下主账号额度暂停时子线程直接返回 403 的问题，子线程会等待额度恢复或主线程换号
-- 修复 OpenAI 优先亲和会话在 Key 失去原账号的分组权限后，开启迁移仍未改绑到新账号的问题
-- 修复 Antigravity 额度重置后本地用量仍计入上一周期的问题
-- Antigravity 关闭自动使用点数后，测试受限模型成功且响应未返回点数余额时，可解除同组残留的额度限制
+- 修复部分 OpenAI 账号缺少工作区 ID 时无法管理登录设备的问题
+- 修复导入用量记录后部分时段重复统计或遗漏 Token 的问题
+- 修复请求取消后排队名额未及时释放，以及单个 Key 结算失败阻塞其他 Key 的问题
+- 修复删除已不存在的 S3 备份时仍提示失败的问题
 
 ## 升级须知
 
-- 从 v3.69.0 或更早版本升级前，请备份数据库并停掉旧版实例。分组权限迁移后旧版无法直接使用新库，另请查看 [RC.1 升级须知](https://github.com/zyycn/codex-proxy-rs/releases/tag/v3.70.0-rc.1#升级须知)
-- 新请求不再记录正文指纹，诊断中无法比较历史输入前缀，缓存键比较和 WebSocket 续接不受影响
+- 升级前请备份数据库、停止流量并关闭旧实例，本次不支持滚动迁移。从 v3.69.0 或更早版本升级还需查看 [RC.1 升级须知](https://github.com/zyycn/codex-proxy-rs/releases/tag/v3.70.0-rc.1#升级须知)
+- 调用运行设置更新接口的客户端和插件需补齐 `maxRpmPerAccount` 与 `openaiRequestSettings.correlationScope`，建议先读取当前设置再提交
+- 中间件插件需升级到 `middleware` v7 并适配 `account_relation`，旧版中间件无法加载
