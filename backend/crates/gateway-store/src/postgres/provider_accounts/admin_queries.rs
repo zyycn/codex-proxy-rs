@@ -107,7 +107,6 @@ pub(crate) async fn load_admin_account_page(
 ) -> AdminStoreResult<AdminAccountPageRows> {
     let (model_account_ids, model_revisions): (Vec<_>, Vec<_>) =
         active_model_revisions.into_iter().unzip();
-    validate_group_filter(pool, query.group_filter.as_ref()).await?;
 
     let provider_kind = query
         .provider_kind
@@ -222,6 +221,7 @@ pub(crate) async fn load_admin_account_page(
                         &mut connection,
                     )
                     .await?;
+                validate_group_filter(&mut snapshot.tx, query.group_filter.as_ref()).await?;
                 let directory = |suffix: &str| {
                     sqlx::query(sqlx::AssertSqlSafe(format!("{DIRECTORY_CTES}{suffix}")))
                         .bind(&active_rate_limited_ids)
@@ -335,34 +335,28 @@ pub(crate) async fn load_admin_account_page(
 }
 
 async fn validate_group_filter(
-    pool: &PgPool,
+    connection: &mut sqlx::PgConnection,
     filter: Option<&AccountGroupFilter>,
-) -> AdminStoreResult<()> {
+) -> StoreResult<()> {
     let Some(AccountGroupFilter::Group(group_id)) = filter else {
         return Ok(());
     };
     let exists =
         sqlx::query_scalar::<_, bool>("select exists(select 1 from account_groups where id = $1)")
             .bind(group_id.as_str())
-            .fetch_one(pool)
+            .fetch_one(connection)
             .await
             .map_err(|source| {
-                admin_store_error(
-                    ENTITY,
-                    postgres_unavailable("validate admin account group filter", source),
-                )
+                postgres_unavailable("validate admin account group filter", source)
             })?;
     if exists {
         Ok(())
     } else {
-        Err(admin_store_error(
-            ENTITY,
-            StoreError::NotFound {
-                source: None,
-                entity: "account group",
-                id: group_id.as_str().to_owned(),
-            },
-        ))
+        Err(StoreError::NotFound {
+            source: None,
+            entity: "account group",
+            id: group_id.as_str().to_owned(),
+        })
     }
 }
 

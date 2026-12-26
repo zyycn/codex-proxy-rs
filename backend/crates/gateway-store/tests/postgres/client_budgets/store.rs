@@ -38,10 +38,27 @@ async fn open_budget_windows_only_write_for_new_charges() {
         let (a, b) = tokio::join!(first.settle(billed.clone()), second.settle(billed));
         a.unwrap();
         b.unwrap();
+        // 零费用和窗口外的费用仍保留事件，但不改写两个窗口
+        first
+            .settle(charge(key, &format!("zero_{key}"), "0"))
+            .await
+            .unwrap();
+        second
+            .settle(ClientBudgetCharge {
+                completed_at: SystemTime::UNIX_EPOCH,
+                ..charge(key, &format!("late_{key}"), "1")
+            })
+            .await
+            .unwrap();
         let budget = status(&database, key).await;
         assert_eq!(budget.daily_used_usd.canonical(), "0.25");
         assert_eq!(budget.weekly_used_usd.canonical(), "0.25");
     }
+    let events: i64 = sqlx::query_scalar("select count(*) from client_api_key_charge_events")
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    assert_eq!(events, 6);
     let writes: (i64, i64) = sqlx::query_as(
         "select count(*) filter (where operation = 'INSERT'),
             count(*) filter (where operation = 'UPDATE') from budget_window_writes",

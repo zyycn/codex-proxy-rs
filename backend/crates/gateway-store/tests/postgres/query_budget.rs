@@ -10,6 +10,8 @@ async fn test_pool() -> Option<PgPool> {
     let url = crate::support::test_env("CPR_TEST_DATABASE_URL")?;
     Some(
         PgPoolOptions::new()
+            // 预建连接，槽位排队测试不依赖并发建连的耗时
+            .min_connections(4)
             .max_connections(5)
             .connect(&url)
             .await
@@ -26,21 +28,51 @@ fn query_budget_rejects_an_empty_budget() {
 }
 
 #[tokio::test]
+async fn acquiring_the_database_connection_is_bounded_even_with_a_free_slot() {
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let mut held = Vec::new();
+    for _ in 0..pool.options().get_max_connections() {
+        held.push(pool.acquire().await.unwrap());
+    }
+    let budget =
+        ObservabilityQueryBudget::try_new(1, Duration::from_millis(100), Duration::from_secs(2))
+            .unwrap();
+    let error = budget
+        .run(&pool, "no free connection", |_connection| async { Ok(()) })
+        .await
+        .expect_err("the connection deadline must expire before the operation deadline");
+    assert!(
+        matches!(error, StoreError::Unavailable { message, .. } if message == "wait for observability connection")
+    );
+    drop(held);
+    budget
+        .run(&pool, "after pool recovery", |_connection| async { Ok(()) })
+        .await
+        .expect("an expired acquisition returns its slot");
+    pool.close().await;
+}
+
+#[tokio::test]
 async fn running_query_deadline_releases_the_slot() {
     let Some(pool) = test_pool().await else {
         return;
     };
     let budget =
-        ObservabilityQueryBudget::try_new(1, Duration::from_millis(10), Duration::from_millis(250))
+        ObservabilityQueryBudget::try_new(1, Duration::from_secs(1), Duration::from_millis(250))
             .unwrap();
+    let (entered, started) = oneshot::channel();
     let error = budget
         .run(&pool, "never completes", |connection| async move {
+            entered.send(()).unwrap();
             let result = std::future::pending::<Result<(), StoreError>>().await;
             drop(connection);
             result
         })
         .await
         .expect_err("whole operation must have a deadline");
+    started.await.expect("the operation must have started");
     assert!(
         matches!(error, StoreError::Unavailable { message, .. } if message == "observability PostgreSQL execution budget is exhausted")
     );
@@ -120,7 +152,7 @@ async fn query_budget_times_out_without_exceeding_its_connection_limit() {
         return;
     };
     let budget =
-        ObservabilityQueryBudget::try_new(4, Duration::from_millis(10), Duration::from_secs(10))
+        ObservabilityQueryBudget::try_new(4, Duration::from_millis(100), Duration::from_secs(10))
             .expect("valid query budget");
     let (started_tx, mut started_rx) = mpsc::unbounded_channel();
     let mut releases = Vec::new();
@@ -146,6 +178,7 @@ async fn query_budget_times_out_without_exceeding_its_connection_limit() {
                 .await
         }));
     }
+    drop(started_tx);
     for _ in 0..4 {
         started_rx.recv().await.expect("occupied slot started");
     }
@@ -205,6 +238,7 @@ async fn queued_query_runs_after_one_slot_is_released() {
                 .await
         }));
     }
+    drop(started_tx);
     for _ in 0..4 {
         started_rx.recv().await.expect("occupied slot started");
     }
@@ -439,4 +473,73 @@ async fn dropping_an_operation_keeps_the_slot_through_database_rollback() {
     .unwrap();
     assert_eq!(idle_transactions, 0);
     pool.close().await;
+}
+
+#[tokio::test]
+async fn exports_and_request_writes_leave_a_connection_for_admission_and_settlement() {
+    use super::client_budgets::{charge, initial_revision, key_id, seed, status};
+    use gateway_admin::ports::store::AccountStore as _;
+    use gateway_core::{
+        account::ProviderAccountId,
+        engine::{ExecutionStore as _, budget::ClientBudgetPort as _},
+    };
+    use gateway_store::postgres::{PgAdminAccountStore, PgClientBudgetStore, PgExecutionStore};
+
+    let Some(db) = super::TestDatabase::create("shared_query_slots").await else {
+        return;
+    };
+    seed(&db, "shared", "10", "0").await;
+    let budget =
+        ObservabilityQueryBudget::try_new(1, Duration::from_secs(2), Duration::from_secs(5))
+            .unwrap();
+    let accounts = PgAdminAccountStore::new(db.pool.clone(), None, budget.clone());
+    let requests = PgExecutionStore::new(db.pool.clone(), budget.clone());
+    let billing = PgClientBudgetStore::new(db.pool.clone()).with_cluster_instance(Some("A"));
+
+    // 两连接池中一个由慢查询占用，导出和异步记录应等同一名额
+    let held = budget
+        .run(&db.pool, "slow dashboard", |connection| async move {
+            Ok(connection)
+        })
+        .await
+        .unwrap();
+    let ids = [ProviderAccountId::new("acct_shared").unwrap()];
+    let mut export = accounts.credential_export_scopes(&ids);
+    let mut write = requests.create_model_request(super::execution::accepted_request("req_shared"));
+    assert!(futures::poll!(&mut export).is_pending());
+    assert!(futures::poll!(&mut write).is_pending());
+    let charge = charge("shared", "shared", "0.25");
+    let settle = async {
+        billing
+            .admit(key_id("shared"), initial_revision())
+            .await
+            .unwrap();
+        let journal = billing
+            .register(
+                key_id("shared"),
+                charge.request_id.clone(),
+                initial_revision(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        billing.settle(charge).await.unwrap();
+        drop(journal);
+    };
+    tokio::select! {
+        biased;
+        _ = &mut write => panic!("write bypassed the shared query budget"),
+        _ = &mut export => panic!("export bypassed the shared query budget"),
+        () = settle => {}
+        () = tokio::time::sleep(Duration::from_secs(2)) => panic!("billing lost its connection"),
+    }
+    drop(held);
+    let (written, scopes) = futures::join!(write, export);
+    written.unwrap();
+    assert!(scopes.unwrap().is_empty());
+    assert_eq!(
+        status(&db, "shared").await.daily_used_usd.canonical(),
+        "0.25"
+    );
+    db.close().await;
 }

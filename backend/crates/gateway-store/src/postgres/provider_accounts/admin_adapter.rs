@@ -201,6 +201,20 @@ impl PgAdminAccountStore {
         rotation_result(rotation, account_id)
     }
 
+    async fn read<T, Q>(
+        &self,
+        operation: &'static str,
+        query: impl FnOnce(crate::postgres::ObservabilityConnection) -> Q,
+    ) -> AdminStoreResult<T>
+    where
+        Q: Future<Output = crate::StoreResult<T>>,
+    {
+        self.query_budget
+            .run(&self.pool, operation, query)
+            .await
+            .map_err(|error| admin_store_error(ENTITY, error))
+    }
+
     async fn account_groups_by_account(
         &self,
         account_ids: &[String],
@@ -208,22 +222,24 @@ impl PgAdminAccountStore {
         if account_ids.is_empty() {
             return Ok(BTreeMap::new());
         }
-        let rows = sqlx::query_as::<_, (String, String, String, String, bool)>(
-            "select m.provider_account_id, g.id, g.name, g.color, g.enabled
-             from account_group_accounts m
-             join account_groups g on g.id = m.account_group_id
-             where m.provider_account_id = any($1::text[])
-             order by m.provider_account_id, g.id",
-        )
-        .bind(account_ids)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|source| {
-            admin_store_error(
-                ENTITY,
-                postgres_unavailable("load account group references", source),
+        let rows = self
+            .read(
+                "load account group references",
+                |mut connection| async move {
+                    sqlx::query_as::<_, (String, String, String, String, bool)>(
+                        "select m.provider_account_id, g.id, g.name, g.color, g.enabled
+                         from account_group_accounts m
+                         join account_groups g on g.id = m.account_group_id
+                         where m.provider_account_id = any($1::text[])
+                         order by m.provider_account_id, g.id",
+                    )
+                    .bind(account_ids)
+                    .fetch_all(&mut *connection)
+                    .await
+                    .map_err(|source| postgres_unavailable("load account group references", source))
+                },
             )
-        })?;
+            .await?;
         let mut groups = BTreeMap::<String, Vec<AccountGroupRef>>::new();
         for (account_id, group_id, name, color, enabled) in rows {
             let id = AccountGroupId::new(group_id).map_err(|_| {
@@ -430,13 +446,15 @@ impl AccountStore for PgAdminAccountStore {
     ) -> AdminStoreResult<Option<AccountPageItem>> {
         require_nonempty(ENTITY, "id", account_id)
             .map_err(|error| admin_store_error(ENTITY, error))?;
-        let Some(row) = sqlx::query(ACCOUNT_DETAIL_SELECT)
-            .bind(account_id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(|source| {
-                admin_store_error(ENTITY, postgres_unavailable("load account details", source))
-            })?
+        let Some(row) = self
+            .read("load account details", |mut connection| async move {
+                sqlx::query(ACCOUNT_DETAIL_SELECT)
+                    .bind(account_id)
+                    .fetch_optional(&mut *connection)
+                    .await
+                    .map_err(|source| postgres_unavailable("load account details", source))
+            })
+            .await?
         else {
             return Ok(None);
         };
@@ -586,15 +604,21 @@ impl AccountStore for PgAdminAccountStore {
             .iter()
             .map(CoreProviderAccountId::as_str)
             .collect::<Vec<_>>();
-        let rows: Vec<(String, String, String)> = sqlx::query_as(
-            "select id, provider_kind, authentication_kind from provider_accounts where id = any($1::text[])",
-        )
-        .bind(&ids)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|source| {
-            admin_store_error(ENTITY, postgres_unavailable("read credential export scopes", source))
-        })?;
+        let rows: Vec<(String, String, String)> = self
+            .read(
+                "read credential export scopes",
+                |mut connection| async move {
+                    sqlx::query_as(
+                        "select id, provider_kind, authentication_kind
+                     from provider_accounts where id = any($1::text[])",
+                    )
+                    .bind(&ids)
+                    .fetch_all(&mut *connection)
+                    .await
+                    .map_err(|source| postgres_unavailable("read credential export scopes", source))
+                },
+            )
+            .await?;
         rows.into_iter()
             .map(|(id, kind, authentication_kind)| {
                 let provider_kind = ProviderKind::new(kind).map_err(|source| {
@@ -629,11 +653,17 @@ impl AccountStore for PgAdminAccountStore {
             .map(|(_, kind)| kind.as_str())
             .collect::<Vec<_>>();
         let records = self
-            .accounts
-            .load_scoped_records(provider_kind.as_str(), &ids, Some(&kinds))
-            .await
-            .map_err(|error| admin_store_error(ENTITY, error))?;
-        if records.len() != ids.len() {
+            .read("export account credentials", |mut connection| async move {
+                PgProviderAccountRepository::load_scoped_records(
+                    &mut *connection,
+                    provider_kind.as_str(),
+                    &ids,
+                    Some(&kinds),
+                )
+                .await
+            })
+            .await?;
+        if records.len() != accounts.len() {
             return Err(AdminStoreError::new(
                 AdminStoreErrorKind::NotFound,
                 ENTITY,

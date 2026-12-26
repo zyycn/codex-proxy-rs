@@ -85,6 +85,12 @@ pub(super) struct ChargeRegistry {
     registrations: Mutex<Registrations>,
 }
 
+#[derive(PartialEq, Eq)]
+pub(super) enum Completion {
+    Pending,
+    Posted,
+}
+
 #[derive(Default)]
 struct Registrations {
     issued: BTreeMap<ModelRequestId, Weak<Journal>>,
@@ -254,15 +260,14 @@ impl ChargeRegistry {
         &self,
         pool: &PgPool,
         charge: &ClientBudgetCharge,
-    ) -> Result<(), ClientBudgetError> {
+    ) -> Result<Completion, ClientBudgetError> {
         let completed_at = DateTime::<Utc>::from(charge.completed_at);
         let amount = charge.amount_usd.canonical();
         let result = sqlx::query(
             "update client_api_key_pending_charges
              set amount_usd = $4::text::numeric, completed_at = $5, needs_review = false
              where request_id = $1 and client_api_key_id = $2 and instance_id = $3
-               and (completed_at is null or
-                    (completed_at = $5 and amount_usd = $4::text::numeric))",
+               and completed_at is null",
         )
         .bind(charge.request_id.as_str())
         .bind(charge.key_id.as_str())
@@ -272,22 +277,33 @@ impl ChargeRegistry {
         .execute(pool)
         .await
         .map_err(db_error)?;
-        if result.rows_affected() == 0 {
-            // 先前提交已生效但客户端未收到确认，必须按同一身份核对
-            sqlx::query(
-                "select 1 from client_api_key_charge_events
-                 where request_id = $1 and client_api_key_id = $2
-                   and amount_usd = $3::text::numeric and completed_at = $4",
-            )
-            .bind(charge.request_id.as_str())
-            .bind(charge.key_id.as_str())
-            .bind(amount)
-            .bind(completed_at)
-            .fetch_one(pool)
-            .await
-            .map_err(db_error)?;
+        if result.rows_affected() == 1 {
+            return Ok(Completion::Pending);
         }
-        Ok(())
+        // 等待行锁期间其他实例可能已入账，换新快照同时核对事件和本机终结事实
+        // 已确认入账的重试不再争用 Key 锁，仍待入账的重试也不重写终结行
+        let posted: bool = sqlx::query_scalar(
+            "select true from client_api_key_charge_events
+             where request_id = $1 and client_api_key_id = $2
+               and amount_usd = $4::text::numeric and completed_at = $5
+             union all
+             select false from client_api_key_pending_charges
+             where request_id = $1 and client_api_key_id = $2 and instance_id = $3
+               and amount_usd = $4::text::numeric and completed_at = $5",
+        )
+        .bind(charge.request_id.as_str())
+        .bind(charge.key_id.as_str())
+        .bind(self.instance.as_ref())
+        .bind(amount)
+        .bind(completed_at)
+        .fetch_one(pool)
+        .await
+        .map_err(db_error)?;
+        Ok(if posted {
+            Completion::Posted
+        } else {
+            Completion::Pending
+        })
     }
 
     async fn renew_active(&self, pool: &PgPool) -> Result<(), ClientBudgetError> {

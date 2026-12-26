@@ -1,4 +1,4 @@
-//! 管理观测查询的 PostgreSQL 连接槽位预算
+//! 观测读写、历史维护与批量导出的 PostgreSQL 连接预算
 
 use std::{
     future::Future,
@@ -12,7 +12,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::{StoreBackend, StoreError, StoreResult, postgres_unavailable};
 
-/// 所有管理观测入口共享的 PostgreSQL 连接槽位预算
+/// 共用业务池的后台重操作在获取连接前先申请名额
 #[derive(Clone)]
 pub struct ObservabilityQueryBudget {
     slots: Arc<Semaphore>,
@@ -112,16 +112,8 @@ impl ObservabilityQueryBudget {
         Q: Future<Output = StoreResult<T>>,
     {
         tokio::time::timeout(self.query_timeout, async {
-            let permit = self.acquire(operation).await?;
-            let connection = pool.acquire().await.map_err(|source| {
-                postgres_unavailable("acquire observability connection", source)
-            })?;
-            query(ObservabilityConnection {
-                connection,
-                permit: Some(permit),
-                query_timeout: self.query_timeout,
-            })
-            .await
+            let connection = self.connection(pool, operation).await?;
+            query(connection).await
         })
         .await
         .map_err(|source| StoreError::Unavailable {
@@ -129,6 +121,28 @@ impl ObservabilityQueryBudget {
             message: "observability PostgreSQL execution budget is exhausted".to_owned(),
             source: Some(gateway_core::error::ErrorSource::new(source)),
         })?
+    }
+
+    /// 后台写入和备份保留各自的执行期限，等待槽位与连接共用取连接期限
+    pub(crate) async fn connection(
+        &self,
+        pool: &PgPool,
+        operation: &'static str,
+    ) -> StoreResult<ObservabilityConnection> {
+        let started_at = Instant::now();
+        let permit = self.acquire(operation).await?;
+        let connection = tokio::time::timeout(
+            self.wait_timeout.saturating_sub(started_at.elapsed()),
+            pool.acquire(),
+        )
+        .await
+        .map_err(|source| postgres_unavailable("wait for observability connection", source))?
+        .map_err(|source| postgres_unavailable("acquire observability connection", source))?;
+        Ok(ObservabilityConnection {
+            connection,
+            permit: Some(permit),
+            query_timeout: self.query_timeout,
+        })
     }
 
     async fn acquire(&self, operation: &'static str) -> StoreResult<OwnedSemaphorePermit> {

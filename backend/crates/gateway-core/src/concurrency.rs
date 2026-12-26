@@ -13,7 +13,8 @@ use futures_timer::Delay;
 
 use std::num::NonZeroU64;
 
-const MAX_TOTAL_WAITING: usize = 1_024;
+/// 每类准入等待的上限，存储预检同样不能在队列前无限积压
+pub const MAX_TOTAL_WAITING: usize = 1_024;
 const CAPACITY_RECHECK_INTERVAL: Duration = Duration::from_millis(100);
 const NON_HEAD_RECHECK_INTERVAL: Duration = Duration::from_millis(500);
 

@@ -68,6 +68,7 @@ struct RevisionRead {
 
 #[derive(Clone)]
 pub struct PgRuntimeSnapshotRepository {
+    reads: Arc<super::admission_reads::AdmissionReads>,
     revision_read: Arc<tokio::sync::Mutex<Option<RevisionRead>>>,
     pool: PgPool,
     timezone: gateway_core::time::DeploymentTimeZone,
@@ -78,6 +79,7 @@ impl PgRuntimeSnapshotRepository {
     pub fn new(pool: PgPool) -> Self {
         Self {
             pool,
+            reads: Default::default(),
             revision_read: Default::default(),
             timezone: Default::default(),
         }
@@ -258,12 +260,13 @@ impl SnapshotStorePort for PgRuntimeSnapshotRepository {
     ) -> futures::future::BoxFuture<'_, Result<ConfigRevision, SnapshotStoreError>> {
         Box::pin(async move {
             // 排队、取连接和复核共用一次池等待预算，取消读取者不会发布未完成的版本
-            tokio::time::timeout(
-                self.pool.options().get_acquire_timeout(),
-                crate::timing::observe("pg_revision", self.shared_revision()),
-            )
-            .await
-            .map_err(|_| SnapshotStoreError::unavailable())?
+            self.reads
+                .run(
+                    self.pool.options().get_acquire_timeout(),
+                    crate::timing::observe("pg_revision", self.shared_revision()),
+                )
+                .await
+                .map_err(|_| SnapshotStoreError::unavailable())?
         })
     }
 }

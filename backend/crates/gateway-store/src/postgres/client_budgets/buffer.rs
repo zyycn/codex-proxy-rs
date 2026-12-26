@@ -21,7 +21,10 @@ use gateway_core::{
 };
 use tokio::sync::Notify;
 
-use super::{ADMISSION_TIMEOUT, PgClientBudgetStore, WRITE_BATCH_SIZE, store::unavailable};
+use super::{
+    ADMISSION_TIMEOUT, PgClientBudgetStore, WRITE_BATCH_SIZE, journal::Completion,
+    store::unavailable,
+};
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
@@ -123,12 +126,9 @@ impl ClientBudgetPort for BufferedClientBudgetStore {
     ) -> BoxFuture<'_, Result<Option<ConfigRevision>, GatewayError>> {
         Box::pin(async move {
             let pending = self.pending_for(&key_id)?;
-            tokio::time::timeout(
-                ADMISSION_TIMEOUT,
-                self.inner.admit_with_pending(key_id, &pending, revision),
-            )
-            .await
-            .map_err(|source| unavailable().with_source(source))?
+            self.inner
+                .admit_with_pending(key_id, &pending, revision, Some(ADMISSION_TIMEOUT))
+                .await
         })
     }
 
@@ -136,10 +136,13 @@ impl ClientBudgetPort for BufferedClientBudgetStore {
         Box::pin(async move {
             let result = if let Some(registry) = &self.inner.journal {
                 match tokio::time::timeout(WRITE_TIMEOUT, async {
-                    registry
+                    let completion = registry
                         .record_completion(&self.inner.pool, &charge)
                         .await?;
-                    registry.batches.commit(&self.inner, &charge).await
+                    match completion {
+                        Completion::Posted => Ok(()),
+                        Completion::Pending => registry.batches.commit(&self.inner, &charge).await,
+                    }
                 })
                 .await
                 {

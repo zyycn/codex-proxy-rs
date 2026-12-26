@@ -109,6 +109,16 @@ async fn blocked_revision_readers_time_out_together_and_recheck_after_recovery()
         .await
         .expect("readers must not wait for the database lock to clear");
     assert!(results.iter().all(Result::is_err));
+    // 一次请求负责确认恢复，其他请求不重复消耗超时预算，取消后可由后来者接管
+    let mut probe = read();
+    assert!(futures::poll!(&mut probe).is_pending());
+    for _ in 0..32 {
+        assert!(matches!(
+            futures::poll!(read()),
+            std::task::Poll::Ready(Err(_))
+        ));
+    }
+    drop(probe);
     blocker.commit().await.unwrap();
     assert_eq!(read().await.unwrap().get(), 2);
     pool.close().await;
@@ -165,5 +175,31 @@ async fn runtime_snapshot_loads_enabled_plaintext_key_without_debug_exposure() {
         plaintext
     );
     assert!(!format!("{snapshot:?}").contains(&plaintext));
+    database.close().await;
+}
+
+#[tokio::test]
+async fn full_revision_backlog_rejects_excess_and_releases_cancelled_readers() {
+    use gateway_core::{concurrency::MAX_TOTAL_WAITING, routing::snapshot::SnapshotStorePort};
+    let Some(database) = TestDatabase::create("revision_backlog").await else {
+        return;
+    };
+    let repo = PgRuntimeSnapshotRepository::new(database.pool.clone());
+    let read = || SnapshotStorePort::current_config_revision(&repo);
+    let mut waiting = Vec::new();
+    for _ in 0..MAX_TOTAL_WAITING {
+        let mut pending = read();
+        assert!(futures::poll!(&mut pending).is_pending());
+        waiting.push(pending);
+    }
+    assert!(matches!(
+        futures::poll!(read()),
+        std::task::Poll::Ready(Err(_))
+    ));
+    drop(waiting.pop());
+    let mut replacement = read();
+    assert!(futures::poll!(&mut replacement).is_pending());
+    drop(waiting);
+    assert_eq!(replacement.await.unwrap().get(), 1);
     database.close().await;
 }

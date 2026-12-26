@@ -28,7 +28,10 @@ async fn long_retention_round_trips_and_cleans_only_expired_requests() {
         return;
     };
     let settings = PgRuntimeSettingsRepository::new(database.pool.clone());
-    let retention = PgRetentionRepository::new(database.pool.clone());
+    let retention = PgRetentionRepository::new(
+        database.pool.clone(),
+        crate::postgres::observability_query_budget(),
+    );
     let now = Utc::now();
     for (id, age) in [("old", 400), ("month", 40), ("recent", 1)] {
         seed(&database.pool, id, now - ChronoDuration::days(age), &[]).await;
@@ -160,7 +163,10 @@ async fn short_retention_keeps_statistics_readable_until_each_deletion_batch_is_
         .unwrap();
     assert_eq!(before.0, 3);
     assert!(before.1 > 0 && before.2 > 0 && before.3 > 0);
-    let repository = PgRetentionRepository::new(database.pool.clone());
+    let repository = PgRetentionRepository::new(
+        database.pool.clone(),
+        crate::postgres::observability_query_budget(),
+    );
     let policy = repository.load_policy().await.unwrap();
     for expected_deleted in [2, 1, 0] {
         let deleted = repository
@@ -258,7 +264,10 @@ async fn locked_expired_rows_do_not_block_cleanup_and_are_revisited() {
         .execute(&mut *writing)
         .await
         .unwrap();
-    let repository = PgRetentionRepository::new(database.pool.clone());
+    let repository = PgRetentionRepository::new(
+        database.pool.clone(),
+        crate::postgres::observability_query_budget(),
+    );
     let policy = RetentionPolicy::try_new(31, 7, 90).unwrap();
     let deleted = tokio::time::timeout(
         Duration::from_secs(2),
@@ -309,7 +318,10 @@ async fn blocked_cascade_rolls_back_the_batch_and_respects_lock_deadline() {
         .execute(&mut *writing)
         .await
         .unwrap();
-    let repository = PgRetentionRepository::new(database.pool.clone());
+    let repository = PgRetentionRepository::new(
+        database.pool.clone(),
+        crate::postgres::observability_query_budget(),
+    );
     let policy = RetentionPolicy::try_new(31, 7, 90).unwrap();
     let result = tokio::time::timeout(
         Duration::from_secs(3),
@@ -366,7 +378,10 @@ async fn retention_batch_deletes_only_expired_rows_up_to_limit() {
     .await
     .expect("seed expired and retained audit events");
 
-    let repository = PgRetentionRepository::new(database.pool.clone());
+    let repository = PgRetentionRepository::new(
+        database.pool.clone(),
+        crate::postgres::observability_query_budget(),
+    );
     let deleted = repository
         .purge_batch(
             RetentionTarget::AdminAuditEvents,
@@ -410,7 +425,10 @@ async fn empty_request_cleanup_does_not_conflict_with_analytics_publication() {
     let Some(database) = TestDatabase::create("retention_empty_analytics").await else {
         return;
     };
-    let repository = PgRetentionRepository::new(database.pool.clone());
+    let repository = PgRetentionRepository::new(
+        database.pool.clone(),
+        crate::postgres::observability_query_budget(),
+    );
     let mut publication = database.pool.begin().await.unwrap();
     sqlx::query("set transaction isolation level repeatable read")
         .execute(&mut *publication)
@@ -465,7 +483,10 @@ async fn scattered_retention_deletions_commit_atomically_and_allow_new_requests_
             .unwrap(),
     );
     let before = worker.status().await.unwrap();
-    let retention = PgRetentionRepository::new(database.pool.clone());
+    let retention = PgRetentionRepository::new(
+        database.pool.clone(),
+        crate::postgres::observability_query_budget(),
+    );
     assert_eq!(
         retention
             .purge_batch(
@@ -580,15 +601,18 @@ async fn fresh_requests_and_retention_deletions_both_advance_within_each_batch()
         .await;
     }
     drain_analytics(&database.pool).await;
-    PgRetentionRepository::new(database.pool.clone())
-        .purge_batch(
-            RetentionTarget::ModelRequests,
-            now,
-            RetentionPolicy::try_new(10, 30, 90).unwrap(),
-            NonZeroU32::new(1000).unwrap(),
-        )
-        .await
-        .unwrap();
+    PgRetentionRepository::new(
+        database.pool.clone(),
+        crate::postgres::observability_query_budget(),
+    )
+    .purge_batch(
+        RetentionTarget::ModelRequests,
+        now,
+        RetentionPolicy::try_new(10, 30, 90).unwrap(),
+        NonZeroU32::new(1000).unwrap(),
+    )
+    .await
+    .unwrap();
     let worker =
         PgRequestAnalyticsRepository::new(database.pool.clone(), observability_query_budget());
     for wave in 1..=3 {

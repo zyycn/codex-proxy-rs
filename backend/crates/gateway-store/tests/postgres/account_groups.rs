@@ -831,8 +831,9 @@ async fn committed_group_mutations_succeed_when_the_usage_query_budget_is_exhaus
     let Some(database) = TestDatabase::create("account_group_projection_failure").await else {
         return;
     };
+    // 持有者也要在等待预算内取得真实连接，名额耗尽由下方的通道控制
     let budget =
-        ObservabilityQueryBudget::try_new(1, Duration::from_millis(1), Duration::from_secs(30))
+        ObservabilityQueryBudget::try_new(1, Duration::from_millis(100), Duration::from_secs(30))
             .unwrap();
     let held_budget = budget.clone();
     let held_pool = database.pool.clone();

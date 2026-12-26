@@ -7,8 +7,8 @@ use gateway_admin::ports::store::ObservabilityStore as _;
 use gateway_store::postgres::{
     DiagnosticDimension, ModelRequestAttemptStart, ModelRequestRepository, NewModelRequest,
     ObservabilityPageSize, ObservabilityRange, OpsErrorFilter, OpsErrorQuery, OpsEvent,
-    OpsEventLevel, OpsEventRepository, PgExecutionStore, PgOpsEventRepository,
-    ProviderAccountUsageQuery, UsageRecordFilter, UsageRecordQuery,
+    OpsEventLevel, OpsEventRepository, PgOpsEventRepository, ProviderAccountUsageQuery,
+    UsageRecordFilter, UsageRecordQuery,
 };
 use sqlx::PgPool;
 
@@ -30,7 +30,7 @@ async fn completed_usage_projections_should_accept_statusless_websocket_but_reje
         started_at,
     )
     .await;
-    let store = PgExecutionStore::new(database.pool.clone());
+    let store = crate::postgres::execution_store(&database.pool);
 
     let mut websocket_request = new_request("req_statusless_websocket", started_at);
     websocket_request.client_transport = "websocket".to_owned();
@@ -162,7 +162,7 @@ async fn request_snapshots_should_survive_account_deletion() {
         started_at,
     )
     .await;
-    let store = PgExecutionStore::new(database.pool.clone());
+    let store = crate::postgres::execution_store(&database.pool);
     let mut first_attempt = attempt(&database.pool, "req_snap_a", 1, "acct_snap_a").await;
     let snapshot = first_attempt.account_snapshot.as_mut().unwrap();
     snapshot.plan_type_snapshot = Some("g1-pro-tier".to_owned());
@@ -276,7 +276,7 @@ async fn attempts_should_keep_their_own_account_snapshots() {
         started_at,
     )
     .await;
-    let store = PgExecutionStore::new(database.pool.clone());
+    let store = crate::postgres::execution_store(&database.pool);
     store
         .insert_model_request_with_first_attempt(
             new_request("req_snap_ab", started_at),
@@ -284,33 +284,34 @@ async fn attempts_should_keep_their_own_account_snapshots() {
         )
         .await
         .expect("insert first attempt");
-    PgOpsEventRepository::new(database.pool.clone())
-        .append_ops_event(OpsEvent {
-            id: "ops_snap_a".to_owned(),
-            model_request_id: Some("req_snap_ab".to_owned()),
-            attempt_index: Some(1),
-            level: OpsEventLevel::Warning,
-            component: "routing".to_owned(),
-            operation: "fallback".to_owned(),
-            provider_kind: Some("openai".to_owned()),
-            account_snapshot: Some(account_snapshot(&database.pool, "acct_snap_a").await),
-            provider_account_ref: Some("acct_snap_a".to_owned()),
-            upstream_model_id: Some("upstream-a".to_owned()),
-            failure_kind: "rate_limited".to_owned(),
-            upstream_send_state: Some("sent".to_owned()),
-            error_details: Some(
-                r#"{"error":{"code":"rate_limit","message":"raw marker"}}"#.to_owned(),
-            ),
-            status_code: Some(429),
-            provider_error_code: Some("rate_limit".to_owned()),
-            retry_after_ms: Some(1_000),
-            upstream_request_id: None,
-            latency_ms: Some(120),
-            message: "first account was limited".to_owned(),
-            created_at: started_at + chrono::Duration::seconds(1),
-        })
-        .await
-        .expect("append intermediate failure");
+    PgOpsEventRepository::new(
+        database.pool.clone(),
+        crate::postgres::observability_query_budget(),
+    )
+    .append_ops_event(OpsEvent {
+        id: "ops_snap_a".to_owned(),
+        model_request_id: Some("req_snap_ab".to_owned()),
+        attempt_index: Some(1),
+        level: OpsEventLevel::Warning,
+        component: "routing".to_owned(),
+        operation: "fallback".to_owned(),
+        provider_kind: Some("openai".to_owned()),
+        account_snapshot: Some(account_snapshot(&database.pool, "acct_snap_a").await),
+        provider_account_ref: Some("acct_snap_a".to_owned()),
+        upstream_model_id: Some("upstream-a".to_owned()),
+        failure_kind: "rate_limited".to_owned(),
+        upstream_send_state: Some("sent".to_owned()),
+        error_details: Some(r#"{"error":{"code":"rate_limit","message":"raw marker"}}"#.to_owned()),
+        status_code: Some(429),
+        provider_error_code: Some("rate_limit".to_owned()),
+        retry_after_ms: Some(1_000),
+        upstream_request_id: None,
+        latency_ms: Some(120),
+        message: "first account was limited".to_owned(),
+        created_at: started_at + chrono::Duration::seconds(1),
+    })
+    .await
+    .expect("append intermediate failure");
     store
         .begin_model_request_attempt(attempt(&database.pool, "req_snap_ab", 2, "acct_snap_b").await)
         .await
@@ -395,7 +396,7 @@ async fn ops_errors_should_keep_request_and_event_snapshots_after_account_deleti
         started_at,
     )
     .await;
-    let store = PgExecutionStore::new(database.pool.clone());
+    let store = crate::postgres::execution_store(&database.pool);
     store
         .insert_model_request_with_first_attempt(
             new_request("req_snap_error", started_at),
@@ -421,31 +422,34 @@ async fn ops_errors_should_keep_request_and_event_snapshots_after_account_deleti
     .execute(&database.pool)
     .await
     .expect("mark request failed");
-    PgOpsEventRepository::new(database.pool.clone())
-        .append_ops_event(OpsEvent {
-            id: "ops_snap_probe".to_owned(),
-            model_request_id: None,
-            attempt_index: None,
-            level: OpsEventLevel::Warning,
-            component: "account_probe".to_owned(),
-            operation: "connection_test".to_owned(),
-            provider_kind: Some("xai".to_owned()),
-            account_snapshot: Some(account_snapshot(&database.pool, "acct_snap_c").await),
-            provider_account_ref: Some("acct_snap_c".to_owned()),
-            upstream_model_id: Some("grok-test".to_owned()),
-            failure_kind: "auth_failed".to_owned(),
-            upstream_send_state: Some("not_sent".to_owned()),
-            error_details: Some(r#"{"error":"raw probe failure"}"#.to_owned()),
-            status_code: Some(401),
-            provider_error_code: Some("invalid_api_key".to_owned()),
-            retry_after_ms: None,
-            upstream_request_id: None,
-            latency_ms: Some(80),
-            message: "probe failed".to_owned(),
-            created_at: started_at + chrono::Duration::seconds(3),
-        })
-        .await
-        .expect("append probe failure");
+    PgOpsEventRepository::new(
+        database.pool.clone(),
+        crate::postgres::observability_query_budget(),
+    )
+    .append_ops_event(OpsEvent {
+        id: "ops_snap_probe".to_owned(),
+        model_request_id: None,
+        attempt_index: None,
+        level: OpsEventLevel::Warning,
+        component: "account_probe".to_owned(),
+        operation: "connection_test".to_owned(),
+        provider_kind: Some("xai".to_owned()),
+        account_snapshot: Some(account_snapshot(&database.pool, "acct_snap_c").await),
+        provider_account_ref: Some("acct_snap_c".to_owned()),
+        upstream_model_id: Some("grok-test".to_owned()),
+        failure_kind: "auth_failed".to_owned(),
+        upstream_send_state: Some("not_sent".to_owned()),
+        error_details: Some(r#"{"error":"raw probe failure"}"#.to_owned()),
+        status_code: Some(401),
+        provider_error_code: Some("invalid_api_key".to_owned()),
+        retry_after_ms: None,
+        upstream_request_id: None,
+        latency_ms: Some(80),
+        message: "probe failed".to_owned(),
+        created_at: started_at + chrono::Duration::seconds(3),
+    })
+    .await
+    .expect("append probe failure");
 
     sqlx::query("delete from provider_accounts where id in ('acct_snap_a', 'acct_snap_c')")
         .execute(&database.pool)
@@ -536,7 +540,7 @@ async fn diagnostics_should_group_same_email_accounts_by_stable_ref() {
         started_at,
     )
     .await;
-    let store = PgExecutionStore::new(database.pool.clone());
+    let store = crate::postgres::execution_store(&database.pool);
     store
         .insert_model_request_with_first_attempt(
             new_request("req_snap_a", started_at),
@@ -603,7 +607,7 @@ async fn diagnostics_should_fallback_to_name_then_ref_for_missing_snapshots() {
         started_at,
     )
     .await;
-    let store = PgExecutionStore::new(database.pool.clone());
+    let store = crate::postgres::execution_store(&database.pool);
     store
         .insert_model_request_with_first_attempt(
             new_request("req_snap_c", started_at),
@@ -682,7 +686,7 @@ async fn diagnostics_should_use_only_the_latest_historical_snapshot() {
         started_at,
     )
     .await;
-    let store = PgExecutionStore::new(database.pool.clone());
+    let store = crate::postgres::execution_store(&database.pool);
     store
         .insert_model_request_with_first_attempt(
             new_request("req_snapshot_history_old", started_at),
@@ -772,7 +776,7 @@ async fn failure_diagnostics_should_only_include_errored_requests() {
         started_at,
     )
     .await;
-    let store = PgExecutionStore::new(database.pool.clone());
+    let store = crate::postgres::execution_store(&database.pool);
     store
         .insert_model_request_with_first_attempt(
             new_request("req_snap_ok", started_at),
@@ -842,7 +846,7 @@ async fn model_diagnostics_should_exclude_provider_endpoints_without_a_model() {
         started_at,
     )
     .await;
-    let store = PgExecutionStore::new(database.pool.clone());
+    let store = crate::postgres::execution_store(&database.pool);
     store
         .insert_model_request_with_first_attempt(
             new_request("req_snap_model", started_at),
@@ -914,7 +918,7 @@ async fn tokenless_provider_endpoints_should_remain_in_health_but_not_usage_reco
         started_at,
     )
     .await;
-    let store = PgExecutionStore::new(database.pool.clone());
+    let store = crate::postgres::execution_store(&database.pool);
     let mut search_request = new_request("req_snap_search", started_at);
     search_request.operation = "search".to_owned();
     search_request.endpoint = "/v1/alpha/search".to_owned();
@@ -959,7 +963,7 @@ async fn diagnostics_should_keep_filtered_totals_before_limiting_groups() {
     };
     let now = Utc::now();
     seed_account(&database.pool, "acct_totals", "Totals", None, "oauth", now).await;
-    let store = PgExecutionStore::new(database.pool.clone());
+    let store = crate::postgres::execution_store(&database.pool);
     for index in 0..201 {
         let id = format!("req_total_{index:03}");
         let mut first_attempt = attempt(&database.pool, &id, 1, "acct_totals").await;
@@ -1046,7 +1050,7 @@ async fn diagnostics_should_distinguish_retry_attempts_from_retried_requests() {
         now,
     )
     .await;
-    let store = PgExecutionStore::new(database.pool.clone());
+    let store = crate::postgres::execution_store(&database.pool);
     for (index, attempts) in [0, 1, 1, 1, 1, 1, 3, 5].into_iter().enumerate() {
         let id = format!("req_retry_{index}");
         store
@@ -1096,7 +1100,7 @@ async fn api_key_diagnostics_preserve_historical_key_name_after_deletion() {
     };
     let started_at = Utc::now();
     seed_api_key(&database.pool, "key_diag", "My Key", started_at).await;
-    let store = PgExecutionStore::new(database.pool.clone());
+    let store = crate::postgres::execution_store(&database.pool);
     for id in ["req_key_a", "req_key_b"] {
         let mut request = new_request(id, started_at);
         request.client_api_key_name_snapshot = Some("My Key".to_owned());
@@ -1200,7 +1204,7 @@ async fn renaming_account_should_not_rewrite_historical_snapshots() {
         started_at,
     )
     .await;
-    let store = PgExecutionStore::new(database.pool.clone());
+    let store = crate::postgres::execution_store(&database.pool);
     store
         .insert_model_request_with_first_attempt(
             new_request("req_snap_a", started_at),
@@ -1449,7 +1453,7 @@ async fn queued_history_keeps_frozen_identity_after_configuration_deletion() {
         .execute(&database.pool)
         .await
         .unwrap();
-    PgExecutionStore::new(database.pool.clone())
+    crate::postgres::execution_store(&database.pool)
         .insert_model_request_with_first_attempt(request, first_attempt)
         .await
         .unwrap();

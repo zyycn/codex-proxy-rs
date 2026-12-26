@@ -335,12 +335,23 @@ pub trait ModelRequestRepository: Send + Sync {
 #[derive(Clone)]
 pub struct PgExecutionStore {
     pool: PgPool,
+    budget: super::ObservabilityQueryBudget,
 }
 
 impl PgExecutionStore {
     #[must_use]
-    pub const fn new(pool: PgPool) -> Self {
-        Self { pool }
+    pub const fn new(pool: PgPool, budget: super::ObservabilityQueryBudget) -> Self {
+        Self { pool, budget }
+    }
+
+    async fn writer(&self) -> StoreResult<super::ObservabilityConnection> {
+        self.budget
+            .connection(&self.pool, "write request observation")
+            .await
+    }
+
+    fn events(&self) -> super::PgOpsEventRepository {
+        super::PgOpsEventRepository::new(self.pool.clone(), self.budget.clone())
     }
 
     #[must_use]
@@ -377,7 +388,7 @@ impl ModelRequestRepository for PgExecutionStore {
         .bind(request.continuation.requested)
         .bind(request.request_kind)
         .bind(observation)
-        .execute(&self.pool)
+        .execute(&mut *self.writer().await?)
         .await
         .map_err(|source| postgres_unavailable("insert model request", source))?;
         Ok(())
@@ -445,7 +456,7 @@ impl ModelRequestRepository for PgExecutionStore {
             attempt.capacity_total_slots,
             "capacity_total_slots",
         )?)
-        .execute(&self.pool)
+        .execute(&mut *self.writer().await?)
         .await
         .map_err(|source| {
             postgres_unavailable("insert model request with first attempt", source)
@@ -506,7 +517,7 @@ impl ModelRequestRepository for PgExecutionStore {
             "capacity_total_slots",
         )?)
         .bind(attempt.reasoning_effort)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *self.writer().await?)
         .await
         .map_err(|source| postgres_unavailable("begin model request attempt", source))?
         .ok_or(StoreError::Conflict {
@@ -543,7 +554,7 @@ impl ModelRequestRepository for PgExecutionStore {
         )
         .bind(model_request_id)
         .bind(state.as_str())
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *self.writer().await?)
         .await
         .map_err(|source| postgres_unavailable("mark upstream send state", source))
     }
@@ -565,7 +576,7 @@ impl ModelRequestRepository for PgExecutionStore {
         .bind(model_request_id)
         .bind(committed_at)
         .bind(client_status_code.map(i32::from))
-        .execute(&self.pool)
+        .execute(&mut *self.writer().await?)
         .await
         .map_err(|source| postgres_unavailable("mark downstream committed", source))?;
         Ok(result.rows_affected() == 1)
@@ -584,7 +595,7 @@ impl ModelRequestRepository for PgExecutionStore {
         )
         .bind(model_request_id)
         .bind(i32::from(client_status_code))
-        .execute(&self.pool)
+        .execute(&mut *self.writer().await?)
         .await
         .map_err(|source| postgres_unavailable("record client status code", source))?;
         Ok(result.rows_affected() == 1)
@@ -728,7 +739,7 @@ impl ModelRequestRepository for PgExecutionStore {
         .bind(REQUEST_RECOVERY_WINDOW.as_secs_f64())
         .bind(transport_recovery.map(|recovery| recovery.provider.as_str()))
         .bind(transport_recovery.map(|recovery| recovery.failed_transport.as_str()))
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *self.writer().await?)
         .await
         .map_err(|source| postgres_unavailable("finalize model request", source))
     }
@@ -763,7 +774,7 @@ impl ModelRequestRepository for PgExecutionStore {
              where outcome = 'running' and id in (select id from expired)",
         )
         .bind(now)
-        .execute(&self.pool)
+        .execute(&mut *self.writer().await?)
         .await
         .map_err(|source| postgres_unavailable("recover expired model requests", source))?;
         Ok(RecoveryReport {
@@ -913,7 +924,7 @@ impl ExecutionStore for PgExecutionStore {
             .transpose()
             .map_err(|source| CoreStoreError::caused_by(CoreStoreErrorKind::InvalidData, source))?;
         super::OpsEventRepository::append_ops_event(
-            &super::PgOpsEventRepository::new(self.pool.clone()),
+            &self.events(),
             super::OpsEvent {
                 id: Uuid::now_v7().to_string(),
                 model_request_id: Some(failure.request_id.as_str().to_owned()),
@@ -960,7 +971,7 @@ impl ExecutionStore for PgExecutionStore {
     ) -> Result<(), CoreStoreError> {
         let error = rejection.error;
         super::OpsEventRepository::append_ops_event(
-            &super::PgOpsEventRepository::new(self.pool.clone()),
+            &self.events(),
             super::OpsEvent {
                 id: Uuid::now_v7().to_string(),
                 model_request_id: None,
@@ -1009,7 +1020,7 @@ impl ExecutionStore for PgExecutionStore {
             .map_err(|source| CoreStoreError::caused_by(CoreStoreErrorKind::InvalidData, source))?;
         let provider_error_code = error.upstream_code().map(|code| code.as_str().to_owned());
         super::OpsEventRepository::append_ops_event(
-            &super::PgOpsEventRepository::new(self.pool.clone()),
+            &self.events(),
             super::OpsEvent {
                 id: Uuid::now_v7().to_string(),
                 model_request_id: None,
@@ -1355,7 +1366,7 @@ impl gateway_core::diagnostics::OperationalDiagnostics for PgExecutionStore {
         &self,
         failure: gateway_core::diagnostics::OperationalFailure,
     ) -> Result<(), CoreStoreError> {
-        use super::{OpsEvent, OpsEventLevel, OpsEventRepository, PgOpsEventRepository};
+        use super::{OpsEvent, OpsEventLevel, OpsEventRepository};
         let event = OpsEvent {
             id: Uuid::now_v7().to_string(),
             model_request_id: None,
@@ -1384,7 +1395,7 @@ impl gateway_core::diagnostics::OperationalDiagnostics for PgExecutionStore {
             .to_string(),
             created_at: failure.occurred_at.into(),
         };
-        PgOpsEventRepository::new(self.pool.clone())
+        self.events()
             .append_ops_event(event)
             .await
             .map_err(core_store_error)

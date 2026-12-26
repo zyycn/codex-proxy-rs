@@ -64,6 +64,7 @@ async fn business_backup_restores_core_state_and_usage_without_request_history()
         url.to_string(),
         password.clone(),
         database.pool.clone(),
+        crate::postgres::observability_query_budget(),
     );
     sqlx::query("update request_analytics_build_state set backfill_complete=false")
         .execute(&database.pool)

@@ -78,6 +78,7 @@ pub trait ProviderAccountAdminRepository: Send + Sync {
 
 #[derive(Clone)]
 pub struct PgProviderAccountRepository {
+    pub(super) scheduling_reads: std::sync::Arc<crate::postgres::admission_reads::AdmissionReads>,
     pub(crate) pool: PgPool,
     protection: Option<std::sync::Arc<dyn gateway_core::provider_ports::ProviderCooldownPort>>,
 }
@@ -117,8 +118,9 @@ impl PgProviderAccountRepository {
     }
 
     #[must_use]
-    pub const fn new(pool: PgPool) -> Self {
+    pub fn new(pool: PgPool) -> Self {
         Self {
+            scheduling_reads: Default::default(),
             pool,
             protection: None,
         }
@@ -133,7 +135,7 @@ impl PgProviderAccountRepository {
     }
 
     pub(super) async fn load_scoped_records(
-        &self,
+        executor: impl sqlx::PgExecutor<'_>,
         provider_kind: &str,
         ids: &[String],
         authentication_kinds: Option<&[&str]>,
@@ -142,7 +144,7 @@ impl PgProviderAccountRepository {
             .bind(ids)
             .bind(provider_kind)
             .bind(authentication_kinds)
-            .fetch_all(&self.pool)
+            .fetch_all(executor)
             .await
             .map_err(|source| postgres_unavailable("load scoped provider accounts", source))?;
         rows.into_iter().map(account_record_from_row).collect()
@@ -150,12 +152,13 @@ impl PgProviderAccountRepository {
 
     pub(super) async fn list_provider_account_rows(
         &self,
+        select: &'static str,
         provider_kind: Option<&str>,
         include_disabled: bool,
         account_ids: Option<&[&str]>,
         omissions: Option<&gateway_core::account::AccountCatalogOmissions>,
     ) -> StoreResult<Vec<sqlx::postgres::PgRow>> {
-        let mut query = sqlx::QueryBuilder::<Postgres>::new(ACCOUNT_SUMMARY_SELECT);
+        let mut query = sqlx::QueryBuilder::<Postgres>::new(select);
         if let Some(provider_kind) = provider_kind {
             query
                 .push(" and a.provider_kind = ")
@@ -232,30 +235,46 @@ impl PgProviderAccountRepository {
     }
 }
 
+pub(super) async fn load_account_row<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
+    select: &'static str,
+    id: &str,
+) -> StoreResult<Option<sqlx::postgres::PgRow>> {
+    require_nonempty(ENTITY, "id", id)?;
+    sqlx::query(select)
+        .bind(id)
+        .fetch_optional(executor)
+        .await
+        .map_err(|source| postgres_unavailable("load provider account", source))
+}
+
 pub(super) async fn load_account_summary<'e>(
     executor: impl sqlx::Executor<'e, Database = Postgres>,
     id: &str,
 ) -> StoreResult<Option<ProviderAccountSummary>> {
-    require_nonempty(ENTITY, "id", id)?;
-    sqlx::query(ACCOUNT_SUMMARY_BY_ID)
-        .bind(id)
-        .fetch_optional(executor)
-        .await
-        .map_err(|source| postgres_unavailable("load provider account summary", source))?
+    load_account_row(executor, ACCOUNT_SUMMARY_BY_ID, id)
+        .await?
         .map(account_summary_from_row)
+        .transpose()
+}
+
+pub(super) async fn load_core_account<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
+    id: &str,
+) -> StoreResult<Option<CoreProviderAccount>> {
+    load_account_row(executor, CORE_ACCOUNT_BY_ID, id)
+        .await?
+        .map(core_account_from_row)
         .transpose()
 }
 
 #[async_trait]
 impl ProviderAccountRepository for PgProviderAccountRepository {
     async fn load_provider_account(&self, id: &str) -> StoreResult<Option<ProviderAccountRecord>> {
-        require_nonempty(ENTITY, "id", id)?;
-        let row = sqlx::query(ACCOUNT_SELECT)
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(|source| postgres_unavailable("load provider account", source))?;
-        row.map(account_record_from_row).transpose()
+        load_account_row(&self.pool, ACCOUNT_SELECT, id)
+            .await?
+            .map(account_record_from_row)
+            .transpose()
     }
 
     async fn list_plugin_accounts(
@@ -285,11 +304,17 @@ impl ProviderAccountRepository for PgProviderAccountRepository {
         provider_kind: Option<&str>,
         include_disabled: bool,
     ) -> StoreResult<Vec<ProviderAccountSummary>> {
-        self.list_provider_account_rows(provider_kind, include_disabled, None, None)
-            .await?
-            .into_iter()
-            .map(account_summary_from_row)
-            .collect()
+        self.list_provider_account_rows(
+            ACCOUNT_SUMMARY_SELECT,
+            provider_kind,
+            include_disabled,
+            None,
+            None,
+        )
+        .await?
+        .into_iter()
+        .map(account_summary_from_row)
+        .collect()
     }
 
     async fn insert_provider_account(&self, account: NewProviderAccount) -> StoreResult<()> {
@@ -510,9 +535,8 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
     ) -> StoreResult<Vec<ProviderAccountRecord>> {
         scope.validate()?;
         validate_admin_account_ids(&account_ids)?;
-        let records = self
-            .load_scoped_records(&scope.provider_kind, &account_ids, None)
-            .await?;
+        let records =
+            Self::load_scoped_records(&self.pool, &scope.provider_kind, &account_ids, None).await?;
         if records.len() != account_ids.len() {
             return Err(invalid(
                 "one or more exported accounts are missing or outside the Provider scope",

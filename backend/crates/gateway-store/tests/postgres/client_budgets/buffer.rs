@@ -443,6 +443,64 @@ async fn stalled_budget_read_has_a_total_admission_deadline() {
     .expect("budget query must have a total deadline")
     .unwrap_err();
     assert_eq!(error.client_error_code(), Some("key_budget_unavailable"));
+    let mut recovery = store.admit(key_id("key"), initial_revision());
+    assert!(futures::poll!(&mut recovery).is_pending());
+    let denied = store.register(
+        key_id("key"),
+        charge("key", "probe", "0").request_id,
+        initial_revision(),
+    );
+    let std::task::Poll::Ready(Err(error)) = futures::poll!(denied) else {
+        panic!("new registration must not wait behind a stalled recovery");
+    };
+    assert_eq!(error.client_error_code(), Some("key_budget_unavailable"));
+    drop(recovery);
     blocker.rollback().await.unwrap();
+    store
+        .admit(key_id("key"), initial_revision())
+        .await
+        .unwrap();
+    for result in
+        futures::future::join_all((0..4).map(|_| store.admit(key_id("key"), initial_revision())))
+            .await
+    {
+        result.unwrap();
+    }
+    database.close().await;
+}
+
+#[tokio::test]
+async fn a_locked_budget_window_does_not_block_other_keys_after_timeout() {
+    let Some(database) = TestDatabase::create("budget_window_blocked").await else {
+        return;
+    };
+    for key in ["locked", "free"] {
+        seed(&database, key, "1", "0").await;
+    }
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(4)
+        .connect_with((*database.pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let (store, _writer) = buffered(pool.clone());
+    let mut blocker = database.pool.begin().await.unwrap();
+    sqlx::query("select id from client_api_keys where id='locked' for update")
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+    let blocked = || store.admit(key_id("locked"), initial_revision());
+    assert_eq!(
+        blocked().await.unwrap_err().client_error_code(),
+        Some("key_budget_unavailable")
+    );
+    let mut retry = blocked();
+    assert!(futures::poll!(&mut retry).is_pending());
+    store
+        .admit(key_id("free"), initial_revision())
+        .await
+        .unwrap();
+    blocker.rollback().await.unwrap();
+    retry.await.unwrap();
+    pool.close().await;
     database.close().await;
 }

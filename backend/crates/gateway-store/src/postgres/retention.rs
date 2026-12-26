@@ -10,18 +10,19 @@ use gateway_admin::{
         store::{AdminStoreError, AdminStoreErrorKind, AdminStoreResult},
     },
 };
-use sqlx::PgPool;
+use sqlx::{Connection as _, PgPool};
 use std::num::NonZeroU32;
 
 #[derive(Clone)]
 pub struct PgRetentionRepository {
     pool: PgPool,
+    budget: super::ObservabilityQueryBudget,
 }
 
 impl PgRetentionRepository {
     #[must_use]
-    pub const fn new(pool: PgPool) -> Self {
-        Self { pool }
+    pub const fn new(pool: PgPool, budget: super::ObservabilityQueryBudget) -> Self {
+        Self { pool, budget }
     }
 }
 
@@ -103,8 +104,12 @@ impl RetentionStore for PgRetentionRepository {
             }
         };
         // 跳过正在写入的父行；级联与投影触发器仍可能等锁，单批需有服务端截止时间
-        let mut transaction = self
-            .pool
+        let mut connection = self
+            .budget
+            .connection(&self.pool, "delete expired records")
+            .await
+            .map_err(|error| admin_store_error("retention", error))?;
+        let mut transaction = connection
             .begin()
             .await
             .map_err(|source| unavailable("begin retention batch", source))?;

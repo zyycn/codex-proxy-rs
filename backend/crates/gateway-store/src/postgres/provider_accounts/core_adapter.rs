@@ -8,15 +8,6 @@ use gateway_core::account::SessionDataRevision;
 
 const CREDENTIAL_READ_BATCH_SIZE: usize = 128;
 
-fn loaded_credential_from_record(
-    record: ProviderAccountRecord,
-) -> Result<LoadedCredential, CoreStoreError> {
-    Ok(LoadedCredential {
-        account: core_account_from_summary(record.summary)?,
-        credential: PlaintextCredential::new(record.provider_credentials_json.into_fields()),
-    })
-}
-
 impl PgProviderAccountRepository {
     // 冻结范围内选号时，不能先耗尽连接池等待时间，再为 SQL 行锁等待完整一轮
     async fn scheduling_accounts(
@@ -25,12 +16,13 @@ impl PgProviderAccountRepository {
         account_ids: &[CoreProviderAccountId],
         omissions: Option<&gateway_core::account::AccountCatalogOmissions>,
     ) -> Result<Vec<CoreProviderAccount>, CoreStoreError> {
-        tokio::time::timeout(
-            self.pool.options().get_acquire_timeout(),
-            self.list_core_accounts(Some(provider), false, Some(account_ids), omissions),
-        )
-        .await
-        .map_err(|source| CoreStoreError::caused_by(CoreStoreErrorKind::Unavailable, source))?
+        self.scheduling_reads
+            .run(
+                self.pool.options().get_acquire_timeout(),
+                self.list_core_accounts(Some(provider), false, Some(account_ids), omissions),
+            )
+            .await
+            .map_err(|source| CoreStoreError::caused_by(CoreStoreErrorKind::Unavailable, source))?
     }
 
     async fn list_core_accounts(
@@ -49,6 +41,7 @@ impl PgProviderAccountRepository {
                 .collect::<Vec<_>>()
         });
         self.list_provider_account_rows(
+            CORE_ACCOUNT_LIST,
             provider.map(ProviderKind::as_str),
             include_disabled,
             ids.as_deref(),
@@ -57,9 +50,7 @@ impl PgProviderAccountRepository {
         .await
         .map_err(core_store_error)?
         .into_iter()
-        .map(|row| {
-            core_account_from_summary(account_summary_from_row(row).map_err(core_store_error)?)
-        })
+        .map(|row| core_account_from_row(row).map_err(core_store_error))
         .collect()
     }
 
@@ -166,11 +157,9 @@ impl ProviderAccountStore for PgProviderAccountRepository {
         &self,
         account: &CoreProviderAccountId,
     ) -> Result<Option<CoreProviderAccount>, CoreStoreError> {
-        repository::load_account_summary(&self.pool, account.as_str())
+        repository::load_core_account(&self.pool, account.as_str())
             .await
-            .map_err(core_store_error)?
-            .map(core_account_from_summary)
-            .transpose()
+            .map_err(core_store_error)
     }
 
     async fn get_accounts(
@@ -226,12 +215,7 @@ impl ProviderAccountStore for PgProviderAccountRepository {
             .await
             .map_err(|source| CoreStoreError::caused_by(CoreStoreErrorKind::Unavailable, source))?;
         rows.into_iter()
-            .map(account_record_from_row)
-            .map(|record| {
-                record
-                    .map_err(core_store_error)
-                    .and_then(loaded_credential_from_record)
-            })
+            .map(|row| loaded_credential_from_row(row).map_err(core_store_error))
             .collect()
     }
 
@@ -254,25 +238,29 @@ impl ProviderAccountStore for PgProviderAccountRepository {
     ) -> Result<Vec<LoadedCredential>, CoreStoreError> {
         let mut loaded = Vec::with_capacity(accounts.len());
         for batch in accounts.chunks(CREDENTIAL_READ_BATCH_SIZE) {
-            let ids = batch
-                .iter()
-                .map(|(id, _)| id.as_str().to_owned())
-                .collect::<Vec<_>>();
-            let mut records = self
-                .load_scoped_records(provider.as_str(), &ids, None)
+            let ids = batch.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>();
+            let mut rows = sqlx::query(CORE_CREDENTIALS_BY_IDS)
+                .bind(ids)
+                .bind(provider.as_str())
+                .fetch_all(&self.pool)
                 .await
-                .map_err(core_store_error)?
+                .map_err(|source| {
+                    CoreStoreError::caused_by(CoreStoreErrorKind::Unavailable, source)
+                })?
                 .into_iter();
             // 按输入顺序核对身份，缺项时不能把下一行当作当前账号的凭据
             for &(id, revision) in batch {
-                let record = records
+                let row = rows
                     .next()
-                    .filter(|row| row.summary.id == id.as_str())
                     .ok_or_else(|| CoreStoreError::new(CoreStoreErrorKind::InvalidData))?;
-                if record.summary.credential_revision.get() != revision.get() {
+                let credential = loaded_credential_from_row(row).map_err(core_store_error)?;
+                if credential.account.id() != id {
+                    return Err(CoreStoreError::new(CoreStoreErrorKind::InvalidData));
+                }
+                if credential.account.revision() != revision {
                     return Err(CoreStoreError::new(CoreStoreErrorKind::Conflict));
                 }
-                loaded.push(loaded_credential_from_record(record)?);
+                loaded.push(credential);
             }
         }
         Ok(loaded)
@@ -282,12 +270,11 @@ impl ProviderAccountStore for PgProviderAccountRepository {
         &self,
         account: &CoreProviderAccountId,
     ) -> Result<LoadedCredential, CoreStoreError> {
-        let record = self
-            .load_provider_account(account.as_str())
+        let row = repository::load_account_row(&self.pool, CORE_CREDENTIAL_BY_ID, account.as_str())
             .await
             .map_err(core_store_error)?
             .ok_or_else(|| CoreStoreError::new(CoreStoreErrorKind::InvalidData))?;
-        loaded_credential_from_record(record)
+        loaded_credential_from_row(row).map_err(core_store_error)
     }
 
     async fn compare_and_swap_credential(

@@ -4,14 +4,14 @@ use super::{TestDatabase, accepted_request, seed_running_request};
 use chrono::{Duration, Utc};
 use gateway_core::engine::ExecutionStore as _;
 use gateway_core::upstream::UpstreamSendState;
-use gateway_store::postgres::{ModelRequestRepository as _, PgExecutionStore};
+use gateway_store::postgres::ModelRequestRepository as _;
 
 #[tokio::test]
 async fn lease_renewal_does_not_update_historical_request_tuple() {
     let Some(db) = TestDatabase::create("lease_narrow_update").await else {
         return;
     };
-    let store = PgExecutionStore::new(db.pool.clone());
+    let store = crate::postgres::execution_store(&db.pool);
     let request = accepted_request("req_narrow_lease");
     store.create_model_request(request.clone()).await.unwrap();
     let before: (String, String) =
@@ -35,7 +35,7 @@ async fn recovery_rechecks_lease_after_waiting_for_concurrent_renewal() {
     let Some(db) = TestDatabase::create("lease_recovery_race").await else {
         return;
     };
-    let store = PgExecutionStore::new(db.pool.clone());
+    let store = crate::postgres::execution_store(&db.pool);
     let request = accepted_request("req_renewal_wins");
     store.create_model_request(request.clone()).await.unwrap();
     let now = Utc::now() + Duration::seconds(40);
@@ -68,7 +68,7 @@ async fn repeated_send_state_rechecks_concurrent_writes_without_rewriting_the_re
     let Some(db) = TestDatabase::create("send_state_race").await else {
         return;
     };
-    let store = PgExecutionStore::new(db.pool.clone());
+    let store = crate::postgres::execution_store(&db.pool);
     let id = "req_send_state";
     assert!(
         !store
@@ -157,7 +157,7 @@ async fn missing_lease_is_recovered_and_terminal_transition_freezes_last_expiry(
     let Some(db) = TestDatabase::create("lease_missing_recovery").await else {
         return;
     };
-    let store = PgExecutionStore::new(db.pool.clone());
+    let store = crate::postgres::execution_store(&db.pool);
     for id in ["req_missing_lease", "req_expired_lease"] {
         store
             .create_model_request(accepted_request(id))
@@ -213,7 +213,7 @@ async fn terminal_transition_and_lease_cleanup_roll_back_together() {
     let Some(db) = TestDatabase::create("lease_terminal_rollback").await else {
         return;
     };
-    let store = PgExecutionStore::new(db.pool.clone());
+    let store = crate::postgres::execution_store(&db.pool);
     store
         .create_model_request(accepted_request("req_terminal_rollback"))
         .await

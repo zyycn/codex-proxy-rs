@@ -90,12 +90,13 @@ pub trait OpsEventRepository: Send + Sync {
 #[derive(Clone)]
 pub struct PgOpsEventRepository {
     pool: PgPool,
+    budget: super::ObservabilityQueryBudget,
 }
 
 impl PgOpsEventRepository {
     #[must_use]
-    pub const fn new(pool: PgPool) -> Self {
-        Self { pool }
+    pub const fn new(pool: PgPool, budget: super::ObservabilityQueryBudget) -> Self {
+        Self { pool, budget }
     }
 }
 
@@ -160,7 +161,12 @@ impl OpsEventRepository for PgOpsEventRepository {
         .bind(event.message)
         .bind(event.error_details)
         .bind(event.created_at)
-        .execute(&self.pool)
+        .execute(
+            &mut *self
+                .budget
+                .connection(&self.pool, "write ops event")
+                .await?,
+        )
         .await
         .map_err(|source| postgres_unavailable("append ops event", source))?;
         Ok(())

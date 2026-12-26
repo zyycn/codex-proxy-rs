@@ -84,8 +84,18 @@ async fn committed_cost_is_visible_across_gateways_without_running_the_writer() 
             .client_error_code(),
         Some("key_daily_budget_exceeded")
     );
-    // 模拟提交后丢失确认，两端按原请求重试
-    let (a, b) = tokio::join!(first.settle(fee.clone()), second.settle(fee));
+    // 提交后丢失确认，两端核对同一事件都无需等待 Key 锁
+    let mut blocker = database.pool.begin().await.unwrap();
+    sqlx::query("select 1 from client_api_keys where id = 'key' for update")
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+    let (a, b) = tokio::time::timeout(Duration::from_secs(4), async {
+        tokio::join!(first.settle(fee.clone()), second.settle(fee))
+    })
+    .await
+    .unwrap();
+    blocker.rollback().await.unwrap();
     a.unwrap();
     b.unwrap();
     assert_eq!(
@@ -150,6 +160,32 @@ async fn terminal_cost_counts_once_across_retry_queue_and_database_commit() {
         .execute(&database.pool)
         .await
         .unwrap();
+    // 在线重试只能复用本机相同完成时间和金额的终结事实
+    let other =
+        PgClientBudgetStore::new(database.pool.clone()).with_cluster_instance(Some("second"));
+    assert!(other.settle(fee.clone()).await.is_err());
+    let original =
+        PgClientBudgetStore::new(database.pool.clone()).with_cluster_instance(Some("first"));
+    for mismatch in [
+        ClientBudgetCharge {
+            completed_at: SystemTime::UNIX_EPOCH,
+            ..fee.clone()
+        },
+        ClientBudgetCharge {
+            amount_usd: "1".parse().unwrap(),
+            ..fee.clone()
+        },
+    ] {
+        assert!(original.settle(mismatch).await.is_err());
+    }
+    // 已有终结行可以直接入账移除，任何重写都会触发约束
+    sqlx::query(
+        "alter table client_api_key_pending_charges add constraint prevent_rewrite
+         check (request_id <> 'req_retry') not valid",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
     first.settle(fee).await.unwrap();
     assert_eq!(
         status(&database, "key").await.daily_used_usd.canonical(),
