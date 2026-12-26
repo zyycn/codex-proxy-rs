@@ -237,6 +237,29 @@ struct Fixture {
     root: tempfile::TempDir,
 }
 
+#[cfg(unix)]
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        // 发行包和回滚备份可能包含只读目录，断言完成后让 TempDir 能删除里面的文件
+        // 只遍历夹具内的目录，不跟随符号链接，也不更改文件或硬链接的权限
+        let mut dirs = vec![self.root.path().to_path_buf()];
+        while let Some(dir) = dirs.pop() {
+            let Ok(entries) = fs::read_dir(dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    let path = entry.path();
+                    let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o700));
+                    dirs.push(path);
+                }
+            }
+        }
+    }
+}
+
 impl Fixture {
     fn new() -> Self {
         Self::new_in(std::env::temp_dir())
