@@ -565,16 +565,63 @@ async fn window_aliases_preserve_structure_without_reinterpreting_opaque_ids() {
 }
 
 #[tokio::test]
-async fn image_generation_and_edit_preserve_the_client_turn_identity() {
+async fn search_and_images_use_the_responses_session_and_preserve_turn_identity() {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_provider_contract").await;
     let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/codex/responses"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(CAPTURE_COMPLETED_SSE),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/codex/alpha/search"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"output":"result"})))
+        .expect(1)
+        .mount(&server)
+        .await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data":[]})))
         .expect(2)
         .mount(&server)
         .await;
     let provider = provider_with_base_url(&store, server.uri());
+    let generate = Operation::Generate(GenerateRequest::from_protocol_payload(payload(false, 0)));
+    let search = Operation::Search(StandaloneSearchRequest::from_raw_json(
+        RawJsonPayload::new(
+            "openai",
+            Bytes::from(json!({"id":SESSION_ID,"commands":{}}).to_string()),
+        )
+        .unwrap()
+        .with_context(Map::from_iter([(
+            "turn_metadata".into(),
+            json!(metadata(0).to_string()),
+        )])),
+    ));
+    for (id, request) in [
+        (
+            "req_response_correlation",
+            planned_request("openai", generate),
+        ),
+        (
+            "req_search_correlation",
+            planned_provider_endpoint_request("openai", search),
+        ),
+    ] {
+        let mut stream = provider
+            .clone()
+            .execute(request, context(id, CancellationToken::new()))
+            .await
+            .unwrap();
+        while let Some(event) = stream.next().await {
+            event.unwrap();
+        }
+    }
     let body = Bytes::from_static(br#"{ "prompt":"test", "future":1, "future":2 }"#);
     for kind in [ImageRequestKind::Generation, ImageRequestKind::Edit] {
         let operation = Operation::GenerateImage(ImageRequest::from_raw_json(
@@ -599,14 +646,21 @@ async fn image_generation_and_edit_preserve_the_client_turn_identity() {
         }
     }
     let requests = server.received_requests().await.unwrap();
-    let first = &requests[0].headers["x-codex-image-turn-id"];
+    let session = requests[0].headers["session-id"].to_str().unwrap();
+    let thread = requests[0].headers["thread-id"].to_str().unwrap();
+    assert_eq!(captured_request_body(&requests[1])["id"], session);
+    let first = &requests[2].headers["x-codex-image-turn-id"];
     assert_eq!(first, "source-turn");
-    for request in &requests {
+    for request in &requests[2..] {
         assert_eq!(request.body.as_slice(), body.as_ref());
         assert_eq!(&request.headers["x-codex-image-turn-id"], first);
+    }
+    for request in &requests[1..] {
         let metadata: Value =
             serde_json::from_str(request.headers["x-codex-turn-metadata"].to_str().unwrap())
                 .unwrap();
+        assert_eq!(metadata["session_id"], session);
+        assert_eq!(metadata["thread_id"], thread);
         assert_eq!(metadata["turn_id"], first.to_str().unwrap());
         assert_eq!(metadata["parent_turn_id"], metadata["turn_id"]);
     }

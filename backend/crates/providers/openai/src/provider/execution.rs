@@ -1228,19 +1228,17 @@ async fn create_json_attempt(
     if request.context.deadline().is_elapsed() {
         return Err(CodexHandshakeAttemptError::Timeout);
     };
-    let request_id = request.context.request_id().as_str();
     let trace = request.context.trace();
-    let mut request_context = CodexRequestContext::auxiliary(
-        authorization.expose_secret(),
-        account.upstream_account_id(),
-        request_id,
-        Some(&request.installation_id),
-    );
-    request_context.client_api_key_id = Some(request.context.client_api_key_ref());
-    request_context.trace = Some(&trace);
-    request_context.cookie_header = cookie_header.map(ExposeSecret::expose_secret);
+    let mut request_context = codex_request_context(
+        &request.context,
+        account,
+        &request.installation_id,
+        authorization,
+        cookie_header,
+        account_selection,
+    )
+    .with_trace(&trace);
     request_context.turn_metadata = request.turn_metadata.as_deref();
-    request_context.account_selection = account_selection;
     tokio::select! {
         biased;
         _ = request.context.cancellation().cancelled() => Err(CodexHandshakeAttemptError::Cancelled),
