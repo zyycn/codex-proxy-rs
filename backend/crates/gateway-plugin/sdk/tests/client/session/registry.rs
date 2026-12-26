@@ -186,6 +186,15 @@ async fn cancelling_parent_retires_callback_and_late_reply_does_not_close_sessio
         panic!("expected callback")
     };
 
+    send_call(&mut host, 3, "callback", json!({}), Vec::new()).await;
+    let Message::Callback {
+        id: other_id,
+        parent_id: 3,
+        ..
+    } = receive(&mut host).await.message
+    else {
+        panic!("expected independent callback")
+    };
     send_control(&mut host, Message::Cancel { id: 1 }).await;
     assert!(matches!(
         receive(&mut host).await.message,
@@ -199,10 +208,22 @@ async fn cancelling_parent_retires_callback_and_late_reply_does_not_close_sessio
         },
     )
     .await;
-    send_call(&mut host, 3, "echo", json!("still-ready"), Vec::new()).await;
+    send_control(
+        &mut host,
+        Message::Result {
+            id: other_id,
+            result: json!("independent"),
+        },
+    )
+    .await;
     assert!(matches!(
         receive(&mut host).await.message,
-        Message::Result { id: 3, result } if result == json!("still-ready")
+        Message::Result { id: 3, result } if result == json!("independent")
+    ));
+    send_call(&mut host, 5, "echo", json!("still-ready"), Vec::new()).await;
+    assert!(matches!(
+        receive(&mut host).await.message,
+        Message::Result { id: 5, result } if result == json!("still-ready")
     ));
 
     shutdown(&mut host, task).await;

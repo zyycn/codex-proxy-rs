@@ -288,25 +288,19 @@ impl CallbackRegistry {
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut remaining = BTreeMap::new();
-            let mut finished = Vec::new();
-            for (id, pending) in std::mem::take(&mut state.pending) {
-                if pending.parent_id == parent_id {
-                    if pending.result.is_some() {
-                        retire_callback(&mut state, id, self.maximum_retired);
-                    }
-                    finished.push(pending);
-                } else {
-                    remaining.insert(id, pending);
-                }
+            // 原地移除本次调用的回调，其余父调用保留原有表项，锁外再通知等待者
+            let finished: Vec<_> = state
+                .pending
+                .extract_if(.., |_, callback| callback.parent_id == parent_id)
+                .filter_map(|(id, callback)| callback.result.map(|sender| (id, sender)))
+                .collect();
+            for (id, _) in &finished {
+                retire_callback(&mut state, *id, self.maximum_retired);
             }
-            state.pending = remaining;
             finished
         };
-        for pending in pending {
-            if let Some(result) = pending.result {
-                let _ = result.send(Err(SessionError::Cancelled));
-            }
+        for (_, result) in pending {
+            let _ = result.send(Err(SessionError::Cancelled));
         }
     }
 
