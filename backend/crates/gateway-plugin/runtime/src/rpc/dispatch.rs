@@ -55,7 +55,7 @@ async fn write_loop<W: AsyncWrite + Unpin>(
                 continue;
             }
         } else if let Message::Credit { id, .. } = frame.message()
-            && shared.context(*id).is_none()
+            && !shared.is_active(*id)
         {
             continue;
         }

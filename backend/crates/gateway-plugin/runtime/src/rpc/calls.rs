@@ -40,6 +40,15 @@ struct State {
     calls: BTreeMap<u64, PendingCall>,
 }
 
+impl State {
+    fn active_context(&self, id: u64) -> Option<&CallContext> {
+        self.calls
+            .get(&id)
+            .filter(|call| call.cancellation.is_none())
+            .map(|call| &call.context)
+    }
+}
+
 struct PendingCall {
     _slot: Arc<OwnedSemaphorePermit>,
     execution: Option<OwnedSemaphorePermit>,
@@ -392,11 +401,11 @@ impl Shared {
     }
 
     pub fn context(&self, id: u64) -> Option<CallContext> {
-        self.state()
-            .calls
-            .get(&id)
-            .filter(|call| call.cancellation.is_none())
-            .map(|call| call.context.clone())
+        self.state().active_context(id).cloned()
+    }
+
+    pub(super) fn is_active(&self, id: u64) -> bool {
+        self.state().active_context(id).is_some()
     }
 
     pub fn is_cancelling(&self, id: u64) -> bool {

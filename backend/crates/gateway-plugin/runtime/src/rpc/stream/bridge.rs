@@ -99,8 +99,6 @@ impl RpcStream {
 
 impl Drop for RpcStream {
     fn drop(&mut self) {
-        if self.shared.context(self.id).is_some() {
-            self.shared.cancel(self.id, RpcError::Cancelled);
-        }
+        self.shared.cancel(self.id, RpcError::Cancelled);
     }
 }
