@@ -3,7 +3,10 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use gateway_core::account::{AccountFeedbackStats, ProviderAccountId, RecentRequestStore};
+use gateway_core::account::{
+    AccountFeedbackStats, ProviderAccountId, RecentRequestSnapshot, RecentRequestStore,
+    RecentRequestWindow,
+};
 use gateway_core::engine::RecentRequestPersistence;
 use gateway_core::identity::ProviderKind;
 use gateway_core::lifecycle::CancellationToken;
@@ -164,7 +167,6 @@ async fn corrupt_snapshot_is_reported_without_installing_partial_counts() {
 
 #[tokio::test]
 async fn shared_reader_replaces_changed_seconds_including_delayed_batches() {
-    use gateway_core::account::{RecentRequestSnapshot, RecentRequestWindow};
     let Some((_, mut connection, key)) = repository().await else {
         return;
     };
@@ -217,6 +219,71 @@ async fn shared_reader_replaces_changed_seconds_including_delayed_batches() {
         .await
         .unwrap();
     assert!(reader.load().await.unwrap().unwrap().windows.is_empty());
+}
+
+#[tokio::test]
+async fn local_publications_preserve_peer_counts_and_detect_interleaved_updates() {
+    let Some((_, mut connection, key)) = repository().await else {
+        return;
+    };
+    let namespace = key.strip_suffix(":scheduler:recent-requests:v1").unwrap();
+    let store = |instance| {
+        RedisRecentRequestRepository::new(connection.clone(), namespace)
+            .unwrap()
+            .with_cluster_instance(Some(instance))
+    };
+    let local = store("local");
+    let peer = store("peer");
+    let ttl = Duration::from_secs(120);
+    let captured_at = SystemTime::now();
+    let snapshot = |count| RecentRequestSnapshot {
+        captured_at,
+        elapsed: Duration::from_secs(30),
+        windows: vec![RecentRequestWindow {
+            provider: ProviderKind::new("openai").unwrap(),
+            account: "shared".into(),
+            model: "model".into(),
+            buckets: (1..=17)
+                .map(|age| (Duration::from_secs(age), count))
+                .collect(),
+        }],
+    };
+    async fn check(store: &RedisRecentRequestRepository, expected: u64) {
+        let snapshot = store.load().await.unwrap().unwrap();
+        assert_eq!(snapshot.windows.len(), 1);
+        let buckets = &snapshot.windows[0].buckets;
+        assert_eq!(buckets.len(), 17);
+        assert!(buckets.iter().all(|&(_, count)| count == expected));
+    }
+
+    local.save(&snapshot(1), ttl).await.unwrap();
+    assert!(local.load().await.unwrap().unwrap().windows.is_empty());
+    peer.save(&snapshot(2), ttl).await.unwrap();
+    check(&local, 2).await;
+    // 本机连续更新同一批旧秒桶，其他实例的贡献不变
+    local.save(&snapshot(3), ttl).await.unwrap();
+    check(&local, 2).await;
+    // 两次读取之间先有他机发布，本机写入不能掩盖该增量
+    peer.save(&snapshot(4), ttl).await.unwrap();
+    local.save(&snapshot(5), ttl).await.unwrap();
+    check(&local, 4).await;
+    check(&peer, 5).await;
+    // 同实例丢失回执后重放，仍能恢复其他实例的计数
+    let replay = store("local");
+    replay.save(&snapshot(5), ttl).await.unwrap();
+    check(&replay, 4).await;
+    check(&store("fresh"), 9).await;
+
+    let keys = redis::cmd("KEYS")
+        .arg(format!("{key}:*"))
+        .query_async::<Vec<String>>(&mut connection)
+        .await
+        .unwrap();
+    redis::cmd("DEL")
+        .arg(keys)
+        .query_async::<()>(&mut connection)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

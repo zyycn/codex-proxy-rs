@@ -131,6 +131,40 @@ async fn explicit_deadline_and_observation_lease_do_not_cancel_business() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn short_lease_expires_before_a_retry_or_a_late_first_check() {
+    let ttl = Duration::from_millis(300);
+    for late in [false, true] {
+        let token = CancellationToken::new();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let observed = calls.clone();
+        let started = tokio::time::Instant::now();
+        let _guard = LeaseRenewal::spawn(
+            Deadline::default(),
+            Some(ttl),
+            Some((token.clone(), RequestLeaseKind::Credential)),
+            move |_| {
+                observed.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { Err(temporary_error()) })
+            },
+        );
+        tokio::task::yield_now().await;
+        if late {
+            tokio::time::advance(ttl).await;
+        }
+        token.cancelled().await;
+        assert!((ttl..=ttl + Duration::from_millis(2)).contains(&started.elapsed()));
+        assert_eq!(calls.load(Ordering::SeqCst), usize::from(!late));
+        assert_eq!(
+            token.reason(),
+            Some(CancellationReason::Lease {
+                kind: RequestLeaseKind::Credential,
+                failure: LeaseFailure::Expired,
+            })
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn initial_lease_defers_the_first_renewal_and_drop_stops_the_timer() {
     let calls = Arc::new(AtomicUsize::new(0));
     let observed = calls.clone();

@@ -80,14 +80,15 @@ local function retry_slots(now)
   -- 队首始终可以复查，其他位置只在存在相应空位时复查
   return math.max(1, limit - redis.call('ZCOUNT', KEYS[1], '(' .. now, '+inf'))
 end
-local function wake()
+local function wake(cancelled_rank)
   if scope == '' then return end
   local count = redis.call('ZCARD', order)
-  if count == 0 then return end
+  if count == 0 or (cancelled_rank and cancelled_rank >= count) then return end
   local clock = redis.call('TIME')
   local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
   local rank = retry_slots(now) - 1
-  if rank >= count then return end
+  -- 取消只会让后方的请求前移，已获资格的队位无需重新选号
+  if rank >= count or (cancelled_rank and rank < cancelled_rank) then return end
   local next_ticket = redis.call('ZRANGE', order, rank, rank)[1]
   redis.pcall('PUBLISH', pool .. ':notify', next_ticket)
 end
@@ -104,7 +105,11 @@ static POSITION: LazyLock<Script> = LazyLock::new(|| script(UPDATE));
 
 const UPDATE: &str = r#"
 if not coordinated then return -3 end
-if ARGV[1] == 'cancel' then leave() wake() return 0 end
+if ARGV[1] == 'cancel' then
+  local rank = redis.call('ZRANK', order, ticket)
+  if rank then leave() wake(rank) end
+  return 0
+end
 if not current(ARGV[5], ARGV[6]) then return -3 end
 local clock = redis.call('TIME')
 local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
@@ -239,11 +244,11 @@ impl<K> Queue<K> {
                             }
                             let mut messages = sub.into_on_message();
                             while let Some(message) = messages.next().await {
-                                if let Ok(token) = message.get_payload::<String>()
+                                if let Ok(token) = std::str::from_utf8(message.get_payload_bytes())
                                     && let Some(notify) = listeners
                                         .lock()
                                         .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                        .get(&token)
+                                        .get(token)
                                 {
                                     notify.notify_one();
                                 }

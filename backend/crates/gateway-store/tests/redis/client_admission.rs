@@ -932,6 +932,84 @@ async fn shared_key_renews_the_ticket_without_rewriting_queue_expiries_on_every_
 }
 
 #[tokio::test]
+async fn shared_cancellation_only_notifies_the_newly_eligible_waiter_and_expiry_needs_no_message() {
+    use futures::StreamExt;
+    use gateway_core::{
+        concurrency::{CapacityWait, ConcurrencyQueuePolicy, ConcurrencyWaitBudget},
+        engine::admission::ClientAdmissionPort,
+        policy::ClientApiKeyId,
+    };
+
+    let Some((repo, mut redis, namespace)) = shared_repository().await else {
+        return;
+    };
+    let key = ClientApiKeyId::new("cancel-order").unwrap();
+    let keys = std::slice::from_ref(&key);
+    let mut request = admission_request("running", key.as_str(), Duration::from_secs(30));
+    request.limits.max_concurrency = 3;
+    assert_eq!(
+        repo.admit_client_request(&request).await.unwrap(),
+        ClientAdmissionDecision::Granted
+    );
+    let queue = repo.admission_wait_queue();
+    let policy = ConcurrencyQueuePolicy {
+        max_waiting: 6,
+        timeout: Duration::from_secs(5),
+    };
+    let budgets = [(); 6].map(|()| ConcurrencyWaitBudget::default());
+    let mut waiting = budgets
+        .each_ref()
+        .map(|budget| CapacityWait::new(&queue, policy, None, budget).with_periodic_recheck(true));
+    futures::future::try_join_all(waiting.iter_mut().map(|wait| wait.wait(keys)))
+        .await
+        .unwrap();
+    let mut tickets = waiting
+        .into_iter()
+        .map(|wait| (wait.claim(&key).token.unwrap(), wait))
+        .collect::<std::collections::HashMap<_, _>>();
+    let containers = namespace_keys(&mut redis, &namespace).await;
+    let order = key_with_suffix(&containers, ":wait");
+    let tokens = zmembers(&mut redis, order).await;
+    let client =
+        redis::Client::open(crate::support::test_env("CPR_TEST_REDIS_URL").unwrap()).unwrap();
+    let mut sub = client.get_async_pubsub().await.unwrap();
+    sub.subscribe(format!("{namespace}:wait:client:notify"))
+        .await
+        .unwrap();
+    let mut messages = sub.into_on_message();
+    // 仅前两位有资格，取消后排和队尾不应唤醒已有资格的第二位
+    drop(tickets.remove(&tokens[3]).unwrap());
+    drop(tickets.remove(&tokens[5]).unwrap());
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while zcard(&mut redis, order).await != 4 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    drop(tickets.remove(&tokens[0]).unwrap());
+    let message = tokio::time::timeout(Duration::from_secs(1), messages.next())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(message.get_payload_bytes(), tokens[2].as_bytes());
+
+    // 运行槽自然到期没有发布通知，最后一位仍可按周期取得第三个名额
+    let last = tickets.get_mut(&tokens[4]).unwrap();
+    assert!(!last.can_try(&key));
+    redis::cmd("PEXPIRE")
+        .arg(key_with_suffix(&containers, ":active"))
+        .arg(0)
+        .query_async::<()>(&mut redis)
+        .await
+        .unwrap();
+    last.wait(keys).await.unwrap();
+    assert!(last.can_try(&key));
+    drop(tickets);
+    delete_namespace_keys(&mut redis, &namespace).await;
+}
+
+#[tokio::test]
 async fn shared_key_queue_cancellation_and_expired_tokens_cannot_take_a_slot() {
     use gateway_core::{
         concurrency::{CapacityWait, ConcurrencyQueuePolicy, ConcurrencyWaitBudget},

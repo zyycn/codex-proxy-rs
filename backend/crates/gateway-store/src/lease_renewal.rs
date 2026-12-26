@@ -47,8 +47,11 @@ impl LeaseRenewal {
                     tokio::select! {
                         biased;
                         () = &mut cancelled => return,
-                        () = tokio::time::sleep_until(expires) => break LeaseFailure::Expired,
-                        () = tokio::time::sleep_until(at) => {}
+                        () = tokio::time::sleep_until(at.min(expires)) => {}
+                    }
+                    // 唤醒时可能已经错过续期窗口，到期优先于发起下一次续期
+                    if tokio::time::Instant::now() >= expires {
+                        break LeaseFailure::Expired;
                     }
                 }
                 let ttl = deadline.bounded(REQUEST_LEASE_TTL);
