@@ -4,6 +4,7 @@ import { useAsyncAction } from '@/composables/useAsyncAction'
 import { usePagedQuery } from '@/composables/usePagedQuery'
 import { t } from '@/i18n'
 import { notification as ZNotification } from '@/plugins/notification'
+import { useProxySearch } from '../../composables/useProxySearch'
 
 export function useProxyAccounts(options: {
   isOpen: () => boolean
@@ -19,6 +20,10 @@ export function useProxyAccounts(options: {
       proxyId: options.proxyId() ?? '',
       search: search.value.trim() || undefined,
     }, requestOptions),
+  })
+  const { resetSearch } = useProxySearch(search, () => {
+    if (options.isOpen() && options.proxyId())
+      void query.reloadFromStart()
   })
   const pagination = computed(() => ({
     currentPage: query.page.value,
@@ -70,7 +75,7 @@ export function useProxyAccounts(options: {
     })
     if (!options.isOpen())
       return
-    search.value = ''
+    resetSearch()
     if (options.proxyId()) {
       void query.reloadFromStart()
     }
@@ -79,13 +84,6 @@ export function useProxyAccounts(options: {
       query.total.value = 0
     }
   }, { immediate: true, flush: 'sync' })
-  watch(search, (_value, _previous, onCleanup) => {
-    const timer = setTimeout(() => {
-      if (options.isOpen() && options.proxyId())
-        void query.reloadFromStart()
-    }, 300)
-    onCleanup(() => clearTimeout(timer))
-  })
 
   return {
     accounts: query.items,

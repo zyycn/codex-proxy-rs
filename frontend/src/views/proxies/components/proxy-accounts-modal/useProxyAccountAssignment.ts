@@ -6,6 +6,7 @@ import { usePagedQuery } from '@/composables/usePagedQuery'
 import { useTableSelection } from '@/composables/useTableSelection'
 import { t } from '@/i18n'
 import { notification as ZNotification } from '@/plugins/notification'
+import { useProxySearch } from '../../composables/useProxySearch'
 
 export function useProxyAccountAssignment(options: {
   isOpen: () => boolean
@@ -20,6 +21,10 @@ export function useProxyAccountAssignment(options: {
       ...pagination,
       search: search.value.trim() || undefined,
     }, requestOptions),
+  })
+  const { resetSearch } = useProxySearch(search, () => {
+    if (options.isOpen() && options.proxy())
+      void query.reloadFromStart()
   })
   const selection = useTableSelection()
   const tooManySelected = computed(() => selection.selectedIds.value.size > MAX_ACCOUNT_BATCH_UPDATE)
@@ -65,18 +70,10 @@ export function useProxyAccountAssignment(options: {
     selection.selectedIds.value = new Set()
     if (!options.isOpen())
       return
-    search.value = ''
+    resetSearch()
     if (options.proxy())
       void query.reloadFromStart()
   }, { immediate: true, flush: 'sync' })
-
-  watch(search, (_value, _previous, onCleanup) => {
-    const timer = setTimeout(() => {
-      if (options.isOpen() && options.proxy())
-        void query.reloadFromStart()
-    }, 300)
-    onCleanup(() => clearTimeout(timer))
-  })
 
   return {
     accounts: query.items,

@@ -11,6 +11,7 @@ import { notification as ZNotification } from '@/plugins/notification'
 import { normalizeRequestLocation } from '@/utils/location'
 import { errorMessage } from '@/utils/operation'
 import { proxyResultData, ProxyTestBusyError } from '../utils/batch'
+import { useProxySearch } from './useProxySearch'
 
 export function useProxies() {
   const search = shallowRef('')
@@ -19,6 +20,7 @@ export function useProxies() {
     initialPageSize: 20,
     load: (pagination, options) => getProxies({ ...pagination, search: search.value.trim() || undefined }, options),
   })
+  const { resetSearch } = useProxySearch(search, query.reloadFromStart)
   const { items: proxies, loading } = query
   const pagination = computed(() => ({ currentPage: query.page.value, pageSize: query.pageSize.value, total: query.total.value }))
   const showForm = shallowRef(false)
@@ -249,7 +251,7 @@ export function useProxies() {
   }
 
   async function reloadAfterCreate() {
-    search.value = ''
+    resetSearch()
     await query.reloadFromStart()
   }
 
@@ -309,12 +311,6 @@ export function useProxies() {
     form.proxyUrl = ''
   }
 
-  watch(search, (_value, _previous, onCleanup) => {
-    const timer = setTimeout(() => {
-      void query.reloadFromStart()
-    }, 300)
-    onCleanup(() => clearTimeout(timer))
-  })
   onMounted(() => void query.execute())
 
   return {
