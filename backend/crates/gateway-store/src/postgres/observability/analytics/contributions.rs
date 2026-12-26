@@ -145,14 +145,17 @@ impl AnalyticsSnapshot<'_> {
             .await
             .map_err(|e| postgres_unavailable("read maintained aggregate contributions", e))?
         {
-            let mut name: String = get(&row, "name")?;
-            if account_models.is_some() {
+            let name: String = get(&row, "name")?;
+            let key = if account_models.is_some() {
+                // 原生账号状态按原始窗口起点建键，保留 PostgreSQL 无法往返的纳秒部分
                 let key: (String, String) = serde_json::from_str(&name)
                     .map_err(|_| invalid("invalid aggregate account key"))?;
-                name = serde_json::to_string(&key)
+                let name = serde_json::to_string(&key)
                     .map_err(|_| invalid("encode aggregate account key"))?;
-            }
-            let key = (get(&row, "output_bucket")?, name);
+                (range.start, name)
+            } else {
+                (get(&row, "output_bucket")?, name)
+            };
             let state = states.entry(key).or_default();
             if model_providers {
                 state

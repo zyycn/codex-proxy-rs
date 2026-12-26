@@ -760,6 +760,41 @@ async fn usage_summary_keeps_sparse_history_and_dirty_quarters_disjoint() {
 }
 
 #[tokio::test]
+async fn account_usage_merges_imported_and_native_tokens_for_precise_ranges() {
+    let Some(database) = TestDatabase::create("precise_usage_contribution").await else {
+        return;
+    };
+    let now = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+    seed_observability_facts(&database.pool, now).await.unwrap();
+    super::drain_analytics(&database.pool).await;
+    sqlx::query(
+        "insert into request_analytics_1h
+         (bucket_start,collection,dimensions,outcome,schema_version,histogram_version,counts,costs,distributions)
+         values ($1, 'usage_contribution', array['openai','upstream-model','acct_observe','','','','import'],
+                 '',0,0,'{\"total_tokens\":80}','{}','{}')",
+    )
+    .bind(now - TimeDelta::hours(1))
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let repository = observability_repository(&database.pool);
+    for nanos in [0, 123] {
+        let start = now - TimeDelta::minutes(70) + TimeDelta::nanoseconds(nanos);
+        let range = ObservabilityRange::new(start, now).unwrap();
+        let accounts = repository
+            .provider_account_usage(
+                ProviderAccountUsageQuery::for_accounts(range, vec!["acct_observe".to_owned()])
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(accounts[0].total_tokens, Some(200), "start {start}");
+        assert_eq!(accounts[0].models[0].total_tokens, Some(200));
+    }
+    database.close().await;
+}
+
+#[tokio::test]
 async fn usage_page_should_always_return_total() {
     let Some(database) = TestDatabase::create("usage_page_with_total").await else {
         return;
