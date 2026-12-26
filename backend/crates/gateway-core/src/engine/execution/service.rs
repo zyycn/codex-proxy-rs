@@ -840,14 +840,21 @@ impl DefaultExecutionService {
             (ExecutionAdmission::Nested(permit), None)
         } else {
             let admission_started_at = Instant::now();
-            let admission = self
-                .acquire_client_admission(
+            let admission = authorization
+                .cancellation
+                .run_until_cancelled(self.acquire_client_admission(
                     &request.client,
                     request_id,
                     authorization.deadline_at,
                     authorization.cancellation.clone(),
-                )
-                .await?;
+                ))
+                .await
+                .ok_or_else(|| {
+                    GatewayError::new(
+                        GatewayErrorKind::Cancelled,
+                        "Request admission was cancelled.",
+                    )
+                })??;
             let admission = if let Some(permit) = authorization.nested_permit.take() {
                 ExecutionAdmission::Bound(admission, permit)
             } else {
@@ -1404,10 +1411,8 @@ impl DefaultExecutionService {
                 })
                 .fuse();
             let timeout = deadline_at.wait().fuse();
-            let cancelled = cancellation.cancelled().fuse();
-            pin_mut!(acquire, timeout, cancelled);
+            pin_mut!(acquire, timeout);
             let decision = select_biased! {
-                () = cancelled => return Err(GatewayError::new(GatewayErrorKind::Cancelled, "Request admission was cancelled.")),
                 result = acquire => result.map_err(|source| GatewayError::new(GatewayErrorKind::NoAvailableProvider, "Request admission is temporarily unavailable.").with_source(source))?,
                 _ = timeout => return Err(GatewayError::new(GatewayErrorKind::Timeout, "Request deadline elapsed.")),
             };

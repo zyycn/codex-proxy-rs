@@ -5439,6 +5439,53 @@ fn cancelled_waiter_releases_its_place_and_new_requests_do_not_overtake_fifo() {
 }
 
 #[test]
+fn cancelling_a_queued_key_request_reclaims_its_place_before_the_next_admission() {
+    block_on(async {
+        for at_head in [true, false] {
+            let (service, admissions) = queue_service(1, 2, Duration::from_secs(2));
+            let running = service
+                .start(request(&service, ClientTransport::HttpSse))
+                .await
+                .unwrap();
+            let mut other = service.start(request(&service, ClientTransport::HttpSse));
+            let req = request(&service, ClientTransport::HttpSse);
+            let prepared = service.prepare_execution(req.client).await.unwrap();
+            let cancellation = prepared.cancellation();
+            let mut queued = service.start_prepared(
+                prepared,
+                gateway_core::engine::execution::PreparedExecutionRequest {
+                    public_model: req.public_model,
+                    operation: req.operation,
+                    metadata: req.metadata,
+                },
+            );
+            if !at_head {
+                assert!(futures::poll!(other.as_mut()).is_pending());
+            }
+            assert!(futures::poll!(queued.as_mut()).is_pending());
+            if at_head {
+                assert!(futures::poll!(other.as_mut()).is_pending());
+            }
+
+            cancellation.cancel();
+            assert!(matches!(
+                futures::poll!(queued.as_mut()),
+                std::task::Poll::Ready(Err(error)) if error.kind() == GatewayErrorKind::Cancelled
+            ));
+            let mut replacement = service.start(request(&service, ClientTransport::HttpSse));
+            assert!(futures::poll!(replacement.as_mut()).is_pending());
+            assert_eq!(admissions.granted.load(Ordering::SeqCst), 1);
+            drop(running);
+            let first = other.await.unwrap();
+            assert!(futures::poll!(replacement.as_mut()).is_pending());
+            drop(first);
+            drop(replacement.await.unwrap());
+            assert_eq!(admissions.granted.load(Ordering::SeqCst), 3);
+        }
+    });
+}
+
+#[test]
 fn queue_timeout_and_rpm_rejection_leave_no_new_admission() {
     block_on(async {
         let (service, admissions) = queue_service(1, 1, Duration::from_secs(1));
