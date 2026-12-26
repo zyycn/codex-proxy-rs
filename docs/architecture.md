@@ -359,7 +359,7 @@ Client Key 鉴权完成后，API 从有界请求头识别客户端，按请求�
 每个进入执行会话的逻辑请求使用一个模型执行 ID。一次 attempt 只绑定一个账号并返回冷流，Core 先确认元数据、登记尝试，再允许读取或发送。各次尝试的费用随逻辑请求累计。请求观测的持久性见[请求记录与交付](#请求记录与交付)
 
 Core 的 [retry](../backend/crates/gateway-core/src/engine/retry.rs) 分别判定准备失败和流失败可用的恢复方式。
-[coordinator](../backend/crates/gateway-core/src/engine/coordinator.rs) 提供发送、交付和剩余预算等事实，负责推进候选、执行等待和记录结果
+[coordinator](../backend/crates/gateway-core/src/engine/coordinator.rs) 提供发送、交付和剩余预算等事实，负责推进候选、执行等待和记录结果。单次读取中断后，同一会话恢复读取时沿用待重试的账号与传输约束，只等待剩余退避时间
 
 | 恢复时需核对的事实 | 谁提供，谁裁决 |
 | --- | --- |

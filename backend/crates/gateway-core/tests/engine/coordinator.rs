@@ -4437,7 +4437,9 @@ fn server_retry_advice_should_override_local_backoff_and_transport_fallback() {
         let mut collection = Box::pin(session.collect_uncommitted());
         assert!(block_on(async { futures::poll!(&mut collection) }).is_pending());
         assert_eq!(provider.contexts.lock().unwrap().len(), 1);
-        block_on(collection).unwrap();
+        // 中断一次读取再恢复，仍需执行原退避并沿用原账号与传输策略
+        drop(collection);
+        block_on(session.collect_uncommitted()).unwrap();
         assert!(started.elapsed() >= advised_delay);
         let trace = session.trace().snapshot().unwrap();
         let retry = trace["events"]
@@ -5298,6 +5300,57 @@ fn transient_backoff_obeys_request_deadline() {
             Err(EngineError::Deadline)
         ));
         assert_eq!(provider.contexts.lock().expect("contexts").len(), 1);
+    }
+}
+
+#[test]
+fn interrupted_retry_preparation_keeps_the_required_account_and_transport() {
+    for (error, transport) in [
+        (
+            ProviderError::new(ProviderErrorKind::Unauthorized, UpstreamSendState::Sent)
+                .with_status(401)
+                .with_replay_safe()
+                .with_same_account_retry(),
+            AttemptTransport::Default,
+        ),
+        (
+            ProviderError::new(ProviderErrorKind::Transport, UpstreamSendState::NotSent)
+                .with_pre_delivery_transport_fallback(),
+            AttemptTransport::Fallback,
+        ),
+    ] {
+        let operation = generate_operation();
+        let route_plan = plan(&operation);
+        let (coordinator, store, provider) = coordinator(vec![
+            Script::Stream {
+                account_id: "acct_first",
+                items: vec![Err(error)],
+            },
+            Script::Pending,
+            Script::Stream {
+                account_id: "acct_first",
+                items: complete_stream(None),
+            },
+        ]);
+        let mut session = block_on(coordinator.start(
+            model_request(&operation, SystemTime::now() + Duration::from_secs(30)),
+            operation,
+            route_plan,
+            None,
+            None,
+            CancellationToken::new(),
+        ))
+        .unwrap();
+        let mut next = Box::pin(session.next_event());
+        assert!(block_on(async { futures::poll!(&mut next) }).is_pending());
+        assert_eq!(provider.contexts.lock().unwrap().len(), 2);
+        drop(next);
+        block_on(session.next_event()).unwrap().unwrap();
+        let contexts = provider.contexts.lock().unwrap();
+        let account = ProviderAccountId::new("acct_first").unwrap();
+        assert_eq!(contexts[2].required_account(), Some(&account));
+        assert_eq!(contexts[2].transport(), transport);
+        assert_eq!(store.state.lock().unwrap().attempts.len(), 2);
     }
 }
 

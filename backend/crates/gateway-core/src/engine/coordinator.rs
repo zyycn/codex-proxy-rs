@@ -496,8 +496,17 @@ struct PendingAttemptRetry {
     account: crate::account::ProviderAccountId,
     transport: AttemptTransport,
     delay: Duration,
+    delay_started_at: Option<Instant>,
     transport_recovery: bool,
     reserve_connection_rotation: bool,
+}
+
+impl PendingAttemptRetry {
+    // 只有真正开始等待才计时，读取被中断后只等待剩余时间
+    fn remaining_delay(&mut self) -> Duration {
+        let started = self.delay_started_at.get_or_insert_with(Instant::now);
+        self.delay.saturating_sub(started.elapsed())
+    }
 }
 
 /// API 可逐事件消费的 Core 执行会话
@@ -1152,26 +1161,29 @@ where
     }
 
     async fn prepare_attempt(&mut self) -> Result<Option<PullOutcome>, EngineError> {
-        let pending_retry = self.pending_retry.take();
-        let is_transport_recovery = pending_retry
+        let is_transport_recovery = self
+            .pending_retry
             .as_ref()
             .is_some_and(|retry| retry.transport_recovery);
-        let connection_rotation_reserved = pending_retry
+        let connection_rotation_reserved = self
+            .pending_retry
             .as_ref()
             .is_some_and(|retry| retry.reserve_connection_rotation);
         if !is_transport_recovery && self.remaining_routing_attempts() == 0 {
             return Err(EngineError::EmptyRoutingPlan);
         }
-        if let Some(recovery) = pending_retry.as_ref()
-            && !recovery.delay.is_zero()
-        {
+        let remaining_delay = self
+            .pending_retry
+            .as_mut()
+            .map_or(Duration::ZERO, PendingAttemptRetry::remaining_delay);
+        if !remaining_delay.is_zero() {
             let deadline = self
                 .connection_budget
                 .startup_remaining()
                 .map_or(self.deadline, |remaining| {
                     self.deadline.min(SystemTime::now() + remaining)
                 });
-            match poll_retry_delay(recovery.delay, self.cancellation.clone(), deadline).await {
+            match poll_retry_delay(remaining_delay, self.cancellation.clone(), deadline).await {
                 RetryDelayBoundary::Elapsed => {}
                 RetryDelayBoundary::Cancelled => {
                     self.finish_interruption(&EngineError::Cancelled).await?;
@@ -1247,10 +1259,9 @@ where
             .checked_add(1)
             .and_then(NonZeroU32::new)
             .ok_or(EngineError::EmptyRoutingPlan)?;
-        // 请求局部恢复钉选在此被一次性消费，只绑定本次 replay attempt；
-        // 外部 required_account 每次 attempt 都重新生效
-        let (pinned_account, attempt_transport) = if let Some(recovery) = pending_retry {
-            (Some(recovery.account), recovery.transport)
+        // 恢复约束保留到 Provider 返回准备结果，等待选号时中断读取不能丢失钉选
+        let (pinned_account, attempt_transport) = if let Some(recovery) = &self.pending_retry {
+            (Some(recovery.account.clone()), recovery.transport)
         } else {
             match &self.account_selection {
                 AccountSelection::Diagnostic(target) => {
@@ -1258,7 +1269,7 @@ where
                 }
                 AccountSelection::Scheduled(_) => (
                     self.recovery_account
-                        .take()
+                        .clone()
                         .or_else(|| self.account_selection.required_account().cloned()),
                     self.connection_rotation
                         .as_ref()
@@ -1388,6 +1399,8 @@ where
             self.deadline,
         )
         .await;
+        self.pending_retry = None;
+        self.recovery_account = None;
         let stream = match provider_boundary {
             ProviderBoundary::Cancelled => {
                 self.finish_interruption(&EngineError::Cancelled).await?;
@@ -2061,6 +2074,7 @@ where
                         account: account.clone(),
                         transport: current.transport,
                         delay,
+                        delay_started_at: None,
                         transport_recovery: false,
                         reserve_connection_rotation: false,
                     });
@@ -2074,6 +2088,7 @@ where
                         account: account.clone(),
                         transport,
                         delay,
+                        delay_started_at: None,
                         transport_recovery: true,
                         reserve_connection_rotation: reserve_rotation,
                     });
@@ -2089,6 +2104,7 @@ where
                         account: account.clone(),
                         transport,
                         delay,
+                        delay_started_at: None,
                         transport_recovery: true,
                         reserve_connection_rotation: false,
                     });
