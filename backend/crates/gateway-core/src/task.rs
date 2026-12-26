@@ -517,12 +517,15 @@ pub enum WorkerContribution {
 }
 
 impl WorkerContribution {
+    /// 已在启动时读取共享观测的任务可从上次成功读取起计算剩余间隔
+    pub const SHARED_CACHE_SYNC_INTERVAL: Duration = Duration::from_secs(30);
+
     /// 各副本只读共享观测，远端采集继续由持租维护任务负责
     pub fn shared_cache_sync(
         owner: &str,
         task: Box<dyn ScheduledTask>,
     ) -> Result<Self, WorkerDefinitionError> {
-        let interval = Duration::from_secs(30);
+        let interval = Self::SHARED_CACHE_SYNC_INTERVAL;
         let schedule = WorkerSchedule::try_new(
             interval,
             Duration::from_secs(1),

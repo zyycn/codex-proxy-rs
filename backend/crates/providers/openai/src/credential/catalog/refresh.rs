@@ -105,8 +105,17 @@ impl CodexCredentialCatalogService {
         self.cache
             .write()
             .map_err(|_| CodexCredentialCatalogError::Cache)?
-            .restored = true;
+            .restored_at = Some(tokio::time::Instant::now());
         Ok(())
+    }
+
+    pub(crate) fn restored_at(
+        &self,
+    ) -> Result<Option<tokio::time::Instant>, CodexCredentialCatalogError> {
+        self.cache
+            .read()
+            .map(|cache| cache.restored_at)
+            .map_err(|_| CodexCredentialCatalogError::Cache)
     }
 
     pub(super) fn state_revision(&self) -> Result<u64, CodexCredentialCatalogError> {
@@ -325,12 +334,7 @@ impl CodexCredentialCatalogService {
     pub async fn refresh_catalogs(&self) -> Result<(), CodexCredentialCatalogError> {
         let _writer = self.refresh_lock.lock().await;
         // 启动时数据库暂不可用，应先重试恢复，不能把整池误判为没有历史
-        if !self
-            .cache
-            .read()
-            .map_err(|_| CodexCredentialCatalogError::Cache)?
-            .restored
-        {
+        if self.restored_at()?.is_none() {
             self.restore().await?;
         }
         let revision = self.state_revision()?;
