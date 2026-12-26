@@ -3,6 +3,12 @@
 use super::*;
 use futures::TryStreamExt;
 
+pub(super) struct BucketPlan {
+    pub(super) hours: Vec<ObservabilityRange>,
+    pub(super) quarters: Vec<ObservabilityRange>,
+    pub(super) spans: Vec<(DateTime<Utc>, DateTime<Utc>)>,
+}
+
 pub(crate) struct AnalyticsSnapshot<'a> {
     pub tx: sqlx::Transaction<'a, Postgres>,
     pub(super) status: AnalyticsStatus,
@@ -742,25 +748,13 @@ impl<'a> AnalyticsSnapshot<'a> {
         } else {
             ("key", "client_api_key_ref", &filter.client_api_key_ref)
         };
-        let spans = self.uncovered_spans(range).await?;
+        let BucketPlan {
+            hours,
+            quarters,
+            spans,
+        } = self.bucket_plan(range, true).await?;
         let (starts, ends): (Vec<_>, Vec<_>) = spans.into_iter().unzip();
-        let (hours, quarters) = self.summary_buckets(range, true).await?;
-        let mut day_hours = BTreeMap::<DateTime<Utc>, usize>::new();
-        for hour in &hours {
-            *day_hours.entry(bucket_for(*hour, 86400)?).or_default() += 1;
-        }
-        let days = day_hours
-            .into_iter()
-            .filter_map(|(day, count)| (count == 24).then_some(day))
-            .collect::<Vec<_>>();
-        let hours = hours
-            .into_iter()
-            .filter(|hour| {
-                !days
-                    .iter()
-                    .any(|day| *hour >= *day && *hour < *day + TimeDelta::days(1))
-            })
-            .collect::<Vec<_>>();
+        let (days, hours) = split_complete_buckets(hours, 86400)?;
         let mut query = QueryBuilder::<Postgres>::new("with edge_facts as materialized (");
         if starts.is_empty() {
             query.push("select null::text as key,0::bigint as request_count where false");
@@ -775,10 +769,10 @@ impl<'a> AnalyticsSnapshot<'a> {
             ));
         }
         query.push("), contributions as (select key,request_count from edge_facts");
-        for (table, column, seconds, buckets) in [
-            ("request_analytics_1d_counts", "dimension", 86400, days),
-            ("request_analytics_1h", "dimensions[1]", 3600, hours),
-            ("request_analytics_15m", "dimensions[1]", 900, quarters),
+        for (table, column, buckets) in [
+            ("request_analytics_1d_counts", "dimension", days),
+            ("request_analytics_1h", "dimensions[1]", hours),
+            ("request_analytics_15m", "dimensions[1]", quarters),
         ] {
             if buckets.is_empty() {
                 continue;
@@ -787,7 +781,7 @@ impl<'a> AnalyticsSnapshot<'a> {
             query.push(format!(" union all select {column} as key,sum(request_count)::bigint as request_count from {table} a where collection in ('account','key') and collection="))
                 .push_bind(collection).push(" and schema_version=").push_bind(SCHEMA_VERSION)
                 .push(" and histogram_version=").push_bind(HISTOGRAM_VERSION);
-            push_summary_buckets(&mut query, &buckets, seconds);
+            push_summary_buckets(&mut query, &buckets);
             if let Some(outcome) = &filter.outcome {
                 query.push(" and outcome=").push_bind(outcome);
             }
@@ -835,30 +829,37 @@ impl<'a> AnalyticsSnapshot<'a> {
         Ok((total, keys))
     }
 
-    pub(super) async fn summary_buckets(
+    pub(super) async fn bucket_plan(
         &mut self,
         range: ObservabilityRange,
         use_hourly: bool,
-    ) -> StoreResult<(Vec<DateTime<Utc>>, Vec<DateTime<Utc>>)> {
-        // 先按时间确定互斥的完整桶，空的十五分钟集合不读取汇总表
-        let rows = sqlx::query("with quarters as materialized (select q.bucket_start,date_bin(interval '1 hour',q.bucket_start,timestamptz '2000-01-01 UTC') as hour_start from generate_series(date_bin(interval '15 minutes',$1::timestamptz,timestamptz '2000-01-01 UTC'),$2::timestamptz-interval '15 minutes',interval '15 minutes') q(bucket_start) where q.bucket_start >= $1 and not exists(select 1 from request_analytics_pending_buckets p where p.bucket_start=q.bucket_start)), hours as (select hour_start from quarters where $3 group by hour_start having count(*)=4) select q.bucket_start,h.hour_start from quarters q left join hours h on h.hour_start=q.hour_start order by q.bucket_start")
-            .bind(range.start).bind(range.end).bind(use_hourly)
-            .fetch_all(&mut *self.tx).await.map_err(|error|postgres_unavailable("select disjoint analytics buckets",error))?;
-        let mut hours = Vec::new();
-        let mut quarters = Vec::new();
-        for row in rows {
-            if let Some(hour) = get::<Option<DateTime<Utc>>>(&row, "hour_start")? {
-                if hours.last() != Some(&hour) {
-                    hours.push(hour);
-                }
-            } else {
-                quarters.push(get(&row, "bucket_start")?);
+    ) -> StoreResult<BucketPlan> {
+        // 只查询待重建桶，汇总区间取事实区间的补集，避免数据库时间精度截断使两者重叠
+        let spans = self.uncovered_spans(range).await?;
+        let mut clean = Vec::new();
+        let mut cursor = range.start;
+        for (start, end) in spans.iter().copied().chain([(range.end, range.end)]) {
+            if cursor < start {
+                clean.push(ObservabilityRange {
+                    start: cursor,
+                    end: start,
+                });
             }
+            cursor = end;
         }
-        Ok((hours, quarters))
+        let (hours, quarters) = if use_hourly {
+            split_complete_buckets(clean, 3600)?
+        } else {
+            (Vec::new(), clean)
+        };
+        Ok(BucketPlan {
+            hours,
+            quarters,
+            spans,
+        })
     }
 
-    pub(super) async fn uncovered_spans(
+    async fn uncovered_spans(
         &mut self,
         range: ObservabilityRange,
     ) -> StoreResult<Vec<(DateTime<Utc>, DateTime<Utc>)>> {
@@ -866,7 +867,9 @@ impl<'a> AnalyticsSnapshot<'a> {
         let complete_start = if first == range.start {
             first
         } else {
-            first + TimeDelta::minutes(15)
+            first
+                .checked_add_signed(TimeDelta::minutes(15))
+                .unwrap_or(range.end)
         };
         let complete_end = bucket_for(range.end, 900)?;
         let mut spans = Vec::new();
@@ -995,7 +998,7 @@ impl<'a> AnalyticsSnapshot<'a> {
             selected
         };
         let mut result = BTreeMap::<(DateTime<Utc>, String), MetricState>::new();
-        if let Some(collection) = selected {
+        let spans = if let Some(collection) = selected {
             self.approximate |= read_distributions;
             let use_hourly = granularity != Some(ObservationGranularity::FifteenMinutes)
                 && boundaries.as_ref().is_none_or(|values| {
@@ -1003,10 +1006,14 @@ impl<'a> AnalyticsSnapshot<'a> {
                         .iter()
                         .all(|value| value.timestamp().rem_euclid(3600) == 0)
                 });
-            let (hours, quarters) = self.summary_buckets(range, use_hourly).await?;
-            for (table, seconds, buckets) in [
-                ("request_analytics_1h", 3600, hours),
-                ("request_analytics_15m", 900, quarters),
+            let BucketPlan {
+                hours,
+                quarters,
+                spans,
+            } = self.bucket_plan(range, use_hourly).await?;
+            for (table, buckets) in [
+                ("request_analytics_1h", hours),
+                ("request_analytics_15m", quarters),
             ] {
                 if buckets.is_empty() {
                     continue;
@@ -1042,7 +1049,7 @@ impl<'a> AnalyticsSnapshot<'a> {
                 query.push(format!(" as output_bucket,{name} as name,{provider}outcome,counts,{costs},{distribution_sql},last_used_at from {table} a where collection="))
                     .push_bind(collection).push(" and schema_version=").push_bind(SCHEMA_VERSION)
                     .push(" and histogram_version=").push_bind(HISTOGRAM_VERSION);
-                push_summary_buckets(&mut query, &buckets, seconds);
+                push_summary_buckets(&mut query, &buckets);
                 push_collection_filter(&mut query, collection, filter);
                 if let Some(keys) = selected_keys {
                     query
@@ -1085,9 +1092,7 @@ impl<'a> AnalyticsSnapshot<'a> {
                     result.entry((bucket, name)).or_default().merge(&state)?;
                 }
             }
-        }
-        let spans = if selected.is_some() {
-            self.uncovered_spans(range).await?
+            spans
         } else {
             vec![(range.start, range.end)]
         };
@@ -1190,29 +1195,82 @@ impl<'a> AnalyticsSnapshot<'a> {
     }
 }
 
+// 只按边界切分连续区间，超长保留期也不逐刻钟展开
+fn split_complete_buckets(
+    ranges: Vec<ObservabilityRange>,
+    seconds: i64,
+) -> StoreResult<(Vec<ObservabilityRange>, Vec<ObservabilityRange>)> {
+    let mut full = Vec::new();
+    let mut edges = Vec::new();
+    let width = TimeDelta::seconds(seconds);
+    for range in ranges {
+        if range.end - range.start < width {
+            edges.push(range);
+            continue;
+        }
+        let mut start = bucket_for(range.start, seconds)?;
+        if start < range.start {
+            start += width;
+        }
+        let end = bucket_for(range.end, seconds)?;
+        if start >= end {
+            edges.push(range);
+            continue;
+        }
+        if range.start < start {
+            edges.push(ObservabilityRange {
+                start: range.start,
+                end: start,
+            });
+        }
+        full.push(ObservabilityRange { start, end });
+        if end < range.end {
+            edges.push(ObservabilityRange {
+                start: end,
+                end: range.end,
+            });
+        }
+    }
+    Ok((full, edges))
+}
+
+pub(super) fn summary_boundaries(ranges: &[ObservabilityRange]) -> Vec<DateTime<Utc>> {
+    ranges.iter().flat_map(|r| [r.start, r.end]).collect()
+}
+
 pub(super) fn push_summary_buckets(
     query: &mut QueryBuilder<Postgres>,
-    buckets: &[DateTime<Utc>],
-    seconds: i64,
+    ranges: &[ObservabilityRange],
 ) {
-    let (Some(first), Some(last)) = (buckets.first(), buckets.last()) else {
+    let (Some(first), Some(last)) = (ranges.first(), ranges.last()) else {
         query.push(" and false");
         return;
     };
+    // 只有首尾两段时分别走范围索引，避免为了几个边缘桶扫描中间的完整历史
+    if ranges.len() == 2 {
+        query
+            .push(" and ((bucket_start >= ")
+            .push_bind(first.start)
+            .push(" and bucket_start < ")
+            .push_bind(first.end)
+            .push(") or (bucket_start >= ")
+            .push_bind(last.start)
+            .push(" and bucket_start < ")
+            .push_bind(last.end)
+            .push("))");
+        return;
+    }
     query
         .push(" and bucket_start >= ")
-        .push_bind(*first)
-        .push(" and bucket_start <= ")
-        .push_bind(*last);
-    // 连续干净区间直接范围扫描；只有被 dirty 桶分割时才追加集合过滤
-    if buckets
-        .windows(2)
-        .any(|pair| pair[1] - pair[0] != TimeDelta::seconds(seconds))
-    {
+        .push_bind(first.start)
+        .push(" and bucket_start < ")
+        .push_bind(last.end);
+    // 首尾保留索引范围条件，多个区间按有序起止边界二分，奇数位置在左闭右开区间内
+    if ranges.len() > 1 {
         query
-            .push(" and bucket_start=any(")
-            .push_bind(buckets.to_vec())
-            .push(")");
+            .push(" and width_bucket(bucket_start,")
+            .push_bind(summary_boundaries(ranges))
+            .push("::timestamptz[]) % 2 = 1");
     }
 }
 

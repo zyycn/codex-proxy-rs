@@ -234,10 +234,14 @@ impl AnalyticsSnapshot<'_> {
         } else {
             ("account", "''::text")
         };
-        let (hours, quarters) = self.summary_buckets(range, true).await?;
-        for (table, seconds, buckets) in [
-            ("request_analytics_1h", 3600, hours),
-            ("request_analytics_15m", 900, quarters),
+        let BucketPlan {
+            hours,
+            quarters,
+            spans,
+        } = self.bucket_plan(range, true).await?;
+        for (table, buckets) in [
+            ("request_analytics_1h", hours),
+            ("request_analytics_15m", quarters),
         ] {
             if buckets.is_empty() {
                 continue;
@@ -252,7 +256,7 @@ impl AnalyticsSnapshot<'_> {
                 .push(" and dimensions[1]=any(")
                 .push_bind(account_ids)
                 .push("::text[])");
-            push_summary_buckets(&mut query, &buckets, seconds);
+            push_summary_buckets(&mut query, &buckets);
             let counters = usage_counter_names(by_model);
             let totals = counters
                 .iter()
@@ -276,7 +280,7 @@ impl AnalyticsSnapshot<'_> {
                 })?;
             merge_account_rows(&mut states, rows)?;
         }
-        for (start, end) in self.uncovered_spans(range).await? {
+        for (start, end) in spans {
             let boundary = self
                 .account_fact_states(
                     "request_analytics_facts",
@@ -434,12 +438,16 @@ impl AnalyticsSnapshot<'_> {
             merge_request_counts(&mut counts, rows, false)?;
             return Ok(counts);
         }
-        let (hours, quarters) = self
-            .summary_buckets(range, range.start.timestamp().rem_euclid(3600) == 0)
+        let BucketPlan {
+            hours,
+            quarters,
+            spans,
+        } = self
+            .bucket_plan(range, range.start.timestamp().rem_euclid(3600) == 0)
             .await?;
-        for (table, seconds, buckets) in [
-            ("request_analytics_1h", 3600, hours),
-            ("request_analytics_15m", 900, quarters),
+        for (table, buckets) in [
+            ("request_analytics_1h", hours),
+            ("request_analytics_15m", quarters),
         ] {
             if buckets.is_empty() {
                 continue;
@@ -450,7 +458,7 @@ impl AnalyticsSnapshot<'_> {
             query.push_bind(range.start).push("::timestamptz))/3600)::bigint as bucket_index,coalesce(sum((counts->>'completed_request_count')::bigint),0)::bigint as request_count from ")
                 .push(table).push(" a where collection='account' and schema_version=").push_bind(SCHEMA_VERSION)
                 .push(" and histogram_version=").push_bind(HISTOGRAM_VERSION).push(" and dimensions[1]=any(").push_bind(account_ids).push("::text[])");
-            push_summary_buckets(&mut query, &buckets, seconds);
+            push_summary_buckets(&mut query, &buckets);
             query.push(" group by dimensions[1],bucket_index");
             let rows = query
                 .build()
@@ -461,7 +469,7 @@ impl AnalyticsSnapshot<'_> {
                 })?;
             merge_request_counts(&mut counts, rows, false)?;
         }
-        for (start, end) in self.uncovered_spans(range).await? {
+        for (start, end) in spans {
             let rows = self
                 .account_request_fact_counts(
                     "request_analytics_facts",

@@ -44,11 +44,15 @@ pub(crate) async fn declare_usage_statistics(
     let mut query = QueryBuilder::<Postgres>::new(
         "declare usage_read no scroll cursor for with native_parts as (select 'null'::text as name,'{}'::jsonb as counts,'{}'::jsonb as costs",
     );
-    if let Some(collection) = collection {
-        let (hours, quarters) = snapshot.summary_buckets(range, true).await?;
-        for (table, seconds, buckets) in [
-            ("request_analytics_1h", 3600, hours),
-            ("request_analytics_15m", 900, quarters),
+    let spans = if let Some(collection) = collection {
+        let BucketPlan {
+            hours,
+            quarters,
+            spans,
+        } = snapshot.bucket_plan(range, true).await?;
+        for (table, buckets) in [
+            ("request_analytics_1h", hours),
+            ("request_analytics_15m", quarters),
         ] {
             if buckets.is_empty() {
                 continue;
@@ -65,7 +69,7 @@ pub(crate) async fn declare_usage_statistics(
             query.push(format!(" union all select names.name,a.counts,a.costs from {table} a cross join lateral (values ({group}),('null')) names(name) where a.collection="))
                 .push_bind(collection).push(" and a.schema_version=").push_bind(SCHEMA_VERSION)
                 .push(" and a.histogram_version=").push_bind(HISTOGRAM_VERSION);
-            query::push_summary_buckets(&mut query, &buckets, seconds);
+            query::push_summary_buckets(&mut query, &buckets);
             for (column, value) in [
                 (key, &filter.records.client_key_ref),
                 (model, &filter.records.model),
@@ -80,9 +84,7 @@ pub(crate) async fn declare_usage_statistics(
                 }
             }
         }
-    }
-    let spans = if collection.is_some() {
-        snapshot.uncovered_spans(range).await?
+        spans
     } else {
         vec![(range.start, range.end)]
     };

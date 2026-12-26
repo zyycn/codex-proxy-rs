@@ -34,12 +34,16 @@ impl AnalyticsSnapshot<'_> {
             let hourly = boundaries
                 .iter()
                 .all(|t| t.timestamp().rem_euclid(3600) == 0);
-            let (hours, quarters) = self.summary_buckets(range, hourly).await?;
+            let BucketPlan {
+                hours,
+                quarters,
+                spans,
+            } = self.bucket_plan(range, hourly).await?;
             let model =
                 aggregate::summary_dimension_sql("key_model", Some(DiagnosticDimension::Model));
-            for (table, seconds, buckets) in [
-                ("request_analytics_1h", 3600, hours),
-                ("request_analytics_15m", 900, quarters),
+            for (table, buckets) in [
+                ("request_analytics_1h", hours),
+                ("request_analytics_15m", quarters),
             ] {
                 if buckets.is_empty() {
                     continue;
@@ -53,9 +57,9 @@ impl AnalyticsSnapshot<'_> {
                 .push_bind(HISTOGRAM_VERSION)
                 .push(" and dimensions[1]=")
                 .push_bind(key.to_owned());
-                push_summary_buckets(&mut sql, &buckets, seconds);
+                push_summary_buckets(&mut sql, &buckets);
             }
-            self.uncovered_spans(range).await?
+            spans
         } else {
             vec![(range.start, range.end)]
         };

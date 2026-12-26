@@ -662,6 +662,104 @@ async fn observability_preserves_and_filters_opaque_response_ids() {
 }
 
 #[tokio::test]
+async fn usage_page_and_totals_count_the_first_quarter_only_once_for_precise_ranges() {
+    let Some(database) = TestDatabase::create("precise_usage_range").await else {
+        return;
+    };
+    let now = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+    seed_observability_facts(&database.pool, now).await.unwrap();
+    super::drain_analytics(&database.pool).await;
+    let repository = observability_repository(&database.pool);
+    let range = ObservabilityRange::new(
+        now - TimeDelta::minutes(30) + TimeDelta::nanoseconds(123),
+        now,
+    )
+    .unwrap();
+    for current_page in [1, 2] {
+        let page = repository
+            .list_usage_records(UsageRecordQuery {
+                status: admin_observability::UsageRecordStatus::All,
+                range,
+                filter: UsageRecordFilter::default(),
+                current_page,
+                page_size: ObservabilityPageSize::new(1).unwrap(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.total, 2);
+        let expected = if current_page == 1 {
+            "req_observe_failed"
+        } else {
+            "req_observe_success"
+        };
+        assert_eq!(page.items[0].id, expected);
+    }
+    let observation = admin_observability_store(&database.pool)
+        .usage_insights_observation(
+            admin_observability::TimeRange::new(range.start, range.end).unwrap(),
+            Default::default(),
+            admin_observability::Granularity::FifteenMinutes,
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(observation.overview.requests.request_count, 3);
+    assert_eq!(observation.overview.requests.total_tokens, 120);
+    database.close().await;
+}
+
+#[tokio::test]
+async fn usage_summary_keeps_sparse_history_and_dirty_quarters_disjoint() {
+    let Some(database) = TestDatabase::create("usage_sparse_history").await else {
+        return;
+    };
+    let start = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+    for minute in [0, 15, 60, 75, 90, 180, 240, 255] {
+        super::analytics::seed(
+            &database.pool,
+            &format!("sparse_{minute}"),
+            start + TimeDelta::minutes(minute),
+            &[],
+        )
+        .await;
+    }
+    super::drain_analytics(&database.pool).await;
+    let repository = observability_repository(&database.pool);
+    let edges = ObservabilityRange::new(
+        start + TimeDelta::minutes(15),
+        start + TimeDelta::minutes(255),
+    )
+    .unwrap();
+    let summary = repository
+        .usage_summary(edges, Default::default())
+        .await
+        .unwrap();
+    assert_eq!(summary.requests.request_count, 6);
+    sqlx::query("update request_analytics_facts set total_tokens=500 where id='sparse_75'")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    sqlx::query("insert into request_analytics_pending_buckets(bucket_start,oldest_pending_at) values($1,now()),($2,now())")
+        .bind(start + TimeDelta::minutes(75))
+        .bind(start + TimeDelta::minutes(195))
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    let history = ObservabilityRange::new(
+        start - TimeDelta::days(1_000_000),
+        start + TimeDelta::days(1_000_000),
+    )
+    .unwrap();
+    let summary = repository
+        .usage_summary(history, Default::default())
+        .await
+        .unwrap();
+    assert_eq!(summary.requests.request_count, 8);
+    assert_eq!(summary.requests.total_tokens, 7 * 120 + 500);
+    database.close().await;
+}
+
+#[tokio::test]
 async fn usage_page_should_always_return_total() {
     let Some(database) = TestDatabase::create("usage_page_with_total").await else {
         return;

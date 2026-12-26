@@ -122,8 +122,11 @@ impl AnalyticsSnapshot<'_> {
             .collect::<Vec<_>>();
         let mut states = vec![MetricState::default(); cutoffs.len() + 1];
         if self.projection_covers(range) {
-            let (_, quarters) = self.summary_buckets(range, false).await?;
+            let BucketPlan {
+                quarters, spans, ..
+            } = self.bucket_plan(range, false).await?;
             if !quarters.is_empty() {
+                let quarters = summary_boundaries(&quarters);
                 let sums = COUNTERS
                     .iter()
                     .map(|name| format!("'{name}',coalesce(sum((counts->>'{name}')::numeric),0)"))
@@ -131,7 +134,8 @@ impl AnalyticsSnapshot<'_> {
                     .join(",");
                 let statement = format!(
                     "with selected as (select counts,costs,case when dimensions[2]='' then cardinality($3::timestamptz[]) else width_bucket(to_timestamp((dimensions[2]::bigint+1)*{COMPLETION_SECONDS})-interval '1 microsecond',$3::timestamptz[]) end as slot
-                     from request_analytics_15m where collection='{COLLECTION}' and dimensions[1]=$1 and bucket_start=any($2::timestamptz[]) and schema_version=$5 and histogram_version=$6
+                     from request_analytics_15m where collection='{COLLECTION}' and dimensions[1]=$1 and bucket_start >= ($2::timestamptz[])[1] and bucket_start < ($2::timestamptz[])[cardinality($2)]
+                     and width_bucket(bucket_start,$2::timestamptz[]) % 2 = 1 and schema_version=$5 and histogram_version=$6
                      and (dimensions[2]='' or not(nullif(dimensions[2],'')::bigint=any($4::bigint[]))))
                      select slot,jsonb_build_object({sums}) as counts,jsonb_build_object('USD',coalesce(sum((costs->>'USD')::numeric),0)::text) as costs,'{{}}'::jsonb as distributions,null::timestamptz as last_used_at from selected group by slot"
                 );
@@ -162,7 +166,7 @@ impl AnalyticsSnapshot<'_> {
                     .await?;
                 merge_rows(&mut states, rows, ForecastMerge::Add)?;
             }
-            for (start, end) in self.uncovered_spans(range).await? {
+            for (start, end) in spans {
                 let rows = self
                     .forecast_facts(
                         account,
@@ -275,7 +279,10 @@ impl AnalyticsSnapshot<'_> {
                 .push(" and ").push(USES_QUOTA_CREDITS);
         }
         if let FactSelection::CompletionEdges { quarters, .. } = selection {
-            query.push(" and date_bin(interval '15 minutes',mr.started_at,timestamptz '2000-01-01 UTC')=any(").push_bind(quarters).push("::timestamptz[])");
+            query
+                .push(" and width_bucket(mr.started_at,")
+                .push_bind(quarters)
+                .push("::timestamptz[]) % 2 = 1");
         }
         // 多个累计指标复用同一分类结果，避免展开后重复判断完成用量并携带宽事实排序
         // OFFSET 0 保留全部行，只让分类在聚合前计算一次

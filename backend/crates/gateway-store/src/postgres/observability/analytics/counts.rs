@@ -22,7 +22,11 @@ impl AnalyticsSnapshot<'_> {
             return Ok(None);
         }
         let mut counts = BTreeMap::new();
-        let (_, buckets) = self.summary_buckets(range, false).await?;
+        let BucketPlan {
+            quarters: buckets,
+            spans,
+            ..
+        } = self.bucket_plan(range, false).await?;
         if !buckets.is_empty() {
             let mut query = QueryBuilder::<Postgres>::new(
                 "select bucket_start,coalesce(sum((counts->>'completed_request_count')::bigint),0)::bigint as request_count from request_analytics_15m a where collection=",
@@ -33,7 +37,7 @@ impl AnalyticsSnapshot<'_> {
                 .push_bind(SCHEMA_VERSION)
                 .push(" and histogram_version=")
                 .push_bind(HISTOGRAM_VERSION);
-            push_summary_buckets(&mut query, &buckets, 900);
+            push_summary_buckets(&mut query, &buckets);
             push_collection_filter(&mut query, collection, filter);
             query.push(" group by bucket_start");
             for row in query
@@ -48,7 +52,7 @@ impl AnalyticsSnapshot<'_> {
                 );
             }
         }
-        for (start, end) in self.uncovered_spans(range).await? {
+        for (start, end) in spans {
             self.merge_completed_counts(
                 &mut counts,
                 ObservabilityRange { start, end },
