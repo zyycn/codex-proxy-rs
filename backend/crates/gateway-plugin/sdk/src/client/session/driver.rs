@@ -6,7 +6,7 @@ use serde_json::Value;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     sync::{Semaphore, mpsc},
-    task::JoinHandle,
+    task::{AbortHandle, JoinSet},
     time::Instant,
 };
 
@@ -137,8 +137,7 @@ where
             }),
         )
         .await?;
-        let writer = tokio::spawn(writer_loop(self.writer, received));
-        let (completed, completions) = mpsc::channel(self.config.maximum_calls);
+        let mut writer = tokio::spawn(writer_loop(self.writer, received));
         let mut driver = SessionDriver {
             config: self.config,
             call_budgets,
@@ -149,16 +148,22 @@ where
             callbacks,
             handler,
             lifecycle,
-            writer,
-            completed,
-            completions,
+            writer: writer.abort_handle(),
+            calls: JoinSet::new(),
             active: BTreeMap::new(),
             last_call: 0,
             quiescing: false,
         };
-        let result = driver.drive(self.reader).await;
-        driver.close().await;
-        result
+        // 写泵先退出时直接返回传输结果，读泵先退出时先撤销资源再确认写泵结束
+        tokio::select! {
+            biased;
+            result = &mut writer => result.map_err(|_| SessionError::Closed)?,
+            result = driver.drive(self.reader) => {
+                drop(driver);
+                let _ = writer.await;
+                result
+            }
+        }
     }
 }
 
@@ -166,55 +171,8 @@ struct ActiveCall {
     context: CallContext,
     credits: Arc<CreditWindow>,
     cancellation: CancellationSource,
-    task: JoinHandle<()>,
+    task: AbortHandle,
     schedule: Arc<CallSchedule>,
-}
-
-#[derive(Clone, Copy)]
-enum CallTaskOutcome {
-    Complete,
-    TransportFailed,
-    HandlerStopped,
-}
-
-struct CallFinished {
-    id: u64,
-    outcome: CallTaskOutcome,
-}
-
-struct CompletionGuard {
-    id: u64,
-    completed: mpsc::Sender<CallFinished>,
-    armed: bool,
-}
-
-impl CompletionGuard {
-    fn new(id: u64, completed: mpsc::Sender<CallFinished>) -> Self {
-        Self {
-            id,
-            completed,
-            armed: true,
-        }
-    }
-
-    fn finish(mut self, outcome: CallTaskOutcome) {
-        self.armed = false;
-        let _ = self.completed.try_send(CallFinished {
-            id: self.id,
-            outcome,
-        });
-    }
-}
-
-impl Drop for CompletionGuard {
-    fn drop(&mut self) {
-        if self.armed {
-            let _ = self.completed.try_send(CallFinished {
-                id: self.id,
-                outcome: CallTaskOutcome::HandlerStopped,
-            });
-        }
-    }
 }
 
 struct SessionDriver {
@@ -227,9 +185,9 @@ struct SessionDriver {
     callbacks: Arc<CallbackRegistry>,
     handler: Arc<dyn PluginHandler>,
     lifecycle: LifecycleHooks,
-    writer: JoinHandle<Result<(), SessionError>>,
-    completed: mpsc::Sender<CallFinished>,
-    completions: mpsc::Receiver<CallFinished>,
+    writer: AbortHandle,
+    // 取消立即释放名额，但旧任务可能稍后才退出，不能让它挤掉新调用的完成通知
+    calls: JoinSet<(u64, Result<(), SessionError>)>,
     active: BTreeMap<u64, ActiveCall>,
     last_call: u64,
     quiescing: bool,
@@ -245,11 +203,21 @@ impl SessionDriver {
                 tokio::select! {
                     biased;
                     () = self.output.failed() => return Err(SessionError::Capacity),
-                    writer = &mut self.writer => {
-                        return writer.map_err(|_| SessionError::Closed)?;
-                    }
-                    Some(finished) = self.completions.recv() => {
-                        self.finish_call(finished)?;
+                    Some(finished) = self.calls.join_next() => {
+                        match finished {
+                            Ok((id, result)) => {
+                                if self.active.remove(&id).is_some() {
+                                    self.callbacks.finish_parent(id);
+                                    result.map_err(|_| SessionError::Closed)?;
+                                }
+                            }
+                            // 仅在途处理器的异常终止会关闭会话，已取消任务的迟到结果不再生效
+                            Err(error) if error.is_panic()
+                                && self.active.values().any(|call| call.task.id() == error.id()) => {
+                                return Err(SessionError::HandlerStopped);
+                            }
+                            Err(_) => {}
+                        }
                     }
                     frame = &mut incoming => {
                         break frame.map_err(|error| match error {
@@ -400,7 +368,6 @@ impl SessionDriver {
         };
         let handler = Arc::clone(&self.handler);
         let output = self.output.clone();
-        let completed = self.completed.clone();
         let task_credits = Arc::clone(&credits);
         let maximum_stream_chunk_bytes = self.config.maximum_stream_chunk_bytes;
         let maximum_chunks = self.config.maximum_buffered_stream_chunks;
@@ -408,8 +375,7 @@ impl SessionDriver {
         let lifecycle = self.lifecycle.clone();
         let task_schedule = schedule.clone();
         let callbacks = Arc::clone(&self.callbacks);
-        let task = tokio::spawn(async move {
-            let guard = CompletionGuard::new(id, completed);
+        let task = self.calls.spawn(async move {
             let result = run_call(
                 handler,
                 call,
@@ -424,11 +390,7 @@ impl SessionDriver {
                 callbacks,
             )
             .await;
-            guard.finish(if result.is_ok() {
-                CallTaskOutcome::Complete
-            } else {
-                CallTaskOutcome::TransportFailed
-            });
+            (id, result)
         });
         self.active.insert(
             id,
@@ -456,20 +418,10 @@ impl SessionDriver {
         self.output
             .send_control(Frame::control(Message::Cancelled { id }))
     }
+}
 
-    fn finish_call(&mut self, finished: CallFinished) -> Result<(), SessionError> {
-        let Some(_active) = self.active.remove(&finished.id) else {
-            return Ok(());
-        };
-        self.callbacks.finish_parent(finished.id);
-        match finished.outcome {
-            CallTaskOutcome::Complete => Ok(()),
-            CallTaskOutcome::TransportFailed => Err(SessionError::Closed),
-            CallTaskOutcome::HandlerStopped => Err(SessionError::HandlerStopped),
-        }
-    }
-
-    async fn close(&mut self) {
+impl Drop for SessionDriver {
+    fn drop(&mut self) {
         for (id, active) in std::mem::take(&mut self.active) {
             active.cancellation.cancel();
             self.callbacks.finish_parent(id);
@@ -479,7 +431,6 @@ impl SessionDriver {
         self.callbacks.close();
         self.lifecycle.shutdown();
         self.writer.abort();
-        let _ = (&mut self.writer).await;
     }
 }
 

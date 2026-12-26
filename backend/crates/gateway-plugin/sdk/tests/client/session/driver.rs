@@ -3,6 +3,109 @@
 use super::*;
 use gateway_plugin_sdk::CallBudgets;
 
+#[tokio::test]
+async fn cancelling_a_suspended_call_does_not_leak_the_replacement_slot() {
+    let (mut host, task) = start_configured_session(
+        TestHandler::default(),
+        16_384,
+        SessionConfig {
+            maximum_calls: 1,
+            ..SessionConfig::default()
+        },
+    )
+    .await;
+    send_call(&mut host, 1, "pending", json!({}), Vec::new()).await;
+    assert!(matches!(
+        read_frame(&mut host.reader).await.unwrap().message,
+        Message::Suspend { id: 1, .. }
+    ));
+    send_control(&mut host, Message::Cancel { id: 1 }).await;
+    send_call(&mut host, 3, "echo", json!(3), Vec::new()).await;
+    assert!(matches!(
+        receive(&mut host).await.message,
+        Message::Cancelled { id: 1 }
+    ));
+    assert!(matches!(
+        receive(&mut host).await.message,
+        Message::Result { id: 3, .. }
+    ));
+    send_call(&mut host, 5, "echo", json!(5), Vec::new()).await;
+    assert!(matches!(
+        receive(&mut host).await.message,
+        Message::Result { id: 5, .. }
+    ));
+    shutdown(&mut host, task).await;
+}
+
+#[tokio::test]
+async fn writer_disconnect_returns_the_transport_error_without_panicking() {
+    let (mut host_writer, plugin_reader) = tokio::io::duplex(4096);
+    let (plugin_writer, mut host_reader) = tokio::io::duplex(4096);
+    let task = tokio::spawn(async move {
+        PluginSession::accept(plugin_reader, plugin_writer, SessionConfig::default())
+            .await?
+            .run(TestHandler::default())
+            .await
+    });
+    write_frame(
+        &mut host_writer,
+        &Frame::control(Message::Hello {
+            handshake: handshake(),
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        read_frame(&mut host_reader).await.unwrap().message,
+        Message::Ready { .. }
+    ));
+    // 宿主只断开接收方向，保持插件的读泵等待下一帧
+    drop(host_reader);
+    write_frame(
+        &mut host_writer,
+        &Frame::control(Message::Call {
+            id: 1,
+            method: "echo".into(),
+            context: context(1, Duration::from_secs(1)),
+            params: json!({}),
+        }),
+    )
+    .await
+    .unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(1), task)
+        .await
+        .expect("session did not observe writer failure")
+        .expect("session panicked on writer failure");
+    assert!(matches!(
+        result,
+        Err(SessionError::Frame(gateway_plugin_sdk::FrameError::Io(error)))
+            if error.kind() == std::io::ErrorKind::BrokenPipe
+    ));
+}
+
+#[tokio::test]
+async fn aborting_the_session_cancels_suspended_calls_and_shuts_down_the_handler() {
+    let handler = TestHandler::default();
+    let state = Arc::clone(&handler.lifecycle);
+    let (mut host, task) = start_session(handler).await;
+    send_call(&mut host, 1, "pending", json!({}), Vec::new()).await;
+    assert!(matches!(
+        read_frame(&mut host.reader).await.unwrap().message,
+        Message::Suspend { id: 1, .. }
+    ));
+
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while !state.shutdown.load(Ordering::Acquire) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("aborted session skipped the shutdown hook");
+    assert_eq!(state.cancelled.load(Ordering::Acquire), 1);
+}
+
 #[tokio::test(start_paused = true)]
 async fn declared_long_budgets_survive_callbacks_and_expose_remaining_time() {
     for budget_ms in [600_000, 1_800_000] {
