@@ -123,7 +123,7 @@ where
                     other => other,
                 };
                 let event = match message {
-                    Some(Ok(Message::Text(payload))) => Some(ConnectionEvent::Text(payload.to_string())),
+                    Some(Ok(Message::Text(payload))) => Some(ConnectionEvent::Text(payload)),
                     Some(Ok(Message::Binary(_))) => Some(ConnectionEvent::Binary),
                     Some(Ok(Message::Ping(_))) => {
                         // Axum/tungstenite 在继续读取时自动刷新 Pong，不能再手工发送一份

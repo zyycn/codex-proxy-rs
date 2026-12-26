@@ -15,7 +15,7 @@ use std::{
 };
 
 use axum::{
-    extract::ws::Message,
+    extract::ws::{Message, Utf8Bytes},
     http::{StatusCode, header::AUTHORIZATION},
 };
 use futures::{Sink, SinkExt, Stream, StreamExt, future::BoxFuture};
@@ -384,9 +384,13 @@ async fn waiting_for_exit_should_preserve_queued_business_frames() {
         incoming,
         ..
     } = test_connection(false);
-    for payload in ["first", "second"] {
+    let frames = [
+        Utf8Bytes::from("会话".repeat(128 * 1024)),
+        Utf8Bytes::from_static("second"),
+    ];
+    for payload in &frames {
         incoming
-            .send(Ok(Message::Text(payload.into())))
+            .send(Ok(Message::Text(payload.clone())))
             .expect("queue text");
     }
 
@@ -395,9 +399,15 @@ async fn waiting_for_exit_should_preserve_queued_business_frames() {
             .await
             .is_err()
     );
-    for expected in ["first", "second"] {
+    for expected in frames {
+        let Some(ConnectionEvent::Text(payload)) = connection.next_event().await else {
+            panic!("expected queued text");
+        };
+        assert_eq!(payload.as_str(), expected.as_str());
         assert!(
-            matches!(connection.next_event().await, Some(ConnectionEvent::Text(payload)) if payload == expected)
+            std::ptr::eq(payload.as_bytes(), expected.as_bytes()),
+            "queue copied a {}-byte text frame",
+            expected.len()
         );
     }
 }

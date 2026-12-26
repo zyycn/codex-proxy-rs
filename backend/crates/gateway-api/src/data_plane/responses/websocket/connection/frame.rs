@@ -1,5 +1,6 @@
 //! 下游连接的帧、写入结果、退出原因与队列预算
 
+use axum::extract::ws::Utf8Bytes;
 use std::{sync::Arc, time::Duration};
 use thiserror::Error;
 use tokio::sync::OwnedSemaphorePermit;
@@ -30,7 +31,7 @@ impl ConnectionConfig {
 
 /// 业务层可观察的客户端输入；Ping/Pong 始终由 pump 消费
 pub enum ConnectionEvent {
-    Text(String),
+    Text(Utf8Bytes),
     Binary,
     Expired,
     Exited(PumpExitReason),
