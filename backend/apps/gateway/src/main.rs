@@ -51,14 +51,37 @@ fn run() -> Result<ExitCode, Box<dyn Error + Send + Sync>> {
             Ok(ExitCode::SUCCESS)
         }
         Some("migrate") => {
+            use codex_proxy_rs::bootstrap::migration_config;
+            use gateway_store::{MigrationCheck, MigrationMode};
+
+            let option = arguments.next();
             reject_extra_arguments(arguments)?;
-            runtime()?.block_on(codex_proxy_rs::bootstrap::migrate())?;
+            match option.as_deref() {
+                None => runtime()?.block_on(migration_config()?.migrate(MigrationMode::Full))?,
+                Some(flag) if flag == "--rolling" => {
+                    runtime()?.block_on(migration_config()?.migrate(MigrationMode::Rolling))?;
+                }
+                Some(flag) if flag == "--check" => {
+                    match runtime()?.block_on(migration_config()?.check())? {
+                        MigrationCheck::Current { version } => {
+                            println!("schema=current database={version} target={version}")
+                        }
+                        MigrationCheck::Rolling { database, target } => {
+                            println!("schema=rolling database={database} target={target}")
+                        }
+                        MigrationCheck::Rollback { database, target } => {
+                            println!("schema=rollback database={database} target={target}")
+                        }
+                    }
+                }
+                Some(_) => return Err(invalid_cli("expected migrate [--check|--rolling]").into()),
+            }
             Ok(ExitCode::SUCCESS)
         }
         Some("help" | "--help" | "-h") => {
             reject_extra_arguments(arguments)?;
             println!(
-                "Usage: codex-proxy-rs [serve [--role all|gateway|worker]]\n       codex-proxy-rs migrate\n       codex-proxy-rs plugin <instance-id> <command> [options]\n\n  --help     Show help without loading configuration\n  --version  Show version\n  plugin --help  List enabled plugin commands without starting HTTP"
+                "Usage: codex-proxy-rs [serve [--role all|gateway|worker]]\n       codex-proxy-rs migrate [--check|--rolling]\n       codex-proxy-rs plugin <instance-id> <command> [options]\n\n  migrate --check    Check the cluster database schema without writing\n  migrate --rolling  Apply an explicitly compatible migration batch\n  --help     Show help without loading configuration\n  --version  Show version\n  plugin --help  List enabled plugin commands without starting HTTP"
             );
             Ok(ExitCode::SUCCESS)
         }

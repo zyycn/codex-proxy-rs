@@ -7,32 +7,42 @@ fn basic_cli_options_do_not_load_configuration_and_reject_unexpected_arguments()
     let directory = tempfile::tempdir().unwrap();
     fs::create_dir(directory.path().join("deploy")).unwrap();
     fs::write(directory.path().join("deploy/config.yaml"), "invalid: [").unwrap();
-    for flag in ["--help", "-h", "help", "--version", "-V"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_codex-proxy-rs"))
-            .arg(flag)
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_codex-proxy-rs"))
+            .args(args)
             .current_dir(directory.path())
             .env_clear()
             .output()
-            .unwrap();
+            .unwrap()
+    };
+    for flag in ["--help", "-h", "help", "--version", "-V"] {
+        let output = run(&[flag]);
         assert!(output.status.success(), "{flag}");
         assert!(!output.stdout.is_empty());
         assert!(output.stderr.is_empty());
     }
     for args in [
-        vec!["unknown"],
-        vec!["--help", "extra"],
-        vec!["serve", "extra"],
-        vec!["serve", "--role"],
-        vec!["serve", "--role", "unknown"],
-        vec!["serve", "--role", "gateway", "--role", "worker"],
-        vec!["migrate", "--role", "all"],
+        &["migrate"][..],
+        &["migrate", "--rolling"],
+        &["migrate", "--check"],
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_codex-proxy-rs"))
-            .args(args)
-            .current_dir(directory.path())
-            .env_clear()
-            .output()
-            .unwrap();
+        let output = run(args);
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("configuration document"));
+    }
+    for args in [
+        &["unknown"][..],
+        &["--help", "extra"],
+        &["serve", "extra"],
+        &["serve", "--role"],
+        &["serve", "--role", "unknown"],
+        &["serve", "--role", "gateway", "--role", "worker"],
+        &["migrate", "--role", "all"],
+        &["migrate", "--rolling", "extra"],
+        &["migrate", "--check", "--rolling"],
+        &["migrate", "--rolling", "--check"],
+    ] {
+        let output = run(args);
         assert!(!output.status.success());
         assert!(output.stdout.is_empty());
         assert!(!String::from_utf8_lossy(&output.stderr).contains("configuration"));

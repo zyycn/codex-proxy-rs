@@ -14,11 +14,11 @@ use sqlx::{
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::{
-    POSTGRES_IDLE_TRANSACTION_TIMEOUT, POSTGRES_LOCK_TIMEOUT, POSTGRES_STATEMENT_TIMEOUT,
-    StoreError, StorePoolConfig, StoreResult, postgres_unavailable,
+    MigrationMode, POSTGRES_IDLE_TRANSACTION_TIMEOUT, POSTGRES_LOCK_TIMEOUT,
+    POSTGRES_STATEMENT_TIMEOUT, StoreError, StorePoolConfig, StoreResult, postgres_unavailable,
 };
 
-static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../migrations");
+use super::migrations;
 
 /// 建立 PostgreSQL pool 并只执行冻结的 migration 集
 pub async fn connect_and_migrate(
@@ -26,11 +26,14 @@ pub async fn connect_and_migrate(
     pool_config: StorePoolConfig,
 ) -> StoreResult<PgPool> {
     pool_config.validate()?;
-    let connect_options = migrate(database_url).await?;
+    let connect_options = migrate(database_url, MigrationMode::Full).await?;
     connect_pool(connect_options, pool_config, false).await
 }
 
-pub(crate) async fn migrate(database_url: &str) -> StoreResult<PgConnectOptions> {
+pub(crate) async fn migrate(
+    database_url: &str,
+    mode: MigrationMode,
+) -> StoreResult<PgConnectOptions> {
     if database_url.trim().is_empty() {
         return Err(StoreError::InvalidData {
             source: None,
@@ -53,7 +56,7 @@ pub(crate) async fn migrate(database_url: &str) -> StoreResult<PgConnectOptions>
     let started = tokio::time::Instant::now();
     tracing::info!(target: "gateway_startup", "开始检查并执行数据库迁移");
     let result = {
-        let migration = MIGRATOR.run(&migration_pool);
+        let migration = migrations::apply(&migration_pool, mode);
         tokio::pin!(migration);
         let progress_interval = Duration::from_secs(15);
         let mut progress = tokio::time::interval_at(started + progress_interval, progress_interval);
@@ -74,7 +77,7 @@ pub(crate) async fn migrate(database_url: &str) -> StoreResult<PgConnectOptions>
     if let Err(error) = result {
         tracing::error!(target: "gateway_startup", elapsed_seconds = started.elapsed().as_secs_f64(),
             "数据库迁移失败");
-        return Err(postgres_unavailable("apply PostgreSQL migrations", error));
+        return Err(error);
     }
     tracing::info!(target: "gateway_startup", elapsed_seconds = started.elapsed().as_secs_f64(),
         "数据库迁移检查完成");
@@ -82,7 +85,7 @@ pub(crate) async fn migrate(database_url: &str) -> StoreResult<PgConnectOptions>
     Ok(connect_options)
 }
 
-/// 集群实例只接受本构建声明的完整结构，校验过程不能建表、迁移或修改 SQLx 记录
+/// 集群实例只读核对迁移历史，不在启动时执行 DDL
 pub(crate) async fn connect_verified(
     database_url: &str,
     pool_config: StorePoolConfig,
@@ -91,41 +94,7 @@ pub(crate) async fn connect_verified(
         .parse::<PgConnectOptions>()
         .map_err(|source| postgres_unavailable("parse PostgreSQL connection options", source))?;
     let pool = connect_pool(options, pool_config, false).await?;
-    let applied: Vec<(i64, bool, Vec<u8>)> =
-        sqlx::query_as("SELECT version, success, checksum FROM _sqlx_migrations ORDER BY version")
-            .fetch_all(&pool)
-            .await
-            .map_err(|source| {
-                postgres_unavailable("verify PostgreSQL migrations; run migrate first", source)
-            })?;
-    let mut expected = MIGRATOR
-        .iter()
-        .filter(|entry| !entry.migration_type.is_down_migration());
-    for (version, success, checksum) in applied {
-        if !success
-            || !expected.next().is_some_and(|entry| {
-                entry.version == version && entry.checksum.as_ref() == checksum
-            })
-        {
-            return Err(StoreError::InvalidData {
-                source: None,
-                entity: "PostgreSQL migrations",
-                message: format!(
-                    "migration {version} is incomplete or incompatible with this build"
-                ),
-            });
-        }
-    }
-    if let Some(missing) = expected.next() {
-        return Err(StoreError::InvalidData {
-            source: None,
-            entity: "PostgreSQL migrations",
-            message: format!(
-                "migration {} is missing, run migrate first",
-                missing.version
-            ),
-        });
-    }
+    migrations::verify(&pool).await?;
     Ok(pool)
 }
 
