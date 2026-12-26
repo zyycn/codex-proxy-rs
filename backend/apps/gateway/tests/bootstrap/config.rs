@@ -16,6 +16,83 @@ fn config_loader_should_load_complete_terminal_example() {
     parse_config(&valid_config()).expect("terminal config example");
 }
 
+#[cfg(unix)]
+fn render_installer_config(directory: &std::path::Path, password: &str, short_write: bool) -> bool {
+    let deploy = directory.join("deploy");
+    fs::create_dir_all(&deploy).unwrap();
+    fs::write(deploy.join("config.example.yaml"), CONFIG_EXAMPLE).unwrap();
+    Command::new("bash")
+        .env_clear()
+        .env("INSTALL_DIR", directory)
+        .env("ADMIN_PASSWORD", password)
+        .args([
+            "-c",
+            r#"source "$1"
+               validate_admin_password "$ADMIN_PASSWORD"
+               if [[ "$2" == "true" ]]; then
+                   trap '' XFSZ
+                   ulimit -f 1
+               fi
+               patch_config "$3" "$4" "$ADMIN_PASSWORD""#,
+            "installer",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../../../deploy/install.sh"),
+            &short_write.to_string(),
+            POSTGRES_PASSWORD,
+            REDIS_PASSWORD,
+        ])
+        .output()
+        .expect("run installer configuration functions")
+        .status
+        .success()
+}
+
+#[cfg(unix)]
+#[test]
+fn installer_should_reject_padded_weak_passwords_before_writing_configuration() {
+    let directory = tempfile::tempdir().unwrap();
+    for password in [
+        "            ",
+        "  too-short  ",
+        "  Codex-Proxy-RS  ",
+        "\u{a0}Codex-Proxy-RS\u{a0}",
+        "\u{3000}Codex-Proxy-RS\u{2007}",
+    ] {
+        assert_rejected(valid_config().replace(ADMIN_PASSWORD, password));
+        assert!(!render_installer_config(directory.path(), password, false));
+        assert!(!directory.path().join("deploy/config.yaml").exists());
+    }
+    assert!(!render_installer_config(
+        directory.path(),
+        "测试用短口令",
+        false
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn installer_should_publish_only_complete_configuration_and_allow_retry_after_write_failure() {
+    let directory = tempfile::tempdir().unwrap();
+    let deploy = directory.path().join("deploy");
+    let password = "  有效的初始密码'valid  ";
+    assert!(!render_installer_config(directory.path(), password, true));
+    assert!(!deploy.join("config.yaml").exists());
+    assert_eq!(fs::read_dir(&deploy).unwrap().count(), 1);
+    assert!(render_installer_config(directory.path(), password, false));
+    let config = fs::read_to_string(deploy.join("config.yaml")).unwrap();
+    parse_config(&config).expect("load installer configuration after retry");
+    assert!(config_document(&config)["admin"]["default_password"] == password);
+    assert!(!render_installer_config(
+        directory.path(),
+        ADMIN_PASSWORD,
+        false
+    ));
+    assert_eq!(
+        fs::read_to_string(deploy.join("config.yaml")).unwrap(),
+        config
+    );
+    assert_eq!(fs::read_dir(deploy).unwrap().count(), 2);
+}
+
 #[test]
 fn config_loader_should_resolve_paths_relative_to_config_file() {
     let (config, _directory) = parse_config(&valid_config()).expect("resolved config");
@@ -393,12 +470,13 @@ fn valid_config() -> String {
 }
 
 fn valid_config_document() -> serde_json::Value {
+    config_document(&valid_config())
+}
+
+fn config_document(source: &str) -> serde_json::Value {
     // 按字段修改样例，避免注释或排版变化让测试输入悄悄失效；JSON 仍可由 YAML 文件入口加载
     config::Config::builder()
-        .add_source(config::File::from_str(
-            &valid_config(),
-            config::FileFormat::Yaml,
-        ))
+        .add_source(config::File::from_str(source, config::FileFormat::Yaml))
         .build()
         .and_then(config::Config::try_deserialize)
         .expect("example config document")

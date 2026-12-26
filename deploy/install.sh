@@ -129,16 +129,27 @@ random_password() {
 
 validate_admin_password() {
   local password="$1"
-  local normalized
+  local LC_ALL=C
+  local normalized space characters
+  local continuation=$'[\x80-\xbf]'
 
-  if (( ${#password} < 12 )); then
-    die "ADMIN_PASSWORD 至少需要 12 个字符。"
-  fi
   if [[ "$password" == *'$'* ]]; then
     die 'ADMIN_PASSWORD 不能包含 $ 字符。'
   fi
-  if [[ "$password" =~ [[:cntrl:]] ]]; then
+  if [[ "$password" =~ [[:cntrl:]] || "$password" == *$'\xc2'[$'\x80'-$'\x9f']* ]]; then
     die "ADMIN_PASSWORD 不能包含换行或其他控制字符。"
+  fi
+  # 按 UTF-8 字节识别 Rust trim 使用的非 ASCII 空白，不依赖安装环境的语言设置
+  # 只处理校验副本，写入的密码保留原始字符
+  for space in $'\xc2\xa0' $'\xe1\x9a\x80' $'\xe2\x80[\x80-\x8a\xa8\xa9\xaf]' $'\xe2\x81\x9f' $'\xe3\x80\x80'; do
+    password="${password//$space/ }"
+  done
+  password="${password#"${password%%[![:space:]]*}"}"
+  password="${password%"${password##*[![:space:]]}"}"
+  # 每个 UTF-8 字符只计首字节
+  characters="${password//$continuation/}"
+  if (( ${#characters} < 12 )); then
+    die "ADMIN_PASSWORD 去除首尾空白后至少需要 12 个字符。"
   fi
   normalized="$(printf '%s' "$password" | tr '[:upper:]' '[:lower:]')"
   if [[ "$normalized" == "codex-proxy-rs" ]]; then
@@ -147,7 +158,8 @@ validate_admin_password() {
 }
 
 yaml_single_quote() {
-  local value="${1//\'/\'\'}"
+  local quote="'"
+  local value="${1//$quote/$quote$quote}"
   printf "'%s'" "$value"
 }
 
@@ -181,7 +193,14 @@ patch_config() {
   if (( postgres_count != 1 || redis_count != 1 || admin_count != 1 )); then
     die "config.example.yaml 结构与安装脚本预期不一致，已停止以免生成错误配置。"
   fi
-  printf '%s' "$rendered" > "$CONFIG_FILE"
+  # 重跑时以 config.yaml 存在为准，只发布完整文件，保留并发安装已写入的配置
+  (
+    staged="$(mktemp -- "${DEPLOY_DIR}/.config.yaml.XXXXXXXX")" || exit 1
+    trap 'rm -f -- "$staged"' EXIT
+    printf '%s' "$rendered" > "$staged" || exit 1
+    mv -n -- "$staged" "$CONFIG_FILE" || exit 1
+    [[ ! -e "$staged" ]] || die "已有 config.yaml，已保留原配置。"
+  )
 }
 
 service_user_ids() {
@@ -261,6 +280,7 @@ main() {
   need_cmd curl
   need_cmd docker
   need_cmd install
+  need_cmd mktemp
   need_cmd openssl
 
   docker info >/dev/null 2>&1 \
