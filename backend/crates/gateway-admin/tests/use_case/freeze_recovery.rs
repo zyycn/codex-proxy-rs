@@ -45,6 +45,7 @@ fn runtime_settings(enabled: bool, probe_enabled: bool) -> RuntimeSettings {
             refresh_margin_seconds: 300,
             refresh_concurrency: 2,
             max_concurrent_per_account: 5,
+            max_rpm_per_account: 0,
             max_waiting_per_key: 0,
             max_waiting_per_account: 0,
             key_queue_timeout_seconds: 30,

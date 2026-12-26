@@ -44,6 +44,8 @@ pub struct BatchUpdateAccountsRequest {
     pub enabled: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_optional_nullable_limit")]
     pub concurrency_limit: Option<Option<u64>>,
+    #[serde(default, deserialize_with = "deserialize_optional_nullable_limit")]
+    pub rpm_limit: Option<Option<u32>>,
     pub weight: Option<u64>,
     pub model_access: Option<gateway_core::account::AccountModelAccess>,
     pub group_ids: Option<Vec<String>>,
@@ -69,10 +71,14 @@ impl From<AccountsUpdateResult> for BatchUpdatedAccountsData {
     }
 }
 
-fn deserialize_optional_nullable_limit<'de, D: serde::Deserializer<'de>>(
+pub(super) fn deserialize_optional_nullable_limit<
+    'de,
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+>(
     deserializer: D,
-) -> Result<Option<Option<u64>>, D::Error> {
-    Option::<u64>::deserialize(deserializer).map(Some)
+) -> Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 impl BatchUpdateAccountsRequest {
@@ -98,6 +104,7 @@ impl BatchUpdateAccountsRequest {
             && self.auto_use_quota_credits.is_none()
             && self.enabled.is_none()
             && self.concurrency_limit.is_none()
+            && self.rpm_limit.is_none()
             && self.weight.is_none()
             && self.group_ids.is_none()
             && self.model_access.is_none()
@@ -116,6 +123,7 @@ impl BatchUpdateAccountsRequest {
             outbound_proxy: proxy_selection(self.outbound_proxy_id)?,
             account_ids: self.account_ids,
             enabled: self.enabled,
+            rpm_limit: self.rpm_limit,
             concurrency_limit: self
                 .concurrency_limit
                 .map(parse_concurrency_limit)
@@ -303,6 +311,7 @@ pub struct AccountView {
     pub error_message: Option<String>,
     pub enabled: bool,
     pub concurrency_limit: Option<u32>,
+    pub rpm_limit: Option<u32>,
     pub capacity: AccountCapacityView,
     pub weight: u16,
     pub model_access: gateway_core::account::AccountModelAccess,

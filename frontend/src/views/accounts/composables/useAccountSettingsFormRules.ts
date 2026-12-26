@@ -8,6 +8,7 @@ import { accountNameValid } from '../utils/accountName'
 interface AccountSettingsFormValue {
   name?: string
   concurrencyLimit: string
+  rpmLimit: string
   weight: string
   modelAccess?: AccountModelAccess
   proxyMode: string
@@ -35,6 +36,16 @@ export function useAccountSettingsFormRules(
       min: 1,
       max: 4_294_967_295,
       message: t('accounts.scheduling.invalidConcurrency', { value: 4_294_967_295 }),
+    },
+    rpmLimit: {
+      type: 'integer',
+      trigger: ['blur', 'change'],
+      transform: value => (editedFields && !editedFields.has('rpmLimit')) || !String(value).trim()
+        ? undefined
+        : Number(value),
+      min: 0,
+      max: 4_294_967_295,
+      message: t('accounts.scheduling.invalidRpm', { value: 4_294_967_295 }),
     },
     weight: {
       type: 'integer',

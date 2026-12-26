@@ -313,11 +313,17 @@
       "backups": "份"
     },
     "concurrency": {
-      "title": "并发与排队",
-      "description": "限制账号并发和请求排队",
+      "limitsTitle": "账号限制",
+      "limitsDescription": "可在编辑账号时单独调整",
+      "title": "请求排队",
+      "description": "设置繁忙时的请求等待规则",
       "accountLimit": {
         "label": "默认账号并发",
         "help": "未单独设置时使用，0 不限"
+      },
+      "accountRpm": {
+        "label": "默认请求频率",
+        "help": "单个账号的请求上限，单位为次/分钟（RPM）。按最近 60 秒统计，0 不限"
       },
       "keyQueueCapacity": "密钥队列容量",
       "keyQueueHelp": "每个密钥的等待上限，0 不排队",
@@ -360,7 +366,6 @@
       },
       "overload": {
         "label": "上游过载等待超限后",
-        "help": "建议等待超过上限时生效",
         "helpTitle": "过载等待超限处理说明",
         "scope": "仅对支持此策略的平台生效，且上游因过载建议的等待时间须超过上限",
         "returnHelp": "网关立即返回错误，保留上游建议的等待时间，不重试也不换号",
@@ -368,7 +373,6 @@
         "retryHelp": "网关按间隔重试当前账号，间隔留空、次数用完或上游禁止同账号重试时尝试换号",
         "retry": "同账号重试",
         "delays": "过载时同账号重试间隔",
-        "delaysHelp": "按顺序等待，间隔不够时沿用最后一项",
         "delaysTitle": "同账号重试间隔说明",
         "conditionsTitle": "生效条件",
         "delayScope": "选择「同账号重试」后，仅在上游过载且建议等待时间超过上限时生效",
@@ -381,11 +385,10 @@
         "stopTitle": "停止重试",
         "delayEmpty": "留空、次数用完或上游禁止同账号重试时尝试换号，无法换号时返回错误",
         "delayStop": "仅重试可安全重发的请求，取消或超时会停止等待",
-        "delaysInactive": "选择「同账号重试」后生效",
         "placeholder": "输入秒数后按回车"
       },
       "retryTitle": "重试与换号",
-      "retryDescription": "限制每个请求的重试次数、等待时间和换号次数"
+      "retryDescription": "设置请求失败后的处理方式"
     },
     "modelMapping": "模型映射",
     "routing": {
@@ -763,6 +766,7 @@
       "invalidSameAccountRetries": "同账号重试次数应为 0～31 的整数",
       "invalidSwitchLimit": "最大换号次数应为 0～31 的整数",
       "invalidConcurrency": "默认账号并发上限应为 0～4294967295 的整数，0 表示不限制",
+      "invalidRpm": "默认请求频率应为 0～4294967295 的整数",
       "invalidReviewConcurrency": "自动审批独立并发应为 0～4294967295 的整数，0 表示共用普通并发",
       "invalidBodyLimit": "请求体大小上限应为正整数（MiB）",
       "invalidQuotaThreshold": "请留空或输入 0～100 的整数",

@@ -109,6 +109,20 @@ fn account_scheduling_should_default_and_resolve_concurrency_override() {
     assert!(AccountWeight::new(101).is_none());
 }
 
+#[test]
+fn account_rpm_overrides_apply_to_both_concurrency_pools() {
+    let mut selection = context(RotationStrategy::Smart);
+    selection.policy = selection.policy.with_max_rpm_per_account(12);
+    for (limit, expected) in [(None, 12), (Some(0), 0), (Some(5), 5)] {
+        let mut account = candidate("acct_limited", 0, None);
+        account.account = account.account.with_rpm_limit(limit);
+        for reserved in [0, 3] {
+            selection.reserved_concurrency = reserved;
+            assert_eq!(selection.rpm_limit(&account), expected);
+        }
+    }
+}
+
 fn context(strategy: RotationStrategy) -> AccountSelectionContext {
     AccountSelectionContext {
         policy: AccountSelectionPolicy::new(strategy, NonZeroU32::new(3).expect("positive")),

@@ -121,7 +121,8 @@
       "createdAt": "创建时间",
       "baseUrl": "基础 URL",
       "apiKey": "API密钥",
-      "build": "构建"
+      "build": "构建",
+      "requestRate": "请求频率"
     },
     "language": "界面语言",
     "validation": {
@@ -140,7 +141,8 @@
       "daysAgo": "{count} 天前"
     },
     "units": {
-      "tokens": "Token"
+      "tokens": "Token",
+      "requestsPerMinute": "次/分钟"
     },
     "sizes": {
       "small": "小",

@@ -42,7 +42,7 @@ const strategySettings = computed<Partial<Record<RotationStrategy, { label: stri
 
 <template>
   <ZCard :header="t('settings.rotation.title')" :description="t('settings.rotation.description')" class="@container">
-    <div class="grid gap-3 @md:grid-cols-2 @4xl:grid-cols-4">
+    <div class="grid gap-3 @md:grid-cols-2">
       <div
         v-for="option in options"
         :key="option.value"

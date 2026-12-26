@@ -103,6 +103,7 @@ export interface RuntimeSettings {
   refreshMarginSeconds: number
   refreshConcurrency: number
   maxConcurrentPerAccount: number
+  maxRpmPerAccount: number
   openaiGuardianReservedConcurrency: number
   accountAffinity: AccountAffinity
   migrateSessionOnAccountLoss: boolean

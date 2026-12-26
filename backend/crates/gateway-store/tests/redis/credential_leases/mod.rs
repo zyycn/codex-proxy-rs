@@ -124,6 +124,72 @@ async fn reserved_and_normal_leases_enforce_independent_atomic_limits_and_releas
 }
 
 #[tokio::test]
+async fn account_rpm_counts_only_grants_and_expires_each_slot_independently() {
+    let Some((repository, mut connection, namespace)) = repository().await else {
+        return;
+    };
+    let mut request = scheduling_request("acct_rpm", "worker", 1);
+    request.rpm_limit = 2;
+    let first = acquired(
+        repository
+            .try_acquire_bounded_lease(&request)
+            .await
+            .unwrap(),
+    );
+    assert!(matches!(
+        repository
+            .try_acquire_bounded_lease(&request)
+            .await
+            .unwrap(),
+        CredentialBoundedLeaseAcquisition::Busy { .. }
+    ));
+    first.release().await.unwrap();
+    acquired(
+        repository
+            .try_acquire_bounded_lease(&request)
+            .await
+            .unwrap(),
+    )
+    .release()
+    .await
+    .unwrap();
+    assert!(matches!(
+        repository
+            .try_acquire_bounded_lease(&request)
+            .await
+            .unwrap(),
+        CredentialBoundedLeaseAcquisition::Busy {
+            retry_after: Some(_)
+        }
+    ));
+
+    // 只把最早一次准入移出窗口，无需等待整分钟
+    let keys = redis::cmd("KEYS")
+        .arg(format!("{namespace}:*:rpm"))
+        .query_async::<Vec<String>>(&mut connection)
+        .await
+        .unwrap();
+    redis::Script::new("local key = KEYS[1]; local oldest = redis.call('ZRANGE',key,0,0)[1]; redis.call('ZINCRBY',key,-60000,oldest)")
+        .key(&keys[0]).invoke_async::<()>(&mut connection).await.unwrap();
+    acquired(
+        repository
+            .try_acquire_bounded_lease(&request)
+            .await
+            .unwrap(),
+    )
+    .release()
+    .await
+    .unwrap();
+    assert!(matches!(
+        repository
+            .try_acquire_bounded_lease(&request)
+            .await
+            .unwrap(),
+        CredentialBoundedLeaseAcquisition::Busy { .. }
+    ));
+}
+
+#[tokio::test]
 async fn independent_capacity_pools_share_last_started_signal_without_blocking() {
     let Some((repository, _, _)) = repository().await else {
         return;
@@ -690,6 +756,7 @@ async fn refresh_capacity_is_shared_across_provider_callers() {
         resource_id: "oauth-refresh-global".to_owned(),
         owner_id: owner_id.to_owned(),
         max_concurrent: 2,
+        rpm_limit: 0,
         ttl: Duration::from_secs(60),
     };
 
@@ -750,6 +817,7 @@ fn scheduling_request(
         resource_id: resource_id.to_owned(),
         owner_id: owner_id.to_owned(),
         max_concurrent,
+        rpm_limit: 0,
         ttl: Duration::from_secs(60),
     }
 }

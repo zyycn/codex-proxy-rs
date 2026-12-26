@@ -224,6 +224,7 @@ impl AntigravityProvider {
                     account.id().clone(),
                     account.revision(),
                     selection.concurrency_limit(candidate),
+                    selection.rpm_limit(candidate),
                     ctx.deadline(),
                 )
                 .with_queue_claim(waiting.claim(account.id()))

@@ -10,6 +10,27 @@ use redis::{Script, ScriptInvocation, ToRedisArgs, aio::ConnectionManager};
 
 use super::{RedisClusterInstance, wait_queue};
 
+// Key 和账号准入使用同一个滚动窗口和 Redis 时钟
+// 回收余量只影响 Redis 键的存活时间，不延长名额或计数的有效期
+pub(super) const ADMISSION_TIME: &str = r#"
+local rpm_window_ms = 60 * 1000
+local cleanup_grace_ms = 60 * 1000
+local rpm_ttl_ms = rpm_window_ms + cleanup_grace_ms
+local clock = redis.call('TIME')
+local now_ms = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+local function extend_ttl(key, ttl)
+  local remaining = redis.call('PTTL', key)
+  if remaining ~= -2 and remaining < ttl then redis.call('PEXPIRE', key, ttl) end
+end
+"#;
+
+pub(super) const RPM_REMAINING: &str = r#"
+local function rpm_remaining(key, limit)
+  redis.call('ZREMRANGEBYSCORE', key, '-inf', now_ms - rpm_window_ms)
+  return limit > 0 and limit - redis.call('ZCARD', key) or math.huge
+end
+"#;
+
 const RELEASE: &str = r#"
 if not coordinated then return 0 end
 local removed = redis.call('ZREM', KEYS[1], ARGV[1])

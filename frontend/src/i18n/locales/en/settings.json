@@ -313,11 +313,17 @@
       "backups": "backups"
     },
     "concurrency": {
-      "title": "Concurrency and queues",
-      "description": "Account and queue limits",
+      "limitsTitle": "Account limits",
+      "limitsDescription": "Override these defaults when editing an account",
+      "title": "Request queues",
+      "description": "Control how requests wait for capacity",
       "accountLimit": {
         "label": "Default concurrency",
         "help": "Per account, 0 for unlimited"
+      },
+      "accountRpm": {
+        "label": "Default request rate",
+        "help": "Requests per minute (RPM) per account, counted over the last 60 seconds. Enter 0 for no limit"
       },
       "keyQueueCapacity": "API key queue size",
       "keyQueueHelp": "Per key, 0 disables queuing",
@@ -360,7 +366,6 @@
       },
       "overload": {
         "label": "Overload wait above limit",
-        "help": "Applies above the wait limit",
         "helpTitle": "About long overload waits",
         "scope": "Applies only when a supported provider reports an overload and suggests a wait above the limit",
         "returnHelp": "The gateway returns the error and the suggested wait immediately without retrying or switching accounts",
@@ -368,7 +373,6 @@
         "retryHelp": "The gateway retries on the same account at the specified intervals and tries switching if the list is empty or retries are exhausted or blocked",
         "retry": "Retry",
         "delays": "Same-account retry delays",
-        "delaysHelp": "Use delays in order and repeat the last one as needed",
         "delaysTitle": "About same-account retry delays",
         "conditionsTitle": "When delays apply",
         "delayScope": "With Retry selected, the gateway uses these intervals when an overloaded upstream suggests a wait above the limit",
@@ -381,11 +385,10 @@
         "stopTitle": "When retries stop",
         "delayEmpty": "If the list is empty or retries are exhausted or blocked, try another account if allowed or return the error",
         "delayStop": "Only safe requests can be retried, and cancellation or timeout ends the wait",
-        "delaysInactive": "Applies when Retry is selected",
         "placeholder": "Enter seconds and press Enter"
       },
       "retryTitle": "Retries and account switching",
-      "retryDescription": "Per-request limits on retries, waits, and switches"
+      "retryDescription": "Choose how to handle failed requests"
     },
     "modelMapping": "Model mapping",
     "routing": {
@@ -462,7 +465,7 @@
     },
     "rotation": {
       "title": "Scheduling",
-      "description": "How accounts are selected",
+      "description": "Choose how requests are assigned",
       "customized": "Custom",
       "smartSchedulingSettings": "Smart scheduling settings",
       "smartLabel": "Smart",
@@ -763,6 +766,7 @@
       "invalidSameAccountRetries": "Retries per account must be an integer from 0 to 31",
       "invalidSwitchLimit": "Maximum account switches must be an integer from 0 to 31",
       "invalidConcurrency": "Default account concurrency must be an integer from 0 to 4,294,967,295, set to 0 for unlimited",
+      "invalidRpm": "Enter an integer from 0 to 4294967295 for the default request rate",
       "invalidReviewConcurrency": "Auto review concurrency must be an integer from 0 to 4,294,967,295, set to 0 to share regular concurrency",
       "invalidBodyLimit": "Request body limit must be a positive integer in MiB",
       "invalidQuotaThreshold": "Leave blank or enter an integer from 0 to 100",

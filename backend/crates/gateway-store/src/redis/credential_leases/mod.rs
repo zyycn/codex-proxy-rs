@@ -27,7 +27,7 @@ use crate::{Revision, StoreError, StoreResult, redis_unavailable, require_nonemp
 
 use super::{
     MAX_REDIS_EXACT_INTEGER,
-    lease_commands::{LeaseCommands, LeaseScripts},
+    lease_commands::{ADMISSION_TIME, LeaseCommands, LeaseScripts, RPM_REMAINING},
     namespace, resource_fingerprint, wait_queue,
 };
 
@@ -42,13 +42,15 @@ const RUNTIME_SIGNAL_IN_FLIGHT: usize = 4;
 const OAUTH_REFRESH_LEASE_TTL: Duration = Duration::from_secs(5 * 60);
 const OAUTH_REFRESH_CAPACITY_RESOURCE: &str = "oauth-refresh-global";
 
-static LEASES: LazyLock<LeaseScripts> =
-    LazyLock::new(|| LeaseScripts::new(ACQUIRE_SCRIPT, RENEW_SCRIPT));
+static LEASES: LazyLock<LeaseScripts> = LazyLock::new(|| {
+    LeaseScripts::new(
+        &[ADMISSION_TIME, RPM_REMAINING, ACQUIRE_SCRIPT].concat(),
+        RENEW_SCRIPT,
+    )
+});
 const ACQUIRE_SCRIPT: &str = r#"
 if not coordinated then return redis.error_reply('coordination state missing') end
-if shared and not current(ARGV[7], ARGV[8], ARGV[4]) then return redis.error_reply('stale capacity revision') end
-local clock = redis.call('TIME')
-local now_ms = (tonumber(clock[1]) * 1000) + math.floor(tonumber(clock[2]) / 1000)
+if shared and not current(ARGV[8], ARGV[9], ARGV[4]) then return redis.error_reply('stale capacity revision') end
 redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now_ms)
 
 local in_flight = redis.call('ZCARD', KEYS[1])
@@ -62,12 +64,23 @@ if max_concurrent > 0 and in_flight >= max_concurrent then
   end
 end
 
+-- 只有启用限额的账号才维护窗口，普通池和审批池按账号合计
+local remaining = math.huge
+local rpm = tonumber(ARGV[7])
+if rpm > 0 then
+  remaining = rpm_remaining(KEYS[5], rpm)
+  if remaining <= 0 then
+    -- 调低上限后，需等到窗口内的计数低于新上限
+    local next_slot = redis.call('ZRANGE', KEYS[5], -remaining, -remaining, 'WITHSCORES')
+    retry_ms = math.max(retry_ms, tonumber(next_slot[2]) + rpm_window_ms - now_ms)
+  end
+end
 if retry_ms > 0 then
   return {0, '0', '0', tostring(math.max(1, retry_ms))}
 end
 if shared then
   local free = max_concurrent > 0 and max_concurrent - in_flight or math.huge
-  if not allowed(now_ms, free) then return {0, '0', '0', '0'} end
+  if not allowed(now_ms, math.min(free, remaining)) then return {0, '0', '0', '0'} end
 end
 
 local fence = redis.call('INCR', KEYS[2])
@@ -93,6 +106,10 @@ end
 if ARGV[6] ~= '' then
     redis.call('HSET', KEYS[4], 'facts', ARGV[6], 'acquired_at', tostring(now_ms))
     redis.call('PEXPIRE', KEYS[4], ARGV[3])
+end
+if rpm > 0 then
+  redis.call('ZADD', KEYS[5], now_ms, ARGV[2])
+  redis.call('PEXPIRE', KEYS[5], rpm_window_ms)
 end
 if shared then leave() end
 return {1, tostring(fence), tostring(expires_at), '0'}
@@ -209,6 +226,7 @@ pub struct CredentialBoundedLeaseRequest {
     pub resource_id: String,
     pub owner_id: String,
     pub max_concurrent: u32,
+    pub rpm_limit: u32,
     pub ttl: Duration,
 }
 
@@ -497,6 +515,7 @@ impl RedisCredentialLeaseRepository {
             .acquire_with_limits(
                 &lease_request,
                 request.max_concurrent,
+                request.rpm_limit,
                 metadata,
                 cleanup,
                 Some(&request.queue_claim),
@@ -589,11 +608,9 @@ impl RedisCredentialLeaseRepository {
         ]
     }
 
-    fn keys(&self, request: &CredentialLeaseRequest) -> StoreResult<[String; 3]> {
-        let fingerprint = resource_fingerprint("credential lease", &request.resource_id)?;
-        let [active, started] = self.signal_keys(request.scope, &fingerprint);
-        let fence = self.lease_key(request.scope, &fingerprint, "fence");
-        Ok([active, fence, started])
+    fn active_key(&self, scope: CredentialLeaseScope, resource_id: &str) -> StoreResult<String> {
+        let fingerprint = resource_fingerprint("credential lease", resource_id)?;
+        Ok(self.lease_key(scope, &fingerprint, "active"))
     }
 
     fn lease_member(
@@ -612,6 +629,7 @@ impl RedisCredentialLeaseRepository {
         &self,
         request: &CredentialLeaseRequest,
         max_concurrent: u32,
+        rpm_limit: u32,
         metadata: Option<&gateway_core::provider_ports::ProviderLeaseMetadata>,
         cleanup: Option<&cleanup::SchedulingLeaseCleanup>,
         claim: Option<&QueueClaim>,
@@ -620,7 +638,11 @@ impl RedisCredentialLeaseRepository {
         if max_concurrent == 0 && request.scope != CredentialLeaseScope::ProviderAccount {
             return Err(invalid("max_concurrent must be positive"));
         }
-        let keys = self.keys(request)?;
+        let fingerprint = resource_fingerprint("credential lease", &request.resource_id)?;
+        let [active, started] = self.signal_keys(request.scope, &fingerprint);
+        let fence = self.lease_key(request.scope, &fingerprint, "fence");
+        let rpm_key = (rpm_limit > 0)
+            .then(|| self.lease_key(CredentialLeaseScope::ProviderAccount, &fingerprint, "rpm"));
         let lease_id = Uuid::now_v7().to_string();
         let owner = resource_fingerprint("credential lease owner", &request.owner_id)?;
         let ttl_millis = duration_millis(request.ttl)?;
@@ -630,7 +652,13 @@ impl RedisCredentialLeaseRepository {
             &self.namespace,
             request.scope.queue_scope(),
             claim,
-            (&keys, details::detail_key(&keys[0], &lease_id)),
+            (
+                &active,
+                fence,
+                started,
+                details::detail_key(&active, &lease_id),
+                rpm_key,
+            ),
             (
                 owner,
                 &lease_id,
@@ -638,6 +666,7 @@ impl RedisCredentialLeaseRepository {
                 max_concurrent,
                 signal_ttl,
                 detail,
+                rpm_limit,
             ),
         );
         let mut connection = self.connection.clone();
@@ -852,6 +881,7 @@ impl RedisProviderLeaseCoordinator {
                     resource_id: request.account_id().as_str().to_owned(),
                     owner_id: self.owner_id("request"),
                     max_concurrent: request.max_concurrent().get(),
+                    rpm_limit: request.rpm_limit(),
                     ttl,
                 },
                 request.metadata(),
@@ -892,6 +922,7 @@ impl RedisProviderLeaseCoordinator {
                 resource_id: OAUTH_REFRESH_CAPACITY_RESOURCE.to_owned(),
                 owner_id: self.owner_id("refresh-capacity"),
                 max_concurrent: request.max_concurrent().get(),
+                rpm_limit: 0,
                 ttl: OAUTH_REFRESH_LEASE_TTL,
             })
             .await
@@ -1005,7 +1036,7 @@ impl CredentialLeaseRepository for RedisCredentialLeaseRepository {
         &self,
         request: &CredentialLeaseRequest,
     ) -> StoreResult<Option<CredentialLeaseGrant>> {
-        self.acquire_with_limits(request, 1, None, None, None)
+        self.acquire_with_limits(request, 1, 0, None, None, None)
             .await
             .map(|attempt| attempt.grant)
     }
@@ -1016,14 +1047,14 @@ impl CredentialLeaseRepository for RedisCredentialLeaseRepository {
         grant: &CredentialLeaseGrant,
     ) -> StoreResult<Option<CredentialLeaseGrant>> {
         request.validate()?;
-        let keys = self.keys(request)?;
+        let active = self.active_key(request.scope, &request.resource_id)?;
         let member = Self::lease_member(request, grant)?;
         let mut connection = self.connection.clone();
         let (renewed, expires_at): (i64, String) = self
             .leases
             .renew(
                 &self.namespace,
-                (&keys[0], details::detail_key(&keys[0], &grant.lease_id)),
+                (&active, details::detail_key(&active, &grant.lease_id)),
                 &member,
                 duration_millis(request.ttl)?,
             )
@@ -1046,7 +1077,7 @@ impl CredentialLeaseRepository for RedisCredentialLeaseRepository {
         grant: &CredentialLeaseGrant,
     ) -> StoreResult<bool> {
         request.validate()?;
-        let keys = self.keys(request)?;
+        let active = self.active_key(request.scope, &request.resource_id)?;
         let member = Self::lease_member(request, grant)?;
         let mut connection = self.connection.clone();
         self.leases
@@ -1054,9 +1085,9 @@ impl CredentialLeaseRepository for RedisCredentialLeaseRepository {
                 &mut connection,
                 &self.namespace,
                 request.scope.queue_scope(),
-                &keys[0],
+                &active,
                 &member,
-                Some(&details::detail_key(&keys[0], &grant.lease_id)),
+                Some(&details::detail_key(&active, &grant.lease_id)),
             )
             .await
             .map_err(|source| redis_unavailable("release credential lease", source))

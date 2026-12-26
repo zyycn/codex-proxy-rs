@@ -1600,8 +1600,8 @@ config 返回 `{ name, plaintextKey }`，仅读取服务端会话绑定的当前
 | `POST` | `/api/admin/accounts/import-tasks/stop` | `{ taskId }` | 跳过未开始的条目，已开始的条目继续完成 |
 | `POST` | `/api/admin/accounts/refresh` | `{ accountId }` | 手工刷新 OAuth credential（`idToken` / `accessToken` / `refreshToken`），不刷新额度 |
 | `POST` | `/api/admin/accounts/recover` | `{ accountId }` | 停用账号只启用调度；已启用账号强制清除本地错误/额度/cooldown 事实，不访问上游 |
-| `POST` | `/api/admin/accounts/update` | `{ accountId, enabled, concurrencyLimit, weight, groupIds, name?, notes?, modelAccess?, outboundProxyId?, connection? }` | 一次更新账号设置；`connection` 支持 Codex OAuth 的传输方式及 API Key 连接配置，见下文 |
-| `POST` | `/api/admin/accounts/batch-update` | `{ accountIds, enabled?, concurrencyLimit?, weight?, groupIds?, modelAccess?, outboundProxyId? }` | 一次事务更新 1 至 1000 个不同账号，仅修改提供的字段，至少提供一项修改 |
+| `POST` | `/api/admin/accounts/update` | `{ accountId, enabled, concurrencyLimit, weight, groupIds, rpmLimit?, name?, notes?, modelAccess?, outboundProxyId?, connection? }` | 一次更新账号设置；`connection` 支持 Codex OAuth 的传输方式及 API Key 连接配置，见下文 |
+| `POST` | `/api/admin/accounts/batch-update` | `{ accountIds, enabled?, concurrencyLimit?, rpmLimit?, weight?, groupIds?, modelAccess?, outboundProxyId? }` | 一次事务更新 1 至 1000 个不同账号，仅修改提供的字段，至少提供一项修改 |
 | `POST` | `/api/admin/accounts/delete` | `{ provider, accountIds }` | 批量删除 1–200 个账号 |
 | `GET` | `/api/admin/accounts/quota` | `accountId` | 读取当前额度，不强制访问上游；Provider 未提供额度能力时返回空额度投影 |
 | `GET` | `/api/admin/accounts/quota-forecast` | `accountId` | 按需读取周/月容量预测、源窗口剩余估算与采样依据，不刷新上游额度 |
@@ -1694,6 +1694,8 @@ config 返回 `{ name, plaintextKey }`，仅读取服务端会话绑定的当前
 仅有失败记录的模型也返回统计行，没有成功用量时 `lastUsedAt` 为 `null`
 
 #### 并发容量与明细
+
+账号列表和详情的 `rpmLimit` 返回账号单独设置的每分钟请求上限。`null` 表示继承[默认账号 RPM](#并发与排队)，`0` 表示不限
 
 账号视图的 `capacity` 返回查询时的普通并发容量：`usedSlots` 不含独立审批池和排队请求，
 读取运行态失败时为 `null`。`totalSlots` 是按[并发与排队](#并发与排队)取值的部署上限，`null` 表示不限。上游独立执行其密钥限制
@@ -1886,7 +1888,8 @@ Pro 使用 `all` 时也能参与 luna 调度。套餐名称不自动生成或修
 
 单账号更新或批量更新省略 `modelAccess` 时保留原值，显式提交 `{ "mode": "all", "models": [] }` 清除限制。
 批量接口的调度、分组、模型与代理字段均可省略；省略的字段保持各账号原值。
-提供 `groupIds` 时替换完整分组集合，提供 `concurrencyLimit: null` 时恢复继承运行参数
+提供 `groupIds` 时替换完整分组集合，提供 `concurrencyLimit: null` 时恢复继承运行参数。
+单账号和批量更新省略 `rpmLimit` 时保留原值，提交 `null` 恢复继承，提交 0～4294967295 的整数设置该账号的 RPM
 
 限制适用于 Responses（含 WebSocket 和上下文压缩）、Chat Completions、Messages 和 GenAI 的生成与输入计数，以及 Images 生图、编辑与独立 Search。
 重试、亲和和换号同样遵守限制；没有合规账号时返回无可用账号错误。已开始请求使用冻结的政策，新请求使用已发布的新配置。
@@ -2187,11 +2190,12 @@ RT-only 使用同一形状，只提交 `refreshToken`。不得把真实 token �
 
 #### 导入设置与导出字段
 
-账号导入与首次 OAuth complete 可附带 `settings: { enabled, concurrencyLimit, weight, groupIds, name?, notes?, modelAccess?, platformIcon? }`。
+账号导入与首次 OAuth complete 可附带 `settings: { enabled, concurrencyLimit, weight, groupIds, rpmLimit?, name?, notes?, modelAccess?, platformIcon? }`。
 提供 `settings` 时前四项均必填，`concurrencyLimit: null` 继承运行参数，否则为 1–4294967295 的整数；
 `weight` 为 1–100，`groupIds` 为完整分组集合。设置应用于本次导入的全部账号，包括匹配到的已有账号，
 与凭据在同一事务内提交；分组不存在时整次回滚。省略 `settings` 时新账号使用默认设置并保持未分组，
-已有账号的分组、权重与并发设置保持不变。可选 `notes` 与编辑备注使用相同的校验和清空语义，省略或 `null` 保留已有备注；
+已有账号的分组、权重、并发与 RPM 设置保持不变。
+`rpmLimit` 与单账号更新的取值相同。省略时新账号继承默认值，已有账号保留原值。可选 `notes` 与编辑备注使用相同的校验和清空语义，省略或 `null` 保留已有备注；
 管理端新建表单留空时省略 `notes`。重新授权不接受 `settings`，凭据刷新保留账号设置
 
 可选 `name` 与编辑名称使用相同的长度和控制字符约束，仅在单份导入数据解析出一个账号时覆盖名称。
@@ -2872,7 +2876,7 @@ OpenAI Key 的 `installationSeed` 接受带连字符的 UUID，保存时规范�
 
 #### 并发排队与选号失败
 
-运行设置可以分别启用 Key 与账号的有界排队。集群模式在各 Gateway 间共享 Key 并发、RPM、账号容量和等待名额。
+运行设置可以分别启用 Key 与账号的有界排队。集群模式在各 Gateway 间共享 Key 和账号各自的并发、RPM 和等待名额。
 Key 并发满时按 Key 等待；OpenAI 优先亲和下会话请求优先主账号，
 繁忙时先按调度策略选择可用账号，临时分流不改写会话绑定；没有可立即使用的账号时才按配置排队。严格亲和下已有绑定的后代线程只等待当前会话账号，
 根线程迁移后跟随新账号。绑定账号达到本地额度上限时，子线程等待额度恢复或根线程换号。因额度暂停或模型权限受限而等待超时时，
@@ -2952,7 +2956,7 @@ HTTP 返回 `429`，`error.code` 为 `key_daily_budget_exceeded` 或 `key_weekly
 | [隐私策略](#隐私策略) | `codexPrivacyPolicy` |
 | [模型映射](#模型映射) | `modelMappings` |
 | 凭据刷新 | `refreshMarginSeconds`、`refreshConcurrency` |
-| [并发与排队](#并发与排队) | `maxConcurrentPerAccount`、`maxWaitingPerKey`、`maxWaitingPerAccount`、`openaiGuardianReservedConcurrency`、`keyQueueTimeoutSeconds`、`accountQueueTimeoutSeconds`、`switchAccountOnQueueFailure` |
+| [并发与排队](#并发与排队) | `maxConcurrentPerAccount`、`maxRpmPerAccount`、`maxWaitingPerKey`、`maxWaitingPerAccount`、`openaiGuardianReservedConcurrency`、`keyQueueTimeoutSeconds`、`accountQueueTimeoutSeconds`、`switchAccountOnQueueFailure` |
 | [同账号重试与等待](#容量拒绝与重试) | `maxSameAccountRetries`、`maxRetryAfterSeconds`、`overloadWaitAction`、`overloadRetryDelaysSeconds` |
 | [亲和与换号](#账号亲和与换号) | `accountAffinity`、`sessionAffinityTtlHours`、`migrateSessionOnAccountLoss`、`maxAccountRotations` |
 | [调度策略](#智能调度) | `rotationStrategy`、`smartScheduling`、`quotaResetWindowWeights` |
@@ -3184,8 +3188,15 @@ UA、平台参数及自动 Git 上下文版本由 [OpenAI 上游客户端身份]
 
 `maxConcurrentPerAccount` 是默认账号并发上限，初始值为 3，取值 0～4294967295；`0` 表示不限制。
 账号单独设置的正数 `concurrencyLimit` 优先。留空时，互联账号使用有效快照中密钥的正数并发上限，最大取 4294967295。
-无有效的上游正数上限时使用本机全局默认值。上游 RPM 供展示，由上游执行。
+无有效的上游正数上限时使用本机全局默认值。
 无限并发仍统计在途请求，并遵守账号可用性与 Client Key 限制
+
+`maxRpmPerAccount` 是每个账号在滚动 60 秒内的默认请求上限，更新运行设置时必填，初始值为 0。
+账号的 `rpmLimit` 为 `null` 时继承默认值。两者均取 0～4294967295，`0` 表示不限，可对单个账号取消默认限制。
+同一账号的所有 Client Key、模型、节点和 Guardian 审批请求共享计数。互联账号的上游 RPM 供展示，由上游独立执行
+
+启用账号 RPM 后，每次成功取得账号调度租约计一次。排队复查和续租不计次，提前释放租约不退还次数。
+重试重新取得租约时计入所选账号。达到上限时，调度器按亲和与换号规则尝试其他可用账号，无可用名额时按账号排队设置等待或返回容量错误
 
 `maxWaitingPerKey` 与 `maxWaitingPerAccount` 是全局统一的普通排队容量，取值 0～1,000，默认 10，`0` 表示关闭；
 每个 Key、每个账号各自独立计数，没有单对象覆盖字段。执行并发为 5、最大排队数为 5 时，

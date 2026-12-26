@@ -60,6 +60,7 @@ fn account() -> AccountRecord {
         next_refresh_at: None,
         enabled: true,
         concurrency_limit: None,
+        rpm_limit: None,
         weight: AccountWeight::new(1).unwrap(),
         model_access: Default::default(),
         outbound_proxy: None,

@@ -7,7 +7,6 @@ import { settingsLimits } from '../constants'
 
 const { t } = useI18n({ useScope: 'global' })
 
-const maxConcurrentPerAccount = defineModel<string>('maxConcurrentPerAccount', { required: true })
 const maxWaitingPerKey = defineModel<string>('maxWaitingPerKey', { required: true })
 const maxWaitingPerAccount = defineModel<string>('maxWaitingPerAccount', { required: true })
 const keyQueueTimeoutSeconds = defineModel<string>('keyQueueTimeoutSeconds', { required: true })
@@ -27,46 +26,44 @@ const queueFailureOptions = computed(() => [
 
 <template>
   <ZCard :header="t('settings.concurrency.title')" :description="t('settings.concurrency.description')" class="@container">
-    <div class="grid min-w-0 gap-4.5 @lg:grid-cols-2 @lg:items-end @3xl:grid-cols-3 @min-[96rem]:grid-cols-6">
-      <ZFormItem
-        class="col-span-full @3xl:col-span-1"
-        :show-message="Boolean(maxConcurrentPerAccount.trim())"
-        prop="maxConcurrentPerAccount"
-        :label="t('settings.concurrency.accountLimit.label')"
-        :description="t('settings.concurrency.accountLimit.help')"
-      >
-        <ZInput
-          v-model="maxConcurrentPerAccount"
-          :aria-label="t('settings.concurrency.accountLimit.label')"
-          type="number"
-          v-bind="settingsLimits.maxConcurrentPerAccount"
-          step="1"
-        />
-      </ZFormItem>
-      <ZFormItem :show-message="Boolean(maxWaitingPerKey.trim())" prop="maxWaitingPerKey" :label="t('settings.concurrency.keyQueueCapacity')" :description="t('settings.concurrency.keyQueueHelp')">
+    <div class="grid min-w-0 gap-4.5 @md:grid-cols-2 @md:items-end">
+      <ZFormItem :show-message="Boolean(maxWaitingPerKey.trim())" prop="maxWaitingPerKey" :label="t('settings.concurrency.keyQueueCapacity')">
+        <template #label-extra>
+          <HelpPopover :label="t('settings.concurrency.keyQueueCapacity')" :content="t('settings.concurrency.keyQueueHelp')" />
+        </template>
         <ZInput v-model="maxWaitingPerKey" :aria-label="t('settings.concurrency.keyQueueCapacity')" type="number" v-bind="settingsLimits.queueCapacity" step="1" />
       </ZFormItem>
-      <ZFormItem :show-message="Boolean(keyQueueTimeoutSeconds.trim())" prop="keyQueueTimeoutSeconds" :label="t('settings.concurrency.keyTimeout')" :description="t('settings.concurrency.keyTimeoutHelp')">
+      <ZFormItem :show-message="Boolean(keyQueueTimeoutSeconds.trim())" prop="keyQueueTimeoutSeconds" :label="t('settings.concurrency.keyTimeout')">
+        <template #label-extra>
+          <HelpPopover :label="t('settings.concurrency.keyTimeout')" :content="t('settings.concurrency.keyTimeoutHelp')" />
+        </template>
         <ZInput v-model="keyQueueTimeoutSeconds" :aria-label="t('settings.units.inSeconds', { label: t('settings.concurrency.keyTimeout') })" type="number" v-bind="settingsLimits.queueTimeoutSeconds" step="1">
           <template #suffix>
             {{ t('settings.units.seconds') }}
           </template>
         </ZInput>
       </ZFormItem>
-      <ZFormItem :show-message="Boolean(maxWaitingPerAccount.trim())" prop="maxWaitingPerAccount" :label="t('settings.concurrency.accountQueueCapacity')" :description="t('settings.concurrency.accountQueueHelp')">
+      <ZFormItem :show-message="Boolean(maxWaitingPerAccount.trim())" prop="maxWaitingPerAccount" :label="t('settings.concurrency.accountQueueCapacity')">
+        <template #label-extra>
+          <HelpPopover :label="t('settings.concurrency.accountQueueCapacity')" :content="t('settings.concurrency.accountQueueHelp')" />
+        </template>
         <ZInput v-model="maxWaitingPerAccount" :aria-label="t('settings.concurrency.accountQueueCapacity')" type="number" v-bind="settingsLimits.queueCapacity" step="1" />
       </ZFormItem>
-      <ZFormItem :show-message="Boolean(accountQueueTimeoutSeconds.trim())" prop="accountQueueTimeoutSeconds" :label="t('settings.concurrency.accountTimeout')" :description="t('settings.concurrency.accountTimeoutHelp')">
+      <ZFormItem :show-message="Boolean(accountQueueTimeoutSeconds.trim())" prop="accountQueueTimeoutSeconds" :label="t('settings.concurrency.accountTimeout')">
+        <template #label-extra>
+          <HelpPopover :label="t('settings.concurrency.accountTimeout')" :content="t('settings.concurrency.accountTimeoutHelp')" />
+        </template>
         <ZInput v-model="accountQueueTimeoutSeconds" :aria-label="t('settings.units.inSeconds', { label: t('settings.concurrency.accountTimeout') })" type="number" v-bind="settingsLimits.queueTimeoutSeconds" step="1">
           <template #suffix>
             {{ t('settings.units.seconds') }}
           </template>
         </ZInput>
       </ZFormItem>
-      <ZFormItem class="col-span-full @3xl:col-span-1" :label="t('settings.concurrency.queueFailure')" :description="t('settings.concurrency.queueFailureDescription')">
+      <ZFormItem class="col-span-full" :label="t('settings.concurrency.queueFailure')">
         <template #label-extra>
           <HelpPopover :label="t('settings.concurrency.queueFailureHelpTitle')">
             <div class="space-y-2">
+              <p>{{ t('settings.concurrency.queueFailureDescription') }}</p>
               <p>
                 {{ t('settings.concurrency.queueFailureHelp') }}
               </p>

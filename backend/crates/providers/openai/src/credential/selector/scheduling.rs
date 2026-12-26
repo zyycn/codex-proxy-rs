@@ -1569,6 +1569,7 @@ impl CodexCredentialSelector {
                             account.id().clone(),
                             account.revision(),
                             context.concurrency_limit(selected),
+                            context.rpm_limit(selected),
                             request.attempt.deadline(),
                         )
                         .with_queue_claim(waiting.claim(account.id()))

@@ -191,6 +191,7 @@ export interface Account {
   errorMessage: string | null
   enabled: boolean
   concurrencyLimit: number | null
+  rpmLimit: number | null
   capacity: {
     usedSlots: number | null
     totalSlots: number | null

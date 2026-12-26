@@ -58,6 +58,7 @@ async fn shutdown_releases_owned_account_pools_and_preserves_other_instances() {
             account.clone(),
             CredentialRevision::new(1).unwrap(),
             NonZeroU32::new(2).unwrap(),
+            0,
             Deadline::default(),
         )
         .with_concurrency_pool(pool);
