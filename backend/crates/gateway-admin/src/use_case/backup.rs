@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::Utc;
-use gateway_core::runtime::SnapshotControl;
+use gateway_core::{lifecycle::CancellationToken, runtime::SnapshotControl};
 use secrecy::ExposeSecret as _;
 
 use crate::model::{
@@ -19,7 +19,7 @@ use crate::model::{
     },
 };
 use crate::ports::{
-    backup::{BackupObjectStorePort, BackupRepository},
+    backup::{BackupArchive, BackupObjectStorePort, BackupRepository, DatabaseDumpPort},
     store::AuthStore,
 };
 
@@ -187,11 +187,11 @@ impl BackupService for DefaultBackupService {
         {
             return Err(stale());
         }
-        self.append_audit(
+        append_audit(
+            self.auth.as_ref(),
             context,
             MutationAuditOperation::BackupConnectionTest,
             "1",
-            vec![],
         )
         .await?;
         Ok(result)
@@ -261,11 +261,11 @@ impl BackupService for DefaultBackupService {
             .presigned_download(&config, &record.object_key, &file_name, DOWNLOAD_TTL)
             .await
             .map_err(map_backup_error)?;
-        self.append_audit(
+        append_audit(
+            self.auth.as_ref(),
             context,
             MutationAuditOperation::BackupDownloadUrl,
             backup_id,
-            vec![],
         )
         .await?;
         Ok(DownloadUrlResult {
@@ -303,24 +303,59 @@ impl DefaultBackupService {
             .map_err(|error| map_store_error(error, "backup record"))?
             .ok_or_else(|| AdminError::not_found("备份记录不存在"))
     }
+}
 
-    async fn append_audit(
+/// 服务端与 CLI 共用的业务归档导出，不依赖内置对象存储或任务仓储
+pub struct BackupExporter {
+    dump: Arc<dyn DatabaseDumpPort>,
+    auth: Arc<dyn AuthStore>,
+}
+
+impl BackupExporter {
+    #[must_use]
+    pub fn new(dump: Arc<dyn DatabaseDumpPort>, auth: Arc<dyn AuthStore>) -> Self {
+        Self { dump, auth }
+    }
+
+    /// 每次创建新快照，审计成功后才交付内容
+    ///
+    /// # Errors
+    /// 快照、归档或审计失败时返回错误并释放临时文件
+    pub async fn create(
         &self,
         context: &MutationContext,
-        operation: MutationAuditOperation,
-        entity_ref: &str,
-        changed_fields: Vec<String>,
-    ) -> Result<(), AdminError> {
-        let event = MutationAuditIntent {
-            operation,
-            entity_ref,
-        }
-        .event(context, changed_fields);
-        self.auth
-            .append_audit_event(event)
+        cancellation: CancellationToken,
+    ) -> Result<BackupArchive, AdminError> {
+        let archive = self
+            .dump
+            .export(cancellation)
             .await
-            .map_err(|error| map_store_error(error, "backup audit"))
+            .map_err(map_backup_error)?;
+        append_audit(
+            self.auth.as_ref(),
+            context,
+            MutationAuditOperation::BackupArchiveExport,
+            &archive.backup_id,
+        )
+        .await?;
+        Ok(archive)
     }
+}
+
+async fn append_audit(
+    auth: &dyn AuthStore,
+    context: &MutationContext,
+    operation: MutationAuditOperation,
+    entity_ref: &str,
+) -> Result<(), AdminError> {
+    let event = MutationAuditIntent {
+        operation,
+        entity_ref,
+    }
+    .event(context, vec![]);
+    auth.append_audit_event(event)
+        .await
+        .map_err(|error| map_store_error(error, "backup audit"))
 }
 
 /// 校验存储配置；空串视为非法，Secret 缺省表示保留旧值

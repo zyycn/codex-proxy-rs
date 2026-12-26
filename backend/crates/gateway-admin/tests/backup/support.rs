@@ -22,8 +22,8 @@ use gateway_admin::{
     },
     ports::{
         backup::{
-            BackupClaim, BackupObjectStorePort, BackupRepository, DatabaseDumpPort, DumpArtifact,
-            DumpRequest, StagedArtifact, StatusTransitionUpdate, UploadObjectRequest,
+            BackupArchive, BackupClaim, BackupObjectStorePort, BackupRepository, DatabaseDumpPort,
+            DumpArtifact, DumpRequest, StagedArtifact, StatusTransitionUpdate, UploadObjectRequest,
         },
         store::{AdminStoreError, AdminStoreErrorKind, AdminStoreResult, AuthStore},
     },
@@ -563,6 +563,25 @@ impl FakeDumpPort {
         self
     }
 
+    fn check(
+        &self,
+        cancellation: &gateway_core::lifecycle::CancellationToken,
+    ) -> Result<(), BackupError> {
+        if self.fail_dump {
+            return Err(gateway_admin::model::backup::BackupError::new(
+                gateway_admin::model::backup::code::PG_DUMP_FAILED,
+                "pg_dump failed".to_owned(),
+            ));
+        }
+        if cancellation.is_cancelled() {
+            return Err(gateway_admin::model::backup::BackupError::new(
+                gateway_admin::model::backup::code::CANCELLED,
+                "cancelled".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
     fn artifact(&self, backup_id: &str) -> DumpArtifact {
         let path = self.dir.path().join(format!("{backup_id}.dump"));
         std::fs::write(&path, DUMP_CONTENT).expect("write artifact");
@@ -576,22 +595,21 @@ impl FakeDumpPort {
 
 #[async_trait]
 impl DatabaseDumpPort for FakeDumpPort {
-    async fn dump(
+    async fn export(
         &self,
-        request: DumpRequest,
-    ) -> Result<DumpArtifact, gateway_admin::model::backup::BackupError> {
-        if self.fail_dump {
-            return Err(gateway_admin::model::backup::BackupError::new(
-                gateway_admin::model::backup::code::PG_DUMP_FAILED,
-                "pg_dump failed".to_owned(),
-            ));
-        }
-        if request.cancellation.is_cancelled() {
-            return Err(gateway_admin::model::backup::BackupError::new(
-                gateway_admin::model::backup::code::CANCELLED,
-                "cancelled".to_owned(),
-            ));
-        }
+        cancellation: gateway_core::lifecycle::CancellationToken,
+    ) -> Result<BackupArchive, BackupError> {
+        self.check(&cancellation)?;
+        Ok(BackupArchive {
+            backup_id: gateway_admin::model::backup::new_backup_id(),
+            size_bytes: DUMP_CONTENT.len() as u64,
+            sha256: sha256_hex(DUMP_CONTENT),
+            reader: Box::new(DUMP_CONTENT),
+        })
+    }
+
+    async fn dump(&self, request: DumpRequest) -> Result<DumpArtifact, BackupError> {
+        self.check(&request.cancellation)?;
         Ok(self.artifact(&request.staging_id))
     }
 

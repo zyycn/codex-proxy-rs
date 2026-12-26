@@ -162,6 +162,16 @@ impl PluginRuntime {
         self.service_ports.bind(registry)
     }
 
+    pub fn bind_backup(
+        &self,
+        service: &Arc<gateway_admin::BackupExporter>,
+    ) -> Result<(), AdminError> {
+        self.service_ports
+            .backup
+            .set(crate::callback::backup::BackupPort::new(service))
+            .map_err(|_| AdminError::conflict("备份导出端口已经绑定"))
+    }
+
     pub fn bind_usage_queries(
         &self,
         service: &Arc<dyn gateway_admin::UsageDataService>,

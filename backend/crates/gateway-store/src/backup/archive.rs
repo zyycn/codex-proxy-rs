@@ -56,11 +56,15 @@ impl ArchiveWriter {
         }))
     }
 
-    pub async fn finish(mut self) -> io::Result<(u64, String)> {
+    pub async fn finish(mut self) -> io::Result<(tokio::fs::File, u64, String)> {
         self.shutdown().await?;
         let sink = self.0.into_inner();
         sink.file.get_ref().sync_all().await?;
-        Ok((sink.size, hex::encode(sink.hash.finalize())))
+        Ok((
+            sink.file.into_inner(),
+            sink.size,
+            hex::encode(sink.hash.finalize()),
+        ))
     }
 }
 

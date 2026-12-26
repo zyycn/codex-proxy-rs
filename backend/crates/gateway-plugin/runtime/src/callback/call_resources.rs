@@ -6,7 +6,7 @@ use gateway_host::outbound::{HttpBody, HttpClient};
 use gateway_plugin_sdk::{CallContext, ErrorCode, PluginFault, client::CallDeadline};
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, OnceLock, Weak},
     time::Duration,
 };
 
@@ -18,6 +18,8 @@ pub(super) struct CallResources {
     pub(super) http_resources: Arc<middleware::resources::Resources>,
     pub(super) client_identities:
         tokio::sync::Mutex<BTreeMap<String, gateway_core::engine::execution::AuthenticatedClient>>,
+    // 数据面每次调用也经过这里，只为实际请求归档的调用分配读取状态
+    pub(super) backup: OnceLock<Box<super::backup::ArchiveSlot>>,
     pub(super) state: Mutex<CallState>,
 }
 
@@ -43,6 +45,7 @@ impl CallResources {
                 .and_then(|middleware| middleware.http_resources())
                 .unwrap_or_default(),
             client_identities: tokio::sync::Mutex::new(BTreeMap::new()),
+            backup: OnceLock::new(),
             state: Mutex::new(CallState {
                 middleware,
                 ..CallState::default()
@@ -86,6 +89,11 @@ impl CallResources {
 
     pub(super) fn close(&self) {
         self.cancellation.cancel();
+        if let Some(slot) = self.backup.get()
+            && let Ok(mut archive) = slot.try_lock()
+        {
+            archive.take();
+        }
         let mut state = self
             .state
             .lock()

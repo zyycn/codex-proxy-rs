@@ -192,6 +192,12 @@ pub trait DatabaseDumpPort: Send + Sync {
     /// 取消时终止子进程并清理部分文件
     async fn dump(&self, request: DumpRequest) -> Result<DumpArtifact, BackupError>;
 
+    /// 生成一次性业务归档，读取端释放后不保留恢复文件
+    async fn export(
+        &self,
+        cancellation: gateway_core::lifecycle::CancellationToken,
+    ) -> Result<BackupArchive, BackupError>;
+
     /// 检查暂存目录是否存在完整归档
     async fn inspect_staging(&self, backup_id: &str)
     -> Result<Option<StagedArtifact>, BackupError>;
@@ -206,6 +212,14 @@ pub struct DumpRequest {
     pub staging_id: String,
     pub backup_id: String,
     pub cancellation: gateway_core::lifecycle::CancellationToken,
+}
+
+/// 仅持有压缩后的内容与校验信息，不公开暂存路径
+pub struct BackupArchive {
+    pub backup_id: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+    pub reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
 }
 
 /// 已完成并落盘的归档事实
@@ -448,6 +462,13 @@ struct UnavailableDumpPort;
 
 #[async_trait]
 impl DatabaseDumpPort for UnavailableDumpPort {
+    async fn export(
+        &self,
+        _cancellation: gateway_core::lifecycle::CancellationToken,
+    ) -> Result<BackupArchive, BackupError> {
+        Err(disabled_infra())
+    }
+
     async fn dump(&self, _request: DumpRequest) -> Result<DumpArtifact, BackupError> {
         Err(disabled_infra())
     }

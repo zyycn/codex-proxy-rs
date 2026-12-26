@@ -16,6 +16,31 @@ use crate::backup::support::{
 use super::AdminHarness;
 
 #[tokio::test]
+async fn failed_or_cancelled_exports_do_not_audit_an_archive() {
+    use gateway_core::lifecycle::CancellationToken;
+
+    let auth = Arc::new(FakeAuthStore::new());
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    for (dump, cancellation) in [
+        (FakeDumpPort::new(), cancelled),
+        (
+            FakeDumpPort::new().fail_next_dump(),
+            CancellationToken::new(),
+        ),
+    ] {
+        let exporter = gateway_admin::BackupExporter::new(Arc::new(dump), auth.clone());
+        assert!(
+            exporter
+                .create(&system_context(), cancellation)
+                .await
+                .is_err()
+        );
+    }
+    assert!(auth.audit_actions().is_empty());
+}
+
+#[tokio::test]
 async fn backup_service_creates_downloads_and_deletes_with_audit() {
     let repository = Arc::new(FakeBackupRepository::new(configured_settings()));
     let dump = Arc::new(FakeDumpPort::new());

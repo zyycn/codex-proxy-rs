@@ -23,7 +23,7 @@ Rust 插件只需依赖 `gateway-plugin-sdk`。SDK `0.1.0` 处于实验阶段，
 | `call::catalog` | 直接指向上游模型的别名，以及由同实例适配器提供的模型，见[模型目录](docs/capabilities.md#模型目录) |
 | `call::data` | 账号事实、当前额度与历史额度观测 |
 | `call::observation` | 请求完成、用量、费用与实际上游 WebSocket 响应事件的统一观察合同 |
-| `call::host` | 账号、私有状态、受管 HTTP、模型、亲和、日志及调用内流的宿主回调合同 |
+| `call::host` | 账号、私有状态、[业务归档](docs/capabilities.md#业务归档)、受管 HTTP、模型、亲和、日志及调用内流的宿主回调合同 |
 | `call::management` | 管理 API、页面与资源声明、公开回调，以及 CLI 命令与待保存账号 |
 | `client` | 通过 `io` feature 开启的 `PluginBuilder`、会话、中间件与异步帧收发 |
 

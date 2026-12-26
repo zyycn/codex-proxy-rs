@@ -7,7 +7,7 @@
 | 开发任务 | 入口 |
 | --- | --- |
 | 组合处理器 | [作者入口](#类型化作者入口) · [请求上下文](#请求上下文) · [能力与方法](#能力与方法) |
-| 使用宿主资源 | [基础事实](#基础事实) · [额度刷新](#额度观测刷新) · [账号](#账号与凭据) · [自有资源](#自有资源与维护) · [Key 预算](#client-key-预算) · [用量与计价](usage-data.md) · [模型](#key模型与模型调用) · [网络](#网络) |
+| 使用宿主资源 | [基础事实](#基础事实) · [额度刷新](#额度观测刷新) · [账号](#账号与凭据) · [自有资源](#自有资源与维护) · [业务归档](#业务归档) · [Key 预算](#client-key-预算) · [用量与计价](usage-data.md) · [模型](#key模型与模型调用) · [网络](#网络) |
 | 扩展请求链 | [中间件](#洋葱中间件) · [上游适配器](upstream-adapters.md) · [组合边界](#扩展的组合边界) · [模型目录](#模型目录) · [重试](#重试决策) · [路由、调度与观察](#路由调度与观察) · [入口认证](#数据面入口认证) |
 | 管理与交互 | [状态、日志与迁移](#状态日志与迁移) · [管理页面](#管理页面公开入口与-cli) · [页面宿主桥](#页面宿主桥-v2) · [命令行](#命令行) |
 
@@ -182,6 +182,31 @@ Key 明文仍通过宿主管理面查看，插件模型调用使用返回的 Key
 
 典型处理器先确保分组存在，再通过 `data` 分页查询账号并增量补齐成员，最后确保 Key 存在。
 插件可将当前及未来新增账号纳入分组，筛选和同步策略由插件决定
+
+### 业务归档
+
+启用 `io` 后，调用 `call.host.create_backup().await?` 生成一份可恢复的 `.sql.gz`。宿主使用与内置备份相同的[业务快照与过滤规则](../../../../../deploy/README.md#备份内容与限制)，无需配置 S3/R2。归档含凭据和插件私有状态，插件应限制访问并保护传输与存储
+
+```rust,ignore
+let mut archive = call.host.create_backup().await?;
+let metadata = archive.metadata().clone();
+while let Some(chunk) = archive.read().await? {
+    upload.write_chunk(chunk).await?;
+}
+upload.finish(metadata.size_bytes, &metadata.sha256).await?;
+```
+
+示例中的 `upload` 由插件实现。插件自行安排定时任务、目标存储、校验、重试和保留策略。每次创建都生成新快照，多个目标需要相同内容时，插件应在一次读取中分发或自行暂存
+
+| 操作 | RPC 合同 |
+| --- | --- |
+| `create_backup()` | `host.backup.create` 接收空对象。压缩和审计成功后返回 `BackupMetadata { backup_id, file_name, size_bytes, sha256 }`。大小与十六进制 SHA-256 均对应压缩字节。对象键可用完整 `backup_id`，下载建议名 `file_name` 可能重复 |
+| `archive.read()` | `host.backup.stream_read` 接收 `StreamRead { stream: backup_id, maximum_bytes }`。正数上限还受 256 KiB 和宿主缓冲预算约束。结果为空对象，分块放在二进制载荷中。累计读满 `size_bytes` 后 SDK 返回 `None`，提前截断返回错误 |
+| `archive.close()` | `host.backup.stream_close` 接收 `StreamClose { stream: backup_id }`，返回空对象。提前停止读取时主动关闭，SDK 在读完或关闭后再次关闭无操作 |
+
+- 每个 Runtime 同时允许一个插件归档处于生成或读取中，名额占用返回 `capacity`。统计重建期间无法生成归档，待统计就绪后再试
+- 归档仅在当前父调用内有效。取消单次 `read()` 等待后可以继续同一次读取。读完、主动关闭、父调用结束或取消时宿主释放归档，不能跨调用续读
+- 生成和读取消耗[父调用预算](../README.md#声明调用预算)。默认维护预算为 120 秒，插件应按归档和上传耗时声明预算。宿主记录 `backup.archive_exported`，内置备份列表不跟踪插件上传结果
 
 ### Client Key 预算
 

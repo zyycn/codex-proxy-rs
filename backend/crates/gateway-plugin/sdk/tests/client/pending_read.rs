@@ -28,7 +28,13 @@ struct Reader(Arc<Signals>);
 impl PluginHandler for Reader {
     fn call(&self, call: PluginCall) -> CallFuture<'_> {
         Box::pin(async move {
-            let bytes = if call.method == "http" {
+            let bytes = if call.method == "backup" {
+                let mut archive = call.host.create_backup().await?;
+                self.0.interrupt(archive.read()).await;
+                let bytes = archive.read().await?.unwrap();
+                assert!(archive.read().await?.is_none());
+                bytes
+            } else if call.method == "http" {
                 let mut response = call
                     .host
                     .http(
@@ -84,31 +90,28 @@ async fn verify_cancelled_read(method: &str) {
     let signals = Arc::new(Signals::default());
     let (mut host, task) = session::start_session(Reader(signals.clone())).await;
     session::send_call(&mut host, 1, method, json!({}), vec![]).await;
-    let (open, read, status, stream, data) = if method == "http" {
-        (
+    let (open, read, metadata, data) = match method {
+        "backup" => (
+            "host.backup.create",
+            "host.backup.stream_read",
+            json!({"backup_id":"test","file_name":"test.sql.gz","size_bytes":5,"sha256":"0".repeat(64)}),
+            json!({}),
+        ),
+        "http" => (
             "host.http.do_stream",
             "host.http.stream_read",
-            200,
-            json!("body"),
+            json!({"status":200,"http_version":"HTTP/1.1","trailers":[],"headers":[],"stream":"body"}),
             json!({"eof":false}),
-        )
-    } else {
-        (
+        ),
+        _ => (
             "host.upstream.websocket.open",
             "host.upstream.websocket.read",
-            101,
-            Value::Null,
+            json!({"status":101,"http_version":"HTTP/1.1","trailers":[],"headers":[],"stream":null}),
             json!({"eof":false,"kind":"text"}),
-        )
+        ),
     };
     let id = callback_id(&mut host, open).await;
-    reply(
-        &mut host,
-        id,
-        json!({"status":status,"http_version":"HTTP/1.1","trailers":[],"headers":[],"stream":stream}),
-        b"",
-    )
-    .await;
+    reply(&mut host, id, metadata, b"").await;
     let first = callback_id(&mut host, read).await;
     signals.cancel.notify_one();
     session::wait_suspended(&mut host, &signals.dropped).await;
@@ -129,6 +132,10 @@ async fn verify_cancelled_read(method: &str) {
         result.payload, b"first",
         "取消 read 的等待不应丢弃第一段数据"
     );
+}
+#[tokio::test]
+async fn backup_read_cancellation_keeps_first_chunk() {
+    verify_cancelled_read("backup").await;
 }
 #[tokio::test]
 async fn http_read_cancellation_keeps_first_chunk() {

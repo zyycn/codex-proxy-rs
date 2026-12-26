@@ -5,6 +5,21 @@ use serde_json::{Map, Value};
 
 use super::model::ExecutionEvent;
 
+pub const BACKUP_CREATE: &str = "host.backup.create";
+pub const BACKUP_STREAM_READ: &str = "host.backup.stream_read";
+pub const BACKUP_STREAM_CLOSE: &str = "host.backup.stream_close";
+pub const BACKUP_CHUNK_BYTES: usize = 256 * 1024;
+
+/// 压缩归档事实，backup_id 也用作当前父调用内的流标识
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackupMetadata {
+    pub backup_id: String,
+    pub file_name: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+}
+
 pub const LOG: &str = "host.log";
 pub const STATE_GET: &str = "host.state.get";
 pub const STATE_PUT: &str = "host.state.put";

@@ -9,11 +9,14 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use sha2::{Digest as _, Sha256};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _, AsyncWriteExt as _};
 use tokio::process::Command;
 
-use gateway_admin::model::backup::{BackupError, code};
-use gateway_admin::ports::backup::{DatabaseDumpPort, DumpArtifact, DumpRequest, StagedArtifact};
+use gateway_admin::model::backup::{BackupError, code, new_backup_id};
+use gateway_admin::ports::backup::{
+    BackupArchive, DatabaseDumpPort, DumpArtifact, DumpRequest, StagedArtifact,
+};
+use gateway_core::lifecycle::CancellationToken;
 
 use super::{archive::ArchiveWriter, snapshot::BusinessSnapshot, staging::StagingArea};
 
@@ -46,42 +49,23 @@ impl PgDumpAdapter {
             database_password: database_password.into(),
         }
     }
-}
 
-#[async_trait]
-impl DatabaseDumpPort for PgDumpAdapter {
-    async fn dump(&self, request: DumpRequest) -> Result<DumpArtifact, BackupError> {
-        self.staging
-            .ensure_capacity()
-            .map_err(|_| staging_space_exhausted())?;
-        let partial = self.staging.partial_path(&request.staging_id);
-        let final_path = self.staging.final_path(&request.staging_id);
-
-        if request.cancellation.is_cancelled() {
-            return Err(cancelled());
-        }
-        // 创建和最终改名不跨取消点，避免后台文件操作在清理之后重新留下文件
-        let mut options = std::fs::OpenOptions::new();
-        options.create(true).write(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.mode(0o600);
-        }
-        let file = options
-            .open(&partial)
-            .map_err(|_| pg_dump_failed("无法创建暂存文件"))?;
-        let _partial_cleanup = PartialArchive(partial.clone());
+    async fn write_archive(
+        &self,
+        file: std::fs::File,
+        backup_id: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<(tokio::fs::File, u64, String), BackupError> {
         let mut connection = tokio::select! {
             biased;
-            _ = request.cancellation.cancelled() => return Err(cancelled()),
+            _ = cancellation.cancelled() => return Err(cancelled()),
             result = self.budget.connection(&self.pool, "export backup snapshot") =>
                 result.map_err(|_| pg_dump_failed("无法开始备份快照"))?,
         };
         let snapshot = tokio::select! {
             biased;
-            _ = request.cancellation.cancelled() => return Err(cancelled()),
-            result = BusinessSnapshot::begin(&mut connection, &request.backup_id) => result?,
+            _ = cancellation.cancelled() => return Err(cancelled()),
+            result = BusinessSnapshot::begin(&mut connection, backup_id) => result?,
         };
         let mut command = Command::new("pg_dump");
         command
@@ -134,25 +118,77 @@ impl DatabaseDumpPort for PgDumpAdapter {
         };
         let result = tokio::select! {
             biased;
-            _ = request.cancellation.cancelled() => Err(cancelled()),
+            _ = cancellation.cancelled() => Err(cancelled()),
             _ = tokio::time::sleep(std::time::Duration::from_secs(15 * 60)) => Err(pg_dump_failed("备份导出超过 15 分钟期限")),
             result = export => result,
         };
-        let (size, sha256) = match result {
-            Ok(result) => result,
+        match result {
+            Ok(result) => Ok(result),
             Err(error) => {
                 // 正常错误和取消必须等到进程退出；任务被强制丢弃时由 kill_on_drop 接管
                 if let Err(source) = child.kill().await {
-                    tracing::warn!(backup_id = %request.backup_id, error = %source, "终止 pg_dump 失败");
+                    tracing::warn!(%backup_id, error = %source, "终止 pg_dump 失败");
                 }
-                return Err(error);
+                Err(error)
             }
-        };
+        }
+    }
+}
+
+#[async_trait]
+impl DatabaseDumpPort for PgDumpAdapter {
+    async fn dump(&self, request: DumpRequest) -> Result<DumpArtifact, BackupError> {
+        self.staging
+            .ensure_capacity()
+            .map_err(|_| staging_space_exhausted())?;
+        let partial = self.staging.partial_path(&request.staging_id);
+        let final_path = self.staging.final_path(&request.staging_id);
+
+        if request.cancellation.is_cancelled() {
+            return Err(cancelled());
+        }
+        // 创建和最终改名不跨取消点，避免后台文件操作在清理之后重新留下文件
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).write(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        let file = options
+            .open(&partial)
+            .map_err(|_| pg_dump_failed("无法创建暂存文件"))?;
+        let _partial_cleanup = PartialArchive(partial.clone());
+        let (_, size, sha256) = self
+            .write_archive(file, &request.backup_id, &request.cancellation)
+            .await?;
         std::fs::rename(&partial, &final_path).map_err(|_| pg_dump_failed("暂存归档改名失败"))?;
         Ok(DumpArtifact {
             path: final_path,
             size_bytes: size,
             sha256,
+        })
+    }
+
+    async fn export(&self, cancellation: CancellationToken) -> Result<BackupArchive, BackupError> {
+        self.staging
+            .ensure_capacity()
+            .map_err(|_| staging_space_exhausted())?;
+        let backup_id = new_backup_id();
+        let file = self
+            .staging
+            .temporary_archive()
+            .map_err(|_| pg_dump_failed("无法创建临时归档"))?;
+        let (mut file, size_bytes, sha256) =
+            self.write_archive(file, &backup_id, &cancellation).await?;
+        file.rewind()
+            .await
+            .map_err(|_| pg_dump_failed("无法读取临时归档"))?;
+        Ok(BackupArchive {
+            backup_id,
+            size_bytes,
+            sha256,
+            reader: Box::new(file),
         })
     }
 

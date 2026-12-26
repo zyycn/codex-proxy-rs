@@ -14,6 +14,7 @@ use wire::Operation as _;
 
 #[derive(Default)]
 pub(crate) struct ServicePorts {
+    pub(crate) backup: OnceLock<super::backup::BackupPort>,
     registry: OnceLock<Weak<Registry>>,
     http: OnceLock<Weak<dyn gateway_core::engine::middleware::http::Dispatcher>>,
 }

@@ -31,6 +31,7 @@ pub(super) use or_shutdown;
 pub(super) struct ManagementPorts {
     // Runtime 保存 Weak；组合根持有这些 Arc，直到插件全部关闭
     pub(super) accounts: Arc<dyn PluginAccountAccess>,
+    backup: Arc<gateway_admin::BackupExporter>,
     keys: Arc<dyn PluginClientKeyAccess>,
     resources: Arc<dyn PluginResourceAccess>,
     proxies: Arc<dyn PluginProxyAccess>,
@@ -45,6 +46,10 @@ impl ManagementPorts {
     ) -> Self {
         let ports = store.admin_ports();
         Self {
+            backup: Arc::new(gateway_admin::BackupExporter::new(
+                ports.backup().dump(),
+                ports.auth(),
+            )),
             proxies: gateway_admin::initialize_plugin_proxies(ports.proxies()),
             accounts: gateway_admin::initialize_plugin_accounts(
                 providers.clone(),
@@ -65,6 +70,7 @@ impl ManagementPorts {
     }
 
     pub(super) fn bind(&self, runtime: &PluginRuntime) -> Result<(), AdminError> {
+        runtime.bind_backup(&self.backup)?;
         runtime.bind_account_ports(&self.accounts)?;
         runtime.bind_proxy_ports(&self.proxies)?;
         runtime.bind_client_key_ports(&self.keys)?;

@@ -13,7 +13,12 @@ pub(super) async fn run(hello: Frame, input: tokio::io::Stdin) {
     let mut prefix = Vec::new();
     write_frame(&mut prefix, &hello).await.unwrap();
     let input = std::io::Cursor::new(prefix).chain(input);
-    let session = PluginSession::accept(input, tokio::io::stdout(), SessionConfig::default())
+    let mut config = SessionConfig::default();
+    if matches!(&hello.message, gateway_plugin_sdk::Message::Hello { handshake } if handshake.configuration.get("backup_marker").is_some())
+    {
+        config.maximum_stream_chunk_bytes = 32 * 1024;
+    }
+    let session = PluginSession::accept(input, tokio::io::stdout(), config)
         .await
         .unwrap();
     let handler = Handler {
@@ -108,6 +113,15 @@ impl PluginHandler for Handler {
                             .unwrap(),
                     ))
                 }
+                "management.handle" if self.configuration.get("backup_marker").is_some() => {
+                    let facts =
+                        backup(&call, self.configuration["backup_marker"].as_str().unwrap())
+                            .await?;
+                    Ok(CallReply::unary(
+                        json!({"status":200,"content_type":"application/json"}),
+                        serde_json::to_vec(&facts).unwrap(),
+                    ))
+                }
                 "management.handle" => {
                     let results = if let Some(query) = self.configuration.get("adopt_budget_window")
                     {
@@ -194,4 +208,50 @@ impl PluginHandler for Handler {
             }
         })
     }
+}
+
+async fn backup(call: &PluginCall, marker: &str) -> Result<serde_json::Value, PluginFault> {
+    use gateway_plugin_sdk::call::host;
+    use sha2::{Digest as _, Sha256};
+    if call.params["query"] == "probe" {
+        let id = std::fs::read_to_string(marker).unwrap();
+        let read = call
+            .host
+            .call(
+                host::BACKUP_STREAM_READ,
+                json!({"stream":id, "maximum_bytes":1024}),
+                vec![],
+            )
+            .await
+            .err()
+            .unwrap()
+            .into_plugin_fault();
+        let create = call.host.create_backup().await.err().unwrap();
+        return Ok(json!([read.code, create.code]));
+    }
+    let mut first = call.host.create_backup().await?;
+    if call.params["query"] == "hold" {
+        std::fs::write(marker, &first.metadata().backup_id).unwrap();
+        return std::future::pending().await;
+    }
+    first.close().await?;
+    first.close().await?;
+    assert!(first.read().await?.is_none());
+    let mut archive = call.host.create_backup().await?;
+    let mut hash = Sha256::new();
+    let mut size = 0_u64;
+    let mut chunks = 0;
+    while let Some(chunk) = archive.read().await? {
+        if chunks == 0 {
+            assert!(chunk.starts_with(&[0x1f, 0x8b]));
+        }
+        size += chunk.len() as u64;
+        hash.update(chunk);
+        chunks += 1;
+    }
+    archive.close().await?;
+    let metadata = archive.metadata();
+    assert_eq!(metadata.size_bytes, size);
+    assert_eq!(metadata.sha256, hex::encode(hash.finalize()));
+    Ok(json!({"backup_id": metadata.backup_id, "file_name": metadata.file_name, "chunks": chunks}))
 }

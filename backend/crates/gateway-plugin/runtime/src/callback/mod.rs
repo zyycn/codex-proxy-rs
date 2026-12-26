@@ -3,6 +3,7 @@
 mod accounts;
 mod admin;
 mod affinity;
+pub(crate) mod backup;
 mod call_resources;
 mod client;
 mod data;

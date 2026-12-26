@@ -1,5 +1,6 @@
 //! 可选的插件侧异步传输与会话辅助；SDK 不启动网关服务
 
+mod backup;
 mod data;
 mod frame;
 mod http;
@@ -15,6 +16,7 @@ mod usage;
 use crate::{ErrorCode, PluginFault};
 use serde::{Serialize, de::DeserializeOwned};
 
+pub use backup::BackupArchive;
 pub use frame::{EncodedFrame, read_frame, validate_frame, write_frame};
 pub use http::{HostHttpBody, HostHttpResponse};
 pub use middleware::{

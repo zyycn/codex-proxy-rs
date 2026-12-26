@@ -43,6 +43,11 @@ impl StagingArea {
         })
     }
 
+    /// 一次性导出没有接管者，随文件句柄回收，进程退出也不留下命名归档
+    pub(super) fn temporary_archive(&self) -> std::io::Result<std::fs::File> {
+        tempfile::tempfile_in(&self.base_dir)
+    }
+
     /// 未完成归档的暂存路径
     #[must_use]
     pub fn partial_path(&self, backup_id: &str) -> PathBuf {

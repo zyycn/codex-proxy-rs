@@ -994,7 +994,7 @@ Release 必须提供当前 OS/架构的 `codex-proxy-rs_<version>_<os>_<arch>.ta
 
 | 需要保留的内容 | 备份方式 |
 | --- | --- |
-| 账号、Key、设置、插件、已用额度与用量汇总 | 管理端 S3/R2 业务备份 |
+| 账号、Key、设置、插件、已用额度与用量汇总 | 管理端 S3/R2 业务备份，或由已安装的备份插件保存业务归档 |
 | 完整请求、诊断和审计历史 | PostgreSQL 整库备份、基础备份与 WAL 归档，或停库后备份 `.runtime/postgres` |
 | 部署配置与凭据 | 单独备份 `deploy/config.yaml` 及 Compose 自定义配置 |
 | 应用日志与已启用的 OAuth 恢复记录 | 单独备份 `.runtime/logs`，不包含在数据库归档中 |
@@ -1017,7 +1017,8 @@ OpenAI 主动额度重置卡及消费结果由上游持有，不属于本地备�
   自行替换 PostgreSQL 版本时，应同步核对备份工具版本
 - 备份暂存目录为 `host.runtime_data_dir/backup-staging`；Compose 默认对应
   `/app/.runtime/data/backup-staging`，由 `.runtime/data` 卷持久化，权限 `0700`（仅 `cpr`
-  用户可读写）。归档流式压缩，只暂存一份压缩文件；部署卷至少预留一个最大业务归档的空间
+  用户可读写）。每次导出流式压缩并暂存一份归档。内置备份和插件导出可以并行，部署卷须按同时存在的归档总量预留空间
+- [插件导出](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#业务归档)也需要匹配的 `pg_dump`。管理审计中的 `backup.archive_exported` 表示宿主已生成归档，上传结果和保留期限请在插件中核对
 - S3/R2 存储、Cron 计划、保留策略与备份记录都保存在 PostgreSQL，备份记录在删除成功后移除。
   人工创建和删除操作写入管理审计，自动保留清理不生成管理员操作审计
 - 手工备份的 `expiresInDays` 在创建时生成独立 `expires_at`；计划备份按当前 `retentionDays` 生成

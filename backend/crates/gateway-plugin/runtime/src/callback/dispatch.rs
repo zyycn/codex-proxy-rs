@@ -223,6 +223,21 @@ impl CallbackHandler for PluginCallbacks {
             }
             if matches!(
                 method.as_str(),
+                host::BACKUP_CREATE | host::BACKUP_STREAM_READ | host::BACKUP_STREAM_CLOSE
+            ) {
+                return super::backup::call(
+                    services.backup.get(),
+                    &context,
+                    &call,
+                    &method,
+                    params,
+                    &payload,
+                    maximum_payload,
+                )
+                .await;
+            }
+            if matches!(
+                method.as_str(),
                 host::AUTH_LIST | host::AUTH_GET | host::AUTH_GET_RUNTIME | host::AUTH_SAVE
             ) {
                 return accounts

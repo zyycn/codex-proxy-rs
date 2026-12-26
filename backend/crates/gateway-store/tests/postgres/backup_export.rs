@@ -87,18 +87,24 @@ async fn business_backup_restores_core_state_and_usage_without_request_history()
         .execute(&database.pool)
         .await
         .unwrap();
-    for (backup_id, expected_requests, expected_tokens) in
-        [("first", 9, 1140), ("second", 10, 1260)]
-    {
-        let artifact = adapter
-            .dump(DumpRequest {
-                staging_id: backup_id.to_owned(),
-                backup_id: backup_id.to_owned(),
-                cancellation: CancellationToken::new(),
-            })
-            .await
-            .unwrap();
-        let file = tokio::io::BufReader::new(tokio::fs::File::open(&artifact.path).await.unwrap());
+    // 先从内置任务的暂存文件恢复，再由插件的一次性归档恢复新增用量
+    for (first, expected_requests, expected_tokens) in [(true, 9, 1140), (false, 10, 1260)] {
+        let reader: Box<dyn tokio::io::AsyncRead + Unpin + Send> = if first {
+            let artifact = adapter
+                .dump(DumpRequest {
+                    staging_id: "first".to_owned(),
+                    backup_id: "first".to_owned(),
+                    cancellation: CancellationToken::new(),
+                })
+                .await
+                .unwrap();
+            Box::new(tokio::fs::File::open(artifact.path).await.unwrap())
+        } else {
+            let archive = adapter.export(CancellationToken::new()).await.unwrap();
+            assert!(!staging.final_path(&archive.backup_id).exists());
+            archive.reader
+        };
+        let file = tokio::io::BufReader::new(reader);
         let mut sql = Vec::new();
         async_compression::tokio::bufread::GzipDecoder::new(file)
             .read_to_end(&mut sql)
@@ -182,7 +188,7 @@ async fn business_backup_restores_core_state_and_usage_without_request_history()
                 .client_error_code(),
             Some("key_weekly_budget_exceeded")
         );
-        if backup_id == "second" {
+        if !first {
             let start = Utc::now();
             ledger
                 .settle(charge("restore_key", "new_cycle", "3"))
@@ -227,7 +233,7 @@ async fn business_backup_restores_core_state_and_usage_without_request_history()
         assert_eq!(restored.requests.request_count, expected_requests);
         assert_eq!(restored.requests.total_tokens, expected_tokens);
         assert_eq!(restored.attempts.costs, before.attempts.costs);
-        if backup_id == "first" {
+        if first {
             seed(
                 &database.pool,
                 "after_restore",
