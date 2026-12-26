@@ -14,7 +14,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 use futures::future::BoxFuture;
 
-use crate::account::{ProviderAccountId, scope::AccountGroupId};
+use crate::account::{AccountRelation, ProviderAccountId, scope::AccountGroupId};
 use crate::engine::execution::ClientTransport;
 use crate::engine::extensions::ExtensionCallScope;
 use crate::engine::nested::ExecutionEffects;
@@ -563,6 +563,7 @@ pub struct MiddlewareContext {
     provider: Option<ProviderKind>,
     model: Option<String>,
     account_id: Option<ProviderAccountId>,
+    account_relation: AccountRelation,
     client_key_id: ClientApiKeyId,
     account_group_ids: Arc<[AccountGroupId]>,
     cancellation: CancellationToken,
@@ -623,6 +624,7 @@ impl MiddlewareContext {
             provider,
             model,
             account_id,
+            account_relation: AccountRelation::Unknown,
             client_key_id,
             account_group_ids,
             cancellation,
@@ -670,6 +672,17 @@ impl MiddlewareContext {
     #[must_use]
     pub fn model(&self) -> Option<&str> {
         self.model.as_deref()
+    }
+
+    #[must_use]
+    pub const fn account_relation(&self) -> AccountRelation {
+        self.account_relation
+    }
+
+    #[must_use]
+    pub const fn with_account_relation(mut self, relation: AccountRelation) -> Self {
+        self.account_relation = relation;
+        self
     }
 
     #[must_use]

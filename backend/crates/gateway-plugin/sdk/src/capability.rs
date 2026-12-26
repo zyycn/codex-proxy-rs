@@ -29,7 +29,7 @@ impl Capability {
     #[must_use]
     pub const fn contract_versions(self) -> &'static [u32] {
         match self {
-            Self::Middleware => &[6],
+            Self::Middleware => &[7],
             Self::FrontendAuthentication
             | Self::ModelRouter
             | Self::ModelCatalog

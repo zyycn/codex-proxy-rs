@@ -1742,7 +1742,7 @@ impl CapabilitiesNext {
 
 #[tokio::test]
 async fn sdk_capability_declarations_require_request_stage() {
-    for (version, attempt) in [(6, false), (6, true)] {
+    for (version, attempt) in [(7, false), (7, true)] {
         let stage = if attempt {
             Stage::Attempt
         } else {

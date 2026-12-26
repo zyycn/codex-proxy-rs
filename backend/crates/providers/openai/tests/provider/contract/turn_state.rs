@@ -273,6 +273,36 @@ async fn full_http_replay_preserves_turn_state_without_local_proof() {
 }
 
 #[tokio::test]
+async fn middleware_compares_session_owner_and_oauth_identity_before_sending() {
+    use gateway_core::account::AccountRelation::{Different, Same};
+
+    let (_store, _server, provider) = http_fixture().await;
+    let observations = Arc::new(outbound::AccountObservations::default());
+    for (id, owner, identity) in [
+        ("req_same_owner", "acct_session_affinity", None),
+        ("req_other_owner", "acct_scope_old", None),
+        (
+            "req_other_identity",
+            "acct_session_affinity",
+            Some("previous-identity"),
+        ),
+    ] {
+        let state = json!({
+            "account_id": owner,
+            "oauth_identity": identity,
+            "continuation_scope": "persisted"
+        });
+        let operation = full_request(full_body(), None, false).with_provider_session_state(
+            ProviderSessionState::new("openai", state.as_object().unwrap().clone()).unwrap(),
+        );
+        collect_response(&provider, operation, observations.context(id))
+            .await
+            .unwrap();
+    }
+    observations.assert_relations(&[Same, Different, Different]);
+}
+
+#[tokio::test]
 async fn conflicting_account_owner_clears_client_turn_state() {
     let (_store, server, provider) = http_fixture().await;
     let mut body = full_body();

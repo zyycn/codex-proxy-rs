@@ -57,7 +57,7 @@ CLI 按 SDK 合同校验声明。安装包清单拒绝未知字段，并校验�
 
 | 能力 | 当前版本 |
 | --- | --- |
-| `middleware` | `6` |
+| `middleware` | `7` |
 | `scheduler` | `4` |
 | `upstream_adapter` | `5` |
 | `frontend_authentication`、`model_router`、`model_catalog`、`retry_policy`、`observer`、`management` | `2` |
@@ -71,7 +71,7 @@ CLI 按 SDK 合同校验声明。安装包清单拒绝未知字段，并校验�
     "management": { "version": 2 },
     "command_line": {},
     "middleware": {
-      "version": 6,
+      "version": 7,
       "stages": ["request"],
       "inputFormats": ["openai"],
       "outputFormats": ["openai"]
@@ -101,7 +101,7 @@ capability 固定并由工具生成：
 
 ```json
 {
-  "version": 6,
+  "version": 7,
   "stages": ["http", "request", "attempt", "websocket"],
   "inputFormats": ["http", "openai", "websocket"],
   "outputFormats": ["http", "openai", "websocket"],

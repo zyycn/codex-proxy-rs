@@ -40,8 +40,8 @@ use async_trait::async_trait;
 use thiserror::Error;
 
 use crate::account::{
-    AccountCandidate, AccountEligibilityPolicy, AccountSelection, AccountSelectionContext,
-    AccountSelectionPolicy, FastMode, ProviderAccountId,
+    AccountCandidate, AccountEligibilityPolicy, AccountRelation, AccountSelection,
+    AccountSelectionContext, AccountSelectionPolicy, FastMode, ProviderAccountId,
 };
 use crate::engine::continuation::{ContinuationBinding, NativeContinuationPin};
 use crate::error::{
@@ -619,6 +619,7 @@ pub struct AttemptContext {
     deadline: Deadline,
     account_selection_policy: AccountSelectionPolicy,
     account: AccountAttemptContext,
+    account_relation: AccountRelation,
     continuation: Option<ContinuationBinding>,
     continuation_attempt: ContinuationAttempt,
     transport: AttemptTransport,
@@ -815,6 +816,7 @@ impl AttemptContext {
             continuation,
             continuation_attempt,
             transport: AttemptTransport::Default,
+            account_relation: AccountRelation::Unknown,
             continuation_retry_after_limit: None,
             cancellation,
         }
@@ -1008,6 +1010,37 @@ impl AttemptContext {
             .then(|| middleware::outbound::Pipeline::new(plan.clone(), context))
     }
 
+    /// 合并原生续接、请求状态和 Provider 私有会话的归属，任一冲突都按跨账号处理
+    #[must_use]
+    pub fn state_owner_relation(
+        &self,
+        provider: &ProviderKind,
+        account: &ProviderAccountId,
+        provider_session_matches: Option<bool>,
+    ) -> AccountRelation {
+        let pinned = self.continuation().and_then(ContinuationBinding::pinned);
+        let matches = [
+            pinned.map(|owner| owner.matches(provider, account)),
+            self.account_state_owner()
+                .map(|owner| owner.matches(provider, account)),
+            provider_session_matches,
+        ];
+        if matches.contains(&Some(false)) {
+            AccountRelation::Different
+        } else if matches.contains(&Some(true)) {
+            AccountRelation::Same
+        } else {
+            AccountRelation::Unknown
+        }
+    }
+
+    /// Provider 取得租约后冻结，当前 attempt 与其所有出站准备共用
+    #[must_use]
+    pub const fn with_account_relation(mut self, relation: AccountRelation) -> Self {
+        self.account_relation = relation;
+        self
+    }
+
     fn middleware_context(
         &self,
         mount: middleware::MiddlewareMount,
@@ -1037,6 +1070,7 @@ impl AttemptContext {
                 execution_effects: self.request.execution_effects.as_ref().map(Arc::clone),
             },
         )
+        .with_account_relation(self.account_relation)
         .with_request_body_limit(self.request.request_body_limit)
     }
 

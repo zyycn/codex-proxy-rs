@@ -15,7 +15,8 @@ use gateway_admin::model::{
         instances::{PluginCapabilityBinding, PluginFailurePolicy, PluginInstance},
     },
 };
-use gateway_core::engine::middleware::MiddlewareMount;
+use gateway_core::{account::AccountRelation, engine::middleware::MiddlewareMount};
+use gateway_plugin_sdk::call::middleware::AccountRelation as WireAccountRelation;
 use gateway_plugin_sdk::{Capability, Manifest, Stage};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -28,6 +29,14 @@ use wildmatch::WildMatch;
 struct MiddlewareInvocationPorts {
     session: Arc<RpcSession>,
     callbacks: Arc<PluginCallbacks>,
+}
+
+fn wire_account_relation(relation: AccountRelation) -> WireAccountRelation {
+    match relation {
+        AccountRelation::Same => WireAccountRelation::Same,
+        AccountRelation::Different => WireAccountRelation::Different,
+        AccountRelation::Unknown => WireAccountRelation::Unknown,
+    }
 }
 
 #[derive(Clone)]

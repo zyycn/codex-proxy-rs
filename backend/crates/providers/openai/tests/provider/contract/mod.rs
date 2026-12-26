@@ -8172,6 +8172,9 @@ async fn explicit_session_id_should_override_turn_specific_prompt_cache_keys_for
 
 #[tokio::test]
 async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_state_owner() {
+    use gateway_core::account::AccountRelation::{Different, Same, Unknown};
+
+    let observations = Arc::new(outbound::AccountObservations::default());
     let store = Arc::new(MemoryAccountStore::default());
     let first_account_id = "acct_affinity_switch_a";
     let second_account_id = "acct_affinity_switch_b";
@@ -8213,7 +8216,7 @@ async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_st
                 "openai",
                 Operation::Generate(GenerateRequest::from_protocol_payload(first_payload)),
             ),
-            context("req_affinity_switch_first", CancellationToken::new()),
+            observations.context("req_affinity_switch_first"),
         )
         .await
         .expect("prepare first affinity request");
@@ -8288,7 +8291,7 @@ async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_st
                         second_payload.clone(),
                     )),
                 ),
-                context(request_id, CancellationToken::new()),
+                observations.context(request_id),
             )
             .await
             .expect("prepare affinity request");
@@ -8297,6 +8300,7 @@ async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_st
         }
     }
 
+    observations.assert_relations(&[Unknown, Different, Same]);
     let requests = server
         .received_requests()
         .await

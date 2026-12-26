@@ -252,7 +252,7 @@ fn source_manifest() -> &'static [u8] {
       "main":"bin/plugin",
       "runtime":"trustedProcess",
       "contributes":{
-        "middleware":{"version":6,"stages":["request","http"],"httpPaths":["/v1/compress/*"],"inputFormats":["openai","http"],"outputFormats":["openai","http"]},
+        "middleware":{"version":7,"stages":["request","http"],"httpPaths":["/v1/compress/*"],"inputFormats":["openai","http"],"outputFormats":["openai","http"]},
         "management":{"version":2}
       },
       "icon":{"light":"assets/icon.png","dark":"assets/icon.svg"},

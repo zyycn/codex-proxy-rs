@@ -5,7 +5,7 @@ mod outbound;
 use gateway_plugin_sdk::{
     Capability, Stage,
     call::middleware::{
-        MiddlewareBodyDisposition, MiddlewareBodyFrame, MiddlewareBodyFraming,
+        AccountRelation, MiddlewareBodyDisposition, MiddlewareBodyFrame, MiddlewareBodyFraming,
         MiddlewareBodyHandle, MiddlewareBodyReadResult, MiddlewareHeader, MiddlewareHeaderMutation,
         MiddlewareMount, MiddlewareNextRequest, MiddlewareNextResponse, MiddlewareRequestBody,
         MiddlewareRequestHead, MiddlewareResponseBody, MiddlewareResponseHead, MiddlewareTransport,
@@ -59,6 +59,7 @@ fn middleware_request_keeps_body_out_of_json_and_rejects_unknown_fields() {
         provider: Some("openai".into()),
         model: Some("gpt-5".into()),
         account_id: Some("account-1".into()),
+        account_relation: AccountRelation::Same,
         headers: vec![MiddlewareHeader {
             name: "x-feature".into(),
             value: b"enabled".to_vec(),
@@ -66,6 +67,10 @@ fn middleware_request_keeps_body_out_of_json_and_rejects_unknown_fields() {
     };
     let wire = serde_json::to_value(&request).unwrap();
     assert_eq!(wire["mount"], "attempt");
+    assert_eq!(wire["account_relation"], "same");
+    let mut missing = wire.clone();
+    missing.as_object_mut().unwrap().remove("account_relation");
+    assert!(serde_json::from_value::<MiddlewareRequestHead>(missing).is_err());
     assert_eq!(wire["transport"], "http_sse");
     assert_eq!(
         wire["headers"][0]["value"],

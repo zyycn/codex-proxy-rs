@@ -2,7 +2,62 @@
 
 use super::*;
 use crate::transport::accept_codex_test_websocket_with;
+use gateway_core::account::AccountRelation;
 use gateway_core::engine::middleware::outbound::{self, Request, Target};
+
+#[derive(Debug, Default)]
+pub(super) struct AccountObservations(Mutex<Vec<(MiddlewareMount, AccountRelation)>>);
+
+impl AccountObservations {
+    pub(super) fn context(self: &Arc<Self>, request_id: &str) -> AttemptContext {
+        context_with_middleware(request_id, self.clone(), FastMode::Default)
+    }
+
+    pub(super) fn assert_relations(&self, expected: &[AccountRelation]) {
+        let expected = expected
+            .iter()
+            .flat_map(|&relation| {
+                [
+                    (MiddlewareMount::Attempt, relation),
+                    (MiddlewareMount::Outbound, relation),
+                ]
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(*self.0.lock().unwrap(), expected);
+    }
+}
+
+impl MiddlewarePlan for AccountObservations {
+    fn has_outbound(&self, _context: &MiddlewareContext) -> bool {
+        true
+    }
+
+    fn handle_outbound(
+        &self,
+        context: MiddlewareContext,
+        request: Request,
+        next: outbound::Next,
+    ) -> BoxFuture<'static, Result<Request, MiddlewareError>> {
+        self.0
+            .lock()
+            .unwrap()
+            .push((context.mount(), context.account_relation()));
+        next.run(request)
+    }
+
+    fn handle(
+        &self,
+        context: MiddlewareContext,
+        request: MiddlewareRequest,
+        next: MiddlewareNext,
+    ) -> BoxFuture<'static, Result<MiddlewareResponse, MiddlewareError>> {
+        self.0
+            .lock()
+            .unwrap()
+            .push((context.mount(), context.account_relation()));
+        next.run(request)
+    }
+}
 
 type Rewrite = dyn Fn(&mut Request) -> Result<(), MiddlewareError> + Send + Sync;
 

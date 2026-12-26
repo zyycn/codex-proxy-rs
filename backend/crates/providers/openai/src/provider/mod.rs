@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures::{StreamExt, future::BoxFuture};
-use gateway_core::account::{AccountAffinity, AccountFeedbackStats, ProviderAccount};
+use gateway_core::account::{
+    AccountAffinity, AccountFeedbackStats, AccountRelation, ProviderAccount,
+};
 use gateway_core::engine::continuation::{ContinuationBinding, NativeContinuationScope};
 use gateway_core::engine::middleware::MiddlewareHeader;
 use gateway_core::engine::provider::{
@@ -157,15 +159,15 @@ pub struct CodexProvider {
     live_gateway: Option<Arc<CodexLiveGateway>>,
 }
 
-struct PreparedGenerateRequest {
+struct PreparedGenerateRequest<'a> {
     upstream: CodexResponsesRequest,
-    previous_session: Option<OpenAiSessionState>,
+    previous_session: Option<&'a OpenAiSessionState>,
     continuation_requested: bool,
     session_affinity: Option<CodexSessionAffinity>,
     cyber_policy_session_key: Option<ProviderSessionAffinityKey>,
 }
 
-impl PreparedGenerateRequest {
+impl PreparedGenerateRequest<'_> {
     fn checked_native_continuation_scope(
         &self,
         context: &AttemptContext,
@@ -226,6 +228,9 @@ impl PreparedGenerateRequest {
 }
 
 struct SelectedGenerate {
+    previous_session: Option<OpenAiSessionState>,
+    oauth_identity: Option<String>,
+    state_owner_relation: AccountRelation,
     lease: CodexCredentialLease,
     account_selection_wait_ms: u64,
     frozen_requirements: CapabilityRequirements,
@@ -233,13 +238,13 @@ struct SelectedGenerate {
 }
 
 impl CodexProvider {
-    fn prepare_generate_request(
+    fn prepare_generate_request<'a>(
         &self,
+        previous_session: Option<&'a OpenAiSessionState>,
         generate: &GenerateRequest,
         mut upstream: CodexResponsesRequest,
         context: &AttemptContext,
-    ) -> PreparedGenerateRequest {
-        let previous_session = decode_openai_session_state(generate);
+    ) -> PreparedGenerateRequest<'a> {
         let continuation_requested = generate.native_continuation_requested();
         if let Some(conversation_id) = previous_session
             .as_ref()
@@ -802,9 +807,15 @@ impl Provider for CodexProvider {
             )
         });
         let direct_model = candidate.requires_direct_authentication();
-        let preselection = upstream
-            .filter(|_| !adapted)
-            .map(|upstream| self.prepare_generate_request(generate, upstream, &context));
+        // 中间件只能改写 wire，Provider 会话归属在选号前解码一次
+        let previous_session = if adapted {
+            None
+        } else {
+            decode_openai_session_state(generate)
+        };
+        let preselection = upstream.filter(|_| !adapted).map(|upstream| {
+            self.prepare_generate_request(previous_session.as_ref(), generate, upstream, &context)
+        });
         if let Some(prepared) = preselection.as_ref() {
             prepared.checked_native_continuation_scope(&context, direct_model)?;
         }
@@ -983,6 +994,24 @@ impl Provider for CodexProvider {
         }
         let frozen_requirements = operation.capability_requirements();
         let provider = Arc::clone(&self);
+        let oauth_identity = matches!(
+            lease.authentication(),
+            crate::credential::CodexRuntimeAuthentication::OAuth(_)
+        )
+        .then(|| crate::request_identity::oauth_identity_key(lease.account()));
+        let state_owner_relation = context.state_owner_relation(
+            &provider_kind,
+            &account_id,
+            previous_session.as_ref().map(|state| {
+                state.account_id == account_id.as_str()
+                    && state
+                        .oauth_identity
+                        .as_ref()
+                        .is_none_or(|identity| Some(identity) == oauth_identity.as_ref())
+            }),
+        );
+        let context = context
+            .with_account_relation(state_owner_relation.or_binding(lease.account_relation()));
         let terminal_context = context.clone();
         let terminal_model = upstream_model.clone();
         context
@@ -1012,6 +1041,9 @@ impl Provider for CodexProvider {
                                 terminal_model,
                                 terminal_context,
                                 SelectedGenerate {
+                                    previous_session,
+                                    oauth_identity,
+                                    state_owner_relation,
                                     lease,
                                     account_selection_wait_ms,
                                     frozen_requirements,

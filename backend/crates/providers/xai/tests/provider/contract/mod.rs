@@ -1027,7 +1027,11 @@ impl MiddlewarePlan for PassThroughMiddleware {
     }
 }
 
-type ObservedRequest = (String, Map<String, Value>);
+type ObservedRequest = (
+    String,
+    Map<String, Value>,
+    gateway_core::account::AccountRelation,
+);
 
 #[derive(Debug)]
 struct RecordingMiddleware {
@@ -1046,10 +1050,11 @@ impl MiddlewarePlan for RecordingMiddleware {
         assert_eq!(context.mount(), MiddlewareMount::Attempt);
         let (protocol, mut headers, bytes) = request.into_parts();
         let mut body: Map<String, Value> = serde_json::from_slice(&bytes).unwrap();
-        self.observed
-            .lock()
-            .unwrap()
-            .push((protocol.clone(), body.clone()));
+        self.observed.lock().unwrap().push((
+            protocol.clone(),
+            body.clone(),
+            context.account_relation(),
+        ));
         if let Some((field, value)) = &self.replacement {
             body.insert(field.clone(), value.clone());
         }

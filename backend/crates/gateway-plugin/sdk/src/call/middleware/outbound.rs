@@ -61,6 +61,8 @@ pub struct Metadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub account_id: String,
+    /// 与本次 attempt 共用选号结果，改写请求不会重新判定
+    pub account_relation: super::AccountRelation,
     pub attempt_index: u32,
 }
 

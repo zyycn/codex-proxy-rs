@@ -6,9 +6,10 @@ use std::time::{Duration, SystemTime};
 
 use chrono::Utc;
 use gateway_core::account::{
-    AccountCandidate, AccountCapacitySnapshot, AccountFeedbackStats, AccountSelectionContext,
-    AccountSelector, CredentialState, PreferredAccountSelection, ProviderAccount,
-    ProviderAccountId, QuotaAccessState, QuotaEvidence, QuotaState, RotationStrategy,
+    AccountCandidate, AccountCapacitySnapshot, AccountFeedbackStats, AccountRelation,
+    AccountSelectionContext, AccountSelector, CredentialState, PreferredAccountSelection,
+    ProviderAccount, ProviderAccountId, QuotaAccessState, QuotaEvidence, QuotaState,
+    RotationStrategy,
 };
 use gateway_core::concurrency::{CapacityWait, ConcurrencyQueuePolicy, ConcurrencyWaitQueue};
 use gateway_core::engine::policy::{AccountPolicyError, AccountScheduleOwnership};
@@ -514,9 +515,10 @@ impl GrokAccountSessionSelector {
                 }
                 if let Some(affinity) = &affinity {
                     // 认领使用的旧绑定保留到本次出站；临时分流时存储中的主账号仍不变
-                    session.affinity_account_switched = affinity
-                        .bound_account()
-                        .is_some_and(|bound| bound != session.account_id());
+                    session.affinity_relation = AccountRelation::from_binding(
+                        affinity.bound_account(),
+                        session.account_id(),
+                    );
                 }
                 let session = session.with_lease_guard(guard);
                 if !waiting.elapsed().is_zero() {

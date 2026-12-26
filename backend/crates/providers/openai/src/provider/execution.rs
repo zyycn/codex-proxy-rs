@@ -21,6 +21,9 @@ impl CodexProvider {
         history_protocol: HistoryProtocol,
     ) -> Result<ProviderStream, ProviderError> {
         let SelectedGenerate {
+            previous_session,
+            oauth_identity,
+            state_owner_relation,
             mut lease,
             account_selection_wait_ms,
             frozen_requirements,
@@ -59,13 +62,13 @@ impl CodexProvider {
             generate.protocol_payload().context(),
             &middleware_headers,
         );
-        let processed = self.prepare_generate_request(&generate, upstream, &context);
+        let processed =
+            self.prepare_generate_request(previous_session.as_ref(), &generate, upstream, &context);
         let native_scope = processed.checked_native_continuation_scope(&context, direct_model)?;
         let mut upstream_request = processed.upstream;
         upstream_request.client_api_key_id = Some(context.client_api_key_ref().as_str().to_owned());
         let session_transport_key =
             derive_codex_transport_key(&upstream_request, context.client_api_key_ref());
-        let previous_session = processed.previous_session;
         let reviewer_model = (direct_model
             || guardian::is_reviewer(&generate)
             || previous_session
@@ -101,35 +104,15 @@ impl CodexProvider {
         }
         let provider_kind = ProviderKind::new(PROVIDER_NAME)
             .map_err(|_| provider_error(ProviderErrorKind::Protocol, UpstreamSendState::NotSent))?;
-        let oauth_identity = matches!(
-            lease.authentication(),
-            crate::credential::CodexRuntimeAuthentication::OAuth(_)
-        )
-        .then(|| crate::request_identity::oauth_identity_key(lease.account()));
-        let native_owner = context.continuation().and_then(ContinuationBinding::pinned);
-        let state_owner_cross_account = native_owner
-            .is_some_and(|owner| !owner.matches(&provider_kind, lease.account_id()))
-            || context
-                .account_state_owner()
-                .is_some_and(|owner| !owner.matches(&provider_kind, lease.account_id()))
-            || previous_session.as_ref().is_some_and(|state| {
-                state.account_id != lease.account_id().as_str()
-                    || state
-                        .oauth_identity
-                        .as_ref()
-                        .is_some_and(|identity| Some(identity) != oauth_identity.as_ref())
-            });
-        let has_explicit_state_owner = context.account_state_owner().is_some()
-            || previous_session.is_some()
-            || native_owner.is_some();
-        let account_scope =
-            if state_owner_cross_account || (!has_explicit_state_owner && lease.account_switch()) {
-                RequestAccountScope::Different
-            } else if has_explicit_state_owner {
-                RequestAccountScope::Same
-            } else {
-                RequestAccountScope::Unknown
-            };
+        let state_owner_cross_account = state_owner_relation == AccountRelation::Different;
+        let has_explicit_state_owner = state_owner_relation != AccountRelation::Unknown;
+        // 同一会话绑定本身不证明客户端携带的原生状态可以复用
+        let account_scope = match state_owner_relation {
+            AccountRelation::Different => RequestAccountScope::Different,
+            AccountRelation::Same => RequestAccountScope::Same,
+            AccountRelation::Unknown if lease.account_switch() => RequestAccountScope::Different,
+            AccountRelation::Unknown => RequestAccountScope::Unknown,
+        };
         if context.continuation_attempt() != ContinuationAttempt::None
             && let Some(continuation) = context.continuation()
         {
@@ -660,6 +643,10 @@ impl CodexProvider {
             .map_err(|_| provider_error(ProviderErrorKind::Protocol, UpstreamSendState::NotSent))?;
         let account_id = lease.account_id().clone();
         let provider = Arc::clone(&self);
+        let relation = context
+            .state_owner_relation(&provider_kind, &account_id, None)
+            .or_binding(lease.account_relation());
+        let context = context.with_account_relation(relation);
         let terminal_context = context.clone();
         context
             .execute_middleware(

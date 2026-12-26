@@ -333,7 +333,7 @@ fn middleware_contributions() -> Contributions {
             http_paths: Default::default(),
             websocket_error_codes: Default::default(),
             id: "test.example.middleware".into(),
-            version: 6,
+            version: 7,
             stages: vec![Stage::Request],
             input_formats: vec!["openai".into()],
             output_formats: vec!["openai".into()],
@@ -431,6 +431,7 @@ pub(super) fn middleware_request() -> MiddlewareRequestHead {
         provider: None,
         model: Some("public-model".into()),
         account_id: None,
+        account_relation: gateway_plugin_sdk::call::middleware::AccountRelation::Unknown,
         headers: vec![MiddlewareHeader {
             name: "x-old".into(),
             value: b"old".to_vec(),

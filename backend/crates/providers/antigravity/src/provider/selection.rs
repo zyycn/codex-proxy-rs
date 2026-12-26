@@ -5,7 +5,7 @@ use crate::{credential::Authentication, transport::unsent};
 use gateway_admin::model::provider_credentials::resolve_observed_plan;
 use gateway_core::{
     account::{
-        AccountCapacitySnapshot, AccountHistorySnapshot, AccountSelector,
+        AccountCapacitySnapshot, AccountHistorySnapshot, AccountRelation, AccountSelector,
         PreferredAccountSelection, ProviderAccount, RotationStrategy,
     },
     concurrency::{CapacityWait, ConcurrencyQueuePolicy, QueueRejection},
@@ -31,7 +31,7 @@ pub(super) struct SelectedAccount {
     pub(super) material: Authentication,
     pub(super) snapshot: AccountHistorySnapshot,
     pub(super) lease: Box<dyn ProviderLeaseGuard>,
-    pub(super) account_switch: bool,
+    pub(super) affinity_relation: AccountRelation,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -241,13 +241,12 @@ impl AntigravityProvider {
                             .capacity_snapshot(&accounts, &selection)
                             .map(AccountCapacitySnapshot::with_acquired_request);
                         // 在认领迁移前保留原绑定事实，临时分流也按实际出站账号判断
-                        let account_switch = affinity
-                            .as_ref()
-                            .and_then(ProviderSessionAffinityState::bound_account)
-                            .is_some_and(|bound| bound != account.id())
-                            || ctx
-                                .account_state_owner()
-                                .is_some_and(|owner| !owner.matches(&self.kind, account.id()));
+                        let affinity_relation = AccountRelation::from_binding(
+                            affinity
+                                .as_ref()
+                                .and_then(ProviderSessionAffinityState::bound_account),
+                            account.id(),
+                        );
                         let (current, material) = self.load_selected(account, ctx).await?;
                         let mut snapshot = AccountHistorySnapshot::from_account(&current);
                         if let Some(quota) = quotas.remove(account.id()) {
@@ -302,7 +301,7 @@ impl AntigravityProvider {
                             capacity,
                             material,
                             lease,
-                            account_switch,
+                            affinity_relation,
                         });
                     }
                     ProviderLeaseAcquisition::Busy { retry_after: delay } => {

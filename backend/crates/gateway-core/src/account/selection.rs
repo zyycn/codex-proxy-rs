@@ -54,6 +54,35 @@ impl RotationStrategy {
 /// 会话绑定与轮次关联共用的保留时长上限，单位小时
 pub const MAX_SESSION_AFFINITY_TTL_HOURS: u32 = 720;
 
+/// 本次选中账号相对已有状态或会话绑定的关系，不授予状态复用权限
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AccountRelation {
+    Same,
+    Different,
+    #[default]
+    Unknown,
+}
+
+impl AccountRelation {
+    #[must_use]
+    pub fn from_binding(bound: Option<&ProviderAccountId>, selected: &ProviderAccountId) -> Self {
+        match bound {
+            Some(account) if account == selected => Self::Same,
+            Some(_) => Self::Different,
+            None => Self::Unknown,
+        }
+    }
+
+    /// 明确的状态归属优先，只有缺失时才参考会话绑定
+    #[must_use]
+    pub const fn or_binding(self, binding: Self) -> Self {
+        match self {
+            Self::Unknown => binding,
+            known => known,
+        }
+    }
+}
+
 /// 通用会话账号亲和；请求身份和账号迁移资格由 Provider 解释
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]

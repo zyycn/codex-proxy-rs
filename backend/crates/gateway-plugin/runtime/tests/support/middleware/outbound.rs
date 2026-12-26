@@ -13,6 +13,9 @@ pub(super) async fn handle(
     assert_eq!(call.metadata.provider, "openai");
     assert_eq!(call.metadata.account_id, "acct_openai");
     assert_eq!(call.metadata.attempt_index, 1);
+    if let Some(expected) = configuration.get("expected_relation") {
+        assert_eq!(serde_json::json!(call.metadata.account_relation), *expected);
+    }
     assert_eq!(call.metadata.client_key_id, "key-middleware");
     let record = |phase| {
         if let Some(path) = configuration["records"].as_str() {

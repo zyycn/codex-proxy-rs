@@ -7,7 +7,7 @@ use std::time::{Duration, Instant, SystemTime};
 use async_trait::async_trait;
 use futures::{StreamExt, future::BoxFuture};
 use gateway_core::account::{
-    AccountFeedbackStats, ProviderAccount, ProviderAccountId, ProviderAccountStore,
+    AccountFeedbackStats, AccountRelation, ProviderAccount, ProviderAccountId, ProviderAccountStore,
 };
 use gateway_core::engine::continuation::ContinuationBinding;
 use gateway_core::engine::middleware::MiddlewareHeader;
@@ -107,6 +107,7 @@ struct PreparedGrokAttempt {
 }
 
 struct SelectedGrokAttempt {
+    previous_session: Result<Option<XaiSessionState>, ProviderError>,
     upstream_model: UpstreamModelId,
     selected: SelectedGrokSession,
     account_selection_wait_ms: u64,
@@ -309,6 +310,10 @@ impl GrokBuildProvider {
             Err(error) => return Err(error),
         };
         let selection_started_at = Instant::now();
+        let explicit_affinity = facts
+            .affinity
+            .as_ref()
+            .is_some_and(GrokSessionAffinityKey::is_explicit);
         let selected = select_grok_session(
             self.selector.as_ref(),
             candidate,
@@ -328,7 +333,32 @@ impl GrokBuildProvider {
         })?;
         let account_selection_wait_ms =
             u64::try_from(selection_started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+        // 适配器的私有会话由插件解释，解码失败仍在原生终端报告
+        let previous_session = if generate
+            .provider_session_state(XAI_PROVIDER_NAME)
+            .is_some_and(|state| state.extension_owner().is_some())
+        {
+            Ok(None)
+        } else {
+            decode_xai_session_state(generate)
+        };
+        let relation = context.state_owner_relation(
+            candidate.provider(),
+            selected.account_id(),
+            previous_session
+                .as_ref()
+                .ok()
+                .and_then(Option::as_ref)
+                .map(|previous| previous.account_id == selected.account_id().as_str()),
+        );
+        // 由开场内容派生的亲和只用于缓存选号
+        let context = context.with_account_relation(if explicit_affinity {
+            relation.or_binding(selected.affinity_relation)
+        } else {
+            relation
+        });
         Ok(SelectedGrokAttempt {
+            previous_session,
             upstream_model: upstream_model.clone(),
             selected,
             account_selection_wait_ms,
@@ -356,6 +386,7 @@ impl GrokBuildProvider {
             return self.execute_selected_chat(generate, middleware_headers, selected);
         }
         let SelectedGrokAttempt {
+            previous_session,
             upstream_model,
             selected,
             account_selection_wait_ms,
@@ -373,7 +404,7 @@ impl GrokBuildProvider {
                 UpstreamSendState::NotSent,
             ));
         }
-        let previous_session = decode_xai_session_state(&generate)?;
+        let previous_session = previous_session?;
         let operation_account = continuation_account(&context)?;
         let operation_account = merge_frozen_account_owner(&context, operation_account)?;
         validate_selected_grok_account(&selected, &context, operation_account.as_ref())?;
@@ -481,7 +512,7 @@ fn native_request_requirements(request: &GenerateRequest) -> CapabilityRequireme
 }
 
 fn account_switched(context: &AttemptContext, selected: &SelectedGrokSession) -> bool {
-    selected.affinity_account_switched
+    selected.affinity_relation == AccountRelation::Different
         || context.account_state_owner().is_some_and(|owner| {
             owner.provider().as_str() != XAI_PROVIDER_NAME
                 || owner.account() != selected.account_id()

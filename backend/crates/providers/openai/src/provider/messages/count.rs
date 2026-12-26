@@ -38,6 +38,10 @@ impl CodexProvider {
             u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let provider_kind = ProviderKind::new(PROVIDER_NAME).map_err(|_| invalid_request())?;
         let account_id = lease.account_id().clone();
+        let relation = context
+            .state_owner_relation(&provider_kind, &account_id, None)
+            .or_binding(lease.account_relation());
+        let context = context.with_account_relation(relation);
         let terminal_context = context.clone();
         context
             .execute_middleware(

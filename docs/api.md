@@ -4513,7 +4513,8 @@ GitHub 的 `location` 使用 `kind: "github"`、`repository: "owner/repo"`、`ta
 `model_catalog`、`management`、`command_line` 和 `maintenance` 按清单声明注册，不接受 binding；
 `frontend_authentication` 必须由管理员显式配置身份映射，也不自动创建
 
-`middleware` v6 可绑定 `http`、`websocket`、`service`、`request`、`attempt` 和 `outbound`，按声明的挂载阶段分别配置。
+`middleware` v7 可绑定 `http`、`websocket`、`service`、`request`、`attempt` 和 `outbound`，按声明的挂载阶段分别配置。
+`attempt` 与 `outbound` 共享选号时确定的只读字段 [`account_relation`](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#模型请求与-attempt)，取值为 `same`、`different` 或 `unknown`。选号前的 `request` 始终为 `unknown`。
 `http`、`websocket` 和 `service` 不使用 Key、分组、Provider 或模型范围，这些数组必须为空。HTTP 插件默认覆盖所有路径。清单声明 `httpPaths` 后，宿主只对[匹配的路径](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#http-入口)调用插件并应用故障策略。WebSocket 插件可通过清单订阅指定的原生 Responses 下行错误。
 `request` 与 `routing` 支持 Key、分组和公开模型范围，Provider 范围必须为空；`attempt`、`outbound`、`upstream`、`scheduling`、`retry` 与 `observation` 可使用 Provider 范围
 

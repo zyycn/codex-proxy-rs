@@ -450,9 +450,10 @@ async fn account_switch_drops_incoming_and_middleware_tracing_without_losing_bus
             ]}))),
     )
     .with_provider_session_state(state);
+    let observed = Arc::default();
     let plan = FrozenMiddlewarePlan::new(
         Arc::new(RecordingMiddleware {
-            observed: Arc::default(),
+            observed: Arc::clone(&observed),
             replacement: None,
             request_headers: vec![MiddlewareHeader::new(
                 "Sentry-Trace",
@@ -492,6 +493,10 @@ async fn account_switch_drops_incoming_and_middleware_tracing_without_losing_bus
         .collect::<Vec<_>>()
         .await;
     assert!(events.iter().all(Result::is_ok), "{events:?}");
+    assert_eq!(
+        observed.lock().unwrap()[0].2,
+        gateway_core::account::AccountRelation::Different
+    );
     let requests = transport.requests.lock().unwrap();
     let headers = requests[0].headers();
     assert!(headers.iter().all(|header| !matches!(

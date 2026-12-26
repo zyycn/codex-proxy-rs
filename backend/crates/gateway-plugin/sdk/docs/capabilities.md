@@ -306,7 +306,7 @@ attempt、outbound、路由、调度、重试和上游适配器使用执行冻�
 
 ### 洋葱中间件
 
-`middleware.version: 6` 的所有挂载使用同一个 `ctx + next` 组合器。清单显式选择处理边界，绑定决定顺序；
+`middleware.version: 7` 的所有挂载使用同一个 `ctx + next` 组合器。清单显式选择处理边界，绑定决定顺序；
 不按 URL、消息类型或每个内部步骤增加处理器。仅处理一个边界可直接声明其调用类型；跨边界插件使用 `MiddlewareCall`
 在一个处理器内匹配类型化视图，不感兴趣的调用交给 `call.forward().await`
 
@@ -460,6 +460,7 @@ Ping 的自动 Pong 与关闭握手属于底层 WebSocket 协议事实；插件�
 插件改写目标或自行实现转发时，负责在互联节点间保留并维护路径，在最终模型上游前移除该头；宿主不在插件返回后重新判断或修复互联链路
 
 `OutboundCall.metadata` 提供真实请求、Client Key、分组、Provider、模型、账号与 attempt 序号。
+`metadata.account_relation` 沿用[本次 attempt 的账号关系](#模型请求与-attempt)，同一次尝试内多次准备出站请求时保持不变。
 这些归属由宿主冻结，返回值只有请求；修改 URL、认证头或正文不改变账号租约、凭据版本与计费归属。
 宿主不从最终字节重建模型、选号或续接事实；需要改变这些业务含义时，插件应在相应的 request / attempt 阶段保持一致。
 头部保留重复项与原始字节，正文不经 JSON 编码。
@@ -492,10 +493,23 @@ let plugin = PluginBuilder::from_json(manifest_json)?
     .build()?;
 ```
 
-该处理器的清单声明 `middleware.version: 6` 和 `stages: ["outbound"]`，不需要单独注册网络发送方法。
+该处理器的清单声明 `middleware.version: 7` 和 `stages: ["outbound"]`，不需要单独注册网络发送方法。
 当前内置 Provider 接入其模型执行所用的 HTTP 与 WebSocket 文本发送边界；OAuth、额度刷新等后台网络不属于模型出站准备
 
 #### 模型请求与 attempt
+
+`middleware` v7 在 `RequestCall.request.head.account_relation` 和 `OutboundCall.metadata.account_relation` 提供只读的账号关系。
+`request` 尚未选号，值为 `unknown`。每次 `attempt` 取得账号租约后独立判断，即使通过 `omitBodyAt` 省略正文也会收到该字段
+
+| `gateway_plugin_sdk::call::middleware::AccountRelation` | 线协议值 | 含义 |
+| --- | --- | --- |
+| `Same` | `same` | 选中账号与已知归属一致 |
+| `Different` | `different` | 选中账号与已知归属冲突，插件可据此识别换号 |
+| `Unknown` | `unknown` | 缺少可比较的归属，包括首次建立绑定、只有缓存选号提示等情况 |
+
+宿主先核对原生续接记录、请求状态和 Provider 会话，任一明确归属冲突即为 `different`。OpenAI 会话记录了 OAuth 身份时也会核对该身份。
+没有明确状态归属时才比较选号前的会话绑定。例如首次绑定 A、因额度耗尽迁移到 B、继续使用 B，依次得到 `unknown`、`different`、`same`。
+临时分流若保留 A 的主绑定，回到 A 时得到 `same`。这个字段不记录上次成功发送的账号，也不授予复用上游状态的权限
 
 `RequestCall.request.head` 包含完整 Client Key 与分组归属。request 中间件改写正文后，OpenAI 按选中账号和上游模型解析宿主 Fast 策略，在进入 attempt 前应用；
 attempt 中间件在此基线上继续改写，终端不再应用 Fast 策略。

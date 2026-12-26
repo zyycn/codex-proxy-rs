@@ -4,7 +4,7 @@ use super::AntigravityProvider;
 use crate::transport::{UpstreamResponse, unsent};
 use futures::StreamExt;
 use gateway_core::{
-    account::AccountEligibilityPolicy,
+    account::{AccountEligibilityPolicy, AccountRelation},
     engine::{
         AttemptContext,
         provider::{
@@ -111,6 +111,14 @@ impl AntigravityProvider {
                 .get(self.kind.as_str())
                 .and_then(|models| models.get(model.as_str())),
         );
+        let account_switch = selected.affinity_relation == AccountRelation::Different
+            || ctx
+                .account_state_owner()
+                .is_some_and(|owner| !owner.matches(&self.kind, selected.account.id()));
+        let relation = ctx
+            .state_owner_relation(&self.kind, selected.account.id(), None)
+            .or_binding(selected.affinity_relation);
+        let ctx = ctx.with_account_relation(relation);
         let terminal_context = ctx.clone();
         ctx.execute_middleware(
             request.operation().clone(),
@@ -133,7 +141,7 @@ impl AntigravityProvider {
                     (operation, translator, None)
                 };
                 let headers = crate::transport::request_headers(
-                    &operation, headers, selected.account_switch, profile.passthrough, native_api,
+                    &operation, headers, account_switch, profile.passthrough, native_api,
                 );
                 let resource = match &selected.material {
                     crate::credential::Authentication::OAuth(_) => {

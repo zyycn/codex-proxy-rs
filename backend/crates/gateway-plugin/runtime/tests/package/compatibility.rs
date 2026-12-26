@@ -63,7 +63,7 @@ async fn package_inspector_returns_static_requirements_without_starting_the_plug
         requirements.protocol_version,
         gateway_plugin_sdk::PROTOCOL_VERSION
     );
-    assert_eq!(requirements.capabilities, vec![("middleware".into(), 6)]);
+    assert_eq!(requirements.capabilities, vec![("middleware".into(), 7)]);
 }
 
 #[tokio::test]
@@ -160,7 +160,7 @@ async fn compatibility_warning_rejects_invalid_packages_and_digest_mismatches() 
 async fn runtime_and_update_preflight_compare_only_declared_contracts() {
     let host: PluginHostCompatibility =
         serde_json::from_str(include_str!("../../plugin-host-compatibility.json")).unwrap();
-    for capability_version in [6, 3] {
+    for capability_version in [7, 6] {
         let mut contribution =
             crate::support::contribution(Capability::Middleware, vec![Stage::Http], vec![], vec![]);
         contribution.1.version = capability_version;
@@ -186,7 +186,7 @@ async fn runtime_and_update_preflight_compare_only_declared_contracts() {
             );
             assert_eq!(
                 reasons.len(),
-                usize::from(capability_version != 6) + usize::from(version.major != 1)
+                usize::from(capability_version != 7) + usize::from(version.major != 1)
             );
             let mut unsupported = requirements;
             unsupported.manifest_schema_version = 999;

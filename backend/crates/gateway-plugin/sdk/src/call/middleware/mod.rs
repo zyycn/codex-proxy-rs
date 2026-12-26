@@ -22,6 +22,16 @@ pub enum MiddlewareMount {
     Attempt,
 }
 
+/// 本次实际选中账号相对已知状态归属或会话绑定的关系
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountRelation {
+    Same,
+    Different,
+    /// 尚未选号或没有归属依据
+    Unknown,
+}
+
 /// 客户端交付形态；它不授予插件访问底层 HTTP 或 WebSocket 连接
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -89,6 +99,8 @@ pub struct MiddlewareRequestHead {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_id: Option<String>,
+    /// 由宿主冻结，request 阶段始终为 Unknown
+    pub account_relation: AccountRelation,
     #[serde(default)]
     pub headers: Vec<MiddlewareHeader>,
 }

@@ -7,9 +7,10 @@ use std::time::{Duration, SystemTime};
 
 use gateway_core::account::{
     AccountAffinity, AccountCandidate, AccountCapacitySnapshot, AccountCooldown,
-    AccountCooldownKind, AccountQuotaSignals, AccountRuntimeSignals, AccountSchedulingBlocker,
-    AccountSelection, AccountSelectionContext, AccountSelectionPolicy, AccountSelector,
-    AccountStatus, PreferredAccountSelection, ProviderAccount, ProviderAccountId, RotationStrategy,
+    AccountCooldownKind, AccountQuotaSignals, AccountRelation, AccountRuntimeSignals,
+    AccountSchedulingBlocker, AccountSelection, AccountSelectionContext, AccountSelectionPolicy,
+    AccountSelector, AccountStatus, PreferredAccountSelection, ProviderAccount, ProviderAccountId,
+    RotationStrategy,
 };
 use gateway_core::concurrency::{
     CapacityWait, ConcurrencyQueuePolicy, QueueRejection, WaitPriority,
@@ -258,10 +259,10 @@ impl<'a> AffinitySelection<'a> {
                 _ => None,
             },
             // 仅凭选号提示分流时，客户端的轮次状态仍没有已知归属
-            account_switch: !selection_hint
-                && self
-                    .bound_account()
-                    .is_some_and(|bound| bound != selected_account),
+            account_relation: AccountRelation::from_binding(
+                self.bound_account().filter(|_| !selection_hint),
+                selected_account,
+            ),
         }
     }
 }
@@ -270,7 +271,7 @@ impl<'a> AffinitySelection<'a> {
 struct AffinityTelemetry {
     affinity_hit: bool,
     escape_reason: Option<AffinityEscapeReason>,
-    account_switch: bool,
+    account_relation: AccountRelation,
 }
 
 /// 一次尝试的固定归属跨排队周期不变，会话绑定和候选资格每轮重新判断
@@ -1659,7 +1660,7 @@ impl CodexCredentialSelector {
                     escape_reason = affinity_telemetry
                         .escape_reason
                         .map_or("", AffinityEscapeReason::as_str),
-                    account_switch = affinity_telemetry.account_switch,
+                    account_switch = affinity_telemetry.account_relation == AccountRelation::Different,
                     affinity_key_hash = affinity_observation
                         .map_or("", CodexSessionAffinity::key_hash),
                     affinity_anchor_source = affinity_observation
@@ -2048,7 +2049,12 @@ impl CodexCredentialLease {
 
     #[must_use]
     pub const fn account_switch(&self) -> bool {
-        self.affinity_telemetry.account_switch
+        matches!(self.account_relation(), AccountRelation::Different)
+    }
+
+    #[must_use]
+    pub(crate) const fn account_relation(&self) -> AccountRelation {
+        self.affinity_telemetry.account_relation
     }
 
     #[must_use]

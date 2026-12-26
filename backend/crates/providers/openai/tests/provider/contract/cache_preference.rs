@@ -225,6 +225,54 @@ async fn cache_preference_keys_follow_client_hints_or_the_opening_messages() {
 }
 
 #[tokio::test]
+async fn cached_account_and_cache_migration_do_not_identify_a_session_owner() {
+    use gateway_core::account::AccountRelation::Unknown;
+
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_subagent_a").await;
+    let affinity = Arc::new(MemorySessionAffinity::default());
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(CAPTURE_COMPLETED_SSE),
+        )
+        .expect(3)
+        .mount(&server)
+        .await;
+    let provider = provider_with_affinity_and_base_url(&store, affinity.clone(), server.uri());
+    let observations = Arc::new(outbound::AccountObservations::default());
+    for id in ["first", "hit", "migrate"] {
+        if id == "migrate" {
+            store
+                .set_enabled(&ProviderAccountId::new("acct_subagent_a").unwrap(), false)
+                .await
+                .unwrap();
+            create_account(&store, "acct_subagent_b").await;
+        }
+        let body = json!({"input":"hello","prompt_cache_key":"shared"});
+        let payload = ProtocolPayload::json_object("openai", body.as_object().unwrap().clone())
+            .unwrap()
+            .with_context(Map::from_iter([("use_websocket".into(), json!(false))]));
+        let operation = Operation::Generate(GenerateRequest::from_protocol_payload(payload));
+        let mut stream = provider
+            .clone()
+            .execute(
+                planned_request("openai", operation),
+                observations.context(&format!("req_cache_{id}")),
+            )
+            .await
+            .unwrap();
+        while let Some(event) = stream.next().await {
+            event.unwrap();
+        }
+    }
+    assert_eq!(affinity.binding_count(), 1);
+    observations.assert_relations(&[Unknown, Unknown, Unknown]);
+}
+
+#[tokio::test]
 async fn cache_hints_can_change_accounts_when_session_migration_is_disabled() {
     use gateway_core::account::AccountAffinity::{Preferred, Strict};
 

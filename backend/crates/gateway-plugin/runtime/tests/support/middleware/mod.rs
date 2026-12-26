@@ -6,6 +6,7 @@ mod usage_data;
 
 use gateway_plugin_sdk::{
     Capability, ContributionDeclaration, Contributions, Stage,
+    call::middleware::AccountRelation,
     client::{MiddlewarePlugin, PluginSession, RequestCall, SessionConfig},
 };
 
@@ -29,7 +30,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         use gateway_plugin_sdk::client::{MiddlewareCall, MiddlewareResult};
         let contributes = serde_json::from_value(serde_json::json!({
             "middleware": {
-                "id":"test.example.middleware", "version":6,
+                "id":"test.example.middleware", "version":7,
                 "stages":["request","attempt","websocket"],
                 "inputFormats":["openai","websocket"], "outputFormats":["openai","websocket"],
                 "omitBodyAt":["attempt"], "websocketErrorCodes":["concurrency_queue_timeout"]
@@ -44,6 +45,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         assert_eq!(request.head.request_id, "req_attempt_http");
                         assert_eq!(request.head.account_id.as_deref(), Some("acct_openai"));
                         assert_eq!(request.head.attempt_index, Some(1));
+                        assert_eq!(request.head.account_relation, AccountRelation::Different);
                         if request
                             .head
                             .headers
@@ -54,6 +56,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     } else {
                         assert!(!request.head.body_omitted);
+                        assert_eq!(request.head.account_relation, AccountRelation::Unknown);
                         assert_eq!(request.body.len(), 5 * 1024 * 1024);
                     }
                     let mut response = call.next.run(call.request).await?;
@@ -75,7 +78,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 http_paths: Default::default(),
                 websocket_error_codes: Default::default(),
                 id: "test.example.middleware".into(),
-                version: 6,
+                version: 7,
                 stages: vec![
                     Stage::Http,
                     Stage::WebSocket,
@@ -144,7 +147,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             id: "test.example.middleware".into(),
             version: configuration["middleware_version"]
                 .as_u64()
-                .unwrap_or(6)
+                .unwrap_or(7)
                 .try_into()?,
             stages: vec![if configuration["service"] == true {
                 Stage::Service

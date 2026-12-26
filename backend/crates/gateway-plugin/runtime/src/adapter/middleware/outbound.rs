@@ -42,6 +42,7 @@ pub(super) async fn invoke(
                 .as_str()
                 .to_owned(),
             model: context.model().map(str::to_owned),
+            account_relation: super::wire_account_relation(context.account_relation()),
             account_id: context
                 .account_id()
                 .ok_or(MiddlewareError::InvalidState)?

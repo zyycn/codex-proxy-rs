@@ -62,7 +62,7 @@ fn artifact_metadata_wire_preserves_identity_icons_and_contributions() {
                 http_paths: ["/v1/compress/*".into()].into(),
                 websocket_error_codes: Default::default(),
                 id: "test.example.middleware".into(),
-                version: 6,
+                version: 7,
                 stages: vec!["http".into()],
                 input_formats: vec!["http".into()],
                 output_formats: vec!["http".into()],

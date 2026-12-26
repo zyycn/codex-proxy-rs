@@ -128,6 +128,7 @@ pub(super) async fn invoke(
             .provider()
             .map(|provider| provider.as_str().to_owned()),
         model: context.model().map(str::to_owned),
+        account_relation: super::wire_account_relation(context.account_relation()),
         account_id: context
             .account_id()
             .map(|account| account.as_str().to_owned()),

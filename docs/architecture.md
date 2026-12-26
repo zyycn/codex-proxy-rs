@@ -168,7 +168,7 @@ flowchart LR
 | 边界 | 组合与执行责任 |
 | --- | --- |
 | HTTP 与下游 WebSocket | API 在路由匹配前组合 HTTP，持有升级、socket 与断连。消息中间件在解析前或写入前处理整条消息，插件调用不占用传输写锁。替换未提交的响应时释放对应资源 |
-| request、attempt 与 outbound | Core 组合单次续体，逻辑请求顺序进入、结果逆序返回。Provider 选定账号并生成最终出站副本后组合 outbound，整条返回链完成才允许发送。精确续接仍由原连接拥有 |
+| request、attempt 与 outbound | Core 组合单次续体，逻辑请求顺序进入、结果逆序返回。Provider 取得租约后根据状态归属或原会话绑定确定账号关系，供本次 attempt 与 outbound 共享。生成最终出站副本后组合 outbound，整条返回链完成才允许发送。精确续接仍由原连接拥有 |
 | 主动 HTTP 与公开服务 | 内部 HTTP 复用 API 总路由。主动服务调用经 Admin 的类型化注册表组合一次。子调用继承发起身份、冻结计划和取消，不得因经过其他插件而扩大权限 |
 | 受管上游适配器 | 作为相应 Provider 的单次 attempt 终端。Provider 解释凭据、取得租约和计价，Runtime 绑定账号版本并转换事件，Host 发送。适配器无法另行提交账单 |
 

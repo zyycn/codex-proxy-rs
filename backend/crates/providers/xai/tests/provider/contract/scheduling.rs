@@ -580,6 +580,19 @@ async fn assert_spillover(session: Option<&str>) {
         transport.clone(),
     )
     .await;
+    use gateway_core::account::AccountRelation::{Different, Same, Unknown};
+    let observed = Arc::default();
+    let plan = FrozenMiddlewarePlan::new(
+        Arc::new(RecordingMiddleware {
+            observed: Arc::clone(&observed),
+            replacement: None,
+            request_headers: vec![],
+        }),
+        ExtensionSetReference::new(
+            ExtensionSetId::new("affinity-fixture".to_owned()).unwrap(),
+            Arc::new(TestExtensionLease),
+        ),
+    );
     let mut primary = None;
     for (index, deny_primary) in [false, true, false].into_iter().enumerate() {
         *leases.denied.lock().unwrap() = if deny_primary { primary.clone() } else { None };
@@ -604,7 +617,13 @@ async fn assert_spillover(session: Option<&str>) {
         let policy = filter_policy(&id, &key, false, &seen);
         let attempt = AttemptContext::new(
             gateway_core::engine::RequestAttemptContext::new(id, key)
-                .with_request_policy(Some(policy)),
+                .with_request_policy(Some(policy))
+                .with_middleware(
+                    Some(plan.clone()),
+                    Arc::from([]),
+                    "/v1/responses".to_owned(),
+                    ClientTransport::HttpSse,
+                ),
             NonZeroU32::MIN,
             SystemTime::now() + Duration::from_secs(5),
             selection_policy()
@@ -622,6 +641,12 @@ async fn assert_spillover(session: Option<&str>) {
             .unwrap();
         let selected = stream.metadata().provider_account_id();
         let owner = primary.as_ref().filter(|_| session.is_some());
+        let expected = if session.is_some() {
+            [Unknown, Different, Same][index]
+        } else {
+            Unknown
+        };
+        assert_eq!(observed.lock().unwrap()[index].2, expected);
         for candidate in seen.lock().unwrap()[0].candidates() {
             assert_eq!(
                 candidate.session_bound(),

@@ -30,7 +30,7 @@ use super::{
 ///     http_paths: Default::default(),
 ///     websocket_error_codes: Default::default(),
 ///     id: "acme.request-tags.tagRequest".into(),
-///     version: 6,
+///     version: 7,
 ///     stages: vec![Stage::Request],
 ///     input_formats: vec!["openai".into()],
 ///     output_formats: vec!["openai".into()],

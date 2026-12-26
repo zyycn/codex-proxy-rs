@@ -2,14 +2,14 @@
 
 use super::*;
 use gateway_plugin_sdk::call::middleware::{
-    HANDLE_METHOD, MiddlewareHeader, NEXT_METHOD, outbound,
+    AccountRelation, HANDLE_METHOD, MiddlewareHeader, NEXT_METHOD, outbound,
 };
 use gateway_plugin_sdk::client::{MiddlewareCall, MiddlewareResult, OutboundRequest};
 
 #[tokio::test]
 async fn outbound_builder_preserves_binary_payload_and_outer_changes_after_next() {
     let manifest = gateway_plugin_sdk::Manifest::from_author_slice(&author_manifest(
-        json!({"middleware":{"version":6,"stages":["outbound"]}}),
+        json!({"middleware":{"version":7,"stages":["outbound"]}}),
         json!([]),
     ))
     .unwrap();
@@ -22,6 +22,7 @@ async fn outbound_builder_preserves_binary_payload_and_outer_changes_after_next(
             };
             assert_eq!(call.metadata.account_id, "actual-account");
             assert_eq!(call.metadata.attempt_index, 3);
+            assert_eq!(call.metadata.account_relation, AccountRelation::Different);
             let mut request = call.request;
             request.body.push(0x80);
             let mut request = call.next.run(request).await?;
@@ -57,6 +58,7 @@ async fn outbound_builder_preserves_binary_payload_and_outer_changes_after_next(
             provider: "openai".into(),
             model: Some("model".into()),
             account_id: "actual-account".into(),
+            account_relation: AccountRelation::Different,
             attempt_index: 3,
         },
     };

@@ -102,6 +102,7 @@ async fn outbound_plugins_compose_http_and_websocket_with_full_replacement() {
             0,
             serde_json::json!({
                 "records":records.path(), "enter_byte":65, "exit_byte":68,
+                "expected_relation":"different",
                 "expected_body":initial_body, "target":target,
                 "headers":[{"name":"x-multi","value":[97]}, {"name":"x-multi","value":[255]}],
                 "second_next":true,
@@ -118,6 +119,7 @@ async fn outbound_plugins_compose_http_and_websocket_with_full_replacement() {
             1,
             serde_json::json!({
                 "records":records.path(), "enter_byte":66, "exit_byte":67, "expected_body":inner_body,
+                "expected_relation":"different",
             }),
         );
         inner.bindings[0].provider_ids = vec!["openai".into()];
@@ -139,7 +141,11 @@ async fn outbound_plugins_compose_http_and_websocket_with_full_replacement() {
             };
         }
         let result = plan
-            .handle_outbound(context(), input, terminal())
+            .handle_outbound(
+                context().with_account_relation(gateway_core::account::AccountRelation::Different),
+                input,
+                terminal(),
+            )
             .await
             .unwrap();
         let mut expected_body = initial_body;

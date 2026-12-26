@@ -67,6 +67,7 @@ async fn subscriptions_omit_only_declared_bodies_and_dispatch_only_matching_erro
         );
         let context = if attempt {
             attempt_middleware_context(Arc::default())
+                .with_account_relation(gateway_core::account::AccountRelation::Different)
         } else {
             middleware_context(ClientTransport::HttpJson)
         };

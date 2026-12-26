@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gateway_core::account::{
-    AccountCapacitySnapshot, AccountEligibilityPolicy, AccountSelectionPolicy, CredentialRevision,
-    ProviderAccountId,
+    AccountCapacitySnapshot, AccountEligibilityPolicy, AccountRelation, AccountSelectionPolicy,
+    CredentialRevision, ProviderAccountId,
 };
 use gateway_core::engine::policy::RequestPolicyContext;
 use gateway_core::policy::ClientApiKeyId;
@@ -143,7 +143,7 @@ pub struct SelectedGrokSession {
     user_id: Option<SecretValue>,
     email: Option<SecretValue>,
     binding: GrokSessionBinding,
-    pub(crate) affinity_account_switched: bool,
+    pub(crate) affinity_relation: AccountRelation,
     allows_account_state_mutation: bool,
     capacity: Option<AccountCapacitySnapshot>,
     _guard: Box<dyn GrokSessionLeaseGuard>,
@@ -180,7 +180,7 @@ impl SelectedGrokSession {
             user_id: Some(user_id),
             email,
             binding,
-            affinity_account_switched: false,
+            affinity_relation: AccountRelation::Unknown,
             allows_account_state_mutation: true,
             capacity: None,
             _guard: Box::new(guard),
@@ -204,7 +204,7 @@ impl SelectedGrokSession {
             user_id: None,
             email: None,
             binding,
-            affinity_account_switched: false,
+            affinity_relation: AccountRelation::Unknown,
             allows_account_state_mutation: true,
             capacity: None,
             _guard: Box::new(()),
