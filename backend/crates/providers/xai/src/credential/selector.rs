@@ -524,14 +524,13 @@ impl GrokAccountSessionSelector {
                 });
             }
 
-            let mut wait_candidates = AccountSelector.wait_candidates(&candidates, &context);
-            if request.required_account().is_none()
-                && let Some(bound) = affinity.as_ref().and_then(|affinity| {
+            let required = request.required_account().or_else(|| {
+                affinity.as_ref().and_then(|affinity| {
                     affinity.wait_account(&candidates, &context, queue_policy.max_waiting > 0)
                 })
-            {
-                wait_candidates.retain(|account| account == bound);
-            }
+            });
+            let wait_candidates =
+                AccountSelector.wait_targets(&candidates, &context, &waiting, required);
             if !diagnostic && queue_policy.max_waiting > 0 && !wait_candidates.is_empty() {
                 AccountSelector
                     .wait_for_capacity(&mut waiting, &wait_candidates, &candidates, &context)

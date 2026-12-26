@@ -1488,12 +1488,14 @@ impl CodexCredentialSelector {
                     }
                     let queue_enabled = !diagnostic && queue_policy.max_waiting > 0;
                     let wait_candidates = if queue_enabled {
-                        preferred_wait.map_or_else(
-                            || AccountSelector.wait_candidates(&candidates, &context),
-                            |preferred| vec![preferred.clone()],
+                        AccountSelector.wait_targets(
+                            &candidates,
+                            &context,
+                            &waiting,
+                            preferred_wait,
                         )
                     } else {
-                        Vec::new()
+                        Default::default()
                     };
                     if !wait_candidates.is_empty() {
                         AccountSelector

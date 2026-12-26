@@ -231,6 +231,46 @@ fn queue_weight_balances_live_pressure_and_health_only_when_enabled_for_smart() 
 }
 
 #[test]
+fn queue_recheck_reuses_the_existing_target_until_eligibility_changes() {
+    let candidates = (0..1_000)
+        .map(|i| candidate_with_concurrency(&format!("acct_{i:04}"), 2, 2))
+        .collect::<Vec<_>>();
+    let mut context = context(RotationStrategy::Smart);
+    context.policy = context
+        .policy
+        .with_smart_scheduling(SmartSchedulingConfig::new([1.0, 0.0, 1.0, 0.0, 0.0, 0.5]).unwrap());
+    let queue = ConcurrencyWaitQueue::default();
+    let budget = ConcurrencyWaitBudget::default();
+    let mut waiting = CapacityWait::new(
+        &queue,
+        ConcurrencyQueuePolicy {
+            max_waiting: 1,
+            timeout: Duration::from_secs(5),
+        },
+        None,
+        &budget,
+    );
+    let mut wait = |context: &gateway_core::account::AccountSelectionContext| {
+        let targets = AccountSelector.wait_targets(&candidates, context, &waiting, None);
+        assert!(
+            AccountSelector
+                .wait_for_capacity(&mut waiting, &targets, &candidates, context)
+                .now_or_never()
+                .is_none()
+        );
+    };
+    wait(&context);
+    let current = candidates[0].account.id();
+    assert!(queue.has_waiters(current));
+    let cost = allocation_counter::measure(|| wait(&context));
+    assert!(cost.count_total < 10, "{cost:?}");
+    context.excluded_accounts.insert(current.clone());
+    wait(&context);
+    assert!(!queue.has_waiters(current));
+    assert!(queue.has_waiters(candidates[1].account.id()));
+}
+
+#[test]
 fn queue_weight_does_not_widen_immediate_selection_tolerance() {
     let mut candidates = [
         candidate_with_concurrency("acct_a", 0, 2),

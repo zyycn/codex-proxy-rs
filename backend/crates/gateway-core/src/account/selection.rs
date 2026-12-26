@@ -1,5 +1,6 @@
 //! 请求级账号资格投影、反馈统计与选择算法
 
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1067,6 +1068,29 @@ impl AccountSelector {
             .collect()
     }
 
+    /// 已有队位仍然合格时只复用该账号，不为一次重查重新排序整个候选池
+    #[must_use]
+    pub fn wait_targets<'a>(
+        &self,
+        candidates: &'a [AccountCandidate],
+        context: &AccountSelectionContext,
+        waiting: &CapacityWait<'_, ProviderAccountId>,
+        required: Option<&ProviderAccountId>,
+    ) -> Cow<'a, [ProviderAccountId]> {
+        if let Some(target) = required.or_else(|| waiting.queued_key()) {
+            if let Some(candidate) = candidates.iter().find(|c| c.account.id() == target)
+                && self.can_wait_for(candidate, context)
+            {
+                return Cow::Borrowed(std::slice::from_ref(candidate.account.id()));
+            }
+            // 固定归属失效时不能将等待范围放宽到其他账号
+            if required.is_some() {
+                return Cow::Borrowed(&[]);
+            }
+        }
+        Cow::Owned(self.wait_candidates(candidates, context))
+    }
+
     /// Provider 先投影续写范围与资格，再将等待候选交给共用评分规则选择队列
     pub async fn wait_for_capacity(
         &self,
@@ -1077,7 +1101,10 @@ impl AccountSelector {
     ) -> Result<(), QueueRejection> {
         let config = context.policy.smart_scheduling();
         let queue_weight = config.weights()[5];
-        if context.policy.strategy() != RotationStrategy::Smart || queue_weight == 0.0 {
+        if keys.len() <= 1
+            || context.policy.strategy() != RotationStrategy::Smart
+            || queue_weight == 0.0
+        {
             return waiting.wait(keys).await;
         }
         // 账号信号在队列锁外评分，锁内只读取实时队长并查表，避免扫描候选阻塞其他等待者

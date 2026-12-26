@@ -311,14 +311,12 @@ impl AntigravityProvider {
                     }
                 }
             }
-            let mut keys = AccountSelector.wait_candidates(&accounts, &selection);
-            if ctx.required_account().is_none()
-                && let Some(bound) = affinity.as_ref().and_then(|affinity| {
+            let required = ctx.required_account().or_else(|| {
+                affinity.as_ref().and_then(|affinity| {
                     affinity.wait_account(&accounts, &selection, queue.max_waiting > 0)
                 })
-            {
-                keys.retain(|account| account == bound);
-            }
+            });
+            let keys = AccountSelector.wait_targets(&accounts, &selection, &waiting, required);
             if keys.is_empty() {
                 return Err(unsent(Kind::NoEligibleAccount).into());
             }
