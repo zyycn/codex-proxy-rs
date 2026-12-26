@@ -176,7 +176,7 @@ impl SocketDirectory for RedisSocketDirectory {
         )
         .await?;
         Ok(Box::new(Registration {
-            connection: self.connection.clone(),
+            connection: Some(self.connection.clone()),
             key,
             generation: generation.to_owned(),
         }))
@@ -289,19 +289,25 @@ impl ProxySocketLease for ProxyLease {
 }
 
 struct Registration {
-    connection: ConnectionManager,
+    connection: Option<ConnectionManager>,
     key: String,
     generation: String,
 }
 
-impl SocketRegistration for Registration {}
+impl SocketRegistration for Registration {
+    fn superseded(mut self: Box<Self>) {
+        self.connection = None;
+    }
+}
 
 impl Drop for Registration {
     fn drop(&mut self) {
+        let Some(mut connection) = self.connection.take() else {
+            return;
+        };
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
-        let mut connection = self.connection.clone();
         let key = std::mem::take(&mut self.key);
         let generation = std::mem::take(&mut self.generation);
         runtime.spawn(async move {

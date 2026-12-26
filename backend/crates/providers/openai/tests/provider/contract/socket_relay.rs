@@ -7,14 +7,36 @@ use gateway_core::upstream::{
     SocketRegistration, SocketRelayPort,
 };
 use std::sync::atomic::AtomicBool;
+use tokio::sync::mpsc;
 
-struct Registration;
-impl SocketRegistration for Registration {}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Release {
+    Superseded,
+    Revoke,
+}
+
+struct Registration {
+    releases: mpsc::UnboundedSender<Release>,
+    release: Release,
+}
+
+impl SocketRegistration for Registration {
+    fn superseded(mut self: Box<Self>) {
+        self.release = Release::Superseded;
+    }
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        let _ = self.releases.send(self.release);
+    }
+}
 
 struct Relay {
     name: &'static str,
     owner: Option<Arc<CodexWebSocketPool>>,
     lose_ack: Arc<AtomicBool>,
+    releases: mpsc::UnboundedSender<Release>,
 }
 
 #[async_trait::async_trait]
@@ -30,7 +52,10 @@ impl SocketDirectory for Relay {
         unreachable!()
     }
     async fn publish(&self, _: &str, _: &str) -> io::Result<Box<dyn SocketRegistration>> {
-        Ok(Box::new(Registration))
+        Ok(Box::new(Registration {
+            releases: self.releases.clone(),
+            release: Release::Revoke,
+        }))
     }
     async fn authorize(&self, _: &str, _: &str) -> io::Result<()> {
         unreachable!()
@@ -189,6 +214,7 @@ async fn handoff(lose_receipt: bool) {
         create_account(&store, ACCOUNT).await;
     }
     let lose_ack = Arc::new(AtomicBool::new(false));
+    let (releases, mut released) = mpsc::unbounded_channel();
     let (a, pool) = gateway(
         &store,
         &base,
@@ -196,6 +222,7 @@ async fn handoff(lose_receipt: bool) {
             name: "a",
             owner: None,
             lose_ack: lose_ack.clone(),
+            releases: releases.clone(),
         },
     );
     let (b, _) = gateway(
@@ -205,6 +232,7 @@ async fn handoff(lose_receipt: bool) {
             name: "b",
             owner: Some(pool),
             lose_ack: lose_ack.clone(),
+            releases,
         },
     );
     let server = tokio::spawn(async move {
@@ -293,6 +321,7 @@ async fn handoff(lose_receipt: bool) {
         let remote =
             ResponseControl::default().with_connection_cancellation(CancellationToken::new());
         turn(&b, &mut state, 1, remote.clone()).await.unwrap();
+        assert_eq!(released.recv().await, Some(Release::Superseded));
         remote.send(COMMAND).await.unwrap();
         assert_eq!(remote.receive().await.unwrap(), ACK);
         assert_eq!(
@@ -302,12 +331,14 @@ async fn handoff(lose_receipt: bool) {
         turn(&a, &mut state, 2, ResponseControl::default())
             .await
             .unwrap();
+        assert_eq!(released.recv().await, Some(Release::Superseded));
         assert!(remote.send(COMMAND).await.is_err());
         lose_ack.store(lose_receipt, Ordering::SeqCst);
         assert_eq!(
             turn(&b, &mut state, 3, ResponseControl::default()).await,
             Err(UpstreamSendState::Ambiguous)
         );
+        assert_eq!(released.recv().await, Some(Release::Revoke));
         server.await.unwrap();
     })
     .await

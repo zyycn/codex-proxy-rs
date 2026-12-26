@@ -68,8 +68,11 @@ async fn shared_socket_capacity_and_one_shot_delegation_are_fenced() {
     .unwrap();
     assert!(a.acquire_proxy("proxy", 1).await.unwrap().is_none());
 
+    let first = a.publish("connection", "first").await.unwrap();
     let old = a.publish("connection", "old").await.unwrap();
+    first.superseded();
     let current = a.publish("connection", "new").await.unwrap();
+    // 迟到的普通撤销仍需校验旧代次
     drop(old);
     b.authorize("attempt", "scope").await.unwrap();
     assert!(
@@ -99,14 +102,27 @@ async fn shared_socket_capacity_and_one_shot_delegation_are_fenced() {
             .is_err()
     );
     assert!(b.authorize("next", "scope").await.is_err());
-    assert!(a.publish("more", "new").await.is_err());
+    assert!(a.publish("connection", "rejected").await.is_err());
     assert!(b.acquire_proxy("another", 1).await.is_err());
     assert!(
         a.set_gateway_address("first", Some("192.0.2.1:19081".parse().unwrap()))
             .await
             .is_err()
     );
+    let owner = namespace_keys(&mut connection, &ns)
+        .await
+        .into_iter()
+        .find(|key| key.contains(":ws:v1:owner:"))
+        .unwrap();
+    assert_eq!(connection.get::<_, String>(&owner).await.unwrap(), "new");
     drop(current);
+    timeout(Duration::from_secs(2), async {
+        while connection.exists::<_, bool>(&owner).await.unwrap() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the last registration must revoke its generation");
     timeout(Duration::from_secs(16), lease.lost())
         .await
         .expect("a changed generation must stop the physical socket");
