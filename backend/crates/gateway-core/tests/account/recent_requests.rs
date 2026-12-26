@@ -97,13 +97,20 @@ fn snapshot_restores_only_live_buckets_and_preserves_expiration_after_downtime()
     let account = ProviderAccountId::new("acct_restart").unwrap();
     let start = Instant::now();
     let wall_start = std::time::SystemTime::now();
-    for offset in [0, 30, 59] {
+    // 第一个模型在快照前清理，第二个模型的首个秒桶在停机期间过期
+    for (offset, model) in [
+        (0, "expired"),
+        (15, "model"),
+        (30, "model"),
+        (45, "other"),
+        (59, "model"),
+    ] {
         let now = start + Duration::from_secs(offset);
-        stats.record_request_at(&provider, &account, "model", now, now);
+        stats.record_request_at(&provider, &account, model, now, now);
     }
     let snapshot = stats.snapshot_recent_requests_at(
-        start + Duration::from_secs(59),
-        wall_start + Duration::from_secs(59),
+        start + Duration::from_secs(60),
+        wall_start + Duration::from_secs(60),
     );
     let bytes = serde_json::to_vec(&snapshot).unwrap();
     let snapshot = serde_json::from_slice(&bytes).unwrap();
@@ -115,16 +122,16 @@ fn snapshot_restores_only_live_buckets_and_preserves_expiration_after_downtime()
             wall_start + Duration::from_secs(79),
         )
         .unwrap();
-    for (offset, expected) in [(79, 2), (91, 1), (120, 0)] {
-        assert_eq!(
-            restored.recent_requests_at(
-                &provider,
-                &account,
-                Some("model"),
-                start + Duration::from_secs(offset)
-            ),
-            expected,
-        );
+    for (offset, expected) in [
+        (79, [2, 1, 0]),
+        (91, [1, 1, 0]),
+        (105, [1, 0, 0]),
+        (120, [0; 3]),
+    ] {
+        let now = start + Duration::from_secs(offset);
+        let counts = ["model", "other", "expired"]
+            .map(|model| restored.recent_requests_at(&provider, &account, Some(model), now));
+        assert_eq!(counts, expected, "at {offset}s");
     }
 }
 

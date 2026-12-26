@@ -29,11 +29,14 @@ struct PersistedWindow {
     buckets: Vec<(Duration, u64)>,
 }
 
+// 同一模型的候选共用账号表，逐个查询时可直接借用三个标识
+type ModelWindows = HashMap<String, HashMap<ProviderAccountId, RequestWindow>>;
+
 #[derive(Debug)]
 pub(super) struct RecentRequests {
     epoch: Instant,
     last_cleanup: u64,
-    windows: HashMap<(ProviderKind, ProviderAccountId, String), RequestWindow>,
+    windows: HashMap<ProviderKind, ModelWindows>,
 }
 
 #[derive(Debug)]
@@ -58,6 +61,19 @@ impl RequestWindow {
         }
         self.second = self.second.max(second);
     }
+
+    fn snapshot_buckets(&self, epoch: Instant, now: Instant, second: u64) -> Vec<(Duration, u64)> {
+        (0..WINDOW_SECONDS.min(second + 1))
+            .filter_map(|age| {
+                let index = ((second - age) % WINDOW_SECONDS) as usize;
+                let count = self.buckets[index];
+                (count > 0).then(|| {
+                    let started = epoch + Duration::from_secs(second - age);
+                    (now.saturating_duration_since(started), count)
+                })
+            })
+            .collect()
+    }
 }
 
 impl Default for RecentRequests {
@@ -73,28 +89,28 @@ impl Default for RecentRequests {
 impl RecentRequests {
     pub(super) fn snapshot(&mut self, now: Instant, wall_now: SystemTime) -> RecentRequestSnapshot {
         let second = self.second(now);
-        let mut windows = Vec::with_capacity(self.windows.len());
-        for ((provider, account, model), window) in &mut self.windows {
-            window.advance(second);
-            if window.total == 0 {
-                continue;
+        let capacity = self
+            .windows
+            .values()
+            .flat_map(HashMap::values)
+            .map(HashMap::len)
+            .sum();
+        let mut windows = Vec::with_capacity(capacity);
+        for (provider, models) in &mut self.windows {
+            for (model, accounts) in models {
+                for (account, window) in accounts {
+                    window.advance(second);
+                    if window.total == 0 {
+                        continue;
+                    }
+                    windows.push(PersistedWindow {
+                        provider: provider.clone(),
+                        account: account.as_str().to_owned(),
+                        model: model.clone(),
+                        buckets: window.snapshot_buckets(self.epoch, now, second),
+                    });
+                }
             }
-            let buckets = (0..WINDOW_SECONDS.min(second + 1))
-                .filter_map(|age| {
-                    let index = ((second - age) % WINDOW_SECONDS) as usize;
-                    let count = window.buckets[index];
-                    (count > 0).then(|| {
-                        let started = self.epoch + Duration::from_secs(second - age);
-                        (now.saturating_duration_since(started), count)
-                    })
-                })
-                .collect();
-            windows.push(PersistedWindow {
-                provider: provider.clone(),
-                account: account.as_str().to_owned(),
-                model: model.clone(),
-                buckets,
-            });
         }
         RecentRequestSnapshot {
             captured_at: wall_now,
@@ -157,7 +173,11 @@ impl RecentRequests {
             if window.total > 0 {
                 restored
                     .windows
-                    .insert((entry.provider, account, entry.model), window);
+                    .entry(entry.provider)
+                    .or_default()
+                    .entry(entry.model)
+                    .or_default()
+                    .insert(account, window);
             }
         }
         Ok(restored)
@@ -169,13 +189,31 @@ impl RecentRequests {
             .unwrap_or_default()
             .as_secs();
         if second.saturating_sub(self.last_cleanup) >= WINDOW_SECONDS {
-            self.windows.retain(|_, window| {
-                window.advance(second);
-                window.total > 0
+            self.windows.retain(|_, models| {
+                models.retain(|_, accounts| {
+                    accounts.retain(|_, window| {
+                        window.advance(second);
+                        window.total > 0
+                    });
+                    !accounts.is_empty()
+                });
+                !models.is_empty()
             });
             self.last_cleanup = second;
         }
         second
+    }
+
+    fn window_mut(
+        &mut self,
+        provider: &ProviderKind,
+        account: &ProviderAccountId,
+        model: &str,
+    ) -> Option<&mut RequestWindow> {
+        self.windows
+            .get_mut(provider)?
+            .get_mut(model)?
+            .get_mut(account)
     }
 
     pub(super) fn record(
@@ -195,14 +233,21 @@ impl RecentRequests {
             .checked_duration_since(self.epoch)
             .unwrap_or_default()
             .as_secs();
-        let window = self
-            .windows
-            .entry((provider.clone(), account.clone(), model.to_owned()))
-            .or_insert(RequestWindow {
-                buckets: [0; WINDOW_SECONDS as usize],
-                second,
-                total: 0,
-            });
+        let window = match self.window_mut(provider, account, model) {
+            Some(window) => window,
+            None => self
+                .windows
+                .entry(provider.clone())
+                .or_default()
+                .entry(model.to_owned())
+                .or_default()
+                .entry(account.clone())
+                .or_insert(RequestWindow {
+                    buckets: [0; WINDOW_SECONDS as usize],
+                    second,
+                    total: 0,
+                }),
+        };
         window.advance(second);
         if window.second.saturating_sub(started) < WINDOW_SECONDS {
             window.buckets[(started % WINDOW_SECONDS) as usize] += 1;
@@ -218,10 +263,7 @@ impl RecentRequests {
         now: Instant,
     ) -> u64 {
         let second = self.second(now);
-        let Some(window) =
-            self.windows
-                .get_mut(&(provider.clone(), account.clone(), model.to_owned()))
-        else {
+        let Some(window) = self.window_mut(provider, account, model) else {
             return 0;
         };
         window.advance(second);

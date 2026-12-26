@@ -291,12 +291,6 @@ pub enum AccountAttemptFeedback {
     CapacityRejected { first_output_ms: Option<u64> },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct AccountFeedbackKey {
-    provider_kind: ProviderKind,
-    account_id: ProviderAccountId,
-}
-
 #[derive(Debug)]
 struct AccountFeedback {
     failure_rate: Mutex<DecayingAccountFailureRate>,
@@ -378,7 +372,7 @@ impl AccountFeedback {
 /// 所有 Provider 共享、按 Provider 和账号隔离的进程内 Smart 健康反馈
 #[derive(Debug, Default)]
 pub struct AccountFeedbackStats {
-    accounts: RwLock<HashMap<AccountFeedbackKey, AccountFeedback>>,
+    accounts: RwLock<HashMap<ProviderKind, HashMap<ProviderAccountId, AccountFeedback>>>,
     requests: Mutex<super::recent_requests::RecentRequests>,
 }
 
@@ -474,14 +468,11 @@ impl AccountFeedbackStats {
         account_id: &ProviderAccountId,
         now: Instant,
     ) -> (Option<u16>, Option<u64>) {
-        let key = AccountFeedbackKey {
-            provider_kind: provider_kind.clone(),
-            account_id: account_id.clone(),
-        };
         self.accounts
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&key)
+            .get(provider_kind)
+            .and_then(|accounts| accounts.get(account_id))
             .map(|account| account.scheduling_signals_at(now))
             .unwrap_or_default()
     }
@@ -505,15 +496,12 @@ impl AccountFeedbackStats {
         feedback: AccountAttemptFeedback,
         observed_at: Instant,
     ) {
-        let key = AccountFeedbackKey {
-            provider_kind: provider_kind.clone(),
-            account_id: account_id.clone(),
-        };
         if let Some(account) = self
             .accounts
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&key)
+            .get(provider_kind)
+            .and_then(|accounts| accounts.get(account_id))
         {
             account.report_at(feedback, observed_at);
             return;
@@ -521,7 +509,9 @@ impl AccountFeedbackStats {
         self.accounts
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entry(key)
+            .entry(provider_kind.clone())
+            .or_default()
+            .entry(account_id.clone())
             .or_default()
             .report_at(feedback, observed_at);
     }

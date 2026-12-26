@@ -113,6 +113,40 @@ fn report_failure(
 }
 
 #[test]
+fn candidate_health_and_recent_load_lookups_do_not_allocate() {
+    let feedback = AccountFeedbackStats::default();
+    let provider = ProviderKind::new("openai").unwrap();
+    let accounts = (0..1_000)
+        .map(|index| ProviderAccountId::new(format!("acct_{index}")).unwrap())
+        .collect::<Vec<_>>();
+    let now = Instant::now();
+    for account in accounts.iter().step_by(2) {
+        feedback.report_at(
+            &provider,
+            account,
+            AccountAttemptFeedback::Succeeded {
+                first_output_ms: Some(125),
+            },
+            now,
+        );
+        feedback.record_request_at(&provider, account, "model", now, now);
+    }
+
+    let allocations = allocation_counter::measure(|| {
+        for (index, account) in accounts.iter().enumerate() {
+            let health = feedback.scheduling_signals(&provider, account);
+            let load = feedback.recent_requests(&provider, account, Some("model"));
+            if index.is_multiple_of(2) {
+                assert_eq!((health, load), ((Some(0), Some(125)), 1));
+            } else {
+                assert_eq!((health, load), ((None, None), 0));
+            }
+        }
+    });
+    assert_eq!(allocations.count_total, 0, "{allocations:?}");
+}
+
+#[test]
 fn capacity_rejections_should_raise_failure_rate_faster_than_regular_failures() {
     let (feedback, provider, account) = feedback_subject();
     let observed_at = Instant::now();
