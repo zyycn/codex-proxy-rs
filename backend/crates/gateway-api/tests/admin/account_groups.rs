@@ -161,6 +161,7 @@ async fn create_route_should_create_an_empty_group() {
     assert_eq!(value["data"]["record"]["allowSubagents"], true);
     assert_eq!(value["data"]["record"]["allowVideoUnderstanding"], true);
     assert_eq!(value["data"]["record"]["allowLive"], true);
+    assert_eq!(value["data"]["record"]["allowTranscription"], true);
     assert_eq!(value["data"]["record"]["allowSound"], true);
     assert_eq!(
         value["data"]["record"]["modelAccess"],
@@ -464,7 +465,7 @@ async fn group_permissions_round_trip_and_omitted_updates_preserve_each_flag() {
     let fixture = authenticated_fixture().await;
     let created = request(router(&fixture), Method::POST, "/api/admin/account-groups/create", Some(json!({
         "name":"No images", "description":null, "color":"#2563EBFF", "allowImageGeneration":false,
-        "allowSound":false, "allowVideoUnderstanding":true, "allowLive":false
+        "allowSound":false, "allowVideoUnderstanding":true, "allowLive":false, "allowTranscription":false
     })), true).await;
     assert_eq!(created.status(), StatusCode::CREATED);
     let created = response_json(created).await;
@@ -483,6 +484,7 @@ async fn group_permissions_round_trip_and_omitted_updates_preserve_each_flag() {
             body["allowSound"] = json!(value);
             body["allowVideoUnderstanding"] = json!(!value);
             body["allowLive"] = json!(null);
+            body["allowTranscription"] = json!(value);
         }
         let response = request(
             router(&fixture),
@@ -498,6 +500,7 @@ async fn group_permissions_round_trip_and_omitted_updates_preserve_each_flag() {
         assert_eq!(record["allowSound"], expected);
         assert_eq!(record["allowVideoUnderstanding"], !expected);
         assert_eq!(record["allowLive"], false);
+        assert_eq!(record["allowTranscription"], expected);
     }
 }
 

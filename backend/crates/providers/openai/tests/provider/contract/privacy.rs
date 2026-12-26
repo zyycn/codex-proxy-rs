@@ -1055,3 +1055,28 @@ async fn privacy_large_images_are_sanitized_once_on_websocket_size_fallback() {
     }
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn transcription_applies_header_privacy_without_decoding_audio_as_json() {
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_provider_contract").await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/transcribe"))
+        .and(header("authorization", "Bearer configured-synthetic-token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"text":"ok"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut stream = provider_with_base_url(&store, server.uri())
+        .execute(
+            super::transcription::transcription(),
+            privacy_context(&outbound_policy(false), false),
+        )
+        .await
+        .unwrap();
+    while let Some(event) = stream.next().await {
+        event.unwrap();
+    }
+    super::transcription::assert_upload(&server.received_requests().await.unwrap()[0]);
+}

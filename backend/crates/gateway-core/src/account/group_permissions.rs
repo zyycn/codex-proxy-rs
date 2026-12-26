@@ -10,6 +10,7 @@ pub struct GroupPermissions {
     pub sound: bool,
     pub video_understanding: bool,
     pub live: bool,
+    pub transcription: bool,
 }
 
 impl Default for GroupPermissions {
@@ -20,6 +21,7 @@ impl Default for GroupPermissions {
             sound: true,
             video_understanding: true,
             live: true,
+            transcription: true,
         }
     }
 }
@@ -32,6 +34,7 @@ pub enum GroupFeature {
     Sound,
     VideoUnderstanding,
     Live,
+    Transcription,
 }
 
 impl GroupPermissions {
@@ -43,6 +46,7 @@ impl GroupPermissions {
             GroupFeature::Sound => self.sound,
             GroupFeature::VideoUnderstanding => self.video_understanding,
             GroupFeature::Live => self.live,
+            GroupFeature::Transcription => self.transcription,
         }
     }
 
@@ -52,6 +56,7 @@ impl GroupPermissions {
         self.sound &= group.sound;
         self.video_understanding &= group.video_understanding;
         self.live &= group.live;
+        self.transcription &= group.transcription;
     }
 
     /// 目录使用并集，所有组均允许的功能可跳过请求时的筛选
@@ -62,6 +67,7 @@ impl GroupPermissions {
             sound: false,
             video_understanding: false,
             live: false,
+            transcription: false,
         };
         let mut all = Self::default();
         for group in groups {
@@ -70,6 +76,7 @@ impl GroupPermissions {
             any.sound |= group.sound;
             any.video_understanding |= group.video_understanding;
             any.live |= group.live;
+            any.transcription |= group.transcription;
             all.restrict(group);
         }
         all.restrict(any);

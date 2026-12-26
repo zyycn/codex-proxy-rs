@@ -16,7 +16,9 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use url::Url;
 
-use super::desktop_artifact::{self, CodexDesktopArtifactError, fetch_codex_core_version};
+use super::desktop_artifact::{
+    self, BundledVersions, CodexDesktopArtifactError, fetch_bundled_versions,
+};
 
 use super::CodexWireProfileState;
 use super::selection::{ClientKind, ClientPlatform, ClientRelease};
@@ -41,6 +43,7 @@ pub struct CodexBundledReleaseProfile {
     pub codex_version: String,
     pub desktop_version: String,
     pub desktop_build: String,
+    pub chromium_major: Option<u16>,
     pub verified_at: DateTime<Utc>,
 }
 
@@ -111,6 +114,7 @@ struct CachedArtifactProfile {
     codex_version: String,
     desktop_version: String,
     desktop_build: String,
+    chromium_major: Option<u16>,
 }
 
 fn encode_artifact_profile(
@@ -135,6 +139,9 @@ fn encode_artifact_profile(
         "desktop_build".to_owned(),
         Value::String(profile.desktop_build.clone()),
     );
+    if let Some(major) = profile.chromium_major {
+        fields.insert("chromium_major".to_owned(), Value::from(major));
+    }
     Ok(ProviderArtifactProfile::new(
         provider_kind,
         "desktop-macos-arm64".to_owned(),
@@ -158,6 +165,7 @@ fn decode_artifact_profile(
         codex_version: wire.codex_version,
         desktop_version: wire.desktop_version,
         desktop_build: wire.desktop_build,
+        chromium_major: wire.chromium_major,
         verified_at: DateTime::<Utc>::from(profile.verified_at()),
     };
     decoded.validate()?;
@@ -229,10 +237,10 @@ impl CodexDesktopReleaseStatus {
 pub trait CodexDesktopReleaseTransport: Send + Sync {
     fn fetch(&self) -> BoxFuture<'_, Result<CodexDesktopRelease, CodexDesktopReleaseError>>;
 
-    fn fetch_bundled_core_version<'a>(
+    fn fetch_bundled_versions<'a>(
         &'a self,
         release: &'a CodexDesktopRelease,
-    ) -> BoxFuture<'a, Result<String, CodexDesktopReleaseError>>;
+    ) -> BoxFuture<'a, Result<BundledVersions, CodexDesktopReleaseError>>;
 }
 
 /// 固定访问官方 Desktop appcast 的生产 transport
@@ -293,10 +301,10 @@ impl CodexDesktopReleaseTransport for OfficialCodexDesktopReleaseTransport {
         })
     }
 
-    fn fetch_bundled_core_version<'a>(
+    fn fetch_bundled_versions<'a>(
         &'a self,
         release: &'a CodexDesktopRelease,
-    ) -> BoxFuture<'a, Result<String, CodexDesktopReleaseError>> {
+    ) -> BoxFuture<'a, Result<BundledVersions, CodexDesktopReleaseError>> {
         Box::pin(async move {
             let artifact_url = release
                 .download_url
@@ -305,7 +313,7 @@ impl CodexDesktopReleaseTransport for OfficialCodexDesktopReleaseTransport {
             let artifact_size = release
                 .download_size
                 .ok_or(CodexDesktopReleaseError::MissingArtifactIdentity)?;
-            fetch_codex_core_version(&self.client, artifact_url, artifact_size)
+            fetch_bundled_versions(&self.client, artifact_url, artifact_size)
                 .await
                 .map_err(Into::into)
         })
@@ -345,6 +353,7 @@ impl CodexDesktopReleaseService {
                     codex_version: verified.codex_version.clone(),
                     desktop_version: Some(verified.desktop_version.clone()),
                     desktop_build: Some(verified.desktop_build.clone()),
+                    chromium_major: verified.chromium_major,
                     verified_at: Some(verified.verified_at),
                 },
             );
@@ -442,11 +451,15 @@ impl CodexDesktopReleaseService {
             }
         }
 
-        let codex_version = self.transport.fetch_bundled_core_version(&release).await?;
+        let BundledVersions {
+            codex_version,
+            chromium_major,
+        } = self.transport.fetch_bundled_versions(&release).await?;
         let bundled = CodexBundledReleaseProfile {
             codex_version,
             desktop_version: release.version.clone(),
             desktop_build: release.build.clone(),
+            chromium_major,
             verified_at: checked_at,
         };
         bundled.validate()?;

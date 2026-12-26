@@ -9,6 +9,7 @@ mod mcp;
 mod messages;
 mod projection;
 mod stream;
+mod transcription;
 
 pub use backend::{
     CodexAccountSelectionTelemetry, CodexBackendClient, CodexBackendSseStream,
@@ -24,3 +25,4 @@ pub(super) use backend::{
 };
 pub(crate) use json::{AppsMcp, JsonEndpoint, McpPreflight};
 pub use live::CodexLiveCallResponse;
+pub(crate) use transcription::Transcription;

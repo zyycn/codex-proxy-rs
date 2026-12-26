@@ -6,7 +6,7 @@
 | --- | --- |
 | 选择凭据与处理响应 | [Client Key 鉴权](#数据面客户端接口) · [管理鉴权](#管理接口) · [错误码](#管理响应与错误码) · [浏览器会话](#统一登录与会话) · [Key 自助页](#key-用量与客户端配置) |
 | 选择模型与协议 | [路由与上游支持矩阵](#3-模型数据面与模型目录) · [模型目录](#模型目录) · [Provider 自有操作](#provider-自有操作) |
-| 发送模型请求 | [Responses](#responses-请求与传输) · [Chat Completions](#chat-completions-请求) · [Messages](#messages-请求) · [GenAI](#antigravity-客户端原生生成) · [Images](#images-请求) · [视频直传与读取](#视频直传与读取) · [Sound](#sound-声音生成) · [Live](#codex-live-语音通话) |
+| 发送模型请求 | [Responses](#responses-请求与传输) · [Chat Completions](#chat-completions-请求) · [Messages](#messages-请求) · [GenAI](#antigravity-客户端原生生成) · [Images](#images-请求) · [视频直传与读取](#视频直传与读取) · [Sound](#sound-声音生成) · [语音听写](#语音听写) · [Live](#codex-live-语音通话) |
 | 处理断线与失败 | [请求 ID 与错误头](#响应标识与错误头) · [WebSocket 与续接](#websocket-与上游传输) · [透传与重试](#透传与错误恢复) · [额度耗尽](#额度耗尽与续写) |
 | 管理账号与授权 | [账号](#5-账号) · [导入与 OAuth](#账号能力导入与-oauth) · [代理](#独立代理管理--managed-proxies) · [分组](#6-账号分组) · [Client Key](#7-client-key) |
 | 查询额度与用量 | [Key 额度](#api-key-额度查询) · [CPR 互联](#cpr-互联只读协议) · [统计与诊断](#10-dashboard用量与错误) · [费用与服务档位](#费用与服务档位) |
@@ -241,6 +241,7 @@ WebSocket message 和 frame 不设置网关私有长度上限；请求字段与�
 | `POST` | `/v1/messages` | [Anthropic Messages](#messages-请求) JSON；`stream=true` 返回 SSE，否则返回完整 JSON |
 | `POST` | `/v1/messages/count_tokens` | 返回 Messages 请求的输入 Token 数；见[原生计数与本地估算](#messages-输入计数) |
 | `POST` | `/v1/alpha/search` | Codex standalone web search；JSON 请求与响应正文原样转发 |
+| `POST` | `/v1/audio/transcriptions` | 上传单个音频文件进行[语音听写](#语音听写)，返回 JSON 或纯文本 |
 | `POST` | `/v1/openai/backend-api/files` | 创建[视频](#视频直传与读取)或 [Sound 状态文件](#sound-声音生成)并获取上传地址 |
 | `POST` | `/v1/openai/backend-api/files/{file_id}/uploaded` | 直传完成后向创建账号确认文件 |
 | `POST` | `/v1/openai/backend-api/ps/mcp` | 发现并调用[视频工具](#视频直传与读取)和 [Sound](#sound-声音生成) |
@@ -600,7 +601,7 @@ Responses API Key 与 OAuth 共用[客户端身份设置](#provider-客户端身
 Responses 正文的 `client_metadata["x-codex-installation-id"]` 与 turn metadata 中已有的安装 ID 使用同一身份。
 Key 配置种子时，网关按种子、Key ID 和选中账号 ID 稳定派生安装 ID；其余请求使用账号持久化的安装 ID。
 所有 Core 画像向配置的上游发送已认证的普通 Responses 请求时，HTTP 请求头和 WebSocket 握手头都携带同值的 `x-codex-installation-id`。
-Guardian 的 classifier 和 housekeeper 走专用采样路径，只改写已有的正文安装字段。Images、Search、视频、Sound、Live、模型目录和账号接口均不主动添加 `x-codex-installation-id`。下游同名头由网关过滤。桌面账号请求的 `oai-did` 见 [Codex 账号辅助请求](#codex-账号辅助请求)。
+Guardian 的 classifier 和 housekeeper 走专用采样路径，只改写已有的正文安装字段。Images、Search、视频、Sound、听写、Live、模型目录和账号接口均不主动添加 `x-codex-installation-id`。下游同名头由网关过滤。桌面账号请求的 `oai-did` 见 [Codex 账号辅助请求](#codex-账号辅助请求)。
 
 `x-openai-internal-codex-residency` 和 `x-openai-account-routing-override` 由运行设置
 [`openaiRequestSettings`](#数据驻留与路由) 控制，覆盖客户端同名头
@@ -1441,6 +1442,28 @@ CPR 默认路径为 `/v1/cpr/link`，使用同一数据面入口认证，不接�
 以音色续写时也会先核对公共目录。参数冲突、任务归属无效或音色不在公共目录时分别返回
 `400 invalid_sound_request`、`400 sound_task_unavailable` 或 `400 sound_voice_unavailable`。
 
+### 语音听写
+
+`POST /v1/audio/transcriptions` 使用数据面 Client Key 鉴权。网关从[允许听写的分组](#分组功能权限)中选择 ChatGPT OAuth 账号，按账号代理配置向 `POST /backend-api/transcribe` 发送一次听写请求。
+上游 API Key 账号不参与选号。网关不排除 Free 和未知套餐，实际资格与额度由上游决定。听写独立于 Live 通话和 Sound 声音生成，保留请求记录，不按 Token、次数或音频时长计费
+
+请求使用 `multipart/form-data`，每个字段最多提交一次
+
+| 字段 | 行为 |
+| --- | --- |
+| `file` | 必填，单个非空音频文件。网关重建表单和文件名，保留音频字节，不转码或分片 |
+| `language` | 可选，非空时发给上游，例如 `zh` |
+| `model` | 可选，兼容 `whisper-1`、`gpt-4o-mini-transcribe` 等客户端参数。听写不选择模型，该值不参与模型映射、模型限制或计费 |
+| `prompt` | 可选，仅为兼容客户端而接收。上游听写表单不发送提示词 |
+| `response_format` | 默认 `json`，返回 `{"text":"转写内容"}`。设为 `text` 时返回 UTF-8 纯文本 |
+| `stream` | 可省略或填 `false`，仅支持非流式响应 |
+
+缺少文件、空文件、重复字段、其他字段和不支持的返回格式均返回 `400`。上游成功响应缺少字符串 `text` 时返回 `502 invalid_upstream_response`。资源指针和会话元数据不随听写结果返回
+
+听写沿用[客户端画像](#provider-客户端身份)和[请求头与身份](#请求头与身份)规则。Desktop 按普通录音上传发送 `originator`，省略会话听写的 WebView、设备和桌面版本头。浏览器身份与[账号辅助请求](#codex-账号辅助请求)共用同一套规则。CLI 使用账号接口的 User-Agent，不附加模型请求的 `originator` 或 `version`。自定义画像保留完整 User-Agent。透传画像保留客户端的 User-Agent、`originator` 和 `version`。所有画像均过滤下游的 `sec-ch-ua*` 浏览器环境头
+
+下游凭据、设备标识和 Desktop 宿主认证指令不转给上游。听写的 `x-openai-fedramp` 仅由选中账号的凭据决定。隐私规则仅处理请求头和头内的轮次元数据，JSON 正文规则不处理音频
+
 ### Codex Live 语音通话
 
 语音通话复用数据面 Client Key 鉴权，并按该 Key 的账号分组选路。通话引导是一次性请求，走与其他
@@ -1899,7 +1922,7 @@ Pro 使用 `all` 时也能参与 luna 调度。套餐名称不自动生成或修
 Images 和 Search 按原始请求正文的模型 ID 检查，不依赖模型目录或全局模型映射；可手动添加目录未列出的模型 ID。
 Images 和 Search 的模型缺失、重复或无法识别时，账号模型政策须为 `all`。对于绑定分组的 Key，还须有至少一个包含该账号的启用分组允许全部模型。
 Search 的选号限制不约束插件在选号后主动改写正文。
-Live 按归一后的语音模型检查。MCP 和媒体文件未绑定模型时按[分组功能权限](#分组功能权限)检查，不要求模型政策为 `all`。
+Live 按归一后的语音模型检查。听写、未绑定模型的 MCP 和媒体文件按[分组功能权限](#分组功能权限)检查，不要求模型政策为 `all`。
 管理员连接测试的选项包含上游目录和账号白名单中的 ID。连接测试跳过普通选号的模型政策、目录资格筛选与模型拒绝冷却，成功表示指定账号可调用测试使用的端点与模型。
 普通 `/v1/models` 和单模型查询将已发现的 OpenAI、xAI 和 Antigravity 模型关联到来源账号，至少一个来源账号在当前 Key 范围内且政策允许时才展示；
 同 Provider 中未发现该模型的 `all` 账号不会使它进入列表。原生目录保留已有来源选择和完整模型对象
@@ -2169,7 +2192,7 @@ sub2api 的 `platform=openai`、`type=apikey` 使用 `credentials.base_url` / `c
 
 OpenAI Responses API Key 账号与 OAuth 共用 Responses、Images 和 standalone Search 请求与响应链路，
 包括 Responses Lite 和原生压缩协议的透传，实际支持情况由上游决定；不提供独立 compact 路由。
-Messages API Key 账号支持原生生成与输入计数，通过直接转换承接 Chat 入站；不提供 Images、standalone Search、Live 或 Responses 原生续接能力。
+Messages API Key 账号支持原生生成与输入计数，通过直接转换承接 Chat 入站；不提供 Images、standalone Search、听写、Live 或 Responses 原生续接能力。
 模型目录、连接测试和本地用量统计可用；OAuth 刷新/重新授权、ChatGPT 额度、个人资料、订阅和重置卡不适用。
 客户端的 `image_generation` 和 `X-OpenAI-Actor-Authorization` 声明不改变账号的实际能力。
 
@@ -2476,13 +2499,16 @@ OpenAI 授权码交换与令牌刷新请求的连接超时为 30 秒，单次上
 Bearer、账号头、设备 ID 和出站代理来自同一账号快照。OAuth 令牌或 PAT 验证结果声明 FedRAMP 时附加 `x-openai-fedramp: true`。
 点数余额随额度响应的 `credits` 返回，不额外发起请求。
 
-- Desktop 使用稳定桌面 UA、`originator`、`x-openai-web-frontend: codex_webview`、`x-openai-codex-window-type: electron` 和 `OAI-Language: en`。
+- Desktop 使用与[语音听写](#语音听写)相同的浏览器身份，并发送 `originator`、`x-openai-web-frontend: codex_webview`、`x-openai-codex-window-type: electron` 和 `OAI-Language: en`。
   `oai-did` 取该账号持久化的安装 ID。已知桌面版本时附加 `x-openai-codex-desktop-version`，版本非 `0.0.0` 时另带 `x-openai-codex-desktop-build-flavor: prod`。
   仅额度请求附加 `OAI-App-Brand: chatgpt` 和 `x-openai-codex-pricing-chooser: 1`。
 - CLI 使用 Core 账号请求的 UA 和认证头，省略 `originator`、模型 `version` 和桌面专用头。完整自定义 UA 保留原文，按解析出的客户端类型选择上述规则。
 
-订阅请求保留 `account_id` 查询参数，不单独设置 `Origin`、`Referer` 或 `Accept`。桌面端请求头参考本机 Desktop `26.1215.41732` 的 CodexRequest 和宿主转发逻辑。
-服务端不模拟 Electron 自动生成的浏览器 UA、Client Hints 或 Cookie，也不向上游发送内部 `X-OpenAI-Attach-Auth` 指令。
+登录设备查询和登出沿用 Desktop 的 WebView 请求头。订阅请求保留 `account_id` 查询参数，不单独设置 `Origin`、`Referer` 或 `Accept`。
+桌面端请求头参考 Desktop `26.1215.41732` 的 CodexRequest 和宿主转发逻辑。网关不向上游发送内部 `X-OpenAI-Attach-Auth` 指令。
+
+macOS arm64 自动预设从同一份官方发布包中读取 Core 版本和 Chromium 主版本。网关按所选发布版本生成浏览器 UA、`sec-ch-ua`、`sec-ch-ua-mobile` 和 `sec-ch-ua-platform`，滞后档位也使用对应版本的资料。
+固定版本、缺少运行时资料的旧缓存及其他平台使用稳定桌面 UA，省略这三个浏览器头。完整自定义 UA 保留原文。模型请求和原生下载各自使用原有的 UA 规则。
 
 ChatGPT Estuary 头像下载使用稳定桌面 UA、`originator`、当前账号的认证头与 FedRAMP 路由，省略 WebView 专用头和设备 ID。
 Auth0 公共头像下载不携带账号凭据、Cookie 或路由标记。
@@ -2661,8 +2687,8 @@ GET 和 POST 均返回 `enabled`、`leadMinutes`、`alsoOnExpiry`、`weeklyTrigg
 | `GET` | `/api/admin/account-groups` | `page`、`pageSize`、`search`、`enabled` | 分页查询分组；返回账号可用性、并发槽位（Redis 不可用时 `usedSlots=null`）及成功请求 USD 用量 |
 | `GET` | `/api/admin/account-groups/options` | `page`、`pageSize`、`search`、`enabled` | 分页查询分组选择项；item 仅返回 `id`、`name`、`color`、`enabled` |
 | `GET` | `/api/admin/account-groups/models` | `id` | 返回成员账号候选模型 `{ models: [{ id, label }] }`，按模型 ID 去重 |
-| `POST` | `/api/admin/account-groups/create` | `{ name, description, color, modelAccess?, fastMode?, allowImageGeneration?, allowSubagents?, allowSound?, allowVideoUnderstanding?, allowLive? }` | 创建空分组；`color` 严格为 `#RRGGBBAA`，返回时统一大写 |
-| `POST` | `/api/admin/account-groups/update` | `{ id, name, description, color, modelAccess?, fastMode?, allowImageGeneration?, allowSubagents?, allowSound?, allowVideoUnderstanding?, allowLive? }` | 更新分组信息和请求权限 |
+| `POST` | `/api/admin/account-groups/create` | `{ name, description, color, modelAccess?, fastMode?, allowImageGeneration?, allowSubagents?, allowSound?, allowVideoUnderstanding?, allowLive?, allowTranscription? }` | 创建空分组；`color` 严格为 `#RRGGBBAA`，返回时统一大写 |
+| `POST` | `/api/admin/account-groups/update` | `{ id, name, description, color, modelAccess?, fastMode?, allowImageGeneration?, allowSubagents?, allowSound?, allowVideoUnderstanding?, allowLive?, allowTranscription? }` | 更新分组信息和请求权限 |
 | `POST` | `/api/admin/account-groups/enable` | `{ id }` | 启用 |
 | `POST` | `/api/admin/account-groups/disable` | `{ id }` | 禁用；已绑定 Key 保持受限，不回退到全部账号 |
 | `POST` | `/api/admin/account-groups/delete` | `{ id }` | 删除未被 Client Key 引用的组 |
@@ -2706,7 +2732,7 @@ HTTP 请求头及新建 WS 的握手提示按当时的最终出站档位构造�
 
 ### 分组功能权限
 
-五项开关各自默认为 `true`。未绑定分组的 Client Key 不受这些开关限制。绑定分组后，只从符合请求条件的启用分组中选号。
+六项开关各自默认为 `true`。未绑定分组的 Client Key 不受这些开关限制。绑定分组后，只从符合请求条件的启用分组中选号。
 同一分组须包含该账号、允许请求所需的全部功能，并在请求指定模型时允许该模型。账号自身的模型限制、套餐、额度和上游权限仍然生效。
 
 例如，同一把 Key 绑定图像组和声音组。图像组只含 A，允许生图、关闭 Sound。声音组只含 B，允许 Sound、关闭生图。
@@ -2718,6 +2744,7 @@ HTTP 请求头及新建 WS 的握手提示按当时的最终出站档位构造�
 | --- | --- |
 | `allowSound` | 隐藏 [Sound 工具](#sound-声音生成)，调用、创建文件和确认上传返回 `403 sound_disabled` |
 | `allowVideoUnderstanding` | 隐藏[视频工具](#视频直传与读取)，调用、创建文件和确认上传返回 `403 video_understanding_disabled` |
+| `allowTranscription` | [语音听写](#语音听写)返回 `403 transcription_disabled` |
 | `allowLive` | [创建通话](#codex-live-语音通话)返回 `403 live_disabled`，重新连接返回 `403 realtime_call_scope_mismatch`。已连接的通话可继续或挂断 |
 
 MCP 握手和工具发现不依赖模型黑白名单。两类工具均禁用时，成功的 `tools/list` 返回空列表。

@@ -460,6 +460,7 @@ fn profile() -> CodexWireProfileState {
         codex_version: "0.144.0".to_owned(),
         desktop_version: String::new(),
         desktop_build: String::new(),
+        chromium_major: None,
         os_type: "linux".to_owned(),
         os_version: "6.8".to_owned(),
         arch: "x86_64".to_owned(),

@@ -110,6 +110,8 @@ struct CreateAccountGroupRequest {
     allow_video_understanding: bool,
     #[serde(default = "default_allowed")]
     allow_live: bool,
+    #[serde(default = "default_allowed")]
+    allow_transcription: bool,
     #[serde(default)]
     model_access: AccountModelAccess,
     #[serde(default)]
@@ -127,6 +129,7 @@ struct UpdateAccountGroupRequest {
     allow_sound: Option<bool>,
     allow_video_understanding: Option<bool>,
     allow_live: Option<bool>,
+    allow_transcription: Option<bool>,
     model_access: Option<AccountModelAccess>,
     fast_mode: Option<FastMode>,
     id: String,
@@ -149,6 +152,7 @@ struct AccountGroupView {
     allow_sound: bool,
     allow_video_understanding: bool,
     allow_live: bool,
+    allow_transcription: bool,
     model_access: AccountModelAccess,
     fast_mode: FastMode,
     id: String,
@@ -202,6 +206,7 @@ impl From<(AccountGroupRecord, crate::time::TimePresenter)> for AccountGroupView
             allow_sound: record.permissions.sound,
             allow_video_understanding: record.permissions.video_understanding,
             allow_live: record.permissions.live,
+            allow_transcription: record.permissions.transcription,
             model_access: record.model_access,
             color: record.color.as_str().to_owned(),
             enabled: record.enabled,
@@ -431,6 +436,7 @@ where
                         sound: request.allow_sound,
                         video_understanding: request.allow_video_understanding,
                         live: request.allow_live,
+                        transcription: request.allow_transcription,
                     },
                     model_access: request.model_access,
                     name: request.name,
@@ -467,6 +473,7 @@ where
                         sound: request.allow_sound,
                         video_understanding: request.allow_video_understanding,
                         live: request.allow_live,
+                        transcription: request.allow_transcription,
                     },
                     model_access: request.model_access,
                     id: group_id(request.id)?,

@@ -16,6 +16,7 @@ impl From<GroupFeature> for DeniedGroupFeature {
             GroupFeature::Sound => Self::Sound,
             GroupFeature::VideoUnderstanding => Self::VideoUnderstanding,
             GroupFeature::Live => Self::Live,
+            GroupFeature::Transcription => Self::Transcription,
         }
     }
 }

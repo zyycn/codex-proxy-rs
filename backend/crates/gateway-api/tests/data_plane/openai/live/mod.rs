@@ -34,11 +34,19 @@ pub(super) struct LiveCapture {
     captured: Arc<Mutex<Option<StartProviderExecution>>>,
     gateway: Option<Arc<dyn gateway_core::live::LiveGateway>>,
     response_headers: Option<Vec<ProviderResponseHeader>>,
+    json_response: Option<Bytes>,
 }
 
 impl LiveCapture {
     pub(super) fn new() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+
+    pub(super) fn with_json(body: Bytes) -> Arc<Self> {
+        Arc::new(Self {
+            json_response: Some(body),
+            ..Self::default()
+        })
     }
 
     pub(super) fn operation(&self) -> Option<(Operation, ExecutionRequestMetadata)> {
@@ -90,6 +98,19 @@ impl ExecutionService for LiveCapture {
     ) -> BoxFuture<'_, Result<StartedExecution, GatewayError>> {
         *self.captured.lock().expect("capture") = Some(request);
         Box::pin(async move {
+            if let Some(body) = &self.json_response {
+                return Ok(StartedExecution {
+                    request_id: ModelRequestId::new("req_transcription").unwrap(),
+                    created_at: SystemTime::now(),
+                    stream: false,
+                    session: Box::new(super::endpoints::BufferedJsonSession::success(
+                        body.clone(),
+                        200,
+                        vec![],
+                        Arc::default(),
+                    )),
+                });
+            }
             if let Some(headers) = &self.response_headers {
                 return Ok(StartedExecution {
                     request_id: ModelRequestId::new("req_live_headers").unwrap(),

@@ -875,6 +875,7 @@ async fn websocket_should_keep_an_exact_chain_while_new_connections_adopt_the_la
         codex_version: "1.2.4".to_owned(),
         desktop_version: "26.999.10000".to_owned(),
         desktop_build: "124".to_owned(),
+        chromium_major: None,
         verified_at: Utc::now(),
     });
 
@@ -1054,6 +1055,7 @@ async fn concurrent_request_profiles_emit_independent_http_identities() {
         codex_version: "0.999.0".into(),
         desktop_version: "99.1.1".into(),
         desktop_build: "99999".into(),
+        chromium_major: None,
         verified_at: Utc::now(),
     });
     let mut request = codex_request("gpt-test", "", Vec::new());

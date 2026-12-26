@@ -1,12 +1,14 @@
 //! OpenAI attempt 的选择、发送与响应流执行
 
-use crate::transport::client::{EndpointBody, EndpointResponse, JsonEndpoint};
+use crate::transport::client::{EndpointBody, EndpointResponse, JsonEndpoint, Transcription};
 use crate::transport::protocol::responses::{SocketAttempt, SocketLocation};
 
 use super::*;
-use crate::credential::CodexSelectionModel;
+use crate::credential::{CodexSelectionModel, MediaAccess, session_affinity_with_headers};
 use crate::transport::{CodexTransportDecision, CorrelationScope, ResponseChunk};
+use gateway_core::account::GroupFeature;
 use gateway_core::operation::RawJsonPayload;
+use gateway_core::operation::{ProviderHttpMethod, ProviderHttpRequest};
 
 const MAX_COOKIE_HEADER_BYTES: usize = 16 * 1024;
 
@@ -544,6 +546,45 @@ impl CodexProvider {
         .await
     }
 
+    pub(super) async fn execute_transcription(
+        self: Arc<Self>,
+        request: &ProviderHttpRequest,
+        mut context: AttemptContext,
+    ) -> Result<ProviderStream, ProviderError> {
+        context.require_group_feature(GroupFeature::Transcription)?;
+        let invalid = || ProviderError::invalid_request("Invalid transcription request.");
+        if request.method() != ProviderHttpMethod::Post
+            || request.query().is_some()
+            || !request.headers().is_empty()
+            || request.payload().protocol() != OPENAI_PROTOCOL
+            || request.payload().body().is_empty()
+        {
+            return Err(invalid());
+        }
+        let upload = Transcription::from_context(request.payload().context());
+        let response_origin = self
+            .client
+            .endpoint_origin(crate::transport::TRANSCRIBE_PATH)
+            .map_err(|_| provider_error(ProviderErrorKind::Protocol, UpstreamSendState::NotSent))?;
+        let session_affinity = session_affinity_with_headers(
+            &Map::new(),
+            request.payload().context(),
+            &[],
+            context.client_api_key_ref(),
+        );
+        self.execute_raw_json_endpoint(
+            context,
+            RawJsonEndpointRequest {
+                operation: Operation::ProviderHttp(request.clone()),
+                response_origin,
+                target: JsonTarget::Transcription(upload),
+                image_turn_id: None,
+                session_affinity,
+            },
+        )
+        .await
+    }
+
     pub(super) async fn execute_media(
         self: Arc<Self>,
         request: &gateway_core::operation::ProviderHttpRequest,
@@ -577,7 +618,7 @@ impl CodexProvider {
         let session_affinity = media.affinity(request, &[], context.client_api_key_ref());
         let response_origin = self
             .client
-            .media_url(&media.path)
+            .endpoint_origin(&media.path)
             .map_err(|_| provider_error(ProviderErrorKind::Protocol, UpstreamSendState::NotSent))?;
         self.execute_raw_json_endpoint(
             context,
@@ -602,7 +643,10 @@ impl CodexProvider {
             Operation::Search(search) => endpoint_requested_model(search.payload()),
             _ => None,
         };
-        let model = if let JsonTarget::Media(media) = &request.target {
+        let model = if matches!(request.target, JsonTarget::Transcription(_)) {
+            // 官方听写只要求 ChatGPT 登录，无指定模型或已知付费档位限制
+            CodexSelectionModel::Media(None, None, MediaAccess::OAuth)
+        } else if let JsonTarget::Media(media) = &request.target {
             media.selection()
         } else if matches!(&request.operation, Operation::GenerateImage(_)) {
             CodexSelectionModel::Image(requested_model.as_ref().map(|model| model.as_str()))
@@ -636,6 +680,15 @@ impl CodexProvider {
             })
             .await
             .map_err(map_selection_error)?;
+        if matches!(request.target, JsonTarget::Transcription(_))
+            && lease.authentication().oauth().is_none()
+        {
+            // 即使固定账号诊断跳过本地可用性检查，也不能向 API Key 地址发送音频
+            return Err(provider_error(
+                ProviderErrorKind::Unsupported,
+                UpstreamSendState::NotSent,
+            ));
+        }
         let account_selection_wait_ms =
             u64::try_from(selection_started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
         let operation = request.operation.clone();
@@ -751,21 +804,34 @@ impl CodexProvider {
                 )
             }
             Operation::ProviderHttp(http) => {
-                let JsonTarget::Media(media) = &request.target else {
-                    return Err(ProviderError::invalid_request("Invalid media operation."));
-                };
                 // 文件和工具参数决定授权范围，attempt 不得在选号后替换这些参数
                 if operation != request.operation {
                     return Err(ProviderError::invalid_request(
                         "The media operation changed after account selection.",
                     ));
                 }
-                (
-                    media.affinity(http, &middleware_headers, context.client_api_key_ref()),
-                    media.scoped_body(correlation_scope(&context, lease.account_id()))?,
-                    http.payload().context(),
-                    media.model.clone(),
-                )
+                match &request.target {
+                    JsonTarget::Media(media) => (
+                        media.affinity(http, &middleware_headers, context.client_api_key_ref()),
+                        media.scoped_body(correlation_scope(&context, lease.account_id()))?,
+                        http.payload().context(),
+                        media.model.clone(),
+                    ),
+                    JsonTarget::Transcription(_) => (
+                        session_affinity_with_headers(
+                            &Map::new(),
+                            http.payload().context(),
+                            &middleware_headers,
+                            context.client_api_key_ref(),
+                        ),
+                        http.payload().body().clone(),
+                        http.payload().context(),
+                        None,
+                    ),
+                    JsonTarget::Native(_) => {
+                        return Err(ProviderError::invalid_request("Invalid media operation."));
+                    }
+                }
             }
             _ => {
                 return Err(provider_error(
@@ -890,6 +956,7 @@ impl CodexProvider {
 }
 
 enum JsonTarget {
+    Transcription(Transcription),
     Native(&'static str),
     Media(Box<media::MediaRequest>),
 }
@@ -1258,6 +1325,13 @@ async fn create_json_attempt(
         response = async {
             let endpoint = match &request.target {
                 JsonTarget::Native(path) => JsonEndpoint::Native(path),
+                JsonTarget::Transcription(upload) => {
+                    // 音频和听写内容不进入上游正文诊断
+                    request_context.trace = None;
+                    return request.client.post_transcription(
+                        upload, &request.body, &request.passthrough_headers, request_context,
+                    ).await;
+                }
                 JsonTarget::Media(media) => {
                     // 上传签名、工具参数和媒体内容不进入上游正文诊断
                     request_context.trace = None;

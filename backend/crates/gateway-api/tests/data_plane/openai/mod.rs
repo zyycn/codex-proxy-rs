@@ -4,4 +4,5 @@ mod endpoints;
 mod images;
 mod live;
 mod search;
+mod transcription;
 mod video;

@@ -758,6 +758,9 @@ impl Provider for CodexProvider {
             return self.execute_count_tokens(count, candidate, context).await;
         }
         if let Operation::ProviderHttp(request) = request.operation() {
+            if request.endpoint() == "transcribe" {
+                return self.execute_transcription(request, context).await;
+            }
             if matches!(
                 request.endpoint(),
                 "video-files" | "video-uploaded" | "video-mcp"

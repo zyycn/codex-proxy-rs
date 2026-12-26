@@ -33,6 +33,7 @@ export interface AccountGroupPermissions {
   allowSound: boolean
   allowVideoUnderstanding: boolean
   allowLive: boolean
+  allowTranscription: boolean
 }
 
 export interface AccountGroup extends AccountGroupRef, AccountGroupPermissions {

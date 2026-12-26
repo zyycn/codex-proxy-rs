@@ -52,7 +52,7 @@ fn attempt(key: &str, cancel: CancellationToken) -> AttemptContext {
 }
 
 // 账号只允许文本模型，绑定分组同时设置黑名单
-pub(super) fn restricted_attempt(permissions: GroupPermissions) -> AttemptContext {
+pub(in crate::provider) fn restricted_attempt(permissions: GroupPermissions) -> AttemptContext {
     let group = AccountGroupId::new("grp_00000000000000000000000000000001").unwrap();
     let provider = ProviderKind::new("openai").unwrap();
     let account = RuntimeAccount::new(provider.clone(), [group.clone()].into()).with_model_access(
@@ -92,7 +92,10 @@ pub(super) fn restricted_attempt(permissions: GroupPermissions) -> AttemptContex
     )
 }
 
-fn profiled_attempt(provider: &CodexProvider, config: Value) -> AttemptContext {
+pub(in crate::provider) fn profiled_attempt(
+    provider: &CodexProvider,
+    config: Value,
+) -> AttemptContext {
     let config = OpaqueProviderData::new(config.as_object().unwrap().clone());
     let profile = provider.resolve_request_profile(&config).unwrap();
     context_for_request(
@@ -235,7 +238,7 @@ pub(in crate::provider) async fn send(
     send_with_context(provider, request, attempt(key, CancellationToken::new())).await
 }
 
-pub(super) async fn send_with_context(
+pub(in crate::provider) async fn send_with_context(
     provider: &Arc<CodexProvider>,
     request: ProviderRequest,
     context: AttemptContext,

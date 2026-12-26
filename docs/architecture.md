@@ -89,7 +89,7 @@ Gateway 和 Worker 各自订阅变更并[核对配置版本](#7-控制面与-rev
 | `gateway-host` | 配置加载、日志、HTTP 生命周期、Worker 监督与历史保留任务、系统更新、互联 HTTP 与外部价格源适配 |
 | `gateway-plugin/sdk`（包名 `gateway-plugin-sdk`） | 公开插件清单与线协议，独立于网关领域；异步收发通过可选 `io` feature 提供 |
 | `gateway-plugin/runtime`（包名 `gateway-plugin-runtime`） | 插件包校验、能力适配、双向 RPC 与发布集合；通过 Host 管理子进程和受管 HTTP |
-| `providers/openai` | OpenAI Codex OAuth、API Key 凭据、账号选择、目录、额度和 Responses/Messages/Images/Search、视频、Sound 和 Live 传输 |
+| `providers/openai` | OpenAI Codex OAuth、API Key 凭据、账号选择、目录、额度和 Responses/Messages/Images/Search、视频、Sound、听写和 Live 传输 |
 | `providers/xai` | xAI OAuth session、API Key、账号选择、目录、额度和原生 Responses 传输 |
 | `providers/antigravity` | 个人账号 OAuth、GenAI API Key 与凭据文件、体验与模型目录、套餐和模型分组额度、原生生成与人工计费，以及 Desktop／CLI 发布资料和请求身份 |
 | `frontend` | Vue 管理端与 Key 用量页，仅通过各自身份允许的控制面 API 访问状态 |
@@ -456,7 +456,7 @@ xAI 的 [transport](../backend/crates/providers/xai/src/transport/upstream_error
 - SSE 与 Responses WebSocket 共用 [StreamDelivery](../backend/crates/gateway-api/src/data_plane/middleware/session.rs) 跟踪待提交批次。中间件过滤整批输出后，读取下一批前先通知 Core 放弃待交付状态。各协议独立校验结束事件和流结束信号
 - `codex` 拥有客户端模型目录投影、Guardian、子代理与轮次身份解析，Responses 入口组合这些扩展；Responses 同时服务 OpenAI 与 xAI，不绑定某个 Provider
 - `antigravity` 识别桌面端和 CLI 的模型发现请求，按上游声明筛选聊天和生图模型并排序；Core 提供权限范围内的目录来源，GenAI 入口保留原生模型对象并分页
-- `openai` 聚合当前绑定 OpenAI Provider 的 Images、独立 Search、视频、Sound 与 Live 入口，通过 Core 端口调用上游能力；账号认证和上游传输仍由 Provider 拥有
+- `openai` 聚合当前绑定 OpenAI Provider 的 Images、独立 Search、视频、Sound、听写与 Live 入口，通过 Core 端口调用上游能力；账号认证和上游传输仍由 Provider 拥有
 - `headers` 控制数据面入站业务头和响应头的透传范围。`gateway-protocol/http` 定义跨协议 HTTP 规则和重试时间解析。`gateway-protocol/openai/headers` 识别 OpenAI/Codex 私有请求头与响应头。`gateway-protocol/request` 汇总各协议的客户端凭据，供 API 入站和各 Provider 出站共用。入站上下文保留安装 ID，出站时由所选账号接管
 
 ### 生成协议与转换
@@ -509,7 +509,7 @@ Provider 在选定账号后验证认证方式、套餐、协议和传输资格�
 | --- | --- |
 | OpenAI Responses | Codex OAuth 与支持 Responses 的 API Key 复用 HTTP/SSE 和 WebSocket 传输。Provider 在出站副本上应用兼容、安装身份、关联标识和隐私规则。本地选号与诊断保留原身份。SSE/WS 保留原始事件，API 负责非流式响应聚合。原生续接在所属账号和连接执行 |
 | OpenAI Messages | 使用所选 API Key 的认证与 Anthropic 协议头，原生 SSE 透传并旁路采集用量和终态。输入计数由 Provider 选择原生计数或本地 tokenizer，本地路径不产生上游发送或生成费用。见 [Messages 输入计数](api.md#messages-输入计数) |
-| OpenAI 平台端点 | Images、standalone Search、视频、Sound 与 Live 由约定该平台的入口发起。图片模型从图片请求取值，按账号模型政策检查，attempt 改写后再校验。模型无需出现在文本目录中。[视频直传与读取](api.md#视频直传与读取)由客户端直传文件。视频与 [Sound](api.md#sound-声音生成) 共用 MCP 入口。媒体文件、Sound 任务和 Live 通话的归属由 Provider 通过[会话亲和存储](#原生续接与会话亲和)共享。见 [Provider 自有操作](api.md#provider-自有操作) |
+| OpenAI 平台端点 | Images、standalone Search、视频、Sound、听写与 Live 由约定该平台的入口发起。图片模型从图片请求取值，按账号模型政策检查，attempt 改写后再校验。模型无需出现在文本目录中。[视频直传与读取](api.md#视频直传与读取)由客户端直传文件。视频与 [Sound](api.md#sound-声音生成) 共用 MCP 入口。[听写](api.md#语音听写)由 API 解析客户端表单并转换响应格式，Provider 负责 OAuth 调度、账号画像与上游单文件表单。媒体文件、Sound 任务和 Live 通话的归属由 Provider 通过[会话亲和存储](#原生续接与会话亲和)共享。见 [Provider 自有操作](api.md#provider-自有操作) |
 | xAI Responses | HTTP/SSE 保留原始响应，由 Provider 旁路提取用量、费用及时间。Chat 从原始事件直接转换。认证、会话、TLS 与出站协议由 xAI transport 处理，原生续接见[原生续接与会话亲和](#原生续接与会话亲和) |
 
 API 与 `gateway-protocol/http` 分别持有入站业务头和通用 HTTP 规则，Provider 解释上游身份、下游环境及兼容条件。OpenAI 的 `compat` 模块处理有依据的客户端适配和上游缺陷补偿，不持有连接或会话。临时补偿须注明依据、范围和移除条件
@@ -534,7 +534,7 @@ Client Key 与账号分组形成授权范围：
 - 普通 Client Key 没有分组关联表示 `AllAccounts`
 - 有关联时冻结各启用绑定分组的成员和模型规则。每个模型分别取允许它的组内账号并集，再叠加账号自身模型限制。选号、重试和目录展示共用这一范围
 - 已绑定分组为空或全部禁用时得到空池，绝不回退为全部账号
-- [分组功能权限](api.md#分组功能权限)随请求冻结。入口和 Provider 按所需功能逐项筛选启用分组，模型限制、Fast 和重试沿用筛选后的范围。历史记录保留原始绑定。无模型的 MCP 和文件操作只按账号范围与功能资格选号，绑定了模型的文件和 Live 通话还需通过模型限制
+- [分组功能权限](api.md#分组功能权限)随请求冻结。入口和 Provider 按所需功能逐项筛选启用分组，模型限制、Fast 和重试沿用筛选后的范围。历史记录保留原始绑定。听写、无模型的 MCP 和文件操作只按账号范围与功能资格选号，绑定了模型的文件和 Live 通话还需通过模型限制
 - 分组可以包含多个 Provider，账号也可以属于多个分组
 
 互联共享 Key 必须显式绑定分组，删除最后一个绑定后保持空池。只读共享复核的当前状态见 [CPR 互联观测](#cpr-互联观测)

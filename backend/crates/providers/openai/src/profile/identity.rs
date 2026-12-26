@@ -327,6 +327,7 @@ impl ExactIdentity {
             codex_version: self.codex_version.clone(),
             desktop_version: self.desktop_version.clone().unwrap_or_default(),
             desktop_build: String::new(),
+            chromium_major: None,
             os_type: environment
                 .map(|value| value.os_type.clone())
                 .unwrap_or_default(),

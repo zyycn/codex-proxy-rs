@@ -25,7 +25,7 @@ use super::backend::{
     read_capped_response_body,
 };
 use crate::profile::CodexWireProfile;
-use crate::transport::{endpoint_url, response_meta};
+use crate::transport::response_meta;
 
 const SESSION: &str = "mcp-session-id";
 const VERSION: &str = "mcp-protocol-version";
@@ -126,10 +126,6 @@ impl CodexBackendClient {
             }
         }
         Err(protocol_error())
-    }
-
-    pub(crate) fn media_url(&self, path: &str) -> Result<url::Url, url::ParseError> {
-        url::Url::parse(&endpoint_url(&self.base_url, path))
     }
 
     async fn mcp_post(

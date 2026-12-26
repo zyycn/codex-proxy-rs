@@ -71,6 +71,12 @@ async fn profile_subscription_and_avatar_follow_global_identity_changes() {
         assert_eq!(requests.len() - before, 3);
         for request in &requests[before..] {
             assert_eq!(request.headers["user-agent"], ua);
+            assert!(
+                !request
+                    .headers
+                    .keys()
+                    .any(|name| name.as_str().starts_with("sec-ch-ua"))
+            );
             let webview = desktop && !request.url.path().contains("/estuary/");
             assert_eq!(request.headers.contains_key("oai-did"), webview);
             assert_eq!(
@@ -100,6 +106,7 @@ fn wire_profile() -> CodexWireProfileState {
         codex_version: "0.144.0".to_owned(),
         desktop_version: "1.0.0".to_owned(),
         desktop_build: "1".to_owned(),
+        chromium_major: None,
         os_type: "linux".to_owned(),
         os_version: "6.8".to_owned(),
         arch: "x86_64".to_owned(),

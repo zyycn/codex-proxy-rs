@@ -716,6 +716,7 @@ async fn group_policies_preserve_omitted_values_and_publish_snapshot_facts() {
                     sound: false,
                     video_understanding: true,
                     live: false,
+                    transcription: false,
                 },
                 model_access: denylist.clone(),
                 id: id.clone(),
@@ -745,6 +746,7 @@ async fn group_policies_preserve_omitted_values_and_publish_snapshot_facts() {
                         subagents: allowed,
                         sound: allowed,
                         video_understanding: allowed.map(|v| !v),
+                        transcription: allowed,
                         ..Default::default()
                     },
                     model_access: allowed.map(|allowed| {
@@ -774,6 +776,7 @@ async fn group_policies_preserve_omitted_values_and_publish_snapshot_facts() {
                 sound: expected_allowed,
                 video_understanding: !expected_allowed,
                 live: false,
+                transcription: expected_allowed,
             }
         );
         let expected_models = if expected_allowed {

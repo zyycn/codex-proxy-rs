@@ -26,6 +26,7 @@ fn client(base_url: &str) -> CodexBackendClient {
             codex_version: "0.115.0-alpha.11".to_owned(),
             desktop_version: "26.818.21641".to_owned(),
             desktop_build: "6849".to_owned(),
+            chromium_major: None,
             os_type: "Mac OS".to_owned(),
             os_version: "15.5.0".to_owned(),
             arch: "arm64".to_owned(),
@@ -99,6 +100,9 @@ async fn list_should_match_desktop_account_profile() {
     );
     assert_eq!(header(request, "accept"), Some("*/*"));
     for name in [
+        "sec-ch-ua",
+        "sec-ch-ua-platform",
+        "sec-ch-ua-mobile",
         "content-type",
         "cookie",
         "x-openai-attach-auth",

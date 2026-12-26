@@ -12,6 +12,7 @@ use gateway_core::provider_ports::{
     ProviderStoreErrorKind,
 };
 use gateway_core::routing::ProviderKind;
+use provider_openai::profile::desktop_artifact::BundledVersions;
 use provider_openai::profile::{
     CodexArtifactProfileCache, CodexBundledReleaseProfile, CodexDesktopRelease,
     CodexDesktopReleaseError, CodexDesktopReleaseService, CodexDesktopReleaseTransport,
@@ -58,10 +59,10 @@ impl CodexDesktopReleaseTransport for ReleaseTransport {
         })
     }
 
-    fn fetch_bundled_core_version<'a>(
+    fn fetch_bundled_versions<'a>(
         &'a self,
         _release: &'a CodexDesktopRelease,
-    ) -> BoxFuture<'a, Result<String, CodexDesktopReleaseError>> {
+    ) -> BoxFuture<'a, Result<BundledVersions, CodexDesktopReleaseError>> {
         Box::pin(async move {
             *self.core_probes.lock().expect("core probe count") += 1;
             self.core_versions
@@ -69,6 +70,10 @@ impl CodexDesktopReleaseTransport for ReleaseTransport {
                 .expect("Core version outcomes")
                 .pop_front()
                 .expect("Core version outcome")
+                .map(|codex_version| BundledVersions {
+                    codex_version,
+                    chromium_major: Some(159),
+                })
         })
     }
 }
@@ -165,6 +170,7 @@ fn wire_profile() -> CodexWireProfile {
         codex_version: "0.147.0-alpha.6.6".to_owned(),
         desktop_version: "26.803.81509".to_owned(),
         desktop_build: "6415".to_owned(),
+        chromium_major: None,
         os_type: "Mac OS".to_owned(),
         os_version: "15.7.1".to_owned(),
         arch: "arm64".to_owned(),

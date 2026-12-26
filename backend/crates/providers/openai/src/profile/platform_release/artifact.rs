@@ -214,6 +214,7 @@ fn read_package(reader: impl Read, length: u64) -> io::Result<ClientRelease> {
         codex_version: String::new(),
         desktop_version: Some(package.version),
         desktop_build: Some(package.codex_build_number),
+        chromium_major: None,
         verified_at: None,
     })
 }

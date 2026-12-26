@@ -88,6 +88,11 @@ const openAiPermissions = computed(() => [
     label: t('groups.editor.live'),
     help: t('groups.editor.liveHelp'),
   },
+  {
+    key: 'allowTranscription',
+    label: t('groups.editor.transcription'),
+    help: t('groups.editor.transcriptionHelp'),
+  },
 ] as const)
 const title = computed(() => props.group
   ? t('groups.actions.editGroup')

@@ -3064,6 +3064,7 @@ fn group_features_use_enabled_groups_and_require_a_common_grant() {
         sound: allowed,
         video_understanding: !allowed,
         live: allowed,
+        transcription: !allowed,
     };
     for (allowed, other_allowed) in [(true, true), (true, false), (false, true), (false, false)] {
         for group_enabled in [false, true] {
@@ -3134,8 +3135,13 @@ fn group_features_use_enabled_groups_and_require_a_common_grant() {
                         sound: any_image,
                         video_understanding: any_video,
                         live: any_image,
+                        transcription: any_video,
                     },
                     "allowed={allowed}, other={other_allowed}, enabled={group_enabled}, bound={bound}"
+                );
+                assert_eq!(
+                    scope.for_feature(GroupFeature::Transcription).is_ok(),
+                    any_video
                 );
                 let images = scope.for_feature(GroupFeature::ImageGeneration);
                 assert_eq!(images.is_ok(), any_image);

@@ -972,6 +972,9 @@ impl AccountGroupStore for MemoryAccountGroupStore {
         if let Some(value) = command.permissions.video_understanding {
             record.permissions.video_understanding = value;
         }
+        if let Some(value) = command.permissions.transcription {
+            record.permissions.transcription = value;
+        }
         if let Some(value) = command.permissions.live {
             record.permissions.live = value;
         }

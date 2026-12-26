@@ -185,6 +185,8 @@ pub struct GroupPermissionsPatch {
     pub video_understanding: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub live: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transcription: Option<bool>,
 }
 
 /// 更新账号分组的描述和策略

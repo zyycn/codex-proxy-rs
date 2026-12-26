@@ -132,6 +132,15 @@ pub fn compile(
 }
 
 impl CompiledPrivacyPolicy for Policy {
+    fn apply_headers(
+        &self,
+        headers: &mut HeaderMap,
+        session_scope: Option<&str>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<PrivacyRuleOutcome>, PrivacyError> {
+        self.execute(None, headers, &mut None, session_scope, cancelled, None)
+    }
+
     fn apply(
         &self,
         body: &mut Value,
@@ -140,7 +149,14 @@ impl CompiledPrivacyPolicy for Policy {
         session_scope: Option<&str>,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Vec<PrivacyRuleOutcome>, PrivacyError> {
-        self.execute(body, headers, turn_metadata, session_scope, cancelled, None)
+        self.execute(
+            Some(body),
+            headers,
+            turn_metadata,
+            session_scope,
+            cancelled,
+            None,
+        )
     }
 
     fn apply_projected(
@@ -152,7 +168,7 @@ impl CompiledPrivacyPolicy for Policy {
         projection: &mut PrivacyProjection,
     ) -> Result<Vec<PrivacyRuleOutcome>, PrivacyError> {
         self.execute(
-            body,
+            Some(body),
             headers,
             &mut None,
             session_scope,
@@ -165,7 +181,7 @@ impl CompiledPrivacyPolicy for Policy {
 impl Policy {
     fn execute(
         &self,
-        body: &mut Value,
+        mut body: Option<&mut Value>,
         headers: &mut HeaderMap,
         turn_metadata: &mut Option<String>,
         session_scope: Option<&str>,
@@ -201,7 +217,7 @@ impl Policy {
                         let mut changes = changes::BodyChanges::default();
                         let matches = carrier::prepare(
                             step,
-                            body,
+                            body.as_deref(),
                             &mut next_headers,
                             &mut next_metadata,
                             &mut changes,
@@ -209,7 +225,9 @@ impl Policy {
                             &mut budget,
                         )?;
                         budget.step()?;
-                        changes.commit(body, &mut undo);
+                        if let Some(body) = body.as_deref_mut() {
+                            changes.commit(body, &mut undo);
+                        }
                         count += matches;
                         if matches > 0 && carrier::affects_contexts(step) {
                             contexts = None;
@@ -233,10 +251,14 @@ impl Policy {
                         // 索引可能来自已回滚的中间正文，不能复用到下一条规则
                         contexts = None;
                         if self.failure == PrivacyFailureMode::RejectRequest || cancelled() {
-                            undo.rollback(body, 0);
+                            if let Some(body) = body.as_deref_mut() {
+                                undo.rollback(body, 0);
+                            }
                             return Err(PrivacyError { rule_index, reason });
                         }
-                        undo.rollback(body, checkpoint);
+                        if let Some(body) = body.as_deref_mut() {
+                            undo.rollback(body, checkpoint);
+                        }
                         outcome.status = "skipped".to_owned();
                         outcome.reason = Some(reason.to_owned());
                     }
@@ -368,18 +390,34 @@ impl super::client::CodexBackendClient {
             } else {
                 policy.apply(body, headers, &mut None, scope, &cancelled)?
             };
-            for (index, outcome) in outcomes
-                .iter()
-                .enumerate()
-                .filter(|(_, outcome)| outcome.status == "skipped")
-            {
-                tracing::warn!(
-                    rule_index = index,
-                    reason = outcome.reason,
-                    "隐私规则未生效，按配置跳过"
-                );
-            }
+            report_skipped(&outcomes);
         }
         Ok(())
+    }
+
+    pub(super) fn apply_header_privacy(
+        &self,
+        headers: &mut HeaderMap,
+    ) -> Result<(), super::client::CodexClientError> {
+        if let Some((policy, cancellation, scope)) = &self.privacy {
+            let outcomes =
+                policy.apply_headers(headers, scope.as_deref(), &|| cancellation.is_cancelled())?;
+            report_skipped(&outcomes);
+        }
+        Ok(())
+    }
+}
+
+fn report_skipped(outcomes: &[PrivacyRuleOutcome]) {
+    for (index, outcome) in outcomes
+        .iter()
+        .enumerate()
+        .filter(|(_, outcome)| outcome.status == "skipped")
+    {
+        tracing::warn!(
+            rule_index = index,
+            reason = outcome.reason,
+            "隐私规则未生效，按配置跳过"
+        );
     }
 }

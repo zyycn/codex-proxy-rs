@@ -63,6 +63,8 @@ pub(super) const CLI_RELEASE: CoreRelease = CoreRelease {
     verified_at_millis: 1_797_161_618_000,
 };
 
+// macOS arm64 ZIP 中的 Codex Framework 159.0.8154.59，与下方发布配套
+pub(super) const MACOS_CHROMIUM_MAJOR: u16 = 159;
 // macOS arm64 ZIP；核验于 2026-12-13T11:34:03Z
 pub(super) const MACOS_RELEASE: DesktopRelease = DesktopRelease {
     core: CoreRelease {

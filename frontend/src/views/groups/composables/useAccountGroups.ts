@@ -92,6 +92,7 @@ export function useAccountGroups() {
         allowSound: group.allowSound,
         allowVideoUnderstanding: group.allowVideoUnderstanding,
         allowLive: group.allowLive,
+        allowTranscription: group.allowTranscription,
       },
       modelAccess: {
         ...group.modelAccess,
@@ -301,6 +302,7 @@ function emptyForm(): AccountGroupFormValue {
       allowSound: true,
       allowVideoUnderstanding: true,
       allowLive: true,
+      allowTranscription: true,
     },
     modelAccess: { mode: 'all', models: [] },
   }

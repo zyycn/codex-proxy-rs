@@ -1,0 +1,308 @@
+//! 听写的 OAuth 资格、功能权限和账号画像
+
+use super::super::media::{profiled_attempt, restricted_attempt, send_with_context};
+use super::account_eligibility::oauth_account;
+use super::*;
+use gateway_core::account::GroupPermissions;
+use gateway_core::error::GatewayError;
+use gateway_core::operation::{ProviderHttpMethod, ProviderHttpRequest, RawHttpPayload};
+
+const ID: &str = "acct_provider_contract";
+const AUDIO: &[u8] = b"\0\xff\r\n--client\r\n";
+
+pub(super) fn assert_upload(request: &wiremock::Request) {
+    let boundary = request.headers["content-type"]
+        .to_str()
+        .unwrap()
+        .strip_prefix("multipart/form-data; boundary=")
+        .unwrap();
+    assert!(!boundary.is_empty());
+    let mut expected = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\nzh\r\n\
+         --{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\n"
+    ).into_bytes();
+    expected.extend_from_slice(AUDIO);
+    expected.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    assert_eq!(request.body, expected);
+}
+
+pub(super) fn transcription() -> ProviderRequest {
+    let headers: Vec<_> = [
+        ("authorization", "Bearer client"),
+        ("cookie", "other=1"),
+        ("chatgpt-account-id", "foreign"),
+        ("oai-did", "foreign"),
+        ("x-openai-web-frontend", "foreign"),
+        ("x-openai-attach-auth", "1"),
+        ("x-openai-expected-account-id", "foreign"),
+        ("x-openai-codex-desktop-version", "foreign"),
+        ("x-codex-turn-state", "foreign"),
+        ("x-codex-installation-id", "foreign"),
+        ("oai-language", "foreign"),
+        ("x-openai-fedramp", "foreign"),
+        ("x-openai-codex-window-type", "foreign"),
+        ("x-openai-codex-desktop-build-flavor", "foreign"),
+        ("sec-ch-ua", "incoming-browser"),
+        ("sec-ch-ua-platform", "incoming-platform"),
+        ("sec-ch-ua-mobile", "?1"),
+        ("sec-ch-ua-full-version-list", "incoming-versions"),
+        ("user-agent", "incoming"),
+        ("originator", "external"),
+        ("version", "1.2.3"),
+        ("x-extension", "one"),
+        ("x-extension", "two"),
+        ("thread-id", "client"),
+    ]
+    .into_iter()
+    .map(|(k, v)| json!([k, STANDARD.encode(v)]))
+    .collect();
+    let payload = RawHttpPayload::new("openai", Bytes::from_static(AUDIO))
+        .unwrap()
+        .with_context(
+            [
+                ("opaque_request_headers".to_owned(), Value::Array(headers)),
+                ("file_extension".to_owned(), json!("wav")),
+                ("file_type".to_owned(), json!("application/octet-stream")),
+                ("language".to_owned(), json!("zh")),
+            ]
+            .into_iter()
+            .collect(),
+        );
+    planned_provider_endpoint_request(
+        "openai",
+        Operation::ProviderHttp(
+            ProviderHttpRequest::new(
+                "transcribe",
+                ProviderHttpMethod::Post,
+                None,
+                Vec::new(),
+                payload,
+            )
+            .unwrap(),
+        ),
+    )
+}
+
+#[tokio::test]
+async fn transcription_uses_selected_account_and_endpoint_profile_without_model_or_usage() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/backend-api/transcribe"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"text":"yes","usage":{"input_tokens":300}})),
+        )
+        .expect(4)
+        .mount(&server)
+        .await;
+    let store = Arc::new(MemoryAccountStore::default());
+    oauth_account(&store, ID, Some("plus")).await;
+    let provider = provider_with_base_url(&store, format!("{}/backend-api", server.uri()));
+    for attempt in [
+        restricted_attempt(GroupPermissions {
+            live: false,
+            sound: false,
+            video_understanding: false,
+            ..Default::default()
+        }),
+        profiled_attempt(
+            &provider,
+            json!({"mode":"custom","userAgent":"cli-agent","originator":"codex_cli_rs","codexVersion":"0.177.0"}),
+        ),
+        profiled_attempt(&provider, json!({"mode":"passthrough"})),
+        profiled_attempt(
+            &provider,
+            json!({"mode":"custom","userAgent":"desktop-agent","originator":"Codex Desktop","codexVersion":"0.177.0"}),
+        ),
+    ] {
+        let mut stream = provider
+            .clone()
+            .execute(transcription(), attempt)
+            .await
+            .unwrap();
+        let mut received = false;
+        while let Some(event) = stream.next().await {
+            let event = event.unwrap();
+            assert!(!event.canonical_facts().iter().any(|fact| matches!(
+                fact,
+                GatewayEvent::Usage(_) | GatewayEvent::CalculatedCost(_)
+            )));
+            if let Some(body) = event
+                .into_parts()
+                .1
+                .and_then(|wire| wire.into_raw_json_body())
+            {
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&body).unwrap()["text"],
+                    "yes"
+                );
+                received = true;
+            }
+        }
+        assert!(received);
+    }
+    let requests = server.received_requests().await.unwrap();
+    for req in &requests {
+        let h = &req.headers;
+        assert_upload(req);
+        assert_eq!(h["authorization"], format!("Bearer at-{ID}"));
+        assert_eq!(h["chatgpt-account-id"], format!("chatgpt-{ID}"));
+        assert_eq!(
+            h.get_all("x-extension").iter().collect::<Vec<_>>(),
+            ["one", "two"]
+        );
+        assert_ne!(h["thread-id"], "client");
+        assert_no_session_headers(h);
+        for name in ["cookie", "x-codex-turn-state", "x-codex-installation-id"] {
+            assert!(!h.contains_key(name), "{name}");
+        }
+    }
+    let desktop = &requests[0].headers;
+    assert_eq!(desktop["user-agent"], "codex_cli_rs/1.0.0 (linux; x86_64)");
+    let cli = &requests[1].headers;
+    assert_eq!(cli["user-agent"], "cli-agent");
+    assert!(!cli.contains_key("originator"));
+    let passthrough = &requests[2].headers;
+    assert_eq!(passthrough["user-agent"], "incoming");
+    assert_eq!(passthrough["originator"], "external");
+    assert_eq!(passthrough["version"], "1.2.3");
+    let custom = &requests[3].headers;
+    assert_eq!(custom["user-agent"], "desktop-agent");
+    assert_eq!(custom["originator"], "Codex Desktop");
+    for h in [desktop, cli, custom] {
+        assert!(!h.contains_key("version"));
+    }
+    for h in [desktop, cli, custom, passthrough] {
+        assert!(!h.keys().any(|key| key.as_str().starts_with("sec-ch-ua")));
+    }
+}
+
+#[tokio::test]
+async fn transcription_uses_the_frozen_macos_runtime_for_user_agent_and_client_hints() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/backend-api/transcribe"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"text":"yes"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let store = Arc::new(MemoryAccountStore::default());
+    oauth_account(&store, ID, Some("plus")).await;
+    let provider = provider_with_base_url(&store, format!("{}/backend-api", server.uri()));
+    let profile = CodexWireProfile {
+        chromium_major: Some(160),
+        ..Default::default()
+    };
+    let attempt = context_for_request(
+        RequestAttemptContext::new(
+            ModelRequestId::new("req_transcription_mac").unwrap(),
+            ClientApiKeyId::new("key_openai_contract").unwrap(),
+        )
+        .with_request_profile(Some(OpaqueProviderData::new(
+            json!(profile).as_object().unwrap().clone(),
+        ))),
+        CancellationToken::new(),
+    );
+    let mut stream = provider.execute(transcription(), attempt).await.unwrap();
+    while let Some(event) = stream.next().await {
+        event.unwrap();
+    }
+    let requests = server.received_requests().await.unwrap();
+    let h = &requests[0].headers;
+    assert_eq!(
+        h["user-agent"],
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36"
+    );
+    assert_eq!(h["sec-ch-ua"], r#""Chromium";v="160""#);
+    assert_eq!(h["sec-ch-ua-mobile"], "?0");
+    assert_eq!(h["sec-ch-ua-platform"], r#""macOS""#);
+    assert_eq!(h["originator"], "Codex Desktop");
+    assert!(!h.contains_key("sec-ch-ua-full-version-list"));
+    assert!(!h.contains_key("version"));
+    assert_no_session_headers(h);
+}
+
+fn assert_no_session_headers(h: &reqwest::header::HeaderMap) {
+    for name in [
+        "oai-did",
+        "oai-language",
+        "x-openai-attach-auth",
+        "x-openai-expected-account-id",
+        "x-openai-fedramp",
+        "x-openai-web-frontend",
+        "x-openai-codex-window-type",
+        "x-openai-codex-desktop-version",
+        "x-openai-codex-desktop-build-flavor",
+    ] {
+        assert!(!h.contains_key(name), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn transcription_checks_its_own_group_grant_and_never_uses_an_api_key() {
+    let server = MockServer::start().await;
+    let store = Arc::new(MemoryAccountStore::default());
+    store
+        .seed_api_key(
+            ID,
+            server.uri(),
+            provider_openai::credential::ResponsesTransport::Http,
+        )
+        .await;
+    let provider = provider_with_base_url(&store, server.uri());
+    let err = send_with_context(
+        &provider,
+        transcription(),
+        restricted_attempt(GroupPermissions {
+            transcription: false,
+            ..Default::default()
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        GatewayError::from_provider(&err).client_error_code(),
+        Some("transcription_disabled")
+    );
+    let err = send_with_context(
+        &provider,
+        transcription(),
+        restricted_attempt(GroupPermissions::default()),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.kind(), ProviderErrorKind::NoEligibleAccount);
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn transcription_admits_free_and_unidentified_oauth_in_mixed_pools() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/transcribe"))
+        .and(header("chatgpt-account-id", format!("chatgpt-{ID}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"text":""})))
+        .expect(2)
+        .mount(&server)
+        .await;
+    for plan in [Some("free"), None] {
+        let store = Arc::new(MemoryAccountStore::default());
+        store
+            .seed_api_key(
+                "acct_scope_new",
+                server.uri(),
+                provider_openai::credential::ResponsesTransport::Http,
+            )
+            .await;
+        oauth_account(&store, ID, plan).await;
+        let provider = provider_with_base_url(&store, server.uri());
+        let value = send_with_context(
+            &provider,
+            transcription(),
+            context("req_audio", CancellationToken::new()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(value, json!({"text":""}));
+    }
+}

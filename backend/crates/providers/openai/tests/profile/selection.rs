@@ -93,6 +93,7 @@ fn fixed_and_frozen_profiles_survive_published_release_changes() {
         codex_version: "0.200.0".into(),
         desktop_version: "27.100.1".into(),
         desktop_build: "9000".into(),
+        chromium_major: None,
         verified_at: chrono::Utc::now(),
     });
     assert_eq!(frozen.codex_version, "0.147.0-alpha.6.6");

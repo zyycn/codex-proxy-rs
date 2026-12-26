@@ -1463,6 +1463,7 @@ pub enum DeniedGroupFeature {
     Sound,
     VideoUnderstanding,
     Live,
+    Transcription,
 }
 
 impl From<DeniedGroupFeature> for GatewayError {
@@ -1483,6 +1484,10 @@ impl From<DeniedGroupFeature> for GatewayError {
             DeniedGroupFeature::VideoUnderstanding => (
                 "video_understanding_disabled",
                 "Video understanding is not allowed by the API key's account groups.",
+            ),
+            DeniedGroupFeature::Transcription => (
+                "transcription_disabled",
+                "Audio transcription is not allowed by the API key's account groups.",
             ),
             DeniedGroupFeature::Live => (
                 "live_disabled",

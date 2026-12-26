@@ -21,6 +21,15 @@ impl PrivacyPolicyCompiler for Compiler {
 }
 
 impl CompiledPrivacyPolicy for Compiled {
+    fn apply_headers(
+        &self,
+        _: &mut http::HeaderMap,
+        _: Option<&str>,
+        _: &dyn Fn() -> bool,
+    ) -> Result<Vec<PrivacyRuleOutcome>, PrivacyError> {
+        Ok(Vec::new())
+    }
+
     fn apply(
         &self,
         body: &mut serde_json::Value,

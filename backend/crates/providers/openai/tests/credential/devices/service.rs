@@ -64,6 +64,21 @@ async fn individual_rechecks_before_and_after_and_sends_desktop_headers() {
     assert!(!headers.contains_key("content-type"));
     assert!(!headers.contains_key("x-openai-attach-auth"));
     assert!(headers.contains_key("x-openai-codex-desktop-version"));
+    let major = provider_openai::profile::CodexWireProfile::default()
+        .chromium_major
+        .unwrap();
+    for request in &requests {
+        let headers = &request.headers;
+        assert_eq!(headers["sec-ch-ua"], format!(r#""Chromium";v="{major}""#));
+        assert!(
+            headers["user-agent"]
+                .to_str()
+                .unwrap()
+                .contains(&format!(" Chrome/{major}.0.0.0 "))
+        );
+        assert_eq!(headers["sec-ch-ua-platform"], r#""macOS""#);
+        assert_eq!(headers["sec-ch-ua-mobile"], "?0");
+    }
     let device_id = &headers["oai-did"];
     assert!(
         requests

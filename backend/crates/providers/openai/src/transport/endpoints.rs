@@ -8,6 +8,8 @@ pub const CODEX_RESPONSES_PATH: &str = "/codex/responses";
 pub const CODEX_IMAGE_GENERATIONS_PATH: &str = "/codex/images/generations";
 /// `/codex/images/edits`
 pub const CODEX_IMAGE_EDITS_PATH: &str = "/codex/images/edits";
+/// 听写与账号接口共用 backend-api 根路径
+pub(crate) const TRANSCRIBE_PATH: &str = "/transcribe";
 /// `/codex/alpha/search`
 pub const CODEX_ALPHA_SEARCH_PATH: &str = "/codex/alpha/search";
 /// `/codex/realtime/calls`；语音通话 SDP 引导端点。

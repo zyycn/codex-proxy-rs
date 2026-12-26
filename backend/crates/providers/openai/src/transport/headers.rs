@@ -74,17 +74,24 @@ pub fn build_codex_profile_headers(profile: &CodexWireProfile) -> CodexClientRes
         );
         headers.insert(USER_AGENT, HeaderValue::from_str(&profile.user_agent())?);
     }
+    apply_routing_headers(&mut headers, profile)?;
+    Ok(headers)
+}
+
+fn apply_routing_headers(
+    headers: &mut HeaderMap,
+    profile: &CodexWireProfile,
+) -> CodexClientResult<()> {
     insert_optional_header(
-        &mut headers,
+        headers,
         "x-openai-internal-codex-residency",
         profile.residency.as_deref(),
     )?;
     insert_optional_header(
-        &mut headers,
+        headers,
         "x-openai-account-routing-override",
         profile.account_routing_override.as_deref(),
-    )?;
-    Ok(headers)
+    )
 }
 
 /// Core backend-client 的账号请求：不携带模型版本或 originator
@@ -93,29 +100,54 @@ pub fn build_codex_account_headers(
     authorization: &str,
     account_id: Option<&str>,
 ) -> CodexClientResult<HeaderMap> {
+    account_headers(&profile.user_agent(), authorization, account_id)
+}
+
+fn account_headers(
+    user_agent: &str,
+    authorization: &str,
+    account_id: Option<&str>,
+) -> CodexClientResult<HeaderMap> {
     let mut headers = HeaderMap::new();
-    headers.insert(USER_AGENT, HeaderValue::from_str(&profile.user_agent())?);
+    headers.insert(USER_AGENT, HeaderValue::from_str(user_agent)?);
     headers.insert(AUTHORIZATION, HeaderValue::from_str(authorization)?);
     insert_optional_header(&mut headers, "chatgpt-account-id", account_id)?;
     Ok(headers)
 }
 
-/// 桌面下载的账号身份；完整性凭据须由认证主体持有，不能借用下游客户端的值
+/// 桌面下载的账号身份，完整性凭据须由认证主体持有，不能借用下游客户端的值
 pub fn build_codex_download_headers(
     profile: &CodexWireProfile,
     authorization: &str,
     account_id: Option<&str>,
 ) -> CodexClientResult<HeaderMap> {
-    let mut headers = HeaderMap::new();
+    let mut headers = account_headers(&profile.desktop_user_agent(), authorization, account_id)?;
+    headers.insert("originator", HeaderValue::from_str(&profile.originator)?);
+    Ok(headers)
+}
+
+/// 对应宿主 performDesktopFetch，WebView 业务头由调用方按入口追加
+fn desktop_fetch_headers(
+    profile: &CodexWireProfile,
+    context: CodexRequestContext<'_>,
+) -> CodexClientResult<HeaderMap> {
+    let Some(browser) = profile.desktop_browser_identity() else {
+        return build_codex_download_headers(profile, context.authorization, context.account_id);
+    };
+    let mut headers = account_headers(
+        &browser.user_agent,
+        context.authorization,
+        context.account_id,
+    )?;
+    headers.insert("originator", HeaderValue::from_str(&profile.originator)?);
     headers.insert(
-        USER_AGENT,
-        HeaderValue::from_str(&profile.desktop_user_agent())?,
+        "sec-ch-ua",
+        HeaderValue::from_str(&format!(r#""Chromium";v="{}""#, browser.chromium_major))?,
     );
-    headers.insert(AUTHORIZATION, HeaderValue::from_str(authorization)?);
-    insert_optional_header(&mut headers, "chatgpt-account-id", account_id)?;
+    headers.insert("sec-ch-ua-mobile", HeaderValue::from_static("?0"));
     headers.insert(
-        HeaderName::from_static("originator"),
-        HeaderValue::from_str(&profile.originator)?,
+        "sec-ch-ua-platform",
+        HeaderValue::from_str(&format!(r#""{}""#, browser.platform))?,
     );
     Ok(headers)
 }
@@ -126,8 +158,7 @@ fn desktop_webview_headers(
     context: CodexRequestContext<'_>,
     endpoint: AccountEndpoint,
 ) -> CodexClientResult<HeaderMap> {
-    let mut headers =
-        build_codex_download_headers(profile, context.authorization, context.account_id)?;
+    let mut headers = desktop_fetch_headers(profile, context)?;
     headers.insert(
         "x-openai-web-frontend",
         HeaderValue::from_static("codex_webview"),
@@ -200,6 +231,43 @@ impl CodexBackendClient {
             build_codex_account_headers(&profile, context.authorization, context.account_id)?
         };
         self.with_account_headers(headers, context.cookie_header)
+    }
+
+    /// Desktop 单文件听写由宿主直接上传，不经过带对话上下文的 WebView 请求构造器
+    pub(super) fn transcription_request_headers(
+        &self,
+        profile: &CodexWireProfile,
+        context: CodexRequestContext<'_>,
+        passthrough: &HeaderMap,
+    ) -> CodexClientResult<HeaderMap> {
+        let mut headers = if profile.passthrough {
+            self.model_request_headers(profile, context)?
+        } else {
+            let mut headers = match profile.client_kind {
+                ClientKind::Desktop => desktop_fetch_headers(profile, context)?,
+                ClientKind::Cli => {
+                    build_codex_account_headers(profile, context.authorization, context.account_id)?
+                }
+            };
+            apply_routing_headers(&mut headers, profile)?;
+            self.with_account_headers(headers, context.cookie_header)?
+        };
+        append_filtered_headers(&mut headers, passthrough, profile, |name| {
+            // 不将客户端的宿主指令、设备标识或会话听写字段带入账号请求
+            !matches!(
+                name,
+                "x-openai-attach-auth"
+                    | "x-openai-expected-account-id"
+                    | "oai-did"
+                    | "x-openai-web-frontend"
+                    | "x-openai-codex-window-type"
+                    | "x-openai-codex-desktop-version"
+                    | "x-openai-codex-desktop-build-flavor"
+                    | "oai-language"
+                    | "x-openai-fedramp"
+            )
+        });
+        Ok(headers)
     }
 
     pub(super) fn with_account_headers(
@@ -346,10 +414,20 @@ pub(super) fn append_passthrough_headers(
     passthrough: &HeaderMap,
     profile: &CodexWireProfile,
 ) {
+    append_filtered_headers(headers, passthrough, profile, |_| true);
+}
+
+fn append_filtered_headers(
+    headers: &mut HeaderMap,
+    passthrough: &HeaderMap,
+    profile: &CodexWireProfile,
+    allowed: impl Fn(&str) -> bool,
+) {
     let fedramp_routing = headers.contains_key("x-openai-fedramp");
     for name in passthrough.keys() {
         // 透传画像与业务扩展头保留原始多值字节，账号及传输字段仍由网关生成
-        if is_managed_model_header(name, fedramp_routing, profile)
+        if !allowed(name.as_str())
+            || is_managed_model_header(name, fedramp_routing, profile)
             || matches!(
                 name.as_str(),
                 "openai-beta"

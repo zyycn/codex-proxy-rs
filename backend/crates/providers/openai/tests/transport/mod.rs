@@ -133,6 +133,7 @@ pub(crate) fn test_wire_profile() -> CodexWireProfileState {
         codex_version: "1.2.3".to_owned(),
         desktop_version: "1.2.3".to_owned(),
         desktop_build: "123".to_owned(),
+        chromium_major: None,
         os_type: "linux".to_owned(),
         os_version: "6.8".to_owned(),
         arch: "x86_64".to_owned(),

@@ -20,14 +20,15 @@ async fn desktop_endpoints_use_the_current_bundled_release() {
         format!("{}/backend-api", server.uri()),
         profile.clone(),
     );
-    for (core, desktop, build) in [
-        ("0.152.8", "26.800.10000", "8000"),
-        ("0.153.4", "26.901.51231", "8109"),
+    for (core, desktop, build, chromium) in [
+        ("0.152.8", "26.800.10000", "8000", 159),
+        ("0.153.4", "26.901.51231", "8109", 160),
     ] {
         profile.update_bundled_release(&CodexBundledReleaseProfile {
             codex_version: core.to_owned(),
             desktop_version: desktop.to_owned(),
             desktop_build: build.to_owned(),
+            chromium_major: Some(chromium),
             verified_at: Utc::now(),
         });
         let context = request_context("audit", Some("audit-account"));
@@ -89,6 +90,11 @@ async fn desktop_endpoints_use_the_current_bundled_release() {
             }
             if path.contains("/codex/") {
                 assert_eq!(headers["user-agent"], profile.snapshot().user_agent());
+                assert!(
+                    !headers
+                        .keys()
+                        .any(|key| key.as_str().starts_with("sec-ch-ua"))
+                );
                 assert!(!headers.contains_key("oai-did"));
                 assert!(!headers.contains_key("oai-language"));
                 assert_eq!(headers["version"], core);
@@ -96,8 +102,16 @@ async fn desktop_endpoints_use_the_current_bundled_release() {
             } else {
                 assert_eq!(
                     headers["user-agent"],
-                    profile.snapshot().desktop_user_agent()
+                    format!(
+                        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{chromium}.0.0.0 Safari/537.36"
+                    )
                 );
+                assert_eq!(
+                    headers["sec-ch-ua"],
+                    format!(r#""Chromium";v="{chromium}""#)
+                );
+                assert_eq!(headers["sec-ch-ua-mobile"], "?0");
+                assert_eq!(headers["sec-ch-ua-platform"], r#""macOS""#);
                 assert_eq!(headers["x-openai-web-frontend"], "codex_webview");
                 assert_eq!(headers["x-openai-codex-window-type"], "electron");
                 assert_eq!(headers["x-openai-codex-desktop-version"], desktop);
@@ -136,6 +150,64 @@ async fn desktop_endpoints_use_the_current_bundled_release() {
     }
 }
 
+#[tokio::test]
+async fn desktop_browser_identity_is_scoped_to_verified_fetch_requests() {
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"rate_limit":{"limit_reached":false}})),
+        )
+        .expect(4)
+        .mount(&server)
+        .await;
+    let context = request_context("audit", Some("audit-account"));
+    let mut legacy = serde_json::to_value(CodexWireProfile::default()).unwrap();
+    legacy.as_object_mut().unwrap().remove("chromium_major");
+    for profile in [
+        serde_json::from_value(legacy).unwrap(),
+        CodexWireProfile {
+            os_type: "Windows".into(),
+            ..Default::default()
+        },
+        CodexWireProfile {
+            arch: "x86_64".into(),
+            ..Default::default()
+        },
+        CodexWireProfile {
+            exact_user_agent: Some("pinned-user-agent".into()),
+            ..Default::default()
+        },
+    ] {
+        let client = CodexBackendClient::new(
+            build_reqwest_client().unwrap(),
+            format!("{}/backend-api", server.uri()),
+            CodexWireProfileState::new(profile.clone()),
+        );
+        client.fetch_usage(context).await.unwrap();
+        let requests = server.received_requests().await.unwrap();
+        let headers = &requests.last().unwrap().headers;
+        assert_eq!(headers["user-agent"], profile.desktop_user_agent());
+        assert!(
+            !headers
+                .keys()
+                .any(|name| name.as_str().starts_with("sec-ch-ua"))
+        );
+    }
+    let profile = CodexWireProfile::default();
+    let download = provider_openai::transport::headers::build_codex_download_headers(
+        &profile,
+        context.authorization,
+        context.account_id,
+    )
+    .unwrap();
+    assert_eq!(download["user-agent"], profile.desktop_user_agent());
+    assert!(
+        !download
+            .keys()
+            .any(|name| name.as_str().starts_with("sec-ch-ua"))
+    );
+}
+
 #[test]
 fn deployment_routing_survives_artifact_updates_and_profile_selection() {
     let mut initial = test_wire_profile().snapshot();
@@ -146,6 +218,7 @@ fn deployment_routing_survives_artifact_updates_and_profile_selection() {
         codex_version: "2.0.0".to_owned(),
         desktop_version: "26.999.10000".to_owned(),
         desktop_build: "9999".to_owned(),
+        chromium_major: None,
         verified_at: Utc::now(),
     });
     let snapshot = provider_openai::profile::selection::ClientProfileSelection::default()

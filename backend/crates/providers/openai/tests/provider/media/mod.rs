@@ -4,5 +4,7 @@ mod allowlist;
 mod files;
 mod sound;
 
-pub(super) use files::{call, request, send};
+pub(super) use files::{
+    call, profiled_attempt, request, restricted_attempt, send, send_with_context,
+};
 pub(super) use sound::handshake;

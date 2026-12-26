@@ -332,6 +332,7 @@ fn baseline_artifacts() -> BTreeMap<DesktopTarget, VerifiedArtifact> {
                         codex_version: release.core.version.to_owned(),
                         desktop_version: Some(release.version.to_owned()),
                         desktop_build: Some(release.build.to_owned()),
+                        chromium_major: None,
                         verified_at: Some(release.core.verified_at()),
                     },
                     identity: ArtifactIdentity {

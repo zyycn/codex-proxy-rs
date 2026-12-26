@@ -319,6 +319,7 @@ async fn exact_continuation_reuses_owning_socket_after_connection_profile_update
         codex_version: "2.0.0".to_owned(),
         desktop_version: "2.0.0".to_owned(),
         desktop_build: "200".to_owned(),
+        chromium_major: None,
         verified_at: Utc::now(),
     });
     let mut continuation = first_request;

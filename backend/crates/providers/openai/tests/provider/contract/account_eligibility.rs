@@ -7,7 +7,7 @@ use wiremock::matchers::path_regex;
 const PLUS: &str = "acct_provider_contract";
 const FREE: [&str; 3] = ["acct_scope_new", "acct_scope_old", "acct_scope_same"];
 
-async fn oauth_account(store: &MemoryAccountStore, id: &str, plan: Option<&str>) {
+pub(super) async fn oauth_account(store: &MemoryAccountStore, id: &str, plan: Option<&str>) {
     let mut verified_account = profile(&format!("chatgpt-{id}"));
     verified_account.plan_type = plan.map(str::to_owned);
     store

@@ -25,6 +25,9 @@ pub struct CodexWireProfile {
     pub desktop_version: String,
     /// Desktop 制品构建号，仅用于发布对齐诊断
     pub desktop_build: String,
+    /// 与所选 Desktop 制品一起冻结的 Chromium 主版本
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chromium_major: Option<u16>,
     /// Codex Core UA 中的目标操作系统类型
     pub os_type: String,
     /// Codex Core UA 中的目标操作系统版本
@@ -58,6 +61,7 @@ impl Default for CodexWireProfile {
             codex_version: release.core.version.to_owned(),
             desktop_version: release.version.to_owned(),
             desktop_build: release.build.to_owned(),
+            chromium_major: Some(baseline::MACOS_CHROMIUM_MAJOR),
             os_type: environment.os_type.to_owned(),
             os_version: environment.os_version.to_owned(),
             arch: environment.arch.to_owned(),
@@ -69,6 +73,13 @@ impl Default for CodexWireProfile {
             verified_at: release.core.verified_at(),
         }
     }
+}
+
+/// Desktop 宿主所用的浏览器身份，UA 与 Client Hints 必须来自同一个运行时
+pub(crate) struct DesktopBrowserIdentity {
+    pub user_agent: String,
+    pub chromium_major: u16,
+    pub platform: &'static str,
 }
 
 impl CodexWireProfile {
@@ -101,12 +112,29 @@ impl CodexWireProfile {
         )
     }
 
-    /// 按 Codex Desktop 暴露的稳定桌面 surface 格式构造 User-Agent
-    ///
-    /// Electron 网络栈会为 renderer 请求附加运行时 User-Agent；非 Electron transport
-    /// 使用同一官方包中 `getDesktopUserAgent` 的稳定格式
-    /// 它与 bundled Core 请求使用的
-    /// 复合 User-Agent 是两个独立 surface
+    /// 只使用与所选环境匹配的运行时，不能用 macOS 制品补齐其他平台或自定义 UA
+    pub(crate) fn desktop_browser_identity(&self) -> Option<DesktopBrowserIdentity> {
+        let major = self.chromium_major?;
+        if major == 0
+            || self.client_kind != ClientKind::Desktop
+            || self.passthrough
+            || self.exact_user_agent.is_some()
+            || self.os_type != ClientPlatform::Macos.os_type()
+            || self.arch != baseline::MACOS_ENVIRONMENT.arch
+        {
+            return None;
+        }
+        // Chromium 在 macOS 上固定报告 Intel 和 10_15_7，版本只保留主版本
+        Some(DesktopBrowserIdentity {
+            user_agent: format!(
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
+            ),
+            chromium_major: major,
+            platform: "macOS",
+        })
+    }
+
+    /// Desktop 原生下载使用 getDesktopUserAgent 格式，缺少浏览器版本时也用它回退
     #[must_use]
     pub fn desktop_user_agent(&self) -> String {
         // 非 Desktop 预设及完整自定义 UA 没有独立桌面格式，保持所选身份
@@ -174,6 +202,7 @@ impl CodexWireProfileState {
                 codex_version: initial.codex_version,
                 desktop_version: Some(initial.desktop_version),
                 desktop_build: Some(initial.desktop_build),
+                chromium_major: initial.chromium_major,
                 verified_at: Some(initial.verified_at),
             },
         );
@@ -211,6 +240,7 @@ impl CodexWireProfileState {
         profile.codex_version.clone_from(&release.codex_version);
         profile.desktop_version.clone_from(&release.desktop_version);
         profile.desktop_build.clone_from(&release.desktop_build);
+        profile.chromium_major = release.chromium_major;
         profile.verified_at = release.verified_at;
     }
 
@@ -226,6 +256,7 @@ impl CodexWireProfileState {
                 codex_version: profile.codex_version,
                 desktop_version: Some(profile.desktop_version),
                 desktop_build: Some(profile.desktop_build),
+                chromium_major: profile.chromium_major,
                 verified_at: Some(profile.verified_at),
             });
         }

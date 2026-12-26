@@ -91,6 +91,7 @@ async fn only_refresh_tracks_global_identity_and_releases_during_oauth() {
             codex_version: core.to_owned(),
             desktop_version: desktop.to_owned(),
             desktop_build: build.to_owned(),
+            chromium_major: None,
             verified_at: chrono::Utc::now(),
         });
         client

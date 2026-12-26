@@ -1,4 +1,4 @@
-//! 有界读取 Codex Desktop ZIP 内嵌的 arm64 Core 版本
+//! 有界读取 macOS Desktop ZIP 内的 Core 和 Chromium 版本
 
 use std::cmp;
 
@@ -59,6 +59,20 @@ struct CentralDirectory {
     entries: u16,
 }
 
+/// 同一个 macOS Desktop ZIP 中的运行时版本
+#[derive(Debug)]
+pub struct BundledVersions {
+    pub codex_version: String,
+    pub chromium_major: Option<u16>,
+}
+
+/// 目录扫描结果，浏览器版本缺失不影响 Core 定位
+#[derive(Debug)]
+pub struct DesktopEntries {
+    pub core: CoreEntry,
+    pub chromium_major: Option<u16>,
+}
+
 /// ZIP central directory 中已经校验的 Codex Core 条目
 #[derive(Debug)]
 pub struct CoreEntry {
@@ -74,11 +88,11 @@ pub struct CoreEntry {
     pub local_header_offset: u64,
 }
 
-pub(super) async fn fetch_codex_core_version(
+pub(super) async fn fetch_bundled_versions(
     client: &Client,
     artifact_url: &str,
     artifact_size: u64,
-) -> Result<String, CodexDesktopArtifactError> {
+) -> Result<BundledVersions, CodexDesktopArtifactError> {
     let url = validate_artifact(artifact_url, artifact_size)?;
     let tail_start = artifact_size.saturating_sub(MAX_EOCD_SEARCH_BYTES);
     let tail = read_range(client, &url, artifact_size, tail_start, artifact_size - 1).await?;
@@ -99,9 +113,16 @@ pub(super) async fn fetch_codex_core_version(
     } else {
         read_range(client, &url, artifact_size, directory.offset, directory_end).await?
     };
-    let entry = find_core_entry(&central, directory.entries)?;
-    let data_offset = core_data_offset(client, &url, artifact_size, &entry).await?;
-    scan_core_version(client, &url, artifact_size, data_offset, &entry).await
+    let DesktopEntries {
+        core,
+        chromium_major,
+    } = find_desktop_entries(&central, directory.entries)?;
+    let data_offset = core_data_offset(client, &url, artifact_size, &core).await?;
+    let codex_version = scan_core_version(client, &url, artifact_size, data_offset, &core).await?;
+    Ok(BundledVersions {
+        codex_version,
+        chromium_major,
+    })
 }
 
 pub(super) fn validate_codex_artifact(
@@ -248,17 +269,36 @@ fn parse_eocd(
     })
 }
 
-/// 在 central directory 中定位唯一的 bundled Codex Core
+// 仅接受主应用框架的完整四段版本，忽略 Current 软链接及插件内的同名文件
+fn framework_major(name: &[u8]) -> Option<u16> {
+    let version = name
+        .strip_prefix(b"ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/")?
+        .strip_suffix(b"/Codex Framework")?;
+    let version = std::str::from_utf8(version).ok()?;
+    if !super::numeric_dotted_version(version) || version.split('.').count() != 4 {
+        return None;
+    }
+    version
+        .split_once('.')?
+        .0
+        .parse::<u16>()
+        .ok()
+        .filter(|&major| major > 0)
+}
+
+/// 在同一次目录扫描中定位唯一的 Core 条目和可选的主应用框架版本
 ///
 /// # Errors
 ///
 /// ZIP 元数据无效、条目不受支持，或 Core 不唯一时返回制品错误
-pub fn find_core_entry(
+pub fn find_desktop_entries(
     central: &[u8],
     expected_entries: u16,
-) -> Result<CoreEntry, CodexDesktopArtifactError> {
+) -> Result<DesktopEntries, CodexDesktopArtifactError> {
     let mut cursor = 0_usize;
     let mut core = None;
+    let mut framework = None;
+    let mut ambiguous = false;
     for _ in 0..expected_entries {
         let header = central
             .get(cursor..cursor.saturating_add(46))
@@ -278,6 +318,9 @@ pub fn find_core_entry(
         let name = entry
             .get(46..46 + name_length)
             .ok_or(CodexDesktopArtifactError::InvalidArchive)?;
+        if let Some(major) = framework_major(name) {
+            ambiguous |= framework.replace(major).is_some();
+        }
         if name.ends_with(CORE_PATH_SUFFIX) {
             if core.is_some() {
                 return Err(CodexDesktopArtifactError::MissingCore);
@@ -312,7 +355,12 @@ pub fn find_core_entry(
             .checked_add(entry_length)
             .ok_or(CodexDesktopArtifactError::InvalidArchive)?;
     }
-    core.ok_or(CodexDesktopArtifactError::MissingCore)
+    let core = core.ok_or(CodexDesktopArtifactError::MissingCore)?;
+    let same_app = core.name.strip_suffix(CORE_PATH_SUFFIX) == Some(b"ChatGPT.app".as_slice());
+    Ok(DesktopEntries {
+        core,
+        chromium_major: framework.filter(|_| same_app && !ambiguous),
+    })
 }
 
 async fn core_data_offset(

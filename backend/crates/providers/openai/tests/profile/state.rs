@@ -10,6 +10,7 @@ fn wire_profile_should_generate_bundled_core_app_server_user_agent() {
         codex_version: "0.147.0-alpha.6.6".to_owned(),
         desktop_version: "26.803.81509".to_owned(),
         desktop_build: "6415".to_owned(),
+        chromium_major: None,
         os_type: "Mac OS".to_owned(),
         os_version: "15.7.1".to_owned(),
         arch: "arm64".to_owned(),
