@@ -119,6 +119,7 @@
       "keyName": "密鑰名稱",
       "subscription": "訂閱",
       "platformType": "平臺",
+      "requestBodySize": "請求體大小",
       "transport": "傳輸"
     },
     "outputThroughput": "速率",

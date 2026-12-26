@@ -127,6 +127,7 @@ fn model_request(operation: &Operation) -> NewModelRequest {
         operation: operation.kind(),
         endpoint: "responses".to_owned(),
         client_transport: "http_sse".to_owned(),
+        request_body_bytes: None,
         requested_model: Some(PublicModelId::new(MODEL).unwrap()),
         client_ip: None,
         user_agent: None,

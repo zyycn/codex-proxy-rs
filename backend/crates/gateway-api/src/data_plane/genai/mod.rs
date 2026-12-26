@@ -184,6 +184,7 @@ async fn generate(
         Ok(route) => route,
         Err(error) => return gateway_error_response(&error),
     };
+    let request_body_bytes = body.len() as u64;
     let body = match decompress_request_body(
         &body,
         &headers,
@@ -214,6 +215,7 @@ async fn generate(
             ingress_id,
             headers,
             input: route,
+            request_body_bytes,
             middleware_body: body,
         },
         None,

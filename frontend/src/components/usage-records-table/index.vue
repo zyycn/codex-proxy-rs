@@ -8,7 +8,7 @@ import { useI18n } from 'vue-i18n'
 import AccountIdentityCell from '@/components/account-identity-cell/index.vue'
 import AccountPlanBadge from '@/components/account-plan-badge/index.vue'
 import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
-import { usageUserAgent } from './presenter'
+import { formatRequestBodySize, requestBodySizeClass, usageUserAgent } from './presenter'
 import UsageBillingCell from './UsageBillingCell.vue'
 import UsageClientIpCell from './UsageClientIpCell.vue'
 import UsageErrorCell from './UsageErrorCell.vue'
@@ -106,6 +106,12 @@ const { t } = useI18n({ useScope: 'global' })
     <template #userAgent="{ row }">
       <span class="block max-w-full wrap-break-word whitespace-normal font-mono text-z-sm leading-[1.4] font-emphasis text-z-text-secondary">
         {{ usageUserAgent(row) }}
+      </span>
+    </template>
+
+    <template #requestBodyBytes="{ row }">
+      <span class="whitespace-nowrap font-mono text-z-sm font-heavy tabular-nums" :class="requestBodySizeClass(row.requestBodyBytes)">
+        {{ formatRequestBodySize(row.requestBodyBytes) }}
       </span>
     </template>
 

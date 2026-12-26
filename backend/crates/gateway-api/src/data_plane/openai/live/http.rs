@@ -1,10 +1,16 @@
 //! Live 通话引导（`POST /v1/live`）与 hangup 的 HTTP adapter。
 
 use crate::request_context::request_client_context;
-use std::net::SocketAddr;
+use std::{
+    net::SocketAddr,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 use axum::{
-    body::Bytes,
+    body::{Body, Bytes},
     extract::{ConnectInfo, Extension, FromRequest, Multipart, Request, State},
     http::{HeaderMap, StatusCode, Uri, header},
     response::{IntoResponse, Response},
@@ -15,6 +21,7 @@ use gateway_core::event::ProviderEvent;
 use gateway_core::live::LiveHangupRequest;
 use gateway_core::operation::Operation;
 use gateway_protocol::openai::OPENAI_PROTOCOL;
+use http_body_util::BodyExt as _;
 use serde_json::Value;
 
 use super::{
@@ -49,10 +56,11 @@ pub(crate) async fn live_call(
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
-    let (body, multipart) = match read_call_body(request, content_type.as_deref()).await {
-        Ok(parts) => parts,
-        Err(response) => return *response,
-    };
+    let (body, multipart, request_body_bytes) =
+        match read_call_body(request, content_type.as_deref()).await {
+            Ok(parts) => parts,
+            Err(response) => return *response,
+        };
     let (upstream_body, upstream_content_type, model) =
         match normalize_call_request(&body, content_type.as_deref(), multipart) {
             Ok(parts) => parts,
@@ -82,7 +90,7 @@ pub(crate) async fn live_call(
         Ok(operation) => operation,
         Err(response) => return *response,
     };
-    let origin = request_client_context(
+    let (client_ip, user_agent) = request_client_context(
         &headers,
         connect_info.map(|Extension(ConnectInfo(address))| address),
     );
@@ -96,7 +104,7 @@ pub(crate) async fn live_call(
             prepared,
             Operation::ProviderHttp(operation),
             Some(upstream_model_id),
-            origin,
+            (client_ip, user_agent, request_body_bytes),
             uri.path().to_owned(),
             ClientTransport::HttpJson,
         )
@@ -172,7 +180,7 @@ pub(crate) fn live_gateway_error_response(
 async fn read_call_body(
     request: Request,
     content_type: Option<&str>,
-) -> Result<(Bytes, Option<(String, Option<Value>)>), Box<Response>> {
+) -> Result<(Bytes, Option<(String, Option<Value>)>, u64), Box<Response>> {
     let is_multipart = content_type
         .and_then(|value| value.split(';').next())
         .map(|media| media.trim().eq_ignore_ascii_case("multipart/form-data"))
@@ -188,8 +196,20 @@ async fn read_call_body(
                     "invalid_request",
                 ))
             })?;
-        return Ok((body, None));
+        let size = body.len() as u64;
+        return Ok((body, None, size));
     }
+    // multipart 会拆分并丢弃边界，读取时计入完整分段，不依赖 Content-Length
+    let size = Arc::new(AtomicU64::new(0));
+    let received = Arc::clone(&size);
+    let request = request.map(|body| {
+        Body::new(body.map_frame(move |frame| {
+            if let Some(data) = frame.data_ref() {
+                received.fetch_add(data.len() as u64, Ordering::Relaxed);
+            }
+            frame
+        }))
+    });
     let mut multipart = Multipart::from_request(request, &()).await.map_err(|_| {
         Box::new(live_error_response(
             LiveErrorShape::Live,
@@ -247,7 +267,11 @@ async fn read_call_body(
         }
     }
     match sdp {
-        Some(sdp) => Ok((Bytes::new(), Some((sdp, session)))),
+        Some(sdp) => Ok((
+            Bytes::new(),
+            Some((sdp, session)),
+            size.load(Ordering::Relaxed),
+        )),
         None => Err(Box::new(live_error_response(
             LiveErrorShape::Live,
             StatusCode::BAD_REQUEST,

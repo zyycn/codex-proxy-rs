@@ -82,6 +82,7 @@ impl DataPlaneService {
         request: DecodedGenerationRequest,
         transport: ClientTransport,
         endpoint: &'static str,
+        request_body_bytes: u64,
     ) -> Result<StartedExecution, GatewayError> {
         let (operation, metadata) = request.into_parts();
         let protocol = operation.protocol().to_owned();
@@ -108,6 +109,7 @@ impl DataPlaneService {
                         protocol,
                         endpoint: endpoint.to_owned(),
                         transport,
+                        request_body_bytes: Some(request_body_bytes),
                         stream: metadata.stream(),
                         client_ip: metadata.client_ip(),
                         user_agent: metadata.user_agent().map(str::to_owned),

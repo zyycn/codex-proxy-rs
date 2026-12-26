@@ -1180,6 +1180,7 @@ pub struct NewModelRequest {
     pub operation: OperationKind,
     pub endpoint: String,
     pub client_transport: String,
+    pub request_body_bytes: Option<u64>,
     pub requested_model: Option<PublicModelId>,
     pub client_ip: Option<IpAddr>,
     pub user_agent: Option<String>,

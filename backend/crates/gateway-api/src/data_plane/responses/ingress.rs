@@ -17,7 +17,11 @@ use zstd::stream::raw::{DParameter, Decoder, Operation as _};
 
 use crate::data_plane::body::{MAX_ZSTD_WINDOW_LOG, RequestDecodeError, RequestEncoding};
 
-type Received = (Bytes, Option<Arc<StringDigests>>);
+pub(super) struct Received {
+    pub(super) body: Bytes,
+    pub(super) digests: Option<Arc<StringDigests>>,
+    pub(super) encoded_bytes: u64,
+}
 
 enum Upload {
     Buffered(Bytes, RequestEncoding),
@@ -67,7 +71,11 @@ pub(super) async fn receive(
         decompress_ms = progress.processing.as_millis(),
         decoded_bytes = result.as_ref().ok().map(|(bytes,_)| bytes.len()),
         accepted = result.is_ok(), "HTTP request body decompressed");
-    result
+    result.map(|(body, digests)| Received {
+        body,
+        digests,
+        encoded_bytes: progress.encoded as u64,
+    })
 }
 
 async fn read_upload(

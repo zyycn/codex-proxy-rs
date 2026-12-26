@@ -851,6 +851,7 @@ const TEST_WEBSOCKET_KEY: &str = "AAAAAAAAAAAAAAAAAAAAAA==";
 
 #[derive(Default)]
 struct SettlementPorts {
+    request_body_bytes: Mutex<Option<u64>>,
     request_id: Mutex<Option<ModelRequestId>>,
     finalizations: Mutex<Vec<ModelRequestFinalization>>,
     active: AtomicBool,
@@ -865,6 +866,7 @@ struct SettlementPorts {
 #[async_trait]
 impl ExecutionStore for SettlementPorts {
     async fn create_model_request(&self, request: NewModelRequest) -> Result<(), StoreError> {
+        *self.request_body_bytes.lock().unwrap() = request.request_body_bytes;
         *self.request_id.lock().unwrap() = Some(request.id);
         Ok(())
     }
@@ -1126,19 +1128,18 @@ async fn websocket_disconnect_during_core_settlement_finishes_charge_before_rele
     );
     let (mut socket, response) = connect_async(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
+    let payload = r#"{ "type": "response.create", "model": "model-a", "input": "你好" }"#;
     socket
-        .send(ClientMessage::Text(
-            json!({
-                "type": "response.create", "model": "model-a", "input": "hello"
-            })
-            .to_string()
-            .into(),
-        ))
+        .send(ClientMessage::Text(payload.into()))
         .await
         .unwrap();
     tokio::time::timeout(Duration::from_secs(5), ports.settlement_started.notified())
         .await
         .expect("production Core reached settlement");
+    assert_eq!(
+        *ports.request_body_bytes.lock().unwrap(),
+        Some(payload.len() as u64)
+    );
     {
         let finalizations = ports.finalizations.lock().unwrap();
         assert_eq!(finalizations.len(), 1);

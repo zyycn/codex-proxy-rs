@@ -120,6 +120,7 @@ export interface UsageListRecord extends UsageErrorFacts {
   requestedModel: string | null
   upstreamModel: string | null
   serviceTier: string | null
+  requestBodyBytes: number | null
   clientTransport: string
   upstreamTransport: string | null
   reasoningEffort: string | null
@@ -161,6 +162,7 @@ export interface UsageRecord extends UsageErrorFacts {
   upstreamModel: string | null
   serviceTier: string | null
   statusCode: number | null
+  requestBodyBytes: number | null
   clientTransport: string
   upstreamTransport: string | null
   protocol: string

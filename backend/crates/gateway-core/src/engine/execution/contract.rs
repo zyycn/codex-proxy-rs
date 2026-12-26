@@ -59,6 +59,8 @@ pub struct ExecutionRequestMetadata {
     pub protocol: String,
     pub endpoint: String,
     pub transport: ClientTransport,
+    /// HTTP 解压前的正文或单轮 WebSocket 创建消息的字节数，内部执行无此入口事实
+    pub request_body_bytes: Option<u64>,
     pub stream: bool,
     pub client_ip: Option<IpAddr>,
     pub user_agent: Option<String>,

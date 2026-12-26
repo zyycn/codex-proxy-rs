@@ -1771,6 +1771,7 @@ async fn core_rotates_after_a_managed_adapter_http_rejection() {
             public_model: gateway_core::routing::PublicModelId::new("native-model").unwrap(),
             operation,
             metadata: ExecutionRequestMetadata {
+                request_body_bytes: None,
                 protocol: "openai".into(),
                 endpoint: "/v1/responses".into(),
                 transport: ClientTransport::HttpJson,

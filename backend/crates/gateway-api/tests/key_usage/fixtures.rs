@@ -122,6 +122,7 @@ fn usage_record() -> UsageListRecord {
         id: "req-visible".to_owned(),
         endpoint: "/v1/responses".to_owned(),
         client_transport: "http_sse".to_owned(),
+        request_body_bytes: None,
         requested_model_id: Some("coding".to_owned()),
         provider_kind: Some("private-sentinel".to_owned()),
         provider_account_ref: Some("private-sentinel".to_owned()),

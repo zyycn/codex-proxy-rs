@@ -118,6 +118,12 @@ export const usageRecordColumns = computed(() => (defineTableColumns<UsageListRe
       ? value
       : null),
   },
+  {
+    key: 'requestBodyBytes',
+    label: t('usage.fields.requestBodySize'),
+    kind: 'numeric',
+    minWidth: 120,
+  },
   ...usageDataColumns.value,
   {
     ...actionColumn(1),

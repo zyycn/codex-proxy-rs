@@ -413,13 +413,19 @@ async fn multipart_call_recombines_sdp_and_session_fields() {
     let multipart = format!(
         "--{boundary}\r\ncontent-disposition: form-data; name=\"sdp\"\r\n\r\nv=0\r\no=- 1 1 IN IP4 0.0.0.0\r\n--{boundary}\r\ncontent-disposition: form-data; name=\"session\"\r\ncontent-type: application/json\r\n\r\n{{\"model\":\"gpt-realtime\"}}\r\n--{boundary}--\r\n"
     );
+    let size = multipart.len() as u64;
+    let chunks = Bytes::from(multipart);
     let (status, captured) = capture_live_call(
-        Body::from(multipart),
+        Body::from_stream(futures::stream::iter([
+            Ok::<_, std::io::Error>(chunks.slice(..32)),
+            Ok(chunks.slice(32..)),
+        ])),
         &format!("multipart/form-data; boundary={boundary}"),
     )
     .await;
     assert!(status.is_server_error() || status.is_client_error());
-    let (operation, _) = captured.expect("captured provider endpoint request");
+    let (operation, metadata) = captured.expect("captured provider endpoint request");
+    assert_eq!(metadata.request_body_bytes, Some(size));
     let Operation::ProviderHttp(request) = operation else {
         panic!("expected provider http operation");
     };

@@ -617,6 +617,7 @@ async fn native_overload_retry_reuses_only_the_previous_completed_response_on_th
             public_model: PublicModelId::new("gpt-5.4").unwrap(),
             operation: Operation::Generate(GenerateRequest::from_protocol_payload(payload)),
             metadata: ExecutionRequestMetadata {
+                request_body_bytes: None,
                 protocol: "openai".to_owned(),
                 endpoint: "/v1/responses".to_owned(),
                 transport: ClientTransport::WebSocket,

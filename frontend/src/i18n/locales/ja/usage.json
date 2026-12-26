@@ -119,6 +119,7 @@
       "keyName": "キー名",
       "subscription": "サブスクリプション",
       "platformType": "提供元",
+      "requestBodySize": "本文サイズ",
       "transport": "通信方式"
     },
     "outputThroughput": "速度",

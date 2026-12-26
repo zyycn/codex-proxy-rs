@@ -53,6 +53,7 @@ pub(super) struct Captured {
     pub protocol: String,
     pub context: Value,
     pub endpoint: String,
+    pub request_body_bytes: Option<u64>,
 }
 
 pub(super) struct Execution {
@@ -103,6 +104,7 @@ impl ExecutionService for Execution {
                 protocol: generation.protocol_payload().protocol().to_owned(),
                 context: Value::Object(generation.protocol_payload().context().clone()),
                 endpoint: request.metadata.endpoint,
+                request_body_bytes: request.metadata.request_body_bytes,
             });
             Ok(StartedExecution {
                 request_id: ModelRequestId::new("req_chat_fixture").unwrap(),
@@ -265,6 +267,7 @@ async fn request_middleware_sees_original_chat_and_preserves_the_endpoint() {
         {"role":"user","content":[{"type":"text","text":null},{"type":"text","text":"hello"}]},
         {"role":"tool","name":"notifications","namespace":"agent","content":"notice"}
     ]);
+    let original_bytes = request.to_string().len() as u64;
     let response = fixture.post(request.clone()).await;
     assert_eq!(response.status(), StatusCode::OK);
     let downstream = json_body(response).await;
@@ -277,6 +280,7 @@ async fn request_middleware_sees_original_chat_and_preserves_the_endpoint() {
     );
     let captured = fixture.captured();
     assert_eq!(captured.endpoint, PATH);
+    assert_eq!(captured.request_body_bytes, Some(original_bytes));
     assert_eq!(captured.protocol, "chat_completions");
     assert_eq!(
         captured.body["messages"][0]["content"],

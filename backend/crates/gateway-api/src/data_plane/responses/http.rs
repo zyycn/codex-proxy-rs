@@ -39,15 +39,15 @@ pub(crate) async fn responses(
         Err(error) => return client_access_error_response(error),
     };
     let maximum_body_bytes = client.snapshot().responses_max_decompressed_body_bytes();
-    let (mut decoded, middleware_body, digests) = match ingress::receive(
+    let (mut decoded, received) = match ingress::receive(
         body,
         &headers,
         maximum_body_bytes,
         ingress_started.map(|Extension(start)| start.0),
     )
     .await
-    .and_then(|(bytes, digests)| {
-        decode_decompressed(&bytes, &headers).map(|decoded| (decoded, bytes, digests))
+    .and_then(|received| {
+        decode_decompressed(&received.body, &headers).map(|decoded| (decoded, received))
     }) {
         Ok(decoded) => decoded,
         Err(error) => {
@@ -58,7 +58,7 @@ pub(crate) async fn responses(
         }
     };
     // 仅全量流式输入可能需要借用索引，连接池不会通过弱引用保留请求正文
-    let digests = digests.filter(|_| {
+    let digests = received.digests.filter(|_| {
         decoded.metadata().stream()
             && decoded
                 .metadata()
@@ -87,7 +87,8 @@ pub(crate) async fn responses(
             ingress_id,
             headers,
             input: GenerationEndpoint::Responses.input(decoded),
-            middleware_body,
+            request_body_bytes: received.encoded_bytes,
+            middleware_body: received.body,
         },
         None,
     )

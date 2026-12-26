@@ -46,6 +46,7 @@ fn model_request_rejects_empty_historical_client_key_ref() {
         operation: "responses".to_owned(),
         endpoint: "/v1/responses".to_owned(),
         client_transport: "http_sse".to_owned(),
+        request_body_bytes: None,
         requested_model_id: Some("coding".to_owned()),
         routing_scope: "all".to_owned(),
         routing_group_refs: Vec::new(),
@@ -150,6 +151,7 @@ async fn merged_model_less_first_attempt_should_match_sequential_semantics() {
         operation: "generate_image".to_owned(),
         endpoint: "/v1/images/generations".to_owned(),
         client_transport: "http_json".to_owned(),
+        request_body_bytes: Some(0),
         requested_model_id: None,
         routing_scope: "all".to_owned(),
         routing_group_refs: Vec::new(),
@@ -273,13 +275,9 @@ async fn merged_model_less_first_attempt_should_match_sequential_semantics() {
             .unwrap();
     assert_eq!(effort, None);
 
-    let send_state: String = sqlx::query_scalar(
-        "select upstream_send_state from model_requests where id = 'req_merged'",
-    )
-    .fetch_one(&database.pool)
-    .await
-    .expect("load send state after retry");
-    assert_eq!(send_state, "sent");
+    let retried = stored_row(&database.pool, "req_merged").await;
+    assert_eq!(retried["upstream_send_state"], "sent");
+    assert_eq!(retried["request_body_bytes"], 0);
     database.close().await;
 }
 
@@ -307,6 +305,7 @@ async fn model_request_persists_group_routing_snapshot_without_live_group_foreig
             operation: "responses".to_owned(),
             endpoint: "/v1/responses".to_owned(),
             client_transport: "http_sse".to_owned(),
+            request_body_bytes: None,
             requested_model_id: Some("coding".to_owned()),
             client_ip: None,
             user_agent: None,
@@ -1866,6 +1865,7 @@ pub(super) fn accepted_request(id: &str) -> CoreNewModelRequest {
         operation: OperationKind::Generate,
         endpoint: "/v1/responses".to_owned(),
         client_transport: "http_sse".to_owned(),
+        request_body_bytes: None,
         requested_model: Some(PublicModelId::new("coding").expect("public model")),
         client_ip: None,
         user_agent: None,
@@ -1958,7 +1958,8 @@ async fn zero_attempt_failure_is_queryable_without_fabricating_upstream_facts() 
         return;
     };
     let store = PgExecutionStore::new(database.pool.clone());
-    let request = accepted_request("req_zero_attempt_queries");
+    let mut request = accepted_request("req_zero_attempt_queries");
+    request.request_body_bytes = Some(1_234);
     store
         .create_model_request(request.clone())
         .await
@@ -1985,6 +1986,7 @@ async fn zero_attempt_failure_is_queryable_without_fabricating_upstream_facts() 
     assert_eq!(detail.request.upstream_send_state, "not_sent");
     assert_eq!(detail.request.client_api_key_ref, "key_zero_attempt");
     assert_eq!(detail.request.requested_model_id.as_deref(), Some("coding"));
+    assert_eq!(detail.request.request_body_bytes, Some(1_234));
     assert_eq!(detail.request.admission_decision_ms, Some(2));
     assert_eq!(detail.request.latency_ms, Some(1_000));
     assert_eq!(detail.request.client_status_code, Some(503));
@@ -2599,6 +2601,7 @@ async fn shared_core_usage_and_timings_preserve_fields_and_reject_invalid_phases
     assert_eq!(persisted["upstream_engine_ms"].as_f64(), Some(6400.0));
     let repository = observability_repository(&database.pool);
     let detail = repository.usage_record_detail(id).await.unwrap().request;
+    assert_eq!(detail.request_body_bytes, None);
     assert_eq!(detail.upstream_model_ttft_ms, Some(0.0));
     assert_eq!(detail.upstream_model_generation_ms, Some(1.75));
     assert_eq!(detail.upstream_pre_visible_inference_ms, Some(1.25));
@@ -2619,6 +2622,7 @@ async fn shared_core_usage_and_timings_preserve_fields_and_reject_invalid_phases
     let [item] = page.items.as_slice() else {
         panic!("expected the finalized request");
     };
+    assert_eq!(item.request_body_bytes, None);
     assert_eq!(item.upstream_model_ttft_ms, detail.upstream_model_ttft_ms);
     assert_eq!(
         item.upstream_model_generation_ms,

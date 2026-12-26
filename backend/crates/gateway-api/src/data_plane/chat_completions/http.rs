@@ -39,6 +39,7 @@ pub(in crate::data_plane) async fn chat_completions(
         Err(error) => return client_access_error_response(error),
     };
     let maximum = client.snapshot().responses_max_decompressed_body_bytes();
+    let request_body_bytes = body.len() as u64;
     let body = match decompress_request_body(&body, &headers, maximum) {
         Ok(body) => Bytes::copy_from_slice(&body),
         Err(error) => {
@@ -65,6 +66,7 @@ pub(in crate::data_plane) async fn chat_completions(
             ingress_id,
             headers,
             input: GenerationEndpoint::Chat.input(decoded),
+            request_body_bytes,
             middleware_body: body,
         },
         None,

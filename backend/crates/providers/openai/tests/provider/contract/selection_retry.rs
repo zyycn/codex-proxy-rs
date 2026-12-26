@@ -985,6 +985,7 @@ fn execution_request(id: &str, operation: &Operation, timeout: Duration) -> NewM
         operation: operation.kind(),
         endpoint: "responses".to_owned(),
         client_transport: "http_sse".to_owned(),
+        request_body_bytes: None,
         requested_model: Some(PublicModelId::new("gpt-5.4").unwrap()),
         client_ip: None,
         user_agent: None,

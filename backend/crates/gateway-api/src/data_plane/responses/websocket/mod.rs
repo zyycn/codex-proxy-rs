@@ -332,6 +332,7 @@ async fn serve_responses_websocket(socket: Socket, session: ResponsesWebSocketSe
         response_control = prepared.response_control();
         let capture = new_replay_capture();
         let validation = ResponseValidationFacts::default();
+        let request_body_bytes = payload.len() as u64;
         let original_body = Bytes::from(payload);
         let input = RequestInput {
             endpoint: crate::data_plane::router::RESPONSES_PATH.to_owned(),
@@ -394,6 +395,7 @@ async fn serve_responses_websocket(socket: Socket, session: ResponsesWebSocketSe
                             decoded,
                             ClientTransport::WebSocket,
                             crate::data_plane::router::RESPONSES_PATH,
+                            request_body_bytes,
                         )
                         .await
                         .map_err(MiddlewareError::Gateway)?;

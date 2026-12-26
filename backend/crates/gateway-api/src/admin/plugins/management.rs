@@ -156,6 +156,7 @@ async fn model_responses(
                 .map(Extension),
             headers,
             input: GenerationEndpoint::Responses.input(decoded),
+            request_body_bytes: body.len() as u64,
             middleware_body,
         },
         Some(authorization),

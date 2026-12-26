@@ -48,7 +48,7 @@ impl DataPlaneService {
         prepared: PreparedRootExecution,
         operation: gateway_core::operation::Operation,
         upstream_model: Option<UpstreamModelId>,
-        (client_ip, user_agent): (Option<IpAddr>, Option<String>),
+        (client_ip, user_agent, request_body_bytes): (Option<IpAddr>, Option<String>, u64),
         endpoint: String,
         transport: ClientTransport,
     ) -> Result<StartedExecution, GatewayError> {
@@ -64,6 +64,7 @@ impl DataPlaneService {
                     endpoint,
                     transport,
                     stream: transport == ClientTransport::HttpSse,
+                    request_body_bytes: Some(request_body_bytes),
                     client_ip,
                     user_agent,
                     previous_response_id: None,
@@ -94,6 +95,7 @@ where
     let request_id = prepared.request_id().clone();
     let endpoint = input.endpoint.clone();
     let transport = input.transport;
+    let request_body_bytes = input.body.len() as u64;
     let execution_entered = Arc::new(AtomicBool::new(false));
     let terminal_entered = Arc::clone(&execution_entered);
     let result = invoke_request(
@@ -114,7 +116,7 @@ where
                         operation,
                         // 原生端点的模型语义由 Provider 从正文提取并检查账号政策
                         None,
-                        (client_ip, user_agent),
+                        (client_ip, user_agent, request_body_bytes),
                         endpoint,
                         transport,
                     )

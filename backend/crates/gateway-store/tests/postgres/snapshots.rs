@@ -167,11 +167,11 @@ async fn request_snapshots_should_survive_account_deletion() {
     let snapshot = first_attempt.account_snapshot.as_mut().unwrap();
     snapshot.plan_type_snapshot = Some("g1-pro-tier".to_owned());
     snapshot.plan_type_display_snapshot = Some("Pro subscription".to_owned());
+    let body_bytes = 50 * 1024 * 1024 + 1;
+    let mut request = new_request("req_snap_a", started_at);
+    request.request_body_bytes = Some(body_bytes);
     store
-        .insert_model_request_with_first_attempt(
-            new_request("req_snap_a", started_at),
-            first_attempt,
-        )
+        .insert_model_request_with_first_attempt(request, first_attempt)
         .await
         .expect("insert request with first attempt");
     finalize_request(&database.pool, "req_snap_a", started_at).await;
@@ -205,6 +205,7 @@ async fn request_snapshots_should_survive_account_deletion() {
         .iter()
         .find(|record| record.id == "req_snap_a")
         .expect("request snapshot record");
+    assert_eq!(record.request_body_bytes, Some(body_bytes));
     assert_eq!(
         (
             record.provider_account_ref.as_deref(),
@@ -233,6 +234,7 @@ async fn request_snapshots_should_survive_account_deletion() {
         .usage_record_detail("req_snap_a")
         .await
         .expect("usage record detail after deletion");
+    assert_eq!(detail.request.request_body_bytes, record.request_body_bytes);
     assert_eq!(
         (
             detail.request.provider_account_name.as_deref(),
@@ -1250,6 +1252,7 @@ fn new_request(id: &str, started_at: DateTime<Utc>) -> NewModelRequest {
         operation: "responses".to_owned(),
         endpoint: "/v1/responses".to_owned(),
         client_transport: "http_sse".to_owned(),
+        request_body_bytes: None,
         requested_model_id: Some("coding".to_owned()),
         routing_scope: "all".to_owned(),
         routing_group_refs: Vec::new(),

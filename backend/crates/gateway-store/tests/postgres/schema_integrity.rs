@@ -247,13 +247,22 @@ async fn request_observation_reject_malformed_documents_and_keep_upstream_clock_
             .await
             .expect_err("invalid JSON must not enter the query projection");
     }
-    let mut invalid_ip = original.clone();
-    invalid_ip["request"]["clientIp"] = json!("not an IP address");
-    sqlx::query("update model_requests set request_observation_json = $1")
-        .bind(sqlx::types::Json(invalid_ip))
-        .execute(&db.pool)
-        .await
-        .expect_err("invalid IP");
+    for (key, value) in [
+        ("clientIp", json!("not an IP address")),
+        ("bodyBytes", json!(-1)),
+        ("bodyBytes", json!(1.5)),
+        ("bodyBytes", json!("100")),
+        ("bodyBytes", json!(u64::MAX)),
+    ] {
+        let mut document = original.clone();
+        document["request"][key] = value;
+        let error = sqlx::query("update model_requests set request_observation_json = $1")
+            .bind(sqlx::types::Json(document))
+            .execute(&db.pool)
+            .await
+            .expect_err("invalid request fact");
+        assert_check_rejected(&error);
+    }
     sqlx::query("update model_requests set request_observation_json = request_observation_json || $1::jsonb")
         .bind(sqlx::types::Json(json!({"timings": {
             "local": {"latencyMs": 1, "firstTokenMs": 0},

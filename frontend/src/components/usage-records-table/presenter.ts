@@ -63,6 +63,33 @@ export function usageTokenDetails(details: UsageTokenDetails) {
   }
 }
 
+const kibibyte = 1024
+const mebibyte = 1024 * kibibyte
+
+export function formatRequestBodySize(bytes: number | null) {
+  if (bytes == null)
+    return '—'
+  if (bytes < kibibyte)
+    return `${bytes} B`
+
+  // 截断到两位小数，避免临界值被四舍五入到下一档
+  if (bytes < mebibyte)
+    return `${Math.floor(bytes / kibibyte * 100) / 100} KiB`
+  return `${Math.floor(bytes / mebibyte * 100) / 100} MiB`
+}
+
+export function requestBodySizeClass(bytes: number | null) {
+  if (bytes == null)
+    return 'text-z-text-quaternary'
+  if (bytes < mebibyte)
+    return 'text-z-green-text'
+  if (bytes < 10 * mebibyte)
+    return 'text-z-blue-text'
+  if (bytes < 50 * mebibyte)
+    return 'text-z-orange-text'
+  return 'text-z-red-text'
+}
+
 export function usageTransportType(transport?: string | null) {
   if (transport === 'websocket')
     return 'WS'

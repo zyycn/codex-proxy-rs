@@ -119,6 +119,7 @@
       "keyName": "Key",
       "subscription": "Plan",
       "platformType": "Provider",
+      "requestBodySize": "Body size",
       "transport": "Transport"
     },
     "outputThroughput": "Rate",

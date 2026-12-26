@@ -82,6 +82,7 @@ async fn count_tokens(
     if serde_json::from_slice::<serde::de::IgnoredAny>(&body).is_err() {
         return invalid_request("Token count request must be valid JSON.");
     }
+    let request_body_bytes = body.len() as u64;
     let payload = match RawJsonPayload::new(TOKEN_COUNT_PROTOCOL, body) {
         Ok(payload) => payload,
         Err(_) => return invalid_request("Token count request is invalid."),
@@ -99,6 +100,7 @@ async fn count_tokens(
             metadata: ExecutionRequestMetadata {
                 protocol: TOKEN_COUNT_PROTOCOL.to_owned(),
                 endpoint: uri.path().to_owned(),
+                request_body_bytes: Some(request_body_bytes),
                 transport: ClientTransport::HttpJson,
                 stream: false,
                 client_ip,
@@ -156,6 +158,7 @@ async fn provider_http(
             ProviderHttpHeader::new(name.as_str(), Bytes::copy_from_slice(value.as_bytes()))
         })
         .collect();
+    let request_body_bytes = body.len() as u64;
     let payload = match RawHttpPayload::new(PROVIDER_HTTP_PROTOCOL, body) {
         Ok(payload) => payload,
         Err(_) => return invalid_request("Provider HTTP request is invalid."),
@@ -183,6 +186,7 @@ async fn provider_http(
             metadata: ExecutionRequestMetadata {
                 protocol: PROVIDER_HTTP_PROTOCOL.to_owned(),
                 endpoint: uri.path().to_owned(),
+                request_body_bytes: Some(request_body_bytes),
                 transport: ClientTransport::HttpJson,
                 stream: false,
                 client_ip,

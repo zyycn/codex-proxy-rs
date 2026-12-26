@@ -104,6 +104,7 @@ impl Provider for RetryableProvider {
 
 fn retry_metadata(transport: ClientTransport) -> ExecutionRequestMetadata {
     ExecutionRequestMetadata {
+        request_body_bytes: None,
         protocol: "openai".into(),
         endpoint: "/v1/responses".into(),
         transport,

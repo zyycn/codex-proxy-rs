@@ -34,6 +34,8 @@ struct RequestContext {
     protocol: String,
     endpoint: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    body_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     client_ip: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     user_agent: Option<String>,
@@ -160,13 +162,18 @@ impl RequestObservation {
     pub(super) fn initial(
         request: &NewModelRequest,
     ) -> StoreResult<sqlx::types::Json<Box<RawValue>>> {
-        validate_integers([Some(request.config_revision), request.admission_decision_ms])?;
+        validate_integers([
+            Some(request.config_revision),
+            request.request_body_bytes,
+            request.admission_decision_ms,
+        ])?;
         let observation = Self {
             request: Some(RequestContext {
                 config_revision: request.config_revision,
                 client_api_key_name_snapshot: request.client_api_key_name_snapshot.clone(),
                 protocol: request.protocol.clone(),
                 endpoint: request.endpoint.clone(),
+                body_bytes: request.request_body_bytes,
                 client_ip: request.client_ip.clone(),
                 user_agent: request.user_agent.clone(),
                 reasoning_effort: request.reasoning_effort.clone(),

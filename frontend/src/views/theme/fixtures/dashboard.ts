@@ -13,6 +13,7 @@ interface PreviewUsageRecordOptions {
   provider: 'openai' | 'xai'
   authenticationKind: 'oauth' | 'api_key'
   model: string
+  requestBodyBytes: number | null
   clientTransport: 'http_sse' | 'websocket' | 'http_json'
   upstreamTransport: 'http_sse' | 'websocket'
   reasoningEffort: string
@@ -138,6 +139,7 @@ function previewUsageRecord(options: PreviewUsageRecordOptions): UsageListRecord
     serviceTier: options.provider === 'openai'
       ? 'priority'
       : 'standard',
+    requestBodyBytes: options.requestBodyBytes,
     clientTransport: options.clientTransport,
     upstreamTransport: options.upstreamTransport,
     reasoningEffort: options.reasoningEffort,
@@ -479,6 +481,7 @@ export const themeDashboardSummary = computed<DashboardSummaryResponse>(() => ({
       provider: 'openai',
       authenticationKind: 'oauth',
       model: 'gpt-5.6-codex',
+      requestBodyBytes: 84_320,
       clientTransport: 'http_sse',
       upstreamTransport: 'websocket',
       reasoningEffort: 'high',
@@ -500,6 +503,7 @@ export const themeDashboardSummary = computed<DashboardSummaryResponse>(() => ({
       provider: 'xai',
       authenticationKind: 'oauth',
       model: 'grok-code-fast-1',
+      requestBodyBytes: 1_572_864,
       clientTransport: 'websocket',
       upstreamTransport: 'http_sse',
       reasoningEffort: 'medium',
@@ -520,6 +524,7 @@ export const themeDashboardSummary = computed<DashboardSummaryResponse>(() => ({
       provider: 'openai',
       authenticationKind: 'oauth',
       model: 'gpt-5.5',
+      requestBodyBytes: 13_107_200,
       clientTransport: 'http_sse',
       upstreamTransport: 'websocket',
       reasoningEffort: 'xhigh',
@@ -542,6 +547,7 @@ export const themeDashboardSummary = computed<DashboardSummaryResponse>(() => ({
       provider: 'openai',
       authenticationKind: 'api_key',
       model: 'gpt-5.2',
+      requestBodyBytes: 52_428_800,
       clientTransport: 'http_json',
       upstreamTransport: 'http_sse',
       reasoningEffort: 'low',
@@ -563,6 +569,7 @@ export const themeDashboardSummary = computed<DashboardSummaryResponse>(() => ({
       provider: 'xai',
       authenticationKind: 'api_key',
       model: 'grok-4.20',
+      requestBodyBytes: null,
       clientTransport: 'http_sse',
       upstreamTransport: 'http_sse',
       reasoningEffort: 'high',
@@ -583,6 +590,7 @@ export const themeDashboardSummary = computed<DashboardSummaryResponse>(() => ({
       provider: 'openai',
       authenticationKind: 'oauth',
       model: 'gpt-5.6-codex',
+      requestBodyBytes: 2_688,
       clientTransport: 'websocket',
       upstreamTransport: 'websocket',
       reasoningEffort: 'medium',
@@ -604,6 +612,7 @@ export const themeDashboardSummary = computed<DashboardSummaryResponse>(() => ({
       provider: 'openai',
       authenticationKind: 'oauth',
       model: 'gpt-5.5',
+      requestBodyBytes: 345_817,
       clientTransport: 'http_sse',
       upstreamTransport: 'websocket',
       reasoningEffort: 'high',
@@ -624,6 +633,7 @@ export const themeDashboardSummary = computed<DashboardSummaryResponse>(() => ({
       provider: 'xai',
       authenticationKind: 'oauth',
       model: 'grok-code-fast-1',
+      requestBodyBytes: 48_128,
       clientTransport: 'websocket',
       upstreamTransport: 'http_sse',
       reasoningEffort: 'medium',
@@ -644,6 +654,7 @@ export const themeDashboardSummary = computed<DashboardSummaryResponse>(() => ({
       provider: 'openai',
       authenticationKind: 'oauth',
       model: 'gpt-5.6-codex',
+      requestBodyBytes: 903_121,
       clientTransport: 'http_sse',
       upstreamTransport: 'websocket',
       reasoningEffort: 'xhigh',
@@ -666,6 +677,7 @@ export const themeDashboardSummary = computed<DashboardSummaryResponse>(() => ({
       provider: 'openai',
       authenticationKind: 'api_key',
       model: 'gpt-5.2',
+      requestBodyBytes: 913,
       clientTransport: 'http_json',
       upstreamTransport: 'http_sse',
       reasoningEffort: 'low',

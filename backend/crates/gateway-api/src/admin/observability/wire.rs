@@ -118,6 +118,7 @@ pub struct UsageListRecordView {
     pub upstream_model: Option<String>,
     pub service_tier: Option<String>,
     pub client_transport: String,
+    pub request_body_bytes: Option<u64>,
     pub upstream_transport: Option<String>,
     pub reasoning_effort: Option<String>,
     pub reasoning_preset: Option<String>,
@@ -178,6 +179,7 @@ pub struct UsageRecordView {
     pub service_tier: Option<String>,
     pub status_code: Option<i64>,
     pub client_transport: String,
+    pub request_body_bytes: Option<u64>,
     pub upstream_transport: Option<String>,
     pub protocol: String,
     #[serde(skip_serializing_if = "Option::is_none")]

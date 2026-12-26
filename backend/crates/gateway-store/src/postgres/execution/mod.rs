@@ -64,6 +64,7 @@ pub struct NewModelRequest {
     pub operation: String,
     pub endpoint: String,
     pub client_transport: String,
+    pub request_body_bytes: Option<u64>,
     pub requested_model_id: Option<String>,
     pub client_ip: Option<String>,
     pub user_agent: Option<String>,
@@ -1190,6 +1191,7 @@ fn new_model_request_row(request: CoreNewModelRequest) -> NewModelRequest {
         operation: request.operation.as_str().to_owned(),
         endpoint: request.endpoint,
         client_transport: request.client_transport,
+        request_body_bytes: request.request_body_bytes,
         requested_model_id: request
             .requested_model
             .map(|model| model.as_str().to_owned()),

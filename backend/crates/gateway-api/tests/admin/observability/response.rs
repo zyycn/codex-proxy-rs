@@ -588,6 +588,7 @@ async fn usage_detail_should_keep_attempt_snapshot_contract() {
     );
     assert_eq!(value["data"]["websocketCloseCode"], serde_json::Value::Null);
     assert_eq!(value["data"]["recovered"], true);
+    assert_eq!(value["data"]["requestBodyBytes"], 0);
     assert_eq!(value["data"]["firstTokenLatencyMs"], 20);
     assert_eq!(value["data"]["latencyDetails"]["upstreamResponseMs"], 1_000);
     assert_eq!(
@@ -962,6 +963,7 @@ pub(super) fn usage_record_with_account(
         operation: "responses".to_owned(),
         endpoint: "/v1/responses".to_owned(),
         client_transport: "http_sse".to_owned(),
+        request_body_bytes: Some(0),
         requested_model_id: Some("coding".to_owned()),
         provider_kind: Some("openai".to_owned()),
         provider_account_ref: Some(account_id.to_owned()),
@@ -1122,6 +1124,7 @@ async fn usage_route_projects_request_facts_and_billing() {
             id: "request_endpoint".to_owned(),
             endpoint: "/v1/responses".to_owned(),
             client_transport: "websocket".to_owned(),
+            request_body_bytes: Some(10_485_760),
             requested_model_id: Some("grok-4.5".to_owned()),
             provider_kind: Some("xai".to_owned()),
             provider_account_ref: Some("acct_snapshot".to_owned()),
@@ -1347,6 +1350,7 @@ async fn usage_route_projects_request_facts_and_billing() {
             "compact": value["data"]["items"][0]["compact"],
             "clientTransport": value["data"]["items"][0]["clientTransport"],
             "upstreamTransport": value["data"]["items"][0]["upstreamTransport"],
+            "requestBodyBytes": value["data"]["items"][0]["requestBodyBytes"],
             "latencyDetails": value["data"]["items"][0]["latencyDetails"],
             "firstTokenLatencyMs": value["data"]["items"][0]["firstTokenLatencyMs"],
             "latencyMs": value["data"]["items"][0]["latencyMs"],
@@ -1369,6 +1373,7 @@ async fn usage_route_projects_request_facts_and_billing() {
             "subagentKind": "worker",
             "compact": true,
             "clientTransport": "websocket",
+            "requestBodyBytes": 10_485_760,
             "upstreamTransport": "http_sse",
             "latencyDetails": {
                 "admissionDecisionMs": 1,

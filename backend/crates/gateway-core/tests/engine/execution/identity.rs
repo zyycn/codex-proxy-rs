@@ -120,6 +120,7 @@ fn execution_scope_limits_apply_only_when_starting_a_model() {
                     public_model: PublicModelId::new("gpt-start").unwrap(),
                     operation: start_operation(),
                     metadata: ExecutionRequestMetadata {
+                        request_body_bytes: None,
                         protocol: "openai".into(),
                         endpoint: "host.model".into(),
                         transport: ClientTransport::InternalPlugin,

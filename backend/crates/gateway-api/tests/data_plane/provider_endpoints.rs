@@ -103,6 +103,10 @@ impl ExecutionService for ProviderExecution {
         Box::pin(async move {
             let (captured, response, status) = match request.operation {
                 Operation::CountTokens(count) => {
+                    assert_eq!(
+                        request.metadata.request_body_bytes,
+                        Some(count.payload().body().len() as u64)
+                    );
                     let model = request
                         .upstream_model
                         .expect("token count model binding")
@@ -123,6 +127,10 @@ impl ExecutionService for ProviderExecution {
                     )
                 }
                 Operation::ProviderHttp(http) => {
+                    assert_eq!(
+                        request.metadata.request_body_bytes,
+                        Some(http.payload().body().len() as u64)
+                    );
                     let status = if http.endpoint() == "redirect-fixture" {
                         StatusCode::FOUND
                     } else {

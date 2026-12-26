@@ -323,6 +323,7 @@ impl PluginModels {
             public_model: PublicModelId::new(request.model).map_err(|_| invalid())?,
             operation,
             metadata: ExecutionRequestMetadata {
+                request_body_bytes: None,
                 protocol: request.protocol,
                 endpoint: "host.model".to_owned(),
                 transport: ClientTransport::InternalPlugin,

@@ -119,6 +119,7 @@
       "keyName": "密钥名称",
       "subscription": "订阅",
       "platformType": "平台",
+      "requestBodySize": "请求体大小",
       "transport": "传输"
     },
     "outputThroughput": "速率",

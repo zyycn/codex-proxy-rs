@@ -156,6 +156,7 @@ struct ContextCaptureExecution {
 struct CapturedClientContext {
     public_model: String,
     wire_model: Option<String>,
+    request_body_bytes: Option<u64>,
     client_ip: Option<IpAddr>,
     user_agent: Option<String>,
     endpoint: String,
@@ -229,6 +230,7 @@ impl ExecutionService for ContextCaptureExecution {
             *self.observed.lock().expect("context capture lock") = Some(CapturedClientContext {
                 public_model,
                 wire_model,
+                request_body_bytes: request.metadata.request_body_bytes,
                 client_ip: request.metadata.client_ip,
                 user_agent: request.metadata.user_agent,
                 endpoint: request.metadata.endpoint,
@@ -643,9 +645,14 @@ async fn compressed_http_requests_should_preserve_execution_context_without_tran
     let mut headers = HeaderMap::new();
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     headers.insert("session_id", HeaderValue::from_static("session-test"));
-    let expected = captured_http_request("openai", body.clone(), headers.clone(), None).await;
+    let mut expected = captured_http_request("openai", body.clone(), headers.clone(), None).await;
+    assert_eq!(
+        expected.request_body_bytes,
+        Some(body.to_string().len() as u64)
+    );
     for encoding in ["gzip", "deflate", "zstd"] {
         let compressed = super::request::encode_body(encoding, body.to_string().as_bytes());
+        expected.request_body_bytes = Some(compressed.len() as u64);
         let mut headers = headers.clone();
         headers.insert(CONTENT_ENCODING, HeaderValue::from_static(encoding));
         headers.insert(
@@ -755,6 +762,7 @@ async fn request_context_should_resolve_forwarded_precedence_and_peer_fallback()
         CapturedClientContext {
             public_model: "smart-code".to_owned(),
             wire_model: Some("smart-code".to_owned()),
+            request_body_bytes: Some(br#"{"model":"smart-code","input":"hello"}"#.len() as u64),
             client_ip: Some("198.51.100.1".parse().expect("expected IP")),
             user_agent: Some("Codex-CLI/1.0".to_owned()),
             endpoint: "/v1/responses".to_owned(),
@@ -3637,6 +3645,11 @@ async fn streamed_responses_preserve_input_and_bound_concatenated_zstd() {
                 .take()
                 .expect("request reached execution");
             assert_eq!(captured.input.as_ref(), Some(&input));
+            assert_eq!(
+                captured.request_body_bytes,
+                Some(bytes.len() as u64),
+                "{encoding}"
+            );
             assert!(captured.indexed_output, "{encoding}");
         }
     }

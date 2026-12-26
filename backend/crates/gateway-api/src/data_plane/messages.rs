@@ -77,6 +77,7 @@ async fn execute(
         Err(error) => return project_error_response(client_access_error_response(error)).await,
     };
     let maximum = client.snapshot().responses_max_decompressed_body_bytes();
+    let request_body_bytes = body.len() as u64;
     let body = match decompress_request_body(&body, &headers, maximum) {
         Ok(body) => Bytes::copy_from_slice(&body),
         Err(error) => {
@@ -105,6 +106,7 @@ async fn execute(
             ingress_id,
             headers,
             input: protocol.input(decoded),
+            request_body_bytes,
             middleware_body: body,
         },
         None,

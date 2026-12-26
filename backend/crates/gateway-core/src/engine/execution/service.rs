@@ -979,6 +979,7 @@ impl DefaultExecutionService {
             operation: operation.kind(),
             endpoint: metadata.endpoint,
             client_transport: metadata.transport.as_str().to_owned(),
+            request_body_bytes: metadata.request_body_bytes,
             requested_model: target
                 .into_public_model()
                 .or(provider_observation.requested_model),
@@ -1517,6 +1518,7 @@ impl DefaultExecutionService {
             operation: operation.kind(),
             endpoint: "/api/admin/accounts/connection-test".to_owned(),
             client_transport: ClientTransport::InternalProbe.as_str().to_owned(),
+            request_body_bytes: None,
             requested_model: Some(public_model),
             client_ip: None,
             user_agent: None,

@@ -66,6 +66,7 @@ pub(crate) struct GenerationHttpRequest {
     pub ingress_id: Option<Extension<tower_http::request_id::RequestId>>,
     pub headers: HeaderMap,
     pub input: GenerationInput,
+    pub request_body_bytes: u64,
     pub middleware_body: Bytes,
 }
 
@@ -93,6 +94,7 @@ pub(crate) async fn execute_prepared_generation(
         ingress_id,
         headers,
         input: mut generation,
+        request_body_bytes,
         middleware_body,
     } = request;
     let (client_ip, user_agent) = request_client_context(&headers, peer_address);
@@ -178,7 +180,13 @@ pub(crate) async fn execute_prepared_generation(
                 };
                 terminal_entered.store(true, Ordering::Relaxed);
                 let started = terminal_service
-                    .start_prepared_generation(prepared, decoded, transport, endpoint)
+                    .start_prepared_generation(
+                        prepared,
+                        decoded,
+                        transport,
+                        endpoint,
+                        request_body_bytes,
+                    )
                     .await
                     .map_err(MiddlewareError::Gateway)?;
                 let _ = terminal_request_id.set(started.request_id.clone());
