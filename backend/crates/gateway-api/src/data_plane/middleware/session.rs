@@ -147,7 +147,14 @@ pub(crate) async fn finalize_session(session: Box<dyn ExecutionSession>) {
         return;
     }
     session.cancel();
-    session.detach_finalize().await;
+    // 故障响应仍要等终结完成，但断连或路由超时只能中断等待，不能丢弃结算和准入释放
+    let finalize = session.detach_finalize();
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return finalize.await;
+    };
+    if let Err(error) = runtime.spawn(finalize).await {
+        tracing::warn!(panicked = error.is_panic(), "执行会话终结任务未能完成");
+    }
 }
 
 /// Drop 无法等待异步终结，先同步取消并移交唯一的结算责任

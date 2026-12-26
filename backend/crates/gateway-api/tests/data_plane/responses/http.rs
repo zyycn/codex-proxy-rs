@@ -2553,6 +2553,41 @@ async fn streaming_second_commit_request_should_fail_and_finalize_once() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn disconnect_during_failed_commit_preserves_the_original_finalization() {
+    for streaming in [true, false] {
+        let trace = Arc::new(Trace::default());
+        let finalization = NextStep::DelayedError(Duration::from_secs(2), EngineError::Cancelled);
+        let session = if streaming {
+            FakeSession::streaming(
+                trace.clone(),
+                vec![
+                    NextStep::Event(delivery(started(), CommitRequirement::CommitBeforeDelivery)),
+                    finalization,
+                ],
+            )
+        } else {
+            let mut session = FakeSession::buffered(trace.clone(), vec![started(), completed()]);
+            session.next = VecDeque::from([finalization]);
+            session
+        }
+        .with_commit_failure();
+        // 模拟提交失败后的清理尚未完成时客户端断开，丢弃路由 future
+        assert!(
+            tokio::time::timeout(
+                Duration::from_secs(1),
+                execute_session(Box::new(session), streaming)
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(trace.snapshot().last(), Some(&"wait_error"));
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(trace.snapshot().last(), Some(&"next_error"));
+        assert_eq!(trace.detached_finalizations(), 1);
+    }
+}
+
 #[tokio::test]
 async fn streaming_commit_failure_should_not_deliver_the_prepared_first_frame() {
     let trace = Arc::new(Trace::default());
