@@ -7,7 +7,7 @@ use redis::Script;
 use serde::{Deserialize, Serialize};
 
 use super::invalid;
-use super::{CredentialLeaseRequest, CredentialLeaseScope, RedisCredentialLeaseRepository};
+use super::{CredentialLeaseScope, RedisCredentialLeaseRepository};
 use crate::{StoreResult, redis_unavailable};
 
 // 用过期成员的数量定位有效区间，深分页也不遍历 offset 个成员
@@ -70,15 +70,10 @@ impl RedisCredentialLeaseRepository {
         if !(1..=100).contains(&limit) || offset > u64::from(u32::MAX) {
             return Err(invalid("invalid concurrency page"));
         }
-        let keys = self.keys(&CredentialLeaseRequest {
-            scope: CredentialLeaseScope::ProviderAccount,
-            resource_id: account_id.to_owned(),
-            owner_id: "admin-concurrency".to_owned(),
-            ttl: std::time::Duration::from_secs(1),
-        })?;
+        let active = self.active_key(CredentialLeaseScope::ProviderAccount, account_id)?;
         let (now_ms, total, rows): (i64, u64, Vec<(String, String, String)>) =
             Script::new(PAGE_SCRIPT)
-                .key(&keys[0])
+                .key(active)
                 .arg(offset)
                 .arg(limit)
                 .invoke_async(&mut self.connection.clone())

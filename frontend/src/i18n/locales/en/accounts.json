@@ -305,6 +305,7 @@
     },
     "batchEdit": {
       "title": "Edit accounts",
+      "mixedHint": "Keep mixed values",
       "selectionTitle": "Edit {count} account | Edit {count} accounts",
       "proxyRequired": "Select a proxy that passed the connection test",
       "saved": "Updated {count} account | Updated {count} accounts"
@@ -415,7 +416,8 @@
       "switchAccountSchedule": "Switch account schedule",
       "concurrencyLimit": "Concurrency limit",
       "accountConcurrencyLimit": "Account concurrency limit",
-      "defaultHint": "Blank uses the default",
+      "rpmHelp": "Requests per minute (RPM), counted over the last 60 seconds. Leave blank to use the default or enter 0 for no limit",
+      "invalidRpm": "Leave the request rate blank or enter an integer from 0 to {value}",
       "weight": "Weight",
       "accountSchedulingWeight": "Account scheduling weight",
       "weightHelp": "Higher values get priority, up to 100",

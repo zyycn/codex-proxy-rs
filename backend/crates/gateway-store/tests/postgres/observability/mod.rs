@@ -3482,6 +3482,7 @@ async fn dashboard_shares_bounded_account_reads_for_status_and_capacity() {
         resource_id: "acct_shared_1".to_owned(),
         owner_id: "dashboard-test".to_owned(),
         max_concurrent: 3,
+        rpm_limit: 0,
         ttl: Duration::from_secs(60),
     };
     let CredentialBoundedLeaseAcquisition::Acquired(lease) =

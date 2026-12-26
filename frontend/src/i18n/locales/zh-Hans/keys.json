@@ -114,7 +114,7 @@
       "weeklyLimit": "周限额",
       "weeklyLimitUsd": "周限额（USD）",
       "maximumConcurrency": "最大并发",
-      "requestsPerMinuteRpm": "每分钟请求数（RPM）",
+      "rpmHelp": "单位为次/分钟（RPM），按最近 60 秒统计。留空或填 0 不限",
       "updated": "API密钥已更新",
       "validation": {
         "amount": "{label}必须是非负金额，最多 10 位小数",
@@ -122,7 +122,6 @@
       },
       "enterApiKeyName": "请输入 API密钥名称",
       "invalidKey": "自定义 API密钥只能包含 HTTP 可传输的可见字符，不能包含空格或换行",
-      "requestsPerMinute": "每分钟请求数",
       "peerSharing": "CPR 互联",
       "peerSharingHelp": "允许其他节点查询此密钥的预算、并发上限和 RPM，模型请求可使用所选分组中的 OAuth 和 API 账号",
       "sharePool": "共享账号池概览",
@@ -163,8 +162,7 @@
       "updated": "已更新 {count} 个密钥",
       "description": "已选 {count} 个密钥",
       "partiallyEnabled": "部分密钥已启用",
-      "mixed": "多个值",
-      "clearLimit": "设为不限"
+      "mixed": "多个值"
     }
   }
 }

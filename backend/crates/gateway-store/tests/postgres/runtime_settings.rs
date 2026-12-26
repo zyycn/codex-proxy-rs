@@ -32,6 +32,7 @@ pub(super) fn settings_with_margin(refresh_margin_seconds: u64) -> RuntimeSettin
             refresh_margin_seconds,
             refresh_concurrency: 2,
             max_concurrent_per_account: 3,
+            max_rpm_per_account: 0,
             max_waiting_per_key: 0,
             max_waiting_per_account: 0,
             key_queue_timeout_seconds: 30,
@@ -769,6 +770,7 @@ async fn concurrency_queue_settings_round_trip_into_the_runtime_snapshot() {
     );
     let mut update = settings_with_margin(1234);
     update.values.max_concurrent_per_account = 7;
+    update.values.max_rpm_per_account = 29;
     update.values.refresh_concurrency = 12;
     update.values.max_waiting_per_key = 5;
     update.values.max_waiting_per_account = 7;
@@ -797,6 +799,8 @@ async fn concurrency_queue_settings_round_trip_into_the_runtime_snapshot() {
         .await
         .unwrap();
     let snapshot_values = serde_json::to_value(&snapshot.settings).unwrap();
+    assert_eq!(settings.values.max_rpm_per_account, 29);
+    assert_eq!(snapshot_values["max_rpm_per_account"], 29);
     assert_eq!(
         (
             snapshot_values["max_concurrent_per_account"]

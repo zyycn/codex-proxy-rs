@@ -305,6 +305,7 @@
     },
     "batchEdit": {
       "title": "アカウントを一括編集",
+      "mixedHint": "複数の値を維持",
       "selectionTitle": "アカウントを {count} 件編集",
       "proxyRequired": "テストに合格したプロキシを選択してください",
       "saved": "アカウントを {count} 件更新しました"
@@ -415,7 +416,8 @@
       "switchAccountSchedule": "アカウントの振り分けを切り替え",
       "concurrencyLimit": "同時実行制限",
       "accountConcurrencyLimit": "アカウントの同時実行制限",
-      "defaultHint": "空欄の場合は既定値を使用",
+      "rpmHelp": "1 分あたりのリクエスト数（RPM）の上限。直近 60 秒間で集計し、空欄で既定値、0 で無制限",
+      "invalidRpm": "リクエスト頻度は空欄にするか、0～{value} の整数を入力してください",
       "weight": "重み",
       "accountSchedulingWeight": "アカウントの振り分けの重み",
       "weightHelp": "数値が大きいほど優先されます（最大 100）",

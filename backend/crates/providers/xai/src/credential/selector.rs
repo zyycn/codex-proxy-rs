@@ -395,6 +395,7 @@ impl GrokAccountSessionSelector {
                             selected_id.clone(),
                             selected_revision,
                             context.concurrency_limit(selected),
+                            context.rpm_limit(selected),
                             request.deadline(),
                         )
                         .with_queue_claim(waiting.claim(&selected_id))

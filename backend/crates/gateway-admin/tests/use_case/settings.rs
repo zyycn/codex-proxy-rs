@@ -359,6 +359,7 @@ async fn settings_should_reject_zero_refresh_margin_before_store_call() {
                     refresh_margin_seconds: 0,
                     refresh_concurrency: 1,
                     max_concurrent_per_account: 1,
+                    max_rpm_per_account: 0,
                     max_waiting_per_key: 0,
                     max_waiting_per_account: 0,
                     key_queue_timeout_seconds: 30,

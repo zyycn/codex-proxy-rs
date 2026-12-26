@@ -36,19 +36,23 @@ const overloadOptions = computed(() => [
 
 <template>
   <ZCard :header="t('settings.concurrency.retryTitle')" :description="t('settings.concurrency.retryDescription')" class="@container">
-    <div class="grid min-w-0 gap-4.5 @lg:grid-cols-2 @lg:items-end @3xl:grid-cols-3 @min-[96rem]:grid-cols-6">
-      <ZFormItem class="col-span-full @3xl:col-span-1" :show-message="Boolean(maxAccountRotations.trim())" prop="maxAccountRotations" :label="t('settings.affinity.maxAccountSwitches')" :description="t('settings.affinity.switchLimitHelp')">
+    <div class="grid min-w-0 gap-4.5 @lg:grid-cols-3 @lg:items-end">
+      <ZFormItem :show-message="Boolean(maxAccountRotations.trim())" prop="maxAccountRotations" :label="t('settings.affinity.maxAccountSwitches')">
         <template #label-extra>
           <HelpPopover :label="t('settings.affinity.switchLimitTitle')">
-            {{ t('settings.affinity.switchLimitExceptions') }}
+            <div class="space-y-2">
+              <p>{{ t('settings.affinity.switchLimitHelp') }}</p>
+              <p>{{ t('settings.affinity.switchLimitExceptions') }}</p>
+            </div>
           </HelpPopover>
         </template>
         <ZInput v-model="maxAccountRotations" :aria-label="t('settings.affinity.maxAccountSwitches')" type="number" v-bind="settingsLimits.maxAccountRotations" step="1" />
       </ZFormItem>
-      <ZFormItem :show-message="Boolean(maxSameAccountRetries.trim())" prop="maxSameAccountRetries" :label="t('settings.concurrency.sameAccountRetries.label')" :description="t('settings.concurrency.sameAccountRetries.help')">
+      <ZFormItem :show-message="Boolean(maxSameAccountRetries.trim())" prop="maxSameAccountRetries" :label="t('settings.concurrency.sameAccountRetries.label')">
         <template #label-extra>
           <HelpPopover :label="t('settings.concurrency.sameAccountRetries.helpTitle')">
             <div class="space-y-2">
+              <p>{{ t('settings.concurrency.sameAccountRetries.help') }}</p>
               <p>
                 {{ t('settings.concurrency.sameAccountRetries.scope') }}
               </p>
@@ -63,10 +67,11 @@ const overloadOptions = computed(() => [
         </template>
         <ZInput v-model="maxSameAccountRetries" :aria-label="t('settings.concurrency.sameAccountRetries.label')" type="number" v-bind="settingsLimits.maxSameAccountRetries" step="1" />
       </ZFormItem>
-      <ZFormItem :show-message="Boolean(maxRetryAfterSeconds.trim())" prop="maxRetryAfterSeconds" :label="t('settings.concurrency.retryAfter.label')" :description="t('settings.concurrency.retryAfter.help')">
+      <ZFormItem :show-message="Boolean(maxRetryAfterSeconds.trim())" prop="maxRetryAfterSeconds" :label="t('settings.concurrency.retryAfter.label')">
         <template #label-extra>
           <HelpPopover :label="t('settings.concurrency.retryAfter.helpTitle')">
             <div class="space-y-2">
+              <p>{{ t('settings.concurrency.retryAfter.help') }}</p>
               <p>
                 {{ t('settings.concurrency.retryAfter.waitLimit') }}
               </p>
@@ -88,7 +93,7 @@ const overloadOptions = computed(() => [
           </template>
         </ZInput>
       </ZFormItem>
-      <ZFormItem class="col-span-full @3xl:col-span-1" :label="t('settings.concurrency.overload.label')" :description="t('settings.concurrency.overload.help')">
+      <ZFormItem class="col-span-full" :label="t('settings.concurrency.overload.label')">
         <template #label-extra>
           <HelpPopover :label="t('settings.concurrency.overload.helpTitle')" wide>
             <div class="grid gap-3">
@@ -110,10 +115,9 @@ const overloadOptions = computed(() => [
         />
       </ZFormItem>
       <ZFormItem
-        class="col-span-full @3xl:col-span-2"
+        class="col-span-full"
         prop="overloadRetryDelaysSeconds"
         :label="t('settings.concurrency.overload.delays')"
-        :description="overloadWaitAction === 'retry_same_account' ? t('settings.concurrency.overload.delaysHelp') : t('settings.concurrency.overload.delaysInactive')"
       >
         <template #label-extra>
           <HelpPopover :label="t('settings.concurrency.overload.delaysTitle')" wide>

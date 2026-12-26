@@ -305,6 +305,7 @@
     },
     "batchEdit": {
       "title": "批量編輯賬號",
+      "mixedHint": "多個值，保留原值",
       "selectionTitle": "編輯 {count} 個賬號",
       "proxyRequired": "請選擇已通過測試的代理",
       "saved": "已更新 {count} 個賬號"
@@ -415,7 +416,8 @@
       "switchAccountSchedule": "切換賬號調度",
       "concurrencyLimit": "併發限制",
       "accountConcurrencyLimit": "賬號併發限制",
-      "defaultHint": "留空使用默認值",
+      "rpmHelp": "單位為次/分鐘（RPM），按最近 60 秒統計。留空使用預設值，0 不限",
+      "invalidRpm": "請求頻率可留空，或填寫 0 到 {value} 的整數",
       "weight": "權重",
       "accountSchedulingWeight": "賬號調度權重",
       "weightHelp": "數值越高越優先，最高 100",

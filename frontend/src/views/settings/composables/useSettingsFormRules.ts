@@ -54,6 +54,7 @@ export function useSettingsFormRules(form: () => SettingsForm) {
     'refreshMarginSeconds': integer(settingsLimits.refreshMarginSeconds, t('settings.form.invalidRefreshSettings')),
     'refreshConcurrency': integer(settingsLimits.refreshConcurrency, t('settings.form.invalidRefreshSettings')),
     'maxConcurrentPerAccount': integer(settingsLimits.maxConcurrentPerAccount, t('settings.form.invalidConcurrency')),
+    'maxRpmPerAccount': integer(settingsLimits.maxRpmPerAccount, t('settings.form.invalidRpm')),
     'openaiGuardianReservedConcurrency': integer(settingsLimits.openaiGuardianReservedConcurrency, t('settings.form.invalidReviewConcurrency')),
     'accountAffinity': {
       required: true,

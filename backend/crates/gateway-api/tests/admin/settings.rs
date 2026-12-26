@@ -119,6 +119,7 @@ fn update_body() -> Value {
         "resetCreditLeadMinutes": 10,
         "resetCreditMaxWeeklyRemainingPercent": null
     });
+    body["maxRpmPerAccount"] = json!(0);
     body["resetCreditAlsoOnExpiry"] = json!(false);
     body["sessionErrorProtection"] =
         json!(gateway_core::account::SessionErrorProtection::default());

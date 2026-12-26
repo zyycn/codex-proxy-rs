@@ -19,27 +19,13 @@ use crate::{StoreError, StoreResult, redis_unavailable, require_nonempty};
 
 use super::{
     MAX_REDIS_EXACT_INTEGER, RedisClusterInstance,
-    lease_commands::{LeaseCommands, LeaseScripts},
+    lease_commands::{ADMISSION_TIME, LeaseCommands, LeaseScripts, RPM_REMAINING},
     namespace, resource_fingerprint, wait_queue,
 };
 
-// 集群准入与单机恢复使用同一个 RPM 窗口
-// 回收余量只影响 Redis 键的存活时间，不延长名额或计数的有效期
-const ADMISSION_TIME: &str = r#"
-local rpm_window_ms = 60 * 1000
-local cleanup_grace_ms = 60 * 1000
-local rpm_ttl_ms = rpm_window_ms + cleanup_grace_ms
-local clock = redis.call('TIME')
-local now_ms = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
-local function extend_ttl(key, ttl)
-  local remaining = redis.call('PTTL', key)
-  if remaining ~= -2 and remaining < ttl then redis.call('PEXPIRE', key, ttl) end
-end
-"#;
-
 static LEASES: LazyLock<LeaseScripts> = LazyLock::new(|| {
     LeaseScripts::new(
-        &[ADMISSION_TIME, ADMIT_SCRIPT].concat(),
+        &[ADMISSION_TIME, RPM_REMAINING, ADMIT_SCRIPT].concat(),
         &[ADMISSION_TIME, RENEW_SCRIPT].concat(),
     )
 });
@@ -58,14 +44,10 @@ return 1
 const ADMIT_SCRIPT: &str = r#"
 if not coordinated then return redis.error_reply('coordination state missing') end
 if shared and not current(ARGV[8], ARGV[9], ARGV[3]) then return redis.error_reply('stale capacity revision') end
-local cutoff = now_ms - rpm_window_ms
 local lease_ttl_ms = tonumber(ARGV[2])
 if now_ms + lease_ttl_ms > tonumber(ARGV[5]) then return 3 end
 redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now_ms)
-redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', cutoff)
-
-local rpm = tonumber(ARGV[4])
-local remaining = rpm > 0 and rpm - redis.call('ZCARD', KEYS[2]) or math.huge
+local remaining = rpm_remaining(KEYS[2], tonumber(ARGV[4]))
 if remaining <= 0 then return 1 end
 if tonumber(ARGV[6]) == 0 then return 2 end
 local limit = tonumber(ARGV[3])

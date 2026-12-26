@@ -486,6 +486,7 @@ async fn reauthorization_replay_keeps_the_committed_revision_and_later_profile_e
         notes: None,
         enabled: true,
         concurrency_limit: None,
+        rpm_limit: None,
         weight: gateway_core::account::AccountWeight::DEFAULT,
         model_access: None,
         group_ids: vec![],

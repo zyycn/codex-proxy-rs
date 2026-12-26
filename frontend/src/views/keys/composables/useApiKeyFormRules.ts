@@ -40,7 +40,7 @@ export function useApiKeyLimitRules() {
     dailyLimitUsd: amountRule(t('keys.editor.dailyLimit')),
     weeklyLimitUsd: amountRule(t('keys.editor.weeklyLimit')),
     maxConcurrency: integerRule(t('keys.editor.maximumConcurrency')),
-    requestsPerMinute: integerRule(t('keys.editor.requestsPerMinute')),
+    requestsPerMinute: integerRule(t('common.fields.requestRate')),
   }))
 }
 

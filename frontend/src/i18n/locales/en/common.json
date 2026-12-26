@@ -121,7 +121,8 @@
       "createdAt": "Created",
       "baseUrl": "Base URL",
       "apiKey": "API key",
-      "build": "Build"
+      "build": "Build",
+      "requestRate": "Request rate"
     },
     "language": "Language",
     "validation": {
@@ -140,7 +141,8 @@
       "daysAgo": "{count} d ago"
     },
     "units": {
-      "tokens": "Tokens"
+      "tokens": "Tokens",
+      "requestsPerMinute": "req/min"
     },
     "sizes": {
       "small": "Small",

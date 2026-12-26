@@ -438,6 +438,7 @@ mod batch_update {
         assert!(request.weight.is_none());
         assert!(request.group_ids.is_none());
         assert!(request.concurrency_limit.is_none());
+        assert!(request.rpm_limit.is_none());
         assert!(
             serde_json::from_value::<BatchUpdateAccountsRequest>(json!({
                 "accountIds": ["acct_test"], "enabled": true, "unknownField": true
@@ -472,6 +473,22 @@ mod batch_update {
         cleared.validate().expect("valid clear");
         assert_eq!(cleared.concurrency_limit, Some(None));
         assert!(cleared.weight.is_none());
+        for limit in [None, Some(0), Some(u32::MAX)] {
+            let request: BatchUpdateAccountsRequest = serde_json::from_value(json!({
+                "accountIds": ["acct_test"], "rpmLimit": limit
+            }))
+            .unwrap();
+            request.validate().unwrap();
+            assert_eq!(request.rpm_limit, Some(limit));
+        }
+        for invalid in [json!(-1), json!(1.5), json!(4294967296_u64)] {
+            assert!(
+                serde_json::from_value::<BatchUpdateAccountsRequest>(json!({
+                    "accountIds": ["acct_test"], "rpmLimit": invalid
+                }))
+                .is_err()
+            );
+        }
     }
 
     #[test]

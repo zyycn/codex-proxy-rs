@@ -121,7 +121,8 @@
       "createdAt": "作成日時",
       "baseUrl": "ベース URL",
       "apiKey": "API キー",
-      "build": "ビルド"
+      "build": "ビルド",
+      "requestRate": "リクエスト頻度"
     },
     "language": "表示言語",
     "validation": {
@@ -140,7 +141,8 @@
       "daysAgo": "{count} 日前"
     },
     "units": {
-      "tokens": "Token"
+      "tokens": "Token",
+      "requestsPerMinute": "回/分"
     },
     "sizes": {
       "small": "小",

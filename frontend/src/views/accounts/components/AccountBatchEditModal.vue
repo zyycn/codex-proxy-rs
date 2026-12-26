@@ -1,14 +1,15 @@
 <script setup lang="ts">
+import type { AccountLimitField } from '../utils/schedulingForm'
 import type { Account, AccountGroupRef, AccountModelAccess } from '@/api'
 import { ZButton, ZDialog, ZForm } from '@codex-proxy/ui'
-import { computed, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, ref, shallowReactive, shallowRef, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { batchUpdateAccounts, MAX_ACCOUNT_BATCH_UPDATE } from '@/api'
 import { useAsyncAction } from '@/composables/useAsyncAction'
 import { notification as ZNotification } from '@/plugins/notification'
 import { dialogBusyProps } from '@/utils/dialog'
 import { useAccountSettingsFormRules } from '../composables/useAccountSettingsFormRules'
-import { accountSchedulingValues, concurrencyLimitInput } from '../utils/schedulingForm'
+import { accountLimitInput, accountSchedulingValues } from '../utils/schedulingForm'
 import AccountSettingsFields from './AccountSettingsFields.vue'
 
 const props = defineProps<{
@@ -31,21 +32,23 @@ const catalogAccount = props.accounts[0]
 const provider = props.accounts.every(account => account.provider === catalogAccount?.provider)
   ? catalogAccount?.provider
   : undefined
-const concurrencyLimit = shallowRef(sharedConcurrencyLimit(props.accounts))
+const mixedLimits = shallowReactive(new Set<AccountLimitField>())
+const concurrencyLimit = shallowRef(initialLimit('concurrencyLimit'))
+const rpmLimit = shallowRef(initialLimit('rpmLimit'))
 const weight = shallowRef(sharedWeight(props.accounts))
 const modelAccess = ref<AccountModelAccess>()
 const proxyMode = shallowRef('preserve')
 const proxyId = shallowRef('')
 const selectedGroupIds = ref(sharedGroupIds(props.accounts))
 // 初始共同值只用于展示，批量保存仅覆盖用户改过的字段
-const editedFields = new Set<'concurrencyLimit' | 'weight' | 'groupIds'>()
-watch(concurrencyLimit, () => editedFields.add('concurrencyLimit'), { flush: 'sync' })
+const editedFields = new Set<AccountLimitField | 'weight' | 'groupIds'>()
 watch(weight, () => editedFields.add('weight'), { flush: 'sync' })
 watch(selectedGroupIds, () => editedFields.add('groupIds'), { flush: 'sync' })
 
 const formRef = useTemplateRef<InstanceType<typeof ZForm>>('formElement')
 const form = computed(() => ({
   concurrencyLimit: concurrencyLimit.value,
+  rpmLimit: rpmLimit.value,
   weight: weight.value,
   modelAccess: modelAccess.value,
   proxyMode: proxyMode.value,
@@ -61,7 +64,7 @@ async function requestSave() {
     open.value = false
     return
   }
-  const scheduling = accountSchedulingValues(concurrencyLimit.value, weight.value)
+  const scheduling = accountSchedulingValues(form.value)
 
   await run(async () => {
     const accountIds = props.accounts.map(account => account.id)
@@ -75,6 +78,9 @@ async function requestSave() {
           : proxyId.value.trim(),
       concurrencyLimit: editedFields.has('concurrencyLimit')
         ? scheduling.concurrencyLimit
+        : undefined,
+      rpmLimit: editedFields.has('rpmLimit')
+        ? scheduling.rpmLimit
         : undefined,
       weight: editedFields.has('weight')
         ? scheduling.weight
@@ -95,11 +101,17 @@ async function requestSave() {
   })
 }
 
-function sharedConcurrencyLimit(accounts: Account[]) {
-  const first = accounts[0]?.concurrencyLimit ?? null
-  return accounts.every(account => account.concurrencyLimit === first)
-    ? concurrencyLimitInput(first)
-    : ''
+function initialLimit(key: AccountLimitField) {
+  const first = props.accounts[0]?.[key] ?? null
+  if (props.accounts.every(account => account[key] === first))
+    return accountLimitInput(first)
+  mixedLimits.add(key)
+  return ''
+}
+
+function editLimit(key: AccountLimitField) {
+  mixedLimits.delete(key)
+  editedFields.add(key)
 }
 
 function sharedWeight(accounts: Account[]) {
@@ -139,11 +151,13 @@ function sharedGroupIds(accounts: Account[]) {
     <ZForm ref="formElement" :model="form" :rules="rules" :validate-on-rule-change="false" scroll-to-error focus-on-error novalidate @submit="requestSave">
       <AccountSettingsFields
         v-model:concurrency-limit="concurrencyLimit"
+        v-model:rpm-limit="rpmLimit"
         v-model:weight="weight"
         v-model:model-access="modelAccess"
         v-model:selected-group-ids="selectedGroupIds"
         v-model:proxy-mode="proxyMode"
         v-model:proxy-id="proxyId"
+        :mixed-limits="mixedLimits"
         preserve-model-access
         :show-scheduling="false"
         :model-account="catalogAccount"
@@ -151,6 +165,7 @@ function sharedGroupIds(accounts: Account[]) {
         :groups="groups"
         :groups-loading="groupsLoading"
         :disabled="saving"
+        @edit-limit="editLimit"
         @catalog-refreshed="emit('catalogRefreshed')"
       />
     </ZForm>

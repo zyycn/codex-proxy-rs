@@ -67,6 +67,7 @@ pub struct ProviderSchedulingLeaseRequest {
     account_id: ProviderAccountId,
     credential_revision: CredentialRevision,
     max_concurrent: AccountConcurrency,
+    rpm_limit: u32,
     concurrency_pool: ProviderConcurrencyPool,
     queue_claim: QueueClaim,
     deadline: crate::lifecycle::Deadline,
@@ -80,6 +81,7 @@ impl ProviderSchedulingLeaseRequest {
         account_id: ProviderAccountId,
         credential_revision: CredentialRevision,
         max_concurrent: impl Into<AccountConcurrency>,
+        rpm_limit: u32,
         deadline: impl Into<crate::lifecycle::Deadline>,
     ) -> Self {
         Self {
@@ -88,6 +90,7 @@ impl ProviderSchedulingLeaseRequest {
             account_id,
             credential_revision,
             max_concurrent: max_concurrent.into(),
+            rpm_limit,
             concurrency_pool: ProviderConcurrencyPool::Shared,
             queue_claim: QueueClaim::default(),
             deadline: deadline.into(),
@@ -155,6 +158,11 @@ impl ProviderSchedulingLeaseRequest {
     #[must_use]
     pub const fn credential_revision(&self) -> CredentialRevision {
         self.credential_revision
+    }
+
+    #[must_use]
+    pub const fn rpm_limit(&self) -> u32 {
+        self.rpm_limit
     }
 
     #[must_use]

@@ -48,6 +48,7 @@ export interface AccountImportSettings {
   notes?: string
   enabled: boolean
   concurrencyLimit: number | null
+  rpmLimit: number | null
   weight: number
   modelAccess?: AccountModelAccess
   groupIds: string[]

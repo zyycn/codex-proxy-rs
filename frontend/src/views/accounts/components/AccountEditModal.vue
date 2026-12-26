@@ -11,7 +11,7 @@ import { providerAccounts } from '@/providers/accounts'
 import { dialogBusyProps } from '@/utils/dialog'
 import { useAccountSettingsFormRules } from '../composables/useAccountSettingsFormRules'
 import { accountNameUpdate } from '../utils/accountName'
-import { accountSchedulingValues, concurrencyLimitInput } from '../utils/schedulingForm'
+import { accountLimitInput, accountSchedulingValues } from '../utils/schedulingForm'
 import AccountIdentityCard from './AccountIdentityCard.vue'
 import AccountSettingsFields from './AccountSettingsFields.vue'
 
@@ -35,7 +35,8 @@ const draft = reactive({
   notes: props.account.notes ?? '',
   platformIcon: props.account.platformIcon ?? undefined,
   enabled: props.account.enabled,
-  concurrencyLimit: concurrencyLimitInput(props.account.concurrencyLimit),
+  concurrencyLimit: accountLimitInput(props.account.concurrencyLimit),
+  rpmLimit: accountLimitInput(props.account.rpmLimit),
   weight: String(props.account.weight),
   modelAccess: {
     ...props.account.modelAccess,
@@ -64,7 +65,7 @@ async function requestSave() {
     return
 
   const { account } = props
-  const scheduling = accountSchedulingValues(draft.concurrencyLimit, draft.weight)
+  const scheduling = accountSchedulingValues(draft)
   await run(async () => {
     await updateAccount({
       connection: connection.value?.change,
@@ -80,8 +81,7 @@ async function requestSave() {
           ? ''
           : draft.proxyId.trim(),
       enabled: draft.enabled,
-      concurrencyLimit: scheduling.concurrencyLimit,
-      weight: scheduling.weight,
+      ...scheduling,
       modelAccess: draft.modelAccess,
       groupIds: [
         ...new Set(draft.selectedGroupIds),
@@ -114,6 +114,7 @@ async function requestSave() {
         v-model:platform-icon="draft.platformIcon"
         v-model:enabled="draft.enabled"
         v-model:concurrency-limit="draft.concurrencyLimit"
+        v-model:rpm-limit="draft.rpmLimit"
         v-model:weight="draft.weight"
         v-model:model-access="draft.modelAccess"
         v-model:selected-group-ids="draft.selectedGroupIds"

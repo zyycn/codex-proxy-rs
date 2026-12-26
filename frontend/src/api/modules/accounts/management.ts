@@ -68,6 +68,7 @@ interface AccountUpdateParam {
   notes?: string
   enabled: boolean
   concurrencyLimit: number | null
+  rpmLimit: number | null
   weight: number
   modelAccess?: AccountModelAccess
   groupIds: string[]
@@ -82,6 +83,7 @@ interface AccountBatchUpdateParam {
   accountIds: string[]
   enabled?: boolean
   concurrencyLimit?: number | null
+  rpmLimit?: number | null
   weight?: number
   modelAccess?: AccountModelAccess
   groupIds?: string[]

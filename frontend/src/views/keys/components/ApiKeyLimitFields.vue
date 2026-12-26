@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import type { ApiKeyLimitField } from '../composables/useApiKeyFormRules'
-import { ZButton, ZFormItem, ZInput } from '@codex-proxy/ui'
+import { ZFormItem, ZInput } from '@codex-proxy/ui'
 import { DollarSign } from '@lucide/vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import HelpPopover from '@/components/HelpPopover.vue'
 
 defineProps<{ disabled: boolean, mixed?: ApiKeyLimitField[] }>()
 const emit = defineEmits<{ edit: [field: ApiKeyLimitField] }>()
@@ -37,8 +38,8 @@ const fields = computed(() => [
   {
     key: 'requestsPerMinute',
     model: requestsPerMinute,
-    label: t('keys.editor.requestsPerMinuteRpm'),
-    accessible: t('keys.editor.requestsPerMinute'),
+    label: t('common.fields.requestRate'),
+    accessible: t('common.fields.requestRate'),
     money: false,
   },
 ] as const)
@@ -49,19 +50,16 @@ function update(field: typeof fields.value[number], value: string) {
 </script>
 
 <template>
-  <div class="grid grid-cols-2 gap-4 sm:grid-cols-4">
+  <div class="grid gap-4" :class="mixed ? 'min-[24rem]:grid-cols-2 md:grid-cols-4' : 'grid-cols-2 sm:grid-cols-4'">
     <ZFormItem v-for="field in fields" :key="field.key" :prop="field.key" :label="field.label">
-      <template v-if="mixed?.includes(field.key)" #label-extra>
-        <span class="text-z-xs text-z-text-secondary">{{ t('keys.batch.mixed') }}</span>
-      </template>
-      <template v-if="mixed?.includes(field.key)" #extra>
-        <ZButton text size="small" :disabled="disabled" @click="update(field, '')">
-          {{ t('keys.batch.clearLimit') }}
-        </ZButton>
+      <template v-if="field.key === 'requestsPerMinute'" #label-extra>
+        <HelpPopover :label="field.label" :content="t('keys.editor.rpmHelp')" />
       </template>
       <ZInput
         :model-value="field.model.value" type="number" min="0" :step="field.money ? 'any' : '1'"
-        :aria-label="field.accessible" :placeholder="t('common.values.unlimited')" :disabled="disabled"
+        :aria-label="field.accessible" :disabled="disabled"
+        :placeholder="mixed?.includes(field.key) ? t('keys.batch.mixed') : t('common.values.unlimited')"
+        :aria-description="field.key === 'requestsPerMinute' ? t('common.units.requestsPerMinute') : undefined"
         @update:model-value="update(field, $event)"
       >
         <template v-if="field.money" #prefix>

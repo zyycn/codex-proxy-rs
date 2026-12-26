@@ -118,6 +118,7 @@ pub struct AccountSelectionPolicy {
     smart_scheduling: SmartSchedulingConfig,
     quota_reset_window_weights: QuotaResetConfig,
     max_concurrent_per_account: AccountConcurrency,
+    max_rpm_per_account: u32,
     queue_policy: ConcurrencyQueuePolicy,
     openai_guardian_reserved_concurrency: u32,
     account_affinity: AccountAffinity,
@@ -138,6 +139,7 @@ impl AccountSelectionPolicy {
             smart_scheduling: SmartSchedulingConfig::default(),
             quota_reset_window_weights: QuotaResetConfig::default(),
             max_concurrent_per_account: max_concurrent_per_account.into(),
+            max_rpm_per_account: 0,
             openai_guardian_reserved_concurrency: 0,
             account_affinity: AccountAffinity::default(),
             migrate_session_on_account_loss: true,
@@ -246,6 +248,12 @@ impl AccountSelectionPolicy {
     #[must_use]
     pub const fn session_affinity_ttl(self) -> Duration {
         self.session_affinity_ttl
+    }
+
+    #[must_use]
+    pub const fn with_max_rpm_per_account(mut self, limit: u32) -> Self {
+        self.max_rpm_per_account = limit;
+        self
     }
 
     /// 只传递冻结的运行设置，Guardian 分类与预留策略由 OpenAI Provider 解释
@@ -840,6 +848,15 @@ impl AccountSelectionContext {
             self.preferred_account = Some(id.clone());
             self.preferred_account_overrides_weight = true;
         }
+    }
+
+    /// 普通池和审批池共用账号 RPM，显式设置 0 时不继承全局限制
+    #[must_use]
+    pub fn rpm_limit(&self, candidate: &AccountCandidate) -> u32 {
+        candidate
+            .account
+            .rpm_limit()
+            .unwrap_or(self.policy.max_rpm_per_account)
     }
 
     /// 本请求在该账号上可使用的并发上限；资格判断、租约与策略投影必须共用这一口径

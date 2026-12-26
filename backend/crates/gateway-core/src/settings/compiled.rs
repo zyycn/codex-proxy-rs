@@ -126,6 +126,7 @@ impl CompiledSettings {
             strategy,
             AccountConcurrency::new(settings.max_concurrent_per_account),
         )
+        .with_max_rpm_per_account(settings.max_rpm_per_account)
         .with_openai_guardian_reserved_concurrency(settings.openai_guardian_reserved_concurrency)
         .with_account_affinity(settings.account_affinity)
         .with_migrate_session_on_account_loss(settings.migrate_session_on_account_loss)

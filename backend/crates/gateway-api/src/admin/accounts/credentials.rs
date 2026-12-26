@@ -48,6 +48,11 @@ pub struct AccountImportSettingsRequest {
     pub enabled: bool,
     #[serde(deserialize_with = "deserialize_required_nullable")]
     pub concurrency_limit: Option<u64>,
+    #[serde(
+        default,
+        deserialize_with = "super::wire::deserialize_optional_nullable_limit"
+    )]
+    pub rpm_limit: Option<Option<u32>>,
     pub weight: u64,
     pub model_access: Option<gateway_core::account::AccountModelAccess>,
     pub group_ids: Vec<String>,
@@ -77,6 +82,7 @@ impl AccountImportSettingsRequest {
             notes: self.notes,
             enabled: self.enabled,
             concurrency_limit: parse_concurrency_limit(self.concurrency_limit)?,
+            rpm_limit: self.rpm_limit,
             weight: parse_account_weight(self.weight)?,
             model_access: self.model_access,
             group_ids: validate_wire_group_ids(&self.group_ids)?,
@@ -226,6 +232,11 @@ pub struct UpdateAccountRequest {
     pub enabled: bool,
     #[serde(deserialize_with = "deserialize_required_nullable")]
     pub concurrency_limit: Option<u64>,
+    #[serde(
+        default,
+        deserialize_with = "super::wire::deserialize_optional_nullable_limit"
+    )]
+    pub rpm_limit: Option<Option<u32>>,
     pub weight: u64,
     pub model_access: Option<gateway_core::account::AccountModelAccess>,
     pub group_ids: Vec<String>,
@@ -262,6 +273,7 @@ impl UpdateAccountRequest {
             notes: self.notes,
             enabled: self.enabled,
             concurrency_limit: parse_concurrency_limit(self.concurrency_limit)?,
+            rpm_limit: self.rpm_limit,
             weight: parse_account_weight(self.weight)?,
             model_access: self.model_access,
             group_ids: validate_wire_group_ids(&self.group_ids)?,

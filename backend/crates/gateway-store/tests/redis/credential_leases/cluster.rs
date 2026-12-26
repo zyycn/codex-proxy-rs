@@ -56,6 +56,51 @@ async fn cleanup(connection: &mut ConnectionManager, namespace: &str) {
 }
 
 #[tokio::test]
+async fn account_rpm_is_atomic_across_gateways_and_independent_of_active_slots() {
+    let Some((nodes, mut redis, namespace)) = cluster().await else {
+        return;
+    };
+    let mut request = scheduling_request("acct_rpm", "worker", 0);
+    request.rpm_limit = 4;
+    let attempts = futures::future::join_all(
+        (0..18).map(|i| nodes[i % nodes.len()].try_acquire_bounded_lease(&request)),
+    )
+    .await;
+    let mut granted = 0;
+    for result in attempts {
+        match result.unwrap() {
+            CredentialBoundedLeaseAcquisition::Acquired(lease) => {
+                granted += 1;
+                lease.release().await.unwrap();
+            }
+            CredentialBoundedLeaseAcquisition::Busy { retry_after } => {
+                assert!(
+                    retry_after
+                        .is_some_and(|delay| !delay.is_zero() && delay <= Duration::from_secs(60))
+                );
+            }
+        }
+    }
+    assert_eq!(granted, 4);
+
+    request.scope = CredentialLeaseScope::ProviderAccountReserved;
+    request.max_concurrent = 1;
+    request.rpm_limit = 2;
+    assert!(matches!(
+        nodes[1].try_acquire_bounded_lease(&request).await.unwrap(),
+        CredentialBoundedLeaseAcquisition::Busy {
+            retry_after: Some(_)
+        }
+    ));
+    request.resource_id = "acct_other".to_owned();
+    acquired(nodes[2].try_acquire_bounded_lease(&request).await.unwrap())
+        .release()
+        .await
+        .unwrap();
+    cleanup(&mut redis, &namespace).await;
+}
+
+#[tokio::test]
 async fn shared_queue_orders_guardian_and_scores_global_depths_independently_of_reserved_capacity()
 {
     let Some(([one, two, three], mut redis, namespace)) = cluster().await else {

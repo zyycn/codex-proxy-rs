@@ -54,6 +54,7 @@ pub struct SettingsValues {
     pub(crate) request_location_enabled: bool,
     pub(crate) request_location: crate::account::RequestLocation,
     pub(crate) max_concurrent_per_account: u32,
+    pub(crate) max_rpm_per_account: u32,
     pub(crate) max_waiting_per_key: u32,
     pub(crate) max_waiting_per_account: u32,
     pub(crate) key_queue_timeout_seconds: u32,
@@ -189,6 +190,12 @@ impl SettingsValues {
     }
 
     #[must_use]
+    pub const fn with_max_rpm_per_account(mut self, limit: u32) -> Self {
+        self.max_rpm_per_account = limit;
+        self
+    }
+
+    #[must_use]
     pub const fn with_openai_guardian_reserved_concurrency(mut self, reserved: u32) -> Self {
         self.openai_guardian_reserved_concurrency = reserved;
         self
@@ -317,6 +324,7 @@ impl SettingsValues {
             request_location_enabled: false,
             request_location: crate::account::RequestLocation::default(),
             max_concurrent_per_account,
+            max_rpm_per_account: 0,
             max_waiting_per_key: 0,
             max_waiting_per_account: 0,
             key_queue_timeout_seconds: 30,

@@ -149,7 +149,7 @@ impl RuntimeSettingsRepository for PgRuntimeSettingsRepository {
 pub(crate) async fn load_runtime_settings_from_pool(pool: &PgPool) -> StoreResult<RuntimeSettings> {
     let row = sqlx::query_as::<_, RuntimeSettingsRow>(
             "select provider_settings_json, provider_request_profiles_json, config_revision, admin_api_key, refresh_margin_seconds, request_location_json, request_location_enabled, codex_privacy_policy_json,
-                    refresh_concurrency, max_concurrent_per_account,
+                    refresh_concurrency, max_concurrent_per_account, max_rpm_per_account,
                     rotation_strategy, smart_scheduling_json, quota_reset_window_weights_json, model_mappings_json, usage_retention_days, ops_event_retention_days,
                     audit_retention_days, require_codex_client, min_codex_desktop_version,
                     min_codex_cli_version, updated_at, responses_max_decompressed_body_bytes, max_waiting_per_key, max_waiting_per_account, key_queue_timeout_seconds, account_queue_timeout_seconds, switch_account_on_queue_failure, max_same_account_retries, max_retry_after_seconds, overload_wait_action, overload_retry_delays_seconds, openai_guardian_reserved_concurrency, openai_request_settings_json, openai_websocket_pool_json, account_affinity_json ->> 'mode' as account_affinity, migrate_session_on_account_loss, max_account_rotations, session_affinity_ttl_hours,
@@ -383,7 +383,7 @@ pub(crate) async fn load_runtime_settings_in_transaction(
 ) -> StoreResult<RuntimeSettings> {
     let row = sqlx::query_as::<_, RuntimeSettingsRow>(
         "select provider_settings_json, provider_request_profiles_json, config_revision, admin_api_key, refresh_margin_seconds, request_location_json, request_location_enabled, codex_privacy_policy_json,
-                refresh_concurrency, max_concurrent_per_account,
+                refresh_concurrency, max_concurrent_per_account, max_rpm_per_account,
                 rotation_strategy, smart_scheduling_json, quota_reset_window_weights_json, model_mappings_json, usage_retention_days, ops_event_retention_days,
                 audit_retention_days, require_codex_client, min_codex_desktop_version,
                 min_codex_cli_version, updated_at, responses_max_decompressed_body_bytes, max_waiting_per_key, max_waiting_per_account, key_queue_timeout_seconds, account_queue_timeout_seconds, switch_account_on_queue_failure, max_same_account_retries, max_retry_after_seconds, overload_wait_action, overload_retry_delays_seconds, openai_guardian_reserved_concurrency, openai_request_settings_json, openai_websocket_pool_json, account_affinity_json ->> 'mode' as account_affinity, migrate_session_on_account_loss, max_account_rotations, session_affinity_ttl_hours,
@@ -486,6 +486,7 @@ pub(crate) async fn update_runtime_settings_in_transaction(
                      session_error_protection_revision = case when (session_error_protection_json - 'message') is distinct from ($45::jsonb - 'message') then config_revision + 1 else session_error_protection_revision end,
                      session_error_protection_json = $45,
                      reset_credit_also_on_expiry = $46,
+                     max_rpm_per_account = $47,
 	                 updated_at = now()
 	             where id = 1
 	             returning config_revision",
@@ -544,6 +545,7 @@ pub(crate) async fn update_runtime_settings_in_transaction(
     .bind(update.values.require_codex_client)
     .bind(sqlx::types::Json(&update.values.session_error_protection))
     .bind(update.values.reset_credit_also_on_expiry)
+    .bind(i64::from(update.values.max_rpm_per_account))
     .fetch_optional(&mut **transaction)
     .await
     .map_err(|source| postgres_unavailable("update runtime settings in transaction", source))?
@@ -617,6 +619,7 @@ struct RuntimeSettingsRow {
     refresh_margin_seconds: i64,
     refresh_concurrency: i64,
     max_concurrent_per_account: i64,
+    max_rpm_per_account: i64,
     smart_scheduling_json: sqlx::types::Json<gateway_core::account::SmartSchedulingConfig>,
     quota_reset_window_weights_json: sqlx::types::Json<gateway_core::account::QuotaResetConfig>,
     rotation_strategy: String,
@@ -695,6 +698,7 @@ fn runtime_settings_from_row(row: RuntimeSettingsRow) -> StoreResult<RuntimeSett
             refresh_margin_seconds: to_u64(row.refresh_margin_seconds)?,
             refresh_concurrency: to_u32(row.refresh_concurrency)?,
             max_concurrent_per_account: to_u32(row.max_concurrent_per_account)?,
+            max_rpm_per_account: to_u32(row.max_rpm_per_account)?,
             smart_scheduling: row.smart_scheduling_json.0,
             quota_reset_window_weights: row.quota_reset_window_weights_json.0,
             codex_privacy_policy: row.codex_privacy_policy_json.0,
