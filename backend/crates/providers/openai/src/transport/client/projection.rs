@@ -45,11 +45,7 @@ impl<'a> BodyProjection<'a> {
         context: CodexRequestContext<'_>,
         headers: &mut HeaderMap,
     ) -> Result<(), PrivacyError> {
-        let scope = CorrelationScope::for_request(
-            context.client_api_key_id,
-            context.provider_account_id,
-            context.installation_id,
-        );
+        let scope = CorrelationScope::for_request(&context);
         if !profile.passthrough
             && let Some(Value::String(originator)) =
                 self.body.pointer_mut("/client_metadata/originator")

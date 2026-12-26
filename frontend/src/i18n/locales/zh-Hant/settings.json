@@ -899,6 +899,12 @@
     },
     "requestOptions": {
       "title": "請求設置",
+      "correlationScope": "關聯識別碼隔離範圍",
+      "perAccount": "按帳號隔離",
+      "perAccountHelp": "預設策略。切換帳號後，會話、執行緒、視窗 ID 和快取鍵隨帳號變更，切回原帳號時恢復原值",
+      "acrossAccounts": "跨帳號沿用",
+      "acrossAccountsHelp": "同一 API 金鑰下，切換帳號後這些識別碼和快取鍵保持不變。上游可據此關聯不同帳號的請求，不保證命中快取",
+      "correlationScopeHelp": "兩種策略都會隔離不同的 API 金鑰。變更策略後，現有會話的下一次請求也會使用新的識別碼",
       "residency": "資料駐留",
       "residencyPlaceholder": "us",
       "accountRoutingOverride": "帳號路由",

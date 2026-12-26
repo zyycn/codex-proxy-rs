@@ -5,7 +5,7 @@ use crate::transport::protocol::responses::{SocketAttempt, SocketLocation};
 
 use super::*;
 use crate::credential::CodexSelectionModel;
-use crate::transport::{CodexTransportDecision, ResponseChunk};
+use crate::transport::{CodexTransportDecision, CorrelationScope, ResponseChunk};
 use gateway_core::operation::RawJsonPayload;
 
 const MAX_COOKIE_HEADER_BYTES: usize = 16 * 1024;
@@ -762,7 +762,7 @@ impl CodexProvider {
                 }
                 (
                     media.affinity(http, &middleware_headers, context.client_api_key_ref()),
-                    media.scoped_body(context.client_api_key_ref(), lease.account_id())?,
+                    media.scoped_body(correlation_scope(&context, lease.account_id()))?,
                     http.payload().context(),
                     media.model.clone(),
                 )
@@ -1113,6 +1113,19 @@ const fn accepts_backend_transport(
     }
 }
 
+fn correlation_scope<'a>(
+    context: &'a AttemptContext,
+    account: &'a gateway_core::account::ProviderAccountId,
+) -> CorrelationScope<'a> {
+    use gateway_core::settings::OpenAiCorrelationScope;
+
+    let key = context.client_api_key_ref();
+    match context.openai_request_settings().correlation_scope {
+        OpenAiCorrelationScope::ClientAccount => CorrelationScope::ClientAccount(key, account),
+        OpenAiCorrelationScope::ClientKey => CorrelationScope::ClientKey(key),
+    }
+}
+
 fn codex_request_context<'a>(
     context: &'a AttemptContext,
     account: &'a ProviderAccount,
@@ -1122,8 +1135,7 @@ fn codex_request_context<'a>(
     account_selection: CodexAccountSelectionTelemetry<'a>,
 ) -> CodexRequestContext<'a> {
     CodexRequestContext {
-        client_api_key_id: Some(context.client_api_key_ref()),
-        provider_account_id: Some(account.id()),
+        correlation_scope: Some(correlation_scope(context, account.id())),
         cookie_header: cookie_header.map(ExposeSecret::expose_secret),
         account_selection,
         ..CodexRequestContext::auxiliary(
