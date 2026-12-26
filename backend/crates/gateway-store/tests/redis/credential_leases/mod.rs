@@ -190,6 +190,43 @@ async fn scheduling_lease_ignores_future_last_started_signal() {
 }
 
 #[tokio::test]
+async fn cancelled_acquisition_releases_a_grant_that_redis_has_already_created() {
+    let Some((repository, _, _)) = repository().await else {
+        return;
+    };
+    let request = scheduling_request("acct_pending", "worker-pending", 1);
+    // 先加载脚本，下一次申请只需一次 Redis 往返
+    acquired(
+        repository
+            .try_acquire_bounded_lease(&request)
+            .await
+            .unwrap(),
+    )
+    .release()
+    .await
+    .unwrap();
+    let mut pending = repository.try_acquire_bounded_lease(&request);
+    assert!(futures::poll!(&mut pending).is_pending());
+    let in_flight = || async {
+        repository
+            .credential_runtime_signals(std::slice::from_ref(&request.resource_id))
+            .await
+            .unwrap()[0]
+            .in_flight
+    };
+    // 不再轮询申请 future，独立确认 Redis 已占用名额
+    assert_eq!(in_flight().await, 1);
+    drop(pending);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while in_flight().await != 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("取消不能让账号一直占用并发直至租约到期");
+}
+
+#[tokio::test]
 async fn maintained_scheduling_lease_survives_initial_ttl_and_releases_on_drop() {
     let scopes = [
         CredentialLeaseScope::ProviderAccount,

@@ -407,10 +407,19 @@ impl RedisCredentialLeaseRepository {
         request: &CredentialBoundedLeaseRequest,
         metadata: Option<&gateway_core::provider_ports::ProviderLeaseMetadata>,
     ) -> StoreResult<CredentialBoundedLeaseAcquisition> {
+        self.acquire_bounded(request, metadata, None).await
+    }
+
+    async fn acquire_bounded(
+        &self,
+        request: &CredentialBoundedLeaseRequest,
+        metadata: Option<&gateway_core::provider_ports::ProviderLeaseMetadata>,
+        cleanup: Option<&cleanup::SchedulingLeaseCleanup>,
+    ) -> StoreResult<CredentialBoundedLeaseAcquisition> {
         request.validate()?;
         let lease_request = request.lease_request();
         let attempt = self
-            .acquire_with_limits(&lease_request, request.max_concurrent, metadata)
+            .acquire_with_limits(&lease_request, request.max_concurrent, metadata, cleanup)
             .await?;
         match attempt.grant {
             Some(grant) => Ok(CredentialBoundedLeaseAcquisition::Acquired(
@@ -505,6 +514,7 @@ impl RedisCredentialLeaseRepository {
         request: &CredentialLeaseRequest,
         max_concurrent: u32,
         metadata: Option<&gateway_core::provider_ports::ProviderLeaseMetadata>,
+        cleanup: Option<&cleanup::SchedulingLeaseCleanup>,
     ) -> StoreResult<LeaseAttempt> {
         request.validate()?;
         if max_concurrent == 0 && request.scope != CredentialLeaseScope::ProviderAccount {
@@ -517,31 +527,43 @@ impl RedisCredentialLeaseRepository {
         let signal_ttl = SIGNAL_TTL_MILLIS.max(ttl_millis);
         let detail = details::encode(metadata)?;
         let mut connection = self.connection.clone();
-        let (acquired, fence, expires_at, retry_after): (i64, String, String, String) =
-            Script::new(ACQUIRE_SCRIPT)
-                .key(&keys[0])
-                .key(&keys[1])
-                .key(&keys[2])
-                .key(details::detail_key(&keys[0], &lease_id))
-                .arg(owner)
-                .arg(&lease_id)
-                .arg(ttl_millis)
-                .arg(max_concurrent)
-                .arg(signal_ttl)
-                .arg(detail)
-                .invoke_async(&mut connection)
-                .await
-                .map_err(|source| redis_unavailable("acquire credential lease", source))?;
-        if acquired == 0 {
-            return Ok(LeaseAttempt {
-                grant: None,
-                retry_after: Some(duration(&retry_after)?),
-            });
-        }
-        Ok(LeaseAttempt {
-            grant: Some(grant(lease_id, &fence, &expires_at)?),
-            retry_after: None,
-        })
+        let attempt = async move {
+            let (acquired, fence, expires_at, retry_after): (i64, String, String, String) =
+                Script::new(ACQUIRE_SCRIPT)
+                    .key(&keys[0])
+                    .key(&keys[1])
+                    .key(&keys[2])
+                    .key(details::detail_key(&keys[0], &lease_id))
+                    .arg(owner)
+                    .arg(&lease_id)
+                    .arg(ttl_millis)
+                    .arg(max_concurrent)
+                    .arg(signal_ttl)
+                    .arg(detail)
+                    .invoke_async(&mut connection)
+                    .await
+                    .map_err(|source| redis_unavailable("acquire credential lease", source))?;
+            if acquired == 0 {
+                return Ok(LeaseAttempt {
+                    grant: None,
+                    retry_after: Some(duration(&retry_after)?),
+                });
+            }
+            Ok(LeaseAttempt {
+                grant: Some(grant(lease_id, &fence, &expires_at)?),
+                retry_after: None,
+            })
+        };
+        // 正常路径直接等 Redis 回包，仅等待中途被取消时才交给后台接续
+        let mut pending = PendingAcquisition {
+            repository: self,
+            request,
+            cleanup,
+            attempt: Some(Box::pin(attempt)),
+        };
+        let result = pending.attempt.as_mut().expect("pending acquisition").await;
+        pending.attempt = None;
+        result
     }
 
     async fn runtime_signals(
@@ -706,7 +728,7 @@ impl RedisProviderLeaseCoordinator {
         }
         let acquisition = self
             .repository
-            .try_acquire_bounded_lease_with_metadata(
+            .acquire_bounded(
                 &CredentialBoundedLeaseRequest {
                     scope: CredentialLeaseScope::scheduling(request.concurrency_pool()),
                     resource_id: request.account_id().as_str().to_owned(),
@@ -715,6 +737,7 @@ impl RedisProviderLeaseCoordinator {
                     ttl,
                 },
                 request.metadata(),
+                Some(&self.cleanup),
             )
             .await
             .map_err(|source| crate::provider_unavailable("acquire scheduling lease", source))?;
@@ -855,7 +878,7 @@ impl CredentialLeaseRepository for RedisCredentialLeaseRepository {
         &self,
         request: &CredentialLeaseRequest,
     ) -> StoreResult<Option<CredentialLeaseGrant>> {
-        self.acquire_with_limits(request, 1, None)
+        self.acquire_with_limits(request, 1, None, None)
             .await
             .map(|attempt| attempt.grant)
     }
@@ -926,6 +949,41 @@ impl CredentialLeaseRepository for RedisCredentialLeaseRepository {
 struct LeaseAttempt {
     grant: Option<CredentialLeaseGrant>,
     retry_after: Option<Duration>,
+}
+
+struct PendingAcquisition<'a> {
+    repository: &'a RedisCredentialLeaseRepository,
+    request: &'a CredentialLeaseRequest,
+    cleanup: Option<&'a cleanup::SchedulingLeaseCleanup>,
+    attempt: Option<futures::future::BoxFuture<'static, StoreResult<LeaseAttempt>>>,
+}
+
+impl Drop for PendingAcquisition<'_> {
+    fn drop(&mut self) {
+        let Some(attempt) = self.attempt.take() else {
+            return;
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let repository = self.repository.clone();
+        let request = self.request.clone();
+        let release = async move {
+            // 仅凭申请时的账号不能安全释放，须取得本次脚本返回的租约和 fencing token
+            if let Ok(LeaseAttempt {
+                grant: Some(grant), ..
+            }) = attempt.await
+                && let Err(error) = repository.release_credential_lease(&request, &grant).await
+            {
+                tracing::warn!(%error, "已取消申请的租约释放失败，依赖 TTL 回收");
+            }
+        };
+        if let Some(cleanup) = self.cleanup {
+            cleanup.spawn(release);
+        } else {
+            drop(runtime.spawn(release));
+        }
+    }
 }
 
 fn grant(lease_id: String, fence: &str, expires_at: &str) -> StoreResult<CredentialLeaseGrant> {
