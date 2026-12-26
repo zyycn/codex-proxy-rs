@@ -103,6 +103,7 @@ watch(
 
     <BackupRecordsCard
       v-model:delete-open="showDelete"
+      :storage-ready="verified"
       :records="records"
       :page="page"
       :page-size="pageSize"

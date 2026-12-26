@@ -16,8 +16,8 @@ use gateway_admin::{
         backup::{
             BackupError, BackupObjectMetadata, BackupRecord, BackupRecordListQuery,
             BackupRecordPage, BackupRecordSeed, BackupSettings, BackupStatus,
-            BackupStatusTransition, BackupStorageConfig, BackupTriggerKind, ConnectionTestResult,
-            UpdateBackupScheduleCommand, UpdateBackupStorageCommand,
+            BackupStatusTransition, BackupStorageBackend, BackupStorageConfig, BackupTriggerKind,
+            ConnectionTestResult, UpdateBackupScheduleCommand, UpdateBackupStorageCommand,
         },
     },
     ports::{
@@ -50,6 +50,7 @@ pub(crate) fn configured_settings() -> BackupSettings {
     let now = Utc::now();
     BackupSettings {
         storage_revision: 1,
+        storage_backend: BackupStorageBackend::S3,
         endpoint: Some("https://s3.example.com".to_owned()),
         region: Some("auto".to_owned()),
         bucket: Some("backup-bucket".to_owned()),
@@ -204,15 +205,7 @@ impl BackupRepository for FakeBackupRepository {
     ) -> AdminStoreResult<(BackupSettings, Revision)> {
         let mut settings = self.settings.lock().expect("settings");
         settings.storage_revision += 1;
-        settings.endpoint = Some(command.endpoint);
-        settings.region = Some(command.region);
-        settings.bucket = Some(command.bucket);
-        settings.access_key_id = Some(command.access_key_id);
-        if let Some(secret) = command.secret_access_key {
-            settings.secret_access_key = Some(secret);
-        }
-        settings.prefix = Some(command.prefix);
-        settings.force_path_style = command.force_path_style;
+        settings.apply_storage_update(command);
         settings.last_verified_at = None;
         settings.updated_at = Utc::now();
         let revision = Revision::new(settings.storage_revision).map_err(|_| {
@@ -632,6 +625,7 @@ pub(crate) struct FakeObjectStore {
     head_error: Option<BackupError>,
     delete_error: Option<BackupError>,
     connection_error: Option<BackupError>,
+    signing_error: Option<BackupError>,
 }
 
 impl FakeObjectStore {
@@ -642,6 +636,7 @@ impl FakeObjectStore {
             head_error: None,
             delete_error: None,
             connection_error: None,
+            signing_error: None,
         }
     }
 
@@ -663,6 +658,11 @@ impl FakeObjectStore {
 
     pub(crate) fn fail_connection(mut self, code: &'static str) -> Self {
         self.connection_error = Some(BackupError::new(code, "DELETE failed".into()));
+        self
+    }
+
+    pub(crate) fn fail_signing(mut self, error: BackupError) -> Self {
+        self.signing_error = Some(error);
         self
     }
 
@@ -759,6 +759,9 @@ impl BackupObjectStorePort for FakeObjectStore {
         _file_name: &str,
         _ttl: std::time::Duration,
     ) -> Result<String, gateway_admin::model::backup::BackupError> {
+        if let Some(error) = &self.signing_error {
+            return Err(error.clone());
+        }
         Ok(format!("https://presigned.example.com/{object_key}"))
     }
 }

@@ -443,6 +443,6 @@ pub(crate) fn backup_ports(
         config.database.password.clone(),
         pool,
     ));
-    let object_store = Arc::new(backup::s3::S3ObjectStoreAdapter::new());
+    let object_store = Arc::new(backup::ObjectStoreAdapter::default());
     Ok(BackupStorePorts::new(repository, dump, object_store))
 }

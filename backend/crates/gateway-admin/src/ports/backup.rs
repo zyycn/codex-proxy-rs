@@ -74,9 +74,9 @@ pub trait BackupRepository: Send + Sync {
     /// 读取完整设置（含 Secret）
     async fn load_settings(&self) -> AdminStoreResult<BackupSettings>;
 
-    /// 同事务更新 S3 存储配置、递增 revision、清空验证状态并写审计事件
+    /// 同事务更新存储配置、递增 revision、清空验证状态并写审计事件
     ///
-    /// 已有记录时禁止切换 endpoint/region/bucket/path-style（存储身份锁定）
+    /// 已有记录时锁定后端、存储桶和 S3 的 endpoint/region/path-style
     /// 返回更新后的设置与新的全局 `config_revision`
     async fn update_storage_settings(
         &self,
@@ -224,7 +224,7 @@ pub struct StagedArtifact {
     pub sha256: String,
 }
 
-/// S3 兼容对象存储适配器端口
+/// 备份对象存储适配器端口
 ///
 /// 方法接受已经校验的存储配置；SDK client 的构造与缓存属于 adapter 实现细节
 #[async_trait]
@@ -235,7 +235,7 @@ pub trait BackupObjectStorePort: Send + Sync {
         config: &BackupStorageConfig,
     ) -> Result<ConnectionTestResult, BackupError>;
 
-    /// 分片流式上传本地归档；取消时中止 multipart 并返回 `backup.cancelled`
+    /// 分片流式上传本地归档；取消时中止上传并返回 `backup.cancelled`
     async fn upload_file(
         &self,
         config: &BackupStorageConfig,
@@ -310,7 +310,7 @@ impl BackupStorePorts {
         self.dump.clone()
     }
 
-    /// S3/R2 对象存储适配器
+    /// 备份对象存储适配器
     #[must_use]
     pub fn object_store(&self) -> Arc<dyn BackupObjectStorePort> {
         self.object_store.clone()

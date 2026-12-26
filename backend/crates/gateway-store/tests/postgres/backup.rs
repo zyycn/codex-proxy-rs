@@ -1,11 +1,11 @@
 //! `PgBackupRepository` 的真实 PostgreSQL 集成测试
 
 use chrono::Utc;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 
 use gateway_admin::model::backup::{
-    BackupRecordSeed, BackupSettings, BackupStatus, BackupStatusTransition,
-    UpdateBackupScheduleCommand, UpdateBackupStorageCommand,
+    BackupBackend, BackupRecordSeed, BackupSettings, BackupStatus, BackupStatusTransition,
+    BackupStorageBackend, UpdateBackupScheduleCommand, UpdateBackupStorageCommand,
 };
 use gateway_admin::model::{MutationActor, MutationContext};
 use gateway_admin::ports::backup::{BackupRepository, StatusTransitionUpdate};
@@ -42,15 +42,35 @@ fn transition(from: BackupStatus, to: BackupStatus) -> BackupStatusTransition {
 }
 
 fn storage_command(endpoint: &str, storage_revision: u64) -> UpdateBackupStorageCommand {
+    s3_command(endpoint, storage_revision, "ak", Some("sk-value"))
+}
+
+fn s3_command(
+    endpoint: &str,
+    storage_revision: u64,
+    access_key_id: &str,
+    secret: Option<&str>,
+) -> UpdateBackupStorageCommand {
     UpdateBackupStorageCommand {
         storage_revision,
-        endpoint: endpoint.to_owned(),
-        region: "auto".to_owned(),
         bucket: "backup-bucket".to_owned(),
-        access_key_id: "ak".to_owned(),
-        secret_access_key: Some(SecretString::from("sk-value")),
         prefix: "codex".to_owned(),
-        force_path_style: false,
+        backend: BackupBackend::S3 {
+            endpoint: endpoint.to_owned(),
+            region: "auto".to_owned(),
+            access_key_id: access_key_id.to_owned(),
+            secret_access_key: secret.map(SecretString::from),
+            force_path_style: true,
+        },
+    }
+}
+
+fn gcs_command(storage_revision: u64) -> UpdateBackupStorageCommand {
+    UpdateBackupStorageCommand {
+        storage_revision,
+        bucket: "backup-bucket".to_owned(),
+        prefix: String::new(),
+        backend: BackupBackend::Gcs,
     }
 }
 
@@ -59,14 +79,21 @@ async fn enable_verified_schedule(repository: &PgBackupRepository) -> BackupSett
         .update_storage_settings(storage_command("https://one.example.com", 1), &context())
         .await
         .expect("configure storage");
+    verify_and_enable(repository, settings.storage_revision).await
+}
+
+async fn verify_and_enable(
+    repository: &PgBackupRepository,
+    storage_revision: u64,
+) -> BackupSettings {
     repository
-        .record_verification(settings.storage_revision, Utc::now())
+        .record_verification(storage_revision, Utc::now())
         .await
         .expect("verify storage");
     repository
         .update_schedule_settings(
             UpdateBackupScheduleCommand {
-                storage_revision: settings.storage_revision,
+                storage_revision,
                 schedule_enabled: true,
                 cron_expression: "0 2 * * *".to_owned(),
 
@@ -145,8 +172,12 @@ async fn storage_rotation_pauses_schedule_and_rejects_stale_verification() {
     };
     let repository = PgBackupRepository::new(db.pool.clone());
     let before = enable_verified_schedule(&repository).await;
-    let mut command = storage_command("https://one.example.com", before.storage_revision);
-    command.secret_access_key = Some(SecretString::from("rotated-secret"));
+    let command = s3_command(
+        "https://one.example.com",
+        before.storage_revision,
+        "ak",
+        Some("rotated-secret"),
+    );
     let (after, _) = repository
         .update_storage_settings(command, &context())
         .await
@@ -171,8 +202,12 @@ async fn storage_rotation_pauses_schedule_and_rejects_stale_verification() {
             .await
             .expect("stale verification is ignored")
     );
-    let mut stale_save = storage_command("https://one.example.com", before.storage_revision);
-    stale_save.secret_access_key = None;
+    let stale_save = s3_command(
+        "https://one.example.com",
+        before.storage_revision,
+        "ak",
+        None,
+    );
     assert_eq!(
         repository
             .update_storage_settings(stale_save, &context())
@@ -240,11 +275,13 @@ async fn unchanged_storage_preserves_verification_schedule_and_revision() {
         .fetch_one(&db.pool)
         .await
         .expect("current audit count");
-    for include_secret in [true, false] {
-        let mut command = storage_command("https://one.example.com", before.storage_revision);
-        if !include_secret {
-            command.secret_access_key = None;
-        }
+    for secret in [Some("sk-value"), None] {
+        let command = s3_command(
+            "https://one.example.com",
+            before.storage_revision,
+            "ak",
+            secret,
+        );
         let (after, config_revision) = repository
             .update_storage_settings(command, &context())
             .await
@@ -260,6 +297,111 @@ async fn unchanged_storage_preserves_verification_schedule_and_revision() {
         .await
         .expect("read audit count after no-op");
     assert_eq!(current_count, audit_count);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn switching_to_gcs_clears_s3_credentials_and_requires_fresh_verification() {
+    let Some(db) = TestDatabase::create("backup_gcs_switch").await else {
+        return;
+    };
+    let repository = PgBackupRepository::new(db.pool.clone());
+    let before = enable_verified_schedule(&repository).await;
+    let (gcs, _) = repository
+        .update_storage_settings(gcs_command(before.storage_revision), &context())
+        .await
+        .expect("switch from S3 to GCS");
+    assert_eq!(gcs.storage_backend, BackupStorageBackend::Gcs);
+    assert_eq!(gcs.storage_revision, before.storage_revision + 1);
+    assert_eq!(gcs.prefix.as_deref(), Some(""));
+    assert!(gcs.storage_configured());
+    assert!(gcs.endpoint.is_none() && gcs.region.is_none());
+    assert!(gcs.access_key_id.is_none() && gcs.secret_access_key.is_none());
+    assert!(!gcs.force_path_style);
+    assert!(!gcs.storage_verified() && !gcs.schedule_enabled && gcs.next_run_at.is_none());
+    let changed: Vec<String> = sqlx::query_scalar(
+        "select changed_fields from admin_audit_events where action = 'backup.gcs_config_updated'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("backend change and secret removal audited together");
+    assert!(changed.iter().any(|field| field == "storage_backend"));
+    assert!(changed.iter().any(|field| field == "secret_access_key"));
+    let missing_secret = s3_command("https://one.example.com", gcs.storage_revision, "ak", None);
+    assert_eq!(
+        repository
+            .update_storage_settings(missing_secret, &context())
+            .await
+            .expect_err("switching back cannot reuse deleted credentials")
+            .kind(),
+        AdminStoreErrorKind::Invalid
+    );
+    let scheduled = verify_and_enable(&repository, gcs.storage_revision).await;
+    let (unchanged, _) = repository
+        .update_storage_settings(gcs_command(gcs.storage_revision), &context())
+        .await
+        .expect("save unchanged GCS configuration");
+    assert_eq!(unchanged.storage_revision, gcs.storage_revision);
+    assert_eq!(unchanged.last_verified_at, scheduled.last_verified_at);
+    assert_eq!(unchanged.next_run_at, scheduled.next_run_at);
+    assert!(unchanged.schedule_enabled);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn gcs_records_lock_backend_and_bucket_but_keep_their_key_when_prefix_changes() {
+    let Some(db) = TestDatabase::create("backup_gcs_identity").await else {
+        return;
+    };
+    let repository = PgBackupRepository::new(db.pool.clone());
+    let (gcs, _) = repository
+        .update_storage_settings(gcs_command(1), &context())
+        .await
+        .expect("configure GCS without a secret");
+    let scheduled = verify_and_enable(&repository, gcs.storage_revision).await;
+    let task = seed(gcs.storage_revision, &"a".repeat(32), scheduled.next_run_at);
+    assert!(
+        repository
+            .insert_scheduled_record(
+                task.clone(),
+                Some(Utc::now() + chrono::Duration::days(1)),
+                "0 2 * * *",
+                "Asia/Shanghai",
+                scheduled.next_run_at,
+                scheduled.retention_days,
+            )
+            .await
+            .expect("enqueue GCS backup")
+    );
+
+    let mut other_bucket = gcs_command(gcs.storage_revision);
+    other_bucket.bucket = "another-bucket".to_owned();
+    for command in [
+        other_bucket,
+        storage_command("https://one.example.com", gcs.storage_revision),
+    ] {
+        assert_eq!(
+            repository
+                .update_storage_settings(command, &context())
+                .await
+                .expect_err("existing GCS records lock storage identity")
+                .kind(),
+            AdminStoreErrorKind::Conflict
+        );
+    }
+    let mut new_prefix = gcs_command(gcs.storage_revision);
+    new_prefix.prefix = "archive".to_owned();
+    let (updated, _) = repository
+        .update_storage_settings(new_prefix, &context())
+        .await
+        .expect("prefix change allowed");
+    assert!(!updated.storage_verified() && !updated.schedule_enabled);
+    let record = repository
+        .load_backup_record(&task.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.object_key, task.object_key);
     db.close().await;
 }
 
@@ -493,27 +635,49 @@ async fn storage_identity_is_locked_once_records_exist() {
         .await
         .expect("insert queued");
 
-    let locked = repository
-        .update_storage_settings(
-            storage_command("https://three.example.com", second.storage_revision),
-            &context(),
-        )
-        .await
-        .expect_err("endpoint change must be rejected with records");
-    assert_eq!(locked.kind(), AdminStoreErrorKind::Conflict);
+    for command in [
+        storage_command("https://three.example.com", second.storage_revision),
+        gcs_command(second.storage_revision),
+    ] {
+        let locked = repository
+            .update_storage_settings(command, &context())
+            .await
+            .expect_err("existing S3 records lock storage identity");
+        assert_eq!(locked.kind(), AdminStoreErrorKind::Conflict);
+    }
 
     // 只轮换凭据与修改 prefix 仍然允许
     let rotation = {
-        let mut command = storage_command("https://two.example.com", second.storage_revision);
-        command.access_key_id = "new-ak".to_owned();
-        command.secret_access_key = Some(SecretString::from("new-sk"));
+        let mut command = s3_command(
+            "https://two.example.com",
+            second.storage_revision,
+            "new-ak",
+            Some("new-sk"),
+        );
         command.prefix = "codex/production".to_owned();
         command
     };
-    repository
+    let (rotated, _) = repository
         .update_storage_settings(rotation, &context())
         .await
         .expect("credential rotation and prefix change allowed");
+    let (updated, _) = repository
+        .update_storage_settings(
+            s3_command(
+                "https://two.example.com",
+                rotated.storage_revision,
+                "new-ak",
+                None,
+            ),
+            &context(),
+        )
+        .await
+        .expect("prefix change keeps the rotated secret");
+    assert!(
+        updated
+            .secret_access_key
+            .is_some_and(|value| value.expose_secret() == "new-sk")
+    );
 
     db.close().await;
 }

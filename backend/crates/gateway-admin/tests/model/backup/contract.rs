@@ -98,6 +98,7 @@ fn trigger_and_status_roundtrip() {
 fn config_from_settings_redacts_secret_in_debug() {
     let mut settings = BackupSettings {
         storage_revision: 3,
+        storage_backend: BackupStorageBackend::S3,
         endpoint: Some("https://example.com".to_owned()),
         region: Some("auto".to_owned()),
         bucket: Some("b".to_owned()),

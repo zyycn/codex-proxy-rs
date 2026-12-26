@@ -4,9 +4,11 @@ use std::sync::Arc;
 
 use gateway_admin::model::{
     AdminErrorKind,
-    backup::{BackupStatus, UpdateBackupScheduleCommand},
+    backup::{
+        BackupBackend, BackupStatus, UpdateBackupScheduleCommand, UpdateBackupStorageCommand,
+    },
 };
-use gateway_admin::ports::backup::BackupStorePorts;
+use gateway_admin::ports::backup::{BackupClaim, BackupStorePorts};
 
 use crate::backup::support::{
     FakeAuthStore, FakeBackupRepository, FakeDumpPort, FakeObjectStore, configured_settings,
@@ -14,6 +16,95 @@ use crate::backup::support::{
 };
 
 use super::AdminHarness;
+
+fn gcs_command(bucket: &str, prefix: &str) -> UpdateBackupStorageCommand {
+    UpdateBackupStorageCommand {
+        storage_revision: 1,
+        backend: BackupBackend::Gcs,
+        bucket: bucket.to_owned(),
+        prefix: prefix.to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn gcs_rejects_invalid_targets_before_replacing_verified_settings() {
+    let services = AdminHarness::new()
+        .backup(BackupStorePorts::new(
+            Arc::new(FakeBackupRepository::new(configured_settings())),
+            Arc::new(FakeDumpPort::new()),
+            Arc::new(FakeObjectStore::new()),
+        ))
+        .build()
+        .await;
+    let backups = services.backups();
+    for (bucket, prefix) in [
+        ("gs://example-bucket", ""),
+        ("example/bucket", ""),
+        ("UPPERCASE", ""),
+        ("192.0.2.1", ""),
+        ("ab", ""),
+        (&"a".repeat(64), ""),
+        ("example-bucket", "/absolute"),
+        ("example-bucket", "a/./b"),
+        ("example-bucket", "a/../b"),
+        ("example-bucket", ".well-known/acme-challenge"),
+        ("example-bucket", &"备".repeat(311)),
+    ] {
+        let error = backups
+            .update_storage(&system_context(), gcs_command(bucket, prefix))
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), AdminErrorKind::Invalid, "{bucket}/{prefix}");
+    }
+    let settings = backups.load_settings().await.unwrap();
+    assert!(settings.storage_verified());
+    assert!(settings.secret_access_key.is_some());
+}
+
+#[tokio::test]
+async fn gcs_verification_enables_manual_backups_with_optional_prefix_and_no_saved_secret() {
+    let longest_prefix = "备".repeat(310) + "/";
+    for prefix in ["", longest_prefix.as_str()] {
+        let auth = Arc::new(FakeAuthStore::new());
+        let services = AdminHarness::new()
+            .auth(auth.clone())
+            .backup(BackupStorePorts::new(
+                Arc::new(FakeBackupRepository::new(configured_settings())),
+                Arc::new(FakeDumpPort::new()),
+                Arc::new(FakeObjectStore::new()),
+            ))
+            .build()
+            .await;
+        let backups = services.backups();
+        let context = system_context();
+        let saved = backups
+            .update_storage(&context, gcs_command("example-bucket", prefix))
+            .await
+            .unwrap();
+        assert!(saved.secret_access_key.is_none());
+        assert!(!saved.storage_verified());
+        assert!(backups.create_backup(&context, None).await.is_err());
+        assert!(
+            backups
+                .test_connection(&context, saved.storage_revision)
+                .await
+                .unwrap()
+                .ok
+        );
+        assert_eq!(auth.audit_actions(), ["backup.gcs_connection_tested"]);
+        let record = backups.create_backup(&context, None).await.unwrap();
+        let directory = format!("{prefix}{}/", record.created_at.format("%Y/%m/%d"));
+        let claim = BackupClaim {
+            record,
+            owner: "worker".to_owned(),
+            generation: i64::MAX,
+            retired_keys: Vec::new(),
+        };
+        let key = claim.upload_key();
+        assert!(key.starts_with(&directory));
+        assert!(key.len() <= 1024);
+    }
+}
 
 #[tokio::test]
 async fn backup_service_creates_downloads_and_deletes_with_audit() {
@@ -177,6 +268,39 @@ async fn backup_service_rejects_download_of_non_completed_record() {
         .await
         .expect_err("non-completed record must be rejected");
     assert_eq!(error.kind(), gateway_admin::model::AdminErrorKind::Conflict);
+}
+
+#[tokio::test]
+async fn gcs_download_reports_lost_signing_permission_without_a_success_audit() {
+    use gateway_admin::model::backup::{BackupError, code};
+
+    let mut settings = configured_settings();
+    settings.apply_storage_update(gcs_command("example-bucket", ""));
+    let repository = Arc::new(FakeBackupRepository::new(settings));
+    let auth = Arc::new(FakeAuthStore::new());
+    let failure = BackupError::new(code::GCS_SIGNING_FAILED, "请检查 signBlob 权限".into());
+    let services = AdminHarness::new()
+        .auth(auth.clone())
+        .backup(BackupStorePorts::new(
+            repository.clone(),
+            Arc::new(FakeDumpPort::new()),
+            Arc::new(FakeObjectStore::new().fail_signing(failure.clone())),
+        ))
+        .build()
+        .await;
+    let backups = services.backups();
+    let record = backups
+        .create_backup(&system_context(), None)
+        .await
+        .unwrap();
+    repository.force_status(&record.id, BackupStatus::Completed);
+    let error = backups
+        .download_url(&system_context(), &record.id)
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), AdminErrorKind::BadGateway);
+    assert_eq!(error.message(), failure.message());
+    assert!(auth.audit_actions().is_empty());
 }
 
 #[tokio::test]

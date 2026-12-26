@@ -531,7 +531,11 @@
         "deleting": "刪除中"
       },
       "storage": {
-        "s3StorageConfiguration": "S3 存儲配置",
+        "title": "備份存儲",
+        "backend": "存儲服務",
+        "gcsDescription": "Google Cloud Storage 通過 ADC 使用實例身份，簽名下載需要 signBlob 權限",
+        "clearS3Credentials": "保存後將清除已存的 S3 憑據",
+        "gcsPrefixHelp": "可選，留空時從存儲桶根目錄開始",
         "testing": "測試中",
         "endpointAddress": "端點地址",
         "endpointHelp": "S3 兼容服務的 HTTPS 地址",

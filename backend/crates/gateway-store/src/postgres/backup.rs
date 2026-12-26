@@ -7,13 +7,13 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use gateway_admin::model::audit::MutationAuditOperation;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret, SecretString};
 use sqlx::{Acquire as _, PgPool, Postgres, Row as _, Transaction};
 
 use gateway_admin::model::backup::{
     BackupRecord, BackupRecordListQuery, BackupRecordPage, BackupRecordSeed, BackupSettings,
-    BackupStatus, BackupStatusTransition, BackupTriggerKind, UpdateBackupScheduleCommand,
-    UpdateBackupStorageCommand,
+    BackupStatus, BackupStatusTransition, BackupStorageBackend, BackupTriggerKind,
+    UpdateBackupScheduleCommand, UpdateBackupStorageCommand,
 };
 use gateway_admin::model::{MutationContext, Revision as AdminRevision};
 use gateway_admin::ports::backup::{
@@ -109,10 +109,12 @@ impl BackupRepository for PgBackupRepository {
         let result: AdminStoreResult<_> = async {
             let current = lock_settings_in_transaction(&mut transaction).await?;
             require_storage_revision(&current, command.storage_revision)?;
-            if current.secret_access_key.is_none() && command.secret_access_key.is_none() {
+            let mut proposed = current.clone();
+            proposed.apply_storage_update(command);
+            if !proposed.storage_configured() {
                 return Err(store_invalid("missing backup storage secret"));
             }
-            let mut changed = storage_changed_fields(&current, &command);
+            let mut changed = storage_changed_fields(&current, &proposed);
             if changed.is_empty() {
                 let revision: i64 =
                     sqlx::query_scalar("select config_revision from runtime_settings where id = 1")
@@ -128,21 +130,22 @@ impl BackupRepository for PgBackupRepository {
                 .map_err(|source| store_invalid("config revision").with_source(source))?;
                 return Ok((current, revision));
             }
-            ensure_storage_identity_stable(&current, &command, &mut transaction).await?;
+            ensure_storage_identity_stable(&current, &proposed, &mut transaction).await?;
 
-            let secret = command
+            let secret = proposed
                 .secret_access_key
                 .as_ref()
-                .map(|secret| secret.expose_secret());
+                .map(ExposeSecret::expose_secret);
             sqlx::query(
                 "update backup_settings
                     set endpoint = $1,
                         region = $2,
                         bucket = $3,
                         access_key_id = $4,
-                        secret_access_key = coalesce($5, secret_access_key),
+                        secret_access_key = $5,
                         prefix = $6,
                         force_path_style = $7,
+                        storage_backend = $8,
                         storage_revision = storage_revision + 1,
                         last_verified_at = null,
                         schedule_enabled = false,
@@ -150,13 +153,14 @@ impl BackupRepository for PgBackupRepository {
                         updated_at = now()
                   where id = 1",
             )
-            .bind(&command.endpoint)
-            .bind(&command.region)
-            .bind(&command.bucket)
-            .bind(&command.access_key_id)
+            .bind(&proposed.endpoint)
+            .bind(&proposed.region)
+            .bind(&proposed.bucket)
+            .bind(&proposed.access_key_id)
             .bind(secret)
-            .bind(&command.prefix)
-            .bind(command.force_path_style)
+            .bind(&proposed.prefix)
+            .bind(proposed.force_path_style)
+            .bind(proposed.storage_backend.as_str())
             .execute(&mut *transaction)
             .await
             .map_err(|source| store_unavailable("update backup storage").with_source(source))?;
@@ -174,7 +178,10 @@ impl BackupRepository for PgBackupRepository {
             }
             let audit = crate::mutation_audit(
                 context,
-                MutationAuditOperation::BackupStorageUpdate,
+                match proposed.storage_backend {
+                    BackupStorageBackend::S3 => MutationAuditOperation::BackupStorageUpdate,
+                    BackupStorageBackend::Gcs => MutationAuditOperation::BackupGcsStorageUpdate,
+                },
                 "1",
                 changed,
             );
@@ -741,8 +748,8 @@ async fn lock_settings_in_transaction(
     transaction: &mut Transaction<'_, Postgres>,
 ) -> AdminStoreResult<BackupSettings> {
     sqlx::query(
-        "select storage_revision, endpoint, region, bucket, access_key_id, secret_access_key,
-                prefix, force_path_style, schedule_enabled, cron_expression, schedule_timezone,
+        "select storage_revision, storage_backend, endpoint, region, bucket, access_key_id,
+                secret_access_key, prefix, force_path_style, schedule_enabled, cron_expression, schedule_timezone,
                 retention_days, retention_count, next_run_at, last_verified_at, updated_at
            from backup_settings where id = 1 for update",
     )
@@ -758,8 +765,8 @@ async fn load_settings_in_transaction(
     transaction: &mut Transaction<'_, Postgres>,
 ) -> AdminStoreResult<BackupSettings> {
     sqlx::query(
-        "select storage_revision, endpoint, region, bucket, access_key_id, secret_access_key,
-                prefix, force_path_style, schedule_enabled, cron_expression, schedule_timezone,
+        "select storage_revision, storage_backend, endpoint, region, bucket, access_key_id,
+                secret_access_key, prefix, force_path_style, schedule_enabled, cron_expression, schedule_timezone,
                 retention_days, retention_count, next_run_at, last_verified_at, updated_at
            from backup_settings where id = 1",
     )
@@ -773,8 +780,8 @@ async fn load_settings_in_transaction(
 
 async fn load_backup_settings(pool: &PgPool) -> AdminStoreResult<BackupSettings> {
     sqlx::query(
-        "select storage_revision, endpoint, region, bucket, access_key_id, secret_access_key,
-                prefix, force_path_style, schedule_enabled, cron_expression, schedule_timezone,
+        "select storage_revision, storage_backend, endpoint, region, bucket, access_key_id,
+                secret_access_key, prefix, force_path_style, schedule_enabled, cron_expression, schedule_timezone,
                 retention_days, retention_count, next_run_at, last_verified_at, updated_at
            from backup_settings where id = 1",
     )
@@ -844,16 +851,17 @@ fn is_active_or_scheduled_conflict(error: &AdminStoreError) -> bool {
     error.kind() == AdminStoreErrorKind::Conflict
 }
 
-/// 已有记录时锁定存储身份：endpoint/region/bucket/path-style 不允许变化
+/// 已有记录时锁定存储后端、桶与 S3 寻址方式
 async fn ensure_storage_identity_stable(
     current: &BackupSettings,
-    command: &UpdateBackupStorageCommand,
+    proposed: &BackupSettings,
     transaction: &mut Transaction<'_, Postgres>,
 ) -> AdminStoreResult<()> {
-    let identity_changed = current.endpoint.as_deref() != Some(command.endpoint.as_str())
-        || current.region.as_deref() != Some(command.region.as_str())
-        || current.bucket.as_deref() != Some(command.bucket.as_str())
-        || current.force_path_style != command.force_path_style;
+    let identity_changed = current.storage_backend != proposed.storage_backend
+        || current.endpoint != proposed.endpoint
+        || current.region != proposed.region
+        || current.bucket != proposed.bucket
+        || current.force_path_style != proposed.force_path_style;
     if !identity_changed {
         return Ok(());
     }
@@ -885,36 +893,38 @@ fn require_storage_revision(current: &BackupSettings, expected: u64) -> AdminSto
     Ok(())
 }
 
-fn storage_changed_fields(
-    current: &BackupSettings,
-    command: &UpdateBackupStorageCommand,
-) -> Vec<String> {
+fn storage_changed_fields(current: &BackupSettings, proposed: &BackupSettings) -> Vec<String> {
     let mut fields = Vec::new();
-    if current.endpoint.as_deref() != Some(command.endpoint.as_str()) {
+    if current.storage_backend != proposed.storage_backend {
+        fields.push("storage_backend".to_owned());
+    }
+    if current.endpoint != proposed.endpoint {
         fields.push("endpoint".to_owned());
     }
-    if current.region.as_deref() != Some(command.region.as_str()) {
+    if current.region != proposed.region {
         fields.push("region".to_owned());
     }
-    if current.bucket.as_deref() != Some(command.bucket.as_str()) {
+    if current.bucket != proposed.bucket {
         fields.push("bucket".to_owned());
     }
-    if current.access_key_id.as_deref() != Some(command.access_key_id.as_str()) {
+    if current.access_key_id != proposed.access_key_id {
         fields.push("access_key_id".to_owned());
     }
-    if command.secret_access_key.as_ref().is_some_and(|secret| {
-        current
+    if current
+        .secret_access_key
+        .as_ref()
+        .map(ExposeSecret::expose_secret)
+        != proposed
             .secret_access_key
             .as_ref()
-            .map(|value| value.expose_secret())
-            != Some(secret.expose_secret())
-    }) {
+            .map(ExposeSecret::expose_secret)
+    {
         fields.push("secret_access_key".to_owned());
     }
-    if current.prefix.as_deref() != Some(command.prefix.as_str()) {
+    if current.prefix != proposed.prefix {
         fields.push("prefix".to_owned());
     }
-    if current.force_path_style != command.force_path_style {
+    if current.force_path_style != proposed.force_path_style {
         fields.push("force_path_style".to_owned());
     }
     fields
@@ -992,6 +1002,10 @@ fn backup_settings_from_row(row: &sqlx::postgres::PgRow) -> AdminStoreResult<Bac
     let secret = decode(row.try_get::<Option<String>, _>("secret_access_key"))?;
     Ok(BackupSettings {
         storage_revision,
+        storage_backend: BackupStorageBackend::parse(decode(
+            row.try_get::<&str, _>("storage_backend"),
+        )?)
+        .ok_or_else(|| store_invalid("storage_backend"))?,
         endpoint: decode(row.try_get("endpoint"))?,
         region: decode(row.try_get("region"))?,
         bucket: decode(row.try_get("bucket"))?,

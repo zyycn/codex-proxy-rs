@@ -1,4 +1,4 @@
-//! S3 备份领域模型、状态机与稳定错误
+//! 备份领域模型、状态机与稳定错误
 //!
 //! 领域类型只携带事实，不承载基础设施细节
 //! Secret 使用 [`secrecy::SecretString`]，
@@ -154,33 +154,59 @@ impl BackupStatusTransition {
     }
 }
 
-/// S3 存储配置更新命令；`secret_access_key` 为 `None` 表示保留旧值
-#[derive(Clone)]
-pub struct UpdateBackupStorageCommand {
-    pub storage_revision: u64,
-    pub endpoint: String,
-    pub region: String,
-    pub bucket: String,
-    pub access_key_id: String,
-    pub secret_access_key: Option<SecretString>,
-    pub prefix: String,
-    pub force_path_style: bool,
+/// 备份设置中的存储后端
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackupStorageBackend {
+    S3,
+    Gcs,
 }
 
-impl fmt::Debug for UpdateBackupStorageCommand {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("UpdateBackupStorageCommand")
-            .field("endpoint", &self.endpoint)
-            .field("region", &self.region)
-            .field("bucket", &self.bucket)
-            .field("access_key_id", &self.access_key_id)
-            .field("secret_access_key", &self.secret_access_key.is_some())
-            .field("prefix", &self.prefix)
-            .field("force_path_style", &self.force_path_style)
-            .finish()
+impl BackupStorageBackend {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::S3 => "s3",
+            Self::Gcs => "gcs",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "s3" => Some(Self::S3),
+            "gcs" => Some(Self::Gcs),
+            _ => None,
+        }
     }
 }
+
+/// GCS 使用运行环境的应用默认凭据，只有 S3 携带连接参数和密钥
+#[derive(Debug, Clone)]
+pub enum BackupBackend<S> {
+    S3 {
+        endpoint: String,
+        region: String,
+        access_key_id: String,
+        secret_access_key: S,
+        force_path_style: bool,
+    },
+    Gcs,
+}
+
+/// 对象存储目标及后端所需的连接参数
+#[derive(Debug, Clone)]
+pub struct BackupStorage<S> {
+    pub storage_revision: u64,
+    pub backend: BackupBackend<S>,
+    pub bucket: String,
+    pub prefix: String,
+}
+
+/// 更新 S3 配置时省略密钥表示沿用已保存的值
+pub type UpdateBackupStorageCommand = BackupStorage<Option<SecretString>>;
+
+/// 可供对象存储操作使用的完整配置
+pub type BackupStorageConfig = BackupStorage<SecretString>;
 
 /// 调度配置更新命令
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -198,6 +224,7 @@ pub struct UpdateBackupScheduleCommand {
 #[derive(Clone)]
 pub struct BackupSettings {
     pub storage_revision: u64,
+    pub storage_backend: BackupStorageBackend,
     pub endpoint: Option<String>,
     pub region: Option<String>,
     pub bucket: Option<String>,
@@ -221,6 +248,7 @@ impl fmt::Debug for BackupSettings {
         formatter
             .debug_struct("BackupSettings")
             .field("storage_revision", &self.storage_revision)
+            .field("storage_backend", &self.storage_backend)
             .field("endpoint", &self.endpoint)
             .field("region", &self.region)
             .field("bucket", &self.bucket)
@@ -241,15 +269,42 @@ impl fmt::Debug for BackupSettings {
 }
 
 impl BackupSettings {
-    /// S3 存储配置是否完整（bucket/region/密钥/前缀齐全）
+    /// 按后端合并存储字段，版本与验证状态由仓储在实际变更时更新
+    pub fn apply_storage_update(&mut self, command: UpdateBackupStorageCommand) {
+        self.bucket = Some(command.bucket);
+        self.prefix = Some(command.prefix);
+        match command.backend {
+            BackupBackend::S3 {
+                endpoint,
+                region,
+                access_key_id,
+                secret_access_key,
+                force_path_style,
+            } => {
+                self.storage_backend = BackupStorageBackend::S3;
+                self.endpoint = Some(endpoint);
+                self.region = Some(region);
+                self.access_key_id = Some(access_key_id);
+                if secret_access_key.is_some() {
+                    self.secret_access_key = secret_access_key;
+                }
+                self.force_path_style = force_path_style;
+            }
+            BackupBackend::Gcs => {
+                self.storage_backend = BackupStorageBackend::Gcs;
+                self.endpoint = None;
+                self.region = None;
+                self.access_key_id = None;
+                self.secret_access_key = None;
+                self.force_path_style = false;
+            }
+        }
+    }
+
+    /// 当前后端所需的存储配置是否完整
     #[must_use]
     pub fn storage_configured(&self) -> bool {
-        self.endpoint.is_some()
-            && self.region.is_some()
-            && self.bucket.is_some()
-            && self.access_key_id.is_some()
-            && self.secret_access_key.is_some()
-            && self.prefix.is_some()
+        BackupStorageConfig::from_settings(self).is_some()
     }
 
     /// 探测是否已对当前 revision 成功；`last_verified_at` 非空即表示当前配置已通过探针
@@ -259,48 +314,24 @@ impl BackupSettings {
     }
 }
 
-/// 已经校验并可用于对象存储操作的存储配置快照
-#[derive(Clone)]
-pub struct BackupStorageConfig {
-    pub storage_revision: u64,
-    pub endpoint: String,
-    pub region: String,
-    pub bucket: String,
-    pub access_key_id: String,
-    pub secret_access_key: SecretString,
-    pub prefix: String,
-    pub force_path_style: bool,
-}
-
-impl fmt::Debug for BackupStorageConfig {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("BackupStorageConfig")
-            .field("storage_revision", &self.storage_revision)
-            .field("endpoint", &self.endpoint)
-            .field("region", &self.region)
-            .field("bucket", &self.bucket)
-            .field("access_key_id", &self.access_key_id)
-            .field("secret_access_key", &"[REDACTED]")
-            .field("prefix", &self.prefix)
-            .field("force_path_style", &self.force_path_style)
-            .finish()
-    }
-}
-
 impl BackupStorageConfig {
     /// 从完整设置推导对象存储配置；设置不完整时返回 `None`
     #[must_use]
     pub fn from_settings(settings: &BackupSettings) -> Option<Self> {
         Some(Self {
             storage_revision: settings.storage_revision,
-            endpoint: settings.endpoint.clone()?,
-            region: settings.region.clone()?,
             bucket: settings.bucket.clone()?,
-            access_key_id: settings.access_key_id.clone()?,
-            secret_access_key: settings.secret_access_key.clone()?,
             prefix: settings.prefix.clone()?,
-            force_path_style: settings.force_path_style,
+            backend: match settings.storage_backend {
+                BackupStorageBackend::S3 => BackupBackend::S3 {
+                    endpoint: settings.endpoint.clone()?,
+                    region: settings.region.clone()?,
+                    access_key_id: settings.access_key_id.clone()?,
+                    secret_access_key: settings.secret_access_key.clone()?,
+                    force_path_style: settings.force_path_style,
+                },
+                BackupStorageBackend::Gcs => BackupBackend::Gcs,
+            },
         })
     }
 }
@@ -514,24 +545,25 @@ impl BackupError {
 /// 构造稳定错误码常量
 pub mod code;
 
-/// 构建对象 key：`{prefix}/YYYY/MM/DD/codex-proxy-rs_{UTC seconds}_{backup id}.sql.gz`
-///
-/// 规范化规则：prefix 不得为空、不得以前导 `/` 开头、不得包含 `..`、反斜杠或控制字符；
-/// 输出统一使用 `/` 分隔且不含空段
+/// 在指定前缀下按 UTC 日期构建入队对象键
 pub fn build_object_key(
     prefix: &str,
     backup_id: &str,
     at: DateTime<Utc>,
 ) -> Result<String, BackupError> {
     let prefix = normalize_prefix(prefix)?;
-    Ok(format!(
-        "{prefix}/{}/{:02}/{:02}/codex-proxy-rs_{}_{}.sql.gz",
+    Ok(format!("{prefix}/{}", dated_object_key(backup_id, at)))
+}
+
+fn dated_object_key(backup_id: &str, at: DateTime<Utc>) -> String {
+    format!(
+        "{}/{:02}/{:02}/codex-proxy-rs_{}_{}.sql.gz",
         at.format("%Y"),
         at.format("%m"),
         at.format("%d"),
         at.format("%Y%m%d_%H%M%S"),
         short_backup_id(backup_id),
-    ))
+    )
 }
 
 /// 下载文件名：`codex-proxy-rs_{短 id}.sql.gz`，与对象 key 的文件名一致
@@ -601,7 +633,11 @@ pub(crate) fn build_backup_seed(
     let expires_at = backup_expires_at(created_at, expires_in_days)?;
     let id = new_backup_id();
     let prefix = settings.prefix.as_deref().unwrap_or_default();
-    let object_key = build_object_key(prefix, &id, created_at)?;
+    let object_key = if settings.storage_backend == BackupStorageBackend::Gcs && prefix.is_empty() {
+        dated_object_key(&id, created_at)
+    } else {
+        build_object_key(prefix, &id, created_at)?
+    };
     Ok(BackupRecordSeed {
         storage_revision: settings.storage_revision,
         id,
