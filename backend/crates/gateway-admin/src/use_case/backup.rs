@@ -12,10 +12,10 @@ use crate::model::{
     AdminError, AdminErrorKind, MutationContext,
     audit::{MutationAuditIntent, MutationAuditOperation},
     backup::{
-        BackupError, BackupRecord, BackupRecordListQuery, BackupRecordPage, BackupSettings,
-        BackupStatus, BackupStorageConfig, ConnectionTestResult, DownloadUrlResult,
-        UpdateBackupScheduleCommand, UpdateBackupStorageCommand, backup_expires_at,
-        build_backup_seed, code,
+        BackupBackend, BackupError, BackupRecord, BackupRecordListQuery, BackupRecordPage,
+        BackupSettings, BackupStatus, BackupStorageBackend, BackupStorageConfig,
+        ConnectionTestResult, DownloadUrlResult, UpdateBackupScheduleCommand,
+        UpdateBackupStorageCommand, backup_expires_at, build_backup_seed, code, normalize_prefix,
     },
 };
 use crate::ports::{
@@ -116,7 +116,7 @@ impl BackupService for DefaultBackupService {
         context: &MutationContext,
         command: UpdateBackupStorageCommand,
     ) -> Result<BackupSettings, AdminError> {
-        validate_storage(&command)?;
+        let command = parse_storage(command)?;
         let (settings, revision) = self
             .repository
             .update_storage_settings(command, context)
@@ -189,7 +189,10 @@ impl BackupService for DefaultBackupService {
         }
         self.append_audit(
             context,
-            MutationAuditOperation::BackupConnectionTest,
+            match settings.storage_backend {
+                BackupStorageBackend::S3 => MutationAuditOperation::BackupConnectionTest,
+                BackupStorageBackend::Gcs => MutationAuditOperation::BackupGcsConnectionTest,
+            },
             "1",
             vec![],
         )
@@ -323,21 +326,73 @@ impl DefaultBackupService {
     }
 }
 
-/// 校验存储配置；空串视为非法，Secret 缺省表示保留旧值
-fn validate_storage(command: &UpdateBackupStorageCommand) -> Result<(), AdminError> {
-    validate_endpoint(&command.endpoint)?;
-    validate_nonempty("存储区域", &command.region)?;
-    validate_nonempty("存储桶名称", &command.bucket)?;
-    validate_nonempty("访问密钥 ID", &command.access_key_id)?;
-    if let Some(secret) = command.secret_access_key.as_ref() {
-        let value = secret.expose_secret();
-        if value.is_empty() {
-            return Err(AdminError::bad_request("访问密钥不能为空"));
+fn parse_storage(
+    mut command: UpdateBackupStorageCommand,
+) -> Result<UpdateBackupStorageCommand, AdminError> {
+    match &command.backend {
+        BackupBackend::S3 {
+            endpoint,
+            region,
+            access_key_id,
+            secret_access_key,
+            ..
+        } => {
+            validate_endpoint(endpoint)?;
+            validate_nonempty("存储区域", region)?;
+            validate_nonempty("存储桶名称", &command.bucket)?;
+            validate_nonempty("访问密钥 ID", access_key_id)?;
+            if let Some(secret) = secret_access_key {
+                let value = secret.expose_secret();
+                if value.is_empty() {
+                    return Err(AdminError::bad_request("访问密钥不能为空"));
+                }
+                validate_length("访问密钥", value, 512)?;
+            }
+            normalize_prefix(&command.prefix).map_err(map_backup_error)?;
         }
-        validate_length("访问密钥", value, 512)?;
+        BackupBackend::Gcs => {
+            validate_gcs_bucket(&command.bucket)?;
+            if !command.prefix.is_empty() {
+                command.prefix = parse_gcs_prefix(&command.prefix)?;
+            }
+        }
     }
-    crate::model::backup::normalize_prefix(&command.prefix).map_err(map_backup_error)?;
+    Ok(command)
+}
+
+fn validate_gcs_bucket(bucket: &str) -> Result<(), AdminError> {
+    if !(3..=222).contains(&bucket.len())
+        || !bucket.as_bytes()[0].is_ascii_alphanumeric()
+        || !bucket.as_bytes()[bucket.len() - 1].is_ascii_alphanumeric()
+        || !bucket.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.')
+        })
+        || bucket
+            .split('.')
+            .any(|part| part.is_empty() || part.len() > 63)
+        || bucket.parse::<std::net::Ipv4Addr>().is_ok()
+        || bucket.starts_with("goog")
+        || bucket.contains("google")
+        || bucket.contains("g00gle")
+    {
+        return Err(AdminError::bad_request(
+            "GCS 存储桶名称不合法，请填写桶名，不含 gs:// 或路径",
+        ));
+    }
     Ok(())
+}
+
+fn parse_gcs_prefix(prefix: &str) -> Result<String, AdminError> {
+    let prefix = normalize_prefix(prefix).map_err(map_backup_error)?;
+    // 对象键限 1024 字节，为日期目录、完整备份 ID 和最大执行代次保留 94 字节
+    validate_length("GCS 存储对象前缀", &prefix, 930)?;
+    if prefix.split('/').any(|segment| segment == ".")
+        || prefix == ".well-known/acme-challenge"
+        || prefix.starts_with(".well-known/acme-challenge/")
+    {
+        return Err(AdminError::bad_request("GCS 存储对象前缀包含不可用的路径"));
+    }
+    Ok(prefix)
 }
 
 fn validate_endpoint(value: &str) -> Result<(), AdminError> {
@@ -380,6 +435,7 @@ fn map_backup_error(error: BackupError) -> AdminError {
             AdminError::conflict(error.message().to_owned())
         }
         code::STORE_UNAVAILABLE => AdminError::new(AdminErrorKind::Unavailable, "备份服务暂不可用"),
+        code::GCS_SIGNING_FAILED => AdminError::bad_gateway(error.message()),
         _ => AdminError::bad_gateway("备份服务请求失败"),
     }
 }

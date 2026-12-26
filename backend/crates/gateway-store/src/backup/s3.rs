@@ -27,7 +27,7 @@ use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _, SeekFrom};
 use uuid::Uuid;
 
 use gateway_admin::model::backup::{
-    BackupError, BackupObjectMetadata, BackupStorageConfig, ConnectionTestResult,
+    BackupBackend, BackupError, BackupObjectMetadata, BackupStorageConfig, ConnectionTestResult,
     ConnectionTestStage, code,
 };
 use gateway_admin::ports::backup::{BackupObjectStorePort, UploadObjectRequest};
@@ -44,43 +44,43 @@ const PROBE_METADATA_KEY: &str = "probe";
 const PROBE_METADATA_VALUE: &str = "backup-connection-test";
 
 /// S3 兼容对象存储适配器
-pub struct S3ObjectStoreAdapter {
+#[derive(Default)]
+pub(super) struct S3ObjectStoreAdapter {
     clients: Mutex<HashMap<u64, S3Client>>,
 }
 
-impl Default for S3ObjectStoreAdapter {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl S3ObjectStoreAdapter {
-    /// 创建适配器；client 按 `storage_revision` 惰性构建并缓存
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            clients: Mutex::new(HashMap::new()),
-        }
-    }
-
-    fn client(&self, config: &BackupStorageConfig) -> S3Client {
+    fn client(&self, config: &BackupStorageConfig) -> Result<S3Client, BackupError> {
         if let Some(client) = self
             .clients
             .lock()
             .ok()
             .and_then(|guard| guard.get(&config.storage_revision).cloned())
         {
-            return client;
+            return Ok(client);
         }
-        let client = build_client(config);
+        let client = build_client(config)?;
         if let Ok(mut guard) = self.clients.lock() {
             guard.insert(config.storage_revision, client.clone());
         }
-        client
+        Ok(client)
     }
 }
 
-fn build_client(config: &BackupStorageConfig) -> S3Client {
+fn build_client(config: &BackupStorageConfig) -> Result<S3Client, BackupError> {
+    let BackupBackend::S3 {
+        endpoint,
+        region,
+        force_path_style,
+        access_key_id,
+        secret_access_key,
+    } = &config.backend
+    else {
+        return Err(BackupError::new(
+            code::INVALID_CONFIG,
+            "需要 S3 存储配置".to_owned(),
+        ));
+    };
     let retry = RetryConfig::standard().with_max_attempts(3);
     let timeout = TimeoutConfig::builder()
         .connect_timeout(Duration::from_secs(10))
@@ -88,12 +88,12 @@ fn build_client(config: &BackupStorageConfig) -> S3Client {
         .build();
     let s3_config = S3ConfigBuilder::new()
         .behavior_version(BehaviorVersion::latest())
-        .region(Region::new(config.region.clone()))
-        .endpoint_url(&config.endpoint)
-        .force_path_style(config.force_path_style)
+        .region(Region::new(region.clone()))
+        .endpoint_url(endpoint)
+        .force_path_style(*force_path_style)
         .credentials_provider(Credentials::new(
-            config.access_key_id.clone(),
-            config.secret_access_key.expose_secret().to_string(),
+            access_key_id.clone(),
+            secret_access_key.expose_secret().to_string(),
             None,
             None,
             "static",
@@ -101,7 +101,7 @@ fn build_client(config: &BackupStorageConfig) -> S3Client {
         .retry_config(retry)
         .timeout_config(timeout)
         .build();
-    S3Client::from_conf(s3_config)
+    Ok(S3Client::from_conf(s3_config))
 }
 
 #[async_trait::async_trait]
@@ -110,7 +110,7 @@ impl BackupObjectStorePort for S3ObjectStoreAdapter {
         &self,
         config: &BackupStorageConfig,
     ) -> Result<ConnectionTestResult, BackupError> {
-        let client = self.client(config);
+        let client = self.client(config)?;
         let probe_key = format!(
             "{}/.probe/{}",
             config.prefix.trim_end_matches('/'),
@@ -218,7 +218,7 @@ impl BackupObjectStorePort for S3ObjectStoreAdapter {
         config: &BackupStorageConfig,
         request: UploadObjectRequest,
     ) -> Result<(), BackupError> {
-        let client = self.client(config);
+        let client = self.client(config)?;
         let file_size = tokio::fs::metadata(&request.source)
             .await
             .map_err(|_| BackupError::new(code::S3_UPLOAD_FAILED, "读取暂存归档失败".to_owned()))?
@@ -283,7 +283,7 @@ impl BackupObjectStorePort for S3ObjectStoreAdapter {
         config: &BackupStorageConfig,
         object_key: &str,
     ) -> Result<Option<BackupObjectMetadata>, BackupError> {
-        let client = self.client(config);
+        let client = self.client(config)?;
         match client
             .head_object()
             .bucket(&config.bucket)
@@ -329,7 +329,7 @@ impl BackupObjectStorePort for S3ObjectStoreAdapter {
         config: &BackupStorageConfig,
         object_key: &str,
     ) -> Result<(), BackupError> {
-        let client = self.client(config);
+        let client = self.client(config)?;
         client
             .delete_object()
             .bucket(&config.bucket)
@@ -347,7 +347,7 @@ impl BackupObjectStorePort for S3ObjectStoreAdapter {
         file_name: &str,
         ttl: Duration,
     ) -> Result<String, BackupError> {
-        let client = self.client(config);
+        let client = self.client(config)?;
         let presigning = PresigningConfig::expires_in(ttl)
             .map_err(|_| BackupError::new(code::INVALID_CONFIG, "下载地址有效期非法".to_owned()))?;
         let request = client

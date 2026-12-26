@@ -3705,32 +3705,41 @@ Desktop 三段 SemVer 门禁，也不会自动回写最低版本设置。门禁�
 | 方法 | 路由 | 请求 | 说明 |
 | --- | --- | --- | --- |
 | `GET` | `/api/admin/settings/backups` | 无 | 读取存储配置、密钥配置状态、验证状态与调度配置 |
-| `POST` | `/api/admin/settings/backups/storage/update` | S3 配置 | 更新存储配置；`secretAccessKey` 为空字符串会校验失败 |
+| `POST` | `/api/admin/settings/backups/storage/update` | [存储配置](#备份设置与存储验证) | 选择 S3 兼容存储（含 R2）或 Google Cloud Storage（GCS） |
 | `POST` | `/api/admin/settings/backups/storage/test` | `{ storageRevision }` | 测试已保存的存储配置（Put/Head/Get/Delete 探针） |
 | `POST` | `/api/admin/settings/backups/schedule/update` | 调度配置 | 更新 Cron 与保留策略 |
 | `GET` | `/api/admin/settings/backups/records` | 查询参数 | 分页查询备份记录 |
 | `POST` | `/api/admin/settings/backups/create` | `{ expiresInDays? }` | 创建手动备份，返回 `202 Accepted`；`expiresInDays` 为过期天数（0 或缺省表示不过期） |
 | `POST` | `/api/admin/settings/backups/download-url` | `{ backupId }` | 仅 `completed` 可下载，返回 `{ url, fileName, expiresInSeconds }`，预签名地址 5 分钟有效 |
-| `POST` | `/api/admin/settings/backups/delete` | `{ backupId }` | 请求删除（进入 `deleting`，由 Worker 收敛硬删除） |
+| `POST` | `/api/admin/settings/backups/delete` | `{ backupId }` | 请求删除（进入 `deleting`，Worker 删除远端对象后移除记录） |
 
 ### 备份设置与存储验证
 
 读取与保存共用以下设置响应字段：
 
 ```text
-storageRevision, endpoint, region, bucket, accessKeyId, secretConfigured, prefix,
+storageRevision, storageBackend, endpoint, region, bucket, accessKeyId, secretConfigured, prefix,
 forcePathStyle, verified, scheduleEnabled, cronExpression,
 retentionDays, retentionCount, nextRunAt, nextRunAtDisplay,
 lastVerifiedAt, lastVerifiedAtDisplay, updatedAt, updatedAtDisplay
 ```
 
-更新存储请求字段：
+更新存储时提交当前 `storageRevision` 和目标 `bucket`，其余字段按 `storageBackend` 选择
 
-```text
-storageRevision, endpoint, region, bucket, accessKeyId, secretAccessKey, prefix, forcePathStyle
+| `storageBackend` | 其他请求字段 | 凭据 |
+| --- | --- | --- |
+| `s3`（缺省，含 R2） | `endpoint`、`region`、`accessKeyId`、`prefix`、`forcePathStyle` | 首次配置或轮换时提交非空 `secretAccessKey`，省略则保留已保存的值。响应的 `secretConfigured` 表示是否已保存 Secret |
+| `gcs` | `prefix`（可选），不接受 S3 专属字段 | 使用[实例身份](../deploy/README.md#备份与恢复)。保存时清除 S3 配置和凭据，响应的 `endpoint`、`region`、`accessKeyId` 为 `null`，`secretConfigured`、`forcePathStyle` 为 `false` |
+
+GCS 请求示例
+
+```json
+{ "storageRevision": 1, "storageBackend": "gcs", "bucket": "example-backups", "prefix": "daily" }
 ```
 
-`secretConfigured` 表示是否已保存 Secret。首次配置和轮换时提交非空 `secretAccessKey`，省略该字段保留原值。保存须携带读取时的存储版本，版本过期返回 `409`。已有备份记录时，endpoint/region/bucket/forcePathStyle 不允许变化（存储身份锁定，`409`）；只允许轮换凭据与修改 prefix
+GCS 的 `bucket` 只填[桶名](https://docs.cloud.google.com/storage/docs/buckets#naming)，不含 `gs://` 或路径。`prefix` 省略或为空字符串时从桶根目录开始，去除末尾 `/` 后最多 930 个 UTF-8 字节。前缀不得以 `/` 开头，不得包含反斜杠、ASCII 控制字符、`.` 或 `..` 路径段，也不得使用 `.well-known/acme-challenge` 及其子路径
+
+版本过期返回 `409`。已有备份记录时，变更 `storageBackend`、`bucket` 或 S3 的 `endpoint`、`region`、`forcePathStyle` 也返回 `409`。可轮换 S3 凭据或修改前缀，已有记录继续使用原对象键
 
 保存相同配置保留验证状态、定时计划及配置版本。存储配置实际变化时，会同时使验证失效、暂停定时计划并清空下次运行时间；连接测试通过后需重新启用计划
 
@@ -3769,6 +3778,8 @@ errorCode, errorMessage, startedAt, completedAt, expiresAt, createdAt, updatedAt
 
 `stage` 为 `putObject/headObject/getObject/deleteObject`。请求版本已过期或成功探测后版本已变化时返回 `409`。成功响应中的 `ok: true` 表示服务端已为该存储版本记录验证时间
 
+GCS 在 `getObject` 阶段生成 V4 签名地址并下载探针。调用方须检查 `ok`，失败时按 `stage`、`code` 和 `message` 定位问题。例如，`backup.gcs_signing_failed` 表示无法生成签名地址
+
 备份失败按 HTTP 状态处理：
 
 | HTTP | 场景 |
@@ -3776,10 +3787,11 @@ errorCode, errorMessage, startedAt, completedAt, expiresAt, createdAt, updatedAt
 | `400` | 配置、Cron 或状态参数无效 |
 | `404` | 备份记录不存在 |
 | `409` | 已有活跃任务、状态冲突或存储身份锁定 |
-| `502` | S3 兼容服务返回无效或失败响应 |
+| `422` | 请求字段与后端不匹配，例如 GCS 请求携带 S3 凭据 |
+| `502` | 对象存储或下载签名请求失败 |
 | `503` | PostgreSQL、`pg_dump` 或对象存储暂不可用 |
 
-审计动作：`backup.s3_config_updated`、`backup.s3_connection_tested`、`backup.schedule_updated`、`backup.created`、`backup.download_url_created`、`backup.delete_requested`。审计详情与记录表均不保存 Secret、数据库连接串或预签名 URL query
+存储配置和连接测试按后端记录 `backup.s3_config_updated`、`backup.s3_connection_tested` 或 `backup.gcs_config_updated`、`backup.gcs_connection_tested`。其余审计动作共用 `backup.schedule_updated`、`backup.created`、`backup.download_url_created`、`backup.delete_requested`。审计详情与记录表均不保存 Secret、数据库连接串或预签名 URL query
 
 ## 10. Dashboard、用量与错误
 

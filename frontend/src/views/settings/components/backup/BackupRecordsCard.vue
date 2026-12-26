@@ -12,6 +12,7 @@ import { actionColumn } from '@/utils/table'
 import BackupStatusBadge from './BackupStatusBadge.vue'
 
 defineProps<{
+  storageReady: boolean
   records: BackupRecord[]
   page: number
   pageSize: number
@@ -151,7 +152,7 @@ function canDelete(record: BackupRecord): boolean {
         <ZButton
           type="primary"
           :loading="creating"
-          :disabled="loading || activeBackup"
+          :disabled="loading || activeBackup || !storageReady"
           @click="emit('create')"
         >
           <template #icon>

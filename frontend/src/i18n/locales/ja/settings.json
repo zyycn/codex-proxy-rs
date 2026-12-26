@@ -531,7 +531,11 @@
         "deleting": "削除中"
       },
       "storage": {
-        "s3StorageConfiguration": "S3 ストレージ設定",
+        "title": "バックアップ先",
+        "backend": "ストレージサービス",
+        "gcsDescription": "Google Cloud Storage は ADC でインスタンスの ID を使用します。署名付きダウンロードには signBlob 権限が必要です",
+        "clearS3Credentials": "保存すると登録済みの S3 認証情報が削除されます",
+        "gcsPrefixHelp": "省略するとバケットのルートから保存します",
         "testing": "テスト中",
         "endpointAddress": "エンドポイント",
         "endpointHelp": "S3 互換サービスの HTTPS アドレス",

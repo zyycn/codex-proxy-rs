@@ -14,8 +14,8 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use gateway_admin::model::backup::{
-    BackupRecord, BackupSettings, BackupStatus, BackupTriggerKind, ConnectionTestResult,
-    UpdateBackupScheduleCommand, UpdateBackupStorageCommand,
+    BackupBackend, BackupRecord, BackupSettings, BackupStatus, BackupTriggerKind,
+    ConnectionTestResult, UpdateBackupScheduleCommand, UpdateBackupStorageCommand,
 };
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
@@ -30,6 +30,7 @@ use super::{
 #[serde(rename_all = "camelCase")]
 pub struct BackupSettingsView {
     pub storage_revision: u64,
+    pub storage_backend: &'static str,
     pub endpoint: Option<String>,
     pub region: Option<String>,
     pub bucket: Option<String>,
@@ -55,6 +56,7 @@ impl From<(BackupSettings, crate::time::TimePresenter)> for BackupSettingsView {
         let verified = settings.storage_verified();
         Self {
             storage_revision: settings.storage_revision,
+            storage_backend: settings.storage_backend.as_str(),
             endpoint: settings.endpoint,
             region: settings.region,
             bucket: settings.bucket,
@@ -83,19 +85,68 @@ impl From<(BackupSettings, crate::time::TimePresenter)> for BackupSettingsView {
     }
 }
 
+/// 未指定后端的请求沿用 S3 合同，GCS 仅接受桶名和可选前缀
+#[derive(Deserialize)]
+#[serde(
+    tag = "storageBackend",
+    rename_all = "lowercase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum UpdateBackupStorageRequest {
+    S3(S3StorageRequest),
+    Gcs {
+        storage_revision: u64,
+        bucket: String,
+        #[serde(default)]
+        prefix: String,
+    },
+    #[serde(untagged)]
+    ImplicitS3(S3StorageRequest),
+}
+
 /// 更新 S3 存储配置请求；`secretAccessKey` 缺省表示保留旧值
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct UpdateBackupStorageRequest {
-    pub storage_revision: u64,
-    pub endpoint: String,
-    pub region: String,
-    pub bucket: String,
-    pub access_key_id: String,
-    #[serde(default)]
-    pub secret_access_key: Option<String>,
-    pub prefix: String,
-    pub force_path_style: bool,
+pub struct S3StorageRequest {
+    storage_revision: u64,
+    endpoint: String,
+    region: String,
+    bucket: String,
+    access_key_id: String,
+    secret_access_key: Option<String>,
+    prefix: String,
+    force_path_style: bool,
+}
+
+impl From<UpdateBackupStorageRequest> for UpdateBackupStorageCommand {
+    fn from(value: UpdateBackupStorageRequest) -> Self {
+        match value {
+            UpdateBackupStorageRequest::Gcs {
+                storage_revision,
+                bucket,
+                prefix,
+            } => Self {
+                storage_revision,
+                backend: BackupBackend::Gcs,
+                bucket,
+                prefix,
+            },
+            UpdateBackupStorageRequest::S3(request)
+            | UpdateBackupStorageRequest::ImplicitS3(request) => Self {
+                storage_revision: request.storage_revision,
+                backend: BackupBackend::S3 {
+                    endpoint: request.endpoint,
+                    region: request.region,
+                    access_key_id: request.access_key_id,
+                    secret_access_key: request.secret_access_key.map(SecretString::from),
+                    force_path_style: request.force_path_style,
+                },
+                bucket: request.bucket,
+                prefix: request.prefix,
+            },
+        }
+    }
 }
 
 /// 更新调度配置请求
@@ -301,20 +352,10 @@ where
     S: SessionState + Send + Sync,
 {
     let time = crate::time::TimePresenter::new(state.admin_services().timezone());
-    let command = UpdateBackupStorageCommand {
-        storage_revision: request.storage_revision,
-        endpoint: request.endpoint,
-        region: request.region,
-        bucket: request.bucket,
-        access_key_id: request.access_key_id,
-        secret_access_key: request.secret_access_key.map(SecretString::from),
-        prefix: request.prefix,
-        force_path_style: request.force_path_style,
-    };
     let settings = state
         .admin_services()
         .backups()
-        .update_storage(&auth.context().mutation_context(), command)
+        .update_storage(&auth.context().mutation_context(), request.into())
         .await
         .map_err(map_service_error)?;
     Ok(AdminResponse::new(

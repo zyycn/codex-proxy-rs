@@ -11,6 +11,24 @@ import {
 import { t } from '@/i18n'
 import { notification as ZNotification } from '@/plugins/notification'
 
+export interface StorageForm {
+  storageBackend: BackupSettingsView['storageBackend']
+  endpoint: string
+  region: string
+  bucket: string
+  accessKeyId: string
+  secretAccessKey: string
+  prefix: string
+  forcePathStyle: boolean
+}
+
+function activeStorageFields(form: StorageForm) {
+  const { storageBackend, bucket, prefix } = form
+  return storageBackend === 'gcs'
+    ? { storageBackend, bucket, prefix }
+    : form
+}
+
 /** 存储与计划配置共用的加载/保存/测试 composable。 */
 export function useBackupSettings() {
   const loading = shallowRef(false)
@@ -24,7 +42,8 @@ export function useBackupSettings() {
   const savedVerified = shallowRef(false)
   const secretConfigured = shallowRef(false)
 
-  const storage = ref({
+  const storage = ref<StorageForm>({
+    storageBackend: 's3',
     endpoint: '',
     region: 'auto',
     bucket: '',
@@ -42,7 +61,7 @@ export function useBackupSettings() {
   })
   const savedStorage = shallowRef({ ...storage.value })
   const savedSchedule = shallowRef({ ...schedule.value })
-  const storageDirty = computed(() => !isEqual(storage.value, savedStorage.value))
+  const storageDirty = computed(() => !isEqual(activeStorageFields(storage.value), activeStorageFields(savedStorage.value)))
   const verified = computed(() => !storageDirty.value && savedVerified.value)
   const hasChanges = computed(() => loaded.value && (storageDirty.value || !isEqual(schedule.value, savedSchedule.value)))
 
@@ -67,6 +86,7 @@ export function useBackupSettings() {
     savedVerified.value = data.verified
     secretConfigured.value = data.secretConfigured
     storage.value = {
+      storageBackend: data.storageBackend,
       endpoint: data.endpoint ?? '',
       region: data.region ?? 'auto',
       bucket: data.bucket ?? '',
@@ -89,14 +109,21 @@ export function useBackupSettings() {
   }
 
   function storagePayload(): UpdateBackupStoragePayload {
-    return {
+    const { storageBackend, bucket, prefix } = storage.value
+    const common = {
       storageRevision,
+      bucket: bucket.trim(),
+      prefix: prefix.trim(),
+    }
+    if (storageBackend === 'gcs')
+      return { ...common, storageBackend }
+    return {
+      ...common,
+      storageBackend,
       endpoint: storage.value.endpoint.trim(),
       region: storage.value.region.trim(),
-      bucket: storage.value.bucket.trim(),
       accessKeyId: storage.value.accessKeyId.trim(),
       secretAccessKey: storage.value.secretAccessKey || undefined,
-      prefix: storage.value.prefix.trim(),
       forcePathStyle: storage.value.forcePathStyle,
     }
   }

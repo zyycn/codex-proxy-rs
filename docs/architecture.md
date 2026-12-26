@@ -50,7 +50,7 @@ flowchart TB
   Builtin --> Store
   Store --> PG[(PostgreSQL)]
   Store --> Redis[(Redis)]
-  Store --> Object[(S3 / R2)]
+  Store --> Object[(S3 / R2 / GCS)]
 ```
 
 图中箭头表示运行时协作。`backend/apps/gateway` 是唯一组合根，初始化 Host 与存储环境，汇集各 Provider 的 Bundle，将端口接入 Core、Admin、API、插件运行时和 Worker。其余 crate 通过注入的端口调用外部职责。接线入口见[服务启动](../backend/apps/gateway/src/bootstrap/server.rs)
@@ -82,7 +82,7 @@ Gateway 和 Worker 各自订阅变更并[核对配置版本](#7-控制面与-rev
 | `gateway-core` | operation、canonical event、请求快照、路由、admission、attempt 协调、交付边界和计量 |
 | `gateway-admin` | 管理领域、Key 用量、互联共享查询与上游同步、Provider/Store 端口、审计语义、备份与历史保留策略 |
 | `gateway-api` | HTTP/WS/SSE 解码与交付、Admin 与 Key 用量 wire、静态 Web UI；不直接访问 Store 或具体 Provider |
-| `gateway-store` | PostgreSQL、Redis、S3/R2、`pg_dump` 适配器；不拥有业务策略 |
+| `gateway-store` | PostgreSQL、Redis、S3/R2、GCS、`pg_dump` 适配器；不拥有业务策略 |
 | `gateway-egress` | Host 与 Provider 共用的 HTTP / WebSocket 出口选择，按目标应用环境代理和绕过规则 |
 | `gateway-host` | 配置加载、日志、HTTP 生命周期、Worker 监督与历史保留任务、系统更新、互联 HTTP 与外部价格源适配 |
 | `gateway-plugin/sdk`（包名 `gateway-plugin-sdk`） | 公开插件清单与线协议，独立于网关领域；异步收发通过可选 `io` feature 提供 |
@@ -974,7 +974,7 @@ Worker 由各 Bundle 贡献、由 Host 统一监督：
 - Store：过期请求恢复、PostgreSQL/Redis 观测队列和近期请求快照任务装配
 - Host：历史保留任务，持有调度、单轮行数/批数/时长预算、取消和日志；Admin 校验[保留窗口](api.md#历史保留)，Store 执行有界批量删除
 - Core：`runtime` owner 的 RuntimeSnapshot 周期对账和 Redis change 订阅
-- Admin：S3/R2 备份 daemon，负责调度、执行、删除收敛与保留清理；
+- Admin：备份 daemon，负责调度、执行、删除收敛与保留清理；
   以及账号错误保护 worker、重置卡自动使用和公共 CPR 互联同步
 - Provider：credential refresh、quota/catalog 健康、账号预热和官方版本/etag 检查
 
@@ -1010,6 +1010,8 @@ Worker 按探测结果、凭据版本及冻结代次解除或顺延保护；旧�
 共享采集任务由 Worker 按工作对象申请 Redis 租约。各进程自行维护本地客户端资料，并处理本进程收到的模型 ETag。集群进程每 30 秒同步共享目录和互联观测的变化，避免冷启动后继续使用空目录。OpenAI 和 Antigravity 读取持久目录，xAI 根据共享的目录变化标记触发重读。该周期不在推理路径上
 
 备份由 PostgreSQL 记录执行者、租约和执行代次，续租、完成和删除都须校验归属。接管时先核对远端对象，结果不明则保留记录。重新导出使用独立代次的暂存文件与对象键，其他 Worker 缺少本机文件不能据此判定失败
+
+Admin 通过 `BackupObjectStorePort` 执行连接测试、归档上传、远端核验、签名下载和删除。Store 按存储配置选择 S3 兼容接口或 GCS 原生接口。GCS 使用运行实例的应用默认凭据，上传按块写入可续传会话，取消时中止会话。两个后端均按备份 ID、大小和 SHA-256 核对远端对象
 
 ## 11. 生命周期、安全与恢复
 

@@ -531,7 +531,11 @@
         "deleting": "Deleting"
       },
       "storage": {
-        "s3StorageConfiguration": "S3 storage configuration",
+        "title": "Backup storage",
+        "backend": "Storage service",
+        "gcsDescription": "Google Cloud Storage uses the instance identity via ADC. Signed downloads require signBlob permission",
+        "clearS3Credentials": "Saving removes the stored S3 credentials",
+        "gcsPrefixHelp": "Optional, leave blank to start at the bucket root",
         "testing": "Testing",
         "endpointAddress": "Endpoint address",
         "endpointHelp": "HTTPS endpoint for the S3-compatible service",

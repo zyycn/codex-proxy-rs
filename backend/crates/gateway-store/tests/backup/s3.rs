@@ -3,16 +3,33 @@
 use std::{io, time::Duration};
 
 use chrono::Utc;
-use gateway_admin::model::backup::{BackupError, BackupObjectMetadata, BackupStorageConfig, code};
+use gateway_admin::model::backup::{
+    BackupBackend, BackupError, BackupObjectMetadata, BackupStorageConfig, code,
+};
 use gateway_admin::ports::backup::{BackupObjectStorePort, UploadObjectRequest};
 use gateway_core::lifecycle::CancellationToken;
-use gateway_store::backup::s3::S3ObjectStoreAdapter;
+use gateway_store::backup::ObjectStoreAdapter;
 use secrecy::SecretString;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
 const PART_SIZE_ABOVE_TOKIO_DEFAULT: usize = 2 * 1024 * 1024 + 1;
 const MULTIPART_SIZE: usize = 16 * 1024 * 1024;
+
+fn s3_config(endpoint: String) -> BackupStorageConfig {
+    BackupStorageConfig {
+        storage_revision: 1,
+        bucket: "backup-bucket".into(),
+        prefix: "backups".into(),
+        backend: BackupBackend::S3 {
+            endpoint,
+            region: "auto".into(),
+            access_key_id: "test-access-key".into(),
+            secret_access_key: SecretString::from("test-secret-key"),
+            force_path_style: true,
+        },
+    }
+}
 
 #[tokio::test]
 async fn upload_file_sends_full_part_beyond_tokio_default_buffer_limit() {
@@ -31,16 +48,7 @@ async fn upload_file_sends_full_part_beyond_tokio_default_buffer_limit() {
         listener.local_addr().expect("read listener address")
     );
     let server = tokio::spawn(serve_multipart_probe(listener));
-    let storage = BackupStorageConfig {
-        storage_revision: 1,
-        endpoint,
-        region: "auto".to_owned(),
-        bucket: "backup-bucket".to_owned(),
-        access_key_id: "test-access-key".to_owned(),
-        secret_access_key: SecretString::from("test-secret-key"),
-        prefix: "backups".to_owned(),
-        force_path_style: true,
-    };
+    let storage = s3_config(endpoint);
     let request = UploadObjectRequest {
         object_key: "backups/archive.dump".to_owned(),
         source,
@@ -53,7 +61,7 @@ async fn upload_file_sends_full_part_beyond_tokio_default_buffer_limit() {
         cancellation: CancellationToken::new(),
     };
 
-    S3ObjectStoreAdapter::new()
+    ObjectStoreAdapter::default()
         .upload_file(&storage, request)
         .await
         .expect("upload multipart archive");
@@ -192,16 +200,7 @@ async fn start_upload(size: usize) -> UploadProbe {
     file.set_len(size as u64).await.unwrap();
     drop(file);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let storage = BackupStorageConfig {
-        storage_revision: 1,
-        endpoint: format!("http://{}", listener.local_addr().unwrap()),
-        region: "auto".into(),
-        bucket: "backup-bucket".into(),
-        access_key_id: "test-access-key".into(),
-        secret_access_key: SecretString::from("test-secret-key"),
-        prefix: "backups".into(),
-        force_path_style: true,
-    };
+    let storage = s3_config(format!("http://{}", listener.local_addr().unwrap()));
     let cancellation = CancellationToken::new();
     let request = UploadObjectRequest {
         object_key: "backups/archive.dump".into(),
@@ -215,7 +214,7 @@ async fn start_upload(size: usize) -> UploadProbe {
         cancellation: cancellation.clone(),
     };
     let upload = tokio::spawn(async move {
-        S3ObjectStoreAdapter::new()
+        ObjectStoreAdapter::default()
             .upload_file(&storage, request)
             .await
     });
@@ -361,20 +360,12 @@ fn xml_response(body: &str) -> String {
 async fn connection_probe_requires_successful_final_delete() {
     for delete_allowed in [true, false] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let storage = BackupStorageConfig {
-            storage_revision: 1,
-            endpoint: format!("http://{}", listener.local_addr().unwrap()),
-            region: "auto".into(),
-            bucket: "backup-bucket".into(),
-            access_key_id: "test-access-key".into(),
-            secret_access_key: SecretString::from("test-secret-key"),
-            prefix: "backups".into(),
-            force_path_style: true,
-        };
-        let probe =
-            tokio::spawn(
-                async move { S3ObjectStoreAdapter::new().test_connection(&storage).await },
-            );
+        let storage = s3_config(format!("http://{}", listener.local_addr().unwrap()));
+        let probe = tokio::spawn(async move {
+            ObjectStoreAdapter::default()
+                .test_connection(&storage)
+                .await
+        });
         let (mut put, request, body) = accept_request(&listener).await;
         assert!(request.starts_with("PUT "));
         respond(&mut put, &xml_response("")).await;
@@ -461,20 +452,12 @@ async fn failed_multipart_retains_abort_failure_without_changing_primary_code() 
 async fn connection_probe_attempts_cleanup_after_an_interrupted_get_body() {
     for delete_allowed in [true, false] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let storage = BackupStorageConfig {
-            storage_revision: 1,
-            endpoint: format!("http://{}", listener.local_addr().unwrap()),
-            region: "auto".into(),
-            bucket: "backup-bucket".into(),
-            access_key_id: "test-access-key".into(),
-            secret_access_key: SecretString::from("test-secret-key"),
-            prefix: "backups".into(),
-            force_path_style: true,
-        };
-        let mut probe =
-            tokio::spawn(
-                async move { S3ObjectStoreAdapter::new().test_connection(&storage).await },
-            );
+        let storage = s3_config(format!("http://{}", listener.local_addr().unwrap()));
+        let mut probe = tokio::spawn(async move {
+            ObjectStoreAdapter::default()
+                .test_connection(&storage)
+                .await
+        });
         let (mut put, request, body) = accept_request(&listener).await;
         assert!(request.starts_with("PUT "));
         let object_path = request

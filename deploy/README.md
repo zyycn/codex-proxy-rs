@@ -26,7 +26,7 @@ flowchart LR
   App --> PG[(PostgreSQL)]
   App --> Redis[(Redis)]
   App --> Upstream[上游服务]
-  App -. 数据库备份 .-> Backup[S3 / R2]
+  App -. 数据库备份 .-> Backup[S3 / R2 / GCS]
 ```
 
 网关端口默认只绑定本机；数据库和 Redis 不对公网开放。插件以网关同一系统身份运行，不能作为不可信代码沙箱
@@ -985,7 +985,7 @@ Release 必须提供当前 OS/架构的 `codex-proxy-rs_<version>_<os>_<arch>.ta
 
 | 需要保留的内容 | 备份方式 |
 | --- | --- |
-| 账号、Key、设置、插件、已用额度与用量汇总 | 管理端 S3/R2 业务备份 |
+| 账号、Key、设置、插件、已用额度与用量汇总 | 管理端业务备份，支持 S3 兼容存储（含 R2）和 Google Cloud Storage（GCS） |
 | 完整请求、诊断和审计历史 | PostgreSQL 整库备份、基础备份与 WAL 归档，或停库后备份 `.runtime/postgres` |
 | 部署配置与凭据 | 单独备份 `deploy/config.yaml` 及 Compose 自定义配置 |
 | 应用日志与已启用的 OAuth 恢复记录 | 单独备份 `.runtime/logs`，不包含在数据库归档中 |
@@ -995,6 +995,16 @@ Release 必须提供当前 OS/架构的 `codex-proxy-rs_<version>_<os>_<arch>.ta
 OpenAI 主动额度重置卡及消费结果由上游持有，不属于本地备份内容
 
 数据库、配置、插件敏感设置和 OAuth 恢复日志均按凭据保护
+
+在「系统设置 → 数据备份」选择备份存储。已有 S3/R2 配置、验证状态和计划随数据库升级保留。存在任何备份记录时不能切换后端或桶，修改前缀只影响新备份
+
+切换到 GCS 前请先另存并校验需保留的归档，删除记录也会删除远端对象。保存 GCS 配置会清除原 S3 凭据
+
+1. 准备私有桶，为运行 CPR 的实例附加专用服务账号。[应用默认凭据（ADC）](https://docs.cloud.google.com/docs/authentication/application-default-credentials)优先读取环境变量和本地凭据文件，请确认它们没有覆盖实例身份。无需创建 HMAC 密钥，GCS 凭据不写入数据库或业务归档
+2. 在目标桶内为 Gateway 和 Worker 的身份授予[对象权限](https://docs.cloud.google.com/storage/docs/access-control/iam-json) `storage.objects.create`、`storage.objects.get`、`storage.objects.delete`。Gateway 需要读写和删除探针，Worker 需要上传、核验和清理备份
+3. 启用 IAM Service Account Credentials API，允许 Gateway 的服务账号对自身执行 [`iam.serviceAccounts.signBlob`](https://docs.cloud.google.com/iam/docs/reference/credentials/rest/v1/projects.serviceAccounts/signBlob)。单机进程需要以上全部权限。若连接测试在签名时失败，检查实际 ADC 身份、签名权限和实例的 OAuth 访问范围（建议 `cloud-platform`）。普通用户 ADC 无法直接签名
+4. 在「备份存储」选择 GCS，填写桶名和可选的[对象键前缀](../docs/api.md#备份设置与存储验证)，保存后点击「测试」。前缀留空时从桶根目录开始。启用[分层命名空间](https://docs.cloud.google.com/storage/docs/folders-overview)的桶还需为 `YYYY/MM/DD/` 预留三层目录，完整目录路径最多 512 个 UTF-8 字节
+5. 测试通过后手动创建一次备份，下载并按[人工恢复数据库](#人工恢复数据库)核对归档，再启用备份计划。连接测试只覆盖处理请求的实例，手动备份可验证 Worker 的身份和工具。[签名下载地址](https://docs.cloud.google.com/storage/docs/access-control/signed-urls)有效期为 5 分钟，持有者均可读取归档，勿公开或记录完整链接
 
 ### 备份内容与限制
 
@@ -1009,7 +1019,8 @@ OpenAI 主动额度重置卡及消费结果由上游持有，不属于本地备�
 - 备份暂存目录为 `host.runtime_data_dir/backup-staging`；Compose 默认对应
   `/app/.runtime/data/backup-staging`，由 `.runtime/data` 卷持久化，权限 `0700`（仅 `cpr`
   用户可读写）。归档流式压缩，只暂存一份压缩文件；部署卷至少预留一个最大业务归档的空间
-- S3/R2 存储、Cron 计划、保留策略与备份记录都保存在 PostgreSQL，备份记录在删除成功后移除。
+- 对象存储配置、Cron 计划、保留策略与备份记录都保存在 PostgreSQL，备份记录在删除成功后移除。
+  使用 GCS 时，桶的保留政策可能阻止删除，版本控制或[软删除](https://docs.cloud.google.com/storage/docs/soft-delete)可能继续保留数据。
   人工创建和删除操作写入管理审计，自动保留清理不生成管理员操作审计
 - 手工备份的 `expiresInDays` 在创建时生成独立 `expires_at`；计划备份按当前 `retentionDays` 生成
   `expires_at`，并同时受 `retentionCount` 清理规则约束。到期只进入删除流程，不构成在线恢复点
@@ -1028,7 +1039,7 @@ OpenAI 主动额度重置卡及消费结果由上游持有，不属于本地备�
    ```
 
 3. 应用保持停止，核对目标库的业务数据及[迁移记录](../backend/migrations/README.md#排查迁移冲突)。禁用快照中的旧计划，检查备份任务状态（`queued`、`dumping`、`uploading`、`deleting`）、调度游标和到期清理条件。按目标库实际情况处理会继续执行或删除远端对象的记录。仅禁用计划仍会运行任务恢复与到期删除
-4. 确认旧任务和清理策略安全后，将网关指向目标库，以空 Redis 和空插件解包缓存冷启动。逐一核对启用实例的包摘要与平台、制品接受状态、配置与绑定、账号引用和私有状态版本，执行实际插件操作。核对 Key 限额窗口与用量汇总，验证 S3 连接后恢复计划，再接入业务流量
+4. 确认旧任务和清理策略安全后，将网关指向目标库，以空 Redis 和空插件解包缓存冷启动。逐一核对启用实例的包摘要与平台、制品接受状态、配置与绑定、账号引用和私有状态版本，执行实际插件操作。核对 Key 限额窗口与用量汇总，重新测试对象存储连接。使用 GCS 时还需核对恢复环境的实例身份和签名下载，再恢复计划并接入业务流量
 
 后台任务与恢复顺序见[数据库恢复](../docs/architecture.md#数据库恢复)
 

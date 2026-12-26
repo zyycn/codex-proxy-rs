@@ -25,11 +25,19 @@ pub const S3_AUTH_FAILED: &str = "backup.s3_auth_failed";
 pub const S3_PERMISSION_DENIED: &str = "backup.s3_permission_denied";
 /// S3 上传失败
 pub const S3_UPLOAD_FAILED: &str = "backup.s3_upload_failed";
+/// GCS 认证失败
+pub const GCS_AUTH_FAILED: &str = "backup.gcs_auth_failed";
+/// GCS 拒绝访问对象
+pub const GCS_PERMISSION_DENIED: &str = "backup.gcs_permission_denied";
+/// GCS 上传失败
+pub const GCS_UPLOAD_FAILED: &str = "backup.gcs_upload_failed";
+/// GCS 下载地址签名失败
+pub const GCS_SIGNING_FAILED: &str = "backup.gcs_signing_failed";
 /// 远端对象校验失败
 pub const REMOTE_VERIFICATION_FAILED: &str = "backup.remote_verification_failed";
 /// 任务被取消
 pub const CANCELLED: &str = "backup.cancelled";
 /// 仓储或对象存储暂不可用
 pub const STORE_UNAVAILABLE: &str = "backup.store_unavailable";
-/// 上游 S3 服务返回无效或失败响应
+/// 对象存储服务返回无效或失败响应
 pub const UPSTREAM_FAILURE: &str = "backup.upstream_failure";

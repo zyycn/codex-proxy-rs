@@ -89,6 +89,7 @@ use gateway_core::{
 mod account_groups;
 mod accounts;
 mod auth;
+mod backups;
 mod client_keys;
 mod compression;
 mod error_diagnostics;

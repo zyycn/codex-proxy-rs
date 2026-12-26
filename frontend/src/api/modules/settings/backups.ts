@@ -3,6 +3,7 @@ import request from '../../request'
 
 export interface BackupSettingsView {
   storageRevision: number
+  storageBackend: 's3' | 'gcs'
   endpoint: string | null
   region: string | null
   bucket: string | null
@@ -23,7 +24,8 @@ export interface BackupSettingsView {
   updatedAtDisplay: string
 }
 
-export interface UpdateBackupStoragePayload {
+interface S3StoragePayload {
+  storageBackend: 's3'
   storageRevision: number
   endpoint: string
   region: string
@@ -33,6 +35,15 @@ export interface UpdateBackupStoragePayload {
   prefix: string
   forcePathStyle: boolean
 }
+
+interface GcsStoragePayload {
+  storageBackend: 'gcs'
+  storageRevision: number
+  bucket: string
+  prefix?: string
+}
+
+export type UpdateBackupStoragePayload = S3StoragePayload | GcsStoragePayload
 
 export interface UpdateBackupSchedulePayload {
   storageRevision: number
