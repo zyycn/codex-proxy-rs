@@ -459,6 +459,19 @@ xAI 的 [transport](../backend/crates/providers/xai/src/transport/upstream_error
 - `openai` 聚合当前绑定 OpenAI Provider 的 Images、独立 Search、视频、Sound、听写与 Live 入口，通过 Core 端口调用上游能力；账号认证和上游传输仍由 Provider 拥有
 - `headers` 控制数据面入站业务头和响应头的透传范围。`gateway-protocol/http` 定义跨协议 HTTP 规则和重试时间解析。`gateway-protocol/openai/headers` 识别 OpenAI/Codex 私有请求头与响应头。`gateway-protocol/request` 汇总各协议的客户端凭据，供 API 入站和各 Provider 出站共用。入站上下文保留安装 ID，出站时由所选账号接管
 
+### 数据面路径命名
+
+新增入口时，`gateway-api` 按客户端协议注册[对外路径](api.md#3-模型数据面与模型目录)，Provider 负责选择上游地址和构造上游请求。即使只有一个 Provider 支持某项操作，也沿用客户端协议约定的路径
+
+| 客户端如何调用 | 路径规则 | 示例 |
+| --- | --- | --- |
+| 使用公开 API 的兼容接口 | 保留协议规定的版本前缀和资源路径 | `/v1/audio/transcriptions`、`/v1/images/generations`、`/v1beta/models` |
+| 直接调用平台专属接口 | 在平台原生路径前加 `/v1/{provider}`，只注册明确支持的路径 | `/v1/openai/backend-api/ps/mcp` |
+| 按目录指定 Provider 和操作 | 使用 `/v1/providers/{provider}/` 下的[固定操作](api.md#provider-自有操作)，由目录解析操作 ID | `/v1/providers/{provider}/http/{endpoint}` |
+| 使用 CPR 自有的数据面扩展 | 新增扩展使用 `/v1/cpr/` 前缀 | `/v1/cpr/link` |
+
+已有的 `/v1/live`、`/v1/alpha/search` 和 `/v1/usage` 保持原路径。只有客户端需要兼容不同路径时才为同一操作增加别名，例如 [Live 与 Realtime](api.md#codex-live-语音通话) 共用通话入口
+
 ### 生成协议与转换
 
 `gateway-protocol` 的 `openai/`、`anthropic/`、`genai/` 保留原生解析；

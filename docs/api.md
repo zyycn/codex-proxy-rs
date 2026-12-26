@@ -230,6 +230,8 @@ Dashboard 的 `lastUsedRelative` 和账号额度的 `refreshedAtRelative` 由后
 
 ## 3. 模型数据面与模型目录
 
+按客户端协议选择[请求路径](architecture.md#数据面路径命名)。OpenAI SDK 的基础地址以 `/v1` 结尾，调用[语音听写](#语音听写)时 SDK 会追加 `/audio/transcriptions`。通过网关调用 ChatGPT 的 [MCP 工具](#视频直传与读取)时，直接请求 `POST /v1/openai/backend-api/ps/mcp`
+
 除[入站解压保护](#请求解压)外，Responses、Chat Completions、Messages、Images 和 standalone Search HTTP body、
 WebSocket message 和 frame 不设置网关私有长度上限；请求字段与协议限制见各入口说明
 
