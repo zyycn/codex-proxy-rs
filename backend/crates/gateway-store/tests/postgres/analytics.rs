@@ -653,6 +653,71 @@ async fn opaque_identifiers_preserve_long_values_and_response_or_counts_each_req
 }
 
 #[tokio::test]
+async fn mixed_billing_projection_keeps_costs_with_their_requests_after_replay() {
+    let Some(database) = TestDatabase::create("analytics_mixed_costs").await else {
+        return;
+    };
+    let start = DateTime::parse_from_rfc3339("2026-09-01T10:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    for (id, minute, source, amount) in [
+        ("plan_a", 1, "calculated", "1.25"),
+        ("plan_b", 2, "provider_reported", "100"),
+        ("plan_c", 3, "calculated", "2.5"),
+    ] {
+        seed(&database.pool, id, start + TimeDelta::minutes(minute), &[]).await;
+        sqlx::query("update model_requests set provider_kind='openai', provider_account_ref='account_summary',
+            upstream_model_id='model_a', upstream_transport='http_sse', attempt_count=1, upstream_send_state='sent',
+            cost_source=$2, cost_currency='USD', cost_amount=$3::text::numeric where id=$1")
+            .bind(id).bind(source).bind(amount).execute(&database.pool).await.unwrap();
+    }
+    let repo = observability_repository(&database.pool);
+    let range = ObservabilityRange::new(start, start + TimeDelta::hours(1)).unwrap();
+    for (replay, expected) in [(false, "3.75"), (true, "2.5")] {
+        if replay {
+            // 费用来源变化只撤销该请求的情景费用，重复投影不能累加另一条请求
+            sqlx::query(
+                "update model_requests set cost_source='provider_reported' where id='plan_a'",
+            )
+            .execute(&database.pool)
+            .await
+            .unwrap();
+            sqlx::query("select enqueue_request_analytics('plan_c')")
+                .execute(&database.pool)
+                .await
+                .unwrap();
+        }
+        drain_analytics(&database.pool).await;
+        for filter in [
+            UsageRecordFilter::default(),
+            UsageRecordFilter {
+                transport: Some("http_sse".into()),
+                ..Default::default()
+            },
+        ] {
+            let insights = repo
+                .usage_insights_observation(
+                    range,
+                    filter,
+                    gateway_admin::model::observability::Granularity::Hour,
+                    true,
+                )
+                .await
+                .unwrap();
+            assert_eq!(insights.overview.requests.request_count, 3);
+            assert_eq!(
+                insights.overview.attempts.costs[0].amount.as_str(),
+                "103.75"
+            );
+            let point = &insights.costs[0];
+            assert_eq!(point.standard_amount.as_ref().unwrap().as_str(), expected);
+            assert_eq!(point.no_cache_amount.as_ref().unwrap().as_str(), expected);
+        }
+    }
+    database.close().await;
+}
+
+#[tokio::test]
 async fn projection_replay_late_ops_and_deletion_preserve_exact_contributions() {
     let Some(database) = TestDatabase::create("analytics_lifecycle").await else {
         return;
