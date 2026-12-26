@@ -11,10 +11,9 @@ pub(super) fn authentication_gateway_error(error: ClientAuthenticationError) -> 
         ClientAuthenticationError::InvalidKey => {
             GatewayError::new(GatewayErrorKind::Unauthorized, "Client API key is invalid.")
         }
-        ClientAuthenticationError::SnapshotUnavailable => GatewayError::new(
-            GatewayErrorKind::Internal,
-            "Gateway configuration is unavailable.",
-        ),
+        ClientAuthenticationError::SnapshotUnavailable => {
+            GatewayError::runtime_configuration_unavailable()
+        }
         ClientAuthenticationError::ProviderUnavailable => GatewayError::new(
             GatewayErrorKind::Internal,
             "Client authentication service is unavailable.",

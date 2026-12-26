@@ -25,9 +25,12 @@ async fn open_budget_windows_only_write_for_new_charges() {
     let second = PgClientBudgetStore::new(database.pool.clone());
     for (key, limit) in [("unlimited", "0"), ("limited", "10")] {
         seed(&database, key, limit, limit).await;
-        first.admit(key_id(key)).await.unwrap();
+        first.admit(key_id(key), initial_revision()).await.unwrap();
         for _ in 0..4 {
-            let (a, b) = tokio::join!(first.admit(key_id(key)), second.admit(key_id(key)));
+            let (a, b) = tokio::join!(
+                first.admit(key_id(key), initial_revision()),
+                second.admit(key_id(key), initial_revision())
+            );
             a.unwrap();
             b.unwrap();
         }
@@ -62,12 +65,18 @@ async fn deleting_a_key_preserves_its_ledger_and_settles_inflight_requests_once(
     let budgets = PgClientBudgetStore::new(database.pool.clone());
     let keys = PgAdminClientKeyStore::new(database.pool.clone());
     seed(&database, "original", "0", "0").await;
-    budgets.admit(key_id("original")).await.unwrap();
+    budgets
+        .admit(key_id("original"), initial_revision())
+        .await
+        .unwrap();
     budgets
         .settle(charge("original", "before", "1.25"))
         .await
         .unwrap();
-    budgets.admit(key_id("original")).await.unwrap();
+    budgets
+        .admit(key_id("original"), initial_revision())
+        .await
+        .unwrap();
     keys.delete_client_key(
         DeleteClientKey {
             id: key_id("original"),
@@ -83,7 +92,11 @@ async fn deleting_a_key_preserves_its_ledger_and_settles_inflight_requests_once(
             .is_none()
     );
     assert_eq!(
-        budgets.admit(key_id("original")).await.unwrap_err().kind(),
+        budgets
+            .admit(key_id("original"), initial_revision())
+            .await
+            .unwrap_err()
+            .kind(),
         GatewayErrorKind::Unauthorized
     );
 
@@ -171,7 +184,7 @@ async fn unopened_future_budget_windows_do_not_report_usage_or_reset_times() {
     assert!(!budget.access_at(SystemTime::now()).allowed());
     assert_eq!(
         PgClientBudgetStore::new(database.pool.clone())
-            .admit(key_id("key"))
+            .admit(key_id("key"), initial_revision())
             .await
             .unwrap_err()
             .client_error_code(),
@@ -198,10 +211,10 @@ async fn manual_reset_clears_selected_windows_and_preserves_policy_and_history()
         ("all", ClientKeyBudgetPeriod::All, "0", "0"),
     ] {
         seed(&database, key, "1", "2").await;
-        store.admit(key_id(key)).await.unwrap();
+        store.admit(key_id(key), initial_revision()).await.unwrap();
         let billed = charge(key, key, "2.5");
         store.settle(billed.clone()).await.unwrap();
-        assert!(store.admit(key_id(key)).await.is_err());
+        assert!(store.admit(key_id(key), initial_revision()).await.is_err());
         let before = status(&database, key).await;
         let earliest_start = SystemTime::now() - std::time::Duration::from_micros(1);
         admin
@@ -248,7 +261,7 @@ async fn manual_reset_clears_selected_windows_and_preserves_policy_and_history()
         store.settle(billed).await.unwrap();
         assert_eq!(status(&database, key).await, after);
         assert_eq!(
-            store.admit(key_id(key)).await.is_ok(),
+            store.admit(key_id(key), initial_revision()).await.is_ok(),
             period == ClientKeyBudgetPeriod::All
         );
     }
@@ -274,7 +287,7 @@ async fn late_charges_and_new_usage_preserve_manual_reset_windows() {
         ("all", ClientKeyBudgetPeriod::All),
     ] {
         seed(&database, key, "10", "20").await;
-        store.admit(key_id(key)).await.unwrap();
+        store.admit(key_id(key), initial_revision()).await.unwrap();
         store.settle(charge(key, key, "1")).await.unwrap();
         let delayed = charge(key, &format!("{key}-delayed"), "0.5");
         let old = charge(key, &format!("{key}-old"), "0.7");
@@ -312,7 +325,7 @@ async fn late_charges_and_new_usage_preserve_manual_reset_windows() {
             }
         );
 
-        store.admit(key_id(key)).await.unwrap();
+        store.admit(key_id(key), initial_revision()).await.unwrap();
         let restarted = status(&database, key).await;
         assert_eq!(restarted, delayed);
         // 新请求准入后，重置前完成的费用仍按原完成时间归属
@@ -369,7 +382,10 @@ async fn manual_reset_excludes_old_completions_but_counts_inflight_requests_afte
     seed(&database, "key", "1", "5").await;
     let store = PgClientBudgetStore::new(database.pool.clone());
     let admin = PgAdminClientKeyStore::new(database.pool.clone());
-    store.admit(key_id("key")).await.unwrap();
+    store
+        .admit(key_id("key"), initial_revision())
+        .await
+        .unwrap();
     store
         .settle(charge("key", "before-reset", "1.2"))
         .await
@@ -414,7 +430,10 @@ async fn manual_reset_opens_selected_windows_for_unused_and_expired_keys_and_rep
     for key in ["unused", "expired"] {
         seed(&database, key, "1", "5").await;
     }
-    store.admit(key_id("expired")).await.unwrap();
+    store
+        .admit(key_id("expired"), initial_revision())
+        .await
+        .unwrap();
     store.settle(charge("expired", "old", "2")).await.unwrap();
     sqlx::query("update client_api_key_budget_windows set daily_end = now() - interval '1 second', weekly_end = now() - interval '1 second'")
         .execute(&database.pool).await.unwrap();
@@ -557,7 +576,7 @@ async fn budgets_settle_exactly_once_and_enforce_each_threshold_across_store_ins
     for (key, prefix, amount) in [("day", "d", "0.1"), ("week", "w", "0.1")] {
         for _ in 0..3 {
             // 已准入请求可完成并超过限额，不预占估算费用
-            first.admit(key_id(key)).await.unwrap();
+            first.admit(key_id(key), initial_revision()).await.unwrap();
         }
         for index in 0..3 {
             let id = format!("{prefix}-{index}");
@@ -572,14 +591,20 @@ async fn budgets_settle_exactly_once_and_enforce_each_threshold_across_store_ins
     let day = status(&database, "day").await;
     assert_eq!(day.daily_used_usd.canonical(), "0.3");
     assert_eq!(day.weekly_used_usd.canonical(), "0.3");
-    let day_error = second.admit(key_id("day")).await.unwrap_err();
+    let day_error = second
+        .admit(key_id("day"), initial_revision())
+        .await
+        .unwrap_err();
     assert_eq!(day_error.kind(), GatewayErrorKind::BudgetExhausted);
     assert_eq!(
         day_error.client_error_code(),
         Some("key_daily_budget_exceeded")
     );
     assert!(day_error.retry_after().is_some());
-    let week_error = first.admit(key_id("week")).await.unwrap_err();
+    let week_error = first
+        .admit(key_id("week"), initial_revision())
+        .await
+        .unwrap_err();
     assert_eq!(
         week_error.client_error_code(),
         Some("key_weekly_budget_exceeded")
@@ -599,7 +624,10 @@ async fn window_rollover_is_shanghai_midnight_and_seven_days_with_late_settlemen
     };
     seed(&database, "key", "1", "2").await;
     let store = PgClientBudgetStore::new(database.pool.clone());
-    store.admit(key_id("key")).await.unwrap();
+    store
+        .admit(key_id("key"), initial_revision())
+        .await
+        .unwrap();
     let (day_start, day_end, week_end): (DateTime<Utc>, DateTime<Utc>, DateTime<Utc>) =
         sqlx::query_as("select daily_start, daily_end, weekly_end from client_api_key_budget_windows where client_api_key_id = 'key'")
             .fetch_one(&database.pool).await.unwrap();
@@ -609,7 +637,10 @@ async fn window_rollover_is_shanghai_midnight_and_seven_days_with_late_settlemen
     store.settle(charge("key", "first", "1")).await.unwrap();
     sqlx::query("update client_api_key_budget_windows set daily_start = daily_start - interval '1 day', daily_end = daily_start")
         .execute(&database.pool).await.unwrap();
-    store.admit(key_id("key")).await.unwrap();
+    store
+        .admit(key_id("key"), initial_revision())
+        .await
+        .unwrap();
     assert_eq!(
         status(&database, "key").await.daily_used_usd.canonical(),
         "0"
@@ -624,7 +655,10 @@ async fn window_rollover_is_shanghai_midnight_and_seven_days_with_late_settlemen
     let virtual_reset = status(&database, "key").await;
     assert_eq!(virtual_reset.daily_used_usd.canonical(), "0");
     assert_eq!(virtual_reset.weekly_used_usd.canonical(), "0");
-    store.admit(key_id("key")).await.unwrap();
+    store
+        .admit(key_id("key"), initial_revision())
+        .await
+        .unwrap();
     let old = ClientBudgetCharge {
         completed_at: (day_start - chrono::Duration::seconds(1)).into(),
         ..charge("key", "after-reset", "0.9")
@@ -644,12 +678,21 @@ async fn zero_cost_and_interrupted_requests_never_block_limited_keys() {
     };
     seed(&database, "key", "1", "5").await;
     let store = PgClientBudgetStore::new(database.pool.clone());
-    store.admit(key_id("key")).await.unwrap();
+    store
+        .admit(key_id("key"), initial_revision())
+        .await
+        .unwrap();
     store.settle(charge("key", "no-cost", "0")).await.unwrap();
     // 模拟准入后进程退出，没有费用可结算；重启后仍应允许同一 Key 使用
-    store.admit(key_id("key")).await.unwrap();
+    store
+        .admit(key_id("key"), initial_revision())
+        .await
+        .unwrap();
     let restarted = PgClientBudgetStore::new(database.pool.clone());
-    restarted.admit(key_id("key")).await.unwrap();
+    restarted
+        .admit(key_id("key"), initial_revision())
+        .await
+        .unwrap();
     let events: i64 = sqlx::query_scalar("select count(*) from client_api_key_charge_events")
         .fetch_one(&database.pool)
         .await
@@ -677,7 +720,10 @@ async fn settlement_failure_rolls_back_and_explicit_retry_is_idempotent() {
     };
     seed(&database, "key", "1", "5").await;
     let store = PgClientBudgetStore::new(database.pool.clone());
-    store.admit(key_id("key")).await.unwrap();
+    store
+        .admit(key_id("key"), initial_revision())
+        .await
+        .unwrap();
     // 在费用事件插入后让窗口写入失败，验证整个事务回滚
     sqlx::raw_sql(
         "create function reject_budget_update() returns trigger language plpgsql as $$
@@ -706,7 +752,10 @@ async fn settlement_failure_rolls_back_and_explicit_retry_is_idempotent() {
         .await
         .unwrap();
     store.settle(charge("key", "retry", "1.25")).await.unwrap();
-    let error = store.admit(key_id("key")).await.unwrap_err();
+    let error = store
+        .admit(key_id("key"), initial_revision())
+        .await
+        .unwrap_err();
     assert_eq!(error.client_error_code(), Some("key_daily_budget_exceeded"));
     store.settle(charge("key", "retry", "1.25")).await.unwrap();
     assert_eq!(
@@ -724,7 +773,10 @@ async fn budget_updates_preserve_omitted_limits_and_do_not_clear_usage() {
     seed(&database, "key", "0", "0").await;
     let store = PgClientBudgetStore::new(database.pool.clone());
     let admin = PgAdminClientKeyStore::new(database.pool.clone());
-    store.admit(key_id("key")).await.unwrap();
+    store
+        .admit(key_id("key"), initial_revision())
+        .await
+        .unwrap();
     store
         .settle(charge("key", "unlimited", "2.75"))
         .await
@@ -768,7 +820,7 @@ async fn budget_updates_preserve_omitted_limits_and_do_not_clear_usage() {
     assert_eq!(current.daily_used_usd.canonical(), "2.75");
     assert_eq!(
         store
-            .admit(key_id("key"))
+            .admit(key_id("key"), initial_revision())
             .await
             .unwrap_err()
             .client_error_code(),
@@ -788,13 +840,20 @@ async fn budget_updates_preserve_omitted_limits_and_do_not_clear_usage() {
         )
         .await
         .unwrap();
-    store.admit(key_id("key")).await.unwrap();
+    store
+        .admit(key_id("key"), initial_revision())
+        .await
+        .unwrap();
     sqlx::query("update client_api_keys set enabled = false where id = 'key'")
         .execute(&database.pool)
         .await
         .unwrap();
     assert_eq!(
-        store.admit(key_id("key")).await.unwrap_err().kind(),
+        store
+            .admit(key_id("key"), initial_revision())
+            .await
+            .unwrap_err()
+            .kind(),
         GatewayErrorKind::PolicyDenied
     );
     sqlx::query("delete from client_api_keys where id = 'key'")
@@ -802,7 +861,11 @@ async fn budget_updates_preserve_omitted_limits_and_do_not_clear_usage() {
         .await
         .unwrap();
     assert_eq!(
-        store.admit(key_id("key")).await.unwrap_err().kind(),
+        store
+            .admit(key_id("key"), initial_revision())
+            .await
+            .unwrap_err()
+            .kind(),
         GatewayErrorKind::Unauthorized
     );
     store.settle(charge("key", "allowed", "1")).await.unwrap();
@@ -818,7 +881,7 @@ async fn budget_database_outage_fails_closed() {
     database.pool.close().await;
     assert_eq!(
         store
-            .admit(key_id("key"))
+            .admit(key_id("key"), initial_revision())
             .await
             .unwrap_err()
             .client_error_code(),
@@ -1098,7 +1161,11 @@ async fn plugin_budget_limits_preserve_consumption_and_unrelated_configuration_a
         )
     );
     assert_eq!(
-        budgets.admit(key_id("key")).await.unwrap_err().kind(),
+        budgets
+            .admit(key_id("key"), initial_revision())
+            .await
+            .unwrap_err()
+            .kind(),
         GatewayErrorKind::BudgetExhausted
     );
     assert!(
@@ -1123,7 +1190,10 @@ async fn plugin_budget_limits_preserve_consumption_and_unrelated_configuration_a
         )
         .await
         .unwrap();
-    budgets.admit(key_id("key")).await.unwrap();
+    budgets
+        .admit(key_id("key"), initial_revision())
+        .await
+        .unwrap();
     let mutation = context();
     let (updated, settled) = tokio::join!(
         store.update_client_key_budget_limits(
@@ -1139,7 +1209,10 @@ async fn plugin_budget_limits_preserve_consumption_and_unrelated_configuration_a
     assert_eq!(after.daily_used_usd.canonical(), "6");
     assert_eq!(after.weekly_used_usd.canonical(), "6");
     assert!(!after.limits.is_limited());
-    budgets.admit(key_id("key")).await.unwrap();
+    budgets
+        .admit(key_id("key"), initial_revision())
+        .await
+        .unwrap();
     database.close().await;
 }
 
@@ -1235,7 +1308,10 @@ async fn timezone_cutover_preserves_open_windows_and_resumes_without_overlap() {
     };
     seed(&database, "key", "10", "20").await;
     let original = PgClientBudgetStore::new(database.pool.clone());
-    original.admit(key_id("key")).await.unwrap();
+    original
+        .admit(key_id("key"), initial_revision())
+        .await
+        .unwrap();
     original
         .settle(charge("key", "before-cutover", "1"))
         .await
@@ -1245,7 +1321,10 @@ async fn timezone_cutover_preserves_open_windows_and_resumes_without_overlap() {
     ).fetch_one(&database.pool).await.unwrap();
     let timezone: DeploymentTimeZone = "UTC".parse().unwrap();
     let changed = PgClientBudgetStore::new(database.pool.clone()).with_timezone(timezone);
-    changed.admit(key_id("key")).await.unwrap();
+    changed
+        .admit(key_id("key"), initial_revision())
+        .await
+        .unwrap();
     let after: (DateTime<Utc>, DateTime<Utc>, DateTime<Utc>, DateTime<Utc>) = sqlx::query_as(
         "select daily_start, daily_end, weekly_start, weekly_end from client_api_key_budget_windows where client_api_key_id = 'key'"
     ).fetch_one(&database.pool).await.unwrap();
@@ -1259,7 +1338,10 @@ async fn timezone_cutover_preserves_open_windows_and_resumes_without_overlap() {
         - chrono::Duration::seconds(1);
     sqlx::query("update client_api_key_budget_windows set daily_start = $1, daily_end = $2, weekly_start = $1, weekly_end = $2")
         .bind(old_end - chrono::Duration::hours(1)).bind(old_end).execute(&database.pool).await.unwrap();
-    changed.admit(key_id("key")).await.unwrap();
+    changed
+        .admit(key_id("key"), initial_revision())
+        .await
+        .unwrap();
     let resumed: (DateTime<Utc>, DateTime<Utc>, DateTime<Utc>, DateTime<Utc>) = sqlx::query_as(
         "select daily_start, daily_end, weekly_start, weekly_end from client_api_key_budget_windows where client_api_key_id = 'key'"
     ).fetch_one(&database.pool).await.unwrap();
@@ -1315,7 +1397,10 @@ async fn failed_settlement_retains_native_database_code_through_the_next_admissi
         panic!("native database failure was lost");
     }
     assert_native_code(&error);
-    let retried = budgets.admit(key_id("missing-key")).await.unwrap_err();
+    let retried = budgets
+        .admit(key_id("missing-key"), initial_revision())
+        .await
+        .unwrap_err();
     assert_eq!(
         retried.kind(),
         GatewayErrorKind::ProviderInfrastructureUnavailable

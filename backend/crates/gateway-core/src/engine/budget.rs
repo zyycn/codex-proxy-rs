@@ -157,17 +157,23 @@ pub trait ClientChargeJournal: Send + Sync + std::fmt::Debug {
 
 pub trait ClientBudgetPort: Send + Sync {
     /// 检查当前限额、已用金额与已接管的费用，不预占未来费用
-    fn admit(&self, key_id: ClientApiKeyId) -> BoxFuture<'_, Result<(), GatewayError>>;
+    /// 账本开窗前须确认冻结版本仍然有效
+    /// 仅可附带本次检查在同一快照中读到的持久配置版本，未读取时由执行层独立复核
+    fn admit(
+        &self,
+        key_id: ClientApiKeyId,
+        revision: ConfigRevision,
+    ) -> BoxFuture<'_, Result<Option<ConfigRevision>, GatewayError>>;
 
     /// 并发准入后复核预算，多节点还须在发送前登记请求
     fn register(
         &self,
         key_id: ClientApiKeyId,
         _request_id: ModelRequestId,
-        _revision: ConfigRevision,
+        revision: ConfigRevision,
     ) -> BoxFuture<'_, Result<Option<Arc<dyn ClientChargeJournal>>, GatewayError>> {
         Box::pin(async move {
-            self.admit(key_id).await?;
+            self.admit(key_id, revision).await?;
             Ok(None)
         })
     }

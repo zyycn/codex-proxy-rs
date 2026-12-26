@@ -23,8 +23,6 @@ use tokio::sync::Notify;
 
 use super::{ADMISSION_TIMEOUT, PgClientBudgetStore, WRITE_BATCH_SIZE, store::unavailable};
 
-const DEFAULT_PENDING_CAPACITY: NonZeroUsize =
-    NonZeroUsize::new(4_096).expect("non-zero queue capacity");
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -55,7 +53,7 @@ impl BufferedClientBudgetStore {
         inner: PgClientBudgetStore,
         diagnostics: Arc<dyn OperationalDiagnostics>,
     ) -> (Self, ClientBudgetWriter) {
-        Self::with_capacity(inner, DEFAULT_PENDING_CAPACITY, diagnostics)
+        Self::with_capacity(inner, super::DEFAULT_PENDING_CAPACITY, diagnostics)
     }
 
     #[must_use]
@@ -80,6 +78,21 @@ impl BufferedClientBudgetStore {
             },
         )
     }
+
+    fn pending_for(
+        &self,
+        key_id: &ClientApiKeyId,
+    ) -> Result<Vec<ClientBudgetCharge>, GatewayError> {
+        let state = self.queue.pending.lock().map_err(|_| unavailable())?;
+        if state.closing || state.count >= self.capacity.get() {
+            return Err(unavailable());
+        }
+        Ok(state
+            .by_key
+            .get(key_id.as_str())
+            .map(|charges| charges.values().cloned().collect())
+            .unwrap_or_default())
+    }
 }
 
 impl ClientBudgetPort for BufferedClientBudgetStore {
@@ -90,36 +103,29 @@ impl ClientBudgetPort for BufferedClientBudgetStore {
         revision: ConfigRevision,
     ) -> BoxFuture<'_, Result<Option<Arc<dyn ClientChargeJournal>>, GatewayError>> {
         Box::pin(async move {
-            self.admit(key_id.clone()).await?;
-            let Some(registry) = &self.inner.journal else {
-                return Ok(None);
-            };
-            tokio::time::timeout(
-                ADMISSION_TIMEOUT,
-                registry.register(&self.inner.pool, &key_id, request_id, revision),
-            )
-            .await
-            .map_err(|source| unavailable().with_source(source))?
-            .map(Some)
+            let pending = self.pending_for(&key_id)?;
+            self.inner
+                .register_with_pending(
+                    key_id,
+                    &pending,
+                    request_id,
+                    revision,
+                    Some(ADMISSION_TIMEOUT),
+                )
+                .await
         })
     }
 
-    fn admit(&self, key_id: ClientApiKeyId) -> BoxFuture<'_, Result<(), GatewayError>> {
+    fn admit(
+        &self,
+        key_id: ClientApiKeyId,
+        revision: ConfigRevision,
+    ) -> BoxFuture<'_, Result<Option<ConfigRevision>, GatewayError>> {
         Box::pin(async move {
-            let pending = {
-                let state = self.queue.pending.lock().map_err(|_| unavailable())?;
-                if state.closing || state.count >= self.capacity.get() {
-                    return Err(unavailable());
-                }
-                state
-                    .by_key
-                    .get(key_id.as_str())
-                    .map(|charges| charges.values().cloned().collect::<Vec<_>>())
-                    .unwrap_or_default()
-            };
+            let pending = self.pending_for(&key_id)?;
             tokio::time::timeout(
                 ADMISSION_TIMEOUT,
-                self.inner.admit_with_pending(key_id, &pending),
+                self.inner.admit_with_pending(key_id, &pending, revision),
             )
             .await
             .map_err(|source| unavailable().with_source(source))?

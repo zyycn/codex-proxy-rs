@@ -863,6 +863,10 @@ OpenAI 因大小走 HTTP/SSE 且需要完整重放的请求，在
 
 ### 响应标识与错误头
 
+调用 `/v1/responses`、`/v1/chat/completions` 等接口时，如果网关无法确认本次请求的授权仍然有效，
+会在发送上游前返回 `503 runtime_configuration_unavailable`。例如，请求上传或排队期间管理员修改了
+Key 配置，网关无法继续使用请求开始时的授权。新请求使用已禁用的 Key 仍返回 `401`。
+
 生成请求、Messages 输入计数、Images 和 Search 的 HTTP 响应在建立模型执行后返回两个关联 ID，OpenAI 与 xAI 规则相同：
 
 - `x-gateway-request-id` 为模型执行 ID

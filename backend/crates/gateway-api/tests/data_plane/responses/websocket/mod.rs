@@ -958,8 +958,12 @@ impl ClientAdmissionPort for SettlementPorts {
 }
 
 impl ClientBudgetPort for SettlementPorts {
-    fn admit(&self, _: ClientApiKeyId) -> BoxFuture<'_, Result<(), GatewayError>> {
-        Box::pin(async { Ok(()) })
+    fn admit(
+        &self,
+        _: ClientApiKeyId,
+        _: gateway_core::routing::ConfigRevision,
+    ) -> BoxFuture<'_, Result<Option<gateway_core::routing::ConfigRevision>, GatewayError>> {
+        Box::pin(async { Ok(None) })
     }
 
     fn settle(&self, charge: ClientBudgetCharge) -> BoxFuture<'_, Result<(), ClientBudgetError>> {

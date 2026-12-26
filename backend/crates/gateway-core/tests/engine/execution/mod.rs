@@ -86,7 +86,11 @@ struct Budget {
 }
 
 impl ClientBudgetPort for Budget {
-    fn admit(&self, _: ClientApiKeyId) -> BoxFuture<'_, Result<(), GatewayError>> {
+    fn admit(
+        &self,
+        _: ClientApiKeyId,
+        _: ConfigRevision,
+    ) -> BoxFuture<'_, Result<Option<ConfigRevision>, GatewayError>> {
         Box::pin(async {
             assert!(self.active.load(Ordering::SeqCst));
             if self.reject {
@@ -95,7 +99,7 @@ impl ClientBudgetPort for Budget {
                         .with_client_code("key_daily_budget_exceeded"),
                 )
             } else {
-                Ok(())
+                Ok(None)
             }
         })
     }
@@ -739,7 +743,7 @@ fn reused_client_cannot_start_after_key_disable_or_snapshot_suspension() {
         }
         let result = block_on(service.start(next));
         let expected = if suspend {
-            GatewayErrorKind::Internal
+            GatewayErrorKind::RuntimeConfigurationUnavailable
         } else {
             GatewayErrorKind::Unauthorized
         };

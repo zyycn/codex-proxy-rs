@@ -18,7 +18,7 @@ use gateway_store::postgres::{
 };
 
 use super::super::TestDatabase;
-use super::{charge, context, key_id, seed, status};
+use super::{charge, context, initial_revision, key_id, seed, status};
 
 fn buffered(pool: sqlx::PgPool) -> (BufferedClientBudgetStore, Arc<ClientBudgetWriter>) {
     let (store, writer) = BufferedClientBudgetStore::new(
@@ -59,7 +59,7 @@ async fn slow_settlement_does_not_block_receipt_or_concurrent_admission() {
     let direct = PgClientBudgetStore::new(database.pool.clone());
     for (key, daily) in [("allowed", "10"), ("exhausted", "1")] {
         seed(&database, key, daily, "0").await;
-        direct.admit(key_id(key)).await.unwrap();
+        direct.admit(key_id(key), initial_revision()).await.unwrap();
     }
     // 控制连接独立于数据面连接池，保证测试只阻塞结算所需行锁
     let pool = sqlx::postgres::PgPoolOptions::new()
@@ -87,10 +87,17 @@ async fn slow_settlement_does_not_block_receipt_or_concurrent_admission() {
     let task = tokio::spawn(async move { writer.run(running_context).await });
     // 行锁直到准入断言结束才释放，等待行锁会被准入自身的一秒期限判为失败
     // 不给整组请求另设更短的期限，避免把连接建立和并发调度耗时误判为锁等待
-    for result in futures::future::join_all((0..4).map(|_| store.admit(key_id("allowed")))).await {
+    for result in futures::future::join_all(
+        (0..4).map(|_| store.admit(key_id("allowed"), initial_revision())),
+    )
+    .await
+    {
         result.expect("admission must not wait for settlement row locks");
     }
-    let error = store.admit(key_id("exhausted")).await.unwrap_err();
+    let error = store
+        .admit(key_id("exhausted"), initial_revision())
+        .await
+        .unwrap_err();
     assert_eq!(error.client_error_code(), Some("key_daily_budget_exceeded"));
     let before: i64 = sqlx::query_scalar("select count(*) from client_api_key_charge_events")
         .fetch_one(&database.pool)
@@ -127,19 +134,25 @@ async fn pending_cost_respects_committed_ids_and_manual_reset_boundaries() {
     seed(&database, "key", "2", "0").await;
     let direct = PgClientBudgetStore::new(database.pool.clone());
     let (store, writer) = buffered(database.pool.clone());
-    store.admit(key_id("key")).await.unwrap();
+    store
+        .admit(key_id("key"), initial_revision())
+        .await
+        .unwrap();
     let committed = charge("key", "committed", "1.25");
     store.settle(committed.clone()).await.unwrap();
     direct.settle(committed).await.unwrap();
     // 模拟提交成功、队列尚未移除，金额不能按 2.5 重复计算
-    store.admit(key_id("key")).await.unwrap();
+    store
+        .admit(key_id("key"), initial_revision())
+        .await
+        .unwrap();
     store
         .settle(charge("key", "before-reset", "3"))
         .await
         .unwrap();
     assert_eq!(
         store
-            .admit(key_id("key"))
+            .admit(key_id("key"), initial_revision())
             .await
             .unwrap_err()
             .client_error_code(),
@@ -156,14 +169,17 @@ async fn pending_cost_respects_committed_ids_and_manual_reset_boundaries() {
         )
         .await
         .unwrap();
-    store.admit(key_id("key")).await.unwrap();
+    store
+        .admit(key_id("key"), initial_revision())
+        .await
+        .unwrap();
     store
         .settle(charge("key", "after-reset", "2.5"))
         .await
         .unwrap();
     assert_eq!(
         store
-            .admit(key_id("key"))
+            .admit(key_id("key"), initial_revision())
             .await
             .unwrap_err()
             .client_error_code(),
@@ -188,7 +204,10 @@ async fn failed_write_retains_cost_and_retries_without_another_request() {
     };
     seed(&database, "key", "1", "0").await;
     let (store, writer) = buffered(database.pool.clone());
-    store.admit(key_id("key")).await.unwrap();
+    store
+        .admit(key_id("key"), initial_revision())
+        .await
+        .unwrap();
     sqlx::raw_sql(
         "create sequence write_attempts;
         create function reject_budget_update() returns trigger language plpgsql as $$ begin
@@ -208,7 +227,10 @@ async fn failed_write_retains_cost_and_retries_without_another_request() {
         .run(WorkerDaemonContext::new(CancellationToken::new()))
         .await
         .unwrap_err();
-    for result in futures::future::join_all((0..4).map(|_| store.admit(key_id("key")))).await {
+    for result in
+        futures::future::join_all((0..4).map(|_| store.admit(key_id("key"), initial_revision())))
+            .await
+    {
         assert_eq!(
             result.unwrap_err().client_error_code(),
             Some("key_daily_budget_exceeded")
@@ -253,7 +275,7 @@ async fn shutdown_keeps_draining_other_keys_after_one_key_fails() {
     let (store, writer) = buffered(database.pool.clone());
     for key in ["broken", "healthy"] {
         seed(&database, key, "1", "0").await;
-        store.admit(key_id(key)).await.unwrap();
+        store.admit(key_id(key), initial_revision()).await.unwrap();
         store.settle(charge(key, key, "0.25")).await.unwrap();
     }
     sqlx::raw_sql(
@@ -320,7 +342,10 @@ async fn cancelled_writer_requeues_inflight_cost_for_shutdown_drain() {
         .await
         .unwrap();
     let (store, writer) = buffered(pool.clone());
-    store.admit(key_id("key")).await.unwrap();
+    store
+        .admit(key_id("key"), initial_revision())
+        .await
+        .unwrap();
     let mut blocker = database.pool.begin().await.unwrap();
     sqlx::query("select id from client_api_keys for update")
         .fetch_all(&mut *blocker)
@@ -380,7 +405,7 @@ async fn full_queue_rejects_new_admission_but_keeps_already_completed_costs() {
     }
     assert_eq!(
         store
-            .admit(key_id("key"))
+            .admit(key_id("key"), initial_revision())
             .await
             .unwrap_err()
             .client_error_code(),
@@ -410,10 +435,13 @@ async fn stalled_budget_read_has_a_total_admission_deadline() {
         .execute(&mut *blocker)
         .await
         .unwrap();
-    let error = tokio::time::timeout(Duration::from_millis(1_500), store.admit(key_id("key")))
-        .await
-        .expect("budget query must have a total deadline")
-        .unwrap_err();
+    let error = tokio::time::timeout(
+        Duration::from_millis(1_500),
+        store.admit(key_id("key"), initial_revision()),
+    )
+    .await
+    .expect("budget query must have a total deadline")
+    .unwrap_err();
     assert_eq!(error.client_error_code(), Some("key_budget_unavailable"));
     blocker.rollback().await.unwrap();
     database.close().await;

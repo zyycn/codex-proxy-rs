@@ -294,12 +294,9 @@ async fn serve_responses_websocket(socket: Socket, session: ResponsesWebSocketSe
             execution.confirm_configuration().await?;
             let current = execution.request_settings();
             if let Some(settings) = client.request_settings().or(current.as_ref()) {
-                let current = current.as_ref().ok_or_else(|| {
-                    gateway_core::error::GatewayError::new(
-                        gateway_core::error::GatewayErrorKind::Internal,
-                        "Gateway configuration is unavailable.",
-                    )
-                })?;
+                let current = current.as_ref().ok_or_else(
+                    gateway_core::error::GatewayError::runtime_configuration_unavailable,
+                )?;
                 let rebased = settings.rebase(current.snapshot()).map_err(|_| {
                     gateway_core::error::GatewayError::new(
                         gateway_core::error::GatewayErrorKind::InvalidRequest,

@@ -146,6 +146,7 @@ async fn business_backup_restores_core_state_and_usage_without_request_history()
         );
         let keys = PgAdminClientKeyStore::new(database.pool.clone());
         let ledger = PgClientBudgetStore::new(database.pool.clone());
+        let revision = gateway_core::routing::ConfigRevision::new(1).unwrap();
         let key = key_id("restore_key");
         let saved = keys
             .client_key_budget_window(&key, ClientKeyBudgetWindowPeriod::Weekly)
@@ -174,7 +175,7 @@ async fn business_backup_restores_core_state_and_usage_without_request_history()
         assert_eq!(conflict.kind(), AdminStoreErrorKind::Conflict);
         assert_eq!(
             ledger
-                .admit(key.clone())
+                .admit(key.clone(), revision)
                 .await
                 .unwrap_err()
                 .client_error_code(),
@@ -202,7 +203,7 @@ async fn business_backup_restores_core_state_and_usage_without_request_history()
                     .canonical(),
                 "3"
             );
-            ledger.admit(key).await.unwrap();
+            ledger.admit(key, revision).await.unwrap();
         }
         let archive: Vec<u8> = sqlx::query_scalar(
             "select archive from plugin_artifacts where plugin_id='backup.test'",

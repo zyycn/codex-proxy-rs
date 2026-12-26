@@ -1,7 +1,7 @@
 //! 显式窗口的事务、重试和结算边界
 
 use super::super::TestDatabase;
-use super::{charge, context, key_id, seed, status};
+use super::{charge, context, initial_revision, key_id, seed, status};
 use chrono::{Duration, Utc};
 use gateway_admin::{
     model::client_keys::{
@@ -137,7 +137,7 @@ async fn explicit_expiry_never_rolls_and_late_settlement_uses_completion_time() 
         .unwrap();
     assert_eq!(
         budgets
-            .admit(key_id("key"))
+            .admit(key_id("key"), initial_revision())
             .await
             .unwrap_err()
             .client_error_code(),
@@ -173,7 +173,10 @@ async fn explicit_expiry_never_rolls_and_late_settlement_uses_completion_time() 
         status(&database, "key").await.weekly_used_usd.canonical(),
         "3"
     );
-    budgets.admit(key_id("key")).await.unwrap();
+    budgets
+        .admit(key_id("key"), initial_revision())
+        .await
+        .unwrap();
     let mut release = window(2, end, now + Duration::hours(1));
     release.window = None;
     admin
@@ -197,7 +200,7 @@ async fn explicit_expiry_never_rolls_and_late_settlement_uses_completion_time() 
         .unwrap();
     assert_eq!(
         budgets
-            .admit(key_id("key"))
+            .admit(key_id("key"), initial_revision())
             .await
             .unwrap_err()
             .client_error_code(),
@@ -218,7 +221,7 @@ async fn explicit_expiry_never_rolls_and_late_settlement_uses_completion_time() 
         .unwrap();
     assert_eq!(
         budgets
-            .admit(key_id("key"))
+            .admit(key_id("key"), initial_revision())
             .await
             .unwrap_err()
             .client_error_code(),
@@ -349,16 +352,22 @@ async fn explicit_window_admission_counts_pending_cost_once() {
         .unwrap();
     let pending = charge("key", "pending", "2");
     buffered.settle(pending.clone()).await.unwrap();
-    buffered.admit(key_id("key")).await.unwrap();
+    buffered
+        .admit(key_id("key"), initial_revision())
+        .await
+        .unwrap();
     direct.settle(pending).await.unwrap();
-    buffered.admit(key_id("key")).await.unwrap();
+    buffered
+        .admit(key_id("key"), initial_revision())
+        .await
+        .unwrap();
     buffered
         .settle(charge("key", "exhausted", "2"))
         .await
         .unwrap();
     assert_eq!(
         buffered
-            .admit(key_id("key"))
+            .admit(key_id("key"), initial_revision())
             .await
             .unwrap_err()
             .client_error_code(),
@@ -420,7 +429,10 @@ async fn manual_alignment_counts_only_current_charges_and_returns_to_calendar_at
     assert_eq!(status(&db, "key").await.weekly_used_usd.canonical(), "5");
     // 将同一账本推进至到期状态，验证下一次准入会续开原生窗口
     sqlx::query("update client_api_key_budget_windows set weekly_start = weekly_start - interval '2 days', weekly_end = weekly_end - interval '2 days' where client_api_key_id = 'key'").execute(&db.pool).await.unwrap();
-    budgets.admit(key_id("key")).await.unwrap();
+    budgets
+        .admit(key_id("key"), initial_revision())
+        .await
+        .unwrap();
     let next = admin
         .client_key_budget_window(&key_id("key"), ClientKeyBudgetWindowPeriod::Weekly)
         .await
