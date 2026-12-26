@@ -56,6 +56,7 @@ struct FixtureObservabilityStore {
     account_usage: Mutex<Vec<DashboardAccountUsage>>,
     dashboard_delay: Mutex<StdDuration>,
     dashboard_summary_calls: AtomicUsize,
+    generation_reads: AtomicUsize,
     usage_summary_filters: Mutex<Vec<UsageFilter>>,
 }
 
@@ -86,6 +87,7 @@ impl FixtureObservabilityStore {
             account_usage: Mutex::new(Vec::new()),
             dashboard_delay: Mutex::new(StdDuration::ZERO),
             dashboard_summary_calls: AtomicUsize::new(0),
+            generation_reads: AtomicUsize::new(0),
             usage_summary_filters: Mutex::new(Vec::new()),
         }
     }
@@ -201,6 +203,7 @@ impl ObservabilityStore for FixtureObservabilityStore {
     }
 
     async fn analytics_cache_generation(&self) -> AdminStoreResult<u64> {
+        self.generation_reads.fetch_add(1, Ordering::Relaxed);
         Ok(self.overview.lock().expect("overview").analytics.generation)
     }
 

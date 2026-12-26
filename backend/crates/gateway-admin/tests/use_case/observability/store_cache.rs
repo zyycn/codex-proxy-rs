@@ -181,7 +181,7 @@ async fn usage_summary_cache_should_coalesce_when_generation_advances_during_the
     assert_eq!(store.usage_summary_filters.lock().unwrap().len(), 1);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn usage_summary_cache_should_isolate_key_identity_and_filters() {
     let range = observation_range(Utc::now());
     let store = Arc::new(FixtureObservabilityStore::new(range));
@@ -205,11 +205,54 @@ async fn usage_summary_cache_should_isolate_key_identity_and_filters() {
             .await
             .expect("isolated summary");
     }
+    tokio::time::advance(StdDuration::from_secs(15)).await;
+    service
+        .usage_summary(
+            range,
+            UsageFilter {
+                client_api_key_ref: Some("key-a".to_owned()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("expired summary");
+    assert_eq!(store.generation_reads.load(Ordering::Relaxed), 1);
     let calls = store.usage_summary_filters.lock().unwrap();
-    assert_eq!(calls.len(), 3);
+    assert_eq!(calls.len(), 4);
     assert_eq!(calls[0].client_api_key_ref.as_deref(), Some("key-a"));
     assert_eq!(calls[1].client_api_key_ref.as_deref(), Some("key-b"));
     assert_eq!(calls[2].model.as_deref(), Some("model-a"));
+    assert_eq!(calls[3], calls[0]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn cache_pressure_keeps_in_flight_queries_with_the_same_timestamp_as_idle_entries() {
+    let range = observation_range(Utc::now());
+    let store = Arc::new(FixtureObservabilityStore::new(range));
+    let services = observability_services(store.clone()).await;
+    let service = services.observability();
+    let summary = |index| {
+        service.usage_summary(
+            range,
+            UsageFilter {
+                client_api_key_ref: Some(format!("key-{index}")),
+                ..Default::default()
+            },
+        )
+    };
+    // 同一时刻存在多个最旧条目，其中一个仍在刷新
+    for index in 0..63 {
+        summary(index).await.unwrap();
+    }
+    store.set_dashboard_delay(StdDuration::from_millis(20));
+    let mut refreshing = std::pin::pin!(summary(63));
+    assert!(futures::poll!(refreshing.as_mut()).is_pending());
+    store.set_dashboard_delay(StdDuration::ZERO);
+    summary(64).await.unwrap();
+    let (first, second) = tokio::join!(refreshing, summary(63));
+    first.unwrap();
+    second.unwrap();
+    assert_eq!(store.usage_summary_filters.lock().unwrap().len(), 65);
 }
 
 #[tokio::test(start_paused = true)]

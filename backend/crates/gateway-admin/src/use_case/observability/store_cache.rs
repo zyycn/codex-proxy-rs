@@ -57,7 +57,7 @@ impl AnalyticsValue for DiagnosticsObservation {
     }
 }
 
-impl<K: Eq + Hash, T: AnalyticsValue> Cache<K, T> {
+impl<K: Clone + Eq + Hash, T: AnalyticsValue> Cache<K, T> {
     async fn get<F, Fut>(
         &self,
         key: K,
@@ -98,19 +98,18 @@ impl<K: Eq + Hash, T: AnalyticsValue> Cache<K, T> {
     {
         let slot = {
             let mut entries = self.entries.lock().await;
-            if !entries.contains_key(&key) && entries.len() >= CAPACITY {
-                let oldest = entries
+            if entries.len() >= CAPACITY && !entries.contains_key(&key) {
+                let Some(oldest) = entries
                     .iter()
                     .filter(|(_, entry)| Arc::strong_count(&entry.slot) == 1)
                     .min_by_key(|(_, entry)| entry.touched)
-                    .map(|(_, entry)| entry.touched);
-                if let Some(oldest) = oldest {
-                    entries.retain(|_, entry| entry.touched != oldest);
-                }
-            }
-            if !entries.contains_key(&key) && entries.len() >= CAPACITY {
-                drop(entries);
-                return load().await;
+                    .map(|(key, _)| key.clone())
+                else {
+                    drop(entries);
+                    return load().await;
+                };
+                // 同一时刻访问的其他键可能仍在刷新，只移除选中的空闲项
+                entries.remove(&oldest);
             }
             let entry = entries.entry(key).or_insert_with(|| Entry {
                 slot: Arc::new(Mutex::new(None)),
@@ -121,13 +120,16 @@ impl<K: Eq + Hash, T: AnalyticsValue> Cache<K, T> {
         };
         // 同键刷新只执行一次；失败不会缓存成成功，也不延长旧结果寿命
         let mut cached = slot.lock().await;
-        // 等锁期间代次可能推进；取得同键锁后再核对，失败时也不能回用已被新统计替代的快照
-        let generation = store.analytics_cache_generation().await?;
-        if let Some(entry) = cached.as_mut()
-            && entry.value.metadata().generation == generation
-            && entry.created.elapsed() < ttl
+        // 新查询在同一快照返回代次，仅复用已有结果时需要额外校验
+        if let Some(entry) = cached
+            .as_mut()
+            .filter(|entry| entry.created.elapsed() < ttl)
         {
-            return Ok(with_age(entry.value.clone(), false));
+            let generation = store.analytics_cache_generation().await?;
+            // 等待版本查询期间也可能过期
+            if entry.value.metadata().generation == generation && entry.created.elapsed() < ttl {
+                return Ok(with_age(entry.value.clone(), false));
+            }
         }
         match load().await {
             Ok(value) => {
@@ -140,16 +142,18 @@ impl<K: Eq + Hash, T: AnalyticsValue> Cache<K, T> {
             Err(error) => {
                 if ttl == TTL
                     && error.kind() == AdminStoreErrorKind::Unavailable
-                    && let Some(entry) = cached.as_mut()
+                    && let Some(entry) = cached
+                        .as_mut()
+                        .filter(|entry| entry.created.elapsed() <= MAX_STALE)
+                    && entry.value.metadata().state != AnalyticsState::Building
+                    && entry.value.metadata().generation
+                        == store.analytics_cache_generation().await?
                     && entry.created.elapsed() <= MAX_STALE
                     && Utc::now()
                         .signed_duration_since(entry.value.metadata().generated_at)
                         .to_std()
                         .unwrap_or_default()
                         <= MAX_STALE
-                    && entry.value.metadata().state != AnalyticsState::Building
-                    && entry.value.metadata().generation
-                        == store.analytics_cache_generation().await?
                 {
                     return Ok(with_age(entry.value.clone(), true));
                 }
