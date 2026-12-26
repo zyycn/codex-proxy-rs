@@ -116,7 +116,9 @@ async fn connect_pool(
     read_only: bool,
 ) -> StoreResult<PgPool> {
     let statement_timeout = postgres_duration_setting(POSTGRES_STATEMENT_TIMEOUT);
-    let lock_timeout = postgres_duration_setting(POSTGRES_LOCK_TIMEOUT);
+    // 客户端超时后 PostgreSQL 仍可能继续等锁，归还中的连接在此期间不能复用
+    let lock_timeout =
+        postgres_duration_setting(POSTGRES_LOCK_TIMEOUT.min(pool_config.acquire_timeout()));
     let idle_in_transaction_session_timeout =
         postgres_duration_setting(POSTGRES_IDLE_TRANSACTION_TIMEOUT);
     let pool = PgPoolOptions::new()

@@ -293,6 +293,20 @@ impl SelectorFixture {
 }
 
 #[tokio::test]
+async fn empty_frozen_scope_does_not_read_the_full_provider_pool() {
+    let fixture = SelectorFixture::new(&["outside"]).await;
+    fixture.coordinator.signals.lock().unwrap().clear();
+    fixture.store.fail_provider_listing();
+    for required in [None, Some(account_id("outside"))] {
+        let request = fixture.request_with_required(BTreeSet::new(), required);
+        assert!(matches!(
+            fixture.selector.select(request).await,
+            Err(GrokSessionSelectorError::NoEligibleSession)
+        ));
+    }
+}
+
+#[tokio::test]
 async fn required_account_overrides_smart_selection_without_fallback() {
     let fixture = SelectorFixture::new(&["required-busy", "required-idle"]).await;
     fixture
@@ -586,6 +600,37 @@ async fn model_quota_feedback_writes_model_scoped_cooldown_without_blocking_othe
         .await
         .expect("model-scoped cooldown must not block other models");
     assert_eq!(other_model.account_id(), &selected);
+
+    // 同批内另一个账号的整号冷却更长，未固定账号时仍按先恢复的模型返回
+    let available = fixture
+        .selector
+        .select(fixture.request(BTreeSet::new()))
+        .await
+        .expect("the other account can still serve grok-4.5");
+    assert_ne!(available.account_id(), &selected);
+    fixture
+        .selector
+        .record_failure(
+            &available,
+            GrokCredentialFailure::RateLimited {
+                retry_after: Some(Duration::from_secs(1800)),
+            },
+        )
+        .await;
+    assert!(matches!(
+        fixture
+            .selector
+            .select(fixture.request(BTreeSet::new()))
+            .await,
+        Err(GrokSessionSelectorError::ModelCoolingDown { .. })
+    ));
+    assert!(matches!(
+        fixture
+            .selector
+            .select(fixture.request_for_model("grok-4.5", Some(available.account_id().clone())))
+            .await,
+        Err(GrokSessionSelectorError::AccountCoolingDown { .. })
+    ));
 }
 
 #[tokio::test]

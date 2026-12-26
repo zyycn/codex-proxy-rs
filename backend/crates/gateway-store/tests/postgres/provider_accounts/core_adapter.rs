@@ -64,11 +64,133 @@ async fn scoped_account_list_empty_scope_does_not_use_database() {
     assert!(repository.get_accounts(&[]).await.unwrap().is_empty());
     assert!(
         repository
+            .load_credentials(&provider, &[])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        repository
             .list_for_provider_accounts(&provider, &[])
             .await
             .expect("empty scope without a database connection")
             .is_empty()
     );
+    let omissions = gateway_core::account::AccountCatalogOmissions {
+        documents: vec![[1; 32]],
+        exceptions: Vec::new(),
+        as_of: SystemTime::now(),
+    };
+    assert!(
+        repository
+            .list_catalog_candidates(&provider, &[], &omissions)
+            .await
+            .expect("empty catalog scope without a database connection")
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn scheduling_reads_bound_pool_and_query_wait_and_recover_after_unlock() {
+    let Some(database) = TestDatabase::create("scheduling_wait").await else {
+        return;
+    };
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_millis(500))
+        .connect_with((*database.pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let repository = PgProviderAccountRepository::new(pool.clone());
+    repository
+        .insert_provider_account(account("acct_wait", "wait"))
+        .await
+        .unwrap();
+    let accounts = [ProviderAccountId::new("acct_wait").unwrap()];
+    let provider = ProviderKind::new("openai").unwrap();
+    let mut transaction = database.pool.begin().await.unwrap();
+    sqlx::query("lock table provider_accounts in access exclusive mode")
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+    let read = || repository.list_for_provider_accounts(&provider, &accounts);
+    let results = tokio::time::timeout(
+        Duration::from_secs(3),
+        futures::future::join(read(), read()),
+    )
+    .await
+    .expect("a blocked table must not hold candidates indefinitely");
+    for result in [results.0, results.1] {
+        assert_eq!(
+            result.unwrap_err().kind(),
+            gateway_core::error::StoreErrorKind::Unavailable
+        );
+    }
+    transaction.rollback().await.unwrap();
+    assert_eq!(read().await.unwrap()[0].id(), &accounts[0]);
+    pool.close().await;
+    database.close().await;
+}
+
+#[tokio::test]
+async fn credential_batches_preserve_order_duplicates_provider_and_revision() {
+    use gateway_core::error::StoreErrorKind;
+
+    let Some(database) = TestDatabase::create("credential_batches").await else {
+        return;
+    };
+    let repository = PgProviderAccountRepository::new(database.pool.clone());
+    let mut disabled = account("acct_batch_z", "batch-z");
+    disabled.enabled = false;
+    disabled.provider_credentials_json = credential_json("disabled-marker");
+    let mut other = account("acct_batch_other", "batch-other");
+    other.provider_kind = "xai".to_owned();
+    for fixture in [disabled, account("acct_batch_a", "batch-a"), other] {
+        repository.insert_provider_account(fixture).await.unwrap();
+    }
+    let [first, last, other, missing] = [
+        "acct_batch_a",
+        "acct_batch_z",
+        "acct_batch_other",
+        "acct_batch_missing",
+    ]
+    .map(|id| ProviderAccountId::new(id).unwrap());
+    let provider = ProviderKind::new("openai").unwrap();
+    let revision = CredentialRevision::new(1).unwrap();
+    let mut selected = vec![(&last, revision); 129];
+    selected[1] = (&first, revision);
+    let loaded = repository
+        .load_credentials(&provider, &selected)
+        .await
+        .unwrap();
+    assert_eq!(loaded.len(), selected.len());
+    for (loaded, (id, expected)) in loaded.iter().zip(&selected) {
+        assert_eq!(loaded.account.id(), *id);
+        assert_eq!(loaded.account.revision(), *expected);
+        let marker = if *id == &last {
+            "disabled-marker"
+        } else {
+            "initial-secret"
+        };
+        assert!(loaded.credential == plaintext_credential(marker));
+    }
+    selected[128] = (&last, revision.next().unwrap());
+    let error = repository
+        .load_credentials(&provider, &selected)
+        .await
+        .expect_err("stale duplicate");
+    assert_eq!(error.kind(), StoreErrorKind::Conflict);
+    for rejected in [&other, &missing] {
+        let error = repository
+            .load_credentials(
+                &provider,
+                &[(&first, revision), (rejected, revision), (&last, revision)],
+            )
+            .await
+            .expect_err("out-of-scope or missing account must fail the batch");
+        assert_eq!(error.kind(), StoreErrorKind::InvalidData);
+    }
+    database.close().await;
 }
 
 #[tokio::test]
@@ -182,6 +304,17 @@ async fn scoped_account_list_filters_ids_provider_and_live_enabled_state() {
             .collect::<Vec<_>>(),
         ["acct_scope_disabled", "acct_scope_z"]
     );
+    for id in [&enabled_id, &disabled_id] {
+        let current = repository.get_account(id).await.unwrap().unwrap();
+        let loaded = repository
+            .load_credential(id, current.revision())
+            .await
+            .unwrap();
+        assert_eq!(current, loaded.account);
+        assert_eq!(changed.contains(&current), current.enabled());
+    }
+    let missing = ProviderAccountId::new("acct_scope_missing").unwrap();
+    assert!(repository.get_account(&missing).await.unwrap().is_none());
     database.close().await;
 }
 

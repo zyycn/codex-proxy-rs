@@ -35,6 +35,7 @@ mod cluster;
 mod config;
 mod error;
 mod lease_renewal;
+mod timing;
 mod value;
 mod workers;
 

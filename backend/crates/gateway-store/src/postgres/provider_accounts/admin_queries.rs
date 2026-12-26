@@ -18,9 +18,15 @@ pub(crate) struct AdminAccountPageRows {
     pub(crate) summary: AccountSummary,
 }
 
-pub(super) fn account_proxy_summary(
-    row: &sqlx::postgres::PgRow,
-) -> StoreResult<Option<AccountProxySummary>> {
+pub(super) fn admin_account_row(row: sqlx::postgres::PgRow) -> StoreResult<AdminAccountRow> {
+    Ok(AdminAccountRow {
+        platform_icon: get(&row, "platform_icon")?,
+        outbound_proxy_summary: account_proxy_summary(&row)?,
+        summary: account_summary_from_row(row)?,
+    })
+}
+
+fn account_proxy_summary(row: &sqlx::postgres::PgRow) -> StoreResult<Option<AccountProxySummary>> {
     let Some(name) = get(row, "proxy_name")? else {
         return Ok(None);
     };
@@ -182,7 +188,7 @@ pub(crate) async fn load_admin_account_page(
                 a.credential_revision, a.has_refresh_token, a.access_token_expires_at,
                 a.next_refresh_at, a.enabled, a.quota_settings, a.quota_paused, a.auto_use_quota_credits, a.concurrency_limit, a.rpm_limit, a.weight, a.model_access_json,
                 a.credential_state, a.quota_access_state, a.quota_evidence,
-                a.quota_observed_at, a.quota_access_observed_at, a.quota_reset_at, a.quota_exhaustion_deadline, a.quota_group_limited_until, a.quota_limit_window_minutes, a.last_error_reason,
+                a.quota_access_observed_at, a.quota_reset_at, a.quota_exhaustion_deadline, a.quota_group_limited_until, a.quota_limit_window_minutes, a.last_error_reason,
                 a.last_error_message, a.credential_observed_at, a.created_at, a.updated_at,
                 filtered_total.filtered_total,
                 global_summary.summary_total, global_summary.summary_normal,
@@ -316,13 +322,7 @@ pub(crate) async fn load_admin_account_page(
                 .flatten()
                 .map(|_| row)
         })
-        .map(|row| {
-            Ok(AdminAccountRow {
-                platform_icon: get(&row, "platform_icon")?,
-                outbound_proxy_summary: account_proxy_summary(&row)?,
-                summary: account_summary_from_row(row)?,
-            })
-        })
+        .map(admin_account_row)
         .collect::<StoreResult<Vec<_>>>()
         .map_err(|error| admin_store_error(ENTITY, error))?;
     Ok(AdminAccountPageRows {
@@ -407,7 +407,7 @@ fn admin_account_order(sort: &[AdminAccountSort]) -> String {
     order
 }
 
-fn revision_from_row(row: &sqlx::postgres::PgRow) -> AdminStoreResult<AdminRevision> {
+pub(super) fn revision_from_row(row: &sqlx::postgres::PgRow) -> AdminStoreResult<AdminRevision> {
     let value = row.try_get::<i64, _>("config_revision").map_err(|_| {
         AdminStoreError::new(
             AdminStoreErrorKind::Invalid,

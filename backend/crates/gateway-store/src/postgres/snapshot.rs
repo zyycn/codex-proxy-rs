@@ -88,6 +88,30 @@ impl PgRuntimeSnapshotRepository {
         self.timezone = timezone;
         self
     }
+
+    async fn shared_revision(&self) -> Result<ConfigRevision, SnapshotStoreError> {
+        // 只给查询开始前已经到达的请求共享结果，等待连接也计入可合并区间
+        let requested = Instant::now();
+        let mut last = self.revision_read.lock().await;
+        if let Some(read) = last.as_ref()
+            && read.started > requested
+        {
+            return read.revision.clone();
+        }
+        let mut connection = crate::timing::observe("pg_revision_acquire", self.pool.acquire())
+            .await
+            .map_err(|_| SnapshotStoreError::unavailable())?;
+        let started = Instant::now();
+        let revision = crate::timing::observe("pg_revision_query", read_revision(&mut connection))
+            .await
+            .map_err(|_| SnapshotStoreError::unavailable())
+            .and_then(core_revision);
+        *last = Some(RevisionRead {
+            started,
+            revision: revision.clone(),
+        });
+        revision
+    }
 }
 
 #[async_trait]
@@ -132,19 +156,26 @@ impl RuntimeSnapshotRepository for PgRuntimeSnapshotRepository {
     }
 
     async fn current_config_revision(&self) -> StoreResult<Revision> {
-        let revision = sqlx::query_scalar::<_, i64>(
-            "select config_revision from runtime_settings where id = 1",
-        )
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|source| postgres_unavailable("read current config revision", source))?
-        .ok_or_else(|| StoreError::NotFound {
-            source: None,
-            entity: "runtime settings",
-            id: "1".to_owned(),
-        })?;
-        revision_from_i64(revision)
+        let mut connection =
+            self.pool.acquire().await.map_err(|source| {
+                postgres_unavailable("acquire config revision connection", source)
+            })?;
+        read_revision(&mut connection).await
     }
+}
+
+async fn read_revision(connection: &mut sqlx::PgConnection) -> StoreResult<Revision> {
+    let revision =
+        sqlx::query_scalar::<_, i64>("select config_revision from runtime_settings where id = 1")
+            .fetch_optional(connection)
+            .await
+            .map_err(|source| postgres_unavailable("read current config revision", source))?
+            .ok_or_else(|| StoreError::NotFound {
+                source: None,
+                entity: "runtime settings",
+                id: "1".to_owned(),
+            })?;
+    revision_from_i64(revision)
 }
 
 impl SnapshotStorePort for PgRuntimeSnapshotRepository {
@@ -226,25 +257,13 @@ impl SnapshotStorePort for PgRuntimeSnapshotRepository {
         &self,
     ) -> futures::future::BoxFuture<'_, Result<ConfigRevision, SnapshotStoreError>> {
         Box::pin(async move {
-            // 首个请求立即查询，只有在查询开始前已进入等待的请求才能复用结果
-            // 先后到达的独立请求始终查库，取消读取者也不会发布一个未完成的版本
-            let requested = Instant::now();
-            let mut last = self.revision_read.lock().await;
-            if let Some(read) = last.as_ref()
-                && read.started > requested
-            {
-                return read.revision.clone();
-            }
-            let started = Instant::now();
-            let revision = RuntimeSnapshotRepository::current_config_revision(self)
-                .await
-                .map_err(|_| SnapshotStoreError::unavailable())
-                .and_then(core_revision);
-            *last = Some(RevisionRead {
-                started,
-                revision: revision.clone(),
-            });
-            revision
+            // 排队、取连接和复核共用一次池等待预算，取消读取者不会发布未完成的版本
+            tokio::time::timeout(
+                self.pool.options().get_acquire_timeout(),
+                crate::timing::observe("pg_revision", self.shared_revision()),
+            )
+            .await
+            .map_err(|_| SnapshotStoreError::unavailable())?
         })
     }
 }

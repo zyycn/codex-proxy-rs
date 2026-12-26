@@ -34,18 +34,18 @@ pub(crate) fn parse_quota_access_state(value: &str) -> StoreResult<QuotaAccessSt
     QuotaAccessState::parse(value).ok_or_else(|| invalid("unknown quota_access_state value"))
 }
 
-pub(crate) fn parse_quota_evidence(value: Option<String>) -> StoreResult<Option<QuotaEvidence>> {
+pub(crate) fn parse_quota_evidence(value: Option<&str>) -> StoreResult<Option<QuotaEvidence>> {
     value
         .map(|value| {
-            QuotaEvidence::parse(&value).ok_or_else(|| invalid("unknown quota_evidence value"))
+            QuotaEvidence::parse(value).ok_or_else(|| invalid("unknown quota_evidence value"))
         })
         .transpose()
 }
 
-pub(crate) fn parse_error_reason(value: Option<String>) -> StoreResult<Option<AccountErrorReason>> {
+pub(crate) fn parse_error_reason(value: Option<&str>) -> StoreResult<Option<AccountErrorReason>> {
     value
         .map(|value| {
-            AccountErrorReason::parse(&value)
+            AccountErrorReason::parse(value)
                 .ok_or_else(|| invalid("unknown last_error_reason value"))
         })
         .transpose()
@@ -338,53 +338,89 @@ impl ProviderAccountStateUpdate {
     }
 }
 
-pub(crate) const ACCOUNT_SELECT: &str = "select coalesce(proxy_enabled, true) as outbound_proxy_enabled, coalesce(max_websocket_connections, 0) as outbound_proxy_max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone, outbound_proxy_id, outbound_proxy_url, id, provider_kind, name, notes, email, upstream_user_id,
-            upstream_account_id, plan_type, authentication_kind, provider_credentials_json, credential_revision,
-            has_refresh_token, access_token_expires_at, next_refresh_at, enabled, quota_settings, quota_paused, auto_use_quota_credits, concurrency_limit, rpm_limit, weight, model_access_json, credential_state,
-            quota_access_state, quota_evidence, quota_access_observed_at, quota_reset_at, quota_exhaustion_deadline, quota_group_limited_until, quota_limit_window_minutes,
-            last_error_reason, last_error_message,
-            credential_observed_at, quota_observed_at, created_at, updated_at
-     from provider_accounts
-     left join (select id as location_proxy_id, enabled as proxy_enabled, max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone from outbound_proxies) proxy_location
-       on outbound_proxy_id = location_proxy_id
-     where id = $1";
+// 各入口共用账号和有效出口投影，只有实际消费凭据的查询才附加凭据正文
+macro_rules! account_select {
+    ($extra:literal, $suffix:literal) => {
+        concat!(
+            "select coalesce(p.enabled, true) as outbound_proxy_enabled,
+                    coalesce(p.max_websocket_connections, 0) as outbound_proxy_max_websocket_connections,
+                    p.auto_location, p.detected_location_json, p.location_country, p.location_region,
+                    p.location_city, p.location_timezone, a.outbound_proxy_id, a.outbound_proxy_url,
+                    a.id, a.provider_kind, a.name, a.notes, a.email, a.upstream_user_id,
+                    a.upstream_account_id, a.plan_type, a.authentication_kind, a.credential_revision,
+                    a.has_refresh_token, a.access_token_expires_at, a.next_refresh_at, a.enabled,
+                    a.quota_settings, a.quota_paused, a.auto_use_quota_credits,
+                    a.concurrency_limit, a.rpm_limit, a.weight, a.model_access_json, a.credential_state,
+                    a.quota_access_state, a.quota_evidence, a.quota_access_observed_at, a.quota_reset_at,
+                    a.quota_exhaustion_deadline, a.quota_group_limited_until, a.quota_limit_window_minutes,
+                    a.last_error_reason, a.last_error_message, a.credential_observed_at, a.created_at, a.updated_at",
+            $extra,
+            " from provider_accounts a
+              left join outbound_proxies p on p.id = a.outbound_proxy_id ",
+            $suffix
+        )
+    };
+}
 
-pub(crate) const ACCOUNT_SELECT_BY_IDS: &str = "select coalesce(proxy_enabled, true) as outbound_proxy_enabled, coalesce(max_websocket_connections, 0) as outbound_proxy_max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone, outbound_proxy_id, outbound_proxy_url, id, provider_kind, name, notes, email, upstream_user_id,
-            upstream_account_id, plan_type, authentication_kind, provider_credentials_json, credential_revision,
-            has_refresh_token, access_token_expires_at, next_refresh_at, enabled, quota_settings, quota_paused, auto_use_quota_credits, concurrency_limit, rpm_limit, weight, model_access_json, credential_state,
-            quota_access_state, quota_evidence, quota_access_observed_at, quota_reset_at, quota_exhaustion_deadline, quota_group_limited_until, quota_limit_window_minutes,
-            last_error_reason, last_error_message,
-            credential_observed_at, quota_observed_at, created_at, updated_at
-     from provider_accounts
-     left join (select id as location_proxy_id, enabled as proxy_enabled, max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone from outbound_proxies) proxy_location
-       on outbound_proxy_id = location_proxy_id
-     join unnest($1::text[], $3::text[]) with ordinality as selected(account_id, expected_auth, position)
-       on id = selected.account_id and ($3::text[] is null or authentication_kind = selected.expected_auth)
-     where provider_kind = $2
-     order by selected.position";
+pub(super) const ACCOUNT_SUMMARY_SELECT: &str = account_select!("", "where true");
+pub(super) const ACCOUNT_SUMMARY_BY_ID: &str = account_select!("", "where a.id = $1");
 
-pub(crate) const REFRESH_CANDIDATES_SELECT: &str = "select coalesce(proxy_enabled, true) as outbound_proxy_enabled, coalesce(max_websocket_connections, 0) as outbound_proxy_max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone, outbound_proxy_id, outbound_proxy_url, id, provider_kind, name, notes, email, upstream_user_id,
-            upstream_account_id, plan_type, authentication_kind, provider_credentials_json, credential_revision,
-            has_refresh_token, access_token_expires_at, next_refresh_at, enabled, quota_settings, quota_paused, auto_use_quota_credits, concurrency_limit, rpm_limit, weight, model_access_json, credential_state,
-            quota_access_state, quota_evidence, quota_access_observed_at, quota_reset_at, quota_exhaustion_deadline, quota_group_limited_until, quota_limit_window_minutes,
-            last_error_reason, last_error_message,
-            credential_observed_at, quota_observed_at, created_at, updated_at
-     from provider_accounts
-     left join (select id as location_proxy_id, enabled as proxy_enabled, max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone from outbound_proxies) proxy_location
-       on outbound_proxy_id = location_proxy_id
-     where provider_kind = $1
-       and has_refresh_token
-       and credential_state in ('unknown', 'ready')
-       and access_token_expires_at is not null
+pub(super) const ACCOUNT_DETAIL_SELECT: &str = account_select!(
+    ", a.platform_icon, p.name as proxy_name, p.last_test_success, p.last_test_ipv4, p.last_test_ipv6,
+       p.last_location_detection_json->>'status' as location_status, s.max_concurrent_per_account",
+    "left join runtime_settings s on s.id = 1 where a.id = $1"
+);
+
+// 保留设置行以区分账号缺失和配置版本不可用
+pub(super) const CREDENTIAL_DETAILS_SELECT: &str = account_select!(
+    ", s.config_revision",
+    "right join runtime_settings s on a.id = $1 where s.id = 1"
+);
+
+pub(super) const PLUGIN_ACCOUNTS_SELECT: &str = account_select!(
+    "",
+    "where ($1::text is null or a.provider_kind = $1)
+       and ($2::text is null or a.id > $2)
+     order by a.id limit $3"
+);
+
+pub(super) const GROUP_ACCOUNTS_SELECT: &str = account_select!(
+    "",
+    "where a.id = any($1::text[]) and exists (
+        select 1 from account_group_accounts membership
+        join account_groups account_group on account_group.id = membership.account_group_id
+        where membership.provider_account_id = a.id
+          and account_group.enabled and account_group.id = any($2::text[])
+     ) order by a.id"
+);
+
+pub(super) const ACCOUNT_SELECT: &str =
+    account_select!(", a.provider_credentials_json", "where a.id = $1");
+
+pub(super) const ACCOUNT_SELECT_BY_IDS: &str = account_select!(
+    ", a.provider_credentials_json",
+    "join unnest($1::text[], $3::text[]) with ordinality as selected(account_id, expected_auth, position)
+       on a.id = selected.account_id and ($3::text[] is null or a.authentication_kind = selected.expected_auth)
+     where a.provider_kind = $2
+     order by selected.position"
+);
+
+pub(super) const REFRESH_CANDIDATES_SELECT: &str = account_select!(
+    ", a.provider_credentials_json",
+    "where a.provider_kind = $1
+       and a.has_refresh_token
+       and a.credential_state in ('unknown', 'ready')
+       and a.access_token_expires_at is not null
        and (
-         access_token_expires_at <= $3
+         a.access_token_expires_at <= $3
          or (
-           access_token_expires_at <= $2
-           and (next_refresh_at is null or next_refresh_at <= $4)
+           a.access_token_expires_at <= $2
+           and (a.next_refresh_at is null or a.next_refresh_at <= $4)
          )
        )
-     order by access_token_expires_at, id
-     limit $5";
+     order by a.access_token_expires_at, a.id
+     limit $5"
+);
 
 pub(crate) fn account_record_from_row(
     row: sqlx::postgres::PgRow,
@@ -502,14 +538,14 @@ pub(crate) fn account_summary_from_row(
         outbound_proxy_id: get(&row, "outbound_proxy_id")?,
         outbound_proxy_enabled: get(&row, "outbound_proxy_enabled")?,
         request_location: super::super::proxies::effective_location_from_row(&row)?,
-        outbound_proxy: get::<Option<String>>(&row, "outbound_proxy_url")?
+        outbound_proxy: get::<Option<&str>>(&row, "outbound_proxy_url")?
             .map(|url| {
                 let limit = u32::try_from(get::<i64>(
                     &row,
                     "outbound_proxy_max_websocket_connections",
                 )?)
                 .map_err(|source| invalid("invalid proxy websocket limit").with_source(source))?;
-                gateway_core::account::OutboundProxy::parse(&url)
+                gateway_core::account::OutboundProxy::parse(url)
                     .map(|proxy| proxy.with_max_websocket_connections(limit))
                     .map_err(|source| invalid("invalid outbound proxy").with_source(source))
             })
@@ -596,13 +632,13 @@ pub(crate) fn account_status_facts_from_row(
     row: &sqlx::postgres::PgRow,
 ) -> StoreResult<gateway_core::account::AccountStatusFacts> {
     let credential_state = row
-        .try_get::<String, _>("credential_state")
+        .try_get::<&str, _>("credential_state")
         .map_err(|source| invalid("invalid credential_state").with_source(source))?;
     let quota = quota_state_from_row(row)?;
     Ok(gateway_core::account::AccountStatusFacts {
         quota_paused: get(row, "quota_paused")?,
         enabled: get(row, "enabled")?,
-        credential_state: parse_credential_state(&credential_state)?,
+        credential_state: parse_credential_state(credential_state)?,
         access_token_expires_at: get::<Option<DateTime<Utc>>>(row, "access_token_expires_at")?
             .map(Into::into),
         quota,
@@ -613,7 +649,7 @@ pub(crate) fn account_status_facts_from_row(
 }
 
 pub(super) fn quota_state_from_row(row: &sqlx::postgres::PgRow) -> StoreResult<QuotaState> {
-    let quota_access_state = parse_quota_access_state(&get::<String>(row, "quota_access_state")?)?;
+    let quota_access_state = parse_quota_access_state(get(row, "quota_access_state")?)?;
     let quota_evidence = parse_quota_evidence(get(row, "quota_evidence")?)?;
     let quota_access_observed_at = get::<Option<DateTime<Utc>>>(row, "quota_access_observed_at")?;
     let deadline = get::<Option<DateTime<Utc>>>(row, "quota_exhaustion_deadline")?;

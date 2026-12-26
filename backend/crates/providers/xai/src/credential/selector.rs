@@ -145,34 +145,42 @@ impl GrokAccountSessionSelector {
             .map(crate::GrokSessionAffinityKey::store_key)
             .transpose()
             .map_err(affinity_unavailable)?;
+        // 排队期间冻结授权范围，每次重选仍读取实时账号状态
+        let scoped_ids = (!diagnostic).then(|| {
+            let scope = request.account_scope();
+            scope
+                .allowed_account_ids()
+                .filter(|id| scope.account_provider(id) == Some(&self.provider_kind))
+                .filter(|id| {
+                    request
+                        .required_account()
+                        .is_none_or(|required| required == *id)
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        });
         'refresh: loop {
-            // store 侧常规调度列表不包含停用账号；管理端诊断要对固定账号执行真实上游
-            // 验证，这里把不在列表里的 required 账号显式补回候选
-            let mut accounts =
+            let accounts = if diagnostic && let Some(required) = request.required_account() {
+                // 管理端可诊断指定的停用账号
                 self.repository
-                    .list_accounts_for_provider()
+                    .account_by_id(required)
                     .await
-                    .map_err(|source| {
-                        GrokSessionSelectorError::Unavailable(Some(
-                            gateway_core::error::ErrorSource::new(source),
-                        ))
-                    })?;
-            if diagnostic
-                && let Some(required) = request.required_account()
-                && !accounts.iter().any(|account| account.id() == required)
-                && let Some(account) =
-                    self.repository
-                        .account_by_id(required)
-                        .await
-                        .map_err(|source| {
-                            GrokSessionSelectorError::Unavailable(Some(
-                                gateway_core::error::ErrorSource::new(source),
-                            ))
-                        })?
-                && account.provider() == &self.provider_kind
-            {
-                accounts.push(account);
+                    .map(|account| {
+                        account
+                            .filter(|a| a.provider() == &self.provider_kind)
+                            .into_iter()
+                            .collect()
+                    })
+            } else {
+                self.repository
+                    .list_accounts_for_provider(scoped_ids.as_deref())
+                    .await
             }
+            .map_err(|source| {
+                GrokSessionSelectorError::Unavailable(Some(gateway_core::error::ErrorSource::new(
+                    source,
+                )))
+            })?;
             let affinity = match affinity_key.as_ref() {
                 Some(key) => Some(ProviderSessionAffinityState::new(
                     key,
@@ -246,7 +254,7 @@ impl GrokAccountSessionSelector {
             let runtime_cooldowns = if diagnostic {
                 std::collections::BTreeMap::new()
             } else {
-                self.runtime_cooldowns(&catalog_eligible, request.upstream_model())
+                self.runtime_cooldowns(&account_ids, request.upstream_model())
                     .await
             };
             let mut candidates = catalog_eligible
@@ -657,26 +665,18 @@ impl GrokAccountSessionSelector {
 
     async fn runtime_cooldowns(
         &self,
-        accounts: &[ProviderAccount],
+        account_ids: &[ProviderAccountId],
         upstream_model: &UpstreamModelId,
     ) -> std::collections::BTreeMap<ProviderAccountId, RuntimeCooldown> {
         let now = SystemTime::now();
         let model_scope = ProviderCooldownScope::upstream_model(upstream_model.clone());
-        // 账号级和当前模型级冷却都并发批量读取，避免逐账号串行往返
-        let account_reads = futures::future::join_all(
-            accounts
-                .iter()
-                .map(|account| self.cooldowns.read(account.id())),
+        let (account_reads, model_reads) = futures::join!(
+            self.cooldowns.read_many(account_ids),
+            self.cooldowns.read_scoped_many(account_ids, &model_scope),
         );
-        let model_reads = futures::future::join_all(
-            accounts
-                .iter()
-                .map(|account| self.cooldowns.read_scoped(account.id(), &model_scope)),
-        );
-        let (account_reads, model_reads) = futures::join!(account_reads, model_reads);
         let mut cooled = std::collections::BTreeMap::new();
-        for ((account, account_read), model_read) in
-            accounts.iter().zip(account_reads).zip(model_reads)
+        for ((account_id, account_read), model_read) in
+            account_ids.iter().zip(account_reads).zip(model_reads)
         {
             if let Ok(Some(cooldown)) = account_read
                 && cooldown.scheduling_state().is_active(now)
@@ -684,7 +684,7 @@ impl GrokAccountSessionSelector {
                 // 账号级冷却按 Core 判断有效性，等待探测的保护到期后仍阻止调度
                 insert_runtime_cooldown(
                     &mut cooled,
-                    account.id(),
+                    account_id,
                     cooldown.until(),
                     RuntimeCooldownScope::Account,
                 );
@@ -694,7 +694,7 @@ impl GrokAccountSessionSelector {
             {
                 insert_runtime_cooldown(
                     &mut cooled,
-                    account.id(),
+                    account_id,
                     cooldown.until(),
                     RuntimeCooldownScope::Model,
                 );

@@ -132,7 +132,7 @@ impl PgProviderAccountRepository {
         self
     }
 
-    pub(super) async fn load_export_records(
+    pub(super) async fn load_scoped_records(
         &self,
         provider_kind: &str,
         ids: &[String],
@@ -144,38 +144,29 @@ impl PgProviderAccountRepository {
             .bind(authentication_kinds)
             .fetch_all(&self.pool)
             .await
-            .map_err(|source| postgres_unavailable("export provider accounts", source))?;
+            .map_err(|source| postgres_unavailable("load scoped provider accounts", source))?;
         rows.into_iter().map(account_record_from_row).collect()
     }
 
-    pub(super) async fn list_provider_account_summaries(
+    pub(super) async fn list_provider_account_rows(
         &self,
         provider_kind: Option<&str>,
         include_disabled: bool,
         account_ids: Option<&[&str]>,
         omissions: Option<&gateway_core::account::AccountCatalogOmissions>,
-    ) -> StoreResult<Vec<ProviderAccountSummary>> {
-        let mut query = sqlx::QueryBuilder::<Postgres>::new(
-            "select coalesce(proxy_enabled, true) as outbound_proxy_enabled, coalesce(max_websocket_connections, 0) as outbound_proxy_max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone, outbound_proxy_id, outbound_proxy_url, id, provider_kind, name, notes, email, upstream_user_id,
-                    upstream_account_id, plan_type, authentication_kind, credential_revision, has_refresh_token,
-                    access_token_expires_at, next_refresh_at, enabled, quota_settings, quota_paused, auto_use_quota_credits, concurrency_limit, rpm_limit, weight, model_access_json, credential_state,
-                    credential_observed_at, quota_access_state, quota_evidence,
-                    quota_access_observed_at, quota_reset_at, quota_exhaustion_deadline, quota_group_limited_until, quota_limit_window_minutes,
-                    quota_observed_at, last_error_reason, last_error_message, created_at, updated_at
-             from provider_accounts
-             left join (select id as location_proxy_id, enabled as proxy_enabled, max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone from outbound_proxies) proxy_location
-               on outbound_proxy_id = location_proxy_id
-             where true",
-        );
+    ) -> StoreResult<Vec<sqlx::postgres::PgRow>> {
+        let mut query = sqlx::QueryBuilder::<Postgres>::new(ACCOUNT_SUMMARY_SELECT);
         if let Some(provider_kind) = provider_kind {
-            query.push(" and provider_kind = ").push_bind(provider_kind);
+            query
+                .push(" and a.provider_kind = ")
+                .push_bind(provider_kind);
         }
         if !include_disabled {
-            query.push(" and enabled");
+            query.push(" and a.enabled");
         }
         if let Some(account_ids) = account_ids {
             query
-                .push(" and id = any(")
+                .push(" and a.id = any(")
                 .push_bind(account_ids)
                 .push("::text[])");
         }
@@ -190,19 +181,31 @@ impl PgProviderAccountRepository {
                 .iter()
                 .map(|id| id.as_str())
                 .collect::<Vec<_>>();
-            query.push(" and not exists (select 1 from provider_account_model_catalogs c
-                where c.account_id=provider_accounts.id and c.credential_revision=provider_accounts.credential_revision
-                and c.plan_type is not distinct from provider_accounts.plan_type and c.document_hash=any(")
-                .push_bind(hashes).push("::bytea[]) and c.observed_at <= ").push_bind(DateTime::<Utc>::from(omit.as_of))
-                .push(" and not (c.account_id=any(").push_bind(exceptions).push("::text[])))");
+            query
+                .push(
+                    " and not exists (select 1 from provider_account_model_catalogs c
+                where c.account_id=a.id and c.credential_revision=a.credential_revision
+                and c.plan_type is not distinct from a.plan_type and c.document_hash=any(",
+                )
+                .push_bind(hashes)
+                .push("::bytea[]) and c.observed_at <= ")
+                .push_bind(DateTime::<Utc>::from(omit.as_of))
+                .push(" and not (c.account_id=any(")
+                .push_bind(exceptions)
+                .push("::text[])))");
         }
-        query.push(" order by provider_kind, name, id");
-        let rows = query
-            .build()
-            .fetch_all(&self.pool)
+        query.push(" order by a.provider_kind, a.name, a.id");
+        let mut connection = crate::timing::observe("pg_accounts_acquire", self.pool.acquire())
             .await
-            .map_err(|source| postgres_unavailable("list provider accounts", source))?;
-        rows.into_iter().map(account_summary_from_row).collect()
+            .map_err(|source| {
+                postgres_unavailable("acquire provider account connection", source)
+            })?;
+        crate::timing::observe(
+            "pg_accounts_query",
+            query.build().fetch_all(&mut *connection),
+        )
+        .await
+        .map_err(|source| postgres_unavailable("list provider accounts", source))
     }
 
     /// PostgreSQL 已提交的凭据结果不能因可丢失运行态失败而回报未提交
@@ -229,6 +232,20 @@ impl PgProviderAccountRepository {
     }
 }
 
+pub(super) async fn load_account_summary<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
+    id: &str,
+) -> StoreResult<Option<ProviderAccountSummary>> {
+    require_nonempty(ENTITY, "id", id)?;
+    sqlx::query(ACCOUNT_SUMMARY_BY_ID)
+        .bind(id)
+        .fetch_optional(executor)
+        .await
+        .map_err(|source| postgres_unavailable("load provider account summary", source))?
+        .map(account_summary_from_row)
+        .transpose()
+}
+
 #[async_trait]
 impl ProviderAccountRepository for PgProviderAccountRepository {
     async fn load_provider_account(&self, id: &str) -> StoreResult<Option<ProviderAccountRecord>> {
@@ -253,27 +270,13 @@ impl ProviderAccountRepository for PgProviderAccountRepository {
         if limit <= 0 {
             return Err(invalid("plugin account page limit must be positive"));
         }
-        let rows = sqlx::query(
-            "select coalesce(proxy_enabled, true) as outbound_proxy_enabled, coalesce(max_websocket_connections, 0) as outbound_proxy_max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone, outbound_proxy_id, outbound_proxy_url, id, provider_kind, name, notes, email, upstream_user_id,
-                    upstream_account_id, plan_type, authentication_kind, credential_revision, has_refresh_token,
-                    access_token_expires_at, next_refresh_at, enabled, quota_settings, quota_paused, auto_use_quota_credits, concurrency_limit, rpm_limit, weight, model_access_json, credential_state,
-                    credential_observed_at, quota_access_state, quota_evidence,
-                    quota_access_observed_at, quota_reset_at, quota_exhaustion_deadline, quota_group_limited_until, quota_limit_window_minutes,
-                    quota_observed_at, last_error_reason, last_error_message, created_at, updated_at
-               from provider_accounts
-               left join (select id as location_proxy_id, enabled as proxy_enabled, max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone from outbound_proxies) proxy_location
-                 on outbound_proxy_id = location_proxy_id
-              where ($1::text is null or provider_kind = $1)
-                and ($2::text is null or id > $2)
-              order by id
-              limit $3",
-        )
-        .bind(provider_kind)
-        .bind(cursor)
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|source| postgres_unavailable("list plugin accounts", source))?;
+        let rows = sqlx::query(PLUGIN_ACCOUNTS_SELECT)
+            .bind(provider_kind)
+            .bind(cursor)
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|source| postgres_unavailable("list plugin accounts", source))?;
         rows.into_iter().map(account_summary_from_row).collect()
     }
 
@@ -282,8 +285,11 @@ impl ProviderAccountRepository for PgProviderAccountRepository {
         provider_kind: Option<&str>,
         include_disabled: bool,
     ) -> StoreResult<Vec<ProviderAccountSummary>> {
-        self.list_provider_account_summaries(provider_kind, include_disabled, None, None)
-            .await
+        self.list_provider_account_rows(provider_kind, include_disabled, None, None)
+            .await?
+            .into_iter()
+            .map(account_summary_from_row)
+            .collect()
     }
 
     async fn insert_provider_account(&self, account: NewProviderAccount) -> StoreResult<()> {
@@ -505,7 +511,7 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
         scope.validate()?;
         validate_admin_account_ids(&account_ids)?;
         let records = self
-            .load_export_records(&scope.provider_kind, &account_ids, None)
+            .load_scoped_records(&scope.provider_kind, &account_ids, None)
             .await?;
         if records.len() != account_ids.len() {
             return Err(invalid(
@@ -1404,28 +1410,12 @@ impl PgProviderAccountRepository {
             .iter()
             .map(AccountGroupId::as_str)
             .collect::<Vec<_>>();
-        let rows = sqlx::query(
-            "select coalesce(proxy_enabled, true) as outbound_proxy_enabled, coalesce(max_websocket_connections, 0) as outbound_proxy_max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone, outbound_proxy_id, outbound_proxy_url, id, provider_kind, name, notes, email, upstream_user_id,
-                    upstream_account_id, plan_type, authentication_kind, credential_revision, has_refresh_token,
-                    access_token_expires_at, next_refresh_at, enabled, quota_settings, quota_paused, auto_use_quota_credits, concurrency_limit, rpm_limit, weight, model_access_json, credential_state,
-                    credential_observed_at, quota_access_state, quota_evidence,
-                    quota_access_observed_at, quota_reset_at, quota_exhaustion_deadline, quota_group_limited_until, quota_limit_window_minutes,
-                    quota_observed_at, last_error_reason, last_error_message, created_at, updated_at
-               from provider_accounts
-               left join (select id as location_proxy_id, enabled as proxy_enabled, max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone from outbound_proxies) proxy_location
-                 on outbound_proxy_id = location_proxy_id
-              where id = any($1::text[]) and exists (
-                select 1 from account_group_accounts membership
-                join account_groups account_group on account_group.id = membership.account_group_id
-                where membership.provider_account_id = provider_accounts.id
-                  and account_group.enabled and account_group.id = any($2::text[])
-              ) order by id",
-        )
-        .bind(account_ids)
-        .bind(group_ids)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|source| postgres_unavailable("load account summaries", source))?;
+        let rows = sqlx::query(GROUP_ACCOUNTS_SELECT)
+            .bind(account_ids)
+            .bind(group_ids)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|source| postgres_unavailable("load account summaries", source))?;
         rows.into_iter().map(account_summary_from_row).collect()
     }
 }

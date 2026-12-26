@@ -493,61 +493,45 @@ impl GrokCredentialRepository {
             .load_credential(account_id, revision)
             .await
             .map_err(map_store_error)?;
-        ensure_xai(&current.account)?;
-        if current.account.authentication_kind() == super::XAI_AUTHENTICATION_KIND_API_KEY {
-            let material = super::ApiKeyCredential::decode(&current.credential)?;
-            return Ok(LoadedGrokRuntimeCredential {
-                account: current.account,
-                access_token: material.api_key,
-                refresh_token_expires_at: None,
-                api_base_url: Some(material.base_url),
-            });
-        }
-        let loaded = loaded_from_core(current)?;
-        Ok(LoadedGrokRuntimeCredential {
-            account: loaded.account,
-            access_token: loaded.access_token,
-            refresh_token_expires_at: loaded.refresh_token_expires_at,
-            api_base_url: None,
-        })
+        runtime_from_core(current)
     }
 
-    /// 读取 xAI Provider 的全部账号；credential 逐行按 revision fence 加载
-    pub(crate) async fn list_loaded_for_provider(
+    /// 只加载已选定的 xAI 账号，使用筛选时的版本防止并发轮换
+    pub(super) async fn load_sessions(
         &self,
+        accounts: &[ProviderAccount],
     ) -> Result<Vec<LoadedGrokRuntimeCredential>, GrokCredentialRepositoryError> {
-        let provider = ProviderKind::new(XAI_PROVIDER_KIND).map_err(|source| {
-            GrokCredentialRepositoryError::InvalidCredentialData(Some(
-                gateway_core::error::ErrorSource::new(source),
-            ))
-        })?;
-        let accounts = self
-            .store
-            .list_for_provider(&provider, false)
-            .await
-            .map_err(map_store_error)?;
-        let mut loaded = Vec::with_capacity(accounts.len());
+        let Some(first) = accounts.first() else {
+            return Ok(Vec::new());
+        };
+        let mut selected = Vec::with_capacity(accounts.len());
         for account in accounts {
-            ensure_xai(&account)?;
-            let credential = self.load_session(account.id(), account.revision()).await?;
-            loaded.push(credential);
+            ensure_xai(account)?;
+            selected.push((account.id(), account.revision()));
         }
-        Ok(loaded)
+        self.store
+            .load_credentials(first.provider(), &selected)
+            .await
+            .map_err(map_store_error)?
+            .into_iter()
+            .map(runtime_from_core)
+            .collect()
     }
 
     pub(crate) async fn list_accounts_for_provider(
         &self,
+        account_ids: Option<&[ProviderAccountId]>,
     ) -> Result<Vec<ProviderAccount>, GrokCredentialRepositoryError> {
         let provider = ProviderKind::new(XAI_PROVIDER_KIND).map_err(|source| {
             GrokCredentialRepositoryError::InvalidCredentialData(Some(
                 gateway_core::error::ErrorSource::new(source),
             ))
         })?;
-        let accounts = self
-            .store
-            .list_for_provider(&provider, false)
-            .await
-            .map_err(map_store_error)?;
+        let accounts = match account_ids {
+            Some(ids) => self.store.list_for_provider_accounts(&provider, ids).await,
+            None => self.store.list_for_provider(&provider, false).await,
+        }
+        .map_err(map_store_error)?;
         for account in &accounts {
             ensure_xai(account)?;
         }
@@ -656,6 +640,28 @@ impl GrokCredentialRepository {
         ensure_xai(&account)?;
         Ok(account)
     }
+}
+
+fn runtime_from_core(
+    current: LoadedCredential,
+) -> Result<LoadedGrokRuntimeCredential, GrokCredentialRepositoryError> {
+    if current.account.authentication_kind() == super::XAI_AUTHENTICATION_KIND_API_KEY {
+        ensure_xai(&current.account)?;
+        let material = super::ApiKeyCredential::decode(&current.credential)?;
+        return Ok(LoadedGrokRuntimeCredential {
+            account: current.account,
+            access_token: material.api_key,
+            refresh_token_expires_at: None,
+            api_base_url: Some(material.base_url),
+        });
+    }
+    let loaded = loaded_from_core(current)?;
+    Ok(LoadedGrokRuntimeCredential {
+        account: loaded.account,
+        access_token: loaded.access_token,
+        refresh_token_expires_at: loaded.refresh_token_expires_at,
+        api_base_url: None,
+    })
 }
 
 pub(crate) fn loaded_from_core(

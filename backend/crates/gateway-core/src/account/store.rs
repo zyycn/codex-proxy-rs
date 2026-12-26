@@ -166,6 +166,24 @@ pub trait ProviderAccountStore: Send + Sync {
         expected_revision: CredentialRevision,
     ) -> Result<LoadedCredential, StoreError>;
 
+    /// 按输入顺序读取同一 Provider 已选定的凭据，重复项也独立校验版本
+    /// 缺失、归属不符或版本冲突均使整次读取失败
+    async fn load_credentials(
+        &self,
+        provider: &ProviderKind,
+        accounts: &[(&ProviderAccountId, CredentialRevision)],
+    ) -> Result<Vec<LoadedCredential>, StoreError> {
+        let mut credentials = Vec::with_capacity(accounts.len());
+        for &(id, revision) in accounts {
+            let loaded = self.load_credential(id, revision).await?;
+            if loaded.account.provider() != provider || loaded.account.id() != id {
+                return Err(StoreError::new(crate::error::StoreErrorKind::InvalidData));
+            }
+            credentials.push(loaded);
+        }
+        Ok(credentials)
+    }
+
     /// 读取账号当前 credential 及其 revision，不做任何版本比对
     ///
     /// 管理写入必须在临近 CAS 时用它取 fence，而不是携带调用方持有的旧 revision：

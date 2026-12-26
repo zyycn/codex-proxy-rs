@@ -645,6 +645,10 @@ duration 使用 `500ms`、`1m30s` 等带单位形式。参数可能进入 shell 
 配置加载会忽略未知字段，并在启动控制台提示字段名；不输出对应值。缺少必填字段时会指出缺项并停止启动，
 已知字段的类型和取值仍需合法；可选字段省略时使用默认值
 
+`store.pool.acquire_timeout_seconds` 默认 5 秒，控制等待 PostgreSQL 连接的时长。业务连接的
+单次锁等待上限取该值与 5 秒中的较小值。调低此值会让争抢同一行或表锁的操作更早失败。
+迁移和显式指定锁等待时限的事务沿用各自的设置
+
 `store.pool.observability_timeout_seconds` 默认 120 秒，控制观测查询与统计 Worker 的操作预算，
 缓存等待和统计事务的 SQL 时限沿用该配置。修改后重启应用；连接排队仍受
 `store.pool.acquire_timeout_seconds` 约束，模型请求时限由 `api.request_timeout_seconds` 单独控制

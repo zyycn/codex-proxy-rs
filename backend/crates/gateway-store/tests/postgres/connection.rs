@@ -160,9 +160,19 @@ async fn connection_initialization_preserves_settings_when_reopened() {
         .expect("save custom runtime setting");
     first.close().await;
 
-    let second = connect_and_migrate(&isolated_url, pool_config)
+    let short_wait = gateway_store::StorePoolConfig {
+        acquire_timeout_seconds: 1,
+        ..pool_config
+    };
+    let second = connect_and_migrate(&isolated_url, short_wait)
         .await
         .expect("reopen production connection");
+    let lock_timeout: i64 = sqlx::query_scalar(
+        "select extract(epoch from current_setting('lock_timeout')::interval)::bigint",
+    )
+    .fetch_one(&second)
+    .await
+    .unwrap();
     let refresh_margin: i64 =
         sqlx::query_scalar("select refresh_margin_seconds from runtime_settings where id = 1")
             .fetch_one(&second)
@@ -179,5 +189,6 @@ async fn connection_initialization_preserves_settings_when_reopened() {
     admin.close().await;
 
     assert_eq!(session_settings, ("codex-proxy-rs".to_owned(), 30, 5, 30));
+    assert_eq!(lock_timeout, 1);
     assert_eq!(refresh_margin, 1800, "reopening preserves custom settings");
 }

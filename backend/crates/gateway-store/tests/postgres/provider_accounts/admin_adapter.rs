@@ -505,7 +505,53 @@ async fn scoped_account_reads_follow_current_enabled_groups_without_losing_admin
 }
 
 #[tokio::test]
+async fn credential_details_check_provider_and_keep_config_and_credential_revisions_separate() {
+    let Some(database) = TestDatabase::create("account_credential_details").await else {
+        return;
+    };
+    let repository = PgProviderAccountRepository::new(database.pool.clone());
+    let store = admin_account_store(&database.pool);
+    let id = ProviderAccountId::new("acct_details").unwrap();
+    let provider = ProviderKind::new("openai").unwrap();
+    assert!(store.credential_details_by_id(&id).await.unwrap().is_none());
+    repository
+        .insert_provider_account(account(id.as_str(), "user-details"))
+        .await
+        .unwrap();
+    let initial = store
+        .credential_details(&provider, &id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        initial.config_revision.get(),
+        current_revision(&database.pool).await as u64
+    );
+    assert!(
+        store
+            .credential_details(&ProviderKind::new("xai").unwrap(), &id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let revision = repository
+        .compare_and_swap_credentials(credential_update(id.as_str(), 1, "rotated"))
+        .await
+        .unwrap();
+    let current = store.credential_details_by_id(&id).await.unwrap().unwrap();
+    assert_eq!(current.config_revision, initial.config_revision);
+    assert_eq!(current.credential.credential_revision.get(), revision.get());
+    assert_eq!(
+        current.credential,
+        store.load_account_record(&id).await.unwrap().unwrap()
+    );
+    database.close().await;
+}
+
+#[tokio::test]
 async fn lightweight_account_reads_do_not_require_capacity_settings() {
+    use gateway_admin::ports::store::AdminStoreErrorKind;
+
     let Some(database) = TestDatabase::create("account_existence").await else {
         return;
     };
@@ -519,16 +565,28 @@ async fn lightweight_account_reads_do_not_require_capacity_settings() {
         .await
         .unwrap();
     let store = admin_account_store(&database.pool);
+    let id = ProviderAccountId::new("acct_exists").unwrap();
     assert!(store.account_exists("acct_exists").await.unwrap());
     assert!(!store.account_exists("acct_missing").await.unwrap());
     assert_eq!(
-        store
-            .load_account_record(&ProviderAccountId::new("acct_exists").unwrap())
-            .await
-            .unwrap()
-            .unwrap()
-            .id,
+        store.load_account_record(&id).await.unwrap().unwrap().id,
         "acct_exists"
+    );
+    assert_eq!(
+        store
+            .credential_details_by_id(&id)
+            .await
+            .unwrap_err()
+            .kind(),
+        AdminStoreErrorKind::NotFound
+    );
+    assert_eq!(
+        store
+            .load_account(id.as_str(), Default::default())
+            .await
+            .unwrap_err()
+            .kind(),
+        AdminStoreErrorKind::Unavailable
     );
     assert!(
         store
