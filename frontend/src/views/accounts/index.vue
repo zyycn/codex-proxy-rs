@@ -3,7 +3,7 @@ import type { Account } from '@/api'
 
 import { ZCard, ZConfirmDialog, ZIconButton, ZPageHeader, ZPagination, ZTable, ZTableColumnSettings, ZTooltip } from '@codex-proxy/ui'
 
-import { CalendarClock } from '@lucide/vue'
+import { CalendarClock, RefreshCw } from '@lucide/vue'
 import { useElementSize } from '@vueuse/core'
 import { computed, shallowRef, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -13,6 +13,7 @@ import AccountGroupMarks from '@/components/AccountGroupMarks.vue'
 import LastUsedAtCell from '@/components/LastUsedAtCell.vue'
 import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
 import { useAccountGroupCatalog } from '@/composables/useAccountGroupCatalog'
+import { useAsyncAction } from '@/composables/useAsyncAction'
 import { useTableColumnSettings } from '@/composables/useTableColumnSettings'
 import { accountIdentityLabel } from '@/utils/accountIdentity'
 import AccountConcurrencyModal from './components/account-concurrency-modal/index.vue'
@@ -96,6 +97,24 @@ const {
   handlePageChange,
   handlePageSizeChange,
 } = useAccountsQuery(visibleColumns)
+
+const refreshIcon = useTemplateRef('refreshIcon')
+const { loading: refreshing, run: runRefresh } = useAsyncAction()
+function refreshAccounts() {
+  return runRefresh(async () => {
+    await loadAccounts({ background: true })
+
+    // 数据立即更新，图标按实际动画进度转完当前圈再停。
+    const spin = refreshIcon.value?.getAnimations()[0]
+    if (!spin?.effect)
+      return
+    const { currentIteration, progress } = spin.effect.getComputedTiming()
+    if (currentIteration && progress === 0)
+      return
+    spin.effect.updateTiming({ iterations: (currentIteration ?? 0) + 1 })
+    await spin.finished.catch(() => undefined)
+  })
+}
 
 const {
   groups,
@@ -205,6 +224,16 @@ const {
           @set-selected-scheduling="handleSetScheduling('selected', $event)"
         >
           <template #actions>
+            <ZTooltip v-slot="{ close }" placement="top" effect="light" :offset="6" :show-after="400" :content="t('common.actions.refresh')">
+              <ZIconButton plain :aria-label="t('common.actions.refresh')" :loading="refreshing" :disabled="loading" @click="close(); refreshAccounts()">
+                <template #loading>
+                  <span ref="refreshIcon" class="inline-flex motion-safe:animate-spin">
+                    <RefreshCw class="size-4.5" aria-hidden="true" />
+                  </span>
+                </template>
+                <RefreshCw class="size-4.5" aria-hidden="true" />
+              </ZIconButton>
+            </ZTooltip>
             <ZTooltip v-slot="{ close }" placement="top" effect="light" :offset="6" :show-after="400" :content="t('accounts.schedule.entry')">
               <ZIconButton plain :aria-label="t('accounts.schedule.entry')" aria-haspopup="dialog" :aria-expanded="showSchedule" @click="close(); showSchedule = true">
                 <CalendarClock class="size-4.5" aria-hidden="true" />
