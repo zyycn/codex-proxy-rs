@@ -104,31 +104,58 @@ return 1
 
 // 调度和管理详情共用原子状态判断，各自只返回所需数据
 const READ_EFFECTIVE: &str = r#"
-migrate_protection(KEYS[1], KEYS[3], KEYS[2], KEYS[4], ARGV[1])
 local clock = redis.call('TIME')
 local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
-local selected = {}
-for i = 1, 3, 2 do
-  local revision = redis.call('HGET', KEYS[i], 'revision')
-  local until_ms = redis.call('HGET', KEYS[i], 'until_ms')
-  local kind = redis.call('HGET', KEYS[i], 'kind') or 'rate_limit'
-  if revision and until_ms and (tonumber(until_ms) > now or kind == 'capacity_freeze_probe' or kind == 'error_protection_probe') then
-    if #selected == 0 or tonumber(revision) >= tonumber(selected[1]) then selected = {revision, until_ms, kind} end
-  else
-    redis.call('DEL', KEYS[i]); redis.call('ZREM', KEYS[i+1], ARGV[1])
+local function read(keys, account)
+  local selected = {}
+  if redis.call('EXISTS', keys[1], keys[3]) == 0 then
+    redis.call('ZREM', keys[2], account)
+    redis.call('ZREM', keys[4], account)
+    return selected
   end
+  migrate_protection(keys[1], keys[3], keys[2], keys[4], account)
+  for i = 1, 3, 2 do
+    local revision, until_ms, kind = unpack(redis.call('HMGET', keys[i], 'revision', 'until_ms', 'kind'))
+    if revision and until_ms and (tonumber(until_ms) > now or kind == 'capacity_freeze_probe' or kind == 'error_protection_probe') then
+      if #selected == 0 or tonumber(revision) >= tonumber(selected[1]) then selected = {revision, until_ms, kind or 'rate_limit'} end
+    else
+      redis.call('DEL', keys[i]); redis.call('ZREM', keys[i+1], account)
+    end
+  end
+  return selected
 end
 "#;
 
-static READ_COOLDOWN: LazyLock<Script> =
-    LazyLock::new(|| Script::new(&[MIGRATE, READ_EFFECTIVE, "return selected"].concat()));
+static READ_COOLDOWN: LazyLock<Script> = LazyLock::new(|| {
+    Script::new(&[MIGRATE, READ_EFFECTIVE, "return read(KEYS, ARGV[1])"].concat())
+});
+
+// 同批共用两个目录索引与 Redis 时钟，独立处理损坏的账号状态
+static READ_COOLDOWNS: LazyLock<Script> = LazyLock::new(|| {
+    Script::new(
+        &[
+            MIGRATE,
+            READ_EFFECTIVE,
+            r#"
+local results = {}
+for i, account in ipairs(ARGV) do
+  local keys = {KEYS[2*i+1], KEYS[1], KEYS[2*i+2], KEYS[2]}
+  local ok, value = pcall(read, keys, account)
+  results[i] = ok and value or false
+end
+return results
+"#,
+        ]
+        .concat(),
+    )
+});
 
 static READ_ACCOUNT_RUNTIME: LazyLock<Script> = LazyLock::new(|| {
     Script::new(
         &[
             MIGRATE,
             READ_EFFECTIVE,
-            "return {selected, redis.call('HGETALL', KEYS[3])}",
+            "return {read(KEYS, ARGV[1]), redis.call('HGETALL', KEYS[3])}",
         ]
         .concat(),
     )
@@ -339,23 +366,17 @@ impl RedisCredentialCooldownRepository {
     ) -> Vec<StoreResult<Option<CredentialCooldown>>> {
         let mut results = Vec::with_capacity(account_ids.len());
         for batch in account_ids.chunks(super::credential_cooldown::COOLDOWN_READ_BATCH_SIZE) {
-            let commands = batch
-                .iter()
-                .map(|account_id| {
-                    let account = account_id.as_str();
-                    let mut command = redis::cmd("EVALSHA");
-                    command
-                        .arg(READ_COOLDOWN.get_hash())
-                        .arg(4)
-                        .arg(self.key(account)?)
-                        .arg(self.active_index_key())
-                        .arg(self.protection_key(account)?)
-                        .arg(self.protection_index_key())
-                        .arg(account);
-                    Ok(command)
+            let mut command = READ_COOLDOWNS.key(self.active_index_key());
+            command.key(self.protection_index_key());
+            let values = self
+                .read_script_batch(command, batch, |command, account| {
+                    let account = account.as_str();
+                    let cooldown = self.key(account)?;
+                    let protection = self.protection_key(account)?;
+                    command.key(cooldown).key(protection).arg(account);
+                    Ok(())
                 })
-                .collect();
-            let values = self.read_script_batch(&READ_COOLDOWN, commands).await;
+                .await;
             results.extend(batch.iter().zip(values).map(|(account, value)| {
                 let values: Vec<String> = redis::from_redis_value(value?)
                     .map_err(|source| redis_unavailable("decode account cooldown", source))?;

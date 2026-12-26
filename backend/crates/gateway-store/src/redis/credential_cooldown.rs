@@ -92,16 +92,38 @@ return redis.call('ZRANGE', KEYS[1], 0, -1)
 "#;
 
 const READ_SCOPED: &str = r#"
-local revision = redis.call('HGET', KEYS[1], 'revision')
-local until_ms = redis.call('HGET', KEYS[1], 'until_ms')
 local clock = redis.call('TIME')
-local now_ms = (tonumber(clock[1]) * 1000) + math.floor(tonumber(clock[2]) / 1000)
-if not revision or not until_ms or tonumber(until_ms) <= now_ms then
-  redis.call('DEL', KEYS[1])
-  return {0, '0', '0', '0'}
+local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+local function read(key)
+  if redis.call('EXISTS', key) == 0 then return {0, '0', '0', '0'} end
+  local revision, until_ms, limited_ms = unpack(redis.call('HMGET', key, 'revision', 'until_ms', 'rate_limited_until_ms'))
+  if not revision or not until_ms or tonumber(until_ms) <= now then
+    redis.call('DEL', key)
+    return {0, '0', '0', '0'}
+  end
+  return {1, revision, until_ms, limited_ms or '0'}
 end
-return {1, revision, until_ms, redis.call('HGET', KEYS[1], 'rate_limited_until_ms') or '0'}
 "#;
+
+static READ_MODEL: LazyLock<Script> =
+    LazyLock::new(|| Script::new(&[READ_SCOPED, "return read(KEYS[1])"].concat()));
+
+static READ_MODELS: LazyLock<Script> = LazyLock::new(|| {
+    Script::new(
+        &[
+            READ_SCOPED,
+            r#"
+local results = {}
+for i, key in ipairs(KEYS) do
+  local ok, value = pcall(read, key)
+  results[i] = ok and value or false
+end
+return results
+"#,
+        ]
+        .concat(),
+    )
+});
 
 const INVALIDATE_SCRIPT: &str = r#"
 local current = tonumber(redis.call('HGET', KEYS[1], 'revision') or '0')
@@ -197,22 +219,13 @@ impl RedisCredentialCooldownRepository {
             .collect::<StoreResult<Vec<_>>>()?;
         let mut cooldowns = Vec::new();
         for scopes in scopes.chunks(COOLDOWN_READ_BATCH_SIZE) {
-            let script = Script::new(READ_SCOPED);
-            let commands = scopes
-                .iter()
-                .map(|scope| {
-                    let mut command = redis::cmd("EVALSHA");
-                    command
-                        .arg(script.get_hash())
-                        .arg(1)
-                        .arg(self.scoped_key(account.as_str(), scope)?);
-                    Ok(command)
+            let values = self
+                .read_script_batch(READ_MODELS.prepare_invoke(), scopes, |command, scope| {
+                    command.key(self.scoped_key(account.as_str(), scope)?);
+                    Ok(())
                 })
-                .collect();
-            for (scope, value) in scopes
-                .iter()
-                .zip(self.read_script_batch(&script, commands).await)
-            {
+                .await;
+            for (scope, value) in scopes.iter().zip(values) {
                 let value = redis::from_redis_value(value?)
                     .map_err(|source| redis_unavailable("decode model cooldown", source))?;
                 if let Some(cooldown) = parse_scoped_cooldown(value, &account, scope)?
@@ -294,79 +307,38 @@ impl RedisCredentialCooldownRepository {
         Ok(written == 1)
     }
 
-    /// 保留每条命令的错误，脚本失效时只补发尚未执行的 NOSCRIPT 项
-    pub(super) async fn read_script_batch(
+    /// 每批一次脚本调用，编码失败的项不占回复位置，Lua 将单项读取错误标为 nil
+    pub(super) async fn read_script_batch<T>(
         &self,
-        script: &Script,
-        commands: Vec<StoreResult<redis::Cmd>>,
+        mut command: redis::ScriptInvocation<'_>,
+        batch: &[T],
+        append: impl Fn(&mut redis::ScriptInvocation<'_>, &T) -> StoreResult<()>,
     ) -> Vec<StoreResult<redis::Value>> {
-        let mut pipeline = redis::pipe();
-        pipeline.ignore_errors();
-        for command in commands.iter().filter_map(|command| command.as_ref().ok()) {
-            pipeline.add_command(command.clone());
-        }
-        let mut connection = self.connection.clone();
-        let values = pipeline
-            .query_async::<Vec<redis::RedisResult<redis::Value>>>(&mut connection)
+        let inputs: Vec<_> = batch
+            .iter()
+            .map(|item| append(&mut command, item))
+            .collect();
+        let values = command
+            .invoke_async::<Vec<Option<redis::Value>>>(&mut self.connection.clone())
             .await;
-        let values = match values {
-            Ok(values) => {
-                let mut retry = redis::pipe();
-                retry.ignore_errors();
-                let mut retry_indices = Vec::new();
-                for (index, (command, value)) in pipeline.cmd_iter().zip(&values).enumerate() {
-                    if value.as_ref().is_err_and(|error| {
-                        error.kind() == redis::ErrorKind::Server(redis::ServerErrorKind::NoScript)
-                    }) {
-                        retry.add_command(command.clone());
-                        retry_indices.push(index);
-                    }
-                }
-                let mut values = values
-                    .into_iter()
-                    .map(|value| {
-                        value.map_err(|source| redis_unavailable("read cooldown batch", source))
-                    })
-                    .collect::<Vec<_>>();
-                if !retry_indices.is_empty() {
-                    let retried = async {
-                        script.load_async(&mut connection).await?;
-                        retry
-                            .query_async::<Vec<redis::RedisResult<redis::Value>>>(&mut connection)
-                            .await
-                    }
-                    .await;
-                    match retried {
-                        Ok(retried) => {
-                            for (index, value) in retry_indices.into_iter().zip(retried) {
-                                values[index] = value.map_err(|source| {
-                                    redis_unavailable("retry cooldown batch", source)
-                                });
-                            }
-                        }
-                        Err(source) => {
-                            let error = redis_unavailable("retry cooldown batch", source);
-                            for index in retry_indices {
-                                values[index] = Err(error.clone());
-                            }
-                        }
-                    }
-                }
-                values
-            }
+        let mut values = match values {
+            Ok(values) => values.into_iter(),
             Err(source) => {
-                vec![Err(redis_unavailable("read cooldown batch", source)); pipeline.len()]
+                let error = redis_unavailable("read cooldown batch", source);
+                return inputs
+                    .into_iter()
+                    .map(|input| input.and(Err(error.clone())))
+                    .collect();
             }
         };
-        let mut values = values.into_iter();
-        commands
+        inputs
             .into_iter()
-            .map(|command| {
-                command.and_then(|_| {
-                    values
-                        .next()
-                        .unwrap_or_else(|| Err(invalid("missing cooldown batch response")))
-                })
+            .map(|input| {
+                input?;
+                values
+                    .next()
+                    .ok_or_else(|| invalid("missing cooldown batch response"))?
+                    .ok_or_else(|| invalid("invalid cooldown batch entry"))
             })
             .collect()
     }
@@ -825,7 +797,7 @@ impl ProviderCooldownPort for RedisCredentialCooldownRepository {
             let key = self
                 .scoped_key(account_id.as_str(), scope)
                 .map_err(|_| provider_invalid("encode scoped credential cooldown"))?;
-            let value = Script::new(READ_SCOPED)
+            let value = READ_MODEL
                 .key(key)
                 .invoke_async(&mut self.connection.clone())
                 .await
@@ -846,21 +818,14 @@ impl ProviderCooldownPort for RedisCredentialCooldownRepository {
         Vec<Result<Option<ProviderScopedCooldown>, ProviderStoreError>>,
     > {
         Box::pin(async move {
-            let script = Script::new(READ_SCOPED);
             let mut results = Vec::with_capacity(account_ids.len());
             for batch in account_ids.chunks(COOLDOWN_READ_BATCH_SIZE) {
-                let commands = batch
-                    .iter()
-                    .map(|account| {
-                        let mut command = redis::cmd("EVALSHA");
-                        command
-                            .arg(script.get_hash())
-                            .arg(1)
-                            .arg(self.scoped_key(account.as_str(), scope)?);
-                        Ok(command)
+                let values = self
+                    .read_script_batch(READ_MODELS.prepare_invoke(), batch, |command, account| {
+                        command.key(self.scoped_key(account.as_str(), scope)?);
+                        Ok(())
                     })
-                    .collect();
-                let values = self.read_script_batch(&script, commands).await;
+                    .await;
                 results.extend(batch.iter().zip(values).map(|(account, value)| {
                     value
                         .and_then(|value| {

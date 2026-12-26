@@ -122,15 +122,20 @@ if ARGV[1] == 'join' then
   redis.call('HSET', deadlines, ticket, deadline)
 else
   local original = redis.call('HGET', deadlines, ticket)
-  if not original or not redis.call('ZSCORE', order, ticket) then return -2 end
+  if not original then return -2 end
   deadline = math.min(deadline, tonumber(original))
 end
+local rank = redis.call('ZRANK', order, ticket)
+if not rank then return -2 end
 local ttl = tonumber(ARGV[7])
 local expires = math.min(now + ttl, deadline)
 redis.call('ZADD', live, expires, ticket)
 redis.call('ZADD', total, expires, ticket)
-for _, key in ipairs({order, live, seq, deadlines, total}) do redis.call('PEXPIRE', key, ttl * 2) end
-local rank = redis.call('ZRANK', order, ticket)
+-- 队位逐次续期，容器只在新建或剩余寿命不足一个完整租期时一起续期
+-- 总表随每个队列续期，其到期时间不早于任一队列
+if redis.call('PTTL', order) <= ttl then
+  for _, key in ipairs({order, live, seq, deadlines, total}) do redis.call('PEXPIRE', key, ttl * 2) end
+end
 if rank == 0 or rank < retry_slots(now) then return 0 end
 return rank
 "#;

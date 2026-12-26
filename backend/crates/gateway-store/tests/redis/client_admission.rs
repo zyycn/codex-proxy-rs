@@ -479,6 +479,24 @@ async fn repository() -> Option<(RedisClientAdmissionRepository, ConnectionManag
     Some((repository, connection, namespace))
 }
 
+async fn shared_repository() -> Option<(RedisClientAdmissionRepository, ConnectionManager, String)>
+{
+    let (repo, mut redis, namespace) = repository().await?;
+    let client =
+        redis::Client::open(crate::support::test_env("CPR_TEST_REDIS_URL").unwrap()).unwrap();
+    redis::cmd("SET")
+        .arg(format!("{namespace}:coordination:v1"))
+        .arg(1)
+        .query_async::<()>(&mut redis)
+        .await
+        .unwrap();
+    let repo = repo.with_cluster_instance(
+        Some(&RedisClusterInstance::new("one", "1").unwrap()),
+        &client,
+    );
+    Some((repo, redis, namespace))
+}
+
 async fn redis_now(connection: &mut ConnectionManager) -> DateTime<Utc> {
     let (seconds, microseconds) = redis::cmd("TIME")
         .query_async::<(i64, i64)>(connection)
@@ -793,21 +811,9 @@ async fn shared_key_reserves_the_last_rpm_for_the_first_waiter_even_with_spare_s
         engine::admission::ClientAdmissionPort,
         policy::ClientApiKeyId,
     };
-    let Some((repo, mut redis, namespace)) = repository().await else {
+    let Some((repo, mut redis, namespace)) = shared_repository().await else {
         return;
     };
-    let client =
-        redis::Client::open(crate::support::test_env("CPR_TEST_REDIS_URL").unwrap()).unwrap();
-    redis::cmd("SET")
-        .arg(format!("{namespace}:coordination:v1"))
-        .arg(1)
-        .query_async::<()>(&mut redis)
-        .await
-        .unwrap();
-    let repo = repo.with_cluster_instance(
-        Some(&RedisClusterInstance::new("one", "1").unwrap()),
-        &client,
-    );
     let key = ClientApiKeyId::new("rpm-burst").unwrap();
     let mut request = admission_request("first", key.as_str(), Duration::from_secs(30));
     request.limits.requests_per_minute = 3;
@@ -846,6 +852,60 @@ async fn shared_key_reserves_the_last_rpm_for_the_first_waiter_even_with_spare_s
         repo.admit_client_request(&request).await.unwrap(),
         ClientAdmissionDecision::Rejected(ClientAdmissionRejection::RateLimited)
     );
+    delete_namespace_keys(&mut redis, &namespace).await;
+}
+
+#[tokio::test]
+async fn shared_key_renews_the_ticket_without_rewriting_queue_expiries_on_every_poll() {
+    use gateway_core::{
+        concurrency::{CapacityWait, ConcurrencyQueuePolicy, ConcurrencyWaitBudget},
+        engine::admission::ClientAdmissionPort,
+        policy::ClientApiKeyId,
+    };
+    use redis::AsyncCommands as _;
+
+    let Some((repo, mut redis, namespace)) = shared_repository().await else {
+        return;
+    };
+    let queue = repo.admission_wait_queue();
+    let budget = ConcurrencyWaitBudget::default();
+    let policy = ConcurrencyQueuePolicy {
+        max_waiting: 1,
+        timeout: Duration::from_secs(30),
+    };
+    let mut waiter = CapacityWait::new(&queue, policy, None, &budget);
+    let keys = [ClientApiKeyId::new("renew").unwrap()];
+    waiter.wait(&keys).await.unwrap();
+    let containers: Vec<_> = namespace_keys(&mut redis, &namespace)
+        .await
+        .into_iter()
+        .filter(|key| key.ends_with(":wait") || key.contains(":wait:"))
+        .collect();
+    let live = key_with_suffix(&containers, ":wait:live");
+    let token = zmembers(&mut redis, live).await.pop().unwrap();
+    let global = key_with_suffix(&containers, ":wait:client:live");
+    let mut previous: i64 = redis.zscore(live, &token).await.unwrap();
+    // 模拟经过不同的空闲时间，复核总会推进队位，只有剩余寿命较短时才更新整组键
+    for remaining_ms in [7_500, 4_000] {
+        for key in &containers {
+            let changed: bool = redis.pexpire(key, remaining_ms).await.unwrap();
+            assert!(changed);
+        }
+        waiter.wait(&keys).await.unwrap();
+        let local_expiry: i64 = redis.zscore(live, &token).await.unwrap();
+        let global_expiry: i64 = redis.zscore(global, &token).await.unwrap();
+        assert_eq!(local_expiry, global_expiry);
+        assert!(local_expiry > previous);
+        previous = local_expiry;
+        for key in &containers {
+            let ttl = pttl(&mut redis, key).await;
+            assert!(ttl > 5_000);
+            if remaining_ms > 5_000 {
+                assert!(ttl <= remaining_ms);
+            }
+        }
+    }
+    drop(waiter);
     delete_namespace_keys(&mut redis, &namespace).await;
 }
 
