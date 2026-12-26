@@ -330,14 +330,20 @@ impl BackupObjectStorePort for S3ObjectStoreAdapter {
         object_key: &str,
     ) -> Result<(), BackupError> {
         let client = self.client(config);
-        client
+        match client
             .delete_object()
             .bucket(&config.bucket)
             .key(object_key)
             .send()
             .await
-            .map(|_| ())
-            .map_err(map_s3_error)
+        {
+            Ok(_) => Ok(()),
+            // 仅凭 404 无法区分对象缺失和存储桶不存在
+            Err(error) if status_of(&error) == Some(404) && error.code() == Some("NoSuchKey") => {
+                Ok(())
+            }
+            Err(error) => Err(map_s3_error(error)),
+        }
     }
 
     async fn presigned_download(
