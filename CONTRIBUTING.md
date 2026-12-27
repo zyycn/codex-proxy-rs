@@ -202,7 +202,7 @@ AI 进行前端开发或审查时，执行[前端流程](.agents/skills/cpr-dev-
 | --- | --- | --- |
 | Rust | [Rustfmt、严格 Clippy、后端测试与架构检查](docs/architecture.md#验证命令) | 相关失败场景和集成行为 |
 | 前端 | ESLint、类型检查与构建 | 页面一致性、交互和实际数据状态 |
-| 数据库迁移 | [冻结清单校验与 PR 基线比对](backend/migrations/README.md#冻结规则) | 支持的发行线从已部署版本升级后的行为 |
+| 数据库迁移 | [冻结清单校验与 PR、主线推送基线比对](backend/migrations/README.md#冻结规则) | 支持的发行线从已部署版本升级后的行为 |
 | 依赖安全 | Cargo Audit、pnpm Audit | 本次变更的权限、数据与信任边界 |
 | 工作流与容器 | Actionlint、相关容器检查 | 改动涉及的运行行为 |
 
