@@ -1,28 +1,21 @@
-# v3.70.0-rc.3
-
-## 新增功能
-
-- 支持[多节点部署](https://github.com/zyycn/codex-proxy-rs/blob/v3.70.0-rc.3/deploy/cluster.md)，可分别扩容 Gateway 和 Worker
-- 支持通过 ChatGPT OAuth 账号调用 `/v1/audio/transcriptions` 将录音转为文字，分组可单独关闭默认开启的语音听写
-- 支持按最近 60 秒限制每个账号的请求次数，可设置全局默认值或单独调整账号，默认不限
-- OpenAI 可在同一 Client Key 换号后沿用会话标识和缓存键，默认仍按账号隔离
-- 插件可读取业务备份归档并上传到自定义存储
+# v3.70.0-rc.4
 
 ## 优化改进
 
-- 减少请求排队、账号调度和用量统计对 PostgreSQL 与 Redis 的访问
-- macOS、Windows 和 Linux 的 Desktop 自动预设随官方版本更新听写和账号请求的浏览器标识
-- 更新三套 CLI 预设的内置版本，听写和账号请求沿用 CLI 的 User-Agent
+- 大账号池下缩短选号等待时间，账号释放并发名额后更快唤醒排队请求
+- 减少 OpenAI Responses 处理长对话历史和转发流式响应时的重复解析
+- 语音听写支持边接收边转发音频，未命中需要完整正文的中间件时可减少内存占用
+- 加快用量记录深度翻页和并发曲线查询
+- 减少插件传输大请求和流式响应时的内存拷贝
 
 ## 问题修复
 
-- 修复部分 OpenAI 账号缺少工作区 ID 时无法管理登录设备的问题
-- 修复导入用量记录后部分时段重复统计或遗漏 Token 的问题
-- 修复请求取消后排队名额未及时释放，以及单个 Key 结算失败阻塞其他 Key 的问题
-- 修复删除已不存在的 S3 备份时仍提示失败的问题
+- 修复同一会话并发提交完整历史时，OpenAI 请求因原连接忙碌而过早回退到 HTTP 的问题
+- 修复管理端刷新请求记录时列表短暂清空的问题
+- 账号额度刷新后立即显示新数据，无需等刷新动画结束
 
 ## 升级须知
 
-- 升级前请备份数据库、停止流量并关闭旧实例，本次不支持滚动迁移。从 v3.69.0 或更早版本升级还需查看 [RC.1 升级须知](https://github.com/zyycn/codex-proxy-rs/releases/tag/v3.70.0-rc.1#升级须知)
-- 调用运行设置更新接口的客户端和插件需补齐 `maxRpmPerAccount` 与 `openaiRequestSettings.correlationScope`，建议先读取当前设置再提交
-- 中间件插件需升级到 `middleware` v7 并适配 `account_relation`，旧版中间件无法加载
+- **宿主仅支持 RPC v9，旧版插件无法加载**。升级前请让插件作者用[新版 SDK](https://github.com/zyycn/codex-proxy-rs/blob/v3.70.0-rc.4/backend/crates/gateway-plugin/sdk/README.md#帧与会话)重新构建，再用同版 CLI 打包
+- 语音听写的完整表单受 `responsesMaxDecompressedBodyBytes` 限制，默认 64 MiB，超限返回 413
+- 从 RC.2 或更早版本升级前，请先备份数据库、停止流量并关闭旧实例，详见 [RC.3 升级须知](https://github.com/zyycn/codex-proxy-rs/releases/tag/v3.70.0-rc.3#升级须知)
