@@ -2287,7 +2287,7 @@ API Key 账号未指定名称时默认使用「密钥账号」
 | OpenAI `api_key` | `apiKey`、`installationId` | `baseUrl`、`protocol`、`transport` |
 | xAI、Antigravity `api_key` | `apiKey` | `baseUrl` |
 
-OpenAI OAuth 的 `principal` 包含 `oauthSubject`、`poid`，`cookies` 保留名称、值、域、路径、`hostOnly`、`secure` 和 `expiresAt`。这两项仅作快照，导入时重新确认身份，不回放文件中的 Cookie
+OpenAI OAuth 的 `principal` 包含 `oauthSubject`、`poid`，`cookies` 保留名称、值、域、路径、`hostOnly`、`secure` 和 `expiresAt`。其中只包含登录会话和设备标识，不包含 Redis 缓存的 Cloudflare Cookie。两项仅作快照，导入时重新确认身份，不回放文件中的 Cookie
 
 xAI OAuth 在刷新前跳过名称或邮箱无效的条目。导入时若刷新了访问令牌，网关会重新安排下次刷新。若继续使用原刷新令牌，则保留文件中的 `refreshTokenExpiresAt`
 

@@ -142,6 +142,12 @@ pub enum ResourceUpdate<'a> {
         expected: &'a [u8],
         value: &'a [u8],
     },
+    /// 比较快照后一起替换内容与剩余寿命
+    ReplaceWithTtl {
+        expected: &'a [u8],
+        value: &'a [u8],
+        ttl: Duration,
+    },
     Remove {
         expected: &'a [u8],
     },

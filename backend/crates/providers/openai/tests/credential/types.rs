@@ -96,3 +96,36 @@ fn provider_schema_requires_installation_id_and_rejects_unknown_fields() {
         .remove("installation_id");
     assert!(serde_json::from_value::<CodexCredentialData>(missing_installation).is_err());
 }
+
+#[test]
+fn credential_codec_never_restores_or_exports_cloudflare_cookies() {
+    use gateway_core::account::PlaintextCredential;
+    use provider_openai::credential::CodexCredentialCodec;
+
+    let cookies = ["__cf_bm", "cf_clearance", "_cfuvid", "oai-did"].map(|name| {
+        serde_json::json!({
+            "name": name, "value": "fixture", "domain": "chatgpt.com",
+            "path": "/", "host_only": true, "secure": true, "expires_at": null,
+        })
+    });
+    let mut credential = serde_json::json!({
+        "schema_version": 2,
+        "installation_id": "00000000-0000-4000-8000-000000000001",
+        "access_token": "at",
+        "cookies": cookies,
+    });
+    let encoded =
+        CodexCredentialCodec::encode_complete(serde_json::from_value(credential.clone()).unwrap())
+            .unwrap();
+    assert_eq!(
+        encoded.expose_to_provider()["cookies"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let source = PlaintextCredential::new(std::mem::take(credential.as_object_mut().unwrap()));
+    let runtime = CodexCredentialCodec::decode(&source).unwrap();
+    assert_eq!(runtime.cookies.len(), 1);
+    assert_eq!(runtime.cookies[0].name, "oai-did");
+}

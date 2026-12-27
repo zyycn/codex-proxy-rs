@@ -1,5 +1,7 @@
 //! OpenAI 账号选择与反馈共用的服务、会话范围和错误合同
 
+mod cloudflare;
+mod cookies;
 mod feedback;
 mod scheduling;
 
@@ -26,6 +28,7 @@ use super::recovery_feedback::RecoveryFeedback;
 use super::repository::{CodexCredentialRepository, CredentialRepositoryError};
 use super::scheduling_projection::SchedulingProjectionCache;
 
+pub use cloudflare::CloudflareCookieSnapshot;
 pub use feedback::CodexAccountFailure;
 pub use scheduling::{CodexCredentialLease, SelectCodexCredential};
 pub(crate) use scheduling::{GenerationConstraints, SelectCodexProviderEndpointCredential};
@@ -153,8 +156,6 @@ pub enum CredentialSelectionError {
     Store(#[source] ErrorSource),
     #[error("Codex account lease runtime is unavailable")]
     Coordinator(#[source] ProviderStoreError),
-    #[error("Codex Cookie policy rejected the value")]
-    CookiePolicy(#[source] super::cookie::CookiePolicyError),
     #[error("account scheduling policy left no selectable account")]
     PolicyFiltered,
     #[error("account scheduling policy rejected the request")]
@@ -180,11 +181,5 @@ impl From<CredentialRepositoryError> for CredentialSelectionError {
 impl From<ProviderStoreError> for CredentialSelectionError {
     fn from(error: ProviderStoreError) -> Self {
         Self::Coordinator(error)
-    }
-}
-
-impl From<super::cookie::CookiePolicyError> for CredentialSelectionError {
-    fn from(error: super::cookie::CookiePolicyError) -> Self {
-        Self::CookiePolicy(error)
     }
 }

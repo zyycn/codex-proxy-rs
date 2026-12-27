@@ -1779,22 +1779,9 @@ impl CodexCredentialSelector {
                         .is_some_and(CodexSessionAffinity::session_id_present),
                     "OpenAI account selected"
                 );
-                let cookies = runtime
-                    .cookies
-                    .into_iter()
-                    .filter(|cookie| {
-                        cookie
-                            .expires_at
-                            .is_none_or(|expires| expires > chrono::Utc::now())
-                            && self.cookie_policy.may_replay(
-                                request.request_url,
-                                &cookie.domain,
-                                &cookie.path,
-                                cookie.host_only,
-                                cookie.secure,
-                            )
-                    })
-                    .collect();
+                let (cookies, cloudflare) = self
+                    .request_cookies(&account, request.request_url, runtime.cookies)
+                    .await;
                 if !waiting.elapsed().is_zero() {
                     request.attempt.trace().record(
                         "account.queue.acquired",
@@ -1811,6 +1798,7 @@ impl CodexCredentialSelector {
                     account,
                     authentication: runtime.authentication,
                     cookies,
+                    cloudflare,
                     cyber_policy_scope,
                     allows_account_state_mutation,
                     affinity_telemetry,
@@ -2042,6 +2030,7 @@ pub struct CodexCredentialLease {
     account: ProviderAccount,
     authentication: CodexRuntimeAuthentication,
     cookies: Vec<RuntimeCodexCookie>,
+    cloudflare: Option<super::CloudflareCookieSnapshot>,
     installation_id: String,
     cyber_policy_scope: Option<CodexCyberPolicyScope>,
     allows_account_state_mutation: bool,
@@ -2116,6 +2105,11 @@ impl CodexCredentialLease {
     #[must_use]
     pub const fn authentication(&self) -> &CodexRuntimeAuthentication {
         &self.authentication
+    }
+
+    #[must_use]
+    pub fn cloudflare_cookies(&self) -> Option<&super::CloudflareCookieSnapshot> {
+        self.cloudflare.as_ref()
     }
 
     #[must_use]
