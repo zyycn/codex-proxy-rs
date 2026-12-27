@@ -590,6 +590,68 @@ async fn proxy_capacity_waits_for_busy_connections_then_reclaims_returned_idle()
 }
 
 #[tokio::test]
+async fn parallel_http_histories_wait_for_reuse_at_proxy_or_conversation_limit() {
+    for (limit, lanes, cancel_first) in [(1, 1, false), (8, 3, false), (2, 2, true)] {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let proxy = LimitedProxy::with_gates(32, None, Some(gate.clone())).await;
+        let pool = limited_pool();
+        let client = proxy.client(pool.clone(), "acct_a", limit);
+        let launch = |client: &CodexBackendClient, index: usize| {
+            let client = client.clone();
+            tokio::spawn(async move {
+                let mut request = codex_request(
+                    "gpt-test",
+                    "test",
+                    vec![json!({"role":"user","content":format!("branch {index}")})],
+                );
+                request.local_conversation_id = Some("shared".into());
+                request.client_api_key_id = Some("client".into());
+                let response = client
+                    .create_response(&request, request_context("parallel", Some("test-upstream")))
+                    .await
+                    .unwrap();
+                assert_eq!(response.transport, CodexBackendTransport::WebSocket);
+            })
+        };
+        let mut tasks = Vec::new();
+        for index in 0..lanes {
+            tasks.push(launch(&client, index));
+            wait_until(|| proxy.requests.lock().unwrap().len() == index + 1).await;
+        }
+        let client = if cancel_first {
+            // 主连接取消后将代理上限降至一条，余下分支仍应能归还并复用
+            let first = tasks.remove(0);
+            first.abort();
+            assert!(first.await.unwrap_err().is_cancelled());
+            wait_until(|| proxy.active.load(Ordering::SeqCst) == 1).await;
+            proxy.client(pool.clone(), "acct_a", 1)
+        } else {
+            client
+        };
+        let mut waiting = launch(&client, lanes);
+        assert!(
+            timeout(Duration::from_millis(50), &mut waiting)
+                .await
+                .is_err()
+        );
+        assert_eq!(proxy.requests.lock().unwrap().len(), lanes);
+        gate.add_permits(1);
+        wait_until(|| proxy.requests.lock().unwrap().len() == lanes + 1).await;
+        assert_eq!(proxy.opened.load(Ordering::SeqCst), lanes);
+        assert_eq!(proxy.peak.load(Ordering::SeqCst), lanes);
+        gate.add_permits(lanes);
+        tasks.push(waiting);
+        for task in tasks {
+            timeout(Duration::from_secs(3), task)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        pool.shutdown().await;
+    }
+}
+
+#[tokio::test]
 async fn proxy_capacity_counts_connecting_and_shutdown_cancels_waiters() {
     let gate = Arc::new(tokio::sync::Semaphore::new(0));
     let proxy = LimitedProxy::with_gates(32, Some(gate), None).await;

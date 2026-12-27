@@ -25,6 +25,8 @@ pub struct CodexWebSocketPoolKey {
     account_id: String,
     client_api_key_id: Option<String>,
     conversation_id: String,
+    // 只区分本机物理连接，显式续接仍按逻辑身份和响应 ID 定位
+    pub(super) http_lane: u8,
     connection_profile: String,
     response_exclusions: Vec<(&'static str, String)>,
     installation_id: Option<String>,
@@ -47,6 +49,7 @@ impl CodexWebSocketPoolKey {
             account_id: account_id.into(),
             client_api_key_id: None,
             conversation_id: conversation_id.into(),
+            http_lane: 0,
             connection_profile: String::new(),
             response_exclusions: Vec::new(),
             installation_id: None,
@@ -90,6 +93,9 @@ impl CodexWebSocketPoolKey {
         connection_id: impl Into<String>,
     ) -> Self {
         self.downstream_connection_id = connection_id.into();
+        if !self.downstream_connection_id.is_empty() {
+            self.http_lane = 0;
+        }
         self
     }
 

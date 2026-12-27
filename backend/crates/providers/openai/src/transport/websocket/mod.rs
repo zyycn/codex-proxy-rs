@@ -49,5 +49,5 @@ pub(crate) use self::{
     },
     error::WEBSOCKET_CLOSE_MESSAGE_TOO_BIG,
     live::{connect_live_sideband, into_live_relay},
-    pool::{DEFAULT_FAST_PATH_BUDGET_MS, DEFAULT_STREAM_IDLE_TIMEOUT},
+    pool::DEFAULT_FAST_PATH_BUDGET_MS,
 };

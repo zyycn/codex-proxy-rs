@@ -2,6 +2,7 @@
 
 mod capacity;
 mod downstream;
+mod lanes;
 mod lease;
 mod state;
 mod supervisor;
@@ -71,7 +72,7 @@ pub struct CodexWebSocketPoolConfig {
     pub max_age: Duration,
     /// 所有账号合计允许并发执行的 opening 数
     pub max_connecting: usize,
-    /// 允许回退 HTTP 的请求等待建连取得下一次网络进展的时长
+    /// 允许回退 HTTP 的请求等待并发分支归还连接或建连取得下一次网络进展的时长，分别计时
     pub fast_path_budget: Duration,
     /// 后台维护间隔；`None` 表示不启动后台任务
     pub maintenance_interval: Option<Duration>,
@@ -232,6 +233,7 @@ impl CodexWebSocketPool {
         let mut proxy_permit = None;
         loop {
             let mut connections_to_close = Vec::new();
+            let mut parallel = false;
             let acquire = {
                 let mut state = self.lock_state();
                 let mut continuation_loss = None;
@@ -362,6 +364,13 @@ impl CodexWebSocketPool {
                         WebSocketPoolBypassReason::ContinuationNotFound,
                     ))
                 } else if proxy.is_some() && proxy_permit.is_none() {
+                    // 主连接可能已断开，按同一池键下仍存活的连接判断是否为额外建连
+                    let mut sibling = key;
+                    parallel = sibling.downstream_connection_id.is_empty()
+                        && (0..lanes::HTTP_LANES).any(|lane| {
+                            sibling.http_lane = lane;
+                            state.slots.contains_key(&sibling)
+                        });
                     None
                 } else {
                     let connect_permit = capacity::ConnectPermit::try_acquire(
@@ -408,9 +417,12 @@ impl CodexWebSocketPool {
                         None => std::future::pending().await,
                     }
                 } => return WebSocketPoolAcquire::Bypass(WebSocketPoolBypassReason::Closed),
-                capacity = self.acquire_proxy_capacity(proxy, Some(key)) => capacity,
+                capacity = self.acquire_proxy_capacity(proxy, Some((key, parallel))) => capacity,
             };
             match capacity {
+                Ok(None) if parallel => {
+                    return WebSocketPoolAcquire::Bypass(WebSocketPoolBypassReason::Busy);
+                }
                 Ok(permit) => proxy_permit = permit,
                 Err(_) => return WebSocketPoolAcquire::Bypass(WebSocketPoolBypassReason::Closed),
             }
@@ -470,6 +482,7 @@ impl CodexWebSocketPool {
             Some(WebSocketPoolSlot::Busy(reservation)) if reservation.id == reservation_id
         ) {
             state.slots.remove(key);
+            self.capacity_changed.notify_waiters();
         }
     }
 
@@ -493,6 +506,7 @@ impl CodexWebSocketPool {
             tokio::time::Instant::now(),
         );
         state.slots.remove(key);
+        self.capacity_changed.notify_waiters();
     }
 
     async fn finish_connect_reserved(
@@ -538,6 +552,7 @@ impl CodexWebSocketPool {
             Some(WebSocketPoolSlot::Connecting(connecting)) if connecting.id == connect_id
         ) {
             state.slots.remove(key);
+            self.capacity_changed.notify_waiters();
         }
     }
 
