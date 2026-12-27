@@ -5,6 +5,7 @@ use std::{
     sync::{
         Arc, Condvar, Mutex, Weak,
         atomic::{AtomicUsize, Ordering},
+        mpsc,
     },
     time::Duration,
 };
@@ -25,10 +26,24 @@ pub(super) struct Callbacks {
     nested: Mutex<Option<Weak<RpcSession>>>,
 }
 
-#[derive(Default)]
-struct BlockingCallbacks {
+struct BlockFirstCallback {
     started: Arc<Notify>,
-    dropped: Arc<std::sync::atomic::AtomicBool>,
+    on_drop: Mutex<Option<CallbackDrop>>,
+}
+
+impl BlockFirstCallback {
+    fn gated() -> (Arc<Self>, mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (entered, dropping) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        let callbacks = Arc::new(Self {
+            started: Arc::new(Notify::new()),
+            on_drop: Mutex::new(Some(CallbackDrop {
+                entered,
+                release: released,
+            })),
+        });
+        (callbacks, dropping, release)
+    }
 }
 
 #[derive(Default)]
@@ -90,7 +105,10 @@ impl CallbackHandler for LargeReplyCallbacks {
     }
 }
 
-struct CallbackDrop(Arc<std::sync::atomic::AtomicBool>);
+struct CallbackDrop {
+    entered: mpsc::Sender<()>,
+    release: mpsc::Receiver<()>,
+}
 
 #[derive(Default)]
 struct GatedFirstBegin {
@@ -108,24 +126,32 @@ impl GatedFirstBegin {
 
 impl Drop for CallbackDrop {
     fn drop(&mut self) {
-        self.0.store(true, Ordering::Release);
+        // 让回调在析构中停住，区分已经发出 abort 和实际完成清理
+        let _ = self.entered.send(());
+        let _ = self.release.recv_timeout(Duration::from_secs(5));
     }
 }
 
-impl CallbackHandler for BlockingCallbacks {
+impl CallbackHandler for BlockFirstCallback {
     fn call(
         &self,
         _context: CallContext,
         _method: String,
-        _params: serde_json::Value,
-        _payload: Vec<u8>,
+        params: serde_json::Value,
+        payload: Vec<u8>,
     ) -> BoxFuture<'static, Result<RpcReply, PluginFault>> {
         let started = Arc::clone(&self.started);
-        let dropped = Arc::clone(&self.dropped);
+        let on_drop = self.on_drop.lock().unwrap().take();
         Box::pin(async move {
-            let _drop = CallbackDrop(dropped);
-            started.notify_one();
-            futures::future::pending().await
+            if let Some(_drop) = on_drop {
+                started.notify_one();
+                futures::future::pending().await
+            } else {
+                Ok(RpcReply {
+                    result: params,
+                    payload,
+                })
+            }
         })
     }
 }
@@ -331,9 +357,9 @@ async fn persistently_busy_executable_stops_retrying_and_releases_capacity() {
     session.shutdown(Duration::from_secs(1)).await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn shutdown_returns_after_in_flight_callback_future_is_dropped() {
-    let callbacks = Arc::new(BlockingCallbacks::default());
+    let (callbacks, dropping, release) = BlockFirstCallback::gated();
     let (_cache, session) = session(Arc::clone(&callbacks)).await;
     let callback_started = callbacks.started.notified();
     let calling = {
@@ -349,17 +375,82 @@ async fn shutdown_returns_after_in_flight_callback_future_is_dropped() {
                 .await
         })
     };
-    callback_started.await;
+    tokio::time::timeout(Duration::from_secs(5), callback_started)
+        .await
+        .expect("callback started");
 
     session.quiesce();
-    tokio::time::timeout(
-        Duration::from_secs(2),
-        session.shutdown(Duration::from_secs(1)),
+    let (settled, completion) = mpsc::channel();
+    let closing = tokio::spawn(async move {
+        session.shutdown(Duration::from_secs(1)).await;
+        settled.send(()).unwrap();
+    });
+    dropping.recv_timeout(Duration::from_secs(5)).unwrap();
+    // 析构占用调度线程，屏障和早退检查不依赖同一个 runtime 的计时器
+    let early = completion.recv_timeout(Duration::from_millis(100));
+    release.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), closing)
+        .await
+        .expect("session shutdown")
+        .unwrap();
+    assert!(matches!(early, Err(mpsc::RecvTimeoutError::Timeout)));
+    assert!(matches!(calling.await.unwrap(), Err(RpcError::Closed(_))));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cancelling_a_call_keeps_callback_capacity_until_cleanup_finishes() {
+    let (callbacks, dropping, release) = BlockFirstCallback::gated();
+    let (_cache, prepared, handshake, processes) = prepared_session();
+    let session = RpcSession::start(
+        prepared,
+        handshake,
+        RpcLimits {
+            maximum_callbacks: 1,
+            ..RpcLimits::default()
+        },
+        &processes,
+        callbacks.clone(),
     )
     .await
-    .expect("session shutdown");
-    assert!(callbacks.dropped.load(Ordering::Acquire));
-    assert!(matches!(calling.await.unwrap(), Err(RpcError::Closed(_))));
+    .unwrap();
+    let callback = || {
+        session.call(
+            "callback",
+            session.context(Stage::Management, Duration::from_secs(2)),
+            json!({}),
+            vec![],
+        )
+    };
+    let mut first = Box::pin(callback());
+    tokio::select! {
+        () = callbacks.started.notified() => {}
+        _ = &mut first => panic!("expected pending callback"),
+    }
+    drop(first);
+    dropping.recv_timeout(Duration::from_secs(5)).unwrap();
+    let blocked = callback().await;
+    release.send(()).unwrap();
+    assert!(matches!(
+        blocked,
+        Err(RpcError::Remote(PluginFault {
+            code: ErrorCode::Capacity,
+            ..
+        }))
+    ));
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            match callback().await {
+                Ok(_) => break,
+                Err(RpcError::Remote(fault)) if fault.code == ErrorCode::Capacity => {
+                    tokio::task::yield_now().await;
+                }
+                Err(error) => panic!("unexpected callback error: {error}"),
+            }
+        }
+    })
+    .await
+    .expect("callback capacity released after cleanup");
+    session.shutdown(Duration::from_secs(1)).await;
 }
 
 #[tokio::test]
@@ -592,16 +683,31 @@ async fn large_callback_results_and_errors_preserve_details_and_send_state() {
     assert_eq!(reply.result, json!({"text": "x".repeat(LARGE_JSON_BYTES)}));
 
     let details = json!({"provider": {"raw_upstream_error": "x".repeat(LARGE_JSON_BYTES)}});
-    assert!(matches!(
-        callback(details.clone()).await,
-        Err(RpcError::Remote(PluginFault {
-            code: ErrorCode::Upstream,
-            send_state: gateway_plugin_sdk::SendState::Sent,
-            http_status: Some(502),
-            details: Some(received),
-            ..
-        })) if received == details
-    ));
+    for streaming in [false, true] {
+        let result = if streaming {
+            session
+                .call_stream(
+                    "callback",
+                    session.context(Stage::Request, Duration::from_secs(2)),
+                    details.clone(),
+                    vec![],
+                )
+                .await
+                .map(drop)
+        } else {
+            callback(details.clone()).await.map(drop)
+        };
+        assert!(matches!(
+            result,
+            Err(RpcError::Remote(PluginFault {
+                code: ErrorCode::Upstream,
+                send_state: gateway_plugin_sdk::SendState::Sent,
+                http_status: Some(502),
+                details: Some(received),
+                ..
+            })) if received == details
+        ));
+    }
     assert!(session.is_ready());
     let reply = session
         .call(

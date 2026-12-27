@@ -175,12 +175,14 @@ async fn read_loop<R: AsyncRead + Unpin>(
                         let handler = Arc::clone(&callbacks);
                         let response = Arc::clone(&shared);
                         let (ready, started) = oneshot::channel();
-                        let callback_method = method.clone();
+                        let task_permit = Arc::clone(&permit);
                         let task = tokio::spawn(async move {
+                            // 登记项负责等消费确认；任务侧须在回调 future 析构后才归还名额
+                            let _permit = task_permit;
                             // 先把任务归属登记到父调用，再允许执行宿主操作
-                            if started.await.is_err() {
+                            let Ok(method) = started.await else {
                                 return;
-                            }
+                            };
                             let result = handler.call(context, method, params, frame.payload).await;
                             let reply = match result {
                                 Ok(reply) => Frame {
@@ -212,11 +214,11 @@ async fn read_loop<R: AsyncRead + Unpin>(
                         if shared.track_callback(
                             parent_id,
                             id,
-                            &callback_method,
+                            &method,
                             task.abort_handle(),
                             permit,
                         ) {
-                            let _ = ready.send(());
+                            let _ = ready.send(method);
                         }
                     } else {
                         shared.send_control(Frame::control(Message::Error {
