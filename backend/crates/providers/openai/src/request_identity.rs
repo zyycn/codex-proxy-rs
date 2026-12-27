@@ -36,12 +36,10 @@ pub(crate) fn follows_session_with_headers(
     {
         return session != thread;
     }
-    gateway_protocol::openai::codex_responses_request_semantics_with_turn_metadata(
+    gateway_protocol::openai::codex::turn_subagent_kind(
         body,
         metadata.or_else(|| gateway_protocol::openai::context_turn_metadata(body, context)),
-        None,
     )
-    .subagent_kind
     .is_some()
 }
 

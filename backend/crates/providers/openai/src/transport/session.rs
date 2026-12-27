@@ -12,9 +12,6 @@ use std::path::Path;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use sha2::{Digest, Sha256};
 
-use super::protocol::responses::CodexResponsesRequest;
-use super::request::derive_conversation_anchor;
-
 /// OpenAI Provider 的持久会话锚点密钥
 #[derive(Clone)]
 pub(crate) struct CodexSessionIdentity {
@@ -65,21 +62,15 @@ impl CodexSessionIdentity {
         }
     }
 
-    /// 在账号选择前固定一次旧版 `lc_` 会话键
-    pub(crate) fn prepare_local_conversation(&self, request: &mut CodexResponsesRequest) {
-        if request.local_conversation_id.is_some() {
-            return;
-        }
-        let Some((_, anchor)) = derive_conversation_anchor(request) else {
-            return;
-        };
-        request.local_conversation_id = Some(format!(
+    /// 从本轮传输锚点派生本地会话键
+    pub(crate) fn local_conversation_id(&self, anchor: &str) -> String {
+        format!(
             "lc_{}",
             URL_SAFE_NO_PAD.encode(hmac_sha256(
                 &self.secret,
                 &[b"local-conversation", b"\0", b"\0", anchor.as_bytes()],
             ))
-        ));
+        )
     }
 }
 

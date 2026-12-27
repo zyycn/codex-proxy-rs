@@ -287,6 +287,13 @@ fn decoder_should_attach_only_identified_codex_inference_turns() {
     assert_eq!(identity.thread_id(), "thread");
     assert_eq!(identity.turn_id(), "turn");
     assert_eq!(Value::Object(openai_wire_body(&decoded).clone()), body);
+    let mut compact = body.clone();
+    compact["client_metadata"]["session_id"] = json!("same-session");
+    compact["input"] = json!([{"type":" compaction_trigger "}]);
+    let decoded = generate_request(compact);
+    let operation = generate_operation(&decoded);
+    assert!(operation.client_turn().is_none());
+    assert_eq!(operation.client_session_id(), Some("same-session"));
     for variant in [
         "warmup",
         "compaction",

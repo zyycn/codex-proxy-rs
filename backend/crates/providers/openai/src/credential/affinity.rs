@@ -9,8 +9,8 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::request_identity::{account_session_with_headers, follows_session_with_headers};
-use crate::transport::protocol::responses::CodexResponsesRequest;
-use crate::transport::request::{derive_conversation_anchor, message_text_parts};
+use crate::transport::protocol::responses::{CodexResponsesRequest, ResponseFields};
+use crate::transport::request::message_text_parts;
 
 // 绑定失败会阻止发送，预算容纳短暂调度抖动；可丢失的策略排除记录保持独立预算
 pub(crate) const SESSION_AFFINITY_TIMEOUT: Duration = Duration::from_millis(500);
@@ -218,31 +218,46 @@ fn derive_header_preference(
 
 /// 选号提示不参与原生会话、轮次关联或传输身份的派生
 pub(crate) fn derive_cache_preference(
-    request: &CodexResponsesRequest,
+    payload: &ProtocolPayload,
+    upstream_model: &str,
     client_key: &ClientApiKeyId,
 ) -> Option<CodexSessionAffinity> {
-    if request.client_account_follow_only || request.previous_response_id().is_some() {
+    let body = payload.body();
+    if follows_session_with_headers(body, payload.context(), &[])
+        || ResponseFields(body).previous_response_id().is_some()
+    {
         return None;
     }
-    if let Some(preference) = derive_header_preference(&request.passthrough_headers, client_key) {
+    let headers = crate::transport::request::decode_passthrough_headers(payload.context());
+    if let Some(preference) = derive_header_preference(&headers, client_key) {
         return Some(preference);
     }
-    if request.explicit_prompt_cache_key
-        && let Some(key) = non_empty(request.prompt_cache_key())
-    {
+    if let Some(key) = non_empty(gateway_protocol::request::prompt_cache_key(body)) {
         return session_affinity(CLIENT_CACHE_PREFERENCE, key, None, client_key);
     }
     let mut hash = Sha256::new();
-    hash_text_field(&mut hash, std::iter::once(request.model()));
-    hash_text_field(&mut hash, std::iter::once(request.instructions()));
-    let mut items = request.input().iter().peekable();
-    while let Some(item) =
-        items.next_if(|item| matches!(item["role"].as_str(), Some("system" | "developer")))
-    {
-        hash_text_field(&mut hash, message_text_parts(item));
-    }
-    let first_user = items.next().filter(|item| item["role"] == "user")?;
-    if !hash_text_field(&mut hash, message_text_parts(first_user)) {
+    hash_text_field(&mut hash, std::iter::once(upstream_model));
+    let instructions = body
+        .get("instructions")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    hash_text_field(&mut hash, std::iter::once(instructions));
+    // 选号发生在出站规范化前，简写字符串等价于单条用户消息，system 与 developer 同属指令
+    let has_user = match body.get("input")? {
+        Value::String(text) => hash_text_field(&mut hash, std::iter::once(text.as_str())),
+        Value::Array(items) => {
+            let mut items = items.iter().peekable();
+            while let Some(item) =
+                items.next_if(|item| matches!(item["role"].as_str(), Some("system" | "developer")))
+            {
+                hash_text_field(&mut hash, message_text_parts(item));
+            }
+            let first_user = items.next().filter(|item| item["role"] == "user")?;
+            hash_text_field(&mut hash, message_text_parts(first_user))
+        }
+        _ => return None,
+    };
+    if !has_user {
         return None;
     }
     session_affinity(
@@ -325,12 +340,13 @@ pub(crate) fn session_affinity_with_headers(
 
 /// HTTP 降级等传输状态仍按线程隔离，不能跟随整个对话的账号绑定扩大范围
 pub(crate) fn derive_codex_transport_key(
-    request: &CodexResponsesRequest,
+    thread_id: Option<&str>,
+    conversation: Option<(&'static str, String)>,
     client_api_key_id: &ClientApiKeyId,
 ) -> Option<ProviderSessionAffinityKey> {
-    let (source, anchor) = non_empty(request.client_thread_id.as_deref())
+    let (source, anchor) = non_empty(thread_id)
         .map(|thread| ("thread-transport", thread.to_owned()))
-        .or_else(|| derive_conversation_anchor(request))?;
+        .or(conversation)?;
     session_affinity(source, &anchor, None, client_api_key_id).map(CodexSessionAffinity::into_key)
 }
 
@@ -382,21 +398,22 @@ pub(crate) fn opaque_affinity_key(domain: &str, value: &str) -> Option<ProviderS
 /// 它只接受显式 session/conversation 或客户端明确给出的 prompt cache key，避免将
 /// 请求内容哈希误当成长会话；`previous_response_id` 续写不参与该策略
 pub(crate) fn derive_codex_cyber_policy_session_key(
-    request: &CodexResponsesRequest,
+    payload: &ProtocolPayload,
     client_api_key_id: &ClientApiKeyId,
 ) -> Option<ProviderSessionAffinityKey> {
-    if request.previous_response_id().is_some() {
+    let body = payload.body();
+    if ResponseFields(body).previous_response_id().is_some() {
         return None;
     }
-    let session_id = non_empty(request.client_session_id.as_deref())
-        .or_else(|| non_empty(request.client_conversation_id.as_deref()))
+    let session = gateway_protocol::openai::codex_session_id(body, payload.context());
+    let session_id = non_empty(session.as_deref())
         .or_else(|| {
-            request
-                .explicit_prompt_cache_key
-                .then(|| request.prompt_cache_key())
-                .flatten()
-                .and_then(|value| non_empty(Some(value)))
-        })?;
+            non_empty(crate::transport::request::client_conversation_id(
+                body,
+                payload.context(),
+            ))
+        })
+        .or_else(|| non_empty(gateway_protocol::request::prompt_cache_key(body)))?;
     let mut hasher = Sha256::new();
     hasher.update(b"cyber-policy-session\0");
     hasher.update(client_api_key_id.as_str().as_bytes());

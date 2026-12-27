@@ -70,10 +70,12 @@ pub(crate) fn locate_contexts(
             Some("developer") => DEVELOPER_CONTEXTS,
             _ => continue,
         };
-        let kinds = item.pointer("/internal_chat_message_metadata_passthrough/content_item_kinds");
         let Some(parts) = item.get("content").and_then(Value::as_array) else {
             continue;
         };
+        let kinds = item
+            .get("internal_chat_message_metadata_passthrough")
+            .and_then(|metadata| metadata.get("content_item_kinds"));
         for (index, part) in parts.iter().enumerate() {
             visit()?;
             if part.get("type").and_then(Value::as_str) != Some("input_text") {

@@ -1,7 +1,7 @@
 //! 验证 Codex 会话身份优先级、轮次元数据与推理预设
 
 use gateway_protocol::openai::{
-    WEBSOCKET_FRAME_CONTEXT_KEY, codex_responses_request_semantics,
+    WEBSOCKET_FRAME_CONTEXT_KEY, codex::client_request_ids, codex_responses_request_semantics,
     codex_responses_request_semantics_with_turn_metadata, codex_session_id, codex_thread_id,
 };
 use serde_json::{Map, Value, json};
@@ -22,6 +22,37 @@ fn reasoning_effort_should_observe_unsigned_numbers_without_changing_the_body() 
         let semantics = codex_responses_request_semantics(&body, &Map::new());
         assert_eq!(semantics.reasoning_effort.as_deref(), expected);
         assert_eq!(body["reasoning"]["effort"], effort);
+    }
+}
+
+#[test]
+fn empty_update_clears_history_and_inheritance_without_hiding_compaction() {
+    for (first, last) in [
+        (" compaction_trigger ", "configuration_update"),
+        ("configuration_update", "compaction_trigger"),
+    ] {
+        let body = object(json!({
+            "client_metadata": {
+                "session_id":"session","thread_id":"thread","turn_id":"turn",
+                "x-codex-turn-metadata": r#"{"request_kind":"turn"}"#
+            },
+            "reasoning":{"effort":"medium"},
+            "previous_response_id":"resp_previous",
+            "input":[
+                {"type":"configuration_update","reasoning":{"effort":"low"}},
+                {"type":first},
+                {"type":last}
+            ]
+        }));
+        let semantics =
+            codex_responses_request_semantics_with_turn_metadata(&body, None, Some("high"));
+        assert!(semantics.compact);
+        assert_eq!(semantics.reasoning_effort_override, None);
+        assert_eq!(semantics.reasoning_effort.as_deref(), Some("medium"));
+        assert_eq!(
+            client_request_ids(&body, &Map::new()),
+            (Some("session".into()), None)
+        );
     }
 }
 
@@ -198,6 +229,37 @@ fn codex_semantics_should_use_protocol_context_before_body_metadata() {
 }
 
 #[test]
+fn client_turn_follows_frame_metadata_and_accepts_replayed_compaction_items() {
+    let body = object(json!({
+        "client_metadata":{"x-codex-turn-metadata":json!({
+            "request_kind":" turn ", "session_id":"session", "thread_id":"thread", "turn_id":"turn"
+        }).to_string()},
+        "input":[
+            {"type":"compaction","encrypted_content":"history"},
+            {"type":"configuration_update","reasoning":{"effort":"low"}},
+            {"type":"message","role":"user","content":"compaction_trigger"}
+        ]
+    }));
+    for (frame, expected_kind, expected_turn) in [
+        (false, "compaction", None),
+        (true, "turn", Some(("thread".to_owned(), "turn".to_owned()))),
+    ] {
+        let context = object(json!({
+            (WEBSOCKET_FRAME_CONTEXT_KEY):frame,
+            "turn_metadata":r#"{"session_id":"opening","request_kind":"compaction"}"#
+        }));
+        let semantics = codex_responses_request_semantics(&body, &context);
+        assert_eq!(semantics.request_kind.as_deref(), Some(expected_kind));
+        assert_eq!(semantics.compact, !frame);
+        assert_eq!(semantics.reasoning_effort.as_deref(), Some("low"));
+        assert_eq!(
+            client_request_ids(&body, &context),
+            (Some("session".into()), expected_turn)
+        );
+    }
+}
+
+#[test]
 fn websocket_preset_follows_each_frame_independently_of_the_request_effort() {
     let context = object(json!({
         (WEBSOCKET_FRAME_CONTEXT_KEY): true,
@@ -271,6 +333,27 @@ fn empty_authoritative_turn_metadata_does_not_fall_back_to_body_aliases() {
     }
 }
 
+#[test]
+fn null_metadata_allows_aliases_but_explicit_empty_strings_suppress_the_turn() {
+    for (header, primary, expected_kind) in [
+        (json!(null), json!(null), Some("turn")),
+        (json!(null), json!(""), None),
+        (json!(" "), json!(null), None),
+    ] {
+        let context = object(json!({"turn_metadata":header}));
+        let body = object(json!({
+            "turnMetadata":primary,
+            "turn_metadata":r#"{"request_kind":"turn","thread_id":"thread","turn_id":"turn"}"#
+        }));
+        let semantics = codex_responses_request_semantics(&body, &context);
+        assert_eq!(semantics.request_kind.as_deref(), expected_kind);
+        assert_eq!(
+            client_request_ids(&body, &context).1.is_some(),
+            expected_kind.is_some()
+        );
+    }
+}
+
 fn object(value: Value) -> Map<String, Value> {
     let Value::Object(object) = value else {
         panic!("test value must be an object");
@@ -315,6 +398,10 @@ fn request_observation_classifies_prewarm_from_generate() {
         (Some(json!(false)), None, Some("prewarm")),
         (Some(json!(false)), Some("prewarm"), Some("prewarm")),
         (Some(json!(false)), Some("review"), Some("prewarm")),
+        (Some(json!(false)), Some("turn"), Some("prewarm")),
+        (Some(json!(false)), Some("compaction"), Some("prewarm")),
+        (Some(json!(null)), Some("turn"), Some("turn")),
+        (Some(json!("false")), Some("turn"), Some("turn")),
         (Some(json!(true)), Some("prewarm"), None),
         (None, Some("prewarm"), None),
         (Some(json!(null)), Some("prewarm"), None),
@@ -322,11 +409,12 @@ fn request_observation_classifies_prewarm_from_generate() {
         (None, Some("review"), Some("review")),
         (None, None, None),
     ] {
-        let mut body = Map::from_iter([
-            ("model".to_owned(), json!("gpt-test")),
-            ("input".to_owned(), json!("hello")),
-            ("store".to_owned(), json!(false)),
-        ]);
+        let mut body = object(json!({
+            "model":"gpt-test",
+            "input":"hello",
+            "store":false,
+            "client_metadata":{"session_id":"session","thread_id":"thread","turn_id":"turn"}
+        }));
         if let Some(generate) = generate {
             body.insert("generate".to_owned(), generate);
         }
@@ -345,6 +433,10 @@ fn request_observation_classifies_prewarm_from_generate() {
             body.get("generate"),
         );
         assert_eq!(observation.subagent_kind.as_deref(), Some("worker"));
+        assert_eq!(observation.compact, request_kind == Some("compaction"));
+        let (session, turn) = client_request_ids(&body, &context);
+        assert_eq!(session.is_some(), expected_kind != Some("prewarm"));
+        assert_eq!(turn.is_some(), expected_kind == Some("turn"));
     }
 }
 

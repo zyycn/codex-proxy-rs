@@ -3,6 +3,46 @@
 use gateway_protocol::request::{request_facts, request_observation};
 
 #[test]
+fn string_digests_require_exact_matches_for_fields_with_identical_samples() {
+    use gateway_protocol::request::JsonBodyBuffer;
+    use sha2::{Digest, Sha256};
+
+    let original = "长文本".repeat(2048);
+    // 两个字段的长度和首、中、尾采样相同，差异位于正文三分之一处
+    let mut other = original.clone();
+    let offset = original.len() / 3;
+    other.replace_range(offset..offset + 3, "改");
+    let mut edited = original.clone();
+    edited.replace_range(120..123, "中");
+    let fields = [&original, &other];
+    let source = serde_json::to_vec(&fields).unwrap();
+    for width in [137, source.len()] {
+        let mut buffer = JsonBodyBuffer::default();
+        for chunk in source.chunks(width) {
+            buffer.append(chunk, source.len());
+        }
+        let (bytes, digests) = buffer.finish();
+        assert_eq!(bytes, source);
+        let index = digests.unwrap();
+        assert!(!bytes.is_unique());
+        for _ in 0..2 {
+            assert!(index.lookup(edited.as_bytes()).is_none());
+            // 冲突时允许回退重算，但命中的摘要必须属于对应字段
+            let mut hit = false;
+            for field in fields {
+                if let Some(digest) = index.lookup(field.as_bytes()) {
+                    assert_eq!(digest, <[u8; 32]>::from(Sha256::digest(field.as_bytes())));
+                    hit = true;
+                }
+            }
+            assert!(hit);
+        }
+        drop(index);
+        assert!(bytes.is_unique());
+    }
+}
+
+#[test]
 fn string_digests_require_exact_bytes_even_after_chunk_splits_or_edits() {
     use gateway_protocol::request::JsonBodyBuffer;
     use sha2::{Digest, Sha256};
@@ -200,6 +240,17 @@ fn messages_vision_uses_content_blocks_and_document_sources() {
         {"type":"text","text":"hello","metadata":image}
     ]}]});
     assert!(!request_facts("anthropic", body.as_object().unwrap()).vision);
+}
+
+#[test]
+fn responses_image_input_and_generation_are_independent_of_item_order() {
+    let vision = json!({"role":"user","content":[{"type":"input_image","image_url":"https://example.invalid/image.png"}]});
+    let tools = json!({"type":"additional_tools","tools":[{"type":"image_generation"}]});
+    for input in [[&vision, &tools], [&tools, &vision]] {
+        let body = json!({"input": input});
+        let facts = request_facts("openai", body.as_object().unwrap());
+        assert!(facts.vision && facts.image_generation, "{body}");
+    }
 }
 
 #[test]

@@ -116,11 +116,22 @@ pub fn request_facts(protocol: &str, body: &Map<String, Value>) -> RequestFacts 
                 .get("max_output_tokens")
                 .and_then(Value::as_u64)
                 .filter(|n| *n > 0);
-            facts.vision = body
-                .get("input")
-                .and_then(Value::as_array)
-                .is_some_and(|items| items.iter().any(responses_item_has_image));
-            facts.image_generation = requests_image_generation(body);
+            facts.image_generation = declares_image_generation(body);
+            if let Some(items) = body.get("input").and_then(Value::as_array) {
+                for item in items {
+                    let kind = item.get("type").and_then(Value::as_str);
+                    facts.vision = facts.vision || responses_item_has_image(item, kind);
+                    if !facts.image_generation
+                        && kind == Some("additional_tools")
+                        && contains_image_tool(item.get("tools"))
+                    {
+                        facts.image_generation = true;
+                    }
+                    if facts.vision && facts.image_generation {
+                        break;
+                    }
+                }
+            }
             facts.reasoning = body.get("reasoning").is_some_and(Value::is_object);
             facts.json_schema = body
                 .get("text")
@@ -167,17 +178,8 @@ pub fn request_facts(protocol: &str, body: &Map<String, Value>) -> RequestFacts 
 }
 
 /// 原生工具声明授权上游生成图片，Codex 的被动 namespace 与图片输入不属于该权限
-fn requests_image_generation(body: &Map<String, Value>) -> bool {
+fn declares_image_generation(body: &Map<String, Value>) -> bool {
     contains_image_tool(body.get("tools"))
-        || body
-            .get("input")
-            .and_then(Value::as_array)
-            .is_some_and(|items| {
-                items.iter().any(|item| {
-                    item.get("type").and_then(Value::as_str) == Some("additional_tools")
-                        && contains_image_tool(item.get("tools"))
-                })
-            })
         || body.get("tool_choice").is_some_and(|choice| {
             is_image_tool(choice)
                 || (choice.get("type").and_then(Value::as_str) == Some("allowed_tools")
@@ -195,8 +197,8 @@ fn is_image_tool(value: &Value) -> bool {
     value.get("type").and_then(Value::as_str) == Some("image_generation")
 }
 
-fn responses_item_has_image(item: &Value) -> bool {
-    let content = match item.get("type").and_then(Value::as_str) {
+fn responses_item_has_image(item: &Value, kind: Option<&str>) -> bool {
+    let content = match kind {
         Some("message") => item.get("content"),
         None if item.get("role").is_some_and(Value::is_string) => item.get("content"),
         Some("function_call_output" | "custom_tool_call_output") => item.get("output"),

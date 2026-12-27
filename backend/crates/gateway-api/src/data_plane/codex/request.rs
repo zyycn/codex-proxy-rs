@@ -81,18 +81,9 @@ impl CodexRequestHeaders {
         );
         self.apply_subagent(body, context, websocket_frame);
 
-        let semantics = gateway_protocol::openai::codex_responses_request_semantics(body, context);
-        if semantics.request_kind.as_deref() == Some("prewarm") {
-            return (None, None);
-        }
-        let session = gateway_protocol::openai::codex_account_session_id(body, context);
-        let turn = if semantics.request_kind.as_deref() == Some("turn") && !semantics.compact {
-            gateway_protocol::openai::codex_account_thread_id(body, context)
-                .zip(gateway_protocol::openai::codex_turn_id(body, context))
-                .and_then(|(thread, turn)| ClientTurn::new(thread, turn))
-        } else {
-            None
-        };
+        let (session, turn_ids) =
+            gateway_protocol::openai::codex::client_request_ids(body, context);
+        let turn = turn_ids.and_then(|(thread, turn)| ClientTurn::new(thread, turn));
         (session, turn)
     }
 

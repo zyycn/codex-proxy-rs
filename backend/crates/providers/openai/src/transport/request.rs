@@ -1,6 +1,6 @@
 //! 核心 Generate operation 到 Codex Responses wire request 的严格编码
 
-use std::io;
+use std::{borrow::Cow, io};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gateway_core::{operation::GenerateRequest, settings::OpenAiRequestCountry};
@@ -286,7 +286,6 @@ fn extract_request_context(request: &mut CodexResponsesRequest) {
     request.version = context.version;
     request.codex_window_id = context.codex_window_id;
     request.parent_thread_id = context.parent_thread_id;
-    request.client_conversation_id = context.conversation_id;
     request.client_request_id = context.client_request_id;
     request.responses_lite = context.responses_lite;
     request.memgen_request = context.memgen_request;
@@ -298,7 +297,6 @@ struct ExtractedRequestContext {
     version: Option<String>,
     codex_window_id: Option<String>,
     parent_thread_id: Option<String>,
-    conversation_id: Option<String>,
     client_request_id: Option<String>,
     responses_lite: Option<String>,
     memgen_request: Option<String>,
@@ -318,7 +316,6 @@ impl ExtractedRequestContext {
             version: body_string(body, "version"),
             codex_window_id: body_string(body, "codexWindowId"),
             parent_thread_id: body_string(body, "parentThreadId"),
-            conversation_id: body_string(body, "conversation_id"),
             client_request_id: body_string(body, "x-client-request-id"),
             // Responses Lite 在 WebSocket body 中的这个键是官方 header 投影，
             // 不是普通上下文字段的 metadata 回退
@@ -403,7 +400,7 @@ fn derive_stable_conversation_key(request: &CodexResponsesRequest) -> Option<Str
     let first_user_text = first_user_text(request.input());
     let normalized = normalize_conversation_anchor_text(&first_user_text);
     let first_user_text = if normalized.is_empty() {
-        first_user_text
+        first_user_text.as_ref()
     } else {
         normalized
     };
@@ -428,13 +425,19 @@ fn derive_stable_conversation_key(request: &CodexResponsesRequest) -> Option<Str
     ))
 }
 
-fn first_user_text(input: &[Value]) -> String {
-    input
+fn first_user_text(input: &[Value]) -> Cow<'_, str> {
+    let mut parts = input
         .iter()
         .find(|item| item.get("role").and_then(Value::as_str) == Some("user"))
         .into_iter()
         .flat_map(message_text_parts)
-        .collect()
+        .peekable();
+    let first = parts.next().unwrap_or_default();
+    if parts.peek().is_none() {
+        Cow::Borrowed(first)
+    } else {
+        Cow::Owned(std::iter::once(first).chain(parts).collect())
+    }
 }
 
 /// 同时接受简写字符串与 Responses 文本块，忽略图片等非文本部分。
@@ -450,19 +453,23 @@ pub(crate) fn message_text_parts(item: &Value) -> impl Iterator<Item = &str> + C
     )
 }
 
-fn normalize_conversation_anchor_text(text: &str) -> String {
+fn normalize_conversation_anchor_text(text: &str) -> &str {
     let mut rest = text.trim_start();
-    loop {
-        let lower = rest.to_ascii_lowercase();
-        if !lower.starts_with(LEADING_SYSTEM_REMINDER_OPEN) {
-            break;
-        }
-        let Some(close_start) = lower.find(LEADING_SYSTEM_REMINDER_CLOSE) else {
+    // 只比较标签，避免连续提醒为每个后缀重复复制和转换整段用户文本
+    while rest
+        .get(..LEADING_SYSTEM_REMINDER_OPEN.len())
+        .is_some_and(|tag| tag.eq_ignore_ascii_case(LEADING_SYSTEM_REMINDER_OPEN))
+    {
+        let Some(close_start) = rest
+            .as_bytes()
+            .windows(LEADING_SYSTEM_REMINDER_CLOSE.len())
+            .position(|tag| tag.eq_ignore_ascii_case(LEADING_SYSTEM_REMINDER_CLOSE.as_bytes()))
+        else {
             break;
         };
         rest = rest[close_start + LEADING_SYSTEM_REMINDER_CLOSE.len()..].trim_start();
     }
-    rest.to_owned()
+    rest
 }
 
 /// 明确换号时，同步清除请求头与正文中的原账号路由 token
@@ -790,10 +797,8 @@ fn apply_protocol_context(request: &mut CodexResponsesRequest, context: &Map<Str
     }
     request.parent_thread_id =
         context_string(context, "parent_thread_id").or_else(|| request.parent_thread_id.take());
-    let prompt_cache_key = request.prompt_cache_key().map(ToOwned::to_owned);
-    request.client_conversation_id = context_string(context, "conversation_id")
-        .or_else(|| request.client_conversation_id.take())
-        .or(prompt_cache_key);
+    request.client_conversation_id =
+        client_conversation_id(request.body(), context).map(str::to_owned);
     request.client_session_id = gateway_protocol::openai::codex_session_id(request.body(), context);
     request.client_account_follow_only =
         crate::request_identity::follows_session_with_headers(request.body(), context, &[]);
@@ -856,6 +861,17 @@ pub(crate) fn decode_passthrough_headers(context: &Map<String, Value>) -> Header
         headers.append(name, value);
     }
     headers
+}
+
+pub(crate) fn client_conversation_id<'a>(
+    body: &'a Map<String, Value>,
+    context: &'a Map<String, Value>,
+) -> Option<&'a str> {
+    context
+        .get("conversation_id")
+        .and_then(Value::as_str)
+        .or_else(|| body.get("conversation_id").and_then(Value::as_str))
+        .or_else(|| gateway_protocol::request::prompt_cache_key(body))
 }
 
 fn context_string(context: &Map<String, Value>, field: &str) -> Option<String> {

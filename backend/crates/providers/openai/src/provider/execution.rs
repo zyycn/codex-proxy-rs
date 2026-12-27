@@ -64,26 +64,49 @@ impl CodexProvider {
             generate.protocol_payload().context(),
             &middleware_headers,
         );
-        let processed =
-            self.prepare_generate_request(previous_session.as_ref(), &generate, upstream, &context);
-        let native_scope = processed.checked_native_continuation_scope(&context, direct_model)?;
-        let mut upstream_request = processed.upstream;
+        let continuation_requested = generate.native_continuation_requested();
+        let native_scope = checked_native_continuation_scope(
+            previous_session.as_ref(),
+            continuation_requested,
+            upstream.model(),
+            &context,
+            direct_model,
+        )?;
+        // 本地会话与传输隔离共用一次锚点计算，已有会话和显式线程仍分别优先
+        let anchor = crate::transport::request::derive_conversation_anchor(&upstream);
+        if let Some(conversation_id) = previous_session
+            .as_ref()
+            .and_then(|state| state.conversation_id.as_ref())
+        {
+            upstream.local_conversation_id = Some(conversation_id.clone());
+        } else if let (Some(identity), Some((_, value))) = (&self.session_identity, &anchor) {
+            upstream.local_conversation_id = Some(identity.local_conversation_id(value));
+        }
+        let session_affinity =
+            derive_codex_session_affinity(&upstream, context.client_api_key_ref());
+        let cyber_policy_session_key = derive_codex_cyber_policy_session_key(
+            generate.protocol_payload(),
+            context.client_api_key_ref(),
+        );
+        let mut upstream_request = upstream;
         upstream_request.client_api_key_id = Some(context.client_api_key_ref().as_str().to_owned());
-        let session_transport_key =
-            derive_codex_transport_key(&upstream_request, context.client_api_key_ref());
+        let session_transport_key = derive_codex_transport_key(
+            upstream_request.client_thread_id.as_deref(),
+            anchor,
+            context.client_api_key_ref(),
+        );
         let reviewer_model = (direct_model
             || guardian::is_reviewer(&generate)
             || previous_session
                 .as_ref()
                 .is_some_and(|state| state.reviewer_model.is_some()))
         .then(|| upstream_model.as_str().to_owned());
-        let continuation_requested = processed.continuation_requested;
         if !context.is_diagnostic_required_account() {
             self.selector
                 .validate_selected_affinity(
                     &mut lease,
-                    processed.session_affinity.as_ref(),
-                    processed.cyber_policy_session_key.as_ref(),
+                    session_affinity.as_ref(),
+                    cyber_policy_session_key.as_ref(),
                     context.account_selection_policy(),
                 )
                 .await
@@ -93,7 +116,7 @@ impl CodexProvider {
             &generate,
             &middleware_headers,
             &context,
-            processed.session_affinity.as_ref(),
+            session_affinity.as_ref(),
         )
         .await?;
         let lease = Arc::new(lease);
@@ -268,6 +291,15 @@ impl CodexProvider {
             );
         }
         align_structured_location_fields(upstream_request.body_mut(), location);
+        // 出站正文定型后只解释一次历史，供传输、续接状态与请求摘要共用
+        let mut semantics = upstream_request.semantics(
+            previous_session
+                .as_ref()
+                .and_then(|state| state.reasoning_effort_override.as_deref()),
+        );
+        // 请求摘要只呈现预设，推理强度原文无需跨上游等待保存
+        semantics.reasoning_effort = None;
+        let reasoning_effort_override = semantics.reasoning_effort_override.take();
         let requirement = transport_requirement(&upstream_request);
         let http_only = lease.transport() == crate::credential::ResponsesTransport::Http;
         if http_only && requirement.requires_websocket() {
@@ -279,7 +311,7 @@ impl CodexProvider {
         let requested_transport = if http_only {
             CodexProviderTransport::HttpOnly
         } else {
-            selected_transport(&upstream_request, guardian_role)
+            selected_transport(&upstream_request, guardian_role, semantics.compact)
         };
         let session_http_fallback = requested_transport == CodexProviderTransport::PreferWebSocket
             && requirement.allows_pre_send_http_fallback()
@@ -344,13 +376,7 @@ impl CodexProvider {
                 )
                 .then_some(lease.account().revision().get()),
                 conversation_id: upstream_request.local_conversation_id.clone(),
-                reasoning_effort_override: upstream_request
-                    .semantics(
-                        previous_session
-                            .as_ref()
-                            .and_then(|state| state.reasoning_effort_override.as_deref()),
-                    )
-                    .reasoning_effort_override,
+                reasoning_effort_override,
                 response_store,
                 oversized_http: false,
                 continuation_scope: None,
@@ -382,13 +408,13 @@ impl CodexProvider {
                     context.privacy(),
                     context.cancellation().clone(),
                     lease.account(),
-                    processed
-                        .session_affinity
+                    session_affinity
                         .as_ref()
                         .map(|affinity| affinity.persistence_hash()),
                 ),
             response_origin: self.responses_url.clone(),
             request: upstream_request,
+            semantics,
             upstream_model,
             transport_policy: transport,
             context,
@@ -974,6 +1000,7 @@ struct ColdResponse {
     installation_id: String,
     response_origin: Url,
     request: CodexResponsesRequest,
+    semantics: gateway_protocol::openai::CodexResponsesRequestSemantics,
     upstream_model: UpstreamModelId,
     transport_policy: CodexProviderTransport,
     context: AttemptContext,
@@ -1135,14 +1162,14 @@ fn terminal_response_output(event: &ProviderEvent) -> Option<&[Value]> {
 fn selected_transport(
     request: &CodexResponsesRequest,
     guardian_role: Option<CodexGuardianRole>,
+    compact: bool,
 ) -> CodexProviderTransport {
     // Codex 后台压缩和专用 sampler 使用独立 HTTP 请求，可能没有显式传输标记
     // 保留客户端的 HTTP 选择，显式 WS 和物理入站连接仍沿用原合同
     let dedicated_http = !request.use_websocket
         && !request.websocket_frame
         && request.downstream_websocket_connection_id.is_none()
-        && (guardian_role.is_some_and(CodexGuardianRole::uses_sampler_transport)
-            || request.semantics(None).compact);
+        && (guardian_role.is_some_and(CodexGuardianRole::uses_sampler_transport) || compact);
     if request.force_http_sse || dedicated_http {
         CodexProviderTransport::HttpOnly
     } else {
@@ -1530,6 +1557,7 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
         installation_id,
         response_origin,
         mut request,
+        semantics,
         upstream_model,
         transport_policy,
         context,
@@ -1675,6 +1703,7 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
         let mut observation_state = OpenAiResponseObservationState::from_backend_response(
             &response,
             &request,
+            &semantics,
         );
         let mut decoder = CodexCanonicalDecoder::new(upstream_model.as_str())
             .with_trace(trace.clone())
@@ -1684,6 +1713,7 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
         // 流内恢复只依赖续接标记，在首次交付前释放已发送的完整请求副本
         let defer_failed_continuation = request.defer_failed_continuation;
         drop(request);
+        drop(semantics);
         if let Some(observation) = observation_state.observation(None) {
             yield ProviderEvent::observation(observation);
         }

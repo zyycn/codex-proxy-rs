@@ -45,9 +45,9 @@ impl CodexProvider {
             Operation::Generate(generate)
                 if generate.protocol_payload().protocol() == OPENAI_PROTOCOL =>
             {
-                let request =
-                    CodexResponsesRequest::from_body(generate.protocol_payload().body().clone());
-                normalize_service_tier(request.service_tier())
+                normalize_service_tier(
+                    ResponseFields(generate.protocol_payload().body()).service_tier(),
+                )
             }
             _ => None,
         };

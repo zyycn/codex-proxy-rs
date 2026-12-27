@@ -164,11 +164,23 @@ pub fn codex_responses_request_semantics_with_turn_metadata(
     turn_metadata: Option<&str>,
     previous_reasoning_effort_override: Option<&str>,
 ) -> CodexResponsesRequestSemantics {
+    let metadata = parsed_turn_metadata(body, turn_metadata);
+    let kind = request_kind(metadata.as_ref());
+    // 最后的空配置也会重置历史更新，元数据已声明压缩时只需找到这条配置
+    let mut configuration = None;
+    let mut compact = kind == Some("compaction");
+    for (item_type, item) in reversed_input_items(body) {
+        if configuration.is_none() && item_type == "configuration_update" {
+            configuration = Some(item);
+        } else if !compact && is_compaction_trigger(item_type) {
+            compact = true;
+        }
+        if compact && configuration.is_some() {
+            break;
+        }
+    }
     // 配置更新不改变顶层基线，只有 previous_response_id 续接才继承上一响应的更新
-    let reasoning_effort_override = input_items(body)
-        .iter()
-        .rev()
-        .find(|item| item.get("type").and_then(Value::as_str) == Some("configuration_update"))
+    let reasoning_effort_override = configuration
         .map(|item| reasoning_effort(item.get("reasoning")))
         .unwrap_or_else(|| {
             previous_reasoning_effort_override
@@ -178,35 +190,71 @@ pub fn codex_responses_request_semantics_with_turn_metadata(
     let reasoning_effort = reasoning_effort_override
         .clone()
         .or_else(|| reasoning_effort(body.get("reasoning")));
-    let parsed_turn_metadata = parsed_turn_metadata(body, turn_metadata);
-    let turn_field = |key: &str| non_empty_string(parsed_turn_metadata.as_ref()?.get(key));
-    let mut request_kind = turn_field("request_kind").map(ToOwned::to_owned);
-    let subagent_kind = turn_field("subagent_kind").map(ToOwned::to_owned);
+    let subagent_kind = subagent_kind(metadata.as_ref()).map(ToOwned::to_owned);
     // Codex 在轮次元数据中保留所选预设，正文强度可能已按模型转换或沿用续接基线
-    let reasoning_preset = match (subagent_kind.as_ref(), turn_field("reasoning_effort")) {
+    let preset = metadata
+        .as_ref()
+        .and_then(|value| non_empty_string(value.get("reasoning_effort")));
+    let reasoning_preset = match (subagent_kind.as_ref(), preset) {
         (None, Some("ultra")) => Some("ultra"),
         (None, Some("persistent")) => Some("persistent"),
         _ => None,
     };
-    let compact_trigger = input_items(body)
-        .iter()
-        .any(|item| non_empty_string(item.get("type")) == Some("compaction_trigger"));
-    let compact = request_kind.as_deref() == Some("compaction") || compact_trigger;
     // generate=false 才是预热，客户端分类提示不能把真实推理排除在用量统计外
-    if body.get("generate").and_then(Value::as_bool) == Some(false) {
-        request_kind = Some("prewarm".to_owned());
-    } else if request_kind.as_deref() == Some("prewarm") {
-        request_kind = None;
-    }
+    let request_kind = if is_prewarm(body) {
+        Some("prewarm")
+    } else {
+        kind.filter(|kind| *kind != "prewarm")
+    };
 
     CodexResponsesRequestSemantics {
         reasoning_effort,
         reasoning_effort_override,
-        request_kind,
+        request_kind: request_kind.map(ToOwned::to_owned),
         subagent_kind,
         reasoning_preset,
         compact,
     }
+}
+
+fn request_kind(metadata: Option<&Value>) -> Option<&str> {
+    non_empty_string(metadata?.get("request_kind"))
+}
+
+fn is_prewarm(body: &Map<String, Value>) -> bool {
+    body.get("generate").and_then(Value::as_bool) == Some(false)
+}
+
+/// 返回入口会话 ID 与可关联的线程、轮次 ID，预热不绑定身份，压缩只保留会话
+#[must_use]
+pub fn client_request_ids(
+    body: &Map<String, Value>,
+    context: &Map<String, Value>,
+) -> (Option<String>, Option<(String, String)>) {
+    if is_prewarm(body) {
+        return (None, None);
+    }
+    (
+        codex_account_session_id(body, context),
+        client_turn_ids(body, context),
+    )
+}
+
+fn client_turn_ids(
+    body: &Map<String, Value>,
+    context: &Map<String, Value>,
+) -> Option<(String, String)> {
+    let metadata = parsed_turn_metadata(body, context_turn_metadata(body, context));
+    if request_kind(metadata.as_ref()) != Some("turn") {
+        return None;
+    }
+    // 只有可关联的正式轮次需要检查历史压缩标记，无需读取推理配置
+    let ids = (
+        codex_account_thread_id(body, context)?,
+        codex_turn_id(body, context)?,
+    );
+    let compact = reversed_input_items(body).any(|(kind, _)| is_compaction_trigger(kind));
+    (!compact).then_some(ids)
 }
 
 fn reasoning_effort(reasoning: Option<&Value>) -> Option<String> {
@@ -230,10 +278,22 @@ pub fn collaboration_subagent_requested<'a>(
         header("x-codex-turn-metadata").or_else(|| context_turn_metadata(body, context));
     subagent.is_some_and(is_spawn)
         || client_metadata_string(body, "x-openai-subagent").is_some_and(is_spawn)
-        || parsed_turn_metadata(body, turn_metadata)
-            .as_ref()
-            .and_then(|metadata| non_empty_string(metadata.get("subagent_kind")))
+        || turn_subagent_kind(body, turn_metadata)
+            .as_deref()
             .is_some_and(is_spawn)
+}
+
+/// 身份与传输只需轮次元数据，无需遍历历史中的配置更新与压缩请求
+#[must_use]
+pub fn turn_subagent_kind(
+    body: &Map<String, Value>,
+    turn_metadata: Option<&str>,
+) -> Option<String> {
+    subagent_kind(parsed_turn_metadata(body, turn_metadata).as_ref()).map(ToOwned::to_owned)
+}
+
+fn subagent_kind(metadata: Option<&Value>) -> Option<&str> {
+    non_empty_string(metadata?.get("subagent_kind"))
 }
 
 fn parsed_turn_metadata(body: &Map<String, Value>, turn_metadata: Option<&str>) -> Option<Value> {
@@ -259,10 +319,17 @@ fn client_metadata_string<'a>(body: &'a Map<String, Value>, key: &str) -> Option
         .and_then(|metadata| non_empty_string(metadata.get(key)))
 }
 
-fn input_items(body: &Map<String, Value>) -> &[Value] {
+fn reversed_input_items(body: &Map<String, Value>) -> impl Iterator<Item = (&str, &Value)> {
     body.get("input")
         .and_then(Value::as_array)
-        .map_or(&[], Vec::as_slice)
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .rev()
+        .filter_map(|item| Some((item.get("type")?.as_str()?, item)))
+}
+
+fn is_compaction_trigger(kind: &str) -> bool {
+    kind.trim() == "compaction_trigger"
 }
 
 fn non_empty_string(value: Option<&Value>) -> Option<&str> {
