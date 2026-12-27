@@ -1520,7 +1520,8 @@ async fn websocket_adapter_can_send_while_a_read_callback_is_pending() {
             socket.next().await.unwrap().unwrap(),
             Message::Text("control".into())
         );
-        socket.send(Message::Text("{}".into())).await.unwrap();
+        let payload = format!("{{}}{}", " ".repeat(1024 * 1024));
+        socket.send(Message::Text(payload.into())).await.unwrap();
         assert!(socket.next().await.is_none_or(|result| result.is_err()));
     });
     let mut config = configuration(&base, false);
@@ -1529,7 +1530,7 @@ async fn websocket_adapter_can_send_while_a_read_callback_is_pending() {
     config["upstream_callbacks"] = json!([
         {"method":"host.upstream.websocket.open","params":{"path":"responses","headers":[]}},
         [
-            {"method":"host.upstream.websocket.read","params":{}},
+            {"method":"host.upstream.websocket.read","params":{}, "expected_payload_bytes":1024 * 1024 + 2},
             {"method":"host.upstream.websocket.send","params":{"kind":"text"},"body":"control"}
         ]
     ]);

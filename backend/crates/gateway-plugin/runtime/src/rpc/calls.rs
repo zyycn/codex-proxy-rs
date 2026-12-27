@@ -338,7 +338,13 @@ impl Shared {
         Ok(())
     }
 
-    pub fn stream_chunk(&self, id: u64, sequence: u64, payload: Vec<u8>) -> Result<(), RpcError> {
+    pub fn stream_chunk(
+        &self,
+        id: u64,
+        sequence: u64,
+        more: bool,
+        payload: Vec<u8>,
+    ) -> Result<(), RpcError> {
         let mut state = self.state();
         let call = state.calls.get_mut(&id).ok_or(RpcError::Protocol(None))?;
         if call.cancellation.is_some() {
@@ -350,7 +356,7 @@ impl Shared {
         call.stream
             .as_mut()
             .ok_or(RpcError::Protocol(None))?
-            .receive(sequence, payload)
+            .receive(sequence, more, payload)
     }
 
     pub fn stream_end(&self, id: u64, error: Option<PluginFault>) -> Result<(), RpcError> {
@@ -365,7 +371,12 @@ impl Shared {
         let mut call = state.calls.remove(&id).ok_or(RpcError::Protocol(None))?;
         call.revoke();
         drop(state);
-        if call.stream.is_none() || call.result.is_some() {
+        if call.result.is_some()
+            || call
+                .stream
+                .as_ref()
+                .is_none_or(|stream| error.is_none() && stream.has_partial_event())
+        {
             call.finish(Err(RpcError::Protocol(None)));
             return Err(RpcError::Protocol(None));
         }
@@ -388,10 +399,14 @@ impl Shared {
         let Some(call) = state.calls.get_mut(&id) else {
             return Ok(());
         };
-        call.stream
-            .as_mut()
-            .ok_or(RpcError::Protocol(None))?
-            .release(bytes)?;
+        if call.cancellation.is_some() {
+            return Ok(());
+        }
+        let stream = call.stream.as_mut().ok_or(RpcError::Protocol(None))?;
+        // 每条流只保留一个待发 Credit，避免快速消费小分片挤占取消和回调队列
+        if !stream.release(bytes) {
+            return Ok(());
+        }
         drop(state);
         self.send_control(Frame::control(Message::Credit {
             id,
@@ -405,8 +420,13 @@ impl Shared {
         self.state().active_context(id).cloned()
     }
 
-    pub(super) fn is_active(&self, id: u64) -> bool {
-        self.state().active_context(id).is_some()
+    pub(super) fn take_stream_credit(&self, id: u64) -> Option<(u32, u32)> {
+        let mut state = self.state();
+        let call = state
+            .calls
+            .get_mut(&id)
+            .filter(|call| call.cancellation.is_none())?;
+        Some(call.stream.as_mut()?.take_credit())
     }
 
     pub fn is_cancelling(&self, id: u64) -> bool {

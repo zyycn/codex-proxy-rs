@@ -54,14 +54,10 @@ impl BackupArchive {
             .read
             .run(|| {
                 let host = self.host.clone();
-                // 响应流的信用窗口可能在恢复等待之前变化，按发起读取时的上限校验
-                let maximum_bytes = host
-                    .maximum_stream_chunk_bytes()
-                    .min(wire::BACKUP_CHUNK_BYTES);
                 let remaining = self.remaining;
                 let params = serde_json::json!({
                     "stream": self.metadata.backup_id,
-                    "maximum_bytes": maximum_bytes,
+                    "maximum_bytes": wire::BACKUP_CHUNK_BYTES,
                 });
                 async move {
                     let reply = host
@@ -71,7 +67,7 @@ impl BackupArchive {
                     let size = reply.payload.len();
                     if reply.result != serde_json::json!({})
                         || size == 0
-                        || size > maximum_bytes
+                        || size > wire::BACKUP_CHUNK_BYTES
                         || size as u64 > remaining
                     {
                         return Err(invalid());

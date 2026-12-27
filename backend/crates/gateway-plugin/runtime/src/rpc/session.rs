@@ -484,9 +484,10 @@ impl RpcSession {
         params: serde_json::Value,
         payload: Vec<u8>,
     ) -> Result<RpcStream, RpcError> {
-        let bytes = self.limits.maximum_buffered_body_bytes.min(256 * 1024) as u32;
-        let frames = 32;
-        let (stream, chunks, terminal) = StreamIngress::new(bytes, frames);
+        // 窗口只约束未消费的传输分片，独立于非流式响应的收集预算
+        const WINDOW_BYTES: u32 = 256 * 1024;
+        const WINDOW_FRAMES: u32 = 32;
+        let (stream, receiver) = StreamIngress::new(WINDOW_BYTES, WINDOW_FRAMES);
         let completed = self
             .send_call(
                 method,
@@ -494,13 +495,12 @@ impl RpcSession {
                 params,
                 payload,
                 Some(stream),
-                Some((bytes, frames)),
+                Some((WINDOW_BYTES, WINDOW_FRAMES)),
             )
             .await?;
         Ok(RpcStream {
             initial: completed.reply,
-            chunks,
-            terminal: Some(terminal),
+            receiver: Some(receiver),
             deadline: completed.deadline,
             id: completed.id,
             shared: Arc::clone(&self.shared),

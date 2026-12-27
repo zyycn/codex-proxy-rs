@@ -87,7 +87,6 @@ impl MiddlewareCallback for Invocation {
         method: String,
         params: serde_json::Value,
         payload: Vec<u8>,
-        maximum_payload: usize,
     ) -> BoxFuture<'static, Result<RpcReply, PluginFault>> {
         Box::pin(async move {
             let result = match method.as_str() {
@@ -125,7 +124,7 @@ impl MiddlewareCallback for Invocation {
                         serde_json::from_value(params).map_err(|_| invalid())?;
                     let maximum = usize::try_from(read.maximum_bytes)
                         .map_err(|_| invalid())?
-                        .min(maximum_payload);
+                        .min(wire::BODY_CHUNK_BYTES);
                     if maximum == 0 {
                         return Err(invalid());
                     }

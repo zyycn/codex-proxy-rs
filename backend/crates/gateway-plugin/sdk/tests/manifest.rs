@@ -499,7 +499,7 @@ fn contributes_rejects_duplicate_capability_keys_in_direct_json_parsing() {
     let handshake = format!(
         r#"{{
             "protocol_version":{PROTOCOL_VERSION},"artifact_sha256":"digest","plugin_id":"test.example",
-            "instance_id":"instance","generation":1,"incarnation":"incarnation",
+            "instance_id":"instance","generation":1,"incarnation":"incarnation","configuration":{{}},
             "contributes":{{"middleware":{declaration},"middleware":{declaration}}}
         }}"#
     );
@@ -532,4 +532,71 @@ fn contribution_declaration_uses_camel_case_description_fields() {
             "outputFormats":["openai"]
         })
     );
+}
+
+#[cfg(feature = "io")]
+#[tokio::test]
+async fn compact_installed_manifest_can_expand_past_the_header_budget_during_handshake() {
+    use gateway_plugin_sdk::{
+        Frame, Message,
+        client::{PluginSession, SessionConfig, write_frame},
+    };
+
+    // 安装包可省略空数组，反序列化补齐默认值后握手对象可以大于原始清单
+    let mut compact = serde_json::to_value(packaged_manifest()).unwrap();
+    compact["contributes"]["middleware"] = json!({
+        "id":"9acme.request-tags.http", "version":7, "stages":["http"],
+        "httpPaths":(0..16).map(|n| format!("/{n:02}/{}", "p".repeat(if n == 15 { 0 } else { 4092 }))).collect::<Vec<_>>()
+    });
+    for capability in [
+        Capability::FrontendAuthentication,
+        Capability::ModelRouter,
+        Capability::Scheduler,
+        Capability::RetryPolicy,
+        Capability::Observer,
+        Capability::CommandLine,
+        Capability::Management,
+        Capability::Maintenance,
+    ] {
+        let name = capability.identifier();
+        compact["contributes"][name] = json!({
+            "id":format!("9acme.request-tags.{}",name.replace('_',"-")),
+            "version":capability.contract_versions()[0], "stages":capability.fixed_stages()
+        });
+    }
+    let padding = 64 * 1024 - serde_json::to_vec(&compact).unwrap().len();
+    compact["contributes"]["middleware"]["httpPaths"][15] =
+        json!(format!("/15/{}", "p".repeat(padding)));
+    let source = serde_json::to_vec(&compact).unwrap();
+    assert_eq!(source.len(), 64 * 1024);
+    let manifest: Manifest = serde_json::from_slice(&source).unwrap();
+    manifest.validate().unwrap();
+    let handshake = Handshake {
+        protocol_version: PROTOCOL_VERSION,
+        artifact_sha256: "a".repeat(64),
+        plugin_id: manifest.plugin_id().unwrap(),
+        instance_id: "i".repeat(64),
+        generation: 1,
+        incarnation: "0".repeat(64),
+        configuration: json!({}),
+        contributes: manifest.contributes,
+    };
+    assert!(serde_json::to_vec(&handshake).unwrap().len() > 64 * 1024);
+    let mut bytes = Vec::new();
+    write_frame(
+        &mut bytes,
+        &Frame::control(Message::Hello {
+            handshake: handshake.clone(),
+        }),
+    )
+    .await
+    .unwrap();
+    let session = PluginSession::accept(
+        std::io::Cursor::new(bytes),
+        tokio::io::sink(),
+        SessionConfig::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(session.handshake(), &handshake);
 }

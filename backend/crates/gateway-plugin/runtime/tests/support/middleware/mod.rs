@@ -331,7 +331,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     let mut message = call.message;
                     if mode == "map" {
-                        let bytes = message.payload.collect().await?.to_ascii_uppercase();
+                        let bytes = message.payload.read().await?.unwrap().to_ascii_uppercase();
+                        assert!(message.payload.read().await?.is_none());
                         message = WebSocketMessage::new(message.kind, bytes);
                     }
                     let result = call.next.run(message).await?;
@@ -616,7 +617,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     gateway_plugin_sdk::ErrorCode::Rejected,
                     "plugin rejection details",
                 );
-                fault.details = Some(serde_json::json!({"reason":"fixture","disabled":false}));
+                fault.details = Some(
+                    serde_json::json!({"reason":"fixture","disabled":false,"data":"x".repeat(512 * 1024)}),
+                );
+                fault.http_status = Some(403);
                 return Err(fault);
             }
             if mode == "downstream_error" {
@@ -635,14 +639,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         &configuration["expected_details"]
                     );
                     assert_eq!(fault.code, gateway_plugin_sdk::ErrorCode::Rejected);
+                    assert_eq!(fault.http_status, Some(403));
                 } else {
+                    let response = fault.response.as_ref().unwrap();
+                    assert_eq!(response.status, 429);
                     assert_eq!(
-                        fault.details.as_ref().unwrap()["provider"]["response"]["body"],
-                        configuration["expected_body"]
+                        response.content_type.as_deref(),
+                        Some(b"application/octet-stream".as_slice())
+                    );
+                    assert_eq!(response.headers.len(), 2);
+                    assert_eq!(response.headers[0].name, "x-repeat");
+                    assert_eq!(response.headers[0].value, [0xff, 0x80]);
+                    assert_eq!(response.headers[1].name, "x-repeat");
+                    assert_eq!(response.headers[1].value, b"second");
+                    assert_eq!(
+                        response.body,
+                        b"\0opaque upstream error\xff".repeat(16 * 1024)
+                    );
+                    assert!(
+                        fault.details.as_ref().unwrap()["provider"]
+                            .get("response")
+                            .is_none()
                     );
                     assert_eq!(fault.http_status, Some(429));
                     assert_eq!(fault.send_state, gateway_plugin_sdk::SendState::Sent);
                 }
+                std::fs::write(configuration["checked"].as_str().unwrap(), b"verified").unwrap();
                 return Err(error);
             }
             let mut response = call.next.run(call.request).await?;

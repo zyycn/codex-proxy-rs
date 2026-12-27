@@ -111,7 +111,6 @@ impl MiddlewareCallback for Invocation {
         method: String,
         params: serde_json::Value,
         payload: Vec<u8>,
-        _maximum: usize,
     ) -> BoxFuture<'static, Result<RpcReply, PluginFault>> {
         Box::pin(async move {
             if method != NEXT_METHOD || !payload.is_empty() {

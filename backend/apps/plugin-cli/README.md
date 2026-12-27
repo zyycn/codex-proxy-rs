@@ -14,6 +14,9 @@ cargo +1.99.1 install --locked --path backend/apps/plugin-cli --root /path/to/lo
 
 ## 打包
 
+使用支持目标宿主 [RPC 协议](../../crates/gateway-plugin/sdk/README.md#帧与会话)的 SDK 构建插件，并用同一协议版本的 CLI 打包。
+CLI 按自身支持的版本写入 `package.protocolVersion`，不会启动插件检查握手。切换协议版本时需要重新构建二进制
+
 先构建与 `--target` 一致的二进制。支持 `x86_64-unknown-linux-gnu`、`aarch64-unknown-linux-gnu` 和 `aarch64-apple-darwin`。全部参数见 `cpr-plugin package --help`
 
 示例将管理页面的构建产物 `web/dist` 打包到 `web`。有管理页面时先构建静态资源，无需映射时省略 `--resource-map`

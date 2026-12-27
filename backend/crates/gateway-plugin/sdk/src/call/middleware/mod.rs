@@ -6,6 +6,8 @@ pub mod websocket;
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::http::MiddlewareHeader;
+
 pub const HANDLE_METHOD: &str = "middleware.handle";
 pub const NEXT_METHOD: &str = "host.middleware.next";
 pub const BODY_READ_METHOD: &str = "host.middleware.body_read";
@@ -50,15 +52,6 @@ pub enum MiddlewareBodyFraming {
     JsonDocument,
     SseEvent,
     RawBytes,
-}
-
-/// 一个保留顺序与重复项的 HTTP header
-///
-/// Header 值可能包含不适合日志的客户端数据，因此故意不实现 `Debug`
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MiddlewareHeader {
-    pub name: String,
-    pub value: Vec<u8>,
 }
 
 /// 对宿主保存的原始 header 集合做增量修改；未列出的项保持原样

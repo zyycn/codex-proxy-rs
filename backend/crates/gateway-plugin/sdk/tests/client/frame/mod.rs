@@ -1,10 +1,15 @@
 //! 二进制帧往返、长度预算与不完整帧拒绝测试
 
 use gateway_plugin_sdk::{
-    Frame, FrameError, Message,
+    Frame, FrameError, FrameHeader, Message,
     client::{read_frame, write_frame},
 };
 use serde_json::json;
+
+mod decode;
+mod fault;
+
+const METADATA_LIMIT: usize = 64 * 1024;
 
 #[tokio::test]
 async fn binary_payload_round_trips_without_json_encoding() {
@@ -12,6 +17,7 @@ async fn binary_payload_round_trips_without_json_encoding() {
         message: Message::Stream {
             id: 17,
             sequence: 2,
+            more: true,
         },
         payload: vec![0, 255, 13, 10, 128],
     };
@@ -22,12 +28,27 @@ async fn binary_payload_round_trips_without_json_encoding() {
 }
 
 #[tokio::test]
-async fn malicious_lengths_fail_before_reading_or_allocating_payload() {
-    let bytes = [0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+async fn control_header_accepts_the_limit_and_rejects_one_byte_more_before_writing() {
+    let ready = |size| {
+        Frame::control(Message::Ready {
+            protocol_version: gateway_plugin_sdk::PROTOCOL_VERSION,
+            incarnation: "x".repeat(size),
+            call_budgets: Default::default(),
+        })
+    };
+    let mut bytes = Vec::new();
+    write_frame(&mut bytes, &ready(0)).await.unwrap();
+    let size = METADATA_LIMIT - (bytes.len() - 12);
+    bytes.clear();
+    let at_limit = ready(size);
+    write_frame(&mut bytes, &at_limit).await.unwrap();
+    assert_eq!(read_frame(&mut bytes.as_slice()).await.unwrap(), at_limit);
+    bytes.clear();
     assert!(matches!(
-        read_frame(&mut bytes.as_slice()).await,
-        Err(FrameError::Length)
+        write_frame(&mut bytes, &ready(size + 1)).await,
+        Err(FrameError::TooLarge { actual, maximum: METADATA_LIMIT, .. }) if actual == METADATA_LIMIT + 1
     ));
+    assert!(bytes.is_empty());
 }
 
 #[tokio::test]
@@ -57,12 +78,16 @@ async fn large_payload_is_exact_across_multiple_io_buffers_and_following_frames(
 
 #[tokio::test]
 async fn truncated_large_payload_never_becomes_a_successful_message() {
-    let message = serde_json::to_vec(&Message::Stream { id: 1, sequence: 0 }).unwrap();
+    let message = serde_json::to_vec(&FrameHeader::Result {
+        id: 1,
+        data_bytes: 2,
+    })
+    .unwrap();
     let mut bytes = Vec::new();
     bytes.extend_from_slice(&(message.len() as u32).to_be_bytes());
     bytes.extend_from_slice(&(101_u64 * 1024 * 1024).to_be_bytes());
     bytes.extend_from_slice(&message);
-    bytes.extend_from_slice(&[1, 2, 3]);
+    bytes.extend_from_slice(b"{}abc");
     assert!(matches!(
         read_frame(&mut bytes.as_slice()).await,
         Err(FrameError::Io(_))
@@ -105,8 +130,12 @@ async fn business_json_uses_payload_prefix_for_configuration_calls_callbacks_and
     ];
     for message in messages {
         let frame = Frame {
+            payload: if matches!(message, Message::Hello { .. }) {
+                Vec::new()
+            } else {
+                vec![0, 255, 128, 42]
+            },
             message,
-            payload: vec![0, 255, 128, 42],
         };
         let encoded = gateway_plugin_sdk::client::EncodedFrame::new(frame.clone()).unwrap();
         let mut bytes = Vec::new();
@@ -118,66 +147,13 @@ async fn business_json_uses_payload_prefix_for_configuration_calls_callbacks_and
         assert!(metadata["data_bytes"].as_u64().unwrap() > 256 * 1024);
         assert!(metadata.get("params").is_none());
         assert!(metadata.get("result").is_none());
-        assert!(metadata["handshake"].get("configuration").is_none());
+        assert!(metadata.get("handshake").is_none());
         let next = Frame::control(Message::Cancel { id: 3 });
         write_frame(&mut bytes, &next).await.unwrap();
         let mut reader = bytes.as_slice();
         assert_eq!(read_frame(&mut reader).await.unwrap(), frame);
         assert_eq!(read_frame(&mut reader).await.unwrap(), next);
         assert!(reader.is_empty());
-    }
-}
-
-#[tokio::test]
-async fn data_prefix_lengths_cannot_consume_the_following_frame() {
-    for (message, request_bytes, data_bytes, payload_bytes) in [
-        (Message::Cancel { id: 1 }, 0, 100, 100),
-        (
-            Message::Result {
-                id: 1,
-                result: json!(null),
-            },
-            0,
-            101,
-            100,
-        ),
-        (
-            Message::Result {
-                id: 1,
-                result: json!(null),
-            },
-            0,
-            0,
-            0,
-        ),
-        (
-            Message::Call {
-                id: 1,
-                method: "echo".into(),
-                context: super::session::context(1, std::time::Duration::from_secs(5)),
-                params: json!(null),
-            },
-            11,
-            10,
-            20,
-        ),
-    ] {
-        let mut metadata = serde_json::to_value(message).unwrap();
-        metadata["request_context_bytes"] = json!(request_bytes);
-        metadata["data_bytes"] = json!(data_bytes);
-        let metadata = serde_json::to_vec(&metadata).unwrap();
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(&(metadata.len() as u32).to_be_bytes());
-        bytes.extend_from_slice(&(payload_bytes as u64).to_be_bytes());
-        bytes.extend_from_slice(&metadata);
-        let next = Frame::control(Message::Cancel { id: 3 });
-        write_frame(&mut bytes, &next).await.unwrap();
-        let mut reader = bytes.as_slice();
-        assert!(matches!(
-            read_frame(&mut reader).await,
-            Err(FrameError::Length)
-        ));
-        assert_eq!(read_frame(&mut reader).await.unwrap(), next);
     }
 }
 
@@ -197,7 +173,7 @@ async fn deeply_nested_business_json_is_rejected_within_the_parser_stack_budget(
     bytes.extend_from_slice(data.as_bytes());
     assert!(matches!(
         read_frame(&mut bytes.as_slice()).await,
-        Err(FrameError::Metadata(error)) if error.is_syntax()
+        Err(FrameError::Data(error)) if error.is_syntax()
     ));
 }
 
@@ -217,6 +193,7 @@ async fn truncated_frame_never_becomes_a_successful_message() {
 #[tokio::test]
 async fn request_context_uses_payload_prefix_without_consuming_metadata_budget_or_body() {
     let mut context = super::session::context(1, std::time::Duration::from_secs(5));
+    context.request_id = Some("r".repeat(1024 * 1024));
     context.request = Some(std::sync::Arc::new(gateway_plugin_sdk::RequestContext {
         method: "POST".into(),
         uri: "/v1/responses?fixture-secret".into(),
@@ -260,18 +237,27 @@ async fn request_context_uses_payload_prefix_without_consuming_metadata_budget_o
     assert!(metadata_length < 1024);
     let metadata: serde_json::Value =
         serde_json::from_slice(&bytes[12..12 + metadata_length]).unwrap();
-    assert!(metadata["request_context_bytes"].as_u64().unwrap() > 64 * 1024);
-    assert!(metadata["context"].get("request").is_none());
+    assert!(metadata["context_bytes"].as_u64().unwrap() > 64 * 1024);
+    assert!(metadata.get("context").is_none());
     let request_start = 12 + metadata_length;
-    let request_end = request_start + metadata["request_context_bytes"].as_u64().unwrap() as usize;
+    let request_end = request_start + metadata["context_bytes"].as_u64().unwrap() as usize;
     let request: serde_json::Value =
         serde_json::from_slice(&bytes[request_start..request_end]).unwrap();
     assert_eq!(
-        request["headers"][0]["value"].as_str().unwrap().len(),
+        request["request"]["headers"][0]["value"]
+            .as_str()
+            .unwrap()
+            .len(),
         80_000
     );
-    assert_eq!(request["headers"][1]["value"].as_str().unwrap().len(), 344);
-    assert_eq!(request["headers"][2]["value"], "");
+    assert_eq!(
+        request["request"]["headers"][1]["value"]
+            .as_str()
+            .unwrap()
+            .len(),
+        344
+    );
+    assert_eq!(request["request"]["headers"][2]["value"], "");
     write_frame(&mut bytes, &next).await.unwrap();
     let mut reader = bytes.as_slice();
     assert_eq!(read_frame(&mut reader).await.unwrap(), frame);
@@ -298,18 +284,26 @@ fn request_context_header_values_accept_json_escapes_and_reject_invalid_base64()
 }
 
 #[tokio::test]
-async fn context_prefix_cannot_exceed_payload_or_appear_on_non_call_messages() {
-    for payload_length in [0_u64, 100] {
-        let mut metadata = serde_json::to_value(Message::Cancel { id: 1 }).unwrap();
-        metadata["request_context_bytes"] = json!(100);
-        let metadata = serde_json::to_vec(&metadata).unwrap();
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(&(metadata.len() as u32).to_be_bytes());
-        bytes.extend_from_slice(&payload_length.to_be_bytes());
-        bytes.extend_from_slice(&metadata);
-        assert!(matches!(
-            read_frame(&mut bytes.as_slice()).await,
-            Err(FrameError::Length)
-        ));
+async fn outgoing_json_must_fit_the_same_depth_as_the_receiving_parser() {
+    let mut result = json!(null);
+    for _ in 0..127 {
+        result = serde_json::Value::Array(vec![result]);
     }
+    let frame = Frame::control(Message::Result {
+        id: 1,
+        result: result.clone(),
+    });
+    let mut bytes = Vec::new();
+    write_frame(&mut bytes, &frame).await.unwrap();
+    assert_eq!(read_frame(&mut bytes.as_slice()).await.unwrap(), frame);
+    let too_deep = Frame::control(Message::Result {
+        id: 1,
+        result: serde_json::Value::Array(vec![result]),
+    });
+    bytes.clear();
+    assert!(matches!(
+        write_frame(&mut bytes, &too_deep).await,
+        Err(FrameError::Data(_))
+    ));
+    assert!(bytes.is_empty());
 }

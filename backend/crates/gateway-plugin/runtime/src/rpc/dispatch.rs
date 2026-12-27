@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use gateway_plugin_sdk::{
-    ErrorCode, Frame, Message, PluginFault,
+    ErrorCode, Frame, FrameHeader, Message, PluginFault,
     client::{EncodedFrame, read_frame},
 };
 use tokio::{
@@ -45,19 +45,31 @@ async fn write_loop<W: AsyncWrite + Unpin>(
             frame = control.recv() => frame,
             frame = data.recv() => frame,
         };
-        let Some(frame) = frame else {
+        let Some(mut frame) = frame else {
             shared.fail(RpcError::Closed(None));
             return;
         };
         // 撤销尚未发送的调用时丢弃排队帧；已开始写入的 Call 必须先于 Cancel
-        if let Message::Call { id, .. } = frame.message() {
+        if let FrameHeader::Call { id, .. } = frame.header() {
             if !shared.mark_transmitted(*id) {
                 continue;
             }
-        } else if let Message::Credit { id, .. } = frame.message()
-            && !shared.is_active(*id)
-        {
-            continue;
+        } else if let FrameHeader::Credit { id, bytes, frames } = *frame.header() {
+            let Some(credit) = shared.take_stream_credit(id) else {
+                continue;
+            };
+            if credit != (bytes, frames) {
+                let merged = Frame::control(Message::Credit {
+                    id,
+                    bytes: credit.0,
+                    frames: credit.1,
+                });
+                let Ok(merged) = EncodedFrame::new(merged) else {
+                    shared.fail(RpcError::Protocol(None));
+                    return;
+                };
+                frame = merged;
+            }
         }
         let written = tokio::select! {
             biased;
@@ -70,7 +82,7 @@ async fn write_loop<W: AsyncWrite + Unpin>(
             )));
             return;
         }
-        if let Message::Cancel { id } = frame.message() {
+        if let FrameHeader::Cancel { id } = frame.header() {
             // 确认预算从控制帧完整写出后开始，不包含其他帧造成的发送排队
             shared.cancellation_transmitted(*id);
         }
@@ -135,7 +147,9 @@ async fn read_loop<R: AsyncRead + Unpin>(
             Message::Cancelled { id } if frame.payload.is_empty() => {
                 shared.acknowledge_cancellation(id)
             }
-            Message::Stream { id, sequence } => shared.stream_chunk(id, sequence, frame.payload),
+            Message::Stream { id, sequence, more } => {
+                shared.stream_chunk(id, sequence, more, frame.payload)
+            }
             Message::End { id, error } if frame.payload.is_empty() => shared.stream_end(id, error),
             Message::Result { id, result } => shared.finish(
                 id,
@@ -176,9 +190,14 @@ async fn read_loop<R: AsyncRead + Unpin>(
                                     },
                                     payload: reply.payload,
                                 },
-                                Err(error) => Frame::control(Message::Error { id, error }),
+                                Err(error) => {
+                                    // 错误详情降级由帧编码器统一处理，保留原始拒绝和发送事实
+                                    response
+                                        .send_control(Frame::control(Message::Error { id, error }));
+                                    return;
+                                }
                             };
-                            // 宿主回调的局部编码错误只能结束该调用，不能关闭共享写通道
+                            // 正常返回值的编码错误只能结束该调用，不能关闭共享写通道
                             match EncodedFrame::new(reply) {
                                 Ok(reply) => response.send_encoded_control(reply),
                                 Err(_) => response.send_control(Frame::control(Message::Error {

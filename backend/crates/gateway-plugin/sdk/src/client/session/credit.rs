@@ -18,13 +18,6 @@ struct CreditState {
 }
 
 impl CreditWindow {
-    pub(super) fn maximum_bytes(&self) -> u64 {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .maximum_bytes
-    }
-
     pub(super) fn grant(&self, bytes: u32, frames: u32) -> Result<(), SessionError> {
         if bytes == 0 || frames == 0 {
             return Err(SessionError::Protocol);
@@ -49,11 +42,13 @@ impl CreditWindow {
         Ok(())
     }
 
-    pub(super) async fn initial_window(
+    /// 分片必须能在初始窗口内独立发出，后续信用只补回已消费的分片
+    pub(super) async fn fragment_limit(
         &self,
+        configured: usize,
         deadline: &CallDeadline,
         cancellation: &CallCancellation,
-    ) -> Result<u64, SessionError> {
+    ) -> Result<usize, SessionError> {
         loop {
             let changed = self.changed.notified();
             {
@@ -62,7 +57,9 @@ impl CreditWindow {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if state.bytes > 0 && state.frames > 0 {
-                    return Ok(state.maximum_bytes);
+                    return Ok(
+                        configured.min(usize::try_from(state.maximum_bytes).unwrap_or(usize::MAX))
+                    );
                 }
             }
             tokio::select! {

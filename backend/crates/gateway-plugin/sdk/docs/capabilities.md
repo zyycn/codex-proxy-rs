@@ -202,7 +202,7 @@ upload.finish(metadata.size_bytes, &metadata.sha256).await?;
 | 操作 | RPC 合同 |
 | --- | --- |
 | `create_backup()` | `host.backup.create` 接收空对象。压缩和审计成功后返回 `BackupMetadata { backup_id, file_name, size_bytes, sha256 }`。大小与十六进制 SHA-256 均对应压缩字节。对象键可用完整 `backup_id`，下载建议名 `file_name` 可能重复 |
-| `archive.read()` | `host.backup.stream_read` 接收 `StreamRead { stream: backup_id, maximum_bytes }`。正数上限还受 256 KiB 和宿主缓冲预算约束。结果为空对象，分块放在二进制载荷中。累计读满 `size_bytes` 后 SDK 返回 `None`，提前截断返回错误 |
+| `archive.read()` | `host.backup.stream_read` 接收 `StreamRead { stream: backup_id, maximum_bytes }`。单次最多读取 256 KiB，`maximum_bytes` 必须为正数。结果为空对象，分块放在二进制载荷中。累计读满 `size_bytes` 后 SDK 返回 `None`，提前截断返回错误 |
 | `archive.close()` | `host.backup.stream_close` 接收 `StreamClose { stream: backup_id }`，返回空对象。提前停止读取时主动关闭，SDK 在读完或关闭后再次关闭无操作 |
 
 - 每个 Runtime 同时允许一个插件归档处于生成或读取中，名额占用返回 `capacity`。统计重建期间无法生成归档，待统计就绪后再试
@@ -277,7 +277,11 @@ SDK 不自动重试。超时或断连不能证明写入未提交；重试上限�
 `responses_max_decompressed_body_bytes` 取得原始正文预算 `L`，通过
 `call::model::request_payload_limit(L)` 为内部请求预留 JSON 字符串转义和元数据空间
 （`2 × L + 64 KiB`，受请求编码的 32 位分段长度约束）。超限返回带 HTTP 413 的
-`invalid_input`，不启动模型执行。上游适配器的请求 `GPAQ` 也使用请求预算。响应事件受 8 MiB 编码上限、Runtime 缓冲预算及流控窗口限制。
+`invalid_input`，不启动模型执行。上游适配器的请求 `GPAQ` 也使用请求预算。
+
+`host.model.execute` 的非流式响应按 `RpcLimits.maximum_buffered_body_bytes` 收集，默认 1 MiB。
+`host.model.stream_read` 的 `maximum_bytes` 指定完整编码批次的预算，范围为 1 字节至 8 MiB，包含批次和事件的编码开销。
+当预算放不下当前事件时，宿主返回 `capacity` 并保留该事件，插件可以增大预算重读。RPC 分片大小和信用窗口不限制事件总长
 
 HTTP 和 request 中间件使用有效请求设置。attempt、outbound、路由、调度、重试及上游适配器沿用冻结的模型请求预算。
 显式 Key 的预检与执行共用父调用内的身份快照，后续发布的配置在新的父调用解析身份时生效
@@ -426,7 +430,7 @@ request/response extensions 与连接升级状态。上传转换使用单帧有�
 提前拒绝不要求继续读完整个上传。每次调用最多保留 16 个活动上传管道，写入 EOF、显式关闭或消费端退出即归还名额。
 读取、发送和生产都随父调用取消，不启动脱离调用的生产任务
 
-取消一次宿主正文读取的等待不会丢帧，再次读取继续原操作；有未完成读取时转交 `HttpBody`，SDK 按输出背压保留该读取并转发剩余正文。读取量遵守宿主 Credit 窗口，已经在途的较大块会拆分保留
+取消一次宿主正文读取的等待不会丢帧，再次读取继续原操作；有未完成读取时转交 `HttpBody`，SDK 按输出背压保留该读取并转发剩余正文。宿主正文按需分块读取，每次最多 256 KiB。转发时由 SDK 按输出信用切分，保持数据与 trailers 的顺序
 
 `HttpResponse::new` 创建短路结果。`next` 返回响应后可改写状态、headers 或包装正文；返回响应头不代表流已结束。
 `host.middleware.next` 与 `host.http.body_*` 复用当前调用的 HTTP 资源池；已消费的 next 或正文句柄不能再消费一次。
@@ -460,7 +464,8 @@ HTTP 中间件可调用 `call.upgrade(protocols, handler).await` 接管当前请
 
 `WebSocketCall` 提供连接 ID、握手完整 headers、`direction`、原始 `message`、单次 `next`、`sender` 和取消信号。
 默认投递双向文本、二进制、Ping、Pong 和 Close 消息。
-`WebSocketPayload` 按需读取，透传不读取、不复制正文；插件需要完整内容时自行 `collect().await`。
+`WebSocketPayload` 透传时保留句柄，无需读取或复制正文。句柄每次 `read().await` 最多返回 16 MiB，
+较大的消息可分多次读取。插件需要完整内容时可调用 `collect().await`。
 不再使用的句柄通过 `payload.close().await` 释放；读取到 EOF 或转交消息也会消费资源。
 取消一次读取等待后可继续读取；未完成的读取须先继续消费或关闭，直接转交该消息会报错，避免静默丢弃在途正文。
 单次调用最多保留 16 个未消费的消息正文，达到容量后需先消费或关闭已有句柄
@@ -580,6 +585,7 @@ Messages 入站的 `protocol` 为 `anthropic`，端点为 `/v1/messages`；计�
 模型路由和模型中间件共用请求头大小限制。最多 128 项，头名最多 128 字节，单个原始值最多 16 KiB，名称和值合计最多 64 KiB。
 路由上下文中，标准 Base64 值按解码字节数计，其他值按原字符串字节数计，均保留原文。HTTP 语法由使用头部的边界校验
 
+模型中间件读取单个正文事件的上限为 8 MiB，封装开销另计。调用方指定的读取预算不足时，宿主保留当前事件供重读。
 Header 修改采用增量 remove/append，保留合法多值。`MiddlewareBody::map_frames` 复用会话的流控和唯一终态
 
 改写后的 `SseEvent` 必须恰好包含一个完整 UTF-8 SSE 帧，直到结束空行。一个事件可以有多行 `data:`。单次返回多个事件、缺少帧边界或带有下一帧的部分字节，都会在交付前被拒绝。
@@ -589,9 +595,10 @@ Header 修改采用增量 remove/append，保留合法多值。`MiddlewareBody::
 快照按需读取，未开启读取或未消费正文时不复制事件载荷；来源帧完成后对应句柄失效。
 修改快照不会改变宿主确认的原执行事实，响应改写仍通过 headers、正文和受管调用完成
 
-`next` 和模型子调用返回的 `PluginFault` 保留具体消息、发送状态、HTTP 状态及 `details`。
-域错误详情包含分类、上游 type / code、重试提示和诊断；Provider 错误还包含请求标识、原始错误、HTTP 响应字节与多值 headers、连接及续接恢复事实。
-公开服务的 `ServiceError.details` 保留跨进程错误详情。错误快照供插件读取，宿主继续持有原错误处理重试、发送与账本事实
+`next` 和模型子调用返回的 `PluginFault` 保留错误分类、消息、发送状态、HTTP 状态及 `details`。
+错误详情可包含上游 type / code、请求标识、原始错误、重试提示、诊断、连接和续接恢复事实。
+通过 `PluginFault.response` 读取上游响应状态、原始 Content-Type、多值头和正文，字节按[错误帧合同](../README.md#帧与会话)传输。
+公开服务的 `ServiceError.details` 保留跨进程错误详情。嵌入 JSON 的错误响应使用标准 Base64 表示 Content-Type、头值和正文。错误快照供插件读取，宿主继续持有原错误处理重试、发送与账本事实
 
 **不改写就 1:1 保留**：同一网关处理边界上，默认 `next.run(request)` 保留原始正文、未修改的 header 和响应流字节及顺序。
 只解析 `request.body` 不会触发替换；SDK 比较完整原始输入，只发送实际修改。

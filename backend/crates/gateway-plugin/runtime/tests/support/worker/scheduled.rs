@@ -74,6 +74,14 @@ impl PluginHandler for Handler {
     fn call(&self, call: PluginCall) -> CallFuture<'_> {
         Box::pin(async move {
             match call.method.as_str() {
+                "stream_events" => Ok(CallReply::stream(
+                    json!({}),
+                    Vec::new(),
+                    gateway_plugin_sdk::client::ResponseStream::from_chunks(vec![
+                        call.payload,
+                        b"tail".to_vec(),
+                    ]),
+                )),
                 "plugin.register" => Ok(CallReply::unary(
                     serde_json::to_value(gateway_plugin_sdk::call::registration::Registration {
                         contributes: self.contributes.clone(),
@@ -244,6 +252,7 @@ async fn backup(call: &PluginCall, marker: &str) -> Result<serde_json::Value, Pl
     while let Some(chunk) = archive.read().await? {
         if chunks == 0 {
             assert!(chunk.starts_with(&[0x1f, 0x8b]));
+            assert_eq!(chunk.len(), host::BACKUP_CHUNK_BYTES);
         }
         size += chunk.len() as u64;
         hash.update(chunk);

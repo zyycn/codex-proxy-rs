@@ -9,7 +9,10 @@ use bytes::Bytes;
 use gateway_core::engine::middleware::{
     MiddlewareBody, MiddlewareError, MiddlewareFrame, MiddlewareFrameEnvelope, MiddlewareFraming,
 };
-use gateway_plugin_sdk::{ErrorCode, PluginFault, call::middleware::MiddlewareBodyDisposition};
+use gateway_plugin_sdk::{
+    ErrorCode, PluginFault,
+    call::{middleware::MiddlewareBodyDisposition, model::MAX_EXECUTION_PAYLOAD_BYTES},
+};
 
 use super::{invalid, resource_unavailable};
 
@@ -25,6 +28,7 @@ struct BodyState {
     body: Option<Box<dyn MiddlewareBody>>,
     read_started: bool,
     next_source_id: u64,
+    pending: Option<MiddlewareFrame>,
     source: Option<(u64, SourceFrame)>,
 }
 
@@ -117,7 +121,8 @@ impl MiddlewareBodyAuthority {
     }
 
     pub(crate) async fn has_pending_sources(&self) -> bool {
-        self.0.state.lock().await.source.is_some()
+        let state = self.0.state.lock().await;
+        state.pending.is_some() || state.source.is_some()
     }
 
     pub(crate) async fn commit_downstream(
@@ -166,6 +171,7 @@ impl BodyResource {
                 body: Some(body),
                 read_started: false,
                 next_source_id: 0,
+                pending: None,
                 source: None,
             }),
             source_released: tokio::sync::Notify::new(),
@@ -176,18 +182,13 @@ impl BodyResource {
         self.expected_framing
     }
 
-    pub(super) async fn read(&self, maximum: usize) -> Result<Option<BodyReadFrame>, PluginFault> {
-        // SDK 发出上一源的映射帧后即可请求下一源；消费者可能尚未处理排队帧
-        // 等待归还而非报冲突，仍只保留一个源；父 RPC 的期限与取消约束等待
-        let mut state = loop {
-            let released = self.source_released.notified();
-            let state = self.state.lock().await;
-            if state.source.is_none() {
-                break state;
-            }
-            drop(state);
-            released.await;
-        };
+    async fn next_frame(
+        &self,
+        state: &mut BodyState,
+    ) -> Result<Option<MiddlewareFrame>, PluginFault> {
+        if let Some(frame) = state.pending.take() {
+            return Ok(Some(frame));
+        }
         // 首次读取后不能再通过 take_unread 交还原正文，映射器可能改写或展开任一帧
         let first_read = !std::mem::replace(&mut state.read_started, true);
         let body = state.body.as_mut().ok_or_else(resource_unavailable)?;
@@ -211,16 +212,48 @@ impl BodyResource {
             }
         };
         self.finalized.store(body.is_finalized(), Ordering::Release);
-        let Some(frame) = frame else {
+        Ok(frame)
+    }
+
+    pub(super) async fn read(&self, maximum: usize) -> Result<Option<BodyReadFrame>, PluginFault> {
+        // SDK 发出上一源的映射帧后即可请求下一源；消费者可能尚未处理排队帧
+        // 等待归还而非报冲突，仍只保留一个源；父 RPC 的期限与取消约束等待
+        let mut state = loop {
+            let released = self.source_released.notified();
+            let state = self.state.lock().await;
+            if state.source.is_none() {
+                break state;
+            }
+            drop(state);
+            released.await;
+        };
+        let Some(frame) = self.next_frame(&mut state).await? else {
             return Ok(None);
         };
+        if frame.bytes().len() > MAX_EXECUTION_PAYLOAD_BYTES {
+            let body = state.body.take();
+            drop(state);
+            if let Some(body) = body {
+                body.close().await;
+            }
+            return Err(PluginFault::new(
+                ErrorCode::Capacity,
+                "middleware frame exceeds the payload limit",
+            ));
+        }
+        if frame.bytes().len() > maximum {
+            // 读取预算不足时保留原帧和事实信封，重读不能越过这一帧
+            state.pending = Some(frame);
+            return Err(PluginFault::new(
+                ErrorCode::Capacity,
+                "middleware frame exceeds the requested read size",
+            ));
+        }
         let transformed = frame.transformed();
         let (bytes, framing, terminal, envelope) = frame.into_parts();
         // 宿主原始字节可能没有 JSON 解析视图，包含未知 WS 文本和 canonical-only 事实
         // 预期 framing 约束插件改写后的输出，不能阻止插件读取并原样归还来源
-        if (framing != MiddlewareFraming::RawBytes && framing != self.expected_framing)
-            || bytes.len() > maximum
-        {
+        if framing != MiddlewareFraming::RawBytes && framing != self.expected_framing {
             return Err(invalid());
         }
         let source_id = state.next_source_id.checked_add(1).ok_or_else(invalid)?;
@@ -276,6 +309,7 @@ impl BodyResource {
     pub(super) async fn close(&self) {
         let body = {
             let mut state = self.state.lock().await;
+            state.pending.take();
             state.source.take();
             self.source_released.notify_waiters();
             state.body.take()

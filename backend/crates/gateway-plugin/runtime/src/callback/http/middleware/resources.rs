@@ -221,14 +221,10 @@ impl Resources {
         })
     }
 
-    async fn read(
-        &self,
-        read: MiddlewareBodyRead,
-        maximum_payload: usize,
-    ) -> Result<RpcReply, PluginFault> {
+    async fn read(&self, read: MiddlewareBodyRead) -> Result<RpcReply, PluginFault> {
         let maximum = usize::try_from(read.maximum_bytes)
             .map_err(|_| invalid())?
-            .min(maximum_payload);
+            .min(wire::BODY_CHUNK_BYTES);
         if maximum == 0 {
             return Err(invalid());
         }
@@ -334,7 +330,6 @@ impl Resources {
         method: &str,
         params: serde_json::Value,
         payload: Vec<u8>,
-        maximum_payload: usize,
     ) -> Result<RpcReply, PluginFault> {
         match method {
             wire::BODY_CREATE_METHOD if payload.is_empty() && params == serde_json::json!({}) => {
@@ -348,11 +343,8 @@ impl Resources {
                 .await
             }
             wire::BODY_READ_METHOD if payload.is_empty() => {
-                self.read(
-                    serde_json::from_value(params).map_err(|_| invalid())?,
-                    maximum_payload,
-                )
-                .await
+                self.read(serde_json::from_value(params).map_err(|_| invalid())?)
+                    .await
             }
             wire::BODY_CLOSE_METHOD if payload.is_empty() => {
                 let close: MiddlewareBodyClose =

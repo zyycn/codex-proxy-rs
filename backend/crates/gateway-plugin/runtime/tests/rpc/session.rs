@@ -1,6 +1,7 @@
 //! 验证真实插件 RPC 会话的启动重试、并发调用、关闭与资源回收
 
 use std::{
+    error::Error as _,
     sync::{
         Arc, Condvar, Mutex, Weak,
         atomic::{AtomicUsize, Ordering},
@@ -12,9 +13,11 @@ use futures::future::BoxFuture;
 use gateway_plugin_runtime::{
     CallbackHandler, PackageLimits, RpcError, RpcLimits, RpcReply, RpcSession, ValidatedPackage,
 };
-use gateway_plugin_sdk::{CallContext, ErrorCode, Handshake, PluginFault, Stage};
+use gateway_plugin_sdk::{CallContext, ErrorCode, FrameError, Handshake, PluginFault, Stage};
 use serde_json::json;
 use tokio::sync::{Barrier, Notify};
+
+const LARGE_JSON_BYTES: usize = 1024 * 1024;
 
 #[derive(Default)]
 pub(super) struct Callbacks {
@@ -34,7 +37,7 @@ pub(super) struct LifecycleCallbacks {
     pub(super) finished: AtomicUsize,
 }
 
-struct OversizedReplyCallbacks;
+struct LargeReplyCallbacks;
 
 #[derive(Default)]
 struct BudgetCallbacks {
@@ -63,7 +66,7 @@ impl CallbackHandler for BudgetCallbacks {
     }
 }
 
-impl CallbackHandler for OversizedReplyCallbacks {
+impl CallbackHandler for LargeReplyCallbacks {
     fn call(
         &self,
         _context: CallContext,
@@ -72,11 +75,15 @@ impl CallbackHandler for OversizedReplyCallbacks {
         _payload: Vec<u8>,
     ) -> BoxFuture<'static, Result<RpcReply, PluginFault>> {
         Box::pin(async move {
-            if params["error"] == true {
-                return Err(PluginFault::new(ErrorCode::Fault, "x".repeat(64 * 1024)));
+            if !params.is_null() {
+                let mut error = PluginFault::new(ErrorCode::Upstream, "upstream failed");
+                error.send_state = gateway_plugin_sdk::SendState::Sent;
+                error.http_status = Some(502);
+                error.details = Some(params);
+                return Err(error);
             }
             Ok(RpcReply {
-                result: json!({"text": "x".repeat(64 * 1024)}),
+                result: json!({"text": "x".repeat(LARGE_JSON_BYTES)}),
                 payload: Vec::new(),
             })
         })
@@ -528,10 +535,10 @@ async fn large_json_and_binary_payload_round_trip_through_calls_and_callbacks() 
 }
 
 #[tokio::test]
-async fn oversized_control_metadata_does_not_close_the_session_or_begin_callbacks() {
+async fn invalid_method_does_not_close_the_session_or_begin_callbacks() {
     let callbacks = Arc::new(LifecycleCallbacks::default());
     let (_cache, session) = session(Arc::clone(&callbacks)).await;
-    let method = "x".repeat(64 * 1024);
+    let method = "x".repeat(129);
     let error = session
         .call(
             &method,
@@ -541,7 +548,7 @@ async fn oversized_control_metadata_does_not_close_the_session_or_begin_callback
         )
         .await
         .err()
-        .expect("oversized control metadata must fail");
+        .expect("invalid method must fail");
     assert!(matches!(error, RpcError::Context(_)));
     assert!(matches!(
         session
@@ -571,28 +578,29 @@ async fn oversized_control_metadata_does_not_close_the_session_or_begin_callback
 }
 
 #[tokio::test]
-async fn large_callback_results_succeed_and_oversized_errors_only_fail_the_parent_call() {
-    let (_cache, session) = session(Arc::new(OversizedReplyCallbacks)).await;
-    let reply = session
-        .call(
+async fn large_callback_results_and_errors_preserve_details_and_send_state() {
+    let (_cache, session) = session(Arc::new(LargeReplyCallbacks)).await;
+    let callback = |error_details| {
+        session.call(
             "callback",
             session.context(Stage::Request, Duration::from_secs(2)),
-            json!({"error": false}),
+            error_details,
             vec![],
         )
-        .await
-        .unwrap();
-    assert_eq!(reply.result, json!({"text": "x".repeat(64 * 1024)}));
+    };
+    let reply = callback(json!(null)).await.unwrap();
+    assert_eq!(reply.result, json!({"text": "x".repeat(LARGE_JSON_BYTES)}));
+
+    let details = json!({"provider": {"raw_upstream_error": "x".repeat(LARGE_JSON_BYTES)}});
     assert!(matches!(
-        session
-            .call(
-                "callback",
-                session.context(Stage::Request, Duration::from_secs(2)),
-                json!({"error": true}),
-                vec![],
-            )
-            .await,
-        Err(RpcError::Remote(_))
+        callback(details.clone()).await,
+        Err(RpcError::Remote(PluginFault {
+            code: ErrorCode::Upstream,
+            send_state: gateway_plugin_sdk::SendState::Sent,
+            http_status: Some(502),
+            details: Some(received),
+            ..
+        })) if received == details
     ));
     assert!(session.is_ready());
     let reply = session
@@ -983,6 +991,7 @@ async fn child_crash_fails_the_call_without_waiting_for_its_deadline() {
 #[tokio::test]
 async fn malformed_worker_frames_fail_boundedly_and_release_call_resources() {
     for method in [
+        "malformed_empty_stream",
         "malformed_truncated_frame",
         "malformed_frame_length",
         "malformed_metadata",
@@ -1002,13 +1011,25 @@ async fn malformed_worker_frames_fail_boundedly_and_release_call_resources() {
         .expect("malformed worker output must fail within the process boundary");
         let error = result.err().expect("malformed frame failure");
         assert!(matches!(error, RpcError::Closed(Some(_))));
-        if method == "malformed_metadata" {
-            use std::error::Error as _;
-            let frame = error
-                .source()
-                .unwrap()
-                .downcast_ref::<gateway_plugin_sdk::FrameError>()
-                .unwrap();
+        let frame = error
+            .source()
+            .unwrap()
+            .downcast_ref::<FrameError>()
+            .unwrap();
+        if method == "malformed_frame_length" {
+            assert!(matches!(
+                frame,
+                FrameError::TooLarge {
+                    section: "frame header",
+                    actual: 65_537,
+                    maximum: 65_536
+                }
+            ));
+        } else if method == "malformed_empty_stream" {
+            assert!(matches!(frame, FrameError::Length));
+        } else if method == "malformed_truncated_frame" {
+            assert!(matches!(frame, FrameError::Io(_)));
+        } else {
             assert!(frame.source().unwrap().is::<serde_json::Error>());
             let provider = gateway_core::error::ProviderError::new(
                 gateway_core::error::ProviderErrorKind::Protocol,
@@ -1032,7 +1053,25 @@ async fn malformed_worker_frames_fail_boundedly_and_release_call_resources() {
 
 #[tokio::test]
 async fn slow_stream_consumer_backpressures_the_child_without_blocking_control_calls() {
-    let (_cache, session) = session(Arc::new(Callbacks::default())).await;
+    let (_cache, prepared, handshake, processes) = prepared_session();
+    // 控制队列小于一个完整的 32 帧窗口，一次读完积压分片时需合并信用
+    let session = Arc::new(
+        RpcSession::start(
+            prepared,
+            handshake,
+            RpcLimits {
+                maximum_calls: 2,
+                maximum_callbacks: 1,
+                // 夹具每次发送 8 KiB，非流式收集预算不应再缩小信用窗口
+                maximum_buffered_body_bytes: 1024,
+                ..RpcLimits::default()
+            },
+            &processes,
+            Arc::new(Callbacks::default()),
+        )
+        .await
+        .unwrap(),
+    );
     let mut stream = session
         .call_stream(
             "stream",
@@ -1065,13 +1104,104 @@ async fn slow_stream_consumer_backpressures_the_child_without_blocking_control_c
 }
 
 #[tokio::test]
-async fn stream_window_and_sequence_violations_fail_closed() {
-    for method in ["stream_overflow", "stream_sequence"] {
+async fn sdk_stream_reassembles_a_maximum_event_across_multiple_windows() {
+    let (_cache, prepared, mut handshake, processes) = prepared_session();
+    handshake.configuration = json!({"sdk_session": true});
+    let session = Arc::new(
+        RpcSession::start(
+            prepared,
+            handshake,
+            RpcLimits {
+                maximum_buffered_body_bytes: 1024,
+                ..RpcLimits::default()
+            },
+            &processes,
+            Arc::new(Callbacks::default()),
+        )
+        .await
+        .unwrap(),
+    );
+    let event: Vec<_> = (0..gateway_plugin_sdk::MAX_STREAM_EVENT_BYTES)
+        .map(|offset| (offset % 251) as u8)
+        .collect();
+    let mut stream = session
+        .call_stream(
+            "stream_events",
+            session.context(Stage::Request, Duration::from_secs(10)),
+            json!({}),
+            event.clone(),
+        )
+        .await
+        .unwrap();
+    assert!(stream.next().await.unwrap().unwrap() == event);
+    assert_eq!(stream.next().await.unwrap().unwrap(), b"tail");
+    assert!(stream.next().await.unwrap().is_none());
+    session.shutdown(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn dropping_next_after_credit_is_returned_preserves_the_partial_event() {
+    let callbacks = Arc::new(BudgetCallbacks::default());
+    let (_cache, session) = session(callbacks.clone()).await;
+    let mut stream = session
+        .call_stream(
+            "stream_partial_resume",
+            session.context(Stage::Request, Duration::from_secs(5)),
+            json!({}),
+            vec![],
+        )
+        .await
+        .unwrap();
+    tokio::select! {
+        () = callbacks.started.notified() => {}
+        _ = stream.next() => panic!("the first fragment is not a complete event"),
+    }
+    callbacks.release.notify_one();
+    let event = stream.next().await.unwrap().unwrap();
+    assert_eq!(event.len(), 256 * 1024 + 1);
+    assert!(event[..256 * 1024].iter().all(|&byte| byte == b'x'));
+    assert_eq!(event.last(), Some(&b'y'));
+    assert!(stream.next().await.unwrap().is_none());
+    session.shutdown(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn terminal_fault_discards_an_unfinished_event_and_preserves_the_session() {
+    let (_cache, session) = session(Arc::new(Callbacks::default())).await;
+    let mut stream = session
+        .call_stream(
+            "stream_partial_error",
+            session.context(Stage::Request, Duration::from_secs(5)),
+            json!({}),
+            vec![],
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        stream.next().await,
+        Err(RpcError::Remote(PluginFault {
+            code: ErrorCode::Timeout,
+            ..
+        }))
+    ));
+    assert!(stream.next().await.unwrap().is_none());
+    assert!(session.is_ready());
+    session.shutdown(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn stream_window_sequence_and_event_violations_fail_closed() {
+    for method in [
+        "stream_overflow",
+        "stream_sequence",
+        "stream_partial_end",
+        "stream_event_overflow",
+    ] {
         let (_cache, session) = session(Arc::new(Callbacks::default())).await;
         let mut stream = session
             .call_stream(
                 method,
-                session.context(Stage::Request, Duration::from_secs(2)),
+                session.context(Stage::Request, Duration::from_secs(5)),
                 json!({}),
                 vec![],
             )

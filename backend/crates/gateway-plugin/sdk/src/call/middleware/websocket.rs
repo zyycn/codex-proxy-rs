@@ -2,6 +2,8 @@
 use super::MiddlewareHeader;
 use serde::{Deserialize, Serialize};
 pub const SEND_METHOD: &str = "host.middleware.send";
+/// 正文句柄每次读取的字节预算，完整消息可以跨多次读取
+pub const BODY_CHUNK_BYTES: usize = 16 * 1024 * 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Direction {

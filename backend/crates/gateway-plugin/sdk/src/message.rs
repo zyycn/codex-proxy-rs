@@ -1,14 +1,14 @@
 //! 插件双向 RPC 控制消息、流消息与二进制载荷帧的线协议定义
 
-use serde::{Deserialize, Serialize};
-
 use crate::{CallBudgets, CallContext, Handshake, PluginFault};
 
-pub const PROTOCOL_VERSION: u32 = 7;
+pub const PROTOCOL_VERSION: u32 = 8;
+
+/// 通用响应流中单个完整事件的最大字节数，业务协议可施加更小的限制
+pub const MAX_STREAM_EVENT_BYTES: usize = 16 * 1024 * 1024;
 
 /// 元数据与二进制载荷分开，流分块不经过 JSON/base64
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, PartialEq)]
 pub enum Message {
     Hello {
         handshake: Handshake,
@@ -22,13 +22,10 @@ pub enum Message {
         id: u64,
         method: String,
         context: CallContext,
-        // 业务 JSON 由帧编码器放入载荷前缀，不占用控制元数据预算
-        #[serde(skip)]
         params: serde_json::Value,
     },
     Result {
         id: u64,
-        #[serde(skip)]
         result: serde_json::Value,
     },
     Error {
@@ -39,7 +36,6 @@ pub enum Message {
         id: u64,
         parent_id: u64,
         method: String,
-        #[serde(skip)]
         params: serde_json::Value,
     },
     /// 父处理任务已交还执行权，epoch 在同一调用内严格递增
@@ -71,6 +67,8 @@ pub enum Message {
     Stream {
         id: u64,
         sequence: u64,
+        /// 为真时下一分片仍属同一事件，接收端只能交付完整事件
+        more: bool,
     },
     Credit {
         id: u64,
@@ -83,27 +81,6 @@ pub enum Message {
     },
     Quiesce,
     Shutdown,
-}
-
-#[cfg(feature = "io")]
-impl Message {
-    pub(crate) const fn data(&self) -> Option<&serde_json::Value> {
-        match self {
-            Self::Hello { handshake } => Some(&handshake.configuration),
-            Self::Call { params, .. } | Self::Callback { params, .. } => Some(params),
-            Self::Result { result, .. } => Some(result),
-            _ => None,
-        }
-    }
-
-    pub(crate) const fn data_mut(&mut self) -> Option<&mut serde_json::Value> {
-        match self {
-            Self::Hello { handshake } => Some(&mut handshake.configuration),
-            Self::Call { params, .. } | Self::Callback { params, .. } => Some(params),
-            Self::Result { result, .. } => Some(result),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -163,10 +140,18 @@ impl Frame {
 
 #[derive(Debug, thiserror::Error)]
 pub enum FrameError {
-    #[error("plugin frame exceeds its limit or has invalid lengths")]
+    #[error("plugin {section} is {actual} bytes, limit is {maximum} bytes")]
+    TooLarge {
+        section: &'static str,
+        actual: usize,
+        maximum: usize,
+    },
+    #[error("plugin frame has invalid section lengths")]
     Length,
-    #[error("plugin frame metadata is invalid")]
+    #[error("plugin frame header JSON is invalid")]
     Metadata(#[source] serde_json::Error),
+    #[error("plugin frame payload JSON is invalid")]
+    Data(#[from] serde_json::Error),
     #[error("plugin transport is closed or incomplete")]
     Io(#[from] std::io::Error),
 }

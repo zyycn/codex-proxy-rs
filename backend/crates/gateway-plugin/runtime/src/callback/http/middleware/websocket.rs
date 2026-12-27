@@ -122,7 +122,6 @@ impl Invocation {
         method: String,
         params: serde_json::Value,
         payload: Vec<u8>,
-        maximum: usize,
     ) -> Result<RpcReply, PluginFault> {
         let session = self
             .session
@@ -152,10 +151,7 @@ impl Invocation {
                 payload: Vec::new(),
             })
         } else {
-            session
-                .messages
-                .invoke(method, params, payload, maximum)
-                .await
+            session.messages.invoke(method, params, payload).await
         }
     }
 }

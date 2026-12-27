@@ -12,8 +12,7 @@ use crate::{Frame, Message, call::middleware::NEXT_METHOD};
 
 use super::super::frame::EncodedFrame;
 use super::{
-    CallCancellation, CallDeadline, SessionError, credit::CreditWindow, output::Output,
-    scheduling::CallSchedule,
+    CallCancellation, CallDeadline, SessionError, output::Output, scheduling::CallSchedule,
 };
 
 /// 宿主回调的成功结果；不实现 `Debug`，避免载荷进入普通诊断
@@ -30,8 +29,6 @@ pub struct HostClient {
     pub(super) cancellation: CallCancellation,
     pub(super) callbacks: Arc<CallbackRegistry>,
     pub(super) output: Output,
-    pub(super) maximum_stream_chunk_bytes: usize,
-    pub(super) credits: Arc<CreditWindow>,
     pub(super) schedule: Arc<CallSchedule>,
 }
 
@@ -41,16 +38,6 @@ impl HostClient {
     #[must_use]
     pub fn remaining_budget(&self) -> Option<std::time::Duration> {
         self.deadline.remaining()
-    }
-
-    pub(crate) fn maximum_stream_chunk_bytes(&self) -> usize {
-        let window = self.credits.maximum_bytes();
-        if window == 0 {
-            self.maximum_stream_chunk_bytes
-        } else {
-            self.maximum_stream_chunk_bytes
-                .min(usize::try_from(window).unwrap_or(usize::MAX))
-        }
     }
 
     /// 发起一次与父调用关联的宿主回调

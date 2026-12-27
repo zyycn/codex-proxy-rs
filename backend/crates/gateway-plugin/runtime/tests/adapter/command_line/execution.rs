@@ -242,6 +242,79 @@ async fn model_requests_have_a_body_limit_independent_of_the_response_buffer() {
 }
 
 #[tokio::test]
+async fn model_stream_retries_large_events_independently_of_the_buffered_response_limit() {
+    use crate::support::native::{MODEL, provider_registry_with_event_padding};
+
+    let Some(mut environment) = Environment::create_command().await else {
+        eprintln!("SKIP: plugin integration environment absent");
+        return;
+    };
+    let account = environment.account(None).await;
+    let key_id = format!("key_{}", uuid::Uuid::new_v4().simple());
+    environment
+        .client_key(&key_id, "sk-model-stream-fixture")
+        .await;
+    let marker = environment.directory.path().join("model-results.jsonl");
+    let request = json!({
+        "client_key_id":key_id, "model":MODEL, "protocol":"openai",
+        "operation":"generate", "provider":"openai", "account_id":account.as_str()
+    });
+    let body = json!({"model":MODEL,"input":"large events"});
+    let limit = 1024 * 1024;
+    environment
+        .install_plugin(json!({
+            "plugin_id":"test.large-model-events",
+            "command_registration":{"commands":[{"name":"run","description":"执行模型"}]},
+            "command_nested_model_fixture":[
+                {"request":request,"body":body,"expect_error":true},
+                {"request":request,"body":body,"stream":true,"retry_small_read":limit}
+            ],
+            "command_nested_model_marker":marker,
+            "command_result":{"stdout":"ok","stderr":"","exit_code":0}
+        }))
+        .await;
+    let (runtime, core) = environment
+        .runtime_with_providers(
+            gateway_plugin_runtime::RpcLimits {
+                maximum_buffered_body_bytes: limit,
+                ..Default::default()
+            },
+            provider_registry_with_event_padding(limit + 1),
+        )
+        .await;
+    let instances = environment
+        .store
+        .admin_ports()
+        .plugins()
+        .load_instances()
+        .await
+        .unwrap();
+    environment.store.start_command_line_writes().unwrap();
+    let commands = runtime.prepare_command_line().await.unwrap();
+    commands
+        .execute(&instances.instances[0].id, "run", &[])
+        .await
+        .unwrap();
+    let results = std::fs::read_to_string(marker)
+        .unwrap()
+        .lines()
+        .map(|record| serde_json::from_str::<serde_json::Value>(record).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0]["error"], "capacity");
+    assert_eq!(results[1]["events"], 2);
+    commands.shutdown().await;
+    environment
+        .store
+        .shutdown_command_line_writes()
+        .await
+        .unwrap();
+    drop(core);
+    drop(runtime);
+    environment.close().await;
+}
+
+#[tokio::test]
 async fn command_selects_key_at_call_time_and_uses_normal_model_ledger() {
     let Some(mut environment) = Environment::create_command().await else {
         eprintln!("SKIP: plugin integration environment absent");

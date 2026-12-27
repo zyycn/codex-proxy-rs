@@ -15,11 +15,17 @@ async fn backup_archive_follows_parent_and_releases_capacity() {
     };
     environment.prepare_empty_analytics().await;
     let marker = environment.directory.path().join("open-archive");
-    let (runtime, core) = environment.plugin(json!({
+    environment.install_plugin(json!({
         "sdk_session": true,
         "backup_marker": marker,
         "management_registration":{"routes":[{"method":"POST","path":"backup","request_content_types":[],"response_content_types":["application/json"]}]}
     })).await;
+    let (runtime, core) = environment
+        .runtime_with_limits(gateway_plugin_runtime::RpcLimits {
+            maximum_buffered_body_bytes: 8192,
+            ..Default::default()
+        })
+        .await;
     let ports = environment.store.admin_ports();
     let exporter = Arc::new(BackupExporter::new(ports.backup().dump(), ports.auth()));
     runtime.bind_backup(&exporter).unwrap();
