@@ -1896,6 +1896,13 @@ async fn insights_concurrency_counts_logical_request_overlap_once_per_bucket() {
         .unwrap()
         .with_timezone(&Utc);
     for (id, from, to) in [
+        // 同刻交接与分桶边界重合，零时长请求不计入两侧的峰值
+        ("concurrency_finish_a", -60, Some(-45)),
+        ("concurrency_finish_b", -60, Some(-45)),
+        ("concurrency_start_a", -45, Some(-30)),
+        ("concurrency_start_b", -45, Some(-30)),
+        ("concurrency_start_c", -45, Some(-30)),
+        ("concurrency_instant_at_boundary", -45, Some(-45)),
         ("concurrency_serial_a", 1, Some(4)),
         ("concurrency_serial_b", 4, Some(6)),
         ("concurrency_cross_bucket", 10, Some(25)),
@@ -1954,6 +1961,9 @@ async fn insights_concurrency_counts_logical_request_overlap_once_per_bucket() {
         ),
         (Some("openai"), 0, 10, FifteenMinutes, vec![(0.5, 1)]),
         (Some("openai"), 4, 6, FifteenMinutes, vec![(1.0, 1)]),
+        (Some("openai"), 7, 8, FifteenMinutes, vec![(0.0, 0)]),
+        (Some("openai"), 25, 30, FifteenMinutes, vec![(0.0, 0)]),
+        (Some("openai"), 30, 32, FifteenMinutes, vec![(1.0, 1)]),
         (
             Some("openai"),
             3,
@@ -1963,6 +1973,13 @@ async fn insights_concurrency_counts_logical_request_overlap_once_per_bucket() {
         ),
         (Some("openai"), 35, 40, FifteenMinutes, vec![(1.0, 1)]),
         (Some("openai"), -15, 0, FifteenMinutes, vec![(0.0, 0)]),
+        (
+            Some("openai"),
+            -60,
+            -30,
+            FifteenMinutes,
+            vec![(2.0, 2), (3.0, 3)],
+        ),
         (Some("openai"), 0, 60, Hour, vec![(13.0 / 15.0, 2)]),
         (
             Some("xai"),

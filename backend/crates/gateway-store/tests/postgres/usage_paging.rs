@@ -99,6 +99,259 @@ async fn projected_page_counts_correct_pending_moves_deletions_and_model_or() {
 }
 
 #[tokio::test]
+async fn model_substrings_match_literal_text_once_across_projection_and_pending_rows() {
+    use gateway_admin::model::observability::UsageRecordStatus;
+
+    let Some(database) = TestDatabase::create("usage_model_substrings").await else {
+        return;
+    };
+    let start = chrono::DateTime::parse_from_rfc3339("2026-09-01T10:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let needle = r"Ab%_\";
+    // 两个完整刻钟各自提供一个提示，超长名称的匹配后缀跨过字节上限
+    let suffix = "m%_x";
+    let at_limit = format!("{}{suffix}", "模".repeat(340));
+    let over_limit = format!("-{at_limit}");
+    assert_eq!(at_limit.len(), 1024);
+    assert_eq!(over_limit.len(), 1025);
+    for (id, minute, requested, upstream) in [
+        ("tie_a", -119, None, Some(needle)),
+        ("tie_b", -119, Some(needle), Some(needle)),
+        ("tie_c", -119, Some(needle), None),
+        ("at_limit", -100, Some(at_limit.as_str()), None),
+        ("over_limit", -85, None, Some(over_limit.as_str())),
+        ("suffix_wildcard", -84, Some("mZZx"), None),
+        ("missing", -66, None, None),
+        ("both", 2, Some(needle), Some(needle)),
+        ("hidden_variant", 2, Some(r"Z-Ab%_\-other"), None),
+        ("upstream", 17, None, Some(r"prefix-Ab%_\-suffix")),
+        ("requested", 20, Some(r"Ab%_\-suffix"), None),
+        ("case", 22, Some(r"ab%_\"), None),
+        ("wildcard", 23, Some(r"AbXYZ\"), None),
+        ("other", 24, Some(needle), None),
+        ("provider", 25, Some(needle), None),
+        ("boundary", 32, Some(needle), None),
+        ("newest_variant", 32, Some(r"Z-Ab%_\-extra"), None),
+        ("excluded_end", 33, Some(needle), Some(needle)),
+    ] {
+        seed(&database.pool, id, start + TimeDelta::minutes(minute), &[]).await;
+        sqlx::query("update model_requests set provider_kind='openai',provider_account_ref='acct_model',requested_model_id=$2,upstream_model_id=$3 where id=$1")
+            .bind(id).bind(requested).bind(upstream).execute(&database.pool).await.unwrap();
+    }
+    sqlx::query("update model_requests set client_api_key_ref='key_other',provider_account_ref='acct_other' where id='other'")
+        .execute(&database.pool).await.unwrap();
+    sqlx::query("update model_requests set provider_kind='xai' where id='provider'")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    super::drain_analytics(&database.pool).await;
+    let repository = observability_repository(&database.pool);
+    let range = ObservabilityRange::new(
+        start - TimeDelta::minutes(121),
+        start + TimeDelta::minutes(33),
+    )
+    .unwrap();
+    for stage in 0..3 {
+        if stage == 1 {
+            sqlx::query("update model_requests set started_at=started_at+interval '60 minutes',recovery_lease_expires_at=recovery_lease_expires_at+interval '60 minutes',completed_at=completed_at+interval '60 minutes' where id='tie_b'")
+                .execute(&database.pool).await.unwrap();
+            sqlx::query(
+                "update model_requests set requested_model_id='changed' where id='requested'",
+            )
+            .execute(&database.pool)
+            .await
+            .unwrap();
+            sqlx::query("update model_requests set outcome='cancelled' where id='upstream'")
+                .execute(&database.pool)
+                .await
+                .unwrap();
+            seed(
+                &database.pool,
+                "pending",
+                start + TimeDelta::minutes(32),
+                &[],
+            )
+            .await;
+            sqlx::query("update model_requests set provider_kind='openai',provider_account_ref='acct_model',upstream_model_id=$1 where id='pending'")
+                .bind(r"Z-Ab%_\-pending").execute(&database.pool).await.unwrap();
+        } else if stage == 2 {
+            super::drain_analytics(&database.pool).await;
+        }
+        for status in [UsageRecordStatus::Success, UsageRecordStatus::All] {
+            for (provider, account, key, pattern) in [
+                (Some("openai"), None, None, needle),
+                (Some("openai"), Some("acct_model"), None, needle),
+                (Some("openai"), None, Some("key_analytics"), needle),
+                (Some("openai"), None, None, suffix),
+                (Some("openai"), None, None, "no-match"),
+                (None, None, Some("key_analytics"), needle),
+                (None, None, None, needle),
+            ] {
+                // 用源表的 strpos 独立核对字面匹配、重复命中和权限隔离
+                let expected: Vec<String> = sqlx::query_scalar(
+                    "select id from model_requests where ($7::text is null or provider_kind=$7)
+                     and ($1::text is null or provider_account_ref=$1)
+                     and ($2::text is null or client_api_key_ref=$2)
+                     and (strpos(requested_model_id,$3)>0 or strpos(upstream_model_id,$3)>0)
+                     and ($4 or outcome='succeeded') and started_at >= $5 and started_at < $6
+                     order by started_at desc,id desc",
+                )
+                .bind(account)
+                .bind(key)
+                .bind(pattern)
+                .bind(status == UsageRecordStatus::All)
+                .bind(range.start)
+                .bind(range.end)
+                .bind(provider)
+                .fetch_all(&database.pool)
+                .await
+                .unwrap();
+                for current_page in 1..=7 {
+                    let page = repository
+                        .list_usage_records(UsageRecordQuery {
+                            status,
+                            range,
+                            filter: UsageRecordFilter {
+                                provider_kind: provider.map(str::to_owned),
+                                provider_account_ref: account.map(str::to_owned),
+                                client_api_key_ref: key.map(str::to_owned),
+                                model_contains: Some(pattern.to_owned()),
+                                ..Default::default()
+                            },
+                            current_page,
+                            page_size: ObservabilityPageSize::new(2).unwrap(),
+                        })
+                        .await
+                        .unwrap();
+                    assert_eq!(page.total, expected.len() as u64);
+                    assert_eq!(
+                        page.items
+                            .iter()
+                            .map(|item| item.id.as_str())
+                            .collect::<Vec<_>>(),
+                        expected
+                            .iter()
+                            .map(String::as_str)
+                            .skip((current_page as usize - 1) * 2)
+                            .take(2)
+                            .collect::<Vec<_>>()
+                    );
+                }
+            }
+        }
+    }
+    database.close().await;
+}
+
+#[tokio::test]
+async fn usage_pages_keep_recovered_deliveries_during_projection_changes() {
+    use gateway_admin::model::observability::UsageRecordStatus;
+
+    let Some(database) = TestDatabase::create("usage_recovered_delivery").await else {
+        return;
+    };
+    let start = chrono::DateTime::parse_from_rfc3339("2026-09-01T10:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let range = ObservabilityRange::new(start, start + TimeDelta::minutes(20)).unwrap();
+    for (id, minute) in [("full", 2), ("edge", 17)] {
+        seed(&database.pool, id, start + TimeDelta::minutes(minute), &[]).await;
+    }
+    let repository = observability_repository(&database.pool);
+    // 列表保留已交付的成功记录，完整桶的常规汇总则排除已恢复记录
+    for stage in 0..3 {
+        if stage < 2 {
+            sqlx::query(
+                "update model_requests set recovery_request_id='retry',recovered_at=completed_at,
+                    recovery_attempt_count=1,request_observation_json=jsonb_set(
+                        request_observation_json,'{recovery}',jsonb_build_object('retryDelayMs',0,'totalLatencyMs',1)
+                    ) where id=$1",
+            )
+            .bind(if stage == 0 { "full" } else { "edge" })
+            .execute(&database.pool)
+            .await
+            .unwrap();
+        }
+        if stage == 1 {
+            sqlx::query("update model_requests set upstream_model_id='changed' where id='full'")
+                .execute(&database.pool)
+                .await
+                .unwrap();
+        } else {
+            super::drain_analytics(&database.pool).await;
+        }
+        for status in [UsageRecordStatus::Success, UsageRecordStatus::All] {
+            for model_contains in [Some("odel_"), None] {
+                for (current_page, expected) in [(1, Some("edge")), (2, Some("full")), (3, None)] {
+                    let page = repository
+                        .list_usage_records(UsageRecordQuery {
+                            status,
+                            range,
+                            filter: UsageRecordFilter {
+                                model_contains: model_contains.map(str::to_owned),
+                                ..Default::default()
+                            },
+                            current_page,
+                            page_size: ObservabilityPageSize::new(1).unwrap(),
+                        })
+                        .await
+                        .unwrap();
+                    assert_eq!(page.total, 2, "stage={stage}, status={status:?}");
+                    assert_eq!(page.items.len(), usize::from(expected.is_some()));
+                    assert_eq!(page.items.first().map(|row| row.id.as_str()), expected);
+                }
+            }
+        }
+    }
+    database.close().await;
+}
+
+#[tokio::test]
+async fn model_substring_cutoff_in_last_representable_quarter_keeps_matching_rows() {
+    use gateway_admin::model::observability::UsageRecordStatus;
+
+    let Some(database) = TestDatabase::create("usage_last_quarter").await else {
+        return;
+    };
+    // 先完成初始投影，确保首页通过刻钟计数合并待处理请求
+    seed(
+        &database.pool,
+        "projection_ready",
+        Utc::now() - TimeDelta::hours(1),
+        &[],
+    )
+    .await;
+    super::drain_analytics(&database.pool).await;
+    let end = chrono::DateTime::<Utc>::MAX_UTC - TimeDelta::seconds(1);
+    let start = end - TimeDelta::minutes(8);
+    seed(
+        &database.pool,
+        "last_quarter",
+        start + TimeDelta::minutes(1),
+        &[],
+    )
+    .await;
+    let page = observability_repository(&database.pool)
+        .list_usage_records(UsageRecordQuery {
+            status: UsageRecordStatus::All,
+            range: ObservabilityRange::new(start, end).unwrap(),
+            filter: UsageRecordFilter {
+                model_contains: Some("odel_".to_owned()),
+                ..Default::default()
+            },
+            current_page: 1,
+            page_size: ObservabilityPageSize::new(10).unwrap(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(page.total, 1);
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].id, "last_quarter");
+    database.close().await;
+}
+
+#[tokio::test]
 async fn usage_pages_preserve_order_and_exact_totals_from_both_ends() {
     let Some(database) = TestDatabase::create("usage_bidirectional_pages").await else {
         return;
