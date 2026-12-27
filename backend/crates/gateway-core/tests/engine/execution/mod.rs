@@ -2100,10 +2100,11 @@ fn check_native_response_observations(
         {
             let websocket = observer.websocket_observations.lock().unwrap();
             assert_eq!(websocket.len(), expected_websocket_events);
-            assert!(websocket.iter().all(|observation| {
-                observation.wire().protocol() == "xai"
-                    && observation.wire().data().get("native_translated").is_none()
-            }));
+            assert!(
+                websocket
+                    .iter()
+                    .all(|(protocol, translated)| protocol == "xai" && !*translated)
+            );
         }
         started.session.commit_downstream(Some(200)).await.unwrap();
         started.session.detach_finalize().await;
@@ -2885,20 +2886,21 @@ impl Provider for ObservationProvider {
 #[derive(Default)]
 struct RecordingRequestObserver {
     observations: Mutex<Vec<RequestObservation>>,
-    websocket_observations: Mutex<Vec<WebSocketResponseObservation>>,
+    websocket_observations: Mutex<Vec<(String, bool)>>,
 }
 
 impl RequestObserverPlan for RecordingRequestObserver {
     fn dispatch_websocket_response(
         &self,
-        generation: ExtensionSetReference,
-        observation: WebSocketResponseObservation,
+        generation: &ExtensionSetReference,
+        observation: WebSocketResponseObservation<'_>,
     ) {
         assert!(generation.is_ready());
-        self.websocket_observations
-            .lock()
-            .unwrap()
-            .push(observation);
+        let wire = observation.wire();
+        self.websocket_observations.lock().unwrap().push((
+            wire.protocol().to_owned(),
+            wire.data().get("native_translated").is_some(),
+        ));
     }
 
     fn dispatch(&self, generation: ExtensionSetReference, observation: RequestObservation) {

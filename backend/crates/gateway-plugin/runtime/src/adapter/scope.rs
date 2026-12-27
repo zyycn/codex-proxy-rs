@@ -102,7 +102,7 @@ impl BindingScope {
 
     pub(crate) fn matches_websocket_observation(
         &self,
-        observation: &WebSocketResponseObservation,
+        observation: &WebSocketResponseObservation<'_>,
     ) -> bool {
         self.matches_identity(observation.client_key_id(), observation.account_group_ids())
             && self.matches_provider(Some(observation.provider()))

@@ -122,11 +122,9 @@ impl RequestObservationScope {
 
 /// 实际上游 WebSocket 响应事件的只读观察
 ///
-/// Key 与账号组只用于 Runtime 匹配冻结绑定，不得进入插件 wire；`wire` 保留策略加工前
-/// 的 Provider 原始事实，由 Runtime 再按正文读取授权投影
-#[derive(Clone, PartialEq)]
-pub struct WebSocketResponseObservation {
-    event_id: String,
+/// Key 与账号组只用于 Runtime 匹配冻结绑定，不得进入插件 wire
+/// 同步派发借用策略加工前的原始事件，后台任务只保留通过订阅和容量检查后的投影
+pub struct WebSocketResponseObservation<'a> {
     request_id: ModelRequestId,
     config_revision: ConfigRevision,
     client_scope: RequestObservationScope,
@@ -135,10 +133,10 @@ pub struct WebSocketResponseObservation {
     requested_model: Option<PublicModelId>,
     attempt: WebSocketResponseAttempt,
     sequence: u64,
-    wire: ProtocolWireEvent,
+    wire: &'a ProtocolWireEvent,
 }
 
-impl WebSocketResponseObservation {
+impl<'a> WebSocketResponseObservation<'a> {
     /// 创建一个已附加冻结 Key/组范围、尚未附加公开模型范围的实际上游事件
     #[must_use]
     pub fn new(
@@ -148,14 +146,9 @@ impl WebSocketResponseObservation {
         operation: OperationKind,
         attempt: WebSocketResponseAttempt,
         sequence: u64,
-        wire: ProtocolWireEvent,
+        wire: &'a ProtocolWireEvent,
     ) -> Self {
         Self {
-            event_id: format!(
-                "{}:websocket:{}:{sequence}",
-                request_id.as_str(),
-                attempt.attempt_index().get()
-            ),
             request_id,
             config_revision,
             client_scope,
@@ -191,8 +184,13 @@ impl WebSocketResponseObservation {
     }
 
     #[must_use]
-    pub fn event_id(&self) -> &str {
-        &self.event_id
+    pub fn event_id(&self) -> String {
+        format!(
+            "{}:websocket:{}:{}",
+            self.request_id.as_str(),
+            self.attempt_index().get(),
+            self.sequence
+        )
     }
 
     #[must_use]
@@ -246,8 +244,8 @@ impl WebSocketResponseObservation {
     }
 
     #[must_use]
-    pub const fn wire(&self) -> &ProtocolWireEvent {
-        &self.wire
+    pub const fn wire(&self) -> &'a ProtocolWireEvent {
+        self.wire
     }
 }
 
@@ -518,8 +516,8 @@ pub trait RequestObserverPlan: Send + Sync {
     /// 旁路观察一条实际上游 WebSocket 事件；未启用观察时，默认实现不额外处理事件
     fn dispatch_websocket_response(
         &self,
-        _generation: ExtensionSetReference,
-        _observation: WebSocketResponseObservation,
+        _generation: &ExtensionSetReference,
+        _observation: WebSocketResponseObservation<'_>,
     ) {
     }
 
@@ -662,7 +660,7 @@ impl RequestObservationDispatch {
         &self,
         attempt: WebSocketResponseAttempt,
         sequence: u64,
-        wire: ProtocolWireEvent,
+        wire: &ProtocolWireEvent,
     ) {
         let mut observation = WebSocketResponseObservation::new(
             self.state.context.request_id.clone(),
@@ -679,7 +677,7 @@ impl RequestObservationDispatch {
         }
         self.state
             .plan
-            .dispatch_websocket_response(self.state.generation.clone(), observation);
+            .dispatch_websocket_response(&self.state.generation, observation);
     }
 
     #[must_use]
