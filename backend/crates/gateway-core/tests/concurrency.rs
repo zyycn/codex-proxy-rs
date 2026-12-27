@@ -70,6 +70,137 @@ fn capacity_notifications_only_wake_the_matching_head_and_coalesce_between_retri
 }
 
 #[test]
+fn cancelling_a_head_during_local_broadcast_promotes_its_successor_once() {
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context, Wake, Waker};
+
+    use gateway_core::concurrency::{LocalCapacityNotifications, WaitTicket};
+
+    struct CancelHead(Mutex<Option<WaitTicket<&'static str>>>);
+
+    impl Wake for CancelHead {
+        fn wake(self: Arc<Self>) {
+            drop(self.0.lock().unwrap().take());
+        }
+    }
+
+    let notifications = LocalCapacityNotifications::default();
+    let first = notifications.subscribe();
+    let second = notifications.subscribe();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let cancelled = second.enqueue(&["account"], 3, deadline).unwrap();
+    let next = second.enqueue(&["account"], 3, deadline).unwrap();
+    let tail = second.enqueue(&["account"], 3, deadline).unwrap();
+    {
+        // 广播已选定两个队首，在唤醒回调内同步取消另一队首，后继尚未注册唤醒器
+        let head = first.enqueue(&["account"], 1, deadline).unwrap();
+        let waker = Waker::from(Arc::new(CancelHead(Mutex::new(Some(cancelled)))));
+        let mut cx = Context::from_waker(&waker);
+        let mut retry = std::pin::pin!(head.retry());
+        assert!(retry.as_mut().poll(&mut cx).is_pending());
+        notifications.notify_capacity_available(&"account");
+        assert_eq!(next.retry().now_or_never(), Some(Ok(())));
+        assert!(next.retry().now_or_never().is_none());
+        assert!(tail.turn().now_or_never().is_none());
+        assert_eq!(retry.as_mut().poll(&mut cx), std::task::Poll::Ready(Ok(())));
+    }
+
+    // 旧订阅失效后，下一次释放仍须到达存活队列的新队首
+    drop(first);
+    notifications.notify_capacity_available(&"account");
+    assert_eq!(next.retry().now_or_never(), Some(Ok(())));
+    assert!(tail.turn().now_or_never().is_none());
+}
+
+#[test]
+fn release_between_capacity_read_and_first_enqueue_only_rechecks_the_new_head_once() {
+    let queue = ConcurrencyWaitQueue::default();
+    let budget = ConcurrencyWaitBudget::default();
+    let make_wait = || {
+        CapacityWait::new(
+            &queue,
+            ConcurrencyQueuePolicy {
+                max_waiting: 2,
+                timeout: Duration::from_secs(5),
+            },
+            None,
+            &budget,
+        )
+    };
+    let mut first = make_wait();
+    let mut second = make_wait();
+    queue.notify_capacity_available(&"account");
+    assert_eq!(first.wait(&["account"]).now_or_never(), Some(Ok(())));
+    assert!(first.wait(&["account"]).now_or_never().is_none());
+    assert!(second.wait(&["account"]).now_or_never().is_none());
+    assert!(!second.can_try(&"account"));
+    assert!(first.can_try(&"account"));
+}
+
+#[test]
+fn changing_queues_rechecks_an_intervening_release_but_not_its_own_departure() {
+    let queue = ConcurrencyWaitQueue::default();
+    let budget = ConcurrencyWaitBudget::default();
+    let mut waiting = CapacityWait::new(
+        &queue,
+        ConcurrencyQueuePolicy {
+            max_waiting: 2,
+            timeout: Duration::from_secs(5),
+        },
+        None,
+        &budget,
+    );
+    assert!(!waiting.may_block());
+    assert!(waiting.wait(&["a"]).now_or_never().is_none());
+    assert!(waiting.may_block());
+    queue.notify_capacity_available(&"a");
+    assert_eq!(waiting.wait(&["a"]).now_or_never(), Some(Ok(())));
+    // A 复查期间 B 已释放，换队后应立即重查一次
+    queue.notify_capacity_available(&"b");
+    assert_eq!(waiting.wait(&["b"]).now_or_never(), Some(Ok(())));
+    assert!(!queue.has_waiters(&"a"));
+    assert!(queue.has_waiters(&"b"));
+    // 换队会主动退出旧队首，单凭这个动作不能在 A 与 B 间连续重试
+    assert!(waiting.wait(&["a"]).now_or_never().is_none());
+    assert!(waiting.wait(&["b"]).now_or_never().is_none());
+    // 还没等到首次复查就取消等待 future，继续复用同一预算换队
+    queue.notify_capacity_available(&"a");
+    assert_eq!(waiting.wait(&["a"]).now_or_never(), Some(Ok(())));
+    assert!(waiting.wait(&["a"]).now_or_never().is_none());
+}
+
+#[test]
+fn head_exit_before_enqueue_or_before_poll_triggers_only_one_recheck() {
+    let queue = ConcurrencyWaitQueue::default();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let first = queue.enqueue(&["account"], 2, deadline).unwrap();
+    let budget = ConcurrencyWaitBudget::default();
+    let mut arriving = CapacityWait::new(
+        &queue,
+        ConcurrencyQueuePolicy {
+            max_waiting: 2,
+            timeout: Duration::from_secs(5),
+        },
+        None,
+        &budget,
+    );
+    assert!(!arriving.can_try(&"account"));
+    drop(first);
+    assert_eq!(arriving.wait(&["account"]).now_or_never(), Some(Ok(())));
+    assert!(arriving.wait(&["account"]).now_or_never().is_none());
+
+    let promoted = queue.enqueue(&["account"], 2, deadline).unwrap();
+    drop(arriving);
+    assert_eq!(promoted.retry().now_or_never(), Some(Ok(())));
+    assert!(promoted.retry().now_or_never().is_none());
+
+    let polled = queue.enqueue(&["account"], 2, deadline).unwrap();
+    drop(promoted);
+    assert_eq!(polled.turn().now_or_never(), Some(Ok(())));
+    assert!(polled.retry().now_or_never().is_none());
+}
+
+#[test]
 fn cancelling_a_middle_waiter_preserves_fifo_and_reclaims_capacity() {
     block_on(async {
         let queue = ConcurrencyWaitQueue::default();
