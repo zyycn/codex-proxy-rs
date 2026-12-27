@@ -93,6 +93,12 @@ pub(super) fn validate(
             return Err(AdminError::invalid("身份映射只能用于客户端认证绑定"));
         }
     }
+    crate::adapter::observer::validate_bindings(manifest, &instance.bindings)?;
+    crate::adapter::policy::validate_bindings(manifest, &instance.bindings)?;
+    crate::adapter::middleware::validate_bindings(manifest, &instance.bindings)?;
+    crate::adapter::catalog::validate_bindings(manifest, &instance.bindings)?;
+    crate::adapter::upstream_adapter::validate_bindings(manifest, &instance.bindings)?;
+    crate::adapter::frontend_authentication::validate_bindings(manifest, &instance.bindings)?;
     Ok((
         configuration,
         crate::package::state_configuration(manifest)?,

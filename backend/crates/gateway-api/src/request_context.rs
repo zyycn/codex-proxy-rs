@@ -4,7 +4,10 @@ use axum::{
     extract::ConnectInfo,
     http::{HeaderMap, Request, header::USER_AGENT},
 };
-use gateway_core::engine::{extensions::RequestContext, middleware::MiddlewareHeader};
+use gateway_core::engine::{
+    extensions::{RequestContext, RequestFacts},
+    middleware::MiddlewareHeader,
+};
 use std::{
     net::{IpAddr, SocketAddr},
     sync::Arc,
@@ -16,7 +19,7 @@ pub(crate) fn capture<B>(request: &Request<B>) -> Arc<RequestContext> {
         .get::<ConnectInfo<SocketAddr>>()
         .map(|info| info.0);
     let (client_ip, _) = request_client_context(request.headers(), peer_addr);
-    Arc::new(RequestContext {
+    RequestFacts {
         method: request.method().to_string(),
         uri: request.uri().to_string(),
         http_version: format!("{:?}", request.version()),
@@ -32,7 +35,8 @@ pub(crate) fn capture<B>(request: &Request<B>) -> Arc<RequestContext> {
             .collect(),
         peer_addr,
         client_ip,
-    })
+    }
+    .freeze()
 }
 
 /// 保留宿主的来源地址解析顺序，插件仍可从入口快照自行解释转发头

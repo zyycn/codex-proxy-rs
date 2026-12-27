@@ -4,6 +4,7 @@ use super::*;
 use futures::TryStreamExt;
 use serde::{Deserialize, Serialize};
 use sqlx::{QueryBuilder, postgres::PgRow};
+use std::collections::BTreeMap;
 
 const SELECT: &str = "select id,client_api_key_ref,provider_kind,provider_account_ref,requested_model_id,upstream_model_id,request_observation_json #>> '{request,protocol}' as protocol,request_observation_json #>> '{request,endpoint}' as endpoint,operation,client_transport,service_tier,started_at,completed_at,outcome,input_tokens,output_tokens,cached_input_tokens,cache_write_input_tokens,reasoning_output_tokens,image_input_tokens,image_output_tokens,total_tokens,cost_source,cost_currency,cost_amount::text as cost_amount,billing_snapshot_json,provider_observation_json from model_requests";
 #[derive(Serialize, Deserialize)]
@@ -206,183 +207,208 @@ fn token_values(t: &UsageTokens) -> StoreResult<Vec<Option<i64>>> {
     })
     .collect()
 }
+
 pub(super) async fn write(
     tx: &mut Transaction<'_, Postgres>,
-    change: &UsageRecordChange,
-) -> StoreResult<bool> {
-    // 请求执行持有自己的状态；维护终态数据不参与运行请求的结算或租约
-    let running: Option<String> =
-        sqlx::query_scalar("select outcome from model_requests where id=$1 for update")
-            .bind(change.id())
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(db_error)?;
-    if running.as_deref() == Some("running") {
-        return Err(StoreError::Conflict {
-            entity: "usage record",
-            id: change.id().into(),
-            kind: crate::ConflictKind::InvalidTransition,
-            source: None,
-        });
-    }
-    match change {
-        UsageRecordChange::Delete { id } => Ok(sqlx::query(
-            "delete from model_requests where id=$1 and outcome<>'running'",
+    changes: &[UsageRecordChange],
+) -> StoreResult<Vec<String>> {
+    let mut changed_ids = Vec::with_capacity(changes.len());
+    for batch in write_batches(changes, UsageRecordChange::id) {
+        let ids: Vec<_> = batch.iter().map(UsageRecordChange::id).collect();
+        // 在固定顺序下锁住已有请求，再按输入顺序检查状态和缺失项
+        let locked: BTreeMap<String, bool> = sqlx::query_as(
+            "select id, outcome='running' from model_requests where id=any($1)
+             order by id for update",
         )
-        .bind(id)
-        .execute(&mut **tx)
+        .bind(&ids)
+        .fetch_all(&mut **tx)
         .await
         .map_err(db_error)?
-        .rows_affected()
-            > 0),
-        UsageRecordChange::Put { id, data } => {
-            let outcome =
-                serde_json::to_value(data.outcome).map_err(|_| invalid("invalid outcome"))?;
-            let outcome = outcome.as_str().ok_or_else(|| invalid("invalid outcome"))?;
-            let end = at(data
-                .completed_at_ms
-                .ok_or_else(|| invalid("completed time required"))?)?;
-            let obs = serde_json::json!({"request":{"configRevision":1,"protocol":data.protocol,"endpoint":data.endpoint,"compact":false},"routing":{"scope":"all","groupRefs":[],"groupNamesSnapshot":[]}});
-            let (source, amount, currency) = cost_parts(&data.cost);
-            let mut q = QueryBuilder::new(
-                "insert into model_requests(id,client_api_key_ref,provider_kind,provider_account_ref,requested_model_id,upstream_model_id,operation,client_transport,service_tier,started_at,recovery_lease_expires_at,completed_at,outcome,request_observation_json,client_status_code,downstream_committed_at,input_tokens,output_tokens,cached_input_tokens,cache_write_input_tokens,reasoning_output_tokens,image_input_tokens,image_output_tokens,total_tokens,cost_source,cost_amount,cost_currency) values (",
-            );
-            q.push_bind(id)
-                .push(",")
-                .push_bind(&data.client_key_ref)
-                .push(",")
-                .push_bind(&data.provider)
-                .push(",")
-                .push_bind(&data.account_ref)
-                .push(",")
-                .push_bind(&data.requested_model)
-                .push(",")
-                .push_bind(&data.model)
-                .push(",")
-                .push_bind(&data.operation)
-                .push(",")
-                .push_bind(&data.client_transport)
-                .push(",")
-                .push_bind(&data.service_tier)
-                .push(",")
-                .push_bind(at(data.started_at_ms)?)
-                .push(",")
-                .push_bind(end)
-                .push(",")
-                .push_bind(end)
-                .push(",")
-                .push_bind(outcome)
-                .push(",")
-                .push_bind(obs)
-                .push(",")
-                .push_bind(if data.outcome == UsageOutcome::Succeeded {
-                    Some(200i32)
-                } else {
-                    None
-                })
-                .push(",")
-                .push_bind(if data.outcome == UsageOutcome::Succeeded {
-                    Some(end)
-                } else {
-                    None
-                });
-            for token in token_values(&data.tokens)? {
-                q.push(",").push_bind(token);
-            }
-            q.push(",")
-                .push_bind(source)
-                .push(",")
-                .push_bind(amount)
-                .push("::numeric,")
-                .push_bind(currency)
-                .push(") on conflict(id) do update set ");
-            for (i, column) in [
-                "client_api_key_ref",
-                "provider_kind",
-                "provider_account_ref",
-                "requested_model_id",
-                "upstream_model_id",
-                "operation",
-                "client_transport",
-                "service_tier",
-                "started_at",
-                "recovery_lease_expires_at",
-                "completed_at",
-                "outcome",
-                "request_observation_json",
-                "client_status_code",
-                "downstream_committed_at",
-                "input_tokens",
-                "output_tokens",
-                "cached_input_tokens",
-                "cache_write_input_tokens",
-                "reasoning_output_tokens",
-                "image_input_tokens",
-                "image_output_tokens",
-                "total_tokens",
-                "cost_source",
-                "cost_amount",
-                "cost_currency",
-            ]
-            .iter()
-            .enumerate()
-            {
-                if i > 0 {
-                    q.push(",");
+        .into_iter()
+        .collect();
+        let failed = batch.iter().enumerate().find_map(|(index, change)| {
+            let error = match locked.get(change.id()) {
+                Some(true) => StoreError::Conflict {
+                    entity: "usage record",
+                    id: change.id().into(),
+                    kind: crate::ConflictKind::InvalidTransition,
+                    source: None,
+                },
+                None if matches!(change, UsageRecordChange::Update { .. }) => {
+                    StoreError::NotFound {
+                        entity: "usage record",
+                        id: change.id().into(),
+                        source: None,
+                    }
                 }
-                q.push(format!("{column}=excluded.{column}"));
-            }
-            q.push(",billing_snapshot_json=null where model_requests.outcome<>'running'");
-            let changed = q
-                .build()
-                .execute(&mut **tx)
+                _ => return None,
+            };
+            Some((index, error))
+        });
+        // 前面各项的数据库约束错误仍优先于更晚的状态错误
+        let end = failed.as_ref().map_or(batch.len(), |(index, _)| *index);
+        let valid = &batch[..end];
+        match valid {
+            [] => {}
+            [UsageRecordChange::Delete { .. }, ..] => {
+                let mut deleted: BTreeSet<String> = sqlx::query_scalar(
+                    "delete from model_requests where id=any($1) and outcome<>'running' returning id",
+                )
+                .bind(&ids[..end])
+                .fetch_all(&mut **tx)
                 .await
                 .map_err(db_error)?
-                .rows_affected()
-                > 0;
-            if !changed {
-                return Err(invalid("cannot replace running usage record"));
-            }
-            Ok(true)
-        }
-        UsageRecordChange::Update { id, tokens, cost } => {
-            if running.is_none() {
-                return Err(StoreError::NotFound {
-                    entity: "usage record",
-                    id: id.clone(),
-                    source: None,
-                });
-            }
-            let mut q = QueryBuilder::new("update model_requests set billing_snapshot_json=null");
-            if let Some(tokens) = tokens {
-                for (name, value) in [
-                    "input_tokens",
-                    "output_tokens",
-                    "cached_input_tokens",
-                    "cache_write_input_tokens",
-                    "reasoning_output_tokens",
-                    "image_input_tokens",
-                    "image_output_tokens",
-                    "total_tokens",
-                ]
                 .into_iter()
-                .zip(token_values(tokens)?)
-                {
-                    q.push(format!(",{name}=")).push_bind(value);
+                .collect();
+                changed_ids.extend(ids[..end].iter().filter_map(|id| deleted.take(*id)));
+            }
+            [first, ..] => {
+                let mut sql = match first {
+                    UsageRecordChange::Put { .. } => put(valid)?,
+                    _ => update(valid)?,
+                };
+                // 初次加锁时不存在的 ID 可能已被执行链用于新请求
+                let result = sql
+                    .build()
+                    .persistent(valid.len() == 1)
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(db_error)?;
+                if result.rows_affected() != end as u64 {
+                    return Err(invalid("cannot replace running usage record"));
                 }
+                changed_ids.extend(valid.iter().map(|change| change.id().to_owned()));
             }
-            if let Some(cost) = cost {
-                let (source, amount, currency) = cost_parts(cost);
-                q.push(",cost_source=")
-                    .push_bind(source)
-                    .push(",cost_amount=")
-                    .push_bind(amount)
-                    .push("::numeric,cost_currency=")
-                    .push_bind(currency);
-            }
-            q.push(" where id=").push_bind(id);
-            q.build().execute(&mut **tx).await.map_err(db_error)?;
-            Ok(true)
+        }
+        if let Some((_, error)) = failed {
+            return Err(error);
         }
     }
+    Ok(changed_ids)
+}
+
+const TOKEN_COLUMNS: [&str; 8] = [
+    "input_tokens",
+    "output_tokens",
+    "cached_input_tokens",
+    "cache_write_input_tokens",
+    "reasoning_output_tokens",
+    "image_input_tokens",
+    "image_output_tokens",
+    "total_tokens",
+];
+
+fn put(batch: &[UsageRecordChange]) -> StoreResult<QueryBuilder<Postgres>> {
+    let fields = [
+        "client_api_key_ref",
+        "provider_kind",
+        "provider_account_ref",
+        "requested_model_id",
+        "upstream_model_id",
+        "operation",
+        "client_transport",
+        "service_tier",
+        "started_at",
+        "recovery_lease_expires_at",
+        "completed_at",
+        "outcome",
+        "request_observation_json",
+        "client_status_code",
+        "downstream_committed_at",
+    ]
+    .into_iter()
+    .chain(TOKEN_COLUMNS)
+    .chain(["cost_source", "cost_amount", "cost_currency"]);
+    let mut sql = QueryBuilder::new("insert into model_requests(id");
+    for field in fields.clone() {
+        sql.push(",").push(field);
+    }
+    sql.push(") values ");
+    let mut rows: Vec<_> = batch.iter().collect();
+    rows.sort_unstable_by_key(|change| change.id());
+    for (index, change) in rows.into_iter().enumerate() {
+        let UsageRecordChange::Put { id, data } = change else {
+            unreachable!()
+        };
+        let outcome = serde_json::to_value(data.outcome).map_err(|_| invalid("invalid outcome"))?;
+        let outcome = outcome.as_str().ok_or_else(|| invalid("invalid outcome"))?;
+        let end = at(data
+            .completed_at_ms
+            .ok_or_else(|| invalid("completed time required"))?)?;
+        let obs = serde_json::json!({"request":{"configRevision":1,"protocol":data.protocol,"endpoint":data.endpoint,"compact":false},"routing":{"scope":"all","groupRefs":[],"groupNamesSnapshot":[]}});
+        let (source, amount, currency) = cost_parts(&data.cost);
+        let succeeded = data.outcome == UsageOutcome::Succeeded;
+        sql.push(if index == 0 { "(" } else { ",(" });
+        let mut row = sql.separated(",");
+        row.push_bind(id)
+            .push_bind(&data.client_key_ref)
+            .push_bind(&data.provider)
+            .push_bind(&data.account_ref)
+            .push_bind(&data.requested_model)
+            .push_bind(&data.model)
+            .push_bind(&data.operation)
+            .push_bind(&data.client_transport)
+            .push_bind(&data.service_tier)
+            .push_bind(at(data.started_at_ms)?)
+            .push_bind(end)
+            .push_bind(end)
+            .push_bind(outcome)
+            .push_bind(obs)
+            .push_bind(succeeded.then_some(200i32))
+            .push_bind(succeeded.then_some(end));
+        for token in token_values(&data.tokens)? {
+            row.push_bind(token);
+        }
+        row.push_bind(source)
+            .push_bind(amount)
+            .push_unseparated("::numeric")
+            .push_bind(currency);
+        sql.push(")");
+    }
+    sql.push(" on conflict(id) do update set billing_snapshot_json=null");
+    for field in fields {
+        sql.push(format!(",{field}=excluded.{field}"));
+    }
+    sql.push(" where model_requests.outcome<>'running'");
+    Ok(sql)
+}
+
+fn update(batch: &[UsageRecordChange]) -> StoreResult<QueryBuilder<Postgres>> {
+    let mut sql = QueryBuilder::new("update model_requests m set billing_snapshot_json=null");
+    // SQL NULL 表示未提交 Token 补丁，数组中的 NULL 则明确清空对应字段
+    for (index, column) in TOKEN_COLUMNS.into_iter().enumerate() {
+        sql.push(format!(
+            ",{column}=case when v.tokens is null then m.{column} else v.tokens[{}] end",
+            index + 1
+        ));
+    }
+    sql.push(
+        ",cost_source=coalesce(v.source,m.cost_source),
+               cost_amount=case when v.source is null then m.cost_amount else v.amount::numeric end,
+               cost_currency=case when v.source is null then m.cost_currency else v.currency end
+             from (values ",
+    );
+    for (index, change) in batch.iter().enumerate() {
+        let UsageRecordChange::Update { id, tokens, cost } = change else {
+            unreachable!()
+        };
+        let values = tokens.as_ref().map(token_values).transpose()?;
+        let (source, amount, currency) = match cost {
+            None => (None, None, None),
+            Some(cost) => {
+                let (source, amount, currency) = cost_parts(cost);
+                (Some(source), amount, currency)
+            }
+        };
+        sql.push(if index == 0 { "(" } else { ",(" });
+        sql.separated(",")
+            .push_bind(id)
+            .push_bind(values)
+            .push_bind(source)
+            .push_bind(amount)
+            .push_bind(currency);
+        sql.push(")");
+    }
+    sql.push(") as v(id,tokens,source,amount,currency) where m.id=v.id and m.outcome<>'running'");
+    Ok(sql)
 }

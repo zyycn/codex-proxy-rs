@@ -303,6 +303,13 @@ impl PluginPreparation for LifecycleFixture {
         self.prepare(snapshot).await
     }
 
+    fn configuration_change(
+        &self,
+        digest: &str,
+    ) -> Box<dyn gateway_admin::ports::plugins::PluginConfigurationChange + '_> {
+        Box::new(super::TestConfigurationChange(self, digest.to_owned()))
+    }
+
     async fn configuration_ready(
         &self,
         instance: PluginInstance,

@@ -1154,17 +1154,21 @@ struct RetryTestPolicy {
 }
 
 impl RequestPolicyPlan for RetryTestPolicy {
+    fn matches(&self, stage: RequestPolicyStage, _: RequestPolicyScope<'_>) -> bool {
+        matches!(stage, RequestPolicyStage::Retry)
+    }
+
     fn route_model(
         &self,
         _: ModelRouteInput,
     ) -> BoxFuture<'static, Result<ModelRouteDecision, RequestPolicyFault>> {
-        Box::pin(async { Ok(ModelRouteDecision::Unhandled) })
+        panic!("仅重试策略不应接收模型路由请求")
     }
     fn schedule_account(
         &self,
         _: AccountScheduleInput,
     ) -> BoxFuture<'static, Result<AccountScheduleDecision, RequestPolicyFault>> {
-        Box::pin(async { Ok(AccountScheduleDecision::Delegate) })
+        panic!("仅重试策略不应接收账号调度请求")
     }
     fn retry_decision(
         &self,
@@ -1487,7 +1491,7 @@ impl RequestPolicyPlan for NestedRoutingPolicy {
         &self,
         input: ModelRouteInput,
     ) -> BoxFuture<'static, Result<ModelRouteDecision, RequestPolicyFault>> {
-        let provider = if input.suppresses_plugin("nested-fixture") {
+        let provider = if input.scope().extensions.contains("nested-fixture") {
             "nested"
         } else {
             "openai"
@@ -1682,8 +1686,8 @@ fn scoped_request_policy_snapshot(
 }
 
 fn plugin_origin_scope() -> gateway_core::engine::extensions::ExtensionCallScope {
-    gateway_core::engine::extensions::ExtensionCallScope::default().with_request(Arc::new(
-        gateway_core::engine::extensions::RequestContext {
+    gateway_core::engine::extensions::ExtensionCallScope::default().with_request(
+        gateway_core::engine::extensions::RequestFacts {
             method: "POST".into(),
             uri: "/plugin/proxy".into(),
             http_version: "HTTP/1.1".into(),
@@ -1693,8 +1697,9 @@ fn plugin_origin_scope() -> gateway_core::engine::extensions::ExtensionCallScope
             )],
             peer_addr: None,
             client_ip: Some("192.0.2.49".parse().unwrap()),
-        },
-    ))
+        }
+        .freeze(),
+    )
 }
 
 #[test]
@@ -2099,10 +2104,11 @@ fn check_native_response_observations(
         {
             let websocket = observer.websocket_observations.lock().unwrap();
             assert_eq!(websocket.len(), expected_websocket_events);
-            assert!(websocket.iter().all(|observation| {
-                observation.wire().protocol() == "xai"
-                    && observation.wire().data().get("native_translated").is_none()
-            }));
+            assert!(
+                websocket
+                    .iter()
+                    .all(|(protocol, translated)| protocol == "xai" && !*translated)
+            );
         }
         started.session.commit_downstream(Some(200)).await.unwrap();
         started.session.detach_finalize().await;
@@ -2442,7 +2448,7 @@ fn model_routing_policy_selects_native_provider() {
         assert_eq!(selected.calls.load(Ordering::SeqCst), 1);
         let inputs = policy.inputs.lock().unwrap();
         assert_eq!(inputs.len(), 1);
-        assert_eq!(inputs[0].client_key_id().as_str(), "key_start_test");
+        assert_eq!(inputs[0].scope().client_key_id.as_str(), "key_start_test");
         assert_eq!(
             inputs[0]
                 .available_providers()
@@ -2884,20 +2890,21 @@ impl Provider for ObservationProvider {
 #[derive(Default)]
 struct RecordingRequestObserver {
     observations: Mutex<Vec<RequestObservation>>,
-    websocket_observations: Mutex<Vec<WebSocketResponseObservation>>,
+    websocket_observations: Mutex<Vec<(String, bool)>>,
 }
 
 impl RequestObserverPlan for RecordingRequestObserver {
     fn dispatch_websocket_response(
         &self,
-        generation: ExtensionSetReference,
-        observation: WebSocketResponseObservation,
+        generation: &ExtensionSetReference,
+        observation: WebSocketResponseObservation<'_>,
     ) {
         assert!(generation.is_ready());
-        self.websocket_observations
-            .lock()
-            .unwrap()
-            .push(observation);
+        let wire = observation.wire();
+        self.websocket_observations.lock().unwrap().push((
+            wire.protocol().to_owned(),
+            wire.data().get("native_translated").is_some(),
+        ));
     }
 
     fn dispatch(&self, generation: ExtensionSetReference, observation: RequestObservation) {
@@ -3693,6 +3700,7 @@ use gateway_core::engine::observation::{
 use gateway_core::engine::policy::{
     AccountPolicyError, AccountScheduleDecision, AccountScheduleInput, ModelRouteDecision,
     ModelRouteInput, RequestPolicyExtensionIndex, RequestPolicyFault, RequestPolicyPlan,
+    RequestPolicyScope, RequestPolicyStage,
 };
 use gateway_core::engine::probe::{AccountProbe, AccountProbeErrorSource, AccountProbeRequest};
 use gateway_core::engine::provider::{

@@ -214,8 +214,8 @@ async fn mixed_mounts_keep_independent_order_and_fresh_continuations() {
         .middleware(&generation)
         .unwrap();
     assert!(plan.has_http() && plan.has_websocket() && plan.has_service());
-    let extensions = ExtensionCallScope::default().with_request(Arc::new(
-        gateway_core::engine::extensions::RequestContext {
+    let extensions = ExtensionCallScope::default().with_request(
+        gateway_core::engine::extensions::RequestFacts {
             method: "POST".into(),
             uri: "/v1/responses?fixture=1".into(),
             http_version: "HTTP/2.0".into(),
@@ -225,8 +225,9 @@ async fn mixed_mounts_keep_independent_order_and_fresh_continuations() {
             ],
             peer_addr: Some("192.0.2.1:42000".parse().unwrap()),
             client_ip: Some("203.0.113.7".parse().unwrap()),
-        },
-    ));
+        }
+        .freeze(),
+    );
     let mut expected = Vec::new();
     for direction in [
         websocket::Direction::Incoming,
@@ -273,7 +274,10 @@ async fn mixed_mounts_keep_independent_order_and_fresh_continuations() {
                     connection_id: "connection".into(),
                     direction,
                     error_code: None,
-                    headers: Arc::from([]),
+                    headers: Arc::from([
+                        MiddlewareHeader::new("x-repeat", Bytes::from_static(b"current")),
+                        MiddlewareHeader::new("x-repeat", Bytes::from_static(&[255, 128])),
+                    ]),
                     cancellation: CancellationToken::new(),
                     sender: Arc::new(Sender),
                 },

@@ -9,6 +9,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use bytes::Bytes;
 use futures::{StreamExt as _, future::BoxFuture};
 use gateway_admin::model::plugins::instances::{PluginCapabilityBinding, PluginFailurePolicy};
@@ -89,7 +90,7 @@ impl UpstreamAccountConnection for Account {
 fn configuration(base: &str, streaming: bool) -> Value {
     json!({
         "upstream_registration":{"adapters":[{"id":"example","provider":"openai","base_url":format!("{base}/adapter/"),"paths":[{"path":"responses","purpose":"inference"}],"authentication_kinds":["oauth"],"account_ids":[],"transport":if streaming {"http_sse"} else {"http_json"},"protocol":"openai"}]},
-        "upstream_callbacks":[{"method":if streaming {"host.upstream.http.do_stream"} else {"host.upstream.http.do"},"params":{"method":"POST","path":"responses","headers":[["content-type",b"application/json".to_vec()]]},"body":"request"}],
+        "upstream_callbacks":[{"method":if streaming {"host.upstream.http.do_stream"} else {"host.upstream.http.do"},"params":{"method":"POST","path":"responses","headers":[["content-type",STANDARD.encode("application/json")]]},"body":"request"}],
         "upstream_events":[
             {"event":{"facts":[{"type":"started","id":"response-one","model":"native-model"}]}},
             {"event":{"facts":[{"type":"usage","usage":{"input_tokens":7,"output_tokens":2}},{"type":"completed","id":"response-one","model":"native-model","reason":"stop"}]},"wire":if streaming {"sse"} else {"http"},"continuation":{"scope":"persisted","upstream_response_id":"private-upstream-id","state":{"cursor":"opaque"}}}
@@ -722,7 +723,7 @@ async fn adapter_preserves_observation_updates_and_measures_only_real_output() {
             {"type":"content_added","index":0,"kind":"reasoning"}]},
          "observation":{"transport":"http_sse","http_version":"HTTP/2","status_code":200,
             "request_id":"upstream-494",
-            "client_headers":[{"name":"x-bytes","value":[255]},{"name":"x-bytes","value":[254]}],
+            "client_headers":[{"name":"x-bytes","value":"/w=="},{"name":"x-bytes","value":"/g=="}],
             "provider_metadata":"{ \"future\": 1e3 }","timings":{"connect_ms":5,"headers_ms":8}}},
         {"event":{"facts":[{"type":"reasoning_delta","index":0,"text":""}]}},
         {"event":{"facts":[{"type":"reasoning_delta","index":0,"text":"thinking"}]}},
@@ -824,12 +825,12 @@ async fn managed_http_preserves_byte_headers_trailers_and_version_for_plugins() 
             .collect();
         assert_eq!(observations[0]["http_version"], "HTTP/1.1");
         let headers = observations[0]["headers"].as_array().unwrap();
-        assert!(headers.contains(&json!(["x-bytes", [255]])));
-        assert!(headers.contains(&json!(["x-bytes", b"other".to_vec()])));
+        assert!(headers.contains(&json!(["x-bytes", "/w=="])));
+        assert!(headers.contains(&json!(["x-bytes", STANDARD.encode("other")])));
         let trailers = &observations.last().unwrap()["trailers"];
         assert_eq!(
             trailers,
-            &json!([["x-tail", [254]], ["x-tail", b"final".to_vec()]])
+            &json!([["x-tail", "/g=="], ["x-tail", STANDARD.encode("final")]])
         );
         drop(stream);
         drop(generation);
@@ -1181,7 +1182,7 @@ async fn adapter_overrides_auth_headers_and_rejects_stale_continuation() {
 
     let mut config = configuration(&server.uri(), false);
     config["upstream_callbacks"][0]["params"]["headers"] =
-        json!([["Authorization", b"injected".to_vec()]]);
+        json!([["Authorization", STANDARD.encode("injected")]]);
     let (cache, _, runtime) = setup(config).await;
     let generation = ExtensionPreparationPort::prepare(&runtime, ConfigRevision::new(1).unwrap())
         .await
@@ -1482,7 +1483,7 @@ async fn websocket_continuation_reuses_exact_connection_and_consumes_each_handle
         handshakes[0]["headers"]
             .as_array()
             .unwrap()
-            .contains(&json!(["x-bytes", b"handshake-value".to_vec()]))
+            .contains(&json!(["x-bytes", STANDARD.encode("handshake-value")]))
     );
 
     let error = execute(

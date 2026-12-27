@@ -226,7 +226,7 @@ async fn http_response_objects_share_pull_semantics_and_retire_eof_handles() {
         let frame = reply_callback(
             &mut host,
             &open_method,
-            json!({"status":200,"http_version":"HTTP/1.1","trailers":[],"headers":[["x-bytes",[255]],["x-bytes",b"other".to_vec()]],"stream":"private-handle"}),
+            json!({"status":200,"http_version":"HTTP/1.1","trailers":[],"headers":[["x-bytes","/w=="],["x-bytes","b3RoZXI="]],"stream":"private-handle"}),
             vec![],
         )
         .await;
@@ -252,7 +252,7 @@ async fn http_response_objects_share_pull_semantics_and_retire_eof_handles() {
         reply_callback(
             &mut host,
             &format!("{prefix}.stream_read"),
-            json!({"eof":true,"trailers":[["x-tail",[254]]]}),
+            json!({"eof":true,"trailers":[["x-tail","/g=="]]}),
             vec![],
         )
         .await;

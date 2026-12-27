@@ -37,7 +37,8 @@
 
 ## 执行与受管出站
 
-`TypedCall<UpstreamAdapterRequest>` 包含只读的 Key、账号、凭据版本、模型、协议、Header 和宿主续接投影；
+`TypedCall<UpstreamAdapterRequest>` 包含只读的 Key、账号、凭据版本、模型、协议、Header 和宿主续接投影。
+执行请求、受管 HTTP 和 WebSocket 握手的头部均使用[网络回调的有序二元组](capabilities.md#网络)，保留同名多值和原始字节。
 原始请求正文位于 `call.payload`，原始账号凭据不进入插件输入。宿主首次消费冷流才调用插件
 
 `fast_mode` 是按选中账号及上游模型解析后的有效策略，取值为 `default`、`enabled`、`ultrafast` 或 `disabled`，请求设置的显式覆盖优先于分组策略。OpenAI 在 attempt 中间件之前将 Fast 设置应用到正文基线，
@@ -114,7 +115,8 @@ Core 仍复核续接归属、外部副作用、交付与重试预算；这不保
 未知用量或价格保留未知。宿主确认 RPC 正常结束后才发布完成事实，插件不能独立结算或组织换号重试
 
 `UpstreamAdapterEvent.observation` 接收 `ResponseObservation` 原始观测：HTTP 版本、状态、请求 ID、回显模型、
-服务档位、字节响应头、Provider JSON 元数据及 `ResponseTimings`。`transport` 与注册传输类型一致；
+服务档位、字节响应头、Provider JSON 元数据及 `ResponseTimings`。`client_headers` 使用与[入口快照](capabilities.md#请求上下文)相同的 `MiddlewareHeader` 列表。
+`transport` 与注册传输类型一致。
 已提供字段覆盖同次执行的旧值，缺失字段或空 headers 保留已有观测，允许独立的观测事件及失败事件携带观测。
 `provider_metadata` 应为不超过 32 KiB 的 JSON 对象文本。格式无效或过大时，宿主忽略该字段并保留上次有效值，继续处理同一事件中的响应和用量。
 `ExecutionEvent.host` 是宿主结果的只读快照，不能用于回写费用、发送状态或续接

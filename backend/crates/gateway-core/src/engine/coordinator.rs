@@ -2297,7 +2297,7 @@ where
             return;
         };
         self.websocket_observation_sequence = self.websocket_observation_sequence.saturating_add(1);
-        observer.websocket_response(attempt, self.websocket_observation_sequence, wire.clone());
+        observer.websocket_response(attempt, self.websocket_observation_sequence, wire);
     }
 
     fn reset_uncommitted_observations(&mut self) {

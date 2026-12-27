@@ -42,6 +42,30 @@ impl CreditWindow {
         Ok(())
     }
 
+    // 只有信用不足才计时，避免每个可直接发送的分片读取系统时钟
+    async fn wait(
+        changed: impl Future<Output = ()>,
+        deadline: &CallDeadline,
+        cancellation: &CallCancellation,
+    ) -> Result<(), SessionError> {
+        let started = tracing::enabled!(tracing::Level::TRACE).then(std::time::Instant::now);
+        let result = tokio::select! {
+            biased;
+            () = cancellation.cancelled() => Err(SessionError::Cancelled),
+            () = deadline.wait() => Err(SessionError::Timeout),
+            () = changed => Ok(()),
+        };
+        if let Some(started) = started {
+            tracing::trace!(
+                event = "plugin.rpc.credit_wait",
+                wait_us = started.elapsed().as_micros() as u64,
+                interrupted = result.is_err(),
+                "插件流信用等待结束"
+            );
+        }
+        result
+    }
+
     /// 分片必须能在初始窗口内独立发出，后续信用只补回已消费的分片
     pub(super) async fn fragment_limit(
         &self,
@@ -62,12 +86,7 @@ impl CreditWindow {
                     );
                 }
             }
-            tokio::select! {
-                biased;
-                () = cancellation.cancelled() => return Err(SessionError::Cancelled),
-                () = deadline.wait() => return Err(SessionError::Timeout),
-                () = changed => {}
-            }
+            Self::wait(changed, deadline, cancellation).await?;
         }
     }
 
@@ -93,12 +112,7 @@ impl CreditWindow {
                     return Ok(());
                 }
             }
-            tokio::select! {
-                biased;
-                () = cancellation.cancelled() => return Err(SessionError::Cancelled),
-                () = deadline.wait() => return Err(SessionError::Timeout),
-                () = changed => {}
-            }
+            Self::wait(changed, deadline, cancellation).await?;
         }
     }
 }

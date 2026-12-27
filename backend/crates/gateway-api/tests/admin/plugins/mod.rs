@@ -636,6 +636,13 @@ impl gateway_admin::ports::plugins::PluginStateLifecycle for TestPluginPorts {
 
 #[async_trait]
 impl gateway_admin::ports::plugins::PluginPreparation for TestPluginPorts {
+    fn configuration_change(
+        &self,
+        _: &str,
+    ) -> Box<dyn gateway_admin::ports::plugins::PluginConfigurationChange + '_> {
+        unreachable!("unused plugin fixture")
+    }
+
     async fn configuration_ready(
         &self,
         _: gateway_admin::model::plugins::instances::PluginInstance,

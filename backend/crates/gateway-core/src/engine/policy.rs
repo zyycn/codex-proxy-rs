@@ -39,6 +39,17 @@ pub struct ModelRouteInput {
 
 impl ModelRouteInput {
     #[must_use]
+    pub fn scope(&self) -> RequestPolicyScope<'_> {
+        RequestPolicyScope {
+            client_key_id: &self.client_key_id,
+            account_group_ids: &self.account_group_ids,
+            extensions: &self.extension_scope,
+            provider: None,
+            model: Some(self.requested_model.as_str()),
+        }
+    }
+
+    #[must_use]
     pub const fn request_body_limit(&self) -> Option<usize> {
         self.request_body_limit
     }
@@ -46,26 +57,6 @@ impl ModelRouteInput {
     #[must_use]
     pub const fn request_id(&self) -> &super::ModelRequestId {
         &self.request_id
-    }
-
-    #[must_use]
-    pub const fn client_key_id(&self) -> &ClientApiKeyId {
-        &self.client_key_id
-    }
-
-    #[must_use]
-    pub fn account_group_ids(&self) -> &[AccountGroupId] {
-        &self.account_group_ids
-    }
-
-    #[must_use]
-    pub fn extension_scope(&self) -> &ExtensionCallScope {
-        &self.extension_scope
-    }
-
-    #[must_use]
-    pub fn suppresses_plugin(&self, instance_id: &str) -> bool {
-        self.extension_scope.contains(instance_id)
     }
 
     #[must_use]
@@ -228,6 +219,17 @@ pub struct AccountScheduleInput {
 
 impl AccountScheduleInput {
     #[must_use]
+    pub fn scope(&self) -> RequestPolicyScope<'_> {
+        RequestPolicyScope {
+            client_key_id: &self.client_key_id,
+            account_group_ids: &self.account_group_ids,
+            extensions: &self.extension_scope,
+            provider: Some(&self.provider),
+            model: self.model.as_deref(),
+        }
+    }
+
+    #[must_use]
     pub const fn request_body_limit(&self) -> Option<usize> {
         self.request_body_limit
     }
@@ -240,26 +242,6 @@ impl AccountScheduleInput {
     #[must_use]
     pub const fn attempt_index(&self) -> NonZeroU32 {
         self.attempt_index
-    }
-
-    #[must_use]
-    pub const fn client_key_id(&self) -> &ClientApiKeyId {
-        &self.client_key_id
-    }
-
-    #[must_use]
-    pub fn account_group_ids(&self) -> &[AccountGroupId] {
-        &self.account_group_ids
-    }
-
-    #[must_use]
-    pub fn extension_scope(&self) -> &ExtensionCallScope {
-        &self.extension_scope
-    }
-
-    #[must_use]
-    pub fn suppresses_plugin(&self, instance_id: &str) -> bool {
-        self.extension_scope.contains(instance_id)
     }
 
     #[must_use]
@@ -318,15 +300,26 @@ pub struct RetryFacts {
 #[derive(Debug, Clone)]
 pub struct RetryInput {
     pub request_id: super::ModelRequestId,
-    pub client_key_id: ClientApiKeyId,
-    pub account_group_ids: Arc<[AccountGroupId]>,
-    pub extension_scope: ExtensionCallScope,
+    client_key_id: ClientApiKeyId,
+    account_group_ids: Arc<[AccountGroupId]>,
+    extension_scope: ExtensionCallScope,
     pub facts: RetryFacts,
     execution_effects: Arc<ExecutionEffects>,
     request_body_limit: Option<usize>,
 }
 
 impl RetryInput {
+    #[must_use]
+    pub fn scope(&self) -> RequestPolicyScope<'_> {
+        RequestPolicyScope {
+            client_key_id: &self.client_key_id,
+            account_group_ids: &self.account_group_ids,
+            extensions: &self.extension_scope,
+            provider: Some(&self.facts.provider),
+            model: self.facts.model.as_deref(),
+        }
+    }
+
     #[must_use]
     pub const fn request_body_limit(&self) -> Option<usize> {
         self.request_body_limit
@@ -356,8 +349,30 @@ pub enum AccountPolicyError {
     StaleCandidate,
 }
 
+/// 在投影正文和候选前已知的绑定事实，Provider 在路由阶段尚未确定
+#[derive(Clone, Copy)]
+pub struct RequestPolicyScope<'a> {
+    pub client_key_id: &'a ClientApiKeyId,
+    pub account_group_ids: &'a [AccountGroupId],
+    pub extensions: &'a ExtensionCallScope,
+    pub provider: Option<&'a ProviderKind>,
+    pub model: Option<&'a str>,
+}
+
+#[derive(Clone, Copy)]
+pub enum RequestPolicyStage {
+    Routing,
+    Scheduling,
+    Retry,
+}
+
 /// 一个发布代次的不可变请求策略计划
 pub trait RequestPolicyPlan: Send + Sync + fmt::Debug {
+    /// 无绑定范围的策略接收全部输入，按范围编译的计划可提前跳过未命中的阶段
+    fn matches(&self, _stage: RequestPolicyStage, _scope: RequestPolicyScope<'_>) -> bool {
+        true
+    }
+
     fn retry_decision(
         &self,
         _input: RetryInput,
@@ -401,6 +416,28 @@ impl fmt::Debug for RequestPolicyContext {
 }
 
 impl RequestPolicyContext {
+    fn matches(
+        &self,
+        stage: RequestPolicyStage,
+        provider: Option<&ProviderKind>,
+        model: Option<&str>,
+    ) -> bool {
+        self.plan.matches(
+            stage,
+            RequestPolicyScope {
+                client_key_id: &self.client_key_id,
+                account_group_ids: &self.account_group_ids,
+                extensions: &self.extension_scope,
+                provider,
+                model,
+            },
+        )
+    }
+
+    pub(super) fn routes_model(&self, model: &PublicModelId) -> bool {
+        self.matches(RequestPolicyStage::Routing, None, Some(model.as_str()))
+    }
+
     /// 路由、调度和重试沿用同一次模型执行的冻结预算
     #[must_use]
     pub const fn with_request_body_limit(mut self, bytes: usize) -> Self {
@@ -409,6 +446,13 @@ impl RequestPolicyContext {
     }
 
     pub async fn retry_decision(&self, facts: RetryFacts) -> RetryDecision {
+        if !self.matches(
+            RequestPolicyStage::Retry,
+            Some(&facts.provider),
+            facts.model.as_deref(),
+        ) {
+            return RetryDecision::Delegate;
+        }
         self.plan
             .retry_decision(RetryInput {
                 request_id: self.request_id.clone(),
@@ -500,6 +544,9 @@ impl RequestPolicyContext {
         context: &mut AccountSelectionContext,
         ownership: AccountScheduleOwnership<'_>,
     ) -> Result<Option<AccountSelection<'a>>, AccountPolicyError> {
+        if !self.matches(RequestPolicyStage::Scheduling, Some(provider), model) {
+            return Ok(AccountSelector.select(candidates, context));
+        }
         let eligible = AccountSelector.policy_candidates(candidates, context);
         if eligible.is_empty() {
             return Ok(None);

@@ -225,7 +225,11 @@ impl HttpCallbacks<'_> {
                 }
                 let chunk = result?;
                 Ok(RpcReply {
-                    result: serde_json::json!({"eof":chunk.is_none(), "trailers": trailers}),
+                    result: serde_json::to_value(wire::HttpStreamReadResult {
+                        eof: chunk.is_none(),
+                        trailers,
+                    })
+                    .map_err(|_| invalid())?,
                     payload: chunk.map_or_else(Vec::new, |chunk| chunk.to_vec()),
                 })
             }

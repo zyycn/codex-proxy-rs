@@ -22,6 +22,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use bytes::Bytes;
 use futures::future::BoxFuture;
 use gateway_admin::{
@@ -471,6 +472,8 @@ async fn marker_lines(path: &std::path::Path, count: usize) -> Vec<serde_json::V
 
 #[tokio::test]
 async fn model_router_preserves_order_and_exposes_complete_request_data() {
+    use gateway_core::operation::{RawJsonPayload, TokenCountRequest};
+
     let markers = tempfile::tempdir().unwrap();
     let marker = markers.path().join("routes.jsonl");
     let (cache, runtime) = setup(vec![
@@ -546,6 +549,24 @@ async fn model_router_preserves_order_and_exposes_complete_request_data() {
         ])
     );
     assert!(!lines[1].to_string().contains("secret"));
+    // 新一轮路由即使复用同一请求上下文，也必须使用自己的原始正文和头
+    let raw = r#"{ "model": "public-a", "unknown_field": [ 1, 2 ] }"#;
+    let payload = RawJsonPayload::new("openai", Bytes::from_static(raw.as_bytes())).unwrap();
+    let raw_decision = context
+        .route_model(
+            Operation::CountTokens(TokenCountRequest::from_raw_json(payload)),
+            PublicModelId::new("public-a").unwrap(),
+            BTreeSet::from([ProviderKind::new("openai").unwrap()]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(raw_decision, decision);
+    let lines = marker_lines(&marker, 4).await;
+    assert_eq!(lines.len(), 4);
+    for line in &lines[2..] {
+        assert_eq!(line["body"], raw);
+        assert_eq!(line["request"]["headers"], serde_json::json!([]));
+    }
     drop(context);
     drop(generation);
     super::wait_until_empty(cache.path()).await;
@@ -998,7 +1019,7 @@ async fn middleware_next_and_lazy_body_mapping_use_one_real_rpc_call() {
             middleware_headers()
                 .iter()
                 .map(|header| serde_json::json!({
-                    "name":header.name(), "value":header.value().to_vec(),
+                    "name":header.name(), "value":STANDARD.encode(header.value()),
                 }))
                 .collect()
         )

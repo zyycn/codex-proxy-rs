@@ -1,7 +1,7 @@
 //! RPC 调用表唯一持有调度、回调、响应流和取消确认，统一完成调用资源回收
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
@@ -38,6 +38,8 @@ pub(crate) struct Shared {
 struct State {
     failure: Option<RpcError>,
     calls: BTreeMap<u64, PendingCall>,
+    // 排队与确认的预算相同，按阶段起点排序即可取得最早期限；相同起点由调用 ID 区分
+    cancellations: BTreeSet<(tokio::time::Instant, u64)>,
 }
 
 impl State {
@@ -47,12 +49,25 @@ impl State {
             .filter(|call| call.cancellation.is_none())
             .map(|call| &call.context)
     }
+
+    fn expired_cancellation(
+        &self,
+        timeout: Duration,
+    ) -> Option<(&CallContext, &PendingCancellation)> {
+        let (started_at, id) = self.cancellations.first()?;
+        if started_at.elapsed() < timeout {
+            return None;
+        }
+        let call = self.calls.get(id)?;
+        Some((&call.context, call.cancellation.as_ref()?))
+    }
 }
 
 struct PendingCall {
     _barrier: Option<Arc<dyn gateway_admin::ports::plugins::PluginCallGuard>>,
     _slot: Arc<OwnedSemaphorePermit>,
     execution: Option<OwnedSemaphorePermit>,
+    started_at: Instant,
     deadline: CallDeadline,
     handler: Arc<dyn CallbackHandler>,
     revoked: bool,
@@ -67,8 +82,8 @@ struct PendingCall {
 
 struct PendingCancellation {
     error: RpcError,
-    deadline: tokio::time::Instant,
-    transmitted: bool,
+    queued_at: tokio::time::Instant,
+    transmitted_at: Option<tokio::time::Instant>,
 }
 
 // 调度状态只属于父任务；回调完成与恢复授权分别推进
@@ -90,7 +105,7 @@ enum Scheduling {
 struct CallbackTask {
     task: tokio::task::AbortHandle,
     pauses_budget: bool,
-    _permit: OwnedSemaphorePermit,
+    _permit: Arc<OwnedSemaphorePermit>,
 }
 
 impl Drop for CallbackTask {
@@ -123,6 +138,7 @@ impl PendingCall {
             instance_id = self.context.instance_id,
             call_id = self.context.call_id,
             stage = ?self.context.stage,
+            elapsed_us = self.started_at.elapsed().as_micros() as u64,
             outcome = result.as_ref().map_or_else(|error| error.diagnostic().0, |_| "success"),
             "插件 RPC 调用结束"
         );
@@ -130,11 +146,11 @@ impl PendingCall {
         let sender = self.result.take();
         // 先同步关闭调用资源，Core 才能在收到结果时看到全部发送副作用
         drop(self);
-        if let Some(stream) = stream {
-            stream.finish(result.as_ref().map(|_| ()).map_err(Clone::clone));
-        }
+        // 首结果失败时调用方拿不到流，首结果成功后只有终态接收者需要错误详情
         if let Some(sender) = sender {
             let _ = sender.send(result);
+        } else if let Some(stream) = stream {
+            stream.finish(result.map(drop));
         }
     }
 }
@@ -157,6 +173,7 @@ impl Shared {
             state: Mutex::new(State {
                 failure: None,
                 calls: BTreeMap::new(),
+                cancellations: BTreeSet::new(),
             }),
             started_at: Instant::now(),
             expected_stop: AtomicBool::new(false),
@@ -222,6 +239,7 @@ impl Shared {
                 _barrier: admission.barrier,
                 _slot: admission.slot,
                 execution: Some(admission.execution),
+                started_at: Instant::now(),
                 deadline: deadline.clone(),
                 handler,
                 revoked: false,
@@ -245,9 +263,9 @@ impl Shared {
     pub(crate) async fn settle_cancellations(&self) {
         let ids: Vec<_> = self
             .state()
-            .calls
+            .cancellations
             .iter()
-            .filter_map(|(id, call)| call.cancellation.is_some().then_some(*id))
+            .map(|&(_, id)| id)
             .collect();
         loop {
             let changed = self.cancellations_changed.notified();
@@ -287,6 +305,7 @@ impl Shared {
             for call in state.calls.values_mut() {
                 call.revoke();
             }
+            state.cancellations.clear();
             (std::mem::take(&mut state.calls), observer)
         };
         drop(state);
@@ -478,10 +497,11 @@ impl Shared {
             }
             return;
         }
+        let queued_at = tokio::time::Instant::now();
         call.cancellation = Some(PendingCancellation {
             error: error.clone(),
-            deadline: tokio::time::Instant::now() + self.maximum_queue_timeout,
-            transmitted: false,
+            queued_at,
+            transmitted_at: None,
         });
         // 同步撤销不能跨越取消确认：收到确认的并发任务可能立即复用实例
         // CallbackHandler::finish 合同要求非阻塞；真正的等待与结果交付放在锁外
@@ -493,15 +513,16 @@ impl Shared {
             instance_id = call.context.instance_id,
             call_id = id,
             stage = ?call.context.stage,
+            elapsed_us = call.started_at.elapsed().as_micros() as u64,
             reason = error.diagnostic().0,
             "插件 RPC 调用已撤销，等待进程确认"
         );
+        state.cancellations.insert((queued_at, id));
         drop(state);
-        if let Some(stream) = stream {
-            stream.finish(Err(error.clone()));
-        }
         if let Some(result) = result {
             let _ = result.send(Err(error));
+        } else if let Some(stream) = stream {
+            stream.finish(Err(error));
         }
         self.send_control(Frame::control(Message::Cancel { id }));
         self.cancellations_changed.notify_waiters();
@@ -517,37 +538,34 @@ impl Shared {
             // 对端确认可能先于写泵恢复执行，已退休调用不再建立期限
             return;
         };
-        cancellation.transmitted = true;
         // 写入管道不代表对端已处理，确认还需经过插件输入与输出队列
-        cancellation.deadline = tokio::time::Instant::now() + self.maximum_queue_timeout;
+        let now = tokio::time::Instant::now();
+        let queued_at = cancellation.queued_at;
+        cancellation.transmitted_at = Some(now);
+        state.cancellations.remove(&(queued_at, id));
+        state.cancellations.insert((now, id));
         drop(state);
         self.cancellations_changed.notify_waiters();
     }
 
     pub(super) fn cancellation_deadline(&self) -> Option<tokio::time::Instant> {
         self.state()
-            .calls
-            .values()
-            .filter_map(|call| call.cancellation.as_ref().map(|pending| pending.deadline))
-            .min()
+            .cancellations
+            .first()
+            .map(|&(started_at, _)| started_at + self.maximum_queue_timeout)
     }
 
     pub(super) fn expire_cancellation(&self) -> bool {
         let state = self.state();
-        let now = tokio::time::Instant::now();
-        let Some((call, cancellation)) = state.calls.values().find_map(|call| {
-            call.cancellation
-                .as_ref()
-                .filter(|pending| pending.deadline <= now)
-                .map(|pending| (call, pending))
-        }) else {
+        let Some((context, cancellation)) = state.expired_cancellation(self.maximum_queue_timeout)
+        else {
             return false;
         };
         tracing::warn!(
             event = "plugin.rpc.cancellation_timeout",
-            instance_id = call.context.instance_id,
-            call_id = call.context.call_id,
-            phase = if cancellation.transmitted {
+            instance_id = context.instance_id,
+            call_id = context.call_id,
+            phase = if cancellation.transmitted_at.is_some() {
                 "confirmation"
             } else {
                 "send_queue"
@@ -562,15 +580,28 @@ impl Shared {
 
     pub fn acknowledge_cancellation(&self, id: u64) -> Result<(), RpcError> {
         let mut state = self.state();
-        if !state
+        let cancellation = state
             .calls
             .get(&id)
-            .is_some_and(|call| call.cancellation.is_some())
-        {
-            return Err(RpcError::Protocol(None));
-        }
-        let call = state.calls.remove(&id);
+            .and_then(|call| call.cancellation.as_ref())
+            .ok_or(RpcError::Protocol(None))?;
+        let queued_at = cancellation.queued_at;
+        let transmitted_at = cancellation.transmitted_at;
+        state
+            .cancellations
+            .remove(&(transmitted_at.unwrap_or(queued_at), id));
+        let call = state.calls.remove(&id).ok_or(RpcError::Protocol(None))?;
         drop(state);
+        tracing::debug!(
+            event = "plugin.rpc.cancellation_acknowledged",
+            instance_id = call.context.instance_id,
+            call_id = id,
+            stage = ?call.context.stage,
+            elapsed_us = call.started_at.elapsed().as_micros() as u64,
+            cancellation_us = queued_at.elapsed().as_micros() as u64,
+            confirmation_us = transmitted_at.map(|start| start.elapsed().as_micros() as u64),
+            "插件已确认取消"
+        );
         drop(call);
         self.cancellations_changed.notify_waiters();
         Ok(())
@@ -582,7 +613,7 @@ impl Shared {
         id: u64,
         method: &str,
         task: tokio::task::AbortHandle,
-        permit: OwnedSemaphorePermit,
+        permit: Arc<OwnedSemaphorePermit>,
     ) -> bool {
         let mut state = self.state();
         let Some(call) = state
@@ -720,8 +751,12 @@ impl Shared {
         }
     }
 
-    pub(super) fn try_callback_slot(&self) -> Option<OwnedSemaphorePermit> {
-        self.callback_slots.clone().try_acquire_owned().ok()
+    pub(super) fn try_callback_slot(&self) -> Option<Arc<OwnedSemaphorePermit>> {
+        self.callback_slots
+            .clone()
+            .try_acquire_owned()
+            .ok()
+            .map(Arc::new)
     }
 
     pub(super) async fn wait_for_callbacks(&self, limits: RpcLimits) {

@@ -5,42 +5,103 @@ use super::*;
 use sqlx::QueryBuilder;
 use std::collections::BTreeMap;
 
-fn dimensions(key: &UsageAggregateKey) -> Vec<String> {
+fn dimensions(key: &UsageAggregateKey) -> [&str; 7] {
     let d = &key.dimensions;
     [
-        &d.provider,
-        &d.model,
-        &d.account_ref,
-        &d.client_key_ref,
-        &d.operation,
-        &d.transport,
+        d.provider.as_deref().unwrap_or_default(),
+        d.model.as_deref().unwrap_or_default(),
+        d.account_ref.as_deref().unwrap_or_default(),
+        d.client_key_ref.as_deref().unwrap_or_default(),
+        d.operation.as_deref().unwrap_or_default(),
+        d.transport.as_deref().unwrap_or_default(),
+        &key.key,
     ]
-    .into_iter()
-    .map(|v| v.clone().unwrap_or_default())
-    .chain(std::iter::once(key.key.clone()))
-    .collect()
 }
-pub(super) async fn write(
-    tx: &mut Transaction<'_, Postgres>,
-    change: UsageAggregateChange,
-) -> StoreResult<UsageAggregateKey> {
+
+fn identity(change: &UsageAggregateChange) -> &UsageAggregateKey {
     match change {
-        UsageAggregateChange::Delete { identity } => {
-            sqlx::query("delete from request_analytics_1h where collection=$1 and bucket_start=$2 and dimensions=$3 and outcome=''").bind(AGGREGATE_COLLECTION).bind(at(identity.bucket_start_ms)?).bind(dimensions(&identity)).execute(&mut **tx).await.map_err(db_error)?;
-            Ok(identity)
-        }
-        UsageAggregateChange::Put { aggregate } => {
-            let counts: BTreeMap<_, _> = aggregate
-                .counts
-                .iter()
-                .map(|(metric, value)| (*metric, value.get()))
-                .collect();
-            sqlx::query("insert into request_analytics_1h(bucket_start,collection,dimensions,outcome,schema_version,histogram_version,counts,costs,distributions) values($1,$2,$3,'',0,0,$4,$5,'{}') on conflict(bucket_start,collection,dimensions,outcome) do update set counts=excluded.counts,costs=excluded.costs")
-                .bind(at(aggregate.identity.bucket_start_ms)?).bind(AGGREGATE_COLLECTION).bind(dimensions(&aggregate.identity)).bind(sqlx::types::Json(counts)).bind(sqlx::types::Json(aggregate.costs)).execute(&mut **tx).await.map_err(db_error)?;
-            Ok(aggregate.identity)
-        }
+        UsageAggregateChange::Delete { identity } => identity,
+        UsageAggregateChange::Put { aggregate } => &aggregate.identity,
     }
 }
+
+pub(super) async fn write(
+    tx: &mut Transaction<'_, Postgres>,
+    changes: Vec<UsageAggregateChange>,
+) -> StoreResult<Vec<UsageAggregateKey>> {
+    for batch in write_batches(&changes, |change| {
+        let key = identity(change);
+        (key.bucket_start_ms, dimensions(key))
+    }) {
+        // 覆盖和删除都由数据库按完整键排序后加锁，避免依赖客户端排序规则
+        let mut sql = QueryBuilder::new("with incoming as (values ");
+        for (index, change) in batch.iter().enumerate() {
+            let key = identity(change);
+            sql.push(if index == 0 { "(" } else { ",(" });
+            let mut row = sql.separated(",");
+            row.push_bind(at(key.bucket_start_ms)?)
+                .push_bind(dimensions(key));
+            if let UsageAggregateChange::Put { aggregate } = change {
+                let counts: BTreeMap<_, _> = aggregate
+                    .counts
+                    .iter()
+                    .map(|(metric, value)| (*metric, value.get()))
+                    .collect();
+                row.push_bind(sqlx::types::Json(counts))
+                    .push_bind(sqlx::types::Json(&aggregate.costs));
+            }
+            sql.push(")");
+        }
+        match batch[0] {
+            UsageAggregateChange::Delete { .. } => {
+                sql.push(
+                    "), locked as (
+                     select bucket_start, collection, dimensions, outcome
+                     from request_analytics_1h a
+                     join incoming i(bucket_start,dimensions) using(bucket_start,dimensions)
+                     where collection = ",
+                )
+                .push_bind(AGGREGATE_COLLECTION)
+                .push(
+                    " and outcome = ''
+                     order by bucket_start, dimensions for update of a)
+                     delete from request_analytics_1h a using locked l
+                     where (a.bucket_start, a.collection, a.dimensions, a.outcome) =
+                           (l.bucket_start, l.collection, l.dimensions, l.outcome)",
+                );
+            }
+            UsageAggregateChange::Put { .. } => {
+                sql.push(
+                    ") insert into request_analytics_1h(
+                        bucket_start,collection,dimensions,outcome,schema_version,
+                        histogram_version,counts,costs,distributions)
+                     select bucket_start,",
+                )
+                .push_bind(AGGREGATE_COLLECTION)
+                .push(
+                    ",dimensions,'',0,0,counts,costs,'{}'
+                     from incoming i(bucket_start,dimensions,counts,costs)
+                     order by bucket_start,dimensions
+                     on conflict(bucket_start,collection,dimensions,outcome) do update
+                     set counts=excluded.counts,costs=excluded.costs",
+                );
+            }
+        }
+        sql.build()
+            .persistent(batch.len() == 1)
+            .execute(&mut **tx)
+            .await
+            .map_err(db_error)?;
+    }
+    Ok(changes
+        .into_iter()
+        .map(|change| match change {
+            UsageAggregateChange::Delete { identity } => identity,
+            UsageAggregateChange::Put { aggregate } => aggregate.identity,
+        })
+        .collect())
+}
+
 pub(super) async fn list(
     tx: &mut Transaction<'_, Postgres>,
     request: UsagePageQuery,

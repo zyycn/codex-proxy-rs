@@ -93,6 +93,36 @@ async fn bounded_initial_queue_waits_and_releases_cancelled_or_expired_waiters()
     session.shutdown(Duration::from_secs(1)).await;
 }
 
+#[tokio::test]
+async fn confirming_one_cancellation_keeps_the_other_deadline_active() {
+    let (_cache, session) = limited(
+        Arc::new(Callbacks::default()),
+        RpcLimits {
+            maximum_executing_calls: 3,
+            ..limits()
+        },
+    )
+    .await;
+    let mut confirmed = Box::pin(call(&session, "hang"));
+    let mut ignored = Box::pin(call(&session, "hang_uncancellable"));
+    assert!(futures::poll!(&mut confirmed).is_pending());
+    assert!(futures::poll!(&mut ignored).is_pending());
+    // 等前两个调用写出，再以相同起点登记取消；插件只确认第一个
+    call(&session, "echo").await.unwrap();
+    tokio::time::pause();
+    drop(confirmed);
+    drop(ignored);
+    tokio::task::yield_now().await;
+    tokio::time::resume();
+    call(&session, "echo").await.unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(1), call(&session, "hang"))
+        .await
+        .expect("the outstanding cancellation must still expire");
+    assert!(matches!(result, Err(RpcError::Cancelled)));
+    assert!(!session.is_ready());
+    session.shutdown(Duration::from_secs(1)).await;
+}
+
 struct NextCallbacks {
     entered: mpsc::UnboundedSender<()>,
     release: Arc<Semaphore>,

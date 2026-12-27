@@ -72,10 +72,7 @@ fn middleware_request_keeps_body_out_of_json_and_rejects_unknown_fields() {
     missing.as_object_mut().unwrap().remove("account_relation");
     assert!(serde_json::from_value::<MiddlewareRequestHead>(missing).is_err());
     assert_eq!(wire["transport"], "http_sse");
-    assert_eq!(
-        wire["headers"][0]["value"],
-        json!([101, 110, 97, 98, 108, 101, 100])
-    );
+    assert_eq!(wire["headers"][0]["value"], "ZW5hYmxlZA==");
     assert!(wire.get("body").is_none());
     assert!(serde_json::from_value::<MiddlewareRequestHead>(wire.clone()).is_ok());
 
@@ -107,23 +104,29 @@ fn next_distinguishes_preserve_from_replace_empty_and_uses_incremental_headers()
             },
             MiddlewareHeaderMutation::Append {
                 name: "x-new".into(),
-                value: b"new".to_vec(),
+                value: vec![0, 255],
             },
         ],
         body: MiddlewareRequestBody::Replace,
         capabilities: None,
     };
+    let wire = serde_json::to_value(&replace).unwrap();
     assert_eq!(
-        serde_json::to_value(replace).unwrap(),
+        wire,
         json!({
             "protocol":"xai",
             "header_mutations":[
                 {"operation":"remove","name":"x-old"},
-                {"operation":"append","name":"x-new","value":[110,101,119]}
+                {"operation":"append","name":"x-new","value":"AP8="}
             ],
             "body":"replace"
         })
     );
+    assert!(serde_json::from_value::<MiddlewareNextRequest>(wire).unwrap() == replace);
+    for value in [json!([0, 255]), json!("AP8"), json!("!")] {
+        let append = json!({"operation":"append", "name":"x-new", "value":value});
+        assert!(serde_json::from_value::<MiddlewareHeaderMutation>(append).is_err());
+    }
 }
 
 #[test]

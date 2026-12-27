@@ -9,6 +9,31 @@ use gateway_plugin_sdk::call::model::{CanonicalEvent, ExecutionEvent, WireEvent,
 use serde_json::json;
 
 #[test]
+fn managed_http_preserves_ordered_binary_header_pairs_and_checks_encoding() {
+    use gateway_plugin_sdk::call::host::HttpRequest;
+
+    let request = HttpRequest {
+        method: "GET".into(),
+        url: "https://example.test".into(),
+        headers: vec![
+            ("x-repeat".into(), vec![0xfb, 0xff]),
+            ("x-repeat".into(), Vec::new()),
+        ],
+    };
+    let mut encoded = serde_json::to_value(&request).unwrap();
+    assert_eq!(
+        encoded["headers"],
+        json!([["x-repeat", "+/8="], ["x-repeat", ""]])
+    );
+    let decoded: HttpRequest = serde_json::from_value(encoded.clone()).unwrap();
+    assert_eq!(decoded.headers, request.headers);
+    for invalid in [json!([251, 255]), json!("+/8"), json!("-_8=")] {
+        encoded["headers"][0][1] = invalid;
+        assert!(serde_json::from_value::<HttpRequest>(encoded.clone()).is_err());
+    }
+}
+
+#[test]
 fn log_contract_defaults_and_closed_fields_are_stable() {
     let request: LogRequest =
         serde_json::from_value(json!({"event":"provider.connected"})).unwrap();

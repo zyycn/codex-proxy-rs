@@ -108,6 +108,7 @@ pub struct UpstreamAdapterRequest {
     pub fast_mode: String,
     /// 宿主发送调用前相对 Core 请求计时起点已经过的毫秒数
     pub request_elapsed_ms: u64,
+    #[serde(with = "crate::http::pairs")]
     pub headers: Vec<(String, Vec<u8>)>,
     /// 只能来自同账号、同插件代次的宿主续接记录，不从客户端正文信任此值
     pub continuation: Option<UpstreamContinuation>,
@@ -201,6 +202,7 @@ pub struct UpstreamFailure {
 pub struct UpstreamHttpRequest {
     pub method: String,
     pub path: String,
+    #[serde(with = "crate::http::pairs")]
     pub headers: Vec<(String, Vec<u8>)>,
     #[serde(default)]
     pub query: Vec<(String, String)>,
@@ -210,6 +212,7 @@ pub struct UpstreamHttpRequest {
 #[serde(deny_unknown_fields)]
 pub struct UpstreamWebSocketRequest {
     pub path: String,
+    #[serde(with = "crate::http::pairs")]
     pub headers: Vec<(String, Vec<u8>)>,
     #[serde(default)]
     pub query: Vec<(String, String)>,

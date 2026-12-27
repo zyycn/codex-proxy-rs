@@ -12,7 +12,17 @@ async fn read_json<T: DeserializeOwned>(
     bytes: usize,
 ) -> Result<T, FrameError> {
     let data = read_payload(reader, bytes).await?;
-    Ok(serde_json::from_slice(&data)?)
+    let started = tracing::enabled!(tracing::Level::TRACE).then(std::time::Instant::now);
+    let value = serde_json::from_slice(&data)?;
+    if let Some(started) = started {
+        tracing::trace!(
+            event = "plugin.rpc.decode",
+            json_bytes = bytes,
+            decode_us = started.elapsed().as_micros() as u64,
+            "插件 RPC 数据段解码完成"
+        );
+    }
+    Ok(value)
 }
 
 /// 完整读取一帧，I/O 分块不限制普通调用正文总量

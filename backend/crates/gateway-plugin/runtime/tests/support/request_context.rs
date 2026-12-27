@@ -4,12 +4,12 @@ use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
 use gateway_core::engine::{
-    extensions::RequestContext,
+    extensions::{RequestContext, RequestFacts},
     middleware::{MiddlewareError, MiddlewareHeader, http},
 };
 
 pub fn request() -> Arc<RequestContext> {
-    Arc::new(RequestContext {
+    RequestFacts {
         method: "POST".into(),
         uri: "/entry?fixture=original".into(),
         http_version: "HTTP/2".into(),
@@ -19,7 +19,8 @@ pub fn request() -> Arc<RequestContext> {
         ],
         peer_addr: Some("[2001:db8::1]:1234".parse().unwrap()),
         client_ip: Some("203.0.113.7".parse().unwrap()),
-    })
+    }
+    .freeze()
 }
 
 #[derive(Default)]

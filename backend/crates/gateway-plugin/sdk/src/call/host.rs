@@ -97,7 +97,7 @@ pub struct LogResult {
 pub struct HttpRequest {
     pub method: String,
     pub url: String,
-    #[serde(default)]
+    #[serde(default, with = "crate::http::pairs")]
     pub headers: Vec<(String, Vec<u8>)>,
 }
 
@@ -149,8 +149,19 @@ pub struct AccountHttpRequest {
 pub struct HttpResponse {
     pub status: u16,
     pub http_version: String,
+    #[serde(with = "crate::http::pairs")]
     pub headers: Vec<(String, Vec<u8>)>,
     pub stream: Option<String>,
+    #[serde(with = "crate::http::pairs")]
+    pub trailers: Vec<(String, Vec<u8>)>,
+}
+
+/// 受管 HTTP 流的一次读取结果，正文独立放在二进制载荷
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HttpStreamReadResult {
+    pub eof: bool,
+    #[serde(default, with = "crate::http::pairs")]
     pub trailers: Vec<(String, Vec<u8>)>,
 }
 

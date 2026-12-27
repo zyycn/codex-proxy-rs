@@ -1,6 +1,9 @@
 //! 执行扩展计划的冻结解析、入口请求事实与插件调用作用域
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, Mutex},
+};
 
 /// 一次请求已经进入过的插件实例集合
 ///
@@ -165,9 +168,9 @@ impl ExecutionExtensionIndex {
     }
 }
 
-/// 不可变入口快照；正文由所属中间件资源持有，不随每次扩展调用复制
-#[derive(Clone, PartialEq, Eq)]
-pub struct RequestContext {
+/// 进入中间件链前的请求事实，正文由所属中间件资源持有
+#[derive(PartialEq, Eq)]
+pub struct RequestFacts {
     pub method: String,
     pub uri: String,
     pub http_version: String,
@@ -176,13 +179,55 @@ pub struct RequestContext {
     pub client_ip: Option<std::net::IpAddr>,
 }
 
+impl RequestFacts {
+    #[must_use]
+    pub fn freeze(self) -> Arc<RequestContext> {
+        Arc::new(RequestContext {
+            facts: self,
+            projections: Mutex::default(),
+        })
+    }
+}
+
+/// 请求和派生调用共用的不可变入口，WebSocket 沿用握手时的快照
+pub struct RequestContext {
+    facts: RequestFacts,
+    projections: Mutex<http::Extensions>,
+}
+
+impl RequestContext {
+    #[must_use]
+    pub fn facts(&self) -> &RequestFacts {
+        &self.facts
+    }
+
+    /// 每种扩展投影只从入口事实构造一次，不能捕获当前阶段的改写或授权
+    /// 投影表按需分配，随所属请求或连接一起释放
+    #[must_use]
+    pub fn projection<T: Send + Sync + 'static>(&self, project: fn(&RequestFacts) -> T) -> Arc<T> {
+        let mut projections = self
+            .projections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Arc::clone(projections.get_or_insert_with(|| Arc::new(project(&self.facts))))
+    }
+}
+
+impl PartialEq for RequestContext {
+    fn eq(&self, other: &Self) -> bool {
+        self.facts == other.facts
+    }
+}
+
+impl Eq for RequestContext {}
+
 impl std::fmt::Debug for RequestContext {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // URI 查询与请求头可能包含凭据，不进入诊断日志
         formatter
             .debug_struct("RequestContext")
-            .field("method", &self.method)
-            .field("http_version", &self.http_version)
+            .field("method", &self.facts.method)
+            .field("http_version", &self.facts.http_version)
             .finish_non_exhaustive()
     }
 }

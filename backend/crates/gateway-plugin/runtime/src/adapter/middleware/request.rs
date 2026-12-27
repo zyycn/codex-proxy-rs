@@ -47,8 +47,9 @@ pub(super) async fn invoke(
     if context.deadline().is_elapsed() || context.cancellation().is_cancelled() {
         return Err(MiddlewareError::Fault);
     }
+    let parts = MiddlewareInvocation::request_parts(&request, entry.omit_body);
     let invocation = MiddlewareInvocation::new(&context, request, next, entry.instance_id.clone());
-    let (protocol, headers, payload) = match invocation.request_parts(entry.omit_body) {
+    let (protocol, headers, payload) = match parts {
         Ok(projection) => projection,
         Err(_) => return recover_rpc(&entry, &invocation, RpcError::Context(None)).await,
     };

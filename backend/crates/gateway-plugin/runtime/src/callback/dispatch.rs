@@ -42,12 +42,12 @@ impl CallbackHandler for PluginCallbacks {
     }
 
     fn finish(&self, context: &CallContext) {
-        if let Some(call) = self
+        let call = self
             .calls
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&context.call_id)
-        {
+            .remove(&context.call_id);
+        if let Some(call) = call {
             call.close();
         }
     }
@@ -65,10 +65,16 @@ impl CallbackHandler for PluginCallbacks {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&context.call_id)
             .cloned();
+        if method == host::LOG {
+            let log = Arc::clone(&self.log);
+            return Box::pin(async move {
+                let call = call.ok_or_else(denied)?;
+                log.record(&call, context, params, &payload)
+            });
+        }
         let http = self.http.clone();
         let network = self.network.clone();
         let maximum_buffered_body_bytes = self.maximum_buffered_body_bytes;
-        let log = self.log.clone();
         let private_state = self.private_state.clone();
         let accounts = self.accounts.clone();
         let proxies = self.proxies.clone();
@@ -86,16 +92,7 @@ impl CallbackHandler for PluginCallbacks {
             let call = call.ok_or_else(denied)?;
             let scope = &call.scope;
             let (middleware, is_private_state) = {
-                let state = call
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if state.closed || call.deadline.is_elapsed() {
-                    return Err(denied());
-                }
-                if method == host::LOG {
-                    return log.record(&context, params, &payload);
-                }
+                let state = call.active_state()?;
                 // 只证明受管 HTTP 拒绝；其他能力即使只读，也不推测其业务副作用
                 if let Some(managed) = &scope.upstream
                     && !matches!(

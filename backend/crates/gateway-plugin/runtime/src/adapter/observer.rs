@@ -10,6 +10,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use bytes::Bytes;
 use gateway_admin::model::{
     AdminError,
     plugins::instances::{PluginCapabilityBinding, PluginFailurePolicy},
@@ -20,6 +21,7 @@ use gateway_core::{
         RequestObservation, RequestObservationOutcome, RequestObserverPlan,
         WebSocketResponseObservation,
     },
+    event::ProtocolWireEvent,
     metering::{CostEstimateStatus, CostSource},
     routing::extensions::ExtensionSetReference,
     upstream::UpstreamSendState,
@@ -54,7 +56,7 @@ impl ObserverEntry {
             .is_some_and(|scope| scope.matches_observation(observation))
     }
 
-    async fn observe(&self, event: Event, payload: Vec<u8>, extensions: ExtensionCallScope) {
+    async fn observe(&self, event: &Event, payload: Bytes, extensions: ExtensionCallScope) {
         let request_id = event.request_id();
         let mut context = self
             .session
@@ -64,7 +66,7 @@ impl ObserverEntry {
         let Ok(_scope) = self.callbacks.prepare_extensions(&context, extensions) else {
             return;
         };
-        let Ok(params) = serde_json::to_value(&event) else {
+        let Ok(params) = serde_json::to_value(event) else {
             tracing::warn!(
                 plugin_id = self.plugin_id,
                 request_id,
@@ -170,7 +172,7 @@ pub(crate) struct PluginObserverPlan {
 struct QueuedWebSocketObservation {
     event: Event,
     extensions: ExtensionCallScope,
-    payload: Vec<u8>,
+    payload: Bytes,
     entry_indexes: Vec<usize>,
     _payload_slot: OwnedSemaphorePermit,
 }
@@ -206,7 +208,7 @@ impl PluginObserverPlan {
     fn record_websocket_drop(
         &self,
         generation: &ExtensionSetReference,
-        observation: &WebSocketResponseObservation,
+        observation: &WebSocketResponseObservation<'_>,
         reason: &'static str,
         payload_bytes: Option<usize>,
     ) {
@@ -239,8 +241,8 @@ impl PluginObserverPlan {
 impl RequestObserverPlan for PluginObserverPlan {
     fn dispatch_websocket_response(
         &self,
-        generation: ExtensionSetReference,
-        observation: WebSocketResponseObservation,
+        generation: &ExtensionSetReference,
+        observation: WebSocketResponseObservation<'_>,
     ) {
         let entry_indexes = self
             .entries
@@ -257,12 +259,21 @@ impl RequestObserverPlan for PluginObserverPlan {
         if entry_indexes.is_empty() {
             return;
         }
-        let Ok(payload) = websocket_payload(&observation) else {
-            self.record_websocket_drop(&generation, &observation, "encoding_failed", None);
-            return;
+        let payload = match websocket_payload(observation.wire(), self.maximum_observer_queue_bytes)
+        {
+            Ok(payload) => payload,
+            Err(error) => {
+                let reason = if error.io_error_kind() == Some(std::io::ErrorKind::FileTooLarge) {
+                    "payload_too_large"
+                } else {
+                    "encoding_failed"
+                };
+                self.record_websocket_drop(generation, &observation, reason, None);
+                return;
+            }
         };
         let record_drop = |reason| {
-            self.record_websocket_drop(&generation, &observation, reason, Some(payload.len()));
+            self.record_websocket_drop(generation, &observation, reason, Some(payload.len()));
         };
         let payload_permits = match u32::try_from(payload.len().max(1)) {
             Ok(bytes) if payload.len() <= self.maximum_observer_queue_bytes => bytes,
@@ -284,7 +295,7 @@ impl RequestObserverPlan for PluginObserverPlan {
             return;
         };
         let Some(sender) =
-            self.websocket_sender(&handle, observation.request_id().as_str(), &generation)
+            self.websocket_sender(&handle, observation.request_id().as_str(), generation)
         else {
             record_drop("workers_exhausted");
             return;
@@ -307,7 +318,7 @@ impl RequestObserverPlan for PluginObserverPlan {
                 !payload.is_empty(),
             ))),
             extensions: observation.extension_scope().clone(),
-            payload: payload.into_owned(),
+            payload: Bytes::from(payload.into_owned()),
             entry_indexes,
             _payload_slot: payload_slot,
         });
@@ -339,6 +350,7 @@ impl RequestObserverPlan for PluginObserverPlan {
         handle.spawn(async move {
             let _generation = generation;
             let _slot = slot;
+            let event = Event::RequestCompleted(Box::new(wire_observation(&observation)));
             for entry in entries.iter() {
                 if observation.suppresses_plugin(&entry.instance_id) {
                     continue;
@@ -347,11 +359,7 @@ impl RequestObserverPlan for PluginObserverPlan {
                     continue;
                 }
                 entry
-                    .observe(
-                        Event::RequestCompleted(Box::new(wire_observation(&observation))),
-                        Vec::new(),
-                        observation.extension_scope().clone(),
-                    )
+                    .observe(&event, Bytes::new(), observation.extension_scope().clone())
                     .await;
             }
         });
@@ -399,30 +407,25 @@ async fn dispatch_websocket_queue(
     let _generation = generation;
     let _worker_slot = worker_slot;
     while let Some(queued) = receiver.recv().await {
-        let Some((&last, others)) = queued.entry_indexes.split_last() else {
-            continue;
-        };
-        for &index in others {
+        // 所有订阅共享同一份正文，整批完成后再归还队列字节额度
+        for &index in &queued.entry_indexes {
             entries[index]
                 .observe(
-                    queued.event.clone(),
+                    &queued.event,
                     queued.payload.clone(),
                     queued.extensions.clone(),
                 )
                 .await;
         }
-        entries[last]
-            .observe(queued.event, queued.payload, queued.extensions)
-            .await;
     }
 }
 
 fn wire_websocket_response(
-    observation: &WebSocketResponseObservation,
+    observation: &WebSocketResponseObservation<'_>,
     include_payload: bool,
 ) -> WebSocketResponse {
     WebSocketResponse {
-        event_id: observation.event_id().to_owned(),
+        event_id: observation.event_id(),
         request_id: observation.request_id().as_str().to_owned(),
         config_revision: observation.config_revision().get(),
         operation: observation.operation().as_str().to_owned(),
@@ -442,17 +445,18 @@ fn wire_websocket_response(
     }
 }
 
-fn websocket_payload(observation: &WebSocketResponseObservation) -> Result<Cow<'_, [u8]>, ()> {
-    if let Some(raw) = observation.wire().raw_websocket_message() {
+fn websocket_payload(
+    wire: &ProtocolWireEvent,
+    maximum_bytes: usize,
+) -> serde_json::Result<Cow<'_, [u8]>> {
+    if let Some(raw) = wire.raw_websocket_message() {
         return Ok(Cow::Borrowed(raw.as_bytes()));
     }
-    if let Some(raw) = observation.wire().raw_json_body() {
+    if let Some(raw) = wire.raw_json_body() {
         return Ok(Cow::Borrowed(raw));
     }
-    if observation.wire().has_json_data() {
-        return serde_json::to_vec(observation.wire().data())
-            .map(Cow::Owned)
-            .map_err(|_| ());
+    if wire.has_json_data() {
+        return crate::bounded_json::write(wire.data(), maximum_bytes, Vec::new()).map(Cow::Owned);
     }
     Ok(Cow::Borrowed(&[]))
 }

@@ -20,15 +20,10 @@ pub(super) fn decide(
 ) -> BoxFuture<'static, Result<RetryDecision, RequestPolicyFault>> {
     Box::pin(async move {
         let started = tokio::time::Instant::now();
-        let matched = entries.iter().filter(|entry| {
-            !input.extension_scope.contains(&entry.instance_id)
-                && entry.scope.matches_processing(
-                    &input.client_key_id,
-                    &input.account_group_ids,
-                    Some(&input.facts.provider),
-                    input.facts.model.as_deref(),
-                )
-        });
+        let scope = input.scope();
+        let matched = entries
+            .iter()
+            .filter(|entry| entry.scope.matches_policy(&entry.instance_id, scope));
         let timeout = matched
             .clone()
             .filter_map(|entry| entry.invocation.as_ref())
@@ -91,7 +86,8 @@ async fn call(
         Stage::Retry,
         timeout.min(invocation.session.budget(Stage::Retry)),
     );
-    context.request = crate::adapter::request_context(input.extension_scope.request());
+    let extensions = input.scope().extensions;
+    context.request = crate::adapter::request_context(extensions.request());
     context.request_id = Some(request.request_id.clone());
     context.attempt_id = Some(format!("{}:{}", request.request_id, request.attempt_index));
     let _scope = invocation
@@ -99,7 +95,7 @@ async fn call(
         .prepare_data_plane(
             &context,
             Some(input.execution_effects()),
-            input.extension_scope.clone(),
+            extensions.clone(),
             None,
             gateway_core::lifecycle::CancellationToken::new(),
             input.request_body_limit(),

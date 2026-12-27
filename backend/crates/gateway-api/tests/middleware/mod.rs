@@ -212,10 +212,11 @@ impl MiddlewarePlan for Plan {
                     Ok(response)
                 }
                 Mode::Rewrite => {
-                    let facts = context
+                    let snapshot = context
                         .extensions
                         .request()
                         .expect("entry request snapshot");
+                    let facts = snapshot.facts();
                     assert_eq!(facts.method, "POST");
                     assert_eq!(facts.uri, "/unrecognized/client/path?raw=%2f%FF");
                     assert_eq!(facts.http_version, "HTTP/1.1");
@@ -229,7 +230,7 @@ impl MiddlewarePlan for Plan {
                             .count(),
                         2
                     );
-                    assert!(!format!("{facts:?}").contains("fixture-secret"));
+                    assert!(!format!("{snapshot:?}").contains("fixture-secret"));
                     assert_eq!(request.uri(), "/unrecognized/client/path?raw=%2f%FF");
                     assert_eq!(request.headers()["authorization"], "Bearer fixture-secret");
                     assert_eq!(request.headers().get_all("x-repeat").iter().count(), 2);
@@ -245,6 +246,7 @@ impl MiddlewarePlan for Plan {
                             .extensions
                             .request()
                             .unwrap()
+                            .facts()
                             .headers
                             .iter()
                             .all(|h| h.name() != header)

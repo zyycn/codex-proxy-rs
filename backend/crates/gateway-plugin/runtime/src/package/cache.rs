@@ -10,7 +10,7 @@ use super::{PackageError, ValidatedPackage};
 
 /// 每次准备创建独立私有目录；存储中的包体为权威，缓存不会被原地升级
 pub struct PreparedPackage {
-    directory: tempfile::TempDir,
+    directory: Arc<tempfile::TempDir>,
     executable: PathBuf,
     package: Arc<ValidatedPackage>,
 }
@@ -43,7 +43,7 @@ impl ValidatedPackage {
         }
         let executable = directory.path().join(&self.manifest.main);
         Ok(PreparedPackage {
-            directory,
+            directory: Arc::new(directory),
             executable,
             package: Arc::clone(self),
         })
@@ -51,6 +51,10 @@ impl ValidatedPackage {
 }
 
 impl PreparedPackage {
+    pub(crate) fn directory_lease(&self) -> Arc<tempfile::TempDir> {
+        Arc::clone(&self.directory)
+    }
+
     #[must_use]
     pub fn executable(&self) -> &Path {
         &self.executable

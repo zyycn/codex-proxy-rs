@@ -13,10 +13,13 @@ use tokio::{
 
 use super::{CallbackHandler, RpcError, RpcReply, Shared};
 
+// 初始 Credit 与 Call 排在同一队列，只有 Call 的载荷占字节额度
+pub(super) type QueuedFrame = (EncodedFrame, Option<tokio::sync::OwnedSemaphorePermit>);
+
 pub(super) fn start<W, R>(
     writer: W,
     reader: R,
-    data: mpsc::Receiver<EncodedFrame>,
+    data: mpsc::Receiver<QueuedFrame>,
     control: mpsc::Receiver<EncodedFrame>,
     shared: Arc<Shared>,
     callbacks: Arc<dyn CallbackHandler>,
@@ -30,7 +33,7 @@ pub(super) fn start<W, R>(
 
 async fn write_loop<W: AsyncWrite + Unpin>(
     mut writer: W,
-    mut data: mpsc::Receiver<EncodedFrame>,
+    mut data: mpsc::Receiver<QueuedFrame>,
     mut control: mpsc::Receiver<EncodedFrame>,
     shared: Arc<Shared>,
 ) {
@@ -42,10 +45,10 @@ async fn write_loop<W: AsyncWrite + Unpin>(
         let frame = tokio::select! {
             biased;
             _ = stopped.changed() => return,
-            frame = control.recv() => frame,
+            frame = control.recv() => frame.map(|frame| (frame, None)),
             frame = data.recv() => frame,
         };
-        let Some(mut frame) = frame else {
+        let Some((mut frame, _bytes)) = frame else {
             shared.fail(RpcError::Closed(None));
             return;
         };
@@ -175,12 +178,14 @@ async fn read_loop<R: AsyncRead + Unpin>(
                         let handler = Arc::clone(&callbacks);
                         let response = Arc::clone(&shared);
                         let (ready, started) = oneshot::channel();
-                        let callback_method = method.clone();
+                        let task_permit = Arc::clone(&permit);
                         let task = tokio::spawn(async move {
+                            // 登记项负责等消费确认；任务侧须在回调 future 析构后才归还名额
+                            let _permit = task_permit;
                             // 先把任务归属登记到父调用，再允许执行宿主操作
-                            if started.await.is_err() {
+                            let Ok(method) = started.await else {
                                 return;
-                            }
+                            };
                             let result = handler.call(context, method, params, frame.payload).await;
                             let reply = match result {
                                 Ok(reply) => Frame {
@@ -212,11 +217,11 @@ async fn read_loop<R: AsyncRead + Unpin>(
                         if shared.track_callback(
                             parent_id,
                             id,
-                            &callback_method,
+                            &method,
                             task.abort_handle(),
                             permit,
                         ) {
-                            let _ = ready.send(());
+                            let _ = ready.send(method);
                         }
                     } else {
                         shared.send_control(Frame::control(Message::Error {

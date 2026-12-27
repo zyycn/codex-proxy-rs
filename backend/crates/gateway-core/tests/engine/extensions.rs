@@ -1,13 +1,51 @@
-//! 执行扩展索引的代次隔离、计划保活与租约替身
+//! 执行扩展的请求隔离、代次索引、计划保活与租约替身
 
 use std::sync::Arc;
 
-use gateway_core::engine::extensions::{ExecutionExtensionIndex, ExecutionExtensionPlans};
+use gateway_core::engine::extensions::{
+    ExecutionExtensionIndex, ExecutionExtensionPlans, ExtensionCallScope, RequestFacts,
+};
 use gateway_core::engine::upstream_adapter::{UpstreamAdapterPlan, UpstreamAdapterSelection};
 use gateway_core::routing::extensions::{ExtensionSetId, ExtensionSetLease, ExtensionSetReference};
 use gateway_core::{
     engine::AttemptContext, error::ProviderError, identity::ProviderKind, routing::UpstreamModelId,
 };
+
+#[test]
+fn request_projection_is_local_to_the_entry_and_shared_with_derived_scopes() {
+    let capture = || {
+        RequestFacts {
+            method: "GET".into(),
+            uri: "/socket".into(),
+            http_version: "HTTP/1.1".into(),
+            headers: Vec::new(),
+            peer_addr: None,
+            client_ip: None,
+        }
+        .freeze()
+    };
+    let entry = ExtensionCallScope::default().with_request(capture());
+    let child = entry.extending("stage".into()).unwrap();
+    let projected = entry
+        .request()
+        .unwrap()
+        .projection(|facts| facts.uri.clone());
+    let weak = Arc::downgrade(&projected);
+    let reused = child
+        .request()
+        .unwrap()
+        .projection(|facts| facts.uri.clone());
+    assert!(Arc::ptr_eq(&projected, &reused));
+
+    let next = capture();
+    assert_eq!(entry.request(), Some(next.as_ref()));
+    let independent = next.projection(|facts| facts.uri.clone());
+    assert!(!Arc::ptr_eq(&projected, &independent));
+    drop((projected, reused, entry));
+    assert!(weak.upgrade().is_some());
+    drop(child);
+    assert!(weak.upgrade().is_none());
+}
 
 struct ReadyLease;
 

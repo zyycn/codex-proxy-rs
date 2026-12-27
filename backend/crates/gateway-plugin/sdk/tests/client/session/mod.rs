@@ -294,6 +294,7 @@ async fn start_session_with_capacity<H: PluginHandler>(
         capacity,
         SessionConfig {
             maximum_stream_chunk_bytes: MAXIMUM_STREAM_CHUNK_BYTES,
+            maximum_queued_payload_bytes: MAXIMUM_STREAM_CHUNK_BYTES,
             maximum_calls: 4,
             maximum_callbacks: 4,
             maximum_buffered_stream_chunks: 16,
@@ -362,7 +363,7 @@ fn middleware_plugin(map_response: bool) -> impl PluginHandler {
                 mut request, next, ..
             } = call;
             if map_response {
-                request.body.push(b'!');
+                request.body_mut().push(b'!');
                 request.remove_header("x-old");
                 request.head.headers.push(MiddlewareHeader {
                     name: "x-direct".into(),

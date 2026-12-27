@@ -5,13 +5,17 @@ use std::{
     time::{Duration, Instant},
 };
 
+use bytes::Bytes;
 use gateway_host::process::{ProcessSpec, ProcessStartError, ProcessSupervisor};
 use gateway_plugin_sdk::{
     CallBudgetSource, CallContext, Frame, Handshake, Message, PROTOCOL_VERSION,
     ResolvedCallBudgets, Stage,
-    client::{CallDeadline, EncodedFrame, read_frame, write_frame},
+    client::{CallDeadline, EncodedFrame, FrameBudget, read_frame, write_frame},
 };
-use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio::{
+    io::{BufReader, BufWriter},
+    sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore, mpsc},
+};
 
 use super::{
     CallbackHandler, RpcError, RpcLimits, RpcReply, RpcSessionDiagnostic, RpcSessionLifecycle,
@@ -23,7 +27,9 @@ pub struct RpcSession {
     shared: Arc<Shared>,
     handshake: Handshake,
     budgets: ResolvedCallBudgets,
-    data: mpsc::Sender<EncodedFrame>,
+    data: mpsc::Sender<dispatch::QueuedFrame>,
+    data_bytes: FrameBudget,
+    reassembly: Arc<Semaphore>,
     slots: Arc<Semaphore>,
     next_call: AsyncMutex<u64>,
     limits: RpcLimits,
@@ -113,6 +119,7 @@ impl RpcSession {
             || limits.maximum_executing_calls == 0
             || limits.maximum_executing_calls > 256
             || limits.maximum_queued_calls > 256
+            || !(1..=Semaphore::MAX_PERMITS).contains(&limits.maximum_reassembly_bytes)
             || limits.maximum_queue_timeout.is_zero()
             || limits.maximum_callbacks == 0
             || limits.maximum_callbacks > 512
@@ -123,6 +130,8 @@ impl RpcSession {
         {
             return Err(RpcError::Context(None));
         }
+        let data_bytes =
+            FrameBudget::new(limits.maximum_queued_payload_bytes).ok_or(RpcError::Context(None))?;
         let manifest = package.package().manifest();
         let plugin_id = manifest.plugin_id().map_err(|source| {
             RpcError::Handshake(Some(gateway_core::error::ErrorSource::new(source)))
@@ -168,10 +177,13 @@ impl RpcSession {
             }
         };
         let gateway_host::process::ProcessConnection {
-            mut input,
-            mut output,
+            input,
+            output,
             control: process,
         } = process;
+        // 握手和读写循环共用缓冲区，逐帧刷新并保留 Ready 后预读的数据
+        let mut input = BufWriter::new(input);
+        let mut output = BufReader::new(output);
         let ready = tokio::time::timeout_at(deadline, async {
             write_frame(
                 &mut input,
@@ -235,6 +247,8 @@ impl RpcSession {
             callbacks.clone(),
         );
         let monitor = Arc::clone(&shared);
+        // 进程只需要私有目录，注册完成后即可释放归档和解包字节
+        let directory = package.directory_lease();
         let instance_id = handshake.instance_id.clone();
         tokio::spawn(async move {
             let reason = monitor.process.exited().await;
@@ -243,13 +257,15 @@ impl RpcSession {
             }
             monitor.fail(RpcError::Closed(None));
             // 等进程退出后再回收其文件，避免 Windows 上删除正在执行的制品
-            drop(package);
+            drop(directory);
         });
         Ok(Self {
             shared,
             handshake,
             budgets,
             data,
+            data_bytes,
+            reassembly: Arc::new(Semaphore::new(limits.maximum_reassembly_bytes)),
             slots: Arc::new(Semaphore::new(limits.maximum_calls)),
             next_call: AsyncMutex::new(1),
             limits,
@@ -321,7 +337,7 @@ impl RpcSession {
         method: &str,
         context: CallContext,
         params: serde_json::Value,
-        payload: Vec<u8>,
+        payload: Bytes,
         stream: Option<StreamIngress>,
         credit: Option<(u32, u32)>,
     ) -> Result<CompletedCall, RpcError> {
@@ -335,13 +351,15 @@ impl RpcSession {
         })?);
         let queued_at = Instant::now();
         let execution = self.shared.execution.enter().await;
+        let wait = queued_at.elapsed();
         tracing::debug!(
             event = "plugin.rpc.admission",
             instance_id = context.instance_id,
             stage = ?context.stage,
             request_id = context.request_id,
             attempt_id = context.attempt_id,
-            wait_ms = queued_at.elapsed().as_millis() as u64,
+            wait_ms = wait.as_millis() as u64,
+            wait_us = wait.as_micros() as u64,
             outcome = execution.as_ref().map_or_else(|error| error.diagnostic().0, |_| "admitted"),
             "插件 RPC 执行准入完成"
         );
@@ -365,19 +383,32 @@ impl RpcSession {
         *next_call = id.checked_add(2).ok_or(RpcError::Capacity)?;
         let mut context = context;
         context.call_id = id;
-        let frame = Frame {
-            message: Message::Call {
-                id,
-                method: method.to_owned(),
-                context: context.clone(),
-                params,
-            },
-            payload,
+        let message = Message::Call {
+            id,
+            method: method.to_owned(),
+            context: context.clone(),
+            params,
         };
         // 本地元数据错误不能进入写队列并关闭整个会话
-        let frame = EncodedFrame::new(frame).map_err(|source| {
+        let encoding = Instant::now();
+        let frame = EncodedFrame::from_parts(message, payload).map_err(|source| {
             RpcError::Context(Some(gateway_core::error::ErrorSource::new(source)))
         })?;
+        let encoded = Instant::now();
+        // 在登记父调用前获得写泵额度，等待仍计入原期限，控制队列独立推进
+        let bytes = tokio::time::timeout_at(deadline, self.data_bytes.reserve(&frame))
+            .await
+            .map_err(|_| RpcError::Timeout)?
+            .map_err(|_| RpcError::Closed(None))?;
+        tracing::debug!(
+            event = "plugin.rpc.outbound",
+            stage = ?context.stage,
+            payload_bytes = frame.payload_bytes(),
+            encode_us = encoded.duration_since(encoding).as_micros() as u64,
+            budget_wait_us = encoded.elapsed().as_micros() as u64,
+            reserved_bytes = self.data_bytes.reserved_bytes(),
+            "插件调用获得写入额度"
+        );
         let started = self.shared.begin_call(
             context,
             deadline,
@@ -396,13 +427,13 @@ impl RpcSession {
         };
         let send = async {
             self.data
-                .send(frame)
+                .send((frame, Some(bytes)))
                 .await
                 .map_err(|_| RpcError::Closed(None))?;
             if let Some((bytes, frames)) = credit {
                 // 初始信用跟在 Call 后走同一有序队列，不能被控制队列提前发送
                 self.data
-                    .send(
+                    .send((
                         EncodedFrame::new(Frame::control(Message::Credit {
                             id: started.id,
                             bytes,
@@ -411,7 +442,8 @@ impl RpcSession {
                         .map_err(|source| {
                             RpcError::Context(Some(gateway_core::error::ErrorSource::new(source)))
                         })?,
-                    )
+                        None,
+                    ))
                     .await
                     .map_err(|_| RpcError::Closed(None))?;
             }
@@ -470,9 +502,9 @@ impl RpcSession {
         method: &str,
         context: CallContext,
         params: serde_json::Value,
-        payload: Vec<u8>,
+        payload: impl Into<Bytes>,
     ) -> Result<RpcReply, RpcError> {
-        self.send_call(method, context, params, payload, None, None)
+        self.send_call(method, context, params, payload.into(), None, None)
             .await
             .map(|completed| completed.reply)
     }
@@ -482,18 +514,19 @@ impl RpcSession {
         method: &str,
         context: CallContext,
         params: serde_json::Value,
-        payload: Vec<u8>,
+        payload: impl Into<Bytes>,
     ) -> Result<RpcStream, RpcError> {
         // 窗口只约束未消费的传输分片，独立于非流式响应的收集预算
         const WINDOW_BYTES: u32 = 256 * 1024;
         const WINDOW_FRAMES: u32 = 32;
-        let (stream, receiver) = StreamIngress::new(WINDOW_BYTES, WINDOW_FRAMES);
+        let (stream, receiver) =
+            StreamIngress::new(WINDOW_BYTES, WINDOW_FRAMES, self.reassembly.clone());
         let completed = self
             .send_call(
                 method,
                 context,
                 params,
-                payload,
+                payload.into(),
                 Some(stream),
                 Some((WINDOW_BYTES, WINDOW_FRAMES)),
             )

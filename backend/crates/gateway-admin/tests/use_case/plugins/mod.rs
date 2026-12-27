@@ -35,6 +35,45 @@ mod distribution;
 mod instances;
 mod official;
 
+struct TestConfigurationChange<'a, T>(&'a T, String);
+
+#[async_trait]
+impl<T: PluginPackageInspector + gateway_admin::ports::plugins::PluginPreparation>
+    gateway_admin::ports::plugins::PluginConfigurationChange for TestConfigurationChange<'_, T>
+{
+    async fn compatibility_warning(
+        &mut self,
+        archive: Arc<[u8]>,
+    ) -> Result<Option<String>, AdminError> {
+        self.0.compatibility_warning(archive, self.1.clone()).await
+    }
+
+    async fn validate(
+        &mut self,
+        instance: gateway_admin::model::plugins::instances::PluginInstance,
+    ) -> Result<PluginStateConfiguration, AdminError> {
+        assert_eq!(self.1, instance.artifact_sha256);
+        self.0.validate(instance).await
+    }
+
+    async fn prepare(
+        &self,
+        snapshot: gateway_admin::model::plugins::instances::PluginInstanceSnapshot,
+        confirmation: Option<
+            &gateway_admin::model::plugins::instances::PluginCompatibilityConfirmation,
+        >,
+    ) -> Result<gateway_core::routing::extensions::ExtensionSetReference, AdminError> {
+        match confirmation {
+            Some(confirmation) => {
+                self.0
+                    .prepare_confirmed(snapshot, confirmation.clone())
+                    .await
+            }
+            None => self.0.prepare(snapshot).await,
+        }
+    }
+}
+
 pub(super) struct TestPluginPorts;
 
 #[async_trait]
@@ -221,6 +260,13 @@ impl gateway_admin::ports::plugins::PluginStateLifecycle for TestPluginPorts {
 
 #[async_trait]
 impl gateway_admin::ports::plugins::PluginPreparation for TestPluginPorts {
+    fn configuration_change(
+        &self,
+        digest: &str,
+    ) -> Box<dyn gateway_admin::ports::plugins::PluginConfigurationChange + '_> {
+        Box::new(TestConfigurationChange(self, digest.to_owned()))
+    }
+
     async fn configuration_ready(
         &self,
         _: gateway_admin::model::plugins::instances::PluginInstance,

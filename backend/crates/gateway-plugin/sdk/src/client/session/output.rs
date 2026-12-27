@@ -9,23 +9,15 @@ use tokio::{
 
 use crate::Frame;
 
-use super::super::frame::EncodedFrame;
+use super::super::frame::{EncodedFrame, FrameBudget};
 use super::{CallCancellation, CallDeadline, SessionError};
 
+#[derive(Clone)]
 pub(super) struct Output {
     pub(super) sender: mpsc::Sender<Outbound>,
     pub(super) data_slots: Arc<Semaphore>,
+    pub(super) data_bytes: FrameBudget,
     pub(super) failed: watch::Sender<bool>,
-}
-
-impl Clone for Output {
-    fn clone(&self) -> Self {
-        Self {
-            sender: self.sender.clone(),
-            data_slots: Arc::clone(&self.data_slots),
-            failed: self.failed.clone(),
-        }
-    }
 }
 
 impl Output {
@@ -34,10 +26,15 @@ impl Output {
             .acquire_owned()
             .await
             .map_err(|_| SessionError::Closed)?;
+        let bytes = self
+            .data_bytes
+            .reserve(&frame)
+            .await
+            .map_err(|_| SessionError::Closed)?;
         self.sender
             .send(Outbound {
                 frame,
-                _data_slot: Some(permit),
+                _data_slot: Some((permit, bytes)),
             })
             .await
             .map_err(|_| SessionError::Closed)
@@ -82,7 +79,7 @@ impl Output {
 
 pub(super) struct Outbound {
     frame: EncodedFrame,
-    _data_slot: Option<OwnedSemaphorePermit>,
+    _data_slot: Option<(OwnedSemaphorePermit, OwnedSemaphorePermit)>,
 }
 
 pub(super) async fn writer_loop<W: AsyncWrite + Unpin>(

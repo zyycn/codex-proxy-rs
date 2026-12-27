@@ -3,7 +3,7 @@
 use super::restart_circuit::RestartIdentity;
 use super::{
     PluginRuntime,
-    set::{PreparedContributions, PreparedInstance, instance_fingerprint},
+    set::{PreparedContributions, PreparedInstance},
 };
 use crate::{
     RpcSession, ValidatedPackage,
@@ -46,6 +46,35 @@ impl From<AdminError> for InstancePreparationError {
     }
 }
 
+pub(super) enum PackageSource {
+    Checked(Arc<ValidatedPackage>),
+    Archive(Arc<[u8]>),
+}
+
+impl PackageSource {
+    pub(super) fn read(
+        self,
+        digest: &str,
+        limits: crate::PackageLimits,
+    ) -> Result<Arc<ValidatedPackage>, crate::PackageError> {
+        match self {
+            Self::Checked(package) if package.digest() == digest => Ok(package),
+            Self::Checked(_) => Err(crate::PackageError::Digest),
+            Self::Archive(archive) => {
+                ValidatedPackage::read(archive, Some(digest), limits).map(Arc::new)
+            }
+        }
+    }
+}
+
+pub(super) struct Preparation<'a> {
+    pub(super) authorization_binding: String,
+    pub(super) revision: Revision,
+    pub(super) request_body_limit: Option<usize>,
+    pub(super) allow_incompatible: bool,
+    pub(super) checked: Option<&'a Arc<ValidatedPackage>>,
+}
+
 struct StartedInstance {
     instance: PluginInstance,
     package: Arc<crate::PreparedPackage>,
@@ -57,25 +86,34 @@ impl PluginRuntime {
     async fn start_instance(
         &self,
         instance: PluginInstance,
-        target_revision: Revision,
-        request_body_limit: Option<usize>,
-        allow_incompatible: bool,
+        preparation: Preparation<'_>,
         middleware: &mut Option<PluginContribution>,
     ) -> Result<StartedInstance, InstancePreparationError> {
-        let authorization_binding = instance_fingerprint(&instance)?;
+        let Preparation {
+            authorization_binding,
+            revision,
+            request_body_limit,
+            allow_incompatible,
+            checked,
+        } = preparation;
         let validation_slot = self
             .validators
             .clone()
             .acquire_owned()
             .await
             .map_err(|_| AdminError::unavailable("插件校验已停止"))?;
-        let mut artifact = self
-            .store
-            .load_artifact(&instance.artifact_sha256)
-            .await
-            .map_err(|_| AdminError::unavailable("插件制品不可用"))?;
-        // 进程启动失败时仍按已安装制品的订阅范围应用绑定故障策略
-        *middleware = artifact.metadata.contributes.remove("middleware");
+        let source = if let Some(package) = checked {
+            PackageSource::Checked(Arc::clone(package))
+        } else {
+            let mut artifact = self
+                .store
+                .load_artifact(&instance.artifact_sha256)
+                .await
+                .map_err(|_| AdminError::unavailable("插件制品不可用"))?;
+            // 非目标实例恢复失败时仍按已安装制品的订阅范围应用绑定故障策略
+            *middleware = artifact.metadata.contributes.remove("middleware");
+            PackageSource::Archive(artifact.archive)
+        };
         let limits = self.config.package_limits;
         let directory = self.config.cache_directory.clone();
         let host_version = self.config.host_version.clone();
@@ -83,14 +121,9 @@ impl PluginRuntime {
         let (package, configuration, instance, state_configuration) =
             tokio::task::spawn_blocking(move || {
                 let _validation_slot = validation_slot;
-                let package = Arc::new(
-                    ValidatedPackage::read(
-                        artifact.archive,
-                        Some(&instance.artifact_sha256),
-                        limits,
-                    )
-                    .map_err(InstancePreparationError::UnloadablePackage)?,
-                );
+                let package = source
+                    .read(&instance.artifact_sha256, limits)
+                    .map_err(InstancePreparationError::UnloadablePackage)?;
                 package
                     .manifest()
                     .package_for_platform(std::env::consts::OS, std::env::consts::ARCH)
@@ -107,14 +140,6 @@ impl PluginRuntime {
                 let manifest = package.manifest();
                 let (configuration, state_configuration) =
                     super::configuration::validate(&instance, manifest, &schemas)?;
-                crate::adapter::observer::validate_bindings(manifest, &instance.bindings)?;
-                crate::adapter::policy::validate_bindings(manifest, &instance.bindings)?;
-                crate::adapter::middleware::validate_bindings(manifest, &instance.bindings)?;
-                crate::adapter::upstream_adapter::validate_bindings(manifest, &instance.bindings)?;
-                crate::adapter::frontend_authentication::validate_bindings(
-                    manifest,
-                    &instance.bindings,
-                )?;
                 let package =
                     Arc::new(package.prepare(&directory).map_err(|error| match error {
                         crate::PackageError::Manifest(_) => {
@@ -186,7 +211,7 @@ impl PluginRuntime {
             artifact_sha256: package.package().digest().into(),
             plugin_id: plugin_id.clone(),
             instance_id: instance_id.clone(),
-            generation: target_revision.get(),
+            generation: revision.get(),
             incarnation,
             configuration,
             contributes: manifest.contributes.clone(),
@@ -259,9 +284,7 @@ impl PluginRuntime {
     pub(super) async fn prepare_instance(
         &self,
         instance: PluginInstance,
-        target_revision: Revision,
-        request_body_limit: Option<usize>,
-        allow_incompatible: bool,
+        preparation: Preparation<'_>,
         middleware: &mut Option<PluginContribution>,
     ) -> Result<Arc<PreparedInstance>, InstancePreparationError> {
         // 启动控制期限只包住制品准备与握手，Ready 后每次注册使用协商预算
@@ -272,13 +295,7 @@ impl PluginRuntime {
             mut prepared,
         } = tokio::time::timeout(
             PROCESS_PREPARATION_TIMEOUT,
-            self.start_instance(
-                instance,
-                target_revision,
-                request_body_limit,
-                allow_incompatible,
-                middleware,
-            ),
+            self.start_instance(instance, preparation, middleware),
         )
         .await
         .map_err(|_| AdminError::unavailable("插件启动超时"))??;

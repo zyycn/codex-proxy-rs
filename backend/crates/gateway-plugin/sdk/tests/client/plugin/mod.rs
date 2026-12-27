@@ -443,6 +443,7 @@ async fn start_session<H: PluginHandler + 'static>(
             plugin_writer,
             SessionConfig {
                 maximum_stream_chunk_bytes: MAXIMUM_STREAM_CHUNK_BYTES,
+                maximum_queued_payload_bytes: MAXIMUM_STREAM_CHUNK_BYTES,
                 maximum_calls: 4,
                 maximum_callbacks: 4,
                 maximum_buffered_stream_chunks: 16,
